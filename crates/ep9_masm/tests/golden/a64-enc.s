@@ -122,3 +122,102 @@ nop
 brk #0
 brk #0xf000
 brk #0xffff
+adr x3, .
+adr x3, .+8
+adr x0, .-4
+adr x16, .+1048575
+adr x30, .-1048576
+adr x1, .+3
+udf #0xfb
+bti jc
+ldrb w16, [x1]
+ldrb w0, [sp, #4095]
+ldrb w17, [x28, #1]
+fmov d0, x17
+fmov d31, xzr
+fmov x12, d2
+fmov x0, d0
+scvtf d1, w0
+scvtf d2, w17
+fcvtzs w17, d0
+fcvtzs w0, d2
+fadd d0, d1, d2
+fsub d2, d0, d1
+fmul d0, d0, d1
+fdiv d1, d2, d0
+fcmp d0, d1
+fcmp d2, d2
+smull x17, w9, w0
+smull x0, w30, wzr
+tst x10, #0x4
+tst x0, #0x1
+tst x9, #0x8000000000000000
+tst x9, #0x80000000
+// the short forms of T1 (S6 head 3b)
+and x0, x1, #0xff
+and sp, x30, #0xfffffffffffffff0
+orr x0, x1, #0xfffe000000000000
+orr x9, xzr, #0x5555555555555555
+eor x16, x10, #0xfffe000000000001
+eor x3, x4, #0x1c1c1c1c1c1c1c1c
+ands x17, x16, #0xfffe00000000000f
+ands x0, x1, #0xe001e001e001e001
+tst x9, #0xfffe000000000003
+tst x28, #0xffffffff
+cmp w0, w1
+cmp w30, wzr
+cmp w9, #4095
+cmp wsp, #1, lsl #12
+adds w0, w9, w10
+adds w0, w9, #7
+subs w17, w0, w30
+subs w0, w0, #4095, lsl #12
+lsl w0, w1, #0
+lsl w0, w1, #31
+lsr w16, w9, #5
+asr w16, w9, #31
+lsr w16, w17, w9
+add x16, x10, w9, uxtw #3
+add x0, sp, w30, uxtw
+cbz w0, .
+cbz w30, .+1048572
+cbnz w16, .-8
+ldr x0, [x1, x2]
+ldr x16, [sp, x30]
+str xzr, [x9, x17]
+ldrh w0, [x1]
+ldrh w30, [sp, #8190]
+ldr w4, [x10, #4]
+ldr wzr, [sp, #16380]
+str w9, [x7]
+str wzr, [x7, #16380]
+ldurb w4, [x10, #-1]
+ldurb w30, [sp, #255]
+ldurh w4, [x10, #-256]
+ldur w4, [x10, #3]
+ldur w4, [sp, #-4]
+ldr w9, [x5, #-4]!
+ldr w30, [sp, #255]!
+str w9, [x5], #4
+str wzr, [sp], #-256
+ldrb w4, [x1, x2]
+ldrb w30, [sp, xzr]
+ldrh w4, [x1, x2, lsl #1]
+ldrh w30, [sp, x17, lsl #1]
+ldr w4, [x1, x2]
+ldr wzr, [sp, x30]
+mov w9, w0
+add w9, w2, w10
+sub w9, w3, w30
+add w2, w2, #1
+add w9, w2, #4095, lsl #12
+sub w2, w2, #4095
+and w9, w4, w10
+tst w4, w30
+and w9, w4, #0x7f
+and w9, w4, #0xffdfffdf
+and wsp, w30, #0xdfdfdfdf
+tst w8, #0xf
+tst w30, #0x80000001
+ucvtf d1, w0
+ucvtf d2, w17

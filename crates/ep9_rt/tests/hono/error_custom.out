@@ -1,0 +1,6 @@
+GET /throw 418 content-type=application/json "{\"name\":\"Error\",\"message\":\"custom failure\",\"path\":\"/throw\"}"
+GET /reject 418 content-type=application/json "{\"name\":\"SyntaxError\",\"message\":\"async custom\",\"path\":\"/reject\"}"
+GET /value 418 content-type=application/json "{\"name\":\"Error\",\"message\":\"a string\",\"path\":\"/value\"}"
+GET /ok 200 content-type=text/plain;charset=UTF-8 "ok"
+GET /sub/fail 500 content-type=text/plain; charset=UTF-8 "sub in sub"
+GET /fail 503 content-type=text/plain; charset=UTF-8 "parent in parent"

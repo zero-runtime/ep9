@@ -9,6 +9,8 @@
 # `ep9 --version` line 2 "features jit; preset jit") and goes to target/sancov; --jitless builds
 # `-p ep9_cli --no-default-features` (no `jit` feature, H27; "features none; preset jitless")
 # and goes to target/sancov-jitless, so the two never share a target dir or a binary path.
+# Line 2 may also name `rx1` (RX1 as the RegExp backend, H27): "features jit,rx1; preset jit",
+# "features rx1; preset jitless".
 #
 # The profile is release with debug assertions and overflow checks on (the fuzz build should
 # catch what a release build lets pass, Fuzzilli Targets/README.md), thin local LTO off and 16

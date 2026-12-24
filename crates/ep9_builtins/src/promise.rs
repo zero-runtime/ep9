@@ -10,8 +10,16 @@
 //! the job queue and its checkpoint: ep9_vm (`Isolate::with_cx_checkpoint` drains it)
 //! then on an ordinary %Promise% promise: promise_species_is_intrinsic (the guard), then
 //!   perform_promise_then_derived (PROMISE-SPECIES-FAST: no Get of `constructor`, no
-//!   `@@species` getter call, no resolving functions); `catch` and `finally` reach it
-//!   through their Invoke of `then`
+//!   `@@species` getter call, no resolving functions); `catch` reaches it through its
+//!   Invoke of `then`
+//! finally of a plain promise: promise_finally_fast (PROMISE-FINALLY-FAST: one reaction, no
+//!   closure; its jobs are in ep9_vm); else the 2 closures and the Invoke of `then`
+//! Promise.all, allSettled, any and race of %Promise% with the built-in `resolve`:
+//!   promise_combinator (COMBINATOR-DIRECT: no element function and no resolving function; its
+//!   jobs are in ep9_vm) up to the first element whose `then` is not the built-in one; the spec
+//!   steps from there, and for any other constructor
+//!   promise_then_element in the spec steps of Promise.all (PROMISE-ALL-FAST: one reaction and
+//!   no element function for a plain promise)
 //! ```
 //!
 //! Lists that outlive one call (the values of `Promise.all`, the errors of `Promise.any`)
@@ -30,9 +38,11 @@
 //! Ids are append-only: definition `i` of [`DEFS`] is `BuiltinId::new(BLOCK, i)`, pinned by
 //! `tests/golden/ids-promise.txt`.
 
-use ep9_vm::abi::{JsObject, ObjectClass, PromiseCapability};
+use ep9_vm::abi::{
+    JsObject, ObjectClass, PromiseCapability, PromiseCombination, PromiseCombinator as Combinator,
+};
 use ep9_vm::{
-    Args, Atom, BuiltinDef, BuiltinModule, ConstValue, Cx, IntrinsicDef, IntrinsicId,
+    Args, Atom, BuiltinDef, BuiltinId, BuiltinModule, ConstValue, Cx, IntrinsicDef, IntrinsicId,
     IntrinsicValue, JsResult, Local, ObjectProps, PropAttrs, PropDef, PropKey, PropertyDescriptor,
     Throw, WellKnownSymbol,
 };
@@ -215,11 +225,6 @@ pub const MODULE: BuiltinModule = BuiltinModule {
 
 // ---- helpers ----------------------------------------------------------------------------------
 
-/// A new internal record of `n` slots (a `PromiseReaction`-class object, null prototype).
-fn record<'s>(cx: &mut Cx<'s>, n: usize) -> Local<'s, JsObject> {
-    cx.new_object_with_slots(Local::null(), ObjectClass::PromiseReaction, n)
-}
-
 fn rec_get<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, i: usize) -> JsResult<Local<'s>> {
     cx.slot(o, ObjectClass::PromiseReaction, i)
 }
@@ -251,62 +256,15 @@ fn this_object<'s>(cx: &mut Cx<'s>, this: Local<'s>, what: &str) -> JsResult<Loc
     }
 }
 
-/// Invoke(V, P, argumentsList) (§7.3.20).
-fn invoke<'s>(
-    cx: &mut Cx<'s>,
-    v: Local<'s>,
-    name: &str,
-    args: &[Local<'s>],
-) -> JsResult<Local<'s>> {
-    let f = cx.get_v(v, name)?;
-    cx.call(f, v, args)
-}
-
-/// CreateDataPropertyOrThrow(list, ToString(index), v) on an internal list array.
+/// CreateDataPropertyOrThrow(list, ToString(index), v) on an internal list array: a store into its
+/// dense elements, with no key.
 fn list_set<'s>(
     cx: &mut Cx<'s>,
     list: Local<'s, JsObject>,
     index: f64,
     v: impl Into<Local<'s>>,
 ) -> JsResult<()> {
-    let key = cx.to_property_key(Local::number(index))?;
-    cx.create_data_property_or_throw(list, key, v)
-}
-
-/// SpeciesConstructor(O, defaultConstructor) (§7.3.22).
-fn species_constructor<'s>(
-    cx: &mut Cx<'s>,
-    o: Local<'s, JsObject>,
-    default: IntrinsicId,
-) -> JsResult<Local<'s>> {
-    // 1. Let C be ? Get(O, "constructor").
-    let c = cx.get(o, "constructor")?;
-    // 2. If C is undefined, return defaultConstructor.
-    if c.is_undefined() {
-        return Ok(cx.intrinsic(default).value());
-    }
-    // 3. If C is not an Object, throw a TypeError exception.
-    let Some(c) = c.as_object() else {
-        return Err(cx.throw_type_error("The .constructor property is not an object"));
-    };
-    // 4. Let S be ? Get(C, %Symbol.species%). (`Symbol.species` is non-writable and
-    // non-configurable, so reading it from %Symbol% runs no JS.)
-    let symbol = cx.intrinsic(IntrinsicId::Symbol);
-    let species = cx.get(symbol, "species")?;
-    let Some(species) = species.as_symbol() else {
-        return Err(cx.throw_type_error("Symbol.species is not a symbol"));
-    };
-    let s = cx.get(c, species)?;
-    // 5. If S is either undefined or null, return defaultConstructor.
-    if s.is_undefined_or_null() {
-        return Ok(cx.intrinsic(default).value());
-    }
-    // 6. If IsConstructor(S) is true, return S.
-    if cx.is_constructor(s) {
-        return Ok(s);
-    }
-    // 7. Throw a TypeError exception.
-    Err(cx.throw_type_error("object.constructor[Symbol.species] is not a constructor"))
+    cx.create_data_property_index_or_throw(list, index as u64, v)
 }
 
 /// IfAbruptRejectPromise(value, capability) (§27.2.1.1.1) for the throw completion `t`.
@@ -332,45 +290,14 @@ fn promise_ctor<'s>(
     // 2. If IsCallable(executor) is false, throw a TypeError exception.
     let executor = args.get(0);
     if !executor.is_callable() {
-        return Err(cx.throw_type_error("Promise resolver is not a function"));
+        let msg = format!("Promise resolver {} is not a function", cx.shown(executor));
+        return Err(cx.throw_type_error(&msg));
     }
-    // 3-7. OrdinaryCreateFromConstructor(NewTarget, "%Promise.prototype%"), pending.
-    let proto = cx.get_prototype_from_constructor(nt, IntrinsicId::PromisePrototype)?;
-    let p = cx.new_promise(proto);
-    // 8. Let resolvingFunctions be CreateResolvingFunctions(promise).
-    let (res, rej) = cx.create_resolving_functions(p);
-    // 9. Let completion be Completion(Call(executor, undefined, « resolve, reject »)).
-    if let Err(t) = cx.call(executor, Local::undefined(), &[res.into(), rej.into()]) {
-        // 10. If completion is an abrupt completion, then
-        //     a. Perform ? Call(resolvingFunctions.[[Reject]], undefined, « completion.[[Value]] »).
-        let e = cx.catch_exception(t)?;
-        cx.call(rej, Local::undefined(), &[e])?;
-    }
-    // 11. Return promise.
-    Ok(p.value())
+    // 3-11. The promise, its resolving functions and the call of the executor.
+    Ok(cx.construct_promise(nt, executor)?.value())
 }
 
 // ---- the statics -------------------------------------------------------------------------------
-
-/// GetPromiseResolve(promiseConstructor) (§27.2.4.1.1).
-fn get_promise_resolve<'s>(cx: &mut Cx<'s>, c: Local<'s>) -> JsResult<Local<'s>> {
-    // 1. Let promiseResolve be ? Get(promiseConstructor, "resolve").
-    let r = cx.get_v(c, "resolve")?;
-    // 2. If IsCallable(promiseResolve) is false, throw a TypeError exception.
-    if !r.is_callable() {
-        return Err(cx.throw_type_error("Promise resolve is not a function"));
-    }
-    Ok(r)
-}
-
-/// Which combinator `Promise.all`, `allSettled` or `any` runs.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Combinator {
-    All,
-    AllSettled,
-    Any,
-    Race,
-}
 
 /// Promise.all / allSettled / any / race (§27.2.4.1, .2, .3, .5): steps 1-9, the shared part.
 fn combinator<'s>(
@@ -379,22 +306,35 @@ fn combinator<'s>(
     iterable: Local<'s>,
     kind: Combinator,
 ) -> JsResult<Local<'s>> {
-    // 1-2. Let C be the this value; let promiseCapability be ? NewPromiseCapability(C).
-    let cap = cx.new_promise_capability(c)?;
-    // 3-4. promiseResolve, with IfAbruptRejectPromise.
-    let promise_resolve = match get_promise_resolve(cx, c) {
-        Ok(r) => r,
-        Err(t) => return reject_with(cx, t, cap),
-    };
-    // 5-6. GetIterator(iterable, sync), with IfAbruptRejectPromise.
-    let mut rec = match cx.get_iterator(iterable) {
-        Ok(r) => r,
-        Err(t) => return reject_with(cx, t, cap),
+    let (cap, promise_resolve, mut rec, start) = match cx.promise_combinator(c, iterable, kind)? {
+        PromiseCombination::Done(p) => return Ok(p.value()),
+        PromiseCombination::Partial(s) => {
+            let start = Start {
+                next_promise: s.next_promise,
+                index: f64::from(s.index),
+                list: s.list,
+            };
+            (s.capability, s.promise_resolve, s.iterator, Some(start))
+        }
+        PromiseCombination::NotStarted => {
+            // 1-2. Let C be the this value; let promiseCapability be ? NewPromiseCapability(C).
+            let cap = cx.new_promise_capability(c)?;
+            // 3-4. promiseResolve, with IfAbruptRejectPromise.
+            let promise_resolve = match cx.promise_get_resolve(c) {
+                Ok(r) => r,
+                Err(t) => return reject_with(cx, t, cap),
+            };
+            // 5-6. GetIterator(iterable, sync), with IfAbruptRejectPromise.
+            match cx.get_iterator(iterable) {
+                Ok(rec) => (cap, promise_resolve, rec, None),
+                Err(t) => return reject_with(cx, t, cap),
+            }
+        }
     };
     // 7. Let result be Completion(PerformPromiseX(...)).
     let result = match kind {
-        Combinator::Race => perform_race(cx, &mut rec, c, cap, promise_resolve),
-        _ => perform_list(cx, &mut rec, c, cap, promise_resolve, kind),
+        Combinator::Race => perform_race(cx, &mut rec, c, cap, promise_resolve, start),
+        _ => perform_list(cx, &mut rec, c, cap, promise_resolve, kind, start),
     };
     match result {
         Ok(v) => Ok(v),
@@ -416,20 +356,45 @@ fn combinator<'s>(
     }
 }
 
-/// The slots of an element function's record (the captures of §27.2.4.1.3, .2.2, .2.3,
-/// .3.2).
-mod element {
-    /// `[[AlreadyCalled]]`: a record with one boolean slot (shared by the two functions of
-    /// `allSettled`).
-    pub const ALREADY_CALLED: usize = 0;
-    pub const INDEX: usize = 1;
-    /// `[[Values]]` or `[[Errors]]`: the internal list array.
-    pub const LIST: usize = 2;
-    /// `[[Capability]]`.`[[Resolve]]` (all, allSettled) or `.[[Reject]]` (any).
-    pub const SETTLE: usize = 3;
-    /// `[[RemainingElements]]`: a record with one number slot.
-    pub const REMAINING: usize = 4;
-    pub const COUNT: usize = 5;
+/// Where the spec steps take over from `Cx::promise_combinator`: step e of the element `index`.
+struct Start<'s> {
+    next_promise: Local<'s>,
+    index: f64,
+    /// The list, the undefineds in it and `remainingElementsCount` (`Cx::new_promise_list`); `None`
+    /// for `race`.
+    list: Option<(Local<'s, JsObject>, u32, Local<'s, JsObject>)>,
+}
+
+/// An element function's record (the captures of §27.2.4.1.3, .2.2, .2.3, .3.2), in order:
+///
+/// ```text
+///   [[AlreadyCalled]]       a boolean (the two functions of `allSettled` share the whole record)
+///   [[Index]]               a Number
+///   [[Values]] or [[Errors]]           the internal list array
+///   [[Capability]].[[Resolve]]         (all, allSettled) or `.[[Reject]]` (any)
+///   [[RemainingElements]]   a record whose slot 0 is a number
+/// ```
+type Element<'s> = [Local<'s>; 5];
+
+/// The slot of `[[AlreadyCalled]]` in an [`Element`].
+const ALREADY_CALLED: usize = 0;
+
+/// The captures of the element function(s) of the element `index` ([`Element`]).
+fn element_record<'s>(
+    cx: &mut Cx<'s>,
+    index: f64,
+    list: Local<'s, JsObject>,
+    settle: Local<'s>,
+    remaining: Local<'s, JsObject>,
+) -> Local<'s, JsObject> {
+    let fields: Element<'s> = [
+        Local::boolean(false),
+        Local::number(index),
+        list.into(),
+        settle,
+        remaining.into(),
+    ];
+    cx.new_promise_record(fields)
 }
 
 /// `remainingElementsCount.[[Value]] - 1`, stored; returns the new value.
@@ -439,17 +404,10 @@ fn count_down<'s>(cx: &mut Cx<'s>, remaining: Local<'s, JsObject>) -> JsResult<f
     Ok(n)
 }
 
-/// A newly created AggregateError object whose `errors` is `list` (PerformPromiseAny step
-/// 4.b.ii, Promise.any Reject Element Functions step 10).
-fn aggregate_error_of<'s>(cx: &mut Cx<'s>, list: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let proto = cx.intrinsic(IntrinsicId::AggregateErrorPrototype);
-    // The spec leaves the message out ("a newly created AggregateError"); node's text, so the
-    // CLI prints what node prints.
-    let message = cx.new_string("All promises were rejected")?;
-    let error = cx.new_error_object(proto, Some(message));
-    let desc = PropertyDescriptor::data(list.value(), true, false, true);
-    cx.define_property_or_throw(error, "errors", desc)?;
-    Ok(error.value())
+/// `remainingElementsCount.[[Value]] + 1`, stored.
+fn count_up<'s>(cx: &mut Cx<'s>, remaining: Local<'s, JsObject>) -> JsResult<()> {
+    let n = rec_get(cx, remaining, 0)?.as_number().unwrap_or(0.0);
+    rec_set(cx, remaining, 0, Local::number(n + 1.0))
 }
 
 /// PerformPromiseAll (§27.2.4.1.2), PerformPromiseAllSettled (§27.2.4.2.1) and
@@ -461,23 +419,43 @@ fn perform_list<'s>(
     cap: PromiseCapability<'s>,
     promise_resolve: Local<'s>,
     kind: Combinator,
+    start: Option<Start<'s>>,
 ) -> JsResult<Local<'s>> {
-    // 1. Let values (errors) be a new empty List.
-    let list: Local<'s, JsObject> = cx.new_array().into();
-    // 2. Let remainingElementsCount be the Record { [[Value]]: 1 }.
-    let remaining = record(cx, 1);
-    rec_set(cx, remaining, 0, Local::number(1.0))?;
     // 3. Let index be 0.
-    let mut index = 0.0f64;
+    let (mut index, mut given, list) = match start {
+        Some(s) => (s.index, Some(s.next_promise), s.list),
+        None => (0.0f64, None, None),
+    };
+    // 1-2. Let values (errors) be a new empty List; let remainingElementsCount be the Record
+    // { [[Value]]: 1 }. The list may hold the undefineds of step 4.c already, `filled` of them.
+    let (list, filled, remaining) = list.unwrap_or_else(|| cx.new_promise_list(rec, cap.resolve));
+    let filled = f64::from(filled);
+    // PROMISE-ALL-FAST: `c` is %Promise% and `promise_resolve` the built-in `Promise.resolve`,
+    // both of the current realm. Then Call(`promise_resolve`, `c`, p) of a plain promise p gives
+    // p, and no user code sees the element function.
+    let fast = kind == Combinator::All
+        && c.is_same_bits(&cx.intrinsic(IntrinsicId::Promise))
+        && cx.is_builtin(promise_resolve, BuiltinId::new(BLOCK, def::RESOLVE));
     // 4. Repeat,
     loop {
+        if let Some(next_promise) = given.take() {
+            // Steps a to d of this element are done.
+            let element = (index, list, remaining);
+            element_then(cx, next_promise, cap, kind, element)?;
+            index += 1.0;
+            continue;
+        }
         // a. Let next be ? IteratorStepValue(iteratorRecord).
         let Some(next) = cx.iterator_step_value(rec)? else {
+            // The iterator gave fewer values: user code cut its array meanwhile.
+            if index < filled {
+                cx.set(list, "length", Local::number(index), true)?;
+            }
             // b. If next is done, then
             //    i-ii. remaining - 1; if 0, settle with the list.
             if count_down(cx, remaining)? == 0.0 {
                 if kind == Combinator::Any {
-                    let error = aggregate_error_of(cx, list)?;
+                    let error = cx.new_aggregate_error(list)?;
                     return Err(cx.throw(error));
                 }
                 cx.call(cap.resolve, Local::undefined(), &[list.value()])?;
@@ -486,50 +464,66 @@ fn perform_list<'s>(
             return Ok(cap.promise.value());
         };
         // c. Append undefined to values (errors).
-        list_set(cx, list, index, Local::undefined())?;
+        if index >= filled {
+            list_set(cx, list, index, Local::undefined())?;
+        }
+        // d-n for a plain promise: one reaction with the index (no JS runs in d to m).
+        if fast
+            && index <= f64::from(i32::MAX)
+            && cx.promise_then_element(next, remaining, index as i32, cap.reject)
+        {
+            index += 1.0;
+            continue;
+        }
         // d. Let nextPromise be ? Call(promiseResolve, constructor, « next »).
         let next_promise = cx.call(promise_resolve, c, &[next])?;
-        // e-k. The element function(s) and their captures.
-        let already = record(cx, 1);
-        rec_set(cx, already, 0, Local::boolean(false))?;
-        let data = record(cx, element::COUNT);
-        rec_set(cx, data, element::ALREADY_CALLED, already)?;
-        rec_set(cx, data, element::INDEX, Local::number(index))?;
-        rec_set(cx, data, element::LIST, list)?;
-        let settle = if kind == Combinator::Any {
-            cap.reject
-        } else {
-            cap.resolve
-        };
-        rec_set(cx, data, element::SETTLE, settle)?;
-        rec_set(cx, data, element::REMAINING, remaining)?;
-        let (on_fulfilled, on_rejected): (Local<'s>, Local<'s>) = match kind {
-            Combinator::All => (
-                cx.new_builtin_closure(all_resolve_element, "", 1, data)
-                    .into(),
-                cap.reject,
-            ),
-            // The two functions share [[AlreadyCalled]] and every other capture: one record.
-            Combinator::AllSettled => (
-                cx.new_builtin_closure(all_settled_resolve_element, "", 1, data)
-                    .into(),
-                cx.new_builtin_closure(all_settled_reject_element, "", 1, data)
-                    .into(),
-            ),
-            Combinator::Any | Combinator::Race => (
-                cap.resolve,
-                cx.new_builtin_closure(any_reject_element, "", 1, data)
-                    .into(),
-            ),
-        };
-        // l. Set remainingElementsCount.[[Value]] to remainingElementsCount.[[Value]] + 1.
-        let n = rec_get(cx, remaining, 0)?.as_number().unwrap_or(0.0);
-        rec_set(cx, remaining, 0, Local::number(n + 1.0))?;
-        // m. Perform ? Invoke(nextPromise, "then", « onFulfilled, onRejected »).
-        invoke(cx, next_promise, "then", &[on_fulfilled, on_rejected])?;
+        // e-m.
+        element_then(cx, next_promise, cap, kind, (index, list, remaining))?;
         // n. Set index to index + 1.
         index += 1.0;
     }
+}
+
+/// Steps 4.e-m of PerformPromiseAll, AllSettled and Any for one element: its index, the list and
+/// `remainingElementsCount`.
+fn element_then<'s>(
+    cx: &mut Cx<'s>,
+    next_promise: Local<'s>,
+    cap: PromiseCapability<'s>,
+    kind: Combinator,
+    (index, list, remaining): (f64, Local<'s, JsObject>, Local<'s, JsObject>),
+) -> JsResult<()> {
+    // e-k. The element function(s) and their captures.
+    let settle = if kind == Combinator::Any {
+        cap.reject
+    } else {
+        cap.resolve
+    };
+    let data = element_record(cx, index, list, settle, remaining);
+    let (on_fulfilled, on_rejected): (Local<'s>, Local<'s>) = match kind {
+        Combinator::All => (
+            cx.new_builtin_closure(all_resolve_element, "", 1, data)
+                .into(),
+            cap.reject,
+        ),
+        // The two functions share [[AlreadyCalled]] and every other capture: one record.
+        Combinator::AllSettled => (
+            cx.new_builtin_closure(all_settled_resolve_element, "", 1, data)
+                .into(),
+            cx.new_builtin_closure(all_settled_reject_element, "", 1, data)
+                .into(),
+        ),
+        Combinator::Any | Combinator::Race => (
+            cap.resolve,
+            cx.new_builtin_closure(any_reject_element, "", 1, data)
+                .into(),
+        ),
+    };
+    // l. Set remainingElementsCount.[[Value]] to remainingElementsCount.[[Value]] + 1.
+    count_up(cx, remaining)?;
+    // m. Perform ? Invoke(nextPromise, "then", « onFulfilled, onRejected »).
+    cx.promise_invoke_then(next_promise, [on_fulfilled, on_rejected])?;
+    Ok(())
 }
 
 /// PerformPromiseRace (§27.2.4.5.1).
@@ -539,7 +533,12 @@ fn perform_race<'s>(
     c: Local<'s>,
     cap: PromiseCapability<'s>,
     promise_resolve: Local<'s>,
+    start: Option<Start<'s>>,
 ) -> JsResult<Local<'s>> {
+    if let Some(s) = start {
+        // Step d of the element that `Cx::promise_combinator` left.
+        cx.promise_invoke_then(s.next_promise, [cap.resolve, cap.reject])?;
+    }
     loop {
         // a-b. Let next be ? IteratorStepValue(iteratorRecord); done: return the promise.
         let Some(next) = cx.iterator_step_value(rec)? else {
@@ -548,53 +547,63 @@ fn perform_race<'s>(
         // c. Let nextPromise be ? Call(promiseResolve, constructor, « next »).
         let next_promise = cx.call(promise_resolve, c, &[next])?;
         // d. Perform ? Invoke(nextPromise, "then", « resolve, reject »).
-        invoke(cx, next_promise, "then", &[cap.resolve, cap.reject])?;
+        cx.promise_invoke_then(next_promise, [cap.resolve, cap.reject])?;
     }
 }
 
+/// The list, the settle function and the remaining record of an element function.
+type ElementTarget<'s> = (Local<'s, JsObject>, Local<'s>, Local<'s, JsObject>);
+
 /// The shared steps of the element functions: `None` if `[[AlreadyCalled]]` was set (step
-/// 3), else sets it (step 4) and gives (index, list, settle function, remaining record).
-#[allow(clippy::type_complexity)]
+/// 3), else sets it (step 4) and gives the index and the target.
 fn element_call<'s>(
     cx: &mut Cx<'s>,
     args: &Args<'s>,
-) -> JsResult<Option<(f64, Local<'s, JsObject>, Local<'s>, Local<'s, JsObject>)>> {
+) -> JsResult<Option<(f64, ElementTarget<'s>)>> {
     let data = captured(cx, args);
-    let already = rec_get(cx, data, element::ALREADY_CALLED)?
-        .as_object()
-        .expect("the [[AlreadyCalled]] record");
-    if rec_get(cx, already, 0)?.as_bool() == Some(true) {
+    let [already, index, list, settle, remaining]: Element<'s> = cx.promise_record(data);
+    if already.as_bool() == Some(true) {
         return Ok(None);
     }
-    rec_set(cx, already, 0, Local::boolean(true))?;
-    let index = rec_get(cx, data, element::INDEX)?
-        .as_number()
-        .unwrap_or(0.0);
-    let list = rec_get(cx, data, element::LIST)?
-        .as_object()
-        .expect("the list array");
-    let settle = rec_get(cx, data, element::SETTLE)?;
-    let remaining = rec_get(cx, data, element::REMAINING)?
-        .as_object()
-        .expect("the remaining record");
-    Ok(Some((index, list, settle, remaining)))
+    rec_set(cx, data, ALREADY_CALLED, Local::boolean(true))?;
+    let list = list.as_object().expect("the list array");
+    let remaining = remaining.as_object().expect("the remaining record");
+    let index = index.as_number().unwrap_or(0.0);
+    Ok(Some((index, (list, settle, remaining))))
 }
 
-/// Stores `v` at the element's index; when it was the last element, settles with the list
-/// (a resolve) or with an AggregateError of it (`any`, a reject).
+/// `[[AlreadyCalled]]` of an element function.
+fn already_called<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<bool> {
+    let data = captured(cx, args);
+    Ok(rec_get(cx, data, ALREADY_CALLED)?.as_bool() == Some(true))
+}
+
+/// [`element_store`] with the target of the element function, once.
 fn element_done<'s>(
     cx: &mut Cx<'s>,
     args: &Args<'s>,
     v: Local<'s>,
     any: bool,
 ) -> JsResult<Local<'s>> {
-    let Some((index, list, settle, remaining)) = element_call(cx, args)? else {
-        return Ok(Local::undefined());
-    };
+    match element_call(cx, args)? {
+        Some((index, target)) => element_store(cx, index, target, v, any),
+        None => Ok(Local::undefined()),
+    }
+}
+
+/// Stores `v` at the element's index; when it was the last element, settles with the list
+/// (a resolve) or with an AggregateError of it (`any`, a reject).
+fn element_store<'s>(
+    cx: &mut Cx<'s>,
+    index: f64,
+    (list, settle, remaining): ElementTarget<'s>,
+    v: Local<'s>,
+    any: bool,
+) -> JsResult<Local<'s>> {
     list_set(cx, list, index, v)?;
     if count_down(cx, remaining)? == 0.0 {
         let result = if any {
-            aggregate_error_of(cx, list)?
+            cx.new_aggregate_error(list)?
         } else {
             list.value()
         };
@@ -613,16 +622,6 @@ fn all_resolve_element<'s>(
     element_done(cx, &args, args.get(0), false)
 }
 
-/// A `{ status, value | reason }` object of `Promise.allSettled`.
-fn settled_object<'s>(cx: &mut Cx<'s>, fulfilled: bool, x: Local<'s>) -> JsResult<Local<'s>> {
-    let obj = cx.new_object();
-    let status = cx.new_string(if fulfilled { "fulfilled" } else { "rejected" })?;
-    cx.create_data_property_or_throw(obj, "status", status)?;
-    let key = if fulfilled { "value" } else { "reason" };
-    cx.create_data_property_or_throw(obj, key, x)?;
-    Ok(obj.value())
-}
-
 /// Promise.allSettled Resolve Element Functions (§27.2.4.2.2).
 fn all_settled_resolve_element<'s>(
     cx: &mut Cx<'s>,
@@ -631,14 +630,10 @@ fn all_settled_resolve_element<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // The object is made after the [[AlreadyCalled]] check (step 5 follows steps 3-4).
-    let data = captured(cx, &args);
-    let already = rec_get(cx, data, element::ALREADY_CALLED)?
-        .as_object()
-        .expect("the [[AlreadyCalled]] record");
-    if rec_get(cx, already, 0)?.as_bool() == Some(true) {
+    if already_called(cx, &args)? {
         return Ok(Local::undefined());
     }
-    let obj = settled_object(cx, true, args.get(0))?;
+    let obj = cx.settled_result(true, args.get(0))?.value();
     element_done(cx, &args, obj, false)
 }
 
@@ -649,14 +644,10 @@ fn all_settled_reject_element<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let data = captured(cx, &args);
-    let already = rec_get(cx, data, element::ALREADY_CALLED)?
-        .as_object()
-        .expect("the [[AlreadyCalled]] record");
-    if rec_get(cx, already, 0)?.as_bool() == Some(true) {
+    if already_called(cx, &args)? {
         return Ok(Local::undefined());
     }
-    let obj = settled_object(cx, false, args.get(0))?;
+    let obj = cx.settled_result(false, args.get(0))?.value();
     element_done(cx, &args, obj, false)
 }
 
@@ -712,12 +703,9 @@ fn race<'s>(
 
 // ---- Promise.allKeyed, Promise.allSettledKeyed (the await-dictionary proposal) -------------
 
-/// The slots of a keyed element function's record: those of [`element`], and the keys list.
-mod keyed {
-    /// `keys`: the internal list array of the keys, in the order of `values`.
-    pub const KEYS: usize = super::element::COUNT;
-    pub const COUNT: usize = KEYS + 1;
-}
+/// The slot of the `remainingElementsCount` record of a keyed call that holds `keys`: the internal
+/// list array of the keys, in the order of `values`.
+const KEYS: usize = 1;
 
 /// Promise.allKeyed ( promises ) and Promise.allSettledKeyed ( promises ): the shared steps.
 fn keyed_combinator<'s>(
@@ -731,7 +719,7 @@ fn keyed_combinator<'s>(
     let cap = cx.new_promise_capability(c)?;
     // 3. Let promiseResolve be Completion(GetPromiseResolve(C)).
     // 4. IfAbruptRejectPromise(promiseResolve, promiseCapability).
-    let promise_resolve = match get_promise_resolve(cx, c) {
+    let promise_resolve = match cx.promise_get_resolve(c) {
         Ok(r) => r,
         Err(t) => return reject_with(cx, t, cap),
     };
@@ -777,8 +765,7 @@ fn perform_keyed<'s>(
     // 3. Let values be a new empty List.
     let values: Local<'s, JsObject> = cx.new_array().into();
     // 4. Let remainingElementsCount be the Record { [[Value]]: 1 }.
-    let remaining = record(cx, 1);
-    rec_set(cx, remaining, 0, Local::number(1.0))?;
+    let remaining = cx.new_promise_record([Local::number(1.0), keys.into()]);
     // 5. Let index be 0.
     let mut index = 0.0f64;
     // 6. For each element key of allKeys, do
@@ -803,17 +790,9 @@ fn perform_keyed<'s>(
         // iv. Let nextPromise be ? Call(promiseResolve, constructor, « value »).
         let next_promise = cx.call(promise_resolve, c, &[value])?;
         // v. Let alreadyCalled be the Record { [[Value]]: false }.
-        let already = record(cx, 1);
-        rec_set(cx, already, 0, Local::boolean(false))?;
         // vi-ix. The closures capture alreadyCalled, index, keys, values, resultCapability
-        //        and remainingElementsCount: one record for both.
-        let data = record(cx, keyed::COUNT);
-        rec_set(cx, data, element::ALREADY_CALLED, already)?;
-        rec_set(cx, data, element::INDEX, Local::number(index))?;
-        rec_set(cx, data, element::LIST, values)?;
-        rec_set(cx, data, element::SETTLE, cap.resolve)?;
-        rec_set(cx, data, element::REMAINING, remaining)?;
-        rec_set(cx, data, keyed::KEYS, keys)?;
+        //        and remainingElementsCount: one record for both (`remaining` has the keys).
+        let data = element_record(cx, index, values, cap.resolve, remaining);
         // vii. Let onFulfilled be CreateBuiltinFunction(fulfilledSteps, 1, "", « »).
         // viii. If variant is all, then
         //       1. Let onRejected be resultCapability.[[Reject]].
@@ -837,7 +816,7 @@ fn perform_keyed<'s>(
         let n = rec_get(cx, remaining, 0)?.as_number().unwrap_or(0.0);
         rec_set(cx, remaining, 0, Local::number(n + 1.0))?;
         // xi. Perform ? Invoke(nextPromise, "then", « onFulfilled, onRejected »).
-        invoke(cx, next_promise, "then", &[on_fulfilled, on_rejected])?;
+        cx.promise_invoke_then(next_promise, [on_fulfilled, on_rejected])?;
         // xii. Set index to index + 1.
         index += 1.0;
     }
@@ -887,7 +866,7 @@ fn keyed_result_object<'s>(
 /// object.
 fn keyed_element_done<'s>(cx: &mut Cx<'s>, args: &Args<'s>, x: Local<'s>) -> JsResult<Local<'s>> {
     // 1-2. If alreadyCalled.[[Value]] is true, return undefined; set it to true.
-    let Some((index, values, resolve, remaining)) = element_call(cx, args)? else {
+    let Some((index, (values, resolve, remaining))) = element_call(cx, args)? else {
         return Ok(Local::undefined());
     };
     // Set values[index] to x.
@@ -896,8 +875,7 @@ fn keyed_element_done<'s>(cx: &mut Cx<'s>, args: &Args<'s>, x: Local<'s>) -> JsR
     // If remainingElementsCount.[[Value]] = 0, then
     if count_down(cx, remaining)? == 0.0 {
         // Let result be CreateKeyedPromiseCombinatorResultObject(keys, values).
-        let data = captured(cx, args);
-        let keys = rec_get(cx, data, keyed::KEYS)?
+        let keys = rec_get(cx, remaining, KEYS)?
             .as_object()
             .expect("the keys list");
         let result = keyed_result_object(cx, keys, values)?;
@@ -925,17 +903,14 @@ fn keyed_settled_value<'s>(
     args: &Args<'s>,
     fulfilled: bool,
 ) -> JsResult<Option<Local<'s>>> {
-    let data = captured(cx, args);
-    let already = rec_get(cx, data, element::ALREADY_CALLED)?
-        .as_object()
-        .expect("the [[AlreadyCalled]] record");
-    if rec_get(cx, already, 0)?.as_bool() == Some(true) {
+    if already_called(cx, args)? {
         return Ok(None);
     }
     // Let obj be OrdinaryObjectCreate(%Object.prototype%); CreateDataPropertyOrThrow(obj,
     // "status", "fulfilled" | "rejected"); CreateDataPropertyOrThrow(obj, "value" | "reason",
     // x).
-    settled_object(cx, fulfilled, args.get(0)).map(Some)
+    let obj = cx.settled_result(fulfilled, args.get(0))?;
+    Ok(Some(obj.value()))
 }
 
 /// PerformPromiseAllKeyed step 6.b.vi, variant all-settled: the fulfilledSteps closure.
@@ -991,12 +966,10 @@ fn reject<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    // 1-2. Let C be the this value; let promiseCapability be ? NewPromiseCapability(C).
-    let cap = cx.new_promise_capability(this)?;
-    // 3. Perform ? Call(promiseCapability.[[Reject]], undefined, « r »).
-    cx.call(cap.reject, Local::undefined(), &[args.get(0)])?;
-    // 4. Return promiseCapability.[[Promise]].
-    Ok(cap.promise.value())
+    // 1. Let C be the this value. 2-4. NewPromiseCapability(C), a call of its reject function
+    // with r, its promise (`Cx::promise_reject`: for %Promise% a new promise rejected in
+    // place, PROMISE-RESOLVE-FAST).
+    cx.promise_reject(this, args.get(0))
 }
 
 /// Promise.resolve ( x ) (§27.2.4.7).
@@ -1049,14 +1022,8 @@ fn with_resolvers<'s>(
     _args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    // 1-2. Let C be the this value; let promiseCapability be ? NewPromiseCapability(C).
-    let cap = cx.new_promise_capability(this)?;
-    // 3-6. An ordinary object with promise, resolve and reject.
-    let obj = cx.new_object();
-    cx.create_data_property_or_throw(obj, "promise", cap.promise)?;
-    cx.create_data_property_or_throw(obj, "resolve", cap.resolve)?;
-    cx.create_data_property_or_throw(obj, "reject", cap.reject)?;
-    Ok(obj.value())
+    // 1. Let C be the this value.
+    Ok(cx.promise_with_resolvers(this)?.value())
 }
 
 /// get Promise [ %Symbol.species% ] (§27.2.4.9): the this value.
@@ -1082,9 +1049,7 @@ fn then<'s>(
     let p = match this.as_object() {
         Some(p) if cx.is_promise(p) => p,
         _ => {
-            return Err(cx.throw_type_error(
-                "Method Promise.prototype.then called on incompatible receiver",
-            ));
+            return Err(cx.throw_incompatible_receiver("Promise", this));
         }
     };
     // PROMISE-SPECIES-FAST: SpeciesConstructor(promise, %Promise%) gives this realm's
@@ -1097,11 +1062,9 @@ fn then<'s>(
             .value());
     }
     // 3. Let C be ? SpeciesConstructor(promise, %Promise%).
-    let c = species_constructor(cx, p, IntrinsicId::Promise)?;
     // 4. Let resultCapability be ? NewPromiseCapability(C).
-    let cap = cx.new_promise_capability(c)?;
     // 5. Return PerformPromiseThen(promise, onFulfilled, onRejected, resultCapability).
-    Ok(cx.perform_promise_then(p, args.get(0), args.get(1), Some(cap)))
+    cx.promise_then_steps(p, args.get(0), args.get(1))
 }
 
 /// Promise.prototype.catch ( onRejected ) (§27.2.5.1).
@@ -1112,7 +1075,7 @@ fn catch<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1-2. Return ? Invoke(promise, "then", « undefined, onRejected »).
-    invoke(cx, this, "then", &[Local::undefined(), args.get(0)])
+    cx.promise_invoke_then(this, [Local::undefined(), args.get(0)])
 }
 
 /// The captures of thenFinally and catchFinally: onFinally and C.
@@ -1131,24 +1094,28 @@ fn finally<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. Let promise be the this value; if it is not an Object, throw a TypeError.
     let p = this_object(cx, this, "Promise.prototype.finally")?;
+    // PROMISE-FINALLY-FAST: steps 3-7 with no closure, if `then` and the species path of the
+    // promise are the built-in ones and onFinally is callable. Else the steps below.
+    if let Some(d) = cx.promise_finally_fast(p, args.get(0)) {
+        return Ok(d.value());
+    }
     // 3. Let C be ? SpeciesConstructor(promise, %Promise%).
-    let c = species_constructor(cx, p, IntrinsicId::Promise)?;
+    let c = cx.promise_species_constructor(p)?;
     let on_finally = args.get(0);
     // 5. If IsCallable(onFinally) is false, then thenFinally and catchFinally are onFinally.
     let (then_finally, catch_finally): (Local<'s>, Local<'s>) = if !on_finally.is_callable() {
         (on_finally, on_finally)
     } else {
         // 6. Else, the two closures over onFinally and C.
-        let data = record(cx, finally_slot::COUNT);
-        rec_set(cx, data, finally_slot::ON_FINALLY, on_finally)?;
-        rec_set(cx, data, finally_slot::C, c)?;
+        let fields: [Local<'s>; finally_slot::COUNT] = [on_finally, c];
+        let data = cx.new_promise_record(fields);
         (
             cx.new_builtin_closure(then_finally, "", 1, data).into(),
             cx.new_builtin_closure(catch_finally, "", 1, data).into(),
         )
     };
     // 7. Return ? Invoke(promise, "then", « thenFinally, catchFinally »).
-    invoke(cx, p.value(), "then", &[then_finally, catch_finally])
+    cx.promise_invoke_then(p.value(), [then_finally, catch_finally])
 }
 
 /// Steps a-c of thenFinallyClosure and catchFinallyClosure: Call(onFinally) and
@@ -1176,7 +1143,7 @@ fn then_finally<'s>(
     // iii-iv. returnValue: a closure that returns value.
     let value_thunk = cx.new_builtin_closure(return_value, "", 0, args.get(0));
     // v. Return ? Invoke(p, "then", « valueThunk »).
-    invoke(cx, p, "then", &[value_thunk.into()])
+    cx.promise_invoke_then(p, [value_thunk.into()])
 }
 
 /// catchFinallyClosure (§27.2.5.3 step 6.c).
@@ -1190,7 +1157,7 @@ fn catch_finally<'s>(
     // iii-iv. throwReason: a closure that throws reason.
     let thrower = cx.new_builtin_closure(throw_reason, "", 0, args.get(0));
     // v. Return ? Invoke(p, "then", « thrower »).
-    invoke(cx, p, "then", &[thrower.into()])
+    cx.promise_invoke_then(p, [thrower.into()])
 }
 
 /// returnValue (§27.2.5.3 step 6.a.iii): the captured value.

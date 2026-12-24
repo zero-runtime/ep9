@@ -20,7 +20,7 @@
 //!
 //! [`IsolateConfig::compiler`]: crate::IsolateConfig::compiler
 
-use ep9_bytecode::{EvalContext, FunctionCtorKind, VerifiedUnit};
+use ep9_bytecode::{EvalContext, FragmentUnit, FunctionCtorKind, FunctionRequest, VerifiedUnit};
 
 /// Why a compiler hook gave no unit. The VM turns it into the thrown error.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,4 +53,48 @@ pub struct CompilerHooks {
     pub compile_function: fn(kind: FunctionCtorKind, params: &str, body: &str) -> CompileResult,
     /// A sloppy-mode Script from source text (an embedder or `$262.evalScript` entry).
     pub compile_script: fn(source: &str) -> CompileResult,
+}
+
+/// A unit from a lazy compiler hook ([`LazyEvalHooks`], A1 EVAL-LAZY).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LazyUnit {
+    /// The unit. With `lazy`, its functions other than 0 can be stubs that the VM never runs:
+    /// at the first call of a closure of one, the VM compiles that function alone
+    /// ([`LazyEvalHooks::compile_one`]) or the same input with the eager hook
+    /// ([`CompilerHooks`]), and runs the function of that unit.
+    pub unit: VerifiedUnit,
+    /// The unit has stubs.
+    pub lazy: bool,
+}
+
+/// The result of a lazy compiler hook.
+pub type LazyCompileResult = Result<LazyUnit, CompileFailure>;
+
+/// The lazy compiler hooks of an isolate (A1 EVAL-LAZY):
+/// [`Isolate::set_lazy_eval_hooks`](crate::Isolate::set_lazy_eval_hooks). Each takes the
+/// inputs of its [`CompilerHooks`] twin and gives the same early errors. The VM has no default
+/// for them: a host that wants the engine default sets the hooks of
+/// `ep9_frontend::LazyEval::DEFAULT`, as `ep9`, `ep9_rt` and the test262 runner do.
+#[derive(Clone, Copy, Debug)]
+pub struct LazyEvalHooks {
+    /// Eval code: the twin of [`CompilerHooks::compile_eval`].
+    pub compile_eval: fn(source: &str, ctx: &EvalContext) -> LazyCompileResult,
+    /// The `Function` constructor family: the twin of [`CompilerHooks::compile_function`].
+    /// `None`: `Function()` takes the eager hook.
+    pub compile_function:
+        Option<fn(kind: FunctionCtorKind, params: &str, body: &str) -> LazyCompileResult>,
+    /// Compiles one stub of a lazy eval unit, or of a unit that this hook made, at its first call
+    /// (the rules Q1-Q4 of `ep9_bytecode`, `function_request.rs`). `None` as the answer: the VM
+    /// compiles the whole text with the eager hook. `None` here: it always does. Never asked for
+    /// a unit of `compile_function`.
+    pub compile_one: Option<fn(request: &FunctionRequest<'_>) -> Option<FragmentUnit>>,
+    /// Drops what the host keeps of the last lazy compile for the first call (for
+    /// `ep9_frontend`: `release_kept`). Runs on the isolate's thread after the marking of each
+    /// collection, minor and major, and when these hooks end (other hooks, or the isolate
+    /// ends). It must not wait, panic or use the isolate. `None`: the host keeps nothing.
+    pub release: Option<fn()>,
+    /// Gets the lowest address of the stack of the isolate's thread when the hooks are set, on
+    /// that thread. The compiler can then compile there what needs little stack, with no switch
+    /// to a thread of its own (for `ep9_frontend`: `run_small_jobs_here`). `None`: it is not told.
+    pub thread_stack: Option<fn(low: usize)>,
 }

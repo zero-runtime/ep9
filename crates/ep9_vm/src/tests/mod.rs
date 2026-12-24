@@ -54,6 +54,7 @@ mod interp;
 mod isolate_api;
 mod iter;
 mod jobs;
+mod joins;
 mod keyed;
 mod layout3;
 mod layout4;
@@ -66,6 +67,7 @@ mod native;
 mod objects;
 mod ordered_table;
 mod profile;
+mod promise_cells;
 mod proxy;
 mod realm;
 mod regexp;
@@ -103,6 +105,15 @@ mod json_quote;
 mod star_dst; // STAR-DST probe (ABI 7, T3): the fused Star opcodes run as their pairs
 // TO-BOOL' (SET-16 car 2): the ToBoolean truth table; after the list, so no cited line moves.
 mod to_bool;
+// A1 EVAL-LAZY: lazy eval units (`lazy_eval.rs`); after the list, so no cited line
+// above moves.
+mod eval_lazy;
+// Its stage 2, the functions that compile alone.
+mod eval_fragments;
+// The direct paths of spread calls, constructs, rest arrays and closures.
+mod spread;
+// What `join` reads to leave out a long run of holes.
+mod join_holes;
 
 #[path = "../../../ep9_bytecode/tests/common/mod.rs"]
 pub(crate) mod common;
@@ -386,6 +397,9 @@ mod json_members;
 // JSON-PARSE-FAST (`abi/json_parse.rs`): at the file end, so no cited line above moves.
 mod json_parse;
 
+// JSON-PARSE-FAST and JSON-PLAIN: `abi/json_object.rs` and the kept text buffer.
+mod json_object;
+
 // RX-GLUE-FAST: the RegExp glue (regexp.rs, abi/regexp.rs part 2). At the file end.
 mod regexp_glue;
 
@@ -394,3 +408,53 @@ mod tier;
 
 // T1 stage S4b PR 4a: the step entry and RuntimeTable entries 14-19 (t1_step.rs). At the file end.
 mod t1_step;
+
+// JSON-KEY-FAST (`shape_cache/json.rs`, `abi/json.rs`): at the file end.
+mod json_shapes;
+
+// E8 PRIVATE-NAME-IC: the private cases of the stub cache (ic/private.rs). At the file end.
+mod private_ic;
+
+// The results that the VM keeps for the next pattern operation (regexp/results.rs).
+mod regexp_results;
+// RX1 step 5 PR 2: RX1 as the RegExp backend (regexp_rx1.rs, `rx1` on, `rx0` off). At the file end.
+#[cfg(all(feature = "rx1", not(feature = "rx0")))]
+mod regexp_rx1;
+
+// T1 entries 20 construct and 21 unwind_frame (t1_entries.rs). At the file end.
+mod t1_entries;
+
+// The T1 CALL car: the code form, the stub bytes 0xFD and 0xFB, entry 22 (t1_call.rs). At the
+// file end.
+mod t1_call;
+
+// T1 S6 head 2: the lean steps behind entries 14, 18 and 19 (t1_lean.rs). At the file end.
+mod t1_lean;
+
+// T1 S6 head 3: entry 23 `call_frame`, the direct call (t1_frame.rs). At the file end.
+mod t1_frame;
+
+// QUIET-GC: the GC between two jobs of a checkpoint (`abi/jobs.rs`). At the file end.
+mod jobs_quiet;
+// The layout facts of the T1 shared routines, on live cells (layout_shared.rs). At the file end.
+mod layout_shared;
+// The fast bodies of the hot T0 handlers against the generic operations. At the file end.
+mod handlers;
+
+// NAME-LOOKUP-CACHE (`lookup_cache.rs`): at the file end, so no cited line above moves.
+mod lookup_cache;
+// RX2: machine code for the programs of RX1 (regexp_rx1.rs `exec_native`). At the file end.
+#[cfg(all(feature = "rx1", feature = "rx2", not(feature = "rx0")))]
+mod regexp_rx2;
+// The budget GC at an interrupt poll (`interp/stack_clear.rs`). At the file end.
+mod gc_at_poll;
+// The `Star` that the dispatch before it runs on x86-64 (star_ahead.rs). At the file end.
+mod star_ahead;
+// The layout facts of the stub cache for T1 text, on a live isolate (layout_stub.rs).
+mod layout_stub;
+
+// JSON-SIMD-READ (`string/json_scan.rs`): at the file end.
+mod json_scan;
+
+// The `Return` that the dispatch before it runs (return_ahead.rs). At the file end.
+mod return_ahead;

@@ -1,0 +1,475 @@
+//! What the bytecode says about the state at the start of each instruction, so that a template
+//! leaves out a load or a test that an instruction before it did.
+//!
+//! ```text
+//!  a fact                         comes from                          ends at
+//!  the accumulator = register r   `Star r`, `Ldar r`, a `Star` form   a write of r or of the accumulator
+//!  the accumulator is an int32    `LdaSmi`, `LdaZero`                 a write of the accumulator
+//!  the receiver is a cell         a named access of the receiver      never (no write of it in the function)
+//!  a context chain is there       a context load or store through it  a write of its register, `PushContext`,
+//!                                                                     `PopContext`
+//! ```
+//!
+//! **On every way.** A fact holds on the hit path and after each miss, each step call and each jump:
+//! [`Block::new`] walks the bytecode until nothing changes, and where 2 ways meet it keeps what both
+//! have. So the text needs no second entry of an instruction.
+//!
+//! - The context chain: a context access that comes to its end has found each context and the slot
+//!   (T0 throws for a bad one). The kind, the slot count and the outer context of a CONTEXT cell
+//!   never change, and only `PushContext` and `PopContext` write the current context of a frame.
+//! - The receiver: the first named access of it goes to T0 for a receiver that is no cell
+//!   ([`Emitter::prove_receiver`]), and T0 runs the rest of that frame. This is a guard that no frame
+//!   takes: the facts are for sloppy code and class constructors only, which get an object
+//!   ([`object_receiver`]). Other strict code can get a number or a boolean. No T0 frame comes back
+//!   into T1, so such a call would run in T0 (a loop: 3 to 4 times the time). There each access keeps
+//!   its test, and a number takes the miss of the access.
+//!
+//! **At the start of a frame.** The walk starts with no fact at offset 0, and T1 text is entered there
+//! only (a generator too: its text goes to the resume point by a switch). An entry at a loop head from
+//! a T0 frame has to test the receiver first: T0 proves nothing about it.
+//!
+//! **The jump after a compare** ([`Emitter::moved_jump`]). A `JumpIfTrue` or `JumpIfFalse` that only
+//! the miss of its compare reaches has its plain template in a cold block, and the compare falls
+//! through to the instruction after it. The compare then writes the accumulator only when an
+//! instruction on the 2 ways can read it ([`Emitter::acc_dead`]); else it keeps its Value.
+
+use ep9_bytecode::{
+    AccUse, Constant, Handler, Instruction, Instructions, OPCODE_COUNT, OPCODES, Opcode,
+    OpcodeFlags, OperandKind, decode_at,
+};
+use ep9_masm::Label;
+
+use super::{Cold, Emitter};
+use crate::ops::R;
+use crate::request::{CompileRequest, Refusal, flags};
+
+/// The register operand of the receiver.
+const RECEIVER: i32 = -1;
+
+/// [`Chain::from`] of the current context (no register operand has this number).
+const CURRENT: i32 = i32::MIN;
+
+/// The most rounds over the bytecode; a function that needs more gets no facts.
+const ROUNDS: usize = 8;
+
+/// The most instructions that [`Emitter::acc_dead`] reads on 1 way.
+const LOOK: usize = 4;
+
+/// The opcodes that write a register: the walk asks this for each instruction.
+static WRITES: [bool; OPCODE_COUNT] = {
+    let mut t = [false; OPCODE_COUNT];
+    let mut op = 0;
+    while op < OPCODE_COUNT {
+        let mut k = 0;
+        while k < OPCODES[op].operands.len() {
+            t[op] |= matches!(
+                OPCODES[op].operands[k].kind,
+                OperandKind::RegOut
+                    | OperandKind::RegInOut
+                    | OperandKind::RegOutPair
+                    | OperandKind::RegOutTriple
+                    | OperandKind::RegOutList
+            );
+            k += 1;
+        }
+        op += 1;
+    }
+    t
+};
+
+/// A context `depth` hops out from the register `from`, with at least `slots` slots (0: no chain).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Chain {
+    from: i32,
+    depth: i32,
+    slots: i32,
+}
+
+/// What holds at the start of an instruction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Facts {
+    /// The register operand whose value the accumulator has.
+    pub(super) acc: Option<i32>,
+    /// The accumulator is an int32.
+    pub(super) int32: bool,
+    /// The receiver is a cell.
+    pub(super) receiver: bool,
+    chains: [Chain; 3],
+}
+
+impl Facts {
+    /// What holds when `self` or `other` holds.
+    fn meet(self, other: Facts) -> Facts {
+        Facts {
+            acc: self.acc.filter(|_| self.acc == other.acc),
+            int32: self.int32 && other.int32,
+            receiver: self.receiver && other.receiver,
+            chains: self.chains.map(|c| Chain {
+                slots: c.slots.min(other.slots(c.from, c.depth)),
+                ..c
+            }),
+        }
+    }
+
+    /// The slots that the context `depth` hops out from `from` has for sure.
+    fn slots(&self, from: i32, depth: i32) -> i32 {
+        let mut known = self.chains.iter();
+        known
+            .find(|c| c.slots > 0 && c.from == from && c.depth == depth)
+            .map_or(0, |c| c.slots)
+    }
+
+    /// The context `depth` hops out from `from` has `slots` slots.
+    fn chain(&mut self, from: i32, depth: i32, slots: i32) {
+        if self.slots(from, depth) >= slots {
+            return;
+        }
+        let same = |c: &Chain| c.slots > 0 && c.from == from && c.depth == depth;
+        let at = self.chains.iter().position(same);
+        let at = at.or_else(|| self.chains.iter().position(|c| c.slots == 0));
+        // With no free place the oldest chain goes.
+        let at = at.unwrap_or_else(|| {
+            self.chains.rotate_left(1);
+            self.chains.len() - 1
+        });
+        self.chains[at] = Chain { from, depth, slots };
+    }
+
+    /// Ends the chains that start at `from`.
+    fn drop_chains(&mut self, from: impl Fn(i32) -> bool) {
+        for c in &mut self.chains {
+            if c.slots > 0 && from(c.from) {
+                *c = Chain::default();
+            }
+        }
+    }
+
+    /// What holds after `insn`; `proves`: it proves that the receiver is a cell.
+    fn after(mut self, insn: &Instruction<'_>, proves: bool) -> Facts {
+        use Opcode as O;
+        if insn.opcode.info().acc.writes() {
+            (self.acc, self.int32) = (None, false);
+        }
+        let register = WRITES[insn.opcode as usize];
+        if register {
+            self.acc = self.acc.filter(|&r| !writes(insn, r));
+            self.drop_chains(|r| r != CURRENT && writes(insn, r));
+        }
+        self.receiver |= proves;
+        if let Some((from, i, depth, _)) = Emitter::context_operands(insn) {
+            // The operands of the bytecode have 32 bits at most.
+            if let (Ok(depth), Ok(slots)) = (depth.try_into(), i.saturating_add(1).try_into()) {
+                self.chain(from.map_or(CURRENT, |r| r as i32), depth, slots);
+            }
+            // The `Star` form can write the register of its context.
+            if register {
+                self.drop_chains(|r| r != CURRENT && writes(insn, r));
+            }
+        }
+        match insn.opcode {
+            O::Star | O::Ldar => self.acc = Some(insn.operand(0) as i32),
+            O::LdaCurrentContextSlotStar => self.acc = Some(insn.operand(1) as i32),
+            O::GetNamedPropertyStar | O::LdaContextSlotStar => {
+                self.acc = Some(insn.operand(3) as i32);
+            }
+            O::LdaSmi | O::LdaZero => self.int32 = true,
+            O::PushContext | O::PopContext => self.drop_chains(|r| r == CURRENT),
+            _ => {}
+        }
+        self
+    }
+}
+
+/// True if `insn` writes the register operand `r`.
+fn writes(insn: &Instruction<'_>, r: i32) -> bool {
+    let r = i64::from(r);
+    (0..insn.operand_count()).any(|k| {
+        let n = match insn.operand_kind(k) {
+            OperandKind::RegOut | OperandKind::RegInOut => 1,
+            OperandKind::RegOutPair => 2,
+            OperandKind::RegOutTriple => 3,
+            OperandKind::RegOutList => insn.operand(k + 1),
+            _ => 0,
+        };
+        let first = insn.operand(k);
+        n > 0 && (first..first.saturating_add(n)).contains(&r)
+    })
+}
+
+/// True for a named access of the receiver.
+fn receiver_access(insn: &Instruction<'_>) -> bool {
+    use Opcode as O;
+    matches!(
+        insn.opcode,
+        O::GetNamedProperty
+            | O::GetNamedPropertyStar
+            | O::SetNamedProperty
+            | O::DefineNamedOwnProperty
+    ) && insn.operand(0) == i64::from(RECEIVER)
+}
+
+/// True if the call gives the function an object as its receiver, and no instruction writes it: sloppy
+/// code (OrdinaryCallBindThis) and a class constructor (a derived one writes it).
+fn object_receiver(req: &CompileRequest<'_>, insns: &[Instruction<'_>]) -> bool {
+    let strict = req.flags & flags::STRICT != 0 && req.flags & flags::CLASS_CONSTRUCTOR == 0;
+    let write = |i: &Instruction<'_>| WRITES[i.opcode as usize] && writes(i, RECEIVER);
+    !strict && !insns.iter().any(write)
+}
+
+/// An offset where a jump, a switch or a handler goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Join {
+    at: u32,
+    /// A back edge goes there.
+    head: bool,
+}
+
+/// The facts of a function.
+#[derive(Debug, Default)]
+pub(super) struct Block {
+    /// In bytecode order: the start of each instruction, and what holds there.
+    facts: Vec<(u32, Facts)>,
+    /// In bytecode order, each offset 1 time.
+    joins: Vec<Join>,
+    /// The place in `facts` of the last question.
+    at: usize,
+    /// A named access of the receiver proves that it is a cell: [`object_receiver`], and a later access
+    /// needs it.
+    prove: bool,
+}
+
+impl Block {
+    pub(super) fn new(req: &CompileRequest<'_>) -> Block {
+        let mut insns = Vec::with_capacity(req.bytecode.len() / 3);
+        insns.extend(Instructions::new(req.bytecode).map_while(Result::ok));
+        let handler = |h: &Handler| Join {
+            at: h.target,
+            head: false,
+        };
+        let mut joins: Vec<Join> = req.handlers.iter().map(handler).collect();
+        for insn in &insns {
+            targets(req, insn, |at| {
+                let head = at <= insn.offset;
+                joins.push(Join { at, head });
+            });
+        }
+        joins.sort_unstable();
+        joins.dedup_by(|b, a| {
+            let same = a.at == b.at;
+            a.head |= same && b.head;
+            same
+        });
+        let mut b = Block {
+            joins,
+            prove: object_receiver(req, &insns),
+            ..Block::default()
+        };
+        if !b.rounds(req, &insns) {
+            b.facts.clear();
+        }
+        // The other facts do not depend on the proof, so no second walk without it.
+        b.prove = b.receiver_again(&insns);
+        b
+    }
+
+    /// True if `insn` proves that the receiver is a cell.
+    fn proves(&self, insn: &Instruction<'_>) -> bool {
+        self.prove && receiver_access(insn)
+    }
+
+    /// The place in `joins` of the offset `at`.
+    fn join(&self, at: u32) -> Option<usize> {
+        self.joins.binary_search_by_key(&at, |j| j.at).ok()
+    }
+
+    /// True if a named access finds a receiver that an access before it proved.
+    fn receiver_again(&self, insns: &[Instruction<'_>]) -> bool {
+        let mut all = insns.iter().zip(&self.facts);
+        all.any(|(i, (_, f))| f.receiver && receiver_access(i))
+    }
+
+    /// The walk over the bytecode until the facts at each loop head hold at its back edges too.
+    /// False when they still change after the last round.
+    fn rounds(&mut self, req: &CompileRequest<'_>, insns: &[Instruction<'_>]) -> bool {
+        // What the ways to each join bring; `back`: the back edges of the rounds before.
+        let mut back: Vec<Option<Facts>> = vec![None; self.joins.len()];
+        let join = |to: &mut Option<Facts>, f: Facts| *to = Some(to.map_or(f, |g| g.meet(f)));
+        self.facts.reserve(insns.len());
+        for h in req.handlers {
+            if let Some(j) = self.join(h.target) {
+                back[j] = Some(Facts::default());
+            }
+        }
+        for _ in 0..ROUNDS {
+            let mut into = back.clone();
+            self.facts.clear();
+            let (mut state, mut changed, mut j) = (Some(Facts::default()), false, 0);
+            for insn in insns {
+                let at = insn.offset;
+                while self.joins.get(j).is_some_and(|to| to.at < at) {
+                    j += 1;
+                }
+                let here = self.joins.get(j).filter(|to| to.at == at);
+                // No way in: the facts of a function start.
+                let mut f = match (state, here.and_then(|_| into[j])) {
+                    (Some(a), Some(b)) => a.meet(b),
+                    (a, b) => a.or(b).unwrap_or_default(),
+                };
+                // `JumpLoop` leaves no value in the accumulator: known before the back edge comes.
+                if here.is_some_and(|to| to.head) {
+                    (f.acc, f.int32) = (None, false);
+                }
+                self.facts.push((at, f));
+                let out = f.after(insn, self.proves(insn));
+                targets(req, insn, |to| {
+                    let Some(k) = self.join(to) else {
+                        return;
+                    };
+                    if to > at {
+                        join(&mut into[k], out);
+                        return;
+                    }
+                    let head = self.facts.binary_search_by_key(&to, |&(o, _)| o);
+                    let head = head.map_or_else(|_| Facts::default(), |i| self.facts[i].1);
+                    if head.meet(out) != head {
+                        join(&mut back[k], out);
+                        changed = true;
+                    }
+                });
+                let ends = insn.opcode.info().flags.contains(OpcodeFlags::TERMINATOR);
+                state = (!ends).then_some(out);
+            }
+            if !changed {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// What holds at the start of the instruction at `off`. The questions come in bytecode order.
+    fn at(&mut self, off: u32) -> Facts {
+        while self.facts.get(self.at).is_some_and(|&(o, _)| o < off) {
+            self.at += 1;
+        }
+        let f = self.facts.get(self.at).filter(|&&(o, _)| o == off);
+        let mut f = f.map_or_else(Facts::default, |&(_, f)| f);
+        f.receiver &= self.prove;
+        f
+    }
+}
+
+/// Calls `to` with each offset where `insn` can go, but for the next instruction.
+fn targets(req: &CompileRequest<'_>, insn: &Instruction<'_>, mut to: impl FnMut(u32)) {
+    let table = match insn.opcode {
+        Opcode::SwitchOnSmi => insn.operand(0),
+        Opcode::SwitchOnGeneratorState => insn.operand(1),
+        _ => return insn.jump_target().into_iter().for_each(to),
+    };
+    let table = usize::try_from(table)
+        .ok()
+        .and_then(|k| req.constants.get(k));
+    if let Some(Constant::JumpTable(t)) = table {
+        // The distance 0 is a hole of the table.
+        let all = t.iter().filter(|&&d| d != 0);
+        all.filter_map(|&d| insn.offset.checked_add(d))
+            .for_each(&mut to);
+    }
+}
+
+impl Emitter<'_, '_> {
+    /// At the start of `insn`: what the op set and the templates know there.
+    pub(super) fn know(&mut self, insn: &Instruction<'_>) -> Result<(), Refusal> {
+        let f = self.block.at(insn.offset);
+        self.facts = f;
+        let receiver = self.slot(i64::from(RECEIVER));
+        let acc = f.acc.map(|r| self.slot(i64::from(r)));
+        self.known.set(acc, f.receiver.then_some(receiver));
+        if !f.receiver && self.block.proves(insn) {
+            self.prove_receiver(insn, receiver)?;
+        }
+        Ok(())
+    }
+
+    /// The first named access of the receiver on some way: T0 = the receiver, a cell. For another
+    /// receiver the frame goes on in T0 from here.
+    fn prove_receiver(&mut self, insn: &Instruction<'_>, slot: i64) -> Result<(), Refusal> {
+        let label = self.new_label();
+        self.cold.push(Cold::Leave {
+            label,
+            off: insn.offset,
+        });
+        self.ops.ld_slot(R::T0, slot)?;
+        self.ops
+            .is_cell(R::T0, self.req.layout.values.not_cell_mask, label)?;
+        self.known.cell(slot);
+        Ok(())
+    }
+
+    /// The slots that the context `depth` hops out from the register `from` (`None`: the current
+    /// context) has for sure at this instruction.
+    pub(super) fn known_slots(&self, from: Option<i64>, depth: i64) -> i64 {
+        let depth = i32::try_from(depth).unwrap_or(-1);
+        let from = from.map_or(CURRENT, |r| r as i32);
+        i64::from(self.facts.slots(from, depth))
+    }
+
+    /// True if no instruction reads the accumulator that the way to `off` brings.
+    pub(super) fn acc_dead(&self, mut off: u32) -> bool {
+        for _ in 0..LOOK {
+            let Ok(insn) = decode_at(self.req.bytecode, off) else {
+                return false;
+            };
+            let info = insn.opcode.info();
+            match info.acc {
+                AccUse::Write => return true,
+                AccUse::Read | AccUse::ReadWrite => return false,
+                AccUse::None => {}
+            }
+            off = match insn.opcode {
+                Opcode::Jump => match insn.jump_target() {
+                    Some(to) => to,
+                    None => return false,
+                },
+                Opcode::Mov | Opcode::PopContext => insn.next_offset(),
+                _ => return false,
+            };
+        }
+        false
+    }
+
+    /// True if a jump, a switch or a handler goes to the instruction at `off`.
+    pub(super) fn is_join(&self, off: u32) -> bool {
+        self.block.join(off).is_some()
+    }
+
+    /// Takes the jump at `off`, right after the compare that jumps for it, out of the body, when
+    /// only the miss of the compare goes there. True if it did: then the body goes on at the
+    /// instruction after the jump.
+    pub(super) fn move_jump(&mut self, off: u32) -> bool {
+        if !self.is_join(off) {
+            self.moved = Some(off);
+        }
+        self.moved == Some(off)
+    }
+
+    /// The cold block of a jump that [`Emitter::move_jump`] took, at its place in the bytecode.
+    pub(super) fn moved_jump(&mut self, insn: &Instruction<'_>) -> Result<bool, Refusal> {
+        if self.moved != Some(insn.offset) {
+            return Ok(false);
+        }
+        let label = self.label(insn.offset)?;
+        self.cold.push(Cold::Jump {
+            label,
+            off: insn.offset,
+        });
+        Ok(true)
+    }
+
+    /// The block of [`Cold::Jump`]: the plain template, then the jump to the next instruction.
+    pub(super) fn jump_block(&mut self, off: u32) -> Result<(), Refusal> {
+        let insn = decode_at(self.req.bytecode, off).map_err(|_| Refusal::Bytecode(off))?;
+        self.inline(&insn, crate::classes::Miss::None)?;
+        let next: Label = self.label(insn.next_offset())?;
+        Ok(self.ops.jmp(next)?)
+    }
+}

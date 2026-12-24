@@ -1,5 +1,7 @@
 //! Strings in a unit: Latin-1 or UTF-16, one canonical form per value.
 
+use crate::latin1::Latin1;
+
 /// A JS string value stored in a unit (property names, string literals, RegExp patterns).
 ///
 /// Canonical form: a string whose code units are all `<= 0xFF` is always [`UnitString::Latin1`].
@@ -8,7 +10,7 @@
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UnitString {
     /// One byte per code unit (U+0000..=U+00FF).
-    Latin1(Box<[u8]>),
+    Latin1(Latin1),
     /// UTF-16 code units; at least one is above 0xFF.
     Utf16(Box<[u16]>),
 }
@@ -17,8 +19,8 @@ impl UnitString {
     /// The string for UTF-8 text.
     pub fn new(s: &str) -> UnitString {
         if s.is_ascii() {
-            // One code unit per byte: the bytes are the Latin-1 form (one exact allocation).
-            UnitString::Latin1(Box::from(s.as_bytes()))
+            // One code unit per byte: the bytes are the Latin-1 form.
+            UnitString::Latin1(s.as_bytes().into())
         } else if s.chars().all(|c| u32::from(c) <= 0xFF) {
             UnitString::Latin1(s.chars().map(|c| c as u8).collect())
         } else {

@@ -16,7 +16,7 @@
 //! | `hasOwnProperty` | 2 | ToPropertyKey before ToObject(this), then `[[GetOwnProperty]]` |
 //! | `defineProperty` | 3 | ToPropertyDescriptor runs user getters, so every step is a GC point; DefinePropertyOrThrow |
 //! | `getOwnPropertyDescriptor` | 4 | FromPropertyDescriptor: a new object, filled |
-//! | `getOwnPropertyNames` | 5 | a list of values in a `ScratchList`, returned with CreateArrayFromList |
+//! | `getOwnPropertyNames` | 5 | the new array of `[[OwnPropertyKeys]]`, or a list of values in a `ScratchList`, returned with CreateArrayFromList |
 //! | `propertyIsEnumerable`, `keys` | companions | as `hasOwnProperty`; as `getOwnPropertyNames` |
 //! | `defineProperties`, `create` | ObjectDefineProperties | every descriptor is read before the first define; the list of descriptors is a `ScratchList` of 5 values per entry (key, value, get, set, presence bits), never a `Vec` |
 //! | `freeze`, `seal`, `isFrozen`, `isSealed` | SetIntegrityLevel, TestIntegrityLevel | over `[[OwnPropertyKeys]]`, which never lists a private name (§6.2.12), so private elements stay as they are |
@@ -30,6 +30,7 @@
 //! Owner of the templates: P3-BLTA (see `TEMPLATES.md`). Ids are append-only: definition `i`
 //! of [`DEFS`] is `BuiltinId::new(BLOCK, i)`, pinned by `tests/golden/ids-object.txt`.
 
+use ep9_vm::abi::OwnKind;
 use ep9_vm::{
     Args, BuiltinDef, BuiltinModule, Cx, IntrinsicDef, IntrinsicId, JsArray, JsKey, JsObject,
     JsResult, Local, ObjectProps, PropDef, PropKey, PropertyDescriptor, ScratchList,
@@ -303,7 +304,7 @@ fn set_proto<'s>(
     // 4. Let status be ? O.[[SetPrototypeOf]](proto).
     // 5. If status is false, throw a TypeError exception.
     if !cx.set_prototype_of(o, proto)? {
-        return Err(cx.throw_type_error("Cyclic __proto__ value or a non-extensible object"));
+        return Err(refused_prototype(cx, o));
     }
     // 6. Return undefined.
     Ok(Local::undefined())
@@ -454,6 +455,44 @@ fn define_properties<'s>(
     object_define_properties(cx, o, args.get(1)).map(|o| o.value())
 }
 
+/// The TypeError of a prototype that is no Object and not null.
+pub(crate) fn bad_prototype<'s>(cx: &mut Cx<'s>, proto: Local<'s>) -> ep9_vm::Throw {
+    let shown = cx.shown(proto);
+    let msg = format!("Object prototype may only be an Object or null: {shown}");
+    cx.throw_type_error(&msg)
+}
+
+/// The TypeError of a `[[SetPrototypeOf]]` of `o` that gave false.
+fn refused_prototype<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> ep9_vm::Throw {
+    if cx.is_proxy(o) {
+        return cx.throw_type_error(
+            "'setPrototypeOf' on proxy: trap returned falsish for property 'undefined'",
+        );
+    }
+    let root = cx.intrinsic(IntrinsicId::ObjectPrototype);
+    if cx.same_value(o, root) {
+        return cx.throw_type_error(
+            "Immutable prototype object 'Object.prototype' cannot have their prototype set",
+        );
+    }
+    match cx.is_extensible(o) {
+        Err(throw) => throw,
+        Ok(true) => cx.throw_type_error("Cyclic __proto__ value"),
+        Ok(false) => {
+            let message = format!("{} is not extensible", cx.shown(o));
+            cx.throw_type_error(&message)
+        }
+    }
+}
+
+/// The TypeError of a `[[PreventExtensions]]` of `o` that gave false; `what`: "prevent extensions".
+fn refused_level<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, what: &str) -> ep9_vm::Throw {
+    if cx.is_proxy(o) {
+        return cx.throw_type_error("'preventExtensions' on proxy: trap returned falsish");
+    }
+    cx.throw_type_error(&format!("Cannot {what}"))
+}
+
 /// Object.create ( O, Properties ) (§20.1.2.2).
 fn create<'s>(
     cx: &mut Cx<'s>,
@@ -464,7 +503,7 @@ fn create<'s>(
     let proto = args.get(0);
     // 1. If O is not an Object and O is not null, throw a TypeError exception.
     if !proto.is_object() && !proto.is_null() {
-        return Err(cx.throw_type_error("Object prototype may only be an Object or null"));
+        return Err(bad_prototype(cx, proto));
     }
     // 2. Let obj be OrdinaryObjectCreate(O).
     let obj = cx.new_object_with_proto(proto);
@@ -634,9 +673,7 @@ fn get_own_property_names<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1. Return CreateArrayFromList(? GetOwnPropertyKeys(O, string)).
-    let names = cx.scratch_list();
-    get_own_property_keys(cx, args.get(0), KeyType::String, &names)?;
-    create_array_from_scratch(cx, &names).map(|a| a.value())
+    get_own_property_keys(cx, args.get(0), KeyType::String)
 }
 
 /// Object.getOwnPropertySymbols ( O ) (§20.1.2.11).
@@ -647,9 +684,7 @@ fn get_own_property_symbols<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1. Return CreateArrayFromList(? GetOwnPropertyKeys(O, symbol)).
-    let symbols = cx.scratch_list();
-    get_own_property_keys(cx, args.get(0), KeyType::Symbol, &symbols)?;
-    create_array_from_scratch(cx, &symbols).map(|a| a.value())
+    get_own_property_keys(cx, args.get(0), KeyType::Symbol)
 }
 
 /// The `type` argument of GetOwnPropertyKeys.
@@ -659,37 +694,45 @@ enum KeyType {
     Symbol,
 }
 
-/// GetOwnPropertyKeys ( O, type ) (§20.1.2.11.1): the keys of `type` go to `name_list`. A
-/// list of values is a `ScratchList` (precise roots), never a `Vec<Local>`. A private name is
-/// never among `[[OwnPropertyKeys]]` (§6.2.12), so it is never listed.
-fn get_own_property_keys<'s>(
-    cx: &mut Cx<'s>,
-    o: Local<'s>,
-    ty: KeyType,
-    name_list: &ScratchList<'s>,
-) -> JsResult<()> {
+/// CreateArrayFromList(GetOwnPropertyKeys ( O, type )) (§20.1.2.11.1, §7.3.17): a new array of the
+/// keys of `type`. A private name is never among `[[OwnPropertyKeys]]` (§6.2.12), so it is never
+/// listed.
+///
+/// `[[OwnPropertyKeys]]` gives an array of its own that no code has seen. Most objects have keys of
+/// one type only: then that array is the answer as it is, or the answer is empty. Only a mixed
+/// list is copied, through a `ScratchList` (precise roots), never a `Vec<Local>`.
+fn get_own_property_keys<'s>(cx: &mut Cx<'s>, o: Local<'s>, ty: KeyType) -> JsResult<Local<'s>> {
     // 1. Let obj be ? ToObject(O).
     let obj = cx.to_object(o)?;
     // 2. Let keys be ? obj.[[OwnPropertyKeys]]() (a new array).
     let (keys, len) = own_keys(cx, obj)?;
-    // 3. Let nameList be a new empty List.
-    // 4. For each element nextKey of keys, do
+    // a. If nextKey is a Symbol and type is symbol, or if nextKey is a String and type is string.
+    let wanted = |key: Local<'s>| match ty {
+        KeyType::String => key.is_string(),
+        KeyType::Symbol => key.is_symbol(),
+    };
+    // 4. For each element nextKey of keys, do: here only the count.
+    let mut count = 0;
     for i in 0..len {
         cx.poll_interrupt()?;
-        let next_key = cx.get_index(keys, i)?;
-        // a. If nextKey is a Symbol and type is symbol, or if nextKey is a String and type is
-        //    string, then
-        let wanted = match ty {
-            KeyType::String => next_key.is_string(),
-            KeyType::Symbol => next_key.is_symbol(),
-        };
-        if wanted {
-            // i. Append nextKey to nameList.
-            name_list.push(next_key);
+        count += u64::from(wanted(cx.get_index(keys, i)?));
+    }
+    if count == len {
+        return Ok(keys.value());
+    }
+    // 3. Let nameList be a new empty List.
+    let name_list = cx.scratch_list();
+    if count > 0 {
+        for i in 0..len {
+            let next_key = cx.get_index(keys, i)?;
+            if wanted(next_key) {
+                // i. Append nextKey to nameList.
+                name_list.push(next_key);
+            }
         }
     }
     // 5. Return nameList.
-    Ok(())
+    create_array_from_scratch(cx, &name_list).map(|a| a.value())
 }
 
 /// Object.getPrototypeOf ( O ) (§20.1.2.12).
@@ -719,7 +762,7 @@ fn set_prototype_of<'s>(
     }
     // 2. If proto is not an Object and proto is not null, throw a TypeError exception.
     if !proto.is_object() && !proto.is_null() {
-        return Err(cx.throw_type_error("Object prototype may only be an Object or null"));
+        return Err(bad_prototype(cx, proto));
     }
     // 3. If O is not an Object, return O.
     let Some(obj) = o.as_object() else {
@@ -728,7 +771,7 @@ fn set_prototype_of<'s>(
     // 4. Let status be ? O.[[SetPrototypeOf]](proto).
     // 5. If status is false, throw a TypeError exception.
     if !cx.set_prototype_of(obj, proto)? {
-        return Err(cx.throw_type_error("Cyclic __proto__ value or a non-extensible object"));
+        return Err(refused_prototype(cx, obj));
     }
     // 6. Return O.
     Ok(o)
@@ -767,10 +810,24 @@ fn integrity_static<'s>(cx: &mut Cx<'s>, o: Local<'s>, level: Level) -> JsResult
     let Some(obj) = o.as_object() else {
         return Ok(o);
     };
+    let what = if level == Level::Frozen {
+        "freeze"
+    } else {
+        "seal"
+    };
+    // A TypedArray with elements: after [[PreventExtensions]] the first step is the define of the
+    // element 0 as not configurable, which a TypedArray refuses. V8's text for that TypeError.
+    if cx.typed_array_element(obj).is_some() && cx.typed_array_length(obj)?.is_some_and(|n| n > 0) {
+        if !cx.prevent_extensions(obj)? {
+            return Err(refused_level(cx, obj, what));
+        }
+        let message = format!("Cannot {what} array buffer views with elements");
+        return Err(cx.throw_type_error(&message));
+    }
     // 2. Let status be ? SetIntegrityLevel(O, level).
     // 3. If status is false, throw a TypeError exception.
     if !set_integrity_level(cx, obj, level)? {
-        return Err(cx.throw_type_error("Cannot prevent extensions of the object"));
+        return Err(refused_level(cx, obj, what));
     }
     // 4. Return O.
     Ok(o)
@@ -911,7 +968,7 @@ fn prevent_extensions<'s>(
     // 2. Let status be ? O.[[PreventExtensions]]().
     // 3. If status is false, throw a TypeError exception.
     if !cx.prevent_extensions(obj)? {
-        return Err(cx.throw_type_error("Cannot prevent extensions of the object"));
+        return Err(refused_level(cx, obj, "prevent extensions"));
     }
     // 4. Return O.
     Ok(o)
@@ -970,6 +1027,15 @@ fn enumerable_own_properties_static<'s>(
 ) -> JsResult<Local<'s>> {
     // 1. Let obj be ? ToObject(O).
     let obj = cx.to_object(o)?;
+    // OWN-WALK: steps 2-3 for a plain object, in one pass over its shape.
+    let own = match kind {
+        Kind::Key => OwnKind::Keys,
+        Kind::Value => OwnKind::Values,
+        Kind::KeyValue => OwnKind::Entries,
+    };
+    if let Some(a) = cx.own_enumerable(obj, own)? {
+        return Ok(a.value());
+    }
     // 2. Let list be ? EnumerableOwnProperties(obj, kind).
     let list = cx.scratch_list();
     enumerable_own_properties(cx, obj, kind, &list)?;
@@ -1054,6 +1120,10 @@ fn assign<'s>(
         }
         // i. Let from be ! ToObject(nextSource).
         let from = cx.to_object(next_source)?;
+        // OWN-WALK: steps ii-iii for a plain object, over its shape.
+        if cx.assign_own(to, from)? {
+            continue;
+        }
         // ii. Let keys be ? from.[[OwnPropertyKeys]]().
         let (keys, len) = own_keys(cx, from)?;
         // iii. For each element nextKey of keys, do

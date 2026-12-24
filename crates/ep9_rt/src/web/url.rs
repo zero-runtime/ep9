@@ -34,7 +34,7 @@
 //!
 //! ```text
 //!  lib/url.js  new URL(input, base) ─► n.parse(input, base, out) ─► href | undefined
-//!              URL.canParse(input, base) ─► n.canParse(input, base) ─► bool
+//!              URL.canParse is a host function itself (n.canParseMethod makes it) ─► bool
 //!              url.x = v ─► n.update(href, action, v, out) ─► href | false
 //!                      (actions: 0 protocol, 1 host, 2 hostname, 3 port, 4 username,
 //!                       5 password, 6 pathname, 7 search, 8 hash, 9 href)
@@ -45,6 +45,8 @@
 //!              domainToASCII(d) ─► n.domainToASCII(d) ─► string ("" on failure)
 //!              domainToUnicode(d) ─► n.domainToUnicode(d) ─► string ("" on failure)
 //!              getURLOrigin(s) ─► n.getOrigin(s) ─► string | undefined
+//!              the getters ─► n.slice(href, from, to); a URLSearchParams ─► n.parseParams(s),
+//!                      n.serializeParams(list), its methods and more (url_params.rs)
 //!              x[util.inspect.custom](depth, opts) ─► n.inspect(obj, opts) (util.inspect)
 //!  out: the array of 9 numbers that lib/url.js keeps in its closure (node's urlComponents, a
 //!       Uint32Array there; a plain array was the fastest of 3 forms, lib/url.js):
@@ -59,11 +61,12 @@
 //!     Latin-1 with a byte >= 0x80, or UTF-16 ─► UTF-8 in a reused scratch buffer (a lone
 //!     surrogate becomes U+FFFD, as node's Utf8Value)
 //!  string out: the href equals the ASCII input ─► the input string itself (0 allocations, as
-//!     node); else a new string from the href (ASCII)
+//!     node; for most such inputs ep9_url gives only the offsets and makes no Url); else a new
+//!     string from the href (ASCII)
 //! ```
 //!
-//! Rust keeps no JS value and no URL between calls (H40 rule 4): the scratch buffers hold bytes
-//! only, and each call parses its href again (node's flow).
+//! Rust keeps no JS value between calls (H40 rule 4). It keeps bytes: the scratch buffers, and the
+//! last base with its parsed form ([`with_base`]). Each call parses its href again (node's flow).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -74,9 +77,10 @@
 
 use std::cell::RefCell;
 
-use ep9_url::Url;
+use ep9_url::{Parsed, SchemeType, Url, UrlComponents};
 use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, JsStr, JsString, Local, PropertyDescriptor};
 
+use super::url_params;
 use crate::keep;
 use crate::node::{object_of, path_resolve, process::platform, run_lib};
 
@@ -93,15 +97,26 @@ const COMPONENTS: usize = 9;
 /// its memory for the life of the thread).
 const SCRATCH_KEEP: usize = 64 * 1024;
 
+/// A base above this many bytes is not kept for the next parse.
+const BASE_KEEP: usize = 1024;
+
 /// The host functions of `lib/url.js`: name, `length`, function.
-const TABLE: [(&str, u32, HostFn); 10] = [
+const TABLE: [(&str, u32, HostFn); 18] = [
     ("parse", 3, host_parse),
-    ("canParse", 2, host_can_parse),
+    ("canParseMethod", 1, host_can_parse_method),
     ("update", 4, host_update),
     ("pathToFileURL", 4, host_path_to_file_url),
     ("domainToASCII", 1, host_domain_to_ascii),
     ("domainToUnicode", 1, host_domain_to_unicode),
     ("getOrigin", 1, host_get_origin),
+    ("parseParams", 3, url_params::host_parse_params),
+    ("serializeParams", 1, url_params::host_serialize_params),
+    ("listOf", 5, url_params::host_list_of),
+    ("copyList", 3, url_params::host_copy_list),
+    ("paramsMethods", 1, url_params::host_params_methods),
+    ("plainParams", 5, url_params::host_plain_params),
+    ("slice", 3, url_params::host_slice),
+    ("toUSVString", 1, url_params::host_to_usv_string),
     ("inspect", 2, crate::node::util_inspect),
     ("resolvePosix", 0, path_resolve::<false>),
     ("resolveWin32", 0, path_resolve::<true>),
@@ -125,18 +140,24 @@ pub(crate) const NODE_URL: &[&str] = &[
 
 /// The host object `n` of `lib/url.js`: [`TABLE`] and `n.platform` (node's `process.platform`,
 /// which node's `fileURLToPath` reads).
-fn host_object<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s, JsObject>> {
+pub(super) fn host_object<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+) -> JsResult<Local<'s, JsObject>> {
     let n = object_of(cx, &TABLE, k.into())?;
     let p = cx.new_string(platform())?;
     cx.create_data_property_or_throw(n, "platform", p)?;
     Ok(n)
 }
 
+/// The text of `lib/url.js`.
+pub(super) static SOURCE: &str = include_str!("lib/url.js");
+
 /// Runs `lib/url.js` with its host functions, keeps its record and defines the globals `URL`
 /// and `URLSearchParams` (node's data properties: writable, not enumerable, configurable).
 pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
     let n = host_object(cx, k)?;
-    let f = run_lib(cx, "node:internal/url", include_str!("lib/url.js"))?;
+    let f = run_lib(cx, "node:internal/url", SOURCE)?;
     let record = cx.call(f, Local::undefined(), &[n.into()])?;
     keep::mods_set(cx, k, RECORD, record)?;
     let Some(o) = record.as_object() else {
@@ -147,6 +168,9 @@ pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
         let g = cx.global();
         cx.define_property_or_throw(g, name, PropertyDescriptor::data(class, true, false, true))?;
     }
+    // R39 ticket A-1: the bench global of the boundary steps (cargo feature url-bench only).
+    #[cfg(feature = "url-bench")]
+    bench::install(cx, k)?;
     Ok(())
 }
 
@@ -176,7 +200,8 @@ pub(crate) fn is_uncloneable<'s>(
     Ok(false)
 }
 
-fn broken_record(cx: &mut Cx<'_>) -> ep9_vm::Throw {
+/// The `TypeError` of a broken `K.mods["ep9:url"]` (`web/fetch/mod.rs` uses it too).
+pub(super) fn broken_record(cx: &mut Cx<'_>) -> ep9_vm::Throw {
     cx.throw_type_error("ep9_rt: the keep table entry ep9:url is broken")
 }
 
@@ -219,8 +244,8 @@ thread_local! {
 
 /// The UTF-8 bytes of the code units `units`: the units themselves for ASCII Latin-1 (`true`:
 /// the bytes are the string, so an equal href can give the string back), else their UTF-8 form
-/// in `buf` (a lone surrogate becomes U+FFFD).
-fn utf8_of<'a>(units: JsStr<'a>, buf: &'a mut Vec<u8>) -> (&'a [u8], bool) {
+/// in `buf` (a lone surrogate becomes U+FFFD). `web/fetch/request.rs` uses it too.
+pub(crate) fn utf8_of<'a>(units: JsStr<'a>, buf: &'a mut Vec<u8>) -> (&'a [u8], bool) {
     match units {
         JsStr::Latin1(bytes) if bytes.is_ascii() => (bytes, true),
         JsStr::Latin1(bytes) => {
@@ -238,8 +263,8 @@ fn utf8_of<'a>(units: JsStr<'a>, buf: &'a mut Vec<u8>) -> (&'a [u8], bool) {
 
 /// Runs `f` with the 2 scratch buffers (fresh ones if a caller holds them: no host function
 /// here calls another, so that does not happen), then drops a buffer that grew past
-/// [`SCRATCH_KEEP`].
-fn with_scratch<R>(f: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>) -> R) -> R {
+/// [`SCRATCH_KEEP`]. `web/fetch/request.rs` uses it too.
+pub(super) fn with_scratch<R>(f: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>) -> R) -> R {
     SCRATCH.with(|cell| match cell.try_borrow_mut() {
         Ok(mut s) => {
             let Scratch { a, b } = &mut *s;
@@ -259,8 +284,9 @@ fn with_scratch<R>(f: impl FnOnce(&mut Vec<u8>, &mut Vec<u8>) -> R) -> R {
     })
 }
 
-/// The string argument `i`, or a `TypeError` (lib/url.js passes strings only).
-fn string_arg<'s>(
+/// The string argument `i`, or a `TypeError` (lib/url.js passes strings only; so does
+/// lib/fetch.js to `web/fetch/request.rs`).
+pub(super) fn string_arg<'s>(
     cx: &mut Cx<'s>,
     args: &Args<'s>,
     i: usize,
@@ -278,28 +304,31 @@ fn opt_string_arg<'s>(args: &Args<'s>, i: usize) -> Option<Local<'s, JsString>> 
     args.get(i).as_string()
 }
 
-/// Writes the 8 offsets and the scheme type of `url` to the holder `out` (node's
-/// `UpdateComponents`).
-fn write_components<'s>(cx: &mut Cx<'s>, out: Local<'s>, url: &Url) -> JsResult<()> {
+/// Writes the 8 offsets and the scheme type of a URL to the holder `out` (node's
+/// `UpdateComponents`), in one `Cx::set_index_numbers` call.
+fn write_components<'s>(
+    cx: &mut Cx<'s>,
+    out: Local<'s>,
+    c: &UrlComponents,
+    scheme_type: SchemeType,
+) -> JsResult<()> {
     let Some(out) = out.as_object() else {
         return Err(cx.throw_type_error("ep9_rt: the URL holder is not an object"));
     };
-    let c = url.components();
-    let values: [u32; COMPONENTS] = [
-        c.protocol_end,
-        c.username_end,
-        c.host_start,
-        c.host_end,
-        c.port,
-        c.pathname_start,
-        c.search_start,
-        c.hash_start,
-        url.scheme_type() as u32,
+    // One call for the 9 numbers (H40 hook HH-10, form B-1): the set_index loop of node's
+    // UpdateComponents, with the dense-store fast path that lib/url.js's urlComponents takes.
+    let values: [f64; COMPONENTS] = [
+        f64::from(c.protocol_end),
+        f64::from(c.username_end),
+        f64::from(c.host_start),
+        f64::from(c.host_end),
+        f64::from(c.port),
+        f64::from(c.pathname_start),
+        f64::from(c.search_start),
+        f64::from(c.hash_start),
+        f64::from(scheme_type as u32),
     ];
-    for (i, v) in values.into_iter().enumerate() {
-        cx.set_index(out, i as u64, Local::number(f64::from(v)), true)?;
-    }
-    Ok(())
+    cx.set_index_numbers(out, 0, &values)
 }
 
 /// The href of `url` as a JS string: `input` itself when `reuse` (the href is the input's
@@ -318,6 +347,80 @@ fn href_string<'s>(
 
 // ---- the host functions (node's src/node_url.cc) ------------------------------------------
 
+/// The last base that a parse read, with its URL: a program that resolves many paths uses one base.
+/// Bytes only, no JS value (H40 rule 4); the URL is a function of the text, so no caller can tell.
+#[derive(Default)]
+struct LastBase {
+    text: Vec<u8>,
+    url: Option<Url>,
+}
+
+thread_local! {
+    static LAST_BASE: RefCell<LastBase> = RefCell::new(LastBase::default());
+}
+
+/// Runs `f` with the URL of the base `text`; `None` when the base does not parse. A base of at most
+/// [`BASE_KEEP`] bytes stays for the next call.
+fn with_base<R>(text: &[u8], f: impl FnOnce(&Url) -> R) -> Option<R> {
+    LAST_BASE.with(|cell| {
+        let Ok(mut last) = cell.try_borrow_mut() else {
+            // A caller holds it: not so today, as `f` runs no JS and calls no host function.
+            return ep9_url::parse(text, None).ok().map(|url| f(&url));
+        };
+        if last.url.is_none() || last.text != text {
+            let url = ep9_url::parse(text, None).ok()?;
+            if text.len() > BASE_KEEP {
+                return Some(f(&url));
+            }
+            last.text.clear();
+            last.text.extend_from_slice(text);
+            last.url = Some(url);
+        }
+        last.url.as_ref().map(f)
+    })
+}
+
+/// The steps of `n.parse`; `write` gets the offsets and the scheme type of the URL. (The bench form
+/// in `url/bench.rs` has another `write`.)
+fn parse_with<'s>(
+    cx: &mut Cx<'s>,
+    args: &Args<'s>,
+    what: &str,
+    write: impl FnOnce(&mut Cx<'s>, &UrlComponents, SchemeType) -> JsResult<()>,
+) -> JsResult<Local<'s>> {
+    let input = string_arg(cx, args, 0, what)?;
+    // Both flattens (GC points) come before the views.
+    let flat_input = cx.flatten(input)?;
+    let flat_base = match opt_string_arg(args, 1) {
+        Some(b) => Some(cx.flatten(b)?),
+        None => None,
+    };
+    with_scratch(|a, b| {
+        let (bytes, ascii) = utf8_of(cx.json_units(flat_input), a);
+        let parsed = match flat_base {
+            Some(fb) => {
+                let (text, _) = utf8_of(cx.json_units(fb), b);
+                with_base(text, |base| ep9_url::parse_or_same(bytes, Some(base)))
+            }
+            None => Some(ep9_url::parse_or_same(bytes, None)),
+        };
+        match parsed {
+            Some(Ok(Parsed::Same {
+                components,
+                scheme_type,
+            })) => write(cx, &components, scheme_type)?,
+            Some(Ok(Parsed::Url(url))) => {
+                // The view of the input ends here.
+                let same = ascii && url.as_bytes() == bytes;
+                write(cx, url.components(), url.scheme_type())?;
+                return href_string(cx, &url, input, same);
+            }
+            Some(Err(_)) | None => return Ok(Local::undefined()),
+        }
+        Ok(input.into())
+    })
+}
+
 /// `n.parse(input, base, out)`: node's `BindingData::Parse` with no exception: the base (a
 /// string, else none) is parsed first, then the input against it. On success the 9 numbers go
 /// to `out` and the href comes back (the input string itself when the href equals its ASCII
@@ -328,47 +431,51 @@ fn host_parse<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let input = string_arg(cx, &args, 0, "parse")?;
-    let base = opt_string_arg(&args, 1);
-    // Both flattens (GC points) come before the views.
-    let flat_input = cx.flatten(input)?;
-    let flat_base = match base {
-        Some(b) => Some(cx.flatten(b)?),
-        None => None,
-    };
-    let parsed = with_scratch(|a, b| {
-        let base_url = match flat_base {
-            Some(fb) => {
-                let (bytes, _) = utf8_of(cx.json_units(fb), b);
-                match ep9_url::parse(bytes, None) {
-                    Ok(u) => Some(u),
-                    Err(_) => return None,
-                }
-            }
-            None => None,
-        };
-        let (bytes, ascii) = utf8_of(cx.json_units(flat_input), a);
-        let url = ep9_url::parse(bytes, base_url.as_ref()).ok()?;
-        let reuse = ascii && url.as_bytes() == bytes;
-        Some((url, reuse))
-    });
-    let Some((url, reuse)) = parsed else {
-        return Ok(Local::undefined());
-    };
-    write_components(cx, args.get(2), &url)?;
-    href_string(cx, &url, input, reuse)
+    parse_with(cx, &args, "parse", |cx, components, scheme_type| {
+        write_components(cx, args.get(2), components, scheme_type)
+    })
 }
 
-/// `n.canParse(input, base)`: node's `BindingData::CanParse`: `ep9_url::can_parse` of the
-/// input and the base (a string, else none).
-fn host_can_parse<'s>(
+/// `n.canParseMethod(missing)`: the function `URL.canParse` (no constructor, no `prototype`).
+/// `missing` throws node's ERR_MISSING_ARGS.
+fn host_can_parse_method<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let input = string_arg(cx, &args, 0, "canParse")?;
-    let base = opt_string_arg(&args, 1);
+    let missing = args.get(0);
+    if !cx.is_callable(missing) {
+        return Err(cx.throw_type_error("ep9_rt: n.canParseMethod needs a function"));
+    }
+    Ok(cx
+        .new_builtin_closure(can_parse, "canParse", 1, missing)
+        .into())
+}
+
+/// `URL.canParse(url, base)`: ToString of the URL, then of a base that is not undefined, then node's
+/// `BindingData::CanParse` (`ep9_url::can_parse`).
+fn can_parse<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    if args.is_empty() {
+        let missing = cx.closure_data(args.callee());
+        return cx.call(missing, Local::undefined(), &[]);
+    }
+    let input = match args.get(0).as_string() {
+        Some(s) => s,
+        None => cx.to_string(args.get(0))?,
+    };
+    let base = match args.get(1) {
+        b if b.is_undefined() => None,
+        b => Some(match b.as_string() {
+            Some(s) => s,
+            None => cx.to_string(b)?,
+        }),
+    };
     let flat_input = cx.flatten(input)?;
     let flat_base = match base {
         Some(b) => Some(cx.flatten(b)?),
@@ -455,7 +562,7 @@ fn host_update<'s>(
     let Some((url, reuse)) = updated else {
         return Ok(Local::boolean(false));
     };
-    write_components(cx, args.get(3), &url)?;
+    write_components(cx, args.get(3), url.components(), url.scheme_type())?;
     href_string(cx, &url, href, reuse)
 }
 
@@ -581,7 +688,7 @@ fn host_path_to_file_url<'s>(
     });
     match made {
         FileUrl::Url(url) => {
-            write_components(cx, args.get(3), &url)?;
+            write_components(cx, args.get(3), url.components(), url.scheme_type())?;
             Ok(cx.new_string(url.href())?.into())
         }
         FileUrl::BadPath => Ok(Local::undefined()),
@@ -667,6 +774,11 @@ fn host_get_origin<'s>(
         None => Ok(Local::undefined()),
     }
 }
+
+/// R39 ticket A-1 (BOUNDARY-SPLIT): the host functions of the boundary steps (cargo feature
+/// `url-bench` only; `bench.rs`). Before the test module: clippy's items_after_test_module.
+#[cfg(feature = "url-bench")]
+mod bench;
 
 #[cfg(test)]
 mod tests;

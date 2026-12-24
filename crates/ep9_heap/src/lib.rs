@@ -20,6 +20,7 @@
 //!   |   barrier: version 2, Riptide fast path, slow paths (H11)                            |
 //!   |   remembered: S1 logs: per-page remembered lists, LOS cards (V9-D21)               |
 //!   |   verify:  heap verifier (after a GC: checked mark + checked sweep); E2 check        |
+//!   |   phase:   GC phase stats per thread, behind a switch that is off (R35 F5)           |
 //!   +---------------------------------------------------------------------------------------+
 //! ```
 //!
@@ -28,6 +29,7 @@
 //! | S0 | Built: stop-the-world, non-moving mark-sweep in mark-region style; lazy per-page sweep; bump allocation into free lines; LOS above 8 KiB; GC-stress; verifier; zapping |
 //! | S1 | Built behind [`HeapConfig::generational`] (default on since M5-P2, V10-D17; `false` = S0). Step 1 (M4-P2): the barrier slow path logs BLACK hosts in per-page remembered lists and dirties 512-byte cards of LOS hosts; sticky marks (the sweep keeps the marks of the cells it keeps). Step 2 (M4-P3): minor GCs (from the roots and the logs; old cells stay), major GCs, the policy, generational GC-stress, the verifier's generational invariant. Non-moving. Default since M5-P2: the CLI, REPRL, test262 and every isolate that does not set it |
 //! | S2a | Part 1 built (M7-P1): the parallel mark, world stopped, at most 4 helper threads by default and up to 16 with `EP9_GC_HELPERS` (`parallel.rs`; `EP9_GC_HELPERS=0` = the sequential mark). Part 2 built (M7-P2): one sweeper thread sweeps the small pages of a GC while the mutator runs, and the nursery policy for high survival (`parallel.rs` part 2; the policy in `heap.rs`; `EP9_GC_HELPERS=0` = the lazy sweep). M8-P4 (LEVER-7): the S1 budget after a GC is `max(initial budget, min(old bytes, 72 MiB), old bytes / 2)` (`heap::s1_budget`), was half the old bytes, so an old heap below 144 MiB runs fewer minor GCs (octane-typescript: 17 become 11). M13-P1 (GC-BUDGET): above 12 MiB of old bytes the S1 budget is at least `min(12 MiB + 5 x (old bytes - 12 MiB), 144 MiB)` (octane-typescript on x86-64: 12 GCs become 6) |
+//! | Job loops | Built, S1 only: [`Heap::quiet_point`] (the VM calls it when one job is queued) runs the GC that the budget would run soon between two jobs, where little is alive (QUIET-GC), and the budget is at least 64 MiB while budget GCs come in the middle of a turn (YOUNG-GROW): `quiet.rs`. Freed pages stay committed up to the bytes that the program had in use (WARM-PAGES): `memory.rs`. A sweep with no zap reads no dead cell (SWEEP-NO-DEAD-READ): `heap.rs` |
 //! | S2b-S3 | Not built. The barrier fast path, gc_state values and TLAB offsets are already the S1/S2 ones |
 //!
 //! No Rust code runs when a cell dies (H12): no `Drop`, no finalizer. [`HeapLayout`] and
@@ -41,6 +43,8 @@ mod heap;
 pub mod layout;
 mod memory;
 mod parallel;
+mod phase;
+mod quiet;
 mod remembered;
 mod roots;
 mod trace;
@@ -56,7 +60,9 @@ pub use cell::{
 pub use ep9_platform::CageConfig;
 pub use heap::{AllocError, GcStats, Heap, HeapConfig, VerifyMode};
 pub use memory::HeapError;
+pub use phase::{GcKindStats, GcPhase, GcPhaseStats, gc_phase_stats, set_gc_phase_stats};
 pub use roots::{GlobalHandle, RootId, RootStrength, ScratchRoots, WeakHandle};
+pub use trace::RootPass;
 pub use trace::{Tracer, WeakVisitor};
 pub use verify::{
     E2_CHECK_UNDER_GC_STRESS, E2Check, VerifyError, VerifyReport, e2_check_init, e2_check_mode,

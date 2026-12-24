@@ -13,14 +13,19 @@
 use core::cell::Cell;
 use std::hint::black_box;
 
-use ep9_bytecode::{FeedbackSlotKind, FunctionBuilder, FunctionCode, FunctionFlags, FunctionId};
+use ep9_bytecode::{
+    FeedbackSlotKind, FunctionBuilder, FunctionCode, FunctionFlags, FunctionId, ScopeId, ScopeKind,
+    VariableMode,
+};
 
 use super::ic::{
     MASK, SLOT, Site, T, below_a_pad, collect_after_a_pad, each, int, key, object_prototype,
     object_with, own,
 };
-use super::{Asm, meta, unit};
+use super::{Asm, meta, unit, unit_with_scopes};
 use crate::accessor;
+use crate::call;
+use crate::feedback;
 use crate::frame::UNDEFINED;
 use crate::ic::{self, KEY_STRING, State, hk, smi};
 use crate::object::{self, attr};
@@ -28,6 +33,7 @@ use crate::props;
 use crate::realm;
 use crate::runtime::{Root, Runtime};
 use crate::shape;
+use crate::symbol;
 use crate::validity;
 use crate::{Args, Cx, ExecOptions, Feedback, HostFn, Isolate, IsolateConfig, JsResult, Local};
 
@@ -59,10 +65,16 @@ fn cold() -> u32 {
     ic::COLD_HITS.with(Cell::get)
 }
 
-/// Clears the call and cold-hit counters.
+/// The getter cases so far that the handler of the load found itself (`ic::setter::getter_front`).
+fn in_handler() -> u32 {
+    ic::setter::GETTER_FRONT.with(Cell::get)
+}
+
+/// Clears the call and hit counters.
 fn reset() {
     CALLS.with(|c| c.iter().for_each(|x| x.set(0)));
     ic::COLD_HITS.with(|c| c.set(0));
+    ic::setter::GETTER_FRONT.with(|c| c.set(0));
 }
 
 /// A getter: `return this`.
@@ -140,7 +152,7 @@ fn an_own_getter_is_a_getter_case_that_reads_each_receivers_pair() {
             assert_eq!(t.ok(0, a, UNDEFINED), a);
             assert_eq!(t.ok(0, b, UNDEFINED), int(2));
         }
-        assert_eq!(cold(), 6);
+        assert_eq!((cold(), in_handler()), (6, 6));
         assert_eq!(calls(), [4, 3, 0]);
         assert_eq!(t.state(0), State::Monomorphic);
         // A pair with no getter gives undefined and calls nothing.
@@ -158,7 +170,8 @@ fn an_own_getter_is_a_getter_case_that_reads_each_receivers_pair() {
         assert_eq!(t.state(0), State::Polymorphic(2));
         assert_eq!(t.kind(0, s), Some(GETTER));
         assert_eq!(t.ok(0, b, UNDEFINED), int(2));
-        assert_eq!(cold(), 8);
+        // The entry of the polymorphic slot is found in the handler too.
+        assert_eq!((cold(), in_handler()), (8, 8));
         t.collect();
         assert_eq!(t.ok(0, a, UNDEFINED), a);
     });
@@ -285,7 +298,7 @@ fn a_setter_case_with_no_setter_takes_the_generic_store() {
 // ---- MC-w24-8: a store to an accessor calls the setter every time ------------------------------
 
 /// The function `f<i>` of [`preset_program`]: `return a.x` (`store` false) or `a.x = b`
-/// (sloppy).
+/// (sloppy). `f2` returns undefined after it, so no code reads the value of its store.
 fn site_function(i: usize, store: bool) -> FunctionCode {
     let mut m = meta(&format!("f{i}"), 2, 0, 0, 0);
     m.flags = FunctionFlags::SIMPLE_PARAMETERS;
@@ -303,6 +316,9 @@ fn site_function(i: usize, store: bool) -> FunctionCode {
         b.ldar(x).set_named_property(a, k, s);
     } else {
         b.get_named_property(a, k, s);
+    }
+    if i == 2 {
+        b.lda_undefined();
     }
     b.return_();
     b.finish().unwrap()
@@ -909,5 +925,405 @@ fn setters_at_megamorphic_store_sites_run_on_every_store() {
         t.release_all(kept_d);
         t.release(kept_h);
         t.release_all(kept);
+    });
+}
+
+// ---- a getter that only reads a field, and the short call (GETTER-DIRECT, GETTER-CALL) ----------
+
+/// The getters and the setter of [`getters_t`], as globals: `return this.y`, `return this.#p` (the
+/// name is in slot 0 of the context), `return this`, and a setter with an empty body. The first two
+/// have the bytecode that the frontend makes (`ep9_builtins/tests/getter_direct.rs` checks it).
+const BODIES: [&str; 4] = ["named", "keyed", "plain", "setter"];
+
+fn body(name: &str) -> FunctionCode {
+    let mut b = FunctionBuilder::new(meta(name, u32::from(name == "setter"), 0, 0, 0));
+    let this = b.receiver();
+    match name {
+        "named" => {
+            let (s, k) = (
+                b.feedback_slot(FeedbackSlotKind::LoadNamed),
+                b.string_constant("y"),
+            );
+            b.get_named_property(this, k, s);
+        }
+        "keyed" => {
+            let s = b.feedback_slot(FeedbackSlotKind::LoadKeyed);
+            b.lda_current_context_slot(0).get_keyed_property(this, s);
+        }
+        "plain" => _ = b.ldar(this),
+        _ => _ = b.lda_undefined(),
+    }
+    b.return_();
+    b.finish().unwrap()
+}
+
+/// The sites of [`getters_t`].
+const SITES: [&str; 3] = ["f0", "f1", "f2"];
+
+/// `f0`: `return a.x`, `f1`: `return a.x = b`, `f2`: `a.x = b`, and [`BODIES`]. All closures are made in one block context,
+/// whose slot 0 is the private name of `keyed` ([`private_name`] puts it there).
+fn getters_t(c: IsolateConfig, exec: ExecOptions) -> T {
+    let mut iso = Isolate::new_with(c, exec).unwrap();
+    iso.with_cx_checkpoint(|cx| cx.run_script(getters_unit(), "getters.js").map(|_| ()))
+        .unwrap();
+    T { iso }
+}
+
+/// The script of [`getters_t`].
+fn getters_unit() -> ep9_bytecode::VerifiedUnit {
+    let mut s = Asm::script(0);
+    let ctx = s.b.new_register();
+    let scope = s.b.scope_constant(ScopeId(0));
+    s.b.create_block_context(scope).push_context(ctx);
+    let names = SITES.iter().chain(&BODIES);
+    for (i, name) in names.enumerate() {
+        let k = s.b.function_constant(FunctionId(i as u32 + 1));
+        s.b.create_closure(k, s.closure, 0);
+        s.sta_global(name);
+    }
+    s.b.pop_context(ctx).lda_undefined().return_();
+    let mut fns = vec![s.finish()];
+    fns.extend((0..SITES.len()).map(|i| site_function(i, i > 0)));
+    fns.extend(BODIES.iter().map(|name| body(name)));
+    let scopes = vec![(ScopeKind::Block, None, vec![("#p", VariableMode::Const)])];
+    unit_with_scopes("", scopes, fns)
+}
+
+/// A new private name in slot 0 of the context of the function `keyed`. GC point.
+fn private_name(t: &T, keyed: u64) -> u64 {
+    let p = symbol::new_private(t.rt(), key(t.rt(), "#p"));
+    let c = object::rd(object::cell(keyed), object::fun::CONTEXT);
+    assert!(object::context_set(t.rt(), c, 0, p));
+    p
+}
+
+/// The getters that `accessor::direct_read` answered, and the accessors with a frame that needs no
+/// general call, since the last call: one in the loop of the site (`slow::access`), or one of
+/// `call::call_accessor` (a call from Rust).
+fn direct_and_short() -> (u32, u32) {
+    (
+        accessor::DIRECT_READS.with(|c| c.replace(0)),
+        call::SHORT_CALLS.with(|c| c.replace(0)) + pushed(),
+    )
+}
+
+/// The accessor frames that a site pushed in its own loop (`slow::access`) since the last call.
+fn pushed() -> u32 {
+    crate::interp::slow::access::PUSHED.with(|c| c.replace(0))
+}
+
+/// Runs `test` with and without type feedback, under every dispatch expansion, with and without GC
+/// stress, with eager feedback.
+fn each_mode(test: fn(T, bool)) {
+    for feedback in [Feedback::ICS_ONLY, Feedback::FULL] {
+        for &d in crate::Dispatch::ALL {
+            for stress in [false, true] {
+                super::on_big_stack(move || {
+                    let mut c = super::config(d, stress);
+                    c.feedback_threshold = 0;
+                    c.heap.verify_after_gc = true;
+                    let exec = ExecOptions::jitless().feedback(feedback);
+                    test(getters_t(c, exec), stress);
+                });
+            }
+        }
+    }
+}
+
+/// A warm getter of the two forms is no call, any other warm getter and setter is the short call.
+/// Under GC stress only the values count: each collection empties the stub cache.
+#[test]
+fn a_getter_that_only_reads_a_field_is_not_called() {
+    each_mode(|mut t, stress| {
+        let f = |t: &T, name: &str| t.iso.global_raw(name).unwrap().to_bits();
+        let [named, keyed, plain, setter] = BODIES.map(|n| f(&t, n));
+        let p = private_name(&t, keyed);
+        let op = object_prototype(t.rt());
+        // One shape, so one case of each site serves all three.
+        let make = |t: &T, get: u64| {
+            let o = object_with(t.rt(), op, &[("y", int(7))]);
+            props::own_define(t.rt(), o, p, int(9), attr::WRITABLE);
+            define_accessor(t.rt(), o, "x", get, setter);
+            o
+        };
+        let all = [
+            (make(&t, named), int(7)),
+            (make(&t, keyed), int(9)),
+            (make(&t, plain), 0),
+        ];
+        let kept = t.keep_all(&all.map(|(o, _)| o));
+        let load = |t: &mut T, i: usize| {
+            let (o, want) = all[i];
+            assert_eq!(t.ok(0, o, UNDEFINED), if i == 2 { o } else { want }, "{i}");
+            let n = direct_and_short();
+            // Under GC stress: only that the load gave the right value.
+            if stress { None } else { Some(n) }
+        };
+        // The first call of a getter makes its vector: the general call. Then its cache has the case.
+        for i in 0..3 {
+            assert_eq!(load(&mut t, i), (!stress).then_some((0, 0)), "cold {i}");
+        }
+        for _ in 0..4 {
+            for (i, want) in [(1, 0), (1, 0), (0, 1)].into_iter().enumerate() {
+                assert_eq!(load(&mut t, i), (!stress).then_some(want), "warm {i}");
+            }
+        }
+        // A keyed site with no record of this access: with type feedback the getter runs and records.
+        let v = feedback::vector(object::function_info(keyed)).unwrap();
+        let bits = feedback::value(v, 0);
+        // An int32 is not a cell: no barrier (E1).
+        object::init(
+            object::cell(v),
+            feedback::fv::SLOTS + feedback::fv::VALUE,
+            int(0),
+        );
+        let records = crate::exec::records(t.rt());
+        let want = if records { (0, 1) } else { (1, 0) };
+        assert_eq!(load(&mut t, 1), (!stress).then_some(want), "no record");
+        assert_eq!(feedback::value(v, 0), bits, "the record is there again");
+        assert_eq!(load(&mut t, 1), (!stress).then_some((1, 0)));
+        // The setter: the first call makes its vector.
+        for i in 0..4 {
+            t.ok(1, all[2].0, int(i));
+            assert_eq!(direct_and_short(), (0, u32::from(i > 0)), "setter {i}");
+        }
+        t.release_all(kept);
+    });
+}
+
+/// What `call::call_accessor` leaves to the general call: no vector, a primitive receiver, a due
+/// interrupt poll, a host function. The result is the same.
+#[test]
+fn the_short_call_takes_only_the_usual_accessor() {
+    each_mode(|mut t, _| {
+        let plain = t.iso.global_raw("plain").unwrap().to_bits();
+        let ga = host(t.rt(), get_this, "ga");
+        let o = object_with(t.rt(), object_prototype(t.rt()), &[("y", int(7))]);
+        direct_and_short();
+        let call = |t: &mut T, f: u64, this: u64| {
+            let r = call::call_accessor(&mut t.iso.cx, f, this, None);
+            assert_ne!(r, 0, "no exception");
+            (r, direct_and_short().1)
+        };
+        assert_eq!(call(&mut t, plain, o), (o, 0), "no vector");
+        assert_eq!(call(&mut t, plain, o), (o, 1), "the usual one");
+        // Sloppy code gets a wrapper of a primitive.
+        let (r, n) = call(&mut t, plain, int(5));
+        assert!(object::is_object(r) && n == 0, "a primitive receiver");
+        t.iso.cx.budget = 0;
+        assert_eq!(call(&mut t, plain, o), (o, 0), "a due poll");
+        assert!(t.iso.cx.budget > 0, "the poll ran");
+        assert_eq!(call(&mut t, ga, o), (o, 0), "a host function");
+        assert_eq!(call(&mut t, plain, o), (o, 1));
+    });
+}
+
+/// What the front of a named load answers (`ic::front`) before the miss path: a getter, a stored
+/// property of a dictionary-mode receiver or holder, or `[[Get]]` for a case that says so.
+#[test]
+fn the_front_of_a_named_load_reads_the_case() {
+    each(|c| {
+        let mut t = T::new(c, &[Site::Get("length")]);
+        let op = object_prototype(t.rt());
+        let ga = host(t.rt(), get_two, "ga");
+        let x = key(t.rt(), "length");
+        let own_getter = object_with(t.rt(), op, &[]);
+        define_accessor(t.rt(), own_getter, "length", ga, UNDEFINED);
+        let dictionary = object_with(t.rt(), op, &[("a", int(0)), ("length", int(3))]);
+        props::own_delete(t.rt(), dictionary, key(t.rt(), "a"));
+        assert!(shape::is_dictionary(shape_of(dictionary)));
+        let wrapper = {
+            let s = crate::string::new_string(t.rt(), "four");
+            crate::conv::to_object(&mut t.iso.cx, s).unwrap()
+        };
+        let below = object::new_object(t.rt(), dictionary);
+        let data = object_with(t.rt(), op, &[("length", int(1))]);
+        let text = crate::string::new_string(t.rt(), "text");
+        let ask = |t: &T, o: u64| {
+            let units = t.rt().units.borrow();
+            match ic::front(t.rt(), &units.last().unwrap().infos[1], o, SLOT, x) {
+                None => "miss",
+                Some(ic::Front::Getter(g)) if g == ga => "getter",
+                Some(ic::Front::Getter(_)) => "another getter",
+                Some(ic::Front::Dictionary) => "dictionary",
+                Some(ic::Front::Holder(h)) if h == dictionary => "holder",
+                Some(ic::Front::Holder(_)) => "another holder",
+                Some(ic::Front::Generic) => "generic",
+            }
+        };
+        for (o, want, value) in [
+            (own_getter, "getter", int(2)),
+            (dictionary, "dictionary", int(3)),
+            (below, "holder", int(3)),
+            (wrapper, "generic", int(4)),
+            (data, "miss", int(1)),
+            (text, "miss", int(4)),
+        ] {
+            assert_eq!(ask(&t, o), "miss", "no case yet");
+            for _ in 0..3 {
+                assert_eq!(t.ok(0, o, UNDEFINED), value, "{want}");
+                assert_eq!(ask(&t, o), want);
+            }
+        }
+        // A change of the holder pops the case.
+        props::own_delete(t.rt(), dictionary, x);
+        assert_eq!(ask(&t, below), "miss");
+        assert_eq!(t.ok(0, below, UNDEFINED), UNDEFINED);
+        black_box([own_getter, dictionary, below, wrapper, data, text]);
+    });
+}
+
+// ---- the frame of an accessor in the loop of its site (`interp/slow/access.rs`) -----------------
+
+/// Which accessors get a frame of the loop of their site, and that every other way gives the same
+/// result: the first calls of a function (up to the one that makes its vector), the last budget unit, a
+/// full VM stack, a function of another realm.
+#[test]
+fn an_accessor_runs_in_a_frame_of_the_loop_of_its_site() {
+    each_mode(|mut t, stress| {
+        if stress {
+            // Each collection empties the stub cache; `accessor-frames.js` of ep9_cli has GC stress.
+            return;
+        }
+        let [plain, setter] =
+            [BODIES[2], BODIES[3]].map(|n| t.iso.global_raw(n).unwrap().to_bits());
+        let op = object_prototype(t.rt());
+        let make = |t: &T, get: u64| {
+            let o = object_with(t.rt(), op, &[]);
+            define_accessor(t.rt(), o, "x", get, setter);
+            o
+        };
+        // One shape, so one case of a site serves both.
+        let (first, o) = (make(&t, setter), make(&t, plain));
+        let kept = t.keep_all(&[first, o]);
+        for _ in 0..2 {
+            assert_eq!(t.ok(0, first, UNDEFINED), UNDEFINED);
+            assert_eq!(
+                t.ok(1, first, int(1)),
+                int(1),
+                "the value of a store is the stored one"
+            );
+            assert_eq!(t.ok(2, first, int(1)), UNDEFINED);
+        }
+        direct_and_short();
+        // The function of the getter has no vector: call 5 makes it.
+        t.iso.cx.feedback_threshold = 5;
+        let pushes = (0..7).map(|_| {
+            assert_eq!(t.ok(0, o, UNDEFINED), o);
+            pushed()
+        });
+        assert_eq!(pushes.collect::<Vec<_>>(), [1, 1, 1, 1, 0, 1, 1]);
+        assert!(feedback::vector(object::function_info(plain)).is_some());
+        // The call of the site takes 1 unit. The last unit goes to the call from Rust.
+        for (budget, want) in [(1, 0), (2, 0), (3, 1), (10, 1)] {
+            t.iso.cx.budget = budget;
+            assert_eq!(t.ok(0, o, UNDEFINED), o);
+            assert_eq!(pushed(), want, "a load with {budget} units");
+            t.iso.cx.budget = budget;
+            assert_eq!(t.ok(2, o, int(9)), UNDEFINED);
+            assert_eq!(pushed(), want, "a store with {budget} units");
+            // The next instruction reads the value of the store: the call from Rust.
+            t.iso.cx.budget = budget;
+            assert_eq!(t.ok(1, o, int(9)), int(9));
+            assert_eq!(pushed(), 0, "the value of a store with {budget} units");
+        }
+        // Every size of the stack: the frame fits, or the RangeError comes.
+        let (limit, base) = (t.iso.cx.stack_limit, t.iso.rt.stack().base());
+        for (site, value) in [(0, o), (2, UNDEFINED)] {
+            let mut fits = 0;
+            for room in 0..64 {
+                t.iso.cx.stack_limit = base.wrapping_add(room);
+                t.iso.cx.budget = 100;
+                match t.call(site, o, int(3)) {
+                    Ok(v) => {
+                        assert_eq!((v, pushed()), (value, 1));
+                        fits += 1;
+                    }
+                    Err(e) => {
+                        assert_eq!(e.constructor.as_deref(), Some("RangeError"));
+                        assert_eq!((pushed(), fits), (0, 0), "room {room}");
+                    }
+                }
+            }
+            assert!(0 < fits && fits < 64, "both ways ran: {fits}");
+        }
+        t.iso.cx.stack_limit = limit;
+        // A function of another realm.
+        let other = t.iso.with_cx_checkpoint(|cx| {
+            let g = cx.create_realm()?;
+            let f = cx.with_realm(g, |cx| {
+                Ok(cx.new_builtin_closure(get_two, "f", 0, Local::undefined()))
+            })?;
+            Ok(object::function_realm(f.bits()))
+        });
+        let (own, other) = (object::function_realm(plain), other.unwrap());
+        assert_ne!(own, other);
+        for (realm, want) in [(other, 0), (own, 1)] {
+            object::wr(&t.rt().heap, object::cell(plain), object::fun::REALM, realm);
+            pushed();
+            assert_eq!(t.ok(0, o, UNDEFINED), o);
+            assert_eq!(pushed(), want);
+        }
+        t.release_all(kept);
+    });
+}
+
+/// The closures and the context of a script that runs once are made in the handlers
+/// (`closure_site.rs`), with no feedback vector.
+#[test]
+fn closures_and_contexts_are_made_in_the_handler() {
+    each(|mut c| {
+        c.feedback_threshold = 100;
+        crate::interp::slow::CLOSURES_DIRECT.with(|n| n.set(0));
+        crate::closure_site::CONTEXTS.with(|n| n.set(0));
+        let t = getters_t(c, ExecOptions::jitless());
+        let made = (
+            crate::interp::slow::CLOSURES_DIRECT.with(Cell::get),
+            crate::closure_site::CONTEXTS.with(Cell::get),
+        );
+        assert_eq!(made, ((SITES.len() + BODIES.len()) as u32, 1));
+        let f = |n: &str| t.iso.global_raw(n).unwrap().to_bits();
+        let scope = object::function_context(f("f0"));
+        for (i, name) in SITES.iter().chain(&BODIES).enumerate() {
+            let f = f(name);
+            assert_eq!(object::function_context(f), scope, "one block context");
+            assert_eq!(object::function_info(f).function_id, i as u32 + 1);
+            assert_eq!(object::function_realm(f), t.iso.cx.realm);
+            let own = |key: &str| own(t.rt(), f, key);
+            assert_eq!(own("name"), Some(key(t.rt(), name)));
+            let length = object::function_info(f).length;
+            assert_eq!(own("length"), Some(int(length as i32)));
+        }
+    });
+}
+
+/// The kept shape of a function belongs to one realm: the closures of each realm have the prototype of
+/// their own realm, when two realms run the same code in turn.
+#[test]
+fn a_closure_has_the_function_prototype_of_its_realm() {
+    each(|c| {
+        let mut t = getters_t(c, ExecOptions::jitless());
+        let made = t.iso.with_cx_checkpoint(|cx| {
+            let g2 = cx.create_realm()?;
+            let mut protos = Vec::new();
+            for turn in 0..4 {
+                let g = if turn % 2 == 0 { g2 } else { cx.global() };
+                let (f, want) = cx.with_realm(g, |cx| {
+                    cx.run_script(getters_unit(), "again.js")?;
+                    let f = cx.get(g, "f0")?;
+                    let want = cx
+                        .inner()
+                        .rt()
+                        .root(crate::runtime::Root::FunctionPrototype);
+                    Ok((object::proto_of(f.bits()), want))
+                })?;
+                assert_eq!(f, want, "turn {turn}");
+                protos.push(f);
+            }
+            Ok(protos)
+        });
+        let made = made.unwrap();
+        assert_eq!((made[0], made[1]), (made[2], made[3]));
+        assert_ne!(made[0], made[1]);
     });
 }

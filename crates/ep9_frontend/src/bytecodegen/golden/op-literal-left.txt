@@ -1,0 +1,151 @@
+# op-literal-left: script (sloppy)
+# | function f(a, o) { return [0 < a, 1 >= a, null === a, 'x' == a, 'object' == typeof a, 2 * a, 1 + a, 3 & o.x]; } if (null == g) g(); if (1 < f.x) g();
+; ep9 bytecode, ABI 7
+unit kind=script strict=false ts=none source_len=149 source=embedded hints=none
+source_hash=36158821770718d3be946074eb083ff856ebe30b7e65b3c7a0a09e93938d6ebc
+strings (3):
+  str0 "f"
+  str1 "g"
+  str2 "x"
+scopes (2):
+  scope0 script outer=- flags=[] slots=["f":function]
+  scope1 function outer=scope0 flags=[] slots=[]
+function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs=2 range=0..149
+  code (67 bytes):
+      0 S> CallRuntime DeclareGlobals, ()               ; 68 05 00 00 00
+      5 E> CreateClosure k0, s0, #0x00  ; k0 = Function f1 ; 74 00 00 00
+      9    Star r1                                      ; 0c 01
+     11    LdaConstant k1  ; k1 = String str0 "f"       ; 0a 01
+     13    Star r0                                      ; 0c 00
+     15 E> CallRuntime InitializeGlobal, r0-r1          ; 68 06 00 00 02
+     20 S> LdaNull                                      ; 06
+     21    Star r0                                      ; 0c 00
+     23 E> LdaGlobal k2, s1  ; k2 = String str1 "g"     ; 10 02 01
+     26 E> TestEqual r0, s2                             ; 4b 00 02
+     29    JumpIfFalse @39                              ; 80 0a
+     31 S> LdaGlobal k2, s1  ; k2 = String str1 "g"     ; 10 02 01
+     34    Star r0                                      ; 0c 00
+     36 E> CallUndefinedReceiver0 r0, s3                ; 64 00 03
+     39 S> LdaSmi [1]                                   ; 04 01
+     41    Star r0                                      ; 0c 00
+     43 E> LdaGlobal k1, s4  ; k1 = String str0 "f"     ; 10 01 04
+     46    Star r1                                      ; 0c 01
+     48 E> GetNamedProperty r1, k3, s5  ; k3 = String str2 "x" ; 21 01 03 05
+     52 E> TestLessThan r0, s6                          ; 4d 00 06
+     55    JumpIfFalse @65                              ; 80 0a
+     57 S> LdaGlobal k2, s1  ; k2 = String str1 "g"     ; 10 02 01
+     60    Star r0                                      ; 0c 00
+     62 E> CallUndefinedReceiver0 r0, s7                ; 64 00 07
+     65    LdaUndefined                                 ; 05
+     66    Return                                       ; 92
+  constants (4):
+      0 Function f1
+      1 String str0 "f"
+      2 String str1 "g"
+      3 String str2 "x"
+  feedback (8):
+      0 CreateClosure
+      1 LoadGlobal
+      2 CompareOp
+      3 Call
+      4 LoadGlobal
+      5 LoadNamed
+      6 CompareOp
+      7 Call
+  handlers (0):
+  positions (14):
+      0 S 0 (1:1)
+      5 E 0 (1:1)
+     15 E 0 (1:1)
+     20 S 112 (1:113)
+     23 E 124 (1:125)
+     26 E 116 (1:117)
+     31 S 127 (1:128)
+     36 E 127 (1:128)
+     39 S 132 (1:133)
+     43 E 140 (1:141)
+     48 E 142 (1:143)
+     52 E 136 (1:137)
+     57 S 145 (1:146)
+     62 E 145 (1:146)
+function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] params=2 length=2 regs=3 range=0..111
+  code (116 bytes):
+      0 S> CreateArrayLiteral k0, s0, #0x01  ; k0 = ArrayBoilerplate [_, _, _, _, _, _, _, _] ; 6d 00 00 01
+      4    Star r0                                      ; 0c 00
+      6    LdaZero                                      ; 03
+      7    Star r1                                      ; 0c 01
+      9    LdaZero                                      ; 03
+     10 E> TestGreaterThan a0, s2                       ; 4e fe 02
+     13 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     17    LdaSmi [1]                                   ; 04 01
+     19    Star r1                                      ; 0c 01
+     21    LdaSmi [1]                                   ; 04 01
+     23 E> TestLessThanOrEqual a0, s3                   ; 4f fe 03
+     26 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     30    LdaSmi [2]                                   ; 04 02
+     32    Star r1                                      ; 0c 01
+     34    Ldar a0                                      ; 0b fe
+     36    TestNull                                     ; 55
+     37 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     41    LdaSmi [3]                                   ; 04 03
+     43    Star r1                                      ; 0c 01
+     45    LdaConstant k1  ; k1 = String str2 "x"       ; 0a 01
+     47 E> TestEqual a0, s4                             ; 4b fe 04
+     50 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     54    LdaSmi [4]                                   ; 04 04
+     56    Star r1                                      ; 0c 01
+     58    Ldar a0                                      ; 0b fe
+     60    TestTypeOf object                            ; 57 07
+     62 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     66    LdaSmi [5]                                   ; 04 05
+     68    Star r1                                      ; 0c 01
+     70    Ldar a0                                      ; 0b fe
+     72 E> MulSmi [2], s5                               ; 38 02 05
+     75 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     79    LdaSmi [6]                                   ; 04 06
+     81    Star r1                                      ; 0c 01
+     83    LdaSmi [1]                                   ; 04 01
+     85    Star r2                                      ; 0c 02
+     87    Ldar a0                                      ; 0b fe
+     89 E> Add r2, s6                                   ; 2a 02 06
+     92 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     96    LdaSmi [7]                                   ; 04 07
+     98    Star r1                                      ; 0c 01
+    100 E> GetNamedProperty a1, k1, s7  ; k1 = String str2 "x" ; 21 fd 01 07
+    104 E> BitwiseAndSmi [3], s8                        ; 3e 03 08
+    107 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+    111    Ldar r0                                      ; 0b 00
+    113    Return                                       ; 92
+    114    LdaUndefined                                 ; 05
+    115    Return                                       ; 92
+  constants (2):
+      0 ArrayBoilerplate [_, _, _, _, _, _, _, _]
+      1 String str2 "x"
+  feedback (9):
+      0 Literal
+      1 StoreInArrayLiteral
+      2 CompareOp
+      3 CompareOp
+      4 CompareOp
+      5 BinaryOp
+      6 BinaryOp
+      7 LoadNamed
+      8 BinaryOp
+  handlers (0):
+  positions (16):
+      0 S 19 (1:20)
+     10 E 27 (1:28)
+     13 E 26 (1:27)
+     23 E 34 (1:35)
+     26 E 26 (1:27)
+     37 E 26 (1:27)
+     47 E 54 (1:55)
+     50 E 26 (1:27)
+     62 E 26 (1:27)
+     72 E 86 (1:87)
+     75 E 26 (1:27)
+     89 E 93 (1:94)
+     92 E 26 (1:27)
+    100 E 106 (1:107)
+    104 E 100 (1:101)
+    107 E 26 (1:27)

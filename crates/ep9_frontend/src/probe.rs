@@ -250,6 +250,61 @@ fn over_budget(delta_bytes: usize, delta_units: u32, budget: usize) -> Option<St
     }
 }
 
+/// True if `used` can be the whole stack use that a painted region of `region` bytes shows. The
+/// check of [`measure`] sees only the word at the low end of the region. When the code under test
+/// goes deeper and its frame there does not write that word, the number is a little below
+/// `region`, so it is too low, and nothing says so. A deep row is a recursion with frames of some
+/// KiB, so such a number is far above 3/4 of the region.
+fn fits(used: usize, region: usize) -> bool {
+    used <= region / 4 * 3
+}
+
+/// Fails when a number of [`measure`] is too near its region ([`fits`]). Not in the measured call.
+fn assert_fits(used: usize, region: usize, what: &str) {
+    assert!(
+        fits(used, region),
+        "{what}: {used} B of a painted region of {region} B: the number can be too low, so the \
+         region must be larger"
+    );
+}
+
+/// A use that is deeper than the region never passes [`fits`]; a use of half the region does.
+#[test]
+fn a_use_deeper_than_the_region_does_not_fit() {
+    /// `n` frames of more than 2 KiB; each writes 1 byte of its array only.
+    #[inline(never)]
+    fn deep(n: usize) {
+        let mut hole = [std::mem::MaybeUninit::<u8>::uninit(); 2 << 10];
+        black_box(&mut hole)[n % 64].write(1);
+        if n > 0 {
+            deep(n - 1);
+        }
+        black_box(&hole); // the frame lives to here: no tail call
+    }
+    let run = || {
+        const FRAMES: usize = 1 << 10;
+        let (use_bytes, ()) = measure(64 << 20, || deep(FRAMES));
+        assert!(use_bytes > FRAMES * (2 << 10), "{use_bytes}");
+        let mut silent = 0;
+        // Regions of 1/2 to 2/3 of the use.
+        for i in 0..64 {
+            let region = use_bytes / 2 + i * (use_bytes / 6 / 64);
+            let (used, (), full) = measure_or_full(region, || deep(FRAMES));
+            assert!(!fits(used, region), "{used} B of {region} B (full {full})");
+            silent += u32::from(!full);
+        }
+        // The check of `measure` alone (`full`) does not see these.
+        println!("{silent} of 64 regions are too small and not full");
+        assert!(fits(use_bytes, use_bytes * 2));
+    };
+    std::thread::Builder::new()
+        .stack_size(128 << 20)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 /// The 4 walks of the eval path after layer 2 (`eval::measure_walks`): the T-PASS columns.
 const WALKS: [&str; 4] = [
     "Allowed::collect",
@@ -333,10 +388,19 @@ fn measure_forms() {
             let mut eval_worst: [Option<(usize, &'static str)>; 4] = [None; 4];
             // The worst join walk slope per AST level (T-PASS).
             let mut join_worst: Option<(usize, &'static str)> = None;
+            // The painted region of 1 measurement of `n` levels. The deepest row takes 20 KiB a
+            // level (regex-group, debug, all 4 targets). It was 384 MiB for each measurement, and
+            // at opt-level 0 the paint loop took almost all the time. Its size does not change a
+            // measured number, as long as the region is large enough: `assert_fits` checks that.
+            let paint = |n: usize| n * (32 << 10);
             for form in FORMS {
-                let paint = 384 << 20;
-                let a = sample(form, n1, paint);
-                let b = sample(form, n2, paint);
+                let a = sample(form, n1, paint(n1));
+                let b = sample(form, n2, paint(n2));
+                for (s, n) in [(&a, n1), (&b, n2)] {
+                    for used in [s.prescan, s.parse, s.depth_pass, s.semantic, s.scope, s.join] {
+                        assert_fits(used, paint(n), form.name);
+                    }
+                }
                 let de = b.estimate - a.estimate;
                 let dast = b.ast_depth - a.ast_depth;
                 let dn = u32::try_from(n2 - n1).unwrap();
@@ -422,11 +486,13 @@ fn measure_forms() {
                         // A lone surrogate (shim text), so that `Shim::patch` walks.
                         let text = format!("\"\u{FDD0}d800\";\n{}", (form.build)(n));
                         crate::eval::measure_walks(&text, &mut |f: &mut dyn FnMut()| {
-                            measure(paint, f).0
+                            measure(paint(n), f).0
                         })
                     };
                     match (walks(n1), walks(n2)) {
                         (Some(wa), Some(wb)) => {
+                            wa.iter().for_each(|&used| assert_fits(used, paint(n1), form.name));
+                            wb.iter().for_each(|&used| assert_fits(used, paint(n2), form.name));
                             let cols: Vec<String> =
                                 (0..4).map(|k| per(wb[k].saturating_sub(wa[k]), dast)).collect();
                             writeln!(eval_out, "| {} | {} |", form.name, cols.join(" | "))
@@ -455,8 +521,9 @@ fn measure_forms() {
                 let bytes = |n: usize| {
                     let src = build(n);
                     let allocator = Allocator::default();
-                    let (used, parsed) = measure(384 << 20, || worker_parse(&allocator, &src, false));
+                    let (used, parsed) = measure(paint(n), || worker_parse(&allocator, &src, false));
                     assert!(parsed.is_ok_and(|p| !p.diagnostics.has_errors()), "T-COVER {name}");
+                    assert_fits(used, paint(n), name);
                     used
                 };
                 let level = (bytes(n2).saturating_sub(bytes(n1))) / (n2 - n1);
@@ -783,11 +850,24 @@ fn test262_flags(src: &str, ext_module: bool) -> (bool, bool) {
     )
 }
 
+/// A corpus file by its path under `third_party/`, with `/` (the same name on every host).
+fn corpus_name(path: &std::path::Path) -> String {
+    let full = path.display().to_string().replace('\\', "/");
+    full.split_once("third_party/")
+        .map_or(full.clone(), |(_, name)| name.to_owned())
+}
+
 /// Every valid file of test262 and the benchmark pins through the scope pass: no panic, no
 /// abort, every `IdentifierReference` visited, the same declaration as oxc's resolution (or
 /// one of the reviewed differences), and the same result twice (determinism). Run on demand
 /// (needs the third_party checkouts; fails without them):
 /// `cargo test -p ep9_frontend --release probe::scope_pass -- --ignored --nocapture`
+///
+/// It also prints the list of the references that resolve unlike oxc, one `fr6-list` line
+/// each (route FR6-MOVED-LIST): the file under `third_party/`, the span start and end, the
+/// name, the class, and the declaration starts of ep9 and of oxc (`-` for none). A bump runs
+/// it on the old pin and on the new one, and `bash scripts/fr6-moved.sh OLD NEW` prints each
+/// reference that moved, with its class.
 #[test]
 #[ignore = "corpus check; needs third_party checkouts; run on demand"]
 fn scope_pass_matches_oxc_on_corpus() {
@@ -797,6 +877,7 @@ fn scope_pass_matches_oxc_on_corpus() {
     let (mut ok, mut rejected, mut references, mut unvisited, mut not_equal) = (0, 0, 0, 0, 0);
     let mut time = Duration::ZERO;
     let mut mismatches: Vec<String> = Vec::new();
+    let mut list: Vec<String> = Vec::new();
     let mut by_why = std::collections::BTreeMap::new();
     let mut rejected_by = std::collections::BTreeMap::new();
     for (path, ext_module) in &files {
@@ -821,7 +902,8 @@ fn scope_pass_matches_oxc_on_corpus() {
             let elapsed = start.elapsed();
             let second = crate::scope::analyze(fe)?;
             let (found, missed) = crate::scope::tests::oxc_mismatches(fe, &first);
-            let detail: Vec<(crate::scope::tests::Why, String)> = found
+            let pos = |p: Option<u32>| p.map_or_else(|| "-".to_owned(), |p| p.to_string());
+            let detail: Vec<(crate::scope::tests::Why, String, String)> = found
                 .iter()
                 .map(|m| {
                     let at = m.at as usize;
@@ -837,6 +919,15 @@ fn scope_pass_matches_oxc_on_corpus() {
                             m.ep9,
                             m.oxc,
                             owned[from..to].replace('\n', "\\n")
+                        ),
+                        format!(
+                            "{}\t{}\t{}\t{:?}\t{}\t{}",
+                            m.at,
+                            m.end,
+                            m.name,
+                            m.why,
+                            pos(m.ep9),
+                            pos(m.oxc)
                         ),
                     )
                 })
@@ -856,9 +947,10 @@ fn scope_pass_matches_oxc_on_corpus() {
                 references += refs;
                 unvisited += missed;
                 not_equal += usize::from(!equal);
-                for (why, d) in detail {
+                for (why, d, row) in detail {
                     *by_why.entry(why).or_insert(0usize) += 1;
                     mismatches.push(format!("{}: {d}", path.display()));
+                    list.push(format!("{}\t{row}", corpus_name(path)));
                 }
             }
             Err(e) => {
@@ -889,6 +981,21 @@ fn scope_pass_matches_oxc_on_corpus() {
         "references resolved unlike oxc: {} {by_why:?}",
         mismatches.len()
     );
+    // The list, for the compare of 2 pins (scripts/fr6-moved.sh); printed before the asserts,
+    // so a run whose table moved still gives it.
+    list.sort();
+    let pin = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../third_party/oxc.commit"),
+    )
+    .unwrap_or_default();
+    println!(
+        "fr6-list: oxc {} rows {} (file, start, end, name, class, ep9 declaration, oxc declaration)",
+        pin.trim(),
+        list.len()
+    );
+    for row in &list {
+        println!("fr6-list\t{row}");
+    }
     // One example per file, with the count.
     let mut per_file: Vec<(String, usize, String)> = Vec::new();
     for m in &mismatches {

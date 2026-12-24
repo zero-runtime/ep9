@@ -37,9 +37,12 @@
 //! Content hash = SHA-256 of the whole unit with the content-hash field (32..64) and the
 //! engine-build-id field (96..112) set to zero. It excludes the build id (01-front-end §5).
 
+use std::sync::Mutex;
+
+use crate::beside::{HASH_BESIDE, MORE_THREADS, beside, share};
 use crate::feedback::FeedbackSlotKind;
 use crate::operand::{ConstIndex, FunctionId, Register, ScopeId, StringId};
-use crate::positions::{decode_positions, encode_positions};
+use crate::positions::{Positions, encode_positions};
 use crate::sha256::{Digest, Sha256, sha256};
 use crate::string::UnitString;
 use crate::unit::{
@@ -333,9 +336,17 @@ fn write_function(out: &mut Vec<u8>, f: &Function) {
         out.extend_from_slice(&h.context.to_operand().to_le_bytes());
         out.push(h.kind as u8);
     }
-    let pos = encode_positions_lossy(&f.positions);
-    put_len(out, pos.len());
-    out.extend_from_slice(&pos);
+    match f.positions.bytes() {
+        Some(pos) => {
+            put_len(out, pos.len());
+            out.extend_from_slice(pos);
+        }
+        None => {
+            let pos = encode_positions_lossy(&f.positions);
+            put_len(out, pos.len());
+            out.extend_from_slice(&pos);
+        }
+    }
     // ABI 5: the mapped-parameter list (scope + 1, or 0 with no list; then the slots).
     match &f.mapped_parameters {
         None => {
@@ -498,7 +509,7 @@ impl CompiledUnit {
         out.push(HASH_SHA256);
         out.extend_from_slice(&[0; 7]);
         out.extend_from_slice(&[0; 32]); // content hash, filled below
-        out.extend_from_slice(&self.header.source_hash);
+        out.extend_from_slice(self.header.source_hash.get());
         out.extend_from_slice(&self.header.engine_build_id);
         put_u32(&mut out, self.header.source_len);
         put_u32(&mut out, 0);
@@ -811,13 +822,16 @@ fn read_function(r: &mut Reader<'_>) -> Result<Function, LoadError> {
         constants.push(read_constant(r)?);
     }
     let n = r.count(1)?;
-    let mut feedback_slots = Vec::with_capacity(n);
-    for _ in 0..n {
-        match FeedbackSlotKind::from_u8(r.u8()?) {
-            Some(k) => feedback_slots.push(k),
-            None => return r.err("feedback slot kind"),
-        }
-    }
+    let slots = r.take(n)?;
+    // The kinds are 0, 1, 2, ..: a good highest one makes each of them good.
+    let last = slots.iter().fold(0, |last, &k| last.max(k));
+    let Some(last) = FeedbackSlotKind::from_u8(last) else {
+        return r.err("feedback slot kind");
+    };
+    let feedback_slots = slots
+        .iter()
+        .map(|&k| FeedbackSlotKind::from_u8(k).unwrap_or(last))
+        .collect();
     let n = r.count(17)?;
     let mut handlers = Vec::with_capacity(n);
     for _ in 0..n {
@@ -837,7 +851,7 @@ fn read_function(r: &mut Reader<'_>) -> Result<Function, LoadError> {
         });
     }
     let n = r.count(1)?;
-    let positions = match decode_positions(r.take(n)?) {
+    let positions = match Positions::from_bytes(r.take(n)?) {
         Ok(p) => p,
         Err(_) => return r.err("position table"),
     };
@@ -852,7 +866,7 @@ fn read_function(r: &mut Reader<'_>) -> Result<Function, LoadError> {
             for _ in 0..n {
                 slots.push(r.opt()?);
             }
-            Some(MappedParameters { scope, slots })
+            Some(Box::new(MappedParameters { scope, slots }))
         }
     };
     Ok(Function {
@@ -958,7 +972,122 @@ fn read_module_records(r: &mut Reader<'_>) -> Result<Option<ModuleRecords>, Load
     }))
 }
 
+/// Goes past one function, with no look at the values in it: `None` where the bytes end too early or
+/// have an unknown constant. [`read_function`] ends at the same place, or finds an error.
+fn skip_function(r: &mut Reader<'_>) -> Option<()> {
+    fn fixed(r: &mut Reader<'_>, size: usize) -> Option<()> {
+        r.take(size).ok().map(drop)
+    }
+    fn list(r: &mut Reader<'_>, item: usize) -> Option<()> {
+        let n = r.count(item).ok()?;
+        fixed(r, n * item)
+    }
+    fixed(r, 2 + 8 * 4)?;
+    list(r, 1)?; // the bytecode
+    for _ in 0..r.count(2).ok()? {
+        match r.u8().ok()? {
+            0 => fixed(r, 8)?,
+            1 | 3 | 4 => fixed(r, 4)?,
+            2 => {
+                fixed(r, 1)?;
+                list(r, 8)?;
+            }
+            5 | 6 => list(r, 4)?,
+            7 | 8 => list(r, 8)?,
+            9 => fixed(r, 1)?,
+            _ => return None,
+        }
+    }
+    list(r, 1)?; // the feedback slots
+    list(r, 17)?; // the handlers
+    list(r, 1)?; // the positions
+    fixed(r, 4)?;
+    list(r, 4) // the mapped parameters
+}
+
+/// A place for a function that is not read yet.
+fn no_function() -> Function {
+    Function {
+        kind: FunctionKind::Normal,
+        flags: FunctionFlags::default(),
+        name: None,
+        parent: None,
+        outer_scope: None,
+        source_start: 0,
+        source_end: 0,
+        parameter_count: 0,
+        length: 0,
+        register_count: 0,
+        bytecode: Vec::new(),
+        constants: Vec::new(),
+        feedback_slots: Vec::new(),
+        handlers: Vec::new(),
+        positions: Positions::default(),
+        mapped_parameters: None,
+    }
+}
+
+/// The bytes of a functions section that are worth one more thread: about 0.3 ms of
+/// [`read_function`].
+const FUNCTION_BYTES_PER_THREAD: usize = 128 << 10;
+/// The functions that a thread takes at a time.
+const FUNCTIONS_AT_A_TIME: usize = 64;
+
+/// [`read_functions`] on more than one thread; `None`: one thread reads them, since the section is
+/// small or has an error, which that thread then finds as before.
+///
+/// ```text
+///  the section   | n | function 0 .. 63 | 64 .. 127 | 128 .. 191 | ..
+///  this thread   goes past them ─► the start of each part ─► a place for each function
+///  each thread   the next part ─► its functions into their places ─► the next part ..
+/// ```
+fn read_functions_together(r: &Reader<'_>) -> Option<Vec<Function>> {
+    let more = (r.b.len() / FUNCTION_BYTES_PER_THREAD).min(MORE_THREADS);
+    let mut at = Reader { ..*r };
+    let n = at.count(FUNCTION_FIXED_SIZE).ok()?;
+    if more == 0 || n <= FUNCTIONS_AT_A_TIME {
+        return None;
+    }
+    let mut starts = Vec::with_capacity(n / FUNCTIONS_AT_A_TIME + 2);
+    for i in 0..n {
+        if i % FUNCTIONS_AT_A_TIME == 0 {
+            starts.push(at.at);
+        }
+        skip_function(&mut at)?;
+    }
+    starts.push(at.at);
+    at.done().ok()?;
+    let mut out = Vec::new();
+    out.resize_with(n, no_function);
+    let parts = out.chunks_mut(FUNCTIONS_AT_A_TIME).zip(starts.windows(2));
+    let parts = Mutex::new(parts);
+    let good = share(more, || {
+        loop {
+            // The lock is held for the next part only, and that does not panic.
+            let part = parts.lock().ok()?.next();
+            let Some((places, ends)) = part else {
+                return Some(());
+            };
+            let mut r = Reader { at: ends[0], ..*r };
+            for place in places {
+                *place = read_function(&mut r).ok()?;
+            }
+            (r.at == ends[1]).then_some(())?;
+        }
+    });
+    good.into_iter().collect::<Option<Vec<()>>>()?;
+    Some(out)
+}
+
 fn read_functions(r: &mut Reader<'_>) -> Result<Vec<Function>, LoadError> {
+    match read_functions_together(r) {
+        Some(functions) => Ok(functions),
+        None => read_functions_alone(r),
+    }
+}
+
+/// [`read_functions`] on this thread.
+fn read_functions_alone(r: &mut Reader<'_>) -> Result<Vec<Function>, LoadError> {
     let n = r.count(FUNCTION_FIXED_SIZE)?;
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
@@ -970,6 +1099,9 @@ fn read_functions(r: &mut Reader<'_>) -> Result<Vec<Function>, LoadError> {
 
 /// Reads a serialized unit and checks its header, hash and structure. Does not run the
 /// verifier: use [`CompiledUnit::from_bytes`] for that.
+///
+/// A big unit is hashed on a second thread while this one reads it; the answer is that of the steps in
+/// their order: a wrong hash comes before every error behind it.
 pub fn decode_unit(bytes: &[u8]) -> Result<CompiledUnit, LoadError> {
     // Step 1: the frozen prefix and the header layout.
     let peek = peek_header(bytes)?;
@@ -1001,10 +1133,19 @@ pub fn decode_unit(bytes: &[u8]) -> Result<CompiledUnit, LoadError> {
         return Err(LoadError::BadHeader("section table"));
     }
     // Step 2: the content hash.
-    if compute_content_hash(bytes) != peek.content_hash {
-        return Err(LoadError::HashMismatch);
-    }
-    // Header fields.
+    let good = || compute_content_hash(bytes) == peek.content_hash;
+    beside(bytes.len() >= HASH_BESIDE, good, || {
+        read_sections(bytes, &peek, &ranges)
+    })
+    .unwrap_or(Err(LoadError::HashMismatch))
+}
+
+/// The header fields and the sections at `ranges`.
+fn read_sections(
+    bytes: &[u8],
+    peek: &HeaderPeek,
+    ranges: &[(usize, usize); SECTION_COUNT],
+) -> Result<CompiledUnit, LoadError> {
     let fl = le_u32(bytes, offsets::FLAGS);
     if fl & !flags::DEFINED != 0 {
         return Err(LoadError::BadHeader("unit flags"));
@@ -1034,7 +1175,7 @@ pub fn decode_unit(bytes: &[u8]) -> Result<CompiledUnit, LoadError> {
         strict,
         typescript,
         engine_build_id: peek.engine_build_id,
-        source_hash: peek.source_hash,
+        source_hash: peek.source_hash.into(),
         source_len: le_u32(bytes, offsets::SOURCE_LEN),
     };
     let section = |i: usize, s: Section| Reader {
@@ -1055,7 +1196,7 @@ pub fn decode_unit(bytes: &[u8]) -> Result<CompiledUnit, LoadError> {
         {
             return Err(LoadError::SourceMismatch);
         }
-        Some(text.to_owned())
+        Some(text.into())
     } else {
         if !source_bytes.is_empty() {
             return Err(LoadError::Malformed {
@@ -1087,4 +1228,136 @@ pub fn decode_unit(bytes: &[u8]) -> Result<CompiledUnit, LoadError> {
         hints,
         module_records,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::unit::PositionEntry;
+
+    /// A functions section with `count` functions that have each kind of part, and the functions.
+    fn section(count: usize) -> (Vec<u8>, Vec<Function>) {
+        let function = |i: usize| {
+            let id = i as u32;
+            let some = |n: usize| (!i.is_multiple_of(n)).then_some(id);
+            let constants = [
+                Constant::Number(NumberBits::from_f64(i as f64 / 3.0)),
+                Constant::String(StringId(id)),
+                Constant::BigInt(BigIntConst {
+                    negative: i.is_multiple_of(2),
+                    limbs: vec![1; i % 3 + 1].into(),
+                }),
+                Constant::Function(FunctionId(id)),
+                Constant::Scope(ScopeId(id)),
+                Constant::JumpTable(vec![id; i % 5].into()),
+                Constant::ArrayBoilerplate(vec![some(2).map(ConstIndex); i % 4].into()),
+                Constant::ObjectBoilerplate(
+                    vec![(ConstIndex(3), some(3).map(ConstIndex)); 2].into(),
+                ),
+                Constant::TemplateObject(vec![(StringId(1), some(2).map(StringId)); i % 3].into()),
+                Constant::Oddball(Oddball::Null),
+            ];
+            let entry = |k: usize| PositionEntry {
+                bytecode_offset: (k * (i + 1)) as u32,
+                source_offset: id * 7 % 1_000 + k as u32,
+                is_statement: k.is_multiple_of(2),
+            };
+            Function {
+                name: some(4).map(StringId),
+                parent: some(5).map(FunctionId),
+                source_start: id,
+                source_end: id + 9,
+                register_count: 3,
+                bytecode: vec![id as u8; i % 300],
+                constants: constants
+                    .into_iter()
+                    .cycle()
+                    .skip(i % 10)
+                    .take(i % 25)
+                    .collect(),
+                feedback_slots: vec![FeedbackSlotKind::LoadNamed; i % 11],
+                handlers: vec![
+                    Handler {
+                        start: 1,
+                        end: 2,
+                        target: id,
+                        context: Register::from_operand(1),
+                        kind: HandlerKind::Caught,
+                    };
+                    i % 3
+                ],
+                positions: (0..i % 40).map(entry).collect(),
+                mapped_parameters: i.is_multiple_of(7).then(|| {
+                    Box::new(MappedParameters {
+                        scope: ScopeId(id),
+                        slots: vec![some(2); i % 4 + 1],
+                    })
+                }),
+                ..no_function()
+            }
+        };
+        let functions: Vec<Function> = (0..count).map(function).collect();
+        let mut bytes = Vec::new();
+        put_len(&mut bytes, count);
+        functions.iter().for_each(|f| write_function(&mut bytes, f));
+        (bytes, functions)
+    }
+
+    fn reader(b: &[u8]) -> Reader<'_> {
+        let section = Section::Functions;
+        Reader { b, at: 0, section }
+    }
+
+    #[test]
+    fn a_big_section_is_read_as_by_one_thread() {
+        let (bytes, functions) = section(3_000);
+        assert!(bytes.len() > MORE_THREADS * FUNCTION_BYTES_PER_THREAD);
+        assert_eq!(read_functions_together(&reader(&bytes)), Some(functions));
+        // A small one, and one with few functions, have one thread.
+        for (count, more) in [(FUNCTIONS_AT_A_TIME, 200_000), (300, 0), (0, 0)] {
+            let (mut bytes, functions) = section(count);
+            assert_eq!(read_functions(&mut reader(&bytes)), Ok(functions));
+            assert_eq!(read_functions_together(&reader(&bytes)), None);
+            bytes.resize(bytes.len() + more, 0);
+            assert_eq!(read_functions_together(&reader(&bytes)), None);
+        }
+    }
+
+    /// Bytes with an error: the functions or the error of one thread.
+    #[test]
+    fn a_damaged_big_section_is_read_as_by_one_thread() {
+        let (good, _) = section(1_600);
+        assert!(good.len() > FUNCTION_BYTES_PER_THREAD);
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = move |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as usize % below
+        };
+        let (mut read, mut refused) = (0, 0);
+        for round in 0..300 {
+            let mut bad = good.clone();
+            match round % 3 {
+                0 => bad.truncate(random(good.len()).max(4)),
+                1 => bad.push(0),
+                _ => {}
+            }
+            for _ in 0..round % 4 {
+                let at = random(bad.len());
+                bad[at] = random(256) as u8;
+            }
+            let alone = read_functions_alone(&mut reader(&bad));
+            if let Some(functions) = read_functions_together(&reader(&bad)) {
+                assert_eq!(alone.as_ref(), Ok(&functions));
+            }
+            assert_eq!(read_functions(&mut reader(&bad)), alone);
+            *if alone.is_ok() {
+                &mut read
+            } else {
+                &mut refused
+            } += 1;
+        }
+        assert!(read > 40 && refused > 100, "{read} {refused}");
+    }
 }

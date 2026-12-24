@@ -1,0 +1,54 @@
+# libFuzzer dictionary for the HTTP target of ep9_http (http_feed; R40 W4-3). Own entries,
+# written from the request grammar of RFC 9112 and the refusal rules F1 to F21 of
+# crates/ep9_http/src/lib.rs. run.sh gives this file to every http_* target.
+
+# ---- Methods and versions ----
+"GET "
+"HEAD "
+"POST "
+"PUT "
+"DELETE "
+"OPTIONS "
+"CONNECT "
+"PATCH "
+" HTTP/1.1"
+" HTTP/1.0"
+" HTTP/2.0"
+"HTTP/1.1\x0d\x0a"
+
+# ---- Line ends ----
+"\x0d\x0a"
+"\x0d\x0a\x0d\x0a"
+"\x0a"
+"\x0d"
+
+# ---- Header names and values ----
+"Host:"
+"Host: a\x0d\x0a"
+"Content-Length:"
+"Content-Length: 0\x0d\x0a"
+"Transfer-Encoding:"
+"Transfer-Encoding: chunked\x0d\x0a"
+"chunked"
+"Connection:"
+"close"
+"keep-alive"
+"Expect:"
+"100-continue"
+
+# ---- Chunks ----
+"0\x0d\x0a\x0d\x0a"
+"5\x0d\x0ahello\x0d\x0a"
+"ffffffffffffffff"
+";"
+"="
+"\""
+
+# ---- Single bytes ----
+" "
+"\x09"
+":"
+","
+"\x00"
+"\x7f"
+"\x80"

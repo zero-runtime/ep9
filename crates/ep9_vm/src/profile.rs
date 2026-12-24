@@ -46,7 +46,7 @@
 //!
 //! | Flow | Fast bodies | Record (sibling: tail-called function) |
 //! |---|---|---|
-//! | `Record(Rec)` (constant bits) | the binary operators on a number pair that is not two int32s ([`NUMBER_PAIR`]) and an int32 `*`, `/` or `>>>` that leaves int32 ([`int32_pair_bits`]); an int32 `+`, `-`, `Inc` or `Dec` that overflows, on its overflow arm ([`INT32_OVERFLOW`], MODES-D16); `Inc`, `Dec`, `Negate`, `ToNumber`, `ToNumeric` on a double ([`NUMBER_OPERAND`]); the 4 relational compares on such a pair ([`NUMBER_COMPARE`]); `TestEqualStrict` on such a pair; `ForInPrepare` ([`for_in_bits`]) | [`record`] (`record_next::<PLACE>`: it reads the slot operand at its constant offset) |
+//! | `Record(Rec)` (constant bits) | the binary operators on a number pair that is not two int32s ([`NUMBER_PAIR`]) and an int32 `*`, `/` or `>>>` that leaves int32 ([`int32_pair_bits`]); an int32 `+`, `-`, `Inc` or `Dec` that overflows, on its overflow arm ([`INT32_OVERFLOW`], MODES-D16); `Inc`, `Dec`, `Negate`, `ToNumber`, `ToNumeric` on a double ([`NUMBER_OPERAND`]); the 4 relational compares on such a pair ([`NUMBER_COMPARE`]); `TestEqualStrict` on such a pair; `TestEqual` and `TestEqualStrict` on two cells of one kind whose bits decide ([`cell_pair`]); `TypeOf` ([`type_bits`]); `ForInPrepare` ([`for_in_bits`]) | [`record`] (`record_next::<PLACE>`: it reads the slot operand at its constant offset) |
 //! | `RecordPair(Pair)` | `TestEqual` with null or undefined on a side, `TestEqualStrict` on other pairs it finishes | [`record_pair`] = [`record_compare`] (`record_pair_next::<OP>`: it gets the pair; `TestEqual` first: [`nullish_pair_bits`]) |
 //! | `JumpRecordCall(t, slot)` | `call_fast` after its frame push, for a call in the window ([`call_window_after_unit`]) | [`record_call_pushed`] (`record_call_next`: in the callee's frame, from its header) |
 //!
@@ -56,8 +56,8 @@
 //! | Hook | Called from | Arguments |
 //! |---|---|---|
 //! | [`binary_pair_bits`], [`int32_result_bits`], [`int32_pair_bits`], [`NUMBER_PAIR`], [`INT32_OVERFLOW`] | the fast body of the 12 binary and 12 `*Smi` operators (`binop_fast`, `binop_fast_boxed` for `*` and `/`): the pair's record is chosen from the tags before the operation, the int32 overflow record of `*`, `/` and `>>>` from the result; an int32 `+` or `-` records [`INT32_OVERFLOW`] on its overflow arm only | operator, operand tags, result |
-//! | [`record_binary_cold`] | their cold body (`binop_cold`): an int32 `%` with a negative dividend or a 0 divisor, an int32 `**`, `%`, `**` and the bitwise operators on a double, or other types | slot, operator, left, right |
-//! | [`NUMBER_OPERAND`], [`INT32_OVERFLOW`], [`record_unary`] | `Inc`, `Dec`, `Negate`, `ToNumber`, `ToNumeric` (BinaryOp slots): a double in the fast body; an int32 `Inc` or `Dec` that overflows on its overflow arm ([`INT32_OVERFLOW`]); other operands (and every `BitwiseNot` that is not int32) in the cold body | slot, operand |
+//! | [`record_binary_cold`] | their cold body (`binop_cold`): an int32 `%` with a negative dividend or a 0 divisor, an int32 `**`, `%` and `**` on a double, a bit operator with an operand past 2^63, or other types | slot, operator, left, right |
+//! | [`NUMBER_OPERAND`], [`INT32_OVERFLOW`], [`record_unary`] | `Inc`, `Dec`, `Negate`, `BitwiseNot`, `ToNumber`, `ToNumeric` (BinaryOp slots): a double in the fast body; an int32 `Inc` or `Dec` that overflows on its overflow arm ([`INT32_OVERFLOW`]); other operands (and a `BitwiseNot` past 2^63) in the cold body | slot, operand |
 //! | [`NUMBER_COMPARE`], [`Pair`], [`record_compare`] | `TestEqual`, `TestEqualStrict`, `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`: fast body as above, cold body otherwise | slot, left, right |
 //! | [`record_typeof`] | the `TypeOf` cold body (its fast body is only `Flow::Cold`) | slot, operand |
 //! | [`record_call`], [`record_call_pushed`] | every `Call*` site except `CallRuntime`: after the frame push of `call_fast`, or in the cold body (`call_record_cold`: every cold exit, `CallWithSpread`, a `CallProperty`/`CallAnyReceiver` list without a receiver) | slot, callee |
@@ -67,7 +67,7 @@
 //! | [`record_jump_loop`] | `JumpLoop` | slot |
 //! | [`record_closure`] | the `CreateClosure` cold body, after the closure exists (0 = an exception is pending) | slot, the closure bits |
 //! | [`for_in_bits`], [`record_for_in`] | `ForInPrepare`: its fast body after the cache registers are set, or its cold body | slot, the key array |
-//! | [`record_for_in_next`] | the `ForInNext` cold body (its fast body is only `Flow::Cold`) | slot, receiver |
+//! | [`record_for_in_next`] | the `ForInNext` cold body (its fast body takes a key past the first while the receiver has the shape of the cached key array: the cold body recorded that shape at the first key) | slot, receiver |
 //!
 //! **What T0 records (M4-P1 PROFILE, H16-Q2).** Every value half that this module writes is
 //! an int32. A function records nothing until it has its feedback vector (`feedback.rs`,
@@ -108,6 +108,7 @@
 //!     `BUDGET` is tested in the record path only. The poll
 //!     (`interp::slow::interrupt`) calls [`budget_after_poll`]; the isolate start keeps
 //!     `BUDGET`.
+//!     Near a GC the poll gives fewer units (`Heap::poll_units`): no window then.
 //!   - **An int32 `+`, `-`, `Inc` or `Dec` that overflows** records `INT32_OVERFLOW` on
 //!     the overflow arm of its fast body only, the branch the checked operation already
 //!     takes ([`INT32_OVERFLOW`]; MODES-D16, M5-P1 PROFILE5): the int32 result that fits
@@ -569,8 +570,8 @@ pub(crate) const INT32_OVERFLOW: u32 = BinaryHint::INT32_OVERFLOW.bits() as u32;
 pub(crate) const NUMBER_COMPARE: u32 = CompareHint::NUMBER.bits() as u32;
 
 /// A binary operator site whose fast path failed (BinaryOp slot), before the generic operation:
-/// a number pair the fast path does not finish (`%`, `**` and the bitwise operators on a
-/// double, an int32 `%` that is not exact in int32, an int32 `**`) or other operands.
+/// a number pair the fast path does not finish (`%` and `**` on a double, a bit operator with an
+/// operand past 2^63, an int32 `%` that is not exact in int32, an int32 `**`) or other operands.
 #[inline(always)]
 pub(crate) fn record_binary_cold(st: &mut St<'_>, s: FSlot, op: BinOp, l: u64, r: u64) {
     let bits = if is_i32(l) && is_i32(r) {
@@ -594,7 +595,7 @@ pub(crate) fn unary_bits(v: u64) -> u32 {
 }
 
 /// A unary operator or a numeric conversion (BinaryOp slot) whose fast path failed (the
-/// operand is not a number, or `~` of a double), before the generic operation:
+/// operand is not a number, or `~` of one past 2^63), before the generic operation:
 /// [`unary_bits`].
 #[inline(always)]
 pub(crate) fn record_unary(st: &mut St<'_>, s: FSlot, v: u64) {
@@ -712,7 +713,7 @@ fn type_of(v: u64) -> u32 {
 /// `typeof` (TypeOf slot): the operand's `TypeSet` bit.
 #[inline(always)]
 pub(crate) fn record_typeof(st: &mut St<'_>, s: FSlot, v: u64) {
-    add_bits_cold(st, s, type_of(v));
+    add_bits_cold(st, s, type_bits(v));
 }
 
 // ---- Call ----------------------------------------------------------------------------------
@@ -795,7 +796,9 @@ fn record_call_in(rt: &Runtime, v: u64, s: FSlot, callee: u64) {
     let k = key(v, s.0);
     if k != HOLE {
         let t = target_key(callee);
-        if k != t {
+        // The first call of a stub (A1 EVAL-LAZY, `lazy_eval.rs`) names no target: the calls after
+        // it go to the compiled function, so the site would look as if it had two.
+        if k != t && !(kinds::is_function(callee) && object::function_info(callee).slot.is_lazy()) {
             let new = if k == UNDEFINED { t } else { HOLE };
             // SAFETY: `new` is the hole or a native word (a FunctionInfo address plus the
             // double offset, `frame::native`): valid Value bits that are not a cell.
@@ -906,6 +909,16 @@ pub(crate) fn keyed_hit_kind(st: &St<'_>, o: u64) -> u32 {
 #[inline(always)]
 pub(crate) fn record_keyed_cold(st: &mut St<'_>, s: FSlot, o: u64, k: u64) {
     let Some(v) = rec_vector(st) else { return };
+    let bits = keyed_bits(o, k);
+    let old = value(v, s.0);
+    if old as u32 | bits != old as u32 {
+        put_int(st.rt(), v, s.0, old as u32 | bits);
+    }
+}
+
+/// The bits of [`record_keyed_cold`] for the key `k` and the receiver `o` as they are now.
+#[inline(always)]
+pub(crate) fn keyed_bits(o: u64, k: u64) -> u32 {
     let (key, index) = keyed_key(k);
     let mut bits = key | keyed_receiver(o);
     if let Some(i) = index
@@ -918,10 +931,7 @@ pub(crate) fn record_keyed_cold(st: &mut St<'_>, s: FSlot, o: u64, k: u64) {
     {
         bits |= crate::elements::kinds_set_bit(crate::elements::kind_of(o));
     }
-    let old = value(v, s.0);
-    if old as u32 | bits != old as u32 {
-        put_int(st.rt(), v, s.0, old as u32 | bits);
-    }
+    bits
 }
 
 // ---- JumpLoop, CreateClosure, ForIn ----------------------------------------------------------
@@ -950,8 +960,8 @@ pub(crate) fn record_closure(st: &mut St<'_>, s: FSlot, closure: u64) {
     }
 }
 
-/// The bits of `ForInPrepare` (ForIn slot): `keys` is the key array of the accumulator. v0
-/// has no enum cache, so the keys always come from the generic path (`ForInEnumerate`): `ANY`.
+/// The bits of `ForInPrepare` (ForIn slot): `keys` is the key array of the accumulator. `ANY`
+/// also for a cached array (`property::ForInCache`): no compiled code reads the cache.
 #[inline(always)]
 pub(crate) fn for_in_bits(_keys: u64) -> u32 {
     u32::from(ForInHint::ANY.bits())
@@ -1128,9 +1138,13 @@ pub(crate) fn adds_bit(st: &St<'_>, s: FSlot, bits: u32) -> bool {
     let fi = core::ptr::with_exposed_provenance::<crate::unit::FunctionInfo>(a as usize);
     // SAFETY: header slot 4 of a live frame holds the native word of its FunctionInfo
     // (`St::info`), and `a` is the address that `native_addr` gives for it.
-    let Some(v) = feedback::vector(unsafe { &*fi }) else {
+    let fi = unsafe { &*fi };
+    // The vector word (NL-1, `feedback::link`): one load less than through the unit slot.
+    let v = fi.vector.get();
+    debug_assert_eq!(v, feedback::vector(fi).unwrap_or(UNDEFINED));
+    if v == UNDEFINED {
         return false;
-    };
+    }
     let old = value(v, s.0);
     debug_assert!(is_i32(old), "a profile slot holds an int32: {old:#x}");
     old as u32 & bits != bits
@@ -1181,4 +1195,119 @@ pub(crate) fn nullish_pair_bits(l: u64, r: u64) -> Option<u32> {
         CompareHint::OTHER.bits()
     };
     Some(u32::from(h))
+}
+
+// ---- T1 S6 head 2: the slot of a record, for the lean steps (`interp::dsl::expand_step_op`) ---
+
+impl Rec {
+    /// The slot of the record.
+    #[inline(always)]
+    pub(crate) fn slot(self) -> FSlot {
+        FSlot((self.0 >> 32) as u32)
+    }
+}
+
+impl Pair {
+    /// The slot of the record.
+    #[inline(always)]
+    pub(crate) fn slot(self) -> FSlot {
+        self.s
+    }
+}
+
+// ---- two cells of one kind (CELL-PAIR) --------------------------------------------------------
+//
+// `===` of two symbols, two objects or two atoms is a compare of their bits. The handler had
+// that result after eight tests of the two words (int32, double, text, BigInt), and then
+// `interp::dsl::record_pair_next` found the class of each operand again. One read of each
+// header says it all when the two kind bytes are the same, which is the usual pair (a `switch`
+// over symbols or type names, `node === other`): the class of the kind is the class of the pair
+// (`compare_pair`: both operands have one class), and only a string has to look at its flags.
+
+/// What `===` of the pair `l`, `r` needs, for the fast bodies of `TestEqualStrict` and
+/// `TestEqual`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CellPair {
+    /// Two cells of one kind, equal if their bits are: the [`compare_bits`] of the pair.
+    Bits(u32),
+    /// Two strings with other bits that are not both atoms, or two BigInts with other bits:
+    /// their texts or their values decide.
+    Value,
+    /// Not two cells of one kind.
+    Other,
+}
+
+/// The [`CellPair`] of `l` and `r`. Not a GC point.
+#[inline(always)]
+pub(crate) fn cell_pair(l: u64, r: u64) -> CellPair {
+    // Both words have no tag bit exactly if both are cells (or 0, which no Value is).
+    if (l | r) & ep9_value::encoding::NOT_CELL_MASK != 0 {
+        return CellPair::Other;
+    }
+    // SAFETY: cell Values held by the VM are live (crate invariant, object.rs).
+    let (a, b) = unsafe { (cell_ptr(l).header(), cell_ptr(r).header()) };
+    let k = a.kind();
+    if k != b.kind() {
+        return CellPair::Other;
+    }
+    let mut class = KIND_CLASS[usize::from(k)];
+    if class == CompareHint::STRING {
+        if a.flags() & b.flags() & kinds::FLAG_ATOM != 0 {
+            // An atom is the only atom of its text (`atoms.rs`): the bits decide.
+            class = CompareHint::ATOM;
+        } else if l != r {
+            return CellPair::Value;
+        }
+    } else if class == CompareHint::BIGINT && l != r {
+        return CellPair::Value;
+    }
+    CellPair::Bits(u32::from(class.bits()))
+}
+
+// ---- the `TypeSet` bit of a value for the `TypeOf` fast body (TYPEOF-FAST) ----------------------
+
+/// The `TypeSet` bit of each cell kind byte: the classes of [`type_of`] (the oracle of
+/// `tests::handlers`) as one load.
+static KIND_TYPE: [TypeSet; 256] = {
+    let mut t = [TypeSet::OTHER_OBJECT; 256];
+    let mut k = 1;
+    while k <= 7 {
+        t[k] = TypeSet::STRING;
+        k += 1;
+    }
+    t[kinds::SYMBOL.get() as usize] = TypeSet::SYMBOL;
+    t[kinds::BIGINT.get() as usize] = TypeSet::BIGINT;
+    t[kinds::OBJECT.get() as usize] = TypeSet::PLAIN_OBJECT;
+    t[kinds::ARRAY.get() as usize] = TypeSet::ARRAY;
+    // `kinds::is_callable`.
+    t[kinds::FUNCTION.get() as usize] = TypeSet::FUNCTION;
+    t[kinds::BOUND_FUNCTION.get() as usize] = TypeSet::FUNCTION;
+    t[kinds::PROXY_CALLABLE.get() as usize] = TypeSet::FUNCTION;
+    t
+};
+
+/// The bit that [`record_typeof`] records for `v` ([`type_of`]), as a `Rec` holds it: a cell by
+/// one read of its kind byte and one table read.
+#[inline(always)]
+pub(crate) fn type_bits(v: u64) -> u32 {
+    let t = if kinds::is_cell_bits(v) {
+        // SAFETY: a cell Value held by the VM is live (crate invariant, object.rs).
+        KIND_TYPE[usize::from(unsafe { cell_ptr(v).header() }.kind())]
+    } else if is_i32(v) {
+        TypeSet::INT32
+    } else if is_number(v) {
+        TypeSet::DOUBLE
+    } else if v == UNDEFINED {
+        TypeSet::UNDEFINED
+    } else if v == NULL {
+        TypeSet::NULL
+    } else if is_bool(v) {
+        TypeSet::BOOLEAN
+    } else {
+        // The hole: the class [`type_of`] gives it.
+        TypeSet::OTHER_OBJECT
+    };
+    let bits = u32::from(t.bits());
+    debug_assert_eq!(bits, type_of(v));
+    bits
 }

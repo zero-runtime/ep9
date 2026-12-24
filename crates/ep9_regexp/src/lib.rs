@@ -13,7 +13,8 @@
 //! | Backend | State |
 //! |---|---|
 //! | RX0 ([`Rx0`]: regress 0.12.0 from the fork checkout `third_party/regress` through `[patch.crates-io]`: upstream v0.12.0 at `third_party/regress.commit`, plus `third_party/patches/regress/`; V9-D15) | Built (M4-P2 RX0A). Fork wired in M5-P0; the 7 fork patches in M5-P3 (RX0b) |
-//! | RX1, RX2 (irregexp port) | Not started (M2-M5) |
+//! | RX1 (`ep9_rx1`, the irregexp port) | Built (RX1 steps 1-5). Its `Backend` impl is in ep9_vm (`regexp_rx1.rs`), behind the ep9_vm feature `rx1`: a default feature, on in every ep9 build since the RX switch (H27; the ep9_vm feature `rx0` gives RX0 back). It returns [`ExecResult::StackOverflow`] and [`ExecResult::TooLarge`] |
+//! | RX2 (irregexp native code) | Not started |
 //!
 //! The fork patches (M5-P3 RX0b, `third_party/patches/regress/`, each an upstreamable commit
 //! with its own test in regress `tests/`) and what [`Rx0`] uses of them:
@@ -159,6 +160,15 @@ pub enum ExecResult {
     Interrupted,
     /// The backtrack budget ran out. The VM decides what the script sees. `caps` is unspecified.
     BudgetExceeded,
+    /// The backtrack stack reached its cap (RX1: 16,777,216 entries, V8's 64 MB). The VM throws
+    /// `RangeError: Maximum call stack size exceeded`, as V8 does. `caps` is unspecified. RX0
+    /// never returns it (its stack grows until memory runs out).
+    StackOverflow,
+    /// The code of the subject's form could not be made (RX1 makes it at the first exec of each
+    /// form; V8 `RegExpTooBig`). The VM throws the SyntaxError `Invalid regular expression:
+    /// /<source>/<flags>: Regular expression too large`. `caps` is unspecified. RX0 never
+    /// returns it (it compiles the whole pattern at [`Backend::compile`]).
+    TooLarge,
 }
 
 /// A capture span: (start, end) in code units.
@@ -191,6 +201,41 @@ pub trait Backend {
         scratch: &mut Self::Scratch,
         poll: &mut dyn FnMut() -> bool,
     ) -> ExecResult;
+
+    /// [`Backend::exec`] with the spans as plain words, so the VM can keep the buffer that the
+    /// engine wrote (no copy): on [`ExecResult::Match`], `regs` holds 2 words per group, the
+    /// start and the end in code units ([`span_at`] reads them). On another result `regs` is
+    /// unspecified. The caller polled just now: the backend need not call `poll` before the search.
+    /// A backend with registers of this form overrides it.
+    fn exec_regs(
+        program: &Self::Program,
+        input: Input<'_>,
+        start: usize,
+        regs: &mut Vec<i32>,
+        scratch: &mut Self::Scratch,
+        poll: &mut dyn FnMut() -> bool,
+    ) -> ExecResult {
+        let mut caps = Vec::new();
+        let r = Self::exec(program, input, start, &mut caps, scratch, poll);
+        if r == ExecResult::Match {
+            regs.clear();
+            regs.extend(caps.iter().flat_map(|c| match c {
+                Some((s, e)) => [*s as i32, *e as i32],
+                None => [-1, -1],
+            }));
+        }
+        r
+    }
+}
+
+/// The span of group `i` in the words of [`Backend::exec_regs`]: `None` past the end, or if a
+/// word of the pair is negative (the group took no part).
+#[inline]
+pub fn span_at(regs: &[i32], i: usize) -> Option<Span> {
+    match regs.get(2 * i..2 * i + 2) {
+        Some(&[s, e]) if s >= 0 && e >= 0 => Some((s as usize, e as usize)),
+        _ => None,
+    }
 }
 
 // ---- RX0: regress 0.12.0 --------------------------------------------------------------------

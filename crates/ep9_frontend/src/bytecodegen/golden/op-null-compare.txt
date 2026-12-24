@@ -1,14 +1,15 @@
 # op-null-compare: script (sloppy)
-# | function f(a) { return [a === null, a !== null, a == null]; }
+# | function f(a) { return [a === null, a !== null, a == null, a === undefined, a !== void 0, void 0 !== a.b]; }
 ; ep9 bytecode, ABI 7
-unit kind=script strict=false ts=none source_len=61 source=embedded hints=none
-source_hash=3c68d8f9709d2efe3300f137dc195fa2a13f09f3de5f6684cbebe4cd5bbda7ee
-strings (1):
+unit kind=script strict=false ts=none source_len=108 source=embedded hints=none
+source_hash=a8307e73f0d22cc65b503a5a13a7b28ffb8e24324e196f54f3f604198b96006f
+strings (2):
   str0 "f"
+  str1 "b"
 scopes (2):
   scope0 script outer=- flags=[] slots=["f":function]
   scope1 function outer=scope0 flags=[] slots=[]
-function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs=2 range=0..61
+function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs=2 range=0..108
   code (22 bytes):
       0 S> CallRuntime DeclareGlobals, ()               ; 68 05 00 00 00
       5 E> CreateClosure k0, s0, #0x00  ; k0 = Function f1 ; 74 00 00 00
@@ -28,9 +29,9 @@ function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs
       0 S 0 (1:1)
       5 E 0 (1:1)
      15 E 0 (1:1)
-function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] params=1 length=1 regs=2 range=0..61
-  code (45 bytes):
-      0 S> CreateArrayLiteral k0, s0, #0x01  ; k0 = ArrayBoilerplate [_, _, _] ; 6d 00 00 01
+function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] params=1 length=1 regs=2 range=0..108
+  code (82 bytes):
+      0 S> CreateArrayLiteral k0, s0, #0x01  ; k0 = ArrayBoilerplate [_, _, _, _, _, _] ; 6d 00 00 01
       4    Star r0                                      ; 0c 00
       6    LdaZero                                      ; 03
       7    Star r1                                      ; 0c 01
@@ -48,20 +49,43 @@ function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] p
      32    LdaNull                                      ; 06
      33 E> TestEqual a0, s2                             ; 4b fe 02
      36 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
-     40    Ldar r0                                      ; 0b 00
-     42    Return                                       ; 92
-     43    LdaUndefined                                 ; 05
-     44    Return                                       ; 92
-  constants (1):
-      0 ArrayBoilerplate [_, _, _]
-  feedback (3):
+     40    LdaSmi [3]                                   ; 04 03
+     42    Star r1                                      ; 0c 01
+     44    Ldar a0                                      ; 0b fe
+     46    TestUndefined                                ; 56
+     47 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     51    LdaSmi [4]                                   ; 04 04
+     53    Star r1                                      ; 0c 01
+     55    Ldar a0                                      ; 0b fe
+     57    TestUndefined                                ; 56
+     58    LogicalNot                                   ; 47
+     59 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     63    LdaSmi [5]                                   ; 04 05
+     65    Star r1                                      ; 0c 01
+     67 E> GetNamedProperty a0, k1, s3  ; k1 = String str1 "b" ; 21 fe 01 03
+     71    TestUndefined                                ; 56
+     72    LogicalNot                                   ; 47
+     73 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     77    Ldar r0                                      ; 0b 00
+     79    Return                                       ; 92
+     80    LdaUndefined                                 ; 05
+     81    Return                                       ; 92
+  constants (2):
+      0 ArrayBoilerplate [_, _, _, _, _, _]
+      1 String str1 "b"
+  feedback (4):
       0 Literal
       1 StoreInArrayLiteral
       2 CompareOp
+      3 LoadNamed
   handlers (0):
-  positions (5):
+  positions (9):
       0 S 16 (1:17)
      12 E 23 (1:24)
      24 E 23 (1:24)
      33 E 48 (1:49)
      36 E 23 (1:24)
+     47 E 23 (1:24)
+     59 E 23 (1:24)
+     67 E 103 (1:104)
+     73 E 23 (1:24)

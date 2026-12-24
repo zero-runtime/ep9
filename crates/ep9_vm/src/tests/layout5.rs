@@ -531,6 +531,102 @@ fn poly_handler_reads_a_live_poly_ic() {
     }
 }
 
+/// `ldp(o)` = `o.b`, where `b` is a field of the prototype of `o`: its LoadNamed slot holds an
+/// IC_HANDLER cell, which the `IC_HANDLER_*` and `VALIDITY_*` exports read (T1 S6).
+fn proto_program() -> VerifiedUnit {
+    let mut ld = Asm::new(meta("ldp", 1, 0, 0, 0));
+    let a0 = ld.b.parameter(0);
+    ld.get_named(a0, "b");
+    ld.b.return_();
+    let mut s = Asm::script(0);
+    let k = s.b.function_constant(FunctionId(1));
+    s.b.create_closure(k, s.closure, 0);
+    s.sta_global("ldp");
+    let f = s.f;
+    s.lda_global("o");
+    let o = s.b.new_register();
+    s.b.star(o);
+    for _ in 0..2 {
+        s.lda_global("ldp");
+        s.b.star(f).call_undefined_receiver1(f, o, s.call);
+    }
+    s.b.return_();
+    let script = s.finish();
+    unit("", vec![script, ld.finish()])
+}
+
+#[test]
+fn the_ic_handler_exports_read_a_live_prototype_load() {
+    let mut iso = isolate(IsolateConfig {
+        feedback_threshold: 0,
+        ..IsolateConfig::default()
+    });
+    iso.with_cx_checkpoint(|cx| {
+        let p = cx.new_object();
+        for (key, v) in [("a", 7), ("b", 8)] {
+            cx.set(p, key, crate::Local::int32(v), true)?;
+        }
+        let o = cx.new_object_with_proto(p);
+        let g = cx.global();
+        cx.set(g, "p", p, true)?;
+        cx.set(g, "o", o, true)?;
+        let r = cx.run_script(proto_program(), "proto.js")?;
+        assert_eq!(r.bits(), int32_bits(8));
+        Ok(())
+    })
+    .unwrap();
+    let g = |n: &str| iso.global_raw(n).unwrap().to_bits();
+    let (p, o) = (g("p"), g("o"));
+    let v = crate::feedback::vector(object::function_info(g("ldp"))).expect("a vector");
+    let named = Asm::new(meta("x", 0, 0, 0, 0)).named.index();
+    // SAFETY: `v`, the handler and its validity cell are live cells of `iso`, which runs nothing.
+    let (h, vc) = unsafe {
+        let at = layout::FEEDBACK_SLOTS as usize + layout::FEEDBACK_SLOT_SIZE as usize * named;
+        let shape_id = ((o as usize + layout::SHAPE_ID_BYTE as usize) as *const u32).read();
+        assert_eq!(
+            word_at(v, at + layout::FEEDBACK_KEY as usize) as u32,
+            shape_id
+        );
+        let h = word_at(v, at + layout::FEEDBACK_VALUE as usize);
+        let kind_of = |c: u64| ((c as usize + layout::KIND_BYTE as usize) as *const u8).read();
+        assert_eq!(kind_of(h), kinds::IC_HANDLER.get());
+        assert_eq!(
+            int32_of(word_at(h, layout::IC_HANDLER_KIND as usize)),
+            layout::IC_HANDLER_PROTO_LOAD
+        );
+        assert_eq!(word_at(h, layout::IC_HANDLER_REF as usize), p);
+        assert_eq!(
+            word_at(h, layout::IC_HANDLER_LOCATION as usize),
+            int32_bits(
+                layout::SMI_FIELD_IN_OBJECT
+                    | ((layout::OBJECT_FIELDS + 8) << layout::SMI_SHIFT) as i32
+            )
+        );
+        let vc = word_at(h, layout::IC_HANDLER_CELL as usize);
+        assert_eq!(kind_of(vc), kinds::VALIDITY_CELL.get());
+        assert_eq!(
+            word_at(vc, layout::VALIDITY_STATE as usize),
+            layout::VALIDITY_VALID
+        );
+        (h, vc)
+    };
+    // A delete on the prototype changes its shape: the state word is not VALID any more.
+    iso.with_cx(|cx| {
+        let g = cx.global();
+        let p = cx.get(g, "p")?.as_object().expect("an object");
+        cx.delete(p, "b")
+    })
+    .unwrap();
+    // SAFETY: as above (`h` keeps `vc` live, and the vector keeps `h`; nothing ran on the slot).
+    unsafe {
+        assert_eq!(word_at(h, layout::IC_HANDLER_CELL as usize), vc);
+        assert_ne!(
+            word_at(vc, layout::VALIDITY_STATE as usize),
+            layout::VALIDITY_VALID
+        );
+    }
+}
+
 /// The word at `addr + off`.
 ///
 /// # Safety
@@ -555,4 +651,178 @@ fn the_alloc_site_handler_kind() {
         hk::ALLOC_SITE,
     ];
     assert_eq!(kinds, [1, 2, 3, 4, 5, 6, 7, 8]);
+}
+
+/// The exports of the T1 S6 head 2 inline paths against the VM's own functions
+/// (`PROFILE_WINDOW_FLOOR`: `t1_lean_a_keyed_hit_records_above_the_window_floor`).
+#[test]
+fn the_head_2_exports_are_the_vm_facts() {
+    use crate::profile::{compare_bits, int32_pair_bits, nullish_pair_bits, unary_bits};
+    let half = crate::Value::number(0.5).to_bits();
+    let (null, int) = (crate::Value::NULL.to_bits(), int32_bits(3));
+    assert_eq!(layout::BINARY_HINT_NUMBER, unary_bits(half));
+    assert_ne!(
+        layout::BINARY_HINT_NUMBER,
+        int32_pair_bits(crate::conv::BinOp::Mul, half)
+    );
+    assert_eq!(layout::COMPARE_HINT_NUMBER, compare_bits(half, int));
+    assert_eq!(layout::COMPARE_HINT_NUMBER, compare_bits(half, half));
+    assert_eq!(
+        Some(layout::COMPARE_HINT_NULLISH),
+        nullish_pair_bits(null, UNDEFINED)
+    );
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let o = iso
+        .with_cx(|cx| {
+            let o = cx.new_object();
+            let g = cx.global();
+            cx.set(g, "o", o, true)
+        })
+        .map(|_| iso.global_raw("o").unwrap().to_bits())
+        .unwrap();
+    assert_eq!(
+        Some(layout::COMPARE_HINT_NULLISH | layout::COMPARE_HINT_RECEIVER),
+        nullish_pair_bits(o, null)
+    );
+    assert_eq!(layout::IC_HANDLER_GLOBAL, crate::ic::hk::GLOBAL);
+    // SAFETY: the realm is a live cell of `iso`, which runs nothing.
+    unsafe {
+        let cx = core::ptr::from_ref(&*iso.cx).cast::<u8>();
+        let realm = cx.add(layout::CX_REALM).cast::<u64>().read();
+        assert_eq!(realm, iso.cx.realm);
+        assert_eq!(
+            word_at(realm, layout::REALM_GLOBAL_LEXICAL as usize),
+            object::record_get(realm, realmf::GLOBAL_LEXICAL)
+        );
+    }
+}
+
+/// The exports of the T1 S6 head 3b paths: the fit rule that native code makes from the 3
+/// checked kinds is `field_rep::handler_fits` for each kind and each class of Value; the header
+/// byte and the string facts on live cells.
+#[test]
+fn the_head_3b_exports_are_the_vm_facts() {
+    use crate::{field_rep::handler_fits, ic::smi, string};
+    let (number, undefined) = (|n: f64| crate::Value::number(n).to_bits(), UNDEFINED);
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let (text, object) = iso
+        .with_cx(|cx| {
+            let g = cx.global();
+            let s = cx.new_string("four")?;
+            cx.set(g, "s", s, true)?;
+            let o = cx.new_object();
+            cx.set(g, "o", o, true)
+        })
+        .map(|_| ["s", "o"].map(|n| iso.global_raw(n).unwrap().to_bits()))
+        .map(|[s, o]| (s, o))
+        .unwrap();
+    let ints = [0, 1, -1, i32::MIN, i32::MAX].map(int32_bits);
+    let doubles = [0.5, -0.0, f64::NAN, f64::INFINITY, -1e300, 5e-324].map(number);
+    let null = crate::Value::NULL.to_bits();
+    let others = [text, object, undefined, null, crate::Value::TRUE.to_bits()];
+    let plain = [layout::SMI_FIELD_IN_OBJECT, layout::SMI_FIELD_OUT_OF_LINE];
+    let checked = [
+        layout::SMI_FIELD_INT32_IN_OBJECT,
+        layout::SMI_FIELD_NUMBER_IN_OBJECT,
+        layout::SMI_FIELD_HEAP_IN_OBJECT,
+    ];
+    let holds = |kind: i32, sets: &[usize]| {
+        plain.contains(&kind)
+            || sets
+                .iter()
+                .any(|&i| kind == checked[i] || kind == checked[i] + 1)
+    };
+    for kind in 0..=layout::SMI_KIND_MASK {
+        for off in [8, 24, layout::SLOTS_DATA as i32, 4096] {
+            let h = kind | off << layout::SMI_SHIFT;
+            for (values, sets) in [(&ints[..], &[0, 1][..]), (&doubles, &[1]), (&others, &[2])] {
+                for &v in values {
+                    assert_eq!(holds(kind, sets), handler_fits(h, v), "kind {kind} {v:#x}");
+                }
+            }
+        }
+    }
+    assert_eq!(layout::SMI_STRING_LENGTH, smi::STRING_LENGTH);
+    assert_eq!(layout::KIND_STRING_LAST + 1, kinds::SYMBOL.get());
+    assert_eq!(string::str_len(text), 4);
+    // SAFETY: the 2 cells are live (globals of `iso`), and `iso` runs nothing.
+    unsafe {
+        let length = word_at(text, layout::STRING_CELL_LENGTH as usize) as u32;
+        assert_eq!(length, 4);
+        let state = (object as usize + layout::GC_STATE_BYTE as usize) as *const u8;
+        assert_eq!(state.read(), object::cell(object).header().gc_state());
+    }
+}
+
+/// The generator layout facts for inline `SwitchOnGeneratorState` on a live GENERATOR cell.
+#[test]
+fn the_generator_exports_read_a_live_generator() {
+    let iso = isolate(config(Dispatch::DEFAULT, false));
+    let rt = &*iso.rt;
+    let g = object::new_generator(
+        rt,
+        crate::frame::NULL,
+        UNDEFINED,
+        UNDEFINED,
+        UNDEFINED,
+        object::genf::MODE_ASYNC_FUNCTION,
+        1,
+    );
+    assert_eq!(layout::KIND_GENERATOR, kinds::GENERATOR.get());
+    assert_eq!(layout::GEN_STATE, object::genf::STATE as u32);
+    assert_eq!(layout::GEN_STATE_EXECUTING, object::genf::STATE_EXECUTING);
+    assert_eq!(layout::GEN_STATE_EXECUTING, -2);
+    // SAFETY: `g` is a live GENERATOR cell of `iso`, which runs nothing.
+    unsafe {
+        let kind = ((g as usize + layout::KIND_BYTE as usize) as *const u8).read();
+        assert_eq!(kind, layout::KIND_GENERATOR);
+        assert_eq!(
+            word_at(g, layout::GEN_STATE as usize),
+            int32_bits(layout::GEN_STATE_EXECUTING)
+        );
+    }
+    object::gen_set(rt, g, object::genf::STATE, int32_bits(3));
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(int32_of(word_at(g, layout::GEN_STATE as usize)), 3);
+    }
+}
+
+/// The CompareHint, TypeOf kind-id, and module layout facts for the T1 Core Unblock bundle.
+#[test]
+fn the_t1_unblock_exports_match_live_cells_and_hints() {
+    use crate::profile::compare_bits;
+    let iso = isolate(config(Dispatch::DEFAULT, false));
+    let rt = &*iso.rt;
+    let sym = crate::symbol::new_symbol(rt, UNDEFINED);
+    let big = crate::bigint::from_i128(rt, 7);
+    let m = crate::module::new_module_record(rt);
+    let env = object::new_context(rt, UNDEFINED, core::ptr::null(), 5);
+    object::record_set(rt, m, object::modf::ENVIRONMENT, env);
+    assert_eq!(
+        layout::COMPARE_HINT_BOOLEAN,
+        compare_bits(crate::frame::TRUE, crate::frame::FALSE)
+    );
+    assert_eq!(layout::COMPARE_HINT_SYMBOL, compare_bits(sym, sym));
+    assert_eq!(
+        layout::COMPARE_HINT_OTHER,
+        compare_bits(int32_bits(1), crate::frame::NULL)
+    );
+    assert_eq!(layout::COMPARE_HINT_OTHER, compare_bits(sym, UNDEFINED));
+    assert_eq!(layout::KIND_SYMBOL, kinds::SYMBOL.get());
+    assert_eq!(layout::KIND_BIGINT, kinds::BIGINT.get());
+    assert_eq!(layout::KIND_FUNCTION, kinds::FUNCTION.get());
+    assert_eq!(layout::KIND_BOUND_FUNCTION, kinds::BOUND_FUNCTION.get());
+    assert_eq!(layout::KIND_PROXY_CALLABLE, kinds::PROXY_CALLABLE.get());
+    assert_eq!(layout::KIND_MODULE, kinds::MODULE.get());
+    assert_eq!(layout::MODULE_ENVIRONMENT, object::modf::ENVIRONMENT as u32);
+    assert_eq!(layout::MODULE_ENV_CELLS, crate::module::env::CELLS);
+    // SAFETY: `sym`, `big`, and `m` are live cells of `iso`, which runs nothing.
+    unsafe {
+        let kind_of = |c: u64| ((c as usize + layout::KIND_BYTE as usize) as *const u8).read();
+        assert_eq!(kind_of(sym), layout::KIND_SYMBOL);
+        assert_eq!(kind_of(big), layout::KIND_BIGINT);
+        assert_eq!(kind_of(m), layout::KIND_MODULE);
+        assert_eq!(word_at(m, layout::MODULE_ENVIRONMENT as usize), env);
+    }
 }

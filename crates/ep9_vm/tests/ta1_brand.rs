@@ -23,12 +23,12 @@ use ep9_vm::{Cx, Isolate, IsolateConfig, JsObject, Local, ObjectClass};
 const NOT_SLOTS: &str = "is not an object with internal slots";
 
 /// The panic text of the Promise methods for an argument that is not a promise: their
-/// `debug_assert!` (`abi/jobs.rs`) runs first in a debug build; a release build has only the
-/// slot path check.
-const NOT_SLOTS_OR_NOT_PROMISE: &str = if cfg!(debug_assertions) {
+/// `debug_assert!` (`abi/jobs.rs`) runs first in a debug build; a release build has the class
+/// test of the promise fields.
+const NOT_A_PROMISE: &str = if cfg!(debug_assertions) {
     "self.is_promise(p)"
 } else {
-    NOT_SLOTS
+    CLASS
 };
 
 /// The panic text of the `object::slot_set` choke on an engine object.
@@ -38,9 +38,9 @@ const BRAND: &str = "belongs to abi/typed.rs";
 /// debug build stops there, before the choke.
 const NOT_PROMISE: &str = "is_promise(";
 
-/// `perform_promise_then` reads `[[PromiseState]]` (slot 0) before it writes: on an object
-/// whose slot 0 is not an int32 it panics there, before any write.
-const STATE: &str = "[[PromiseState]] is an int32";
+/// The Promise operations test the class before they read or write a slot, in every build: the
+/// word of the state has other flags too, so the slot 0 of a buffer can look like a state.
+const CLASS: &str = "on an object that is no promise";
 
 fn isolate() -> Isolate {
     Isolate::new(IsolateConfig::default()).unwrap()
@@ -77,9 +77,9 @@ fn assert_panic(t: Option<String>, want: &str, case: &str) {
 }
 
 /// A2: `fulfill_promise`, `reject_promise` and `perform_promise_then` on `{a: 1, b: buf}`. The
-/// object is not an object with internal slots, so the slot path panics before any write (a
-/// debug build: the `debug_assert!` of the method, before it); the buffer keeps its class and
-/// its length.
+/// object is no promise, so the class test panics before any read or write of a slot (a debug
+/// build: the `debug_assert!` of the method, before it); the buffer keeps its class and its
+/// length.
 #[test]
 fn a_promise_method_refuses_a_plain_object() {
     for op in 0..3 {
@@ -97,7 +97,7 @@ fn a_promise_method_refuses_a_plain_object() {
                     cx.perform_promise_then(o, Local::undefined(), Local::undefined(), None);
                 }
             });
-            assert_panic(t, NOT_SLOTS_OR_NOT_PROMISE, &format!("op {op}"));
+            assert_panic(t, NOT_A_PROMISE, &format!("op {op}"));
             assert_eq!(cx.object_class(buf), Some(ObjectClass::ArrayBuffer));
             assert_eq!(cx.array_buffer_byte_length(buf)?, 64);
             assert!(!cx.is_detached_buffer(buf));
@@ -144,14 +144,14 @@ fn the_slot_path_refuses_a_forged_chain() {
 
 /// N1 (design study brand.md §2): the resolving functions of a real promise share a record
 /// (`closure_data`); `set_slot` makes its promise an engine buffer; the resolve function then
-/// settles that buffer. The choke panics at the first slot write; the buffer keeps its
+/// settles that buffer. The class test panics before the first slot write; the buffer keeps its
 /// length (a debug build stops earlier, at the `debug_assert!` of the Promise operation).
 #[test]
 fn a_forged_resolving_record_cannot_settle_an_engine_buffer() {
     let want = if cfg!(debug_assertions) {
         NOT_PROMISE
     } else {
-        BRAND
+        CLASS
     };
     let mut iso = isolate();
     iso.with_cx(|cx| {
@@ -257,9 +257,9 @@ fn snapshot<'s>(
 
 /// A1 (check.md): `fulfill_promise`, `reject_promise` and `perform_promise_then` on a fixed
 /// buffer with a view, a zero-length buffer, a resizable buffer, a growable SAB and a
-/// DataView. Each call panics before it writes a slot: at the choke, or where
-/// `perform_promise_then` reads a `[[PromiseState]]` that is not an int32 (a debug build: at
-/// the `debug_assert!` of the operation). After each call every byte length, readable slot and
+/// DataView. Each call panics before it reads or writes a slot: at the class test (a debug
+/// build: at the `debug_assert!` of the operation). After each call every byte length, readable
+/// slot and
 /// byte is as before, also after a minor GC, and after a full GC the view still reads its
 /// bytes.
 #[test]
@@ -267,7 +267,7 @@ fn the_promise_methods_cannot_write_an_engine_object() {
     let want: &[&str] = if cfg!(debug_assertions) {
         &[NOT_PROMISE]
     } else {
-        &[BRAND, STATE]
+        &[CLASS]
     };
     for which in 0..5 {
         for op in 0..3 {

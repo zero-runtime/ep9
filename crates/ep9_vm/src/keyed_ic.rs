@@ -5,12 +5,12 @@
 //! ```text
 //! interp/ops.rs (M4-P0 hooks; each after profile::record_keyed, which records nothing)
 //!   GetKeyedProperty          array-only inline path (implicit), then -> fast_get   (cold)
-//!   SetKeyedProperty          -> fast_set: a present Array element (hit), grow case, views
+//!   SetKeyedProperty          -> fast_set: the usual hits; cold_front: every hit (set_whole)
 //!   DefineKeyedOwnProperty    -> fast_define_own                                    (cold)
-//!   StaInArrayLiteral         -> fast_sta_in_array_literal                          (cold)
+//!   StaInArrayLiteral         -> fast_sta_in_array_literal (always cold), then literal_element
 //!   TestIn                    -> fast_has                                           (cold)
-//! cold body: profile::record_keyed_cold (the value half), then (GetKeyedProperty: cold_get, the
-//!   views) the generic operation (`get_keyed`, ...: an int32 index makes no string key, M4-P3)
+//! cold body: profile::record_keyed_cold (the value half), then (GetKeyedProperty) the views, then
+//!   a private name's case (E8), then `get_keyed`, ... (an int32 index makes no string key, M4-P3)
 //! ```
 //!
 //! **The keyed IC state is the key half** (weak), and only this module writes it:
@@ -38,7 +38,7 @@
 //! cold body records that execution ([`profile::keyed`](crate::profile) `INDEX | ARRAY`; a
 //! present element adds no element bit). A hit needs a state that a cold fast-case execution
 //! made, so its bits `INDEX | ARRAY` are in the value half (under `type feedback: full`). A
-//! function without a vector hits (the record hooks record nothing there either); its first
+//! function without a vector hits in `cold_front` (no record hook records there); its first
 //! fast-case execution with a vector is cold. A hole or out-of-bounds case is never a hit:
 //! its bits (`HOLE`, `OUT_OF_BOUNDS`) differ per execution, and the key half has no room to
 //! remember them (V9-D39). The store grow case (`grow_in_place`) records them as the cold body
@@ -71,7 +71,7 @@ use crate::elements;
 use crate::feedback::{self, fv};
 use crate::frame::{HOLE, UNDEFINED, int32_bits, int32_of};
 use crate::interp::dsl::FSlot;
-use crate::interp::{Done, Flow, St};
+use crate::interp::{Cx, Done, Flow, St};
 use crate::kinds;
 use crate::object::{self, delems, elems, obj, rd, rd_i32};
 use crate::profile::{self, keyed};
@@ -140,11 +140,19 @@ fn note_receiver(rt: &Runtime, v: u64, i: u32, o: u64, key: u64) {
 }
 
 /// `o[k]` (LoadKeyed slot `s`), after the array-only path of `GetKeyedProperty` missed (a
-/// hole, out of bounds, another receiver or key). Always cold: the view case is in the cold
-/// body ([`cold_get`]; here it made the x86-64 handler save 6 registers on entry, TA-X86-KEYED).
+/// hole, out of bounds, another receiver or key): a symbol key with a case in the stub cache
+/// (`ic::private::fast_load`), else cold. The view case is in the cold body ([`cold_get`]; here it
+/// made the x86-64 handler save 6 registers on entry, TA-X86-KEYED).
 #[inline(always)]
-pub(crate) fn fast_get(_st: &mut St<'_>, _o: u64, _k: u64, _s: FSlot) -> Flow {
-    Flow::Cold
+pub(crate) fn fast_get(st: &mut St<'_>, o: u64, k: u64, _s: FSlot) -> Flow {
+    // SAFETY: `st` is the state of this `GetKeyedProperty` (`St::new`).
+    match unsafe { private::fast_load(st.cx, st.fp, st.pc, st.next, o, k) } {
+        Some(v) => {
+            st.acc = v;
+            Flow::Next
+        }
+        None => Flow::Cold,
+    }
 }
 
 /// `o[k] = v` (StoreKeyed slot `s`): the fast case stores a present Array element in place,
@@ -157,8 +165,11 @@ pub(crate) fn fast_get(_st: &mut St<'_>, _o: u64, _k: u64, _s: FSlot) -> Flow {
 /// own store, then the sampled kinds-set record ([`set_megamorphic`]); no flag joins the two
 /// tails, so the monomorphic path pays nothing for it. A state change goes cold
 /// ([`note_receiver`]). A missing element goes to the grow case ([`grow_in_place`]).
+///
+/// The fast body of `SetKeyedProperty` ([`fast_set`]) does the usual case of it; the cold body
+/// runs the whole ([`cold_front`]).
 #[inline(always)]
-pub(crate) fn fast_set(st: &mut St<'_>, o: u64, k: u64, v: u64, s: FSlot) -> Flow {
+fn set_whole(st: &mut St<'_>, o: u64, k: u64, v: u64, s: FSlot) -> Flow {
     let Some((e, off, doubles)) = present_element(o, k) else {
         // M7-P5 ICWIDE: a missing element of an Array, in place (in line, no call).
         return if k & NUMBER_TAG == NUMBER_TAG
@@ -205,8 +216,8 @@ pub(crate) fn fast_set(st: &mut St<'_>, o: u64, k: u64, v: u64, s: FSlot) -> Flo
 /// **The grow case** of `SetKeyedProperty` (M7-P5 ICWIDE).
 ///
 /// `a[i] = v` for the Array `a` whose element `i` is missing (a hole, or at or past `length`)
-/// with no allocation: `property::array_store` (the array is extensible and no prototype has
-/// an index key, so no setter or read-only property on the chain decides, §10.1.9.2), then
+/// with no allocation: `property::array_store` (the array is extensible and no object above it
+/// has an index key, so no setter or read-only property on the chain decides, §10.1.9.2), then
 /// `object::array_set` in the case its in-line store takes (the kind `v` needs is the kind
 /// the array has, the index is inside the capacity of the elements cell, the array is not a
 /// prototype), with `length` set to `i + 1` at or past it. The bits the cold body records
@@ -229,7 +240,7 @@ pub(crate) fn fast_set(st: &mut St<'_>, o: u64, k: u64, v: u64, s: FSlot) -> Flo
 #[inline(always)]
 fn grow_in_place(rt: &Runtime, a: u64, i: u32, v: u64) -> Option<u32> {
     use elements::kind as ek;
-    if !crate::property::is_extensible(a) || shape::proto_index_keys(rt) {
+    if !crate::property::is_extensible(a) || shape::store_walks(rt, a) {
         return None;
     }
     let (from, refuse) = elements::store_kind(a, v);
@@ -350,7 +361,8 @@ pub(crate) fn fast_define_own(
 }
 
 /// An array literal element `a[i] = v` (StoreInArrayLiteral slot `s`). Always cold: the
-/// element is a hole of the boilerplate (a `HOLE` record per execution).
+/// element is a hole of the boilerplate (a `HOLE` record per execution). The cold body does the
+/// usual store in place ([`literal_element`]).
 #[inline(always)]
 pub(crate) fn fast_sta_in_array_literal(
     _st: &mut St<'_>,
@@ -431,7 +443,7 @@ mod view {
     //!   `SetKeyedProperty` handler two more saved registers on entry (+3 instructions per
     //!   Array store hit; navier-stokes +0.4%, mac a64).
 
-    use super::record_as_cold;
+    use super::{known_cell, record_as_cold};
     use crate::abi::ObjectClass;
     use crate::array_buffer as ab;
     use crate::conv;
@@ -458,7 +470,7 @@ mod view {
 
     /// The bits the cold body records for an int32 key `>= 0` on a view
     /// (`profile::keyed_key`, `profile::keyed_receiver`).
-    const VIEW_BITS: u32 = keyed::INDEX | keyed::OBJECT;
+    pub(super) const VIEW_BITS: u32 = keyed::INDEX | keyed::OBJECT;
 
     /// False if `o` is no view, by one compare: a JS receiver whose cell kind is past
     /// `PROXY_CALLABLE` is a view (the kinds after the views are engine cells, never a
@@ -528,7 +540,7 @@ mod view {
             return At::Cold;
         }
         let size = elem_size(t);
-        let c = object::cell(o);
+        let c = known_cell(o);
         let b = rd(c, layout::VIEW_BUFFER as usize);
         let Some(bc) = CellPtr::from_value(val(b)) else {
             return At::Cold;
@@ -710,17 +722,83 @@ mod view {
         VIEW_HITS.with(|c| c.set([c.get()[0], c.get()[1] + 1]));
         record_as_cold(s, VIEW_BITS)
     }
+
+    /// Stores `v` as element `i` of type `t` of the live, not shared store at `data`, with `i`
+    /// below the bound of the view: the last steps of [`set`], with one arm for each type, so
+    /// each has its size as a constant. False, with nothing stored, for a value or a type that
+    /// [`value_raw`] refuses, and for an element that is not aligned.
+    #[inline(always)]
+    pub(super) fn store_at(data: *mut u8, i: usize, t: u8, v: u64) -> bool {
+        /// The arm of the type `T`.
+        #[inline(always)]
+        fn arm<const T: u8>(data: *mut u8, i: usize, v: u64) -> bool {
+            let p = data.wrapping_add(i * elem_size(T));
+            if !p.addr().is_multiple_of(elem_size(T)) {
+                return false;
+            }
+            let Some(x) = value_raw(T, v) else {
+                return false;
+            };
+            // SAFETY: as `get` (the caller checked the bound and the buffer); `p` is aligned.
+            unsafe { store_raw(p, T, x) };
+            #[cfg(test)]
+            VIEW_HITS.with(|c| c.set([c.get()[0], c.get()[1] + 1]));
+            true
+        }
+        match t {
+            0 | 1 => arm::<1>(data, i, v),
+            2 => arm::<2>(data, i, v),
+            3 | 4 => arm::<4>(data, i, v),
+            5 | 6 => arm::<6>(data, i, v),
+            10 => arm::<10>(data, i, v),
+            11 => arm::<11>(data, i, v),
+            _ => false,
+        }
+    }
 }
 
 /// The `GetKeyedProperty` cold body after `profile::record_keyed_cold`: the view case
-/// ([`view::get`]: the element or undefined into the accumulator), else the generic operation
-/// (`slow::prop`, as `ops.rs` `prop_cold`). The view case is here, not in [`fast_get`], so the
+/// ([`view::get`]: the element or undefined into the accumulator), then a private name that the
+/// stub cache knows (`ic::private::probe_load`, E8), then a public symbol key
+/// (`slow::property::get_symbol`), then an atom key of an object ([`get_name`]) and a character of
+/// a string ([`char_of`]), else the generic operation (`slow::prop`, as `ops.rs` `prop_cold`). The
+/// view case is here, not in [`fast_get`], so the
 /// fast handler keeps the base code of its Array path (TA-X86-KEYED: in the fast handler its
 /// bound code made the x86-64 handler save 6 registers on entry). A view load hit pays the
 /// jump to the cold handler and its record, as before TA-2.
 #[inline(always)]
 pub(crate) fn cold_get(st: &mut St<'_>, o: u64, k: u64) -> Done {
     if let Some(v) = view::get(o, k) {
+        st.acc = v;
+        return Done::Next;
+    }
+    if kinds::is_symbol(k) {
+        if let Some(v) = private::probe_load(st.rt(), o, k) {
+            st.acc = v;
+            return Done::Next;
+        }
+        // A public symbol: the walk. The fast body of a one-byte site has asked the stub cache.
+        if !crate::symbol::is_private_key(k) && kinds::is_object(o) {
+            let r = slow::property::get_symbol(st.cx, st.fp, st.pc, o, k);
+            return st.result(r);
+        }
+    } else if kinds::is_object(o) {
+        // A proxy, an arguments object, a view or a namespace has no case and no answer in its storage.
+        if crate::string::is_atom(k) && !crate::exotic::is_hooked(kinds::cell_kind(o)) {
+            let h = private::name_case(st.rt(), o, k);
+            if let Some(v) = private::own_name_hit(o, k, h) {
+                st.acc = v;
+                return Done::Next;
+            }
+            // The shape of an object in dictionary mode says nothing about its names: no case.
+            let r = if h == UNDEFINED && shape::is_dictionary(shape::shape_of(o)) {
+                get_dictionary_name(st.cx, st.fp, st.pc, o, k)
+            } else {
+                get_name(st.cx, st.fp, st.pc, o, k, h)
+            };
+            return st.result(r);
+        }
+    } else if let Some(v) = char_of(st.rt(), o, k) {
         st.acc = v;
         return Done::Next;
     }
@@ -734,4 +812,557 @@ pub(crate) fn cold_get(st: &mut St<'_>, o: u64, k: u64) -> Done {
         UNDEFINED,
     );
     st.result(r)
+}
+
+// ---- E8 PRIVATE-NAME-IC: the cold bodies of the other 3 keyed opcodes that take a private name.
+// At the file end: no line above moves. Each one runs after `profile::record_keyed_cold`, so a
+// hit records what it did before: the cold-miss rule (module docs) and every fact stay.
+
+use crate::frame::TRUE;
+use crate::ic::private;
+use crate::interp::slow::{self, CmpOp, PropOp};
+
+/// The `SetKeyedProperty` cold body: `o.#x = v` through the stub cache
+/// (`ic::private::probe_store`), else the generic operation. `v` is the accumulator.
+#[inline(always)]
+pub(crate) fn cold_set(st: &mut St<'_>, o: u64, k: u64, v: u64) -> Done {
+    if private::probe_store(st.rt(), o, k, v) {
+        return Done::Next;
+    }
+    let r = slow::prop(st.cx, st.fp, st.pc, PropOp::SetKeyed, o, k, v);
+    st.result(r)
+}
+
+/// The `DefineKeyedOwnProperty` cold body: the add of a private name (flags 0x02) through the
+/// stub cache (`ic::private::probe_define`), else the generic operation. `v` is the accumulator.
+#[inline(always)]
+pub(crate) fn cold_define_own(st: &mut St<'_>, o: u64, k: u64, v: u64, flags: u8) -> Done {
+    if flags == private::ADD_FLAGS && private::probe_define(st.rt(), o, k, v) {
+        return Done::Next;
+    }
+    let r = slow::prop(st.cx, st.fp, st.pc, PropOp::DefineKeyedOwn(flags), o, k, v);
+    st.result(r)
+}
+
+/// The `TestIn` cold body (`k in` the accumulator): true for a private name that the stub cache
+/// knows (`ic::private::probe_has`), else the generic operation.
+#[inline(always)]
+pub(crate) fn cold_has(st: &mut St<'_>, k: u64) -> Done {
+    if private::probe_has(st.rt(), st.acc, k) {
+        st.acc = TRUE;
+        return Done::Next;
+    }
+    let r = slow::compare(st.cx, st.fp, st.pc, CmpOp::In, k, st.acc);
+    st.result(r)
+}
+
+// ---- the lean fast body of SetKeyedProperty (KEYED-STORE-LEAN) ---------------------------------
+//
+// [`set_whole`] has checked reads (each one a panic path), it calls out in three rare places (the
+// barrier, the key half's state change, the view conversions), and its grow case keeps many
+// values live, so its x86-64 handler saved 6 registers on entry: 12 instructions and 12 stack
+// accesses on every element store. The fast body does the common hits of it only: a present
+// element of a monomorphic or a megamorphic site ([`site_takes`]) and an append or a hole
+// ([`grow_lean`]). The cold body runs [`set_whole`] first ([`cold_front`]), so every other hit
+// stays a hit with the same record (the form of `interp/tails.rs`).
+
+/// The fast body of `SetKeyedProperty`: a hit of [`set_whole`], or the cold body, with nothing
+/// changed. One tail for each storage form, so few values are live at once. The barrier stays
+/// in the store of a present element (x86-64: a keep-call, `object::wr_keep`): a large elements
+/// cell logs each store of a cell (`ep9_heap::remembered`), so that case is no rare one.
+#[inline(always)]
+pub(crate) fn fast_set(st: &mut St<'_>, o: u64, k: u64, v: u64, s: FSlot) -> Flow {
+    if !fits_int32(k) || !is_cell(o) {
+        return Flow::Cold;
+    }
+    let oc = known_cell(o);
+    // SAFETY: `o` is live (crate invariant).
+    if unsafe { oc.header() }.kind() != kinds::ARRAY.get() {
+        core::hint::cold_path();
+        return set_fixed_view(o, k, v, s);
+    }
+    // A negative index is past every length and capacity here.
+    let i = k as u32;
+    // One place for the missing elements, so the handler has one copy of the grow case.
+    'missing: {
+        if i >= rd(oc, object::arr::LENGTH) as u32 {
+            break 'missing;
+        }
+        let Some(e) = elements_with(o, i) else {
+            return Flow::Cold;
+        };
+        let off = elems::DATA + 8 * i as usize;
+        // SAFETY: `e` is live (crate invariant).
+        let values = || unsafe { e.header() }.kind() == kinds::ELEMENTS.get();
+        if values() {
+            if rd(e, off) == HOLE {
+                break 'missing;
+            }
+        } else if object::raw_get(e, off) == delems::HOLE {
+            break 'missing;
+        }
+        // One place for both forms, so the slot operand is read here and not before.
+        if !site_takes(st, s, o) {
+            return Flow::Cold;
+        }
+        if values() {
+            if fits_int32(v) {
+                put(e, off, v);
+                return Flow::Next;
+            }
+            // Anything but an int32 does not fit an INT32 kind.
+            if kind_known(o) <= elements::kind::HOLEY_INT32 {
+                return Flow::Cold;
+            }
+            object::wr_keep(&st.rt().heap, e, off, v);
+            return Flow::Next;
+        }
+        if !is_number(v) {
+            return Flow::Cold;
+        }
+        object::raw_set(e, off, double_word(v));
+        return Flow::Next;
+    }
+    grow_lean::<false>(st, o, i, v, s)
+}
+
+/// The elements cell of the Array `o` if it has room for element `i`. A DICTIONARY array has a
+/// capacity of 0.
+#[inline(always)]
+fn elements_with(o: u64, i: u32) -> Option<CellPtr> {
+    let e = rd(known_cell(o), obj::ELEMENTS);
+    if e == UNDEFINED {
+        return None;
+    }
+    let e = known_cell(e);
+    (i < rd_i32(e, elems::CAPACITY) as u32).then_some(e)
+}
+
+/// True if the slot `s` lets the fast body store into a present element of the Array `o` with
+/// no record: its key half names the shape of `o` (the site ran cold once with it, and the shape
+/// is not FROZEN), or the site is megamorphic, `o` is not FROZEN and no kind sample is due
+/// (`profile::keyed_hit_kind`). A function with no vector goes cold.
+#[inline(always)]
+fn site_takes(st: &St<'_>, s: FSlot, o: u64) -> bool {
+    let vec = st.info().vector.get();
+    if vec == UNDEFINED {
+        return false;
+    }
+    let key = rd(known_cell(vec), key_off(s.0)) as u32;
+    // SAFETY: `o` is a live object (crate invariant).
+    key == unsafe { known_cell(o).header() }.shape_id().get()
+        || (key == HOLE as u32
+            && st.cx.budget <= crate::interp::BUDGET - profile::CALL_WINDOW
+            && flags_of(shape_known(o)) & shape::level::FROZEN == 0)
+}
+
+/// `shape::shape_of(o)` with no panic path.
+#[inline(always)]
+fn shape_known(o: u64) -> CellPtr {
+    // SAFETY: `o` is a live object (crate invariant).
+    let id = unsafe { known_cell(o).header() }.shape_id().get();
+    const CAGE: u32 = crate::layout::SHAPE_CAGE_ALIGN.trailing_zeros();
+    let base = if cfg!(target_arch = "x86_64") {
+        // Two shifts, so no 64-bit constant is in a register ([`fits_int32`]).
+        opaque(o >> CAGE) << CAGE
+    } else {
+        o & !(crate::layout::SHAPE_CAGE_ALIGN - 1)
+    };
+    let s = base | u64::from(id);
+    debug_assert_eq!(s, shape::shape_of(o));
+    known_cell(s)
+}
+
+/// The flags word of the shape `s`.
+#[inline(always)]
+fn flags_of(s: CellPtr) -> i32 {
+    rd_i32(s, crate::layout::SHAPE_FLAGS as usize)
+}
+
+/// [`elements::kind_of`] with no panic path.
+#[inline(always)]
+fn kind_known(o: u64) -> u8 {
+    let counts = rd_i32(shape_known(o), crate::layout::SHAPE_COUNTS as usize);
+    (counts as u32 >> crate::layout::SHAPE_ELEMENTS_KIND_SHIFT) as u8
+}
+
+/// True if the Array `o` is under the current realm's initial `%Array.prototype%` and no object
+/// from there up has an index key (static fuse 11, `fuse::no_index_key_from`), so a missing
+/// element of `o` is on no object of its chain. This is the usual Array, also after fuse 6
+/// popped (`shape::proto_index_keys`: one Proxy or one object with an element became a
+/// prototype somewhere). `false` for any other Array: [`grow_in_place`] asks both fuses. No
+/// panic path, no call.
+#[inline(always)]
+fn no_index_above(rt: &Runtime, o: u64) -> bool {
+    Some(shape::proto_known(shape_known(o)))
+        == rt.root_checked(crate::runtime::Root::ArrayPrototype)
+        && crate::fuse::initial_intact(rt)
+        && !crate::call::any_fast_paths_off()
+}
+
+/// [`grow_in_place`] of the fast body: the store of `v` into the missing element `i` of the Array
+/// `o` (a hole, or at or past `length`, which becomes `i + 1`), if it needs no allocation, no
+/// kind transition and no call for the barrier, with the record of the cold path; else the cold
+/// body, with nothing changed. Each word is read where it is used, so few values are live at
+/// once. `DEFINE`: CreateDataProperty (§7.3.5), which asks no object above `o`.
+#[inline(always)]
+fn grow_lean<const DEFINE: bool>(st: &mut St<'_>, o: u64, i: u32, v: u64, s: FSlot) -> Flow {
+    use elements::kind as ek;
+    let oc = known_cell(o);
+    // Room first: an append that has to allocate leaves early.
+    let Some(e) = elements_with(o, i) else {
+        return Flow::Cold;
+    };
+    // Growth doubles a capacity, so it can be past the dense limit: an element there makes the
+    // array a DICTIONARY.
+    if i >= object::arr::MAX_LENGTH {
+        return Flow::Cold;
+    }
+    // An extensible shape has no integrity level, so the elements are writable.
+    // SAFETY: `o` is live (crate invariant).
+    if unsafe { oc.header() }.flags() & kinds::FLAG_IS_PROTOTYPE != 0
+        || !(DEFINE || no_index_above(rt_late(st.cx), o))
+        || flags_of(shape_known(o)) & shape::flag::EXTENSIBLE == 0
+    {
+        return Flow::Cold;
+    }
+    let from = kind_known(o);
+    // `object::array_set`: a gap makes the kind holey.
+    if from & ek::HOLEY_BIT == 0 && i > rd(oc, object::arr::LENGTH) as u32 {
+        return Flow::Cold;
+    }
+    // Anything but an int32 does not fit an INT32 kind, and the hole is no value to store.
+    if !fits_int32(v) && (from < ek::PACKED_DOUBLE || v == HOLE) {
+        return Flow::Cold;
+    }
+    debug_assert!(object::array_get(o, i).is_none() && from < ek::DICTIONARY);
+    // SAFETY: `e` is live (crate invariant).
+    let values = || unsafe { e.header() }.kind() == kinds::ELEMENTS.get();
+    // The last tests: a store that logs `e` (each store of a cell, if `e` is old and above 8 KiB:
+    // with the barrier call here, aarch64 saves 2 registers on entry), and a value that no double
+    // is.
+    if !is_number(v) && (!values() || (is_cell(v) && host_fires(rt_late(st.cx), e))) {
+        return Flow::Cold;
+    }
+    let case = if i >= rd(oc, object::arr::LENGTH) as u32 {
+        // An int32: no barrier. `i` is below a capacity, so `i + 1` is an int32.
+        put(oc, object::arr::LENGTH, int32_bits(i as i32 + 1));
+        keyed::OUT_OF_BOUNDS
+    } else {
+        keyed::HOLE
+    };
+    let off = elems::DATA + 8 * i as usize;
+    if values() {
+        put(e, off, v);
+    } else {
+        object::raw_set(e, off, double_word(v));
+    }
+    #[cfg(any(test, feature = "fastdiff-hits"))]
+    if !DEFINE {
+        // Counts the walk that fuse 11 saved, as the cold path does.
+        let walks = shape::store_walks(st.rt(), o);
+        debug_assert!(!walks);
+    }
+    #[cfg(test)]
+    GROW_HITS.with(|c| c.set(c.get() + 1));
+    // The kind did not change: read again (`opaque`), so nothing of it is live across the store.
+    let now = elements::KINDS_SET_SHIFT + u32::from(kind_known(opaque(o)));
+    // `elements::kinds_set_bit`; `opaque` for the x86-64 `bts`: a shift by `cl` would move `v`.
+    let now = 1 << (opaque(u64::from(now)) as u32 & 31);
+    record_as_cold(s, keyed::INDEX | keyed::ARRAY | case | now)
+}
+
+/// True if `v` is an int32: it fits every elements kind and needs no barrier. x86-64: a shift, so
+/// no 64-bit constant is in a register (`keepcall::is_cell`).
+#[inline(always)]
+fn fits_int32(v: u64) -> bool {
+    if cfg!(target_arch = "x86_64") {
+        tag_bits(v) == NUMBER_TAG >> TAG_SHIFT
+    } else {
+        v & NUMBER_TAG == NUMBER_TAG
+    }
+}
+
+/// True if `v` is a Number ([`fits_int32`]'s form).
+#[inline(always)]
+fn is_number(v: u64) -> bool {
+    if cfg!(target_arch = "x86_64") {
+        tag_bits(v) != 0
+    } else {
+        v & NUMBER_TAG != 0
+    }
+}
+
+/// `object::double_bits` of the Number `v` (one NaN), with no panic path.
+#[inline(always)]
+fn double_word(v: u64) -> u64 {
+    let d = if fits_int32(v) {
+        f64::from(int32_of(v))
+    } else {
+        crate::runtime::val(v).as_double().unwrap_or(f64::NAN)
+    };
+    let bits = if d.is_nan() {
+        delems::CANONICAL_NAN
+    } else {
+        d.to_bits()
+    };
+    debug_assert_eq!(bits, object::double_bits(v));
+    bits
+}
+
+/// The view case of the fast body: [`view::set`] for a view of a fixed length (`TYPED_FIXED`) and
+/// an int32 key `k`, with the same tests. Each word is read where it is used, so the x86-64 handler
+/// needs no register more. Any other view goes to the cold body, whose [`view::set`] has them all.
+#[inline(always)]
+fn set_fixed_view(o: u64, k: u64, v: u64, s: FSlot) -> Flow {
+    use crate::layout;
+    let c = known_cell(o);
+    // SAFETY: `c` is live (crate invariant).
+    let kind = || unsafe { c.header() }.kind();
+    // The cell kind first: a string has no shape.
+    if !kinds::is_view_kind(kind()) || kind_known(o) != elements::kind::TYPED_FIXED {
+        return Flow::Cold;
+    }
+    // The buffer of a view is an engine buffer, whose class word is an int32 (module docs of
+    // `view`). Shared bytes take the atomic spec path.
+    let buffer = known_cell(rd(c, layout::VIEW_BUFFER as usize));
+    if rd_i32(buffer, object::slot_obj::CLASS)
+        == crate::abi::ObjectClass::SharedArrayBuffer.id() as i32
+    {
+        return Flow::Cold;
+    }
+    // 0 once detached; past int32 it is a double. A negative index is past every length here.
+    let i = k as u32;
+    let len = rd(c, layout::VIEW_LENGTH as usize);
+    if !fits_int32(len) || i >= len as u32 {
+        return Flow::Cold;
+    }
+    let data = crate::external_ref::ExternalRef::<u8>::from_word(rd(c, layout::VIEW_DATA as usize))
+        .get()
+        .cast_mut();
+    if data.is_null() {
+        return Flow::Cold;
+    }
+    let t = kind().wrapping_sub(kinds::INT8_VIEW.get());
+    if !view::store_at(data, i as usize, t, v) {
+        return Flow::Cold;
+    }
+    #[cfg(test)]
+    FIXED_VIEW_HITS.with(|c| c.set(c.get() + 1));
+    record_as_cold(s, view::VIEW_BITS)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the stores of [`set_fixed_view`].
+    pub(crate) static FIXED_VIEW_HITS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+// ---- the elements of an array literal (LITERAL-STORE) ------------------------------------------
+//
+// ```text
+// [x, 1, y]   CreateArrayLiteral     a new Array: 1 in its place, a hole for each computed element
+//             StaInArrayLiteral      the hole of `x` ─► `x`       (one for each computed element)
+// ```
+//
+// The site makes the array in the elements kind that its earlier arrays reached (`literal_site.rs`),
+// so the usual store finds a hole inside the capacity, and a kind that takes the value.
+
+/// The first step of the `StaInArrayLiteral` cold body: `a[k] = v` for a missing element of the Array
+/// `a`, in place and with the record of the cold path ([`grow_lean`]). True: done. False: nothing
+/// changed, and the cold body goes on: a present element, no room, a value that the elements kind does
+/// not take, a prototype, a level (`Object.freeze`), a barrier that has to log. Out of line, for the
+/// registers of the cold handler, so it makes its own state (a `&mut St` that escapes ends the sibling
+/// call, H15). Not a GC point.
+#[inline(never)]
+pub(crate) fn literal_element(
+    cx: &mut Cx,
+    at: (*const u8, *mut u64),
+    a: u64,
+    k: u64,
+    v: u64,
+    s: FSlot,
+) -> bool {
+    if !fits_int32(k) || !kinds::is_array(a) {
+        return false;
+    }
+    // A negative index is past every capacity.
+    let i = k as u32;
+    let Some(e) = elements_with(a, i) else {
+        return false;
+    };
+    if i < rd(known_cell(a), object::arr::LENGTH) as u32 {
+        let word = object::raw_get(e, elems::DATA + 8 * i as usize);
+        // SAFETY: `e` is live (crate invariant).
+        let values = unsafe { e.header() }.kind() == kinds::ELEMENTS.get();
+        if word != if values { HOLE } else { delems::HOLE } {
+            return false;
+        }
+    }
+    let ((pc, fp), acc, next) = (at, v, at.0);
+    let st = &mut St {
+        cx,
+        pc,
+        fp,
+        acc,
+        next,
+    };
+    let Flow::Record(r) = grow_lean::<true>(st, a, i, v, s) else {
+        return false;
+    };
+    if profile::records(st.cx) {
+        profile::record(st, r);
+    }
+    #[cfg(test)]
+    LITERAL_HITS.with(|c| c.set(c.get() + 1));
+    true
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the stores of [`literal_element`].
+    pub(crate) static LITERAL_HITS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+use crate::ic::known_cell;
+use crate::interp::keepcall::{TAG_SHIFT, host_fires, is_cell, opaque, put, rt_late, tag_bits};
+
+/// The first step of the `SetKeyedProperty` cold body: [`set_whole`] for a store that
+/// [`fast_set`] left. True if it stored, with its record done; false: the cold body goes on. Only
+/// an int32 key on an Array with room for the element or on a view can hit there, so any other
+/// store (a string key, a plain object, an append that allocates) pays these tests and no call.
+#[inline(always)]
+pub(crate) fn cold_front(st: &mut St<'_>, o: u64, k: u64, v: u64, s: FSlot) -> bool {
+    if !fits_int32(k) {
+        return false;
+    }
+    let kind = kinds::cell_kind(o);
+    let can_hit = if kind == kinds::ARRAY.get() {
+        elements_with(o, k as u32).is_some()
+    } else {
+        kinds::is_view_kind(kind)
+    };
+    can_hit && front_hit(st.cx, (st.pc, st.fp), o, k, v, s)
+}
+
+/// [`set_whole`] and its record for [`cold_front`]. Out of line, for the registers of the cold
+/// handler; so it makes its own state (a `&mut St` that escapes ends the sibling call, H15).
+#[inline(never)]
+fn front_hit(cx: &mut Cx, at: (*const u8, *mut u64), o: u64, k: u64, v: u64, s: FSlot) -> bool {
+    let ((pc, fp), acc, next) = (at, v, at.0);
+    let st = &mut St {
+        cx,
+        pc,
+        fp,
+        acc,
+        next,
+    };
+    #[cfg(test)]
+    FRONT_RUNS.with(|c| c.set(c.get() + 1));
+    match set_whole(st, o, k, v, s) {
+        Flow::Next => true,
+        Flow::Record(r) => {
+            if profile::records(st.cx) {
+                profile::record(st, r);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: how often the cold body ran [`set_whole`].
+    pub(crate) static FRONT_RUNS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+// ---- a name key and a character (KEYED-NAME) ----------------------------------------------------
+// At the file end: no line above moves.
+
+/// `o[k]` for the object `o` with a fast shape and a kind with no hooks, and the atom `k`, whose case
+/// `h` in the stub cache ([`private::name_case`]) is no own data property: the handler cell of a
+/// prototype or of a missing name, or none. With none: the `length` or the element of an Array, the
+/// answer of the property storage as `property::stored_get` gives it, or the generic operation where the
+/// storage does not tell. One lookup for each object of the chain, as the generic walk does. A value
+/// from an object with a fast shape gets a case for the next load, when it is its turn
+/// (`stub_cache::turn`). GC point.
+#[inline(never)]
+fn get_name(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, k: u64, h: u64) -> u64 {
+    let rt = cx.rt();
+    if let Some(v) = private::chain_name_hit(rt, o, k, h) {
+        return v;
+    }
+    if object::is_array(o)
+        && let Some(v) = crate::property::array_own(rt, o, k)
+    {
+        return v;
+    }
+    let data = |a: i32| a & object::attr::ACCESSOR == 0;
+    let hit = if let Some(own) = private::learn_name(rt, o, k) {
+        own
+    } else {
+        let above = crate::property::stored_get_above(rt, o, k);
+        if let Some((v, a)) = above
+            && data(a)
+            && crate::stub_cache::takes_chain_name(rt)
+        {
+            return learn_chain(cx, fp, pc, o, k, v);
+        }
+        above
+    };
+    match hit {
+        Some((v, a)) if data(a) => v,
+        Some((pair, _)) => run_getter(cx, fp, pc, o, pair),
+        None => slow::prop(cx, fp, pc, PropOp::GetKeyed, o, k, UNDEFINED),
+    }
+}
+
+/// `o[k]` for the object `o` in dictionary mode, whose kind has no hooks, and the atom `k`. GC point.
+#[inline(never)]
+fn get_dictionary_name(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, k: u64) -> u64 {
+    match crate::property::stored_get(cx.rt(), o, k) {
+        Some((v, a)) if a & object::attr::ACCESSOR == 0 => v,
+        Some((pair, _)) => run_getter(cx, fp, pc, o, pair),
+        // The `length` of an Array, an element.
+        None => slow::prop(cx, fp, pc, PropOp::GetKeyed, o, k, UNDEFINED),
+    }
+}
+
+/// The result of the getter of the ACCESSOR_PAIR `pair` for the object `o`, or 0 with a pending
+/// exception. GC point (it runs JS).
+#[inline(never)]
+fn run_getter(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, pair: u64) -> u64 {
+    crate::native::no_call_mark(cx);
+    cx.rt().enter(fp, pc);
+    crate::accessor::call_getter(cx, pair, o).unwrap_or(0)
+}
+
+/// [`private::learn_chain_name`] after the load `o[k]` gave `v`, which it gives back. Out of line: 1
+/// of 32 misses gets here. GC point: `v` lives in a Rust local (conservative scan).
+#[cold]
+#[inline(never)]
+fn learn_chain(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, k: u64, v: u64) -> u64 {
+    crate::native::no_call_mark(cx);
+    let rt = cx.rt();
+    rt.enter(fp, pc);
+    private::learn_chain_name(rt, o, k);
+    v
+}
+
+/// `s[k]` for a string `s` that is one piece and an int32 index below its length, if the character
+/// has its atom already. Any values. No allocation: not a GC point.
+#[inline(always)]
+fn char_of(rt: &Runtime, s: u64, k: u64) -> Option<u64> {
+    if k & NUMBER_TAG != NUMBER_TAG {
+        return None;
+    }
+    // A negative index is above every length.
+    match crate::string::seq_read(s, int32_of(k) as u32) {
+        crate::string::SeqRead::Unit(u) => {
+            let a = rt.single_char(u8::try_from(u).ok()?);
+            (a != UNDEFINED).then_some(a)
+        }
+        _ => None,
+    }
 }

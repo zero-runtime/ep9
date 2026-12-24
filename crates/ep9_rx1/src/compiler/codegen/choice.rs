@@ -27,14 +27,27 @@
 
 use crate::bytecode::{MAX_CP_OFFSET, MIN_CP_OFFSET, TABLE_SIZE};
 use crate::compiler::boyer_moore::{BoyerMooreLookahead, SkipPlan};
-use crate::compiler::node::{ChoiceKind, Guard, GuardedAlternative, NodeId, NodeKind, Relation};
+use crate::compiler::node::{
+    Action, ChoiceKind, Guard, GuardedAlternative, NodeId, NodeKind, Relation,
+};
 use crate::compiler::quick_check::{QuickCheckDetails, char_mask, preload_characters};
 use crate::compiler::{MAX_LOOKAHEAD_FOR_BOYER_MOORE, RECURSION_BUDGET};
 use crate::macro_assembler::Label;
 
 use super::{
-    EmitResult, Emitter, FlushMode, Limit, MAX_RECURSION, SpecialLoop, TooBig, Trace, TriBool,
+    CP_OFFSET_SLACK, EmitResult, Emitter, FlushMode, Limit, MAX_RECURSION, SpecialLoop,
+    SpecialLoopKind, TooBig, Trace, TriBool,
 };
+
+/// A `LoopChoiceNode` with mutually exclusive exact-count guards (`r < count` and `r >= count`).
+#[derive(Clone, Copy, Debug)]
+struct ExactCountLoop {
+    register: u32,
+    count: i32,
+    loop_node: NodeId,
+    continue_node: NodeId,
+    read_backward: bool,
+}
 
 /// V8 `AlternativeGeneration`.
 #[derive(Clone, Copy, Debug)]
@@ -67,6 +80,7 @@ impl Emitter<'_> {
         if let Some(special) = trace.special_loop
             && special.node == id
         {
+            debug_assert_eq!(special.kind, SpecialLoopKind::GreedyUnbounded);
             // The back edge of a fixed-length loop.
             let text_length = self
                 .fixed_length_loop_length_for_alternative(id, c.alternatives[0].node)
@@ -102,6 +116,18 @@ impl Emitter<'_> {
     }
 
     fn emit_choice_body(&mut self, id: NodeId, trace: &Trace) -> EmitResult {
+        if let Some(exact) = self.exact_count_loop(id) {
+            if let Some((increment_node, body_len)) = self.exact_fixed_length_loop_body(id, exact) {
+                return self.emit_exact_fixed_length_loop(
+                    id,
+                    trace,
+                    exact,
+                    increment_node,
+                    body_len,
+                );
+            }
+            return self.emit_exact_count_loop(id, trace, exact);
+        }
         let program = self.program;
         let NodeKind::Choice(c) = &program.node(id).kind else {
             unreachable!("a choice")
@@ -118,7 +144,11 @@ impl Emitter<'_> {
         if c.not_at_start {
             backtrack_trace.at_start = TriBool::False;
         }
-        let special_loop = SpecialLoop { node: id, loop_top };
+        let special_loop = SpecialLoop {
+            node: id,
+            loop_top,
+            kind: SpecialLoopKind::GreedyUnbounded,
+        };
 
         let text_length = self.fixed_length_loop_length_for_alternative(id, c.alternatives[0].node);
         let mut alt_gens: Vec<AltGen> = (0..choice_count)
@@ -166,6 +196,190 @@ impl Emitter<'_> {
             )?;
         }
         Ok(())
+    }
+
+    /// Recognizes an exact-counted `LoopChoiceNode` (`min == max == N > 0`, greedy or
+    /// non-greedy) whose two alternatives have complementary guards `r < N` and `r >= N`.
+    fn exact_count_loop(&self, id: NodeId) -> Option<ExactCountLoop> {
+        let NodeKind::Choice(c) = &self.program.node(id).kind else {
+            return None;
+        };
+        let ChoiceKind::Loop(loop_info) = c.kind else {
+            return None;
+        };
+        if c.alternatives.len() != 2 {
+            return None;
+        }
+        let loop_node = loop_info.loop_node?;
+        let continue_node = loop_info.continue_node?;
+        let (a0, a1) = (c.alternatives[0], c.alternatives[1]);
+        let (loop_alt, cont_alt) = if a0.node == loop_node && a1.node == continue_node {
+            (a0, a1)
+        } else if a1.node == loop_node && a0.node == continue_node {
+            (a1, a0)
+        } else {
+            return None;
+        };
+        let (Some(g_loop), Some(g_cont)) = (loop_alt.guard, cont_alt.guard) else {
+            return None;
+        };
+        if g_loop.relation != Relation::Lt
+            || g_cont.relation != Relation::Geq
+            || g_loop.register != g_cont.register
+            || g_loop.value != g_cont.value
+            || g_loop.value == 0
+        {
+            return None;
+        }
+        let count = i32::try_from(g_loop.value).ok()?;
+        Some(ExactCountLoop {
+            register: g_loop.register,
+            count,
+            loop_node,
+            continue_node,
+            read_backward: loop_info.read_backward,
+        })
+    }
+
+    /// Walks an exact-counted loop body: returns `Some((increment_node, body_len))` if every
+    /// node from `exact.loop_node` back to `choice` is a `TextNode` with matching direction
+    /// followed directly by `Action::IncrementRegister { register }` -> `choice`, with positive
+    /// `body_len` fitting in the trace offset limit.
+    fn exact_fixed_length_loop_body(
+        &self,
+        choice: NodeId,
+        exact: ExactCountLoop,
+    ) -> Option<(NodeId, i32)> {
+        let program = self.program;
+        let max_body_len = MAX_CP_OFFSET - CP_OFFSET_SLACK;
+        let mut body_len: i32 = 0;
+        let mut node = exact.loop_node;
+        let mut recursion_depth = 0;
+        loop {
+            match &program.node(node).kind {
+                NodeKind::Text(t) => {
+                    if recursion_depth > MAX_RECURSION || t.read_backward != exact.read_backward {
+                        return None;
+                    }
+                    recursion_depth += 1;
+                    let len = i32::try_from(t.length()).ok()?;
+                    body_len = body_len.checked_add(len)?;
+                    if body_len > max_body_len {
+                        return None;
+                    }
+                    node = t.on_success;
+                }
+                NodeKind::Action(a)
+                    if a.action
+                        == Action::IncrementRegister {
+                            register: exact.register,
+                        }
+                        && a.on_success == choice =>
+                {
+                    return (body_len > 0).then_some((node, body_len));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// Emits an exact-counted `LoopChoiceNode` whose body is general (may contain choices,
+    /// captures, empty checks, back-references, or nested loops). Because `r < N` and `r >= N`
+    /// are mutually exclusive and exhaustive, failing in `loop_node` backtracks directly without
+    /// pushing a dead backtrack edge to `continue_node`.
+    fn emit_exact_count_loop(
+        &mut self,
+        id: NodeId,
+        trace: &Trace,
+        exact: ExactCountLoop,
+    ) -> EmitResult {
+        let NodeKind::Choice(c) = &self.program.node(id).kind else {
+            unreachable!("a choice")
+        };
+        debug_assert!(trace.is_trivial());
+        let exit_label = self.masm.new_label();
+        self.masm
+            .if_register_ge(exact.register, exact.count, Some(exit_label));
+        let mut loop_trace = trace.clone();
+        if c.not_at_start {
+            loop_trace.at_start = TriBool::False;
+        }
+        self.emit(exact.loop_node, &mut loop_trace)?;
+
+        self.masm.bind(exit_label);
+        let mut exit_trace = trace.clone();
+        if c.not_at_start {
+            exit_trace.at_start = TriBool::False;
+        }
+        self.emit(exact.continue_node, &mut exit_trace)
+    }
+
+    /// Emits a tight backtrack-free exact counted loop (`{N}` / `{N}?`) over pure fixed-length
+    /// text: hoisted `CheckPosition` when `N * body_len` fits in `Offset`, zero backtrack stack
+    /// pushes per iteration, unchecked forward loads when hoisted, and direct fallthrough to
+    /// `continue_node`.
+    fn emit_exact_fixed_length_loop(
+        &mut self,
+        id: NodeId,
+        trace: &Trace,
+        exact: ExactCountLoop,
+        increment_node: NodeId,
+        body_len: i32,
+    ) -> EmitResult {
+        let NodeKind::Choice(c) = &self.program.node(id).kind else {
+            unreachable!("a choice")
+        };
+        debug_assert!(trace.is_trivial());
+        let step = if exact.read_backward {
+            -body_len
+        } else {
+            body_len
+        };
+        let total_len = i64::from(exact.count) * i64::from(body_len);
+        let hoisted_forward = !exact.read_backward && total_len - 1 <= i64::from(MAX_CP_OFFSET);
+        let hoisted_backward = exact.read_backward && total_len <= i64::from(MAX_CP_OFFSET);
+        if hoisted_forward {
+            self.masm
+                .check_position((total_len - 1) as i32, trace.backtrack);
+        } else if hoisted_backward {
+            self.masm
+                .check_position(-(total_len as i32), trace.backtrack);
+        }
+
+        let loop_top = self.masm.new_label();
+        self.masm.bind(loop_top);
+
+        let mut body_trace = Trace {
+            backtrack: trace.backtrack,
+            bound_checked_up_to: if hoisted_forward { body_len } else { 0 },
+            special_loop: Some(SpecialLoop {
+                node: id,
+                loop_top,
+                kind: SpecialLoopKind::ExactCounted {
+                    increment_node,
+                    register: exact.register,
+                    count: exact.count,
+                    step,
+                },
+            }),
+            ..Trace::default()
+        };
+        if c.not_at_start {
+            body_trace.at_start = TriBool::False;
+        }
+        self.emit(exact.loop_node, &mut body_trace)?;
+
+        // Falls through when `exact.register == exact.count`.
+        let mut exit_trace = Trace {
+            backtrack: trace.backtrack,
+            at_start: if exact.read_backward {
+                TriBool::Unknown
+            } else {
+                TriBool::False
+            },
+            ..Trace::default()
+        };
+        self.emit(exact.continue_node, &mut exit_trace)
     }
 
     /// V8 `ChoiceNode::FixedLengthLoopLengthForAlternative`: the length of the text from the

@@ -1,0 +1,111 @@
+!0 -5869214 true true true true true true
+!1 -1426479982 false false false false false false
+!!0 -1426479982 false false false false false false
+!!1 -5869214 true true true true true true
+!!!0 -5869214 true true true true true true
+!!!!1 -5869214 true true true true true true
+!!!!!0 -5869214 true true true true true true
+!"" -5869214 true true true true true true
+!"a" -1426479982 false false false false false false
+!null -5869214 true true true true true true
+!!null -1426479982 false false false false false false
+!NaN -5869214 true true true true true true
+!-1 -1426479982 false false false false false false
+!-0 -5869214 true true true true true true
+!0n -5869214 true true true true true true
+!1n -1426479982 false false false false false false
+!void 0 -5869214 true true true true true true
+!undefined -5869214 true true true true true true
+!{} -1426479982 false false false false false false
+![] -1426479982 false false false false false false
+!/a/ -1426479982 false false false false false false
+!`` -5869214 true true true true true true
+!`a` -1426479982 false false false false false false
+!(0) -5869214 true true true true true true
+!(!(1)) -5869214 true true true true true true
+-!0 -1843755486 -1 -1 -1 -1 -1 -1
++!1 1670626022 0 0 0 0 0 0
+!0 + !0 -208008428 2 2 2 2 2 2
+!0 === true -5869214 true true true true true true
+!1 === a -928524515 false false false false false false
+a === !0 386428821 false false false false false false
+!0 == a 386428821 false false false false false false
+a != !1 -901082175 true true false false true true
+!0 && a 154457738 undefined null 0 -0 2.5 NaN
+!1 && a -1426479982 false false false false false false
+!0 || a -5869214 true true true true true true
+!1 || a 154457738 undefined null 0 -0 2.5 NaN
+!0 ? a : b 154457738 undefined null 0 -0 2.5 NaN
+!1 ? a : b 1337289578 0 "a" function NaN [object Object] null
+(!0, a) 154457738 undefined null 0 -0 2.5 NaN
+[!0, !1, a] -924736070 [true,false,undefined] [true,false,null] [true,false,0] [true,false,-0] [true,false,2.5] [true,false,NaN]
+[!0, [!1, !!2]].join() -708599256 "true,false,true" "true,false,true" "true,false,true" "true,false,true" "true,false,true" "true,false,true"
+({ x: !0, y: !1, z: a }).y -1426479982 false false false false false false
+typeof !0 -1005414660 "boolean" "boolean" "boolean" "boolean" "boolean" "boolean"
+void !0 -933886362 undefined undefined undefined undefined undefined undefined
+`${!0}${!1}` -375773080 "truefalse" "truefalse" "truefalse" "truefalse" "truefalse" "truefalse"
+!0 ?? a -5869214 true true true true true true
+({})[!0] -933886362 undefined undefined undefined undefined undefined undefined
+(!0).toString() 1822597282 "true" "true" "true" "true" "true" "true"
+!!a 1438415890 false false false false true false
+!!!a 1257799874 true true true true false true
+!!!!a 1438415890 false false false false true false
+!!(a, b) -9285830 false true true false true false
+!!(a && b) 1238899078 false false false false true false
+!!(a || b) 483698110 false true true false true false
+!!v("a", a) -469542642 false a false a false a false a true a false a
+!!(a < 1) 1094405393 false true true true false false
+!(a in {}) -5869214 true true true true true true
+!!(v("a", a) == v("b", b)) -1602322896 false ab false ab false ab false ab false ab false ab
+!(a === b) -5869214 true true true true true true
+!!(a !== b) -5869214 true true true true true true
+!!!(a !== b) -1426479982 false false false false false false
+!!(a instanceof Object) -1891764299 false false false false false false
+!!typeof a -5869214 true true true true true true
+!!-1 -5869214 true true true true true true
+!!(a ?? b) 950007049 false true false false true false
+!!(a ? b : 0) 1238899078 false false false false true false
+!!(a = b) -1114759154 false true true false true false
+!!delete values.x -5869214 true true true true true true
+!!(1 & a) 106964125 false false false false false false
+a !== b && b 1337289578 0 "a" function NaN [object Object] null
+a === b || b 1337289578 0 "a" function NaN [object Object] null
+a < 1 && b 265497732 false "a" function NaN false false
+a < 1 || b 948797093 0 true true true [object Object] null
+!a && b 518160332 0 "a" function NaN false null
+!a || b -1427545880 true true true true [object Object] true
+!!a && b 466044012 false false false false [object Object] false
+!!a || b -159982556 0 "a" function NaN true null
+a instanceof Object && b -152573571 false false false false false false
+a instanceof Object || b 287376702 0 "a" function NaN [object Object] null
+"x" in Object(a) && b -1426479982 false false false false false false
+delete values.x && b 1337289578 0 "a" function NaN [object Object] null
+(a !== b && b !== a) && b 1337289578 0 "a" function NaN [object Object] null
+(a === b || b === a) || b 1337289578 0 "a" function NaN [object Object] null
+(a !== b && b) && a -1197589508 0 null 0 NaN 2.5 null
+(a === b || b) || a 1882682644 undefined "a" function -0 [object Object] NaN
+(a == null || a === b) && b -690510309 0 "a" false false false false
+(a == null && b) || a 433520215 undefined "a" 0 -0 2.5 NaN
+((a !== b && b !== 1) && a !== 2) && b 1337289578 0 "a" function NaN [object Object] null
+(((a !== b && b !== 1) && a !== 2) && b !== 3) && b 1337289578 0 "a" function NaN [object Object] null
+null !== a && "object" == typeof a -1589395230 false false false false false false
+(a == null ?? b) && b -690510309 0 "a" false false false false
+(a && a !== b) && b 1840943718 undefined null 0 -0 [object Object] NaN
+(a || a === b) || b -1996037874 0 "a" function NaN 2.5 null
+(a && b !== 1) || b -159982556 0 "a" function NaN true null
+(a || b === 1) && b 466044012 false false false false [object Object] false
+!(a && a !== b) 1257799874 true true true true false true
+!(a || a === b) 1257799874 true true true true false true
+!!(a && a !== b) 1438415890 false false false false true false
+(a ?? a !== b) && b -1467581181 0 "a" 0 -0 [object Object] NaN
+((a !== b) ?? a) && b 1337289578 0 "a" function NaN [object Object] null
+!(a ?? a === b) 1257799874 true true true true false true
+((a && a !== b) && a !== 1) || b -159982556 0 "a" function NaN true null
+v("a", a) !== b && v("b", b) 1017287792 0 ab "a" ab function ab NaN ab [object Object] ab null ab
+(v("a", a), !a) || v("b", b) -890792044 true a true a true a true a [object Object] ab true a
+a === undefined -1095444167 true false false false false false
+a !== void 0 -1528033631 false true true true true true
+void 0 !== a && b 1474371620 false "a" function NaN [object Object] null
+undefined === a || b -1430199209 true "a" function NaN [object Object] null
+(a === undefined) === (b === undefined) 289584114 false true true true true true
+a == undefined && b -690510309 0 "a" false false false false

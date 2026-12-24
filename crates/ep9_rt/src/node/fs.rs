@@ -161,7 +161,7 @@ fn encoding<'s>(cx: &mut Cx<'s>, opts: Local<'s>) -> JsResult<Option<String>> {
         return Ok(Some(lower));
     }
     let msg = format!("The argument 'encoding' is invalid encoding. Received '{s}'");
-    Err(super::throw_code(
+    Err(super::coded_error(
         cx,
         ErrorKind::TypeError,
         &msg,
@@ -186,7 +186,7 @@ fn bool_option<'s>(cx: &mut Cx<'s>, opts: Local<'s>, key: &str) -> JsResult<bool
     }
     let got = super::received(cx, v);
     let msg = format!("The \"options.{key}\" property must be of type boolean. Received {got}");
-    Err(super::throw_code(
+    Err(super::coded_error(
         cx,
         ErrorKind::TypeError,
         &msg,
@@ -294,7 +294,7 @@ fn flag_option<'s>(
         flag
     };
     let msg = format!("The argument 'flags' is invalid. Received {shown}");
-    Err(super::throw_code(
+    Err(super::coded_error(
         cx,
         ErrorKind::TypeError,
         &msg,
@@ -320,7 +320,7 @@ fn mode_option<'s>(cx: &mut Cx<'s>, opts: Local<'s>) -> JsResult<u32> {
         let msg = format!(
             "The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received '{s}'"
         );
-        return Err(super::throw_code(
+        return Err(super::coded_error(
             cx,
             ErrorKind::TypeError,
             &msg,
@@ -344,7 +344,7 @@ fn mode_range_error<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> Throw {
         _ => ">= 0 && <= 4294967295",
     };
     let msg = format!("The value of \"mode\" is out of range. It must be {rule}. Received {shown}");
-    super::throw_code(cx, ErrorKind::RangeError, &msg, "ERR_OUT_OF_RANGE")
+    super::coded_error(cx, ErrorKind::RangeError, &msg, "ERR_OUT_OF_RANGE")
 }
 
 /// The mode of a file that `o` makes (unix only: ep9 does not use the mode on other hosts).

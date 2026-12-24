@@ -1,0 +1,245 @@
+// function f(o) { return o.x; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])]]
+CheckShapes(i0) ; LoadField(+24)
+shapes 1 -> 1, chains 0 -> 0, loads 1 -> 1
+
+// function f(o) { return o.z; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])]]
+CheckShapes(i0) ; LoadSlotsField(+16)
+shapes 1 -> 1, chains 0 -> 0, loads 1 -> 1
+
+// function f(o) { return o.x + o.y * o.x; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])], [O([("x", N(7.5))])]]
+CheckShapes(i0) ; LoadField(+24) ; LoadCases(t0) ; Step(number)
+shapes 3 -> 2, chains 0 -> 0, loads 3 -> 2
+
+// function f(o) { return o.x; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])], [O([("y", N(2.0)), ("z", N(3.0)), ("x", N(1.0))])]]
+LoadCases(t0)
+shapes 1 -> 1, chains 0 -> 0, loads 1 -> 1
+
+// function f(o) { return o.y; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])], [O([("y", N(2.0)), ("z", N(3.0)), ("x", N(1.0))])], [O([("x", N(7.5))])], [P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])]]
+LoadCases(t0)
+shapes 1 -> 1, chains 0 -> 0, loads 1 -> 1
+
+// function f(o) { return o.k; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])]]
+CheckShapes(i0) ; CheckValid(h1, h0) ; LoadField(+24)
+shapes 1 -> 1, chains 1 -> 1, loads 1 -> 1
+
+// function f(o) { return o.k + o.n; }
+// after [[P([])]]
+CheckShapes(i0) ; CheckValid(h1, h0) ; LoadField(+24) ; CheckValid(h3, h2) ; LoadField(+32)
+shapes 2 -> 1, chains 2 -> 2, loads 2 -> 2
+
+// function f(o) { return o.far; }
+// after [[P([])]]
+CheckShapes(i0) ; CheckValid(h1, h0) ; LoadSlotsField(+16)
+shapes 1 -> 1, chains 1 -> 1, loads 1 -> 1
+
+// function f(o) { return o.none === undefined ? 1 : 2; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])]]
+CheckShapes(i0) ; CheckValid(h0)
+shapes 1 -> 1, chains 1 -> 1, loads 0 -> 0
+
+// function f(o) { return o.k; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])], [P([("k", N(9.0)), ("w", N(1.0))])], [O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])]]
+CheckShapes(i0) ; LoadField(+24)
+shapes 1 -> 1, chains 0 -> 0, loads 1 -> 1
+
+// function f(o, v) { o.m(v); return o.far(o.p); }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(1.0)]]
+CheckShapes(i0) ; CheckValid(h1, h0) ; LoadField(+32) ; CallAny ; CheckShapes(i0) ; CheckValid(h3, h2) ; LoadSlotsField(+16) ; CheckValid(h1, h0) ; LoadSlotsField(+16) ; CallAny
+shapes 3 -> 2, chains 3 -> 3, loads 3 -> 3
+
+// function f(o, n) { var s = 0; for (var i = 0; i < 6; i++) { s = s + o.k; if (i === n) poke(); } return s; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(9.0)], [P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(2.0)]]
+CheckShapes(i0) ; CheckValid(h1, h0) ; LoadField(+24) ; Realm(Lexical) ; CheckShapes(i1) ; Realm(Global) ; CheckShapes(i2) ; LoadSlotsField(+56) ; CheckNotHole ; CallAny
+shapes 3 -> 3, chains 1 -> 1, loads 2 -> 2
+
+// function f(o, n) { var s = 0; for (var i = 0; i < 6; i++) { s = s + o.k; if (i === n) extend(); } return s; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(9.0)]]
+CheckShapes(i0) ; CheckValid(h1, h0) ; LoadField(+24) ; Step(access) ; CallAny
+shapes 1 -> 1, chains 1 -> 1, loads 1 -> 1
+
+// function f(o, n) { var s = 0; for (var i = 0; i < 6; i++) { s = s + o.n; if (i === n) shadow(); } return s; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(9.0)]]
+CheckShapes(i0) ; CheckValid(h1, h0) ; LoadField(+32) ; Step(access) ; CallAny
+shapes 1 -> 1, chains 1 -> 1, loads 1 -> 1
+
+// function f(o, n) { var s = 0; for (var i = 0; i < 6; i++) { if (o.none === undefined) s = s + 1; if (i === n) shadow(); } return s; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(9.0)]]
+CheckShapes(i0) ; CheckValid(h0) ; Step(access) ; CallAny
+shapes 1 -> 1, chains 1 -> 1, loads 0 -> 0
+
+// function f(o, n) { for (var i = 0; i < 4; i++) { if (i === n) setter(); o.w = i; } return o.w; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(9.0)]]
+Step(access) ; CallAny ; Step(access) ; CheckShapes(i0) ; LoadSlotsField(+24)
+shapes 1 -> 1, chains 0 -> 0, loads 1 -> 1
+
+// function f(o, v) { o.x = v; return o.x; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(5.0)]]
+CheckShapes(i0) ; StoreField(+24)
+shapes 2 -> 1, chains 0 -> 0, loads 1 -> 0
+
+// function f(o, v) { o.x = v; o.z = v; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(5.5)]]
+CheckShapes(i0) ; CheckIsNumber ; StoreField(+24) ; StoreField(slots+16)
+shapes 2 -> 1, chains 0 -> 0, loads 0 -> 0
+
+// function f(o, v) { o.x = v; o.z = o; }
+// after [[O([("x", S("s")), ("y", N(2.5)), ("z", Null)]), S("u")]]
+CheckShapes(i0) ; CheckNoNumber ; StoreField(+24, barrier) ; CheckNoNumber ; StoreField(slots+16, barrier)
+shapes 2 -> 1, chains 0 -> 0, loads 0 -> 0
+
+// function f(o, v) { o.y = v; o.z = v; return o.y; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), S("u")], [O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(1.0)]]
+CheckShapes(i0) ; StoreField(+32, barrier) ; StoreField(slots+16, barrier)
+shapes 3 -> 1, chains 0 -> 0, loads 1 -> 0
+
+// function f(o, v) { o.y = v; return o.x; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(1.0)], [O([("y", N(2.0)), ("z", N(3.0)), ("x", N(1.0))]), N(1.0)]]
+StoreCases(t0) ; LoadCases(t1)
+shapes 2 -> 2, chains 0 -> 0, loads 1 -> 1
+
+// function f(o, v) { o.y = v + 1; o.x = v * 0.5; o.z = v < 3; return o.y; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(4.0)], [O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(1.0)]]
+CheckShapes(i0) ; StoreField(+32) ; StoreField(+24) ; StoreField(slots+16)
+shapes 4 -> 1, chains 0 -> 0, loads 1 -> 0
+
+// function f(o, v) { o.x = v; return o.x; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(5.0)], [P([("x", S("s"))]), S("u")]]
+Step(access) ; CheckShapes(i0) ; LoadField(+24)
+shapes 1 -> 1, chains 0 -> 0, loads 1 -> 1
+
+// function f(o, p) { var a = o.x; p.x = a + 1; var b = o.x; o.y = b; p.z = o.y; return a + b * 10 + o.z * 100; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])]]
+CheckShapes(i0) ; LoadField(+24) ; CheckShapes(i0) ; StoreField(+24) ; LoadField(+24) ; StoreField(+32) ; StoreField(slots+16) ; LoadSlotsField(+16)
+shapes 7 -> 2, chains 0 -> 0, loads 4 -> 3
+
+// function f(o, p, v) { var a = o.y; p.y = v; return a + o.y; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), O([("y", N(2.0)), ("z", N(3.0)), ("x", N(1.0))]), N(5.0)], [O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(6.0)]]
+CheckShapes(i0) ; LoadField(+32) ; StoreCases(t0) ; LoadField(+32)
+shapes 3 -> 2, chains 0 -> 0, loads 2 -> 2
+
+// function f(o, p, n) { var s = 0; for (var i = 0; i < n; i++) { s = s + o.y; p.y = i; } return s; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), O([("y", N(2.0)), ("z", N(3.0)), ("x", N(1.0))]), N(3.0)], [O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(3.0)]]
+CheckShapes(i0) ; LoadField(+32) ; StoreCases(t0)
+shapes 2 -> 2, chains 0 -> 0, loads 1 -> 1
+
+// function f(o, h, v) { var a = o.k; h.k = v; return a + o.k; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), Proto, N(1.0)]]
+CheckShapes(i0) ; CheckValid(h1, h0) ; LoadField(+24) ; CheckShapes(i1) ; StoreField(+24, barrier) ; LoadField(+24)
+shapes 3 -> 2, chains 2 -> 1, loads 2 -> 2
+
+// function f(o, h, v) { var a = o.k; h.k = v; return a + o.k; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), Proto, N(1.0)], [P([("k", N(9.0)), ("w", N(1.0))]), Proto, N(2.0)]]
+LoadCases(t0) ; CheckShapes(i2) ; StoreField(+24, barrier) ; LoadCases(t0)
+shapes 3 -> 3, chains 0 -> 0, loads 2 -> 2
+
+// function f(o) { var p = o, s = 0; for (var i = 0; i < 4; i++) { s = s + o.x; p.x = s; s = s + o.y; } return s; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])]]
+CheckShapes(i0) ; LoadField(+32) ; LoadField(+24) ; StoreField(+24)
+shapes 3 -> 1, chains 0 -> 0, loads 2 -> 2
+
+// function f(o, v) { o.a = v; o.b = v; o.c = v; return o.a + o.c; }
+// after [[O([]), N(1.0)]]
+CheckShapes(i0) ; CheckValid(h0) ; AddField(i0 -> i1, +24) ; AddField(i1 -> i2, +32) ; AddField(i2 -> i3, slots+16)
+shapes 5 -> 1, chains 3 -> 1, loads 2 -> 0
+
+// function f(o, v) { o.w = v; return o.w; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(1.0)]]
+CheckShapes(i0) ; CheckValid(h0) ; AddField(i0 -> i1, slots+24)
+shapes 2 -> 1, chains 1 -> 1, loads 1 -> 0
+
+// function f(o, v) { o.q = o; o.r = v; o.x = o.r; return o.q === o; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), S("u")]]
+CheckShapes(i0) ; CheckValid(h0) ; CheckNoNumber ; AddField(i0 -> i1, slots+24) ; CheckNoNumber ; AddField(i1 -> i2, slots+32) ; StoreField(+24, barrier) ; Step(number)
+shapes 5 -> 1, chains 2 -> 1, loads 2 -> 0
+
+// function f(a, b) { var o = { x: a, y: b }; o.z = a; return o.x + o.y + o.z; }
+// after [[N(1.0), N(2.0)], [N(1.5), N(2.0)]]
+Step(step1) ; CheckShapes(i0) ; StoreField(+24, barrier) ; StoreField(+32, barrier) ; CheckValid(h0) ; CheckIsNumber ; AddField(i0 -> i1, slots+16)
+shapes 6 -> 1, chains 1 -> 1, loads 3 -> 0
+
+// function f(a, b) { var s = 0; for (var i = 0; i < 4; i++) { var o = {}; o.x = i; o.y = a; o.z = b; s = s + o.x; } return s; }
+// after [[N(1.0), S("u")]]
+Step(step1) ; CheckShapes(i0) ; CheckValid(h0) ; AddField(i0 -> i1, +24) ; AddField(i1 -> i2, +32) ; CheckNoNumber ; AddField(i2 -> i3, slots+16)
+shapes 4 -> 1, chains 3 -> 1, loads 1 -> 0
+
+// function f(o, v) { o.x = v; return o.x; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(5.0)], [O([("y", N(2.0)), ("z", N(3.0)), ("x", N(1.0))]), N(1.0)]]
+StoreCases(t0) ; LoadCases(t0)
+shapes 2 -> 2, chains 0 -> 0, loads 1 -> 1
+
+// function f(o, n) { var s = 0; for (var i = 0; i < 5; i++) { if (i === n) freeze(o); o.x = i; s = s + o.x; } return s; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(9.0)], [P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(2.0)]]
+Realm(Lexical) ; CheckShapes(i0) ; Realm(Global) ; CheckShapes(i1) ; LoadSlotsField(+88) ; CheckNotHole ; CallAny ; Step(access) ; CheckShapes(i2) ; LoadField(+24)
+shapes 3 -> 3, chains 0 -> 0, loads 2 -> 2
+
+// function f(o, n) { var s = 0; for (var i = 0; i < 5; i++) { if (i === n) drop(o); s = s + o.y; o.y = i; } return s; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(9.0)], [P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(2.0)]]
+Realm(Lexical) ; CheckShapes(i0) ; Realm(Global) ; CheckShapes(i1) ; LoadSlotsField(+80) ; CheckNotHole ; CallAny ; Step(access) ; Step(access)
+shapes 2 -> 2, chains 0 -> 0, loads 1 -> 1
+
+// function f(o, n) { var s = 0; for (var i = 0; i < 5; i++) { if (i === n) reproto(o); s = s + o.n; o.x = s; } return s; }
+// after [[P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(9.0)]]
+Step(access) ; CallAny ; CheckShapes(i0) ; CheckValid(h1, h0) ; LoadField(+32) ; StoreField(+24)
+shapes 2 -> 1, chains 1 -> 1, loads 1 -> 1
+
+// function f(o, n) { var s = 0; for (var i = 0; i < 5; i++) { if (i === n) o.late = 1; s = s + o.x; } return s; }
+// after [[O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(9.0)], [O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), N(2.0)]]
+CheckShapes(i0) ; CheckValid(h0) ; AddField(i0 -> i1, slots+24) ; CheckShapes(i2) ; LoadField(+24)
+shapes 2 -> 2, chains 1 -> 1, loads 1 -> 1
+
+// function f(o) { return o.length; }
+// after [[S("text")]]
+CheckString ; StringLength
+shapes 0 -> 0, chains 0 -> 0, loads 0 -> 0
+
+// function f(o) { return o.length; }
+// after [[S("text")], [L([4.0, 5.0, 6.0])]]
+CheckArray(packed-int32|holey-int32|packed-double|holey-double|packed-elements|holey-elements) ; ArrayLength
+shapes 0 -> 0, chains 0 -> 0, loads 0 -> 0
+
+// function f(o) { return o.length; }
+// after [[L([4.0, 5.0, 6.0])]]
+CheckArray(packed-int32|holey-int32|packed-double|holey-double|packed-elements|holey-elements) ; ArrayLength
+shapes 0 -> 0, chains 0 -> 0, loads 0 -> 0
+
+// function f(o) { return o.length; }
+// after [[L([4.0, 5.0, 6.0])], [O([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])]]
+Step(access)
+shapes 0 -> 0, chains 0 -> 0, loads 0 -> 0
+
+// function f(v) { return gx + gy + lx; }
+// after [[N(1.0)]]
+Realm(Lexical) ; CheckShapes(i0) ; Realm(Global) ; CheckShapes(i1) ; LoadField(+24) ; CheckNotHole ; LoadField(+32) ; CheckNotHole ; LoadField(+24) ; CheckNotHole
+shapes 5 -> 2, chains 0 -> 0, loads 3 -> 3
+
+// function f(v) { gx = v; lx = v; gy = gx; return lx; }
+// after [[N(1.0)], [S("u")]]
+Realm(Lexical) ; CheckShapes(i0) ; Realm(Global) ; CheckShapes(i1) ; LoadField(+24) ; CheckNotHole ; StoreField(+24, barrier) ; LoadField(+24) ; CheckNotHole ; StoreField(+24, barrier) ; LoadField(+32) ; CheckNotHole ; StoreField(+32, barrier)
+shapes 8 -> 2, chains 0 -> 0, loads 5 -> 3
+
+// function f(v) { var s = 0; for (var i = 0; i < 5; i++) { if (i === v) hide(); s = s + gx; gx = i; } return s; }
+// after [[N(9.0)]]
+Step(access) ; CallAny ; Realm(Lexical) ; CheckShapes(i0) ; Realm(Global) ; CheckShapes(i1) ; LoadField(+24) ; CheckNotHole ; StoreField(+24)
+shapes 4 -> 2, chains 0 -> 0, loads 2 -> 1
+
+// function f(v) { if (v > 3) return later; return typeof gx + typeof none; }
+// after [[N(1.0)]]
+Step(access) ; Realm(Lexical) ; CheckShapes(i0) ; Realm(Global) ; CheckShapes(i1) ; LoadField(+24) ; CheckNotHole ; Step(step1) ; Step(access) ; Step(step1) ; Step(number)
+shapes 2 -> 2, chains 0 -> 0, loads 1 -> 1
+
+// function f(v) { if (v > 3) later = v; made = v; return made; }
+// after [[N(1.0)]]
+Step(step1) ; Step(step1) ; Realm(Lexical) ; CheckShapes(i0) ; Realm(Global) ; CheckShapes(i1) ; LoadSlotsField(+176) ; CheckNotHole
+shapes 2 -> 2, chains 0 -> 0, loads 1 -> 1
+
+// function f(a, v) { var s = 0; for (var i = 0; i < a.length; i++) { var o = a[i]; o.x = o.x + 1; s = s + o.x * o.y; a[i] = o; s = s + o.y; } return s; }
+// after [[K(PackedElements, [P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))]), P([("x", N(1.0)), ("y", N(2.0)), ("z", N(3.0))])]), N(1.0)]]
+CheckArray(packed-int32|holey-int32|packed-double|holey-double|packed-elements|holey-elements, store) ; ArrayLength ; CheckShapes(i0) ; LoadField(+24) ; StoreField(+24) ; LoadField(+32) ; StoreElement(values, inside)
+shapes 5 -> 1, chains 0 -> 0, loads 4 -> 2
+

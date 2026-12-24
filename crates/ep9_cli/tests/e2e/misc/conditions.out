@@ -1,0 +1,56 @@
+a == null                          TTFFFFFFFFFFFFF
+a != null                          FFTTTTTTTTTTTTT
+null == a                          TTFFFFFFFFFFFFF
+null != a                          FFTTTTTTTTTTTTT
+a === null                         FTFFFFFFFFFFFFF
+a !== null                         TFTTTTTTTTTTTTT
+null === a                         FTFFFFFFFFFFFFF
+null !== a                         TFTTTTTTTTTTTTT
+a == undefined                     TTFFFFFFFFFFFFF
+a != undefined                     FFTTTTTTTTTTTTT
+undefined === a                    TFFFFFFFFFFFFFF
+a !== undefined                    FTTTTTTTTTTTTTT
+a == void 0                        TTFFFFFFFFFFFFF
+a !== void 0                       FTTTTTTTTTTTTTT
+void 0 === a                       TFFFFFFFFFFFFFF
+null == undefined                  TTTTTTTTTTTTTTT
+null === undefined                 FFFFFFFFFFFFFFF
+typeof a == 'undefined'            TFFFFFFFFFFFFFF
+typeof a !== 'undefined'           FTTTTTTTTTTTTTT
+'undefined' != typeof a            FTTTTTTTTTTTTTT
+typeof missing == 'undefined'      TTTTTTTTTTTTTTT
+'undefined' === typeof missing     TTTTTTTTTTTTTTT
+typeof a === 'object'              FTFFFFFFFTFFTTF
+'object' != typeof a               TFTTTTTTTFTTFFT
+'function' == typeof a             FFFFFFFFFFFTFFF
+'nothing' == typeof a              FFFFFFFFFFFFFFF
+typeof a == 'object' && a !== null FFFFFFFFFTFFTTF
+a == b                             FFFFFFFvFFTFnFFvFnT
+a != b                             TTTTTTTvTTFTnTTvTnF
+a === b                            FFFFFFFFFTFFFFT
+a !== b                            TTTTTTTTTFTTTTF
+!(a == b)                          TTTTTTTvTTFTnTTvTnF
+!(a !== b)                         FFFFFFFFFTFFFFT
+!!(a != b)                         TTTTTTTvTTFTnTTvTnF
+0 < a                              FFFTFFFFTFTFTvFnE
+0 >= a                             FTTFFTFFFFFFFvTnE
+'a' <= a                           FFFFFFTTFFFTFvFnE
+'a' > a                            FFFFFTFFFTFFFvFnE
+1 == a                             FFFFFFFFTFTFTvFnF
+'a' != a                           TTTTTTFTTTTTTvTnT
+true === a                         FFFFFFFFTFFFFFF
+-1 < a                             FTTTFTFFTFTFTvTnE
+1n == a                            FFFFFFFFTFTFTvFnF
+NaN != a                           TTTTTTTTTTTTTvTnT
+a < 1                              FTTFFTFFFFFFFvTnE
+a, b                               TTTFFTTFFTTFTTT
+(a, b != null)                     TTTFTTTFTTTTTTT
+a && b                             FFFFFFTFFTTFTTT
+a || b                             TTTTFTTTTTTTTTT
+!a && b == null                    FFFFFFFFFFFFFFF
+a != null || b                     TTTTTTTTTTTTTTT
+a ? b : !b                         FFFFTFTFFTTFTTT
+(a ?? b) == null                   FFFFFFFFFFFFFFF
+!(a && b)                          TTTTTTFTTFFTFFF
+!(null != a)                       TTFFFFFFFFFFFFF
+bad 0

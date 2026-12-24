@@ -236,7 +236,13 @@ fn exit_statuses_of_the_command_line() {
         &["--nope"],
         &["-e"],
         &["--gc-stress=0", "-e", "0"],
+        &["--lazy-eval"],
+        &["--lazy-eval", "yes", "-e", "0"],
+        &["--lazy-eval=", "-e", "0"],
         &["--module", "--script", "-e", "0"],
+        // ep9rt has no unit loader (`ep9 run` has one).
+        &["--unit-dir", "u", "-e", "0"],
+        &["--unit-dir=u", "-e", "0"],
     ] {
         let out = ep9rt(args, &[]);
         assert_eq!(out.code, Some(2), "{args:?}: {}", out.stderr);
@@ -251,6 +257,11 @@ fn exit_statuses_of_the_command_line() {
     let out = ep9rt(&["--help"], &[]);
     assert_eq!(out.code, Some(0));
     assert!(out.stdout.starts_with("usage: ep9rt"), "{}", out.stdout);
+    let default = format!(
+        "Function() bodies); default: {}\n  -h, --help ",
+        ep9_frontend::LazyEval::DEFAULT.name()
+    );
+    assert!(out.stdout.contains(&default), "{}", out.stdout);
     // A panic on the isolate thread: the hook, status 70, in the unwind and the abort form.
     let out = ep9rt(&["-e", "print(1)"], &[("EP9_RT_FAULT", "panic")]);
     assert_eq!((out.code, out.stdout.as_str()), (Some(70), ""));
@@ -261,6 +272,80 @@ fn exit_statuses_of_the_command_line() {
         "{}",
         out.stderr
     );
+}
+
+/// A1 EVAL-LAZY, the probe of rule R2: an inner function that BytecodeGen does not support
+/// throws at the eval when the text compiles eagerly, and at the first call when it compiles
+/// lazily. `Function()` is lazy only with `force`. No flag = `LazyEval::DEFAULT`. Each child is
+/// killed after 120 s.
+#[test]
+fn the_default_reaches_eval() {
+    use ep9_frontend::LazyEval;
+
+    let probe = "function probe(make) {\n\
+        let g; try { g = make() } catch (e) { return 'eager' }\n\
+        try { g() } catch (e) { return 'lazy' } return 'no error' }\n\
+        const body = 'class C { accessor x = 1 }' + ' '.repeat(65536);\n\
+        print(probe(() => { (0, eval)('function g() {' + body + '}'); return g }),\n\
+              probe(() => Function(body)));";
+    let mut cases = vec![(None, LazyEval::DEFAULT)];
+    cases.extend(LazyEval::ALL.map(|l| (Some(format!("--lazy-eval={}", l.name())), l)));
+    for (flag, l) in cases {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ep9rt"))
+            .args(&flag)
+            .args(["-e", probe])
+            .env_remove("EP9_RT_TRACE")
+            .env_remove("EP9_RT_FAULT")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run ep9rt");
+        let start = std::time::Instant::now();
+        while child.try_wait().expect("wait for ep9rt").is_none() {
+            if start.elapsed().as_secs() >= 120 {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("ep9rt {flag:?} did not end in 120 s");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let out = child.wait_with_output().expect("the output of ep9rt");
+        let word = |lazy: bool| if lazy { "lazy" } else { "eager" };
+        let want = format!(
+            "{} {}\n",
+            word(l.eval_mode().is_some()),
+            word(l.function_mode().is_some())
+        );
+        assert_eq!(
+            (out.status.code(), String::from_utf8_lossy(&out.stdout)),
+            (Some(0), want.into()),
+            "{flag:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn load_stats_prints_one_block_for_a_run_with_one_turn() {
+    let out = ep9rt(&["--load-stats", "-e", "print(eval('1 + 1'))"], &[]);
+    assert_eq!((out.code, out.stdout.as_str()), (Some(0), "2\n"));
+    let lines: Vec<&str> = out.stderr.lines().collect();
+    assert_eq!(lines.len(), 4, "{}", out.stderr);
+    assert_eq!(
+        lines[..2],
+        ["load-stats: compiles 0", "load-stats: string-compiles 2"]
+    );
+    assert!(
+        lines[2].starts_with("load-stats: host-compiles "),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(lines[3], "load-stats: units 0");
+    // A run that ends with an error has its block too.
+    let out = ep9rt(&["--load-stats", "-e", "throw 1"], &[]);
+    assert_eq!(out.code, Some(1));
+    let block = "load-stats: compiles 0\nload-stats: string-compiles 1\n";
+    assert!(out.stderr.contains(block), "{}", out.stderr);
 }
 
 #[test]

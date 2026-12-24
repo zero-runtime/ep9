@@ -33,6 +33,7 @@ pub(crate) const SPACE_RANGES: &[u32] = &[
     0x09, 0x0e, 0x20, 0x21, 0xa0, 0xa1, 0x1680, 0x1681, 0x2000, 0x200b, 0x2028, 0x202a, 0x202f,
     0x2030, 0x205f, 0x2060, 0x3000, 0x3001, 0xfeff, 0xff00,
 ];
+pub(crate) const DIGIT_RANGES: &[u32] = &[0x30, 0x3a];
 pub(crate) const WORD_RANGES: &[u32] = &[0x30, 0x3a, 0x41, 0x5b, 0x5f, 0x60, 0x61, 0x7b];
 pub(crate) const LINE_TERMINATOR_RANGES: &[u32] = &[0x0a, 0x0b, 0x0d, 0x0e, 0x2028, 0x202a];
 const RANGE_END_MARKER: u32 = 0x11_0000;
@@ -68,7 +69,7 @@ pub(crate) fn compare_inverse_ranges(ranges: &[CharacterRange], table: &[u32]) -
 }
 
 /// V8 `ClassRanges::is_standard` (not negated, and a standard set or equal to one of the
-/// tables).
+/// tables, plus `\d`/`\D` and the full BMP/Unicode everything range).
 fn is_standard(class: &super::node::ClassNode) -> bool {
     if class.negated {
         return false;
@@ -76,14 +77,18 @@ fn is_standard(class: &super::node::ClassNode) -> bool {
     if class.standard.is_some() {
         return true;
     }
-    let mut ranges = class.ranges.clone();
-    charset::canonicalize(&mut ranges);
-    compare_ranges(&ranges, SPACE_RANGES)
-        || compare_inverse_ranges(&ranges, SPACE_RANGES)
-        || compare_inverse_ranges(&ranges, LINE_TERMINATOR_RANGES)
-        || compare_ranges(&ranges, LINE_TERMINATOR_RANGES)
-        || compare_ranges(&ranges, WORD_RANGES)
-        || compare_inverse_ranges(&ranges, WORD_RANGES)
+    let check = |ranges: &[CharacterRange]| {
+        (ranges.len() == 1 && ranges[0].is_everything(charset::MAX_UTF16_CODE_UNIT))
+            || compare_ranges(ranges, DIGIT_RANGES)
+            || compare_inverse_ranges(ranges, DIGIT_RANGES)
+            || compare_ranges(ranges, SPACE_RANGES)
+            || compare_inverse_ranges(ranges, SPACE_RANGES)
+            || compare_inverse_ranges(ranges, LINE_TERMINATOR_RANGES)
+            || compare_ranges(ranges, LINE_TERMINATOR_RANGES)
+            || compare_ranges(ranges, WORD_RANGES)
+            || compare_inverse_ranges(ranges, WORD_RANGES)
+    };
+    check(&charset::canonical(&class.ranges))
 }
 
 /// V8 `TextNode::MakeCaseIndependent`.
@@ -101,7 +106,11 @@ fn make_case_independent(node: &mut Node, one_byte: bool) {
             if is_standard(c) {
                 continue;
             }
-            charset::add_case_equivalents(&mut c.ranges, one_byte);
+            if one_byte {
+                charset::add_case_equivalents_one_byte(&mut c.ranges);
+            } else {
+                charset::add_case_equivalents(&mut c.ranges, false);
+            }
         }
     }
 }

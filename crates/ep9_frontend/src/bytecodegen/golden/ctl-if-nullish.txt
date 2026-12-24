@@ -1,0 +1,98 @@
+# ctl-if-nullish: script (sloppy)
+# | function f(a, b) { if (a == null) b(); if (a != null) b(); if (null == a) b(); if (a === null) b(); if (a !== null) b(); if (a === undefined) b(); if (a !== void 0) b(); if (typeof a == 'undefined') b(); while (a != undefined) a = a.b; }
+; ep9 bytecode, ABI 7
+unit kind=script strict=false ts=none source_len=237 source=embedded hints=none
+source_hash=685e2542f40f79417ccad9c01249e3c9f4109427e2527733e74787ef9d035056
+strings (2):
+  str0 "f"
+  str1 "b"
+scopes (2):
+  scope0 script outer=- flags=[] slots=["f":function]
+  scope1 function outer=scope0 flags=[] slots=[]
+function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs=2 range=0..237
+  code (22 bytes):
+      0 S> CallRuntime DeclareGlobals, ()               ; 68 05 00 00 00
+      5 E> CreateClosure k0, s0, #0x00  ; k0 = Function f1 ; 74 00 00 00
+      9    Star r1                                      ; 0c 01
+     11    LdaConstant k1  ; k1 = String str0 "f"       ; 0a 01
+     13    Star r0                                      ; 0c 00
+     15 E> CallRuntime InitializeGlobal, r0-r1          ; 68 06 00 00 02
+     20    LdaUndefined                                 ; 05
+     21    Return                                       ; 92
+  constants (2):
+      0 Function f1
+      1 String str0 "f"
+  feedback (1):
+      0 CreateClosure
+  handlers (0):
+  positions (3):
+      0 S 0 (1:1)
+      5 E 0 (1:1)
+     15 E 0 (1:1)
+function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] params=2 length=2 regs=1 range=0..237
+  code (75 bytes):
+      0 S> Ldar a0                                      ; 0b fe
+      2    JumpIfUndefinedOrNull @6                     ; 87 04
+      4    Jump @9                                      ; 7e 05
+      6 S> CallUndefinedReceiver0 a1, s0                ; 64 fd 00
+      9 S> Ldar a0                                      ; 0b fe
+     11    JumpIfUndefinedOrNull @16                    ; 87 05
+     13 S> CallUndefinedReceiver0 a1, s1                ; 64 fd 01
+     16 S> Ldar a0                                      ; 0b fe
+     18    JumpIfUndefinedOrNull @22                    ; 87 04
+     20    Jump @25                                     ; 7e 05
+     22 S> CallUndefinedReceiver0 a1, s2                ; 64 fd 02
+     25 S> Ldar a0                                      ; 0b fe
+     27    JumpIfNotNull @32                            ; 84 05
+     29 S> CallUndefinedReceiver0 a1, s3                ; 64 fd 03
+     32 S> Ldar a0                                      ; 0b fe
+     34    JumpIfNull @39                               ; 83 05
+     36 S> CallUndefinedReceiver0 a1, s4                ; 64 fd 04
+     39 S> Ldar a0                                      ; 0b fe
+     41    JumpIfNotUndefined @46                       ; 86 05
+     43 S> CallUndefinedReceiver0 a1, s5                ; 64 fd 05
+     46 S> Ldar a0                                      ; 0b fe
+     48    JumpIfUndefined @53                          ; 85 05
+     50 S> CallUndefinedReceiver0 a1, s6                ; 64 fd 06
+     53 S> Ldar a0                                      ; 0b fe
+     55    JumpIfNotUndefined @60                       ; 86 05
+     57 S> CallUndefinedReceiver0 a1, s7                ; 64 fd 07
+     60 S> Ldar a0                                      ; 0b fe
+     62    JumpIfUndefinedOrNull @73                    ; 87 0b
+     64 S> GetNamedPropertyStar a0, k0, s8, a0  ; k0 = String str1 "b" ; 9e fe 00 08 fe
+     69    JumpLoop @60, [0], s9                        ; 7d 09 00 09
+     73    LdaUndefined                                 ; 05
+     74    Return                                       ; 92
+  constants (1):
+      0 String str1 "b"
+  feedback (10):
+      0 Call
+      1 Call
+      2 Call
+      3 Call
+      4 Call
+      5 Call
+      6 Call
+      7 Call
+      8 LoadNamed
+      9 JumpLoop
+  handlers (0):
+  positions (18):
+      0 S 19 (1:20)
+      6 S 34 (1:35)
+      9 S 39 (1:40)
+     13 S 54 (1:55)
+     16 S 59 (1:60)
+     22 S 74 (1:75)
+     25 S 79 (1:80)
+     29 S 95 (1:96)
+     32 S 100 (1:101)
+     36 S 116 (1:117)
+     39 S 121 (1:122)
+     43 S 142 (1:143)
+     46 S 147 (1:148)
+     50 S 165 (1:166)
+     53 S 170 (1:171)
+     57 S 199 (1:200)
+     60 S 204 (1:205)
+     64 S 227 (1:228)

@@ -119,6 +119,24 @@ pub(crate) fn fatal<'s>(
     Ok(cx.to_boolean(r))
 }
 
+/// Calls `K.hooks.rejected(reason, promise)`: `None` if an `unhandledRejection` listener took the
+/// rejection, else the error of its uncaught error (node: a reason with no stack gets one).
+pub(crate) fn rejected<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    reason: Local<'s>,
+    promise: Local<'s>,
+) -> JsResult<Option<Local<'s>>> {
+    let Some(f) = keep::hook(cx, k, "rejected")? else {
+        return Ok(Some(reason));
+    };
+    let r = cx.call(f, Local::undefined(), &[reason, promise])?;
+    match r.as_object() {
+        None => Ok(None),
+        Some(o) => Ok(Some(cx.get(o, "error")?)),
+    }
+}
+
 /// Emits `beforeExit` with `code` (only if `process` is made: else no listener exists).
 pub(crate) fn before_exit<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, code: i32) -> JsResult<()> {
     if let Some(f) = keep::hook(cx, k, "beforeExit")? {
@@ -272,7 +290,8 @@ fn next_tick<'s>(
     for (at, i) in (1..).zip(1..args.len()) {
         cx.create_data_property_index_or_throw(e, at, args.get(i))?;
     }
-    keep::push_tick(cx, k, e)?;
+    let rt = shared(cx)?;
+    keep::push_tick(cx, k, e, &rt.ticks_maybe)?;
     Ok(Local::undefined())
 }
 

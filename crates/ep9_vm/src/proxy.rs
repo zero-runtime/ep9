@@ -78,17 +78,20 @@ use core::cell::Cell;
 
 use ep9_value::Throw;
 
+use crate::abi::ready::{self, Name, Ready};
 use crate::call;
 use crate::conv::{Res, to_boolean, to_number};
 use crate::descriptor::Desc;
 use crate::error::{Part::Key, Part::Text, bounded_message, stack_overflow, throw_error};
-use crate::frame::{NULL, UNDEFINED};
+use crate::exotic;
+use crate::frame::{HOLE, NULL, UNDEFINED};
 use crate::interp::Cx;
-use crate::key::{intern_key, is_property_key};
+use crate::key::{Probe, array_index_of, intern_key, is_property_key};
 use crate::kinds::{self as kind, is_callable, is_object, is_symbol};
 use crate::object::{self, attr, fixed, is_string};
 use crate::property;
-use crate::runtime::{ErrorKind, Runtime};
+use crate::runtime::{Atom, ErrorKind, Runtime};
+use crate::{accessor, elements, props, shape, string};
 
 /// Fixed-field indices (`object::fixed_get` / `fixed_set`).
 mod field {
@@ -264,12 +267,216 @@ impl Trap {
     }
 }
 
+/// The 13 traps (§10.5). The value is the column of the trap in a [`TrapCache`] row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum TrapName {
+    Get,
+    Set,
+    Has,
+    DeleteProperty,
+    OwnKeys,
+    GetOwnPropertyDescriptor,
+    DefineProperty,
+    GetPrototypeOf,
+    SetPrototypeOf,
+    IsExtensible,
+    PreventExtensions,
+    Apply,
+    Construct,
+}
+
+impl TrapName {
+    /// The property name of the trap on the handler.
+    const fn text(self) -> &'static str {
+        match self {
+            TrapName::Get => "get",
+            TrapName::Set => "set",
+            TrapName::Has => "has",
+            TrapName::DeleteProperty => "deleteProperty",
+            TrapName::OwnKeys => "ownKeys",
+            TrapName::GetOwnPropertyDescriptor => "getOwnPropertyDescriptor",
+            TrapName::DefineProperty => "defineProperty",
+            TrapName::GetPrototypeOf => "getPrototypeOf",
+            TrapName::SetPrototypeOf => "setPrototypeOf",
+            TrapName::IsExtensible => "isExtensible",
+            TrapName::PreventExtensions => "preventExtensions",
+            TrapName::Apply => "apply",
+            TrapName::Construct => "construct",
+        }
+    }
+}
+
+// ---- where a handler keeps its traps (TRAP-CACHE) --------------------------------------------
+//
+// ```text
+//  trap(p, name)   entry = rows[handler's ShapeId][name], if it is of that ShapeId:
+//    an own data field: its byte offset  ──► the value is read from the handler
+//    "no object on the chain has it"     ──► undefined, while no prototype changed
+//    no entry                            ──► one walk (`find_trap`): the value, and the entry for
+//                                            the next time if the shape tells where the trap is
+// ```
+//
+// - Only a handler of kind OBJECT with a fast shape has entries. Such a shape tells each own
+//   property: which key is in which field, and that it is a data property. A new, deleted or
+//   redefined property is another shape. The value is read each time, so a new trap function in
+//   the same field is seen.
+// - "Absent" is a fact of the prototypes too. They are fixed by the shape, and each structural
+//   change of a prototype counts up `ShapeState::proto_epoch` (`shape::note_change`), so the
+//   entry holds only while the count is the one it was made under. At the last count
+//   (`shape::EPOCH_SATURATED`) nothing is absent from the cache.
+// - An inherited trap (a handler that is a class instance), an accessor and a handler in dictionary
+//   mode have no entry. They cost one walk at each use, as with no cache.
+// - Emptied at every GC with the shape lookup cache (`shape_cache.rs`, which holds this table):
+//   a dead shape's id can name a new one. No Value is in it: no root, no barrier.
+
+/// The rows of a [`TrapCache`]: handler shapes that have a row at the same time.
+const TRAP_ROWS: usize = 8;
+/// The entries of a row: one per trap ([`TrapName`]).
+const TRAP_ROW: usize = 16;
+/// [`TrapEntry::place`] of a trap that no object on the handler's chain has.
+const NO_TRAP: u32 = u32::MAX;
+
+/// One entry; an empty one has the ShapeId 0, which no shape has.
+#[derive(Default)]
+struct TrapEntry {
+    /// The handler's ShapeId.
+    shape: Cell<u32>,
+    /// Twice the byte offset of the field, plus 1 for a field of the SLOTS cell; or [`NO_TRAP`].
+    place: Cell<u32>,
+    /// `ShapeState::proto_epoch` when a [`NO_TRAP`] entry was made.
+    epoch: Cell<u32>,
+}
+
+/// Where the handlers of an isolate keep their traps.
+#[derive(Default)]
+pub(crate) struct TrapCache {
+    rows: [[TrapEntry; TRAP_ROW]; TRAP_ROWS],
+    /// True if an entry was made since the last [`TrapCache::flush`].
+    used: Cell<bool>,
+    /// The other facts of the builtins that hold up to the next GC (`abi/ready.rs`).
+    ready: Ready,
+}
+
+impl TrapCache {
+    /// Empties the cache (every GC). Not a GC point.
+    pub(crate) fn flush(&self) {
+        if self.used.replace(false) {
+            for e in self.rows.iter().flatten() {
+                e.shape.set(0);
+            }
+        }
+        self.ready.flush();
+    }
+
+    /// The ready-made shapes and places of the builtins: empty after every GC too.
+    #[inline(always)]
+    pub(crate) fn ready(&self) -> &Ready {
+        &self.ready
+    }
+
+    /// The place of the entry of `name` for the handler shape `s`, and the ShapeId of `s`: the
+    /// entry is of `s` if its `shape` is that id.
+    #[inline(always)]
+    fn at(&self, s: u64, name: TrapName) -> (&TrapEntry, u32) {
+        // The shape region starts at the cage base (`shape::shape_of`): the low half is the id.
+        let id = s as u32;
+        // A SHAPE cell has 64 bytes.
+        let row = (id >> 6) as usize & (TRAP_ROWS - 1);
+        (&self.rows[row][name as usize & (TRAP_ROW - 1)], id)
+    }
+
+    /// The entries in use (tests).
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        let all = self.rows.iter().flatten();
+        all.filter(|e| e.shape.get() != 0).count()
+    }
+}
+
+/// Get(handler, name) from the trap cache: the value, or `None` when the cache has no answer.
+/// Not a GC point.
+#[inline(always)]
+fn cached_trap(rt: &Runtime, h: u64, name: TrapName) -> Option<u64> {
+    let (e, id) = rt.shape_cache.traps().at(shape::shape_of(h), name);
+    if e.shape.get() != id {
+        return None;
+    }
+    let place = e.place.get();
+    if place == NO_TRAP {
+        let now = rt.shapes.proto_epoch.get();
+        return (e.epoch.get() == now && now != shape::EPOCH_SATURATED).then_some(UNDEFINED);
+    }
+    let c = object::cell(h);
+    let holder = if place & 1 == 0 {
+        c
+    } else {
+        object::cell(object::rd(c, object::obj::SLOTS))
+    };
+    let v = object::rd(holder, (place >> 1) as usize);
+    // HOLE: a lazy namespace key (a handler like `Math`): the `Get` swaps it (INTL-I1-D8).
+    (v != HOLE).then_some(v)
+}
+
+/// Get(handler, name) when the trap cache has no answer: one walk over the chain of the handler
+/// `h`. It also makes the entry, if the shape of `h` tells where the trap is (the section
+/// comment), so an entry never costs a second walk. GC point (the atom, a getter, a lazy
+/// namespace key, a handler that is a proxy).
+fn find_trap(cx: &mut Cx, h: u64, name: TrapName) -> Res<u64> {
+    let rt = cx.rt();
+    // GC point: `h` lives in a Rust local. Its shape is read after it.
+    let key = crate::atoms::intern_str(rt, name.text());
+    let s = shape::shape_of(h);
+    // Where the walk starts: past `h` once its shape says that it has no such property.
+    let mut from = h;
+    if kind::cell_kind(h) == kind::OBJECT.get() && !shape::is_dictionary(s) {
+        match crate::shape_cache::lookup(rt, s, key, Probe::Bits) {
+            Some(f) if f.details.is_accessor() => {}
+            Some(f) => {
+                let (slots, off) = props::field_place(s, f.index);
+                note_trap(rt, s, name, ((off as u32) << 1) | u32::from(slots));
+                if let Some(v) = cached_trap(rt, h, name) {
+                    return Ok(v);
+                }
+            }
+            // The name of a trap is not an index, so no element of `h` has it.
+            None => from = shape::proto(s),
+        }
+    }
+    let hit = if from == NULL {
+        Some((UNDEFINED, 0))
+    } else {
+        property::stored_get(rt, from, key)
+    };
+    match hit {
+        // `(undefined, 0)`: no object on the chain has it (or one has it as undefined for good).
+        Some((UNDEFINED, 0)) if from != h => {
+            note_trap(rt, s, name, NO_TRAP);
+            Ok(UNDEFINED)
+        }
+        Some((pair, a)) if a & attr::ACCESSOR != 0 => accessor::call_getter(cx, pair, h),
+        Some((v, _)) => Ok(v),
+        None => property::get_from(cx, h, key),
+    }
+}
+
+/// Makes the entry of `name` for the handler shape `s`. Not a GC point.
+fn note_trap(rt: &Runtime, s: u64, name: TrapName, place: u32) {
+    let cache = rt.shape_cache.traps();
+    let (e, id) = cache.at(s, name);
+    e.shape.set(id);
+    e.place.set(place);
+    e.epoch.set(rt.shapes.proto_epoch.get());
+    cache.used.set(true);
+}
+
 /// The common start of every internal method of the proxy `p`: the native stack check and
 /// the forwarding depth check (both the RangeError "Maximum call stack size exceeded"), then
 /// ValidateNonRevokedProxy (§10.5.15; TypeError with V8's text naming `name`), then
 /// GetMethod(handler, name) (§7.3.11): undefined or null is no trap, a value that is not
-/// callable is a TypeError. GC point (the trap name's atom, a getter on the handler).
-fn trap(cx: &mut Cx, p: u64, name: &'static str) -> Res<Trap> {
+/// callable is a TypeError. The value comes from the trap cache when it can. GC point (the trap
+/// name's atom, a getter on the handler).
+fn trap(cx: &mut Cx, p: u64, name: TrapName) -> Res<Trap> {
     if !cx.rt().native_stack_ok() {
         return stack_overflow(cx);
     }
@@ -278,14 +485,19 @@ fn trap(cx: &mut Cx, p: u64, name: &'static str) -> Res<Trap> {
     };
     let h = handler(p);
     if h == NULL {
-        let msg = format!("Cannot perform '{name}' on a proxy that has been revoked");
+        let msg = format!(
+            "Cannot perform '{}' on a proxy that has been revoked",
+            name.text()
+        );
         return Err(throw_error(cx, ErrorKind::TypeError, &msg));
     }
     let t = target(p);
     // GC point: `p`, `t` and `h` live in Rust locals. A getter on the handler may revoke
     // `p`; the steps go on with the target and handler read above (§10.5.x steps 2-4).
-    let key = crate::atoms::intern_str(cx.rt(), name);
-    let m = property::get_from(cx, h, key)?;
+    let m = match cached_trap(cx.rt(), h, name) {
+        Some(m) => m,
+        None => find_trap(cx, h, name)?,
+    };
     let m = if m == UNDEFINED || m == NULL {
         UNDEFINED
     } else if is_callable(m) {
@@ -301,7 +513,7 @@ fn trap(cx: &mut Cx, p: u64, name: &'static str) -> Res<Trap> {
             Text("'"),
             what,
             Text("' returned for property '"),
-            Text(name),
+            Text(name.text()),
             Text("' of object '#<Object>' is not a function"),
         ]);
         return Err(throw_error(cx, ErrorKind::TypeError, &msg));
@@ -322,8 +534,8 @@ fn invariant(cx: &mut Cx, parts: &[crate::error::Part<'_>]) -> Throw {
 
 /// Call(trap, handler, args) of a [`Trap`] with a defined trap. GC point, runs JS.
 #[inline]
-fn call_trap(cx: &mut Cx, t: &Trap, args: &[u64]) -> Res<u64> {
-    call::call_function(cx, t.trap, t.handler, args)
+fn call_trap<const N: usize>(cx: &mut Cx, t: &Trap, args: [u64; N]) -> Res<u64> {
+    crate::abi::call_with_args(cx, t.trap, t.handler, args)
 }
 
 /// IsExtensible(target) (§7.2.5) for any object. GC point.
@@ -336,6 +548,44 @@ fn target_extensible(cx: &mut Cx, target: u64) -> Res<bool> {
 #[inline]
 fn target_desc(cx: &mut Cx, target: u64, key: u64) -> Res<Option<Desc>> {
     property::get_own_property(cx, target, key)
+}
+
+/// The attributes of the target's own property `key` with no descriptor made: `Some(None)` if
+/// the target has none, `None` if only [`target_desc`] can tell (a kind whose hooks answer keys,
+/// an exotic property that this function does not know). Most trap results need no more: an
+/// invariant asks about a non-configurable property. No JS, not a GC point.
+#[inline]
+fn target_attrs(rt: &Runtime, target: u64, key: u64) -> Option<Option<i32>> {
+    let k = kind::cell_kind(target);
+    if exotic::is_hooked(k) || !(is_symbol(key) || string::is_atom(key)) {
+        return None;
+    }
+    if k == kind::ARRAY.get() {
+        if key == rt.atom(Atom::Length) {
+            return Some(Some(property::length_attrs(target)));
+        }
+        if let Some(i) = array_index_of(key) {
+            return object::array_get(target, i).map(|_| Some(elements::dense_attrs(target)));
+        }
+    }
+    match props::own_get_with(rt, target, key, Probe::Bits) {
+        Some((_, a)) => Some(Some(a)),
+        None if property::may_be_exotic(rt, k, target, key) => None,
+        None => Some(None),
+    }
+}
+
+/// True if the invariants of the `get` and `set` traps (§10.5.8 step 10, §10.5.9 step 11) hold
+/// for any result, given `attrs` of [`target_attrs`]: the target has no such property, a
+/// configurable one, or a writable data property.
+#[inline]
+fn any_value_ok(attrs: Option<Option<i32>>) -> bool {
+    match attrs {
+        None => false,
+        Some(None) => true,
+        // An accessor has no WRITABLE bit.
+        Some(Some(a)) => a & (attr::CONFIGURABLE | attr::WRITABLE) != 0,
+    }
 }
 
 /// IsCompatiblePropertyDescriptor(extensible, desc, current) (§10.1.6.2): the check of
@@ -353,33 +603,46 @@ fn is_compatible(extensible: bool, desc: &Desc, current: Option<&Desc>) -> bool 
 fn to_property_descriptor(cx: &mut Cx, o: u64) -> Res<Desc> {
     debug_assert!(is_object(o));
     let mut d = Desc::default();
+    // The 6 fields of an object literal, read at once with no JS run (`abi/ready.rs`).
+    let fields = ready::descriptor_fields(cx.rt(), o);
     for name in [
-        "enumerable",
-        "configurable",
-        "value",
-        "writable",
-        "get",
-        "set",
+        Name::Enumerable,
+        Name::Configurable,
+        Name::Value,
+        Name::Writable,
+        Name::Get,
+        Name::Set,
     ] {
-        // GC point: `o` and the values in `d` live in Rust locals.
-        let key = crate::atoms::intern_str(cx.rt(), name);
-        if !property::try_has_property(cx, o, key)? {
-            continue;
-        }
-        let v = property::get_from(cx, o, key)?;
+        let v = if let Some(f) = &fields {
+            match f.get(name) {
+                Some(v) => v,
+                None => continue,
+            }
+        } else {
+            // GC point: `o` and the values in `d` live in Rust locals.
+            let key = crate::atoms::intern_str(cx.rt(), name.text());
+            if !property::try_has_property(cx, o, key)? {
+                continue;
+            }
+            property::get_from(cx, o, key)?
+        };
         match name {
-            "enumerable" => d.enumerable = Some(to_boolean(v)),
-            "configurable" => d.configurable = Some(to_boolean(v)),
-            "value" => d.value = Some(v),
-            "writable" => d.writable = Some(to_boolean(v)),
+            Name::Enumerable => d.enumerable = Some(to_boolean(v)),
+            Name::Configurable => d.configurable = Some(to_boolean(v)),
+            Name::Value => d.value = Some(v),
+            Name::Writable => d.writable = Some(to_boolean(v)),
             _ => {
                 if v != UNDEFINED && !is_callable(v) {
-                    let which = if name == "get" { "Getter" } else { "Setter" };
+                    let which = if name == Name::Get {
+                        "Getter"
+                    } else {
+                        "Setter"
+                    };
                     let msg =
                         bounded_message(&[Text(which), Text(" must be a function: "), Key(v)]);
                     return Err(throw_error(cx, ErrorKind::TypeError, &msg));
                 }
-                if name == "get" {
+                if name == Name::Get {
                     d.get = Some(v);
                 } else {
                     d.set = Some(v);
@@ -401,6 +664,14 @@ fn to_property_descriptor(cx: &mut Cx, o: u64) -> Res<Desc> {
 /// FromPropertyDescriptor(desc) (§6.2.6.4): a new object (%Object.prototype%) with the
 /// present fields in the order value, writable, get, set, enumerable, configurable. GC point.
 fn from_property_descriptor(cx: &mut Cx, d: &Desc) -> Res<u64> {
+    if let Some(o) = ready::from_fields(
+        cx.rt(),
+        (d.value, d.writable),
+        (d.get, d.set),
+        (d.enumerable, d.configurable),
+    ) {
+        return Ok(o);
+    }
     let o = object::new_plain_object(cx.rt());
     let b = crate::conv::boolean;
     let fields = [
@@ -438,13 +709,13 @@ fn complete(d: &mut Desc) {
 
 /// `p.[[GetPrototypeOf]]()` (§10.5.1). GC point.
 pub(crate) fn get_prototype_of(cx: &mut Cx, p: u64) -> Res<u64> {
-    let t = trap(cx, p, "getPrototypeOf")?;
+    let t = trap(cx, p, TrapName::GetPrototypeOf)?;
     // 7. If trap is undefined, return ? target.[[GetPrototypeOf]]().
     if t.none() {
         return property::try_get_prototype_of(cx, t.target);
     }
     // 8. Let handlerProto be ? Call(trap, handler, « target »).
-    let handler_proto = call_trap(cx, &t, &[t.target])?;
+    let handler_proto = call_trap(cx, &t, [t.target])?;
     // 9. If handlerProto is not an Object and handlerProto is not null, throw a TypeError.
     if handler_proto != NULL && !is_object(handler_proto) {
         return Err(invariant(
@@ -475,14 +746,14 @@ pub(crate) fn get_prototype_of(cx: &mut Cx, p: u64) -> Res<u64> {
 
 /// `p.[[SetPrototypeOf]](v)` (§10.5.2); `v` is an object or null. GC point.
 pub(crate) fn set_prototype_of(cx: &mut Cx, p: u64, v: u64) -> Res<bool> {
-    let t = trap(cx, p, "setPrototypeOf")?;
+    let t = trap(cx, p, TrapName::SetPrototypeOf)?;
     // 7. If trap is undefined, return ? target.[[SetPrototypeOf]](V).
     if t.none() {
         return property::try_set_prototype_of(cx, t.target, v);
     }
     // 8. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target, V »)).
     // 9. If booleanTrapResult is false, return false.
-    if !to_boolean(call_trap(cx, &t, &[t.target, v])?) {
+    if !to_boolean(call_trap(cx, &t, [t.target, v])?) {
         return Ok(false);
     }
     // 10-11. If ? IsExtensible(target) is true, return true.
@@ -505,13 +776,13 @@ pub(crate) fn set_prototype_of(cx: &mut Cx, p: u64, v: u64) -> Res<bool> {
 
 /// `p.[[IsExtensible]]()` (§10.5.3). GC point.
 pub(crate) fn is_extensible(cx: &mut Cx, p: u64) -> Res<bool> {
-    let t = trap(cx, p, "isExtensible")?;
+    let t = trap(cx, p, TrapName::IsExtensible)?;
     // 6. If trap is undefined, return ? IsExtensible(target).
     if t.none() {
         return target_extensible(cx, t.target);
     }
     // 7. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target »)).
-    let result = to_boolean(call_trap(cx, &t, &[t.target])?);
+    let result = to_boolean(call_trap(cx, &t, [t.target])?);
     // 8-9. If booleanTrapResult is not ? IsExtensible(target), throw a TypeError.
     let target_result = target_extensible(cx, t.target)?;
     if result != target_result {
@@ -534,13 +805,13 @@ pub(crate) fn is_extensible(cx: &mut Cx, p: u64) -> Res<bool> {
 
 /// `p.[[PreventExtensions]]()` (§10.5.4). GC point.
 pub(crate) fn prevent_extensions(cx: &mut Cx, p: u64) -> Res<bool> {
-    let t = trap(cx, p, "preventExtensions")?;
+    let t = trap(cx, p, TrapName::PreventExtensions)?;
     // 6. If trap is undefined, return ? target.[[PreventExtensions]]().
     if t.none() {
         return property::try_prevent_extensions(cx, t.target);
     }
     // 7. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target »)).
-    let result = to_boolean(call_trap(cx, &t, &[t.target])?);
+    let result = to_boolean(call_trap(cx, &t, [t.target])?);
     // 8. If booleanTrapResult is true, then: if ? IsExtensible(target) is true, throw.
     if result && target_extensible(cx, t.target)? {
         return Err(invariant(
@@ -559,13 +830,13 @@ pub(crate) fn prevent_extensions(cx: &mut Cx, p: u64) -> Res<bool> {
 /// `property.rs` (an accessor's value is a new ACCESSOR_PAIR), or `None`. GC point.
 pub(crate) fn get_own_property(cx: &mut Cx, p: u64, key: u64) -> Res<Option<(u64, i32)>> {
     debug_assert!(is_property_key(key));
-    let t = trap(cx, p, "getOwnPropertyDescriptor")?;
+    let t = trap(cx, p, TrapName::GetOwnPropertyDescriptor)?;
     // 7. If trap is undefined, return ? target.[[GetOwnProperty]](P).
     if t.none() {
         return property::own_property_stored(cx, t.target, key);
     }
     // 8. Let trapResultObj be ? Call(trap, handler, « target, P »).
-    let result = call_trap(cx, &t, &[t.target, key])?;
+    let result = call_trap(cx, &t, [t.target, key])?;
     // 9. If trapResultObj is not an Object and not undefined, throw a TypeError.
     if result != UNDEFINED && !is_object(result) {
         return Err(invariant(
@@ -703,7 +974,7 @@ pub(crate) fn get_own_property(cx: &mut Cx, p: u64, key: u64) -> Res<Option<(u64
 /// `p.[[DefineOwnProperty]](key, desc)` (§10.5.6). GC point.
 pub(crate) fn define_own_property(cx: &mut Cx, p: u64, key: u64, desc: Desc) -> Res<bool> {
     debug_assert!(is_property_key(key));
-    let t = trap(cx, p, "defineProperty")?;
+    let t = trap(cx, p, TrapName::DefineProperty)?;
     // 7. If trap is undefined, return ? target.[[DefineOwnProperty]](P, Desc).
     if t.none() {
         return property::define_own_property(cx, t.target, key, desc);
@@ -721,7 +992,7 @@ pub(crate) fn define_by_trap(cx: &mut Cx, p: u64, key: u64, desc: Desc) -> Res<R
     debug_assert!(is_property_key(key));
     let mut p = p;
     loop {
-        let t = trap(cx, p, "defineProperty")?;
+        let t = trap(cx, p, TrapName::DefineProperty)?;
         if !t.none() {
             return define_with_trap(cx, &t, key, desc).map(Ok);
         }
@@ -738,7 +1009,7 @@ fn define_with_trap(cx: &mut Cx, t: &Trap, key: u64, desc: Desc) -> Res<bool> {
     // 8. Let descObj be FromPropertyDescriptor(Desc).
     let desc_obj = from_property_descriptor(cx, &desc)?;
     // 9-10. ToBoolean(? Call(trap, handler, « target, P, descObj »)); false: return false.
-    if !to_boolean(call_trap(cx, t, &[t.target, key, desc_obj])?) {
+    if !to_boolean(call_trap(cx, t, [t.target, key, desc_obj])?) {
         return Ok(false);
     }
     // 11. Let targetDesc be ? target.[[GetOwnProperty]](P).
@@ -847,15 +1118,18 @@ fn non_configurable_define(cx: &mut Cx, key: u64) -> Throw {
 /// `p.[[HasProperty]](key)` (§10.5.7). GC point.
 pub(crate) fn has_property(cx: &mut Cx, p: u64, key: u64) -> Res<bool> {
     debug_assert!(is_property_key(key));
-    let t = trap(cx, p, "has")?;
+    let t = trap(cx, p, TrapName::Has)?;
     // 7. If trap is undefined, return ? target.[[HasProperty]](P).
     if t.none() {
         return property::try_has_property(cx, t.target, key);
     }
     // 8. Let booleanTrapResult be ToBoolean(? Call(trap, handler, « target, P »)).
-    let result = to_boolean(call_trap(cx, &t, &[t.target, key])?);
-    // 9. If booleanTrapResult is false, then
-    if !result && let Some(td) = target_desc(cx, t.target, key)? {
+    let result = to_boolean(call_trap(cx, &t, [t.target, key])?);
+    // 9. If booleanTrapResult is false, then (a target without the property has no invariant)
+    if !result
+        && target_attrs(cx.rt(), t.target, key) != Some(None)
+        && let Some(td) = target_desc(cx, t.target, key)?
+    {
         // b.i. If targetDesc.[[Configurable]] is false, throw a TypeError exception.
         if td.configurable == Some(false) {
             return Err(invariant(
@@ -886,13 +1160,16 @@ pub(crate) fn has_property(cx: &mut Cx, p: u64, key: u64) -> Res<bool> {
 /// `p.[[Get]](key, receiver)` (§10.5.8). GC point.
 pub(crate) fn get(cx: &mut Cx, p: u64, key: u64, receiver: u64) -> Res<u64> {
     debug_assert!(is_property_key(key));
-    let t = trap(cx, p, "get")?;
+    let t = trap(cx, p, TrapName::Get)?;
     // 7. If trap is undefined, return ? target.[[Get]](P, Receiver).
     if t.none() {
         return property::get_with_receiver(cx, t.target, key, receiver);
     }
     // 8. Let trapResult be ? Call(trap, handler, « target, P, Receiver »).
-    let result = call_trap(cx, &t, &[t.target, key, receiver])?;
+    let result = call_trap(cx, &t, [t.target, key, receiver])?;
+    if any_value_ok(target_attrs(cx.rt(), t.target, key)) {
+        return Ok(result);
+    }
     // 9. Let targetDesc be ? target.[[GetOwnProperty]](P).
     // 10. If targetDesc is not undefined and targetDesc.[[Configurable]] is false, then
     if let Some(td) = target_desc(cx, t.target, key)?
@@ -941,14 +1218,17 @@ pub(crate) fn get(cx: &mut Cx, p: u64, key: u64, receiver: u64) -> Res<u64> {
 /// `p.[[Set]](key, v, receiver)` (§10.5.9). GC point.
 pub(crate) fn set(cx: &mut Cx, p: u64, key: u64, v: u64, receiver: u64) -> Res<bool> {
     debug_assert!(is_property_key(key));
-    let t = trap(cx, p, "set")?;
+    let t = trap(cx, p, TrapName::Set)?;
     // 7. If trap is undefined, return ? target.[[Set]](P, V, Receiver).
     if t.none() {
         return property::set_with_receiver(cx, t.target, key, v, receiver);
     }
     // 8-9. ToBoolean(? Call(trap, handler, « target, P, V, Receiver »)); false: return false.
-    if !to_boolean(call_trap(cx, &t, &[t.target, key, v, receiver])?) {
+    if !to_boolean(call_trap(cx, &t, [t.target, key, v, receiver])?) {
         return Ok(false);
+    }
+    if any_value_ok(target_attrs(cx.rt(), t.target, key)) {
+        return Ok(true);
     }
     // 10. Let targetDesc be ? target.[[GetOwnProperty]](P).
     // 11. If targetDesc is not undefined and targetDesc.[[Configurable]] is false, then
@@ -992,13 +1272,13 @@ pub(crate) fn set(cx: &mut Cx, p: u64, key: u64, v: u64, receiver: u64) -> Res<b
 /// `p.[[Delete]](key)` (§10.5.10). GC point.
 pub(crate) fn delete(cx: &mut Cx, p: u64, key: u64) -> Res<bool> {
     debug_assert!(is_property_key(key));
-    let t = trap(cx, p, "deleteProperty")?;
+    let t = trap(cx, p, TrapName::DeleteProperty)?;
     // 7. If trap is undefined, return ? target.[[Delete]](P).
     if t.none() {
         return property::internal_delete(cx, t.target, key);
     }
     // 8-9. ToBoolean(? Call(trap, handler, « target, P »)); false: return false.
-    if !to_boolean(call_trap(cx, &t, &[t.target, key])?) {
+    if !to_boolean(call_trap(cx, &t, [t.target, key])?) {
         return Ok(false);
     }
     // 10-11. Let targetDesc be ? target.[[GetOwnProperty]](P); undefined: return true.
@@ -1054,13 +1334,13 @@ fn length_of_array_like(cx: &mut Cx, o: u64) -> Res<f64> {
 
 /// `p.[[OwnPropertyKeys]]()` (§10.5.11) as a new array of keys (strings interned). GC point.
 pub(crate) fn own_property_keys(cx: &mut Cx, p: u64) -> Res<u64> {
-    let t = trap(cx, p, "ownKeys")?;
+    let t = trap(cx, p, TrapName::OwnKeys)?;
     // 7. If trap is undefined, return ? target.[[OwnPropertyKeys]]().
     if t.none() {
         return property::try_own_property_keys(cx, t.target);
     }
     // 8. Let trapResultArray be ? Call(trap, handler, « target »).
-    let array = call_trap(cx, &t, &[t.target])?;
+    let array = call_trap(cx, &t, [t.target])?;
     // 9. Let trapResult be ? CreateListFromArrayLike(trapResultArray, property-key).
     //    The list is a new array (`keys`, a Rust local: a root). Every element is read and
     //    type-checked before the duplicate check of step 10 (a later getter runs, and a
@@ -1369,7 +1649,7 @@ fn array_from_list(cx: &mut Cx, args: &[u64]) -> Res<u64> {
 /// (the VM stack's scratch area, `call::call_with`). GC point, runs JS.
 pub(crate) fn call(cx: &mut Cx, p: u64, this: u64, args: &[u64]) -> Res<u64> {
     debug_assert!(kind::cell_kind(p) == kind::PROXY_CALLABLE.get());
-    let t = trap(cx, p, "apply")?;
+    let t = trap(cx, p, TrapName::Apply)?;
     // 7. If trap is undefined, return ? Call(target, thisArgument, argumentsList).
     if t.none() {
         return call::call_function(cx, t.target, this, args);
@@ -1377,7 +1657,7 @@ pub(crate) fn call(cx: &mut Cx, p: u64, this: u64, args: &[u64]) -> Res<u64> {
     // 8. Let argArray be CreateArrayFromList(argumentsList).
     let arg_array = array_from_list(cx, args)?;
     // 9. Return ? Call(trap, handler, « target, thisArgument, argArray »).
-    call_trap(cx, &t, &[t.target, this, arg_array])
+    call_trap(cx, &t, [t.target, this, arg_array])
 }
 
 /// `p.[[Construct]](args, newTarget)` (§10.5.13) of a callable proxy whose target is a
@@ -1385,7 +1665,7 @@ pub(crate) fn call(cx: &mut Cx, p: u64, this: u64, args: &[u64]) -> Res<u64> {
 /// caller. GC point, runs JS.
 pub(crate) fn construct(cx: &mut Cx, p: u64, args: &[u64], new_target: u64) -> Res<u64> {
     debug_assert!(kind::cell_kind(p) == kind::PROXY_CALLABLE.get());
-    let t = trap(cx, p, "construct")?;
+    let t = trap(cx, p, TrapName::Construct)?;
     // 7. If trap is undefined, return ? Construct(target, argumentsList, newTarget).
     if t.none() {
         let argc = u32::try_from(args.len()).unwrap_or(u32::MAX);
@@ -1394,7 +1674,7 @@ pub(crate) fn construct(cx: &mut Cx, p: u64, args: &[u64], new_target: u64) -> R
     // 8. Let argArray be CreateArrayFromList(argumentsList).
     let arg_array = array_from_list(cx, args)?;
     // 9. Let newObj be ? Call(trap, handler, « target, argArray, newTarget »).
-    let new_obj = call_trap(cx, &t, &[t.target, arg_array, new_target])?;
+    let new_obj = call_trap(cx, &t, [t.target, arg_array, new_target])?;
     // 10. If newObj is not an Object, throw a TypeError exception.
     if !is_object(new_obj) {
         return Err(invariant(

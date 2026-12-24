@@ -15,14 +15,39 @@
 //! that from its fields, and a `Vec<IteratorRecord>` is a finding. These are the spec steps
 //! over ObjectOps; the interpreter's own GetIterator (`interp/slow/iter.rs`) adds fast paths
 //! for the built-in array and string iterators, which give the same values.
+//!
+//! ITER-DIRECT (row `iter-direct` of `ep9_builtins/tests/fastpath_diff.rs`): two calls of built-in
+//! functions run in place, with the human fast paths on:
+//!
+//! ```text
+//! GetIteratorFromMethod   method is %Array.prototype.values%, obj an object
+//!                           ──> a new array ITERATOR cell, no call
+//! IteratorStepValue       next is %ArrayIteratorPrototype%.next and iterator an array ITERATOR
+//!                         cell (tested once: a record keeps both), and in this step the cell is
+//!                         of kind value over an Array:
+//!                           index at or past `length`   ──> done; the cell is done too
+//!                           element `index` is there    ──> that element; the cell's index + 1
+//!                           a hole, a sparse array      ──> the call
+//!                         a finished cell               ──> done
+//!                         any other object or kind      ──> the call
+//! ```
+//!
+//! Why a step in place gives what the call gives: the call would run these steps on the same cell
+//! (`natives::iterator_next`) and put the value into a new ordinary object with the own data
+//! properties `value` and `done`, which IteratorStepValue then reads. An element that is there is
+//! an own data property, and so is the `length` of an Array. So no JS runs, and no JS sees the
+//! object. The test reads the two functions themselves, not the properties that held them: the
+//! Gets of `@@iterator` and of `next` run as written, so a changed method or `next` is found there.
 
 use ep9_value::{JsResult, Throw};
 
 use super::{Args, Cx, JsObject, Local};
+use crate::builtins::{self, BuiltinId};
 use crate::conv::describe;
-use crate::runtime::{Atom, Root};
+use crate::frame::{UNDEFINED, int32_bits};
+use crate::runtime::{Atom, Root, Runtime};
 use crate::symbol::{self, WellKnownSymbol};
-use crate::{interp, kinds, object, property};
+use crate::{call, elements, interp, kinds, natives, object, property};
 
 /// An Iterator Record (§7.4.1): the iterator object, its `next` method and whether it is done.
 /// Stack-only (H20 R2): keep it in a Rust local, never in Rust heap memory.
@@ -31,6 +56,9 @@ pub struct IteratorRecord<'s> {
     iterator: Local<'s, JsObject>,
     next_method: Local<'s>,
     done: bool,
+    /// ITER-DIRECT: `next_method` is the built-in `next` of the array iterators, and `iterator` is
+    /// one of them.
+    direct: bool,
 }
 
 impl<'s> IteratorRecord<'s> {
@@ -92,8 +120,16 @@ impl<'s> Cx<'s> {
         obj: impl Into<Local<'s>>,
         method: impl Into<Local<'s>>,
     ) -> JsResult<IteratorRecord<'s>> {
+        let (obj, method) = (obj.into(), method.into());
         // 1. Let iterator be ? Call(method, obj).
-        let iterator = self.call(method, obj, &[])?;
+        let iterator = if obj.is_object()
+            && is_vm_function(self.rt(), method.bits(), natives::vm::ARRAY_VALUES)
+        {
+            // The steps of `values`: CreateArrayIterator(? ToObject(this value), value).
+            Self::local(natives::new_array_iterator(self.rt(), obj.bits()))
+        } else {
+            self.call(method, obj, &[])?
+        };
         // 2. If iterator is not an Object, throw a TypeError exception.
         let Some(iterator) = iterator.as_object() else {
             return Err(
@@ -104,10 +140,13 @@ impl<'s> Cx<'s> {
         let next = self.atom(Atom::Next);
         let next_method = self.get(iterator, next)?;
         // 4-5. The record, [[Done]] false.
+        let direct = is_array_iterator(iterator.bits())
+            && is_vm_function(self.rt(), next_method.bits(), natives::vm::ITERATOR_NEXT);
         Ok(IteratorRecord {
             iterator,
             next_method,
             done: false,
+            direct,
         })
     }
 
@@ -128,11 +167,39 @@ impl<'s> Cx<'s> {
             rec.done = true;
             return Err(Throw);
         }
+        if rec.direct
+            && let Some(next) = direct_step(rec.iterator.bits())
+        {
+            rec.done = next.is_none();
+            return Ok(next.map(Self::local));
+        }
         let r = self.step(rec);
         if !matches!(r, Ok(Some(_))) {
             rec.done = true;
         }
         r
+    }
+
+    /// The number of values that `rec` still gives if no JS changes its Array meanwhile, for the
+    /// size of a list. 0 if it is not known: not a direct record (ITER-DIRECT) over an Array with a
+    /// dense store for its whole `length`. Not a GC point; runs no JS.
+    pub(crate) fn iterator_rest(&self, rec: &IteratorRecord<'s>) -> u32 {
+        if !rec.direct || rec.done {
+            return 0;
+        }
+        let (target, i) = object::iterator_state(rec.iterator.bits());
+        if !kinds::is_array(target) || elements::dict_of(target).is_some() {
+            return 0;
+        }
+        let len = object::array_len(target);
+        // An array of a length alone (`new Array(n)`) has no store.
+        let store = object::rd(object::cell(target), object::obj::ELEMENTS);
+        if store == UNDEFINED
+            || (object::rd_i32(object::cell(store), object::elems::CAPACITY) as u32) < len
+        {
+            return 0;
+        }
+        len.saturating_sub(i)
     }
 
     /// IteratorStepValue steps 1-6 (IteratorNext, IteratorComplete, IteratorValue); the
@@ -229,6 +296,22 @@ impl<'s> Cx<'s> {
         Self::local(object::new_iterator_of_kind(rt, proto, o, k))
     }
 
+    /// CreateIteratorResultObject(value, done) (§7.4.14): a new ordinary object of the current
+    /// realm's `%Object.prototype%` with the own data properties `value` and `done`, in this
+    /// order, both writable, enumerable and configurable. It runs no user code and cannot throw.
+    /// The results of a realm have one shape, also those of the engine's own iterators and
+    /// generators, so an inline cache sees one shape; but not while `object::new_iter_result` runs
+    /// the spec steps (no free place in the shape tree, or the fast paths off). GC point.
+    pub fn create_iterator_result(
+        &mut self,
+        value: impl Into<Local<'s>>,
+        done: bool,
+    ) -> Local<'s, JsObject> {
+        // `value` lives in a Rust local (the stack scan).
+        let value = value.into().bits();
+        Self::local(object::new_iter_result(self.rt(), value, done))
+    }
+
     /// `Array.prototype.toString ( )` (`sec-array.prototype.tostring`) with `this`: ? ToObject,
     /// ? Get(array, "join"), then ? Call(join, array), or, when `join` is not callable, the
     /// intrinsic `%Object.prototype.toString%` itself (never the live `Object.prototype`
@@ -261,7 +344,51 @@ impl<'s> Cx<'s> {
 
     /// The TypeError of GetIterator for a value without a callable `@@iterator`.
     fn not_iterable(&mut self, v: Local<'s>) -> Throw {
-        let msg = format!("{} is not iterable", describe(v.bits()));
-        self.throw_type_error(&msg)
+        crate::site_text::value_not_iterable(self.cx, v.bits())
     }
+}
+
+/// One step of the sync iterator `it` with the method `next`, if they are an array iterator and the
+/// built-in `next` of the current realm and no JS can run in it (`direct_step`): (value, done). `None`:
+/// nothing changed, and the caller calls `next`. For the async-from-sync iterators (`generator.rs`).
+/// Not a GC point.
+#[inline]
+pub(crate) fn step_builtin(rt: &Runtime, it: u64, next: u64) -> Option<(u64, bool)> {
+    if !is_array_iterator(it) || !is_vm_function(rt, next, natives::vm::ITERATOR_NEXT) {
+        return None;
+    }
+    direct_step(it).map(|v| (v.unwrap_or(UNDEFINED), v.is_none()))
+}
+
+/// True if `f` is the function object of VM builtin `index` in this realm and the human fast paths
+/// are on. Not a GC point.
+fn is_vm_function(rt: &Runtime, f: u64, index: u16) -> bool {
+    call::human_fast_paths(rt)
+        && builtins::existing_function(rt, BuiltinId::new(natives::VM_BLOCK, index)) == Some(f)
+}
+
+/// True if `it` is an ITERATOR cell of an array iterator (a string iterator holds a string).
+fn is_array_iterator(it: u64) -> bool {
+    object::is_iterator(it) && !kinds::is_string(object::iterator_state(it).0)
+}
+
+/// ITER-DIRECT: one step of `%ArrayIteratorPrototype%.next` on the array ITERATOR cell `it`, if no
+/// JS can run in it: `Some(None)` = done. `None` if the caller must call `next`; then nothing
+/// changed. Not a GC point.
+#[inline]
+fn direct_step(it: u64) -> Option<Option<u64>> {
+    let (target, i) = object::iterator_state(it);
+    if !kinds::is_array(target) || object::iterator_kind(it) != object::iter_kind::VALUES {
+        // Completed, by an earlier step of other code too. `next` that runs (null) is the call's.
+        return (target == UNDEFINED).then_some(None);
+    }
+    // Neither word is a cell: no barrier (E1).
+    let set = |at: usize, v: u64| object::init(object::cell(it), at, v);
+    if i >= object::array_len(target) {
+        set(object::iter::ITERATED, UNDEFINED);
+        return Some(None);
+    }
+    let v = object::array_get(target, i)?;
+    set(object::iter::NEXT, int32_bits(i.wrapping_add(1) as i32));
+    Some(Some(v))
 }

@@ -1,0 +1,8 @@
+# A cargo config file for a run of ep9_http on httparse's scalar path (R40 W4-3, plan K12):
+#   cargo test --locked -p ep9_http --target-dir target/nosimd \
+#     --release --config crates/ep9_http/data/no-simd.toml -vv
+# httparse's build script turns its SIMD off when this variable is exactly "1" (httparse 1.10.1
+# build.rs: "detected CARGO_CFG_HTTPARSE_DISABLE_SIMD environment variable, disabling SIMD";
+# -vv shows that line). Use its own target dir: the build script output is cached per dir.
+[env]
+CARGO_CFG_HTTPARSE_DISABLE_SIMD = "1"

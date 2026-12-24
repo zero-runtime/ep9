@@ -1,0 +1,5 @@
+GET /401 401 content-type=text/plain;charset=UTF-8 "no token"
+GET /403 403 content-type=text/plain;charset=UTF-8 ""
+GET /res 409 content-type=text/plain;charset=UTF-8;x-reason=conflict "custom body"
+GET /cause 400 content-type=text/plain;charset=UTF-8 "bad input"
+direct 422 unprocessable true 422 "unprocessable"

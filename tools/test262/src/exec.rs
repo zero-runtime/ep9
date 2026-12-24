@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind};
-use ep9_frontend::{CodegenError, CompileError, CompileOptions, SourceOpts, Strictness};
+use ep9_frontend::{CodegenError, CompileError, CompileOptions, LazyEval, SourceOpts, Strictness};
 use ep9_heap::HeapConfig;
 use ep9_vm::{
     Args, CompileFailure, CompileResult, CompilerHooks, Cx, Exception, ExecOptions, Feedback,
@@ -42,7 +42,7 @@ use ep9_vm::{
 use crate::frontmatter::{self, Meta};
 use crate::parse::{Mode, STRICT_PREFIX, modes};
 use crate::suite::{self, TestFile};
-use crate::{agent, expect, json, provenance};
+use crate::{agent, expect, json, lazy, provenance};
 
 /// Native stack of the thread that runs the isolates in a worker (the CLI uses the same).
 pub(crate) const RUN_STACK_BYTES: usize = 64 << 20;
@@ -89,6 +89,8 @@ pub struct Options {
     /// Path prefixes relative to the test262 root. Empty = everything.
     pub filters: Vec<String>,
     pub triple: &'static str,
+    /// `--lazy-eval`: the lazy compiler hooks of every isolate (`lazy.rs`).
+    pub lazy_eval: LazyEval,
 }
 
 pub struct WorkerOptions {
@@ -97,6 +99,8 @@ pub struct WorkerOptions {
     pub gc_stress: u32,
     pub feedback_threshold: u32,
     pub exec: ExecOptions,
+    /// `--lazy-eval`.
+    pub lazy_eval: LazyEval,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -598,7 +602,7 @@ fn hook_compile_script(source: &str) -> CompileResult {
 }
 
 /// A front-end error as the VM's [`CompileFailure`] (the message without a position).
-fn hook_failure(e: CodegenError) -> CompileFailure {
+pub(crate) fn hook_failure(e: CodegenError) -> CompileFailure {
     match e {
         CodegenError::Compile(CompileError::Syntax(errors)) => {
             CompileFailure::Syntax(errors.first().message.clone())
@@ -640,6 +644,8 @@ impl RunCtx<'_> {
         for (name, length, f) in HOST_FUNCTIONS {
             iso.register_host_function(name, length, f);
         }
+        iso.set_lazy_eval_hooks(lazy::hooks(self.opts.lazy_eval));
+        iso.set_site_text_hook(Some(ep9_frontend::site_text));
         Ok(iso)
     }
 
@@ -1531,7 +1537,8 @@ fn seam_during_run() -> Result<(), String> {
 }
 
 /// Run the `exec` command. Exit code: 0 = matches the expectations, 1 = differs, 2 = error.
-pub fn run(opts: &Options) -> ExitCode {
+/// `tier.force`: the workers run every isolate under the forced tier (`--force-tier baseline`).
+pub fn run(opts: &Options, tier: ep9_tier::TierFlags) -> ExitCode {
     let started = Instant::now();
     // The source facts before any test runs (CX5-C1): the summary compares them with a second
     // read when it is written.
@@ -1608,7 +1615,7 @@ pub fn run(opts: &Options) -> ExitCode {
         }
     }
 
-    let worker_args: Vec<String> = vec![
+    let mut worker_args: Vec<String> = vec![
         "--test262".into(),
         root.display().to_string(),
         "--timeout".into(),
@@ -1621,7 +1628,12 @@ pub fn run(opts: &Options) -> ExitCode {
         opts.preset.name().into(),
         "--feedback".into(),
         opts.feedback.name().into(),
+        "--lazy-eval".into(),
+        opts.lazy_eval.name().into(),
     ];
+    if tier.force {
+        worker_args.extend(["--force-tier".into(), "baseline".into()]);
+    }
     // A test has at most 2 runs; each gets the soft timeout and the agent stop grace, then
     // a margin. A worker with no result by then is stuck where no interrupt reaches: kill it.
     let hard = opts.timeout * 2 + agent::STOP_GRACE * 2 + Duration::from_secs(5);
@@ -1692,7 +1704,7 @@ pub fn run(opts: &Options) -> ExitCode {
 
     let exec = exec_options(opts.preset, opts.feedback);
     println!(
-        "ep9-test262 exec: {} tests, {} worker processes, target {}, mode {}, feedback {}, timeout {:?}{}{}",
+        "ep9-test262 exec: {} tests, {} worker processes, target {}, mode {}, feedback {}, timeout {:?}{}{}{}{}",
         results.len(),
         threads,
         opts.triple,
@@ -1708,6 +1720,16 @@ pub fn run(opts: &Options) -> ExitCode {
             String::new()
         } else {
             format!(", feedback threshold {}", opts.feedback_threshold)
+        },
+        if tier.force {
+            ", forced tier baseline"
+        } else {
+            ""
+        },
+        if opts.lazy_eval == LazyEval::DEFAULT {
+            String::new()
+        } else {
+            format!(", lazy-eval {}", opts.lazy_eval.name())
         }
     );
     println!("  test262: {}", root.display());
@@ -1842,8 +1864,8 @@ pub fn run(opts: &Options) -> ExitCode {
 
     if let Some(path) = &opts.json {
         let text = summary_json(
-            opts, &by_dir, files_all, runs_all, &top, &results, &diff, wall, &skipped, source,
-            &t262,
+            opts, tier, &by_dir, files_all, runs_all, &top, &results, &diff, wall, &skipped,
+            source, &t262,
         );
         if let Err(e) = std::fs::write(path, text) {
             eprintln!("ep9-test262: cannot write {}: {e}", path.display());
@@ -1867,6 +1889,7 @@ pub fn preset_options(preset: Preset) -> ExecOptions {
 #[allow(clippy::too_many_arguments)]
 fn summary_json(
     opts: &Options,
+    tier: ep9_tier::TierFlags,
     by_dir: &BTreeMap<String, (Count, Count)>,
     files_all: Count,
     runs_all: Count,
@@ -1893,6 +1916,10 @@ fn summary_json(
     json::string_array(&mut out, build.features);
     out.push_str(",\"feedback\":");
     json::string(&mut out, exec.feedback_mode().name());
+    // `--force-tier baseline` only: a run with no flag keeps its bytes.
+    if tier.force {
+        out.push_str(",\"force_tier\":\"baseline\"");
+    }
     out.push_str(",\"target\":");
     json::string(&mut out, opts.triple);
     out.push_str(",\"test262\":");
@@ -1915,11 +1942,15 @@ fn summary_json(
     );
     let _ = write!(
         out,
-        ",\"workers\":{},\"timeout_ms\":{},\"gc_stress\":{},\"feedback_threshold\":{},\"skipped\":{}",
+        ",\"workers\":{},\"timeout_ms\":{},\"gc_stress\":{},\"feedback_threshold\":{},\"lazy_eval\":\"{}\",\"lazy_eval_default\":\"{}\",\"skipped\":{}",
         opts.threads,
         opts.timeout.as_millis(),
         opts.gc_stress,
         opts.feedback_threshold,
+        // The mode of this run and the engine's default: the m3-exit gate reads a run only
+        // when they are equal. Before "skipped": tests read it and "skipped_paths" side by side.
+        opts.lazy_eval.name(),
+        LazyEval::DEFAULT.name(),
         skipped.len(),
     );
     // The skipped tests by path, sorted (`cargo xtask m0-exit` item 6 compares them with the
@@ -2064,18 +2095,20 @@ fn settle_async_waiters(
 /// (`ep9_frontend::eval_source_text`) with `ep9_frontend::compile_shim_script_with_completion`,
 /// which decodes it as eval code is decoded (07-runtime.md §7: fine in a comment and in a
 /// string, template or regex literal, whose value keeps the real code units; a SyntaxError
-/// elsewhere), and runs the unit with `Cx::run_script`: no context, `this` = the global object,
-/// the completion value, as `Cx::evaluate_script`. A compile failure throws the error that the
-/// VM throws for it (`hook_failure`, then the table of `abi/script.rs`). Before, this text threw
-/// the v0 not-implemented error.
+/// elsewhere), and runs the unit with `Cx::run_script_from_code_units`: no context, `this` =
+/// the global object, the completion value, as `Cx::evaluate_script`. A compile failure throws
+/// the error that the VM throws for it (`hook_failure`, then the table of `abi/script.rs`).
+/// Before, this text threw the v0 not-implemented error.
 ///
-/// Limit: `Cx::run_script` keeps no lone-surrogate list (`LoadedUnit::lone`; a new `Cx` form
-/// would be an H20 part-2 append), so `Function.prototype.toString` of a function made by this
-/// code shows U+FFFD where the text had a lone surrogate. No test262 file reads it.
+/// [2026-12-15, SHIM-EVALSCRIPT-TOSTRING; before, the unit ran with `Cx::run_script`, which
+/// keeps no lone-surrogate list, so toString showed U+FFFD there:] the unit keeps the lone
+/// surrogates of `units` (`LoadedUnit::lone`, the H20 part-2 method), so
+/// `Function.prototype.toString` of a function made by this code gives the code units of the
+/// text. No test262 file reads it.
 fn eval_script_lone<'s>(cx: &mut Cx<'s>, units: &[u16]) -> JsResult<Local<'s>> {
     let shim = ep9_frontend::eval_source_text(units);
     match ep9_frontend::compile_shim_script_with_completion(&shim, Strictness::Sloppy) {
-        Ok(unit) => cx.run_script(unit, "evalScript"),
+        Ok(unit) => cx.run_script_from_code_units(unit, "evalScript", units),
         Err(e) => Err(match hook_failure(e) {
             CompileFailure::Syntax(m) => cx.throw_error(ep9_vm::ErrorKind::SyntaxError, &m),
             CompileFailure::Range(m) => cx.throw_error(ep9_vm::ErrorKind::RangeError, &m),
@@ -2394,6 +2427,37 @@ print(hex(ev("'\uFDD0' + '" + DC38 + "'")), hex(ev("'" + String.fromCharCode(0xF
         let (out, error) = run_in_root("evalscript-lone", &[], script);
         let want = "1 2\n61 d800 dc38 5c d800\nd800 false\ntrue true\n5 d800\n\
             fdd0 dc38 fdd0 64 38 30 30 d800\n";
+        assert_eq!((out.as_str(), error.as_str()), (want, ""));
+    }
+
+    /// `$262.evalScript` of a text with a lone surrogate (SHIM-EVALSCRIPT-TOSTRING; before,
+    /// toString showed U+FFFD there): `Function.prototype.toString` of a function that the code
+    /// makes gives the code units of the text (`Cx::run_script_from_code_units`): a function
+    /// expression, a declaration after a comment with a lone surrogate (a global binding), a
+    /// class and its methods, an inner function, a real U+FFFD next to a lone one, 2 lone
+    /// surrogates side by side; the values stay right. The last line (row-1 note R1-3): a text
+    /// with only a `var` statement gives undefined, and a throw comes out as the thrown value.
+    /// Node v26.15.0 prints the same lines with indirect eval in place of `$262.evalScript`.
+    #[test]
+    fn eval_script_to_string_keeps_lone_surrogates() {
+        let script = r#"var ev = __ep9_eval_script;
+var D800 = String.fromCharCode(0xD800), DC38 = String.fromCharCode(0xDC38), FFFD = '\uFFFD';
+function hex(s) { var o = []; for (var i = 0; i < s.length; i++) o.push(s.charCodeAt(i).toString(16)); return o.join(' '); }
+var src = '(function f(a) { // ' + D800 + '\n  return "' + DC38 + '" + `' + D800 + '${a}`; })';
+var f = ev(src);
+print(f.toString() === src.slice(1, -1), f('-') === DC38 + D800 + '-');
+ev('/* ' + FFFD + DC38 + ' */ function g() { return "' + FFFD + D800 + '"; }');
+print(g.toString() === 'function g() { return "' + FFFD + D800 + '"; }', g() === FFFD + D800);
+var K = ev('(class K { m() { return "' + DC38 + '"; } static n() { return `' + D800 + '`; } })');
+print(K.toString() === 'class K { m() { return "' + DC38 + '"; } static n() { return `' + D800 + '`; } }', K.prototype.m.toString() === 'm() { return "' + DC38 + '"; }', K.n.toString() === 'n() { return `' + D800 + '`; }');
+var o = ev('// ' + DC38 + '\n(function o() { return function inner() { return "' + D800 + '"; }; })');
+print(o().toString() === 'function inner() { return "' + D800 + '"; }', o()() === D800);
+print(hex(ev('(function h() { return "' + DC38 + D800 + '"; })').toString().slice(23, -4)));
+var q; try { ev('throw "' + D800 + '";'); } catch (e) { q = e; }
+print(ev('var w = "' + DC38 + '";') === undefined, w === DC38, q === D800);
+"#;
+        let (out, error) = run_in_root("evalscript-lone-tostring", &[], script);
+        let want = "true true\ntrue true\ntrue true true\ntrue true\ndc38 d800\ntrue true true\n";
         assert_eq!((out.as_str(), error.as_str()), (want, ""));
     }
 }

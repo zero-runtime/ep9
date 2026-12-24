@@ -1,0 +1,187 @@
+status 200: 200
+status 201: 201
+status 299: 299
+status 300: 300
+status 304: 304
+status 404: 404
+status 599: 599
+status 600: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 199: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 101: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 0: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status -0: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 1: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 200.9: 200
+status 200.0001: 200
+status 599.9: 599
+status 199.9: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status "201": 201
+status " 202 ": 202
+status "0xCC": 204
+status "": throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status "x": throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 65535: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 65536: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 65736: 200
+status 65735: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 131272: 200
+status -65336: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status -65337: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 2147483848: 200
+status 4294967496: 200
+status -4294967096: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 9007199254740992: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 1e+300: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status NaN: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status Infinity: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status -Infinity: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status true: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status false: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status null: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status undefined: 200
+status [203]: 203
+status [1,2]: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status {}: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 200, json: 200
+status 201.5, json: 201
+status 600, json: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 199, json: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 0, json: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+status 65736, json: 200
+status "201", json: 201
+status undefined, json: 200
+status 200n: 200
+status 100n: throws RangeError
+status of a symbol: throws TypeError
+status of a Number object: 207
+status of an object with valueOf: 206
+status of an object with toString: 207
+status of an object with toPrimitive: 208
+status valueOf that throws: throws RangeError
+status is a small integer after a read: [204,0.004901960784313725,true,"number"]
+statusText empty: [""]
+statusText undefined: [""]
+statusText null: ["null"]
+statusText number: ["5"]
+statusText zero: ["0"]
+statusText false: ["false"]
+statusText String object of nothing: [""]
+statusText String object: ["Ok"]
+statusText an object that gives nothing: [""]
+statusText an empty array: [""]
+statusText an array: ["a,b"]
+statusText space: [" "]
+statusText tab: ["\t"]
+statusText plain: ["Not Found"]
+statusText latin1: ["éÿ"]
+statusText delete: throws TypeError Invalid statusText
+statusText line feed: throws TypeError Invalid statusText
+statusText line feed at the end: throws TypeError Invalid statusText
+statusText nul: throws TypeError Invalid statusText
+statusText wide: throws TypeError Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255.
+statusText wide at the end: throws TypeError Cannot convert argument to a ByteString because the character at index 2 has a value of 8364 which is greater than 255.
+statusText a slice of a wide string: ["OK"]
+statusText an empty slice of a wide string: [""]
+statusText a joined string: ["xxxxxxxxxxxxxxxxxxxxOK"]
+statusText empty, json: [""]
+statusText undefined, json: [""]
+statusText null, json: ["null"]
+statusText line feed, json: throws TypeError Invalid statusText
+statusText wide, json: throws TypeError Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255.
+statusText symbol: throws TypeError undefined: undefined.statusText is a symbol, which cannot be converted to a ByteString.
+statusText toString that throws: throws RangeError
+no init: [200,"",true,true,false,[]]
+undefined init: [200,"",true,true,false,[]]
+null init: [200,"",true,true,false,[]]
+empty init: [200,"",true,true,false,[]]
+init with no prototype: [202,"A",true,true,false,[]]
+init that inherits: [203,"P",true,true,false,[["a","1"]]]
+function init: [205,"F",true,true,false,[]]
+number init: throws TypeError undefined: Expected 5 to be one of: Null, Undefined, Object.
+order Response, all strings: ["get headers","get status","get statusText",[201,"T",true,true,false,[["a","1"]]]]
+order Response, no text: ["get headers","get status","get statusText",[200,"",true,true,false,[["a","1"]]]]
+order Response, all undefined: ["get headers","get status","get statusText",[200,"",true,true,false,[]]]
+order Response, objects: ["get headers","toString a","get status","valueOf status","get statusText","toString text",[201,"T",true,true,false,[["a","1"]]]]
+order Response, a bad status is converted, the rest is read: ["get headers","get status","valueOf status","get statusText","toString text","RangeError init[\"status\"] must be in the range of 200 to 599, inclusive."]
+order Response, a bad status, a bad text, a bad header: ["get headers","get status","valueOf status","get statusText","toString text","RangeError init[\"status\"] must be in the range of 200 to 599, inclusive."]
+order Response, a bad status that is a number, a bad text: ["get headers","get status","get statusText","RangeError init[\"status\"] must be in the range of 200 to 599, inclusive."]
+order Response, a bad text, a bad header: ["get headers","get status","get statusText","TypeError Invalid statusText"]
+order Response, no text, a bad header: ["get headers","get status","get statusText","TypeError Headers.append: \"a b\" is an invalid header name."]
+order Response, a wide text, a bad status: ["get status","get statusText","TypeError Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255."]
+order Response, a wide header value stops the reads: ["get headers","TypeError Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255."]
+order Response, headers of null: ["get headers","TypeError Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>."]
+order Response, status 204: ["get headers","get status","valueOf status",[204,"",true,true,false,[["a","1"]]]]
+order Response, status 204, a bad header: ["get headers","get status","TypeError Headers.append: \"a b\" is an invalid header name."]
+order json, all strings: ["get headers","get status","get statusText",[201,"T",true,false,false,[["a","1"],["content-type","application/json"]]]]
+order json, no text: ["get headers","get status","get statusText",[200,"",true,false,false,[["a","1"],["content-type","application/json"]]]]
+order json, all undefined: ["get headers","get status","get statusText",[200,"",true,false,false,[["content-type","application/json"]]]]
+order json, objects: ["get headers","toString a","get status","valueOf status","get statusText","toString text",[201,"T",true,false,false,[["a","1"],["content-type","application/json"]]]]
+order json, a bad status is converted, the rest is read: ["get headers","get status","valueOf status","get statusText","toString text","RangeError init[\"status\"] must be in the range of 200 to 599, inclusive."]
+order json, a bad status, a bad text, a bad header: ["get headers","get status","valueOf status","get statusText","toString text","RangeError init[\"status\"] must be in the range of 200 to 599, inclusive."]
+order json, a bad status that is a number, a bad text: ["get headers","get status","get statusText","RangeError init[\"status\"] must be in the range of 200 to 599, inclusive."]
+order json, a bad text, a bad header: ["get headers","get status","get statusText","TypeError Invalid statusText"]
+order json, no text, a bad header: ["get headers","get status","get statusText","TypeError Headers.append: \"a b\" is an invalid header name."]
+order json, a wide text, a bad status: ["get status","get statusText","TypeError Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255."]
+order json, a wide header value stops the reads: ["get headers","TypeError Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255."]
+order json, headers of null: ["get headers","TypeError Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>."]
+order json, status 204: ["get headers","get status","valueOf status","TypeError Response constructor: Invalid response status code 204"]
+order json, status 204, a bad header: ["get headers","get status","TypeError Headers.append: \"a b\" is an invalid header name."]
+order Response with a body, all strings: ["get headers","get status","get statusText",[201,"T",true,false,false,[["a","1"],["content-type","text/plain;charset=UTF-8"]]]]
+order Response with a body, no text: ["get headers","get status","get statusText",[200,"",true,false,false,[["a","1"],["content-type","text/plain;charset=UTF-8"]]]]
+order Response with a body, all undefined: ["get headers","get status","get statusText",[200,"",true,false,false,[["content-type","text/plain;charset=UTF-8"]]]]
+order Response with a body, objects: ["get headers","toString a","get status","valueOf status","get statusText","toString text",[201,"T",true,false,false,[["a","1"],["content-type","text/plain;charset=UTF-8"]]]]
+order Response with a body, a bad status is converted, the rest is read: ["get headers","get status","valueOf status","get statusText","toString text","RangeError init[\"status\"] must be in the range of 200 to 599, inclusive."]
+order Response with a body, a bad status, a bad text, a bad header: ["get headers","get status","valueOf status","get statusText","toString text","RangeError init[\"status\"] must be in the range of 200 to 599, inclusive."]
+order Response with a body, a bad status that is a number, a bad text: ["get headers","get status","get statusText","RangeError init[\"status\"] must be in the range of 200 to 599, inclusive."]
+order Response with a body, a bad text, a bad header: ["get headers","get status","get statusText","TypeError Invalid statusText"]
+order Response with a body, no text, a bad header: ["get headers","get status","get statusText","TypeError Headers.append: \"a b\" is an invalid header name."]
+order Response with a body, a wide text, a bad status: ["get status","get statusText","TypeError Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255."]
+order Response with a body, a wide header value stops the reads: ["get headers","TypeError Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255."]
+order Response with a body, headers of null: ["get headers","TypeError Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>."]
+order Response with a body, status 204: ["get headers","get status","valueOf status","TypeError Response constructor: Invalid response status code 204"]
+order Response with a body, status 204, a bad header: ["get headers","get status","TypeError Headers.append: \"a b\" is an invalid header name."]
+a status getter that throws: throws RangeError
+a valueOf that throws: throws RangeError
+valueOf changes the text: new
+a status getter adds the text: late
+each state is its own: [[200,"",true,true,false,[]],[201,"B",true,true,false,[]],[200,"",true,true,false,[]]]
+a handle: [200,"",true,false,false,[]]
+a handle, the type is not set: [200,"",true,false,false,[["a","1"]]]
+the same handle object: true
+a used handle: throws TypeError Response body object should not be disturbed or locked
+a locked handle: throws TypeError Response body object should not be disturbed or locked
+a used handle and a bad status: throws TypeError Response body object should not be disturbed or locked
+a used handle and a bad header text: throws TypeError Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255.
+a used handle and status 204: throws TypeError Response body object should not be disturbed or locked
+a handle and status 204: throws TypeError Response constructor: Invalid response status code 204
+a handle of an empty text: [200,"",true,false,false,[]]
+the status getter cancels the handle: throws TypeError Response body object should not be disturbed or locked
+the statusText getter cancels the handle: throws TypeError Response body object should not be disturbed or locked
+the headers getter reads the body: throws TypeError Response body object should not be disturbed or locked
+valueOf of the status reads the body: throws TypeError Response body object should not be disturbed or locked
+the status getter reads the body, then a bad status: throws TypeError Response body object should not be disturbed or locked
+an init getter reads the body of a string: [[200,"",true,false,false,[["content-type","text/plain;charset=UTF-8"]]],true]
+null: [200,"",true,true,false,[]]
+undefined: [204,"",true,true,false,[]]
+an empty string: [200,"",true,false,false,[["content-type","text/plain;charset=UTF-8"]]]
+a string, 204: throws TypeError Response constructor: Invalid response status code 204
+an empty string, 204: throws TypeError Response constructor: Invalid response status code 204
+null, 204, 205, 304: [204,205,304]
+a string, 205: throws TypeError Response constructor: Invalid response status code 205
+a string, 304: throws TypeError Response constructor: Invalid response status code 304
+bytes: [200,"",true,false,false,[]]
+search params: [200,"",true,false,false,[["content-type","application/x-www-form-urlencoded;charset=UTF-8"]]]
+a body is converted before the init is read: [["body","headers","status"],[200,"",true,false,false,[["content-type","text/plain;charset=UTF-8"]]]]
+a body that is a symbol, the init is not read: ["Response: body is a symbol, which cannot be converted to a DOMString."]
+a body whose toString throws, the init is not read: throws RangeError
+a Response as the init: [418,"Tea",false,true,false,[["b","2"],["content-type","text/plain;charset=UTF-8"],["x-a","1"]]]
+a Response as the init, its body too: [[418,"Tea",false,false,false,[["b","2"],["content-type","text/plain;charset=UTF-8"],["x-a","1"]]],[418,"Tea",false,false,false,[["b","2"],["content-type","text/plain;charset=UTF-8"],["x-a","1"]]]]
+a Response as the init of json: [418,"Tea",false,false,false,[["b","2"],["content-type","text/plain;charset=UTF-8"],["x-a","1"]]]
+a plain Response as the init: [200,"",true,true,false,[]]
+a Response with 204 as the init, with a body: throws TypeError Response constructor: Invalid response status code 204
+a subclass as the init, its getters: [207,"Sub",true,true,false,[["a","1"],["content-type","text/plain;charset=UTF-8"]]]
+a subclass as the init, a bad status: throws RangeError init["status"] must be in the range of 200 to 599, inclusive.
+a subclass made from an init: [202,"S",true,false,false,[["content-type","text/plain;charset=UTF-8"]]]
+own getters on the init: [[206,"",true,true,false,[["c","3"]]],["headers","status","statusText"]]
+patched getters of Response.prototype: [[299,"Tea",true,true,false,[["b","2"],["content-type","text/plain;charset=UTF-8"],["x-a","1"]]],["headers","status","statusText"]]
+a Proxy of a Response as the init: ["headers","status","statusText"]

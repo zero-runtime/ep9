@@ -11,7 +11,8 @@
 //!                      Cx::local_tz_offset_ms), the string forms, toJSON, valueOf,
 //!                      [@@toPrimitive]; Annex B getYear, setYear, toGMTString (= toUTCString)
 //! date/math.rs         Day, MakeDay, MakeDate, MakeTime, TimeClip, ... over f64 (no Value)
-//! date/format.rs       DateString, TimeString, TimeZoneString (empty tzName), ISO, UTC text
+//! date/format.rs       DateString, TimeString, TimeZoneString (`push_zone_name` adds the tzName), ISO,
+//!                      UTC text
 //! date/parse.rs        V8's date parser (node's values), then the toString/toUTCString forms
 //! ```
 //!
@@ -23,7 +24,10 @@ mod format;
 mod math;
 mod parse;
 
+use std::cell::RefCell;
+
 use ep9_intl::date_time_format::{Defaults, Required};
+use ep9_intl::zone_name::ZoneNames;
 use ep9_vm::abi::ObjectClass;
 use ep9_vm::{
     Args, Atom, BuiltinDef, BuiltinModule, Cx, IntrinsicDef, IntrinsicId, IntrinsicValue, JsResult,
@@ -256,6 +260,57 @@ fn parse_time(cx: &mut Cx<'_>, s: &str) -> f64 {
     }
 }
 
+/// The zone of the system and its names, as `Cx::local_tz_epoch` had them last.
+struct LocalZone {
+    epoch: u64,
+    names: Option<ZoneNames>,
+}
+
+thread_local! {
+    static LOCAL_ZONE: RefCell<LocalZone> = const {
+        RefCell::new(LocalZone {
+            epoch: 0,
+            names: None,
+        })
+    };
+}
+
+/// Puts the tzName of TimeZoneString (§21.4.4.41.3) behind `text`, for the time value `tv` with the
+/// offset `offset`, which [`Cx::local_tz_offset_ms`] gave: " (Coordinated Universal Time)". Nothing if
+/// the system does not say which zone it has.
+fn push_zone_name(cx: &mut Cx<'_>, text: &mut String, tv: f64, offset: f64) {
+    let mut push = |name: &str| {
+        text.push_str(" (");
+        text.push_str(name);
+        text.push(')');
+    };
+    let epoch = cx.local_tz_epoch();
+    let found = LOCAL_ZONE.with_borrow_mut(|z| {
+        if z.epoch != epoch {
+            z.epoch = epoch;
+            let id = cx.system_time_zone_id();
+            if id.as_deref() != z.names.as_ref().map(ZoneNames::id) {
+                z.names = id.as_deref().and_then(ZoneNames::new);
+            }
+        }
+        let names = z.names.as_mut();
+        let name = names.and_then(|n| n.name(tv as i64, offset as i64));
+        name.map(|name| push(name)).is_some()
+    });
+    if found || offset != 0.0 {
+        return;
+    }
+    // No name of a zone, and never an offset: UTC.
+    let mut offset_at = |t| cx.local_tz_offset_ms(t, true);
+    if offset_at(JANUARY) == 0.0 && offset_at(JULY) == 0.0 {
+        push("Coordinated Universal Time");
+    }
+}
+
+/// Two time values of 2025, in the winter and in the summer.
+const JANUARY: f64 = 1_736_899_200_000.0;
+const JULY: f64 = 1_752_537_600_000.0;
+
 /// ToDateString(tv) (§21.4.4.41.4).
 fn to_date_string_text(cx: &mut Cx<'_>, tv: f64) -> String {
     // 1. If tv is NaN, return "Invalid Date".
@@ -266,12 +321,14 @@ fn to_date_string_text(cx: &mut Cx<'_>, tv: f64) -> String {
     let offset = cx.local_tz_offset_ms(tv, true);
     let t = tv + offset;
     // 3. Return DateString(t) + " " + TimeString(t) + TimeZoneString(tv).
-    format!(
+    let mut text = format!(
         "{} {}{}",
         format::date_string(t),
         format::time_string(t),
         format::time_zone_string(offset)
-    )
+    );
+    push_zone_name(cx, &mut text, tv, offset);
+    text
 }
 
 /// A new string from Rust text, as a value.
@@ -428,40 +485,74 @@ macro_rules! getter {
     };
 }
 
-getter!(/// Date.prototype.getDate ( ) (§21.4.4.2).
-    get_date, true, date_from_time);
-getter!(/// Date.prototype.getDay ( ) (§21.4.4.3).
-    get_day, true, math::week_day);
-getter!(/// Date.prototype.getFullYear ( ) (§21.4.4.4).
-    get_full_year, true, year_from_time);
-getter!(/// Date.prototype.getHours ( ) (§21.4.4.5).
-    get_hours, true, math::hour_from_time);
-getter!(/// Date.prototype.getMilliseconds ( ) (§21.4.4.6).
-    get_milliseconds, true, math::ms_from_time);
-getter!(/// Date.prototype.getMinutes ( ) (§21.4.4.7).
-    get_minutes, true, math::min_from_time);
-getter!(/// Date.prototype.getMonth ( ) (§21.4.4.8).
-    get_month, true, month_from_time);
-getter!(/// Date.prototype.getSeconds ( ) (§21.4.4.9).
-    get_seconds, true, math::sec_from_time);
-getter!(/// Date.prototype.getUTCDate ( ) (§21.4.4.12).
-    get_utc_date, false, date_from_time);
-getter!(/// Date.prototype.getUTCDay ( ) (§21.4.4.13).
-    get_utc_day, false, math::week_day);
-getter!(/// Date.prototype.getUTCFullYear ( ) (§21.4.4.14).
-    get_utc_full_year, false, year_from_time);
-getter!(/// Date.prototype.getUTCHours ( ) (§21.4.4.15).
-    get_utc_hours, false, math::hour_from_time);
-getter!(/// Date.prototype.getUTCMilliseconds ( ) (§21.4.4.16).
-    get_utc_milliseconds, false, math::ms_from_time);
-getter!(/// Date.prototype.getUTCMinutes ( ) (§21.4.4.17).
-    get_utc_minutes, false, math::min_from_time);
-getter!(/// Date.prototype.getUTCMonth ( ) (§21.4.4.18).
-    get_utc_month, false, month_from_time);
-getter!(/// Date.prototype.getUTCSeconds ( ) (§21.4.4.19).
-    get_utc_seconds, false, math::sec_from_time);
-getter!(/// Date.prototype.getYear ( ) (§B.2.3.1): YearFromTime(LocalTime(t)) - 1900.
-    get_year, true, |t| year_from_time(t) - 1900.0);
+getter! {
+    /// Date.prototype.getDate ( ) (§21.4.4.2).
+    get_date, true, date_from_time
+}
+getter! {
+    /// Date.prototype.getDay ( ) (§21.4.4.3).
+    get_day, true, math::week_day
+}
+getter! {
+    /// Date.prototype.getFullYear ( ) (§21.4.4.4).
+    get_full_year, true, year_from_time
+}
+getter! {
+    /// Date.prototype.getHours ( ) (§21.4.4.5).
+    get_hours, true, math::hour_from_time
+}
+getter! {
+    /// Date.prototype.getMilliseconds ( ) (§21.4.4.6).
+    get_milliseconds, true, math::ms_from_time
+}
+getter! {
+    /// Date.prototype.getMinutes ( ) (§21.4.4.7).
+    get_minutes, true, math::min_from_time
+}
+getter! {
+    /// Date.prototype.getMonth ( ) (§21.4.4.8).
+    get_month, true, month_from_time
+}
+getter! {
+    /// Date.prototype.getSeconds ( ) (§21.4.4.9).
+    get_seconds, true, math::sec_from_time
+}
+getter! {
+    /// Date.prototype.getUTCDate ( ) (§21.4.4.12).
+    get_utc_date, false, date_from_time
+}
+getter! {
+    /// Date.prototype.getUTCDay ( ) (§21.4.4.13).
+    get_utc_day, false, math::week_day
+}
+getter! {
+    /// Date.prototype.getUTCFullYear ( ) (§21.4.4.14).
+    get_utc_full_year, false, year_from_time
+}
+getter! {
+    /// Date.prototype.getUTCHours ( ) (§21.4.4.15).
+    get_utc_hours, false, math::hour_from_time
+}
+getter! {
+    /// Date.prototype.getUTCMilliseconds ( ) (§21.4.4.16).
+    get_utc_milliseconds, false, math::ms_from_time
+}
+getter! {
+    /// Date.prototype.getUTCMinutes ( ) (§21.4.4.17).
+    get_utc_minutes, false, math::min_from_time
+}
+getter! {
+    /// Date.prototype.getUTCMonth ( ) (§21.4.4.18).
+    get_utc_month, false, month_from_time
+}
+getter! {
+    /// Date.prototype.getUTCSeconds ( ) (§21.4.4.19).
+    get_utc_seconds, false, math::sec_from_time
+}
+getter! {
+    /// Date.prototype.getYear ( ) (§B.2.3.1): YearFromTime(LocalTime(t)) - 1900.
+    get_year, true, |t| year_from_time(t) - 1900.0
+}
 
 /// Date.prototype.getTime ( ) (§21.4.4.10) and Date.prototype.valueOf ( ) (§21.4.4.44).
 fn get_time<'s>(
@@ -590,34 +681,62 @@ macro_rules! setter {
     };
 }
 
-setter!(/// Date.prototype.setDate ( date ) (§21.4.4.20).
-    set_date, Set::Date, true);
-setter!(/// Date.prototype.setFullYear ( year [ , month [ , date ] ] ) (§21.4.4.21).
-    set_full_year, Set::FullYear, true);
-setter!(/// Date.prototype.setHours ( hour [ , min [ , sec [ , ms ] ] ] ) (§21.4.4.22).
-    set_hours, Set::Hours, true);
-setter!(/// Date.prototype.setMilliseconds ( ms ) (§21.4.4.23).
-    set_milliseconds, Set::Ms, true);
-setter!(/// Date.prototype.setMinutes ( min [ , sec [ , ms ] ] ) (§21.4.4.24).
-    set_minutes, Set::Minutes, true);
-setter!(/// Date.prototype.setMonth ( month [ , date ] ) (§21.4.4.25).
-    set_month, Set::Month, true);
-setter!(/// Date.prototype.setSeconds ( sec [ , ms ] ) (§21.4.4.26).
-    set_seconds, Set::Seconds, true);
-setter!(/// Date.prototype.setUTCDate ( date ) (§21.4.4.28).
-    set_utc_date, Set::Date, false);
-setter!(/// Date.prototype.setUTCFullYear ( year [ , month [ , date ] ] ) (§21.4.4.29).
-    set_utc_full_year, Set::FullYear, false);
-setter!(/// Date.prototype.setUTCHours ( hour [ , min [ , sec [ , ms ] ] ] ) (§21.4.4.30).
-    set_utc_hours, Set::Hours, false);
-setter!(/// Date.prototype.setUTCMilliseconds ( ms ) (§21.4.4.31).
-    set_utc_milliseconds, Set::Ms, false);
-setter!(/// Date.prototype.setUTCMinutes ( min [ , sec [ , ms ] ] ) (§21.4.4.32).
-    set_utc_minutes, Set::Minutes, false);
-setter!(/// Date.prototype.setUTCMonth ( month [ , date ] ) (§21.4.4.33).
-    set_utc_month, Set::Month, false);
-setter!(/// Date.prototype.setUTCSeconds ( sec [ , ms ] ) (§21.4.4.34).
-    set_utc_seconds, Set::Seconds, false);
+setter! {
+    /// Date.prototype.setDate ( date ) (§21.4.4.20).
+    set_date, Set::Date, true
+}
+setter! {
+    /// Date.prototype.setFullYear ( year [ , month [ , date ] ] ) (§21.4.4.21).
+    set_full_year, Set::FullYear, true
+}
+setter! {
+    /// Date.prototype.setHours ( hour [ , min [ , sec [ , ms ] ] ] ) (§21.4.4.22).
+    set_hours, Set::Hours, true
+}
+setter! {
+    /// Date.prototype.setMilliseconds ( ms ) (§21.4.4.23).
+    set_milliseconds, Set::Ms, true
+}
+setter! {
+    /// Date.prototype.setMinutes ( min [ , sec [ , ms ] ] ) (§21.4.4.24).
+    set_minutes, Set::Minutes, true
+}
+setter! {
+    /// Date.prototype.setMonth ( month [ , date ] ) (§21.4.4.25).
+    set_month, Set::Month, true
+}
+setter! {
+    /// Date.prototype.setSeconds ( sec [ , ms ] ) (§21.4.4.26).
+    set_seconds, Set::Seconds, true
+}
+setter! {
+    /// Date.prototype.setUTCDate ( date ) (§21.4.4.28).
+    set_utc_date, Set::Date, false
+}
+setter! {
+    /// Date.prototype.setUTCFullYear ( year [ , month [ , date ] ] ) (§21.4.4.29).
+    set_utc_full_year, Set::FullYear, false
+}
+setter! {
+    /// Date.prototype.setUTCHours ( hour [ , min [ , sec [ , ms ] ] ] ) (§21.4.4.30).
+    set_utc_hours, Set::Hours, false
+}
+setter! {
+    /// Date.prototype.setUTCMilliseconds ( ms ) (§21.4.4.31).
+    set_utc_milliseconds, Set::Ms, false
+}
+setter! {
+    /// Date.prototype.setUTCMinutes ( min [ , sec [ , ms ] ] ) (§21.4.4.32).
+    set_utc_minutes, Set::Minutes, false
+}
+setter! {
+    /// Date.prototype.setUTCMonth ( month [ , date ] ) (§21.4.4.33).
+    set_utc_month, Set::Month, false
+}
+setter! {
+    /// Date.prototype.setUTCSeconds ( sec [ , ms ] ) (§21.4.4.34).
+    set_utc_seconds, Set::Seconds, false
+}
 
 /// Date.prototype.setTime ( time ) (§21.4.4.27).
 fn set_time<'s>(
@@ -716,11 +835,12 @@ fn to_time_string<'s>(
     let offset = cx.local_tz_offset_ms(tv, true);
     let t = tv + offset;
     // 6. Return the string-concatenation of TimeString(t) and TimeZoneString(tv).
-    let s = format!(
+    let mut s = format!(
         "{}{}",
         format::time_string(t),
         format::time_zone_string(offset)
     );
+    push_zone_name(cx, &mut s, tv, offset);
     string(cx, &s)
 }
 
@@ -806,22 +926,27 @@ fn to_primitive<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. Let O be the this value; if it is not an Object, throw a TypeError.
     let Some(o) = this.as_object() else {
-        return Err(
-            cx.throw_type_error("Date.prototype[Symbol.toPrimitive] called on a non-object")
+        let shown = cx.shown(this);
+        let message = format!(
+            "Method Date.prototype [ @@toPrimitive ] called on incompatible receiver {shown}"
         );
+        return Err(cx.throw_type_error(&message));
     };
     // 3-5. tryFirst: string for "string" and "default", number for "number"; else a
     //      TypeError.
-    let hint = args.get(0);
-    let hint = if hint.is_string() {
-        cx.to_rust_string(hint)?
+    let given = args.get(0);
+    let hint = if given.is_string() {
+        cx.to_rust_string(given)?
     } else {
         String::new()
     };
     let names = match hint.as_str() {
         "string" | "default" => ["toString", "valueOf"],
         "number" => ["valueOf", "toString"],
-        _ => return Err(cx.throw_type_error("Invalid hint")),
+        _ => {
+            let message = format!("Invalid hint: {}", cx.shown(given));
+            return Err(cx.throw_type_error(&message));
+        }
     };
     // 6. Return ? OrdinaryToPrimitive(O, tryFirst) (§7.1.1.1).
     for name in names {

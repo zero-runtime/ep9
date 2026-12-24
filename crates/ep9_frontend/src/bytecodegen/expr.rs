@@ -1,4 +1,26 @@
 //! Expressions. Every `expr` leaves the value in the accumulator (G4).
+//!
+//! # Tests and operands that need fewer instructions
+//!
+//! ```text
+//! if (a != b)      TestEqual a; JumpIfTrue else          (no LogicalNot)
+//! if (a == null)   Ldar a; JumpIfUndefinedOrNull L; Jump else; L:
+//! if (a != null)   Ldar a; JumpIfUndefinedOrNull else
+//! if (a === null)  Ldar a; JumpIfNotNull else            (undefined: JumpIfNotUndefined)
+//! a && b();        <a>; JumpIfToBooleanFalse end; <b()>  (`a` as a test: no value is needed)
+//! 0 < a, 2 * a     as `a > 0` and `a * 2`                (the literal takes no register)
+//! ```
+//!
+//! | # | Rule | Why |
+//! |---|---|---|
+//! | X1 | A test of `==`, `!=`, `===` or `!==` jumps on the answer of the compare, and `!=` and `!==` turn the jump around | `LogicalNot` is a dispatch that only turns the answer around |
+//! | X2 | In a test, a compare with `null`, `undefined` or `void 0` is a jump on the value itself, and so is `typeof x == "undefined"` ([`FnGen::nil`]) | `x == null` is "null or undefined" for each value: ep9 has no object with `[[IsHTMLDDA]]`. The compare runs no code of `x` |
+//! | X3 | The name `undefined` that no scope of the unit binds is the value itself ([`FnGen::load_ref`]) | The property of the global object is not writable and not configurable, and a script cannot declare a global lexical `undefined` (ECMA-262 GlobalDeclarationInstantiation step 3.c). V8 does the same |
+//! | X4 | A literal on the left of a compare or of `*`, `&`, `\|`, `^` goes to the right, with the compare turned around. Not `+`: it joins strings in order. Not when the other operand would become the first instruction of a statement and can throw there ([`FnGen::literal_moves`]) | A literal runs no code, so the order of the steps is the same. The first instruction of a statement has the position of the statement, so a load that throws would report another place |
+//! | X5 | `&`, `\|` and `^` with a number literal that is no int32 take its ToInt32 (`x & 0xffffffff` is `x & -1`) | The operator does the same, and a BigInt `x` is a TypeError in both forms |
+//! | X6 | A part of a statement whose value nobody reads leaves none ([`FnGen::expr_unused`]). It keeps the value if an error in it would have another position without | The place of an error does not depend on the form |
+//! | X7 | `!0`, `!1` and `!` of another literal are `true` or `false`, as a value, in a test, as an operand and in a boilerplate. `!!x` is one `ToBoolean`, and `!!(a < b)` is the compare ([`literal_truth`], [`FnGen::truth_value`]) | Minified code writes `true` as `!0` and a conversion as `!!x`. ToBoolean runs no code. V8 does the same |
+//! | X8 | A jump on a value that is always a boolean (a compare, `!x`, `in`, `instanceof`, `delete`, and `&&` and `\|\|` of them) is a `JumpIfTrue` or a `JumpIfFalse`: `a !== b && c` as a value ([`FnGen::jump_on_truth`]) | It asks nothing about the value, and T0 runs it with the test before it (`interp::dsl::branch_ahead`) |
 
 use ep9_bytecode::{
     ConstIndex, FeedbackSlotKind, Label, Oddball, Register, RegisterList, RuntimeId, TypeOfLiteral,
@@ -9,7 +31,8 @@ use oxc_ast::ast::{
     AssignmentTarget, BinaryExpression, BinaryOperator, CallExpression, ChainElement,
     ChainExpression, ComputedMemberExpression, ConditionalExpression, Expression,
     LogicalExpression, LogicalOperator, MemberExpression, NewExpression, ObjectExpression,
-    ObjectPropertyKind, PropertyKey, PropertyKind, SimpleAssignmentTarget, StaticMemberExpression,
+    ObjectMethodKind, ObjectMethodProperty, ObjectProperty, ObjectPropertyKind, PropertyKey,
+    SequenceExpression, SimpleAssignmentTarget, StaticMemberExpression, StringLiteral,
     TaggedTemplateExpression, TemplateLiteral, UnaryExpression, UnaryOperator, UpdateExpression,
     UpdateOperator,
 };
@@ -18,9 +41,9 @@ use oxc_span::{GetSpan, Span};
 
 use super::func::{FnGen, Gen};
 use super::key_once;
-use super::literal::{self, PropertyName};
+use super::literal::{self, Name, SeenKeys};
 use super::lookup::runs_no_code;
-use crate::scope::{BindingLocation, ImplicitRef, NameId, Reference, Resolution};
+use crate::scope::{BindingLocation, FrameSlot, ImplicitRef, NameId, Reference, Resolution};
 
 /// A binary operator with a register form and a Smi form.
 #[derive(Clone, Copy)]
@@ -37,6 +60,46 @@ enum Arith {
     Shl,
     Sar,
     Shr,
+}
+
+impl Arith {
+    /// ToInt32 of both operands, in any order.
+    fn is_bitwise(self) -> bool {
+        matches!(self, Arith::BitOr | Arith::BitXor | Arith::BitAnd)
+    }
+
+    /// `a OP b` is `b OP a`, for a number literal `a`.
+    fn commutes(self) -> bool {
+        self.is_bitwise() || matches!(self, Arith::Mul)
+    }
+}
+
+/// The position of a leaf of a test, for an instruction with no position of its own.
+#[derive(Clone, Copy)]
+enum Leaf {
+    /// `if ((x = 1))`: the start of `x = 1`.
+    Test,
+    /// The left side of `(x = 1) && y`: the start with the parentheses, as for a value.
+    Value,
+}
+
+/// `null` or `undefined`, as an operand of an equality.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Nil {
+    Null,
+    Undefined,
+}
+
+/// The compare `b OP' a` that is `a OP b`.
+fn turned(op: BinaryOperator) -> BinaryOperator {
+    match op {
+        BinaryOperator::LessThan => BinaryOperator::GreaterThan,
+        BinaryOperator::LessEqualThan => BinaryOperator::GreaterEqualThan,
+        BinaryOperator::GreaterThan => BinaryOperator::LessThan,
+        BinaryOperator::GreaterEqualThan => BinaryOperator::LessEqualThan,
+        // The equalities are the same from both sides.
+        op => op,
+    }
 }
 
 fn arith_of(op: BinaryOperator) -> Option<Arith> {
@@ -140,15 +203,121 @@ fn write_free(e: &Expression<'_>) -> bool {
         | Expression::ThisExpression(_) => true,
         Expression::ParenthesizedExpression(p) => write_free(&p.expression),
         Expression::TemplateLiteral(t) => t.expressions.is_empty(),
+        _ => literal_truth(e).is_some(),
+    }
+}
+
+/// ToBoolean of `e`, if `e` is a literal or a literal behind up to 3 `!` (X7): `!0` and `!1` are
+/// `true` and `false` in minified code.
+fn literal_truth(mut e: &Expression<'_>) -> Option<bool> {
+    let mut not = false;
+    // The bound: a chain of `!` is walked once for each of its members.
+    for _ in 0..=3 {
+        let truth = match e.without_parentheses() {
+            Expression::BooleanLiteral(b) => b.value,
+            Expression::NumericLiteral(n) => n.value != 0.0 && !n.value.is_nan(),
+            Expression::StringLiteral(s) => !s.value.is_empty(),
+            Expression::NullLiteral(_) => false,
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
+                not = !not;
+                e = &u.argument;
+                continue;
+            }
+            _ => return None,
+        };
+        return Some(truth != not);
+    }
+    None
+}
+
+/// `true`, `false`, or one behind `!`: a test of it that does not jump writes no instruction, and the
+/// next one has the position of the statement (`true ? x : y`).
+fn boolean_literal(mut e: &Expression<'_>) -> bool {
+    loop {
+        match e.without_parentheses() {
+            Expression::BooleanLiteral(_) => return true,
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
+                e = &u.argument;
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// The value of `e` is always `true` or `false` (X7, X8). It looks into `&&`, `||` and `??` down to 3
+/// of them, so a long chain does not cost more for each of its members.
+fn always_boolean(e: &Expression<'_>) -> bool {
+    boolean_within(e, 3)
+}
+
+fn boolean_within(e: &Expression<'_>, depth: u32) -> bool {
+    match e.without_parentheses() {
+        Expression::BooleanLiteral(_) | Expression::PrivateInExpression(_) => true,
+        Expression::UnaryExpression(u) => {
+            matches!(
+                u.operator,
+                UnaryOperator::LogicalNot | UnaryOperator::Delete
+            )
+        }
+        Expression::BinaryExpression(b) => {
+            b.operator.is_equality()
+                || b.operator.is_compare()
+                || matches!(b.operator, BinaryOperator::In | BinaryOperator::Instanceof)
+        }
+        Expression::LogicalExpression(l) => {
+            depth > 0 && boolean_within(&l.left, depth - 1) && boolean_within(&l.right, depth - 1)
+        }
         _ => false,
     }
 }
 
-/// An int32 literal (not -0) for the Smi forms.
-fn smi_literal(e: &Expression<'_>) -> Option<i32> {
+/// The value of a number literal, also with a minus in front.
+fn number_literal(e: &Expression<'_>) -> Option<f64> {
     match e.without_parentheses() {
-        Expression::NumericLiteral(n) => literal::as_smi(n.value),
+        Expression::NumericLiteral(n) => Some(n.value),
+        Expression::UnaryExpression(u) if u.operator == UnaryOperator::UnaryNegation => {
+            match &u.argument {
+                Expression::NumericLiteral(n) => Some(-n.value),
+                _ => None,
+            }
+        }
         _ => None,
+    }
+}
+
+/// The literal `e` as the operand of the Smi form of `op`: an int32 (not -0), or for a bit
+/// operator the ToInt32 of an integer (X5). A shift and `**` take only a literal without a minus.
+fn smi_operand(op: Arith, e: &Expression<'_>) -> Option<i32> {
+    /// The integers that `f64` and `i64` both hold exactly.
+    const EXACT: f64 = 9_007_199_254_740_992.0;
+    let v = number_literal(e)?;
+    if op.is_bitwise() {
+        // The low 32 bits.
+        return (v.fract() == 0.0 && v.abs() <= EXACT).then_some(v as i64 as i32);
+    }
+    let any = matches!(
+        op,
+        Arith::Add | Arith::Sub | Arith::Mul | Arith::Div | Arith::Mod
+    );
+    literal::as_smi(v).filter(|&i| any || i >= 0)
+}
+
+/// A literal whose load runs no code, for an operand that changes its place (X4).
+fn plain_literal(e: &Expression<'_>) -> bool {
+    match e.without_parentheses() {
+        Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::NumericLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::StringLiteral(_) => true,
+        Expression::UnaryExpression(u) => {
+            matches!(
+                u.operator,
+                UnaryOperator::UnaryNegation | UnaryOperator::Void
+            ) && matches!(&u.argument, Expression::NumericLiteral(_))
+                || literal_truth(e).is_some()
+        }
+        _ => false,
     }
 }
 
@@ -161,7 +330,7 @@ impl<'a, 's> FnGen<'a, 's> {
     }
 
     /// NamedEvaluation: an anonymous function or class gets `name`.
-    pub(crate) fn named_value(&mut self, e: &'a Expression<'a>, name: Option<UnitString>) -> Gen {
+    pub(crate) fn named_value(&mut self, e: &'a Expression<'a>, name: Option<Name<'a>>) -> Gen {
         self.enter(e.span())?;
         let result = self.expr_inner(e, name);
         self.leave();
@@ -206,19 +375,86 @@ impl<'a, 's> FnGen<'a, 's> {
             }
             Expression::SequenceExpression(s) => {
                 self.enter(e.span())?;
-                let mut r = Ok(());
-                for x in &s.expressions {
-                    r = self.expr_effect(x);
-                    if r.is_err() {
-                        break;
-                    }
-                }
+                let r = s.expressions.iter().try_for_each(|x| self.expr_effect(x));
                 self.leave();
                 r
             }
             Expression::ParenthesizedExpression(p) => self.expr_effect(&p.expression),
-            _ => self.expr(e),
+            _ => self.expr_unused(e),
         }
+    }
+
+    /// [`Self::expr`] with no use of the value, for a part of a statement. An error in it has the
+    /// position that it has in `expr`, so the forms that report another place keep the value:
+    ///
+    /// ```text
+    /// a && (g = 1);    the store to a global reports `(`; with no value it reports `g`
+    /// a && ++g;        the same: `++`, not `g`
+    /// a && (x++);      ToNumeric reports `(`; with no value `Inc` reports `x`
+    /// ```
+    fn expr_unused(&mut self, e: &'a Expression<'a>) -> Gen {
+        self.enter(e.span())?;
+        let r = match e.without_parentheses() {
+            Expression::AssignmentExpression(a) => {
+                let keep = a
+                    .left
+                    .as_simple_assignment_target()
+                    .is_some_and(|t| self.is_global_target(t));
+                self.assignment(a, keep)
+            }
+            Expression::UpdateExpression(u) => {
+                let keep = if u.prefix {
+                    self.is_global_target(&u.argument)
+                } else {
+                    matches!(e, Expression::ParenthesizedExpression(_))
+                };
+                self.update(u, keep)
+            }
+            Expression::LogicalExpression(l) => self.logical_effect(l),
+            Expression::ConditionalExpression(c) => self.conditional(c, false),
+            Expression::SequenceExpression(s) => self.sequence(s, false),
+            _ => self.expr_inner(e, None),
+        };
+        self.leave();
+        r
+    }
+
+    /// `t` is a name of a global, or a name that the VM looks up.
+    fn is_global_target(&self, t: &SimpleAssignmentTarget<'_>) -> bool {
+        let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = t else {
+            return false;
+        };
+        let r = id.reference_id.get().and_then(|r| self.sa.reference(r));
+        !r.is_some_and(|r| {
+            matches!(r.resolution, Resolution::Binding { binding, .. }
+            if !matches!(
+                self.binding(binding).location,
+                BindingLocation::Global | BindingLocation::GlobalLexical
+            ))
+        })
+    }
+
+    fn sequence(&mut self, s: &'a SequenceExpression<'a>, value: bool) -> Gen {
+        let (last, rest) = s.expressions.split_last().expect("non-empty sequence");
+        rest.iter().try_for_each(|x| self.expr_effect(x))?;
+        self.value_or_effect(last, value)
+    }
+
+    /// `a && b`, `a || b` or `a ?? b` with no use of the value: `a` is a test.
+    fn logical_effect(&mut self, l: &'a LogicalExpression<'a>) -> Gen {
+        let end = self.b.new_label();
+        match l.operator {
+            LogicalOperator::And => self.test(&l.left, end, false, Leaf::Value)?,
+            LogicalOperator::Or => self.test(&l.left, end, true, Leaf::Value)?,
+            LogicalOperator::Coalesce => {
+                self.expr(&l.left)?;
+                self.jump_if_not_nullish(end);
+            }
+        }
+        self.keep_statement_start();
+        self.expr_unused(&l.right)?;
+        self.b.bind(end);
+        Ok(())
     }
 
     /// Evaluate into a new temporary.
@@ -244,12 +480,15 @@ impl<'a, 's> FnGen<'a, 's> {
         let r = self.sa.reference(id.reference_id.get()?)?;
         let Resolution::Binding {
             binding,
-            hole_check: false,
+            hole_check,
             ..
         } = r.resolution
         else {
             return None;
         };
+        if hole_check && !self.b.known(binding.0) {
+            return None;
+        }
         match self.binding(binding).location {
             BindingLocation::Register(i) => Some(Register::local(i)),
             BindingLocation::Parameter(i) => Some(Register::parameter(i)),
@@ -268,7 +507,7 @@ impl<'a, 's> FnGen<'a, 's> {
         self.expr_to_temp(e)
     }
 
-    fn expr_inner(&mut self, e: &'a Expression<'a>, name: Option<UnitString>) -> Gen {
+    fn expr_inner(&mut self, e: &'a Expression<'a>, name: Option<Name<'a>>) -> Gen {
         match e {
             Expression::BooleanLiteral(b) => {
                 if b.value {
@@ -302,9 +541,7 @@ impl<'a, 's> FnGen<'a, 's> {
                 Ok(())
             }
             Expression::StringLiteral(s) => {
-                let k = self
-                    .b
-                    .string_constant(literal::js_text(s.value.as_str(), s.value.encode_utf16()));
+                let k = self.string_literal(s);
                 self.b.lda_constant(k);
                 Ok(())
             }
@@ -333,15 +570,15 @@ impl<'a, 's> FnGen<'a, 's> {
             Expression::ClassExpression(c) => {
                 let name =
                     c.id.as_ref()
-                        .map(|id| UnitString::new(id.name.as_str()))
+                        .map(|id| Name::Text(id.name.as_str()))
                         .or(name);
                 self.class(c, name, None)
             }
-            Expression::ConditionalExpression(c) => self.conditional(c),
+            Expression::ConditionalExpression(c) => self.conditional(c, true),
             Expression::FunctionExpression(f) => {
                 let name =
                     f.id.as_ref()
-                        .map(|id| UnitString::new(id.name.as_str()))
+                        .map(|id| Name::Text(id.name.as_str()))
                         .or(name);
                 let id = self.closure(f, name)?;
                 self.create_closure(id);
@@ -352,13 +589,7 @@ impl<'a, 's> FnGen<'a, 's> {
             Expression::NewExpression(n) => self.new_expr(n),
             Expression::ObjectExpression(o) => self.object(o),
             Expression::ParenthesizedExpression(p) => self.expr_inner(&p.expression, name),
-            Expression::SequenceExpression(s) => {
-                let (last, rest) = s.expressions.split_last().expect("non-empty sequence");
-                for x in rest {
-                    self.expr_effect(x)?;
-                }
-                self.expr(last)
-            }
+            Expression::SequenceExpression(s) => self.sequence(s, true),
             Expression::TaggedTemplateExpression(t) => self.tagged_template(t),
             Expression::ThisExpression(t) => {
                 let r = self.implicit(t.span.start, ImplicitRef::This)?;
@@ -415,24 +646,31 @@ impl<'a, 's> FnGen<'a, 's> {
         }
     }
 
+    fn string_literal(&mut self, s: &StringLiteral<'_>) -> ConstIndex {
+        let id = literal::js_text_id(&mut self.b, s.value.as_str(), s.value.encode_utf16());
+        self.b.id_constant(id)
+    }
+
     fn template(&mut self, t: &'a TemplateLiteral<'a>) -> Gen {
-        let cooked = |i: usize| -> UnitString {
-            t.quasis[i].value.cooked.map_or_else(
-                || UnitString::new(""),
-                |c| literal::js_text(c.as_str(), c.encode_utf16()),
-            )
+        // `None`: no text.
+        let cooked = |g: &mut Self, i: usize| {
+            let c = t.quasis[i].value.cooked?;
+            let id = literal::js_text_id(&mut g.b, c.as_str(), c.encode_utf16());
+            (!g.b.text(id).is_empty()).then_some(id)
         };
         if t.expressions.is_empty() {
-            let k = self.b.string_constant(cooked(0));
+            let k = match cooked(self, 0) {
+                Some(id) => self.b.id_constant(id),
+                None => self.str_const(""),
+            };
             self.b.lda_constant(k);
             return Ok(());
         }
         let m = self.mark();
         let acc = self.temp();
         let mut have = false;
-        let first = cooked(0);
-        if !first.is_empty() {
-            let k = self.b.string_constant(first);
+        if let Some(first) = cooked(self, 0) {
+            let k = self.b.id_constant(first);
             self.b.lda_constant(k).star(acc);
             have = true;
         }
@@ -445,10 +683,9 @@ impl<'a, 's> FnGen<'a, 's> {
                 self.b.add(acc, s);
             }
             have = true;
-            let q = cooked(i + 1);
-            if !q.is_empty() {
+            if let Some(q) = cooked(self, i + 1) {
                 self.b.star(acc);
-                let k = self.b.string_constant(q);
+                let k = self.b.id_constant(q);
                 let s = self.slot(FeedbackSlotKind::BinaryOp);
                 self.b.lda_constant(k).add(acc, s);
             }
@@ -497,10 +734,7 @@ impl<'a, 's> FnGen<'a, 's> {
     fn boilerplate_value(&mut self, e: &'a Expression<'a>, depth: u32) -> Option<ConstIndex> {
         match e {
             Expression::NumericLiteral(n) => Some(self.b.number_constant(n.value)),
-            Expression::StringLiteral(s) => Some(
-                self.b
-                    .string_constant(literal::js_text(s.value.as_str(), s.value.encode_utf16())),
-            ),
+            Expression::StringLiteral(s) => Some(self.string_literal(s)),
             Expression::BooleanLiteral(b) => Some(self.b.oddball_constant(if b.value {
                 Oddball::True
             } else {
@@ -520,6 +754,13 @@ impl<'a, 's> FnGen<'a, 's> {
                 };
                 Some(self.b.number_constant(-n.value))
             }
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
+                let truth = literal_truth(e)?;
+                Some(
+                    self.b
+                        .oddball_constant(if truth { Oddball::True } else { Oddball::False }),
+                )
+            }
             Expression::ArrayExpression(a) if depth < 4 => {
                 let mut elems = Vec::with_capacity(a.elements.len());
                 for el in &a.elements {
@@ -536,22 +777,24 @@ impl<'a, 's> FnGen<'a, 's> {
             }
             Expression::ObjectExpression(o) if depth < 4 => {
                 let mut props = Vec::with_capacity(o.properties.len());
-                let mut seen: Vec<UnitString> = Vec::with_capacity(o.properties.len());
+                let mut seen = SeenKeys::new(o.properties.len());
                 for p in &o.properties {
+                    // A method, getter, setter or spread gives no boilerplate.
                     let ObjectPropertyKind::ObjectProperty(p) = p else {
                         return None;
                     };
-                    if p.kind != PropertyKind::Init || p.key.is_computed() || p.method {
+                    if p.key.is_computed() {
                         return None;
                     }
-                    let key = literal::property_name(&p.key)?;
-                    let PropertyName::Static(key) = key;
-                    if literal::is_proto_key(&key) || seen.contains(&key) {
+                    let key = literal::property_name(&p.key, &mut self.b)?;
+                    if literal::is_proto_key(self.b.text(key))
+                        || !seen.insert(key, self.b.known_constant(key), &props)
+                    {
                         return None;
                     }
                     let v = self.boilerplate_value(&p.value, depth + 1)?;
-                    seen.push(key.clone());
-                    let k = self.b.string_constant(key);
+                    // After the constants of the value: the order of the constant pool.
+                    let k = self.b.id_constant(key);
                     props.push((k, Some(v)));
                 }
                 Some(self.b.object_boilerplate(props))
@@ -638,7 +881,12 @@ impl<'a, 's> FnGen<'a, 's> {
                     }
                 }
             }
-            if matches!(elems.last(), Some(ArrayExpressionElement::Elision(_))) {
+            // A hole writes no element, so `length` is written if nothing but spreads, which can be
+            // empty, comes after the last hole: `[...a, ,]`, `[...a, , ...b]`.
+            let last = elems[first_spread..]
+                .iter()
+                .rfind(|e| !matches!(e, ArrayExpressionElement::SpreadElement(_)));
+            if matches!(last, Some(ArrayExpressionElement::Elision(_))) {
                 let k = self.str_const("length");
                 let s = self.slot(FeedbackSlotKind::StoreNamed);
                 self.b.ldar(idx).set_named_property(arr, k, s);
@@ -676,44 +924,45 @@ impl<'a, 's> FnGen<'a, 's> {
             self.b.create_empty_object_literal();
             return Ok(());
         }
-        // The boilerplate: a prefix of plain properties with distinct static keys.
+        // The boilerplate: a prefix of plain properties and methods with distinct static keys
+        // (a method is a deferred entry: its closure is made after the literal).
         let mut entries: Vec<(ConstIndex, Option<ConstIndex>)> = Vec::with_capacity(props.len());
-        let mut deferred: Vec<(usize, UnitString)> = Vec::new();
-        let mut seen: Vec<UnitString> = Vec::with_capacity(props.len());
+        let mut deferred = 0;
+        let mut seen = SeenKeys::new(props.len());
         let mut nested = false;
         let mut i = 0;
         while i < props.len() {
-            let ObjectPropertyKind::ObjectProperty(p) = &props[i] else {
-                break;
+            let (key, value) = match &props[i] {
+                ObjectPropertyKind::ObjectProperty(p) => (&p.key, Some(&p.value)),
+                ObjectPropertyKind::MethodProperty(m) => match m.kind {
+                    ObjectMethodKind::Method => (&m.key, None),
+                    ObjectMethodKind::Get | ObjectMethodKind::Set => break,
+                },
+                ObjectPropertyKind::SpreadProperty(_) => break,
             };
-            if p.kind != PropertyKind::Init || p.key.is_computed() {
+            if key.is_computed() {
                 break;
             }
-            let Some(PropertyName::Static(key)) = literal::property_name(&p.key) else {
+            let Some(key) = literal::property_name(key, &mut self.b) else {
                 break;
             };
-            if literal::is_proto_key(&key) || seen.contains(&key) {
+            if literal::is_proto_key(self.b.text(key))
+                || !seen.insert(key, self.b.known_constant(key), &entries)
+            {
                 break;
             }
-            let v = if p.method {
-                None
-            } else {
-                self.boilerplate_value(&p.value, 0)
-            };
+            let v = value.and_then(|value| self.boilerplate_value(value, 0));
             nested |= v.is_some()
                 && matches!(
-                    p.value,
-                    Expression::ArrayExpression(_) | Expression::ObjectExpression(_)
+                    value,
+                    Some(Expression::ArrayExpression(_) | Expression::ObjectExpression(_))
                 );
-            let k = self.b.string_constant(key.clone());
-            if v.is_none() {
-                deferred.push((i, key.clone()));
-            }
-            entries.push((k, v));
-            seen.push(key);
+            deferred += usize::from(v.is_none());
+            // After the constants of the value: the order of the constant pool.
+            entries.push((self.b.id_constant(key), v));
             i += 1;
         }
-        if !entries.is_empty() && deferred.is_empty() && i == props.len() {
+        if !entries.is_empty() && deferred == 0 && i == props.len() {
             let k = self.b.object_boilerplate(entries);
             let s = self.slot(FeedbackSlotKind::Literal);
             self.expr_pos(o.span.start);
@@ -723,6 +972,8 @@ impl<'a, 's> FnGen<'a, 's> {
         let m = self.mark();
         let obj = self.temp();
         self.expr_pos(o.span.start);
+        let plain = entries.len();
+        let mut boilerplate = None;
         if entries.is_empty() {
             if let ObjectPropertyKind::SpreadProperty(sp) = &props[0] {
                 let src = self.expr_to_temp(&sp.argument)?;
@@ -739,13 +990,29 @@ impl<'a, 's> FnGen<'a, 's> {
             self.b
                 .create_object_literal(k, s, u8::from(!nested))
                 .star(obj);
+            boilerplate = Some(k);
         }
-        for (j, key) in deferred {
-            let ObjectPropertyKind::ObjectProperty(p) = &props[j] else {
-                unreachable!("deferred entries are properties");
+        // The deferred entries, in order: those with no value in the boilerplate.
+        for (j, prop) in props[..plain].iter().enumerate() {
+            if deferred == 0 {
+                break;
+            }
+            let Some(key) = boilerplate.and_then(|k| self.b.computed_property(k, j)) else {
+                continue;
             };
-            self.object_value(p, obj, Some(key.clone()))?;
-            let k = self.b.string_constant(key);
+            deferred -= 1;
+            match prop {
+                ObjectPropertyKind::ObjectProperty(p) => {
+                    self.named_value(&p.value, Some(Name::Id(key)))?
+                }
+                ObjectPropertyKind::MethodProperty(m) => {
+                    self.method_value(m, obj, Some(Name::Id(key)))?
+                }
+                ObjectPropertyKind::SpreadProperty(_) => {
+                    unreachable!("deferred entries are properties and methods")
+                }
+            }
+            let k = self.b.id_constant(key);
             let s = self.slot(FeedbackSlotKind::DefineNamedOwn);
             self.b.define_named_own_property(obj, k, s);
         }
@@ -760,6 +1027,7 @@ impl<'a, 's> FnGen<'a, 's> {
                     );
                 }
                 ObjectPropertyKind::ObjectProperty(p) => self.object_property(p, obj)?,
+                ObjectPropertyKind::MethodProperty(m) => self.object_method(m, obj)?,
             }
         }
         self.b.ldar(obj);
@@ -767,94 +1035,103 @@ impl<'a, 's> FnGen<'a, 's> {
         Ok(())
     }
 
-    /// `acc = value of p` (a method closure gets its home object when it uses `super`).
-    fn object_value(
+    /// `acc = the closure of the method m` (it gets its home object when it uses `super`).
+    fn method_value(
         &mut self,
-        p: &'a oxc_ast::ast::ObjectProperty<'a>,
+        m: &'a ObjectMethodProperty<'a>,
         obj: Register,
-        name: Option<UnitString>,
+        name: Option<Name<'a>>,
     ) -> Gen {
-        if p.method || p.kind != PropertyKind::Init {
-            let Expression::FunctionExpression(f) = &p.value else {
-                return Err(super::internal("method without a function"));
-            };
-            let id = self.closure(f, name)?;
-            self.create_closure(id);
-            if self.sa.function(id).home_object.is_some() {
-                let m = self.mark();
-                let t = self.temp();
-                self.b.star(t);
-                self.runtime_with(RuntimeId::SetHomeObject, &[t, obj]);
-                self.b.ldar(t);
-                self.release(m);
-            }
-            Ok(())
-        } else {
-            self.named_value(&p.value, name)
+        let id = self.closure(&m.value, name)?;
+        self.create_closure(id);
+        if self.sa.function(id).home_object.is_some() {
+            let mark = self.mark();
+            let t = self.temp();
+            self.b.star(t);
+            self.runtime_with(RuntimeId::SetHomeObject, &[t, obj]);
+            self.b.ldar(t);
+            self.release(mark);
         }
+        Ok(())
     }
 
-    fn object_property(&mut self, p: &'a oxc_ast::ast::ObjectProperty<'a>, obj: Register) -> Gen {
+    fn object_property(&mut self, p: &'a ObjectProperty<'a>, obj: Register) -> Gen {
         let m = self.mark();
-        let name = literal::property_name(&p.key);
+        let name = literal::property_name(&p.key, &mut self.b);
         // `__proto__: v` sets the prototype.
-        if p.kind == PropertyKind::Init
-            && !p.key.is_computed()
-            && !p.method
+        if !p.key.is_computed()
             && !p.shorthand
-            && matches!(&name, Some(PropertyName::Static(k)) if literal::is_proto_key(k))
+            && name.is_some_and(|k| literal::is_proto_key(self.b.text(k)))
         {
             let v = self.expr_to_temp(&p.value)?;
             self.runtime_with(RuntimeId::SetPrototypeInLiteral, &[obj, v]);
             self.release(m);
             return Ok(());
         }
+        match name {
+            Some(key) => {
+                self.named_value(&p.value, Some(Name::Id(key)))?;
+                let k = self.b.id_constant(key);
+                let s = self.slot(FeedbackSlotKind::DefineNamedOwn);
+                self.b.define_named_own_property(obj, k, s);
+            }
+            None => {
+                let key = self.property_key_to_reg(&p.key)?;
+                let anonymous = self.keyed_named_value(&p.value, key)?;
+                let s = self.slot(FeedbackSlotKind::DefineKeyedOwn);
+                self.b
+                    .define_keyed_own_property_in_literal(obj, key, u8::from(anonymous), s);
+            }
+        }
+        self.release(m);
+        Ok(())
+    }
+
+    /// A method, getter or setter of an object literal.
+    fn object_method(&mut self, p: &'a ObjectMethodProperty<'a>, obj: Register) -> Gen {
+        let m = self.mark();
+        let name = literal::property_name(&p.key, &mut self.b);
         match p.kind {
-            PropertyKind::Init => match name {
-                Some(PropertyName::Static(key)) => {
-                    self.object_value(p, obj, Some(key.clone()))?;
-                    let k = self.b.string_constant(key);
+            ObjectMethodKind::Method => match name {
+                Some(key) => {
+                    self.method_value(p, obj, Some(Name::Id(key)))?;
+                    let k = self.b.id_constant(key);
                     let s = self.slot(FeedbackSlotKind::DefineNamedOwn);
                     self.b.define_named_own_property(obj, k, s);
                 }
-                _ => {
+                None => {
                     let key = self.property_key_to_reg(&p.key)?;
-                    let anonymous = if p.method {
-                        self.object_value(p, obj, None)?;
-                        true
-                    } else {
-                        self.keyed_named_value(&p.value, key)?
-                    };
+                    self.method_value(p, obj, None)?;
                     let s = self.slot(FeedbackSlotKind::DefineKeyedOwn);
-                    self.b
-                        .define_keyed_own_property_in_literal(obj, key, u8::from(anonymous), s);
+                    self.b.define_keyed_own_property_in_literal(obj, key, 1, s);
                 }
             },
-            PropertyKind::Get | PropertyKind::Set => {
+            ObjectMethodKind::Get | ObjectMethodKind::Set => {
                 let args = self.temps(4);
                 self.b.mov(obj, args.get(0));
-                let fn_name = match &name {
-                    Some(PropertyName::Static(key)) => {
-                        let k = self.b.string_constant(key.clone());
+                let fn_name = match name {
+                    Some(key) => {
+                        let k = self.b.id_constant(key);
                         self.b.lda_constant(k).star(args.get(1));
-                        let prefix = if p.kind == PropertyKind::Get {
+                        let prefix = if p.kind == ObjectMethodKind::Get {
                             "get "
                         } else {
                             "set "
                         };
-                        Some(literal::prefixed(prefix, key))
+                        let name = literal::prefixed(prefix, self.b.text(key));
+                        Some(Name::Id(self.b.string_id(name)))
                     }
-                    _ => {
+                    None => {
                         self.property_key_into(&p.key, args.get(1))?;
                         None
                     }
                 };
-                let (fn_reg, other) = if p.kind == PropertyKind::Get {
+                let (fn_reg, other) = if p.kind == ObjectMethodKind::Get {
                     (args.get(2), args.get(3))
                 } else {
                     (args.get(3), args.get(2))
                 };
-                self.object_value(p, obj, fn_name)?;
+                self.method_value(p, obj, fn_name)?;
                 self.b.star(fn_reg).lda_undefined().star(other);
                 self.runtime(RuntimeId::DefineAccessorInLiteral, args);
             }
@@ -871,9 +1148,9 @@ impl<'a, 's> FnGen<'a, 's> {
     }
 
     pub(crate) fn property_key_into(&mut self, key: &'a PropertyKey<'a>, r: Register) -> Gen {
-        match literal::property_name(key) {
-            Some(PropertyName::Static(name)) => {
-                let k = self.b.string_constant(name);
+        match literal::property_name(key, &mut self.b) {
+            Some(name) => {
+                let k = self.b.id_constant(name);
                 self.b.lda_constant(k).star(r);
             }
             None => {
@@ -1703,6 +1980,7 @@ impl<'a, 's> FnGen<'a, 's> {
                 self.b.throw_super_already_called_if_not_hole();
                 self.b.ldar(result);
                 self.store_binding_raw(binding, hops);
+                self.b.set_known(binding.0);
                 self.fields_after_super(callee_ref, result)?;
             }
             Resolution::Dynamic { .. } => self.eval_bind_this(this_ref, callee_ref, result),
@@ -1803,8 +2081,9 @@ impl<'a, 's> FnGen<'a, 's> {
         };
     }
 
-    /// `acc = lhs OP acc` for a compare operator. Returns false if `op` is not one.
-    fn emit_compare(&mut self, op: BinaryOperator, lhs: Register) -> bool {
+    /// `acc = lhs OP acc` for a compare operator, or the opposite for `!=` and `!==` (the
+    /// caller turns it around).
+    fn emit_compare(&mut self, op: BinaryOperator, lhs: Register) -> Gen {
         match op {
             BinaryOperator::Equality | BinaryOperator::Inequality => {
                 let s = self.slot(FeedbackSlotKind::CompareOp);
@@ -1838,78 +2117,157 @@ impl<'a, 's> FnGen<'a, 's> {
                 let s = self.slot(FeedbackSlotKind::InstanceOf);
                 self.b.test_instance_of(lhs, s);
             }
-            _ => return false,
+            _ => return Err(super::internal(format!("binary operator {op:?}"))),
         }
-        if matches!(
-            op,
-            BinaryOperator::Inequality | BinaryOperator::StrictInequality
-        ) {
-            self.b.logical_not();
-        }
-        true
+        Ok(())
     }
 
-    /// `typeof x === "literal"` and `x === null` forms.
-    fn special_compare(&mut self, b: &'a BinaryExpression<'a>) -> Gen<bool> {
-        let negate = match b.operator {
-            BinaryOperator::StrictEquality => false,
-            BinaryOperator::StrictInequality => true,
-            BinaryOperator::Equality | BinaryOperator::Inequality => {
-                // `typeof x == "s"` is the same as `===`.
-                if !matches!(b.left.without_parentheses(), Expression::UnaryExpression(u) if u.operator == UnaryOperator::Typeof)
+    /// `e` is `null`, `undefined` (X3) or `void` of a literal.
+    fn nil(&self, e: &Expression<'_>) -> Option<Nil> {
+        match e.without_parentheses() {
+            Expression::NullLiteral(_) => Some(Nil::Null),
+            Expression::UnaryExpression(u)
+                if u.operator == UnaryOperator::Void && plain_literal(e) =>
+            {
+                Some(Nil::Undefined)
+            }
+            Expression::Identifier(id) if id.name == "undefined" => {
+                let r = self.sa.reference(id.reference_id.get()?)?;
+                matches!(r.resolution, Resolution::Global).then_some(Nil::Undefined)
+            }
+            _ => None,
+        }
+    }
+
+    /// The literal before `other` may go behind it (X4): `other` is not the start of a
+    /// statement, or it starts with an `Ldar`, which cannot throw.
+    fn literal_moves(&self, other: &Expression<'_>) -> bool {
+        if !self.b.at_statement_start() {
+            return true;
+        }
+        let mut first = other.without_parentheses();
+        loop {
+            let object = match first {
+                // `this.a`, but not `a.b`: a local is an operand of the load of `b`.
+                Expression::StaticMemberExpression(m)
+                    if self.local_register(&m.object).is_none() =>
                 {
-                    return Ok(false);
+                    &m.object
                 }
-                b.operator == BinaryOperator::Inequality
-            }
-            _ => return Ok(false),
-        };
-        if let (Expression::UnaryExpression(u), Expression::StringLiteral(s)) =
-            (b.left.without_parentheses(), b.right.without_parentheses())
-            && u.operator == UnaryOperator::Typeof
-        {
-            let lit = match s.value.as_str() {
-                Some("number") => TypeOfLiteral::Number,
-                Some("string") => TypeOfLiteral::String,
-                Some("symbol") => TypeOfLiteral::Symbol,
-                Some("boolean") => TypeOfLiteral::Boolean,
-                Some("bigint") => TypeOfLiteral::BigInt,
-                Some("undefined") => TypeOfLiteral::Undefined,
-                Some("function") => TypeOfLiteral::Function,
-                Some("object") => TypeOfLiteral::Object,
-                _ => TypeOfLiteral::Other,
+                Expression::ComputedMemberExpression(m)
+                    if self.local_register(&m.object).is_none() =>
+                {
+                    &m.object
+                }
+                // `a.b()` loads the receiver `a` first.
+                Expression::CallExpression(c) => match c.callee.without_parentheses() {
+                    Expression::StaticMemberExpression(m) => &m.object,
+                    Expression::ComputedMemberExpression(m) => &m.object,
+                    callee => callee,
+                },
+                Expression::UnaryExpression(u) if u.operator != UnaryOperator::Delete => {
+                    &u.argument
+                }
+                Expression::ThisExpression(t) => {
+                    let this = self.sa.implicit(t.span.start, ImplicitRef::This);
+                    return this.is_some_and(|r| {
+                        matches!(
+                            r.resolution,
+                            Resolution::Binding { binding, .. }
+                                if self.binding(binding).location
+                                    == BindingLocation::Frame(FrameSlot::Receiver)
+                        )
+                    });
+                }
+                e => return self.local_register(e).is_some(),
             };
-            self.typeof_operand(&u.argument)?;
-            self.b.test_type_of(lit);
-            if negate {
-                self.b.logical_not();
-            }
-            return Ok(true);
+            first = object.without_parentheses();
         }
-        if matches!(
-            b.operator,
-            BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
-        ) && matches!(b.right.without_parentheses(), Expression::NullLiteral(_))
+    }
+
+    /// The operands of a compare as (operator, left, right), with a literal on the right (X4).
+    fn compare_operands(
+        &self,
+        b: &'a BinaryExpression<'a>,
+    ) -> (BinaryOperator, &'a Expression<'a>, &'a Expression<'a>) {
+        let literal = |e: &Expression<'_>| plain_literal(e) || self.nil(e).is_some();
+        if (b.operator.is_equality() || b.operator.is_compare())
+            && literal(&b.left)
+            && !literal(&b.right)
+            && self.literal_moves(&b.right)
         {
-            self.expr(&b.left)?;
-            self.b.test_null();
-            if negate {
-                self.b.logical_not();
-            }
-            return Ok(true);
+            (turned(b.operator), &b.right, &b.left)
+        } else {
+            (b.operator, &b.left, &b.right)
         }
-        Ok(false)
+    }
+
+    /// A compare operator: `acc =` its answer. True: the opposite of its answer (`!=`, `!==`).
+    fn compare(&mut self, b: &'a BinaryExpression<'a>) -> Gen<bool> {
+        let (op, left, right) = self.compare_operands(b);
+        self.compare_values(op, left, right, b.span.start)?;
+        Ok(matches!(
+            op,
+            BinaryOperator::Inequality | BinaryOperator::StrictInequality
+        ))
+    }
+
+    /// [`Self::compare`] of the operands `left` and `right`: `!=` and `!==` give the answer of
+    /// `==` and `===`.
+    fn compare_values(
+        &mut self,
+        op: BinaryOperator,
+        left: &'a Expression<'a>,
+        right: &'a Expression<'a>,
+        at: u32,
+    ) -> Gen {
+        if op.is_equality() {
+            // `typeof x == "s"` is the same as `===`.
+            if let Some((operand, literal)) = typeof_test(left, right) {
+                self.typeof_side(left, right, operand)?;
+                self.b.test_type_of(literal);
+                return Ok(());
+            }
+            let strict = matches!(
+                op,
+                BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+            );
+            if strict && let Some(nil) = self.nil(right) {
+                self.expr(left)?;
+                match nil {
+                    Nil::Null => self.b.test_null(),
+                    Nil::Undefined => self.b.test_undefined(),
+                };
+                return Ok(());
+            }
+        }
+        let m = self.mark();
+        let lhs = self.operand_reg(left, right)?;
+        self.expr(right)?;
+        self.expr_pos(at);
+        self.emit_compare(op, lhs)?;
+        self.release(m);
+        Ok(())
     }
 
     fn binary(&mut self, b: &'a BinaryExpression<'a>) -> Gen {
-        if self.special_compare(b)? {
+        let Some(op) = arith_of(b.operator) else {
+            if self.compare(b)? {
+                self.b.logical_not();
+            }
             return Ok(());
-        }
+        };
         let at = b.span.start;
-        if let Some(op) = arith_of(b.operator)
-            && let Some(imm) = smi_literal(&b.right)
-        {
-            self.expr(&b.left)?;
+        let smi = match (smi_operand(op, &b.right), smi_operand(op, &b.left)) {
+            (Some(imm), _) => Some((&b.left, imm)),
+            // X4.
+            (None, Some(imm)) if op.commutes() && self.literal_moves(&b.right) => {
+                Some((&b.right, imm))
+            }
+            _ => None,
+        };
+        if let Some((value, imm)) = smi {
+            self.expr(value)?;
             self.expr_pos(at);
             self.emit_arith_smi(op, imm);
             return Ok(());
@@ -1918,11 +2276,7 @@ impl<'a, 's> FnGen<'a, 's> {
         let lhs = self.operand_reg(&b.left, &b.right)?;
         self.expr(&b.right)?;
         self.expr_pos(at);
-        if let Some(op) = arith_of(b.operator) {
-            self.emit_arith(op, lhs);
-        } else if !self.emit_compare(b.operator, lhs) {
-            return Err(super::internal(format!("binary operator {:?}", b.operator)));
-        }
+        self.emit_arith(op, lhs);
         self.release(m);
         Ok(())
     }
@@ -1931,76 +2285,114 @@ impl<'a, 's> FnGen<'a, 's> {
         let end = self.b.new_label();
         self.expr(&l.left)?;
         match l.operator {
-            LogicalOperator::And => {
-                self.b.jump_if_to_boolean_false(end);
-            }
-            LogicalOperator::Or => {
-                self.b.jump_if_to_boolean_true(end);
-            }
-            LogicalOperator::Coalesce => {
-                let rhs = self.b.new_label();
-                self.b.jump_if_undefined_or_null(rhs);
-                self.b.jump(end);
-                self.b.bind(rhs);
-            }
+            LogicalOperator::And => self.jump_on_truth(&l.left, end, false),
+            LogicalOperator::Or => self.jump_on_truth(&l.left, end, true),
+            LogicalOperator::Coalesce => self.jump_if_not_nullish(end),
         }
         self.expr(&l.right)?;
         self.b.bind(end);
         Ok(())
     }
 
-    fn conditional(&mut self, c: &'a ConditionalExpression<'a>) -> Gen {
+    /// Jump to `target` if ToBoolean of the accumulator, the value of `e`, is `when` (X8).
+    fn jump_on_truth(&mut self, e: &Expression<'_>, target: Label, when: bool) {
+        match (always_boolean(e), when) {
+            (true, true) => self.b.jump_if_true(target),
+            (true, false) => self.b.jump_if_false(target),
+            (false, true) => self.b.jump_if_to_boolean_true(target),
+            (false, false) => self.b.jump_if_to_boolean_false(target),
+        };
+    }
+
+    /// `value`: the accumulator gets the value of the expression.
+    fn conditional(&mut self, c: &'a ConditionalExpression<'a>, value: bool) -> Gen {
         let (else_label, end) = (self.b.new_label(), self.b.new_label());
         self.branch_if_false(&c.test, else_label)?;
-        self.expr(&c.consequent)?;
+        self.keep_start_behind(&c.test);
+        self.value_or_effect(&c.consequent, value)?;
         self.b.jump(end);
         self.b.bind(else_label);
-        self.expr(&c.alternate)?;
+        self.value_or_effect(&c.alternate, value)?;
         self.b.bind(end);
         Ok(())
     }
 
+    fn value_or_effect(&mut self, e: &'a Expression<'a>, value: bool) -> Gen {
+        if value {
+            self.expr(e)
+        } else {
+            self.expr_unused(e)
+        }
+    }
+
+    /// Jump to `target` if the accumulator is not null and not undefined.
+    fn jump_if_not_nullish(&mut self, target: Label) {
+        let nullish = self.b.new_label();
+        self.b.jump_if_undefined_or_null(nullish);
+        self.b.jump(target);
+        self.b.bind(nullish);
+    }
+
     /// Jump to `target` if `e` is falsy (V8 VisitForTest, simplified).
     pub(crate) fn branch_if_false(&mut self, e: &'a Expression<'a>, target: Label) -> Gen {
+        self.test(e, target, false, Leaf::Test)
+    }
+
+    /// Between the two sides of `!0 && x`, before the `x` of `!0 ? x : y`, before the update of
+    /// `for (; !0; x) {}` and after `if (!0) {}`: a test of a literal may write no instruction. The
+    /// first instruction of a statement has the position of the statement, so a load takes that place,
+    /// and an error in `x` names `x`. Not for a test with a new statement behind it (`while (!0) x;`).
+    pub(crate) fn keep_statement_start(&mut self) {
+        if self.b.at_statement_start() {
+            self.b.lda_true();
+        }
+    }
+
+    /// [`Self::keep_statement_start`] for `test ? x : y` and `if (test) {}`. Not if `test` is `true` or
+    /// `!false` ([`boolean_literal`]): there an error in `x` names the statement, as in V8.
+    pub(crate) fn keep_start_behind(&mut self, test: &Expression<'_>) {
+        if !boolean_literal(test) {
+            self.keep_statement_start();
+        }
+    }
+
+    /// Jump to `target` if ToBoolean of `e` is `when`.
+    fn test(&mut self, e: &'a Expression<'a>, target: Label, when: bool, leaf: Leaf) -> Gen {
         self.enter(e.span())?;
-        let result = self.branch(e, target, false);
+        let result = self.branch(e, target, when, leaf);
         self.leave();
         result
     }
 
-    pub(crate) fn branch_if_true(&mut self, e: &'a Expression<'a>, target: Label) -> Gen {
-        self.enter(e.span())?;
-        let result = self.branch(e, target, true);
-        self.leave();
-        result
-    }
-
-    fn branch(&mut self, e: &'a Expression<'a>, target: Label, when: bool) -> Gen {
+    fn branch(&mut self, e: &'a Expression<'a>, target: Label, when: bool, leaf: Leaf) -> Gen {
         match e {
-            Expression::ParenthesizedExpression(p) => self.branch(&p.expression, target, when),
+            Expression::ParenthesizedExpression(p) => {
+                self.branch(&p.expression, target, when, leaf)
+            }
             Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
-                if when {
-                    self.branch_if_false(&u.argument, target)
-                } else {
-                    self.branch_if_true(&u.argument, target)
-                }
+                self.test(&u.argument, target, !when, leaf)
             }
             Expression::LogicalExpression(l) if l.operator != LogicalOperator::Coalesce => {
                 let and = l.operator == LogicalOperator::And;
                 if and != when {
                     // (a && b) false -> a false or b false; (a || b) true -> a true or b true.
-                    self.branch_dir(&l.left, target, when)?;
-                    self.branch_dir(&l.right, target, when)
+                    self.test(&l.left, target, when, leaf)?;
+                    self.keep_statement_start();
+                    self.test(&l.right, target, when, leaf)
                 } else {
                     let skip = self.b.new_label();
-                    self.branch_dir(&l.left, skip, !when)?;
-                    self.branch_dir(&l.right, target, when)?;
+                    self.test(&l.left, skip, !when, leaf)?;
+                    self.keep_statement_start();
+                    self.test(&l.right, target, when, leaf)?;
                     self.b.bind(skip);
                     Ok(())
                 }
             }
-            Expression::BooleanLiteral(b) => {
-                if b.value == when {
+            Expression::BooleanLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::NullLiteral(_) => {
+                if literal_truth(e) == Some(when) {
                     self.b.jump(target);
                 }
                 Ok(())
@@ -2010,32 +2402,96 @@ impl<'a, 's> FnGen<'a, 's> {
                     || b.operator.is_compare()
                     || matches!(b.operator, BinaryOperator::In | BinaryOperator::Instanceof) =>
             {
-                self.binary(b)?;
-                if when {
-                    self.b.jump_if_true(target);
-                } else {
-                    self.b.jump_if_false(target);
-                }
-                Ok(())
+                self.branch_compare(b, target, when)
+            }
+            Expression::SequenceExpression(s) => {
+                let (last, rest) = s.expressions.split_last().expect("non-empty sequence");
+                rest.iter().try_for_each(|x| self.expr_effect(x))?;
+                self.test(last, target, when, Leaf::Value)
             }
             _ => {
-                self.expr(e)?;
-                if when {
-                    self.b.jump_if_to_boolean_true(target);
-                } else {
-                    self.b.jump_if_to_boolean_false(target);
+                match leaf {
+                    Leaf::Test => self.expr(e)?,
+                    Leaf::Value => self.expr_inner(e, None)?,
                 }
+                self.jump_on_truth(e, target, when);
                 Ok(())
             }
         }
     }
 
-    fn branch_dir(&mut self, e: &'a Expression<'a>, target: Label, when: bool) -> Gen {
-        if when {
-            self.branch_if_true(e, target)
-        } else {
-            self.branch_if_false(e, target)
+    /// Jump to `target` if the answer of the compare `b` is `when` (X1, X2).
+    fn branch_compare(&mut self, b: &'a BinaryExpression<'a>, target: Label, when: bool) -> Gen {
+        let (op, left, right) = self.compare_operands(b);
+        // Jump if the operands are equal, or if they are not.
+        let equal = match op {
+            BinaryOperator::Equality | BinaryOperator::StrictEquality => when,
+            BinaryOperator::Inequality | BinaryOperator::StrictInequality => !when,
+            _ => {
+                self.compare_values(op, left, right, b.span.start)?;
+                if when {
+                    self.b.jump_if_true(target);
+                } else {
+                    self.b.jump_if_false(target);
+                }
+                return Ok(());
+            }
+        };
+        let strict = matches!(
+            op,
+            BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+        );
+        let nil = match typeof_test(left, right) {
+            Some((operand, TypeOfLiteral::Undefined)) => {
+                self.typeof_side(left, right, operand)?;
+                Some((Nil::Undefined, true))
+            }
+            Some(_) => None,
+            None => match self.nil(right) {
+                Some(nil) => {
+                    self.expr(left)?;
+                    Some((nil, strict))
+                }
+                None => None,
+            },
+        };
+        match (nil, equal) {
+            (Some((Nil::Null, true)), true) => self.b.jump_if_null(target),
+            (Some((Nil::Null, true)), false) => self.b.jump_if_not_null(target),
+            (Some((Nil::Undefined, true)), true) => self.b.jump_if_undefined(target),
+            (Some((Nil::Undefined, true)), false) => self.b.jump_if_not_undefined(target),
+            (Some((_, false)), true) => self.b.jump_if_undefined_or_null(target),
+            (Some((_, false)), false) => {
+                self.jump_if_not_nullish(target);
+                return Ok(());
+            }
+            (None, equal) => {
+                self.compare_values(op, left, right, b.span.start)?;
+                if equal {
+                    self.b.jump_if_true(target)
+                } else {
+                    self.b.jump_if_false(target)
+                }
+            }
+        };
+        Ok(())
+    }
+
+    /// `acc = operand` for a compare of `left`, the `typeof operand`, with the literal `right`. An
+    /// error has the place of the compare, or of `left` if the literal stands before it (X4).
+    fn typeof_side(
+        &mut self,
+        left: &'a Expression<'a>,
+        right: &'a Expression<'a>,
+        operand: &'a Expression<'a>,
+    ) -> Gen {
+        if left.span().start < right.span().start {
+            return self.typeof_operand(operand);
         }
+        self.enter(left.span())?;
+        let result = self.typeof_operand(operand);
+        self.leave();
+        result
     }
 
     /// The operand of `typeof`: an unresolvable name gives undefined, not a ReferenceError.
@@ -2058,13 +2514,12 @@ impl<'a, 's> FnGen<'a, 's> {
                 self.b.type_of(s);
             }
             UnaryOperator::Void => {
-                self.expr_effect(&u.argument)?;
+                if !plain_literal(&u.argument) {
+                    self.expr_effect(&u.argument)?;
+                }
                 self.b.lda_undefined();
             }
-            UnaryOperator::LogicalNot => {
-                self.expr(&u.argument)?;
-                self.b.to_boolean_logical_not();
-            }
+            UnaryOperator::LogicalNot => self.truth_value(&u.argument, true)?,
             UnaryOperator::UnaryNegation => {
                 if let Expression::NumericLiteral(n) = &u.argument {
                     self.number(-n.value);
@@ -2088,6 +2543,46 @@ impl<'a, 's> FnGen<'a, 's> {
                 self.b.bitwise_not(s);
             }
             UnaryOperator::Delete => self.delete(u)?,
+        }
+        Ok(())
+    }
+
+    /// `acc = ToBoolean(e)`, or with `not` the opposite of it (X7): the operand of `!`. The value of a
+    /// literal is known here, `!` turns `not` around, and a compare gives a boolean already.
+    fn truth_value(&mut self, e: &'a Expression<'a>, not: bool) -> Gen {
+        if let Some(truth) = literal_truth(e) {
+            if truth != not {
+                self.b.lda_true();
+            } else {
+                self.b.lda_false();
+            }
+            return Ok(());
+        }
+        match e.without_parentheses() {
+            Expression::BinaryExpression(b) if b.operator.is_equality() => {
+                // `!(a != b)` is the answer of `a == b`.
+                self.enter(e.span())?;
+                let opposite = self.compare(b);
+                self.leave();
+                if opposite? != not {
+                    self.b.logical_not();
+                }
+            }
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => {
+                self.enter(e.span())?;
+                let result = self.truth_value(&u.argument, !not);
+                self.leave();
+                result?;
+            }
+            _ => {
+                self.expr(e)?;
+                match (always_boolean(e), not) {
+                    (true, true) => _ = self.b.logical_not(),
+                    (true, false) => {}
+                    (false, true) => _ = self.b.to_boolean_logical_not(),
+                    (false, false) => _ = self.b.to_boolean(),
+                }
+            }
         }
         Ok(())
     }
@@ -2348,8 +2843,9 @@ impl<'a, 's> FnGen<'a, 's> {
         let m = self.mark();
         let at = a.left.span().start;
         let name = match &a.left {
-            AssignmentTarget::AssignmentTargetIdentifier(id) => {
-                Some(UnitString::new(id.name.as_str()))
+            // (`(f) = function () {}` gives no name: IsIdentifierRef of `(f)` is false)
+            AssignmentTarget::AssignmentTargetIdentifier(id) if id.span.start == a.span.start => {
+                Some(Name::Text(id.name.as_str()))
             }
             _ => None,
         };
@@ -2411,7 +2907,7 @@ impl<'a, 's> FnGen<'a, 's> {
                 };
                 let arith = arith_of(bin).expect("compound assignment is arithmetic");
                 self.get_prepared(&target, at, key);
-                if let Some(imm) = smi_literal(&a.right) {
+                if let Some(imm) = smi_operand(arith, &a.right) {
                     self.expr_pos(a.span.start);
                     self.emit_arith_smi(arith, imm);
                 } else {
@@ -2452,6 +2948,30 @@ impl<'a, 's> FnGen<'a, 's> {
         self.release(m);
         Ok(())
     }
+}
+
+/// `typeof x` and a string literal: `x`, and the type that the literal names.
+fn typeof_test<'a>(
+    left: &'a Expression<'a>,
+    right: &Expression<'_>,
+) -> Option<(&'a Expression<'a>, TypeOfLiteral)> {
+    let (Expression::UnaryExpression(u), Expression::StringLiteral(s)) =
+        (left.without_parentheses(), right.without_parentheses())
+    else {
+        return None;
+    };
+    let literal = match s.value.as_str() {
+        Some("number") => TypeOfLiteral::Number,
+        Some("string") => TypeOfLiteral::String,
+        Some("symbol") => TypeOfLiteral::Symbol,
+        Some("boolean") => TypeOfLiteral::Boolean,
+        Some("bigint") => TypeOfLiteral::BigInt,
+        Some("undefined") => TypeOfLiteral::Undefined,
+        Some("function") => TypeOfLiteral::Function,
+        Some("object") => TypeOfLiteral::Object,
+        _ => TypeOfLiteral::Other,
+    };
+    (u.operator == UnaryOperator::Typeof).then_some((&u.argument, literal))
 }
 
 /// The source offset reported for a call: the property name of a method call, else the call.

@@ -35,10 +35,6 @@ pub const MAX_CODE_POINT: u32 = 0x10ffff;
 pub(crate) const MAX_UTF16_CODE_UNIT: u32 = 0xffff;
 /// The largest Latin-1 code unit (V8 `String::kMaxOneByteCharCode`).
 pub(crate) const MAX_ONE_BYTE_CHAR_CODE: u32 = 0xff;
-/// V8 `kLeadSurrogateStart`.
-pub(crate) const LEAD_SURROGATE_START: u32 = 0xd800;
-/// V8 `kTrailSurrogateEnd`.
-pub(crate) const TRAIL_SURROGATE_END: u32 = 0xdfff;
 
 /// The code points `from..=to` (V8 `CharacterRange`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -102,6 +98,32 @@ impl CharacterRange {
 #[must_use]
 pub fn is_canonical(ranges: &[CharacterRange]) -> bool {
     ranges.windows(2).all(|w| w[0].to + 1 < w[1].from)
+}
+
+/// The canonical list of the characters in `ranges`: the list itself (no copy) when it is
+/// canonical, as almost every list of a parsed pattern is.
+#[inline]
+#[must_use]
+pub(crate) fn canonical(ranges: &[CharacterRange]) -> std::borrow::Cow<'_, [CharacterRange]> {
+    if is_canonical(ranges) {
+        return ranges.into();
+    }
+    let mut ranges = ranges.to_vec();
+    canonicalize(&mut ranges);
+    ranges.into()
+}
+
+/// The part of a canonical list that a Latin-1 subject can hold ([`clamp_to_one_byte`]), with no
+/// copy when no range goes past U+00FF.
+pub(crate) fn clamped_to_one_byte(
+    ranges: std::borrow::Cow<'_, [CharacterRange]>,
+) -> std::borrow::Cow<'_, [CharacterRange]> {
+    if ranges.last().is_none_or(|r| r.to() <= 0xff) {
+        return ranges;
+    }
+    let mut ranges = ranges.into_owned();
+    clamp_to_one_byte(&mut ranges);
+    ranges.into()
 }
 
 /// Sorts `ranges` and merges the ranges that overlap or touch (V8 `Canonicalize`; V8 inserts
@@ -276,6 +298,15 @@ const SPACE_RANGES: &[(u32, u32)] = &[
 ];
 /// `\w` (V8 `kWordRanges`).
 const WORD_RANGES: &[(u32, u32)] = &[(0x30, 0x3a), (0x41, 0x5b), (0x5f, 0x60), (0x61, 0x7b)];
+/// `\w` closed under Unicode `Simple_Case_Folding` (adds U+017F `ſ` and U+212A `K`).
+const WORD_UNICODE_ICASE_RANGES: &[(u32, u32)] = &[
+    (0x30, 0x3a),
+    (0x41, 0x5b),
+    (0x5f, 0x60),
+    (0x61, 0x7b),
+    (0x017f, 0x0180),
+    (0x212a, 0x212b),
+];
 /// `\d` (V8 `kDigitRanges`).
 const DIGIT_RANGES: &[(u32, u32)] = &[(0x30, 0x3a)];
 /// The line terminators of `^`, `$` with `m` and of `.` (V8 `kLineTerminatorRanges`).
@@ -307,15 +338,18 @@ pub fn add_class_escape(
     ranges: &mut Vec<CharacterRange>,
     add_unicode_case_equivalents: bool,
 ) {
-    if add_unicode_case_equivalents && matches!(set, StandardSet::Word | StandardSet::NotWord) {
-        let mut word = Vec::new();
-        add_class(WORD_RANGES, &mut word);
-        add_unicode_case_equivalents_to(&mut word);
-        if set == StandardSet::NotWord {
-            word = negate(&word);
+    if add_unicode_case_equivalents {
+        match set {
+            StandardSet::Word => {
+                add_class(WORD_UNICODE_ICASE_RANGES, ranges);
+                return;
+            }
+            StandardSet::NotWord => {
+                add_class_negated(WORD_UNICODE_ICASE_RANGES, ranges);
+                return;
+            }
+            _ => {}
         }
-        ranges.extend(word);
-        return;
     }
     match set {
         StandardSet::Whitespace => add_class(SPACE_RANGES, ranges),
@@ -336,12 +370,104 @@ pub(crate) fn range_contains_latin1_equivalents(range: CharacterRange) -> bool {
     range.contains(0x039c) || range.contains(0x03bc) || range.contains(0x0178)
 }
 
+/// The six Latin-1 letter intervals whose case pairs lie within `0x00..=0xFF` at a fixed
+/// `±0x20` offset (`A-Z <-> a-z`, `À-Ö <-> à-ö`, `Ø-Þ <-> ø-þ`), sorted by start.
+const LATIN1_CASE_PAIRS: [(u32, u32, i32); 6] = [
+    (0x41, 0x5a, 0x20),
+    (0x61, 0x7a, -0x20),
+    (0xc0, 0xd6, 0x20),
+    (0xd8, 0xde, 0x20),
+    (0xe0, 0xf6, -0x20),
+    (0xf8, 0xfe, -0x20),
+];
+
+/// True if the entire inclusive interval `from..=to` is contained in the canonical `ranges`.
+fn contains_range(ranges: &[CharacterRange], from: u32, to: u32) -> bool {
+    let i = ranges.partition_point(|r| r.to < from);
+    ranges.get(i).is_some_and(|r| r.from <= from && to <= r.to)
+}
+
+/// Appends the Latin-1 (`0..=0xFF`) case equivalents of a canonical `ranges` list directly
+/// without scanning `CASE_ORBIT`. With `unicode = false` (`i` without `u`/`v`), only U+0178
+/// (`-> U+00FF`) and U+039C/U+03BC (`-> U+00B5`) fold from above Latin-1 into Latin-1; with
+/// `unicode = true` (`u`/`v` with `i`), U+017F (`-> 'S'/'s'`), U+212A (`-> 'K'/'k'`), U+212B
+/// (`-> U+00C5/U+00E5`) and U+1E9E (`-> U+00DF`) also fold into Latin-1.
+fn add_latin1_case_equivalents(ranges: &mut Vec<CharacterRange>, unicode: bool) {
+    debug_assert!(is_canonical(ranges));
+    let orig_len = ranges.len();
+    for i in 0..orig_len {
+        let r = ranges[i];
+        if r.from > MAX_ONE_BYTE_CHAR_CODE {
+            break;
+        }
+        let lo = r.from;
+        let hi = r.to.min(MAX_ONE_BYTE_CHAR_CODE);
+        for &(p_from, p_to, delta) in &LATIN1_CASE_PAIRS {
+            if hi < p_from {
+                break;
+            }
+            if lo > p_to {
+                continue;
+            }
+            let a = lo.max(p_from);
+            let b = hi.min(p_to);
+            let mf = (a as i32 + delta) as u32;
+            let mt = (b as i32 + delta) as u32;
+            if !contains_range(&ranges[..orig_len], mf, mt) {
+                ranges.push(CharacterRange::range(mf, mt));
+            }
+        }
+    }
+    let push_if_missing = |ranges: &mut Vec<CharacterRange>, c: u32| {
+        if !contains(&ranges[..orig_len], c) {
+            ranges.push(CharacterRange::singleton(c));
+        }
+    };
+    // Both NonUnicode and Unicode modes: U+0178 <-> U+00FF, U+039C / U+03BC <-> U+00B5.
+    if contains(&ranges[..orig_len], 0x0178) {
+        push_if_missing(ranges, 0x00ff);
+    }
+    if contains(&ranges[..orig_len], 0x039c) || contains(&ranges[..orig_len], 0x03bc) {
+        push_if_missing(ranges, 0x00b5);
+    }
+    if unicode {
+        // Unicode Simple_Case_Folding only (each of these is in NonUnicode IGNORE_SET):
+        // U+017F (ſ) <-> 'S'/'s', U+212A (K) <-> 'K'/'k', U+212B (Å) <-> Å/å, U+1E9E (ẞ) <-> ß.
+        if contains(&ranges[..orig_len], 0x017f) {
+            push_if_missing(ranges, u32::from(b'S'));
+            push_if_missing(ranges, u32::from(b's'));
+        }
+        if contains(&ranges[..orig_len], 0x212a) {
+            push_if_missing(ranges, u32::from(b'K'));
+            push_if_missing(ranges, u32::from(b'k'));
+        }
+        if contains(&ranges[..orig_len], 0x212b) {
+            push_if_missing(ranges, 0x00c5);
+            push_if_missing(ranges, 0x00e5);
+        }
+        if contains(&ranges[..orig_len], 0x1e9e) {
+            push_if_missing(ranges, 0x00df);
+        }
+    }
+}
+
 /// Adds the case equivalents of `i` without `u` (V8 `AddCaseEquivalents`, the ICU form): the
 /// list is canonicalized first; the added ranges come after it, so the list is not canonical
 /// at the end (V8 canonicalizes later). With `is_one_byte`, a range with no Latin-1
-/// equivalent is clamped to U+00FF first.
+/// equivalent is clamped to U+00FF first (preserving V8's closure, which still adds
+/// above-Latin-1 equivalents of Latin-1 characters such as U+0178 for U+00FF).
 pub fn add_case_equivalents(ranges: &mut Vec<CharacterRange>, is_one_byte: bool) {
     canonicalize(ranges);
+    if !is_one_byte {
+        if ranges
+            .first()
+            .is_some_and(|r| r.is_everything(MAX_UTF16_CODE_UNIT))
+        {
+            return;
+        }
+        special_case::append_non_unicode_equivalents(ranges);
+        return;
+    }
     let mut others = Vec::new();
     for &range in ranges.iter() {
         let from = range.from;
@@ -349,11 +475,7 @@ pub fn add_case_equivalents(ranges: &mut Vec<CharacterRange>, is_one_byte: bool)
             continue;
         }
         let mut to = range.to.min(MAX_UTF16_CODE_UNIT);
-        // Nothing to be done for surrogates.
-        if from >= LEAD_SURROGATE_START && to <= TRAIL_SURROGATE_END {
-            continue;
-        }
-        if is_one_byte && !range_contains_latin1_equivalents(range) {
+        if !range_contains_latin1_equivalents(range) {
             if from > MAX_ONE_BYTE_CHAR_CODE {
                 continue;
             }
@@ -362,9 +484,31 @@ pub fn add_case_equivalents(ranges: &mut Vec<CharacterRange>, is_one_byte: bool)
         others.push(CharacterRange::range(from, to));
     }
     canonicalize(&mut others);
-    let already_added = others.clone();
-    special_case::close_over(&mut others, Mode::NonUnicode);
-    ranges.extend(subtract(&others, &already_added));
+    let mut added = special_case::collect_non_unicode_equivalents(&others);
+    if !added.is_empty() {
+        canonicalize(&mut added);
+        ranges.extend(added);
+    }
+}
+
+/// Adds the Latin-1 (`0..=0xFF`) case equivalents of `i` without `u` for a one-byte subject
+/// program (internal compiler path where every downstream matcher clamps to `0..=0xFF`).
+/// Canonicalizes `ranges` first and appends missing Latin-1 equivalents in O(1) per Latin-1
+/// range (including U+00FF from U+0178 and U+00B5 from U+039C/U+03BC).
+pub(crate) fn add_case_equivalents_one_byte(ranges: &mut Vec<CharacterRange>) {
+    canonicalize(ranges);
+    add_latin1_case_equivalents(ranges, false);
+}
+
+/// Adds the Latin-1 (`0..=0xFF`) `Simple_Case_Folding` equivalents of `u` or `v` with `i`
+/// for a one-byte subject program; `ranges` must be canonical and is canonical after.
+pub(crate) fn add_unicode_case_equivalents_one_byte(ranges: &mut Vec<CharacterRange>) {
+    debug_assert!(is_canonical(ranges));
+    let orig_len = ranges.len();
+    add_latin1_case_equivalents(ranges, true);
+    if ranges.len() > orig_len {
+        canonicalize(ranges);
+    }
 }
 
 /// Adds the case equivalents of `u` or `v` with `i` (V8 `AddUnicodeCaseEquivalents`): the

@@ -28,7 +28,7 @@
 //! | O10 | After a terminator the state is "flushed" with no code: only a label (O6) reaches the next instruction | the state at that label is the flushed state of its jumps |
 //! | O11 | A new register whose set holds no value is materialized (its value is dead). A read of a register whose set has no materialized member is an internal error | a BytecodeGen bug (a read after release) must not compile |
 //! | O12 | The instruction that takes a carried statement position `o` (O9) gets a statement entry. Its source offset is its own expression position if one is pending (only an instruction of BytecodeGen and an emitted transfer take it), else the throw default if it can throw, else `o` | V8 `BytecodeArrayBuilder::AttachOrEmitDeferredSourceInfo`; the source offset that an instruction gives for a throw does not change (H24 R5) |
-//! | O13 | At an emitted `Star` from the accumulator, the builder fuses the last instruction (a producer of the family: `GetNamedProperty`, `LdaCurrentContextSlot`, `LdaContextSlot`) and the `Star` into one fused opcode if B1-B4 hold (`FunctionBuilder::fuse_star`). This is the one form in every build, table and preset | one dispatch per pair (STAR-DST, DL M11-P3-PICK; merged as the set of 3 opcodes, M11-P3, DL M11-P3-L16-VERDICT) |
+//! | O13 | At an emitted `Star` from the accumulator, the builder fuses the last instruction (a producer of the family: `GetNamedProperty`, `LdaCurrentContextSlot`, `LdaContextSlot` and the immutable forms of these two, which run the same code) and the `Star` into one fused opcode if B1-B4 hold (`FunctionBuilder::fuse_star`). This is the one form in every build, table and preset | one dispatch per pair (STAR-DST, DL M11-P3-PICK; merged as the set of 3 opcodes, M11-P3, DL M11-P3-L16-VERDICT) |
 //!
 //! With the optimizer off ([`Mode::Plain`]), the replay emits every event as recorded, so the
 //! output is the same as the output of a plain [`FunctionBuilder`]. The plain mode is the
@@ -42,50 +42,198 @@
 //! reference of T1. `Mode::Arm1` owes only an `Ldar` that takes a pending statement position.
 //! `Mode::Mutant` breaks one rule on purpose.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::Cell;
 
 use ep9_bytecode::{
-    BigIntConst, ConstIndex, FeedbackSlot, FeedbackSlotKind, FunctionBuilder, FunctionCode,
-    FunctionId, FunctionMeta, HandlerKind, IntoOperand, Label, MAX_OPERANDS, Oddball, Opcode,
-    OpcodeFlags, OperandKind, PendingOperand, Register, RegisterList, RegisterMark, RuntimeId,
-    ScopeId, TypeOfLiteral, UnitString,
+    BigIntConst, BuilderScratch, ConstIndex, FeedbackSlot, FeedbackSlotKind, FunctionBuilder,
+    FunctionCode, FunctionId, FunctionMeta, HandlerKind, Label, MAX_OPERANDS, OPCODE_COUNT,
+    OPCODES, Oddball, Opcode, OpcodeFlags, OperandKind, Register, RegisterList, RegisterMark,
+    RuntimeId, ScopeId, TextId, TypeOfLiteral, UnitBuilder, UnitString, intern::IdMap,
 };
 
+use super::known::Known;
 use super::{CodegenError, build_error};
 
-/// One recorded operand.
+/// One operand of a typed emitter.
 #[derive(Clone, Copy, Debug)]
-enum Arg {
-    Reg(Register),
-    List(RegisterList),
-    Label(Label),
-    Lit(PendingOperand),
+struct Arg {
+    /// Its word ([`FunctionBuilder::emit_words`]).
+    word: u32,
+    list: List,
+}
+
+/// The register list of an operand. The word has only its first register.
+#[derive(Clone, Copy, Debug)]
+enum List {
+    /// The operand is no list.
+    No,
+    /// A list of this length: the next operand has the length too.
+    Counted(u32),
+    /// A pair or a triple: the length that the list has and the one that it must have.
+    Fixed(u32, u32),
 }
 
 impl Arg {
-    fn pending(self) -> PendingOperand {
-        match self {
-            Self::Reg(r) => r.into_pending(),
-            Self::List(l) => l.into_pending(),
-            Self::Label(l) => l.into_pending(),
-            Self::Lit(p) => p,
+    #[inline(always)]
+    const fn new(word: u32) -> Self {
+        Self {
+            word,
+            list: List::No,
         }
     }
+
+    #[inline(always)]
+    const fn reg(r: Register) -> Self {
+        Self::new(r.to_operand() as u32)
+    }
+
+    #[inline(always)]
+    const fn counted(l: RegisterList) -> Self {
+        Self {
+            word: l.first().to_operand() as u32,
+            list: List::Counted(l.len()),
+        }
+    }
+
+    #[inline(always)]
+    const fn fixed(l: RegisterList, len: u32) -> Self {
+        Self {
+            word: l.first().to_operand() as u32,
+            list: List::Fixed(l.len(), len),
+        }
+    }
+}
+
+/// The operands of an instruction as words; 0 after the last one.
+type Words = [u32; MAX_OPERANDS];
+
+/// How an opcode uses the registers that its operands name. The masks have bit `k` for operand
+/// `k`; an in-out register is in `reads` and in `writes`.
+#[derive(Clone, Copy)]
+struct Shape {
+    flags: OpcodeFlags,
+    acc_reads: bool,
+    acc_writes: bool,
+    /// [`Replay::dead`] does not look past it.
+    stop: bool,
+    /// Operand 0 is a label.
+    label: bool,
+    reads: u8,
+    writes: u8,
+    /// Operands that name a list, a pair or a triple.
+    lists: u8,
+    /// The number of registers of the operand; 0: the next operand has it.
+    len: [u8; MAX_OPERANDS],
+}
+
+/// [`Shape`] of every opcode, computed from the opcode table at compile time.
+static SHAPES: [Shape; OPCODE_COUNT] = {
+    let mut t = [Shape {
+        flags: OPCODES[0].flags,
+        acc_reads: false,
+        acc_writes: false,
+        stop: false,
+        label: false,
+        reads: 0,
+        writes: 0,
+        lists: 0,
+        len: [0; MAX_OPERANDS],
+    }; OPCODE_COUNT];
+    const STOP: u16 = OpcodeFlags::JUMP.0
+        | OpcodeFlags::SWITCH.0
+        | OpcodeFlags::TERMINATOR.0
+        | OpcodeFlags::GENERATOR.0;
+    assert!(MAX_OPERANDS <= 8);
+    let mut op = 0;
+    while op < OPCODE_COUNT {
+        let info = &OPCODES[op];
+        let s = &mut t[op];
+        s.flags = info.flags;
+        s.acc_reads = info.acc.reads();
+        s.acc_writes = info.acc.writes();
+        s.stop = info.flags.0 & STOP != 0 || matches!(info.opcode, Opcode::Debugger);
+        let mut k = 0;
+        while k < info.operands.len() {
+            let bit = 1 << k;
+            // (it reads, it writes, a list, the length)
+            let (r, w, list, len) = match info.operands[k].kind {
+                OperandKind::Reg => (bit, 0, 0, 1),
+                OperandKind::RegOut => (0, bit, 0, 1),
+                OperandKind::RegInOut => (bit, bit, 0, 1),
+                OperandKind::RegList => (bit, 0, bit, 0),
+                OperandKind::RegPair => (bit, 0, bit, 2),
+                OperandKind::RegOutList => (0, bit, bit, 0),
+                OperandKind::RegOutPair => (0, bit, bit, 2),
+                OperandKind::RegOutTriple => (0, bit, bit, 3),
+                OperandKind::JumpFwd | OperandKind::JumpBack => {
+                    assert!(k == 0);
+                    s.label = true;
+                    (0, 0, 0, 0)
+                }
+                OperandKind::RegCount
+                | OperandKind::Imm
+                | OperandKind::UImm
+                | OperandKind::Const
+                | OperandKind::Slot
+                | OperandKind::CtxSlot
+                | OperandKind::CtxDepth
+                | OperandKind::Flag8
+                | OperandKind::Flag16
+                | OperandKind::Runtime
+                | OperandKind::TypeOfLiteral => (0, 0, 0, 0),
+            };
+            s.reads |= r;
+            s.writes |= w;
+            s.lists |= list;
+            s.len[k] = len;
+            k += 1;
+        }
+        op += 1;
+    }
+    t
+};
+
+impl Shape {
+    #[inline(always)]
+    fn of(op: Opcode) -> &'static Self {
+        &SHAPES[op as usize]
+    }
+
+    /// The number of registers that operand `k` names.
+    #[inline(always)]
+    fn len(&self, words: &Words, k: usize) -> u32 {
+        match self.len[k] {
+            0 => words[k + 1],
+            n => u32::from(n),
+        }
+    }
+}
+
+/// The operand numbers in `mask`, in order.
+#[inline(always)]
+fn bits(mut mask: u8) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        (mask != 0).then(|| {
+            let k = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            k
+        })
+    })
 }
 
 /// One recorded builder call, in program order.
 #[derive(Clone, Copy, Debug)]
 enum Ev {
-    /// An instruction: its operands are `args[at..at + n]`.
+    /// An instruction. `throw` is the default position of a throw at it, or [`NO_THROW`]
+    /// ([`Emitter::set_throw_position`]).
     Insn {
         op: Opcode,
-        at: u32,
-        n: u8,
+        throw: u32,
+        words: Words,
     },
     Bind(Label),
     Stmt(u32),
     Expr(u32),
-    Throw(Option<u32>),
     /// Locals `first..first + count` are allocated.
     Alloc {
         first: u32,
@@ -94,6 +242,26 @@ enum Ev {
     /// Every local from this index up is free.
     Release(u32),
 }
+
+/// An event and its number in the calls of BytecodeGen. A call that sets the throw default has a
+/// number too, but no event of its own: its value is in the next `Insn` ([`Replay::dead`] counts
+/// its scan window in these numbers).
+#[derive(Clone, Copy, Debug)]
+struct Event {
+    number: u32,
+    ev: Ev,
+}
+
+/// "No throw default" in [`Ev::Insn`]. No source offset has this value: a text has less than
+/// 4 GiB, and an expression starts before its end.
+const NO_THROW: u32 = u32::MAX;
+
+/// Label facts ([`Record::labels`]). A jump, a jump table or a handler target uses the label (O6).
+const USED: u8 = 1;
+/// A handler range starts at the label.
+const START: u8 = 2;
+/// A handler range ends at the label.
+const END: u8 = 4;
 
 #[derive(Clone, Copy, Debug)]
 struct Handler {
@@ -160,34 +328,191 @@ pub(crate) struct Emitter {
     mode: Mode,
     /// Named locals `r0..named` (bindings, G1). Temporaries follow.
     named: u32,
-    events: Vec<Ev>,
-    args: Vec<Arg>,
-    /// Labels of jump tables (a switch uses each).
-    table_labels: Vec<Label>,
-    handlers: Vec<Handler>,
+    s: Box<Scratch>,
+    /// The number of the next event ([`Event`]).
+    number: u32,
+    /// The throw default of the next instruction, or [`NO_THROW`].
+    throw: u32,
+    /// Added to each source offset ([`Emitter::set_base`]).
+    base: u32,
     instructions: u32,
     /// Locals allocated now.
     top: u32,
+    /// No instruction yet since the last statement position.
+    statement_open: bool,
+    /// The bindings that a hole check has passed (`known.rs`), and the number of labels.
+    known: Known,
+    labels: usize,
+}
+
+/// The buffers of the emitter and its replay. The functions of a unit use the same ones, one
+/// after the other (`UnitCtx::scratch`), so a function allocates none of them. The fragment units
+/// of a thread do the same (`one.rs`).
+#[derive(Debug, Default)]
+pub(crate) struct Scratch {
+    /// `None` while a function builder has it.
+    builder: Option<Box<BuilderScratch>>,
+    generator: GenScratch,
+    rec: Record,
+    work: Work,
+}
+
+thread_local! {
+    /// The buffers of the last unit on this thread.
+    static KEPT: Cell<Option<Box<Scratch>>> = const { Cell::new(None) };
+}
+/// A thread keeps buffers with room for at most this many events of 32 bytes: the others are
+/// smaller. A function of several 10 KB has that many, or one of 6 KB that is full of `try` and
+/// `for-of`.
+const EVENTS_KEPT: usize = 1 << 14;
+
+impl Scratch {
+    /// The buffers that [`Scratch::keep`] left on this thread, or new ones.
+    pub(crate) fn kept() -> Box<Self> {
+        KEPT.take().unwrap_or_default()
+    }
+
+    /// Keeps the buffers for the next unit on this thread, if they are not large: here those of
+    /// the builder, which the unit needed to its end ([`Scratch::give_back`] has the others).
+    pub(crate) fn keep(self: Box<Self>) {
+        if self.builder.as_ref().map_or(0, |b| b.capacity()) <= EVENTS_KEPT {
+            KEPT.set(Some(self));
+        }
+    }
+
+    /// The buffers for the functions of `unit`: they share its strings.
+    pub(crate) fn for_unit(mut self: Box<Self>, unit: &mut UnitBuilder) -> Box<Self> {
+        self.builder = Some(unit.take_scratch());
+        self
+    }
+
+    /// The buffers for a new unit builder.
+    pub(crate) fn take_builder(&mut self) -> Box<BuilderScratch> {
+        self.builder.take().unwrap_or_default()
+    }
+
+    /// Keeps the buffers of a finished unit.
+    pub(crate) fn keep_builder(&mut self, builder: Option<Box<BuilderScratch>>) {
+        self.builder = builder;
+    }
+
+    /// After the last function: the unit gets its strings. Large buffers are freed now and not in
+    /// [`Scratch::keep`], so the end of the unit works in their memory and not in new pages.
+    pub(crate) fn give_back(&mut self, unit: &mut UnitBuilder) {
+        unit.give_scratch(self.take_builder());
+        if self.rec.events.capacity() > EVENTS_KEPT {
+            *self = Self::default();
+        }
+    }
+
+    /// The string `id` of the unit.
+    pub(crate) fn text(&self, id: TextId) -> Option<&UnitString> {
+        self.builder.as_ref().map(|b| b.text(id))
+    }
+}
+
+/// The buffers of the function generator (`func.rs`).
+#[derive(Debug, Default)]
+pub(crate) struct GenScratch {
+    pub(super) contexts: Vec<super::func::Pushed>,
+    pub(super) spans: Vec<u32>,
+    pub(super) global_slots: IdMap,
+}
+
+/// What the emitter records.
+#[derive(Debug, Default)]
+struct Record {
+    events: Vec<Event>,
+    /// Per label ([`Label::index`]): [`USED`], [`START`] and [`END`].
+    labels: Vec<u8>,
+    handlers: Vec<Handler>,
+    /// Keys of the parameters and the receiver that an instruction writes (O4; a key may repeat).
+    written: Vec<u32>,
+    /// One more than the highest local and parameter that an operand names.
+    locals: u32,
+    params: u32,
+    /// An instruction got a register list of a wrong length (a BytecodeGen bug).
+    bad_list: Option<Opcode>,
+}
+
+impl Record {
+    fn clear(&mut self) {
+        self.events.clear();
+        self.labels.clear();
+        self.handlers.clear();
+        self.written.clear();
+        self.locals = 0;
+        self.params = 0;
+        self.bad_list = None;
+    }
+
+    /// Adds a fact of the label with the index `i`.
+    fn mark_label(&mut self, i: usize, bit: u8) {
+        if i >= self.labels.len() {
+            self.labels.resize(i + 1, 0);
+        }
+        self.labels[i] |= bit;
+    }
 }
 
 impl Emitter {
     /// A builder for a function with `named` named locals, which it allocates.
+    #[cfg(test)]
     pub(crate) fn new(meta: FunctionMeta, named: u32, mode: Mode) -> Self {
+        Self::with_scratch(meta, named, mode, Box::default())
+    }
+
+    /// As `Emitter::new`, with the buffers of an earlier emitter ([`Emitter::finish_scratch`]).
+    pub(crate) fn with_scratch(
+        meta: FunctionMeta,
+        named: u32,
+        mode: Mode,
+        mut s: Box<Scratch>,
+    ) -> Self {
+        s.rec.clear();
         let mut e = Self {
-            b: FunctionBuilder::new(meta),
+            b: FunctionBuilder::with_scratch(meta, s.builder.take().unwrap_or_default()),
             mode,
             named,
-            events: Vec::with_capacity(64),
-            args: Vec::with_capacity(64),
-            table_labels: Vec::new(),
-            handlers: Vec::new(),
+            s,
+            number: 0,
+            throw: NO_THROW,
+            base: 0,
             instructions: 0,
             top: 0,
+            statement_open: false,
+            known: Known::default(),
+            labels: 0,
         };
         if named > 0 {
             e.new_register_list(named);
         }
         e
+    }
+
+    /// The offsets of the three position calls count from `base` (`UnitCtx::base`).
+    pub(crate) fn set_base(&mut self, base: u32) {
+        self.base = base;
+    }
+
+    /// The buffers for the generator of this function, empty.
+    pub(crate) fn take_generator(&mut self) -> GenScratch {
+        let mut g = std::mem::take(&mut self.s.generator);
+        g.contexts.clear();
+        g.spans.clear();
+        g.global_slots.clear();
+        g
+    }
+
+    /// Gives [`Self::take_generator`] back.
+    pub(crate) fn give_generator(&mut self, g: GenScratch) {
+        self.s.generator = g;
+    }
+
+    fn event(&mut self, ev: Ev) {
+        let number = self.number;
+        self.number += 1;
+        self.s.rec.events.push(Event { number, ev });
     }
 
     /// See [`FunctionBuilder::set_mapped_parameters`].
@@ -209,7 +534,7 @@ impl Emitter {
         // On a limit error the builder allocates nothing (its `finish` fails).
         if count > 0 && self.b.register_mark() != before {
             let first = list.first().local_index().unwrap_or(0);
-            self.events.push(Ev::Alloc { first, count });
+            self.event(Ev::Alloc { first, count });
             self.top = first + count;
         }
         list
@@ -227,7 +552,7 @@ impl Emitter {
     pub(crate) fn release_registers(&mut self, mark: Mark) {
         self.b.release_registers(mark.inner);
         if mark.top <= self.top {
-            self.events.push(Ev::Release(mark.top));
+            self.event(Ev::Release(mark.top));
             self.top = mark.top;
         }
     }
@@ -238,8 +563,42 @@ impl Emitter {
         self.b.number_constant(v)
     }
 
-    pub(crate) fn string_constant(&mut self, s: impl Into<UnitString>) -> ConstIndex {
-        self.b.string_constant(s)
+    /// The id of a string of the generator ([`FunctionBuilder::string_id`]).
+    pub(crate) fn string_id(&mut self, s: UnitString) -> TextId {
+        self.b.string_id(s)
+    }
+
+    /// The id of a text of the source ([`FunctionBuilder::text_id`]).
+    pub(crate) fn text_id(&mut self, s: &str) -> TextId {
+        self.b.text_id(s)
+    }
+
+    /// The string `id`.
+    pub(crate) fn text(&self, id: TextId) -> &UnitString {
+        self.b.text(id)
+    }
+
+    pub(crate) fn id_constant(&mut self, id: TextId) -> ConstIndex {
+        self.b.id_constant(id)
+    }
+
+    /// See [`FunctionBuilder::known_constant`].
+    pub(crate) fn known_constant(&self, id: TextId) -> Option<ConstIndex> {
+        self.b.known_constant(id)
+    }
+
+    /// See [`FunctionBuilder::computed_property`].
+    pub(crate) fn computed_property(&self, k: ConstIndex, i: usize) -> Option<TextId> {
+        self.b.computed_property(k, i)
+    }
+
+    /// See [`FunctionBuilder::set_name`].
+    pub(crate) fn set_name(&mut self, id: TextId) {
+        self.b.set_name(id);
+    }
+
+    pub(crate) fn text_constant(&mut self, s: &str) -> ConstIndex {
+        self.b.text_constant(s)
     }
 
     pub(crate) fn bigint_constant(&mut self, v: BigIntConst) -> ConstIndex {
@@ -279,7 +638,11 @@ impl Emitter {
     /// A jump table; a switch uses each of its labels.
     pub(crate) fn jump_table(&mut self, len: u32) -> (ConstIndex, Vec<Label>) {
         let (k, labels) = self.b.jump_table(len);
-        self.table_labels.extend(labels.iter().copied());
+        for &l in &labels {
+            self.s.rec.mark_label(l.index(), USED);
+            self.labels = l.index() + 1;
+            self.known.jump(l);
+        }
         #[cfg(test)]
         let labels = if self.mode == Mode::Mutant(8) && len == 2 {
             vec![labels[1], labels[0]]
@@ -296,12 +659,32 @@ impl Emitter {
     // ---- Labels, handlers, positions (recorded) ----
 
     pub(crate) fn new_label(&mut self) -> Label {
-        self.b.new_label()
+        let label = self.b.new_label();
+        self.labels = label.index() + 1;
+        label
     }
 
-    /// Binds `label` to the next instruction (see [`FunctionBuilder::bind`]).
+    /// Binds `label` to the next instruction (see [`FunctionBuilder::bind`]). Each jump to it
+    /// is made already (but a `JumpLoop`), and so is the handler or the jump table with it.
     pub(crate) fn bind(&mut self, label: Label) {
-        self.events.push(Ev::Bind(label));
+        self.known.bind(label);
+        self.event(Ev::Bind(label));
+    }
+
+    /// [`Self::bind`] for the place where a suspended frame goes on: only the code before the
+    /// suspend point leads there (`known.rs` K5).
+    pub(crate) fn bind_resume(&mut self, label: Label) {
+        self.event(Ev::Bind(label));
+    }
+
+    /// Whether `binding` (a `BindingId`) is surely initialized here (`known.rs`).
+    pub(crate) fn known(&self, binding: u32) -> bool {
+        self.known.has(binding)
+    }
+
+    /// `binding` is initialized from here on: its hole check has passed.
+    pub(crate) fn set_known(&mut self, binding: u32) {
+        self.known.add(binding, self.labels);
     }
 
     /// A new label bound to the next instruction.
@@ -321,7 +704,12 @@ impl Emitter {
         context: Register,
         kind: HandlerKind,
     ) {
-        self.handlers.push(Handler {
+        self.known.handler(start, target);
+        let rec = &mut self.s.rec;
+        rec.mark_label(start.index(), START);
+        rec.mark_label(end.index(), END);
+        rec.mark_label(target.index(), USED);
+        rec.handlers.push(Handler {
             start,
             end,
             target,
@@ -331,15 +719,23 @@ impl Emitter {
     }
 
     pub(crate) fn set_statement_position(&mut self, offset: u32) {
-        self.events.push(Ev::Stmt(offset));
+        self.statement_open = true;
+        self.event(Ev::Stmt(offset.wrapping_add(self.base)));
     }
 
     pub(crate) fn set_expression_position(&mut self, offset: u32) {
-        self.events.push(Ev::Expr(offset));
+        self.event(Ev::Expr(offset.wrapping_add(self.base)));
     }
 
     pub(crate) fn set_throw_position(&mut self, offset: Option<u32>) {
-        self.events.push(Ev::Throw(offset));
+        self.number += 1;
+        self.throw = offset.map_or(NO_THROW, |at| at.wrapping_add(self.base));
+    }
+
+    /// The next instruction takes a statement position, and with it the source offset of the
+    /// statement: an expression position before it is lost.
+    pub(crate) fn at_statement_start(&self) -> bool {
+        self.statement_open
     }
 
     /// Instructions recorded so far (before the optimizer).
@@ -347,43 +743,85 @@ impl Emitter {
         self.instructions
     }
 
-    fn push(&mut self, op: Opcode, args: &[Arg]) {
-        self.events.push(Ev::Insn {
+    /// Records an instruction with the operands `args`, all that `op` has.
+    #[inline(always)]
+    fn typed<const N: usize>(&mut self, op: Opcode, args: [Arg; N]) {
+        let mut words = [0; MAX_OPERANDS];
+        let mut good = true;
+        for (k, a) in args.iter().enumerate() {
+            words[k] = a.word;
+            good &= match a.list {
+                List::No => true,
+                List::Counted(len) => k + 1 < N && args[k + 1].word == len,
+                List::Fixed(len, want) => len == want,
+            };
+        }
+        if !good {
+            self.s.rec.bad_list = Some(op);
+        }
+        let [a, b, c, d, e] = words;
+        self.push(op, a, b, c, d, e);
+    }
+
+    /// The words are arguments of their own: they stay in registers. A copy of an array that the
+    /// caller has just filled would wait for the stores.
+    fn push(&mut self, op: Opcode, a: u32, b: u32, c: u32, d: u32, e: u32) {
+        let words: Words = [a, b, c, d, e];
+        let rec = &mut self.s.rec;
+        let shape = Shape::of(op);
+        for k in bits(shape.reads | shape.writes) {
+            let r = Register::from_operand(words[k] as i32);
+            if let Some(i) = r.local_index() {
+                rec.locals = rec.locals.max(i + shape.len(&words, k));
+            } else {
+                rec.outer_register(r, shape.writes >> k & 1 != 0);
+            }
+        }
+        if shape.label {
+            rec.mark_label(words[0] as usize, USED);
+            if op != Opcode::JumpLoop {
+                self.known.jump_to(words[0] as usize);
+            }
+        }
+        self.event(Ev::Insn {
             op,
-            at: self.args.len() as u32,
-            n: args.len() as u8,
+            throw: self.throw,
+            words: [a, b, c, d, e],
         });
-        self.args.extend_from_slice(args);
         self.instructions += 1;
+        self.statement_open = false;
     }
 
     // ---- Finish ----
 
+    /// [`Emitter::finish_scratch`] without the buffers: the code has its own strings.
+    #[cfg(test)]
+    pub(crate) fn finish(self) -> Result<FunctionCode, CodegenError> {
+        let (code, s) = self.finish_scratch();
+        code.map(|code| code.with_strings(s.builder.unwrap_or_default()))
+    }
+
     /// Replays the events into the builder (through the optimizer when it is on), then
-    /// finishes the function.
+    /// finishes the function. The second value is the buffers, for the next function.
     ///
     /// # Errors
     ///
     /// The builder error ([`build_error`]), or an internal optimizer error (O11).
-    pub(crate) fn finish(self) -> Result<FunctionCode, CodegenError> {
+    pub(crate) fn finish_scratch(self) -> (Result<FunctionCode, CodegenError>, Box<Scratch>) {
         let Self {
             mut b,
             mode,
             named,
-            events,
-            args,
-            table_labels,
-            handlers,
-            instructions,
+            mut s,
             ..
         } = self;
-        // The recorded count: exact for the plain replay, a hint with the optimizer (it drops
-        // deferred transfers and adds a Mov where it must). An instruction has at most one
-        // position entry.
-        let n = instructions as usize;
-        b.reserve(n, n);
-        let inner_at = if mode != Mode::Plain {
-            let mut r = Replay::new(&mut b, named, &events, &args, &table_labels, &handlers);
+        let Scratch { rec, work, .. } = &mut *s;
+        if let Some(op) = rec.bad_list {
+            let e = format!("{op:?} with a register list of a wrong length");
+            return (Err(CodegenError::Internal(e)), s);
+        }
+        if mode != Mode::Plain {
+            let mut r = Replay::new(&mut b, named, rec, work);
             r.elide = match mode {
                 Mode::Arm2 => 2,
                 #[cfg(test)]
@@ -409,57 +847,61 @@ impl Emitter {
                 _ => 0,
             };
             r.run();
+            r.close();
             if let Some(e) = r.error {
-                return Err(CodegenError::Internal(e));
+                return (Err(CodegenError::Internal(e)), s);
             }
-            r.inner_at
         } else {
-            plain_replay(&mut b, &events, &args)
-        };
-        for h in &handlers {
-            match (inner_at.get(&h.start), inner_at.get(&h.end)) {
+            plain_replay(&mut b, rec);
+        }
+        for h in &rec.handlers {
+            match (b.label_position(h.start), b.label_position(h.end)) {
                 (Some(s), Some(e)) if s >= e => continue,
                 _ => b.add_handler(h.start, h.end, h.target, h.context, h.kind),
             }
         }
-        b.finish().map_err(build_error)
+        let (code, b) = b.finish_scratch();
+        s.builder = Some(b);
+        (code.map_err(build_error), s)
     }
 }
 
-/// The replay with the optimizer off: every event as recorded. Returns the instruction index
-/// of each bound label.
-fn plain_replay(b: &mut FunctionBuilder, events: &[Ev], args: &[Arg]) -> HashMap<Label, u32> {
-    // `finish` reserved one slot per recorded instruction, so the replay never grows the list.
-    debug_assert!(
-        b.instruction_capacity()
-            >= b.instruction_count() as usize
-                + events
-                    .iter()
-                    .filter(|e| matches!(e, Ev::Insn { .. }))
-                    .count()
-    );
-    let mut inner_at = HashMap::new();
-    let mut ops = [0u32.into_pending(); MAX_OPERANDS];
-    for ev in events {
-        match *ev {
-            Ev::Insn { op, at, n } => {
-                let a = &args[at as usize..at as usize + n as usize];
-                for (o, a) in ops.iter_mut().zip(a) {
-                    *o = a.pending();
-                }
-                b.emit(op, &ops[..n as usize]);
+impl Record {
+    /// Operand `k` of `op` is the receiver or a parameter.
+    #[cold]
+    /// An operand names `r`, which is not a local. `write`: the instruction writes it.
+    fn outer_register(&mut self, r: Register, write: bool) {
+        let key = match r.parameter_index() {
+            Some(p) => {
+                self.params = self.params.max(p + 1);
+                2 + p
             }
-            Ev::Bind(l) => {
-                inner_at.insert(l, b.instruction_count());
-                b.bind(l);
+            None => RECEIVER as u32,
+        };
+        if write {
+            self.written.push(key);
+        }
+    }
+}
+
+/// The replay with the optimizer off: every event as recorded.
+fn plain_replay(b: &mut FunctionBuilder, rec: &Record) {
+    for e in &rec.events {
+        match e.ev {
+            Ev::Insn { op, throw, words } => {
+                b.set_throw_position(throw_default(throw));
+                b.emit_words(op, &words);
             }
+            Ev::Bind(l) => b.bind(l),
             Ev::Stmt(o) => b.set_statement_position(o),
             Ev::Expr(o) => b.set_expression_position(o),
-            Ev::Throw(o) => b.set_throw_position(o),
             Ev::Alloc { .. } | Ev::Release(_) => {}
         }
     }
-    inner_at
+}
+
+fn throw_default(throw: u32) -> Option<u32> {
+    (throw != NO_THROW).then_some(throw)
 }
 
 // ---- Typed emitters (the FunctionBuilder names; one per emittable opcode) ----
@@ -532,37 +974,44 @@ macro_rules! regopt_operand_type {
 
 macro_rules! regopt_arg {
     (Reg, $v:ident) => {
-        Arg::Reg($v)
+        Arg::reg($v)
     };
     (RegOut, $v:ident) => {
-        Arg::Reg($v)
+        Arg::reg($v)
     };
     (RegInOut, $v:ident) => {
-        Arg::Reg($v)
+        Arg::reg($v)
     };
     (RegList, $v:ident) => {
-        Arg::List($v)
+        Arg::counted($v)
     };
     (RegOutList, $v:ident) => {
-        Arg::List($v)
+        Arg::counted($v)
     };
     (RegPair, $v:ident) => {
-        Arg::List($v)
+        Arg::fixed($v, 2)
     };
     (RegOutTriple, $v:ident) => {
-        Arg::List($v)
+        Arg::fixed($v, 3)
     };
     (RegOutPair, $v:ident) => {
-        Arg::List($v)
+        Arg::fixed($v, 2)
     };
     (JumpFwd, $v:ident) => {
-        Arg::Label($v)
+        Arg::new($v.index() as u32)
     };
     (JumpBack, $v:ident) => {
-        Arg::Label($v)
+        Arg::new($v.index() as u32)
     };
+    (Const, $v:ident) => {
+        Arg::new($v.0)
+    };
+    (Slot, $v:ident) => {
+        Arg::new($v.0)
+    };
+    // RegCount, Imm, UImm, CtxSlot, CtxDepth, Flag8, Flag16, Runtime and TypeOfLiteral.
     ($k:ident, $v:ident) => {
-        Arg::Lit(IntoOperand::into_pending($v))
+        Arg::new($v as u32)
     };
 }
 
@@ -590,7 +1039,7 @@ macro_rules! regopt_emitters {
                     pub(crate) fn $snake(
                         &mut self $(, $oname: regopt_operand_type!($okind))*
                     ) -> &mut Self {
-                        self.push(Opcode::$name, &[$( regopt_arg!($okind, $oname) ),*]);
+                        self.typed(Opcode::$name, [$( regopt_arg!($okind, $oname) ),*]);
                         self
                     }
                 }
@@ -603,9 +1052,9 @@ ep9_bytecode::for_each_opcode!(regopt_emitters []);
 
 // ---- The replay with the optimizer ----
 
-/// The scan window of [`Replay::dead`], in events. A temporary copy of a value is almost
+/// The scan window of [`Replay::dead`], in event numbers. A temporary copy of a value is almost
 /// always written again or released within a few instructions.
-const DEAD_SCAN: usize = 32;
+const DEAD_SCAN: u32 = 32;
 
 /// "No set": the register is alone in its set.
 const NONE: u32 = u32::MAX;
@@ -614,29 +1063,54 @@ const ACC: usize = 0;
 /// Key of the receiver. Parameter `a<k>` is key `2 + k`; local `r<i>` is key `base + i`.
 const RECEIVER: usize = 1;
 
+/// The state of one key.
+#[derive(Clone, Copy, Debug)]
+struct Key {
+    /// Its set (an index into `sets`), or [`NONE`].
+    set: u32,
+    /// The register holds its value now.
+    mat: bool,
+    /// Allocated (the accumulator, the receiver, parameters and named locals always).
+    live: bool,
+    /// A parameter or the receiver, and the function writes it (O4).
+    written: bool,
+}
+
+/// The state of a replay that lives in the [`Scratch`] of the emitter.
+#[derive(Debug, Default)]
+struct Work {
+    keys: Vec<Key>,
+    /// Keys that may be unmaterialized (a key may repeat; `reset` reads them).
+    unmat: Vec<u32>,
+    /// Sets of two or more keys, each sorted. The replay uses the first [`Replay::sets`] of them.
+    /// Empty entries are free (`free`) and keep their allocations.
+    sets: Vec<Vec<u32>>,
+    free: Vec<u32>,
+    /// Per event: the local count at the start of the innermost handler range around it
+    /// (O7), or `u32::MAX`; empty when the function has no handler.
+    handler_top: Vec<u32>,
+    /// For `handler_tops`.
+    ranges: Ranges,
+    /// For `save_where`.
+    todo: Vec<u32>,
+}
+
 struct Replay<'b> {
     b: &'b mut FunctionBuilder,
-    events: &'b [Ev],
-    args: &'b [Arg],
+    rec: &'b Record,
+    w: &'b mut Work,
     /// The event that the replay is at.
     at: usize,
     named: usize,
     /// Key of `r0`.
     base: usize,
-    /// Per key: its set (an index into `sets`), or [`NONE`].
-    set: Vec<u32>,
-    /// Per key: the register holds its value now.
-    mat: Vec<bool>,
-    /// Per key: allocated (the accumulator, the receiver, parameters and named locals always).
-    live: Vec<bool>,
-    /// Keys that may be unmaterialized (a key may repeat; `reset` reads them).
-    unmat: Vec<usize>,
     /// Locals allocated now (the replay copy of the allocation state).
     top: usize,
-    /// Sets of two or more keys, each sorted. Empty entries are free (`free`) and keep their
-    /// allocations.
-    sets: Vec<Vec<usize>>,
-    free: Vec<u32>,
+    /// The number of entries of [`Work::sets`] in use (the highest number of sets so far).
+    sets: usize,
+    /// A set was made since the last [`Replay::free_all_sets`]. If not, every set is empty and
+    /// `free` holds the low indices first.
+    joined: bool,
     /// A position for the next emitted instruction of the function (builder rules).
     pending: Option<(u32, bool)>,
     /// LDAR-ELIDE arm: 2 (the merged rules O1-O12); in tests also 0 (the rules before M11-P0)
@@ -652,107 +1126,50 @@ struct Replay<'b> {
     carry_stmt: Option<u32>,
     /// O9: the register of the `Ldar` that took the carried statement (for the anchor).
     carry_src: usize,
-    /// O12: a copy of the throw default of the builder (`Ev::Throw`).
+    /// O12: a copy of the throw default of the builder ([`Ev::Insn`]).
     throw_pos: Option<u32>,
-    /// O2: the start and end labels of handler ranges (the owed `Ldar` is emitted before one).
-    edges: HashSet<Label>,
     /// Test only (T3): the broken rule of [`Mode::Mutant`], or 0.
     #[cfg(test)]
     mutant: u8,
     /// Rule O13 (STAR-DST, M11-P3): the family of [`FunctionBuilder::fuse_star`], or 0.
     fuse: u8,
-    /// Test only (STAR-DST T2): each bound label and its instruction index, and the start and
-    /// end labels of the handler ranges.
+    /// Test only (STAR-DST T2): each bound label and its instruction index.
     #[cfg(test)]
     binds: Vec<(Label, u32)>,
-    #[cfg(test)]
-    starts: HashSet<Label>,
-    #[cfg(test)]
-    ends: HashSet<Label>,
-    /// Per key below `base`: the function writes this parameter or the receiver (O4).
-    written: Vec<bool>,
-    /// Labels that a jump, a jump table or a handler target uses (O6).
-    used: HashSet<Label>,
-    /// Per event: the local count at the start of the innermost handler range around it
-    /// (O7), or `u32::MAX`; empty when the function has no handler.
-    handler_top: Vec<u32>,
-    /// The instruction index of each bound label.
-    inner_at: HashMap<Label, u32>,
     error: Option<String>,
-    /// Scratch buffers that keep their allocations (`save_where`, `save_binding_copies`).
-    todo: Vec<usize>,
-    with_obs: Vec<bool>,
 }
 
 impl<'b> Replay<'b> {
-    fn new(
-        b: &'b mut FunctionBuilder,
-        named: u32,
-        events: &'b [Ev],
-        args: &'b [Arg],
-        table_labels: &[Label],
-        handlers: &[Handler],
-    ) -> Self {
+    fn new(b: &'b mut FunctionBuilder, named: u32, rec: &'b Record, w: &'b mut Work) -> Self {
         // Key space: every register that the code names.
-        let mut params = b.meta().parameter_count as usize;
-        let mut locals = (b.register_count() as usize).max(named as usize);
-        let mut used: HashSet<Label> = table_labels.iter().copied().collect();
-        used.extend(handlers.iter().map(|h| h.target));
-        let mut see = |r: Register| {
-            if let Some(i) = r.local_index() {
-                locals = locals.max(i as usize + 1);
-            } else if let Some(k) = r.parameter_index() {
-                params = params.max(k as usize + 1);
-            }
-        };
-        for a in args {
-            match *a {
-                Arg::Reg(r) => see(r),
-                Arg::List(l) if !l.is_empty() => see(l.get(l.len() - 1)),
-                Arg::Label(l) => {
-                    used.insert(l);
-                }
-                _ => {}
-            }
-        }
-        let handler_top = handler_tops(events, handlers);
+        let params = b.meta().parameter_count.max(rec.params) as usize;
+        let locals = b.register_count().max(named).max(rec.locals) as usize;
         let base = 2 + params;
-        let mut written = vec![false; base];
-        let mut write = |r: Register| match (r.local_index(), r.parameter_index()) {
-            (Some(_), _) => {}
-            (_, Some(k)) => written[2 + k as usize] = true,
-            _ => written[RECEIVER] = true,
+        handler_tops(rec, &mut w.ranges, &mut w.handler_top);
+        let key = |live| Key {
+            set: NONE,
+            mat: true,
+            live,
+            written: false,
         };
-        for ev in events {
-            let Ev::Insn { op, at, n } = *ev else {
-                continue;
-            };
-            let a = &args[at as usize..at as usize + n as usize];
-            for (spec, a) in op.info().operands.iter().zip(a) {
-                if let (OperandKind::RegOut | OperandKind::RegInOut, Arg::Reg(r)) = (spec.kind, *a)
-                {
-                    write(r);
-                }
-            }
+        w.keys.clear();
+        w.keys.resize(base + named as usize, key(true));
+        w.keys.resize(base + locals, key(false));
+        for &k in &rec.written {
+            w.keys[k as usize].written = true;
         }
-        let keys = base + locals;
-        let mut live = vec![false; keys];
-        live[..base + named as usize].fill(true);
+        w.unmat.clear();
+        w.free.clear();
         Self {
             b,
-            events,
-            args,
+            rec,
+            w,
             at: 0,
             named: named as usize,
             base,
-            set: vec![NONE; keys],
-            written,
-            mat: vec![true; keys],
-            live,
-            unmat: Vec::new(),
             top: named as usize,
-            sets: Vec::new(),
-            free: Vec::new(),
+            sets: 0,
+            joined: false,
             pending: None,
             elide: 0,
             lazy: None,
@@ -760,55 +1177,41 @@ impl<'b> Replay<'b> {
             carry_stmt: None,
             carry_src: ACC,
             throw_pos: None,
-            edges: handlers.iter().flat_map(|h| [h.start, h.end]).collect(),
             #[cfg(test)]
             mutant: 0,
             fuse: 0,
             #[cfg(test)]
             binds: Vec::new(),
-            #[cfg(test)]
-            starts: handlers.iter().map(|h| h.start).collect(),
-            #[cfg(test)]
-            ends: handlers.iter().map(|h| h.end).collect(),
-            used,
-            handler_top,
-            inner_at: HashMap::new(),
             error: None,
-            todo: Vec::new(),
-            with_obs: Vec::new(),
         }
     }
 
     fn run(&mut self) {
-        let (events, args) = (self.events, self.args);
-        for (i, ev) in events.iter().enumerate() {
+        let rec = self.rec;
+        for (i, e) in rec.events.iter().enumerate() {
             self.at = i;
-            match *ev {
-                Ev::Insn { op, at, n } => {
-                    let a = &args[at as usize..at as usize + n as usize];
-                    match (op, a) {
-                        (Opcode::Ldar, [Arg::Reg(r)]) => {
-                            let k = self.key(*r);
-                            self.transfer(k, ACC);
-                        }
-                        (Opcode::Star, [Arg::Reg(r)]) => {
-                            let k = self.key(*r);
-                            self.transfer(ACC, k);
-                        }
-                        (Opcode::Mov, [Arg::Reg(s), Arg::Reg(d)]) => {
-                            let (s, d) = (self.key(*s), self.key(*d));
-                            self.transfer(s, d);
-                        }
-                        _ => self.instruction(i, op, a),
+            match e.ev {
+                Ev::Insn {
+                    op,
+                    throw,
+                    ref words,
+                } => match op {
+                    Opcode::Ldar => self.transfer(self.key(words[0]), ACC),
+                    Opcode::Star => self.transfer(ACC, self.key(words[0])),
+                    Opcode::Mov => self.transfer(self.key(words[0]), self.key(words[1])),
+                    _ => {
+                        self.throw_pos = throw_default(throw);
+                        self.b.set_throw_position(self.throw_pos);
+                        self.instruction(i, op, words);
                     }
-                }
+                },
                 Ev::Bind(l) => {
-                    if self.used.contains(&l) {
+                    let facts = rec.labels.get(l.index()).copied().unwrap_or(0);
+                    if facts & USED != 0 {
                         self.flush();
-                    } else if self.edges.contains(&l) {
+                    } else if facts & (START | END) != 0 {
                         self.settle();
                     }
-                    self.inner_at.insert(l, self.b.instruction_count());
                     #[cfg(test)]
                     self.binds.push((l, self.b.instruction_count()));
                     self.b.bind(l);
@@ -829,19 +1232,15 @@ impl<'b> Replay<'b> {
                         self.pending = Some((o, false));
                     }
                 }
-                Ev::Throw(o) => {
-                    self.throw_pos = o;
-                    self.b.set_throw_position(o);
-                }
                 Ev::Alloc { first, count } => {
                     let k = self.base + first as usize;
                     for x in k..k + count as usize {
-                        self.live[x] = true;
+                        self.w.keys[x].live = true;
                         // A new register whose old value is gone holds no value of the code
                         // (V8 `AllocateRegister`); one whose value is in its set keeps it.
-                        if !self.mat[x] && self.holder(x, x, false).is_none() {
+                        if !self.mat(x) && self.holder(x, x, false).is_none() {
                             self.leave(x);
-                            self.mat[x] = true;
+                            self.w.keys[x].mat = true;
                         }
                     }
                     self.top = (first + count) as usize;
@@ -849,7 +1248,9 @@ impl<'b> Replay<'b> {
                 Ev::Release(top) => {
                     let from = (top as usize).max(self.named);
                     if from < self.top {
-                        self.live[self.base + from..self.base + self.top].fill(false);
+                        for k in &mut self.w.keys[self.base + from..self.base + self.top] {
+                            k.live = false;
+                        }
                     }
                     self.top = from;
                 }
@@ -857,6 +1258,29 @@ impl<'b> Replay<'b> {
         }
         // O2, O9: the function end.
         self.settle();
+    }
+
+    /// After the replay: the sets are empty for the next function.
+    fn close(&mut self) {
+        for s in &mut self.w.sets[..self.sets] {
+            s.clear();
+        }
+    }
+
+    #[inline]
+    fn mat(&self, k: usize) -> bool {
+        self.w.keys[k].mat
+    }
+
+    #[inline]
+    fn live(&self, k: usize) -> bool {
+        self.w.keys[k].live
+    }
+
+    /// The set of `k`, or [`NONE`].
+    #[inline]
+    fn set(&self, k: usize) -> u32 {
+        self.w.keys[k].set
     }
 
     /// Test only (T3): mutant `n` is on.
@@ -875,23 +1299,31 @@ impl<'b> Replay<'b> {
 
     // ---- Keys ----
 
-    fn key(&self, r: Register) -> usize {
-        match (r.local_index(), r.parameter_index()) {
-            (Some(i), _) => self.base + i as usize,
-            (_, Some(k)) => 2 + k as usize,
-            _ => RECEIVER,
+    /// The key of the register with the operand word `w`: a local is 0 and up, the receiver -1,
+    /// parameter `k` is `-2 - k`.
+    #[inline(always)]
+    fn key(&self, w: u32) -> usize {
+        let v = w as i32;
+        if v >= 0 {
+            self.base + v as usize
+        } else {
+            v.unsigned_abs() as usize
+        }
+    }
+
+    /// The operand word of the register with key `k`.
+    #[inline(always)]
+    fn word(&self, k: usize) -> u32 {
+        debug_assert_ne!(k, ACC);
+        if k >= self.base {
+            (k - self.base) as u32
+        } else {
+            (k as u32).wrapping_neg()
         }
     }
 
     fn reg(&self, k: usize) -> Register {
-        debug_assert_ne!(k, ACC);
-        if k >= self.base {
-            Register::local((k - self.base) as u32)
-        } else if k >= 2 {
-            Register::parameter((k - 2) as u32)
-        } else {
-            Register::RECEIVER
-        }
+        Register::from_operand(self.word(k) as i32)
     }
 
     /// O1: the receiver, a parameter or a named local.
@@ -913,57 +1345,62 @@ impl<'b> Replay<'b> {
     // ---- Sets ----
 
     fn same(&self, a: usize, b: usize) -> bool {
-        a == b || (self.set[a] != NONE && self.set[a] == self.set[b])
+        a == b || (self.set(a) != NONE && self.set(a) == self.set(b))
     }
 
     /// The first materialized member of `k`'s set other than `except` (and other than the
     /// accumulator if `not_acc`), in key order.
     fn holder(&self, k: usize, except: usize, not_acc: bool) -> Option<usize> {
-        let ok = |m: usize| self.mat[m] && m != except && !(not_acc && m == ACC);
-        match self.set[k] {
+        let ok = |m: usize| self.mat(m) && m != except && !(not_acc && m == ACC);
+        match self.set(k) {
             NONE => ok(k).then_some(k),
-            s => self.sets[s as usize].iter().copied().find(|&m| ok(m)),
+            s => self.members(s).find(|&m| ok(m)),
         }
     }
 
+    /// The keys of set `s`, in order.
+    fn members(&self, s: u32) -> impl Iterator<Item = usize> + '_ {
+        self.w.sets[s as usize].iter().map(|&m| m as usize)
+    }
+
     fn leave(&mut self, k: usize) {
-        let s = self.set[k];
+        let s = self.set(k);
         if s == NONE {
             return;
         }
-        self.set[k] = NONE;
-        let v = &mut self.sets[s as usize];
-        v.retain(|&m| m != k);
-        if v.len() == 1 {
-            let other = v[0];
+        self.w.keys[k].set = NONE;
+        let v = &mut self.w.sets[s as usize];
+        v.retain(|&m| m != k as u32);
+        if let [other] = v[..] {
             v.clear();
-            self.set[other] = NONE;
-            self.free.push(s);
+            self.w.keys[other as usize].set = NONE;
+            self.w.free.push(s);
         }
     }
 
     /// Adds `k` (alone in its set) to the set of `to`.
     fn join(&mut self, k: usize, to: usize) {
-        debug_assert!(self.set[k] == NONE && k != to);
-        let s = match self.set[to] {
+        debug_assert!(self.set(k) == NONE && k != to);
+        let s = match self.set(to) {
             NONE => {
-                let s = match self.free.pop() {
-                    Some(s) => s,
-                    None => {
-                        self.sets.push(Vec::new());
-                        (self.sets.len() - 1) as u32
+                self.joined = true;
+                let s = self.w.free.pop().unwrap_or_else(|| {
+                    self.sets += 1;
+                    if self.sets > self.w.sets.len() {
+                        self.w.sets.push(Vec::new());
                     }
-                };
-                self.sets[s as usize].push(to);
-                self.set[to] = s;
+                    self.sets as u32 - 1
+                });
+                self.w.sets[s as usize].push(to as u32);
+                self.w.keys[to].set = s;
                 s
             }
             s => s,
         };
-        let v = &mut self.sets[s as usize];
-        let at = v.partition_point(|&m| m < k);
-        v.insert(at, k);
-        self.set[k] = s;
+        let v = &mut self.w.sets[s as usize];
+        let at = v.partition_point(|&m| m < k as u32);
+        v.insert(at, k as u32);
+        self.w.keys[k].set = s;
     }
 
     // ---- Code ----
@@ -989,15 +1426,20 @@ impl<'b> Replay<'b> {
                 return;
             }
             if self.fuse == 0 || !self.b.fuse_star(d, self.fuse) {
-                self.b.star(d);
+                self.emit_registers(Opcode::Star, [self.word(dst), 0]);
             }
         } else if dst == ACC {
-            let s = self.reg(src);
-            self.b.ldar(s);
+            self.emit_registers(Opcode::Ldar, [self.word(src), 0]);
         } else {
-            let (s, d) = (self.reg(src), self.reg(dst));
-            self.b.mov(s, d);
+            self.emit_registers(Opcode::Mov, [self.word(src), self.word(dst)]);
         }
+    }
+
+    fn emit_registers(&mut self, op: Opcode, [a, b]: [u32; 2]) {
+        let mut words = [0; MAX_OPERANDS];
+        words[0] = a;
+        words[1] = b;
+        self.b.emit_words(op, &words);
     }
 
     /// The position hook: before each instruction that the replay gives the builder. With a
@@ -1032,17 +1474,16 @@ impl<'b> Replay<'b> {
     /// O5: `k` holds its value and is about to change. If no other member of its set holds
     /// the value, the first live member gets it.
     fn save_value(&mut self, k: usize) {
-        let s = self.set[k];
+        let s = self.set(k);
         if s == NONE || self.holder(k, k, false).is_some() {
             return;
         }
-        let target = self.sets[s as usize]
-            .iter()
-            .copied()
-            .find(|&m| m != k && (m == ACC || (self.live[m] && !self.dead(m))));
+        let target = self
+            .members(s)
+            .find(|&m| m != k && (m == ACC || (self.live(m) && !self.dead(m))));
         if let Some(m) = target {
             self.emit_transfer(k, m);
-            self.mat[m] = true;
+            self.w.keys[m].mat = true;
         }
     }
 
@@ -1056,70 +1497,53 @@ impl<'b> Replay<'b> {
             return false;
         }
         let r = (k - self.base) as u32;
-        let is_r = |x: Register| x.local_index() == Some(r);
-        let in_list = |l: RegisterList| {
-            !l.is_empty()
-                && l.first()
-                    .local_index()
-                    .is_some_and(|f| f <= r && r < f + l.len())
-        };
-        let end = (self.at + DEAD_SCAN).min(self.events.len());
-        for (j, ev) in self.events.iter().enumerate().take(end).skip(self.at) {
-            match *ev {
-                Ev::Insn { op, at, n } => {
-                    let a = &self.args[at as usize..at as usize + n as usize];
-                    match (op, a) {
-                        (Opcode::Ldar, [Arg::Reg(x)]) if is_r(*x) => return false,
-                        (Opcode::Star, [Arg::Reg(x)]) if is_r(*x) => return true,
-                        (Opcode::Mov, [Arg::Reg(x), _]) if is_r(*x) => return false,
-                        (Opcode::Mov, [_, Arg::Reg(x)]) if is_r(*x) => return true,
-                        (Opcode::Ldar | Opcode::Star | Opcode::Mov, _) => continue,
+        let end = self.rec.events[self.at].number + DEAD_SCAN;
+        for (j, e) in self.rec.events.iter().enumerate().skip(self.at) {
+            if e.number >= end {
+                return false;
+            }
+            match e.ev {
+                Ev::Insn { op, ref words, .. } => {
+                    match op {
+                        Opcode::Ldar if words[0] == r => return false,
+                        Opcode::Star if words[0] == r => return true,
+                        Opcode::Mov if words[0] == r => return false,
+                        Opcode::Mov if words[1] == r => return true,
+                        Opcode::Ldar | Opcode::Star | Opcode::Mov => continue,
                         _ => {}
                     }
-                    let info = op.info();
-                    let f = info.flags;
-                    if f.contains(OpcodeFlags::JUMP)
-                        || f.contains(OpcodeFlags::SWITCH)
-                        || f.contains(OpcodeFlags::TERMINATOR)
-                        || f.contains(OpcodeFlags::GENERATOR)
-                        || op == Opcode::Debugger
-                    {
+                    let shape = Shape::of(op);
+                    if shape.stop {
                         return false;
                     }
-                    if f.contains(OpcodeFlags::THROWS)
+                    if shape.flags.contains(OpcodeFlags::THROWS)
                         && self
+                            .w
                             .handler_top
                             .get(j)
                             .is_some_and(|&t| t != u32::MAX && r < t)
                     {
                         return false;
                     }
-                    let mut writes = false;
-                    for (spec, a) in info.operands.iter().zip(a) {
-                        match (spec.kind, *a) {
-                            (OperandKind::Reg | OperandKind::RegInOut, Arg::Reg(x)) if is_r(x) => {
-                                return false;
-                            }
-                            (OperandKind::RegList | OperandKind::RegPair, Arg::List(l))
-                                if in_list(l) =>
-                            {
-                                return false;
-                            }
-                            (OperandKind::RegOut, Arg::Reg(x)) if is_r(x) => writes = true,
-                            (
-                                OperandKind::RegOutList
-                                | OperandKind::RegOutPair
-                                | OperandKind::RegOutTriple,
-                                Arg::List(l),
-                            ) if in_list(l) => writes = true,
-                            _ => {}
-                        }
+                    // The word of a register that is not a local is above every local. An empty
+                    // list names no register.
+                    let names = |k: usize| r.wrapping_sub(words[k]) < shape.len(words, k);
+                    if bits(shape.reads).any(names) {
+                        return false;
                     }
-                    if writes {
+                    if bits(shape.writes).any(names) {
                         return true;
                     }
                 }
-                Ev::Bind(l) if self.used.contains(&l) => return false,
+                Ev::Bind(l)
+                    if self
+                        .rec
+                        .labels
+                        .get(l.index())
+                        .is_some_and(|f| f & USED != 0) =>
+                {
+                    return false;
+                }
                 Ev::Release(top) if r >= top => return true,
                 _ => {}
             }
@@ -1133,11 +1557,11 @@ impl<'b> Replay<'b> {
             // O2: an owed `Ldar` that is not emitted now is dead.
             self.lazy = None;
         }
-        if self.mat[k] {
+        if self.mat(k) {
             self.save_value(k);
         }
         self.leave(k);
-        self.mat[k] = true;
+        self.w.keys[k].mat = true;
     }
 
     /// Makes register (or the accumulator) `k` hold its value.
@@ -1146,13 +1570,13 @@ impl<'b> Replay<'b> {
             // O2: an owed `Ldar` loads its own register.
             self.emit_lazy();
         }
-        if self.mat[k] {
+        if self.mat(k) {
             return;
         }
         match self.holder(k, k, false) {
             Some(m) => {
                 self.emit_transfer(m, k);
-                self.mat[k] = true;
+                self.w.keys[k].mat = true;
             }
             None => {
                 let what = if k == ACC {
@@ -1169,65 +1593,72 @@ impl<'b> Replay<'b> {
     }
 
     /// O4: the register to read for operand `k` (not the accumulator).
-    fn input(&mut self, k: usize) -> Register {
-        if !self.mat[k] {
+    fn input(&mut self, k: usize) -> usize {
+        if !self.mat(k) {
             if let Some(m) = self.holder(k, k, true) {
-                return self.reg(m);
+                return m;
             }
             self.materialize(k);
         }
-        self.reg(k)
+        k
     }
 
     /// O4 for a call operand: a local, or a parameter or the receiver that the function
     /// never writes. A temporary `k` reads such a materialized member of its set, else it gets
     /// the value itself.
-    fn call_input(&mut self, k: usize) -> Register {
-        if k >= self.base && !self.mat[k] {
-            let local = match self.set[k] {
+    fn call_input(&mut self, k: usize) -> usize {
+        if k >= self.base && !self.mat(k) {
+            let local = match self.set(k) {
                 NONE => None,
-                s => self.sets[s as usize].iter().copied().find(|&m| {
-                    m != k && m != ACC && self.mat[m] && (m >= self.base || !self.written[m])
-                }),
+                s => self
+                    .members(s)
+                    .find(|&m| m != k && m != ACC && self.mat(m) && !self.w.keys[m].written),
             };
             if let Some(m) = local {
-                return self.reg(m);
+                return m;
             }
             self.materialize(k);
         }
-        self.reg(k)
+        k
     }
 
     /// O6: every live register holds its value; every set ends.
     fn flush(&mut self) {
         self.settle();
-        for s in 0..self.sets.len() {
-            let members = std::mem::take(&mut self.sets[s]);
+        if !self.joined {
+            return;
+        }
+        for s in 0..self.sets {
+            let mut members = std::mem::take(&mut self.w.sets[s]);
             if members.is_empty() {
+                self.w.sets[s] = members;
                 continue;
             }
-            match members.iter().copied().find(|&m| self.mat[m]) {
-                Some(h) => {
+            match members.iter().find(|&&m| self.mat(m as usize)) {
+                Some(&h) => {
                     for &x in &members {
-                        if x != h && !self.mat[x] && (x == ACC || self.live[x]) {
-                            self.emit_transfer(h, x);
-                            self.mat[x] = true;
+                        let x = x as usize;
+                        if !self.mat(x) && (x == ACC || self.live(x)) {
+                            self.emit_transfer(h as usize, x);
+                            self.w.keys[x].mat = true;
                         }
                     }
                 }
                 None => {
-                    if members.iter().any(|&x| x == ACC || self.live[x]) {
+                    if members
+                        .iter()
+                        .any(|&x| x as usize == ACC || self.live(x as usize))
+                    {
                         self.fail("a set with live registers and no value");
                     }
                 }
             }
             for &x in &members {
-                self.set[x] = NONE;
+                self.w.keys[x as usize].set = NONE;
             }
             // Keep the allocation for the next set.
-            let mut members = members;
             members.clear();
-            self.sets[s] = members;
+            self.w.sets[s] = members;
         }
         self.free_all_sets();
     }
@@ -1235,76 +1666,75 @@ impl<'b> Replay<'b> {
     /// Marks every entry of `sets` free (each is empty) and keeps the allocations. The free
     /// list gives the low indices first, as a new `sets` would.
     fn free_all_sets(&mut self) {
-        self.free.clear();
-        self.free.extend((0..self.sets.len() as u32).rev());
+        self.joined = false;
+        self.w.free.clear();
+        self.w.free.extend((0..self.sets as u32).rev());
     }
 
     /// Materializes each live, unmaterialized member of a set for which `need` is true, and
-    /// keeps the sets.
-    fn save_where(&mut self, need: impl Fn(&Self, usize) -> bool) {
-        let mut todo = std::mem::take(&mut self.todo);
-        for s in 0..self.sets.len() {
+    /// keeps the sets. `sets`: only the sets for which it is true.
+    fn save_where(
+        &mut self,
+        sets: impl Fn(&Self, u32) -> bool,
+        need: impl Fn(&Self, usize) -> bool,
+    ) {
+        if !self.joined {
+            return;
+        }
+        let mut todo = std::mem::take(&mut self.w.todo);
+        for s in 0..self.sets as u32 {
             todo.clear();
-            for &x in &self.sets[s] {
-                if x != ACC && !self.mat[x] && self.live[x] && need(self, x) {
-                    todo.push(x);
+            for x in self.members(s) {
+                if x != ACC && !self.mat(x) && self.live(x) && need(self, x) {
+                    todo.push(x as u32);
                 }
             }
-            if todo.is_empty() {
+            if todo.is_empty() || !sets(self, s) {
                 continue;
             }
-            let Some(h) = self.sets[s].iter().copied().find(|&m| self.mat[m]) else {
+            let Some(h) = self.members(s).find(|&m| self.mat(m)) else {
                 self.fail("a set with live registers and no value");
                 continue;
             };
             for &x in &todo {
-                self.emit_transfer(h, x);
-                self.mat[x] = true;
+                self.emit_transfer(h, x as usize);
+                self.w.keys[x as usize].mat = true;
             }
         }
-        self.todo = todo;
+        self.w.todo = todo;
     }
 
     /// O7: before a throw inside a handler range.
     fn save_for_handler(&mut self, top: u32) {
         let limit = self.base + top as usize;
-        self.save_where(|_, x| x < limit);
+        self.save_where(|_, _| true, |_, x| x < limit);
     }
 
     /// O8: at a statement position, temporaries that copy an observable register.
     fn save_binding_copies(&mut self) {
-        if self.sets.iter().all(|v| v.is_empty()) {
-            return;
-        }
-        let mut with_obs = std::mem::take(&mut self.with_obs);
-        with_obs.clear();
-        with_obs.extend(
-            self.sets
-                .iter()
-                .map(|v| v.iter().any(|&m| self.observable(m))),
-        );
-        self.save_where(|r, x| with_obs[r.set[x] as usize]);
-        self.with_obs = with_obs;
+        self.save_where(|r, s| r.members(s).any(|m| r.observable(m)), |_, _| true);
     }
 
     /// O10: after a terminator.
     fn reset(&mut self) {
         self.lazy = None;
-        for s in 0..self.sets.len() {
-            for &x in &self.sets[s] {
-                self.set[x] = NONE;
+        if self.joined {
+            for s in &mut self.w.sets[..self.sets] {
+                for &x in s.iter() {
+                    self.w.keys[x as usize].set = NONE;
+                }
+                s.clear();
             }
-            self.sets[s].clear();
+            self.free_all_sets();
         }
-        self.free_all_sets();
-        let mut unmat = std::mem::take(&mut self.unmat);
-        unmat.retain(|&k| {
-            if k == ACC || self.live[k] {
-                self.mat[k] = true;
+        let keys = &mut self.w.keys;
+        self.w.unmat.retain(|&k| {
+            let key = &mut keys[k as usize];
+            if k as usize == ACC || key.live {
+                key.mat = true;
             }
-            !self.mat[k]
+            !key.mat
         });
-        self.unmat = unmat;
     }
 
     /// O2: emits the owed `Ldar` if the accumulator still waits for it. The load reads its own
@@ -1312,8 +1742,8 @@ impl<'b> Replay<'b> {
     fn emit_lazy(&mut self) {
         if let Some(b) = self.lazy.take()
             && !self.mutant(1)
-            && !self.mat[ACC]
-            && self.mat[b]
+            && !self.mat(ACC)
+            && self.mat(b)
             && self.same(b, ACC)
         {
             if let Some(p) = self.lazy_expr.take() {
@@ -1324,7 +1754,7 @@ impl<'b> Replay<'b> {
                 self.pending = next;
             }
             self.emit_transfer(b, ACC);
-            self.mat[ACC] = true;
+            self.w.keys[ACC].mat = true;
         }
     }
 
@@ -1341,7 +1771,7 @@ impl<'b> Replay<'b> {
             // Nothing was emitted since the owed `Ldar`, so the accumulator is not
             // materialized: the anchor changes no value of the code. If it is, the anchor
             // would load over a live value: an internal error (also in a release build).
-            if self.mat[ACC] {
+            if self.mat(ACC) {
                 self.carry_stmt = None;
                 self.fail("O9 anchor with a materialized accumulator");
                 return;
@@ -1399,9 +1829,9 @@ impl<'b> Replay<'b> {
         }
         if owe && self.same(src, ACC) {
             // The accumulator holds the value of the register: it waits for the `Ldar` too.
-            if self.mat[ACC] {
-                self.mat[ACC] = false;
-                self.unmat.push(ACC);
+            if self.mat(ACC) {
+                self.w.keys[ACC].mat = false;
+                self.w.unmat.push(ACC as u32);
             }
             self.lazy = Some(src);
             self.lazy_expr = expr;
@@ -1411,14 +1841,14 @@ impl<'b> Replay<'b> {
         if self.same(src, dst) {
             return;
         }
-        if self.mat[dst] {
+        if self.mat(dst) {
             self.save_value(dst);
         }
         self.leave(dst);
         self.join(dst, src);
-        if self.mat[dst] {
-            self.mat[dst] = false;
-            self.unmat.push(dst);
+        if self.mat(dst) {
+            self.w.keys[dst].mat = false;
+            self.w.unmat.push(dst as u32);
         }
         if owe {
             // Set last: `save_value` above may emit, and an emit flushes an owed `Ldar`.
@@ -1449,7 +1879,7 @@ impl<'b> Replay<'b> {
         }
         let from = if src == ACC {
             // `Mov holder, dst` instead of `Ldar holder; Star dst` (V8 OutputRegisterTransfer).
-            match (self.mat[ACC], self.holder(ACC, ACC, true)) {
+            match (self.mat(ACC), self.holder(ACC, ACC, true)) {
                 (false, Some(h)) => h,
                 _ => {
                     self.materialize(ACC);
@@ -1457,10 +1887,9 @@ impl<'b> Replay<'b> {
                 }
             }
         } else {
-            let r = self.input(src);
-            self.key(r)
+            self.input(src)
         };
-        let holds = self.same(from, dst) && self.mat[dst];
+        let holds = self.same(from, dst) && self.mat(dst);
         if !holds {
             self.prepare_output(dst);
         }
@@ -1472,13 +1901,10 @@ impl<'b> Replay<'b> {
     }
 
     /// Any other instruction (V8 `PrepareForBytecode`, then the operands).
-    fn instruction(&mut self, at: usize, op: Opcode, recorded: &[Arg]) {
-        let mut buf = [Arg::Lit(0u32.into_pending()); MAX_OPERANDS];
-        buf[..recorded.len()].copy_from_slice(recorded);
-        let args = &mut buf[..recorded.len()];
-        let info = op.info();
-        let flags = info.flags;
-        if info.acc.reads() || !info.acc.writes() {
+    fn instruction(&mut self, at: usize, op: Opcode, recorded: &Words) {
+        let shape = Shape::of(op);
+        let flags = shape.flags;
+        if shape.acc_reads || !shape.acc_writes {
             // O2: only an instruction that writes the accumulator with no read drops an owed
             // `Ldar`.
             self.emit_lazy();
@@ -1492,66 +1918,45 @@ impl<'b> Replay<'b> {
         {
             self.flush();
         } else if flags.contains(OpcodeFlags::THROWS) {
-            let top = self.handler_top.get(at).copied().unwrap_or(u32::MAX);
+            let top = self.w.handler_top.get(at).copied().unwrap_or(u32::MAX);
             if top != u32::MAX {
                 self.emit_lazy();
                 self.save_for_handler(top);
             }
         }
-        if info.acc.reads() {
+        if shape.acc_reads {
             self.materialize(ACC);
         }
-        if info.acc.writes() || flags.contains(OpcodeFlags::CLOBBER) {
+        if shape.acc_writes || flags.contains(OpcodeFlags::CLOBBER) {
             self.prepare_output(ACC);
         }
         let call = flags.contains(OpcodeFlags::CALL);
-        for (spec, a) in info.operands.iter().zip(args.iter_mut()) {
-            match (spec.kind, *a) {
-                (OperandKind::Reg, Arg::Reg(r)) => {
-                    let k = self.key(r);
-                    *a = Arg::Reg(if call {
-                        self.call_input(k)
-                    } else {
-                        self.input(k)
-                    });
-                }
-                (OperandKind::RegInOut, Arg::Reg(r)) => {
-                    let k = self.key(r);
+        let mut words = *recorded;
+        for i in bits(shape.reads) {
+            let k = self.key(recorded[i]);
+            if (shape.lists | shape.writes) >> i & 1 != 0 {
+                // A list or an in-out register: the instruction names the register itself.
+                for k in k..k + shape.len(recorded, i) as usize {
                     self.materialize(k);
                 }
-                (OperandKind::RegList | OperandKind::RegPair, Arg::List(l)) => {
-                    for i in 0..l.len() {
-                        let k = self.key(l.get(i));
-                        self.materialize(k);
-                    }
-                }
-                _ => {}
+            } else {
+                let from = if call {
+                    self.call_input(k)
+                } else {
+                    self.input(k)
+                };
+                words[i] = self.word(from);
             }
         }
-        for (spec, a) in info.operands.iter().zip(args.iter()) {
-            match (spec.kind, *a) {
-                (OperandKind::RegOut | OperandKind::RegInOut, Arg::Reg(r)) => {
-                    let k = self.key(r);
-                    self.prepare_output(k);
-                }
-                (
-                    OperandKind::RegOutList | OperandKind::RegOutPair | OperandKind::RegOutTriple,
-                    Arg::List(l),
-                ) => {
-                    for i in 0..l.len() {
-                        let k = self.key(l.get(i));
-                        self.prepare_output(k);
-                    }
-                }
-                _ => {}
+        // The operands that the instruction writes, after every read.
+        for i in bits(shape.writes) {
+            let k = self.key(recorded[i]);
+            for k in k..k + shape.len(recorded, i) as usize {
+                self.prepare_output(k);
             }
         }
         self.position(true, flags.contains(OpcodeFlags::THROWS));
-        let mut ops = [0u32.into_pending(); MAX_OPERANDS];
-        for (o, a) in ops.iter_mut().zip(args.iter()) {
-            *o = a.pending();
-        }
-        self.b.emit(op, &ops[..args.len()]);
+        self.b.emit_words(op, &words);
         if flags.contains(OpcodeFlags::TERMINATOR) {
             self.reset();
         }
@@ -1565,7 +1970,7 @@ impl Replay<'_> {
     /// comes first and the owed `Ldar` after it (the O2 order broken). True if it fused (the
     /// transfer is done).
     fn mutant_owed_after(&mut self, dst: usize) -> bool {
-        if !self.mutant(18) || self.lazy.is_none() || self.mat[ACC] {
+        if !self.mutant(18) || self.lazy.is_none() || self.mat(ACC) {
             return false;
         }
         let d = self.reg(dst);
@@ -1573,7 +1978,7 @@ impl Replay<'_> {
             return false;
         }
         self.emit_lazy();
-        if !(self.same(ACC, dst) && self.mat[dst]) {
+        if !(self.same(ACC, dst) && self.mat(dst)) {
             self.prepare_output(dst);
             self.join(dst, ACC);
         }
@@ -1583,18 +1988,23 @@ impl Replay<'_> {
     /// Mutants 11-16, 19 and 20 at the `Star` emit: true if the broken rule fused the `Star`.
     fn mutant_fuse(&mut self, d: Register) -> bool {
         let n = self.b.instruction_count();
-        let here = |set: &HashSet<Label>| {
-            self.binds
-                .iter()
-                .any(|&(l, at)| at == n && set.contains(&l))
+        let here = |fact: u8| {
+            self.binds.iter().any(|&(l, at)| {
+                at == n
+                    && self
+                        .rec
+                        .labels
+                        .get(l.index())
+                        .is_some_and(|f| f & fact != 0)
+            })
         };
         let single = ep9_bytecode::OperandScale::for_signed(d.to_operand())
             == ep9_bytecode::OperandScale::Single;
         let fuse = self.fuse;
         match self.mutant {
             11 => self.b.fuse_star_relaxed(d, fuse, 1),
-            12 if here(&self.starts) => self.b.fuse_star_relaxed(d, fuse, 1),
-            13 if here(&self.ends) => self.b.fuse_star_relaxed(d, fuse, 1),
+            12 if here(START) => self.b.fuse_star_relaxed(d, fuse, 1),
+            13 if here(END) => self.b.fuse_star_relaxed(d, fuse, 1),
             14 => self.b.fuse_star_relaxed(d, fuse, 2),
             15 if single => self.b.fuse_star_relaxed(d, fuse, 4),
             16 if !single => self.b.fuse_star_relaxed(d, fuse, 4),
@@ -1612,57 +2022,237 @@ impl Replay<'_> {
     }
 }
 
+/// The buffers of [`handler_tops`].
+#[derive(Debug, Default)]
+struct Ranges {
+    /// Per label of a handler range: the event of its last `Bind` and the local count there.
+    binds: Vec<Option<(u32, u32)>>,
+    /// The start (`false`) and the end (`true`) of each range: its event, and the local count at
+    /// the start.
+    edges: Vec<(u32, bool, u32)>,
+    /// The local counts of the ranges around an event.
+    open: Vec<u32>,
+}
+
 /// O7: per event, the local count at the start of the innermost (largest) handler range
 /// around it, or `u32::MAX`. Empty when the function has no handler.
-fn handler_tops(events: &[Ev], handlers: &[Handler]) -> Vec<u32> {
-    if handlers.is_empty() {
-        return Vec::new();
+fn handler_tops(rec: &Record, r: &mut Ranges, out: &mut Vec<u32>) {
+    out.clear();
+    if rec.handlers.is_empty() {
+        return;
     }
-    let mut bind_at: HashMap<Label, usize> = HashMap::new();
-    let mut top_at: Vec<u32> = Vec::with_capacity(events.len());
+    r.binds.clear();
+    r.binds.resize(rec.labels.len(), None);
     let mut top = 0;
-    for (i, ev) in events.iter().enumerate() {
-        match *ev {
+    for (i, e) in rec.events.iter().enumerate() {
+        match e.ev {
+            // `add_handler` marked the labels of the ranges, so each has its place.
             Ev::Bind(l) => {
-                bind_at.insert(l, i);
+                if let Some(at) = r.binds.get_mut(l.index()) {
+                    *at = Some((i as u32, top));
+                }
             }
             Ev::Alloc { first, count } => top = first + count,
             Ev::Release(t) => top = t,
             _ => {}
         }
-        top_at.push(top);
     }
-    // (event index, top) of each range start and end, sorted by index.
-    let mut starts: Vec<(usize, u32)> = Vec::new();
-    let mut ends: Vec<(usize, u32)> = Vec::new();
-    for h in handlers {
-        if let (Some(&s), Some(&e)) = (bind_at.get(&h.start), bind_at.get(&h.end)) {
-            starts.push((s, top_at[s]));
-            ends.push((e, top_at[s]));
+    r.edges.clear();
+    for h in &rec.handlers {
+        if let (Some((start, top)), Some((end, _))) =
+            (r.binds[h.start.index()], r.binds[h.end.index()])
+        {
+            r.edges.push((start, false, top));
+            r.edges.push((end, true, top));
         }
     }
-    starts.sort_unstable();
-    ends.sort_unstable();
-    let mut open: BTreeMap<u32, usize> = BTreeMap::new();
-    let (mut si, mut ei) = (0, 0);
-    let mut out = vec![u32::MAX; events.len()];
-    for (i, slot) in out.iter_mut().enumerate() {
-        while si < starts.len() && starts[si].0 <= i {
-            *open.entry(starts[si].1).or_insert(0) += 1;
-            si += 1;
+    // The starts before the ends of the same event: an empty range covers nothing.
+    r.edges.sort_unstable();
+    r.open.clear();
+    for &(at, end, top) in &r.edges {
+        out.resize(
+            at as usize,
+            r.open.iter().copied().max().unwrap_or(u32::MAX),
+        );
+        if !end {
+            r.open.push(top);
+        } else if let Some(k) = r.open.iter().rposition(|&t| t == top) {
+            r.open.swap_remove(k);
         }
-        while ei < ends.len() && ends[ei].0 <= i {
-            if let Some(c) = open.get_mut(&ends[ei].1) {
-                *c -= 1;
-                if *c == 0 {
-                    open.remove(&ends[ei].1);
+    }
+    out.resize(
+        rec.events.len(),
+        r.open.iter().copied().max().unwrap_or(u32::MAX),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    /// `handler_tops` as it was: every event looks at the ranges around it.
+    fn plain_tops(events: &[Event], handlers: &[Handler], out: &mut Vec<u32>) {
+        out.clear();
+        if handlers.is_empty() {
+            return;
+        }
+        // Per label: the event of its last `Bind`.
+        let mut bind_at: Vec<Option<usize>> = Vec::new();
+        let mut top_at: Vec<u32> = Vec::with_capacity(events.len());
+        let mut top = 0;
+        for (i, e) in events.iter().enumerate() {
+            match e.ev {
+                Ev::Bind(l) => {
+                    if l.index() >= bind_at.len() {
+                        bind_at.resize(l.index() + 1, None);
+                    }
+                    bind_at[l.index()] = Some(i);
+                }
+                Ev::Alloc { first, count } => top = first + count,
+                Ev::Release(t) => top = t,
+                _ => {}
+            }
+            top_at.push(top);
+        }
+        let bound = |l: Label| bind_at.get(l.index()).copied().flatten();
+        // (event index, top) of each range start and end, sorted by index.
+        let mut starts: Vec<(usize, u32)> = Vec::new();
+        let mut ends: Vec<(usize, u32)> = Vec::new();
+        for h in handlers {
+            if let (Some(s), Some(e)) = (bound(h.start), bound(h.end)) {
+                starts.push((s, top_at[s]));
+                ends.push((e, top_at[s]));
+            }
+        }
+        starts.sort_unstable();
+        ends.sort_unstable();
+        let mut open: BTreeMap<u32, usize> = BTreeMap::new();
+        let (mut si, mut ei) = (0, 0);
+        out.resize(events.len(), u32::MAX);
+        for (i, slot) in out.iter_mut().enumerate() {
+            while si < starts.len() && starts[si].0 <= i {
+                *open.entry(starts[si].1).or_insert(0) += 1;
+                si += 1;
+            }
+            while ei < ends.len() && ends[ei].0 <= i {
+                if let Some(c) = open.get_mut(&ends[ei].1) {
+                    *c -= 1;
+                    if *c == 0 {
+                        open.remove(&ends[ei].1);
+                    }
+                }
+                ei += 1;
+            }
+            if let Some((&t, _)) = open.last_key_value() {
+                *slot = t;
+            }
+        }
+    }
+
+    /// Random ranges, nested, side by side and empty, in functions with random allocations; the
+    /// buffers go from one function to the next.
+    #[test]
+    fn handler_tops_are_those_of_the_ranges() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = move |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % u64::from(n)) as u32
+        };
+        let meta = FunctionMeta::entry(ep9_bytecode::CodeKind::Script, false, 0);
+        let (mut r, mut tops, mut old) = (Ranges::default(), Vec::new(), Vec::new());
+        let mut covered = 0;
+        for _ in 0..2_000 {
+            let mut e = Emitter::new(meta.clone(), random(3), Mode::Plain);
+            let mut open: Vec<(Label, Mark)> = Vec::new();
+            for _ in 0..random(60) {
+                match random(8) {
+                    0 | 1 => {
+                        let start = e.new_label();
+                        let mark = e.register_mark();
+                        e.bind(start);
+                        open.push((start, mark));
+                    }
+                    2 | 3 => {
+                        if let Some((start, mark)) = open.pop() {
+                            let (end, target) = (e.new_label(), e.new_label());
+                            e.bind(end);
+                            e.release_registers(mark);
+                            let context = Register::from_operand(0);
+                            e.add_handler(start, end, target, context, HandlerKind::Caught);
+                            e.bind(target);
+                        }
+                    }
+                    4 | 5 => {
+                        e.new_register_list(random(4));
+                    }
+                    6 => {
+                        e.bound_label();
+                    }
+                    _ => e.set_statement_position(0),
                 }
             }
-            ei += 1;
+            let rec = &e.s.rec;
+            handler_tops(rec, &mut r, &mut tops);
+            plain_tops(&rec.events, &rec.handlers, &mut old);
+            assert_eq!(tops, old, "{rec:?}");
+            covered += tops.iter().filter(|&&t| t != u32::MAX).count();
         }
-        if let Some((&t, _)) = open.last_key_value() {
-            *slot = t;
+        assert!(covered > 1_000, "{covered}");
+    }
+
+    /// The room for events and for the builder that a thread keeps after a unit of `text`.
+    fn room_after(text: String) -> (usize, usize) {
+        // The compile runs inline in this job, so its buffers are those of the worker.
+        let job = move || {
+            crate::compile_script(&text, crate::Strictness::Sloppy).unwrap();
+            let kept = Scratch::kept();
+            let builder = kept.builder.as_ref().map_or(0, |b| b.capacity());
+            let room = (kept.rec.events.capacity(), builder);
+            kept.keep();
+            room
+        };
+        crate::worker::run(crate::stack::WORKER_STACK_BYTES, job).unwrap()
+    }
+
+    /// A thread keeps the buffers of a small unit, and no large ones.
+    #[test]
+    fn a_thread_keeps_no_large_buffers() {
+        let (events, builder) = room_after("f(1, 'a');".to_owned());
+        assert!(events > 0 && builder > 0, "{events} {builder}");
+        // Many events; and many strings with few events.
+        let calls = format!("function f(a) {{ {} }}", "a.b(1);".repeat(8_000));
+        let names: Vec<String> = (0..20_000).map(|i| format!("a{i}")).collect();
+        for text in [calls, format!("var {};", names.join(","))] {
+            let (events, builder) = room_after(text);
+            assert!(
+                events <= EVENTS_KEPT && builder <= EVENTS_KEPT,
+                "{events} {builder}"
+            );
         }
     }
-    out
+
+    /// Large buffers are gone before the unit is finished; the others stay.
+    #[test]
+    fn large_buffers_are_freed_before_the_unit_is_finished() {
+        let opts = ep9_bytecode::UnitOptions {
+            code_kind: ep9_bytecode::CodeKind::Script,
+            strict: false,
+            typescript: None,
+            engine_build_id: [0; 16],
+            embed_source: true,
+        };
+        for (room, stays) in [(EVENTS_KEPT, true), (EVENTS_KEPT + 1, false)] {
+            let mut unit = UnitBuilder::new("", opts);
+            let mut scratch = Box::<Scratch>::default().for_unit(&mut unit);
+            scratch.rec.events.reserve_exact(room);
+            scratch.work.handler_top.reserve_exact(room);
+            scratch.give_back(&mut unit);
+            assert_eq!(scratch.rec.events.capacity() >= room, stays, "{room}");
+            assert_eq!(scratch.work.handler_top.capacity() >= room, stays, "{room}");
+        }
+    }
 }

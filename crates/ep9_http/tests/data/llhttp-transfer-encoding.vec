@@ -1,0 +1,365 @@
+# Copyright © 2018 Fedor Indutny. MIT License: the licence text is in THIRD-PARTY-LICENSE,
+# entry "llhttp (MIT)".
+# Ported for ep9 from llhttp test/request/transfer-encoding.md at 82755cf32a23b88c87ac8ef9b8bec649fb06ddf5
+# Made by crates/ep9_http/data/port-llhttp.py from that file (do not edit by hand): the
+# request cases, as input bytes and the events that ep9_http must give.
+
+@file-opt host=off
+
+@case empty-transfer-encoding-with-content-length
+@src test/request/transfer-encoding.md:4-28
+@in POST /first HTTP/1.1\r\n
+@in Transfer-Encoding:\r\n
+@in Content-Length: 5\r\n
+@in \r\n
+@in hello
+@want reject any
+@end
+
+@case parsing-and-setting-flag
+@src test/request/transfer-encoding.md:32-57
+@in PUT /url HTTP/1.1\r\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@want head PUT /url HTTP/1.1 body=chunked keep=1
+@want hdr Transfer-Encoding: chunked
+@want needmore
+@end
+
+@case parse-chunks-with-lowercase-size
+@src test/request/transfer-encoding.md:59-94
+@in PUT /url HTTP/1.1\r\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@in a\r\n
+@in 0123456789\r\n
+@in 0\r\n
+@in \r\n
+@want head PUT /url HTTP/1.1 body=chunked keep=1
+@want hdr Transfer-Encoding: chunked
+@want body 0123456789
+@want needmore
+@end
+
+@case parse-chunks-with-uppercase-size
+@src test/request/transfer-encoding.md:96-131
+@in PUT /url HTTP/1.1\r\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@in A\r\n
+@in 0123456789\r\n
+@in 0\r\n
+@in \r\n
+@want head PUT /url HTTP/1.1 body=chunked keep=1
+@want hdr Transfer-Encoding: chunked
+@want body 0123456789
+@want needmore
+@end
+
+@case post-with-transfer-encoding-chunked
+@src test/request/transfer-encoding.md:133-168
+@in POST /post_chunked_all_your_base HTTP/1.1\r\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@in 1e\r\n
+@in all your base are belong to us\r\n
+@in 0\r\n
+@in \r\n
+@want head POST /post_chunked_all_your_base HTTP/1.1 body=chunked keep=1
+@want hdr Transfer-Encoding: chunked
+@want body all your base are belong to us
+@want needmore
+@end
+
+@case two-chunks-and-triple-zero-prefixed-end-chunk
+@src test/request/transfer-encoding.md:170-210
+@in POST /two_chunks_mult_zero_end HTTP/1.1\r\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@in 5\r\n
+@in hello\r\n
+@in 6\r\n
+@in  world\r\n
+@in 000\r\n
+@in \r\n
+@want head POST /two_chunks_mult_zero_end HTTP/1.1 body=chunked keep=1
+@want hdr Transfer-Encoding: chunked
+@want body hello world
+@want needmore
+@end
+
+@case trailing-headers
+@src test/request/transfer-encoding.md:212-262
+@in POST /chunked_w_trailing_headers HTTP/1.1\r\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@in 5\r\n
+@in hello\r\n
+@in 6\r\n
+@in  world\r\n
+@in 0\r\n
+@in Vary: *\r\n
+@in Content-Type: text/plain\r\n
+@in \r\n
+@want head POST /chunked_w_trailing_headers HTTP/1.1 body=chunked keep=1
+@want hdr Transfer-Encoding: chunked
+@want body hello world
+@want needmore
+@end
+
+@case chunk-extensions
+@src test/request/transfer-encoding.md:264-315
+@in POST /chunked_w_unicorns_after_length HTTP/1.1\r\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@in 5;ilovew3;somuchlove=aretheseparametersfor;another=withvalue\r\n
+@in hello\r\n
+@in 6;blahblah;blah\r\n
+@in  world\r\n
+@in 0\r\n
+@want head POST /chunked_w_unicorns_after_length HTTP/1.1 body=chunked keep=1
+@want hdr Transfer-Encoding: chunked
+@want needmore
+@end
+
+@case no-semicolon-before-chunk-extensions
+@src test/request/transfer-encoding.md:317-352
+@in POST /chunked_w_unicorns_after_length HTTP/1.1\r\n
+@in Host: localhost\r\n
+@in Transfer-encoding: chunked\r\n
+@in \r\n
+@in 2 erfrferferf\r\n
+@in aa\r\n
+@in 0 rrrr\r\n
+@in \r\n
+@want head POST /chunked_w_unicorns_after_length HTTP/1.1 body=chunked keep=1
+@want hdr Host: localhost
+@want hdr Transfer-encoding: chunked
+@want reject any
+@end
+
+@case no-extension-after-semicolon
+@src test/request/transfer-encoding.md:354-389
+@in POST /chunked_w_unicorns_after_length HTTP/1.1\r\n
+@in Host: localhost\r\n
+@in Transfer-encoding: chunked\r\n
+@in \r\n
+@in 2;\r\n
+@in aa\r\n
+@in 0\r\n
+@in \r\n
+@want head POST /chunked_w_unicorns_after_length HTTP/1.1 body=chunked keep=1
+@want hdr Host: localhost
+@want hdr Transfer-encoding: chunked
+@want reject any
+@end
+
+@case chunk-extensions-quoting
+@src test/request/transfer-encoding.md:392-447
+@in POST /chunked_w_unicorns_after_length HTTP/1.1\r\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@in 5;ilovew3="I \\"love\\"; \\\\extensions\\\\";somuchlove="aretheseparametersfor";blah;foo=bar\r\n
+@in hello\r\n
+@in 6;blahblah;blah\r\n
+@in  world\r\n
+@in 0\r\n
+@want head POST /chunked_w_unicorns_after_length HTTP/1.1 body=chunked keep=1
+@want hdr Transfer-Encoding: chunked
+@want needmore
+@end
+
+@case unbalanced-chunk-extensions-quoting
+@src test/request/transfer-encoding.md:450-488
+@in POST /chunked_w_unicorns_after_length HTTP/1.1\r\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@in 5;ilovew3="abc";somuchlove="def; ghi\r\n
+@in hello\r\n
+@in 6;blahblah;blah\r\n
+@in  world\r\n
+@in 0\r\n
+@want head POST /chunked_w_unicorns_after_length HTTP/1.1 body=chunked keep=1
+@want hdr Transfer-Encoding: chunked
+@want reject any
+@end
+
+@case ignoring-pigeons
+@src test/request/transfer-encoding.md:490-519
+@in PUT /url HTTP/1.1\r\n
+@in Transfer-Encoding: pigeons\r\n
+@in \r\n
+@differs F11: Transfer-Encoding must be exactly one field with the value chunked
+@want reject 400
+@end
+
+@case post-with-transfer-encoding-and-content-length
+@src test/request/transfer-encoding.md:521-554
+@in POST /post_identity_body_world?q=search#hey HTTP/1.1\r\n
+@in Accept: */*\r\n
+@in Transfer-Encoding: identity\r\n
+@in Content-Length: 5\r\n
+@in \r\n
+@in World
+@want reject any
+@end
+
+@case post-with-empty-transfer-encoding-and-content-length-lenient
+@src test/request/transfer-encoding.md:600-637
+@in POST / HTTP/1.1\r\n
+@in Host: foo\r\n
+@in Content-Length: 10\r\n
+@in Transfer-Encoding:\r\n
+@in Transfer-Encoding:\r\n
+@in Transfer-Encoding:\r\n
+@in \r\n
+@in 2\r\n
+@in AA\r\n
+@in 0
+@want reject any
+@end
+
+@case post-with-chunked-before-other-transfer-coding-names
+@src test/request/transfer-encoding.md:639-668
+@in POST /post_identity_body_world?q=search#hey HTTP/1.1\r\n
+@in Accept: */*\r\n
+@in Transfer-Encoding: chunked, deflate\r\n
+@in \r\n
+@in World
+@want reject any
+@end
+
+@case post-with-chunked-and-duplicate-transfer-encoding
+@src test/request/transfer-encoding.md:670-704
+@in POST /post_identity_body_world?q=search#hey HTTP/1.1\r\n
+@in Accept: */*\r\n
+@in Transfer-Encoding: chunked\r\n
+@in Transfer-Encoding: deflate\r\n
+@in \r\n
+@in World
+@want reject any
+@end
+
+@case post-with-chunked-as-last-transfer-encoding
+@src test/request/transfer-encoding.md:777-817
+@in POST /post_identity_body_world?q=search#hey HTTP/1.1\r\n
+@in Accept: */*\r\n
+@in Transfer-Encoding: deflate, chunked\r\n
+@in \r\n
+@in 5\r\n
+@in World\r\n
+@in 0\r\n
+@in \r\n
+@differs F11: Transfer-Encoding must be exactly one field with the value chunked
+@want reject 400
+@end
+
+@case post-with-chunked-as-last-transfer-encoding-multiple-headers
+@src test/request/transfer-encoding.md:819-864
+@in POST /post_identity_body_world?q=search#hey HTTP/1.1\r\n
+@in Accept: */*\r\n
+@in Transfer-Encoding: deflate\r\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@in 5\r\n
+@in World\r\n
+@in 0\r\n
+@in \r\n
+@differs F11: Transfer-Encoding must be exactly one field with the value chunked
+@want reject 400
+@end
+
+@case post-with-chunkedchunked-as-transfer-encoding
+@src test/request/transfer-encoding.md:866-901
+@in POST /post_identity_body_world?q=search#hey HTTP/1.1\r\n
+@in Accept: */*\r\n
+@in Transfer-Encoding: chunkedchunked\r\n
+@in \r\n
+@in 5\r\n
+@in World\r\n
+@in 0\r\n
+@in \r\n
+@differs F11: Transfer-Encoding must be exactly one field with the value chunked
+@want reject 400
+@end
+
+@case missing-last-chunk
+@src test/request/transfer-encoding.md:903-935
+@in PUT /url HTTP/1.1\r\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@in 3\r\n
+@in foo\r\n
+@in \r\n
+@want head PUT /url HTTP/1.1 body=chunked keep=1
+@want hdr Transfer-Encoding: chunked
+@want reject any
+@end
+
+@case validate-chunk-parameters
+@src test/request/transfer-encoding.md:937-966
+@in PUT /url HTTP/1.1\r\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@in 3 \n
+@in   \r\n
+@in foo\r\n
+@in \r\n
+@want head PUT /url HTTP/1.1 body=chunked keep=1
+@want hdr Transfer-Encoding: chunked
+@want reject any
+@end
+
+@case chunk-header-not-terminated-by-crlf
+@src test/request/transfer-encoding.md:1002-1049
+@in GET / HTTP/1.1\r\n
+@in Host: a\r\n
+@in Connection: close \r\n
+@in Transfer-Encoding: chunked \r\n
+@in \r\n
+@in 5\r\r;ABCD\r\n
+@in 34\r\n
+@in E\r\n
+@in 0\r\n
+@in \r\n
+@in GET / HTTP/1.1 \r\n
+@in Host: a\r\n
+@in Content-Length: 5\r\n
+@in \r\n
+@in 0\r\n
+@want head GET / HTTP/1.1 body=chunked keep=0
+@want hdr Host: a
+@want hdr Connection: close
+@want hdr Transfer-Encoding: chunked
+@want reject any
+@end
+
+@case chunk-data-not-terminated-by-crlf
+@src test/request/transfer-encoding.md:1123-1164
+@in GET / HTTP/1.1\r\n
+@in Host: a\r\n
+@in Connection: close \r\n
+@in Transfer-Encoding: chunked \r\n
+@in \r\n
+@in 5\r\n
+@in ABCDE0\r\n
+@want head GET / HTTP/1.1 body=chunked keep=0
+@want hdr Host: a
+@want hdr Connection: close
+@want hdr Transfer-Encoding: chunked
+@want reject any
+@end
+
+@case space-after-chunk-header
+@src test/request/transfer-encoding.md:1210-1239
+@in PUT /url HTTP/1.1\r\n
+@in Transfer-Encoding: chunked\r\n
+@in \r\n
+@in a \r\n
+@in 0123456789\r\n
+@in 0\r\n
+@in \r\n
+@want head PUT /url HTTP/1.1 body=chunked keep=1
+@want hdr Transfer-Encoding: chunked
+@want reject any
+@end

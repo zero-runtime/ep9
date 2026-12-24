@@ -1,0 +1,214 @@
+-- array return
+next 1 false
+next 2 false
+outer fin
+return E true
+next undefined true
+next undefined true
+-- array throw
+next 1 false
+next 2 false
+outer fin
+throw threw TypeError: The iterator does not provide a 'throw' method.
+next undefined true
+next undefined true
+-- string return
+next a false
+next 😀 false
+outer fin
+return E true
+next undefined true
+next undefined true
+-- string throw
+next a false
+next 😀 false
+outer fin
+throw threw TypeError: The iterator does not provide a 'throw' method.
+next undefined true
+next undefined true
+-- set return
+next 1 false
+next 2 false
+outer fin
+return E true
+next undefined true
+next undefined true
+-- set throw
+next 1 false
+next 2 false
+outer fin
+throw threw TypeError: The iterator does not provide a 'throw' method.
+next undefined true
+next undefined true
+-- map return
+next [1,2] false
+result undefined
+next after false
+outer fin
+return E true
+next undefined true
+next undefined true
+-- map throw
+next [1,2] false
+result undefined
+next after false
+outer fin
+throw threw E
+next undefined true
+next undefined true
+-- typed return
+next 7 false
+next 8 false
+outer fin
+return E true
+next undefined true
+next undefined true
+-- typed throw
+next 7 false
+next 8 false
+outer fin
+throw threw TypeError: The iterator does not provide a 'throw' method.
+next undefined true
+next undefined true
+-- args return
+next 3 false
+next 4 false
+outer fin
+return E true
+next undefined true
+next undefined true
+-- args throw
+next 3 false
+next 4 false
+outer fin
+throw threw TypeError: The iterator does not provide a 'throw' method.
+next undefined true
+next undefined true
+-- hole return
+next undefined false
+next 1 false
+outer fin
+return E true
+next undefined true
+next undefined true
+-- hole throw
+next undefined false
+next 1 false
+outer fin
+throw threw TypeError: The iterator does not provide a 'throw' method.
+next undefined true
+next undefined true
+-- gen return
+next g false
+got second
+next second false
+fin
+outer fin
+return E true
+next undefined true
+next undefined true
+-- gen throw
+next g false
+got second
+next second false
+caught E
+throw c false
+fin
+result r
+next after false
+outer fin
+next undefined true
+-- full return
+n undefined
+next 0 false
+n second
+next 1 false
+r E
+outer fin
+return R true
+next undefined true
+next undefined true
+-- full throw
+n undefined
+next 0 false
+n second
+next 1 false
+t E
+throw T false
+n last
+result 2
+next after false
+outer fin
+next undefined true
+-- bare return
+next 1 false
+next 1 false
+outer fin
+return E true
+next undefined true
+next undefined true
+-- bare throw
+next 1 false
+next 1 false
+outer fin
+throw threw TypeError: The iterator does not provide a 'throw' method.
+next undefined true
+next undefined true
+-- keeps return
+next 1 false
+next 1 false
+return no false
+next 1 false
+next 1 false
+-- keeps throw
+next 1 false
+next 1 false
+outer fin
+throw threw TypeError: The iterator does not provide a 'throw' method.
+next undefined true
+next undefined true
+-- notobj return
+outer fin
+next threw TypeError: Iterator result 5 is not an object
+next undefined true
+return E true
+next undefined true
+next undefined true
+-- notobj throw
+outer fin
+next threw TypeError: Iterator result 5 is not an object
+next undefined true
+throw threw E
+next undefined true
+next undefined true
+-- getter return
+done?
+value?
+done?
+next v false
+done?
+value?
+done?
+next v false
+outer fin
+return E true
+next undefined true
+next undefined true
+-- getter throw
+done?
+value?
+done?
+next v false
+done?
+value?
+done?
+next v false
+outer fin
+throw threw TypeError: The iterator does not provide a 'throw' method.
+next undefined true
+next undefined true
+next 1 false
+next 2 false
+return 3 false
+next 50 true
+next undefined true

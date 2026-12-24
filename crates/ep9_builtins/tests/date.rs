@@ -177,8 +177,13 @@ fn local_time_follows_the_platform_offset_at_two_instants() {
 fn dst_change_in_us_eastern_time() {
     const CHILD: &str = "EP9_DATE_TZ_CHILD";
     if std::env::var_os(CHILD).is_none() {
+        // The name of this test in this binary: in `all.rs` this file is the module `date`.
+        let name = match module_path!().split_once("::") {
+            Some((_, module)) => format!("{module}::dst_change_in_us_eastern_time"),
+            None => "dst_change_in_us_eastern_time".to_string(),
+        };
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["dst_change_in_us_eastern_time", "--exact", "--nocapture"])
+            .args([&name, "--exact", "--nocapture"])
             .env(CHILD, "1")
             .env("TZ", "EST5EDT,M3.2.0,M11.1.0")
             .output()

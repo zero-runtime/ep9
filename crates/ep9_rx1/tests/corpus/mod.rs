@@ -1,12 +1,16 @@
 //! The test262 RegExp corpus of the RX0 diff tests (tests/parse_equality.rs,
-//! tests/set_equality.rs): a small JavaScript extractor, the file walk and RX0's engine as
-//! `ep9_regexp` calls it. Each test binary uses a part of it.
+//! tests/set_equality.rs): a small JavaScript extractor and the file walk. Each test binary
+//! uses a part of it. RX0's engine as `ep9_regexp` calls it is in `rx0.rs` (those two tests
+//! name it with `#[path]`), so this file needs no `regress`: the ep9_vm test
+//! `differential_test262` (src/tests/regexp_rx1.rs, feature `rx1`) reads the same pairs.
+//!
+//! The V8 mjsunit RegExp files (RX1 step 5 PR 3, the L4 corpus checks): the files that the
+//! ep9_builtins test `tests/rx_mjsunit.rs` runs (it names this file with `#[path]` too), and
+//! their regexps, which `differential_test262` also reads.
 #![allow(dead_code)]
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-
-use ep9_rx1::Flags;
 
 /// One RegExp source: the pattern and the flags text, as UTF-16 code units.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -343,33 +347,6 @@ pub(crate) fn js_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-// ---- RX0 ------------------------------------------------------------------------------------
-
-/// RX0's engine as `ep9_regexp` calls it (the flags mapping of `Rx0::compile`), without the
-/// pre-pass: in Unicode mode surrogate pairs are joined, else one character per code unit.
-pub(crate) fn rx0_accepts(p: &Pair, flags: Flags) -> bool {
-    let unicode = flags.either_unicode();
-    let rf = regress::Flags {
-        icase: flags.ignore_case(),
-        multiline: flags.multiline(),
-        dot_all: flags.dot_all(),
-        no_opt: false,
-        unicode,
-        unicode_sets: flags.unicode_sets(),
-    };
-    let chars: Vec<u32> = if unicode {
-        char::decode_utf16(p.pattern.iter().copied())
-            .map(|r| match r {
-                Ok(c) => u32::from(c),
-                Err(e) => u32::from(e.unpaired_surrogate()),
-            })
-            .collect()
-    } else {
-        p.pattern.iter().map(|&u| u32::from(u)).collect()
-    };
-    regress::Regex::from_unicode(chars.into_iter(), rf).is_ok()
-}
-
 /// A pattern for a file of known differences: a backslash as `\\`, every code unit outside
 /// ASCII 0x20-0x7E as `\uXXXX`.
 pub(crate) fn escape(units: &[u16]) -> String {
@@ -409,6 +386,86 @@ pub(crate) fn test262_pairs() -> (std::collections::BTreeSet<Pair>, Counts) {
             counts.files += 1;
             extract(&text, ctors, &mut counts, &mut pairs);
         }
+    }
+    (pairs.into_iter().collect(), counts)
+}
+
+// ---- the V8 mjsunit RegExp files (RX1 step 5 PR 3, the L4 corpus checks) --------------------
+
+/// The V8 mjsunit checkout (`scripts/sync-v8-mjsunit.sh`; pin `third_party/v8-mjsunit.commit`,
+/// the V8 commit of the RX1 port).
+pub(crate) fn mjsunit_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../third_party/v8-mjsunit")
+}
+
+/// True when the L4 checks run this mjsunit file: it has no `// Flags:` line (V8 flags such as
+/// `--allow-natives-syntax` or `--stack-size`) and no V8 native call (`%Name(`).
+pub(crate) fn mjsunit_runnable(text: &str) -> bool {
+    if text.lines().any(|l| l.starts_with("// Flags:")) {
+        return false;
+    }
+    let b = text.as_bytes();
+    !(0..b.len()).any(|i| {
+        if b[i] != b'%' || !b.get(i + 1).is_some_and(u8::is_ascii_uppercase) {
+            return false;
+        }
+        let mut j = i + 1;
+        while b
+            .get(j)
+            .is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            j += 1;
+        }
+        b.get(j) == Some(&b'(')
+    })
+}
+
+/// The mjsunit files that the L4 checks run: each `.js` file under `test/mjsunit` of the
+/// checkout whose path has "regexp" in it and that [`mjsunit_runnable`] takes, as (the path
+/// relative to the checkout, with `/`, and the text), sorted by path. Panics if the checkout is
+/// missing (the tests that call it never skip). Also gives the count of `.js` files with
+/// "regexp" in the path (runnable or not).
+pub(crate) fn mjsunit_files() -> (Vec<(String, String)>, usize) {
+    let root = mjsunit_root();
+    let dir = root.join("test/mjsunit");
+    assert!(
+        dir.is_dir(),
+        "{} is missing: run scripts/sync-v8-mjsunit.sh (this test never skips)",
+        dir.display()
+    );
+    let mut files = Vec::new();
+    js_files(&dir, &mut files);
+    let mut out = Vec::new();
+    let mut all = 0;
+    for f in files {
+        let rel: Vec<String> = f
+            .strip_prefix(&root)
+            .expect("a file of the checkout")
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let rel = rel.join("/");
+        if !rel.contains("regexp") {
+            continue;
+        }
+        all += 1;
+        let text = std::fs::read_to_string(&f).unwrap_or_else(|e| panic!("{rel}: {e}"));
+        if mjsunit_runnable(&text) {
+            out.push((rel, text));
+        }
+    }
+    out.sort();
+    (out, all)
+}
+
+/// The unique (pattern, flags) pairs of the regexp literals and the `RegExp(..)` calls (`new`
+/// or not) of the [`mjsunit_files`], with the counts.
+pub(crate) fn mjsunit_pairs() -> (std::collections::BTreeSet<Pair>, Counts) {
+    let mut counts = Counts::default();
+    let mut pairs = Vec::new();
+    for (_, text) in mjsunit_files().0 {
+        counts.files += 1;
+        extract(&text, true, &mut counts, &mut pairs);
     }
     (pairs.into_iter().collect(), counts)
 }

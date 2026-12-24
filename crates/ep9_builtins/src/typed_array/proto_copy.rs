@@ -62,13 +62,12 @@ fn row<'s>(cx: &Cx<'s>, o: impl Into<Local<'s>>) -> u8 {
     cx.typed_array_element(o).expect("a TypedArray")
 }
 
-/// The callback argument `f` of `method`, if IsCallable(f), else a TypeError.
-fn callback<'s>(cx: &mut Cx<'s>, f: Local<'s>, method: &str) -> JsResult<Local<'s>> {
+/// The callback argument `f` of a method, if IsCallable(f), else a TypeError.
+fn callback<'s>(cx: &mut Cx<'s>, f: Local<'s>, _method: &str) -> JsResult<Local<'s>> {
     if cx.is_callable(f) {
         return Ok(f);
     }
-    let msg = format!("TypedArray.prototype.{method}: the callback is not a function");
-    Err(cx.throw_type_error(&msg))
+    Err(crate::messages::not_callable(cx, f))
 }
 
 /// 𝔽(k) for an index (below 2^53, so exact).
@@ -619,14 +618,11 @@ pub(super) fn subarray<'s>(
 
 /// Step 1 of `sort` and `toSorted`: the comparator, if it is undefined or callable, else a
 /// TypeError.
-fn comparator<'s>(cx: &mut Cx<'s>, f: Local<'s>, method: &str) -> JsResult<Local<'s>> {
+fn comparator<'s>(cx: &mut Cx<'s>, f: Local<'s>, _method: &str) -> JsResult<Local<'s>> {
     if f.is_undefined() || cx.is_callable(f) {
         return Ok(f);
     }
-    let msg = format!(
-        "TypedArray.prototype.{method}: the comparison function must be either a function or undefined"
-    );
-    Err(cx.throw_type_error(&msg))
+    Err(crate::messages::bad_comparator(cx, f))
 }
 
 /// SortIndexedProperties ( obj, len, SortCompare, read-through-holes )

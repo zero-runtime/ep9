@@ -1,0 +1,145 @@
+share	period	area	symbol	dso
+0.722844	5302302297	libc-mem	__memcmp_evex_movbe	libc.so.6
+0.125000	916916916	compile	<ep9_bytecode::string::UnitString as core::slice::cmp::SliceContains>::slice_contains	ep9
+0.043532	319319319	unresolved	[unknown]	[unknown]
+0.009143	67067067	compile	<ep9_bytecode::sha256::Sha256>::update	ep9
+0.007915	58058058	alloc	malloc	libc.so.6
+0.006004	44044044	other	<std::hash::random::DefaultHasher as core::hash::Hasher>::write	ep9
+0.003821	28028028	compile	<ep9_bytecode::builder::FunctionBuilder>::add_const	ep9
+0.003821	28028028	property	ep9h__sib__tail__SetNamedProperty	ep9
+0.003275	24024024	libc	cfree@GLIBC_2.2.5	libc.so.6
+0.003002	22022022	property	ep9h__sib__tail__GetNamedPropertyStar	ep9
+0.003002	22022022	regexp	<regress::classicalbacktrack::MatchAttempter<regress::indexing::Latin1Input>>::try_at_pos::<regress::cursor::Forward>	ep9
+0.003002	22022022	call	ep9h__sib__tail__CallProperty1	ep9
+0.002729	20020020	alloc	malloc_consolidate	libc.so.6
+0.002593	19019019	compile	<ep9_frontend::bytecodegen::func::FnGen>::boilerplate_value	ep9
+0.002593	19019019	regexp	ep9_vm::regexp::exec	ep9
+0.002456	18018018	compile	hashbrown::map::equivalent_key::<ep9_bytecode::builder::PendingConst, ep9_bytecode::builder::PendingConst, u32>::{closure#0}	ep9
+0.002320	17017017	alloc	_int_free	libc.so.6
+0.002047	15015015	libc-mem	__memmove_avx512_unaligned_erms	libc.so.6
+0.001774	13013013	compile	<ep9_frontend::prescan::Scanner>::run	ep9
+0.001638	12012012	compile	oxc_ast_visit::generated::visit::walk::walk_expression::<ep9_frontend::scope::collect::Builder>	ep9
+0.001638	12012012	compile	ep9_frontend::bytecodegen::literal::property_name	ep9
+0.001638	12012012	alloc	_int_malloc	libc.so.6
+0.001501	11011011	compile	<ep9_bytecode::string::UnitString>::new	ep9
+0.001365	10010010	compile	<oxc_semantic::stats::Counter as oxc_ast_visit::generated::visit::Visit>::visit_property_key	ep9
+0.001365	10010010	compile	<ep9_frontend::bytecodegen::SourceTextWalk as oxc_ast_visit::generated::visit::Visit>::visit_expression	ep9
+0.001365	10010010	compile	<ep9_frontend::bytecodegen::func::FnGen>::expr_inner	ep9
+0.001365	10010010	property	ep9_vm::props::dict_find	ep9
+0.001228	9009009	compile	<ep9_frontend::depth::DepthPass<false> as oxc_ast_visit::generated::visit::Visit>::visit_property_key	ep9
+0.001228	9009009	compile	<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&ep9_bytecode::builder::PendingConst>	ep9
+0.001228	9009009	libc	unlink_chunk.isra.0	libc.so.6
+0.001092	8008008	gc	<ep9_heap::trace::Tracer>::edge	ep9
+0.001092	8008008	string	ep9_vm::atoms::init::{closure#0}	ep9
+0.000955	7007007	compile	<ep9_bytecode::builder::StringTable>::intern	ep9
+0.000955	7007007	property	ep9_vm::shape::lookup_with	ep9
+0.000955	7007007	global	ep9h__sib__tail__LdaGlobal	ep9
+0.000819	6006006	string	<ep9_vm::atoms::AtomTable>::rebuild	ep9
+0.000819	6006006	string	ep9_vm::string::equals	ep9
+0.000682	5005005	string	ep9_vm::atoms::intern_latin1	ep9
+0.000682	5005005	move	ep9h__ics__tail__Ldar	ep9
+0.000682	5005005	regexp	ep9_builtins::regexp::exec::builtin_match	ep9
+0.000546	4004004	compile	<oxc_parser::ParserImpl<ep9_frontend::l1::L1Config<true>>>::parse_literal_expression	ep9
+0.000546	4004004	compile	<oxc_parser::ParserImpl<ep9_frontend::l1::L1Config<true>>>::parse_assignment_expression_or_higher_impl	ep9
+0.000546	4004004	t0-other	ep9_vm::interp::slow::literal::object_from_boilerplate	ep9
+0.000546	4004004	string	ep9_vm::string::array_index	ep9
+0.000546	4004004	move	ep9h__ics__tail__Star	ep9
+0.000409	3003003	compile	<oxc_parser::ParserImpl<ep9_frontend::l1::L1Config<true>>>::parse_object_literal_element	ep9
+0.000409	3003003	compile	<oxc_parser::ParserImpl<ep9_frontend::l1::L1Config<true>>>::parse_property_name	ep9
+0.000409	3003003	compile	<ep9_frontend::depth::DepthPass<false> as oxc_ast_visit::generated::visit::Visit>::visit_object_expression	ep9
+0.000409	3003003	compile	oxc_semantic::checker::javascript::check_object_expression	ep9
+0.000409	3003003	compile	<hashbrown::raw::RawTable<(ep9_bytecode::builder::PendingConst, u32)>>::reserve_rehash::<hashbrown::map::make_hasher<ep9_bytecode::builder::PendingConst, u32, std::hash::random::RandomState>::{closure#0}>	ep9
+0.000409	3003003	compile	core::ptr::drop_glue::<ep9_bytecode::builder::PendingConst>	ep9
+0.000409	3003003	compile	<hashbrown::raw::RawTable<(ep9_bytecode::string::UnitString, ep9_bytecode::operand::StringId)>>::reserve_rehash::<hashbrown::map::make_hasher<ep9_bytecode::string::UnitString, ep9_bytecode::operand::StringId, std::hash::random::RandomState>::{closure#0}>	ep9
+0.000409	3003003	compile	ep9_bytecode::verify::verify_constants	ep9
+0.000409	3003003	string	ep9_vm::string::alloc_string	ep9
+0.000409	3003003	property	ep9_vm::props::own_add	ep9
+0.000409	3003003	call	ep9_vm::interp::slow::call::call_property::<1>	ep9
+0.000409	3003003	regexp	ep9_builtins::regexp::symbols::match_	ep9
+0.000409	3003003	call	ep9_vm::interp::slow::call::call	ep9
+0.000409	3003003	property	ep9_vm::property::set	ep9
+0.000409	3003003	regexp	<regress::classicalbacktrack::MatchAttempter<regress::indexing::Latin1Input>>::with_scm_loop_impl::<regress::cursor::Forward>	ep9
+0.000409	3003003	vm-other	<ep9_vm::abi::Cx>::slot::<ep9_vm::abi::local::Local<ep9_vm::abi::local::JsObject>>	ep9
+0.000409	3003003	property	ep9h__sib__tail__GetNamedProperty	ep9
+0.000409	3003003	vm-other	ep9_vm::natives::push_with_set	ep9
+0.000409	3003003	property	ep9_vm::property::get_with_receiver	ep9
+0.000273	2002002	string	core::str::converts::from_utf8	ep9
+0.000273	2002002	compile	<oxc_parser::ParserImpl<ep9_frontend::l1::L1Config<true>>>::parse_literal_number	ep9
+0.000273	2002002	compile	<oxc_parser::ParserImpl<ep9_frontend::l1::L1Config<true>>>::parse_modifiers	ep9
+0.000273	2002002	compile	<oxc_parser::ParserImpl<ep9_frontend::l1::L1Config<true>>>::collect_long_list::<oxc_ast::ast::js::ObjectPropertyKind, <oxc_parser::ParserImpl<ep9_frontend::l1::L1Config<true>>>::parse_delimited_list_with_prefix<<oxc_parser::ParserImpl<ep9_frontend::l1::L1Config<true>>>::parse_object_expression_property, oxc_ast::ast::js::ObjectPropertyKind>::{closure#0}>	ep9
+0.000273	2002002	compile	<oxc_semantic::stats::Counter as oxc_ast_visit::generated::visit::Visit>::visit_expression	ep9
+0.000273	2002002	compile	oxc_ast_visit::generated::visit::walk::walk_expression::<oxc_semantic::builder::SemanticBuilder>	ep9
+0.000273	2002002	compile	oxc_ast_visit::generated::visit::walk::walk_property_key::<oxc_semantic::builder::SemanticBuilder>	ep9
+0.000273	2002002	compile	<ep9_bytecode::builder::FunctionBuilder>::finish	ep9
+0.000273	2002002	compile	<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::<&ep9_bytecode::string::UnitString>	ep9
+0.000273	2002002	string	ep9_vm::string::sip13_units_with::<u8>	ep9
+0.000273	2002002	property	ep9_vm::property::define	ep9
+0.000273	2002002	property	ep9_vm::props_index::add	ep9
+0.000273	2002002	property	ep9_vm::props::own_get_with	ep9
+0.000273	2002002	regexp	regress::unicode::canonicalize_legacy	ep9
+0.000273	2002002	property	ep9_vm::props::find_own_in::{closure#0}	ep9
+0.000273	2002002	regexp	ep9_builtins::regexp::exec::regexp_exec	ep9
+0.000273	2002002	gc	<ep9_heap::trace::Tracer>::visit_slots	ep9
+0.000273	2002002	vm-other	<ep9_vm::abi::Cx>::scan_up	ep9
+0.000273	2002002	string	ep9_vm::atoms::intern_slow	ep9
+0.000273	2002002	gc	<ep9_heap::heap::Heap>::alloc_slow	ep9
+0.000273	2002002	regexp	ep9_vm::regexp::proto_value	ep9
+0.000273	2002002	property	ep9h__sib__tail__GetKeyedProperty	ep9
+0.000273	2002002	vm-other	ep9_vm::natives::array_push	ep9
+0.000273	2002002	call	ep9h__ics__tail__Return	ep9
+0.000273	2002002	regexp	ep9_builtins::regexp::symbols::flags_of	ep9
+0.000136	1001001	compile	<ep9_frontend::prescan::Scanner>::number	ep9
+0.000136	1001001	compile	<oxc_parser::lexer::Lexer<oxc_parser::config::TokensLexerConfig>>::next_token_after_line_break	ep9
+0.000136	1001001	string	<f64 as core::str::traits::FromStr>::from_str	ep9
+0.000136	1001001	compile	<<oxc_parser::ParserImpl<ep9_frontend::l1::L1Config<true>>>::parse_object_expression_property as core::ops::function::FnMut<(&mut oxc_parser::ParserImpl<ep9_frontend::l1::L1Config<true>>,)>>::call_mut	ep9
+0.000136	1001001	compile	ep9_frontend::regex_check::parse	ep9
+0.000136	1001001	compile	<ep9_frontend::depth::DepthPass<false> as oxc_ast_visit::generated::visit::Visit>::visit_expression	ep9
+0.000136	1001001	compile	oxc_semantic::checker::javascript::check_string_literal	ep9
+0.000136	1001001	compile	<oxc_semantic::builder::SemanticBuilder as oxc_ast_visit::generated::visit::Visit>::enter_node	ep9
+0.000136	1001001	compile	<ep9_frontend::bytecodegen::func::FnGen>::assignment	ep9
+0.000136	1001001	compile	<ep9_frontend::bytecodegen::func::FnGen>::for_loop_tail	ep9
+0.000136	1001001	compile	<ep9_bytecode::decode::Instructions as core::iter::traits::iterator::Iterator>::next	ep9
+0.000136	1001001	t0-other	ep9_vm::interp::slow::literal::boilerplate_value	ep9
+0.000136	1001001	vm-other	<core::cell::once::OnceCell<ep9_vm::literal_site::SharedSlots>>::try_init::<<core::cell::once::OnceCell<ep9_vm::literal_site::SharedSlots>>::get_or_init<ep9_vm::literal_site::shared_slot::{closure#0}>::{closure#0}, !>	ep9
+0.000136	1001001	alloc	<alloc::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc::alloc::Global>	ep9
+0.000136	1001001	property	ep9h__sib__tail__GetNamedPropertyStar_cold	ep9
+0.000136	1001001	call	ep9h__sib__tail__GetSuperConstructor	ep9
+0.000136	1001001	string	ep9_vm::string::search::x86::find_u8_avx2	ep9
+0.000136	1001001	number	ep9_vm::conv::to_string	ep9
+0.000136	1001001	vm-other	<ep9_vm::abi::Cx>::regexp_push_units::<ep9_vm::abi::local::Local<ep9_vm::abi::local::JsString>>	ep9
+0.000136	1001001	vm-other	ep9_vm::builtins::lookup	ep9
+0.000136	1001001	vm-other	<ep9_vm::abi::Cx>::push_code_units	ep9
+0.000136	1001001	call	ep9h__sib__tail__CallAnyReceiver	ep9
+0.000136	1001001	branch	ep9h__sib__tail__JumpIfToBooleanTrue_cold	ep9
+0.000136	1001001	call	ep9h__ics__tail__ConstructReturn	ep9
+0.000136	1001001	vm-other	<ep9_vm::abi::Cx>::search	ep9
+0.000136	1001001	branch	ep9h__sib__tail__JumpLoop	ep9
+0.000136	1001001	regexp	ep9_builtins::regexp::proto::test	ep9
+0.000136	1001001	property	ep9_vm::property::define_on_receiver	ep9
+0.000136	1001001	string	ep9_builtins::string::case::convert	ep9
+0.000136	1001001	gc	<ep9_heap::heap::Sweeper>::sweep_page_with::<false>	ep9
+0.000136	1001001	regexp	ep9_builtins::regexp::exec::result_array	ep9
+0.000136	1001001	regexp	ep9_vm::regexp::flags_fuse_intact	ep9
+0.000136	1001001	property	ep9_vm::ic::find	ep9
+0.000136	1001001	t0-other	ep9_vm::interp::slow::ops_misc::to_boolean	ep9
+0.000136	1001001	property	ep9_vm::interp::slow::property::prop	ep9
+0.000136	1001001	string	<ep9_vm::string::JsStr>::hash_field	ep9
+0.000136	1001001	string	ep9_builtins::string::units	ep9
+0.000136	1001001	string	ep9_vm::atoms::forward	ep9
+0.000136	1001001	vm-other	<ep9_vm::abi::Cx>::new_string_utf16	ep9
+0.000136	1001001	property	ep9_vm::object::array_set_length	ep9
+0.000136	1001001	string	ep9_vm::atoms::atomize	ep9
+0.000136	1001001	create	ep9h__sib__tail__CreateEmptyArrayLiteral	ep9
+0.000136	1001001	vm-other	<ep9_vm::abi::Cx>::call::<ep9_vm::abi::local::Local, ep9_vm::abi::local::Local>	ep9
+0.000136	1001001	call	ep9h__sib__tail__Construct	ep9
+0.000136	1001001	property	ep9_vm::key::number_key	ep9
+0.000136	1001001	call	ep9_vm::interp::slow::call::call_property::<0>	ep9
+0.000136	1001001	compare	ep9h__sib__tail__TestLessThan	ep9
+0.000136	1001001	property	ep9h__sib__tail__GetKeyedProperty_cold	ep9
+0.000136	1001001	property	ep9_vm::interp::slow::property::get_named	ep9
+0.000136	1001001	regexp	ep9_vm::regexp::last_index	ep9
+0.000136	1001001	property	ep9_vm::shape::root_shape_for_kind	ep9
+0.000136	1001001	array	ep9_builtins::array::index_of	ep9
+0.000136	1001001	property	ep9_vm::ic::cold_load	ep9
+0.000136	1001001	compare	ep9h__sib__tail__TestEqual	ep9
+0.000136	1001001	alloc	_int_realloc	libc.so.6

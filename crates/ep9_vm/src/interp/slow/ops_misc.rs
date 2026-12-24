@@ -4,8 +4,11 @@ use ep9_bytecode::Constant;
 
 use crate::bigint;
 use crate::conv::{self, BinOp, CompareOp, Numeric, Res};
+use crate::frame::{FALSE, NULL, TRUE, UNDEFINED};
 use crate::interp::Cx;
-use crate::property;
+use crate::kinds::{is_cell_bits, is_string};
+use crate::runtime::val;
+use crate::{property, string};
 
 use super::{enter, info, ret};
 
@@ -59,6 +62,9 @@ pub(crate) fn unary(cx: &mut Cx, fp: *mut u64, pc: *const u8, op: UnOp, v: u64) 
             UnOp::ToName => conv::to_property_key(cx, v)?,
             UnOp::ToString => conv::to_string(cx, v)?,
             // A wrapper object for a primitive (§7.1.18); TypeError for undefined and null.
+            UnOp::ToObject if v == UNDEFINED || v == NULL => {
+                return Err(crate::site_text::not_coercible(cx, v));
+            }
             UnOp::ToObject => conv::to_object(cx, v)?,
         })
     })();
@@ -80,6 +86,14 @@ pub(crate) enum CmpOp {
 #[cold]
 #[inline(never)]
 pub(crate) fn compare(cx: &mut Cx, fp: *mut u64, pc: *const u8, op: CmpOp, l: u64, r: u64) -> u64 {
+    let known = if is_cell_bits(l) || is_cell_bits(r) {
+        strings(op, l, r)
+    } else {
+        order_of_plain(op, l, r)
+    };
+    if let Some(b) = known {
+        return conv::boolean(b);
+    }
     enter(cx, fp, pc);
     let b = match op {
         CmpOp::Eq => conv::loose_equals(cx, l, r),
@@ -93,6 +107,51 @@ pub(crate) fn compare(cx: &mut Cx, fp: *mut u64, pc: *const u8, op: CmpOp, l: u6
         CmpOp::In => property::has(cx, r, l),
     };
     ret(b.map(conv::boolean))
+}
+
+/// `l OP r` for two strings: `==` (IsLooselyEqual step 1, §7.2.14) of any two, and the
+/// relational operators of two flat ones by their code-unit order (IsLessThan steps 1-3,
+/// §7.2.13: ToPrimitive of a string is the string itself). So no user code runs, and nothing
+/// throws or allocates. `None` for the other operators, for `<` and the like with a rope, and
+/// for operands that are not both strings: the general path takes them.
+#[inline(always)]
+fn strings(op: CmpOp, l: u64, r: u64) -> Option<bool> {
+    let order = match op {
+        CmpOp::Eq => return (is_string(l) && is_string(r)).then(|| string::equals(l, r)),
+        CmpOp::Lt | CmpOp::Gt | CmpOp::Le | CmpOp::Ge => string::compare_flat(l, r)?,
+        CmpOp::InstanceOf | CmpOp::In => return None,
+    };
+    Some(match op {
+        CmpOp::Lt => order.is_lt(),
+        CmpOp::Gt => order.is_gt(),
+        CmpOp::Le => order.is_le(),
+        _ => order.is_ge(),
+    })
+}
+
+/// `l OP r` for a relational operator and two values that are a number, a boolean, `null` or
+/// `undefined`, as in `count > 0` for a count that is not there: ToNumber of each (§7.1.4) is a
+/// constant, so no user code runs and nothing throws or allocates. `None` for the other operators and
+/// operands: the general path takes them.
+#[inline(always)]
+fn order_of_plain(op: CmpOp, l: u64, r: u64) -> Option<bool> {
+    let number = |v: u64| match v {
+        UNDEFINED => Some(f64::NAN),
+        NULL | FALSE => Some(0.0),
+        TRUE => Some(1.0),
+        v => val(v).as_number(),
+    };
+    if matches!(op, CmpOp::Eq | CmpOp::InstanceOf | CmpOp::In) {
+        return None;
+    }
+    let (l, r) = (number(l)?, number(r)?);
+    // An unordered pair (NaN) is false for each of the four.
+    Some(match op {
+        CmpOp::Lt => l < r,
+        CmpOp::Gt => l > r,
+        CmpOp::Le => l <= r,
+        _ => l >= r,
+    })
 }
 
 // ---- misc ----------------------------------------------------------------------------------

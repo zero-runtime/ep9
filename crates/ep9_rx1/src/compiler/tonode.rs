@@ -22,6 +22,8 @@
 //! a|b|c -> sort runs of atoms, common prefix, single characters as a class
 //! ```
 
+use std::borrow::Cow;
+
 use crate::ast::{AssertionType, StandardSet};
 use crate::charset::{self, CharacterRange};
 use crate::special_case::{self, Mode};
@@ -43,7 +45,7 @@ const NON_BMP_START: u32 = 0x10000;
 const MAX_ONE_BYTE_CHAR_CODE: u32 = 0xff;
 
 /// V8 `ExpansionLimiter::kMaxExpansionFactor`.
-const MAX_EXPANSION_FACTOR: u64 = 6;
+pub(crate) const MAX_EXPANSION_FACTOR: u64 = 6;
 /// V8 `kMaxUnrolledMinMatches`.
 const MAX_UNROLLED_MIN_MATCHES: u32 = 3;
 /// V8 `kMaxUnrolledMaxMatches`.
@@ -219,11 +221,8 @@ impl Compiler {
                                 return false;
                             }
                         } else {
-                            let letters = special_case::case_independent_letters(
-                                c,
-                                flags.either_unicode(),
-                                self.one_byte,
-                            );
+                            let letters =
+                                special_case::letters(c, flags.either_unicode(), self.one_byte);
                             if letters
                                 .first()
                                 .is_none_or(|&l| u32::from(l) > MAX_ONE_BYTE_CHAR_CODE)
@@ -234,8 +233,7 @@ impl Compiler {
                     }
                 }
                 TextElementKind::Class(cr) => {
-                    let mut ranges = cr.ranges.clone();
-                    charset::canonicalize(&mut ranges);
+                    let ranges = charset::canonical(&cr.ranges);
                     let case_complications = || {
                         !flags.either_unicode()
                             && flags.ignore_case()
@@ -398,7 +396,7 @@ impl Compiler {
                 Some(body) => self.node_of(body, on_success),
                 None => self.backtrack(),
             },
-            Re::Disjunction(alts) => self.disjunction_to_node(alts.clone(), on_success),
+            Re::Disjunction(alts) => self.disjunction_to_node(alts, on_success),
             Re::Quantifier {
                 min,
                 max,
@@ -433,16 +431,19 @@ impl Compiler {
             Re::Lookaround(l) => self.lookaround_to_node(l, on_success),
             Re::Capture { index, body } => self.capture_to_node(body, Some(*index), on_success),
             Re::Alternative(nodes) => {
-                let children = self.rewrite_assertion_sequence(nodes);
+                let rewritten = self.rewrite_assertion_sequence(nodes);
+                let count = rewritten.as_ref().map_or(nodes.len(), Vec::len);
+                let read_backward = self.read_backward;
                 let mut current = on_success;
-                if self.read_backward {
-                    for child in &children {
-                        current = self.node_of(child, current);
-                    }
-                } else {
-                    for child in children.iter().rev() {
-                        current = self.node_of(child, current);
-                    }
+                // In the order of the nodes: the last to match first. A plain loop: a closure or
+                // a `for_each` puts its own frames on the native stack for each nesting level.
+                for i in 0..count {
+                    let at = if read_backward { i } else { count - 1 - i };
+                    let child = match &rewritten {
+                        Some(terms) => &*terms[at],
+                        None => &nodes[at],
+                    };
+                    current = self.node_of(child, current);
                 }
                 current
             }
@@ -455,7 +456,11 @@ impl Compiler {
         charset::canonicalize(&mut ranges);
         let flags = self.flags;
         if flags.either_unicode() && flags.ignore_case() && !c.no_case_folding_needed {
-            charset::add_unicode_case_equivalents(&mut ranges);
+            if self.one_byte {
+                charset::add_unicode_case_equivalents_one_byte(&mut ranges);
+            } else {
+                charset::add_unicode_case_equivalents(&mut ranges);
+            }
         }
         if !flags.either_unicode() || self.one_byte || c.contains_split_surrogate {
             let elements = vec![TextElement {
@@ -672,21 +677,20 @@ impl Compiler {
         self.text_for_ranges(matcher, read_backward, after)
     }
 
-    /// V8 `Disjunction::ToNodeImpl`, with the rewrites on a copy of the list.
-    fn disjunction_to_node(&mut self, mut alternatives: Vec<Re>, on_success: NodeId) -> NodeId {
-        if alternatives.len() > 2 {
-            // V8 skips the sort and the prefix rewrite in look-behinds (`--regexp-optimization`
-            // is on in V8 by default; it is not RegExpCompiler::optimize).
-            if !self.read_backward && self.sort_consecutive_atoms(&mut alternatives) {
-                alternatives = self.rationalize_consecutive_atoms(alternatives);
-            }
-            alternatives = self.fix_single_character_disjunctions(alternatives);
-            if alternatives.len() == 1 {
-                return self.node_of(&alternatives[0], on_success);
-            }
+    /// V8 `Disjunction::ToNodeImpl`. It is in the recursion of [`Compiler::node_of`]: one plain
+    /// loop, and the rewrites are done before it, so their frame is gone when it goes deeper.
+    fn disjunction_to_node(&mut self, alternatives: &[Re], on_success: NodeId) -> NodeId {
+        let rewritten = self.rewrite_alternatives(alternatives);
+        if let Some([only]) = rewritten.as_deref() {
+            return self.node_of(only, on_success);
         }
         let result = self.choice(ChoiceKind::Plain);
-        for alt in &alternatives {
+        let count = rewritten.as_ref().map_or(alternatives.len(), Vec::len);
+        for i in 0..count {
+            let alt = match &rewritten {
+                Some(list) => &*list[i],
+                None => &alternatives[i],
+            };
             let node = self.node_of(alt, on_success);
             if !self.is_backtrack(node) {
                 self.add_alternative(result, GuardedAlternative::new(node));
@@ -700,10 +704,27 @@ impl Compiler {
         }
     }
 
+    /// The rewrites of V8 `Disjunction::ToNodeImpl`, on a list of references: a body can be
+    /// unrolled many times, and the trees in it are long. `None` when V8 rewrites nothing.
+    /// Never inlined: its frame would be in each level of the recursion (release: +10%).
+    #[inline(never)]
+    fn rewrite_alternatives<'r>(&self, alternatives: &'r [Re]) -> Option<Vec<Cow<'r, Re>>> {
+        if alternatives.len() <= 2 {
+            return None;
+        }
+        let mut list = alternatives.iter().map(Cow::Borrowed).collect::<Vec<_>>();
+        // V8 skips the sort and the prefix rewrite in look-behinds (`--regexp-optimization`
+        // is on in V8 by default; it is not RegExpCompiler::optimize).
+        if !self.read_backward && self.sort_consecutive_atoms(&mut list) {
+            list = self.rationalize_consecutive_atoms(list);
+        }
+        Some(self.fix_single_character_disjunctions(list))
+    }
+
     /// V8 `Disjunction::SortConsecutiveAtoms`: a stable sort of each run of alternatives that
     /// start with an atom, by the first character (its equivalence key with `i`: changing
     /// `/is|I/` to `/I|is/` would change the result). True if a run has two or more.
-    fn sort_consecutive_atoms(&self, alternatives: &mut [Re]) -> bool {
+    fn sort_consecutive_atoms(&self, alternatives: &mut [Cow<'_, Re>]) -> bool {
         let ignore_case = self.flags.ignore_case();
         let mode = case_mode(self.flags);
         let length = alternatives.len();
@@ -732,7 +753,10 @@ impl Compiler {
     }
 
     /// V8 `Disjunction::RationalizeConsecutiveAtoms`: `ab|ac|az` becomes `a(?:b|c|z)`.
-    fn rationalize_consecutive_atoms(&self, alternatives: Vec<Re>) -> Vec<Re> {
+    fn rationalize_consecutive_atoms<'r>(
+        &self,
+        alternatives: Vec<Cow<'r, Re>>,
+    ) -> Vec<Cow<'r, Re>> {
         let ignore_case = self.flags.ignore_case();
         let mode = case_mode(self.flags);
         let length = alternatives.len();
@@ -780,7 +804,7 @@ impl Compiler {
                 let prefix = Re::Atom(alt_atom[..prefix_length].to_vec());
                 let mut suffixes = Vec::with_capacity(run_length);
                 for alt in &alternatives[first_with_prefix..i] {
-                    match alt {
+                    match &**alt {
                         Re::Atom(old) => {
                             if old.len() == prefix_length {
                                 suffixes.push(Re::Empty);
@@ -804,7 +828,10 @@ impl Compiler {
                         _ => unreachable!("starts_with_atom"),
                     }
                 }
-                out.push(Re::Alternative(vec![prefix, Re::Disjunction(suffixes)]));
+                out.push(Cow::Owned(Re::Alternative(vec![
+                    prefix,
+                    Re::Disjunction(suffixes),
+                ])));
             } else {
                 out.extend(alternatives[first_with_prefix..i].iter().cloned());
             }
@@ -813,7 +840,10 @@ impl Compiler {
     }
 
     /// V8 `Disjunction::FixSingleCharacterDisjunctions`: `b|c|z` becomes `[bcz]`.
-    fn fix_single_character_disjunctions(&self, alternatives: Vec<Re>) -> Vec<Re> {
+    fn fix_single_character_disjunctions<'r>(
+        &self,
+        alternatives: Vec<Cow<'r, Re>>,
+    ) -> Vec<Cow<'r, Re>> {
         let flags = self.flags;
         let single = |re: &Re| -> Option<u16> {
             match re {
@@ -846,13 +876,13 @@ impl Compiler {
                     .iter()
                     .map(|a| CharacterRange::singleton(u32::from(single(a).expect("a run"))))
                     .collect();
-                out.push(Re::Class(ClassRe::new(
+                out.push(Cow::Owned(Re::Class(ClassRe::new(
                     ranges,
                     false,
                     false,
                     flags.either_unicode() && contains_trail_surrogate,
                     false,
-                )));
+                ))));
             } else {
                 out.push(alternatives[first_in_run].clone());
             }
@@ -1180,7 +1210,7 @@ impl Compiler {
     /// V8 `AssertionSequenceRewriter::MaybeRewrite`: flattens nested alternatives and groups
     /// with the same flags, drops a repeated assertion in a run of assertions, and makes a
     /// run with both `\b` and `\B` one class that matches nothing.
-    fn rewrite_assertion_sequence(&self, terms: &[Re]) -> Vec<Re> {
+    fn rewrite_assertion_sequence<'r>(&self, terms: &'r [Re]) -> Option<Vec<Cow<'r, Re>>> {
         let flags = self.flags;
         let needs_rewrite = terms.iter().any(|t| match t {
             Re::Assertion(_) | Re::Alternative(_) => true,
@@ -1188,7 +1218,7 @@ impl Compiler {
             _ => false,
         });
         if !needs_rewrite {
-            return terms.to_vec();
+            return None;
         }
         let mut flattened = Vec::with_capacity(terms.len());
         let mut seen_assertions = 0u32;
@@ -1202,7 +1232,7 @@ impl Compiler {
                 &mut sequence_start,
             );
         }
-        flattened
+        Some(flattened)
     }
 
     /// V8 `Compiler::PreprocessRegExp`: capture 0 around the tree, and the `.*?` search loop
@@ -1242,9 +1272,9 @@ impl Compiler {
 }
 
 /// V8 `AssertionSequenceRewriter::AppendFlattenedAndFold`.
-fn append_flattened_and_fold(
-    list: &mut Vec<Re>,
-    term: &Re,
+fn append_flattened_and_fold<'r>(
+    list: &mut Vec<Cow<'r, Re>>,
+    term: &'r Re,
     flags: crate::flags::Flags,
     seen_assertions: &mut u32,
     sequence_start: &mut Option<usize>,
@@ -1261,19 +1291,14 @@ fn append_flattened_and_fold(
             if *seen_assertions & always_fails == always_fails {
                 let start = sequence_start.expect("a run of assertions");
                 list.truncate(start);
-                list.push(Re::Class(ClassRe::new(
-                    Vec::new(),
-                    false,
-                    false,
-                    false,
-                    false,
-                )));
+                let empty = ClassRe::new(Vec::new(), false, false, false, false);
+                list.push(Cow::Owned(Re::Class(empty)));
                 return;
             }
             if sequence_start.is_none() {
                 *sequence_start = Some(list.len());
             }
-            list.push(term.clone());
+            list.push(Cow::Borrowed(term));
         }
         Re::Alternative(nodes) => {
             for n in nodes {
@@ -1286,7 +1311,7 @@ fn append_flattened_and_fold(
         _ => {
             *seen_assertions = 0;
             *sequence_start = None;
-            list.push(term.clone());
+            list.push(Cow::Borrowed(term));
         }
     }
 }

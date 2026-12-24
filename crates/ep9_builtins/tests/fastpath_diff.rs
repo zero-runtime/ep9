@@ -73,6 +73,19 @@ struct Case {
     spec: Option<&'static str>,
 }
 
+/// The 2 forms of an `iter-direct` case: with the built-in `next` of the array iterators, and with a
+/// function around it, so that each step is a call and a result object.
+macro_rules! iter_direct {
+    ($path:literal, $name:literal, $body:literal) => {
+        Case {
+            path: $path,
+            name: $name,
+            src: concat!("var WRAP = false;\n", $body),
+            spec: Some(concat!("var WRAP = true;\n", $body)),
+        }
+    };
+}
+
 const INVENTORY: &[FastPath] = &[
     // ---- M7-P0 CALLHOST (the switch) ----
     FastPath {
@@ -90,7 +103,8 @@ const INVENTORY: &[FastPath] = &[
                without spike-native: interp/ops.rs forward_or_call, M8-P0)",
         off: Off::Switch,
         what: "f.apply(thisArg, list) of a bytecode f with an unmodified arguments object, a \
-               packed Array, undefined or null: the frame pushed from the source",
+               packed Array, undefined or null: the frame pushed from the source; of a host \
+               function f of the same realm: its host call from the source",
     },
     FastPath {
         id: "forward-call",
@@ -98,17 +112,28 @@ const INVENTORY: &[FastPath] = &[
                forward_frame (the T0 form in interp/ops.rs call_fast, M7-P4 LEVER-3; x86-64 \
                without spike-native: interp/ops.rs forward_or_call, M8-P0)",
         off: Off::Switch,
-        what: "f.call(thisArg, ...args) of a bytecode f: the frame pushed from the registers",
+        what: "f.call(thisArg, ...args) of a bytecode f: the frame pushed from the registers; of \
+               a host function f of the same realm: its host call from the registers",
     },
     // ---- M9 OXC-W2-HOSTCALL (the switch) ----
     FastPath {
         id: "host-call-property",
         site: "crates/ep9_vm/src/interp/slow/call.rs call_property (from the cold body of \
-               CallProperty0-2, interp/ops.rs call_property_cold)",
+               CallProperty0-2, interp/ops.rs call_property_cold and forward_or_call)",
         off: Off::Switch,
         what: "a host callee of an unprefixed CallProperty0, CallProperty1 or CallProperty2 \
-               whose receiver is not a function: the host call with the argument count and \
+               that is not apply or call of a function: the host call with the argument count and \
                the operand places known, no opcode decode; `charCodeAt` on a flat string with an int32 index in range: the code unit with no host call (M15-P1 CHARCODE)",
+    },
+    // ---- the lane host-calls (the switch) ----
+    FastPath {
+        id: "host-leaf",
+        site: "crates/ep9_vm/src/leaf.rs (from interp/slow/call.rs call_fixed, and \
+               call_forwarder for f.call and f.apply)",
+        off: Off::Switch,
+        what: "a call of a host function with a leaf form (ep9_builtins/src/leaves.rs) for \
+               this argument count: the result with no host frame, when the form knows it; all \
+               forms and their ways out: tests/host_leaf.rs",
     },
     // ---- B0, the switch ----
     FastPath {
@@ -288,11 +313,12 @@ const INVENTORY: &[FastPath] = &[
     // ---- ARRAY-DENSE-FAST (the switch) ----
     FastPath {
         id: "array-dense-shift",
-        site: "crates/ep9_vm/src/abi/dense.rs dense_shift (from ep9_builtins array.rs shift)",
+        site: "crates/ep9_vm/src/abi/dense.rs dense_shift, dense_replace, dense_pop (from \
+               ep9_builtins array.rs shift, unshift, splice, pop)",
         off: Off::Switch,
-        what: "Array.prototype.shift on an extensible Array that is not a prototype, with a \
-               dense store, a writable length and no hole: steps 2-9 in one move of the \
-               elements",
+        what: "Array.prototype.shift, unshift, splice and pop on an extensible Array that is not \
+               a prototype, with a dense store, a writable length and no hole among the indices \
+               that move: the steps after the length in one move of the elements",
     },
     FastPath {
         id: "array-dense-search",
@@ -300,8 +326,8 @@ const INVENTORY: &[FastPath] = &[
                dense_includes (from ep9_builtins array.rs indexOf, lastIndexOf, includes)",
         off: Off::Switch,
         what: "the element loops of indexOf, lastIndexOf and includes on an Array with a dense \
-               store: each present element with no HasProperty or Get steps, up to a hole or \
-               an index past length, where the spec steps run for that index",
+               store: each index with no HasProperty or Get steps, up to a hole or an index past \
+               length if a prototype may have an index key: the spec steps run for that index",
     },
     // ---- PROMISE-SPECIES-FAST (the switch) ----
     FastPath {
@@ -313,6 +339,17 @@ const INVENTORY: &[FastPath] = &[
                constructor, while Promise.prototype.constructor and Promise[Symbol.species] are \
                the intrinsic ones: the new promise with no Get, no species getter call and no \
                resolving functions; its reaction job settles it directly",
+    },
+    // ---- THENABLE-JOB-SHORTCUT (the switch) ----
+    FastPath {
+        id: "promise-thenable-job",
+        site: "crates/ep9_vm/src/abi/jobs.rs promise_resolve_thenable_job_in (the THENABLE job \
+               of resolve_promise)",
+        off: Off::Switch,
+        what: "the job of NewPromiseResolveThenableJob for a promise of %Promise.prototype% \
+               whose then is the realm's builtin Promise.prototype.then, while the species chain \
+               is intact: one reaction with the promise to resolve as its capability, no \
+               resolving functions, no call of then; off: CreateResolvingFunctions and the call",
     },
     // ---- JSON-STRINGIFY-FAST (the switch) ----
     FastPath {
@@ -329,11 +366,14 @@ const INVENTORY: &[FastPath] = &[
     FastPath {
         id: "json-parse",
         site: "crates/ep9_builtins/src/json/parse/fast.rs (from json/parse.rs parse); \
-               crates/ep9_vm/src/abi/json_parse.rs json_parse_text, json_member",
+               crates/ep9_vm/src/abi/json_parse.rs json_parse_text, json_member; \
+               crates/ep9_vm/src/abi/json_object.rs json_object, json_array, json_add_key",
         off: Off::Switch,
-        what: "JSON.parse with no callable reviver: the text read in place, keys interned from \
-               it (a key cache), members added through the transition of the shape; off: the \
-               loop of json/parse.rs on a copy of the text",
+        what: "JSON.parse with no callable reviver: the text read in place, each object and \
+               array made at its end from its values in one step, the keys from a tree of the \
+               last texts, short strings from a table of the last ones; a key that the tree does \
+               not take goes on through the transition of the shape; off: the loop of \
+               json/parse.rs on a copy of the text",
     },
     // ---- RX-GLUE-FAST (the switch) ----
     FastPath {
@@ -384,6 +424,247 @@ const INVENTORY: &[FastPath] = &[
                reaction, or in an AWAIT job for a settled promise, in place of its two \
                closures, and the job resumes it; off: the closures, PerformPromiseThen and \
                the closures' call",
+    },
+    // ---- ITER-RESULT-SHAPE (the switch) ----
+    FastPath {
+        id: "iter-result",
+        site: "crates/ep9_vm/src/object.rs new_iter_result (from natives.rs, generator.rs, the \
+               CreateIterResultObject arm of interp/slow/runtime.rs and abi/iter.rs \
+               create_iterator_result)",
+        off: Off::Switch,
+        what: "CreateIteratorResultObject takes the kept shape of the current realm and writes \
+               its 2 in-object slots; off, or with no free place in the shape tree: an empty \
+               object and 2 defines",
+    },
+    // ---- PROMISE-RESOLVE-FAST (the switch) ----
+    FastPath {
+        id: "promise-resolve",
+        site: "crates/ep9_vm/src/abi/jobs.rs promise_resolve, promise_reject (from ep9_builtins \
+               promise.rs resolve, reject, try, finally; await)",
+        off: Off::Switch,
+        what: "PromiseResolve(%Promise%, x) with no constructor Get for a plain native promise, \
+               and a new promise resolved in place for any other x; Promise.reject of \
+               %Promise%: a new promise rejected in place; off: the Get, NewPromiseCapability \
+               and the call",
+    },
+    // ---- PROMISE-FINALLY-FAST (the switch) ----
+    FastPath {
+        id: "promise-finally",
+        site: "crates/ep9_vm/src/abi/jobs.rs promise_finally_fast, finally_reaction_job, \
+               finally_value_job (from ep9_builtins promise.rs finally)",
+        off: Off::Switch,
+        what: "Promise.prototype.finally of a plain promise adds one reaction with onFinally; \
+               its jobs read then and the species path again, pass the value on and settle the \
+               new promise; off: thenFinally and catchFinally, PromiseResolve, the value \
+               closure and 2 calls of then",
+    },
+    // ---- JSON-NUM-DIRECT (the switch) ----
+    FastPath {
+        id: "json-number",
+        site: "crates/ep9_vm/src/abi/json.rs json_push_number (from ep9_builtins \
+               json/stringify.rs write_value)",
+        off: Off::Switch,
+        what: "Number::toString of a finite number in JSON.stringify: the digits of an int32 \
+               go into the text in place, a double through a buffer on the stack; off: a \
+               string cell (Cx::to_string), then its copy",
+    },
+    // ---- JSON-KEY-FAST (the switch) ----
+    FastPath {
+        id: "json-key-text",
+        site: "crates/ep9_vm/src/abi/json.rs json_shape_members, json_write_members, \
+               crates/ep9_vm/src/shape_cache/json.rs (from ep9_builtins \
+               json/stringify.rs serialize_object)",
+        off: Off::Switch,
+        what: "the json-members walk with K and the quoted keys from a table by ShapeId, from \
+               the second object of a shape on until the next collection; off: \
+               EnumerableOwnProperties, Get of each key, QuoteJSONString(P)",
+    },
+    FastPath {
+        id: "json-no-tojson",
+        site: "crates/ep9_vm/src/abi/json.rs json_lacks_to_json, \
+               crates/ep9_vm/src/shape_cache/json.rs (from ep9_builtins \
+               json/stringify.rs resolve)",
+        off: Off::Switch,
+        what: "SerializeJSONProperty step 2.a for a plain object or an Array whose shape and \
+               prototype chain have no toJSON, guarded by the chain's validity cell; off: \
+               GetV(value, \"toJSON\")",
+    },
+    // ---- E1 NOELEM-SCOPED (the switch) ----
+    // Each case first makes a Proxy a prototype (the static fuse "no-elements prototypes"
+    // pops), so the paths ask the second test: is the receiver's prototype this realm's initial
+    // Array.prototype or Object.prototype, and is the static fuse "no-elements initial
+    // prototypes" intact? Off: the walk.
+    FastPath {
+        id: "noelem-push",
+        site: "crates/ep9_vm/src/shape.rs push_walks (from natives.rs array_push)",
+        off: Off::Switch,
+        what: "Array.prototype.push on an Array adds each element with no prototype walk; off: \
+               [[Set]] with the key per element (push_with_set)",
+    },
+    FastPath {
+        id: "noelem-store",
+        site: "crates/ep9_vm/src/shape.rs store_walks (from property.rs array_store, plain_store)",
+        off: Off::Switch,
+        what: "a store of a missing element of an Array or a plain object adds it with no \
+               prototype walk; off: the [[Set]] walk with the key",
+    },
+    FastPath {
+        id: "noelem-read",
+        site: "crates/ep9_vm/src/shape.rs read_ends_at (from property.rs find_index)",
+        off: Off::Switch,
+        what: "a read of a hole or past the end, and `in`, stop before an initial prototype; \
+               off: the walk to null",
+    },
+    // ---- R39 A-3 HH-10 B-1 (the switch) ----
+    FastPath {
+        id: "array-dense-set",
+        site: "crates/ep9_vm/src/abi/dense.rs set_index_numbers (from ep9_rt url.rs \
+               write_components; here the host function __setNumbers)",
+        off: Off::Switch,
+        what: "Set of numbers at the indices from..from+n of an extensible Array that is not a \
+               prototype, with a dense store, an element at each index and a kind that takes \
+               each value: the values go into the store; off: the set_index loop",
+    },
+    // ---- PROMISE-ALL-FAST (the switch) ----
+    FastPath {
+        id: "promise-all-element",
+        site: "crates/ep9_vm/src/abi/jobs.rs promise_then_element, element_job (from ep9_builtins \
+               promise.rs perform_list)",
+        off: Off::Switch,
+        what: "an element of Promise.all that is a plain promise: one reaction with the index \
+               and the record of the call, whose job stores the value itself; off: \
+               PromiseResolve, an element function with its 2 records, and then",
+    },
+    // ---- ARRAY-DENSE-COPY (the switch) ----
+    FastPath {
+        id: "array-dense-copy",
+        site: "crates/ep9_vm/src/abi/dense.rs copy_elements, dense_reverse (from ep9_builtins \
+               array.rs slice, concat, splice, reverse; interp/slow/iter.rs copy_array)",
+        off: Off::Switch,
+        what: "the element loops of slice, concat, splice, reverse, [...x] and a spread \
+               argument on an Array with a dense store: the elements up to the next hole in \
+               one block; off: HasProperty, Get and CreateDataProperty per index",
+    },
+    // ---- FOR-IN-KEYS (the switch) ----
+    FastPath {
+        id: "for-in-keys",
+        site: "crates/ep9_vm/src/property.rs for_in_enumerate (from interp/slow/iter.rs \
+               for_in_enumerate; its cache type lets interp/ops.rs ForInNext skip the lookup)",
+        off: Off::Switch,
+        what: "the key array of an earlier for-in loop over an OBJECT of the same shape, while \
+               its prototypes are OBJECTs with no element and none of them changed; off: the key \
+               walk per loop and a lookup per key",
+    },
+    // ---- STRING-PIECES, REGEXP-DIRECT, REGEXP-BATCH (the switch) ----
+    FastPath {
+        id: "string-pieces",
+        site: "crates/ep9_vm/src/abi/strings.rs push_substrings and string_splice (from \
+               ep9_builtins string/pattern.rs and regexp/fast.rs)",
+        off: Off::Switch,
+        what: "split and @@match append up to 64 substrings in one call to an Array that no \
+               script has seen, and replace writes its parts into one new string; off: \
+               CreateDataPropertyOrThrow per piece, and a text buffer",
+    },
+    FastPath {
+        id: "regexp-direct",
+        site: "crates/ep9_builtins/src/regexp/fast.rs (from regexp/proto.rs, symbols.rs, \
+               iter.rs and string/pattern.rs; asks Cx::regexp_fast)",
+        off: Off::Switch,
+        what: "exec, test, match, matchAll, replace, search and split of an unmodified RegExp \
+               with no Get and no Call before the first user code; off: the steps of §22.2.6",
+    },
+    FastPath {
+        id: "regexp-batch",
+        site: "crates/ep9_builtins/src/regexp/fast.rs batch (Cx::regexp_exec_batch)",
+        off: Off::Switch,
+        what: "the matches of a global match or replace, up to 64 per call of the matcher; off: \
+               a RegExpExec with its lastIndex steps per match",
+    },
+    // ---- CALL-SPREAD (the switch) ----
+    FastPath {
+        id: "call-spread",
+        site: "crates/ep9_vm/src/interp/slow/iter.rs plain_array_iteration (from \
+               iterable_to_array) and array_from_iterable, interp/slow/call.rs spread_entry, \
+               call_spread and construct",
+        off: Off::Switch,
+        what: "f(a, ...x), new F(...x), super(...x) and [...x] of a plain Array: the \
+               @@iterator and next tests with no lookup walk, no copy of x when only the call \
+               reads it, and the arguments from the registers and the list straight into the \
+               callee's frame; off: GetMethod, a new list, and a decoded call site with an \
+               argument buffer",
+    },
+    // ---- CALL-BOUND (the switch) ----
+    FastPath {
+        id: "call-bound",
+        site: "crates/ep9_vm/src/interp/slow/call.rs call_bound (from call_fixed and host_entry; T1 \
+               code: entry 22, and entry 23 in native.rs: rt_call_bound_args for a call with bound \
+               arguments, which is off while any isolate has the switch off, and rt_call_bound for \
+               one with none, which has no switch)",
+        off: Off::Switch,
+        what: "a call of a bound function whose target is a FUNCTION: the frame of the target, or \
+               the host call, with the bound this and arguments read from the bound function; off: a \
+               decoded call site, an argument buffer and the walk of the bound chain",
+    },
+    FastPath {
+        id: "iter-direct",
+        site: "crates/ep9_vm/src/abi/iter.rs get_iterator_from_method, iterator_step_value \
+               (direct_step), iterator_rest (the size of the list of Promise.all)",
+        off: Off::Guard,
+        what: "a built-in that iterates (new Set, new Map, Promise.all, Array.from): %Array.prototype.\
+               values% and the next of an array iterator run in place while no JS can run in the \
+               step: an element of an Array that is there, or the end. It reads the switch too",
+    },
+    // ---- the builtins lane: ASCII text and Number arguments (guard forms) ----
+    FastPath {
+        id: "locale-compare-ascii",
+        site: "crates/ep9_intl/src/collator.rs locale_compare_ascii (from ep9_builtins \
+               string/proto.rs locale_compare)",
+        off: Off::Guard,
+        what: "String.prototype.localeCompare of two printable ASCII texts with no locales and \
+               no options, when the default locale has the root order of ASCII: a table, no \
+               collator",
+    },
+    FastPath {
+        id: "parse-int-number",
+        site: "crates/ep9_builtins/src/number.rs parse_int_of_number",
+        off: Off::Guard,
+        what: "parseInt of a Number whose text has no exponent, radix undefined, 0 or 10: the \
+               integer part, no text",
+    },
+    FastPath {
+        id: "ascii-case",
+        site: "crates/ep9_vm/src/abi/strings.rs string_ascii_case (from ep9_builtins \
+               string/case.rs convert)",
+        off: Off::Guard,
+        what: "toLowerCase and toUpperCase of a one-byte ASCII string: a byte loop, or the \
+               string itself",
+    },
+    FastPath {
+        id: "from-char-code-one",
+        site: "crates/ep9_vm/src/abi/strings.rs string_of_unit (from ep9_builtins string.rs \
+               from_char_code)",
+        off: Off::Guard,
+        what: "String.fromCharCode of one argument: the single-character table for a Latin-1 \
+               unit, no unit list",
+    },
+    // ---- THEN-GET-FAST (the switch) ----
+    FastPath {
+        id: "promise-then-get",
+        site: "crates/ep9_vm/src/abi/jobs.rs plain_then (from resolve_promise)",
+        off: Off::Switch,
+        what: "the resolve of a promise with a promise that has no own property and the \
+               prototype %Promise.prototype%, while the data property then of that is the \
+               builtin: no Get of then; off: the Get",
+    },
+    // ---- JOIN-HOLES (the switch) ----
+    FastPath {
+        id: "join-holes",
+        site: "crates/ep9_vm/src/natives.rs next_element (from join_steps; ep9_builtins \
+               array.rs locale_texts)",
+        off: Off::Switch,
+        what: "join and toLocaleString after 64 elements in a row with no text: the next index \
+               with an element, own or of the prototype chain, when each object of the chain is an \
+               Array or an ordinary object with no index key among its names; off: a Get per index",
     },
 ];
 
@@ -463,6 +744,17 @@ const CASES: &[Case] = &[
               print('after');",
         spec: None,
     },
+    // ---- host-leaf (the lane host-calls) ----
+    Case {
+        path: "host-leaf",
+        name: "each kind of form in a hot loop, and its way out in the same loop",
+        src: "var m = new Map([[1, 'a'], ['k', 'b']]), s = 'ab\\u0100\\ud83c\\udca1', a = [], o = { p: 1 }, h = o.hasOwnProperty, out = [], n = 0;\n\
+              var keys = [1, 'k', 1.5, '1', null, o]; for (var i = 0; i < 60; i++) {\n\
+                var k = keys[i % 6]; out.push(Math.floor(i / 7), Math.max(i, k), m.get(k), m.has(k), s.codePointAt(i % 7), s.charAt(i % 7), String.fromCharCode(i * 9), String(k));\n\
+                a.push(k); if (i % 3 == 0) out.push(a.pop()); out.push(Array.isArray(k), o.hasOwnProperty('p'), h.call(o, k), h.apply(o, ['p']), 'aBc'.toLowerCase(), 'abc'.toLowerCase()); }\n\
+              print(out.join('|')); print(a.length); try { Math.floor(Symbol()); } catch (e) { print(e.name, e.stack); }",
+        spec: None,
+    },
     // ---- host-call-property (M9 OXC-W2-HOSTCALL) ----
     Case {
         path: "host-call-property",
@@ -476,7 +768,7 @@ const CASES: &[Case] = &[
     },
     Case {
         path: "host-call-property",
-        name: "calls that take the general path: a function receiver, a patched method, a bytecode method, a Wide call",
+        name: "apply and call of a function receiver, a patched method, a bytecode method, a Wide call",
         src: "function f(x) { return 'f' + x; }\n\
               print(f.toString().length > 0, f.call(null, 1), f.apply(null, [2]), f.bind(null, 3)(), Function.prototype.call.call(f, null, 4));\n\
               var p = String.prototype.charCodeAt; String.prototype.charCodeAt = function (i) { return 'p' + i; };\n\
@@ -496,6 +788,17 @@ const CASES: &[Case] = &[
                 return ['xyz'.charAt(a139 % 3), 'q'.concat(a138, a137), [a136].join(), 'abc'.charCodeAt(a1 + a0)];\n\
               }\n\
               print(w().join(), w().join());",
+        spec: None,
+    },
+    Case {
+        path: "host-call-property",
+        name: "a function receiver: static methods, apply and call, bound functions, a throw",
+        src: "function f(x) { return typeof this + x + arguments.length; } var b = f.bind('B', 1), o = { p: 1 }, out = [], T = [];\n\
+              for (var i = 0; i < 30; i++) out.push(Array.isArray(o), Array.isArray([i]), Object.keys(o).length, Number.isInteger(i), String.fromCharCode(65 + i), Date.UTC(70, 0), Promise.resolve(i) instanceof Promise, Array.of(i, 2).length,\n\
+                f.call(o), f.call(o, i), f.apply(o), f.apply(o, [i]), f.apply(o, []), f.call(), b.call(o), b.call(o, 2), b.apply(o, [2, 3]), Reflect.apply(f, o, []), f.toString === b.toString, f.hasOwnProperty('name'), Object.is(f, f));\n\
+              for (var g of [() => Array.from(5, 5), () => Object.create(1), () => Reflect.apply(1), () => f.apply(o, 1), () => Object.call.call(1), () => Symbol.keyFor(1), () => class { }.call(1)]) try { T.push(g()); } catch (e) { T.push(e.name + e.message); }\n\
+              Function.prototype.w = Function.prototype.call; var h = Function.prototype.call; Array.c = h; out.push(f.w(o, 5), Array.c(null, 3).length, h.call(f, o, 6), h.apply(f, [o, 7])); Function.prototype.call = function () { return 'mine'; }; out.push(f.call(o, 8)); Function.prototype.call = h; out.push(f.call(o, 9));\n\
+              print(out.join(), T.join());",
         spec: None,
     },
     Case {
@@ -881,6 +1184,25 @@ const CASES: &[Case] = &[
              var c = new Number(2147483647); print(c + 1, -c - 2, c * 2, 0 * -1, 1 / (0 * -1));",
         ),
     },
+    // A double below 2^63 takes one conversion in the fast body, the others go cold.
+    Case {
+        path: "t0-operators",
+        name: "the bit operators on doubles: ToInt32 of each range",
+        src: "var V = [0, -0, 1, -1, 31, 32, 33, 0.5, -0.5, 1.9, -1.9, 2147483647, 2147483648, -2147483648, -2147483649, 4294967295, 4294967296, 4294967297.5, -4294967295, 3345072188, 9007199254740991, 9007199254740992, -9007199254740993, 1125899906842624.5, 9223372036854774784, 9223372036854775808, -9223372036854775808, -9223372036854774784, 9223372036854777856, -9223372036854777856, 18446744073709551616, 1e19, 1e25, -1e25, 1.7976931348623157e308, 5e-324, NaN, Infinity, -Infinity];\n\
+              var out = [], h = 0; function m(v) { if (Object.is(v, -0) || v !== v) throw 1; h = (h * 31 + v) % 1000000007; return v; }\n\
+              for (var i = 0; i < V.length; i++) { var x = V[i], r = [];\n\
+              for (var j = 0; j < V.length; j++) { var y = V[j]; m(x & y); m(x | y); m(x ^ y); m(x << y); m(x >> y); m(x >>> y); }\n\
+              r.push(~x, x & 255, x | 1, x ^ -1, x << 3, x >> 2, x >>> 0, x >>> 1, x & 0xffffffff, x ^ 0xc761c23c); out.push(h + ':' + r.join()); }\n\
+              print(out.join('\\n'));",
+        spec: Some(
+            "var V = [0, -0, 1, -1, 31, 32, 33, 0.5, -0.5, 1.9, -1.9, 2147483647, 2147483648, -2147483648, -2147483649, 4294967295, 4294967296, 4294967297.5, -4294967295, 3345072188, 9007199254740991, 9007199254740992, -9007199254740993, 1125899906842624.5, 9223372036854774784, 9223372036854775808, -9223372036854775808, -9223372036854774784, 9223372036854777856, -9223372036854777856, 18446744073709551616, 1e19, 1e25, -1e25, 1.7976931348623157e308, 5e-324, NaN, Infinity, -Infinity];\n\
+              var out = [], h = 0; function m(v) { if (Object.is(v, -0) || v !== v) throw 1; h = (h * 31 + v) % 1000000007; return v; }\n\
+              for (var i = 0; i < V.length; i++) { var x = V[i], r = [];\n\
+              for (var j = 0; j < V.length; j++) { var y = V[j]; var X = Object(x), Y = Object(y); m(X & Y); m(X | Y); m(X ^ Y); m(X << Y); m(X >> Y); m(X >>> Y); }\n\
+              var X = Object(x); r.push(~X, X & 255, X | 1, X ^ -1, X << 3, X >> 2, X >>> 0, X >>> 1, X & 0xffffffff, X ^ 0xc761c23c); out.push(h + ':' + r.join()); }\n\
+              print(out.join('\\n'));",
+        ),
+    },
     Case {
         path: "ic-named",
         name: "an IC hit or Reflect.get and Reflect.set",
@@ -1093,6 +1415,48 @@ const CASES: &[Case] = &[
              Object.setPrototypeOf(B.prototype, Object.create(A.prototype, { y: { value: 'ro', writable: false, configurable: true } }));\n\
              for (var k = 0; k < 3; k++) for (var n = 0; n < 12; n++) { var b = new B(n); r.push(b.y, Object.keys(b).length); }\n\
              print(s, r.join());",
+        ),
+    },
+    // E8 PRIVATE-NAME-IC: a private name asks the stub cache in the cold bodies of the 4 keyed
+    // opcodes and in the runtime calls (`ic/private.rs`): the load, the store, the add (with
+    // growth of the SLOTS cell), the brand check of a method and an accessor, and `#x in o`. Two
+    // evaluations of one class put their names on one object. The spec form runs the same program
+    // on objects in dictionary mode, which get no case (`case_shape`), so each access is the own
+    // operation. node v26 gives the same line for both forms.
+    Case {
+        path: "ic-named",
+        name: "private names (load, store, add, brand check and `in` through the stub cache) or the same on dictionary-mode objects",
+        src: "function mk(n) { var o = {}; for (var i = 0; i < n; i++) o['p' + i] = i; return o; }\n\
+              class Base { constructor(o) { return o; } }\n\
+              function make() { return class C extends Base {\n\
+              #x = 1; #y = 'a'; #z; #m() { return this.#x; } get #g() { return this.#y; } set #g(v) { this.#y = v; }\n\
+              static has(o) { return #x in o; } static get(o) { return o.#x; } static set(o, v) { o.#x = v; return o.#x; }\n\
+              static m(o) { return o.#m(); } static g(o, v) { o.#g = v; o.#z = o.#g; return o.#z; } }; }\n\
+              function t(f) { try { return String(f()); } catch (e) { return e.name + ': ' + e.message; } }\n\
+              var A = make(), B = make(), r = [];\n\
+              for (var k = 0; k < 4; k++) for (var n = 0; n < 12; n++) {\n\
+              var o = mk(n); new A(o); r.push(A.has(o), B.has(o), t(function () { return B.get(o); }), t(function () { return B.set(o, 0); }), t(function () { return B.m(o); }));\n\
+              new B(o); A.set(o, n); B.set(o, k + 0.5); r.push(A.get(o), B.get(o), A.m(o), B.m(o), A.g(o, 'g' + n), B.g(o, k));\n\
+              r.push(A.set(o, 's' + k), A.set(o, o) === o, A.set(o, undefined), t(function () { return new A(o); }), t(function () { return A.get(mk(n)); }), Object.keys(o).join(''));\n\
+              Object.freeze(o); r.push(A.set(o, n), B.get(o), A.has(o), B.g(o, n)); }\n\
+              [null, undefined, 1, 'x'].forEach(function (v) { r.push(t(function () { return A.get(v); }), t(function () { return A.set(v, 1); }), t(function () { return A.has(v); })); });\n\
+              print(r.join('|'));",
+        spec: Some(
+            "function mk(n) { var o = { d0: 0, d1: 0 }; for (var i = 0; i < n; i++) o['p' + i] = i; delete o.d0; delete o.d1; return o; }\n\
+             class Base { constructor(o) { return o; } }\n\
+             function make() { return class C extends Base {\n\
+             #x = 1; #y = 'a'; #z; #m() { return this.#x; } get #g() { return this.#y; } set #g(v) { this.#y = v; }\n\
+             static has(o) { return #x in o; } static get(o) { return o.#x; } static set(o, v) { o.#x = v; return o.#x; }\n\
+             static m(o) { return o.#m(); } static g(o, v) { o.#g = v; o.#z = o.#g; return o.#z; } }; }\n\
+             function t(f) { try { return String(f()); } catch (e) { return e.name + ': ' + e.message; } }\n\
+             var A = make(), B = make(), r = [];\n\
+             for (var k = 0; k < 4; k++) for (var n = 0; n < 12; n++) {\n\
+             var o = mk(n); new A(o); r.push(A.has(o), B.has(o), t(function () { return B.get(o); }), t(function () { return B.set(o, 0); }), t(function () { return B.m(o); }));\n\
+             new B(o); A.set(o, n); B.set(o, k + 0.5); r.push(A.get(o), B.get(o), A.m(o), B.m(o), A.g(o, 'g' + n), B.g(o, k));\n\
+             r.push(A.set(o, 's' + k), A.set(o, o) === o, A.set(o, undefined), t(function () { return new A(o); }), t(function () { return A.get(mk(n)); }), Object.keys(o).join(''));\n\
+             Object.freeze(o); r.push(A.set(o, n), B.get(o), A.has(o), B.g(o, n)); }\n\
+             [null, undefined, 1, 'x'].forEach(function (v) { r.push(t(function () { return A.get(v); }), t(function () { return A.set(v, 1); }), t(function () { return A.has(v); })); });\n\
+             print(r.join('|'));",
         ),
     },
     // ---- ic-global (M7-P2 GLOBALS) ----
@@ -1763,7 +2127,7 @@ const CASES: &[Case] = &[
              print(g('1', '', null, 0), g('', '1', 5, 0, 'e'), g('1', '1', undefined, 0), g('', '', { p: 'P' }, 0));",
         ),
     },
-    // SET-16 car 2 TO-BOOL' (T'): the cell test of `interp/ops.rs` `to_bool_cold`, the cold body
+    // SET-16 car 2 TO-BOOL' (T'): the cell test of `interp/ops.rs` `fast_truthy`, the fast body
     // of the 4 ToBoolean opcodes (a symbol or an object is true with no call), on every value kind,
     // in `?:`, `!`, `&&`, `||` and an `if` whose jump is `Wide` (over 64 `i |= 0`). The spec form
     // tests `Boolean(v)` (the builtin: `to_boolean`).
@@ -2162,6 +2526,23 @@ const CASES: &[Case] = &[
               print(out.join());",
         spec: None,
     },
+    Case {
+        path: "array-dense-shift",
+        name: "unshift, splice and pop on each dense form, and each guard of theirs",
+        src: "var out = [];\n\
+              function all(make) { for (var f of [a => a.unshift(9), a => a.unshift('u', 0.5), a => a.pop(), a => a.splice(1, 1).join(),\n\
+                a => a.splice(0, 2, 'p', 'q', 'r').join(), a => a.splice(-1, 1, { toString: () => 'o' }).join(), a => a.splice(1).length]) {\n\
+                var a = make(), r; try { r = f(a); } catch (e) { r = e.name; } out.push(r, a.join('/'), a.length, Object.keys(a).join('')); } }\n\
+              all(() => [1, 2, 3, 4, 5, 6, 7]); all(() => [1.5, -0, NaN]); all(() => ['a', { toString: () => 'x' }]); all(() => []); all(() => [1]);\n\
+              all(() => [1, , 3]); all(() => [, 2, 3]); all(() => [1, 2, ,]); all(() => Object.freeze([1, 2])); all(() => Object.seal([1, 2]));\n\
+              all(() => Object.preventExtensions([1, 2])); all(() => Object.defineProperty([1, 2], 'length', { writable: false }));\n\
+              all(() => { var p = [1, 2, 3]; Object.create(p); return p; }); all(() => { var s = [1]; s[5000] = 2; s.length = 3; return s; });\n\
+              Object.defineProperty(Array.prototype, 2, { set: function (v) { out.push('set ' + v); }, get: function () { return 'G'; }, configurable: true });\n\
+              all(() => [1, 2]); all(() => [1, 2, 3]); all(() => [1, , , 4]); delete Array.prototype[2];\n\
+              var big = []; for (var i = 0; i < 60; i++) big.unshift(i); out.push(big.length, big[0], big[59], big.splice(10, 40).length, big.join());\n\
+              print(out.join('|'));",
+        spec: None,
+    },
     // ---- array-dense-search ----
     Case {
         path: "array-dense-search",
@@ -2264,6 +2645,47 @@ const CASES: &[Case] = &[
               var saved = Promise.prototype.then;\n\
               Promise.prototype.then = function (a, b) { out.push('patched'); return saved.call(this, a, b); };\n\
               Promise.reject(5).catch(function (e) { out.push('caught ' + e); }); Promise.prototype.then = saved;\n\
+              Promise.resolve().then().then().then().then().then(function () { print(out.join()); });",
+        spec: None,
+    },
+    // ---- promise-thenable-job ----
+    Case {
+        path: "promise-thenable-job",
+        name: "handlers that return native promises: settled, pending, rejected, a new Promise, \
+               an async function, a self-resolution, a chain of 50",
+        src: "var log = [];\n\
+              Promise.resolve(1).then(function (v) { log.push('a' + v); return Promise.resolve(v + 1); }).then(function (v) { log.push('a' + v); });\n\
+              var res; var pend = new Promise(function (r) { res = r; });\n\
+              Promise.resolve().then(function () { return pend; }).then(function (v) { log.push('b' + v); });\n\
+              Promise.resolve().then(function () { return Promise.reject('no'); }).then(null, function (e) { log.push('c' + e); });\n\
+              new Promise(function (r) { r(Promise.resolve('d')); }).then(function (v) { log.push(v); });\n\
+              (async function () { return Promise.resolve('e'); })().then(function (v) { log.push(v); });\n\
+              var own = Promise.resolve('g'); own.then = Promise.prototype.then; new Promise(function (r) { r(own); }).then(function (v) { log.push(v); });\n\
+              var p2r; var p2 = new Promise(function (r) { p2r = r; }); var s = Promise.resolve().then(function () { return p2; });\n\
+              s.then = undefined; p2r(s); delete s.then; s.then(null, function (e) { log.push(e.name); });\n\
+              var d = Promise.resolve(0); for (var i = 0; i < 50; i++) d = d.then(function (v) { return Promise.resolve(v + 1); });\n\
+              Promise.resolve().then(function () { log.push('t1'); res('late'); }).then(function () { log.push('t2'); }).then(function () { log.push('t3'); }).then(function () { log.push('t4'); });\n\
+              d.then(function (v) { log.push('chain' + v); print(log.join()); });",
+        spec: None,
+    },
+    Case {
+        path: "promise-thenable-job",
+        name: "the spec steps: a subclass, an own then, an object, a then wrapper, constructor \
+               and species getters",
+        src: "var out = [];\n\
+              class Sub extends Promise { constructor(ex) { out.push('Sub'); super(ex); } }\n\
+              new Promise(function (r) { r(Sub.resolve(1)); }).then(function (v) { out.push('sub' + v); });\n\
+              var own = Promise.resolve(2); own.then = function (f, r) { out.push('own'); return Promise.prototype.then.call(this, f, r); };\n\
+              new Promise(function (r) { r(own); }).then(function (v) { out.push('own' + v); });\n\
+              new Promise(function (r) { r({ then: function (f) { out.push('obj'); f(3); } }); }).then(function (v) { out.push('obj' + v); });\n\
+              var calls = 0, saved = Promise.prototype.then;\n\
+              Promise.prototype.then = function (f, r) { calls++; return saved.call(this, f, r); };\n\
+              new Promise(function (r) { r(Promise.resolve(4)); }).then(function (v) { out.push('w' + v + ' ' + calls); });\n\
+              Promise.prototype.then = saved;\n\
+              var gets = 0, sp = 0, p5 = Promise.resolve(5);\n\
+              new Promise(function (r) { r(p5); }).then(function (v) { out.push('k' + v + ' ' + gets + ' ' + sp); });\n\
+              Object.defineProperty(Promise.prototype, 'constructor', { get: function () { gets++; return Promise; }, configurable: true });\n\
+              Object.defineProperty(Promise, Symbol.species, { get: function () { sp++; return Promise; }, configurable: true });\n\
               Promise.resolve().then().then().then().then().then(function () { print(out.join()); });",
         spec: None,
     },
@@ -2470,6 +2892,1007 @@ const CASES: &[Case] = &[
               Promise.resolve().then(function () { o.push('T1'); }).then(function () { o.push('T2'); }).then(function () { o.push('T3'); });",
         spec: None,
     },
+    // ---- iter-result ----
+    Case {
+        path: "iter-result",
+        name: "the results of every maker: keys, attributes, prototype, next and return after \
+               the end, async generators",
+        src: "var P0 = Object.prototype; function show(r) { return Reflect.ownKeys(r).map(function (k) { var d = Object.getOwnPropertyDescriptor(r, k); return String(k) + '=' + (Object.hasOwn(d, 'value') ? String(d.value) : 'accessor') + d.writable + d.enumerable + d.configurable; }).join(' ') + (Object.getPrototypeOf(r) === P0) + Object.isExtensible(r); }\n\
+              function makers() { return [['a', 1.5].values(), ['a'].entries(), ['a'].keys(), 'a\\u{1F600}'[Symbol.iterator](), new Uint8Array([1, 2]).values(), new Map([['k', 1]]).entries(), new Set(['s']).values(), 'a1b2'.matchAll(/\\d/g), [1, 2].values().map(function (x) { return x + 0.5; }), [1, 2].values().filter(function (x) { return x > 1; }), [1, 2].values().take(1), [1, 2].values().drop(1), [1].values().flatMap(function (x) { return [x, x]; }), (function* () { var x = yield 'y'; return x; })()]; }\n\
+              makers().forEach(function (it, i) { var a = it.next(), b = it.next('sent'), c = it.next(); print(i, show(a), show(b), show(c), a !== b && b !== c); if (it.return) print(i, show(it.return(5))); });\n\
+              makers().forEach(function (it, i) { if (it.return) print(i, show(it.return('early')), show(it.next())); });\n\
+              print(show(Iterator.from({ next: function () {} }).return()));\n\
+              var n = 0; makers().forEach(function (it) { for (var v of it) n++; }); print(n, makers().map(function (it) { return [...it].join(); }).join('|'));\n\
+              Object.defineProperty(P0, 'then', { configurable: true, get: function () { if (Object.hasOwn(this, 'done')) print('then', show(this)); } });\n\
+              async function* g() { yield 'x'; yield* [1]; return 'r'; }\n\
+              (async function () { var it = g(); for (var i = 0; i < 4; i++) print(show(await it.next())); for await (var v of ['p', Promise.resolve('q')]) print(v); print((await Array.fromAsync([1, 2])).join()); })();",
+        spec: None,
+    },
+    Case {
+        path: "iter-result",
+        name: "user literals with the same keys first, a changed result, setters, a read-only \
+               and a frozen Object.prototype",
+        src: "var P0 = Object.prototype; function show(r) { return Reflect.ownKeys(r).map(function (k) { var d = Object.getOwnPropertyDescriptor(r, k); return String(k) + '=' + (Object.hasOwn(d, 'value') ? String(d.value) : 'accessor') + d.writable + d.enumerable + d.configurable; }).join(' ') + (Object.getPrototypeOf(r) === P0) + Object.isExtensible(r); }\n\
+              var l = []; for (var i = 0; i < 20; i++) l.push({ value: i, done: 1 });\n\
+              function get(o) { return String(o.value) + o.done; } var it = ['s', 1.5, undefined, 7].values(); for (var i = 0; i < 6; i++) { var r = it.next(); print(get(l[i]), get(r), show(r)); }\n\
+              [function (r) { delete r.value; }, function (r) { r.x = 1; r[0] = 2; }, function (r) { for (var i = 0; i < 70; i++) r['k' + i] = i; }, function (r) { Object.defineProperty(r, 'done', { get: function () { return 'g'; } }); }, Object.freeze, function (r) { Object.setPrototypeOf(r, null); }, function (r) { var c = Object.create(r); r.value = 2.5; print(c.value, c.done); }].forEach(function (f) {\n\
+                var it = [1, 'b'].values(), a = it.next(); f(a); print(show(a)); print(show(it.next()), show(it.next())); });\n\
+              ['value', 'done'].forEach(function (k) { Object.defineProperty(P0, k, { __proto__: null, configurable: true, set: function () { print('set', k); } }); }); print(show([3].values().next()), show(new Map().keys().next()));\n\
+              ['value', 'done'].forEach(function (k) { Object.defineProperty(P0, k, { __proto__: null, value: 'ro', writable: false }); }); print(show([4].values().next()), show(new Set([5]).values().next())); delete P0.value; delete P0.done;\n\
+              Object.freeze(P0); print(show([6].values().next()), show('s'.matchAll(/s/g).next()));",
+        spec: None,
+    },
+    // ---- promise-resolve ----
+    Case {
+        path: "promise-resolve",
+        name: "Promise.resolve of a promise, a value, thenables; Promise.reject; await, finally, \
+               try and all",
+        src: "var out = []; var p = Promise.resolve(1);\n\
+              out.push(Promise.resolve(p) === p);\n\
+              Promise.resolve(2).then(function (v) { out.push('v' + v); });\n\
+              Promise.resolve({ then: function (r) { out.push('then'); r(3); } }).then(function (v) { out.push('t' + v); });\n\
+              var t = {}; Object.defineProperty(t, 'then', { get: function () { throw 'bad'; } }); Promise.resolve(t).then(null, function (e) { out.push('g' + e); });\n\
+              Promise.reject(4).then(null, function (e) { out.push('r' + e); });\n\
+              (async function () { out.push('a' + await 5 + await p + await { then: function (r) { r(6); } }); })();\n\
+              Promise.resolve(7).finally(function () { out.push('fin'); }).then(function (v) { out.push('f' + v); });\n\
+              Promise.try(function () { return 8; }).then(function (v) { out.push('try' + v); });\n\
+              Promise.all([Promise.resolve(9), 10]).then(function (v) { out.push('all' + v.join('/')); });\n\
+              Promise.resolve().then().then().then().then().then().then(function () { print(out.join()); });",
+        spec: None,
+    },
+    Case {
+        path: "promise-resolve",
+        name: "the spec steps: a subclass, an own constructor getter, a getter and another value \
+               on Promise.prototype, Promise.reject of a subclass and of a number",
+        src: "var out = [];\n\
+              class P extends Promise { constructor(ex) { out.push('P'); super(ex); } }\n\
+              var p = Promise.resolve(1); var a = P.resolve(p); out.push(a !== p, a instanceof P);\n\
+              var q = Promise.reject.call(P, 'x'); out.push(q instanceof P); q.then(null, function (e) { out.push('q' + e); });\n\
+              var own = Promise.resolve(2), gets = 0; Object.defineProperty(own, 'constructor', { get: function () { gets++; return Promise; } }); out.push(Promise.resolve(own) === own, gets);\n\
+              try { Promise.reject.call(1, 'y'); } catch (e) { out.push(e.name); }\n\
+              Object.defineProperty(Promise.prototype, 'constructor', { get: function () { gets++; return Promise; }, configurable: true });\n\
+              out.push(Promise.resolve(p) === p, gets);\n\
+              Object.defineProperty(Promise.prototype, 'constructor', { value: Object, writable: true, configurable: true });\n\
+              var r = Promise.resolve(p); out.push(r !== p);\n\
+              Object.defineProperty(Promise.prototype, 'constructor', { value: Promise, writable: true, configurable: true });\n\
+              r.then(function (v) { out.push('r' + v); });\n\
+              Promise.resolve().then().then().then().then().then(function () { print(out.join()); });",
+        spec: None,
+    },
+    // ---- promise-finally ----
+    Case {
+        path: "promise-finally",
+        name: "finally of fulfilled, pending and rejected promises; a callback that gives a \
+               number, an object, a promise and a thenable, and one that throws; a chain; await \
+               in nested async functions",
+        src: "var out = []; var t = Promise.resolve(); for (let i = 0; i < 24; i++) t = t.then(function () { out.push('t' + i); });\n\
+              function show(n, p) { p.then(function (v) { out.push(n + '=' + v); }, function (e) { out.push(n + '!' + e); }); }\n\
+              var later; var pend = new Promise(function (r) { later = r; });\n\
+              show('a', Promise.resolve(1).finally(function () { out.push('fa' + arguments.length); return 5; }));\n\
+              show('b', Promise.reject(2).finally(function () { out.push('fb'); }));\n\
+              show('c', pend.finally(function () { out.push('fc'); })); t.then(function () { later(3); });\n\
+              show('d', Promise.resolve(4).finally(function () { return { x: 1 }; }));\n\
+              show('e', Promise.resolve(5).finally(function () { return Promise.reject('E'); }));\n\
+              show('f', Promise.resolve(6).finally(function () { return { then: function (r) { out.push('then'); r(0); } }; }));\n\
+              show('g', Promise.resolve(7).finally(function () { throw 'G'; }));\n\
+              show('h', Promise.resolve(8).finally(Math.max).finally(5).finally(function () {}));\n\
+              var o = { toString: function () { return 'O'; } }, po = Promise.resolve(o), n = 0; Object.defineProperty(o, 'then', { get: function () { out.push('get' + ++n); } });\n\
+              po.finally(function () {}).then(function (v) { out.push('i=' + v); });\n\
+              async function f(i) { if (i) await f(i - 1).finally(function () { out.push('f' + i); }); return i; }\n\
+              show('j', f(3));\n\
+              pend.then().then().then().then().then().then().then(function () { print(out.join()); });",
+        spec: None,
+    },
+    Case {
+        path: "promise-finally",
+        name: "the spec steps: a subclass, an own then, a patched then and species path before \
+               the call, in the callback and between the jobs, a value with a then",
+        src: "var out = []; var then0 = Promise.prototype.then, P = Promise.prototype; var t = Promise.resolve(); for (let i = 0; i < 30; i++) t = then0.call(t, function () { out.push('t' + i); });\n\
+              function show(n, p) { then0.call(p, function (v) { out.push(n + '=' + v); }, function (e) { out.push(n + '!' + (e.name || e)); }); }\n\
+              function ctor() { Object.defineProperty(P, 'constructor', { get: function () { out.push('ctor'); return Promise; }, configurable: true }); }\n\
+              function back() { P.then = then0; Object.defineProperty(P, 'constructor', { value: Promise, writable: true, configurable: true }); }\n\
+              class Sub extends Promise {} var s = Sub.resolve(1).finally(function () {}); out.push(s instanceof Sub); show('a', s);\n\
+              var own = Promise.resolve(2); own.then = function (x, y) { out.push('own'); return then0.call(this, x, y); }; show('b', own.finally(function () {}));\n\
+              P.then = function (x, y) { out.push('P' + typeof y); return then0.call(this, x, y); }; show('c', Promise.resolve(3).finally(function () {})); back();\n\
+              ctor(); show('d', Promise.resolve(4).finally(function () {})); back();\n\
+              var o = {}, po = Promise.resolve(o); o.then = function (r) { out.push('then'); r('adopted'); }; show('e', po.finally(function () {}));\n\
+              var bad = {}, pb = Promise.resolve(bad); Object.defineProperty(bad, 'then', { get: function () { out.push('get'); throw 'B'; } }); show('f', pb.finally(function () {}));\n\
+              then0.call(t, function () {\n\
+                show('g', Promise.resolve(6).finally(function () { var q = P.then; P.then = function (x, y) { out.push('Q' + typeof y); P.then = q; return then0.call(this, x, y); }; }));\n\
+                var u = Promise.resolve(); for (let i = 0; i < 8; i++) u = then0.call(u, function () { out.push('u' + i); });\n\
+                then0.call(u, function () {\n\
+                  show('h', Promise.resolve(7).finally(function () { then0.call(Promise.resolve(), ctor); }));\n\
+                  var w = Promise.resolve(); for (let i = 0; i < 8; i++) w = then0.call(w, function () { out.push('w' + i); });\n\
+                  then0.call(w, function () { back(); print(out.join()); });\n\
+                });\n\
+              });",
+        spec: None,
+    },
+    // ---- json-number ----
+    Case {
+        path: "json-number",
+        name: "int32 and double edges in a one-byte and a two-byte text, with a gap and a replacer",
+        src: "var v = [0, -0, 2147483647, 2147483648, -2147483648, -2147483649, 4294967295, 1e21, 1e20, 1e-6, 1e-7, 5e-324, 1.7976931348623157e308, -1.5, 0.1, 900719925474099.25, NaN, Infinity];\n\
+              for (var e = 1; e < 1e22; e *= 10) v.push(e - 1, e, -e, e + 1);\n\
+              var out = [JSON.stringify(v), JSON.stringify(['\\u4e2d', v]), JSON.stringify({ a: v, b: 7 }, null, 1)];\n\
+              out.push(JSON.stringify(v, function (k, x) { return typeof x === 'number' ? x / 3 : x; }), JSON.stringify({ 1: 2, a: 3.25 }, [1, 'a']), JSON.stringify(12), JSON.stringify(-0.5));\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "json-number",
+        name: "number wrappers, raw JSON numbers, numbers from toJSON, random doubles that repeat",
+        src: "var n = new Number(3); n.valueOf = function () { return 4.5; };\n\
+              var out = [JSON.stringify([n, new Number(-7), JSON.rawJSON('1e1000'), { toJSON: function () { return 0.125; } }])];\n\
+              var s = 1, a = []; function r() { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; return s >>> 0; }\n\
+              for (var i = 0; i < 60; i++) a.push(r() / 1000, r() / r(), r() * r(), r() - 2147483648, a[i] || 0);\n\
+              out.push(JSON.stringify(a), JSON.stringify(a) === JSON.stringify(a.map(function (x) { return JSON.rawJSON(String(x)); })));\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    // ---- json-key-text ----
+    Case {
+        path: "json-key-text",
+        name: "many objects of one shape: escapes, two-byte keys, accessors, symbols, a gap, undefined members",
+        src: "var s = Symbol('s'), n = 0;\n\
+              function make(i) { var o = { a: i, 'q\"\\n': 's' + i, u: undefined, '\\u4e2d': i, '\\ud800': null, '\\u00e9': true, '': [] }; o[s] = 1; Object.defineProperty(o, 'h', { value: 1, enumerable: false, configurable: true }); Object.defineProperty(o, 'g', { get: function () { n++; return this.a; }, enumerable: true, configurable: true }); o.z = { a: i, b: { a: -i } }; return o; }\n\
+              var v = []; for (var i = 0; i < 6; i++) v.push(make(i));\n\
+              var out = [JSON.stringify(v), JSON.stringify(v, null, 2), JSON.stringify(v, null, '\\u4e2d'), n];\n\
+              class C { #p = 1; constructor(i) { this.x = i; this.y = this.#p; } } out.push(JSON.stringify([new C(1), new C(2), new C(3)]));\n\
+              delete v[2].a; v[3]['q\"\\n'] = undefined; v[4].more = 1; Object.defineProperty(v[5], 'a', { enumerable: false });\n\
+              out.push(JSON.stringify(v), JSON.stringify(v, ['a', 'q\"\\n']), JSON.stringify(v, function (k, x) { return k === 'z' ? undefined : x; }));\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "json-key-text",
+        name: "user code in the walk of a shape that has a text: the object, its shape and the table change",
+        src: "var out = [], log = [];\n\
+              function make(i, f) { return { a: i, b: { toJSON: function (k) { log.push(k + i); if (f) f(this); return i; } }, c: i, d: 'd' }; }\n\
+              function run(f) { var v = [make(0), make(1), make(2)], o = make(3, function () { f(o); }); v.push(o, make(4)); for (var r = 0; r < 2; r++) { try { out.push(JSON.stringify(v)); } catch (e) { out.push(e.name); } } }\n\
+              run(function (o) { delete o.c; }); run(function (o) { o.c = 'new'; o.e = 1; }); run(function (o) { o.x = 1; delete o.x; o.d = 'again'; });\n\
+              run(function (o) { Object.defineProperty(o, 'c', { get: function () { return 'got'; } }); }); run(function (o) { Object.defineProperty(o, 'd', { enumerable: false }); });\n\
+              run(function (o) { Object.setPrototypeOf(o, { c: 'proto' }); delete o.c; }); run(function (o) { out.push(JSON.stringify([make(7), make(8), make(9)])); });\n\
+              run(function (o) { for (var i = 0; i < 40; i++) { var x = { a: 1 }; x['k' + i] = 1; JSON.stringify([x, x]); } }); run(function (o) { throw new RangeError('x'); }); run(function (o) { o.c = o; });\n\
+              print(out.join('|'), log.join());",
+        spec: None,
+    },
+    // ---- json-no-tojson ----
+    Case {
+        path: "json-no-tojson",
+        name: "toJSON that comes and goes between the calls: on the object, a class, the realm's prototypes, a getter, a new prototype",
+        src: "var out = [], n = 0, OP = Object.prototype, AP = Array.prototype;\n\
+              class B { constructor(i) { this.i = i; } } class D extends B {}\n\
+              function all() { var v = []; for (var i = 0; i < 4; i++) v.push({ a: i, b: [i, [i]] }, new D(i), [{ c: i }], Object.create(null), Object.create({ z: 1 })); return v; }\n\
+              var v = all(); function go() { var s; try { s = JSON.stringify(v); } catch (e) { s = e.name; } out.push(s, n); n = 0; }\n\
+              function tj(k) { n++; return typeof this + k; }\n\
+              go(); [OP, AP, B.prototype, D.prototype, v[0], v[2], Object.getPrototypeOf(v[4])].forEach(function (p) { p.toJSON = tj; go(); delete p.toJSON; go(); p.toJSON = 3; go(); delete p.toJSON; });\n\
+              [OP, AP, B.prototype].forEach(function (p) { Object.defineProperty(p, 'toJSON', { get: function () { n++; return undefined; }, configurable: true }); go(); delete p.toJSON; go(); });\n\
+              Object.setPrototypeOf(B.prototype, { toJSON: tj }); go(); Object.setPrototypeOf(B.prototype, new Proxy({}, { get: function (t, k) { n += String(k).length; return undefined; } })); go(); Object.setPrototypeOf(B.prototype, null); go();\n\
+              Object.setPrototypeOf(AP, { toJSON: tj }); go(); Object.setPrototypeOf(AP, OP); go(); for (var i = 0; i < 9; i++) { OP['x' + i] = i; go(); delete OP['x' + i]; } go();\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "json-no-tojson",
+        name: "toJSON that user code adds or deletes in the walk; other kinds, wrappers and a replacer",
+        src: "var out = [], OP = Object.prototype, AP = Array.prototype;\n\
+              function go(f, r) { var v = []; for (var i = 0; i < 3; i++) v.push({ a: i, b: [] }); v.push({ get g() { f(v); return { h: 1 }; } }); for (i = 0; i < 3; i++) v.push({ a: i, b: [i] }); try { out.push(JSON.stringify(v, r), JSON.stringify(v, r)); } catch (e) { out.push(e.name); } delete OP.toJSON; delete AP.toJSON; }\n\
+              function name(k) { return 'J' + k; } function pass(k, x) { return x; }\n\
+              go(function () {}); go(function () { OP.toJSON = name; }); go(function () { AP.toJSON = name; }); go(function (v) { v[5].toJSON = name; }); go(function (v) { v[5].b.toJSON = name; }); go(function (v) { Object.setPrototypeOf(v[6], { toJSON: name }); });\n\
+              go(function () { OP.toJSON = name; }, pass); go(function () { OP.toJSON = function () { delete OP.toJSON; return 'once'; }; }); go(function () { throw new RangeError('x'); });\n\
+              BigInt.prototype.toJSON = function () { return 'big' + this; }; go(function (v) { v[4].a = 5n; }); delete BigInt.prototype.toJSON; go(function (v) { v[4].a = 5n; });\n\
+              Number.prototype.toJSON = name; out.push(JSON.stringify([1, new Number(2), { a: 3 }])); delete Number.prototype.toJSON;\n\
+              class L extends Array { toJSON() { return this.length; } } out.push(JSON.stringify([L.of(1, 2), L.of(3), [4], new Date(0), function () {}, (function () { return arguments; })(5), new Map(), new Uint8Array(2)]));\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    // ---- noelem-push, noelem-store, noelem-read (E1 NOELEM-SCOPED) ----
+    Case {
+        path: "noelem-push",
+        name: "push after a Proxy became a prototype",
+        src: "({ __proto__: new Proxy({}, {}) });\n\
+              var a = [], d = [0.5], o = ['x'], h = [0, , 2], r = [];\n\
+              for (var i = 0; i < 20; i++) { r.push(a.push(i)); d.push(i + 0.25, i); o.push({ k: i }, 'y', i); h.push(i); }\n\
+              print(r.join(), a.join(), d.join(), o.length, o[1].k, o[2], o[58].k, h.join(), 1 in h);\n\
+              var n = Object.preventExtensions([1]), f = Object.freeze([1]), l = [1];\n\
+              Object.defineProperty(l, 'length', { writable: false });\n\
+              [n, f, l].forEach(function (x) { try { x.push(2); } catch (e) { print(e.name, x.length); } });\n\
+              class A extends Array {} var s = new A(); s.push(1, 2); print(s.join(), s.length, a.push());",
+        spec: None,
+    },
+    Case {
+        path: "noelem-push",
+        name: "push with an index setter, a read-only index and a new prototype on the chain",
+        src: "({ __proto__: new Proxy({}, {}) });\n\
+              var log = [], a = [0, 1], b = [0], c = [];\n\
+              for (var i = 0; i < 4; i++) c.push(i);\n\
+              Object.defineProperty(Array.prototype, 2, { set: function (v) { log.push('set' + v); }, configurable: true });\n\
+              Object.defineProperty(Object.prototype, 5, { value: 'ro', writable: false, configurable: true });\n\
+              var r = [a.push(7), b.push(8, 9, 10), c.push(11), a.hasOwnProperty(2), b.hasOwnProperty(2)].join();\n\
+              try { [0, 1, 2, 3, 4].push(1); } catch (x) { r += ' ' + x.name; }\n\
+              delete Array.prototype[2]; delete Object.prototype[5];\n\
+              r += ' ' + a.push(12);\n\
+              Object.setPrototypeOf(Array.prototype, { set 0(v) { log.push('proto' + v); } });\n\
+              var e = []; r += ' ' + e.push(13) + e.hasOwnProperty(0);\n\
+              print(r, log.join(), a.join(), b.join(), c.join());",
+        spec: None,
+    },
+    Case {
+        path: "noelem-store",
+        name: "stores of missing elements after a Proxy became a prototype",
+        src: "({ __proto__: new Proxy({}, {}) });\n\
+              function put(a, i, v) { a[i] = v; return a.length; }\n\
+              var p = [], d = [0.5], h = new Array(12), o = {}, q = Object.create(Array.prototype), z = Object.create(null), r = [];\n\
+              for (var i = 0; i < 20; i++) { put(p, p.length, i); put(d, d.length, i + 0.25); o[i] = i; q[i] = i; z[i] = i; }\n\
+              for (var i = 11; i >= 0; i -= 2) r.push(put(h, i, i * 3));\n\
+              r.push(put(p, 25, 1), put(p, 21, 2), put(p, 5000000, 3));\n\
+              var n = Object.preventExtensions([1, , 3]), m = Object.preventExtensions({ 0: 1 });\n\
+              r.push(put(n, 1, 2), put(n, 3, 2)); m[1] = 2;\n\
+              print(r.join(), p.slice(0, 30).join(), d.join(), h.join(), n.join(), m[1], 1 in m, 1 in n);\n\
+              print(Object.keys(o).join(), Object.keys(q).join(), q.length, Object.keys(z).join());",
+        spec: None,
+    },
+    Case {
+        path: "noelem-store",
+        name: "stores with an index key on a prototype, added in a warm loop",
+        src: "({ __proto__: new Proxy({}, {}) });\n\
+              function put(a, i, v) { a[i] = v; return a.length; } function sput(a, i, v) { 'use strict'; a[i] = v; return a.length; }\n\
+              var log = [], a = [], h = new Array(12), o = {}, r = [];\n\
+              for (var i = 0; i < 12; i++) {\n\
+                if (i === 6) Object.defineProperty(Array.prototype, 7, { set: function (v) { log.push('set' + v); }, configurable: true });\n\
+                if (i === 8) Object.defineProperty(Object.prototype, 9, { value: 'ro', writable: false, configurable: true });\n\
+                put(a, i, i); put(h, i, i); o[i] = i;\n\
+              }\n\
+              try { sput([], 9, 1); } catch (x) { r.push(x.name); } try { sput({}, 9, 1); } catch (x) { r.push(x.name); }\n\
+              r.push(7 in a, a.hasOwnProperty(7), h.hasOwnProperty(7), o.hasOwnProperty(7), a[9], o[9], h[9]);\n\
+              delete Array.prototype[7]; delete Object.prototype[9]; put(a, 7, 'x'); put(a, 12, 'y');\n\
+              print(r.join(), log.join(), a.join(), h.join(), Object.keys(o).join());",
+        spec: None,
+    },
+    Case {
+        path: "noelem-read",
+        name: "reads of holes after a Proxy became a prototype",
+        src: "({ __proto__: new Proxy({}, {}) });\n\
+              var h = [0, , 2, , 4], o = { 0: 1 }, s = Object('ab'), r = [];\n\
+              class A extends Array {} var x = new A(3); x[1] = 5;\n\
+              for (var i = 0; i < 8; i++) r.push(h[i], i in h, o[i], i in o, s[i], i in s, x[i], i in x);\n\
+              print(r.join());\n\
+              print([1, , 3].map(function (v) { return v * 2; }).join(), [, 1].indexOf(undefined), [, 1].includes(undefined), [3, , 1].sort().join(), Object.keys(h).join());",
+        spec: None,
+    },
+    Case {
+        path: "noelem-read",
+        name: "reads of holes with a value and a getter at index keys of the prototypes",
+        src: "({ __proto__: new Proxy({}, {}) });\n\
+              var h = [0, , 2, , 4], o = { 0: 1 }, r = [], n = 0;\n\
+              function go() { for (var i = 0; i < 8; i++) r.push(h[i], i in h, o[i], i in o); r.push('|'); }\n\
+              go(); Array.prototype[1] = 'a1'; go();\n\
+              Object.defineProperty(Object.prototype, 3, { get: function () { n++; return this === h ? 'h' : 'o'; }, configurable: true }); go();\n\
+              delete Array.prototype[1]; delete Object.prototype[3]; go();\n\
+              Object.setPrototypeOf(Array.prototype, { 6: 'six' }); go();\n\
+              Object.setPrototypeOf(Array.prototype, null); go();\n\
+              print(r.join.call === undefined, Array.prototype.join.call(r, ','), n);",
+        spec: None,
+    },
+    // ---- for-in-keys ----
+    Case {
+        path: "for-in-keys",
+        name: "loops over one shape: the keys, nested loops, and changes in the loop",
+        src: "var out = [];\n\
+              function P(a, b, c) { this.a = a; this.b = b; this.c = c; }\n\
+              function ks(o, f) { var r = []; for (var k in o) { r.push(k); if (f) f(o, k); } out.push(r.join()); }\n\
+              function go(f) { for (var i = 0; i < 3; i++) ks(new P(i, 2, 3), f); }\n\
+              go(); go(function (o, k) { if (k === 'a') delete o.b; }); go(function (o, k) { if (k === 'a') { delete o.b; o.b = 9; } });\n\
+              go(function (o, k) { if (k === 'a') o.d = 1; }); go(function (o, k) { if (k === 'a') o[0] = 1; }); go(function (o, k) { delete o[k]; });\n\
+              go(function (o, k) { if (k === 'b') Object.defineProperty(o, 'c', { enumerable: false }); }); go(function (o, k) { if (k === 'a') Object.freeze(o); });\n\
+              go(function (o, k) { if (k === 'a') Object.setPrototypeOf(o, { c: 1, z: 2 }); if (k === 'b') delete o.c; }); go(function (o) { ks(o); });\n\
+              go(function (o, k) { if (k === 'a') { for (var q in o) delete o[q]; } }); go();\n\
+              for (var i = 0; i < 3; i++) { ks({}); ks({ x: 1 }); ks(Object.defineProperty({ h: 1, v: 2 }, 'h', { enumerable: false })); ks({ get g() { return 1; }, [Symbol.iterator]: 1, m() {} }); }\n\
+              for (var i = 0; i < 3; i++) { var e = new P(1, 2, 3); if (i) e[i] = 1; e['-1'] = 2; ks(e); delete e[1]; delete e[2]; ks(e); ks(Object.create(e)); }\n\
+              var lit = []; for (var i = 0; i < 4; i++) { var t = { p: 1, q: 'x' }; for (var k in t) lit.push(k + t[k]); } out.push(lit.join());\n\
+              function* g(o) { for (var k in o) yield k; } var g1 = g(new P(1, 2, 3)), g2 = g(new P(1, 2, 3)); out.push(g1.next().value, g2.next().value, g1.next().value, [...g2].join(), [...g1].join());\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "for-in-keys",
+        name: "a prototype that changes after the first loop",
+        src: "var out = [], O = Object.prototype;\n\
+              function ks(o) { var r = []; for (var k in o) r.push(k); out.push(r.join()); }\n\
+              function mk() { function C() { this.a = 1; this.b = 2; } var B = {}; C.prototype = Object.create(B); return { C: C, B: B }; }\n\
+              function run(change) { var m = mk(); ks(new m.C()); ks(new m.C()); change(m.C.prototype, m.B, new m.C()); ks(new m.C()); ks(new m.C()); }\n\
+              run(function (p) { p.x = 1; }); run(function (p, b) { b.y = 1; b.a = 2; }); run(function (p) { p[3] = 1; }); run(function (p, b) { b[1] = 1; });\n\
+              run(function (p) { Object.setPrototypeOf(p, { s: 1 }); }); run(function (p, b) { Object.setPrototypeOf(b, null); });\n\
+              run(function (p) { Object.defineProperty(p, 'h', { value: 1, configurable: true }); }); run(function (p, b) { Object.defineProperty(b, 'h', { value: 1, configurable: true }); Object.defineProperty(b, 'h', { enumerable: true }); });\n\
+              run(function (p) { Object.setPrototypeOf(p, new Proxy({ px: 1 }, {})); }); run(function (p) { Object.setPrototypeOf(p, ['e']); }); run(function (p, b, o) { ks(p); p.own = 1; ks(p); ks(o); });\n\
+              run(function () { O.top = 1; }); delete O.top; run(function () { O[7] = 1; }); delete O[7]; run(function () { Object.defineProperty(O, 'top', { value: 1, configurable: true }); }); delete O.top;\n\
+              run(function (p) { p.x = 1; ks(Object.create(p)); delete p.x; }); run(function (p) { p.constructor = 1; });\n\
+              class A { constructor() { this.m = 1; } f() {} } class D extends A { constructor() { super(); this.n = 2; } g() {} } for (var i = 0; i < 3; i++) ks(new D()); D.prototype.g = 1; ks(new D()); A.prototype.z = 1; ks(new D());\n\
+              for (var i = 0; i < 3; i++) { ks(Object.assign(Object.create(null), { n: 1 })); ks('ab'); ks([1, , 2]); ks(new String('xy')); ks(function () {}); ks(5); ks(null); }\n\
+              var many = []; for (var i = 0; i < 200; i++) { var w = {}; w['k' + i] = 1; w.z = 2; many.push(w); } for (var j = 0; j < 2; j++) { var n = 0; for (var i = 0; i < 200; i++) for (var k in many[i]) n += k.length; out.push(n); }\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "for-in-keys",
+        name: "prototypes with enumerable keys: each change, between two loops and at each key",
+        src: "var out = [], O = Object.prototype, D = Object.defineProperty, S = Object.setPrototypeOf, hidden = { value: 1, configurable: true, writable: true };\n\
+              function ks(o, f) { var r = []; for (var k in o) { r.push(k); if (f) f(o, k); } out.push(r.join()); }\n\
+              function mk() { var B = { z: 1, y: 2, a: 3 }, M = Object.create(B); M.b = 0; M.m = 1; D(M, 'h', hidden); function C() { this.a = 1; this.b = 2; } C.prototype = M; return { C: C, M: M, B: B }; }\n\
+              var edits = [\n\
+                function () {}, function (o) { delete o.a; }, function (o) { delete o.b; }, function (o) { delete o.b; o.b = 1; }, function (o) { o.n = 1; }, function (o) { o[0] = 1; }, function (o) { D(o, 'b', { enumerable: false }); },\n\
+                function (o) { D(o, 'z', hidden); }, function (o) { D(o, 'm', hidden); }, function (o) { S(o, { m: 1, w: 2 }); }, function (o) { S(o, null); }, function (o) { Object.freeze(o); }, function (o) { S(o, new Proxy({ z: 1, px: 2 }, {})); },\n\
+                function (o, M) { delete M.m; }, function (o, M) { delete M.b; }, function (o, M) { delete M.m; M.m = 2; }, function (o, M) { M.n = 1; }, function (o, M) { D(M, 'n', hidden); }, function (o, M) { D(M, 'm', { enumerable: false }); }, function (o, M) { D(M, 'h', { enumerable: true }); },\n\
+                function (o, M) { D(M, 'z', hidden); }, function (o, M) { M[1] = 1; }, function (o, M) { S(M, { q: 1, m: 2 }); }, function (o, M) { S(M, null); }, function (o, M) { S(M, ['e']); }, function (o, M) { S(M, new Uint8Array(2)); }, function (o, M) { S(M, new Proxy({ z: 1, px: 2 }, {})); }, function (o, M) { M.m = 7; }, function (o, M) { D(M, 'm', { get: function () { return 1; } }); },\n\
+                function (o, M, B) { delete B.z; }, function (o, M, B) { delete B.z; delete B.y; }, function (o, M, B) { delete B.a; }, function (o, M, B) { B.n = 1; }, function (o, M, B) { B.h = 1; }, function (o, M, B) { D(B, 'z', { enumerable: false }); }, function (o, M, B) { B[2] = 1; }, function (o, M, B) { S(B, { w: 1, z: 2 }); }, function (o, M, B) { S(B, null); }, function (o, M, B) { S(B, new Proxy({ px: 1 }, {})); }, function (o, M, B) { Object.freeze(B); }, function (o, M, B) { B[Symbol.iterator] = 1; },\n\
+                function (o, M, B) { for (var i = 0; i < 40; i++) B['d' + i] = i; for (i = 0; i < 40; i++) delete B['d' + i]; delete B.y; }, function () { O.top = 1; }, function () { O[5] = 1; }, function () { D(O, 'z', hidden); }, function (o, M, B) { ks(o); ks(M); ks(B); delete B.z; ks(o); }];\n\
+              edits.forEach(function (e, i) { ['between', 'a', 'b', 'm', 'z', 'y'].forEach(function (at) {\n\
+                var c = mk(), C = c.C; out.push(i + ' ' + at + ':'); ks(new C()); ks(new C()); if (at === 'between') { var o = new C(); e(o, c.M, c.B); ks(o); ks(o); }\n\
+                ks(new C(), function (o, k) { if (k === at) e(o, c.M, c.B); }); ks(new C()); ks(new C()); delete O.top; delete O[5]; delete O.z; ks(new C()); }); });\n\
+              O.top = 1; for (var i = 0; i < 3; i++) { ks({ a: 1, b: 2 }); ks({}); ks({ top: 5, c: 1 }); ks(D({ c: 1 }, 'top', hidden)); ks([7]); ks(function () {}); ks('x'); ks(new Date(0)); } delete O.top; ks({ a: 1, b: 2 });\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "for-in-keys",
+        name: "a proxy trap that changes the chain during the key walk",
+        src: "var out = [], O = Object.prototype, S = Object.setPrototypeOf;\n\
+              function ks(o) { var r = []; for (var k in o) r.push(k); return r.join(); }\n\
+              var edits = [\n\
+                function (M) { S(M, O); M.x = 1; M.y = 2; }, function (M) { S(M, null); }, function (M) { S(M, null); delete M.m; }, function (M) { S(M, { q: 1 }); },\n\
+                function (M, B) { S(B, O); }, function (M, B) { S(B, null); B.x = 1; }, function (M, B) { S(M, O); S(M, B); S(B, O); }, function (M, B, o) { S(o, { w: 1 }); }, function (M, B, o) { o.n = 1; S(B, O); }, function (M) { M.n = 1; }];\n\
+              edits.forEach(function (e, i) { ['ownKeys', 'getOwnPropertyDescriptor', 'getPrototypeOf'].forEach(function (trap) { [false, true].forEach(function (key) {\n\
+                var o, left = 1, M = key ? { m: 1 } : {}, B = key ? { b: 1 } : {};\n\
+                function hit(t) { if (t === trap && left-- > 0) e(M, B, o); }\n\
+                var P = new Proxy({}, { ownKeys: function () { hit('ownKeys'); return ['x']; }, getPrototypeOf: function () { hit('getPrototypeOf'); return null; },\n\
+                  getOwnPropertyDescriptor: function () { hit('getOwnPropertyDescriptor'); return { value: 1, enumerable: true, configurable: true }; } });\n\
+                S(M, B); S(B, P); function C() { this.a = 1; } C.prototype = M; var r = [];\n\
+                for (var j = 0; j < 4; j++) { o = new C(); r.push(ks(o)); } out.push(i + ' ' + trap + ' ' + key + ': ' + r.join(' | ') + ' x' + ('x' in new C())); }); }); });\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    // ---- string-pieces ----
+    Case {
+        path: "string-pieces",
+        name: "split by a string, by the empty string, with limits, and more than 64 pieces",
+        src: r##"var out = [], w = '\u0100', B = 'ab,'.repeat(50) + 'z', W = B + w;
+              function show(a) { out.push(a.length, JSON.stringify(a.slice(0, 5)), JSON.stringify(a.slice(-3)), Object.keys(a).length); return a; }
+              var S = ['', 'a', 'ab', 'a,b,,c,', ',', 'x' + w + ',y' + w, B, W, 'pre,' + 'q'.repeat(30) + ',post'];
+              var P = [',', '', 'ab', w, ',,', 'nope', undefined, null, 'x'.repeat(40)];
+              var at = 0, STEP = 1; for (var s of S) for (var p of P) for (var l of [undefined, 0, 1, 3, 64, 65, -1, 4294967297, '2']) if (at++ % STEP === 0) show(s.split(p, l));
+              var a = show(B.split(',')); a.push(1.5, {}); a[1] = 7; a.length = 60; show(a); show(a.map(String)); show(a.concat(B.split('')));
+              var rope = ''; for (var i = 0; i < 70; i++) rope += i + ';'; show(rope.split(';')); show((rope + w).split(''));
+              Object.defineProperty(Array.prototype, 3, { set: function () { out.push('setter'); }, configurable: true }); show('a,b,c,d,e'.split(',')); delete Array.prototype[3];
+              var o = { toString: function () { out.push('sep'); return ','; } }; show('a,b'.split(o, { valueOf: function () { out.push('lim'); return 1; } }));
+              out.push(JSON.stringify([{ a: [1] }, { a: 2 }, { a: 3 }])); print(out.join('\n'));"##,
+        spec: None,
+    },
+    Case {
+        path: "string-pieces",
+        name: "replace and replaceAll with a string pattern",
+        src: r##"var out = [], w = '\u0100', S = ['', 'aXbXc', 'X', 'XXX', w + 'X' + w, 'aX'.repeat(70), 'abc'.repeat(8) + 'X' + 'def'.repeat(8), 'a' + w];
+              var R = ['', 'X', '-', w, '[$&]', '$$', "$`|$'", '$1$0$<x>$', undefined, null, 5, function (m, i, s) { return m + i + s.length; }, function () { return w; }, function () { return { toString: function () { return 'T'; } }; }];
+              var at = 0, STEP = 1; for (var s of S) for (var p of ['X', '', 'XX', 'aX', w, 'bc']) for (var r of R) if (at++ % STEP === 0) out.push(JSON.stringify(s.replace(p, r)), JSON.stringify(s.replaceAll(p, r)));
+              var log = []; function t(n, v) { return { toString: function () { log.push(n); return v; } }; }
+              out.push(String.prototype.replace.call(t('s', 'aXb'), t('p', 'X'), t('r', '$&$&')), String.prototype.replaceAll.call(t('s', 'aXbX'), t('p', 'X'), t('r', 'q')), log.join());
+              var rope = ''; for (var i = 0; i < 90; i++) rope += 'X' + i; out.push(rope.replaceAll('X', '..'), rope.replaceAll('X', function (m, i) { if (i === 70) rope = ''; return i + w; }), 'ab'.concat(1, null, 'cd'.repeat(9), w), ''.concat());
+              try { 'aXb'.replaceAll('X', function () { throw new Error('cb'); }); } catch (e) { out.push(e.message); }
+              print(out.join('\n'));"##,
+        spec: None,
+    },
+    // ---- regexp-direct ----
+    Case {
+        path: "regexp-direct",
+        name: "each operation on patterns, flags and subjects: the result, lastIndex, the static values",
+        src: r##"var out = [], w = '\u0100', P = ['a', '(a)(b)?', '', '(?:)', '$', '^', 'b*', '(?=b)', '(?<=a)', 'x|()', '(?<n>a)|(?<m>b)', '.', '\\b', '[^,]+', '(\\w)(\\d)?,', '\\ud83d'], F = ['', 'g', 'y', 'gy', 'u', 'gu', 'd', 'gdi', 'yu', 'gv'];
+              var S = ['', 'a', 'ab', 'xaab,b1,', 'bbb', 'A,' + w + 'a', '\ud83d\ude00a\ud83d\ude00', 'zz' + 'ab'.repeat(20)];
+              function st() { return [RegExp.input, RegExp.lastMatch, RegExp.lastParen, RegExp.leftContext, RegExp.rightContext, RegExp.$1, RegExp.$2].map(function (x) { return x.length > 9 ? x.length : x; }).join('~'); }
+              function v(x) { return x === undefined ? 'U' : Array.isArray(x) ? JSON.stringify(x) + (x.index === undefined ? '' : '@' + x.index + (x.input === undefined) + JSON.stringify(x.groups) + (x.indices ? JSON.stringify(x.indices) + JSON.stringify(x.indices.groups) : '')) + Object.keys(x).length : JSON.stringify(x); }
+              function cb() { return '<' + Array.prototype.map.call(arguments, function (x) { return x === undefined ? 'U' : typeof x === 'object' ? JSON.stringify(x) : String(x).length > 9 ? String(x).length : x; }).join('|') + '>'; }
+              var O = [function (r, s) { return r.exec(s); }, function (r, s) { return r.test(s); }, function (r, s) { return s.match(r); }, function (r, s) { return s.search(r); }, function (r, s) { return s.split(r); }, function (r, s) { return s.split(r, 2); },
+                function (r, s) { return s.replace(r, '#'); }, function (r, s) { return s.replace(r, "[$1$&$2$`$'$$$<n>]"); }, function (r, s) { return s.replace(r, cb); }, function (r, s) { return s.replaceAll(r, w); }, function (r, s) { var q = []; for (var m of s.matchAll(r)) q.push(v(m)); return q; },
+                function (r, s) { return r[Symbol.replace](s, '$2-'); }, function (r, s) { return r[Symbol.match](s); }, function (r, s) { return r[Symbol.split](s, 1); }, function (r, s) { return r[Symbol.search](s); }];
+              var at = 0, STEP = 17; for (var f of F) for (var p of P) { var r; try { r = new RegExp(p, f); } catch (e) { continue; } for (var s of S) { if (at++ % STEP) continue; var line = []; for (var li of [0, 1, 40]) for (var o of O) { r.lastIndex = li; /q(q)/.exec('qq'); var x; try { x = v(o(r, s)); } catch (e) { x = e.name + e.message; } line.push(x + '^' + r.lastIndex + st()); } out.push(line.join(' ')); } }
+              out.push(JSON.stringify([{ a: [1] }, { a: 2 }, { a: 3 }])); var h = 0, all = out.join('\n'); for (var i = 0; i < all.length; i++) h = (h * 31 + all.charCodeAt(i)) | 0; print(all.length, h, all.slice(0, 20000));"##,
+        spec: None,
+    },
+    Case {
+        path: "regexp-direct",
+        name: "user code that changes the RegExp or its prototype between the steps",
+        src: r##"var out = [], RP = RegExp.prototype, log = [];
+              function v(x) { return Array.isArray(x) ? JSON.stringify(x) + x.index : String(x); }
+              var at = 0, STEP = 1; function run(n, f) { if (at++ % STEP) return; log = []; var x; try { x = v(f()); } catch (e) { x = e.name + ': ' + e.message; } out.push(n + ' ' + x + ' ' + log.join()); }
+              function swap(o, k, d, f) { var old = Object.getOwnPropertyDescriptor(o, k); Object.defineProperty(o, k, d); try { f(); } finally { if (old) Object.defineProperty(o, k, old); else delete o[k]; } }
+              function ops(t, mk) { ['g', ''].forEach(function (fl) { var n = t + '/' + fl; run(n + ' exec', function () { return mk(fl).exec('xabab'); }); run(n + ' test', function () { return mk(fl).test('xabab'); }); run(n + ' match', function () { return 'xabab'.match(mk(fl)); }); run(n + ' search', function () { return 'xabab'.search(mk(fl)); });
+                run(n + ' split', function () { return 'xabab'.split(mk(fl)); }); run(n + ' replace', function () { return 'xabab'.replace(mk(fl), '<$1>'); }); run(n + ' fn', function () { return 'xabab'.replace(mk(fl), function (m, a, i) { return i; }); }); run(n + ' all', function () { return 'xabab'.replaceAll(mk(fl), 'q'); }); run(n + ' matchAll', function () { return Array.from('xabab'.matchAll(mk(fl)), v); }); }); }
+              function mk(f) { return new RegExp('(a)b', f); }
+              ops('plain', mk);
+              ops('own exec', function (f) { var r = mk(f); r.exec = function (s) { log.push('exec' + this.lastIndex); return RP.exec.call(this, s); }; return r; });
+              ops('own flags', function (f) { var r = mk(f); Object.defineProperty(r, 'flags', { get: function () { log.push('flags'); return f; } }); return r; });
+              ops('own prop', function (f) { var r = mk(f); r.foo = 1; return r; });
+              ops('own replace', function (f) { var r = mk(f); r[Symbol.replace] = function (s, x) { log.push('rep'); return s + x; }; r[Symbol.match] = undefined; return r; });
+              ops('frozen', function (f) { return Object.freeze(mk(f)); });
+              ops('read-only', function (f) { var r = mk(f); Object.defineProperty(r, 'lastIndex', { value: 1, writable: false }); return r; });
+              ops('object lastIndex', function (f) { var r = mk(f); r.lastIndex = { valueOf: function () { log.push('li'); return 2; } }; return r; });
+              ops('float lastIndex', function (f) { var r = mk(f); r.lastIndex = 1.5; return r; });
+              ops('negative lastIndex', function (f) { var r = mk(f); r.lastIndex = -3; return r; });
+              ops('null proto', function (f) { var r = mk(f); Object.setPrototypeOf(r, null); return r; });
+              class R extends RegExp { constructor(p, f) { super(p, f); log.push('new' + f); } exec(s) { log.push('sub'); return super.exec(s); } get flags() { log.push('fl'); return super.flags; } }
+              ops('subclass', function (f) { return new R('(a)b', f); });
+              ops('constructor', function (f) { var r = mk(f); r.constructor = { [Symbol.species]: R }; return r; });
+              swap(RP, 'constructor', { value: { [Symbol.species]: R } }, function () { ops('proto constructor', mk); });
+              swap(RegExp, Symbol.species, { get: function () { log.push('species'); return R; } }, function () { ops('species', mk); });
+              swap(RP, 'exec', { value: function (s) { log.push('pexec'); return log.length > 3 ? null : { 0: 'ab', index: 1, length: 2, 1: 'z' }; } }, function () { ops('proto exec', mk); });
+              swap(RP, 'exec', { value: 5 }, function () { ops('exec 5', mk); });
+              ['match', 'matchAll', 'replace', 'search', 'split'].forEach(function (k) { swap(RP, Symbol[k], { value: function (s, x) { log.push('S' + k); return 'r' + s; } }, function () { ops('proto ' + k, mk); }); swap(RP, Symbol[k], { get: function () { log.push('G' + k); return undefined; } }, function () { ops('get ' + k, mk); }); swap(RP, Symbol[k], { value: null }, function () { ops('null ' + k, mk); }); });
+              ['flags', 'global', 'unicode', 'sticky', 'ignoreCase', 'hasIndices'].forEach(function (k) { swap(RP, k, { get: function () { log.push(k); return k === 'flags' ? 'i' : false; } }, function () { ops('proto ' + k, mk); }); });
+              ops('after', mk);
+              function tv(r, f) { return { toString: function () { f(r); return '[$&$1]'; } }; }
+              function each(n, f) { ['g', '', 'y', 'gy'].forEach(function (fl) { run(n + '/' + fl, function () { var r = mk(fl); r.lastIndex = 1; var x = 'xabab'.replace(r, tv(r, f)); return x + r.lastIndex; }); run(n + ' cb/' + fl, function () { var r = mk(fl), k = 0; r.lastIndex = 1; var x = 'xabab'.replace(r, function (m, a, i) { log.push(RegExp.$1 + RegExp.leftContext); if (!k++) f(r); return m + i; }); return x + r.lastIndex; }); run(n + ' this/' + fl, function () { var r = mk(fl); r.lastIndex = 1; return String.prototype.replace.call({ toString: function () { f(r); return 'xabab'; } }, r, '-') + r.lastIndex; });
+                run(n + ' lim/' + fl, function () { var r = mk(fl); return 'xabab'.split(r, { valueOf: function () { f(r); return 3; } }); }); run(n + ' arg/' + fl, function () { var r = mk(fl); return v(r.exec(tv(r, f))) + r.test(tv(r, f)) + r.lastIndex; }); }); }
+              each('lastIndex', function (r) { r.lastIndex = 3; }); each('exec', function (r) { r.exec = function () { log.push('x'); return null; }; }); each('flags', function (r) { Object.defineProperty(r, 'flags', { value: '' }); });
+              each('compile', function (r) { r.compile('b', 'g'); }); each('replace', function (r) { r[Symbol.replace] = function () { return 'Z'; }; }); each('match it', function (r) { 'qab'.replace(/(q)(a)b/g, function () { return ''; }); r.test('ab'); }); each('proto', function (r) { Object.setPrototypeOf(r, {}); }); each('throw', function (r) { throw new RangeError('user'); });
+              run('uncompiled', function () { return 'ab'.split(/(b)/, 0); }); run('not a string', function () { return String.prototype.match.call(12321, /2/g); }); run('bad this', function () { return RP.exec.call({}, 'a'); }); run('no this', function () { return String.prototype.replace.call(null, /a/, ''); });
+              run('iterator', function () { var it = 'aab'.matchAll(/a/g), P = Object.getPrototypeOf(it), a = it.next().value.index; RP.exec = (function (o) { return function (s) { log.push('late' + this.lastIndex); return o.call(this, s); }; })(RP.exec); return a + JSON.stringify(it.next()) + JSON.stringify(it.next()) + JSON.stringify(it.next()); });
+              out.push(JSON.stringify([{ a: [1] }, { a: 2 }, { a: 3 }])); print(out.join('\n'));"##,
+        spec: None,
+    },
+    // ---- regexp-batch ----
+    Case {
+        path: "regexp-batch",
+        name: "63 to 129 matches: empty ones, code points, captures, templates, functions, names",
+        src: r##"var out = [], w = '\u0100', e = '\ud83d\ude00';
+              function h(x) { var s = typeof x === 'string' ? x : JSON.stringify(x), n = 0; for (var i = 0; i < s.length; i++) n = (n * 31 + s.charCodeAt(i)) | 0; return s.length + ':' + n + s.slice(-20); }
+              var at = 0, STEP = 3; for (var n of [63, 64, 65, 129]) for (var u of ['a1', 'ab,', e, w + 'a', 'a' + e]) { var s = u.repeat(n);
+                for (var r of [/a/g, /(a)(.)?/g, /(?:)/g, /(?:)/gu, /./g, /./gu, /b*/g, /[^,]+/g, /(?<k>a)(?<z>q)?/g, /a/gy, /(?=a)/g, /$/g, /\d/gu]) { if (at++ % STEP) continue; r.lastIndex = 7; var line = [r, n];
+                  line.push(h(s.match(r)), r.lastIndex, h(s.replace(r, '')), h(s.replace(r, 'xy')), h(s.replace(r, w)), h(s.replace(r, '<$1$&$2>')), h(s.replace(r, '$<k>$$')), r.lastIndex, RegExp.lastMatch, RegExp.rightContext.length);
+                  var k = 0; line.push(h(s.replace(r, function (m, a) { k++; return k + (a || '') + arguments.length; })), k, r.lastIndex, h(s.replaceAll(r, function () { return w; })), h(Array.from(s.matchAll(r), function (m) { return m.index + m[0]; })), h(s.split(r)), h(s.split(r, 65)), RegExp.lastMatch, RegExp.leftContext.length); out.push(line.join(' ')); } }
+              var t = 'ab'.repeat(25); out.push(h(t.replace(/a/g, function (m, i) { return i === 0 ? t.replace(/b/g, function () { return 'q'; }).length : t.match(/ab/g).length; }))); 
+              out.push(h(t.replace(/(a)(b)?(c)?(d)?(e)?(f)?(g)?(h)?(i)?(j)?(k)?/g, function () { return arguments.length + typeof arguments[11] + arguments[12]; })));
+              try { t.replace(/a/g, function (m, i) { if (i > 20) throw new Error('at ' + i); return ''; }); } catch (x) { out.push(x.message); }
+              out.push(JSON.stringify([{ a: [1] }, { a: 2 }, { a: 3 }])); print(out.join('\n'));"##,
+        spec: None,
+    },
+    // ---- array-dense-copy ----
+    Case {
+        path: "array-dense-copy",
+        name: "slice, concat, splice, reverse and spread on each kind, with later stores",
+        src: "var out = [], o = {}, L = {\n\
+                i: [1, 2, 3], d: [1.5, -0, NaN, 7], e: ['a', o, null, undefined, 4n], z: [], b: [true, 1, 2.5] };\n\
+              function t(v) { return Object.is(v, -0) ? '-0' : typeof v === 'bigint' ? v + 'n' : typeof v === 'object' ? (v === o ? 'o' : String(v)) : typeof v === 'string' ? '\"' + v + '\"' : String(v); }\n\
+              function s(a) { var r = []; for (var i = 0; i < a.length; i++) r.push(i in a ? t(a[i]) : '_'); return a.length + '[' + r.join(' ') + ']'; }\n\
+              for (var k in L) {\n\
+                var a = L[k]; out.push(k, s(a.slice()), s(a.slice(1)), s(a.slice(-2, -1)), s(a.slice(5)), s([...a]), s(Array.of(...a)));\n\
+                for (var m in L) { var c = a.concat(L[m]); out.push(s(c)); c.push(0.5); c[c.length] = 'p'; c[c.length + 1] = 1; out.push(s(c)); }\n\
+                out.push(s(a.concat(9, L.d, 'x', L.i)), s(a.slice().reverse()), s([].concat(a, a, a, a)));\n\
+                var p = a.slice(), q = p.splice(1, 2); q.push(1.25); out.push(s(p), s(q));\n\
+              }\n\
+              var x = [1, 2, 3].slice(); x[0] = 1.5; x.push('s'); out.push(s(x));\n\
+              var y = [1.5, 2.5].slice(0); y[1] = o; out.push(s(y)); var w = [2, 4].concat([1.5]); w[0] = 7; out.push(s(w), s(w.slice(0, 1).concat([3])));\n\
+              var big = []; for (var i = 0; i < 5000; i++) big.push(i % 7 ? i : i + 0.5);\n\
+              var g = big.concat(big, ['e'], big); out.push(g.length, g[4999], g[5000], g[10000], g[15000], big.slice().reverse()[1], [...big].length, Math.max(...big));\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "array-dense-copy",
+        name: "holes, index keys on the prototypes, DICTIONARY, levels, proxies, array-likes",
+        src: "var out = [], h = [1, , 3, , , 'x', , 8], hd = [1.5, 2.5, 3.5, 4.5]; delete hd[1];\n\
+              function s(a) { var r = []; for (var i = 0; i < a.length; i++) r.push(Object.hasOwn(a, i) ? String(a[i]) : '_'); return a.length + '[' + r.join(' ') + ']'; }\n\
+              function all(a) { out.push(s(a.slice()), s(a.slice(1, 6)), s(a.concat(a, [2])), s([0].concat(a)), s([...a]), s(a.slice().reverse()), s(a.slice().splice(1, 4))); }\n\
+              all(h); all(hd); Array.prototype[1] = 'P'; Object.prototype[4] = 'Q'; all(h); all(hd); delete Array.prototype[1]; delete Object.prototype[4];\n\
+              var dic = [1, 2, 3]; dic[100000] = 4; out.push(dic.slice(0, 5).length, dic.slice(99999).length, dic.concat(1).length, [1].concat(dic)[100001], [].concat([7], dic).length);\n\
+              all(Object.freeze([1, 2])); all(Object.seal(['a', 'b'])); all(Object.preventExtensions([1.5, 2]));\n\
+              for (var f of [Object.freeze, Object.seal, Object.preventExtensions]) { var l = f([1, 2, 3]); try { l.reverse(); out.push(s(l)); } catch (e) { out.push(e.name, s(l)); } }\n\
+              var ro = [1, 2, 3]; Object.defineProperty(ro, 'length', { writable: false }); out.push(s(ro.slice(1)), s(ro.concat(4))); ro.reverse(); out.push(s(ro));\n\
+              var ac = [1, 2, 3]; Object.defineProperty(ac, 1, { get: function () { out.push('get'); ac.length = 1; return 'g'; }, configurable: true });\n\
+              out.push(s(ac.slice())); out.push(ac.length);\n\
+              var log = [], px = new Proxy([1, , 3], { has: function (t, k) { log.push('h' + String(k)); return k in t; }, get: function (t, k) { log.push('g' + String(k)); return t[k]; } });\n\
+              out.push(s([0].concat(px)), s(Array.prototype.slice.call(px, 1)), log.join());\n\
+              var al = { length: 3, 0: 'a', 2: 'c' }; out.push(s(Array.prototype.slice.call(al)), s([].concat(al)).length, s(Array.prototype.concat.call('ab', [1])).length);\n\
+              al[Symbol.isConcatSpreadable] = true; out.push(s([1].concat(al, [2])));\n\
+              var ns = [1, 2]; ns[Symbol.isConcatSpreadable] = false; out.push([0].concat(ns, [3]).length, [0].concat(ns)[1] === ns);\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "array-dense-copy",
+        name: "species, a constructor of its own, and user code that changes the source",
+        src: "var out = [], log = [];\n\
+              class S extends Array { constructor(...a) { super(...a); log.push('new ' + a.join()); } }\n\
+              var s = S.of(1, 2, 3), r = s.slice(1); out.push(r instanceof S, r.join(), s.concat([4]).join(), s.splice(0, 2).length, log.join('|')); log = [];\n\
+              var a = [1, 2, 3]; a.constructor = { [Symbol.species]: function (n) { log.push('species ' + n); return this_; } };\n\
+              var this_ = [9, 9, 9, 9, 9]; out.push(a.slice(1).join(), this_.length, log.join()); this_ = { length: 0 }; var t = a.concat([4, 5]); out.push(t === this_, t.length, t[4]);\n\
+              this_ = Object.freeze([]); try { a.slice(0); } catch (e) { out.push(e.name); }\n\
+              this_ = a; a.constructor[Symbol.species] = function () { return a; }; out.push(a.slice(1).join(), a.join());\n\
+              var ad = Object.defineProperty([1, 2], 'constructor', { get: function () { log.push('ctor'); return undefined; } }); log = []; out.push(ad.slice().join(), log.join());\n\
+              var old = Array.prototype.constructor; Array.prototype.constructor = { [Symbol.species]: null }; out.push([1, 2].slice(1).join()); Array.prototype.constructor = old;\n\
+              var d = Object.getOwnPropertyDescriptor(Array, Symbol.species); Object.defineProperty(Array, Symbol.species, { get: function () { log.push('sp'); return S; }, configurable: true });\n\
+              out.push([1, 2].slice(1) instanceof S, [1].concat(2) instanceof S); Object.defineProperty(Array, Symbol.species, d); out.push(log.join());\n\
+              var c = [1, 2, 3, 4]; out.push(c.slice({ valueOf: function () { c.length = 2; return 0; } }).length, c.length);\n\
+              var e = [1, 2, 3]; Object.defineProperty(e, Symbol.isConcatSpreadable, { get: function () { e.push(4); return true; } }); out.push([0].concat(e, e).join());\n\
+              var f = [1, 2]; f.push(f); out.push(f.concat(f).length, f.slice(2)[0] === f); var self = [1, 2, 3]; out.push(self.concat(self, self).join());\n\
+              var P = [1, 2, 3], kid = Object.create(P); P.reverse(); out.push(kid[0], P.slice().join(), kid.length);\n\
+              var it = [1, 2, 3]; it[Symbol.iterator] = function* () { yield 7; }; out.push([...it].join(), Math.max(...it));\n\
+              var sub = Object.setPrototypeOf([1, , 2], Object.create(Array.prototype, { 1: { value: 'I' } })); out.push([...sub].join(), sub.slice().join(), sub.concat([]).join());\n\
+              try { Array.prototype.concat.call({ length: 2 ** 53 - 1, [Symbol.isConcatSpreadable]: true, get 0() { throw new RangeError('stop'); } }); } catch (x) { out.push(x.name); }\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    // ---- call-spread ----
+    Case {
+        path: "call-spread",
+        name: "receivers, callee kinds, argument counts and element kinds",
+        src: "var out = [], o = { n: 'o' }; function t(v) { return Object.is(v, -0) ? '-0' : v === globalThis ? 'G' : v === o ? 'o' : typeof v + ':' + String(v); }\n\
+              function sl() { return t(this) + arguments.length + '[' + Array.prototype.map.call(arguments, t).join(' ') + ']'; }\n\
+              var st = (function () { 'use strict'; return function (a, b = 'D', ...r) { return t(this) + t(a) + t(b) + r.length + '[' + r.map(t).join(' ') + ']'; }; })();\n\
+              var L = [[], [1], [1.5, -0, NaN], ['a', o, null, undefined, '4'], [, 1, , 2], [true, 1, 2.5, , ]], big = []; for (var i = 0; i < 700; i++) big.push(i);\n\
+              o.sl = sl; o.st = st; var bound = sl.bind(o, 'B'), px = new Proxy(st, {}), arrow = (...a) => a.length + ':' + a.map(t).join();\n\
+              class K { constructor() {} static s(...a) { return this === K && a.length; } #p(...a) { return a.length + t(a[0]); } go(x) { return this.#p(...x) + this.#p(0, ...x); } }\n\
+              class S extends K { go(x) { return super.go(...[x]) + 's'; } }\n\
+              for (var x of L) {\n\
+                out.push(sl(...x), st(...x), sl(7, ...x), st(7, 8, 9, ...x), sl(...x, 9), sl(...x, ...x), o.sl(...x), o.st(1, ...x), bound(...x), px(...x), arrow(...x), arrow(0, ...x));\n\
+                out.push(sl.call(...x), sl.apply(o, [...x]), 'p'.concat(...x), Math.max(...x), String.fromCharCode(65, ...x).length, [].concat(...x).length, K.s(...x), new K().go(x), new S().go(x), new Array(...x).length);\n\
+                String.prototype.q = sl; Number.prototype.q = st; out.push('p'.q(...x).slice(0, 9), (5).q(...x)); (function () { out.push(arguments.length + sl(...arguments)); })(...x);\n\
+              }\n\
+              out.push(sl(...big).length, Math.max(...big), arrow(...big, ...big).length, o.st(...big).length);\n\
+              function* g(...a) { yield* a; } out.push([...g(...L[3])].map(t).join(), (async (...a) => a)(...L[1]) instanceof Promise);\n\
+              for (var f of [K, 5, undefined, {}]) try { f(...L[1]); out.push('no'); } catch (e) { out.push(e.name + e.message); }\n\
+              function deep(n, ...r) { return n ? deep(n - 1, ...r, n) : r.length; } out.push(deep(12, 1, 2));\n\
+              var a = [1, 2]; function eat(x, y) { a.length = 0; return x + y + arguments.length; } out.push(eat(...a), a.length); a = [1, 2, 3]; out.push(Array.prototype.push.call(a, ...a), a.join());\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "call-spread",
+        name: "a patched @@iterator or next, own properties, other prototypes and array-likes",
+        src: "var out = [], A = Array.prototype, V = A[Symbol.iterator], I = Object.getPrototypeOf([][Symbol.iterator]()), N = I.next, D = Object.getOwnPropertyDescriptor(A, Symbol.iterator);\n\
+              function f() { return arguments.length + '[' + A.join.call(arguments) + ']'; } function r(n, x) { try { out.push(n + f(...x) + f(0, ...x) + '|' + [...x].join() + '|' + Math.min(...x)); } catch (e) { out.push(n + e.name + ': ' + e.message); } }\n\
+              var a = [1, 2, 3]; r('plain', a);\n\
+              A[Symbol.iterator] = function () { out.push('it'); return V.call(this); }; r('wrap', a); A[Symbol.iterator] = V; r('back', a);\n\
+              Object.defineProperty(A, Symbol.iterator, { get: function () { out.push('get ' + (this === a)); return V; }, configurable: true }); r('getter', a); Object.defineProperty(A, Symbol.iterator, D);\n\
+              I.next = function () { var s = N.call(this); if (!s.done) s.value *= 2; return s; }; r('next', a); I.next = N;\n\
+              Object.defineProperty(I, 'next', { get: function () { out.push('gn'); return N; }, configurable: true }); r('getnext', a); Object.defineProperty(I, 'next', { value: N, writable: true, configurable: true }); r('again', a);\n\
+              delete I.next; r('nonext', a); I.next = N; delete A[Symbol.iterator]; r('noit', a); Object.defineProperty(A, Symbol.iterator, D);\n\
+              var own = [1, 2]; own[Symbol.iterator] = function* () { yield 7; yield 8; }; r('own', own); var x = [1, 2]; x.p = 1; r('named', x); x[Symbol.iterator] = undefined; r('undef', x);\n\
+              class S extends Array { *[Symbol.iterator]() { yield 's'; } } r('sub', S.of(1, 2)); class T extends Array {} r('sub2', T.of(1, 2)); r('null', Object.setPrototypeOf([1], null)); r('frozen', Object.freeze([4, 5]));\n\
+              r('str', 'a\\u{1F600}b'); r('set', new Set([3, 4])); r('args', (function () { return arguments; })(5, 6)); r('obj', { length: 1, 0: 1 }); r('num', 5); r('undefined', undefined); r('nullv', null);\n\
+              A[1] = 'P'; r('hole', [0, , 2]); delete A[1]; var g = [1, , 3]; Object.defineProperty(g, 1, { get: function () { g.push(9); return 'G'; }, configurable: true }); r('grow', g);\n\
+              var dic = [1, 2]; dic[3000] = 1; dic.length = 2; r('dict', dic); r('px', new Proxy([1, 2], {}));\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "call-spread",
+        name: "new and super with a spread: constructor kinds, new.target, results and errors",
+        src: "var out = [], o = { n: 'o' }; function t(v) { return Object.is(v, -0) ? '-0' : v === o ? 'o' : typeof v + ':' + String(v); }\n\
+              function F(a, b) { this.a = a; this.n = arguments.length; this.l = [].slice.call(arguments).map(t).join(); } F.prototype.get = function () { return 'F' + t(this.a) + this.n + '[' + this.l + ']'; };\n\
+              class A { constructor(...r) { this.r = r; this.t = new.target.name; } get() { return this.t + this.r.length + this.r.map(t).join(); } }\n\
+              class B extends A {} class C extends B { constructor(...a) { super(...a, 'c'); this.c = a.length; } } class D extends A { constructor(x, ...a) { super(x, ...a); } }\n\
+              class G extends A { constructor(...a) { var k = () => super(...a); k(); } } class H extends A { constructor(...a) { return { get() { return 'ret' + a.length; } }; } } class I extends F { constructor(...a) { super(0, ...a); } }\n\
+              class E extends Array { constructor(...a) { super(...a); } get() { return this.length + this.map(t).join(); } } var bound = F.bind(null, 'B'), px = new Proxy(F, {});\n\
+              var L = [[], [1], [1.5, -0], ['a', o, null, undefined], [, 1, , 2], [2.5, , true]];\n\
+              for (var x of L) for (var K of [F, A, B, C, D, G, H, I, E, bound, px]) { try { var v = new K(...x); out.push(v.get() + (v instanceof K) + new K(7, ...x).get() + (K === E ? '' : new K(...x, 8).get())); } catch (e) { out.push(e.name + e.message); } }\n\
+              function plain() {} for (var K of [F, A, B, D, I]) for (var N of [K, B, plain, plain.bind(), Date]) { var v = Reflect.construct(K, [1, 2], N); out.push(Object.getPrototypeOf(v) === N.prototype, Object.getPrototypeOf(v) === Object.prototype); }\n\
+              var late = [1, 2, 3], nt = plain.bind(); Object.defineProperty(nt, 'prototype', { get: function () { late.length = 0; late.push('late'); return A.prototype; } });\n\
+              class J extends A { constructor() { super(...late); } } var v = Reflect.construct(J, [], nt); out.push(v.r.join(), late.join()); late = [4, 5]; class M { constructor() { late.length = 1; } } class Q extends M { constructor() { super(...late); this.s = late.join(); } } out.push(new Q().s);\n\
+              for (var f of [() => 1, { m() {} }.m, 5, undefined, {}, async function () {}, function* () {}]) try { new f(...L[1]); out.push('no'); } catch (e) { out.push(e.name + e.message); }\n\
+              class R extends A { constructor(...a) { super(...a); super(...a); } } class S extends A { constructor(...a) { a.push(1); } } class T extends A { constructor(...a) { super(...a); return 5; } } class U extends null { constructor(...a) { super(...a); } }\n\
+              for (var f of [R, S, T, U]) try { new f(...L[3]); out.push('no'); } catch (e) { out.push(e.name + e.message); } class V extends A { constructor(...a) { super(...a, ...nope); } } try { new V(...L[1]); } catch (e) { out.push(e.message); }\n\
+              F.prototype = { get: function () { return 'P2' + this.n; } }; out.push(new F(...L[3]).get()); F.prototype = 5; out.push(Object.getPrototypeOf(new F(...L[3])) === Object.prototype); for (var i = 0; i < 40; i++) { new C(...L[2]); new B(...L[2]); new F(1, 2); } out.push(new C(...L[2]).get());\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "call-spread",
+        name: "a spread operand that other code reads, changes or keeps",
+        src: "var out = [], A = Array.prototype; function f() { return arguments.length + '[' + A.join.call(arguments) + ']'; } function r(...x) { x.push('x'); return x; }\n\
+              var a = [1, 2, 3]; out.push(f(...a, a.push(4)), f(a.pop(), ...a), f(...a, ...a), f(...[...a]), f(...a, a.length = 2), a.join(), f(...(a = [5, 6])), f(...a, a = [7]), a.join());\n\
+              var k = r(...a); out.push(k !== a, k.join(), a.join()); function own(x, y) { a.push(9); a[0] = 'n'; return x + y + arguments.length + a.join(); } a = [1, 2]; out.push(own(...a)); a = [1, 2]; out.push(own.call(null, ...a), Math.max(...a.splice(0, 2), 0));\n\
+              function cur(...x) { return x.length > 3 ? x.join() : function (...y) { return cur(...x, ...y); }; } out.push(cur(1)(...[2, 3])(4)); var fs = { m(...x) { return this === fs ? x : 0; } }; out.push(fs[f(...[]).slice(0, 0) + 'm'](...a).join());\n\
+              a = [1, , 3]; out.push(f(...a)); A[1] = 'P'; out.push(f(...a), f(...[, , ]), new r(...a).join()); delete A[1]; Object.prototype[1] = 'Q'; out.push(f(...a), Math.min(...a)); delete Object.prototype[1]; out.push(f(...a));\n\
+              Object.defineProperty(A, 1, { get: function () { a.push('g'); return 'G'; }, configurable: true }); out.push(f(...a), a.join()); delete A[1]; var d = [1.5, , 2.5]; out.push(f(...d), f(...[0.5, 1]), f(...new Array(4)), f(...(d.length = 1, d)));\n\
+              var z = [1]; z.length = 6; out.push(f(...z)); z[5000] = 1; z.length = 3; out.push(f(...z)); out.push(f(...Object.freeze([1, 2])), f(...Object.seal([1.5, 2])), f(...Object.preventExtensions([o => 1].slice(0, 0))));\n\
+              function* g(q) { var c = f(...q, yield 1); yield c; yield* q; } var it = g(a = [1, 2]); it.next(); a.push(3); out.push(it.next('s').value, [...it].join()); try { f(...a, nope); } catch (e) { out.push(e.message); }\n\
+              function tdz() { return f(...a, w); let w = 1; } try { tdz(); } catch (e) { out.push(e.name); } var n = 0, arg = { get p() { n++; a.pop(); return a; } }; out.push(f(...arg.p), f(...arg.p, ...arg.p), n); with ({ a: [8, 9] }) out.push(f(...a));\n\
+              for (var i = 0; i < 40; i++) { a = [i, i + 1]; if (own(...a) !== i + (i + 1) + 2 + 'n,' + (i + 1) + ',9' && i) out.push('bad' + i); } out.push(own(...[1, 2]));\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "call-spread",
+        name: "the stack overflow of spread calls and constructs",
+        src: "var out = [], a = [1, 2]; function f(x, y) { return f(...a) + 1; } function g(...r) { return g(...r); } class K { constructor(x) { this.k = new K(...a); } } class B { constructor(...r) { new C(...r); } } class C extends B { constructor(...r) { super(...r); } }\n\
+              function n(x) { return new n(x); } for (var c of [f, g]) try { c(...a); } catch (e) { out.push(e.name); } for (var c of [K, C, n]) try { new c(...a); } catch (e) { out.push(e.name); } out.push(((...r) => r.length)(...a));\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    // ---- iter-direct ----
+    iter_direct!(
+        "iter-direct",
+        "each kind of elements, holes, sparse arrays, other iterators, other objects, used and \
+         finished iterators",
+        "var out = [], A = Array.prototype, V = A[Symbol.iterator], I = Object.getPrototypeOf([][Symbol.iterator]()), N = I.next;\n\
+         if (WRAP) I.next = function () { return N.call(this); };\n\
+         function t(v) { return Object.is(v, -0) ? '-0' : Array.isArray(v) ? '[' + A.map.call(v, t).join(' ') + ']' + v.length : typeof v + ':' + String(v); }\n\
+         function used(a, n) { var it = a.values(); while (n--) N.call(it); return it; }\n\
+         class S extends Array {} var sparse = [1, 2]; sparse[9000] = 3; sparse.length = 4; A[1] = 'P';\n\
+         var L = { ints: [1, 2, 3], doubles: [1.5, -0, NaN], texts: ['a', null, undefined, true], none: [], hole: [0, , 2], end: [1, , ], size: new Array(3), sparse: sparse, frozen: Object.freeze([4, 5]), sub: S.of(6, 7),\n\
+                   used: used([1, 2, 3], 1), done: used([1], 2), keys: [7, 8].keys(), entries: [7, 8].entries(), like: V.call({ length: 2, 0: 'x', 1: 'y' }), typed: new Uint8Array([1, 2]), tvalues: new Float64Array([1.5]).values(),\n\
+                   text: 'h\\u{1F600}', set: new Set([1, 2]), args: (function () { return arguments; })(1, 2) };\n\
+         for (var k in L) { var x = L[k]; out.push(k + ' ' + (k === 'used' || k === 'done' || k === 'keys' || k === 'entries' || k === 'like' || k === 'tvalues' ? t(Array.from(x)) : t(Array.from(x)) + t(Array.from(new Set(x))))); }\n\
+         out.push(t(Array.from(new Map([[1, 'a'], [2, 'b'], [1, 'c']]))), t(Array.from(new Map([5, 6].entries()))));\n\
+         try { new Map([1]); } catch (e) { out.push(e.name); } try { new Set({}); } catch (e) { out.push(e.name + e.message); } try { new Set(5); } catch (e) { out.push(e.name + e.message); }\n\
+         var it = [1, 2].values(); new Set(it); out.push(JSON.stringify(N.call(it))); it = [1, 2, 3].values(); N.call(it); new Set(it); out.push(JSON.stringify(N.call(it)));\n\
+         print(out.join('\\n'));"
+    ),
+    iter_direct!(
+        "iter-direct",
+        "user code between the steps and in a step: the array grows and shrinks, the iterator \
+         moves, getters of elements, an adder that throws, return",
+        "var out = [], A = Array.prototype, I = Object.getPrototypeOf([][Symbol.iterator]()), N = I.next, add = Set.prototype.add, set = Map.prototype.set;\n\
+         if (WRAP) I.next = function () { return N.call(this); };\n\
+         function run(n, x, f) { Set.prototype.add = function (v) { out.push(n + ' ' + String(v)); f(v, x); return add.call(this, v); }; try { out.push(Array.from(new Set(x)).length); } catch (e) { out.push('threw ' + e); } finally { Set.prototype.add = add; } }\n\
+         run('grow', [1, 2], function (v, a) { if (a.length < 5) a.push(a.length * 10); });\n\
+         run('shrink', [1, 2, 3, 4], function (v, a) { if (v === 2) a.length = 2; }); run('empty', [1, 2, 3], function (v, a) { a.length = 0; });\n\
+         run('hole', [1, 2, 3], function (v, a) { delete a[1]; }); run('sparse', [1, 2, 3], function (v, a) { if (v === 1) { a[7000] = 1; a.length = 3; } });\n\
+         run('kind', [1, 2, 3], function (v, a) { a[1] = 1.5; a[2] = 'x'; }); run('moved', [1, 2, 3, 4, 5].values(), function (v, it) { N.call(it); });\n\
+         run('getter', Object.defineProperty([1, 2, 3], 1, { get: function () { out.push('get'); this.push('new'); return 'G'; }, configurable: true }), function () {});\n\
+         run('getter throws', Object.defineProperty([1, 2, 3], 1, { get: function () { throw 'T'; } }), function () {});\n\
+         Object.defineProperty(A, 1, { get: function () { out.push('proto get ' + this.length); return 'H'; }, configurable: true }); run('proto', [1, , 3], function () {}); delete A[1];\n\
+         I['return'] = function () { out.push('return ' + JSON.stringify(N.call(this))); return {}; };\n\
+         run('throws', [1, 2, 3], function (v) { if (v === 2) throw 'E'; }); try { new Map([[1, 2], 3, [4, 5]]); } catch (e) { out.push(e.name); } run('ends', [1], function () {});\n\
+         I['return'] = function () { return 1; }; run('bad return', [1, 2], function () { throw 'F'; }); delete I['return'];\n\
+         print(out.join('\\n'));"
+    ),
+    iter_direct!(
+        "iter-direct",
+        "a changed @@iterator, next or values is seen, on the prototypes and on the array",
+        "var out = [], A = Array.prototype, V = A[Symbol.iterator], I = Object.getPrototypeOf([][Symbol.iterator]()), N = I.next, W = function () { return N.call(this); };\n\
+         if (WRAP) I.next = W; var own = I.next, a = [1, 2, 3];\n\
+         function r(n, x) { try { out.push(n + ' ' + Array.from(new Set(x)).join() + ' ' + Array.from(x).join()); } catch (e) { out.push(n + ' ' + e.name + ': ' + e.message); } }\n\
+         r('plain', a); A[Symbol.iterator] = function () { out.push('it'); return V.call(this); }; r('wrapped', a); A[Symbol.iterator] = V;\n\
+         I.next = function () { var s = N.call(this); if (!s.done) s.value *= 2; return s; }; r('next', a); I.next = own; r('back', a);\n\
+         Object.defineProperty(I, 'next', { get: function () { out.push('get next'); return own; }, configurable: true }); r('getter', a); Object.defineProperty(I, 'next', { value: own, writable: true, configurable: true });\n\
+         delete I.next; r('no next', a); I.next = own; a[Symbol.iterator] = function () { return [9].values(); }; r('own', a); delete a[Symbol.iterator];\n\
+         var b = [4, 5]; b.values = 1; r('values', b); b[Symbol.iterator] = undefined; r('undefined', b); b[Symbol.iterator] = V; r('same', b);\n\
+         var it = [1, 2].values(); it.next = function () { return { done: this.n, value: this.n = 7 }; }; r('own next', { [Symbol.iterator]: function () { it.n = 0; return it; } });\n\
+         r('other', { [Symbol.iterator]: V, length: 2, 0: 'x', 1: 'y' }); r('text next', { [Symbol.iterator]: function () { return { next: own }; } });\n\
+         print(out.join('\\n'));"
+    ),
+    iter_direct!(
+        "iter-direct",
+        "Promise.all, allSettled, any and race: the list has a place for each value, no more and \
+         no less, when the array changes",
+        "var out = [], P = Promise, I = Object.getPrototypeOf([][Symbol.iterator]()), N = I.next;\n\
+         if (WRAP) I.next = function () { return N.call(this); };\n\
+         function s(v) { return v instanceof AggregateError ? 'AE' + s(v.errors) : Array.isArray(v) ? '[' + Object.keys(v).join('') + '|' + v.length + '|' + v.map(s).join(' ') + ']' : v && typeof v === 'object' ? v.status[0] + s('value' in v ? v.value : v.reason) : String(v); }\n\
+         function go(n, make) { ['all', 'allSettled', 'any', 'race'].forEach(function (k) { P[k](make()).then(function (v) { out.push(n + ' ' + k + ' ' + s(v)); }, function (e) { out.push(n + ' ' + k + '! ' + s(e)); }); }); }\n\
+         function thenable(f) { return { then: function (r, j) { f(r, j); } }; }\n\
+         go('plain', function () { return [P.resolve(1), P.resolve(2), P.resolve(3)]; }); go('values', function () { return [1, 'b', undefined, null]; }); go('none', function () { return []; });\n\
+         go('rejects', function () { return [P.reject(1), P.resolve(2), P.reject(3)]; }); go('all reject', function () { return [P.reject(1), P.reject(2)]; });\n\
+         go('holes', function () { return [P.resolve(1), , 3, , ]; }); go('size', function () { return new Array(3); });\n\
+         go('at once', function () { return [thenable(function (r) { r('x'); }), P.resolve(2), thenable(function (r, j) { j('y'); })]; });\n\
+         var res = P.resolve;\n\
+         function changes(n, f) { ['all', 'allSettled', 'any'].forEach(function (k) { var a = [P.resolve(1), thenable(function (r) { r('t'); }), P.resolve(3), 4], c = 0;\n\
+           class C extends P { static resolve(v) { if (c++ === 1) f(a); return res.call(P, v); } }\n\
+           P[k].call(C, a).then(function (v) { out.push(n + ' ' + k + ' ' + s(v)); }, function (e) { out.push(n + ' ' + k + '! ' + s(e)); }); }); }\n\
+         changes('grows', function (a) { a.push(5, P.resolve(6)); }); changes('shrinks', function (a) { a.length = 2; }); changes('hole', function (a) { delete a[2]; }); changes('same', function () {});\n\
+         var it = [P.resolve(1), P.resolve(2), P.resolve(3)].values(); N.call(it); go('used', function () { return it; });\n\
+         var end = P.resolve(); for (var i = 0; i < 40; i++) end = end.then(function () {}); end.then(function () { print(out.join('\\n')); });"
+    ),
+    // ---- array-dense-set (R39 A-3 HH-10 B-1) ----
+    Case {
+        path: "array-dense-set",
+        name: "each dense form takes the numbers (the URL holder form)",
+        src: "var out = [], show = function (a) { return a.join() + ' ' + a.length; };\n\
+              var a = [0, 0, 0, 0, 0, 0, 0, 0, 0];\n\
+              __setNumbers(a, 0, 5, 7, 7, 8, 8080, 13, 15, 17, 0); out.push(show(a));\n\
+              __setNumbers(a, 0, 6, 8, 8, 19, 4294967295, 19, 4294967295, 4294967295, 2); out.push(show(a));\n\
+              __setNumbers(a, 0, 6, 8, 8, 19, 4294967295, 19, 4294967295, 4294967295, 2); out.push(show(a));\n\
+              var d = [0.5, 1.5, 2.5]; __setNumbers(d, 1, -0, NaN); out.push(1 / d[1], d[2], d.length);\n\
+              var e = ['x', {}, null, 3]; __setNumbers(e, 0, 1, 2, 3); out.push(e.join(), e.length);\n\
+              var h = new Array(4); h[0] = 1; h[1] = 2; h[2] = 3; h[3] = 4; __setNumbers(h, 1, 7, 8); out.push(h.join());\n\
+              var big = []; for (var i = 0; i < 100; i++) big.push(i);\n\
+              for (var r = 0; r < 50; r++) __setNumbers(big, r, r * 2, r * 3); out.push(big.slice(0, 12).join(), big.length);\n\
+              var z = [1, 2]; __setNumbers(z, 0); out.push(z.join());\n\
+              class A extends Array {} var sub = A.of(1, 2, 3); __setNumbers(sub, 0, 9, 8); out.push(sub.join(), sub instanceof A);\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    Case {
+        path: "array-dense-set",
+        name: "each failed guard runs the set_index loop",
+        src: "var out = [];\n\
+              function text(o) { return Array.isArray(o) ? (o.length > 16 ? o.slice(0, 3).join() + ',..' : o.join()) + '/' + o.length : JSON.stringify(o); }\n\
+              function t(name, o, from, vs) {\n\
+                try { __setNumbers.apply(null, [o, from].concat(vs)); out.push(name + ': ' + text(o)); }\n\
+                catch (e) { out.push(name + ': ' + e.name + ': ' + e.message + ' ' + text(o)); }\n\
+              }\n\
+              function holed() { var a = [1, 2, 3]; delete a[1]; return a; }\n\
+              t('hole', holed(), 0, [7, 8, 9]);\n\
+              t('hole, proto setter', (function () { var p = Object.create(Array.prototype);\n\
+                 Object.defineProperty(p, '1', { set: function (v) { out.push('set1=' + v + ' ' + Array.isArray(this)); }, get: function () { return -1; }, configurable: true });\n\
+                 var a = holed(); Object.setPrototypeOf(a, p); return a; })(), 0, [7, 8, 9]);\n\
+              t('past length', [1, 2], 1, [7, 8, 9]);\n\
+              t('from past length', [1, 2], 5, [7]);\n\
+              t('frozen', Object.freeze([1, 2, 3]), 0, [7, 8]);\n\
+              t('sealed', Object.seal([1, 2, 3]), 0, [7, 8]);\n\
+              t('not extensible', Object.preventExtensions([1, 2, 3]), 0, [7, 8]);\n\
+              t('read-only index', (function () { var a = [1, 2, 3]; Object.defineProperty(a, '1', { writable: false }); return a; })(), 0, [7, 8, 9]);\n\
+              t('own setter', (function () { var a = [1, 2, 3]; Object.defineProperty(a, '2', { set: function (v) { out.push('set2=' + v); }, configurable: true }); return a; })(), 0, [7, 8, 9]);\n\
+              t('read-only length', (function () { var a = [1, 2, 3]; Object.defineProperty(a, 'length', { writable: false }); return a; })(), 0, [7, 8]);\n\
+              t('a prototype', (function () { var a = [1, 2, 3]; Object.create(a); return a; })(), 0, [7, 8]);\n\
+              t('int32 kind, a double', [1, 2, 3], 0, [1.5]);\n\
+              t('dictionary', (function () { var a = []; a[100000] = 1; a[0] = 1; a[1] = 2; return a; })(), 0, [7, 8]);\n\
+              t('plain object', { 0: 1, 1: 2, length: 2 }, 0, [7, 8]);\n\
+              t('proxy', new Proxy([1, 2, 3], { set: function (t, k, v) { out.push('trap ' + k + '=' + v); t[k] = v; return true; } }), 0, [7, 8]);\n\
+              t('string object', new String('abc'), 0, [7]);\n\
+              print(out.join('|'));",
+        spec: None,
+    },
+    // ---- promise-all-element ----
+    Case {
+        path: "promise-all-element",
+        name: "fulfilled, pending and rejected elements, values, thenables and nested calls; the \
+               last element's job gives the list",
+        src: "var out = []; var t = Promise.resolve(); for (let i = 0; i < 16; i++) t = t.then(function () { out.push('t' + i); });\n\
+              function show(n, p) { p.then(function (v) { out.push(n + '=' + v); }, function (e) { out.push(n + '!' + e); }); }\n\
+              var later, no; var pend = new Promise(function (r) { later = r; }), bad = new Promise(function (r, j) { no = j; });\n\
+              show('a', Promise.all([Promise.resolve(1), pend, 2, { then: function (r) { out.push('then'); r(3); } }]));\n\
+              show('b', Promise.all([bad, Promise.resolve(4), Promise.reject('R')])); show('c', Promise.all([bad, pend]));\n\
+              show('d', Promise.all([Promise.all([pend, pend]), Promise.all([])]));\n\
+              var l = [Promise.resolve(5)], p5 = l[0]; l.push(p5, p5.then(function (v) { return v + 1; })); show('e', Promise.all(l));\n\
+              t.then(function () { later('L'); no('N'); });\n\
+              pend.then().then().then().then().then().then().then().then(function () { print(out.join()); });",
+        spec: None,
+    },
+    Case {
+        path: "promise-all-element",
+        name: "the spec steps: a subclass element, an own then, a patched then, resolve and \
+               constructor before the call and between two elements, another constructor",
+        src: "var out = []; var then0 = Promise.prototype.then, resolve0 = Promise.resolve, P = Promise.prototype; var t = Promise.resolve(); for (let i = 0; i < 12; i++) t = then0.call(t, function () { out.push('t' + i); });\n\
+              function show(n, p) { then0.call(p, function (v) { out.push(n + '=' + v); }, function (e) { out.push(n + '!' + (e.name || e)); }); }\n\
+              function patch() { P.then = function (x, y) { out.push('P' + x.length + x.name + y.length); x(8); x(9); return then0.call(this, x, y); }; }\n\
+              function back() { P.then = then0; Promise.resolve = resolve0; Object.defineProperty(P, 'constructor', { value: Promise, writable: true, configurable: true }); }\n\
+              var one = Promise.resolve(1), two = Promise.resolve(2); class Sub extends Promise {}\n\
+              show('a', Promise.all([one, Sub.resolve('s'), two])); show('b', Sub.all([one, two]));\n\
+              var own = Promise.resolve(3); own.then = function (x, y) { out.push('own'); x('o'); return then0.call(this, x, y); }; show('c', Promise.all([own, one]));\n\
+              show('d', Promise.all((function* () { yield one; patch(); yield two; back(); yield one; })()));\n\
+              Promise.resolve = function (v) { out.push('res'); return resolve0.call(this, v); }; show('e', Promise.all([one, two])); back();\n\
+              Object.defineProperty(P, 'constructor', { get: function () { out.push('ctor'); return Promise; }, configurable: true }); show('f', Promise.all([one, two])); back();\n\
+              then0.call(t, function () { print(out.join()); });",
+        spec: None,
+    },
+    // ---- locale-compare-ascii ----
+    Case {
+        path: "locale-compare-ascii",
+        name: "all pairs of a word list: case, digits, punctuation, lengths, ropes, slices, \
+               control units, Latin-1, two-byte units",
+        src: "var w = ['', ' ', 'a', 'A', 'b', 'B', 'ab', 'aB', 'Ab', 'AB', 'a b', 'a-b', 'a_b', 'co-op', 'coop', 'CO-OP', '0', '9', '10', '1a', 'a1', 'a10', 'a2', '!', '~', '$1', '+1', '-1', '#', '\\'', '\"', 'z', 'Z', 'zz', '\\t', 'a\\tb', 'a\\nb', '\\u0000', 'a\\u0000', '\\u007f', '\\u00e9', 'e', 'E', 'ez', '\\u00c9', 'ss', '\\u00df', '\\u0105', '\\ud800', '\\u4e2d', 'resume', 'r\\u00e9sum\\u00e9', 'Resume'];\n\
+              var x = 'the quick brown fox'; w.push(x + ' jumps', x + ' Jumps', (x + x).substring(4, 30), x.substring(4), 'quick brown fox', x);\n\
+              var out = []; for (var a of w) for (var b of w) out.push(a.localeCompare(b));\n\
+              print(out.join()); print(w.slice().sort(function (a, b) { return a.localeCompare(b); }).map(escape).join('|'));",
+        spec: Some(
+            "var w = ['', ' ', 'a', 'A', 'b', 'B', 'ab', 'aB', 'Ab', 'AB', 'a b', 'a-b', 'a_b', 'co-op', 'coop', 'CO-OP', '0', '9', '10', '1a', 'a1', 'a10', 'a2', '!', '~', '$1', '+1', '-1', '#', '\\'', '\"', 'z', 'Z', 'zz', '\\t', 'a\\tb', 'a\\nb', '\\u0000', 'a\\u0000', '\\u007f', '\\u00e9', 'e', 'E', 'ez', '\\u00c9', 'ss', '\\u00df', '\\u0105', '\\ud800', '\\u4e2d', 'resume', 'r\\u00e9sum\\u00e9', 'Resume'];\n\
+             var x = 'the quick brown fox'; w.push(x + ' jumps', x + ' Jumps', (x + x).substring(4, 30), x.substring(4), 'quick brown fox', x);\n\
+             var out = []; for (var a of w) for (var b of w) out.push(a.localeCompare(b, undefined, {}));\n\
+             print(out.join()); print(w.slice().sort(function (a, b) { return a.localeCompare(b, undefined, {}); }).map(escape).join('|'));",
+        ),
+    },
+    Case {
+        path: "locale-compare-ascii",
+        name: "the order of the conversions and their errors",
+        src: "var log = []; function o(n, v) { return { toString: function () { log.push(n); if (v === null) throw new RangeError(n); return v; } }; }\n\
+              var f = String.prototype.localeCompare;\n\
+              print(f.call(o('this', 'b'), o('that', 'a')), f.call(12, 9), f.call(true, 'TRUE'), 'undefined'.localeCompare());\n\
+              for (var c of [[null, 'a'], [undefined, 'a'], [o('t', null), o('u', null)], ['a', o('u', null)], [Symbol(), 'a'], ['a', Symbol()]])\n\
+                try { print(f.call(c[0], c[1])); } catch (e) { print(e.name, e.message); }\n\
+              print(log.join());",
+        spec: Some(
+            "var log = []; function o(n, v) { return { toString: function () { log.push(n); if (v === null) throw new RangeError(n); return v; } }; }\n\
+             var f = String.prototype.localeCompare;\n\
+             print(f.call(o('this', 'b'), o('that', 'a'), undefined, {}), f.call(12, 9, undefined, {}), f.call(true, 'TRUE', undefined, {}), 'undefined'.localeCompare(undefined, undefined, {}));\n\
+             for (var c of [[null, 'a'], [undefined, 'a'], [o('t', null), o('u', null)], ['a', o('u', null)], [Symbol(), 'a'], ['a', Symbol()]])\n\
+               try { print(f.call(c[0], c[1], undefined, {})); } catch (e) { print(e.name, e.message); }\n\
+             print(log.join());",
+        ),
+    },
+    // ---- parse-int-number ----
+    Case {
+        path: "parse-int-number",
+        name: "each edge of the Number range, both signs, with each radix form",
+        src: "var v = [0, -0, 1, 2147483647, 2147483648, 0.5, 0.999999999999999, 0.9999999999999999, 1.5, 1.9999999999999998, 1e-5, 1e-6, 0.0000010000000000000002, 9.999999999999999e-7, 1e-7, 5e-324, 123456.789, 4503599627370495.5, 4503599627370496.5, 9007199254740991, 9007199254740992, 9007199254740994, 1152921504606847000, 123456789012345680000, 999999999999999900000, 1e21, 1.5e21, 1e300, 1.7976931348623157e308, Infinity, NaN], out = [];\n\
+              function sh(x) { return Object.is(x, -0) ? '-0' : String(x); }\n\
+              for (var x of v) for (var y of [x, -x]) { out.push(sh(parseInt(y)), sh(parseInt(y, 10)), sh(parseInt(y, 0)), sh(parseInt(y, undefined)), sh(parseInt(y, 16)), sh(parseInt(y, 2)), sh(parseInt(y, 37)), sh(parseInt(y, '10')), sh(parseInt(y, 4294967306))); }\n\
+              print(out.join());",
+        spec: Some(
+            "var v = [0, -0, 1, 2147483647, 2147483648, 0.5, 0.999999999999999, 0.9999999999999999, 1.5, 1.9999999999999998, 1e-5, 1e-6, 0.0000010000000000000002, 9.999999999999999e-7, 1e-7, 5e-324, 123456.789, 4503599627370495.5, 4503599627370496.5, 9007199254740991, 9007199254740992, 9007199254740994, 1152921504606847000, 123456789012345680000, 999999999999999900000, 1e21, 1.5e21, 1e300, 1.7976931348623157e308, Infinity, NaN], out = [];\n\
+             function sh(x) { return Object.is(x, -0) ? '-0' : String(x); }\n\
+             for (var x of v) for (var y of [x, -x]) { y = String(y); out.push(sh(parseInt(y)), sh(parseInt(y, 10)), sh(parseInt(y, 0)), sh(parseInt(y, undefined)), sh(parseInt(y, 16)), sh(parseInt(y, 2)), sh(parseInt(y, 37)), sh(parseInt(y, '10')), sh(parseInt(y, 4294967306))); }\n\
+             print(out.join());",
+        ),
+    },
+    Case {
+        path: "parse-int-number",
+        name: "generated doubles of every size, and radix values that run user code",
+        src: "var seed = 12345, out = [], h = 0; function rnd() { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }\n\
+              for (var i = 0; i < 4000; i++) { var x = (rnd() - 0.5) * Math.pow(10, Math.floor(rnd() * 34) - 8); var r = parseInt(x); h = (h * 31 + r % 1000003 + (Object.is(r, -0) ? 7 : 0)) % 1000000007; if (i % 200 === 0) out.push(x, r); }\n\
+              print(h, out.join()); var log = [];\n\
+              print(parseInt(12.5, { valueOf: function () { log.push('r'); return 10; } }), log.join());\n\
+              try { parseInt(1, Symbol()); } catch (e) { print(e.name); } try { parseInt(1, 1n); } catch (e) { print(e.name); }",
+        spec: Some(
+            "var seed = 12345, out = [], h = 0; function rnd() { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; }\n\
+             for (var i = 0; i < 4000; i++) { var x = (rnd() - 0.5) * Math.pow(10, Math.floor(rnd() * 34) - 8); var r = parseInt('' + x); h = (h * 31 + r % 1000003 + (Object.is(r, -0) ? 7 : 0)) % 1000000007; if (i % 200 === 0) out.push(x, r); }\n\
+             print(h, out.join()); var log = [];\n\
+             print(parseInt('12.5', { valueOf: function () { log.push('r'); return 10; } }), log.join());\n\
+             try { parseInt('1', Symbol()); } catch (e) { print(e.name); } try { parseInt('1', 1n); } catch (e) { print(e.name); }",
+        ),
+    },
+    // ---- ascii-case ----
+    Case {
+        path: "ascii-case",
+        name: "every ASCII unit, every length to 40, ropes, slices, Latin-1 and two-byte text",
+        src: "var all = ''; for (var c = 0; c < 128; c++) all += String.fromCharCode(c); var w = ['', 'a', 'A', '[', '@', '`', '{', '\\u00c0', '\\u00e9', '\\u00b5', '\\u00df', '\\u0130', 'A\\u03a3', 'I\\u0307', all, all + all, all.substring(60, 100), 'x' + all];\n\
+              for (var n = 1; n <= 40; n++) w.push('aZ@[`{09zA'.repeat(4).substring(0, n), 'q'.repeat(n), 'Q'.repeat(n - 1) + 'q');\n\
+              print(w.map(function (s) { return escape(s.toLowerCase() + '/' + s.toUpperCase()); }).join());",
+        spec: Some(
+            "var all = ''; for (var c = 0; c < 128; c++) all += String.fromCharCode(c); var w = ['', 'a', 'A', '[', '@', '`', '{', '\\u00c0', '\\u00e9', '\\u00b5', '\\u00df', '\\u0130', 'A\\u03a3', 'I\\u0307', all, all + all, all.substring(60, 100), 'x' + all];\n\
+             for (var n = 1; n <= 40; n++) w.push('aZ@[`{09zA'.repeat(4).substring(0, n), 'q'.repeat(n), 'Q'.repeat(n - 1) + 'q');\n\
+             print(w.map(function (s) { return escape((s + '\\u4e2d').toLowerCase().slice(0, -1) + '/' + (s + '\\u4e2d').toUpperCase().slice(0, -1)); }).join());",
+        ),
+    },
+    Case {
+        path: "ascii-case",
+        name: "receivers: the conversion runs once, and its errors",
+        src: "var log = [], L = String.prototype.toLowerCase, U = String.prototype.toUpperCase; var o = { toString: function () { log.push('s'); return 'Ab'; } };\n\
+              print(L.call(o), U.call(o), L.call(true), U.call(null === null), L.call(1e21), U.call([1, 'x']), log.join());\n\
+              for (var t of [null, undefined, Symbol(), { toString: function () { throw new EvalError('t'); } }]) try { print(L.call(t)); } catch (e) { print(e.name, e.message); }",
+        spec: Some(
+            "var log = [], g = function (n) { return function () { var t = this; return String.prototype[n].call({ toString: function () { return String(t) + '\\u4e2d'; } }).slice(0, -1); }; }, L = g('toLowerCase'), U = g('toUpperCase'); var o = { toString: function () { log.push('s'); return 'Ab'; } };\n\
+             print(L.call(o), U.call(o), L.call(true), U.call(null === null), L.call(1e21), U.call([1, 'x']), log.join());\n\
+             for (var t of [null, undefined, Symbol(), { toString: function () { throw new EvalError('t'); } }]) try { print(String.prototype.toLowerCase.call(t)); } catch (e) { print(e.name, e.message); }",
+        ),
+    },
+    // ---- from-char-code-one ----
+    Case {
+        path: "from-char-code-one",
+        name: "each unit kind, the ToUint16 edges and the conversions",
+        src: "var out = [], log = []; var v = [0, 65, 127, 128, 255, 256, 0xd800, 0xffff, 65536, 65601, -1, -65471, 65.9, -0.5, NaN, Infinity, 4294967361, 1e21, '66', null, undefined, true, { valueOf: function () { log.push('v'); return 67; } }];\n\
+              for (var x of v) { var s = String.fromCharCode(x); out.push(s.length + ':' + s.charCodeAt(0)); } print(out.join(), log.join());\n\
+              for (var t of [Symbol(), 1n, { valueOf: function () { throw new EvalError('t'); } }]) try { String.fromCharCode(t); } catch (e) { print(e.name, e.message); }\n\
+              print(String.fromCharCode().length, String.fromCharCode(65) === 'A', ({ A: 1 })[String.fromCharCode(65)]);",
+        spec: Some(
+            "var out = [], log = []; var v = [0, 65, 127, 128, 255, 256, 0xd800, 0xffff, 65536, 65601, -1, -65471, 65.9, -0.5, NaN, Infinity, 4294967361, 1e21, '66', null, undefined, true, { valueOf: function () { log.push('v'); return 67; } }];\n\
+             for (var x of v) { var s = String.fromCharCode(x, 90).slice(0, 1); out.push(s.length + ':' + s.charCodeAt(0)); } print(out.join(), log.join());\n\
+             for (var t of [Symbol(), 1n, { valueOf: function () { throw new EvalError('t'); } }]) try { String.fromCharCode(t, 90); } catch (e) { print(e.name, e.message); }\n\
+             print(String.fromCharCode().length, String.fromCharCode(65, 90).slice(0, 1) === 'A', ({ A: 1 })[String.fromCharCode(65, 90).slice(0, 1)]);",
+        ),
+    },
+    // ---- call-bound ----
+    Case {
+        path: "call-bound",
+        name: "0 to 5 bound arguments, each call form, each kind of this",
+        src: "function f() { 'use strict'; return [typeof this, this === o, new.target, arguments.length, Array.prototype.join.call(arguments)].join('|'); }\n\
+              function g(a, b, c) { return [this === globalThis ? 'g' : typeof this, a, b, c, arguments.length].join('|'); }\n\
+              var o = { p: 1 }, out = [], q = { };\n\
+              for (var h of [f, g]) for (var t of [undefined, null, o, 5, 'x', true, Symbol.iterator]) for (var n = 0; n < 6; n++) {\n\
+                var b = Function.prototype.bind.apply(h, [t].concat([1, 2, 3, 4, 5].slice(0, n))); q.b = b;\n\
+                for (var i = 0; i < 3; i++) out.push(b(), b(i), b(i, 'y'), b(i, 'y', 'z', 9), q.b(), q.b(i), q.b(i, 1), q.b(i, 1, 2, 3), b.call(q, i), b.apply(q, [i, 2]), b(...[i, 1]), typeof new b(i)); }\n\
+              print(out.join(' '));",
+        spec: None,
+    },
+    Case {
+        path: "call-bound",
+        name: "targets: a host function, apply and call, a class, a proxy, a chain, generators",
+        src: "var o = { p: 1 }, T = [], show = function () { return [typeof this, arguments.length, Array.prototype.join.call(arguments)].join('|'); };\n\
+              class C { constructor(x) { this.x = x; } }\n\
+              var fs = [Math.max.bind(null, 3), Math.max.bind(null), [].push.bind([1], 7), 'a-b'.split.bind('a-b', '-'), show.call.bind(show), show.call.bind(show, o, 1), show.apply.bind(show, o), show.apply.bind(show, o, [4, 5]),\n\
+                Function.prototype.call.bind(Object.prototype.hasOwnProperty), C.bind(null, 1), show.bind(o, 1).bind(q, 2).bind(null, 3), new Proxy(show, {}).bind(o, 8), new Proxy(show, { apply: function (t, h, a) { return 'trap' + a.length + (h === o); } }).bind(o, 9),\n\
+                (function* (a) { yield this === o; yield a; }).bind(o, 6), (async function (a) { return a; }).bind(o, 6), (() => 'arrow' + (this === globalThis)).bind(o), parseInt.bind(null, '12'), String.bind(null, 7), Array.from.bind(Array, 'ab')], q;\n\
+              for (var i = 0; i < 40; i++) for (var j = 0; j < fs.length; j++) { var f = fs[j], r; try { r = i % 3 == 0 ? f() : i % 3 == 1 ? f(o, i % 5) : f([i % 7, 2], 'p', 1); if (r && r.next) r = [r.next().value, r.next().value]; r = r instanceof Promise ? 'promise' : String(r); } catch (e) { r = e.name + ': ' + e.message; } T.push(r); }\n\
+              print(T.join(' ')); print(new (fs[9])().x, new (C.bind(null))(5).x, new (show.bind(o))() instanceof show, fs[0].name, fs[0].length, fs[2](1));",
+        spec: None,
+    },
+    Case {
+        path: "call-bound",
+        name: "a throw in the target, its stack, a full stack, a bound function that changes while it runs",
+        src: "'use strict'; function thrower(a) { throw new Error('in ' + a); } function host(x) { return null.x; }\n\
+              var b = thrower.bind(null, 1), T = []; for (var i = 0; i < 30; i++) try { b(i); } catch (e) { T.push(e.message, e.stack); } print(T[0], T[1], T[59]);\n\
+              try { [].reduce.bind([])(function () {}); } catch (e) { print(e.name, e.message, e.stack); }\n\
+              var n = 0; function rec(a, b) { n++; return r2(a, b); } var r2 = rec.bind({}, 5); try { r2(6); } catch (e) { print(e.name, e.message, n > 100); }\n\
+              var m = Math.max.bind(null, 1), k = 0; function deep() { k++; return deep2() + m(2); } var deep2 = deep.bind(null); try { deep2(); } catch (e) { print(e.name, k > 100); }\n\
+              var log = []; function self(a) { log.push(a); if (a < 3) { bs = self.bind(null, a + 1); return bs() + a; } return a; } var bs = self.bind(null, 0); print(bs(), log.join());",
+        spec: None,
+    },
+    Case {
+        path: "call-bound",
+        name: "a full stack: 64 places of the limit above the last frame",
+        // `p2` has 1 register more than `p1`, so each `n` moves the last frame by 1 slot. No call but the
+        // tried ones runs at the end of the stack.
+        // (A frame of bytecode ends with more room than the getter `size` needs, the one of `Reflect.get` does not.)
+        src: "var m = new Map([[1, 2]]), out = [], first, last, it = [1, 2].values(), b = function (a, c) { return arguments.length; }.bind(null, 1), h = Math.max.bind(null, 1), t = 'abc';\n\
+              function deep(k) { try { return deep(k); } catch (e) { if (!first) return 0; first = false; var r = '';\n\
+                try { r += m.size; } catch (x) { r += 'R'; } try { r += Reflect.get(m, 'size'); } catch (x) { r += 'R'; } try { r += typeof new Map(); } catch (x) { r += 'R'; } try { r += typeof new WeakSet(); } catch (x) { r += 'R'; }\n\
+                try { r += it.next().done; } catch (x) { r += 'R'; } try { r += Math.floor(1.5); } catch (x) { r += 'R'; } try { r += Math.max(1, 2); } catch (x) { r += 'R'; } try { r += t.charCodeAt(1); } catch (x) { r += 'R'; }\n\
+                try { r += b(); } catch (x) { r += 'R'; } try { r += b(1); } catch (x) { r += 'R'; } try { r += b(1, 2); } catch (x) { r += 'R'; } try { r += b(1, 2, 3); } catch (x) { r += 'R'; } try { r += h(); } catch (x) { r += 'R'; } try { r += h(7); } catch (x) { r += 'R'; }\n\
+                last = r; return 1; } }\n\
+              function p1(k, n) { return n > 0 ? p2(k - 1, n - 1) : k > 0 ? p1(k - 1, 0) : deep(1); }\n\
+              function p2(k, n) { var q = k - 1; return n > 0 ? p2(q, n - 1) : k > 0 ? p1(q, 0) : deep(1); }\n\
+              for (var n = 0; n < 64; n++) { first = true; last = 'none'; p1(64, n); out.push(last); }\n\
+              print(out.some((s) => s.includes('R')), out.some((s) => !s.includes('R')), out.includes('none')); print(out.join(' '));",
+        spec: None,
+    },
+    // ---- promise-then-get ----
+    Case {
+        path: "promise-then-get",
+        name: "a promise from a handler, a resolve function and an async function: settled, \
+               pending, rejected",
+        src: "var log = [], res, pend = new Promise(function (r) { res = r; });\n\
+              function show(n, p) { p.then(function (v) { log.push(n + '=' + v); }, function (e) { log.push(n + '!' + e); }); }\n\
+              function gives(x) { return Promise.resolve().then(function () { return x; }); }\n\
+              show('a', gives(Promise.resolve(1))); show('b', gives(pend)); show('c', gives(Promise.reject(3)));\n\
+              show('d', new Promise(function (r) { r(Promise.resolve(4)); })); show('e', new Promise(function (r) { r(pend); }));\n\
+              show('f', (async function () { return Promise.resolve(6); })()); show('g', (async function () { return pend; })());\n\
+              var t = Promise.resolve(); for (let i = 0; i < 9; i++) t = t.then(function () { log.push('t' + i); if (i === 5) res('late'); });\n\
+              t.then(function () { print(log.join()); });",
+        spec: None,
+    },
+    Case {
+        path: "promise-then-get",
+        name: "each changed then is read: an own value, getter, throw and non-function, another \
+               prototype, and Promise.prototype.then patched, a getter, deleted and put back",
+        src: "var out = [], P = Promise.prototype, then0 = P.then, one = Promise.resolve(1);\n\
+              function to(n, x) { then0.call(new Promise(function (r) { r(x); }), function (v) { out.push(n + '=' + v); }, function (e) { out.push(n + '!' + e); }); }\n\
+              function says(n) { return function (f, r) { out.push(n + ' runs'); return then0.call(this, f, r); }; }\n\
+              function own(v, d) { return Object.defineProperty(Promise.resolve(v), 'then', d); }\n\
+              to('plain', one); to('plain', Promise.resolve(2));\n\
+              to('value', own(3, { value: says('value') })); to('getter', own(4, { get: function () { out.push('getter read'); return then0; } }));\n\
+              to('throw', own(5, { get: function () { throw 'T'; } })); to('number', own(6, { value: 6 }));\n\
+              to('proto', Object.setPrototypeOf(Promise.resolve(7), { then: says('proto') }));\n\
+              function back() { Object.defineProperty(P, 'then', { value: then0, writable: true, enumerable: false, configurable: true }); to('back', one); to('back', one); }\n\
+              P.then = says('patched'); to('patched', one); back();\n\
+              Object.defineProperty(P, 'then', { get: function () { out.push('P getter read'); return then0; } }); to('P getter', one); back();\n\
+              delete P.then; to('gone', one); back();\n\
+              var t = Promise.resolve(); for (var i = 0; i < 9; i++) t = t.then(); t.then(function () { print(out.join()); });",
+        spec: None,
+    },
+    // ---- join-holes ----
+    Case {
+        path: "join-holes",
+        name: "element kinds, sparse stores, objects, undefined and null, separators, lengths",
+        src: "var J = Array.prototype.join, L = Array.prototype.toLocaleString, out = [];\n\
+              function s(t) { return t.length + ':' + t.replace(/(.)\\1{3,}/g, function (m, c) { return c + '<' + m.length + '>'; }); }\n\
+              function t(o) { out.push(s(J.call(o)), s(J.call(o, '')), s(J.call(o, '-+')), s(L.call(o))); }\n\
+              function at(o, l) { for (var i = 0; i < l.length; i += 2) o[l[i]] = l[i + 1]; return o; }\n\
+              t(at([], [3, 'a', 200, 'b', 201, null, 700, 'c'])); t(at([], [0, 1, 129, 2])); t(at([], [500, 1.5])); t(new Array(300)); t(new Array(64)); t(new Array(65));\n\
+              t(new Array(300).fill(undefined)); t(at(new Array(400).fill(null), [399, 'z'])); t(at({ length: 900 }, [3, 'a', 200, 'b', 700, 'c'])); t({ length: 200, x: 1, '01': 2 });\n\
+              t(at({ length: 200 }, [70, undefined, 140, 0])); t({ length: 300, 5: 'x', get 150() { return 'g'; } });\n\
+              var far = []; far[200000] = 'end'; far.length = 200002; delete far[200000]; far.length = 900; far[800] = 'e'; t(far);\n\
+              var acc = at([], [2, 'a', 300, 'b']); Object.defineProperty(acc, 150, { get: function () { acc[160] = 'late'; acc.length = 250; return 'G'; }, configurable: true }); t(acc);\n\
+              var me = at([], [100, { toString: function () { me[180] = 'new'; return 'm'; } }, 400, 'end']); t(me);\n\
+              var cut = at([], [100, { toString: function () { cut.length = 10; return 'cut'; } }, 400, 'end']); t(cut); t(function () {}); t(Object.assign(function () {}, { 90: 'f' }));\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "join-holes",
+        name: "the prototype chain: index keys, getters, classes, proxies, strings, views, arguments",
+        src: "var J = Array.prototype.join, L = Array.prototype.toLocaleString, out = [], log = [];\n\
+              function s(t) { return t.length + ':' + t.replace(/(.)\\1{3,}/g, function (m, c) { return c + '<' + m.length + '>'; }); }\n\
+              function t(o) { out.push(s(J.call(o)), s(J.call(o, '')), s(L.call(o))); }\n\
+              function sp() { var a = []; a[3] = 'a'; a[200] = 'b'; a[330] = 'c'; return a; }\n\
+              t(sp()); Array.prototype[180] = 'P'; t(sp()); Object.prototype[260] = 'O'; t(sp()); t({ length: 300 }); delete Array.prototype[180]; t(sp());\n\
+              Object.defineProperty(Object.prototype, 260, { get: function () { return this.length; }, configurable: true }); t(sp()); delete Object.prototype[260]; t(sp());\n\
+              for (var n of [1, 6, 9, 12]) { var C = Array; for (var i = 0; i < n; i++) C = class extends C {}; var c = new C(); c.length = 250; c[1] = n; t(c); C.prototype[170] = 'k'; t(c); }\n\
+              var px = new Proxy([], { get: function (o, k) { log.push(k); return k === '140' ? 'T' : undefined; } });\n\
+              function on(p) { return Object.setPrototypeOf(sp(), p); }\n\
+              t(on(px)); out.push(log.length); t(on(new String('abc'))); t(on(__ta(1, __ab(8), 0, 8))); t(on((function () { return arguments; })(1, 2))); t(on(null)); t(on(new Array(320).fill(undefined)));\n\
+              t(new Proxy(sp(), {})); t(Object.assign(new String('abc'), { 150: 'q' })); t(on(Object.defineProperty({}, 210, { value: 'v', writable: false })));\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
 ];
 
 /// The keyed-view case "each element type" (fast form): every Table 71 type, stores then
@@ -2603,6 +4026,29 @@ fn host_grow<'s>(
     Ok(Local::undefined())
 }
 
+/// `__setNumbers(o, from, ...values)`: `Cx::set_index_numbers(o, from, values)` (R39 A-3
+/// HH-10 B-1); a TypeError for an `o` that is not an object or a value that is not a number.
+fn host_set_numbers<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let Some(o) = args.get(0).as_object() else {
+        return Err(cx.throw_type_error("__setNumbers: not an object"));
+    };
+    let from = arg_u64(&args, 1).unwrap_or(0);
+    let mut vs = Vec::new();
+    for i in 2..args.len() {
+        match args.get(i).as_number() {
+            Some(d) => vs.push(d),
+            None => return Err(cx.throw_type_error("__setNumbers: not a number")),
+        }
+    }
+    cx.set_index_numbers(o, from, &vs)?;
+    Ok(Local::undefined())
+}
+
 /// What a run gives: the printed lines and the uncaught exception.
 type RunOut = (Vec<String>, Option<String>);
 
@@ -2647,6 +4093,7 @@ fn run_hits(src: &'static str, on: bool, stress: bool) -> (RunOut, Hits) {
                 ("__detach", 1, host_detach),
                 ("__resize", 2, host_resize),
                 ("__grow", 2, host_grow),
+                ("__setNumbers", 2, host_set_numbers),
             ] {
                 iso.register_host_function(name, n, f);
             }
@@ -2769,14 +4216,55 @@ fn hits_of(h: &Hits, id: &str) -> u64 {
 /// has a vector, the cold forward (the call that makes the vector, and `big` after its
 /// change: a double list), the host apply and its spec steps (a primitive `this`, and a hole
 /// that reads `Array.prototype` after the second change), and the forward of 40 arguments.
-const STRESS_FORMS: &[(&str, &[(&str, &str)])] = &[(
-    "the T0 forward: packed Arrays in a loop",
-    &[
-        ("i < 300", "i < 60"),
-        ("i == 150", "i == 30"),
-        ("i == 200", "i == 40"),
-    ],
-)];
+const STRESS_FORMS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "the T0 forward: packed Arrays in a loop",
+        &[
+            ("i < 300", "i < 60"),
+            ("i == 150", "i == 30"),
+            ("i == 200", "i == 40"),
+        ],
+    ),
+    (
+        "split by a string, by the empty string, with limits, and more than 64 pieces",
+        &[("STEP = 1", "STEP = 41")],
+    ),
+    (
+        "replace and replaceAll with a string pattern",
+        &[("STEP = 1", "STEP = 41")],
+    ),
+    (
+        "each operation on patterns, flags and subjects: the result, lastIndex, the static values",
+        &[("STEP = 17", "STEP = 431")],
+    ),
+    (
+        "63 to 129 matches: empty ones, code points, captures, templates, functions, names",
+        &[("STEP = 3", "STEP = 67")],
+    ),
+    (
+        "user code that changes the RegExp or its prototype between the steps",
+        &[("STEP = 1", "STEP = 7")],
+    ),
+    (
+        "a function receiver: static methods, apply and call, bound functions, a throw",
+        &[("i < 30", "i < 3")],
+    ),
+    (
+        "new and super with a spread: constructor kinds, new.target, results and errors",
+        &[("(var x of L)", "(var x of [L[4]])"), ("i < 40", "i < 3")],
+    ),
+    (
+        "a spread operand that other code reads, changes or keeps",
+        &[("i < 40", "i < 3")],
+    ),
+    (
+        "receivers, callee kinds, argument counts and element kinds",
+        &[
+            ("i < 700", "i < 80"),
+            ("(var x of L)", "(var x of [L[0], L[2], L[4]])"),
+        ],
+    ),
+];
 
 /// Whether case `c` of row `p` has a GC stress run: a Switch row's case, except a stack
 /// overflow case (it fills the VM stack, and each collection would scan it).

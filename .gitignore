@@ -15,19 +15,29 @@
 /docs/research/artifacts/**/target/
 /docs/research/artifacts/**/out/
 
-# crates/ep9_rt: its own workspace (lane L5 stage 1); CI and the VM queue build it with
-# --target-dir target, so this dir stays empty there.
+# crates/ep9_rt: a root member since the join (lane L5 stage 6); an old checkout can still have
+# the target dir of its own workspace.
 /crates/ep9_rt/target/
 
 # crates/ep9_inspector: its own workspace (lane L4 item C2-a); CI and the VM queue build it with
 # --target-dir target.
 /crates/ep9_inspector/target/
 
-# crates/ep9_url: its own workspace (the ada-url port, DL URL-CRATE); CI builds it with
-# --target-dir target. Its test data is the git-ignored checkout third_party/ada-url (above).
+# crates/ep9_url: a root member since the join (as crates/ep9_rt above). Its test data is the
+# git-ignored checkout third_party/ada-url (above).
 /crates/ep9_url/target/
 
 # crates/ep9c: its own workspace (lane L6 A1, PR-B); CI, the VM queue and the G13 build build it
 # with --target-dir target. A crates/ep9c/target/ that git sees would make the freshness line
 # `dirty` for ep9 and ep9c (the line counts untracked files under crates).
 /crates/ep9c/target/
+
+# crates/ep9_http: a root member since the join (as crates/ep9_rt above; the same freshness
+# reason as ep9c).
+/crates/ep9_http/target/
+
+# tools/bench/http: the npm packages and the oha binary that scripts/sync-http-bench.sh installs,
+# and the target dir of the hello server (its own workspace).
+/tools/bench/http/node_modules/
+/tools/bench/http/.bin/
+/tools/bench/http/hello/target/

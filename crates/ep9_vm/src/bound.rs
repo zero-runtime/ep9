@@ -24,14 +24,17 @@
 
 use ep9_value::Throw;
 
+use crate::abi::ready::{self, Form, Name};
 use crate::conv::Res;
 use crate::error::{stack_overflow, throw_error};
-use crate::frame::UNDEFINED;
+use crate::frame::{UNDEFINED, int32_bits};
 use crate::interp::Cx;
 use crate::interp::slow::interrupt;
+use crate::key::Probe;
 use crate::kinds::{self, is_bound, is_function};
-use crate::object::{self, arr, fixed};
-use crate::runtime::ErrorKind;
+use crate::object::{self, arr, attr, fixed};
+use crate::props;
+use crate::runtime::{Atom, ErrorKind, Runtime, val};
 
 /// Fixed-field indices (`object::fixed_get` / `fixed_set`).
 mod field {
@@ -54,7 +57,7 @@ pub(crate) fn bound_this(f: u64) -> u64 {
 
 /// The number of `[[BoundArguments]]` of the bound function `f`.
 #[inline]
-fn bound_len(f: u64) -> u32 {
+pub(crate) fn bound_len(f: u64) -> u32 {
     let a = object::fixed_get(f, field::ARGS);
     if a == UNDEFINED {
         0
@@ -66,7 +69,7 @@ fn bound_len(f: u64) -> u32 {
 /// `[[BoundArguments]]`\[i\] of the bound function `f` (`i < bound_len(f)`). The list is
 /// dense: its values are JS values, never the hole.
 #[inline]
-fn bound_arg(f: u64, i: u32) -> u64 {
+pub(crate) fn bound_arg(f: u64, i: u32) -> u64 {
     let a = object::fixed_get(f, field::ARGS);
     let v = object::array_get(a, i);
     debug_assert!(v.is_some(), "bound argument {i} is a hole");
@@ -128,6 +131,67 @@ pub(crate) fn new_bound_function(cx: &mut Cx, target: u64, this: u64, args: &[u6
     object::fixed_set(rt, f, field::ARGS, list);
     // 10. Return obj.
     Ok(f)
+}
+
+/// Function.prototype.bind (§20.2.3.2) steps 3-11 in one go (BIND-READY): the bound function of
+/// `target`, `this` and the `argc` arguments that `arg(i)` reads (they and the two Values are
+/// rooted by the caller), with its `length` and `name`. `None` (nothing done) if a guard fails:
+///
+/// | Guard | Why |
+/// |---|---|
+/// | `target` is a FUNCTION or a BOUND_FUNCTION | `[[GetPrototypeOf]]` and the 4 reads run no trap |
+/// | its `length` is an own data property, an int32 | HasOwnProperty is true and Get runs no JS; step 6.b.iii gives max(length - argc, 0) |
+/// | its `name` is an own data property, a string | Get runs no JS; SetFunctionName gives "bound " and the name |
+/// | its prototype is an object, and there is a kept shape for it (`abi/ready.rs`) | the object is the one that the steps make: `length` and `name`, both {w: false, e: false, c: true} |
+///
+/// GC point; runs no JS.
+pub(crate) fn bind_plain(
+    rt: &Runtime,
+    target: u64,
+    this: u64,
+    argc: u32,
+    arg: impl Fn(u32) -> u64,
+) -> Option<u64> {
+    if !crate::call::human_fast_paths(rt) || !(is_function(target) || is_bound(target)) {
+        return None;
+    }
+    let own = |key: Atom| match props::own_get_with(rt, target, rt.atom(key), Probe::Bits) {
+        Some((v, a)) if a & attr::ACCESSOR == 0 => Some(v),
+        _ => None,
+    };
+    let length = val(own(Atom::Length)?).as_int32()?;
+    let name = own(Atom::Name).filter(|&n| kinds::is_string(n))?;
+    let proto = object::proto_of(target);
+    if argc > arr::MAX_LENGTH || !kinds::is_object(proto) {
+        return None;
+    }
+    // GC points: `target`, `this`, `name`, `proto`, `s`, `prefix`, `name` and `list` live in
+    // Rust locals (CSS), the arguments in the caller's frame.
+    let kept = ready::of(rt);
+    let s = kept.shape(rt, Form::Bound, proto)?;
+    let prefix = kept.name(rt, Name::BoundSpace);
+    // Too long: the steps throw the RangeError.
+    let name = crate::string::concat(rt, prefix, name)?;
+    let list = if argc == 0 {
+        UNDEFINED
+    } else {
+        let a = object::new_array(rt, argc as usize);
+        for i in 0..argc {
+            // The capacity is `argc`: no growth.
+            object::array_set(rt, a, i, arg(i));
+        }
+        a
+    };
+    let length = (i64::from(length) - i64::from(argc)).max(0) as i32;
+    let f = object::alloc_from_shape(rt, kinds::BOUND_FUNCTION, s);
+    // E2: `f` is new, and no GC point follows.
+    let at = |i: usize| object::obj::FIXED + 8 * i;
+    object::init(f, at(field::TARGET), target);
+    object::init(f, at(field::THIS), this);
+    object::init(f, at(field::ARGS), list);
+    object::init(f, at(fixed::BOUND), int32_bits(length));
+    object::init(f, at(fixed::BOUND + 1), name);
+    Some(f.to_value().to_bits())
 }
 
 /// A call of a bound function after its chain is walked ([`unwrap`]).

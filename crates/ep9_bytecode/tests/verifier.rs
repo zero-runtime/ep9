@@ -886,11 +886,90 @@ fn mapped() -> CompiledUnit {
         O::CreateMappedArguments as u8,
         RET,
     ]);
-    u.functions[1].mapped_parameters = Some(MappedParameters {
+    u.functions[1].mapped_parameters = Some(Box::new(MappedParameters {
         scope: ScopeId(0),
         slots: vec![Some(0), None],
-    });
+    }));
     u
+}
+
+/// `base()` with a stub in place of f1.
+fn stubbed() -> CompiledUnit {
+    let mut u = with_code(&[O::LdaUndefined as u8, O::Throw as u8]);
+    u.functions[1].register_count = 0;
+    u.functions[1].feedback_slots.clear();
+    assert!(is_stub(&u.functions[1]));
+    u
+}
+
+/// The code of a stub needs no scan. All that is not its code is checked as in each function.
+#[test]
+fn a_stub_is_checked_without_its_code() {
+    verify(stubbed()).unwrap();
+    // A stub of each kind of flags has the result of the same function with a position.
+    let kinds = [
+        FunctionFlags::default(),
+        FunctionFlags::GENERATOR,
+        FunctionFlags::ASYNC,
+        FunctionFlags::STRICT,
+    ];
+    for flags in kinds {
+        let mut u = stubbed();
+        u.functions[1].flags = flags;
+        let mut full = u.clone();
+        full.functions[1].register_count = 1;
+        assert!(!is_stub(&full.functions[1]));
+        let (stub, full) = (verify(u), verify(full));
+        assert_eq!(stub.map(|_| ()), full.map(|_| ()), "{flags:?}");
+    }
+    let bad = |edit: &dyn Fn(&mut Function)| {
+        let mut u = stubbed();
+        edit(&mut u.functions[1]);
+        err(u)
+    };
+    assert_eq!(
+        bad(&|f| f.source_end = u32::MAX),
+        VerifyErrorKind::SourceRange
+    );
+    assert_eq!(bad(&|f| f.length = 3), VerifyErrorKind::Limits);
+    assert_eq!(
+        bad(&|f| f.name = Some(StringId(99))),
+        VerifyErrorKind::StringId(99)
+    );
+    assert_eq!(
+        bad(&|f| f.outer_scope = Some(ScopeId(9))),
+        VerifyErrorKind::ScopeId(9)
+    );
+    assert!(matches!(
+        bad(&|f| f.constants = vec![Constant::String(StringId(99))]),
+        VerifyErrorKind::Constant(0, _)
+    ));
+    // A list of mapped parameters takes the full way.
+    assert!(matches!(
+        bad(&|f| {
+            f.mapped_parameters = Some(Box::new(MappedParameters {
+                scope: ScopeId(0),
+                slots: vec![Some(0), None],
+            }));
+        }),
+        VerifyErrorKind::MappedParameters(_)
+    ));
+}
+
+/// The buffers of a unit hold nothing for the next one, also after an error.
+#[test]
+fn a_unit_after_a_bad_one_has_its_own_result() {
+    let jump = with_code(&[O::Jump as u8, 1, RET]);
+    let first = verify(jump.clone()).map(|_| ());
+    for _ in 0..3 {
+        assert_eq!(
+            err(with_code(&[O::LdaZero as u8])),
+            VerifyErrorKind::FallsOffEnd
+        );
+        verify(base()).unwrap();
+        assert_eq!(verify(jump.clone()).map(|_| ()), first);
+        verify(stubbed()).unwrap();
+    }
 }
 
 /// L4-A11: the mapped-parameter list (P0-D16).
@@ -909,7 +988,7 @@ fn abi5_mapped_parameter_rules() {
     };
     let list = |u: &mut CompiledUnit| u.functions[1].mapped_parameters.as_mut().unwrap().clone();
     let set =
-        |u: &mut CompiledUnit, m: MappedParameters| u.functions[1].mapped_parameters = Some(m);
+        |u: &mut CompiledUnit, m: Box<MappedParameters>| u.functions[1].mapped_parameters = Some(m);
     // A slot out of range of the scope (scope0 has 2 slots).
     bad("slot out of range", &|u| {
         let mut m = list(u);

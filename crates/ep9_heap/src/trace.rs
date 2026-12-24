@@ -125,6 +125,9 @@ pub struct Tracer<'h> {
     /// The cards of the old large object being traced (S1 minor GC) or checked (verify):
     /// [`Tracer::visit_slots`] then works card by card. `None` otherwise.
     cards: Option<CardView>,
+    /// The roots are visited for an S1 minor GC ([`Tracer::root_pass`]): a fixed root range that
+    /// holds only old cells is not visited (roots.rs).
+    pub(crate) minor_gc: bool,
     /// Verify mode: an edge to an unmarked (young) cell is an error ("old host not in the S1
     /// logs"). Set by the generational invariant check (verify.rs) for each old cell.
     pub(crate) young_strict: bool,
@@ -132,6 +135,19 @@ pub struct Tracer<'h> {
     /// their bytes. Not in [`Tracer::pushed_cells`]: their mark bits were set before the GC.
     pub(crate) retraced_cells: usize,
     pub(crate) retraced_bytes: usize,
+}
+
+/// What a root source is called for ([`crate::Heap::add_root_source`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RootPass {
+    /// A full GC: it must visit every root.
+    Major,
+    /// A minor GC: it may leave out a root that did not change since a GC visited it. Its cell was
+    /// marked then, so it is old, and a minor GC frees no old cell and finds the young cells behind
+    /// it in the logs. (After a GC that a panic stopped, every cell is old: `UnmarkOnUnwind`.)
+    Minor,
+    /// A check of the heap: every root, and it marks nothing. A visit here is no visit of a GC.
+    Verify,
 }
 
 /// The card table of one large object (S1, remembered.rs): one byte per [`CARD_SIZE`] bytes
@@ -230,10 +246,35 @@ impl<'h> Tracer<'h> {
             errors: Vec::new(),
             context: Context::Root("none"),
             cards: None,
+            minor_gc: false,
             young_strict: false,
             retraced_cells: 0,
             retraced_bytes: 0,
         }
+    }
+
+    /// The slots of a fixed root range, in a minor GC that checks (a plain one skips them). Each cell
+    /// must be old, or one of the young ones that this GC has just marked. Another one means that the
+    /// owner stored into the range after [`crate::Heap::fix_root_range`], and it is visited all the
+    /// same.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn check_fixed(&mut self, slots: &[Slot]) {
+        for s in slots {
+            let bits = s.bits();
+            if bits != 0 && is_cell_bits(bits) && !is_marked(self.mem, bits as usize) {
+                self.error(format_args!(
+                    "fixed root range holds the young cell {:#x} (a store after fix_root_range)",
+                    bits as usize
+                ));
+            }
+            self.visit(s);
+        }
+    }
+
+    /// Whether this tracer checks what it visits ([`Tracer::new_checked`]).
+    pub(crate) fn checks(&self) -> bool {
+        self.check
     }
 
     /// A mark-mode tracer that also checks each edge, weak slot and word0 shape (errors in
@@ -268,6 +309,34 @@ impl<'h> Tracer<'h> {
     /// Cells marked but not traced yet. Right after the conservative scan: the CSS roots.
     pub(crate) fn pending(&self) -> usize {
         self.stack.len()
+    }
+
+    /// What a root source is called for ([`RootPass`]).
+    pub fn root_pass(&self) -> RootPass {
+        match self.mode {
+            Mode::Verify => RootPass::Verify,
+            _ if self.minor_gc => RootPass::Minor,
+            _ => RootPass::Major,
+        }
+    }
+
+    /// A word that a root source does not visit in a [`RootPass::Minor`]. Builds and heaps that
+    /// check the mark ([`crate::HeapConfig::verify_after_gc`]) find a young cell in it: an error.
+    /// Else it does nothing.
+    #[inline]
+    pub fn check_old_bits(&mut self, bits: u64) {
+        if self.check && is_cell_bits(bits) && !is_marked(self.mem, bits as usize) {
+            self.error(format_args!(
+                "a root source skips the young cell {:#x} in a minor GC",
+                bits as usize
+            ));
+        }
+    }
+
+    /// True if [`Tracer::check_old_bits`] checks something.
+    #[inline]
+    pub fn checks_roots(&self) -> bool {
+        self.check
     }
 
     /// A strong `Value` slot.

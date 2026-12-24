@@ -38,9 +38,10 @@
 //! function, nor for an object that is the `prototype` of its own `constructor`. The first call
 //! makes the record (`lib/inspect.js`).
 //!
-//! Not here yet (gaps, G): `showProxy` and the target of a proxy (a proxy is read through its
-//! traps; node reads its target with no trap: route W6-HOOKS, a proxy-target read), the
-//! entries of a Map or Set iterator, a module namespace and an `arguments` object (no kind
+//! A proxy is shown as its target, with no trap ([`Inspector::object`]); with `showProxy` as
+//! `Proxy [ target, handler ]`.
+//!
+//! Not here yet (gaps, G): the entries of a Map or Set iterator, a module namespace and an `arguments` object (no kind
 //! read: route W6-HOOKS), the name of the constructor that made a null-prototype object (V8's
 //! map constructor: route W6-HOOKS), node's `wellKnownPrototypes` table (the same names unless
 //! a built-in prototype's `constructor` is changed), and node's stack-frame lines (`... n lines
@@ -63,7 +64,7 @@
 )]
 
 use ep9_vm::{
-    Cx, IntrinsicId, JsObject, JsResult, Local, ObjectClass, PrimitiveType, PromiseState,
+    Cx, IntrinsicId, JsObject, JsResult, JsString, Local, ObjectClass, PrimitiveType, PromiseState,
     ScratchList,
 };
 
@@ -98,6 +99,7 @@ const SHOW_HIDDEN: usize = 0;
 const DEPTH: usize = 1;
 const COLORS: usize = 2;
 const CUSTOM_INSPECT: usize = 3;
+const SHOW_PROXY: usize = 4;
 const MAX_ARRAY: usize = 5;
 const MAX_STRING: usize = 6;
 const BREAK_LENGTH: usize = 7;
@@ -262,6 +264,7 @@ struct Parsed {
     /// `None`: `depth: null`.
     depth: Option<f64>,
     custom_inspect: bool,
+    show_proxy: bool,
     max_array: f64,
     max_string: f64,
     break_length: f64,
@@ -312,6 +315,7 @@ fn parse<'s>(cx: &mut Cx<'s>, o: &Options<'s>) -> JsResult<Parsed> {
         show_hidden: cx.to_boolean(o.get(SHOW_HIDDEN)),
         depth,
         custom_inspect: cx.to_boolean(o.get(CUSTOM_INSPECT)),
+        show_proxy: cx.to_boolean(o.get(SHOW_PROXY)),
         max_array: num(cx, o.get(MAX_ARRAY))?,
         max_string: num(cx, o.get(MAX_STRING))?,
         break_length: num(cx, o.get(BREAK_LENGTH))?,
@@ -361,15 +365,12 @@ struct Inspector<'a, 's> {
 
 /// `util.inspect(v, { depth })` with the other options from `util.inspect.defaultOptions`
 /// (the stage 3 entry point; `event_target.rs` of lane w6-evt calls it).
-pub(crate) fn inspect<'s>(cx: &mut Cx<'s>, v: Local<'s>, depth: usize) -> JsResult<String> {
+pub(crate) fn inspect<'s>(cx: &mut Cx<'s>, v: Local<'s>, depth: i32) -> JsResult<String> {
     let mut o = Options::defaults(cx)?;
-    o.set(DEPTH, Local::number(depth as f64));
+    o.set(DEPTH, Local::int32(depth));
     o.finish();
     inspect_with(cx, v, &o)
 }
-
-// The stage 3 entry point stays for the lanes that call it (no caller on this branch).
-const _: for<'s> fn(&mut Cx<'s>, Local<'s>, usize) -> JsResult<String> = inspect;
 
 /// `util.inspect(v, opts)` with the ctx `o`.
 pub(crate) fn inspect_with<'s>(cx: &mut Cx<'s>, v: Local<'s>, o: &Options<'s>) -> JsResult<String> {
@@ -692,9 +693,20 @@ const BUILTIN_NAMES: &[&str] = &[
     "AsyncDisposableStack",
 ];
 
-/// node's `hasBuiltInToString` (v24.22.1), without the proxy step (a proxy is read through its
-/// traps; node reads its target: route W6-HOOKS).
+/// What node's `getProxyDetails(o, false)` gives, down to the first target that is no proxy: `o`
+/// itself if it is no proxy; `None` for a revoked one.
+fn shown_target<'s>(cx: &mut Cx<'s>, mut o: Local<'s, JsObject>) -> Option<Local<'s, JsObject>> {
+    while let Some((target, _)) = cx.proxy_parts(o) {
+        o = target.as_object()?;
+    }
+    Some(o)
+}
+
+/// node's `hasBuiltInToString` (v24.22.1).
 pub(crate) fn has_builtin_to_string<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<bool> {
+    let Some(o) = shown_target(cx, o) else {
+        return Ok(true);
+    };
     let to_prim = sym_well_known(cx, "toPrimitive")?;
     let ts = cx.get(o, "toString")?;
     let mut check_to_string = true;
@@ -748,7 +760,10 @@ pub(crate) fn has_builtin_to_string<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>)
 
 /// A well-known symbol (`Symbol.<name>`) read from the global `Symbol` (node's primordials
 /// hold them; a missing one is `undefined`).
-fn sym_well_known<'s>(cx: &mut Cx<'s>, name: &str) -> JsResult<Local<'s, ep9_vm::JsKey>> {
+pub(super) fn sym_well_known<'s>(
+    cx: &mut Cx<'s>,
+    name: &str,
+) -> JsResult<Local<'s, ep9_vm::JsKey>> {
     let g = cx.intrinsic(IntrinsicId::Symbol);
     let s = cx.get(g, name)?;
     cx.to_property_key(s)
@@ -1044,8 +1059,8 @@ impl<'s> Inspector<'_, 's> {
     /// node's `formatPrimitive`.
     fn primitive(&mut self, cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
         if let Some(s) = v.as_string() {
-            let text = cx.to_rust_string(s)?;
-            return self.string(cx, &text);
+            let (text, lone) = text_with_lone(cx, s)?;
+            return self.string(cx, &text, lone);
         }
         if let Some(n) = v.as_number() {
             let t = number_text(cx, n, self.p.numeric_separator)?;
@@ -1072,32 +1087,27 @@ impl<'s> Inspector<'_, 's> {
 
     /// A string as `formatPrimitive` prints it: cut at `maxStringLength`, split at its line
     /// breaks when it is long, quoted.
-    fn string(&mut self, cx: &mut Cx<'s>, text: &str) -> JsResult<String> {
-        let units = utf16_len(text);
+    ///
+    /// `lone`: `text` has marks ([`text_with_lone`]), each with 5 units in place of 1.
+    fn string(&mut self, cx: &mut Cx<'s>, text: &str, lone: bool) -> JsResult<String> {
+        let marks = if lone { text.matches(LONE).count() } else { 0 };
+        let units = utf16_len(text) - 4 * marks;
         let mut trailer = String::new();
         let mut value = text.to_string();
         let mut len = units;
-        let mut lone = false;
+        let mut lone = lone;
         if (units as f64) > self.p.max_string {
             let keep = self.p.max_string.max(0.0) as usize;
             let remaining = units - keep.min(units);
-            let mut cut = String::new();
-            let mut n = 0;
-            for c in text.chars() {
-                let w = c.len_utf16();
-                if n + w > keep {
-                    if n < keep {
-                        // node's slice cuts a surrogate pair: a lone high surrogate.
-                        let mut buf = [0u16; 2];
-                        if let Some(hi) = c.encode_utf16(&mut buf).first() {
-                            cut.push_str(&format!("\u{fffe}{hi:x}"));
-                            lone = true;
-                        }
-                    }
-                    break;
+            let (cut, half) = first_units(text, lone, keep);
+            let mut cut = cut.to_string();
+            if let Some(half) = half {
+                // node's slice cuts a surrogate pair: a lone high surrogate.
+                if !lone {
+                    cut = cut.replace(LONE, LONE_ITSELF);
                 }
-                cut.push(c);
-                n += w;
+                cut.push_str(&format!("{LONE}{half:x}"));
+                lone = true;
             }
             value = cut;
             len = keep.min(units);
@@ -1141,8 +1151,18 @@ impl<'s> Inspector<'_, 's> {
         // node passes `typedArray` to `formatRaw` of this value only (not to the value that a
         // custom inspect function gives).
         let typed_buffer = std::mem::take(&mut self.typed_buffer);
+        // A proxy is shown as its target (no trap runs); a custom inspect function gets the proxy.
+        let context = o;
+        let Some(o) = shown_target(cx, context) else {
+            return self.style(cx, "<Revoked Proxy>".into(), "special");
+        };
+        if self.p.show_proxy
+            && let Some(parts) = cx.proxy_parts(context)
+        {
+            return self.proxy(cx, o, parts, recurse);
+        }
         if self.p.custom_inspect
-            && let Some(s) = self.custom(cx, o, recurse)?
+            && let Some(s) = self.custom(cx, o, context, recurse)?
         {
             return Ok(s);
         }
@@ -1156,12 +1176,37 @@ impl<'s> Inspector<'_, 's> {
         self.raw(cx, o, recurse)
     }
 
+    /// node's `formatProxy` (`showProxy`): the target and the handler of a proxy. `o` is an object
+    /// for the error of a too long text.
+    fn proxy(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        (target, handler): (Local<'s>, Local<'s>),
+        recurse: usize,
+    ) -> JsResult<String> {
+        if self.depth_exceeded(recurse) {
+            return self.style(cx, "Proxy [Array]".into(), "special");
+        }
+        let recurse = recurse + 1;
+        self.indentation += 2;
+        let mut output: Vec<String> = Vec::with_capacity(2);
+        for part in [target, handler] {
+            output.push(self.value(cx, part, recurse)?);
+        }
+        self.indentation -= 2;
+        let braces = ("Proxy [".to_string(), "]".to_string());
+        self.reduce(cx, o, output, "", &braces, Extras::Array, recurse)
+    }
+
     /// node's custom inspect step of `formatValue`: `Some(text)` if `o` has a custom inspect
-    /// function that gave another value than `o`.
+    /// function that gave another value than `context`: the proxy that `o` is the target of, else
+    /// `o`.
     fn custom(
         &mut self,
         cx: &mut Cx<'s>,
         o: Local<'s, JsObject>,
+        context: Local<'s, JsObject>,
         recurse: usize,
     ) -> JsResult<Option<String>> {
         let key = custom_key(cx)?;
@@ -1190,10 +1235,10 @@ impl<'s> Inspector<'_, 's> {
             Some(d) => Local::number(d - recurse as f64),
         };
         let object_proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
-        let cross = cx.is_proxy(o) || !inherits(cx, o, object_proto)?;
+        let cross = cx.is_proxy(context) || !inherits(cx, context, object_proto)?;
         let options = self.user_options(cx, rec, cross)?;
-        let ret = cx.call(f, o, &[depth, options.into(), util_inspect])?;
-        if cx.is_strictly_equal(ret, o) {
+        let ret = cx.call(f, context, &[depth, options.into(), util_inspect])?;
+        if cx.is_strictly_equal(ret, context) {
             return Ok(None);
         }
         if let Some(s) = ret.as_string() {
@@ -1311,7 +1356,10 @@ impl<'s> Inspector<'_, 's> {
                 self.style(cx, t, "symbol")?
             }
             None => {
-                let t = cx.to_rust_string(k)?;
+                let (t, lone) = match k.as_string() {
+                    Some(s) => text_with_lone(cx, s)?,
+                    None => (cx.to_rust_string(k)?, false),
+                };
                 if is_ident_key(&t) {
                     if t == "__proto__" {
                         "['__proto__']".to_string()
@@ -1319,7 +1367,7 @@ impl<'s> Inspector<'_, 's> {
                         self.style(cx, t, "name")?
                     }
                 } else {
-                    let q = quote(&t);
+                    let q = escape_lone(quote(&t), lone);
                     self.style(cx, q, "string")?
                 }
             }
@@ -1825,8 +1873,7 @@ impl<'s> Inspector<'_, 's> {
         Ok(())
     }
 
-    /// node's `getBoxedBase`: `[Number: 1]`, `[String: 'a']` (its index keys and `length` are
-    /// not shown).
+    /// node's `getBoxedBase`: `[Number: 1]`, `[String: 'a']` (its index keys are not shown).
     #[expect(clippy::too_many_arguments, reason = "node's getBoxedBase inputs")]
     fn boxed_base(
         &mut self,
@@ -1857,9 +1904,6 @@ impl<'s> Inspector<'_, 's> {
                     if t.parse::<u64>()
                         .is_ok_and(|n| n < len && n.to_string() == t)
                     {
-                        continue;
-                    }
-                    if t == "length" {
                         continue;
                     }
                 }
@@ -2618,20 +2662,81 @@ fn pad(s: &str, fill: usize, start: bool) -> String {
     }
 }
 
-/// node prints a lone surrogate of a cut string as `\uXXXX` (lower-case hex); `string` marks
-/// it with U+FFFE before the hex digits (`lone`), and this writes the escape.
+/// The mark of a lone surrogate in the text of a string: 4 hex digits follow, its code unit. A program
+/// can have this character in its strings too: in a text with marks it is [`LONE_ITSELF`].
+const LONE: char = '\u{fffe}';
+
+/// The mark for the character [`LONE`] of the program.
+const LONE_ITSELF: &str = "\u{fffe}fffe";
+
+/// The text of `s`, and whether it has marks: it has one for each lone surrogate, and if there is one,
+/// then also for each [`LONE`] of the program.
+fn text_with_lone<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<(String, bool)> {
+    let text = cx.to_rust_string(s)?;
+    if !text.contains('\u{fffd}') {
+        return Ok((text, false));
+    }
+    let flat = cx.flatten(s)?;
+    let units = (0..).map_while(|i| cx.code_unit_at(flat, i));
+    let mut lone = false;
+    let mut out = String::with_capacity(text.len());
+    for c in char::decode_utf16(units) {
+        match c {
+            Ok(LONE) => out.push_str(LONE_ITSELF),
+            Ok(c) => out.push(c),
+            Err(e) => {
+                lone = true;
+                out.push_str(&format!("{LONE}{:x}", e.unpaired_surrogate()));
+            }
+        }
+    }
+    Ok(if lone { (out, true) } else { (text, false) })
+}
+
+/// The first `keep` UTF-16 units of `text` (`lone`: it has marks, and one is 1 unit). The number: the
+/// high surrogate of a character whose half is the last of them.
+fn first_units(text: &str, lone: bool, keep: usize) -> (&str, Option<u16>) {
+    let (mut n, mut chars) = (0, text.char_indices());
+    while let Some((at, c)) = chars.next() {
+        let before = text.get(..at).unwrap_or_default();
+        if n == keep {
+            return (before, None);
+        }
+        let mut pair = [0; 2];
+        if let [high, _] = c.encode_utf16(&mut pair)
+            && n + 1 == keep
+        {
+            return (before, Some(*high));
+        }
+        n += c.len_utf16();
+        if lone && c == LONE {
+            chars.nth(3); // the digits of the mark
+        }
+    }
+    (text, None)
+}
+
+/// node prints a lone surrogate as `\uXXXX` (lower-case hex): writes the escape for each mark in
+/// `s`, if it has them (`lone`).
 fn escape_lone(s: String, lone: bool) -> String {
     if !lone {
         return s;
     }
-    match s.rfind('\u{fffe}') {
-        Some(i) => format!(
-            "{}\\u{}",
-            s.get(..i).unwrap_or_default(),
-            s.get(i + 3..).unwrap_or_default()
-        ),
-        None => s,
+    let mut out = String::with_capacity(s.len());
+    for (i, part) in s.split(LONE).enumerate() {
+        match part.strip_prefix("fffe") {
+            _ if i == 0 => out.push_str(part),
+            Some(rest) => {
+                out.push(LONE);
+                out.push_str(rest);
+            }
+            None => {
+                out.push_str("\\u");
+                out.push_str(part);
+            }
+        }
     }
+    out
 }
 
 /// node's escape of a symbol key's text (`strEscapeSequencesReplacer` with `escapeFn`).
@@ -2741,8 +2846,8 @@ fn internal_constructor_name<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsR
 fn boxed<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<Option<(&'static str, String)>> {
     if let Some(p) = cx.primitive_data(o) {
         if let Some(s) = p.as_string() {
-            let t = cx.to_rust_string(s)?;
-            return Ok(Some(("string", quote(&t))));
+            let (t, lone) = text_with_lone(cx, s)?;
+            return Ok(Some(("string", escape_lone(quote(&t), lone))));
         }
         if let Some(n) = p.as_number() {
             return Ok(Some(("number", number_text(cx, n, false)?)));
@@ -3326,6 +3431,24 @@ mod tests {
             prefix(None, "Array", "Array", "(1)"),
             "[Array(1): null prototype] "
         );
+    }
+
+    #[test]
+    fn marks_are_one_unit() {
+        // "a", a lone surrogate, "b", U+FFFE, a pair.
+        let text = "a\u{fffe}d800b\u{fffe}fffe\u{1f600}";
+        let cut = |keep| first_units(text, true, keep);
+        assert_eq!(cut(0), ("", None));
+        assert_eq!(cut(2), ("a\u{fffe}d800", None));
+        assert_eq!(cut(4), ("a\u{fffe}d800b\u{fffe}fffe", None));
+        assert_eq!(cut(5), ("a\u{fffe}d800b\u{fffe}fffe", Some(0xd83d)));
+        assert_eq!(cut(6), (text, None));
+        // With no mark U+FFFE is a character as any other.
+        assert_eq!(first_units("\u{fffe}abcde", false, 2), ("\u{fffe}a", None));
+        let shown = "a\\ud800b\u{fffe}\u{1f600}";
+        assert_eq!(escape_lone(text.into(), true), shown);
+        assert_eq!(escape_lone("\\ufffe".into(), true), "\\ufffe");
+        assert_eq!(escape_lone("\u{fffe}d800".into(), false), "\u{fffe}d800");
     }
 
     #[test]

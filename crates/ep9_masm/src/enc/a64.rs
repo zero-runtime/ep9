@@ -15,6 +15,7 @@
 //! | [`b_cond`], [`cbz`], [`cbnz`] | B.cond, CBZ, CBNZ | [`crate::Form::A64Branch19`] |
 //! | [`tbz`], [`tbnz`] | TBZ, TBNZ | [`crate::Form::A64Branch14`] |
 //! | [`ldr`], [`str()`] | LDR, STR (X register, unsigned scaled offset) | [`crate::Form::A64Ldst64Imm12`] |
+//! | [`adr`] | ADR | [`crate::Form::A64Adr21`] |
 //!
 //! In unit text, a relocated [`crate::Form::A64Ldst64Imm12`] field must be in an [`ldr`] through
 //! x27 (a RW word) or x28 (an isolate row): `finalize_unit` runs `check_register_loads`, which
@@ -310,7 +311,7 @@ pub fn tst(rn: Reg, rm: Reg, sh: Shift) -> Result<u32, EncError> {
     ands(XZR, rn, rm, sh)
 }
 
-/// UBFM or SBFM with `immr`, `imms` (each 0 to 63, checked by the caller).
+/// UBFM or SBFM with `immr`, `imms` (checked by the caller: each 0 to 63, and 0 to 31 in a W form).
 fn bitfield(op: u32, rd: Reg, rn: Reg, immr: u32, imms: u32) -> Result<u32, EncError> {
     Ok(op | immr << 16 | imms << 10 | zr(rn)? << 5 | zr(rd)?)
 }
@@ -487,4 +488,406 @@ pub const fn nop() -> u32 {
 /// `brk #imm`: a breakpoint trap.
 pub const fn brk(imm: u16) -> u32 {
     0xd420_0000 | (imm as u32) << 5
+}
+
+// ---- T1 form T (the CALL car) ----
+
+/// `adr rd, <distance>`: rd = the address of the byte `distance` bytes from this word, +-1 MiB
+/// ([`crate::Form::A64Adr21`]). rd is X0-X30 or [`XZR`].
+pub fn adr(rd: Reg, distance: i64) -> Result<u32, EncError> {
+    if !(-(1i64 << 20)..1i64 << 20).contains(&distance) {
+        return Err(EncError::Range);
+    }
+    let v = distance as u32;
+    Ok(0x1000_0000 | (v & 3) << 29 | ((v >> 2) & 0x7_ffff) << 5 | zr(rd)?)
+}
+
+/// `udf #imm`: a permanently undefined word (it traps). Its low byte is the low byte of `imm`,
+/// so `udf #0xfb` is the T1 resume marker (the first byte of the word in memory is 0xFB).
+pub const fn udf(imm: u16) -> u32 {
+    imm as u32
+}
+
+/// `bti jc`: the landing pad of an indirect call and of an indirect jump through any register
+/// (a `nop` on a page without BTI). T1 form T puts it at its entry and at each resume point.
+pub const fn bti_jc() -> u32 {
+    0xd503_24df
+}
+
+/// `ldrb wt, [rn, #offset]`: the byte at `rn + offset` (offset 0 to 4095), zero-extended into
+/// the 32-bit (and so the 64-bit) register t.
+pub fn ldrb(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    if !(0..=0xfff).contains(&offset) {
+        return Err(EncError::Range);
+    }
+    Ok(0x3940_0000 | (offset as u32) << 10 | sp(rn)? << 5 | zr(rt)?)
+}
+
+// ---- the number paths of T1 (S6 head 2) ----
+
+/// A floating-point register, used as a double (`d0` to `d31`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FReg(u8);
+
+impl FReg {
+    /// `d<n>`; `None` above 31.
+    pub const fn d(n: u8) -> Option<FReg> {
+        if n < 32 { Some(FReg(n)) } else { None }
+    }
+
+    const fn code(self) -> u32 {
+        self.0 as u32
+    }
+}
+
+/// `d0`.
+pub const D0: FReg = FReg(0);
+/// `d1`.
+pub const D1: FReg = FReg(1);
+/// `d2`.
+pub const D2: FReg = FReg(2);
+
+/// `fmov dd, xn`: the 64 bits of `xn`.
+pub fn fmov_dx(dd: FReg, rn: Reg) -> Result<u32, EncError> {
+    Ok(0x9e67_0000 | zr(rn)? << 5 | dd.code())
+}
+
+/// `fmov xd, dn`: the 64 bits of `dn`.
+pub fn fmov_xd(rd: Reg, dn: FReg) -> Result<u32, EncError> {
+    Ok(0x9e66_0000 | dn.code() << 5 | zr(rd)?)
+}
+
+/// `scvtf dd, wn`: the int32 in the low half of `xn` as a double.
+pub fn scvtf_dw(dd: FReg, rn: Reg) -> Result<u32, EncError> {
+    Ok(0x1e62_0000 | zr(rn)? << 5 | dd.code())
+}
+
+/// `fcvtzs wd, dn`: `dn` rounded to zero as an int32 (saturating; a NaN gives 0), zero-extended
+/// into `xd`.
+pub fn fcvtzs_wd(rd: Reg, dn: FReg) -> Result<u32, EncError> {
+    Ok(0x1e78_0000 | dn.code() << 5 | zr(rd)?)
+}
+
+/// A 2-source double operation.
+const fn fp2(op: u32, dd: FReg, dn: FReg, dm: FReg) -> u32 {
+    op | dm.code() << 16 | dn.code() << 5 | dd.code()
+}
+
+/// `fadd dd, dn, dm`.
+pub const fn fadd(dd: FReg, dn: FReg, dm: FReg) -> u32 {
+    fp2(0x1e60_2800, dd, dn, dm)
+}
+
+/// `fsub dd, dn, dm`.
+pub const fn fsub(dd: FReg, dn: FReg, dm: FReg) -> u32 {
+    fp2(0x1e60_3800, dd, dn, dm)
+}
+
+/// `fmul dd, dn, dm`.
+pub const fn fmul(dd: FReg, dn: FReg, dm: FReg) -> u32 {
+    fp2(0x1e60_0800, dd, dn, dm)
+}
+
+/// `fdiv dd, dn, dm`.
+pub const fn fdiv(dd: FReg, dn: FReg, dm: FReg) -> u32 {
+    fp2(0x1e60_1800, dd, dn, dm)
+}
+
+/// `fcmp dn, dm`. Unordered (a NaN): N = 0, Z = 0, C = 1, V = 1.
+pub const fn fcmp(dn: FReg, dm: FReg) -> u32 {
+    0x1e60_2000 | dm.code() << 16 | dn.code() << 5
+}
+
+/// `smull xd, wn, wm`: the 64-bit product of 2 int32.
+pub fn smull(rd: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    Ok(0x9b20_7c00 | zr(rm)? << 16 | zr(rn)? << 5 | zr(rd)?)
+}
+
+/// `tst xn, #(1 << bit)`.
+pub fn tst_bit(rn: Reg, bit: u32) -> Result<u32, EncError> {
+    if bit > 63 {
+        return Err(EncError::Range);
+    }
+    Ok(0xf240_001f | ((64 - bit) & 63) << 16 | zr(rn)? << 5)
+}
+
+// ---- the short forms of T1 (S6 head 3b) ----
+
+/// The fields `N:immr:imms` (bits 10 to 22) of the 64-bit logical immediate `v`: a run of ones,
+/// rotated, in an element of 2 to 64 bits that repeats. [`EncError::Range`] for another value,
+/// also for 0 and for all ones.
+fn logical(v: u64) -> Result<u32, EncError> {
+    if v == 0 || v == u64::MAX {
+        return Err(EncError::Range);
+    }
+    let mut size = 64;
+    while size > 2 {
+        let half = size / 2;
+        let mask = (1u64 << half) - 1;
+        if v & mask != (v >> half) & mask {
+            break;
+        }
+        size = half;
+    }
+    let mask = u64::MAX >> (64 - size);
+    let e = v & mask;
+    let ones = e.count_ones();
+    // The right rotation of the run `ones` that gives the element.
+    let run = (1u64 << ones) - 1;
+    let ror = |r: u32| ((run >> r) | (run << ((size - r) % size))) & mask;
+    let immr = (0..size).find(|&r| ror(r) == e).ok_or(EncError::Range)?;
+    let n = u32::from(size == 64);
+    let imms = (!(2 * size - 1) & 0x3f) | (ones - 1);
+    Ok(n << 22 | immr << 16 | imms << 10)
+}
+
+/// `and rd, rn, #imm` (a logical immediate, else [`EncError::Range`]); rd may be [`SP`].
+pub fn and_imm(rd: Reg, rn: Reg, imm: u64) -> Result<u32, EncError> {
+    Ok(0x9200_0000 | logical(imm)? | zr(rn)? << 5 | sp(rd)?)
+}
+
+/// `orr rd, rn, #imm` (a logical immediate, else [`EncError::Range`]); rd may be [`SP`].
+pub fn orr_imm(rd: Reg, rn: Reg, imm: u64) -> Result<u32, EncError> {
+    Ok(0xb200_0000 | logical(imm)? | zr(rn)? << 5 | sp(rd)?)
+}
+
+/// `eor rd, rn, #imm` (a logical immediate, else [`EncError::Range`]); rd may be [`SP`].
+pub fn eor_imm(rd: Reg, rn: Reg, imm: u64) -> Result<u32, EncError> {
+    Ok(0xd200_0000 | logical(imm)? | zr(rn)? << 5 | sp(rd)?)
+}
+
+/// `ands rd, rn, #imm` (a logical immediate, else [`EncError::Range`]): sets the flags.
+pub fn ands_imm(rd: Reg, rn: Reg, imm: u64) -> Result<u32, EncError> {
+    Ok(0xf200_0000 | logical(imm)? | zr(rn)? << 5 | zr(rd)?)
+}
+
+/// `tst rn, #imm`: `ands xzr, rn, #imm`.
+pub fn tst_imm(rn: Reg, imm: u64) -> Result<u32, EncError> {
+    ands_imm(XZR, rn, imm)
+}
+
+/// The 32-bit form of a data-processing word: bit 31 clear. The upper half of rd gets 0.
+fn w(word: Result<u32, EncError>) -> Result<u32, EncError> {
+    word.map(|w| w & 0x7fff_ffff)
+}
+
+/// `cmp wn, wm`.
+pub fn cmp_w(rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    w(cmp(rn, rm, Shift::NONE))
+}
+
+/// `cmp wn, #imm12` (`lsl #12` when `lsl12`).
+pub fn cmp_w_imm(rn: Reg, imm12: u32, lsl12: bool) -> Result<u32, EncError> {
+    w(cmp_imm(rn, imm12, lsl12))
+}
+
+/// `adds wd, wn, wm`: sets the 32-bit flags.
+pub fn adds_w(rd: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    w(adds(rd, rn, rm, Shift::NONE))
+}
+
+/// `adds wd, wn, #imm12` (`lsl #12` when `lsl12`): sets the 32-bit flags.
+pub fn adds_w_imm(rd: Reg, rn: Reg, imm12: u32, lsl12: bool) -> Result<u32, EncError> {
+    w(adds_imm(rd, rn, imm12, lsl12))
+}
+
+/// `subs wd, wn, wm`: sets the 32-bit flags.
+pub fn subs_w(rd: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    w(subs(rd, rn, rm, Shift::NONE))
+}
+
+/// `subs wd, wn, #imm12` (`lsl #12` when `lsl12`): sets the 32-bit flags.
+pub fn subs_w_imm(rd: Reg, rn: Reg, imm12: u32, lsl12: bool) -> Result<u32, EncError> {
+    w(subs_imm(rd, rn, imm12, lsl12))
+}
+
+/// `lsl wd, wn, #shift` (shift 0 to 31).
+pub fn lsl_w_imm(rd: Reg, rn: Reg, shift: u32) -> Result<u32, EncError> {
+    if shift > 31 {
+        return Err(EncError::Range);
+    }
+    bitfield(0x5300_0000, rd, rn, (32 - shift) % 32, 31 - shift)
+}
+
+/// `lsr wd, wn, #shift` (shift 0 to 31).
+pub fn lsr_w_imm(rd: Reg, rn: Reg, shift: u32) -> Result<u32, EncError> {
+    if shift > 31 {
+        return Err(EncError::Range);
+    }
+    bitfield(0x5300_0000, rd, rn, shift, 31)
+}
+
+/// `asr wd, wn, #shift` (shift 0 to 31).
+pub fn asr_w_imm(rd: Reg, rn: Reg, shift: u32) -> Result<u32, EncError> {
+    if shift > 31 {
+        return Err(EncError::Range);
+    }
+    bitfield(0x1300_0000, rd, rn, shift, 31)
+}
+
+/// `lsr wd, wn, wm` (LSRV): the count is the low 5 bits of wm.
+pub fn lsrv_w(rd: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    Ok(0x1ac0_2400 | zr(rm)? << 16 | zr(rn)? << 5 | zr(rd)?)
+}
+
+/// `add rd, rn, wm, uxtw #shift` (shift 0 to 4): the low half of rm, zero-extended and shifted.
+/// rd and rn may be [`SP`].
+pub fn add_uxtw(rd: Reg, rn: Reg, rm: Reg, shift: u32) -> Result<u32, EncError> {
+    if shift > 4 {
+        return Err(EncError::Range);
+    }
+    Ok(0x8b20_4000 | zr(rm)? << 16 | shift << 10 | sp(rn)? << 5 | sp(rd)?)
+}
+
+/// `cbz wt, <distance>`: the reach of [`cbz`] ([`crate::Form::A64Branch19`]).
+pub fn cbz_w(rt: Reg, distance: i64) -> Result<u32, EncError> {
+    w(cbz(rt, distance))
+}
+
+/// `cbnz wt, <distance>`: the reach of [`cbnz`] ([`crate::Form::A64Branch19`]).
+pub fn cbnz_w(rt: Reg, distance: i64) -> Result<u32, EncError> {
+    w(cbnz(rt, distance))
+}
+
+/// `ldr rt, [rn, rm]`.
+pub fn ldr_x(rt: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    Ok(0xf860_6800 | zr(rm)? << 16 | sp(rn)? << 5 | zr(rt)?)
+}
+
+/// `str rt, [rn, rm]`.
+pub fn str_x(rt: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    Ok(0xf820_6800 | zr(rm)? << 16 | sp(rn)? << 5 | zr(rt)?)
+}
+
+// ---- the RegExp machine code (RX2) ----
+
+/// A load or store of 1, 2 or 4 bytes with an unsigned offset, a multiple of `size`, up to
+/// 4,095 times `size`.
+fn ldst_small(op: u32, size: i64, rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    if offset % size != 0 {
+        return Err(EncError::Alignment);
+    }
+    if !(0..=size * 0xfff).contains(&offset) {
+        return Err(EncError::Range);
+    }
+    Ok(op | ((offset / size) as u32) << 10 | sp(rn)? << 5 | zr(rt)?)
+}
+
+/// `ldrh wt, [rn, #offset]`: 2 bytes, zero-extended (offset 0 to 8,190, a multiple of 2).
+pub fn ldrh(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    ldst_small(0x7940_0000, 2, rt, rn, offset)
+}
+
+/// `ldr wt, [rn, #offset]`: 4 bytes, zero-extended (offset 0 to 16,380, a multiple of 4).
+pub fn ldr_w(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    ldst_small(0xb940_0000, 4, rt, rn, offset)
+}
+
+/// `str wt, [rn, #offset]` (offset 0 to 16,380, a multiple of 4).
+pub fn str_w(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    ldst_small(0xb900_0000, 4, rt, rn, offset)
+}
+
+/// `ldurb wt, [rn, #offset]`: 1 byte, zero-extended (offset -256 to 255).
+pub fn ldurb(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    ldst_unscaled(0x3840_0000, rt, rn, offset)
+}
+
+/// `ldurh wt, [rn, #offset]`: 2 bytes, zero-extended (offset -256 to 255).
+pub fn ldurh(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    ldst_unscaled(0x7840_0000, rt, rn, offset)
+}
+
+/// `ldur wt, [rn, #offset]`: 4 bytes, zero-extended (offset -256 to 255).
+pub fn ldur_w(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    ldst_unscaled(0xb840_0000, rt, rn, offset)
+}
+
+/// `ldr wt, [rn, #offset]!`: rn moves by the offset, then 4 bytes, zero-extended (offset -256 to
+/// 255; rt and rn are 2 registers).
+pub fn ldr_w_pre(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    if rt == rn {
+        return Err(EncError::Unpredictable);
+    }
+    ldst_unscaled(0xb840_0c00, rt, rn, offset)
+}
+
+/// `str wt, [rn], #offset`: 4 bytes, then rn moves by the offset (-256 to 255; rt and rn are 2
+/// registers).
+pub fn str_w_post(rt: Reg, rn: Reg, offset: i64) -> Result<u32, EncError> {
+    if rt == rn {
+        return Err(EncError::Unpredictable);
+    }
+    ldst_unscaled(0xb800_0400, rt, rn, offset)
+}
+
+/// `ldrb wt, [rn, rm]`: 1 byte, zero-extended.
+pub fn ldrb_x(rt: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    Ok(0x3860_6800 | zr(rm)? << 16 | sp(rn)? << 5 | zr(rt)?)
+}
+
+/// `ldrh wt, [rn, rm, lsl #1]`: 2 bytes, zero-extended.
+pub fn ldrh_x(rt: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    Ok(0x7860_7800 | zr(rm)? << 16 | sp(rn)? << 5 | zr(rt)?)
+}
+
+/// `ldr wt, [rn, rm]`: 4 bytes, zero-extended.
+pub fn ldr_w_x(rt: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    Ok(0xb860_6800 | zr(rm)? << 16 | sp(rn)? << 5 | zr(rt)?)
+}
+
+/// `mov wd, wm`: the upper half of rd gets 0.
+pub fn mov_w(rd: Reg, rm: Reg) -> Result<u32, EncError> {
+    w(orr(rd, XZR, rm, Shift::NONE))
+}
+
+/// `add wd, wn, wm`.
+pub fn add_w(rd: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    w(add(rd, rn, rm, Shift::NONE))
+}
+
+/// `sub wd, wn, wm`.
+pub fn sub_w(rd: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    w(sub(rd, rn, rm, Shift::NONE))
+}
+
+/// `add wd, wn, #imm12` (`lsl #12` when `lsl12`).
+pub fn add_w_imm(rd: Reg, rn: Reg, imm12: u32, lsl12: bool) -> Result<u32, EncError> {
+    w(add_imm(rd, rn, imm12, lsl12))
+}
+
+/// `sub wd, wn, #imm12` (`lsl #12` when `lsl12`).
+pub fn sub_w_imm(rd: Reg, rn: Reg, imm12: u32, lsl12: bool) -> Result<u32, EncError> {
+    w(sub_imm(rd, rn, imm12, lsl12))
+}
+
+/// `and wd, wn, wm`.
+pub fn and_w(rd: Reg, rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    w(and(rd, rn, rm, Shift::NONE))
+}
+
+/// `tst wn, wm`.
+pub fn tst_w(rn: Reg, rm: Reg) -> Result<u32, EncError> {
+    w(tst(rn, rm, Shift::NONE))
+}
+
+/// Twice the word `imm`: the 64-bit value whose `N:immr:imms` are those of the 32-bit form (N is
+/// 0, as the value repeats).
+const fn twice(imm: u32) -> u64 {
+    (imm as u64) << 32 | imm as u64
+}
+
+/// `and wd, wn, #imm` (a 32-bit logical immediate, else [`EncError::Range`]); rd may be [`SP`].
+pub fn and_w_imm(rd: Reg, rn: Reg, imm: u32) -> Result<u32, EncError> {
+    w(and_imm(rd, rn, twice(imm)))
+}
+
+/// `tst wn, #imm` (a 32-bit logical immediate, else [`EncError::Range`]).
+pub fn tst_w_imm(rn: Reg, imm: u32) -> Result<u32, EncError> {
+    w(tst_imm(rn, twice(imm)))
+}
+
+/// `ucvtf dd, wn`: the u32 in the low half of `xn` as a double.
+pub fn ucvtf_dw(dd: FReg, rn: Reg) -> Result<u32, EncError> {
+    Ok(0x1e63_0000 | zr(rn)? << 5 | dd.code())
 }

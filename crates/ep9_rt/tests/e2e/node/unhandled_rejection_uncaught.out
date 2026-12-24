@@ -1,0 +1,65 @@
+end of the body
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "5".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "text".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "undefined".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "null".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "10".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "true".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "0".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "Symbol(s)".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "#<Object>".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "[object Object]".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "[object Array]".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "[object Object]".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "() => 1".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "function f(a) {}".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "[object Date]".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "[object RegExp]".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "#<Map>".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor UnhandledPromiseRejection unhandledRejection
+listener unhandledRejection UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "#<Promise>".
+ERR_UNHANDLED_REJECTION code,name true UnhandledPromiseRejection
+monitor undefined unhandledRejection
+listener unhandledRejection [object Object]
+undefined stack false Object
+monitor TypeError unhandledRejection
+listener unhandledRejection TypeError: an error
+undefined  true TypeError
+monitor Error unhandledRejection
+listener unhandledRejection Error: m
+E1 code true Error
+exit 0 undefined

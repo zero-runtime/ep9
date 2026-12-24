@@ -15,10 +15,12 @@
 //!   completion rewrite (V8 Rewriter model): `.result = <value>` stores, see below
 //!   caller strict: force_strict (a synthetic "use strict" directive)
 //!   oxc_semantic (new_compiler) ---------- an error not in the allowed set --------> Syntax
+//!     (two declarations of one name: only if the rule of scope/redeclare.rs says so too)
 //!   post-checks: `arguments` in a field initializer; every #x declared here or in
 //!     EvalContext::private_names ------------------------------------------------> Syntax
 //!   scope::analyze_eval (ScopeKind::Eval root; direct: free names Dynamic, indirect: Global)
 //!     + the kinds of the caller's private names (E9)
+//!     two declarations of one name (scope/redeclare.rs) ---------------------------> Syntax
 //!   bytecodegen::generate (CodeKind::Eval; gen_eval_program)  --> VerifiedUnit
 //! ```
 //!
@@ -27,7 +29,7 @@
 //! | # | Decision | Why |
 //! |---|---|---|
 //! | E1 | No wrapper parse: the text is parsed as a Script. A recoverable oxc error whose label span equals an allowed node is dropped | OXC-VERIFY: oxc builds the whole AST for the 4 rows (docs/upstream/oxc-eval-parse-options.md); a wrapper accepts `return 1` |
-//! | E2 | The label spans (oxc 0.160, `SemanticBuilder::new_compiler()`): `new.target` = the NewTarget node (parser error); `super.x`, `super[x]` = the Super node; `super()` = the whole CallExpression; `#x` = the PrivateIdentifier (`#x`, with the `#`). Only the error of the node's kind (`AllowKind`, matched by oxc's message) is dropped, and a Super counts only as the object of a non-optional `super.x` / `super[x]`: `super?.x`, `(super).x` and a bare `super` keep their errors | Measured, the table in `tests` and the oxc doc |
+//! | E2 | The label spans (oxc 0.163, `SemanticBuilder::new_compiler()`): `new.target` = the NewTarget node (parser error); `super.x`, `super[x]` = the Super node; `super()` = the whole CallExpression; `#x` = the PrivateIdentifier (`#x`, with the `#`). Only the error of the node's kind (`AllowKind`, matched by oxc's message) is dropped, and a Super counts only as the object of a non-optional `super.x` / `super[x]`: `super?.x`, `(super).x` and a bare `super` keep their errors | Measured, the table in `tests` and the oxc doc |
 //! | E3 | `new.target` and `super` are allowed only at the eval code's own function level (also inside arrows), never inside a function, method, field initializer or static block of the eval code | Those have their own `new.target` and home object; oxc reports nothing there when they are valid |
 //! | E4 | For indirect eval the context flags and `private_names` are ignored (treated as false and empty) | PerformEval: indirect eval is global code |
 //! | E5 | The completion value comes from an AST rewrite before oxc_semantic: value-producing statements store into the synthetic root binding `.result` (V8 `Rewriter`, src/parsing/rewriter.cc, ported statement by statement), and function 0 returns it. A function or class value is stored through a one-element sequence, so it gets no name. (INTL W4 EVALSCRIPT) A Script from `compile_script_with_completion` (for `$262.evalScript`) gets the same rewrite (`with_script_completion`); its `.result` is a register of function 0, never a global binding | The statement generators (stmt.rs) have no completion register; the rewrite keeps the change inside this file. `eval("(function(){})").name` is `""` (node 24) |
@@ -36,30 +38,41 @@
 //! | E7-ORDER | (M3-P2, RV2-ARGS1) The E7 Annex B bindings are declared after the eval code's own function and var bindings, in V8's order. The spec runs the B.3.2.3 steps at EvalDeclarationInstantiation step 13, before steps 17-18. Only the order of new global properties differs: `var aa1; { function bb1() {} } function cc1() {}` adds cc1, aa1, bb1 (spec: bb1, cc1, aa1; node v24.22.1: aa1, cc1, bb1) | Node is the oracle (plan rule): bb1 comes last, as in V8. The names never overlap, so no binding and no error changes |
 //! | E8 | (M7-P2 FE-SHIM; H05-Q3) `source` is shim text: the VM writes a lone surrogate of the JS string as U+FDD0 and 4 hex digits, and U+FDD0 as U+FDD0 U+FDD0 (`eval_source_text`). This function decodes it (surrogate.rs): oxc parses the text with U+FFFD for each lone surrogate, regex literals with one are checked again with escapes, and string, template and regex values get the real code units. Before M7-P2 the VM threw a not-implemented Error for such text. [2026-12-13, SHIM-TOSTRING:] [`compile_shim_script_with_completion`] (the test262 runner's `$262.evalScript` of a text with a lone surrogate) decodes its shim text the same way and compiles it as `compile_script_with_completion` does (`script_completion_job`) | The hook type stays `fn(&str, ..)` (the H20 core golden); 07-runtime.md §7 |
 //! | E9 | (M3-P4) A `#x` that only the caller's class declares (`EvalContext::private_names`) resolves `Dynamic` in the scope pass; BytecodeGen compiles it by its kind from the `EvalContext` lists (`ScopeAnalysis::caller_private`; bytecodegen/private.rs `caller_private`): a field by `LdaLookupSlot "#x"` (the key), a method or accessor by the slots of the `#x` class context (`ResolveLookupSlot` once, then `LoadLookupSlotResolved` of `#x`, the brand and `#.set-x`). Before M3-P4 it was Unsupported | No new id or opcode (ABI 5). The kind is not in the unit's slot modes (all `const`), so the scope pass adds kind marker slots to a class whose body holds a direct eval (scope/collect.rs `private_kind_markers`), and the VM reads them (ep9_bytecode `eval_context.rs`) |
+//! | E10 | (A2 PREPARSE) `on_worker` does not run 3 walks whose result it knows: the allowed set when the caller permits nothing (W1), the second layer-2 check when the bound of the new depth passes it (W2, `rewritten_depth`), the post-checks when no check can fail (W3). The job of a lazy text also parks with its parse state for the first call (keep.rs) | Speed only: the units, the errors and their order are the same. A build with debug assertions, and each test build of this crate (the corpus run of CI is one, in release), runs each walk and asserts the known result (`check_skip`) |
+//! | E11 | (H04-Q2) The lazy unit of an indirect eval text comes from its skeleton when `recognize` proves every function body of its top level valid: oxc, the scope pass and BytecodeGen then see blanks for the bodies, and the scope pass gets the names that the bodies use. `oxc_semantic` does not run on it: the recognizer takes only what the full path takes, so it has no error to find (`on_skeleton`). Direct eval, a `Function()` text, a text with no such body, and every text that the recognizer does not take run the full path. The recognizer never reports an error. This job keeps no parse state (E10), only what the recognizer noted of each function (`recognize/kept.rs`): a first call compiles its function alone (`one.rs`), or the whole text, and layer 0 lets a text pass that the recognizer takes (`recognized`) | A bundle of 2 MB runs few of its functions, and its parse is the largest part of the eval. The checks: `recognize/tests.rs` (corpus and mutations against the full path); a test or debug build compiles each such text on the full path too (`check_skeleton_unit`), and runs `oxc_semantic` on the skeleton (`check_skip`) |
+
+use std::borrow::Cow;
+use std::sync::Arc;
 
 use ep9_bytecode::{EvalContext, VerifiedUnit};
 use oxc_allocator::{Allocator, CloneIn, GetAllocator, TakeIn};
 use oxc_ast::ast::{
     AccessorProperty, AssignmentOperator, AssignmentTarget, CallExpression, Class, ClassElement,
     ComputedMemberExpression, Expression, Function, IdentifierReference, NewTarget,
-    PrivateFieldExpression, PrivateInExpression, Program, PropertyDefinition, PropertyKey,
-    Statement, StaticBlock, StaticMemberExpression,
+    PrivateFieldExpression, PrivateIdentifier, PrivateInExpression, Program, PropertyDefinition,
+    PropertyKey, Statement, StaticBlock, StaticMemberExpression,
 };
 use oxc_ast::builder::AstBuilder;
 use oxc_ast_visit::{Visit, walk};
 use oxc_diagnostics::OxcDiagnostic;
 #[cfg(test)]
 use oxc_parser::Parser;
+use oxc_parser::{Kind, Token};
 use oxc_semantic::{ScopeFlags, SemanticBuilder};
 use oxc_span::{GetSpan, SPAN, SourceType, Span};
 
-use crate::bytecodegen::{self, CodegenError, CompileOptions, EVAL_RESULT};
+use crate::bytecodegen::{
+    self, CodegenError, CompileOptions, EVAL_RESULT, Lazy, LazyEval, LazyMode,
+};
+use crate::recognize::{self, Skipped};
+use crate::regex_check::{self, Literals};
 use crate::scope::{self, EvalKind, PrivateKind};
 use crate::surrogate::Shim;
 use crate::{
-    ByteSpan, CompileError, DepthLayer, EarlyErrors, FrontEnd, Goal, LineMap, PRESCAN_CAP,
+    AST_CAP, ByteSpan, CompileError, DepthLayer, EarlyErrors, FrontEnd, Goal, LineMap, PRESCAN_CAP,
     RangeError, RangeErrorKind, SourceOpts, Strictness, SyntaxError,
 };
+use crate::{buffers, keep};
 
 /// Compile `source` as eval code for the caller described by `ctx`.
 ///
@@ -88,30 +101,290 @@ pub(crate) fn compile_eval_at(
     options: CompileOptions,
     stack: crate::l1::Stack,
 ) -> Result<VerifiedUnit, CodegenError> {
-    // E8: the shim text of a JS string (lone surrogates, U+FDD0) -> the parse text.
+    compile_lazy_at(source, ctx, options, stack, None).map(|(unit, _)| unit)
+}
+
+/// [`compile_eval_at`]; with `lazy` (A1 EVAL-LAZY) the codegen step makes the lazy unit
+/// (`bytecodegen/lazy_unit.rs`). Every step before it is the same, so every early error is
+/// reported here as in the eager entry. A text with U+FDD0 (its shim form) or without its
+/// embedded source is never lazy: the shim swap and the VM's second compile need the plain
+/// text. The bool: the unit has stubs.
+pub(crate) fn compile_lazy_at(
+    source: &str,
+    ctx: &EvalContext,
+    options: CompileOptions,
+    stack: crate::l1::Stack,
+    lazy: Option<LazyMode>,
+) -> Result<(VerifiedUnit, bool), CodegenError> {
+    // The first call of a lazy text: from its kept parse state (keep.rs).
+    if lazy.is_none()
+        && let Some(unit) = keep::resume(source, ctx, options, stack)
+    {
+        return unit.map(|unit| (unit, false));
+    }
+    // E8: the shim text of a JS string (lone surrogates, U+FDD0) -> the parse text. A text with
+    // no U+FDD0 comes back borrowed.
+    let len = source.len();
     let (source, mut shim) = crate::surrogate::decode(source);
+    let plain = matches!(source, Cow::Borrowed(_));
+    let lazy = lazy.filter(|&mode| {
+        let long = len >= LazyEval::MIN_TEXT || mode == LazyMode::Force;
+        long && options.embed_source && plain
+    });
+    // E11: an indirect eval text whose functions are all valid by the recognizer. A `Function()`
+    // text compiles inside a job.
+    let mut source = source;
+    if let Some(mode) = lazy
+        && !ctx.direct
+        && recognize::is_on()
+        && !crate::worker::on_worker()
+    {
+        if let Some(_limit) = crate::l1::LimitScope::small_here() {
+            if let Some((unit, facts)) = skeleton_unit(&source, options, mode) {
+                recognize::kept::keep(&unit, facts);
+                return Ok((unit, true));
+            }
+        } else {
+            let text = source.into_owned();
+            let job = move || {
+                let _limit = crate::l1::LimitScope::small();
+                (skeleton_unit(&text, options, mode), text)
+            };
+            match crate::l1::run(stack, job) {
+                Ok((Some((unit, facts)), _)) => {
+                    recognize::kept::keep(&unit, facts);
+                    return Ok((unit, true));
+                }
+                Ok((None, text)) => source = Cow::Owned(text),
+                Err(spawn) => return Err(no_worker(spawn)),
+            }
+        }
+    }
     let estimate = crate::prescan::estimate(source.as_bytes(), false);
-    if estimate.depth > PRESCAN_CAP && !crate::depth::layer0_off() {
+    if estimate.depth > PRESCAN_CAP
+        && !crate::depth::layer0_off()
+        && (ctx.direct || !recognized(&source, stack))
+    {
         return Err(too_deep(DepthLayer::PreScan, &source, estimate.at));
     }
     let owned = source.into_owned();
     let allow = Allow::from_context(ctx);
-    let job = move || {
-        let unit = on_worker(&owned, &allow, &mut shim, |fe, analysis| {
-            bytecodegen::generate(fe, analysis, options)
-        })?;
-        shim.finish(unit)
+    let ran = match stack {
+        // A `Function()` text compiles inside a job (function_ctor.rs): never kept.
+        crate::l1::Stack::Worker(bytes) if lazy.is_some() && !crate::worker::on_worker() => {
+            let key = keep::Key::new(owned, ctx.clone(), options);
+            let job = kept_job(allow, options, lazy);
+            keep::run_lazy(bytes, key, job)
+        }
+        _ => crate::l1::run(stack, move || {
+            let lazy = lazy.map(|mode| Lazy { mode, eager: &[] });
+            let (unit, stubs) = on_worker(&owned, &allow, &mut shim, |parsed, analysis, _| {
+                bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, lazy)
+            })?;
+            Ok((shim.finish(unit)?, stubs))
+        }),
     };
-    match crate::l1::run(stack, job) {
+    match ran {
         Ok(result) => result,
-        Err(spawn) => Err(CompileError::Range(RangeError {
-            kind: RangeErrorKind::StackUnavailable,
-            message: spawn.message,
-            span: None,
-            position: None,
-        })
-        .into()),
+        Err(spawn) => Err(no_worker(spawn)),
     }
+}
+
+fn no_worker(spawn: crate::worker::SpawnError) -> CodegenError {
+    CodegenError::Compile(CompileError::Range(RangeError {
+        kind: RangeErrorKind::StackUnavailable,
+        message: spawn.message,
+        span: None,
+        position: None,
+    }))
+}
+
+/// Whether the recognizer takes the indirect eval text `text`, so that its nesting is far below
+/// the depth caps (`recognize`, R6). The caller asks it only when layer 0 finds the text too deep:
+/// layer 0 counts some statements that stand side by side as nested, for example 25,000 times
+/// `if (a) return` with a line break and no `;`. A skeleton unit has no such count for the bodies
+/// that it skips, so without this question the eval passes and each first call fails.
+#[cold]
+fn recognized(text: &str, stack: crate::l1::Stack) -> bool {
+    if !recognize::is_on() || crate::worker::on_worker() {
+        return false;
+    }
+    let text = text.to_owned();
+    let job = move || recognize::recognize(&text).is_ok();
+    crate::l1::run(stack, job).unwrap_or(false)
+}
+
+/// So many functions of one text compile alone, then `ep9_vm` compiles the whole text
+/// (`lazy_eval.rs`, `MAX_FUNCTIONS`).
+const MANY: usize = 256;
+
+/// The lazy unit of an indirect eval text from its skeleton (H04; `recognize`): the parser, the
+/// checks, the scope pass and function 0's codegen see the text with blank function bodies, and
+/// the scope pass gets what the bodies use. Function 0 is the eager unit's, byte for byte; the
+/// functions inside the blank bodies are in no table of the unit.
+///
+/// ```text
+/// text --recognize--> NotSure --------------------------------------+
+///            |                                                      v
+///            +--> skeleton --> parse, scope, codegen ---------> None: the full path
+///                                                 |               (nothing was reported)
+///                                                 +--> Some: the lazy unit
+/// ```
+///
+/// `None`: the text takes the full path, which gives the unit or the error. With a stack limit
+/// ([`crate::l1::LimitScope::small`]). The facts are those of the whole text, for the first calls
+/// of its functions (`recognize/kept.rs`).
+///
+/// In [`LazyMode::Auto`] a text of more than [`MANY`] functions must have at least half of its
+/// bytes in their bodies. The skeleton of a text of tiny functions costs nearly as much as the
+/// text. If they all run, the text then compiles almost twice; if none runs, little is saved.
+fn skeleton_unit(
+    text: &str,
+    options: CompileOptions,
+    mode: LazyMode,
+) -> Option<(VerifiedUnit, Arc<recognize::Facts>)> {
+    let facts = recognize::recognize(text).ok()?;
+    if facts.functions.is_empty() {
+        // The skeleton is the text.
+        return None;
+    }
+    if mode == LazyMode::Auto && facts.functions.len() > MANY {
+        let bodies = facts.functions.iter();
+        let blank: usize = bodies.map(|f| (f.body_close - f.keep_to) as usize).sum();
+        if blank < text.len() / 2 {
+            return None;
+        }
+    }
+    // R6: the recognizer bounds the real nesting, so no pre-scan. Layer 0 can count statements
+    // side by side as nested; for a text that the recognizer takes it does not decide
+    // (`recognized`).
+    let skeleton = recognize::skeleton::build(text, &facts);
+    let skipped = Skipped::new(text, &facts);
+    let made = on_skeleton(&skeleton, &skipped, |parsed, analysis| {
+        let lazy = Lazy {
+            // No H-CALL: a function that function 0 calls compiles alone, or with it (L7).
+            mode: LazyMode::Force,
+            eager: &facts.eager,
+        };
+        bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, Some(lazy))
+    });
+    // One function: that unit is of the skeleton, so it is no eager unit of the text.
+    let unit = made.ok().filter(|&(_, stubs)| stubs)?.0;
+    check_skeleton_unit(text, options, &facts, &unit);
+    Some((unit, facts.facts))
+}
+
+/// The check of [`skeleton_unit`] in test and debug builds: the full path accepts the text, gives
+/// the same facts, and its unit fits.
+fn check_skeleton_unit(
+    text: &str,
+    options: CompileOptions,
+    facts: &recognize::Recognized,
+    unit: &VerifiedUnit,
+) {
+    #[cfg(any(test, debug_assertions))]
+    {
+        let check = || {
+            analyzed(text, |parsed, analysis| {
+                recognize::oracle::check(text, facts, parsed.program, analysis)?;
+                match bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, None) {
+                    Ok((eager, _)) => bytecodegen::lazy_unit::lazy_unit_matches(unit, &eager),
+                    // The first call of a lazy function reports it (R2 of `compile_eval_lazy`).
+                    Err(CodegenError::Unsupported(_) | CodegenError::Limit(_)) => Ok(()),
+                    Err(e) => Err(format!("{e}")),
+                }
+            })
+        };
+        match on_big_stack(check) {
+            Ok(Ok(())) => {}
+            Ok(Err(difference)) => panic!("the skeleton unit is wrong: {difference}"),
+            Err(e) => panic!("the recognizer accepted a text with an error: {e}"),
+        }
+    }
+    #[cfg(not(any(test, debug_assertions)))]
+    let _ = (text, options, facts, unit);
+}
+
+/// Runs `check` on a new thread with the stack of a worker: this one has the limit of a small job.
+#[cfg(any(test, debug_assertions))]
+fn on_big_stack<R: Send>(check: impl FnOnce() -> R + Send) -> R {
+    let bytes = crate::stack::WORKER_STACK_BYTES;
+    std::thread::scope(|threads| {
+        let thread = std::thread::Builder::new().stack_size(bytes);
+        let job = || {
+            crate::l1::start_thread(bytes);
+            check()
+        };
+        let thread = thread.spawn_scoped(threads, job).expect("a thread");
+        thread
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// The job of a lazy eval text with no U+FDD0 (an empty shim), for [`keep::run_lazy`]: a unit with
+/// stubs goes out through the desk, and the frame parks with the parse state; on a request it
+/// makes the eager unit of the same state.
+fn kept_job(
+    allow: Allow,
+    options: CompileOptions,
+    lazy: Option<LazyMode>,
+) -> impl FnOnce(&keep::Desk<'_>) -> Result<Option<(VerifiedUnit, bool)>, CodegenError> + Send + 'static
+{
+    let generate = bytecodegen::lazy_unit::generate_lazy;
+    let lazy = lazy.map(|mode| Lazy { mode, eager: &[] });
+    move |desk| {
+        on_worker(
+            desk.text(),
+            &allow,
+            &mut Shim::default(),
+            |parsed, analysis, arena| {
+                let (unit, stubs) = generate(parsed, analysis, options, lazy)?;
+                if !stubs || !desk.keeps(arena.capacity()) {
+                    return Ok(Some((unit, stubs)));
+                }
+                if !desk.park(unit) {
+                    return Ok(None);
+                }
+                generate(parsed, analysis, options, None).map(Some)
+            },
+        )
+    }
+}
+
+/// A unit from a lazy entry ([`compile_eval_lazy`], [`crate::compile_function_ctor_lazy`]):
+/// `lazy` says whether it has stubs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LazyCompiled {
+    /// The unit: the lazy unit U when `lazy`, else the eager unit.
+    pub unit: VerifiedUnit,
+    /// The functions other than 0 are stubs (`ep9_bytecode::is_stub`, the exact meta), but for
+    /// those that run at once with the code around them.
+    pub lazy: bool,
+}
+
+/// [`compile_eval`] with the lazy unit of `mode`: function 0 as the eager unit has it, and so the
+/// functions that run at once with it; every other function a stub (`bytecodegen/lazy_unit.rs`, A1
+/// EVAL-LAZY; `ep9_bytecode::is_stub`). Every early error is reported here as in the eager entry.
+/// Eager (`lazy` false): one function, a text with U+FDD0, `embed_source` off, and in `Auto` a
+/// text under [`LazyEval::MIN_TEXT`], or one with a call in function 0 (H-CALL) that the
+/// recognizer does not take.
+///
+/// # Errors
+///
+/// As [`compile_eval`], but an [`CodegenError::Unsupported`], `Limit` or `Internal` error of a
+/// function other than 0 is not seen here: the VM gets it when it compiles the whole text
+/// eagerly, at the first call of any lazy function of the text, and keeps it for every later
+/// call of any of them (R2 of the note `a1-eval-lazy-note.md` in
+/// `docs/research/artifacts/roadmap-r37/`).
+pub fn compile_eval_lazy(
+    source: &str,
+    ctx: &EvalContext,
+    options: CompileOptions,
+    mode: LazyMode,
+) -> Result<LazyCompiled, CodegenError> {
+    compile_lazy_at(source, ctx, options, crate::l1::WORKER, Some(mode))
+        .map(|(unit, lazy)| LazyCompiled { unit, lazy })
 }
 
 /// What the caller permits (PerformEval steps 4-11), with the indirect-eval rule E4.
@@ -173,6 +446,11 @@ impl Allow {
         self.private_names.iter().any(|n| n == name)
     }
 
+    /// Whether [`Allowed::collect`] can find a node (W1).
+    fn permits_a_node(&self) -> bool {
+        self.new_target || self.super_property || self.super_call || !self.private_names.is_empty()
+    }
+
     /// The caller's private names for BytecodeGen (E9): `#x`, kind, static.
     fn caller_private(&self) -> Vec<(Box<str>, PrivateKind, bool)> {
         self.private_names
@@ -183,18 +461,116 @@ impl Allow {
     }
 }
 
+/// Why [`on_skeleton`] has no unit. None of them is an error of the text: it takes the full path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoUnit {
+    /// The thread has no room for the walks.
+    Room,
+    /// oxc found an error in the skeleton, or its stack check stopped the parse.
+    Parse,
+    /// The stack check of the completion rewrite.
+    Rewrite,
+    /// The scope pass found the skeleton too deep.
+    Scopes,
+    /// A skipped body has no function in the skeleton.
+    Bodies,
+    /// The generator has an error or a limit.
+    Code,
+}
+
+/// The most AST levels of a skeleton after [`rewrite_completion`]. The recognizer counts
+/// `STEP_HEIGHT` levels for the statement that an `if`, a loop or a `with` holds, so there is room
+/// for the block that the rewrite puts around it. The value of the last statement adds at most 4
+/// ([`rewritten_depth`]).
+const SKELETON_HEIGHT: u32 = recognize::MAX_HEIGHT + 4;
+
+/// [`on_worker`] for the skeleton `source` of a text that the recognizer took. The text has no
+/// error, so `oxc_semantic` has none to find: it does not run, and the walk of the scope pass gives
+/// the nodes their ids (as in `one.rs`, F6). Debug builds run it (`check_skip`).
+///
+/// It runs with a stack limit ([`crate::l1::LimitScope::small`]). What stops each walk there:
+///
+/// | Walk | Its stop |
+/// |---|---|
+/// | oxc_parser | the stack check of layer 1 at each recursion |
+/// | the regex parser | does not run: the recognizer has read the literals ([`Literals::Checked`]) |
+/// | [`rewrite_completion`], the scope pass, BytecodeGen | their own backstops (l1.rs) |
+/// | the walks of `check_skip` | none, so they start only with the room for [`SKELETON_HEIGHT`] levels |
+/// | the end of the AST | no walk: its nodes have no drop code |
+fn on_skeleton<R>(
+    source: &str,
+    skipped: &Skipped<'_>,
+    codegen: impl FnOnce(bytecodegen::Parsed<'_>, &scope::ScopeAnalysis) -> Result<R, CodegenError>,
+) -> Result<R, NoUnit> {
+    // The recognizer bounds the height of the AST (R6), far below the caps of the full path.
+    if !crate::l1::passes_fit(SKELETON_HEIGHT) {
+        return Err(NoUnit::Room);
+    }
+    const { assert!(!std::mem::needs_drop::<Program<'static>>()) };
+    buffers::with(source.len(), |allocator, kept| {
+        let script = SourceType::script();
+        let mut parsed = regex_check::parse_with(allocator, source, script, Literals::Checked)
+            .map_err(|_| NoUnit::Parse)?;
+        if parsed.fatal_error || parsed.diagnostics.has_errors() {
+            return Err(NoUnit::Parse);
+        }
+        #[cfg(test)]
+        let _limit = no_stack_at(NoUnit::Rewrite);
+        if !rewrite_completion(&AstBuilder::new(allocator), &mut parsed.program) {
+            return Err(NoUnit::Rewrite);
+        }
+        let program = &parsed.program;
+        check_skip(|| {
+            crate::semantic(source, program).is_ok()
+                && !PrivateNode::any(program)
+                && crate::check_depth_of(program, source).is_ok_and(|d| d <= SKELETON_HEIGHT)
+        });
+        #[cfg(test)]
+        let _limit = no_stack_at(NoUnit::Scopes);
+        let analysis = scope::analyze_skeleton(program, source, skipped, std::mem::take(kept))
+            .map_err(|_| NoUnit::Scopes)?;
+        if !skipped.all_taken() {
+            return Err(NoUnit::Bodies);
+        }
+        let parsed = bytecodegen::Parsed {
+            source: skipped.text,
+            opts: SourceOpts::script(Strictness::Sloppy),
+            program,
+        };
+        let made = codegen(parsed, &analysis).map_err(|_| NoUnit::Code);
+        *kept = analysis;
+        made
+    })
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The step of [`on_skeleton`] that has no stack. A text that the recognizer takes stops at none
+    /// of these checks.
+    static NO_STACK_AT: std::cell::Cell<Option<NoUnit>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn no_stack_at(step: NoUnit) -> Option<crate::l1::LimitScope> {
+    (NO_STACK_AT.get() == Some(step)).then(|| crate::l1::LimitScope::room(0))
+}
+
 /// Everything after the pre-scan, on the front-end worker: the checks and the scope pass,
-/// then `codegen`.
+/// then `codegen`, which also gets the arena of the AST.
 fn on_worker<R>(
     source: &str,
     allow: &Allow,
     shim: &mut Shim,
-    codegen: impl FnOnce(&FrontEnd<'_>, &scope::ScopeAnalysis) -> Result<R, CodegenError>,
+    codegen: impl FnOnce(
+        bytecodegen::Parsed<'_>,
+        &scope::ScopeAnalysis,
+        &Allocator,
+    ) -> Result<R, CodegenError>,
 ) -> Result<R, CodegenError> {
     let allocator = Allocator::default();
     // As crate::parse: oxc_parser, then the regex literal check (regex_check::parse). A
     // layer-1 stop is read before the diagnostics.
-    let mut parsed = match crate::regex_check::parse(&allocator, source, SourceType::script()) {
+    let mut parsed = match regex_check::parse(&allocator, source, SourceType::script()) {
         Ok(parsed) => parsed,
         Err(stopped) => return Err(stopped.into_error(source).into()),
     };
@@ -206,13 +582,18 @@ fn on_worker<R>(
     }
     // Layer 2 before any walk of the AST (the walks below recurse), and the run-time budget
     // check of layer 1 (the oxc walks below have no backstop).
-    if let Err(range) = crate::check_depth(&parsed.program, source) {
-        if has_parse_errors {
-            return Err(syntax(source, parsed.diagnostics.errors()));
-        }
-        return Err(CompileError::Range(range).into());
-    }
-    let allowed = Allowed::collect(&parsed.program, allow);
+    let depth = match crate::check_depth_of(&parsed.program, source) {
+        Ok(depth) => depth,
+        Err(_) if has_parse_errors => return Err(syntax(source, parsed.diagnostics.errors())),
+        Err(range) => return Err(CompileError::Range(range).into()),
+    };
+    // W1: no walk when the caller permits nothing (each `add` of the walk needs a permit).
+    let allowed = if allow.permits_a_node() {
+        Allowed::collect(&parsed.program, allow)
+    } else {
+        check_skip(|| Allowed::collect(&parsed.program, allow).spans.is_empty());
+        Allowed::default()
+    };
     if has_parse_errors {
         let kept: Vec<&OxcDiagnostic> = parsed
             .diagnostics
@@ -233,45 +614,66 @@ fn on_worker<R>(
     if allow.strict {
         crate::force_strict(&allocator, &mut parsed.program);
     }
-    // The rewrite adds at most 2 levels (an assignment and a sequence) around a statement's
-    // expression: check again, so the worker stack stays within its budget.
-    crate::check_depth(&parsed.program, source).map_err(CompileError::Range)?;
-
-    let program = &parsed.program;
-    let built = SemanticBuilder::new_compiler().build(program);
-    if built.diagnostics.has_errors() {
-        // The allowed set (E1-E3).
-        let kept: Vec<&OxcDiagnostic> = built
-            .diagnostics
-            .errors()
-            .filter(|d| !allowed.drops(d))
-            .collect();
-        if !kept.is_empty() {
-            return Err(syntax(source, kept.into_iter()));
-        }
+    // The rewrite adds levels: check again, so the worker stack stays within its budget. W2: not
+    // when the bound of the new depth passes both checks.
+    if shim.is_empty() && rewritten_depth_fits(depth) {
+        check_skip(|| {
+            crate::check_depth_of(&parsed.program, source)
+                .is_ok_and(|after| after <= rewritten_depth(depth))
+        });
+    } else {
+        crate::check_depth(&parsed.program, source).map_err(CompileError::Range)?;
     }
-    post_checks(source, program, allow)?;
+
+    let oxc_parser::ParserReturn {
+        program, tokens, ..
+    } = parsed;
+    let built = SemanticBuilder::new_compiler().build(&program);
+    if built.diagnostics.has_errors() {
+        // The allowed set (E1-E3), and the redeclarations that are none.
+        let kept = built.diagnostics.errors().filter(|d| !allowed.drops(d));
+        let ids = built.semantic.scoping();
+        scope::redeclare::declaration_errors(source, &program, ids, kept)?;
+    }
+    drop(allowed);
+    // W3: the walk can only fail at `arguments` with that flag and at a private name.
+    if allow.in_class_field_init || has_private_name(&tokens) {
+        post_checks(source, &program, allow)?;
+    } else {
+        check_skip(|| !PrivateNode::any(&program) && post_checks(source, &program, allow).is_ok());
+    }
 
     let strictness = if allow.strict {
         Strictness::Strict
     } else {
         Strictness::Sloppy
     };
-    let fe = FrontEnd {
-        source,
-        opts: SourceOpts::script(strictness),
-        program,
-        semantic: &built.semantic,
-    };
-    debug_assert_eq!(fe.opts.goal(), Goal::Script);
+    let opts = SourceOpts::script(strictness);
     let kind = if allow.direct {
         EvalKind::Direct
     } else {
         EvalKind::Indirect
     };
-    let mut analysis = scope::analyze_eval(&fe, kind)?;
+    let mut analysis = {
+        let fe = FrontEnd {
+            source,
+            opts,
+            program: &program,
+            semantic: &built.semantic,
+        };
+        debug_assert_eq!(fe.opts.goal(), Goal::Script);
+        scope::analyze_eval(&fe, kind)?
+    };
+    // `oxc_semantic` (~10-15 MiB on a 1 MB bundle) is read only by the scope pass.
+    // Drop it before codegen and before `desk.park` to cut peak RSS and kept memory.
+    drop(built);
     analysis.set_caller_private(allow.caller_private());
-    codegen(&fe, &analysis)
+    let parsed = bytecodegen::Parsed {
+        source,
+        opts,
+        program: &program,
+    };
+    codegen(parsed, &analysis, &allocator)
 }
 
 /// Layer 1: the backstop of `rewrite_completion` stopped the walk.
@@ -503,6 +905,12 @@ fn post_checks(source: &str, program: &Program<'_>, allow: &Allow) -> Result<(),
         None => Ok(()),
         Some((message, span)) => Err(syntax_at(source, message, span)),
     }
+}
+
+/// W3: a text of these tokens holds a private name. The parser makes each private name node from
+/// a token of this kind, and the list holds every token of the final AST (`regex_check.rs`).
+fn has_private_name(tokens: &[Token]) -> bool {
+    tokens.iter().any(|t| t.kind() == Kind::PrivateIdentifier)
 }
 
 struct PostWalk<'s> {
@@ -764,6 +1172,58 @@ where
     }
 }
 
+/// The bound of the AST depth (`depth.rs`) after [`rewrite_completion`] and `crate::force_strict`
+/// of a program of depth `depth`: `2 * depth + 4`.
+///
+/// A path of the new AST is a path of the old one (at most `depth` nodes) with these additions:
+///
+/// | Addition | Levels |
+/// |---|---|
+/// | `wrap_undefined_before`: a block around the one statement that an `if`, a loop or a `with` holds. Each of these parents is a node of the old path, and `Program` is not one | at most `depth - 1` |
+/// | `store`: the assignment, and the sequence of a function or class value, around the expression of a statement. The rewrite does not go into an expression, so once on a path | at most 2 |
+/// | or the path ends in a statement that the rewrite made: statement, assignment, `void`, `0`. Its parent is an old node or a block counted above | 4 |
+///
+/// So at most `depth + (depth - 1) + 4`. The directive of `force_strict` is at depth 3.
+const fn rewritten_depth(depth: u32) -> u32 {
+    2 * depth + 4
+}
+
+/// W2: a program of AST depth `depth` (at most `AST_CAP`) passes `crate::check_depth` after the
+/// rewrite. One level more than the bound, as `depth::check_ast_depth` asks of its backstop.
+fn rewritten_depth_fits(depth: u32) -> bool {
+    let bound = rewritten_depth(depth);
+    bound <= AST_CAP && crate::l1::passes_fit(bound + 1)
+}
+
+/// W1 to W3: a build with debug assertions, and each test build of this crate, runs the skipped
+/// walk `known` and asserts that its result is the known one. The release corpus run of CI
+/// (`bytecodegen/corpus.rs`) is a test build and compiles every corpus file as eval code.
+#[track_caller]
+fn check_skip(known: impl FnOnce() -> bool) {
+    if cfg!(any(test, debug_assertions)) {
+        assert!(known(), "a skipped walk has another result (W1 to W3)");
+    }
+}
+
+/// The check of W3's rule: no private name token means no private name node. The post-checks alone
+/// do not show a wrong answer of [`has_private_name`]: for an indirect eval (all corpus files)
+/// oxc_semantic reports an undeclared name before them.
+struct PrivateNode(bool);
+
+impl PrivateNode {
+    fn any(program: &Program<'_>) -> bool {
+        let mut walk = Self(false);
+        walk.visit_program(program);
+        walk.0
+    }
+}
+
+impl<'a> Visit<'a> for PrivateNode {
+    fn visit_private_identifier(&mut self, _: &PrivateIdentifier<'a>) {
+        self.0 = true;
+    }
+}
+
 struct Rewriter<'r, 'a> {
     ast: &'r AstBuilder<'a>,
     is_set: bool,
@@ -1010,6 +1470,25 @@ fn is_function_like(e: &Expression<'_>) -> bool {
     }
 }
 
+/// The full path of the plain indirect eval text `source` up to codegen, for the check of the
+/// recognizer (`recognize/oracle.rs`): `f` gets the AST and the scope analysis. On a front-end
+/// worker. As in [`compile_lazy_at`], layer 0 does not stop a text that the recognizer takes.
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn analyzed<R>(
+    source: &str,
+    f: impl FnOnce(bytecodegen::Parsed<'_>, &scope::ScopeAnalysis) -> R,
+) -> Result<R, CodegenError> {
+    let estimate = crate::prescan::estimate(source.as_bytes(), false);
+    let takes = || recognize::recognize(source).is_ok();
+    if estimate.depth > PRESCAN_CAP && !takes() {
+        return Err(too_deep(DepthLayer::PreScan, source, estimate.at));
+    }
+    let allow = Allow::from_context(&EvalContext::default());
+    on_worker(source, &allow, &mut Shim::default(), |parsed, sa, _| {
+        Ok(f(parsed, sa))
+    })
+}
+
 /// Test only, the T-PASS columns of `probe::measure_forms`: the 4 walks of the eval path after
 /// layer 2 on the shim text `source`, in the order of `on_worker` (`Allowed::collect`,
 /// `Shim::patch`, `rewrite_completion`, `post_checks`), each one run by `measure`, which gives
@@ -1084,7 +1563,7 @@ mod tests {
         let allow = Allow::from_context(ctx);
         let owned = src.to_owned();
         let r = crate::worker::run(crate::stack::WORKER_STACK_BYTES, move || {
-            on_worker(&owned, &allow, &mut Shim::default(), |_, _| Ok(()))
+            on_worker(&owned, &allow, &mut Shim::default(), |_, _, _| Ok(()))
         })
         .expect("a worker");
         match r {
@@ -1138,27 +1617,25 @@ mod tests {
             (
                 "new.target",
                 &none,
-                "syntax: Unexpected new.target expression",
+                "syntax: new.target expression is not allowed here",
             ),
             ("super.x", &method, "ok"),
             (
                 "super.x",
                 &direct(),
-                "syntax: 'super' can only be referenced in members of derived classes or object \
-                 literal expressions.",
+                "syntax: 'super' keyword unexpected here",
             ),
             ("super()", &derived, "ok"),
             (
                 "super()",
                 &method,
-                "syntax: Super calls are not permitted outside constructors or in nested \
-                 functions inside constructors.",
+                "syntax: 'super' keyword unexpected here",
             ),
             ("this.#x", &private, "ok"),
             (
                 "this.#x",
                 &direct(),
-                "syntax: Private identifier '#x' is not allowed outside class bodies",
+                "syntax: Private field '#x' must be declared in an enclosing class",
             ),
             (
                 "arguments",
@@ -1170,7 +1647,7 @@ mod tests {
             (
                 "with (o) {}",
                 &strict,
-                "syntax: 'with' statements are not allowed",
+                "syntax: Strict mode code may not include a with statement",
             ),
             ("with (o) {}", &direct(), "ok"),
         ];
@@ -1184,11 +1661,11 @@ mod tests {
         let indirect = EvalContext::default();
         assert_eq!(
             outcome("return 1", &direct()),
-            "syntax: A 'return' statement can only be used within a function body."
+            "syntax: Illegal return statement"
         );
         assert_eq!(
             outcome("new.target", &indirect),
-            "syntax: Unexpected new.target expression"
+            "syntax: new.target expression is not allowed here"
         );
         // Indirect eval ignores the caller flags (E4).
         let flags = EvalContext {
@@ -1204,7 +1681,7 @@ mod tests {
         // An allowed node does not hide another error.
         assert_eq!(
             outcome("new.target; return", &direct()),
-            "syntax: A 'return' statement can only be used within a function body."
+            "syntax: Illegal return statement"
         );
         // `yield` and `await` are identifiers in a sloppy Script.
         assert_eq!(
@@ -1296,6 +1773,179 @@ mod tests {
         // The right message at another node's span stays too.
         let d = OxcDiagnostic::error(rows[0].1).with_label(rows[1].0);
         assert!(!allowed.drops(&d));
+    }
+
+    /// W1: the walk finds a node only if the caller permits something. Each permit alone lets it
+    /// find its node; with none it finds nothing in the same text.
+    #[test]
+    fn without_a_permit_the_allow_walk_finds_nothing() {
+        let allocator = Allocator::default();
+        let src = "new.target; super.x; super[0]; this.#x; #x in this; super(); () => new.target";
+        let parsed = Parser::new(&allocator, src, SourceType::script()).parse();
+        let none = EvalContext {
+            direct: true,
+            in_class_field_init: true,
+            ..EvalContext::default()
+        };
+        let every = EvalContext {
+            new_target_ok: true,
+            super_property_ok: true,
+            super_call_ok: true,
+            private_names: vec!["x".to_owned()],
+            ..none.clone()
+        };
+        let rows = [
+            (none.clone(), 0),
+            (
+                EvalContext {
+                    direct: false,
+                    ..every.clone()
+                },
+                0,
+            ),
+            (
+                EvalContext {
+                    private_names: vec![".brand".to_owned()],
+                    ..none.clone()
+                },
+                0,
+            ),
+            (
+                EvalContext {
+                    new_target_ok: true,
+                    ..none.clone()
+                },
+                2,
+            ),
+            (
+                EvalContext {
+                    super_property_ok: true,
+                    ..none.clone()
+                },
+                2,
+            ),
+            (
+                EvalContext {
+                    super_call_ok: true,
+                    ..none.clone()
+                },
+                1,
+            ),
+            (
+                EvalContext {
+                    private_names: vec!["x".to_owned()],
+                    ..none.clone()
+                },
+                2,
+            ),
+            (every, 7),
+        ];
+        for (ctx, nodes) in rows {
+            let allow = Allow::from_context(&ctx);
+            let found = Allowed::collect(&parsed.program, &allow).spans.len();
+            assert_eq!(found, nodes, "{ctx:?}");
+            assert_eq!(allow.permits_a_node(), nodes > 0, "{ctx:?}");
+        }
+    }
+
+    /// W3: a private name in any place is a token of its kind; a `#` of another kind is not.
+    #[test]
+    fn a_private_name_is_always_in_the_token_list() {
+        for (src, private) in [
+            ("this.#x", true),
+            ("#x in this", true),
+            ("a?.b.#x", true),
+            ("class C { #x }", true),
+            ("class C { static async *#x() {} }", true),
+            ("class C { get #x() { return 1 } }", true),
+            ("(a = b.#x) => a", true),
+            ("`${`${a.#x}`}`", true),
+            ("this.#\\u0078", true),
+            ("this.#x\\u0078", true),
+            ("'#x' + \"#y\" + `#z${1}#w`; // #c", false),
+            ("/#x/.test('a'); /* this.#x */ ({ '#k': 1 })['#k']", false),
+            ("#!/usr/bin/env node\nclass C { x = 1 }", false),
+        ] {
+            let allocator = Allocator::default();
+            let _scope = crate::l1::LimitScope::room(1 << 20);
+            let parsed = crate::regex_check::parse(&allocator, src, SourceType::script());
+            let parsed = parsed.expect(src);
+            assert!(!parsed.fatal_error, "{src}");
+            assert_eq!(has_private_name(&parsed.tokens), private, "{src}");
+        }
+    }
+
+    /// W2: the AST depth after the rewrite and `force_strict` is within the bound, for the
+    /// shapes that add levels on every node of a path.
+    #[test]
+    fn the_rewrite_stays_within_its_depth_bound() {
+        let nest = |open: &str, middle: &str, close: &str, n: usize| {
+            format!("{}{middle}{}", open.repeat(n), close.repeat(n))
+        };
+        let mut texts: Vec<String> = [
+            "",
+            ";",
+            "1",
+            "'use strict'",
+            "'a'",
+            "(function () {})",
+            "(class {})",
+            "((() => 1))",
+            "if (a);",
+            "for (;;) break;",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        for n in [1, 2, 7, 40] {
+            for (open, middle, close) in [
+                ("if (a) ", "b", ""),
+                ("if (a) ", ";", ""),
+                ("if (a) ", "(() => 1)", ""),
+                ("if (a); else ", ";", ""),
+                ("while (a) ", ";", ""),
+                ("for (;;) ", "break;", ""),
+                ("for (var k in o) ", "var v;", ""),
+                ("do ", ";", " while (a);"),
+                ("with (o) ", ";", ""),
+                ("l: while (a) ", "{}", ""),
+                ("if (a) while (b) with (c) ", "{}", ""),
+                ("{ ", "1", " }"),
+                ("while (a) { ", "1;", " break; }"),
+                ("try { ", "1", " } finally { 2 }"),
+                ("while (a) try { ", "", " } finally { break }"),
+                ("while (a) try { b } finally { ", "", " }"),
+                ("try { } catch { ", "", " }"),
+                ("while (a) try { b } catch { ", "", " } finally { }"),
+                ("switch (a) { case 1: ", "", " }"),
+                ("while (a) switch (b) { default: if (c) ", ";", " }"),
+            ] {
+                // A label may not hold itself: one name per level.
+                let mut text = nest(open, middle, close, n);
+                for i in 0..n {
+                    text = text.replacen("l: ", &format!("l{i}: "), 1);
+                }
+                texts.push(text);
+            }
+        }
+        let mut closest = u32::MAX;
+        for src in &texts {
+            let allocator = Allocator::default();
+            let mut parsed = Parser::new(&allocator, src, SourceType::script()).parse();
+            assert!(!parsed.diagnostics.has_errors(), "{src}");
+            let before = crate::depth::check_ast_depth(&parsed.program, AST_CAP).expect(src);
+            let ast = AstBuilder::new(&allocator);
+            assert!(rewrite_completion(&ast, &mut parsed.program), "{src}");
+            crate::force_strict(&allocator, &mut parsed.program);
+            let after = crate::depth::check_ast_depth(&parsed.program, AST_CAP).expect(src);
+            let bound = rewritten_depth(before);
+            assert!(after <= bound, "{src}: {before} -> {after}, bound {bound}");
+            closest = closest.min(bound - after);
+        }
+        // The bound is tight: an empty program gets the directive of `force_strict`.
+        assert!(closest <= 3, "{closest}");
+        // The skip needs room under the cap.
+        assert!(rewritten_depth_fits(AST_CAP / 2 - 2));
+        assert!(!rewritten_depth_fits(AST_CAP / 2 - 1));
     }
 
     /// E3: only the eval code's own function level (and arrows in it) sees the caller's
@@ -1746,5 +2396,225 @@ mod tests {
         for (src, want) in cases {
             assert_eq!(rewritten(src), want, "{src}");
         }
+    }
+
+    /// The second depth check (W2): the rewrite puts a block around the body of each `if`, so a
+    /// text under the cap can come out of it over the cap. This check is then the only guard of
+    /// the walks after it (oxc_semantic has no backstop).
+    #[test]
+    fn the_depth_check_after_the_rewrite_runs_when_the_bound_is_over_the_cap() {
+        let ifs = |n: usize| format!("{};", "if(a)".repeat(n));
+        // The AST depth before and after the rewrite.
+        let depths = |src: String| {
+            let job = move || {
+                let allocator = Allocator::default();
+                let mut parsed = Parser::new(&allocator, &src, SourceType::script()).parse();
+                let depth = |p: &Program<'_>| crate::depth::check_ast_depth(p, u32::MAX).unwrap();
+                let before = depth(&parsed.program);
+                let ast = AstBuilder::new(&allocator);
+                assert!(rewrite_completion(&ast, &mut parsed.program));
+                (before, depth(&parsed.program))
+            };
+            crate::worker::run(crate::stack::WORKER_STACK_BYTES, job).expect("a worker")
+        };
+        let cases = [
+            // The bound is under the cap: no second check.
+            (9_000, "ok"),
+            // The bound is over the cap and the depth is under it: the check runs and passes.
+            (9_997, "ok"),
+            // The depth is over the cap, only after the rewrite.
+            (10_100, "too deep"),
+            (12_000, "too deep"),
+        ];
+        for (n, want) in cases {
+            let (before, after) = depths(ifs(n));
+            assert!(before <= AST_CAP, "{n}: {before}");
+            assert_eq!(after <= AST_CAP, want == "ok", "{n}: {before} -> {after}");
+            assert_eq!(rewritten_depth_fits(before), n == 9_000, "{n}: {before}");
+            for lazy in [None, Some(LazyMode::Force)] {
+                let (ctx, o) = (EvalContext::default(), CompileOptions::default());
+                let got = compile_lazy_at(&ifs(n), &ctx, o, crate::l1::WORKER, lazy);
+                let word = match got {
+                    Ok(_) => "ok",
+                    Err(CodegenError::Compile(CompileError::Range(RangeError {
+                        kind: RangeErrorKind::TooDeep(DepthLayer::Ast),
+                        ..
+                    }))) => "too deep",
+                    Err(e) => panic!("{n} {lazy:?}: {e}"),
+                };
+                assert_eq!(word, want, "{n} {lazy:?}: {before} -> {after}");
+            }
+        }
+    }
+
+    /// The lazy unit of `text` from its skeleton, on this thread. `None`: the full path.
+    fn from_skeleton(text: &str) -> Option<VerifiedUnit> {
+        let made = skeleton_unit(text, CompileOptions::default(), LazyMode::Force);
+        made.map(|(unit, _)| unit)
+    }
+
+    /// Texts whose skeletons use each buffer of the scope pass.
+    fn skeleton_texts() -> Vec<String> {
+        let many = |n: usize| {
+            let part = |i| format!("var v{i} = w{i}; function f{i}(a) {{ return a + v{i}; }}\n");
+            (0..n).map(part).collect::<String>()
+        };
+        let mut texts: Vec<String> = [
+            "function f() { return 1; }",
+            "'use strict'; let a = 1; function f() { return a; } f",
+            "var o = { m() { return super.x; }, get g() { return this; } }; o",
+            "class C { constructor() { this.a = 1; } m() { return C; } } class D extends C {}",
+            "for (let i = 0; i < 3; i++) { fs.push(function () { return i; }); }",
+            "try { a; } catch ({ b }) { c = function () { return b; }; } finally { d }",
+            "if (a) 1; else (() => { function g() { return this; } return g; })()",
+            "l: while (a) { switch (b) { case 1: let c = () => function () { return c; }; } }",
+        ]
+        .map(String::from)
+        .into();
+        texts.extend([many(3), many(300), many(3)]);
+        texts
+    }
+
+    /// The buffers that a thread keeps do not change a unit: each text gives the unit that it has on
+    /// a new thread, in each order, and after each kind of job that stops.
+    #[test]
+    fn a_thread_that_keeps_buffers_makes_the_units_of_a_new_thread() {
+        let texts = skeleton_texts();
+        let new = |text: &String| on_big_stack(|| from_skeleton(text));
+        let want: Vec<_> = texts.iter().map(new).collect();
+        for (text, want) in texts.iter().zip(&want) {
+            assert!(want.is_some(), "the recognizer does not take {text}");
+        }
+        on_big_stack(|| {
+            let facts = recognize::recognize("1").expect("valid");
+            let skipped = || Skipped::new("1", &facts);
+            let between: [&dyn Fn(); 4] = [
+                &|| (),
+                &|| assert!(from_skeleton("function f() { return }}").is_none()),
+                &|| {
+                    let made = on_skeleton("(", &skipped(), |_, _| Ok(()));
+                    assert_eq!(made, Err(NoUnit::Parse));
+                },
+                &|| {
+                    let stop = |_: bytecodegen::Parsed<'_>, _: &scope::ScopeAnalysis| {
+                        std::panic::resume_unwind(Box::new("a test"))
+                    };
+                    let job = || on_skeleton::<()>("a; b; c", &skipped(), stop);
+                    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                    assert!(made.is_err());
+                    assert_eq!(buffers::kept_bytes(), None);
+                },
+            ];
+            for before in between {
+                for (text, want) in texts.iter().zip(&want) {
+                    before();
+                    assert!(from_skeleton(text) == *want, "{text}");
+                }
+                for (text, want) in texts.iter().zip(&want).rev() {
+                    before();
+                    assert!(from_skeleton(text) == *want, "{text}");
+                }
+            }
+            // A compile inside the codegen of another text.
+            let mut inside = None;
+            let made = on_skeleton("a; b", &skipped(), |parsed, analysis| {
+                inside = from_skeleton(&texts[9]);
+                let names = analysis.references().iter().map(|r| analysis.name(r.name));
+                assert!(names.eq(["a", EVAL_RESULT, "b"]));
+                Ok(parsed.program.body.len())
+            });
+            assert_eq!(made, Ok(2));
+            assert!(inside == want[9]);
+        });
+    }
+
+    /// A thread keeps the buffers of small texts, and never more than the limits.
+    #[test]
+    fn a_thread_keeps_buffers_up_to_the_limits() {
+        let limit = 1 << 20;
+        on_big_stack(|| {
+            let after = |text: &str| {
+                assert!(from_skeleton(text).is_some());
+                buffers::kept_bytes().expect("buffers")
+            };
+            let small = "var a = b; function f() { return a; }";
+            let (arena, analysis) = after(small);
+            assert!(arena > 0 && analysis > 0);
+            for _ in 0..50 {
+                assert_eq!(after(small), (arena, analysis));
+            }
+            // 60 KB: a larger arena than a thread keeps, and too many references. 80 KB and more:
+            // the arena is of that job only.
+            let many = |n: usize| format!("{} function f() {{}}", "a;".repeat(n));
+            let long_name = format!("{} = 1; function f() {{}}", "a".repeat(limit + 1));
+            for (text, kept) in [(many(30_000), 0), (many(40_000), arena), (long_name, arena)] {
+                assert_eq!(after(&text), (kept, 0));
+                assert_eq!(after(small).0, arena);
+            }
+        });
+    }
+
+    /// Each way out of [`on_skeleton`].
+    #[test]
+    fn a_skeleton_with_no_unit_says_why() {
+        let blocks = format!("{}0{}", "{".repeat(150), "}".repeat(150));
+        let function = "function f() {}";
+        let run = |text: &str, skeleton: &str| {
+            let facts = recognize::recognize(text).expect("valid");
+            on_skeleton(skeleton, &Skipped::new(text, &facts), |_, _| Ok(()))
+        };
+        on_big_stack(|| {
+            let _limit = crate::l1::LimitScope::small();
+            assert_eq!(run(&blocks, &blocks), Ok(()));
+            assert_eq!(run(function, function), Ok(()));
+            {
+                let _limit = crate::l1::LimitScope::room(256 << 10);
+                assert_eq!(run("1", "1"), Err(NoUnit::Room));
+            }
+            // A fatal error, one that the parser recovers from, and the stack check of the parser.
+            let deep = format!("{}0{}", "(".repeat(200_000), ")".repeat(200_000));
+            for skeleton in ["(", "new.target", &deep] {
+                assert_eq!(run("1", skeleton), Err(NoUnit::Parse));
+            }
+            for step in [NoUnit::Rewrite, NoUnit::Scopes] {
+                NO_STACK_AT.set(Some(step));
+                assert_eq!(run(&blocks, &blocks), Err(step));
+                NO_STACK_AT.set(None);
+            }
+            assert_eq!(run(function, "1"), Err(NoUnit::Bodies));
+            let facts = recognize::recognize("1").expect("valid");
+            let made = on_skeleton("1", &Skipped::new("1", &facts), |_, _| {
+                Err::<(), _>(CodegenError::Internal("a test".into()))
+            });
+            assert_eq!(made, Err(NoUnit::Code));
+        });
+    }
+
+    /// The check of the test builds that `oxc_semantic` finds nothing.
+    #[test]
+    #[should_panic(expected = "a skipped walk has another result")]
+    fn a_skeleton_with_an_early_error_is_found() {
+        on_big_stack(|| {
+            let facts = recognize::recognize("1").expect("valid");
+            let _ = on_skeleton("let a; let a", &Skipped::new("1", &facts), |_, _| Ok(()));
+        });
+    }
+
+    /// [`SKELETON_HEIGHT`]: the rewrite of the deepest texts that the recognizer takes, with a block
+    /// around each statement of the nest.
+    #[test]
+    fn a_rewritten_skeleton_stays_within_its_height() {
+        on_big_stack(|| {
+            for open in ["if (a) ", "while (a) ", "for (;;) ", "if (a) ; else "] {
+                let mut most = 0;
+                for n in 150..=200 {
+                    let text = format!("{}1; function f() {{}}", open.repeat(n));
+                    if from_skeleton(&text).is_some() {
+                        most = n;
+                    }
+                }
+                assert!((150..200).contains(&most), "{open}: {most}");
+            }
+        });
     }
 }

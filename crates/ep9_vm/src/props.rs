@@ -92,6 +92,7 @@ fn entry(i: usize) -> usize {
 /// Byte offset of entry `i` of the table `p` (PROPS or PROPS_INDEXED).
 #[inline]
 fn entry_in(p: CellPtr, i: usize) -> usize {
+    debug_assert!(i == 0 || i < props_capacity(p), "an entry of the table");
     if props_index::is_indexed(p) {
         props_index::entry(i)
     } else {
@@ -106,20 +107,123 @@ pub(crate) fn new_props(rt: &Runtime, cap: usize) -> CellPtr {
     c
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: how many times [`dict_find`] searched a table on this thread.
+    pub(crate) static DICT_FINDS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
 /// Where `key` is in the table of `o` (dictionary mode): the table and the byte offset of the
 /// entry. A PROPS_INDEXED table answers from its index (`props_index::find`); a PROPS table
 /// is scanned. Not a GC point.
 fn dict_find(o: u64, key: u64, how: Probe) -> Option<(CellPtr, usize)> {
+    #[cfg(test)]
+    DICT_FINDS.with(|c| c.set(c.get() + 1));
     let p = table_of(o)?;
     if let Some(hit) = props_index::find(p, key, how) {
         return hit.map(|i| (p, props_index::entry(i)));
     }
-    let n = props_count(p);
-    let i = match how {
-        Probe::Bits => (0..n).find(|&i| rd(p, entry(i)) == key),
-        Probe::Content => (0..n).find(|&i| key::key_eq(rd(p, entry(i)), key)),
-    }?;
-    Some((p, entry(i)))
+    let (mut e, end) = (entry(0), entry(props_count(p)));
+    while e < end {
+        let k = rd(p, e);
+        let same = match how {
+            Probe::Bits => k == key,
+            Probe::Content => key::key_eq(k, key),
+        };
+        if same {
+            return Some((p, e));
+        }
+        e += propf::ENTRY;
+    }
+    None
+}
+
+/// The entry of `key` in the table of `o` (dictionary mode) if it is the entry number `i`, else
+/// `None`: the caller searches ([`dict_find`]). `i` is a guess and can be any number. An entry past
+/// the last one of a table, and a hole of a PROPS_INDEXED table, has the key undefined, which is no
+/// property key; so the capacity is the only bound that is needed. `key` is an atom or a symbol. Not
+/// a GC point.
+#[inline(always)]
+fn dict_guess(o: u64, key: u64, i: usize) -> Option<(CellPtr, usize)> {
+    debug_assert!(key != UNDEFINED && key::probe(key) == Probe::Bits);
+    let p = table_of(o)?;
+    if i >= props_capacity(p) {
+        return None;
+    }
+    let e = entry_in(p, i);
+    (rd(p, e) == key).then_some((p, e))
+}
+
+/// [`dict_find`] of an atom or a symbol for the named load or store at `pc`, whose guess was wrong:
+/// the search, and its answer is the next guess (DICT-GUESS, `shape_cache/guess.rs`). Not a GC point.
+#[inline(always)]
+fn dict_find_at(rt: &Runtime, o: u64, key: u64, pc: *const u8) -> Option<(CellPtr, usize)> {
+    let (p, e) = dict_find(o, key, Probe::Bits)?;
+    let i = (e - entry_in(p, 0)) / propf::ENTRY;
+    rt.shape_cache.guesses().note(pc, i);
+    Some((p, e))
+}
+
+/// The own property `key` of `o` (dictionary mode) where the named load at `pc` found it last time:
+/// (value or ACCESSOR_PAIR, attributes). `None`: the guess is wrong, and the caller searches
+/// ([`dict_get_at`]). No call and no store: not a GC point.
+#[inline(always)]
+pub(crate) fn dict_guess_get(rt: &Runtime, o: u64, key: u64, pc: *const u8) -> Option<(u64, i32)> {
+    let (p, e) = dict_guess(o, key, rt.shape_cache.guesses().guess(pc))?;
+    Some((rd(p, e + 8), rd_i32(p, e + 16)))
+}
+
+/// `o.key = v` on the own data property `key` of `o` (dictionary mode) if the guess of the named store
+/// at `pc` is right and the property is writable. False for anything else, with nothing stored: the
+/// caller takes [`dictionary_store`]. Not a GC point.
+#[inline(always)]
+pub(crate) fn dict_guess_store(rt: &Runtime, o: u64, key: u64, v: u64, pc: *const u8) -> bool {
+    use object::attr::{ACCESSOR, WRITABLE};
+    let Some((p, e)) = dict_guess(o, key, rt.shape_cache.guesses().guess(pc)) else {
+        return false;
+    };
+    if rd_i32(p, e + 16) & (ACCESSOR | WRITABLE) != WRITABLE {
+        return false;
+    }
+    wr(&rt.heap, p, e + 8, v);
+    true
+}
+
+/// True if the named load at `pc` did not find its name in the table last time. Only a hint for which
+/// way to take: the caller searches the table in any case.
+#[inline(always)]
+pub(crate) fn dict_guess_absent(rt: &Runtime, pc: *const u8) -> bool {
+    rt.shape_cache.guesses().guess(pc) == crate::shape_cache::guess::ABSENT
+}
+
+/// The own property `key` of `o` (dictionary mode) for the named load at `pc`, whose guess was wrong:
+/// (value or ACCESSOR_PAIR, attributes). `None`, which is also noted: the table does not have it.
+/// `key` is an atom or a symbol. Not a GC point.
+#[inline(always)]
+pub(crate) fn dict_get_at(rt: &Runtime, o: u64, key: u64, pc: *const u8) -> Option<(u64, i32)> {
+    let hit = dict_get_found(rt, o, key, pc);
+    if hit.is_none() {
+        rt.shape_cache.guesses().note_absent(pc);
+    }
+    hit
+}
+
+/// [`dict_get_at`] at a load that did not find its name last time ([`dict_guess_absent`]): if it is
+/// still not there, there is nothing new to note.
+#[inline(always)]
+pub(crate) fn dict_get_found(rt: &Runtime, o: u64, key: u64, pc: *const u8) -> Option<(u64, i32)> {
+    let (p, e) = dict_find_at(rt, o, key, pc)?;
+    Some((rd(p, e + 8), rd_i32(p, e + 16)))
+}
+
+/// Where the property table of `o` (dictionary mode) has the own property `key`, an atom or a symbol:
+/// the byte offset of its entry (key, value, attributes). A delete, a compaction or a new table moves an
+/// entry with no change of the shape, so a reader that keeps the offset tests the key word. The offset
+/// stays inside the table of `o`: each new table of an object is larger than the one before it
+/// ([`dict_add`], `props_index::add`). Not a GC point.
+pub(crate) fn table_place(o: u64, key: u64) -> Option<usize> {
+    debug_assert!(shape::is_dictionary(shape::shape_of(o)) && key::probe(key) == Probe::Bits);
+    dict_find(o, key, Probe::Bits).map(|(_, e)| e)
 }
 
 /// Appends an entry to the table of `o` (dictionary mode; `key` is not in it). The entry
@@ -210,6 +314,17 @@ fn field_ref(o: u64, s: u64, f: usize) -> (CellPtr, usize) {
         let sl = cell(rd(c, obj::SLOTS));
         debug_assert!(f - cap < rd_i32(sl, slf::CAPACITY) as usize);
         (sl, slf::DATA + 8 * (f - cap))
+    }
+}
+
+/// Where field `f` of the objects with the fast shape `s` lives: (in the SLOTS cell, byte
+/// offset), the pair that [`field_ref`] resolves for one object. Not a GC point.
+pub(crate) fn field_place(s: u64, f: usize) -> (bool, usize) {
+    let (cap, k) = shape::field_layout(s);
+    if f < cap {
+        (false, obj::FIXED + 8 * (object::fixed_count(k) + f))
+    } else {
+        (true, slf::DATA + 8 * (f - cap))
     }
 }
 
@@ -398,6 +513,60 @@ pub(crate) fn own_store_if_writable(
         Hit::Dict(p, e) => wr(&rt.heap, p, e + 8, v),
     }
     Some(true)
+}
+
+/// What [`dictionary_store`] or [`own_store`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DictStore {
+    /// The value is stored.
+    Done,
+    /// Nothing is stored: the own property is an accessor with this ACCESSOR_PAIR.
+    Accessor(u64),
+    /// Nothing is stored: the storage of the object has no property `key`.
+    Absent,
+    /// Nothing is stored: the property is read-only.
+    ReadOnly,
+}
+
+/// `o.key = v` (OrdinarySet with `o` as the receiver) on the dictionary-mode object `o`, if its
+/// table has the key as a writable data property. `key` is an atom or a symbol, and `pc` the named
+/// store in the bytecode ([`dict_find_at`]). Not a GC point.
+#[inline]
+pub(crate) fn dictionary_store(rt: &Runtime, o: u64, key: u64, v: u64, pc: *const u8) -> DictStore {
+    debug_assert!(shape::is_dictionary(shape::shape_of(o)) && key::probe(key) == Probe::Bits);
+    let Some((p, e)) = dict_find_at(rt, o, key, pc) else {
+        return DictStore::Absent;
+    };
+    let attrs = rd_i32(p, e + 16);
+    if attrs & object::attr::ACCESSOR != 0 {
+        return DictStore::Accessor(rd(p, e + 8));
+    }
+    if attrs & object::attr::WRITABLE == 0 {
+        return DictStore::ReadOnly;
+    }
+    wr(&rt.heap, p, e + 8, v);
+    DictStore::Done
+}
+
+/// [`dictionary_store`] on an object of any layout, for a store in code that has no feedback vector: one
+/// lookup, whatever it finds. `key` is an atom or a symbol. Not a GC point.
+#[inline(always)]
+pub(crate) fn own_store(rt: &Runtime, o: u64, key: u64, v: u64) -> DictStore {
+    debug_assert!(key::probe(key) == Probe::Bits);
+    let Some((hit, old, attrs)) = find_own(rt, o, key, Probe::Bits) else {
+        return DictStore::Absent;
+    };
+    if attrs & object::attr::ACCESSOR != 0 {
+        return DictStore::Accessor(old);
+    }
+    if attrs & object::attr::WRITABLE == 0 {
+        return DictStore::ReadOnly;
+    }
+    match hit {
+        Hit::Fast(s, f) => field_set(rt, o, s, f, v),
+        Hit::Dict(p, e) => wr(&rt.heap, p, e + 8, v),
+    }
+    DictStore::Done
 }
 
 /// [`own_replace`] with a classified probe. The property must be a data property (an

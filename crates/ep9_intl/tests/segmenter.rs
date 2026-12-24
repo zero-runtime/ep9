@@ -148,3 +148,33 @@ fn a_termination_stops_the_scan_of_one_long_segment() {
         Some((true, Some("before".to_string()), Some("again".to_string())))
     );
 }
+
+const RESULTS: &str = r#"const P0 = Object.prototype;
+const form = r => Reflect.ownKeys(r).map(k => { const d = Object.getOwnPropertyDescriptor(r, k); return k + ":" + (typeof d.value === "object" ? d.value.segment : d.value) + ":" + d.writable + d.enumerable + d.configurable; }).join() + " " + (Object.getPrototypeOf(r) === P0) + Object.isExtensible(r);
+const it = new Intl.Segmenter("en").segment("ab")[Symbol.iterator]();
+const a = it.next();
+print(form(a));
+a.value = 1; a.extra = 2; delete a.done;
+const b = it.next(), c = it.next(), d = it.next();
+print(form(b), a === b);
+print(form(c), form(d), c === d);
+for (const k of ["value", "done"]) Object.defineProperty(P0, k, { __proto__: null, configurable: true, set() { print("set", k); } });
+const it2 = new Intl.Segmenter("en").segment("x")[Symbol.iterator]();
+print(form(it2.next()), form(it2.next()));"#;
+
+/// The result objects of `next` (§7.4.14): `value` then `done`, both writable, enumerable and
+/// configurable, on a new extensible object of %Object.prototype%. A change of one result
+/// changes no later one, and setters on %Object.prototype% are not called. The lines are node
+/// v24.22.1's and v26.15.0's.
+#[test]
+fn the_results_of_next_are_new_plain_objects() {
+    assert_eq!(
+        run_both(RESULTS),
+        lines(&[
+            "value:a:truetruetrue,done:false:truetruetrue truetrue",
+            "value:b:truetruetrue,done:false:truetruetrue truetrue false",
+            "value:undefined:truetruetrue,done:true:truetruetrue truetrue value:undefined:truetruetrue,done:true:truetruetrue truetrue false",
+            "value:x:truetruetrue,done:false:truetruetrue truetrue value:undefined:truetruetrue,done:true:truetruetrue truetrue",
+        ])
+    );
+}

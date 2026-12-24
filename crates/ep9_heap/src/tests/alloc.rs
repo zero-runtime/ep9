@@ -6,7 +6,7 @@ use ep9_value::encoding::VALUE_UNDEFINED;
 use ep9_value::{ShapeId, Value};
 
 use super::*;
-use crate::heap::TLAB_FILL_STEP;
+use crate::heap::{TLAB_FILL_MAX, TLAB_FILL_STEP, fill_undefined};
 use crate::layout::{FIRST_CELL_OFFSET, LARGE_CELL_OFFSET, LINE_SIZE, PAGE_MASK, PAGE_SIZE};
 use crate::{AllocError, KindError, gc_state};
 
@@ -247,7 +247,7 @@ fn gc_stress_medium_cells_share_a_page() {
 }
 
 /// The allocation fast path (GCPAR3): the TLAB fills its hole with `undefined` ahead of the
-/// cursor (one 4 KiB step, then the next step when a cell passes the limit), so a TLAB cell
+/// cursor (one 4 KiB step, then a longer one when a cell passes the limit), so a TLAB cell
 /// writes only word0 and its VO bit. Checked on a fresh page (zero memory before) and on a
 /// reused hole whose dead cells still hold other bits (no zap), on the fast path and on the
 /// slow path (GC stress), and for cells past several steps. Before GCPAR3 each cell filled
@@ -315,6 +315,63 @@ fn a_tlab_fills_its_hole_with_undefined() {
         heap.verify().expect("verifier");
         heap.drop_global(keep);
         black_box((a, b));
+    }
+}
+
+/// `fill_undefined` writes its words and no other one: short runs (a loop of stores) and long ones
+/// (`rep stosq` on x86-64), on both sides of the limit between them, at each start in a line.
+#[test]
+fn fill_undefined_writes_its_words_only() {
+    const OTHER: u64 = 0x0123_4567_89AB_CDEF;
+    for words in [0, 1, 2, 31, 127, 128, 129, 512, 1000] {
+        for start in 0..8 {
+            let mut mem = vec![OTHER; start + words + 9];
+            // SAFETY: the words [start, start + words) lie in `mem`, which this test owns.
+            unsafe { fill_undefined(mem.as_mut_ptr().add(start), words) };
+            for (i, &w) in mem.iter().enumerate() {
+                let want = if (start..start + words).contains(&i) {
+                    VALUE_UNDEFINED
+                } else {
+                    OTHER
+                };
+                assert_eq!(w, want, "word {i} of a run of {words} from {start}");
+            }
+        }
+    }
+}
+
+/// LONG-FILL: the steps of a hole double from 4 KiB to 64 KiB and end at its end, and the next hole
+/// starts with 4 KiB again. Under GC-stress each cell gets a new hole, so each step is a first one.
+#[test]
+#[cfg_attr(miri, ignore = "slow under Miri")]
+fn the_fill_steps_of_a_hole_grow() {
+    let heap = test_heap(|_| {});
+    let first = new_node(&heap, 1, 30).addr(); // 256 B, one line
+    let (mut from, mut steps) = (first, Vec::new());
+    let end = heap.inner.borrow().tlab_end;
+    loop {
+        let (cursor, limit) = raw_tlab(&heap);
+        if cursor == end {
+            break;
+        }
+        if limit != from {
+            steps.push((limit - from) / 1024);
+            from = limit;
+        }
+        new_node(&heap, 1, 30);
+    }
+    let whole = (end - first) / 1024;
+    let mut want = vec![4, 8, 16, 32, 64, 64];
+    want.push(whole - want.iter().sum::<usize>());
+    assert_eq!(steps, want);
+    let next = new_node(&heap, 1, 30).addr();
+    assert_eq!(raw_tlab(&heap).1, next + TLAB_FILL_STEP, "a new hole");
+    assert!(want.iter().all(|k| k * 1024 <= TLAB_FILL_MAX));
+
+    let heap = test_heap(|c| c.gc_stress = 1);
+    for _ in 0..3 {
+        let a = new_node(&heap, 1, 30).addr();
+        assert_eq!(heap.inner.borrow().tlab_filled, a + TLAB_FILL_STEP);
     }
 }
 
@@ -462,4 +519,495 @@ fn a_medium_cell_sweeps_dead_pages_before_out_of_memory() {
     );
     assert!(heap.is_cell(m.addr()));
     heap.verify().expect("verifier");
+}
+
+/// Allocates `count` unrooted 4,016-byte medium cells (overflow TLAB pages) in a separate frame
+/// so the conservative stack scan does not retain them across subsequent collections.
+#[inline(never)]
+#[cfg(not(miri))]
+fn medium_garbage_until_gc(heap: &Heap, max_allocs: u32) -> u64 {
+    let before = heap.stats().collections;
+    for i in 0..max_allocs {
+        let c = new_node(heap, i, 500); // 4,016 B -> overflow pages
+        black_box(c);
+        if heap.stats().collections > before {
+            return heap.stats().collections;
+        }
+    }
+    heap.stats().collections
+}
+
+/// F1 PAGE-POOL-GROW: an automatic budget GC expands the small-page cache up to
+/// `(budget / PAGE_SIZE).clamp(16, 256)` so > 16 ordinary pages stay cached and are reused
+/// without decommit/recommit churn (both S1 and S0).
+#[test]
+#[cfg_attr(miri, ignore = "allocates > 8 MiB")]
+fn adaptive_page_cache_retains_more_than_floor_after_budget_gc() {
+    #[cfg(not(miri))]
+    {
+        use crate::memory::MIN_CACHED_FREE_PAGES;
+        const MIB: usize = 1 << 20;
+
+        for generational in [true, false] {
+            let heap = test_heap(|c| {
+                c.generational = generational;
+                c.initial_budget = 8 * MIB;
+            });
+            let gcs = medium_garbage_until_gc(&heap, 4_000);
+            clear_stack();
+            assert_eq!(gcs, 1, "gen {generational}: one automatic budget GC");
+            heap.finish_sweeping();
+            let (cap, cached, cached_bytes) = {
+                let inner = heap.inner.borrow();
+                (
+                    inner.mem.max_cached_pages(),
+                    inner.mem.cached_pages(),
+                    inner.mem.cached_bytes(),
+                )
+            };
+            assert_eq!(cap, 8 * MIB / PAGE_SIZE, "gen {generational}: cap = 32");
+            assert!(
+                cached > MIN_CACHED_FREE_PAGES,
+                "gen {generational}: expected > {MIN_CACHED_FREE_PAGES} cached pages, got {cached}"
+            );
+            assert_eq!(cached_bytes, cached * PAGE_SIZE);
+            // Reusing the cached pages needs no new reservation growth or commits.
+            let high_before = heap.inner.borrow().mem.high();
+            let committed_before = heap.stats().committed_bytes;
+            for i in 0..500u32 {
+                black_box(new_node(&heap, 10_000 + i, 500));
+            }
+            assert_eq!(heap.inner.borrow().mem.high(), high_before);
+            assert_eq!(heap.stats().committed_bytes, committed_before);
+            heap.verify().expect("verifier");
+        }
+    }
+}
+
+/// F1 PAGE-POOL-GROW: explicit `Heap::collect()` trims the adaptive small-page cache back down
+/// to `MIN_CACHED_FREE_PAGES` (16 pages = 4 MiB) and immediately reduces `committed_bytes`, and
+/// pages swept afterward also obey the floor.
+#[test]
+#[cfg_attr(miri, ignore = "allocates > 8 MiB")]
+fn explicit_collect_trims_adaptive_cache_to_floor() {
+    #[cfg(not(miri))]
+    {
+        use crate::memory::MIN_CACHED_FREE_PAGES;
+        const MIB: usize = 1 << 20;
+
+        let heap = test_heap(|c| {
+            c.generational = true;
+            c.initial_budget = 8 * MIB;
+        });
+        assert_eq!(medium_garbage_until_gc(&heap, 4_000), 1);
+        clear_stack();
+        heap.finish_sweeping();
+        let cached_before = heap.inner.borrow().mem.cached_pages();
+        let committed_before = heap.stats().committed_bytes;
+        assert!(
+            cached_before > MIN_CACHED_FREE_PAGES,
+            "need expanded cache before trim: {cached_before}"
+        );
+        // Explicit collect trims existing cached pages immediately (even before finish_sweeping).
+        heap.collect();
+        let (cap_mid, cached_mid, committed_mid) = {
+            let inner = heap.inner.borrow();
+            (
+                inner.mem.max_cached_pages(),
+                inner.mem.cached_pages(),
+                inner.mem.committed_bytes(),
+            )
+        };
+        assert_eq!(cap_mid, MIN_CACHED_FREE_PAGES);
+        assert!(cached_mid <= MIN_CACHED_FREE_PAGES);
+        assert!(
+            committed_mid < committed_before,
+            "trim must reduce committed bytes: {committed_before} -> {committed_mid}"
+        );
+        heap.finish_sweeping();
+        assert!(heap.inner.borrow().mem.cached_pages() <= MIN_CACHED_FREE_PAGES);
+        assert!(heap.stats().committed_bytes < committed_before);
+        heap.verify().expect("verifier");
+    }
+}
+
+/// F1 PAGE-POOL-GROW (H08:68): shape pages are NEVER cached even after an automatic budget GC
+/// expands `max_cached_pages` above `MIN_CACHED_FREE_PAGES`.
+#[test]
+#[cfg_attr(miri, ignore = "allocates > 8 MiB")]
+fn shape_pages_stay_decommitted_after_adaptive_cache_expansion() {
+    #[cfg(not(miri))]
+    {
+        use crate::layout::{MAX_SMALL_SIZE, PAGE_CELL_BYTES};
+        use crate::memory::{Chunk, MIN_CACHED_FREE_PAGES};
+        use crate::{CellKind, CellSize, Space};
+        const MIB: usize = 1 << 20;
+        const BIG_SHAPE: KindId = KindId::new(21).unwrap();
+
+        fn no_trace(_: CellPtr, _: &mut crate::Tracer<'_>) {}
+
+        #[inline(never)]
+        fn alloc_dead_shapes(heap: &Heap, n: usize) {
+            for _ in 0..n {
+                black_box(heap.alloc_shape(BIG_SHAPE, MAX_SMALL_SIZE).unwrap());
+            }
+        }
+
+        let heap = test_heap(|c| {
+            c.generational = true;
+            c.initial_budget = 8 * MIB;
+            c.shape_space_bytes = 4 * MIB;
+            c.cage.align = 1 << 32;
+        });
+        heap.register_kind_in(
+            BIG_SHAPE,
+            CellKind {
+                name: "test-big-shape",
+                size: CellSize::Fixed(MAX_SMALL_SIZE),
+                trace: no_trace,
+            },
+            Space::Shape,
+        )
+        .unwrap();
+        // Expand cache via an automatic budget GC.
+        assert_eq!(medium_garbage_until_gc(&heap, 4_000), 1);
+        clear_stack();
+        heap.finish_sweeping();
+        assert!(heap.inner.borrow().mem.max_cached_pages() > MIN_CACHED_FREE_PAGES);
+        // Allocate 3 full shape pages of garbage, then trigger a second automatic budget GC.
+        let per_page = PAGE_CELL_BYTES / MAX_SMALL_SIZE;
+        alloc_dead_shapes(&heap, per_page * 3);
+        clear_stack();
+        assert_eq!(heap.stats().shape_pages, 3);
+        let gcs = medium_garbage_until_gc(&heap, 4_000);
+        clear_stack();
+        assert!(gcs >= 2);
+        heap.finish_sweeping();
+        let inner = heap.inner.borrow();
+        assert!(inner.mem.max_cached_pages() > MIN_CACHED_FREE_PAGES);
+        assert_eq!(
+            inner
+                .mem
+                .small_pages()
+                .filter(|&i| inner.mem.is_shape_chunk(i))
+                .count(),
+            0,
+            "all dead shape pages swept"
+        );
+        for idx in 0..3 {
+            assert!(inner.mem.is_shape_chunk(idx));
+            assert_eq!(
+                inner.mem.chunk(idx),
+                Chunk::Free { committed: false },
+                "shape chunk {idx} must be decommitted, never cached"
+            );
+        }
+        drop(inner);
+        heap.verify().expect("verifier");
+    }
+}
+
+/// F1 PAGE-POOL-GROW: allocating a large object via `Heap::alloc` evicts cached small pages
+/// above `MIN_CACHED_FREE_PAGES` so LOS commits do not stack RSS on top of the expanded cache:
+/// one page per page of the object, or (WARM-PAGES) as many as keep the committed bytes at the
+/// bytes that the heap had in use before.
+#[test]
+#[cfg_attr(miri, ignore = "allocates > 8 MiB")]
+fn large_allocation_evicts_expanded_page_cache_above_floor() {
+    #[cfg(not(miri))]
+    {
+        use crate::memory::MIN_CACHED_FREE_PAGES;
+        const MIB: usize = 1 << 20;
+
+        #[inline(never)]
+        fn dead_los(heap: &Heap) {
+            black_box(new_node(heap, 99, 130_000)); // ~1 MiB (4 chunks)
+        }
+
+        let heap = test_heap(|c| {
+            c.generational = true;
+            c.initial_budget = 8 * MIB;
+        });
+        // Occupy chunks 0..4 with a LOS cell so the subsequent small pages take chunks 4..;
+        // the budget GC frees the LOS (leaving 0..4 uncached free) and caches the small pages.
+        dead_los(&heap);
+        clear_stack();
+        assert_eq!(medium_garbage_until_gc(&heap, 4_000), 1);
+        clear_stack();
+        heap.finish_sweeping();
+        // Every chunk that the heap ever took: at most this many bytes were in use at the GC.
+        let peak = heap.inner.borrow().mem.high() * PAGE_SIZE;
+        let cached_before = heap.inner.borrow().mem.cached_pages();
+        let committed_before = heap.stats().committed_bytes;
+        assert!(
+            cached_before >= MIN_CACHED_FREE_PAGES + 4,
+            "need at least 4 pages above floor: {cached_before}"
+        );
+        // Allocate a ~1 MiB (4-chunk) LOS object into the uncached 0..4 run.
+        let big = new_node(&heap, 1, 130_000);
+        let cached_after = heap.inner.borrow().mem.cached_pages();
+        let committed_after = heap.stats().committed_bytes;
+        let evicted = cached_before - cached_after;
+        assert!(
+            evicted == 4 || (evicted < 4 && committed_after <= peak),
+            "4-chunk LOS must evict 4 cached pages above floor, or fit in the {peak} bytes of the \
+             peak: {cached_before} -> {cached_after}, {committed_after} committed"
+        );
+        assert!(
+            cached_after >= MIN_CACHED_FREE_PAGES,
+            "offset eviction must stop at floor: {cached_after}"
+        );
+        assert!(
+            committed_after <= committed_before.max(peak),
+            "LOS commit must not increase committed bytes above cached pool: {committed_before} -> {committed_after}"
+        );
+        black_box(big);
+        heap.verify().expect("verifier");
+    }
+}
+
+/// F1 PAGE-POOL-GROW: `max_heap_bytes` / OOM limits are never violated by an expanded cache,
+/// and hitting OOM trims the cache cap back to the floor.
+#[test]
+#[cfg_attr(miri, ignore = "allocates > 8 MiB")]
+fn expanded_cache_never_violates_max_heap_bytes_or_oom() {
+    #[cfg(not(miri))]
+    {
+        use crate::memory::MIN_CACHED_FREE_PAGES;
+        const MIB: usize = 1 << 20;
+        let limit = 6 * MIB;
+
+        let heap = test_heap(|c| {
+            c.generational = true;
+            c.initial_budget = 5 * MIB;
+            c.max_heap_bytes = limit;
+        });
+        assert_eq!(medium_garbage_until_gc(&heap, 3_000), 1);
+        clear_stack();
+        heap.finish_sweeping();
+        let cached_before = heap.inner.borrow().mem.cached_pages();
+        assert!(
+            cached_before > MIN_CACHED_FREE_PAGES,
+            "expected > 16 cached pages under 6 MiB limit: {cached_before}"
+        );
+        assert!(heap.stats().committed_bytes <= limit);
+        // Allocate a ~5 MiB LOS object: requires evicting cached pages below the 16-page floor.
+        let big = new_node(&heap, 1, (5 * MIB - NODE_HEADER) / 8);
+        let g = heap.new_global(big.to_value());
+        assert!(heap.stats().committed_bytes <= limit);
+        // A second ~5 MiB LOS object cannot fit under the 6 MiB limit -> OutOfMemory, and the
+        // OOM recovery path trims `max_cached_pages` back to `MIN_CACHED_FREE_PAGES`.
+        assert_eq!(
+            heap.alloc(NODE, 5 * MIB),
+            Err(AllocError::OutOfMemory),
+            "must fail with OutOfMemory above max_heap_bytes"
+        );
+        assert!(heap.stats().committed_bytes <= limit);
+        assert_eq!(
+            heap.inner.borrow().mem.max_cached_pages(),
+            MIN_CACHED_FREE_PAGES
+        );
+        heap.drop_global(g);
+        heap.verify().expect("verifier");
+    }
+}
+
+/// F1 PAGE-POOL-GROW: when a large allocation triggers an automatic budget GC and commits
+/// while dead small pages are still queued for lazy sweep, `alloc_large` reduces
+/// `max_cached_pages` so finishing the sweep cannot refill the cache on top of the LOS commit.
+#[test]
+#[cfg_attr(miri, ignore = "allocates > 8 MiB")]
+fn large_allocation_triggering_budget_gc_bounds_deferred_sweep_cache() {
+    #[cfg(not(miri))]
+    {
+        const MIB: usize = 1 << 20;
+
+        #[inline(never)]
+        fn medium_garbage_bytes(heap: &Heap, target_bytes: usize) {
+            let mut n = 0usize;
+            while n < target_bytes {
+                black_box(new_node(heap, n as u32, 500)); // 4,016 B -> overflow pages
+                n += 4_016;
+            }
+        }
+
+        let heap = test_heap(|c| {
+            c.generational = true;
+            c.initial_budget = 8 * MIB;
+        });
+        // Allocate ~7 MiB (~28 small pages), just below the 8 MiB budget (0 GCs so far).
+        medium_garbage_bytes(&heap, 7 * MIB);
+        clear_stack();
+        assert_eq!(heap.stats().collections, 0);
+        // A ~2 MiB (8-chunk) LOS pushes past the 8 MiB budget: triggers budget GC #1 (which
+        // queues the ~28 dead small pages for lazy sweep with `cached == 0`), then commits the
+        // LOS before sweeping runs.
+        let big = new_node(&heap, 1, (2 * MIB - 128) / 8);
+        let g = heap.new_global(big.to_value());
+        assert_eq!(heap.stats().collections, 1);
+        assert!(
+            heap.unswept_pages() >= 20,
+            "small pages must still be queued for lazy sweep"
+        );
+        assert_eq!(
+            heap.inner.borrow().mem.max_cached_pages(),
+            8 * MIB / PAGE_SIZE - 8,
+            "8-chunk LOS must reduce max_cached_pages from 32 to 24"
+        );
+        heap.finish_sweeping();
+        let (cached_pages, cached_bytes) = {
+            let inner = heap.inner.borrow();
+            (inner.mem.cached_pages(), inner.mem.cached_bytes())
+        };
+        assert!(
+            cached_pages <= 24,
+            "deferred sweep must not refill cache past 24 pages: {cached_pages}"
+        );
+        assert!(
+            cached_bytes + 2 * MIB <= 8 * MIB,
+            "cached ({cached_bytes}) + LOS (2 MiB) must stay within the 8 MiB cap"
+        );
+        heap.drop_global(g);
+        heap.verify().expect("verifier");
+    }
+}
+
+/// F1 PAGE-POOL-GROW: when a commit fails after an automatic major GC with empty sweep queues
+/// and an expanded cache, `sweep_before_out_of_memory` trims the cache and triggers the
+/// one-shot retry so the allocation succeeds instead of returning `OutOfMemory`.
+#[test]
+#[cfg_attr(miri, ignore = "allocates > 8 MiB")]
+fn oom_recovery_retries_after_trimming_expanded_cache_with_empty_queues() {
+    #[cfg(not(miri))]
+    {
+        use crate::memory::{MIN_CACHED_FREE_PAGES, test_commit_fail};
+        use crate::{CellKind, CellSize, Space};
+        const MIB: usize = 1 << 20;
+        const SHAPE: KindId = KindId::new(22).unwrap();
+
+        fn no_trace(_: CellPtr, _: &mut crate::Tracer<'_>) {}
+
+        #[inline(never)]
+        fn fill_just_below_budget(heap: &Heap, budget: usize) {
+            let mut i = 0u32;
+            while heap.policy_state().allocated_since_gc + PAGE_SIZE <= budget {
+                black_box(new_node(heap, i, 500)); // 4,016 B -> overflow pages
+                i += 1;
+            }
+            // Push `allocated_since_gc` right to `budget` (still 0 GCs) so the next 24 B
+            // shape allocation triggers the major budget GC.
+            let rem = budget.saturating_sub(heap.policy_state().allocated_since_gc);
+            if rem >= 256 {
+                black_box(new_node(heap, i, 30)); // opens one small-page TLAB hole
+            }
+        }
+
+        let heap = test_heap(|c| {
+            // S0 + verify_after_gc: the budget GC is major (`collected == true`) and verifies
+            // by sweeping every dead small page directly into `mem.cached`, leaving all sweep
+            // queues empty with > 16 cached pages when `alloc_shape_page` tries to commit.
+            c.generational = false;
+            c.verify_after_gc = true;
+            c.initial_budget = 8 * MIB;
+            c.shape_space_bytes = 4 * MIB;
+            c.cage.align = 1 << 32;
+        });
+        heap.register_kind_in(
+            SHAPE,
+            CellKind {
+                name: "test-retry-shape",
+                size: CellSize::Fixed(24),
+                trace: no_trace,
+            },
+            Space::Shape,
+        )
+        .unwrap();
+        fill_just_below_budget(&heap, 8 * MIB);
+        clear_stack();
+        assert_eq!(heap.stats().collections, 0);
+        // Trigger budget GC #1 inside `alloc_shape` and fail the first OS commit once:
+        // sweep queues are already empty, so only cache trimming makes recovery retry.
+        let shape = test_commit_fail::once(|| heap.alloc_shape(SHAPE, 24))
+            .expect("retry after cache trim must succeed");
+        assert_eq!(heap.stats().collections, 1, "major budget GC ran once");
+        assert_eq!(heap.unswept_pages(), 0);
+        assert_eq!(
+            heap.inner.borrow().mem.max_cached_pages(),
+            MIN_CACHED_FREE_PAGES,
+            "recovery trimmed cache cap to floor"
+        );
+        assert!(heap.inner.borrow().mem.cached_pages() <= MIN_CACHED_FREE_PAGES);
+        assert!(heap.is_cell(shape.addr()));
+        heap.verify().expect("verifier");
+    }
+}
+
+/// F1 PAGE-POOL-GROW: a burst of sub-page large objects (each just above 8 KiB) totaling
+/// `<= 256 KiB` of OS-rounded commits reduces the adaptive cache by only 1 page (both when
+/// pages are already cached and when sweeping is deferred), instead of draining the cache.
+#[test]
+#[cfg_attr(miri, ignore = "allocates > 8 MiB")]
+fn sub_page_large_object_burst_does_not_drain_adaptive_cache() {
+    #[cfg(not(miri))]
+    {
+        const MIB: usize = 1 << 20;
+
+        #[inline(never)]
+        fn medium_garbage_bytes(heap: &Heap, target_bytes: usize) {
+            let mut n = 0usize;
+            while n < target_bytes {
+                black_box(new_node(heap, n as u32, 500)); // 4,016 B -> overflow pages
+                n += 4_016;
+            }
+        }
+
+        let heap = test_heap(|c| {
+            c.generational = true;
+            c.initial_budget = 8 * MIB;
+        });
+        // Trigger budget GC #1 with ~8 MiB of dead small pages queued for deferred sweep.
+        medium_garbage_bytes(&heap, 7 * MIB + 3 * PAGE_SIZE);
+        clear_stack();
+        // Push past budget with a burst of ~12 KiB LOS objects whose aggregate OS-rounded
+        // commit is exactly 256 KiB (1 heap page), while sweeping is still deferred.
+        let os_page = heap.inner.borrow().mem.os_page();
+        let commit_each = (LARGE_CELL_OFFSET + NODE_HEADER + 8 * 1_500).next_multiple_of(os_page);
+        assert!(commit_each <= 16 * 1024);
+        let count = PAGE_SIZE / commit_each;
+        assert!(count >= 16);
+        // Trigger budget GC #1 with one final medium allocation, then allocate `count` sub-page
+        // LOS objects before sweeping finishes.
+        assert_eq!(medium_garbage_until_gc(&heap, 500), 1);
+        clear_stack();
+        assert!(heap.unswept_pages() >= 28);
+        let peak = heap.stats().committed_bytes;
+        let mut roots = Vec::with_capacity(count);
+        for i in 0..count {
+            let c = new_node(&heap, i as u32 + 1, 1_500);
+            roots.push(heap.new_global(c.to_value()));
+        }
+        assert_eq!(heap.stats().collections, 1);
+        assert_eq!(
+            heap.inner.borrow().mem.max_cached_pages(),
+            8 * MIB / PAGE_SIZE - 1,
+            "256 KiB aggregate sub-page LOS commits must drop cap by only 1 (32 -> 31)"
+        );
+        heap.finish_sweeping();
+        let cached = heap.inner.borrow().mem.cached_pages();
+        // The page cap keeps 31. WARM-PAGES keeps the 32nd page too when the pages and the burst
+        // are not more than the heap had in use at the GC.
+        assert!(
+            (28..=32).contains(&cached),
+            "deferred sweep must retain 31 or 32 cached pages, got {cached}"
+        );
+        let committed = heap.stats().committed_bytes;
+        assert!(
+            cached <= 31 || committed <= peak,
+            "{committed} bytes committed, {peak} at the GC"
+        );
+        for g in roots {
+            heap.drop_global(g);
+        }
+        heap.verify().expect("verifier");
+    }
 }

@@ -2,7 +2,7 @@
 //!
 //! | Function | Spec | v0 status |
 //! |---|---|---|
-//! | [`number_to_string`], [`number_to_ascii`] (no heap allocation) | Number::toString(x, 10) (ECMA-262 §6.1.6.1.20) | digits from `core::fmt` `{:e}` (shortest round trip), then the even one of two closest (step 5, `even_tie`). v0: `ep9_numconv` (dragonbox_ecma) replaces it |
+//! | [`number_to_string`], [`number_to_ascii`] (no heap allocation) | Number::toString(x, 10) (ECMA-262 §6.1.6.1.20) | digits from `ep9_math::shortest_decimal` (shortest round trip, the closest, the even one of two closest: step 5) |
 //! | [`string_to_number`] | StringToNumber (§7.1.4.1.1) | decimal through `str::parse::<f64>` after a JS grammar check (correctly rounded); hex/octal/binary exact up to 2^128 |
 //! | [`fmod`] | Number::remainder (§6.1.6.1.6) | `ep9_math::fmod`: exact, bit-level (musl `fmod.c`, MIT). H36: never the platform libm |
 //! | [`exponentiate`] | Number::exponentiate (§6.1.6.1.3) | `ep9_math::pow_js`: every special case and exact result, else the correctly rounded pow (CORE-MATH `cr_pow` port, M4-P1, H36) |
@@ -21,8 +21,8 @@ pub fn number_to_string(x: f64) -> String {
 /// point).
 pub const NUMBER_TEXT_CAP: usize = 32;
 
-/// ASCII text in a fixed stack buffer. A write past the end is an error (`core::fmt`) or a
-/// panic (`push`); the length bound above makes both unreachable.
+/// ASCII text in a fixed stack buffer. A write past the end is a panic; the length bound above
+/// makes it unreachable.
 struct AsciiBuf<'a, const N: usize> {
     buf: &'a mut [u8; N],
     len: usize,
@@ -45,39 +45,51 @@ impl<const N: usize> AsciiBuf<'_, N> {
     }
 
     /// The decimal digits of `v`, most significant first.
-    fn push_u32(&mut self, mut v: u32) {
-        let mut tmp = [0u8; 10];
-        let mut at = tmp.len();
-        loop {
-            at -= 1;
-            tmp[at] = b'0' + (v % 10) as u8;
-            v /= 10;
-            if v == 0 {
-                break;
-            }
-        }
+    fn push_u64(&mut self, v: u64) {
+        let mut tmp = [0u8; 20];
+        let at = digits_before(v, &mut tmp);
         self.push_bytes(&tmp[at..]);
     }
 }
 
-impl<const N: usize> core::fmt::Write for AsciiBuf<'_, N> {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let b = s.as_bytes();
-        if b.len() > N - self.len {
-            return Err(core::fmt::Error);
-        }
-        self.push_bytes(b);
-        Ok(())
+/// The two digits of each number below 100.
+static PAIRS: [[u8; 2]; 100] = {
+    let mut t = [[0u8; 2]; 100];
+    let mut i = 0;
+    while i < 100 {
+        t[i] = [b'0' + i as u8 / 10, b'0' + i as u8 % 10];
+        i += 1;
     }
+    t
+};
+
+/// Writes the decimal digits of `v` at the end of `buf` and gives the index of the first one.
+fn digits_before(mut v: u64, buf: &mut [u8; 20]) -> usize {
+    let mut at = buf.len();
+    let mut pair = |n: usize| {
+        at -= 2;
+        buf[at..at + 2].copy_from_slice(&PAIRS[n]);
+        at
+    };
+    // Eight digits per 64-bit division, then 32-bit ones.
+    while v > u64::from(u32::MAX) {
+        let mut low = (v % 100_000_000) as u32;
+        v /= 100_000_000;
+        for _ in 0..4 {
+            pair((low % 100) as usize);
+            low /= 100;
+        }
+    }
+    let mut v = v as u32;
+    while v >= 100 {
+        pair((v % 100) as usize);
+        v /= 100;
+    }
+    pair(v as usize) + usize::from(v < 10)
 }
 
 /// Number::toString(x) in radix 10, written into `buf` with no heap allocation. Returns the
 /// ASCII text (a part of `buf`). The same text as [`number_to_string`].
-///
-/// The one heap allocation left is in `even_tie`, and only when the exact decimal value of
-/// `x` has exactly one digit more than its shortest form and that digit is 5 (a possible
-/// tie). A double with a binary exponent below -26 or a value of 10^18 or more never reaches
-/// it; for example no `Math.random()` result with a nonzero bit below 2^-26 does.
 pub fn number_to_ascii(x: f64, buf: &mut [u8; NUMBER_TEXT_CAP]) -> &str {
     let len = {
         let mut out = AsciiBuf { buf, len: 0 };
@@ -120,55 +132,21 @@ fn write_number(mut x: f64, out: &mut AsciiBuf<'_, NUMBER_TEXT_CAP>) {
         out.push_bytes(b"Infinity");
         return;
     }
-    if x < 2_147_483_648.0 && x.fract() == 0.0 {
-        out.push_u32(x as u32);
-        return;
-    }
-    // v0: shortest round-trip digits from core::fmt. Format: "d[.ddd]e[-]x", at most 23
-    // bytes (17 digits, a point, 'e', '-' and 3 exponent digits).
-    let mut ebuf = [0u8; NUMBER_TEXT_CAP];
-    let mut e = AsciiBuf {
-        buf: &mut ebuf,
-        len: 0,
-    };
-    core::fmt::Write::write_fmt(&mut e, format_args!("{x:e}")).expect("{:e} fits 32 bytes");
-    let e = &e.buf[..e.len];
-    let at = e
-        .iter()
-        .position(|&c| c == b'e')
-        .expect("{:e} has an exponent");
-    let (mant, exp_text) = (&e[..at], &e[at + 1..]);
-    // The digits of the mantissa without the point: at most 17.
-    let mut dbuf = [0u8; NUMBER_TEXT_CAP];
-    let mut k = 0;
-    for &c in mant {
-        if c != b'.' {
-            dbuf[k] = c;
-            k += 1;
+    // An integer below 2^53 is its own text (k digits, zeros at the end too, and n = k).
+    if x < 9_007_199_254_740_992.0 {
+        let i = x as u64;
+        if i as f64 == x {
+            out.push_u64(i);
+            return;
         }
     }
-    let (neg, abs) = match exp_text {
-        [b'-', rest @ ..] => (true, rest),
-        _ => (false, exp_text),
-    };
-    let mut exp: i32 = 0;
-    for &c in abs {
-        debug_assert!(c.is_ascii_digit(), "{{:e}} exponent");
-        exp = exp * 10 + i32::from(c - b'0');
-    }
-    if neg {
-        exp = -exp;
-    }
-    // Step 5's last rule: of two closest digit strings, the even one. The rare path that
-    // allocates (see `number_to_ascii`).
-    if let Some((even, even_exp)) = even_tie(x, k, exp) {
-        k = even.len();
-        dbuf[..k].copy_from_slice(even.as_bytes());
-        exp = even_exp;
-    }
-    let digits = &dbuf[..k];
-    let k = k as i32;
-    let n = exp + 1;
+    // Step 5: x = s × 10^(n - k), k digits in s.
+    let (s, exp) = ep9_math::shortest_decimal(x);
+    let mut dbuf = [0u8; 20];
+    let at = digits_before(s, &mut dbuf);
+    let digits = &dbuf[at..];
+    let k = digits.len() as i32;
+    let n = exp + k;
     if k <= n && n <= 21 {
         out.push_bytes(digits);
         out.push_zeros((n - k) as usize);
@@ -188,69 +166,8 @@ fn write_number(mut x: f64, out: &mut AsciiBuf<'_, NUMBER_TEXT_CAP>) {
         }
         out.push(b'e');
         out.push(if n > 0 { b'+' } else { b'-' });
-        out.push_u32((n - 1).unsigned_abs());
+        out.push_u64(u64::from((n - 1).unsigned_abs()));
     }
-}
-
-/// The tie rule of Number::toString (§6.1.6.1.20 step 5): "If there are two such possible
-/// values of s, choose the one that is even." `core::fmt`'s shortest digits pick the closer
-/// of two shortest candidates, and the upper one when `x` lies exactly halfway between them
-/// (`900719925474099.25`: `...099.3`; node and the spec: `...099.2`).
-///
-/// `x` (positive, finite) with `k` shortest digits and scientific exponent `exp` is such a
-/// tie when its exact decimal value has exactly `k + 1` significant digits and the last is 5.
-/// Then the candidates are the first `k` digits and that plus one; if both round-trip, the
-/// even one wins: `Some((digits, exponent))`. `None` when there is no tie, or when only one
-/// candidate round-trips (`core::fmt` already chose it).
-///
-/// The exact value `m × 2^e` (`m` odd) has more than 18 significant digits when `e < -26`
-/// (`m × 5^-e` then has more than 0.69 × 27 digits after the first) or when it is at least
-/// 10^18, and the shortest form has at most 17 digits, so only the rest is checked, in u128.
-fn even_tie(x: f64, k: usize, exp: i32) -> Option<(String, i32)> {
-    debug_assert!(x > 0.0 && x.is_finite());
-    let bits = x.to_bits();
-    let biased = ((bits >> 52) & 0x7FF) as i32;
-    let fraction = bits & ((1 << 52) - 1);
-    let (mut m, mut e) = if biased == 0 {
-        (fraction, -1074)
-    } else {
-        (fraction | (1 << 52), biased - 1075)
-    };
-    let tz = m.trailing_zeros();
-    m >>= tz;
-    e += tz as i32;
-    // x = d × 10^-t exactly.
-    let (mut d, mut t): (u128, i32) = if e >= 0 {
-        if x >= 1e18 {
-            return None;
-        }
-        (u128::from(m) << e, 0)
-    } else if e >= -26 {
-        (u128::from(m) * 5u128.pow((-e) as u32), -e)
-    } else {
-        return None;
-    };
-    while d % 10 == 0 {
-        d /= 10;
-        t -= 1;
-    }
-    let c = d.ilog10() as usize + 1;
-    if c != k + 1 || d % 10 != 5 {
-        return None;
-    }
-    let lower = d / 10;
-    let upper = lower + 1;
-    if upper == 10u128.pow(k as u32) {
-        return None;
-    }
-    let sci_exp = c as i32 - 1 - t;
-    debug_assert_eq!(sci_exp, exp, "core::fmt chose one of the two");
-    let round_trips = |s: u128| format!("{s}e{}", sci_exp - (k as i32 - 1)).parse::<f64>() == Ok(x);
-    if !(round_trips(lower) && round_trips(upper)) {
-        return None;
-    }
-    let even = if lower % 2 == 0 { lower } else { upper };
-    Some((even.to_string(), sci_exp))
 }
 
 /// JS WhiteSpace or LineTerminator (§12.2, §12.3), the set StringToNumber trims.
@@ -426,6 +343,70 @@ mod tests {
 
     fn u(s: &str) -> Vec<u16> {
         s.encode_utf16().collect()
+    }
+
+    /// The tie rule of Number::toString (§6.1.6.1.20 step 5): "If there are two such possible
+    /// values of s, choose the one that is even." `core::fmt`'s shortest digits pick the closer
+    /// of two shortest candidates, and the upper one when `x` lies exactly halfway between them
+    /// (`900719925474099.25`: `...099.3`; node and the spec: `...099.2`).
+    ///
+    /// (It was in the engine while the digits came from `core::fmt`; now it is a part of the oracle.)
+    ///
+    /// `x` (positive, finite) with `k` shortest digits and scientific exponent `exp` is such a
+    /// tie when its exact decimal value has exactly `k + 1` significant digits and the last is 5.
+    /// Then the candidates are the first `k` digits and that plus one; if both round-trip, the
+    /// even one wins: `Some((digits, exponent))`. `None` when there is no tie, or when only one
+    /// candidate round-trips (`core::fmt` already chose it).
+    ///
+    /// The exact value `m × 2^e` (`m` odd) has more than 18 significant digits when `e < -26`
+    /// (`m × 5^-e` then has more than 0.69 × 27 digits after the first) or when it is at least
+    /// 10^18, and the shortest form has at most 17 digits, so only the rest is checked, in u128.
+    fn even_tie(x: f64, k: usize, exp: i32) -> Option<(String, i32)> {
+        debug_assert!(x > 0.0 && x.is_finite());
+        let bits = x.to_bits();
+        let biased = ((bits >> 52) & 0x7FF) as i32;
+        let fraction = bits & ((1 << 52) - 1);
+        let (mut m, mut e) = if biased == 0 {
+            (fraction, -1074)
+        } else {
+            (fraction | (1 << 52), biased - 1075)
+        };
+        let tz = m.trailing_zeros();
+        m >>= tz;
+        e += tz as i32;
+        // x = d × 10^-t exactly.
+        let (mut d, mut t): (u128, i32) = if e >= 0 {
+            if x >= 1e18 {
+                return None;
+            }
+            (u128::from(m) << e, 0)
+        } else if e >= -26 {
+            (u128::from(m) * 5u128.pow((-e) as u32), -e)
+        } else {
+            return None;
+        };
+        while d % 10 == 0 {
+            d /= 10;
+            t -= 1;
+        }
+        let c = d.ilog10() as usize + 1;
+        if c != k + 1 || d % 10 != 5 {
+            return None;
+        }
+        let lower = d / 10;
+        let upper = lower + 1;
+        if upper == 10u128.pow(k as u32) {
+            return None;
+        }
+        let sci_exp = c as i32 - 1 - t;
+        debug_assert_eq!(sci_exp, exp, "core::fmt chose one of the two");
+        let round_trips =
+            |s: u128| format!("{s}e{}", sci_exp - (k as i32 - 1)).parse::<f64>() == Ok(x);
+        if !(round_trips(lower) && round_trips(upper)) {
+            return None;
+        }
+        let even = if lower % 2 == 0 { lower } else { upper };
+        Some((even.to_string(), sci_exp))
     }
 
     /// The body of `number_to_string` before PREALLOC K1 (temporary Strings), kept as the

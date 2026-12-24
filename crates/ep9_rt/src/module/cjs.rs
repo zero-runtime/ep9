@@ -45,6 +45,7 @@ use ep9_vm::{Args, Cx, ErrorKind, JsObject, JsResult, Local, PropertyDescriptor,
 use super::units::{self, UnitKey, UnitKind};
 use super::{Format, ModuleId, ResolveError, builtin, detect};
 use crate::keep;
+use crate::load::{self, Compile};
 use crate::state::{self, Shared};
 
 /// The text before the source of a CommonJS module (one line).
@@ -75,6 +76,7 @@ pub(crate) fn wrap(source: &str) -> String {
 
 /// Compiles a CommonJS source: a sloppy script whose completion value is the wrapper function.
 pub(crate) fn compile(source: &str) -> Result<VerifiedUnit, CodegenError> {
+    load::count(Compile::File);
     ep9_frontend::compile_script_with_completion(&wrap(source), Strictness::Sloppy)
 }
 
@@ -142,20 +144,11 @@ fn id_of(v: Local<'_>) -> Option<ModuleId> {
 /// `ERR_INVALID_ARG_TYPE` and `ERR_INVALID_ARG_VALUE`).
 fn specifier<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
     let Some(s) = v.as_string() else {
-        let msg = format!(
-            "The \"id\" argument must be of type string. Received type {}",
-            cx.type_of(v)
-        );
-        return Err(throw_code(
-            cx,
-            ErrorKind::TypeError,
-            &msg,
-            "ERR_INVALID_ARG_TYPE",
-        ));
+        return Err(crate::node::arg_type_error(cx, "id", "string", v));
     };
     let s = cx.to_rust_string(s)?;
     if s.is_empty() {
-        return Err(throw_code(
+        return Err(crate::node::coded_error(
             cx,
             ErrorKind::TypeError,
             "The argument 'id' must be a non-empty string. Received ''",
@@ -386,15 +379,18 @@ fn load<'s>(
                 if matches!(
                     e,
                     CodegenError::Compile(ep9_frontend::CompileError::Syntax(_))
-                ) && detect::module_ok(&source)
+                ) && detect::module_ok(&source, Compile::File)
                 {
                     rt.loader.borrow_mut().set_format(id, Format::Esm);
                     return Err(require_esm(cx, &name));
                 }
+                load::refuse(&path);
                 return Err(throw_compile(cx, &name, &e));
             }
         }
     }
+    // A file of the unit folder takes no unit here: its line and its warning (`load.rs`).
+    load::refuse(&path);
     let module = new_module(cx, &name, &dir_text(&name), &name)?;
     keep::cjs_set(cx, k, &name, module)?;
     let r = if format == Format::Json {

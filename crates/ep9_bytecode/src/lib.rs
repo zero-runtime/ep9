@@ -20,23 +20,31 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod beside;
 mod builder;
 mod decode;
 mod disasm;
 mod eval_context;
 mod feedback;
+mod function_request;
+pub mod intern;
+mod latin1;
 mod opcodes;
 mod operand;
 mod positions;
+mod same;
 mod serialize;
 pub mod sha256;
+mod site_text;
+mod source_hash;
 mod string;
 mod unit;
 mod verify;
 
+pub use beside::{HASH_BESIDE, beside};
 pub use builder::{
-    BuildError, FunctionBuilder, FunctionCode, FunctionMeta, IntoOperand, Label, PendingOperand,
-    RegisterMark, UnitBuilder, UnitOptions,
+    BLANK_NAME, BuildError, BuilderScratch, FunctionBuilder, FunctionCode, FunctionMeta,
+    IntoOperand, Label, PendingOperand, RegisterMark, TextId, UnitBuilder, UnitOptions,
 };
 pub use decode::{DecodeError, Instruction, Instructions, decode_at, read_operand};
 pub use disasm::{disassemble, disassemble_function, instruction_text};
@@ -44,6 +52,8 @@ pub use eval_context::{EVAL_EXT_BINDING, EvalContext, FunctionCtorKind};
 pub use feedback::{
     FeedbackSlotKind, RUNTIME_FUNCTIONS, RuntimeId, RuntimeInfo, TypeOfLiteral, runtime_table_text,
 };
+pub use function_request::{FragmentUnit, FunctionRequest, is_stub};
+pub use latin1::Latin1;
 pub use opcodes::{
     AccUse, MAX_INSTRUCTION_SIZE, MAX_OPERANDS, OPCODE_COUNT, OPCODES, Opcode, OpcodeFlags,
     OpcodeInfo, opcode_table_text,
@@ -53,14 +63,17 @@ pub use operand::{
     OperandScale, Register, RegisterList, ScopeId, StringId,
 };
 pub use positions::{
-    LineColumn, LineTable, PositionTableError, SourceLines, decode_positions, encode_positions,
-    position_at,
+    LineColumn, LineTable, PositionTableError, Positions, SourceLines, decode_positions,
+    encode_positions, position_at,
 };
+pub use same::{same_slice, same_text};
 pub use serialize::{
     FROZEN_PREFIX_SIZE, HASH_SHA256, HEADER_SIZE, HeaderPeek, LoadError, LoadOutcome, MAGIC,
     SECTION_COUNT, Section, compute_content_hash, decode_unit, flags as unit_flags,
     offsets as header_offsets, peek_header,
 };
+pub use site_text::{SiteText, SiteTextHook};
+pub use source_hash::{SourceHash, SourceId};
 pub use string::UnitString;
 pub use unit::{
     ABI_VERSION, BigIntConst, CodeKind, CompiledUnit, Constant, ExportImportName, Function,

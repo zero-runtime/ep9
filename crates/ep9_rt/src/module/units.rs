@@ -183,6 +183,11 @@ impl UnitCache {
 
     /// A copy of the unit of `key`, or `None`.
     pub(crate) fn get(&mut self, key: &UnitKey<'_>) -> Option<VerifiedUnit> {
+        // Most programs keep no unit: no hash of the text then.
+        if self.map.is_empty() {
+            self.stats.misses += 1;
+            return None;
+        }
         let h = self.hash(key);
         self.tick += 1;
         match self.map.get_mut(&h) {
@@ -314,13 +319,13 @@ pub(crate) fn unit_bytes(unit: &VerifiedUnit) -> usize {
             + slice::<Constant>(f.constants.len())
             + slice::<ep9_bytecode::FeedbackSlotKind>(f.feedback_slots.len())
             + slice::<ep9_bytecode::Handler>(f.handlers.len())
-            + slice::<ep9_bytecode::PositionEntry>(f.positions.len())
+            + f.positions.heap_bytes()
             + f.mapped_parameters
                 .as_ref()
                 .map_or(0, |m| slice::<Option<u32>>(m.slots.len()));
         n += f.constants.iter().map(constant_bytes).sum::<usize>();
     }
-    n += u.source.as_ref().map_or(0, String::len);
+    n += u.source.as_ref().map_or(0, |s| s.len());
     n += u.hints.as_ref().map_or(0, Vec::len);
     if let Some(m) = &u.module_records {
         n += slice::<ep9_bytecode::ModuleRequest>(m.requested_modules.len())

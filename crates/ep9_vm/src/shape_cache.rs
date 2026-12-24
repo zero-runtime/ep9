@@ -43,6 +43,9 @@
 //!   root slot and is in no export (facts, layout), as the stub cache (`stub_cache.rs`).
 //! - It is always on: the merge head has no switch (ALLOC-SET design 3.1). Tests can bypass it
 //!   on one thread (`without`).
+//! - The JSON table of the shapes (`shape_cache/json.rs`, JSON-KEY-FAST) hangs on it: it is
+//!   keyed by ShapeId too and has the same rule, empty after every GC. So does the trap cache of
+//!   the proxies (`proxy.rs`, TRAP-CACHE).
 //!
 //! Counters (tests, debug builds and feature `ic-stats`; none in a release build): calls,
 //! hits (found, absent), misses, `Content` probes, scans, inserts, flushes by cause, shadow
@@ -102,12 +105,26 @@ pub(crate) enum Cause {
 }
 
 /// The isolate's shape lookup cache (`Runtime::shape_cache`). The heap's weak source shares
-/// the table and the flag (both `Rc`).
+/// the table and the side part (both `Rc`).
 pub(crate) struct ShapeCache {
     /// A fixed-size array, so the masked index needs no bounds check on the hit path.
     entries: Rc<[Entry; ENTRIES]>,
+    side: Rc<Side>,
+}
+
+/// What the cache has beside its entries. The handlers read the offsets of the `Runtime`
+/// fields, so a table that a collection also empties hangs here and adds no field.
+#[repr(C)]
+#[derive(Default)]
+struct Side {
     /// True if an entry was inserted since the last flush.
-    used: Rc<Cell<bool>>,
+    used: Cell<bool>,
+    /// The JSON table of the shapes (JSON-KEY-FAST).
+    json: json::JsonShapes,
+    /// Where the proxy handlers keep their traps (TRAP-CACHE, `proxy.rs`).
+    traps: crate::proxy::TrapCache,
+    /// Where the named loads and stores found their property in a dictionary table (DICT-GUESS).
+    guesses: guess::Guesses,
 }
 
 impl ShapeCache {
@@ -122,16 +139,38 @@ impl ShapeCache {
         let Ok(entries): Result<Rc<[Entry; ENTRIES]>, _> = all.try_into() else {
             unreachable!("ENTRIES entries")
         };
-        let used = Rc::new(Cell::new(false));
-        let (e, u) = (Rc::clone(&entries), Rc::clone(&used));
-        heap.add_weak_source(move |_| empty(&e[..], &u, Cause::Gc));
-        ShapeCache { entries, used }
+        let side = Rc::new(Side::default());
+        let (e, s) = (Rc::clone(&entries), Rc::clone(&side));
+        heap.add_weak_source(move |_| {
+            empty(&e[..], &s.used, Cause::Gc);
+            s.json.flush();
+            s.traps.flush();
+        });
+        ShapeCache { entries, side }
+    }
+
+    /// The trap cache of the isolate (`proxy.rs`): keyed by ShapeId too, empty after every GC.
+    #[inline(always)]
+    pub(crate) fn traps(&self) -> &crate::proxy::TrapCache {
+        &self.side.traps
+    }
+
+    /// The guesses of the isolate (`shape_cache/guess.rs`).
+    #[inline(always)]
+    pub(crate) fn guesses(&self) -> &guess::Guesses {
+        &self.side.guesses
     }
 
     /// The number of entries in use (tests).
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.iter().filter(|e| e.key.get() != 0).count()
+    }
+
+    /// The JSON table (tests).
+    #[cfg(test)]
+    pub(crate) fn json(&self) -> &json::JsonShapes {
+        &self.side.json
     }
 }
 
@@ -171,7 +210,7 @@ fn empty(entries: &[Entry], used: &Cell<bool>, cause: Cause) {
 /// the seam off nothing is inserted). Not a GC point.
 pub(crate) fn flush(rt: &Runtime, cause: Cause) {
     let c = &rt.shape_cache;
-    empty(&c.entries[..], &c.used, cause);
+    empty(&c.entries[..], &c.side.used, cause);
 }
 
 /// The entry index of (ShapeId `id`, `key`): the form the SHAPE-LOOKUP-COUNT simulation
@@ -228,7 +267,7 @@ fn miss(rt: &Runtime, e: &Entry, id: u32, shape: u64, key: u64, how: Probe) -> O
     e.key.set(key);
     e.shape.set(id);
     e.res.set(r.map_or(ABSENT, |f| f.index as u32));
-    rt.shape_cache.used.set(true);
+    rt.shape_cache.side.used.set(true);
     r
 }
 
@@ -329,3 +368,7 @@ pub(crate) mod stats {
         C.with(|c| c.n[i].get())
     }
 }
+
+// JSON-KEY-FAST: a child module, so that `lib.rs` gets no new line.
+pub(crate) mod guess;
+pub(crate) mod json;

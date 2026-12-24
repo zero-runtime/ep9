@@ -34,8 +34,9 @@ pub(super) fn compile<'s>(
     let o = match this.as_object() {
         Some(o) if is_regexp_object(cx, o) => o,
         _ => {
-            let shown = cx.display(this);
-            let msg = format!("RegExp.prototype.compile called on incompatible receiver {shown}");
+            let shown = cx.shown(this);
+            let msg =
+                format!("Method RegExp.prototype.compile called on incompatible receiver {shown}");
             return Err(cx.throw_type_error(&msg));
         }
     };
@@ -164,55 +165,55 @@ macro_rules! legacy_getter {
     };
 }
 
-legacy_getter!(
+legacy_getter! {
     /// get RegExp.lastMatch (= `RegExp["$&"]`): `[[RegExpLastMatch]]`.
     get_last_match, 1, "lastMatch"
-);
-legacy_getter!(
+}
+legacy_getter! {
     /// get RegExp.lastParen (= `RegExp["$+"]`): `[[RegExpLastParen]]`.
     get_last_paren, 2, "lastParen"
-);
-legacy_getter!(
+}
+legacy_getter! {
     /// get RegExp.leftContext (= ``RegExp["$`"]``): `[[RegExpLeftContext]]`.
     get_left_context, 3, "leftContext"
-);
-legacy_getter!(
+}
+legacy_getter! {
     /// get RegExp.rightContext (= `RegExp["$'"]`): `[[RegExpRightContext]]`.
     get_right_context, 4, "rightContext"
-);
-legacy_getter!(
+}
+legacy_getter! {
     /// get RegExp.$1: `[[RegExpParen1]]`.
     get_paren_1, 5, "$1"
-);
-legacy_getter!(
+}
+legacy_getter! {
     /// get RegExp.$2: `[[RegExpParen2]]`.
     get_paren_2, 6, "$2"
-);
-legacy_getter!(
+}
+legacy_getter! {
     /// get RegExp.$3: `[[RegExpParen3]]`.
     get_paren_3, 7, "$3"
-);
-legacy_getter!(
+}
+legacy_getter! {
     /// get RegExp.$4: `[[RegExpParen4]]`.
     get_paren_4, 8, "$4"
-);
-legacy_getter!(
+}
+legacy_getter! {
     /// get RegExp.$5: `[[RegExpParen5]]`.
     get_paren_5, 9, "$5"
-);
-legacy_getter!(
+}
+legacy_getter! {
     /// get RegExp.$6: `[[RegExpParen6]]`.
     get_paren_6, 10, "$6"
-);
-legacy_getter!(
+}
+legacy_getter! {
     /// get RegExp.$7: `[[RegExpParen7]]`.
     get_paren_7, 11, "$7"
-);
-legacy_getter!(
+}
+legacy_getter! {
     /// get RegExp.$8: `[[RegExpParen8]]`.
     get_paren_8, 12, "$8"
-);
-legacy_getter!(
+}
+legacy_getter! {
     /// get RegExp.$9: `[[RegExpParen9]]`.
     get_paren_9, 13, "$9"
-);
+}

@@ -24,6 +24,7 @@ const TIMEOUT_MAX: f64 = 2_147_483_647.0;
 /// defines them), then the stage 3 globals of `node/mod.rs` (the 6 timer functions are also the
 /// `node:timers` exports).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
+    crate::node::name_global(cx)?;
     let timers = cx.new_object();
     let table: [(&str, u32, HostFn); 7] = [
         ("setTimeout", 5, set_timeout),
@@ -60,11 +61,7 @@ fn shared(cx: &mut Cx<'_>) -> JsResult<std::rc::Rc<Shared>> {
 
 /// node's `ERR_INVALID_ARG_TYPE` text for a callback that is not a function.
 pub(crate) fn not_a_function<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> ep9_vm::Throw {
-    let msg = format!(
-        "The \"callback\" argument must be of type function. Received type {}",
-        cx.type_of(v)
-    );
-    cx.throw_type_error(&msg)
+    crate::node::arg_type_error(cx, "callback", "function", v)
 }
 
 /// The delay of a timer in ms.
@@ -149,6 +146,10 @@ fn clear_timer<'s>(
 ) -> JsResult<Local<'s>> {
     if let Some(id) = id_of(args.get(0)) {
         let rt = shared(cx)?;
+        // The timer of the HTTP servers is not a JS timer.
+        if rt.serve.is_sweep(id) {
+            return Ok(Local::undefined());
+        }
         // The loop drops the id first; then the keep table entry goes.
         if rt.lp.clear_timer(id) {
             let k = keep::of_callee(cx, &args)?;

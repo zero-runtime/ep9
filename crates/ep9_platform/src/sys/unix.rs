@@ -144,6 +144,39 @@ pub(crate) unsafe fn commit(addr: usize, size: usize) -> io::Result<()> {
     }
 }
 
+/// Asks for huge pages in the range ([`crate::Reservation::advise_huge`]).
+///
+/// # Safety
+/// `[addr, addr + size)` is page-aligned and inside a reservation of this process.
+pub(crate) unsafe fn advise_huge(addr: usize, size: usize) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: the caller guarantees the range. This advice changes no content and no protection.
+    unsafe {
+        // An error (a kernel without huge pages) leaves the small pages.
+        libc::madvise(addr as *mut c_void, size, libc::MADV_HUGEPAGE);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (addr, size);
+}
+
+/// Splits the huge page around `page` ([`crate::Reservation::split_huge`]).
+///
+/// # Safety
+/// `page` is the start of a page inside a reservation of this process. Nothing reads its contents any
+/// more.
+pub(crate) unsafe fn split_huge(page: usize) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: the caller guarantees the page. The other pages of the huge page keep their contents.
+    unsafe {
+        // Linux splits a huge page when only a part of it gets this advice (since 4.5). An unmap of a
+        // part leaves the split to the time when memory runs short. If this fails (an old kernel, or
+        // one that uses the page at this moment), the huge page stays, as without the call.
+        libc::madvise(page as *mut c_void, crate::page_size(), libc::MADV_FREE);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = page;
+}
+
 /// Drops the pages and makes the range inaccessible. The range stays reserved.
 /// A later commit gives zero-filled pages.
 ///

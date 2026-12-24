@@ -7,8 +7,9 @@
 //! ```
 //!
 //! The slot is process state, so no test sets it: the tests read [`sha_body`], and each body is
-//! tested by its name in `ep9_platform` and `ep9_bytecode`. A compile before the first isolate
-//! (`ep9_cli` compiles the script first) hashes with the scalar body.
+//! tested by its name in `ep9_platform` and `ep9_bytecode`. An embedder that compiles a text or opens a
+//! unit before its first isolate (`ep9_cli`) calls [`prepare_process`] first: without it, those
+//! hashes run the scalar body (about 45 instructions for a byte, and less than 2 with the CPU's own).
 
 use std::sync::Once;
 
@@ -22,6 +23,13 @@ pub(crate) fn set_arm_init() {
             let _ = ep9_bytecode::sha256::set_body(body);
         }
     });
+}
+
+/// Sets the process state that the first isolate of a process sets, for an embedder that hashes
+/// before it makes one (a compile, a bytecode unit). It makes no isolate; a second call, and the
+/// first isolate after it, set nothing more.
+pub fn prepare_process() {
+    set_arm_init();
 }
 
 /// The SHA-256 body of the slot: the SHA256 pick of this process
@@ -46,6 +54,18 @@ mod tests {
         let body = super::sha_body().unwrap_or(scalar_blocks);
         assert_eq!(to_hex(&sha256_with(body, b"abc")), abc);
         assert_eq!(sha256_with(body, &data), sha256_with(scalar_blocks, &data));
+    }
+
+    /// The slot is set with no isolate, and a second call changes nothing.
+    #[test]
+    fn prepare_process_sets_the_slot() {
+        for _ in 0..2 {
+            crate::prepare_process();
+            assert_eq!(
+                ep9_bytecode::sha256::body_is_set(),
+                super::sha_body().is_some()
+            );
+        }
     }
 
     /// The slot of this process after its first isolate: set exactly when the pick is a SIMD

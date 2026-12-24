@@ -796,8 +796,9 @@ fn elements_kind_7_or_8_at_birth_and_kept() {
             (gsab, Some(2), ek::TYPED_FIXED),
             (gsab, None, ek::TYPED_VARIABLE),
         ];
-        let mut views = Vec::new();
-        for (b, len, want) in cases {
+        // On the stack: the conservative scan does not read the memory of a Vec.
+        let mut views = [(NULL, ek::TYPED_FIXED); 8];
+        for (i, (b, len, want)) in cases.into_iter().enumerate() {
             let v = view(cx.rt(), 5, b, 0, len);
             assert_eq!(elements::kind_of(v), want);
             assert!(
@@ -810,7 +811,7 @@ fn elements_kind_7_or_8_at_birth_and_kept() {
                 "and the elements check (needs N2)"
             );
             assert_eq!(ta::is_fixed_length(v), want == ek::TYPED_FIXED);
-            views.push((v, want));
+            views[i] = (v, want);
         }
         let op = super::ic::object_prototype(cx.rt());
         for (v, want) in views {
@@ -1210,20 +1211,20 @@ fn no_length_on_a_fixed_buffer_computes_it() {
         let six = buffer(rt, 6, None);
         assert!(matches!(
             ta::new_view(rt, NULL, 6, six, 0, None),
-            Err(ab::Fail::Range(_))
+            Err(ab::Fail::RangeOf(_))
         ));
         assert!(matches!(
             ta::new_view(rt, NULL, 6, six, 4, None),
-            Err(ab::Fail::Range(_))
+            Err(ab::Fail::RangeOf(_))
         ));
         assert!(matches!(
             ta::new_view(rt, NULL, 1, six, 7, None),
-            Err(ab::Fail::Range(_))
+            Err(ab::Fail::RangeOf(_))
         ));
         let shared6 = ab::allocate_shared(rt, NULL, 6, None).unwrap();
         assert!(matches!(
             ta::new_view(rt, NULL, 5, shared6, 0, None),
-            Err(ab::Fail::Range(_))
+            Err(ab::Fail::RangeOf(_))
         ));
         // A resizable buffer takes a byte length that is not a multiple (an auto view floors).
         let r6 = buffer(rt, 6, Some(8));

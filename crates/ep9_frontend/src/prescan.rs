@@ -1,6 +1,6 @@
 //! Depth guard layer 0: a token pre-scan that bounds oxc's parser recursion before oxc runs.
 //!
-//! oxc 0.160 has no depth limit: deep input overflows the stack and aborts the process
+//! oxc 0.163 has no depth limit: deep input overflows the stack and aborts the process
 //! (01-front-end §6). Until the oxc counter lands (layer 1, M1), this scan estimates the parser's
 //! recursion depth. The front end rejects an estimate above [`crate::depth::PRESCAN_CAP`] and runs
 //! the parse on a worker whose stack fits that cap (see `stack.rs`).
@@ -100,48 +100,142 @@ enum Kw {
     Other,
 }
 
-fn keyword(word: &[u8]) -> Kw {
-    match word {
-        b"if" => Kw::If,
-        b"else" => Kw::Else,
-        b"for" => Kw::For,
-        b"while" => Kw::While,
-        b"do" => Kw::Do,
-        b"with" => Kw::With,
-        b"switch" => Kw::Switch,
-        b"case" => Kw::Case,
-        b"default" => Kw::Default,
-        b"catch" => Kw::Catch,
-        b"try" => Kw::Try,
-        b"finally" => Kw::Finally,
-        b"function" => Kw::Function,
-        b"class" => Kw::Class,
-        b"extends" => Kw::Extends,
-        b"return" => Kw::Return,
-        b"throw" => Kw::Throw,
-        b"new" => Kw::New,
-        b"delete" => Kw::Delete,
-        b"void" => Kw::Void,
-        b"typeof" => Kw::Typeof,
-        b"in" => Kw::In,
-        b"instanceof" => Kw::Instanceof,
-        b"of" => Kw::Of,
-        b"yield" => Kw::Yield,
-        b"await" => Kw::Await,
-        b"this" => Kw::This,
-        b"super" => Kw::Super,
-        b"null" => Kw::Null,
-        b"true" => Kw::True,
-        b"false" => Kw::False,
-        b"async" => Kw::Async,
-        b"static" => Kw::Static,
-        b"export" => Kw::Export,
-        b"import" => Kw::Import,
-        b"as" => Kw::As,
-        b"satisfies" => Kw::Satisfies,
-        b"var" | b"let" | b"const" | b"break" | b"continue" | b"debugger" => Kw::Other,
-        _ => Kw::None,
+macro_rules! keywords {
+    ($($($word:literal)|+ => $kw:ident,)*) => {
+        const KEYWORDS: &[&[u8]] = &[$($($word),+),*];
+
+        fn keyword_of(word: &[u8]) -> Kw {
+            match word {
+                $($($word)|+ => Kw::$kw,)*
+                _ => Kw::None,
+            }
+        }
+    };
+}
+
+keywords! {
+    b"if" => If,
+    b"else" => Else,
+    b"for" => For,
+    b"while" => While,
+    b"do" => Do,
+    b"with" => With,
+    b"switch" => Switch,
+    b"case" => Case,
+    b"default" => Default,
+    b"catch" => Catch,
+    b"try" => Try,
+    b"finally" => Finally,
+    b"function" => Function,
+    b"class" => Class,
+    b"extends" => Extends,
+    b"return" => Return,
+    b"throw" => Throw,
+    b"new" => New,
+    b"delete" => Delete,
+    b"void" => Void,
+    b"typeof" => Typeof,
+    b"in" => In,
+    b"instanceof" => Instanceof,
+    b"of" => Of,
+    b"yield" => Yield,
+    b"await" => Await,
+    b"this" => This,
+    b"super" => Super,
+    b"null" => Null,
+    b"true" => True,
+    b"false" => False,
+    b"async" => Async,
+    b"static" => Static,
+    b"export" => Export,
+    b"import" => Import,
+    b"as" => As,
+    b"satisfies" => Satisfies,
+    b"var" | b"let" | b"const" | b"break" | b"continue" | b"debugger" => Other,
+}
+
+/// Bit `n` of entry `c - b'a'`: a keyword of `n` bytes starts with the letter `c`.
+static KEYWORD_LENGTHS: [u16; 26] = {
+    let mut lengths = [0; 26];
+    let mut i = 0;
+    while i < KEYWORDS.len() {
+        let word = KEYWORDS[i];
+        lengths[(word[0] - b'a') as usize] |= 1 << word.len();
+        i += 1;
     }
+    lengths
+};
+
+fn keyword(word: &[u8]) -> Kw {
+    let lengths = word.first().map_or(0, |c| {
+        let letter = usize::from(c.wrapping_sub(b'a'));
+        KEYWORD_LENGTHS.get(letter).copied().unwrap_or(0)
+    });
+    if word.len() < 16 && lengths >> word.len() & 1 != 0 {
+        keyword_of(word)
+    } else {
+        Kw::None
+    }
+}
+
+/// Classes of a byte ([`CLASS`]).
+const ID_START: u8 = 1 << 0;
+/// An ASCII byte of an identifier (not `\`).
+const ID_PART: u8 = 1 << 1;
+/// [`Scanner::skip_trivia`] does not return at once at this byte.
+const TRIVIA: u8 = 1 << 2;
+/// The end of a run of plain characters in a string, a line comment and a block comment.
+const STRING_STOP: u8 = 1 << 3;
+const LINE_STOP: u8 = 1 << 4;
+const BLOCK_STOP: u8 = 1 << 5;
+
+static CLASS: [u8; 256] = {
+    let mut class = [0; 256];
+    let mut i = 0;
+    while i < 256 {
+        let b = i as u8;
+        let mut c = 0;
+        if b.is_ascii_alphabetic() || matches!(b, b'$' | b'_' | b'\\' | 0x80..) {
+            c |= ID_START;
+        }
+        if b.is_ascii_alphanumeric() || matches!(b, b'$' | b'_') {
+            c |= ID_PART;
+        }
+        if matches!(
+            b,
+            b' ' | b'\t' | 0x0B | 0x0C | b'\n' | b'\r' | b'/' | b'<' | b'-' | 0x80..
+        ) {
+            c |= TRIVIA;
+        }
+        if matches!(b, b'\\' | b'\n' | b'\r' | b'\'' | b'"') {
+            c |= STRING_STOP;
+        }
+        if matches!(b, b'\n' | b'\r' | 0xE2) {
+            c |= LINE_STOP | BLOCK_STOP;
+        }
+        if b == b'*' {
+            c |= BLOCK_STOP;
+        }
+        class[i] = c;
+        i += 1;
+    }
+    class
+};
+
+fn is(byte: u8, class: u8) -> bool {
+    CLASS[usize::from(byte)] & class != 0
+}
+
+/// The number of spaces at the start of `rest`, but for the last ones of the run (up to 7): 8
+/// bytes a step. For the blanks of a skeleton text (`recognize/skeleton.rs`), which are long.
+fn space_words(rest: &[u8]) -> usize {
+    let (words, _) = rest.as_chunks::<8>();
+    8 * words.iter().take_while(|&w| *w == [b' '; 8]).count()
+}
+
+/// The number of bytes at the start of `rest` up to the first one for which `stop` holds.
+fn run_of(rest: &[u8], stop: impl Fn(u8) -> bool) -> usize {
+    rest.iter().position(|&b| stop(b)).unwrap_or(rest.len())
 }
 
 /// What a `(` frame is.
@@ -350,7 +444,9 @@ struct Scanner<'s> {
     src: &'s [u8],
     i: usize,
     module: bool,
-    frames: Vec<Frame>,
+    /// The open frame, and the frames around it.
+    top: Frame,
+    parents: Vec<Frame>,
     prev: Tok,
     /// The token before `prev` (for `for await (`).
     prev2: Tok,
@@ -358,14 +454,12 @@ struct Scanner<'s> {
     newline: bool,
     /// No token yet on the current line (for `-->` comments).
     line_start: bool,
-    /// `prev` started a statement.
+    /// `prev` started a statement. Set only at the word `async`, its one reader's `prev`.
     prev_at_statement_start: bool,
     /// A `;` or statement-level `}` waits for the next token to reset statement ops.
     reset_pending: bool,
     /// The previous token is a `while` that ends a `do`: its `(` is a [`ParenKind::DoTail`].
     do_tail: bool,
-    /// The function context of the frame that `close` popped last.
-    frames_ctx_of_closed: FnCtx,
     max: u32,
     max_at: u32,
     /// Test only: the start offset and kind of every literal token, to compare with oxc.
@@ -404,14 +498,15 @@ impl<'s> Scanner<'s> {
             src,
             i: 0,
             module,
-            frames: vec![Frame::new(
+            top: Frame::new(
                 Role::Top,
                 1,
                 FnCtx {
                     generator: false,
                     async_: module,
                 },
-            )],
+            ),
+            parents: Vec::new(),
             prev: Tok::Start,
             prev2: Tok::Start,
             newline: false,
@@ -419,7 +514,6 @@ impl<'s> Scanner<'s> {
             prev_at_statement_start: false,
             reset_pending: false,
             do_tail: false,
-            frames_ctx_of_closed: FnCtx::default(),
             max: 1,
             max_at: 0,
             #[cfg(test)]
@@ -428,13 +522,17 @@ impl<'s> Scanner<'s> {
     }
 
     fn top(&mut self) -> &mut Frame {
-        self.frames
-            .last_mut()
-            .expect("the Top frame is never popped")
+        &mut self.top
     }
 
     fn top_ref(&self) -> &Frame {
-        self.frames.last().expect("the Top frame is never popped")
+        &self.top
+    }
+
+    /// Ends the top frame, which is not the Top frame.
+    fn pop(&mut self) -> Frame {
+        let parent = self.parents.pop().expect("the Top frame is never popped");
+        std::mem::replace(&mut self.top, parent)
     }
 
     fn note(&mut self, depth: u32, at: usize) {
@@ -465,7 +563,8 @@ impl<'s> Scanner<'s> {
 
     fn push_with(&mut self, role: Role, ctx: FnCtx, at: usize) {
         let base = self.top_ref().depth().saturating_add(1);
-        self.frames.push(Frame::new(role, base, ctx));
+        let parent = std::mem::replace(&mut self.top, Frame::new(role, base, ctx));
+        self.parents.push(parent);
         self.note(base, at);
     }
 
@@ -507,7 +606,8 @@ impl<'s> Scanner<'s> {
         }
     }
 
-    /// The next token would start a statement.
+    /// The token at hand starts a statement. It reads only what no rule changes before the next
+    /// token: the role of the top frame, `prev` and `newline`.
     fn at_statement_start(&self) -> bool {
         if !self.top_ref().role.holds_statements() {
             return false;
@@ -526,7 +626,7 @@ impl<'s> Scanner<'s> {
     }
 
     /// `function`/`class` here is a declaration (its `}` ends a statement).
-    fn declaration_position(&self, statement_start: bool) -> bool {
+    fn declaration_position(&self) -> bool {
         let after_export = |tok: Tok| {
             matches!(
                 tok,
@@ -536,22 +636,23 @@ impl<'s> Scanner<'s> {
                 }
             )
         };
-        statement_start || after_export(self.prev)
+        after_export(self.prev) || self.at_statement_start()
     }
 
     fn run(&mut self) {
         if self.src.starts_with(b"#!") {
             self.skip_line();
         }
-        loop {
-            self.skip_trivia();
-            if self.i >= self.src.len() {
-                break;
+        while let Some(&first) = self.src.get(self.i) {
+            if is(first, TRIVIA) {
+                self.skip_trivia();
             }
             let start = self.i;
-            let byte = self.src[start];
-            let statement_start = self.at_statement_start();
+            let Some(&byte) = self.src.get(start) else {
+                break;
+            };
             let tok = match byte {
+                _ if is(byte, ID_START) => self.word(start),
                 b'(' => self.open_paren(start),
                 b')' => self.close(start, CloserKind::Paren),
                 b'[' => {
@@ -561,7 +662,7 @@ impl<'s> Scanner<'s> {
                     Tok::Punct
                 }
                 b']' => self.close(start, CloserKind::Bracket),
-                b'{' => self.open_brace(start, statement_start),
+                b'{' => self.open_brace(start),
                 b'}' => self.close(start, CloserKind::Brace),
                 b'`' => {
                     // A template after a newline continues the expression (tagged template).
@@ -601,12 +702,10 @@ impl<'s> Scanner<'s> {
                     self.identifier_tail_from(start + 1);
                     Tok::Literal
                 }
-                _ if is_ident_start(byte) => self.word(start, statement_start),
                 _ => self.punctuator(start),
             };
             self.prev2 = self.prev;
             self.prev = tok;
-            self.prev_at_statement_start = statement_start;
             self.newline = false;
             self.line_start = false;
         }
@@ -675,7 +774,7 @@ impl<'s> Scanner<'s> {
         Tok::Punct
     }
 
-    fn open_brace(&mut self, start: usize, statement_start: bool) -> Tok {
+    fn open_brace(&mut self, start: usize) -> Tok {
         self.i += 1;
         self.resolve_reset(false);
         let top = *self.top_ref();
@@ -707,7 +806,7 @@ impl<'s> Scanner<'s> {
                 async_: top.concise_async,
             };
             Role::ArrowBody
-        } else if static_block || statement_start || restricted {
+        } else if static_block || restricted || self.at_statement_start() {
             Role::Block
         } else {
             Role::Object
@@ -732,7 +831,7 @@ impl<'s> Scanner<'s> {
         self.reset_pending = false;
         let role = self.top_ref().role;
         if closer == CloserKind::Brace && role == Role::TemplateSubst {
-            self.frames.pop();
+            self.pop();
             return self.template_chars();
         }
         let matches = match closer {
@@ -745,13 +844,11 @@ impl<'s> Scanner<'s> {
             let _ = start;
             return Tok::Punct;
         }
-        let closed = self.frames.pop().expect("not the Top frame");
-        self.frames_ctx_of_closed = closed.ctx;
+        let closed = self.pop();
         match role {
             Role::Paren(kind) => {
                 if let ParenKind::Params(body) = kind {
-                    let ctx = self.frames_ctx_of_closed;
-                    self.top().pending_body = Some((body, ctx));
+                    self.top().pending_body = Some((body, closed.ctx));
                 }
                 Tok::CloseParen(kind)
             }
@@ -766,7 +863,7 @@ impl<'s> Scanner<'s> {
         }
     }
 
-    fn word(&mut self, start: usize, statement_start: bool) -> Tok {
+    fn word(&mut self, start: usize) -> Tok {
         let escaped = self.identifier_tail_from(start);
         let after_dot = self.prev == Tok::Dot;
         let top = *self.top_ref();
@@ -820,9 +917,10 @@ impl<'s> Scanner<'s> {
             }
             // The class body is a frame and `extends` a chain op; `class` adds no level itself.
             Kw::Class => {
-                let decl = self.declaration_position(statement_start);
+                let decl = self.declaration_position();
                 self.top().pending_class = Some(decl);
             }
+            Kw::Async => self.prev_at_statement_start = self.at_statement_start(),
             // `else` continues the `if` production: no new level. `else if` nests through `if`.
             Kw::If | Kw::For | Kw::Do | Kw::With => self.bump_stmt(start),
             Kw::While if !do_tail => self.bump_stmt(start),
@@ -843,7 +941,7 @@ impl<'s> Scanner<'s> {
                             }
                         )
                 } else {
-                    self.declaration_position(statement_start)
+                    self.declaration_position()
                 };
                 let body = if decl {
                     Body::FunctionDecl
@@ -993,11 +1091,12 @@ impl<'s> Scanner<'s> {
     }
 
     fn skip_line(&mut self) {
-        while self.i < self.src.len() {
-            match self.src[self.i] {
-                b'\n' | b'\r' => return,
-                0xE2 if self.is_ls_ps(self.i) => return,
-                _ => self.i += 1,
+        while let Some(rest) = self.src.get(self.i..) {
+            let len = run_of(rest, |b| is(b, LINE_STOP));
+            self.i += len;
+            match rest.get(len) {
+                Some(0xE2) if !self.is_ls_ps(self.i) => self.i += 1,
+                _ => return,
             }
         }
     }
@@ -1027,7 +1126,11 @@ impl<'s> Scanner<'s> {
                             }
                             b'\n' | b'\r' => self.line_break(1),
                             0xE2 if self.is_ls_ps(self.i) => self.line_break(3),
-                            _ => self.i += 1,
+                            _ => {
+                                self.i += 1;
+                                self.i += space_words(&self.src[self.i..]);
+                                self.i += run_of(&self.src[self.i..], |b| is(b, BLOCK_STOP));
+                            }
                         }
                     }
                 }
@@ -1067,19 +1170,22 @@ impl<'s> Scanner<'s> {
 
     fn string(&mut self, quote: u8) {
         self.i += 1;
-        while self.i < self.src.len() {
-            match self.src[self.i] {
-                b'\\' => self.skip_escape(),
+        while let Some(rest) = self.src.get(self.i..) {
+            let len = run_of(rest, |b| is(b, STRING_STOP));
+            self.i += len;
+            match rest.get(len) {
+                Some(b'\\') => self.skip_escape(),
                 // Unterminated (invalid input): stop at the line end.
-                b'\n' | b'\r' => return,
-                byte if byte == quote => {
+                None | Some(b'\n' | b'\r') => return,
+                Some(&byte) => {
                     self.i += 1;
-                    return;
+                    if byte == quote {
+                        return;
+                    }
                 }
-                _ => self.i += 1,
             }
         }
-        self.i = self.i.min(self.src.len());
+        self.i = self.src.len();
     }
 
     /// Scan template characters after `` ` `` or after the `}` of a substitution.
@@ -1201,27 +1307,29 @@ impl<'s> Scanner<'s> {
     fn identifier_tail_from(&mut self, start: usize) -> bool {
         self.i = start;
         let mut escaped = false;
-        while self.i < self.src.len() {
-            let byte = self.src[self.i];
-            if byte.is_ascii_alphanumeric() || byte == b'$' || byte == b'_' {
-                self.i += 1;
-            } else if byte == b'\\' {
-                escaped = true;
-                self.i += 2;
-                if self.src.get(self.i) == Some(&b'{') {
-                    while self.i < self.src.len() && self.src[self.i] != b'}' {
+        // `None`: an escape that the end of the text cuts.
+        while let Some(rest) = self.src.get(self.i..) {
+            let len = run_of(rest, |b| !is(b, ID_PART));
+            self.i += len;
+            match rest.get(len) {
+                Some(b'\\') => {
+                    escaped = true;
+                    self.i += 2;
+                    if self.src.get(self.i) == Some(&b'{') {
+                        while self.i < self.src.len() && self.src[self.i] != b'}' {
+                            self.i += 1;
+                        }
                         self.i += 1;
                     }
-                    self.i += 1;
                 }
-            } else if byte >= 0x80 {
-                let (len, kind) = non_ascii(&self.src[self.i..]);
-                if kind != NonAscii::Other {
-                    break;
+                Some(0x80..) => {
+                    let (len, kind) = non_ascii(&self.src[self.i..]);
+                    if kind != NonAscii::Other {
+                        break;
+                    }
+                    self.i += len;
                 }
-                self.i += len;
-            } else {
-                break;
+                _ => break,
             }
         }
         self.i = self.i.min(self.src.len());
@@ -1338,10 +1446,6 @@ fn punct(rest: &[u8]) -> (usize, Op) {
     }
 }
 
-fn is_ident_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'$' || byte == b'_' || byte == b'\\' || byte >= 0x80
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NonAscii {
     /// ECMA-262 WhiteSpace outside ASCII: U+00A0, U+FEFF and category Zs.
@@ -1385,4 +1489,4 @@ fn non_ascii(rest: &[u8]) -> (usize, NonAscii) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

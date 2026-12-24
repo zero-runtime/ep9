@@ -1,6 +1,6 @@
 //! The megamorphic stub cache (owner M4-P3 IC2; OI-09, H16-Q3): a per-isolate table from
 //! (operation, receiver shape, name) to a handler, probed by the miss path of a megamorphic
-//! named-property site. V8's stub cache, one level.
+//! named-property site, and by each private-name access (`ic/private.rs`). V8's stub cache.
 //!
 //! ```text
 //!  megamorphic site (slot = hole, int32 MEGA)     Runtime::stub_cache (8192 entries, Rust memory)
@@ -48,8 +48,8 @@
 //! - The flush costs one flag test when nothing was inserted since the last GC (the GC-stress
 //!   mode collects at every allocation), else one store per entry. A new table costs no
 //!   store: it is zeroed memory ([`StubCache::new`]).
-//! - The table is not part of any export (facts, layout): compiled code reaches a megamorphic
-//!   site through the generic path (H16 CacheIR `Generic`; MC-w14 IC2 line).
+//! - T1 text reads the entries itself (`layout::CX_STUB_LOADS`, the `layout::STUB_*` facts; the end of
+//!   this file) and writes none. A routine of T1 text is no GC point, so the flush rule holds for it.
 
 use core::cell::Cell;
 use core::mem::MaybeUninit;
@@ -316,14 +316,16 @@ struct Lean {
     /// True if an entry of `StubCache::entries` (the table of today) was inserted since the
     /// last flush.
     base_used: Cell<bool>,
+    /// The state of [`turn`].
+    turn: Cell<u32>,
 }
 
 impl Lean {
     /// The empty tables: zeroed memory (every word of an empty entry and the flag are 0).
     fn new() -> Rc<Lean> {
         let all: Rc<MaybeUninit<Lean>> = Rc::new_zeroed();
-        // SAFETY: a `Lean` is `Cell<u64>` words and 2 `Cell<bool>`; the all-zero bit pattern is
-        // a valid value of each (0, false), so the zeroed memory is an initialized `Lean`.
+        // SAFETY: a `Lean` is `Cell<u64>` words, 2 `Cell<bool>` and a `Cell<u32>`; the all-zero bit
+        // pattern is a valid value of each (0, false), so the zeroed memory is an initialized `Lean`.
         unsafe { all.assume_init() }
     }
 
@@ -695,4 +697,242 @@ mod lean_stats {
     pub(super) fn lost(r: usize) {
         add(|c| &c.overwrote[r]);
     }
+}
+
+// ---- E8 PRIVATE-NAME-IC: the operations of private names (rules: `ic/private.rs`) ------------
+// At the file end: no line above moves. The entries live in the lean regions beside the named
+// ones and leave with them at every GC. `find_private` and `insert_private` are `Lean::find` and
+// `Lean::insert` for a `PrivateOp` code.
+
+/// The operations of private names (`#x`) with their own entries: the high half of an entry's
+/// key, as [`Op`], whose codes they do not use. The name of such an entry is the private symbol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum PrivateOp {
+    /// `o.#x`, the brand check of a private method or accessor, a true `#x in o`; own `o[symbol]`.
+    Load = 4,
+    /// `o.#x = v`.
+    Store = 5,
+    /// The add of a private field or brand to an object.
+    Define = 6,
+    /// `o[k]` with an atom `k`, which is the name of the entry: an own data property, one of a
+    /// prototype, or a missing one (the handlers of a named load, `ic::load_lean`).
+    Name = 7,
+}
+
+const _: () = assert!(
+    PrivateOp::Load as u8 > Op::Define as u8
+        && Op::Define as u8 > Op::Store as u8
+        && Op::Store as u8 > Op::Load as u8
+);
+
+impl PrivateOp {
+    /// The region of the operation: loads in 0, stores and defines in 1 ([`region`]).
+    #[inline(always)]
+    fn region(self) -> usize {
+        usize::from(matches!(self, PrivateOp::Store | PrivateOp::Define))
+    }
+
+    /// The key word of the entries for the operation on ShapeId `id`.
+    #[inline(always)]
+    fn key(self, id: u32) -> u64 {
+        (u64::from(self as u8) << 32) | u64::from(id)
+    }
+}
+
+/// The handler of (`op`, ShapeId `id`, the private symbol `name`): the primary entry, then the
+/// victim entry, with the swap of [`Lean::find`]. For the runtime calls. An `id` of 0 finds
+/// nothing. Never allocates, never calls JS, not a GC point.
+pub(crate) fn find_private(rt: &Runtime, op: PrivateOp, id: u32, name: u64) -> Option<u64> {
+    let (t, r, key) = (&*rt.stub_cache.lean, op.region(), op.key(id));
+    let p = &t.primary[r][index_lean(id, name)];
+    if p.holds(key, name) {
+        return Some(p.handler.get());
+    }
+    let v = &t.victim[r][victim_index(id, name)];
+    if !v.holds(key, name) {
+        return None;
+    }
+    let h = v.handler.get();
+    let (ok, on, oh) = (p.key.get(), p.name.get(), p.handler.get());
+    v.key.set(0);
+    p.set(key, name, h);
+    if ok != 0 {
+        let w = &t.victim[r][victim_index(ok as u32, on)];
+        #[cfg(feature = "ic-stats")]
+        if w.key.get() != 0 {
+            lean_stats::lost(r);
+        }
+        w.set(ok, on, oh);
+    }
+    #[cfg(test)]
+    VICTIM_HITS.with(|c| c.set(c.get() + 1));
+    #[cfg(feature = "ic-stats")]
+    lean_stats::victim_hit(r);
+    Some(h)
+}
+
+/// The handler of (`op`, ShapeId `id`, the private symbol `name`) in the primary entry: the probe
+/// of the cold handlers of the keyed opcodes (`ic::private::probe_load` and the other 3), as
+/// [`probe_lean`]. Never allocates, never calls.
+#[inline(always)]
+pub(crate) fn probe_private(rt: &Runtime, op: PrivateOp, id: u32, name: u64) -> Option<u64> {
+    let e = &rt.stub_cache.lean.primary[op.region()][index_lean(id, name)];
+    e.holds(op.key(id), name).then(|| e.handler.get())
+}
+
+/// Puts `handler` in the primary entry for (`op`, ShapeId `id`, the private symbol `name`); the
+/// old primary entry goes to its victim slot, as in [`Lean::insert`]. `id` is the ShapeId of a
+/// fast shape (not 0). Called after the last allocation of a fill. Not a GC point.
+pub(crate) fn insert_private(rt: &Runtime, op: PrivateOp, id: u32, name: u64, handler: u64) {
+    debug_assert!(id != 0);
+    let (t, r, key) = (&*rt.stub_cache.lean, op.region(), op.key(id));
+    #[cfg(feature = "ic-stats")]
+    lean_stats::insert(r);
+    let p = &t.primary[r][index_lean(id, name)];
+    let v = &t.victim[r][victim_index(id, name)];
+    if v.holds(key, name) {
+        v.key.set(0);
+    }
+    let (ok, on, oh) = (p.key.get(), p.name.get(), p.handler.get());
+    if ok != 0 && (ok != key || on != name) {
+        let w = &t.victim[r][victim_index(ok as u32, on)];
+        #[cfg(feature = "ic-stats")]
+        lean_stats::displaced(r, w.key.get() != 0);
+        w.set(ok, on, oh);
+    }
+    p.set(key, name, handler);
+    t.used.set(true);
+}
+
+/// Tests: the handler of (`op`, ShapeId `id`, the private symbol `name`) in the primary or the
+/// victim entry, with no swap: [`find_private`] answers exactly when this is `Some`.
+#[cfg(test)]
+pub(crate) fn peek_private(rt: &Runtime, op: PrivateOp, id: u32, name: u64) -> Option<u64> {
+    let (t, r, key) = (&*rt.stub_cache.lean, op.region(), op.key(id));
+    let p = &t.primary[r][index_lean(id, name)];
+    let v = &t.victim[r][victim_index(id, name)];
+    [p, v]
+        .into_iter()
+        .find(|e| e.holds(key, name))
+        .map(|e| e.handler.get())
+}
+
+/// Tests: empties the whole table, as a GC does (the twin runs of `tests::private_ic`).
+#[cfg(test)]
+pub(crate) fn flush_for_test(rt: &Runtime) {
+    let c = &rt.stub_cache;
+    flush(&c.entries[..], &c.lean.base_used);
+    c.lean.flush();
+}
+
+/// [`probe_private`] for the `GetKeyedProperty` fast body (`ic::private::fast_load`): the handler of
+/// primary entry `i` = [`index_lean`] (`id`, `name`) of the region of `op`, if it is the entry for
+/// them. The form of [`probe_at_lean`]. Never allocates, never calls.
+#[inline(always)]
+pub(crate) fn probe_private_at(
+    rt: &Runtime,
+    i: usize,
+    op: PrivateOp,
+    id: u32,
+    name: u64,
+) -> Option<u64> {
+    let mut e: *const LeanEntry = &rt.stub_cache.lean.primary[op.region()][i];
+    // SAFETY: as in `probe_at`: no instructions, `e` comes back unchanged, no memory access.
+    #[allow(clippy::pointers_in_nomem_asm_block)]
+    unsafe {
+        core::arch::asm!("/* {0} */", inout(reg) e, options(pure, nomem, nostack, preserves_flags))
+    };
+    // SAFETY: `e` is the address of entry `i` of the live region.
+    let e = unsafe { &*e };
+    e.holds(op.key(id), name).then(|| e.handler.get())
+}
+
+// ---- T1-STUB: the tables that T1 text reads ----------------------------------------------------
+// At the file end: no line above moves.
+//
+// The shared routines of T1 text (`ep9_baseline` `templates/shared.rs`) do the probe of a handler
+// themselves: the primary entry of `index_lean`, then the victim entry of `victim_index`, each with
+// the 2 compares. The facts that they bake in are `layout::CX_STUB_LOADS` and the `layout::STUB_*`
+// lines. They never write an entry: a victim hit moves nothing.
+
+impl StubCache {
+    /// The addresses of the primary entries: the loads, then the stores and defines ([`region`]).
+    /// They stay the same as long as the isolate lives.
+    pub(crate) fn tables(&self) -> [usize; 2] {
+        self.lean
+            .primary
+            .each_ref()
+            .map(|t| t.as_ptr().expose_provenance())
+    }
+}
+
+/// log2 of the primary entries of a region.
+pub(crate) const ENTRIES_LOG2: u32 = LEAN_BITS;
+/// log2 of the victim entries of a region.
+pub(crate) const VICTIM_LOG2: u32 = VICTIM_BITS;
+/// The byte offset of the victim entries of a region from its primary entries.
+pub(crate) const VICTIM_AT: [usize; 2] = {
+    let from = core::mem::offset_of!(Lean, victim) - core::mem::offset_of!(Lean, primary);
+    let (primary, victim) = (
+        size_of::<[LeanEntry; LEAN_ENTRIES]>(),
+        size_of::<[LeanEntry; VICTIM_ENTRIES]>(),
+    );
+    [from, from - primary + victim]
+};
+/// log2 of the size of an entry: its key at 0, its name at 8, its handler at 16.
+pub(crate) const ENTRY_LOG2: u32 = size_of::<LeanEntry>().trailing_zeros();
+const _: () = {
+    use core::mem::offset_of;
+    assert!(1 << ENTRY_LOG2 == size_of::<LeanEntry>());
+    assert!(offset_of!(LeanEntry, key) == 0 && offset_of!(LeanEntry, name) == 8);
+    assert!(offset_of!(LeanEntry, handler) == 16);
+};
+
+// ---- which keyed names get a case (KEYED-NAME) --------------------------------------------------
+// At the file end: no line above moves.
+//
+// `o[k]` can have a new pair of a shape and a name in each run, or more pairs than the table has
+// entries. If each miss wrote its case, such a program would pay for all of them and hit none. So a miss
+// writes only in 1 of 2^n runs where it costs something: a pair that comes often soon has its case, and
+// the others pay for a step of a counter.
+
+/// log2 of the misses for each own property that takes an entry in use.
+const OWN_TURNS: u32 = 3;
+/// log2 of the misses for each case of a prototype or of a missing name: it needs a new cell and a second
+/// walk, about as much as 2 misses.
+const CHAIN_TURNS: u32 = 5;
+
+/// True in 1 of 2^`log2` calls, in an order with no short period. (With a plain counter a loop over 32
+/// names would give each turn to the same name, also to one that can have no case.) Not a GC point.
+#[inline(always)]
+fn turn(rt: &Runtime, log2: u32) -> bool {
+    #[cfg(test)]
+    if let Some(all) = TURNS.get() {
+        return all;
+    }
+    let t = &rt.stub_cache.lean.turn;
+    let x = t.get().wrapping_mul(0x915F_77F5).wrapping_add(0x9E37_79B9);
+    t.set(x);
+    x >> (32 - log2) == 0
+}
+
+/// True if the own property `name` of the objects with the ShapeId `id` may get its `Name` case now: its
+/// primary entry is empty, or it is its turn. Not a GC point.
+#[inline(always)]
+pub(crate) fn takes_own_name(rt: &Runtime, id: u32, name: u64) -> bool {
+    let e = &rt.stub_cache.lean.primary[0][index_lean(id, name)];
+    e.key.get() == 0 || turn(rt, OWN_TURNS)
+}
+
+/// True if it is the turn of a `Name` case with a handler cell. Not a GC point.
+#[inline(always)]
+pub(crate) fn takes_chain_name(rt: &Runtime) -> bool {
+    turn(rt, CHAIN_TURNS)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the answer of each [`turn`] on this thread, if there is one.
+    pub(crate) static TURNS: Cell<Option<bool>> = const { Cell::new(None) };
 }

@@ -386,7 +386,7 @@ macro_rules! for_each_opcode {
             /// `acc = []`
             CreateEmptyArrayLiteral = 0x6e, create_empty_array_literal, acc: Write, flags: [Throws],
                 operands: (slot: Slot(Literal));
-            /// `acc = [...acc]`
+            /// `acc = [...acc]`, or `acc` itself when only the spread call after it reads the result
             CreateArrayFromIterable = 0x6f, create_array_from_iterable, acc: ReadWrite,
                 flags: [Throws], operands: ();
             /// acc = object from a boilerplate; bit 0 = shallow, bit 1 = null prototype

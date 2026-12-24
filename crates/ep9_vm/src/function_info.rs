@@ -12,7 +12,7 @@
 
 use core::cell::{Cell, OnceCell};
 
-use ep9_bytecode::{Constant, FunctionFlags, FunctionKind, PositionEntry, position_at};
+use ep9_bytecode::{Constant, FunctionFlags, FunctionKind, PositionEntry, UnitString, position_at};
 use ep9_heap::Slot;
 
 use crate::dispatch::{DispatchKind, DispatchSlot};
@@ -69,7 +69,7 @@ pub(crate) struct FunctionInfo {
     /// Owning unit. Null for host functions and stubs.
     pub unit: *const LoadedUnit,
     pub host: Option<HostFn>,
-    pub name: String,
+    pub name: FnName,
     pub kind: Option<FunctionKind>,
     /// This function's slot in its unit's feedback (H16 lazy FeedbackVector): null until the
     /// vector is made, then the unit slot that holds the FEEDBACK cell (`feedback.rs`). T0
@@ -82,8 +82,14 @@ pub(crate) struct FunctionInfo {
     /// the nested-literal plans (`literal_site::NestedPlan`, M7-P1 OBJ1): made at the first miss.
     pub shared_slots: OnceCell<crate::literal_site::SharedSlots>,
     /// The in-object capacity of `new F` (`slack::instance_capacity`), chosen at the first
-    /// construct: 0 not chosen yet, `slack::NO_COUNT` the generous capacity, else capacity + 1.
+    /// construct: 0 not chosen yet, `slack::NO_COUNT` the generous capacity, else capacity + 1. For
+    /// a class field initializer, which is no constructor: whether its fields are constants
+    /// (`construct_ic::constant_initializer`).
     pub slack_capacity: Cell<u8>,
+    /// The key of the leaf form of a host function (`leaf::key`): 0 for a function with none, and
+    /// `leaf::FORWARD` for `apply` and `call`.
+    /// It lies in the padding after `slack_capacity`, so no field above or below moves.
+    pub leaf_key: u8,
     /// The unit code of this function (doc 13 §3.1, 13:263; M7-P4 A2-LOADER): its code set,
     /// the code ranges and the `select()` pick, set once by the unit loader
     /// (`unit_loader::load`). Empty while the function has only bytecode; no T0 path reads it,
@@ -98,8 +104,12 @@ pub(crate) struct FunctionInfo {
     /// above moves (`layout::FI_*`); exported since VM_LAYOUT 2 (`layout::FI_VECTOR`, T1 S4a).
     pub vector: Cell<u64>,
     /// The tier word (T1 stage S4a, `tier::TierWord`): hotness, tier state and refusal cause.
-    /// 0 from the 3 constructors; only `tier.rs` reads or writes it. The last field.
+    /// 0 from the 3 constructors; only `tier.rs` reads or writes it.
     pub tier: Cell<u32>,
+    /// The body of the leaf form of a host function (`leaf.rs`), which the call instructions run
+    /// when `leaf_key` fits the call. The builtin tables set both
+    /// (`builtins::function_infos`). The last field.
+    pub leaf: Option<crate::leaf::LeafFn>,
 }
 
 /// The FunctionInfo flags of a unit function.
@@ -150,7 +160,7 @@ impl FunctionInfo {
         function_id: u32,
         consts: *const Slot,
         unit: *const LoadedUnit,
-        name: String,
+        name: FnName,
     ) -> FunctionInfo {
         FunctionInfo {
             slot: DispatchSlot::new(
@@ -173,13 +183,16 @@ impl FunctionInfo {
             invocations: Cell::new(0),
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
+            leaf_key: 0,
             code_set: OnceCell::new(),
             vector: Cell::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
+            leaf: None,
         }
     }
 
     pub fn host(f: HostFn, name: &str, length: u32, constructor: bool) -> FunctionInfo {
+        let (leaf, leaf_key) = crate::leaf::of_host_function(f);
         FunctionInfo {
             slot: DispatchSlot::empty(),
             register_count: 0,
@@ -198,15 +211,17 @@ impl FunctionInfo {
             consts: core::ptr::null(),
             unit: core::ptr::null(),
             host: Some(f),
-            name: name.into(),
+            name: FnName::Own(name.into()),
             kind: None,
             feedback: Cell::new(core::ptr::null()),
             invocations: Cell::new(0),
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
+            leaf_key,
             code_set: OnceCell::new(),
             vector: Cell::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
+            leaf,
         }
     }
 
@@ -224,15 +239,17 @@ impl FunctionInfo {
             consts: core::ptr::null(),
             unit: core::ptr::null(),
             host: None,
-            name: String::new(),
+            name: FnName::InUnit(""),
             kind: None,
             feedback: Cell::new(core::ptr::null()),
             invocations: Cell::new(0),
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
+            leaf_key: 0,
             code_set: OnceCell::new(),
             vector: Cell::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
+            leaf: None,
         }
     }
 
@@ -334,13 +351,120 @@ impl FunctionInfo {
 
     /// [`Self::source_text`], with the byte offset of its start in the unit source and the
     /// lone surrogates in its range (`LoadedUnit::lone`, SHIM-TOSTRING; H05-Q3): the text has
-    /// U+FFFD at each, where the JS string of eval or `Function()` code had that code unit.
-    /// The list is empty for every other unit.
+    /// U+FFFD at each, where the JS string of eval or `Function()` code, or of a Script unit of
+    /// `Cx::run_script_from_code_units`, had that code unit. It is empty for every other unit.
     pub fn source_text_lone(&self) -> Option<(&str, u32, &[crate::unit::LoneUnit])> {
         let text = self.source_text()?;
         let u = self.loaded_unit()?;
         let f = &u.unit.functions[self.function_id as usize];
         let lone = u.lone_within(f.source_start, f.source_end);
         Some((text, f.source_start, lone))
+    }
+}
+
+/// The name of a function, a `str` for its users. A unit function has the bytes of its unit string:
+/// a big unit has 20,000 functions, and nobody reads the names but a stack text.
+pub(crate) enum FnName {
+    Own(String),
+    /// A text of the unit of the function ([`FnName::in_unit`]).
+    InUnit(&'static str),
+}
+
+impl FnName {
+    /// The name of a function of `unit`.
+    ///
+    /// # Safety
+    /// The name is dropped, and no `str` of it is in use, before the unit that owns `s` is dropped
+    /// or moves its strings.
+    pub unsafe fn in_unit(s: &UnitString) -> FnName {
+        match s {
+            UnitString::Latin1(b) => match core::str::from_utf8(b) {
+                Ok(text) if text.is_ascii() => {
+                    let text: *const str = text;
+                    // SAFETY: the text stays where it is as long as the name is used (the caller),
+                    // and a string of a unit never changes.
+                    FnName::InUnit(unsafe { &*text })
+                }
+                _ => FnName::Own(b.iter().map(|&c| char::from(c)).collect()),
+            },
+            UnitString::Utf16(u) => FnName::Own(String::from_utf16_lossy(u)),
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            FnName::Own(name) => name,
+            FnName::InUnit(name) => name,
+        }
+    }
+
+    /// A copy that needs no unit.
+    #[cfg_attr(not(feature = "ic-stats"), allow(dead_code))]
+    pub fn clone(&self) -> String {
+        self.as_str().to_owned()
+    }
+}
+
+impl core::ops::Deref for FnName {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq<&str> for FnName {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl core::fmt::Display for FnName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.as_str().fmt(f)
+    }
+}
+
+impl core::fmt::Debug for FnName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.as_str().fmt(f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FnName;
+    use ep9_bytecode::UnitString;
+
+    /// The name of a unit function is the text of its unit string: its own bytes only for ASCII.
+    #[test]
+    fn a_name_is_the_text_of_its_unit_string() {
+        let long = "n".repeat(300);
+        for text in [
+            "",
+            "f",
+            "get x",
+            long.as_str(),
+            "\u{e9}",
+            "\u{ff}a",
+            "\u{100}",
+            "\u{1f600}",
+        ] {
+            let string = UnitString::new(text);
+            // SAFETY: `string` outlives `name` and does not change.
+            let name = unsafe { FnName::in_unit(&string) };
+            assert_eq!(name.as_str(), text);
+            assert!(name == text && name != "other");
+            assert_eq!(
+                (format!("{name}"), format!("{name:?}")),
+                (text.into(), format!("{text:?}"))
+            );
+            assert_eq!(name.clone(), text);
+            assert_eq!(matches!(name, FnName::InUnit(_)), text.is_ascii());
+        }
+        // A lone surrogate is shown as U+FFFD, as before.
+        let lone = UnitString::Utf16([0x61, 0xd800].into());
+        // SAFETY: as above.
+        assert_eq!(unsafe { FnName::in_unit(&lone) }.as_str(), "a\u{fffd}");
     }
 }

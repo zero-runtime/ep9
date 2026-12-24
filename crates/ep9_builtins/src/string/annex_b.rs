@@ -126,55 +126,55 @@ macro_rules! html_attr {
     };
 }
 
-html_attr!(
+html_attr! {
     /// String.prototype.anchor ( name ) (B.2.2.2).
     anchor, "anchor", "a", "name"
-);
-html_plain!(
+}
+html_plain! {
     /// String.prototype.big ( ) (B.2.2.3).
     big, "big", "big"
-);
-html_plain!(
+}
+html_plain! {
     /// String.prototype.blink ( ) (B.2.2.4).
     blink, "blink", "blink"
-);
-html_plain!(
+}
+html_plain! {
     /// String.prototype.bold ( ) (B.2.2.5).
     bold, "bold", "b"
-);
-html_plain!(
+}
+html_plain! {
     /// String.prototype.fixed ( ) (B.2.2.6).
     fixed, "fixed", "tt"
-);
-html_attr!(
+}
+html_attr! {
     /// String.prototype.fontcolor ( colour ) (B.2.2.7).
     fontcolor, "fontcolor", "font", "color"
-);
-html_attr!(
+}
+html_attr! {
     /// String.prototype.fontsize ( size ) (B.2.2.8).
     fontsize, "fontsize", "font", "size"
-);
-html_plain!(
+}
+html_plain! {
     /// String.prototype.italics ( ) (B.2.2.9).
     italics, "italics", "i"
-);
-html_attr!(
+}
+html_attr! {
     /// String.prototype.link ( url ) (B.2.2.10).
     link, "link", "a", "href"
-);
-html_plain!(
+}
+html_plain! {
     /// String.prototype.small ( ) (B.2.2.11).
     small, "small", "small"
-);
-html_plain!(
+}
+html_plain! {
     /// String.prototype.strike ( ) (B.2.2.12).
     strike, "strike", "strike"
-);
-html_plain!(
+}
+html_plain! {
     /// String.prototype.sub ( ) (B.2.2.13).
     sub, "sub", "sub"
-);
-html_plain!(
+}
+html_plain! {
     /// String.prototype.sup ( ) (B.2.2.14).
     sup, "sup", "sup"
-);
+}

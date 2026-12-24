@@ -6,7 +6,9 @@
 #   - the stamp is gone while sync_dep changes the checkout (a failed fetch leaves no stamp);
 #   - fork_attest (FORK-CHECKOUT-ATTEST) reads "pinned" only for a checkout that sync_dep would
 #     keep, under sh and dash too: a checkout on an old patch set, an edited file, an extra file,
-#     another HEAD or no stamp reads "stale", and no checkout "absent" (the negative controls).
+#     another HEAD or no stamp reads "stale", and no checkout "absent" (the negative controls);
+#   - a pin folder (third_party/patches/NAME/<pin>/, patch_dir) gives the patch set: the flat
+#     set beside it is not applied; with the folder gone, the flat set is the set again.
 # Usage: bash scripts/tests/sync-lib-test.sh   Exit 0 = all cases pass.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -182,6 +184,41 @@ EOF2
 	e=0; for f in "$D"/.git/ep9-sync-index*; do [ -e "$f" ] && e=1; done
 	check "$e" "attest: no scratch index is left ($s)"
 done
+
+# The pin folder (patch_dir; DEPS-BUMP-3 review, Codex r1 #2): third_party/patches/dep/<pin>/
+# holds the set of the pin, and the flat files beside it (the set of an older pin) are ignored.
+P=$R/third_party/patches/dep/$C1
+mkdir -p "$P"
+cat > "$P/0001-r.patch" <<'EOF3'
+diff --git a/a.txt b/a.txt
+--- a/a.txt
++++ b/a.txt
+@@ -1 +1 @@
+-one
++one from the pin folder
+EOF3
+attest bash dep
+e=1; if [ "$OUT" = "dep=stale" ] && [ "$RC" = 1 ]; then e=0; fi
+check "$e" "pin folder: the checkout of the flat set is stale ($OUT, status $RC)"
+sync
+check "$RC" "pin folder: exit 0"
+folder_set() { # DESC: the files are C1 plus the patch of the pin folder, with no flat patch
+	local e=0
+	[ "$(cat "$D/a.txt")" = "one from the pin folder" ] || e=1
+	[ ! -e "$D/new.txt" ] || e=1
+	[ "$(cat "$D/src/lib.rs")" = 'fn f() {}' ] || e=1
+	check "$e" "$1"
+}
+folder_set "pin folder: its set is applied and the flat set is not"
+attest bash dep
+e=1; if [ "$OUT" = "dep=pinned" ] && [ "$RC" = 0 ]; then e=0; fi
+check "$e" "pin folder: the sync of its set is pinned ($OUT, status $RC)"
+rm -rf "$P"
+attest bash dep
+e=1; if [ "$OUT" = "dep=stale" ] && [ "$RC" = 1 ]; then e=0; fi
+check "$e" "pin folder gone: the checkout of its set is stale ($OUT, status $RC)"
+sync
+pinned "pin folder gone: the sync applies the flat set again"
 
 if command -v shellcheck >/dev/null; then
 	shellcheck -S warning "$LIB" "${BASH_SOURCE[0]}"; check $? "shellcheck -S warning sync-lib.sh and this test"

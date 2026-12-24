@@ -74,8 +74,8 @@
 //!   object ([`note_change`]: a named property or an element that appears or goes away, new
 //!   attributes, `[[SetPrototypeOf]]`, PreventExtensions, dictionary mode) invalidates its
 //!   validity cell and the cells of every prototype below it (`validity.rs`, H16 K5), and
-//!   bumps [`ShapeState::proto_epoch`] (kept for the debug cross-check of the IC hit paths,
-//!   plan v9 §3.3 and V9-A25). A value store does neither.
+//!   bumps [`ShapeState::proto_epoch`] (read by the trap table of `proxy.rs`, and by the debug
+//!   cross-check of the IC hit paths, plan v9 §3.3 and V9-A25). A value store does neither.
 //! - The first array-index own property on a prototype-mode object (or an object with one, or
 //!   a routed object, becoming a prototype) pops the static fuse "no-elements prototypes" in
 //!   every realm ([`note_proto_index_key`]; `fuse::NO_ELEMENTS_PROTOTYPES`): while it is intact
@@ -90,8 +90,8 @@
 //! | [`init`] | `Runtime::new` | register the ShapeState root range and make the null PROTO_INFO and its validity cell |
 //!
 //! Since M4-P1 no IC hit path compares [`ShapeState::proto_epoch`] (the validity cells do);
-//! only the debug cross-check of `ic.rs` reads it, from the runtime (M5-P0 removed
-//! `Cx::proto_epoch`).
+//! the debug cross-check of `ic.rs` and, in every build, the trap table of `proxy.rs`
+//! (TRAP-CACHE) read it, from the runtime (M5-P0 removed `Cx::proto_epoch`).
 
 use core::cell::Cell;
 use core::ptr::NonNull;
@@ -264,25 +264,25 @@ mod root {
     /// %AsyncGeneratorFunction.prototype% as the prototype (a cache; undefined until the
     /// first async generator function).
     pub const ASYNC_GENERATOR_FUNCTION_SHAPE: usize = 4;
-    pub const COUNT: usize = 5;
-    /// The first function shape cache slot: the slots from here to [`COUNT`] hold a shape
-    /// over a prototype of the current realm (`clear_realm_caches`).
+    pub const COUNT: usize = 6; // the last one is `ITER_RESULT_SHAPE`, below `install_keep`
+    /// The first realm cache slot: a slot from here to [`COUNT`] is undefined or holds a shape over
+    /// a prototype of the current realm (`clear_realm_caches`); the last one can hold an int32 too.
     pub const FIRST_REALM_CACHE: usize = FUNCTION_SHAPE;
 }
 
 /// The last value of [`ShapeState::proto_epoch`]: it stays there (it never wraps;
 /// W4-P3FIX-EPOCH-SAT). Since M4-P1 no IC case compares the epoch (the validity cells of
 /// `validity.rs` guard them, H16 K5), so a saturated epoch changes no IC result; the debug
-/// cross-check of `ic.rs` then checks every hit.
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
+/// cross-check of `ic.rs` then checks every hit, and the trap table of `proxy.rs` gives no
+/// "no trap" answer.
 pub(crate) const EPOCH_SATURATED: u32 = u32::MAX;
 
 /// Per-isolate shape state (a `Runtime` field).
 #[derive(Debug)]
 pub(crate) struct ShapeState {
     /// Bumped on every structural change of a prototype (OM-8), up to [`EPOCH_SATURATED`].
-    /// No IC hit path compares it since M4-P1 (validity cells); the debug cross-check of the
-    /// hit paths reads it (plan v9 V9-A25, R1), and tests do.
+    /// No IC hit path compares it since M4-P1 (validity cells). Its readers: the trap table of
+    /// `proxy.rs`, in every build; the debug cross-check (plan v9 V9-A25, R1); tests.
     pub proto_epoch: Cell<u32>,
     // No `proto_index` flag since M6-P2 FUSE-PI (H31-Q5): the sticky flag of M3-M5 is the
     // static fuse "no-elements prototypes" (`fuse::NO_ELEMENTS_PROTOTYPES`). It is popped
@@ -714,6 +714,16 @@ pub(crate) fn details_at(shape: u64, i: usize) -> Details {
     let s = cell(shape);
     assert!(i < count_of(s), "descriptor {i} past the shape's count");
     d_details(cell(rd(s, shf::DESCRIPTORS)), i)
+}
+
+/// [`key_at`] and [`details_at`] of property `i` of `shape` with one read of the descriptors: for
+/// a loop over the properties.
+#[inline(always)]
+pub(crate) fn entry_at(shape: u64, i: usize) -> (u64, Details) {
+    let s = cell(shape);
+    assert!(i < count_of(s), "descriptor {i} past the shape's count");
+    let d = cell(rd(s, shf::DESCRIPTORS));
+    (d_key(d, i), d_details(d, i))
 }
 
 /// The live transitions out of `shape` (children that the last GC kept or that are new).
@@ -1473,8 +1483,8 @@ pub(crate) fn is_prototype_object(o: u64) -> bool {
 /// Records a structural change of `o` (add, delete, attribute change, `[[SetPrototypeOf]]`,
 /// dictionary mode, PreventExtensions). If `o` is a prototype (OM-8): invalidates its
 /// validity cell and the cells of every prototype below it (`validity::invalidate`, H16 K5),
-/// and bumps the epoch, which saturates at [`EPOCH_SATURATED`] (W4-P3FIX-EPOCH-SAT; only the
-/// debug cross-check of the IC hit paths reads it). A prototype always has a unique shape
+/// and bumps the epoch, which saturates at [`EPOCH_SATURATED`] (W4-P3FIX-EPOCH-SAT; the trap
+/// table of `proxy.rs` depends on it in every build). A prototype always has a unique shape
 /// with its PROTO_INFO (prototype mode keeps it on every change). Not a GC point.
 #[inline]
 pub(crate) fn note_change(rt: &Runtime, o: u64) {
@@ -1502,12 +1512,12 @@ pub(crate) fn proto_index_keys(rt: &Runtime) -> bool {
 }
 
 /// Records that the prototype-mode object `o` gets an array-index own property: pops the fuse
-/// of [`proto_index_keys`] in the isolate and every realm (`fuse::pop_no_elements`). The one
-/// writer; its callers check that `o` is a prototype and the key an index. Not a GC point.
+/// of [`proto_index_keys`], and fuse 11 for an initial prototype (`fuse::pop_no_elements`). The
+/// one writer; its callers check that `o` is a prototype and the key an index. Not a GC point.
 #[inline]
 pub(crate) fn note_proto_index_key(rt: &Runtime, o: u64) {
     debug_assert!(is_prototype_object(o));
-    crate::fuse::pop_no_elements(rt);
+    crate::fuse::pop_no_elements(rt, o);
 }
 
 /// True if the object `o` may have an array-index own property: an array with a non-zero
@@ -1577,6 +1587,13 @@ pub(crate) fn function_shape(rt: &Runtime) -> u64 {
     cached_function_shape(rt, rt.root(Root::FunctionPrototype), root::FUNCTION_SHAPE)
 }
 
+/// [`function_shape`] if it is made already (CLOSURE-SITE). Not a GC point.
+#[inline(always)]
+pub(crate) fn made_function_shape(rt: &Runtime) -> Option<u64> {
+    let s = rt.shapes.roots[root::FUNCTION_SHAPE].bits();
+    (s != UNDEFINED && proto(s) == rt.root(Root::FunctionPrototype)).then_some(s)
+}
+
 /// The shape of a new generator function (§15.5.3, §15.5.4: OrdinaryFunctionCreate with
 /// %GeneratorFunction.prototype%): [`function_shape`] with that prototype. Cached in the
 /// ShapeState roots. Before the intrinsic is installed it is the [`function_shape`]. GC
@@ -1590,11 +1607,11 @@ pub(crate) fn generator_function_shape(rt: &Runtime) -> u64 {
     cached_function_shape(rt, gfp, root::GENERATOR_FUNCTION_SHAPE)
 }
 
-/// Empties the function shape caches ([`function_shape`], [`generator_function_shape`],
-/// [`async_function_shape`], [`async_generator_function_shape`]): the realm switch
-/// (`realm::switch`) calls it, so a cache holds only a shape of the current realm.
-/// A cache that kept the shape of the last realm that made a function would keep that realm
-/// live (shape -> PROTO_INFO -> its `%Function.prototype%` -> its REALM record) after nothing
+/// Empties the realm's shape caches ([`function_shape`], [`generator_function_shape`],
+/// [`async_function_shape`], [`async_generator_function_shape`], [`iter_result_shape`]): the
+/// realm switch (`realm::switch`) calls it, so each shape in a cache is of the current realm.
+/// A cache that kept the shape of the last realm that made a function or a result would keep
+/// that realm live (shape -> PROTO_INFO -> its prototype -> its REALM record) after nothing
 /// else holds it. A hit checks the prototype, so this is not needed for correct prototypes.
 /// Not a GC point.
 pub(crate) fn clear_realm_caches(rt: &Runtime) {
@@ -2299,6 +2316,75 @@ pub(crate) fn install_keep(rt: &Runtime, o: u64, shape: u64) {
     crate::interp::keepcall::set_shape(unsafe { cell(o).header() }, id, rt.heap.barrier());
 }
 
+// ---- the iterator result shape (ITER-RESULT-SHAPE, hono lever L5) ---------------------------
+
+/// The ShapeState root slot of [`iter_result_shape`]: a realm cache like the function shapes
+/// (undefined until the first iterator result of the current realm). An int32 in it says that
+/// the last try found no free place: the number of results until the next try.
+const ITER_RESULT_SHAPE: usize = 5;
+const _: () = assert!(ITER_RESULT_SHAPE == root::COUNT - 1);
+
+/// The results that take the spec steps after a failed try of [`fill_iter_result_shape`], before
+/// the next try. A try costs about as much as a whole result, so a program with a full root
+/// must not pay it for each result; a GC can free a place, so the count ends.
+pub(crate) const ITER_RESULT_RETRY: i32 = 1024;
+
+/// The kept shape of CreateIteratorResultObject (§7.4.14) in the current realm: OBJECT,
+/// %Object.prototype%, 2 in-object slots, `value` in slot 0 and `done` in slot 1, both writable,
+/// enumerable and configurable. An object literal `{ value, done }` has the same shape (one slot
+/// for each named key). Both fields are ANY and not const (`field_rep::widen_all`), so a caller
+/// may store each Value in them with no field hook. `None` when the shape tree has no free place
+/// (its root has [`MAX_TRANSITIONS`] live children): the caller takes the spec steps.
+///
+/// A hit tests the prototype: `realm::create` fills the roots of a new realm before the first
+/// switch, so the slot can still hold the shape of the caller's realm there. GC point only when
+/// the slot has no shape of this realm.
+#[inline(always)]
+pub(crate) fn iter_result_shape(rt: &Runtime) -> Option<u64> {
+    let s = rt.shapes.roots[ITER_RESULT_SHAPE].bits();
+    if kind::is_cell_bits(s) && proto(s) == rt.root(Root::ObjectPrototype) {
+        return Some(s);
+    }
+    fill_iter_result_shape(rt)
+}
+
+/// The cold part of [`iter_result_shape`]: finds or makes the shape and keeps it. With no free
+/// place it keeps the count [`ITER_RESULT_RETRY`], and each call counts it down to the next try.
+/// GC point.
+#[cold]
+#[inline(never)]
+fn fill_iter_result_shape(rt: &Runtime) -> Option<u64> {
+    use crate::runtime::Atom;
+    // E3: a store into a root takes no barrier.
+    let slot = &rt.shapes.roots[ITER_RESULT_SHAPE];
+    let left = slot.bits();
+    if val(left).is_int32() && int32_of(left) > 0 {
+        slot.init(val(int32_bits(int32_of(left) - 1)));
+        return None;
+    }
+    // GC points: `s` lives in a Rust local (CSS).
+    let mut s = initial_shape(rt, rt.root(Root::ObjectPrototype), kind::OBJECT, 2);
+    for a in [Atom::ValueKey, Atom::Done] {
+        match add(rt, s, rt.atom(a), attr::DEFAULT) {
+            Added::Shape(c) => s = c,
+            Added::Dictionary => {
+                slot.init(val(int32_bits(ITER_RESULT_RETRY)));
+                return None;
+            }
+        }
+    }
+    crate::field_rep::widen_all(rt, s);
+    slot.init(val(s));
+    Some(s)
+}
+
+/// Tests: the bits of the slot of [`iter_result_shape`] (undefined when it is empty, an int32
+/// after a try with no free place).
+#[cfg(test)]
+pub(crate) fn kept_iter_result_shape(rt: &Runtime) -> u64 {
+    rt.shapes.roots[ITER_RESULT_SHAPE].bits()
+}
+
 // ---- the scan copy of the shadow test ------------------------------------------------------
 
 /// The descriptor scan of [`lookup_with`] with no counter, for the shadow test of the shape
@@ -2347,4 +2433,98 @@ pub(crate) fn scan(shape: u64, key: u64, how: Probe) -> Option<Found> {
         }
         b = (b + 1) & mask;
     }
+}
+
+// ---- the second test of the index paths (E1 NOELEM-SCOPED) ----------------------------------
+//
+// [`proto_index_keys`] is a fact about every prototype, so one Proxy that becomes a prototype
+// anywhere (the JetStream 3 driver) turns the paths below off in every realm. After that, the
+// paths ask a smaller question: is the receiver's prototype this realm's initial
+// `%Array.prototype%` or `%Object.prototype%`, with no index key on its chain
+// (`fuse::no_index_key_from`, static fuse 11)?
+
+/// True if `Array.prototype.push` on the Array `a` must store by `[[Set]]`: a prototype of `a`
+/// may have an index key. Not a GC point.
+#[inline]
+pub(crate) fn push_walks(rt: &Runtime, a: u64) -> bool {
+    if !proto_index_keys(rt) {
+        return false;
+    }
+    let clear = crate::fuse::no_index_key_from(rt, object::proto_of(a));
+    if clear {
+        noelem_hit(noelem::PUSH);
+    }
+    !clear
+}
+
+/// True if a store of a missing element of `o` (an Array or a plain-elements object) must walk
+/// the prototype chain (§10.1.9.2): a prototype of `o` may have an index key. Not a GC point.
+#[inline]
+pub(crate) fn store_walks(rt: &Runtime, o: u64) -> bool {
+    if !proto_index_keys(rt) {
+        return false;
+    }
+    let clear = crate::fuse::no_index_key_from(rt, object::proto_of(o));
+    if clear {
+        noelem_hit(noelem::STORE);
+    }
+    !clear
+}
+
+/// True if a read of an array index may stop before the prototype `p`: neither `p` nor an
+/// object above it has an index key. Not a GC point.
+#[inline]
+pub(crate) fn read_ends_at(rt: &Runtime, p: u64) -> bool {
+    let clear = crate::fuse::no_index_key_from(rt, p);
+    if clear {
+        noelem_hit(noelem::READ);
+    }
+    clear
+}
+
+/// The 3 paths that count their hits ([`noelem_hit`]).
+mod noelem {
+    pub const PUSH: usize = 0;
+    pub const STORE: usize = 1;
+    pub const READ: usize = 2;
+    /// The index of `PUSH` in `call::fast_hits::NAMES`; the other 2 follow it.
+    #[cfg(feature = "fastdiff-hits")]
+    pub const FIRST_NAME: usize = 27;
+}
+
+/// Counts an answer "no index key above" of path `i` ([`noelem`]) for FASTDIFF and the tests;
+/// nothing in a shipped build.
+#[inline(always)]
+fn noelem_hit(i: usize) {
+    crate::call::fast_hit!(noelem::FIRST_NAME + i);
+    #[cfg(test)]
+    NOELEM_HITS.with(|h| h[i].set(h[i].get() + 1));
+    let _ = i;
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the answers "no index key above" of [`push_walks`], [`store_walks`] and
+    /// [`read_ends_at`] on this thread.
+    pub(crate) static NOELEM_HITS: [core::cell::Cell<u32>; 3] =
+        const { [const { core::cell::Cell::new(0) }; 3] };
+}
+
+/// [`proto`] of the live shape cell `s`, with no cell test: for the T0 keyed store, whose fast body
+/// has no panic path (`keyed_ic::fast_set`).
+#[inline(always)]
+pub(crate) fn proto_known(s: CellPtr) -> u64 {
+    rd(s, shf::PROTO)
+}
+
+// ---- the shape of a new Array (REST-DIRECT) ----------------------------------------------------
+
+/// The shape of a new Array of the current realm with the elements kind `ek` (0 to 5): the root
+/// (ARRAY, no in-object slot, `ek`) of %Array.prototype%, which `object::new_array` starts from
+/// (kind 0) and a kind transition of a plain Array gives. GC point.
+#[inline]
+pub(crate) fn new_array_shape(rt: &Runtime, ek: u8) -> u64 {
+    debug_assert!(ek < crate::elements::kind::DICTIONARY);
+    let info = proto_info_for(rt, rt.root(Root::ArrayPrototype));
+    root_shape_for_kind(rt, info, kind::ARRAY, 0, ek)
 }

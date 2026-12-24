@@ -1,0 +1,27 @@
+plain keys 1 a m b s g c
+plain kinds method value method value method get value
+plain calls 2 s one 20
+plain names m s 1
+plain text m() { return this.a + 1; }
+plain text 2 "s"() { return "s"; } | 1() { return "one"; }
+not a constructor undefined TypeError
+computed keys dyn dyn2 dynG Symbol(Symbol.iterator)
+computed calls dyn 5 got 7 1,2
+computed names dyn [Symbol.iterator]
+accessor names get dynG set dynG
+accessor text get [k + "G"]() { return "got"; } | set [k + "G"](v) { store.push(v); }
+accessor gx 4 1 getset get
+accessor static names get x get y z
+later wins 2 4 6 m n o method
+generator 1,2 gen *gen() { yield 1; yield 2; }
+async names am ag async am() { return "am"; } | async *ag() { yield "ag"; }
+super own and base hi true false
+proto method gen am ag hi __proto__
+__proto__ method function true __proto__
+nested inner made m
+binding holes 1 3 2 3,4,5 d
+assign holes 1 3 4,5
+assign member holes 2 4
+param holes y/3
+only holes 2 1 3 length
+hole steps 3 3

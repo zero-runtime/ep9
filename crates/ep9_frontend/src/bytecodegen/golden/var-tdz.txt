@@ -58,14 +58,11 @@ function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] p
      12 S 22 (1:23)
      16 S 29 (1:30)
 function f2 arrow name=- parent=f1 outer_scope=scope1 flags=[simple-params] params=0 length=0 regs=0 range=36..43
-  code (5 bytes):
+  code (3 bytes):
       0 S> LdaCurrentContextSlot [0]                    ; 18 00
-      2 E> ThrowReferenceErrorIfHole k0  ; k0 = String str1 "x" ; 94 00
-      4    Return                                       ; 92
-  constants (1):
-      0 String str1 "x"
+      2    Return                                       ; 92
+  constants (0):
   feedback (0):
   handlers (0):
-  positions (2):
+  positions (1):
       0 S 42 (1:43)
-      2 E 42 (1:43)

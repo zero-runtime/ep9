@@ -304,7 +304,7 @@ impl Isolate {
             config.compiler,
         );
         builtins::prepare(&rt, config.builtins);
-        crate::exec::install(&rt, exec).map_err(IsolateError::Config)?;
+        crate::exec::install(&rt, exec, config.feedback_threshold).map_err(IsolateError::Config)?;
         realm::init(&rt);
         let mut cx = Box::new(Cx {
             table: *config.dispatch.table(crate::exec::feedback_mode(&rt)),
@@ -316,7 +316,7 @@ impl Isolate {
             out_pc: core::ptr::null(),
             dispatch: config.dispatch,
             feedback_threshold: exec.feedback_threshold(config.feedback_threshold),
-            tier: crate::tier::CxWords::new(&rt.heap),
+            tier: crate::tier::CxWords::new(&rt),
             interrupt: Arc::as_ptr(&rt.terminate),
             native_limit: rt.native_limit,
             // The process table in every build (MC-w30-8, M7-P3 A2-ENTRY): until then it was
@@ -328,6 +328,8 @@ impl Isolate {
         });
         realm::install(&mut cx).map_err(IsolateError::BuiltinTable)?;
         rt.jobs.set_tracker(config.promise_rejection_tracker);
+        // From here on a budget GC waits for an interrupt poll (`interp::stack_clear`).
+        rt.heap.set_gc_at_polls(true);
         Ok(Isolate { cx, rt })
     }
 
@@ -582,13 +584,21 @@ impl Isolate {
     pub fn take_unhandled_rejections(&mut self) -> Vec<Exception> {
         let rt: &Runtime = self.cx.rt();
         let reasons = rt.heap.scratch_roots();
-        abi::Cx::new(&mut self.cx).take_unhandled(&reasons);
+        abi::Cx::new(&mut self.cx).take_unhandled(|_, reason| {
+            reasons.push(crate::runtime::val(reason.bits()));
+        });
         let mut out = Vec::with_capacity(reasons.len());
         for i in 0..reasons.len() {
             let v = reasons.get(i).to_bits();
             out.push(self.describe(v, None));
         }
         out
+    }
+
+    /// Whether [`Isolate::take_unhandled_rejections`] and [`abi::Cx::take_rejected_promises`] can
+    /// have something to give.
+    pub fn has_unhandled_rejections(&self) -> bool {
+        self.rt.jobs.rejected_head() != UNDEFINED
     }
 
     /// A handle that stops the running script from another thread.
@@ -897,6 +907,7 @@ fn end_termination(rt: &Runtime) -> bool {
     let t = rt.terminating.replace(false);
     if t {
         rt.jobs.clear_queue();
+        rt.jobs.trim_queue(&rt.heap);
         crate::module::abort_async_modules(rt);
     }
     t
@@ -1108,7 +1119,7 @@ impl<'s> abi::Cx<'s> {
 /// `v.constructor.name` for an object `v`, if it is a string; `None` for a primitive. It
 /// reads data properties only (an accessor counts as absent), so it runs no JS and cannot
 /// throw.
-fn constructor_name(cx: &mut Cx, v: u64) -> Option<String> {
+pub(crate) fn constructor_name(cx: &mut Cx, v: u64) -> Option<String> {
     if !object::is_object(v) {
         return None;
     }

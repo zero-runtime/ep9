@@ -109,6 +109,13 @@ fn build_info_names_the_features_and_the_default_preset() {
     if cfg!(feature = "ic-stats") {
         want.push("ic-stats");
     }
+    // "rx1" names the engine (RX1: `rx1` on, `rx0` off), "rx0" the RX0 override (H27).
+    if cfg!(all(feature = "rx1", not(feature = "rx0"))) {
+        want.push("rx1");
+    }
+    if cfg!(feature = "rx0") {
+        want.push("rx0");
+    }
     assert_eq!(b.features, want.as_slice());
     assert_eq!(b.preset, ExecOptions::default().preset().name());
     let line = b.to_string();

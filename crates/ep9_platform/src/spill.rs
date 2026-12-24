@@ -25,7 +25,7 @@
 //!   keeps them by ABI rule. So the heap must not move objects found this way (S0-S2 do not).
 //! - Unwind info: DWARF CFI on ELF and Mach-O, SEH on Windows x64. Windows on arm64 is not
 //!   tier 1 and has none.
-//! - Naked functions (`#[unsafe(naked)]` with `naked_asm!`) build on stable 1.99.1 for all
+//! - Naked functions (`#[unsafe(naked)]` with `naked_asm!`) build on stable 1.100.1 for all
 //!   five targets. rustc adds no CFI or SEH data to them, so the bodies carry it.
 //! - x86-64 builds also contain the Win64 trampoline (`extern "win64"`), so tests on macOS and
 //!   Linux run its code too. SysV is not built on Windows.

@@ -1,0 +1,13 @@
+--- a/crates/ep9_frontend/src/bytecodegen/func.rs	2026-12-17 13:30:23
++++ b/crates/ep9_frontend/src/bytecodegen/func.rs	2026-12-17 13:30:23
+@@ -531,6 +531,10 @@
+                     self.hole_check(binding);
+                 }
+             }
++            // hhe variant: the global `undefined` is not writable (V8 does the same).
++            Resolution::Global if self.sa.name(r.name) == "undefined" => {
++                self.b.lda_undefined();
++            }
+             Resolution::Global => {
+                 let k = self.name_const(r.name);
+                 self.expr_pos(r.span.start);

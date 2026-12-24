@@ -26,10 +26,10 @@ use crate::tests_compiler::{STEPS, WALK_STACK, flags, parse_result, rows, unesca
 // item: a `#[path]` module of production code must be a file the lint scans.
 #[cfg(test)]
 #[path = "../tests/corpus/mod.rs"]
-mod corpus;
+pub(crate) mod corpus;
 
 /// The bytecode budget of one run.
-const RUN_STEPS: u64 = 20_000_000;
+pub(crate) const RUN_STEPS: u64 = 20_000_000;
 
 fn assemble(program: &Program, peephole: bool) -> Code {
     let options = AssembleOptions {
@@ -41,7 +41,7 @@ fn assemble(program: &Program, peephole: bool) -> Code {
         .expect("assembles")
 }
 
-fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     std::thread::Builder::new()
         .stack_size(WALK_STACK)
         .spawn(f)
@@ -50,7 +50,7 @@ fn on_big_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T 
         .expect("the test thread")
 }
 
-fn has_scan(code: &Code) -> bool {
+pub(crate) fn has_scan(code: &Code) -> bool {
     code.bytecodes().iter().any(|&(_, bc)| {
         matches!(
             bc,
@@ -235,15 +235,15 @@ fn compiled_bytecode_matches_node() {
 }
 
 /// One row of tests/bytecode_start.txt: the node result at each start.
-struct StartRow {
-    flags: String,
-    pattern: Vec<u16>,
-    subject: Vec<u16>,
-    from_end: Option<i32>,
-    runs: Vec<(usize, runner::Groups)>,
+pub(crate) struct StartRow {
+    pub(crate) flags: String,
+    pub(crate) pattern: Vec<u16>,
+    pub(crate) subject: Vec<u16>,
+    pub(crate) from_end: Option<i32>,
+    pub(crate) runs: Vec<(usize, runner::Groups)>,
 }
 
-fn start_rows(text: &str) -> Vec<StartRow> {
+pub(crate) fn start_rows(text: &str) -> Vec<StartRow> {
     text.lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
         .map(|l| {
@@ -397,7 +397,7 @@ fn every_flag_form_assembles() {
 
 /// The subjects of the node oracle of M8-P3 (`corpus.js`): four fixed strings, the pattern,
 /// and the pattern without `\^$.*+?()[]{}|`.
-fn oracle_subjects(pattern: &[u16]) -> Vec<Vec<u16>> {
+pub(crate) fn oracle_subjects(pattern: &[u16]) -> Vec<Vec<u16>> {
     let mut out: Vec<Vec<u16>> = ["", "aAbBzZ09_ -\n\r\t.$^", "éÉſKİı😀𐀀x", "xaaaaaaaaay"]
         .iter()
         .map(|s| s.encode_utf16().collect())
@@ -491,5 +491,82 @@ fn bytecode_matches_the_walker_on_the_test262_pairs() {
         "{} differences:\n{}",
         report.len(),
         report.join("\n")
+    );
+}
+
+#[test]
+fn intrusive_label_chain_resolves_multiple_forward_jumps_and_clone() {
+    let mut g = BytecodeGenerator::new(true);
+    let fail = g.new_label();
+    let hit = g.new_label();
+    g.push_backtrack(fail);
+    g.load_current_character(0, Some(fail), true, 1, None);
+    for ch in *b"abcdef" {
+        g.check_character(u32::from(ch), Some(hit));
+    }
+    g.go_to(Some(fail));
+    // Clone mid-assembly while both `hit` (6 linked jumps) and `fail` (3 linked jumps) are unbound.
+    let mut cloned = g.clone();
+    for builder in [&mut g, &mut cloned] {
+        builder.bind(hit);
+        builder.write_current_position_to_register(0, 0);
+        builder.write_current_position_to_register(1, 1);
+        builder.succeed();
+        builder.bind(fail);
+        builder.fail();
+    }
+    let c1 = g.finish(2, 0, true);
+    let c2 = cloned.finish(2, 0, false);
+    assert_eq!(c1, c2);
+    for (s, want) in [
+        ("a", Some(vec![Some((0, 1))])),
+        ("d", Some(vec![Some((0, 1))])),
+        ("f", Some(vec![Some((0, 1))])),
+        ("z", None),
+        ("", None),
+    ] {
+        let u: Vec<u16> = s.encode_utf16().collect();
+        assert_eq!(runner::exec(&c1, &u, RUN_STEPS), Ok(want), "{s:?}");
+    }
+}
+
+#[test]
+fn long_loop_chain_assembles_and_peephole_optimizes_cleanly() {
+    let source = format!("^{}$", "a*b*".repeat(400));
+    let parsed = parse_str(&source, Flags::default()).expect("parse");
+    let prog = compile(
+        &parsed,
+        Flags::default(),
+        CompileOptions::for_source(true, source.len()),
+    )
+    .expect("compile");
+    let code = assemble(&prog, true);
+    crate::interpreter::verify(&code).expect("valid bytecode");
+    let subject: Vec<u16> = "aaabbb".encode_utf16().collect();
+    assert_eq!(
+        runner::exec(&code, &subject, RUN_STEPS),
+        Ok(Some(vec![Some((0, 6))]))
+    );
+}
+
+#[test]
+fn unreachable_graph_suffix_does_not_retain_oversized_bytecode_capacity() {
+    let source = format!("^[]{}", r"\p{L}".repeat(30));
+    let f = flags("u");
+    let parsed = parse_str(&source, f).expect("parse");
+    let prog =
+        compile(&parsed, f, CompileOptions::for_source(false, source.len())).expect("compile");
+    assert!(
+        prog.nodes().len() > 256,
+        "expected large unreachable suffix graph, got {} nodes",
+        prog.nodes().len()
+    );
+    let code = assemble(&prog, true);
+    crate::interpreter::verify(&code).expect("valid bytecode");
+    assert!(
+        code.bytes.capacity() <= code.bytes.len().saturating_mul(2).max(256),
+        "retained capacity {} is materially oversized for {} emitted bytes",
+        code.bytes.capacity(),
+        code.bytes.len()
     );
 }

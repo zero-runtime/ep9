@@ -88,7 +88,7 @@ export { UsageError };
 // ---- the trace print ---------------------------------------------------------------------------
 
 /** The one line of Heap::collect_scanning that the print goes around. */
-export const TRACE_ANCHOR = "            inner.after_gc(minor, marked_bytes, promoted_bytes);\n";
+export const TRACE_ANCHOR = "            let cache_budget = inner.after_gc(&req, minor, marked_bytes, promoted_bytes);\n";
 const TRACE_MARK = "// GC-X86-COUNT trace build only";
 const TRACE_TEXT = `            let gcb_since = inner.allocated_since_gc; ${TRACE_MARK}
             let gcb_budget = inner.budget;

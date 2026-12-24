@@ -16,22 +16,24 @@
 //! `process.exitCode`, else 0. A status is the low 8 bits of the code.
 //!
 //! `EP9_RT_TRACE=startup` prints the ns of each phase to stderr (`ep9rt-trace: <phase> <ns> ns`):
-//! isolate, bootstrap, compile, run, loop here; the binary adds args, thread start and exit.
+//! isolate, bootstrap, compile, run, loop here; `cli.rs` adds args, thread start and exit.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 use ep9_frontend::{CodegenError, CompileError, CompileOptions, Position, SourceOpts, Strictness};
 use ep9_vm::{Isolate, IsolateConfig};
 
 use crate::error::{EXIT_INTERNAL, EXIT_JS_ERROR, EXIT_OK, RtError};
-use crate::hooks::COMPILER;
+use crate::hooks::{COMPILER, lazy_hooks};
+use crate::load::{self, Ahead, Asked, Compile, EntryFile, UnitFolder};
 use crate::loop_::{
     Clock, LoopState, MonotonicClock, ParkReactor, RunMode, Stop, TestClock, Waker,
 };
-use crate::module::{EVAL_NAME, Format, Loader, cjs, detect, file_url, plain, wrap_source};
+use crate::module::{EVAL_NAME, Format, Loader, cjs, detect, file_url, wrap_source};
 use crate::node::process;
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions};
 use crate::state::{self, ExitState, Out, ProcInfo, Shared};
@@ -42,23 +44,23 @@ use crate::{globals, keep};
 const EXIT_UNSETTLED_TLA: i32 = 13;
 
 /// The name of `-e` code that runs as an ES module (node's name).
-const EVAL_MODULE_NAME: &str = "[eval1]";
+pub(crate) const EVAL_MODULE_NAME: &str = "[eval1]";
 
 /// The host script of a module entry: its completion value is a function that imports its
 /// argument (`module::WRAP_NAME`, the entry wrapper; the loader resolves it from
 /// `module::BOOT_NAME`).
-const BOOT_SOURCE: &str = "(function (s) { return import(s); })";
+pub(crate) const BOOT_SOURCE: &str = include_str!("module/lib/boot.js");
 
-/// The phase trace of `EP9_RT_TRACE=startup`.
-struct Trace(Option<Instant>);
+/// The phase trace of `EP9_RT_TRACE=startup` (`cli.rs` has its own one, for its phases).
+pub(crate) struct Trace(Option<Instant>);
 
 impl Trace {
-    fn new() -> Trace {
+    pub(crate) fn new() -> Trace {
         let on = std::env::var_os("EP9_RT_TRACE").is_some_and(|v| v == "startup");
         Trace(on.then(Instant::now))
     }
 
-    fn mark(&mut self, phase: &str) {
+    pub(crate) fn mark(&mut self, phase: &str) {
         if let Some(last) = self.0 {
             let now = Instant::now();
             eprintln!(
@@ -76,12 +78,18 @@ pub struct Runtime {
     shared: Rc<Shared>,
     /// The entry until turn 0 takes it.
     entry: Option<Entry>,
+    /// `RuntimeOptions::units` until turn 0 opens the folder.
+    units: Option<UnitFolder>,
+    /// What another thread opens for turn 0 ([`Start::runtime`]).
+    ahead: Option<Receiver<Ahead>>,
     /// `RuntimeOptions::cwd`, if set, made absolute: the base of a relative entry path.
     cwd: Option<PathBuf>,
     /// The absolute directory of `[eval]` code: `cwd`, or the current directory of the process.
     base: PathBuf,
     /// The name of a module entry (the report of a top-level await that never settled).
     main: Option<String>,
+    /// The entry wrapper calls `K.serveMain` (the default-export rule: `RuntimeOptions::port`).
+    serve_main: bool,
     /// The exit status once a turn ended the run; then no turn runs.
     status: Option<u8>,
     trace: Trace,
@@ -94,6 +102,7 @@ impl Runtime {
         if state::taken() {
             return Err(RtError::ThreadTaken);
         }
+        load::reset();
         let mut trace = Trace::new();
         let config = IsolateConfig {
             heap: opts.heap,
@@ -105,14 +114,27 @@ impl Runtime {
         };
         let mut isolate =
             Isolate::new_with(config, opts.exec).map_err(|e| RtError::Isolate(e.to_string()))?;
+        isolate.set_lazy_eval_hooks(lazy_hooks(opts.lazy_eval));
+        isolate.set_site_text_hook(Some(ep9_frontend::site_text));
         trace.mark("isolate");
         isolate.register_host_function("print", 1, globals::print);
         isolate.register_host_function("gc", 0, globals::gc);
+        // The default-export rule is for module files (R40 MD-8); `-e` code has no port.
+        let port = match &opts.entry {
+            Entry::Eval { .. } => None,
+            Entry::File(_) | Entry::Module(_) | Entry::Script(_) => opts.port,
+        };
+        // HH-2: `import.meta` gets node's keys (`module::meta`).
+        isolate.set_import_meta_hook(Some(crate::module::meta::fill));
         isolate
             .with_cx(|cx| {
                 let k = keep::install(cx)?;
                 cjs::install(cx, k)?;
-                globals::install(cx, k)
+                globals::install(cx, k)?;
+                match port {
+                    Some(port) => crate::serve::install_main(cx, k, port),
+                    None => Ok(()),
+                }
             })
             .map_err(|e| RtError::Isolate(format!("the bootstrap failed: {}", e.message)))?;
         let clock: Box<dyn Clock> = match opts.clock {
@@ -154,8 +176,12 @@ impl Runtime {
             },
             exit: ExitState::default(),
             terminate: isolate.terminate_handle(),
+            ticks_maybe: Cell::new(false),
             vm: RefCell::default(),
+            console: Default::default(),
             patterns: RefCell::default(),
+            serve: crate::serve::State::default(),
+            units: load::Units::new(opts.load_stats),
         });
         state::install(Rc::clone(&shared))?;
         trace.mark("bootstrap");
@@ -163,9 +189,12 @@ impl Runtime {
             isolate,
             shared,
             entry: Some(opts.entry),
+            units: opts.units,
+            ahead: None,
             cwd,
             base,
             main: None,
+            serve_main: port.is_some(),
             status: None,
             trace,
         })
@@ -175,7 +204,10 @@ impl Runtime {
     /// (H40 rule A-4: 0, 1 for an uncaught error or an unhandled rejection, 2 for I/O, 70 for an
     /// ep9 bug).
     pub fn run_main(&mut self) -> u8 {
-        let status = match self.run_entry() {
+        let entry = self.run_entry();
+        // `--load-stats`: a server ends by a signal, so the block is here too, not only at the end.
+        self.shared.units.print_stats(&self.shared.out);
+        let status = match entry {
             Ok(()) => self.run_rest(),
             Err(RtError::Js(s)) => s,
             Err(e) => {
@@ -183,6 +215,7 @@ impl Runtime {
                 e.exit_status()
             }
         };
+        self.shared.units.print_stats(&self.shared.out);
         self.shared.out.flush();
         status
     }
@@ -251,7 +284,14 @@ impl Runtime {
         let Some(entry) = self.entry.take() else {
             return Ok(());
         };
-        let job = self.entry_job(entry)?;
+        let mut read = None;
+        if let Some(UnitFolder { dir, open }) = self.units.take() {
+            let dir = self.entry_path(&dir);
+            // No answer: the other thread is gone, so this one does its work.
+            let ahead = self.ahead.take().and_then(|a| a.recv().ok());
+            read = self.shared.units.open(open, &dir, ahead, &self.shared.out);
+        }
+        let job = self.entry_job(entry, read)?;
         self.trace.mark("compile");
         let r = VmHost::new(&mut self.isolate, Rc::clone(&self.shared)).run_entry(job);
         self.trace.mark("run");
@@ -288,7 +328,19 @@ impl Runtime {
         RtError::Js(status)
     }
 
-    fn entry_job(&mut self, entry: Entry) -> Result<EntryJob, RtError> {
+    /// The job of `entry`; `read`: the entry file, if the other thread read it.
+    fn entry_job(
+        &mut self,
+        entry: Entry,
+        mut read: Option<EntryFile>,
+    ) -> Result<EntryJob, RtError> {
+        let mut read_entry = |path: &Path| {
+            let text = match &mut read {
+                Some(e) => std::mem::replace(&mut e.text, Ok(String::new())),
+                None => read_entry(path),
+            };
+            text.map(|text| (path.display().to_string(), text))
+        };
         let (file, source, goal, path) = match entry {
             Entry::Eval { code, kind } => {
                 let goal = match kind {
@@ -332,24 +384,56 @@ impl Runtime {
         // A module or a CommonJS module is named by its canonical path (so an import or a
         // require of the same file is the same module, as node's real path; on Windows with
         // no `\\?\` prefix, as the resolver's names); `-e` code by `[eval]`.
-        let real = path
-            .as_ref()
-            .and_then(|p| std::fs::canonicalize(p).ok())
-            .map(plain);
+        let (real, ahead) = match read {
+            Some(e) => (e.real, Some(e.asked)),
+            None => {
+                let real = path.as_ref().and_then(|p| load::real_path(p).ok());
+                (real, None)
+            }
+        };
         let name = real
             .as_ref()
             .map_or_else(|| file.clone(), |c| c.display().to_string());
+        // The bytecode unit of an ES module file (`load.rs`); `-e` code has no path.
+        let mut asked: Option<Asked> = None;
+        if let Some(p) = &real {
+            match goal {
+                Goal::Module | Goal::Detect => {
+                    asked = ahead.unwrap_or_else(|| load::ask(p, &source));
+                }
+                Goal::Cjs(_) | Goal::Script => load::refuse(p),
+                Goal::Eval => {}
+            }
+        }
+        // How a compile of the source counts (`load.rs`).
+        let what = if path.is_some() {
+            Compile::File
+        } else {
+            Compile::Text
+        };
         // node's syntax detection: a `.js` entry with no type, or `-e` code, that does not
-        // compile as CommonJS (a script) and compiles as a module is an ES module.
+        // compile as CommonJS (a script) and compiles as a module is an ES module. A unit that fits
+        // and has an import or export entry needs no check.
         let goal = match goal {
+            Goal::Detect if asked.as_ref().is_some_and(Asked::proves_module) => Goal::Module,
             Goal::Detect => match cjs::compile(&source) {
                 Ok(unit) => {
+                    if let Some(a) = asked {
+                        a.refuse();
+                    }
                     return Ok(self.cjs_entry(&name, real, Format::Cjs, Some(unit)));
                 }
-                Err(e) if is_syntax(&e) && detect::module_ok(&source) => Goal::Module,
-                Err(e) => return Err(self.entry_compile_error(&name, &e, true)),
+                Err(e) if is_syntax(&e) && detect::module_ok(&source, what) => Goal::Module,
+                Err(e) => {
+                    // No code runs, but the unit of the file was asked for: its line, its warning.
+                    if let Some(a) = asked {
+                        a.take();
+                    }
+                    return Err(self.entry_compile_error(&name, &e, true));
+                }
             },
             Goal::Eval => {
+                load::count(what);
                 let opts = SourceOpts::script(Strictness::Sloppy);
                 match ep9_frontend::compile(&source, opts, CompileOptions::default()) {
                     Ok(unit) => {
@@ -360,7 +444,7 @@ impl Runtime {
                             cwd: self.base.clone(),
                         });
                     }
-                    Err(e) if is_syntax(&e) && detect::esm_syntax(&source) => Goal::Module,
+                    Err(e) if is_syntax(&e) && detect::esm_syntax(&source, what) => Goal::Module,
                     Err(e) => return Err(self.entry_compile_error(&file, &e, false)),
                 }
             }
@@ -375,6 +459,7 @@ impl Runtime {
         match goal {
             // Eval and Detect became another goal above.
             Goal::Script | Goal::Eval | Goal::Detect => {
+                load::count(what);
                 let opts = SourceOpts::script(Strictness::Sloppy);
                 let unit = ep9_frontend::compile(&source, opts, CompileOptions::default())
                     .map_err(|e| self.entry_compile_error(&file, &e, false))?;
@@ -392,19 +477,24 @@ impl Runtime {
                 Ok(self.cjs_entry(&name, real, format, unit))
             }
             Goal::Module => {
-                let unit =
-                    ep9_frontend::compile(&source, SourceOpts::module(), CompileOptions::default())
-                        .map_err(|e| self.entry_compile_error(&file, &e, false))?;
-                let boot =
-                    ep9_frontend::compile_script_with_completion(BOOT_SOURCE, Strictness::Strict)
-                        .map_err(|e| {
-                        RtError::Isolate(format!("the boot script does not compile: {e:?}"))
-                    })?;
-                let wrap = ep9_frontend::compile(
-                    &wrap_source(),
-                    SourceOpts::module(),
-                    CompileOptions::default(),
-                )
+                let unit = match asked.and_then(Asked::take) {
+                    Some(unit) => unit,
+                    None => {
+                        load::count(what);
+                        let opts = CompileOptions::default();
+                        ep9_frontend::compile(&source, SourceOpts::module(), opts)
+                            .map_err(|e| self.entry_compile_error(&file, &e, false))?
+                    }
+                };
+                let boot = load::host_code(BOOT_SOURCE, |text| {
+                    ep9_frontend::compile_script_with_completion(text, Strictness::Strict)
+                })
+                .map_err(|e| {
+                    RtError::Isolate(format!("the boot script does not compile: {e:?}"))
+                })?;
+                let wrap = load::host_code(wrap_source(self.serve_main), |text| {
+                    ep9_frontend::compile(text, SourceOpts::module(), CompileOptions::default())
+                })
                 .map_err(|e| {
                     RtError::Isolate(format!("the entry wrapper does not compile: {e:?}"))
                 })?;
@@ -512,13 +602,12 @@ fn is_syntax(e: &CodegenError) -> bool {
     matches!(e, CodegenError::Compile(CompileError::Syntax(_)))
 }
 
-/// Reads an entry file (UTF-8 only); the name is the path as given.
-fn read_entry(path: &Path) -> Result<(String, String), RtError> {
+/// Reads an entry file (UTF-8 only).
+pub(crate) fn read_entry(path: &Path) -> Result<String, RtError> {
     let bytes = std::fs::read(path)
         .map_err(|e| RtError::Io(format!("cannot read {}: {e}", path.display())))?;
-    let source = String::from_utf8(bytes)
-        .map_err(|_| RtError::Io(format!("{}: the file is not valid UTF-8", path.display())))?;
-    Ok((path.display().to_string(), source))
+    String::from_utf8(bytes)
+        .map_err(|_| RtError::Io(format!("{}: the file is not valid UTF-8", path.display())))
 }
 
 /// `file:line:col: ` for a compile error position. `cjs`: the position is in the CommonJS
@@ -558,25 +647,49 @@ fn compile_error_text(file: &str, e: &CodegenError, cjs: bool) -> String {
     }
 }
 
+/// What the isolate thread of [`spawn`] starts with.
+pub(crate) struct Start {
+    opts: RuntimeOptions,
+    ahead: Option<Receiver<Ahead>>,
+}
+
+impl Start {
+    /// The runtime of the run. Its turn 0 takes the unit folder and the entry from the other thread.
+    pub(crate) fn runtime(self) -> Result<Runtime, RtError> {
+        let mut rt = Runtime::new(self.opts)?;
+        rt.ahead = self.ahead;
+        Ok(rt)
+    }
+}
+
+/// Runs `body` on a new thread, the isolate thread of a run with `opts`. Before it returns, this thread
+/// opens units for that run ([`Ahead`]). [`run`] and the command line (`cli.rs`) both start here.
+pub(crate) fn spawn<T: Send + 'static>(
+    opts: RuntimeOptions,
+    body: impl FnOnce(Start) -> T + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<T>> {
+    let (work, ahead) = Ahead::plan(&opts);
+    let thread = std::thread::Builder::new()
+        .name("ep9rt-isolate".into())
+        .stack_size(opts.stack_mib.saturating_mul(1 << 20));
+    let thread = thread.spawn(move || body(Start { opts, ahead }))?;
+    work.run();
+    Ok(thread)
+}
+
 /// Runs `opts` on a new thread with a `stack_mib` MiB stack ([`Runtime::new`], then
 /// [`Runtime::run_main`]) and gives the exit status. A runtime that cannot start gives its
 /// error's status (its text goes to the output of `opts.stdio`); a panic gives 70.
 pub fn run(opts: RuntimeOptions) -> u8 {
-    let stack = opts.stack_mib.saturating_mul(1 << 20);
     let out = Out::from(opts.stdio.clone());
-    let worker = std::thread::Builder::new()
-        .name("ep9rt-isolate".into())
-        .stack_size(stack)
-        .spawn(move || {
-            let err = Out::from(opts.stdio.clone());
-            match Runtime::new(opts) {
-                Ok(mut rt) => rt.run_main(),
-                Err(e) => {
-                    err.error_line(&format!("ep9rt: {e}"));
-                    e.exit_status()
-                }
-            }
-        });
+    let err = opts.stdio.clone();
+    let worker = spawn(opts, move |start| match start.runtime() {
+        Ok(mut rt) => rt.run_main(),
+        Err(e) => {
+            Out::from(err).error_line(&format!("ep9rt: {e}"));
+            e.exit_status()
+        }
+    });
     match worker.map(std::thread::JoinHandle::join) {
         Ok(Ok(status)) => status,
         Ok(Err(_)) => {
@@ -612,5 +725,295 @@ mod tests {
             .expect("a thread")
             .join()
             .expect("no panic");
+    }
+
+    // ---- W4-2: the network reactor with the VM turn host (tests R1-R3 of the plan) --------
+
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, SocketAddr, TcpStream};
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use crate::net::{ByteHandler, ConnCx, ListenOptions};
+    use crate::options::Stdio;
+
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// Echoes every byte; closes its listener after the first connection.
+    struct Echo;
+
+    impl ByteHandler for Echo {
+        fn on_accept(&mut self, cx: &mut ConnCx<'_>) {
+            cx.close_listener();
+        }
+
+        fn on_data(&mut self, cx: &mut ConnCx<'_>, input: &[u8]) -> usize {
+            cx.write(input);
+            input.len()
+        }
+    }
+
+    fn opts(code: &str, buf: &Arc<Mutex<Vec<u8>>>) -> RuntimeOptions {
+        RuntimeOptions {
+            entry: Entry::Eval {
+                code: code.to_string(),
+                kind: EntryKind::Script,
+            },
+            stdio: Stdio::Capture(Arc::clone(buf)),
+            ..RuntimeOptions::default()
+        }
+    }
+
+    fn text(buf: &Arc<Mutex<Vec<u8>>>) -> String {
+        String::from_utf8(buf.lock().expect("the output").clone()).expect("UTF-8")
+    }
+
+    fn lo() -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], 0))
+    }
+
+    /// The time guard of a runtime test (the form of tests/turn.rs): after 30 s it terminates
+    /// the isolate and wakes its loop, so the run ends with status 1. Dropping the sender ends
+    /// it.
+    fn guard(rt: &mut Runtime) -> mpsc::Sender<()> {
+        let term = rt.isolate().terminate_handle();
+        let waker = rt.waker();
+        let (tx, rx) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if rx.recv_timeout(LIMIT) == Err(mpsc::RecvTimeoutError::Timeout) {
+                eprintln!("time guard 30 s: terminate the runtime");
+                term.terminate();
+                waker.wake();
+            }
+        });
+        tx
+    }
+
+    /// Runs `f` on a thread with a 64 MiB stack; the test thread reads its result with a 60 s
+    /// limit.
+    fn on_thread<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let _ = tx.send(f());
+            })
+            .expect("a thread");
+        rx.recv_timeout(2 * LIMIT)
+            .expect("the runtime thread reports in 60 s")
+    }
+
+    /// A client thread: connects, runs `before`, writes `data` while a second thread reads,
+    /// shuts its write side, reads to EOF (10 s read and write timeouts); reports on the
+    /// channel.
+    fn echo_client(
+        addr: SocketAddr,
+        data: Vec<u8>,
+        before: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+    ) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let run = || -> std::io::Result<Vec<u8>> {
+                let s = TcpStream::connect_timeout(&addr, Duration::from_secs(10))?;
+                s.set_read_timeout(Some(Duration::from_secs(10)))?;
+                s.set_write_timeout(Some(Duration::from_secs(10)))?;
+                before()?;
+                let mut r = s.try_clone()?;
+                let reader = std::thread::spawn(move || {
+                    let mut got = Vec::new();
+                    r.read_to_end(&mut got).map(|_| got)
+                });
+                (&s).write_all(&data)?;
+                s.shutdown(Shutdown::Write)?;
+                reader
+                    .join()
+                    .map_err(|_| std::io::Error::other("the reader panicked"))?
+            };
+            let _ = tx.send(run());
+        });
+        rx
+    }
+
+    /// A1 EVAL-LAZY, the R2 probe: an inner function that BytecodeGen does not support throws at
+    /// the eval in an eager runtime, and at the first call in a lazy one. The default of
+    /// [`RuntimeOptions`] is `LazyEval::DEFAULT`.
+    #[test]
+    fn the_default_reaches_eval() {
+        use ep9_frontend::LazyEval;
+
+        let code = "let r = 'eager'; \
+                    try { (0, eval)('function g() { class C { accessor x = 1 } }' + ' '.repeat(65536)); \
+                          r = 'no error'; try { g() } catch (e) { r = 'lazy' } } catch (e) {} \
+                    print(r);";
+        let mut cases = vec![(None, LazyEval::DEFAULT)];
+        cases.extend(LazyEval::ALL.map(|l| (Some(l), l)));
+        for (set, l) in cases {
+            let (status, out) = on_thread(move || {
+                let buf = Arc::new(Mutex::new(Vec::new()));
+                let mut o = opts(code, &buf);
+                if let Some(l) = set {
+                    o.lazy_eval = l;
+                }
+                let mut rt = Runtime::new(o).expect("a runtime");
+                let _g = guard(&mut rt);
+                (rt.run_main(), text(&buf))
+            });
+            let want = if l.eval_mode().is_some() {
+                "lazy\n"
+            } else {
+                "eager\n"
+            };
+            assert_eq!((status, out.as_str()), (0, want), "{set:?}");
+        }
+    }
+
+    /// R1, the e2e: JS timers run while the loop serves a socket; the run ends when both are
+    /// done. The client connects, then sends only when the output has "timers done" (10 s
+    /// limit), so the timers must run while the sockets are open (review B F7).
+    #[test]
+    fn net_echo_while_js_timers_run() {
+        let data: Vec<u8> = (0..(64u32 << 10))
+            .map(|i| (i * 7 + i / 251) as u8)
+            .collect();
+        let sent = data.clone();
+        let (status, out, echoed) = on_thread(move || {
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let code = "let n = 0; const t = setInterval(() => { if (++n === 3) { \
+                        clearInterval(t); print('timers done'); } }, 5);";
+            let mut rt = Runtime::new(opts(code, &buf)).expect("a runtime");
+            let id = rt
+                .shared()
+                .lp
+                .listen(ListenOptions::new(lo()), Box::new(Echo))
+                .expect("listen");
+            let addr = rt.shared().lp.local_addr(id).expect("an address");
+            let out = Arc::clone(&buf);
+            let client = echo_client(addr, sent, move || {
+                let start = std::time::Instant::now();
+                while !text(&out).contains("timers done") {
+                    if start.elapsed() > Duration::from_secs(10) {
+                        return Err(std::io::Error::other(
+                            "the timers did not run while the sockets were open",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(())
+            });
+            let _g = guard(&mut rt);
+            let status = rt.run_main();
+            let echoed = client.recv_timeout(LIMIT).expect("the client reports");
+            (status, text(&buf), echoed)
+        });
+        assert_eq!((status, out.as_str()), (0, "timers done\n"));
+        let echoed = echoed.expect("the client");
+        assert!(echoed == data, "the echo differs ({} bytes)", echoed.len());
+    }
+
+    /// R2: a termination from another thread ends a POLL that waits on a listener (the tokio
+    /// park): status 1, at once.
+    #[test]
+    fn a_termination_ends_a_poll_that_waits_on_a_listener() {
+        let (status, took) = on_thread(|| {
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let mut rt = Runtime::new(opts("", &buf)).expect("a runtime");
+            rt.shared()
+                .lp
+                .listen(ListenOptions::new(lo()), Box::new(Echo))
+                .expect("listen");
+            let term = rt.isolate().terminate_handle();
+            let waker = rt.waker();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                term.terminate();
+                waker.wake();
+            });
+            let _g = guard(&mut rt);
+            let start = std::time::Instant::now();
+            let status = rt.run_main();
+            (status, start.elapsed())
+        });
+        assert_eq!(status, 1);
+        assert!(took < Duration::from_secs(10), "{took:?}");
+    }
+
+    /// R3: timers, an immediate and a promise job make no IO runtime (no tokio cost).
+    #[test]
+    fn a_run_with_no_listen_makes_no_io_runtime() {
+        let (status, out, started) = on_thread(|| {
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let code = "setTimeout(() => print('t'), 1); setImmediate(() => print('i')); \
+                        Promise.resolve().then(() => print('p'));";
+            let mut rt = Runtime::new(opts(code, &buf)).expect("a runtime");
+            let _g = guard(&mut rt);
+            let status = rt.run_main();
+            (status, text(&buf), rt.shared().lp.io_started())
+        });
+        let mut lines: Vec<&str> = out.lines().collect();
+        lines.sort_unstable();
+        assert_eq!((status, lines, started), (0, vec!["i", "p", "t"], false));
+    }
+
+    /// Idle POLL waits release any kept lazy-eval parse state immediately via `VmHost::on_idle`
+    /// (0 ms, without waiting for the worker's 2 s timeout), whereas non-blocking `setImmediate`
+    /// keeps the parse state so the first call resumes from it. (`g`: the recognizer takes no text
+    /// with a direct eval in a function, and only the full path keeps a parse state. Such a function
+    /// does not compile alone, so its first call takes the whole text.)
+    #[test]
+    fn blocking_poll_releases_kept_parse_state_while_immediate_keeps_it() {
+        use ep9_frontend::LazyEval;
+
+        // Blocking wait (TestClock advances 10 ms immediately without sleeping, proving `on_idle`
+        // — not the 2 s worker timeout — dropped the kept state).
+        let timer_code = "(0, eval)('function g() { return eval(\"42\") }' + ' '.repeat(32768)); \
+             setTimeout(() => print(g()), 10);";
+        let (status, out, counts) = on_thread(move || {
+            let before = ep9_frontend::keep_counts();
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let mut o = opts(timer_code, &buf);
+            o.clock = ClockKind::Test;
+            o.lazy_eval = LazyEval::On;
+            let mut rt = Runtime::new(o).expect("a runtime");
+            let _g = guard(&mut rt);
+            let status = rt.run_main();
+            let after = ep9_frontend::keep_counts();
+            (
+                status,
+                text(&buf),
+                (
+                    after.parked - before.parked,
+                    after.resumed - before.resumed,
+                    after.dropped - before.dropped,
+                ),
+            )
+        });
+        assert_eq!((status, out.as_str(), counts), (0, "42\n", (1, 0, 1)));
+
+        // Non-blocking poll (setImmediate -> timeout == 0): `on_idle` does not run, so the
+        // immediate callback resumes from the kept parse state.
+        let imm_code = "(0, eval)('function g() { return eval(\"42\") }' + ' '.repeat(32768)); \
+             setImmediate(() => print(g()));";
+        let (status, out, counts) = on_thread(move || {
+            let before = ep9_frontend::keep_counts();
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let mut o = opts(imm_code, &buf);
+            o.clock = ClockKind::Test;
+            o.lazy_eval = LazyEval::On;
+            let mut rt = Runtime::new(o).expect("a runtime");
+            let _g = guard(&mut rt);
+            let status = rt.run_main();
+            let after = ep9_frontend::keep_counts();
+            (
+                status,
+                text(&buf),
+                (
+                    after.parked - before.parked,
+                    after.resumed - before.resumed,
+                    after.dropped - before.dropped,
+                ),
+            )
+        });
+        assert_eq!((status, out.as_str(), counts), (0, "42\n", (1, 1, 0)));
     }
 }

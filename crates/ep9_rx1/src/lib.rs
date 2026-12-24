@@ -1,11 +1,11 @@
 //! RX1: the Rust port of V8's irregexp (docs/plan/04-execution.md section 3, "RX1").
 //!
 //! ```text
-//!   step 1 (M7-P4)                    step 2 (M7-P5)                    later steps
-//!   pattern units + Flags             class items of the Tree           bytecode + peephole
-//!     -> parser.rs (regexp-parser.cc)   -> sets.rs: ClassSet,             skip scans,
-//!     -> Pattern { Tree (ast.rs,           StringSet (code points,         interpreter (regexp-
-//!        regexp-ast.h), captures,          strings, case closure)          interpreter.cc)
+//!   step 1 (M7-P4)                    step 2 (M7-P5)
+//!   pattern units + Flags             class items of the Tree
+//!     -> parser.rs (regexp-parser.cc)   -> sets.rs: ClassSet,
+//!     -> Pattern { Tree (ast.rs,           StringSet (code points,
+//!        regexp-ast.h), captures,          strings, case closure)
 //!        names }                           charset.rs, special_case.rs,
 //!                                          unicode_sets.rs (UCD tables)
 //!   step 3 (M8-P3)
@@ -15,12 +15,18 @@
 //!   Program::assemble -> compiler/codegen/ (the Emit methods of regexp-compiler.cc)
 //!     -> MacroAssembler calls (macro_assembler.rs) -> BytecodeGenerator (bytecode/)
 //!     -> the peephole pass (scan loops become SkipUntil* bytecodes) -> Code
-//!   step 5 (later): the interpreter, the ep9_regexp backend, the ep9_vm edge
+//!   step 5 (lane L9, RX1 step 5)
+//!   Code -> interpreter/ (regexp-interpreter.cc): verify once, then run on a Latin-1 or
+//!     UTF-16 subject -> Match (spans) / NoMatch / Interrupted / StackOverflow
+//!   Regex (regex.rs, regexp.cc IrregexpExec): parse + two-byte compile at new (the graph is
+//!     dropped), compile and assemble per subject form at its first exec, quick check
+//!     filters, the interpreter
+//!   later: the ep9_vm edge (`impl ep9_regexp::Backend` in ep9_vm, behind its `rx1` feature)
 //! ```
 //!
 //! Nothing in the engine calls this crate yet: RX0 (`ep9_regexp`, the regress fork) is the
-//! RegExp backend of every mode until the RX1 gate (M5 exit). Only `ep9_vm` may depend on it
-//! later (.github/scripts/dep-guards.sh check 22, the form of check 14).
+//! RegExp backend of every mode until the RX1 gate (M5 exit). Only `ep9_vm` and `ep9_rx2` (the
+//! machine code) depend on it (.github/scripts/dep-guards.sh check 22, the form of check 14).
 //!
 //! | File | Ported from (V8 at 40f4b69c3bc25f2a9c1c4137e27c545b6b1183d0) |
 //! |---|---|
@@ -36,7 +42,10 @@
 //! | `compiler/` | `src/regexp/regexp-nodes.h`, `regexp-compiler.cc` (the analysis, the quick check, `BoyerMooreLookahead`, `FirstCharacterSet`), `regexp-compiler-tonode.cc` (`ToNode`), the order of `regexp.cc` `RegExpImpl::Compile` up to the code generator ([`compile`]) |
 //! | `compiler/codegen/` | `src/regexp/regexp-compiler.h` (`Trace`), `regexp-compiler.cc` (`Compiler::Assemble`, the `Emit` methods, `EmitClassRanges`, the Boyer-Moore skip) ([`Program::assemble`]) |
 //! | `macro_assembler.rs` | `src/regexp/regexp-macro-assembler.h`, `regexp-macro-assembler.cc` (the calls the code generator makes) |
-//! | `bytecode/` | `src/regexp/regexp-bytecodes.h`, `regexp-bytecodes-inl.h`, `regexp-bytecodes.cc` (the list, the layout, the disassembler), `regexp-bytecode-generator.h`, `regexp-bytecode-generator.cc`, `regexp-bytecode-generator-inl.h` ([`BytecodeGenerator`]), `regexp-bytecode-peephole.cc`; test only: `regexp-interpreter.cc` (`bytecode/runner.rs`) |
+//! | `bytecode/` | `src/regexp/regexp-bytecodes.h`, `regexp-bytecodes-inl.h`, `regexp-bytecodes.cc` (the list, the layout, the disassembler), `regexp-bytecode-generator.h`, `regexp-bytecode-generator.cc`, `regexp-bytecode-generator-inl.h` ([`BytecodeGenerator`]), `regexp-bytecode-peephole.cc`; test only: `regexp-interpreter.cc` (`bytecode/runner.rs`, the oracle of the interpreter tests) |
+//! | `interpreter/` | `src/regexp/regexp-interpreter.cc` (`RawMatch`, `MatchInternal`, `BacktrackStack`), `regexp-stack.h` (the stack cap), `regexp-macro-assembler.cc` (the case-insensitive back reference compares) ([`interpreter::run`]); `verify.rs` is ep9 only ([`interpreter::verify()`]) |
+//! | `interpreter/native.rs` | not V8: the seat for another way to run the decoded steps, the machine code of RX2 (`ep9_rx2`) ([`interpreter::native`]) |
+//! | `regex.rs` | `src/regexp/regexp.cc` (`RegExpImpl::Compile`, `IrregexpExec`), `src/objects/js-regexp.cc` (`QuickCheckRejects`) ([`Regex`]) |
 //!
 //! Known gaps of the parser port, each by name (none changes which patterns parse, except the
 //! nesting cap and the last four, which follow ECMA-262 where V8 follows ICU or its own
@@ -76,17 +85,25 @@
 //! compares the code point sets of step 2 with what regress matches, on the same sources.
 //! The parse-equality test also compiles each source it parses (step 3) in both subject forms
 //! and checks the graph ([`Program::validate`]).
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod ast;
+mod atom;
 pub mod bytecode;
 mod charset;
 pub mod compiler;
 mod error;
 mod flags;
+pub mod interpreter;
 pub mod macro_assembler;
 mod parser;
+mod regex;
 mod sets;
+#[allow(
+    unsafe_code,
+    reason = "rule U-1: the SIMD SkipUntil* bodies (the call of a target-feature body after the run-time test of its feature)"
+)]
+mod simd;
 mod special_case;
 mod unicode;
 #[rustfmt::skip]
@@ -107,8 +124,11 @@ pub use charset::{
 pub use compiler::{AssembleOptions, CompileOptions, Program, compile};
 pub use error::{Error, ParseError};
 pub use flags::Flags;
+pub use interpreter::{Limits, Outcome};
 pub use parser::{MAX_CAPTURES, MAX_NESTING, Pattern, Unit};
+pub use regex::{Made, Regex, Scratch, Subject};
 pub use sets::{ClassSet, StringSet, class_ranges, class_set, property_members};
+pub use simd::simd_report;
 pub use special_case::{
     Mode as CaseMode, case_independent_letters, equivalence_key, has_supplementary_equivalents,
     simple_fold,
@@ -154,5 +174,7 @@ mod tests;
 mod tests_bytecode;
 #[cfg(test)]
 mod tests_compiler;
+#[cfg(test)]
+mod tests_interpreter;
 #[cfg(test)]
 mod tests_sets;

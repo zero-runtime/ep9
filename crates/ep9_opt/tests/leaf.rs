@@ -1,0 +1,333 @@
+//! Calls that are no calls in the graph: `Math`, small functions, getters and setters. Each function runs
+//! in the small T0 and in the evaluator, with every guard made to fail and a leave at each instruction.
+
+mod common;
+
+use std::collections::BTreeSet;
+
+use common::LAYOUT;
+use common::check::{A, A::*, Trained, trained_live};
+use common::leaves::{ACCESSORS, LEAVES, LOOPS, MATH, Row};
+use ep9_opt::build::leaf::{MOST, MOST_IN_ALL, TRIES};
+use ep9_opt::ir::{Graph, Op};
+use ep9_opt::request::{Callee, CompileRequest, Inlinee, LiveAccess, LiveIds};
+use ep9_opt::{build, cfg};
+
+/// The calls and the generic steps of a graph.
+fn left(g: &Graph) -> usize {
+    let call = |op| matches!(op, Op::CallAny | Op::Step { .. } | Op::StepBranch { .. });
+    g.order().filter(|&n| call(g.node(n).op)).count()
+}
+
+fn all(rows: &[Row]) {
+    let show = std::env::var_os("EP9_OPT_SHOW").is_some();
+    let mut wrong = Vec::new();
+    for (src, train, more, calls) in rows {
+        trained_live(src, 1, train, |t| {
+            let (g, _) = t.graph();
+            if show {
+                eprintln!("{src}\n{g}");
+            }
+            if left(&g) != *calls {
+                wrong.push(format!(
+                    "{src}: {} calls and steps, not {calls}\n{g}",
+                    left(&g)
+                ));
+            }
+            the_slots(&g, src);
+            t.check(train);
+            t.check(more);
+        });
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Rule T9 of `build/leaf.rs`: each exit of a body counts at the slot of its call.
+fn the_slots(g: &Graph, src: &str) {
+    for &(bc, _) in &g.bodies {
+        let all = g.order().map(|n| g.node(n)).filter(|n| n.bc == bc);
+        let slots: BTreeSet<Option<u32>> = all.filter_map(|n| n.guard).map(|g| g.slot).collect();
+        // A setter below a getter of the same object needs no check of its own.
+        let one = slots.len() < 2 && slots.iter().all(Option::is_some);
+        assert!(one, "{src}: the slots {slots:?} at {bc}\n{g}");
+    }
+}
+
+#[test]
+fn math_functions() {
+    all(MATH);
+}
+
+#[test]
+fn small_functions() {
+    all(LEAVES);
+}
+
+#[test]
+fn getters_and_setters() {
+    all(ACCESSORS);
+}
+
+/// The loops of `LOOPS`: their calls are gone, but for a method that reads `this` (rule T5) and a leaf in a
+/// leaf (rule T8).
+#[test]
+fn loops_with_calls() {
+    for (name, src, train) in LOOPS {
+        trained_live(src, 1, train, |t| {
+            let (g, _) = t.graph();
+            let want = usize::from(matches!(*name, "methods" | "strengths"));
+            assert_eq!(left(&g), want, "{name}\n{g}");
+            t.sample(train, 5);
+        });
+    }
+}
+
+/// Rule T10: a function with many calls takes in the first ones.
+#[test]
+fn many_calls() {
+    let calls = "s = g(s, x); ".repeat(200);
+    let src = format!(
+        "function f(x) {{ var s = 0; {calls}return s; }} function g(a, b) {{ return (a ^ b) + 1; }}"
+    );
+    trained_live(&src, 1, &[&[N(5.0)]], |t| {
+        let (g, _) = t.graph();
+        let taken = g.asked.calls as usize;
+        assert_eq!(left(&g), 200 - taken);
+        assert!((50..200).contains(&taken), "{taken} calls are in the graph");
+        t.sample(&[&[N(5.0)], &[N(-1.0)], &[S("a")]], 97);
+    });
+}
+
+/// Rule T10: a callee that is no leaf is not tried at each of its calls, and all bodies that are none have a
+/// bound together. `7` is the call that would be a leaf.
+#[test]
+fn many_calls_of_no_leaf() {
+    let train: &[&[A]] = &[&[N(5.0)]];
+    // A string makes the add generic, so the body is no leaf at that call.
+    let g = "function g(a, b) { return (a ^ 3) + b; }";
+    for bad in 0..=TRIES + 1 {
+        let calls = "s = g(s, 'a') ^ 1; ".repeat(bad as usize);
+        let src = format!("function f(x) {{ var s = 0; {calls}return g(x, 7); }} {g}");
+        trained_live(&src, 1, train, |t| {
+            let (g, _) = t.graph();
+            assert_eq!(g.bodies.len(), usize::from(bad < TRIES), "{bad}\n{g}");
+            t.sample(&[&[N(5.0)], &[S("a")]], 3);
+        });
+    }
+    // Callees with a call at the end, and a leaf below all of them. Those that read `this` cost nothing.
+    let steps = "s = s ^ 1; ".repeat(6);
+    for (count, end, want) in [
+        (5, "id(s)", true),
+        (80, "id(s)", false),
+        (80, "this === s", true),
+    ] {
+        let calls: String = (0..count).map(|k| format!("s = h{k}(s); ")).collect();
+        let bodies: String = (0..count)
+            .map(|k| format!(" function h{k}(a) {{ var s = a; {steps}return {end}; }}"))
+            .collect();
+        let src = format!("function f(x) {{ var s = 0; {calls}return s + g(x, 7); }} {g}{bodies}");
+        trained_live(&src, 1, train, |t| {
+            let (g, _) = t.graph();
+            let long = t.with(|_| (), |req| length(req, &req.inlinees[0]));
+            assert!(long > 10 && long <= MOST, "{long}");
+            assert_eq!(count * long > MOST_IN_ALL, count == 80, "{count} of {long}");
+            assert_eq!(g.bodies.len() == 1, want, "{count} with {end}");
+            t.sample(train, 61);
+        });
+    }
+}
+
+/// The number of the bodies in the graph for changed inlinees and rows.
+fn bodies(t: &Trained<'_>, leaf: &dyn Fn(&mut Inlinee<'_>), rows: &dyn Fn(&mut LiveIds)) -> usize {
+    t.with(
+        |_| (),
+        |req| {
+            let mut list = req.inlinees.to_vec();
+            list.iter_mut().for_each(leaf);
+            let mut live = req.live.cloned().expect("live ids");
+            rows(&mut live);
+            let req = CompileRequest {
+                inlinees: &list,
+                live: Some(&live),
+                ..*req
+            };
+            t.compile(&req).0.bodies.len()
+        },
+    )
+}
+
+/// Rules L3 and L8: a row that does not agree with its fact gives no body, although the function that it names
+/// is a leaf. An exited slot of the callee (rule T9) makes the body generic, so it is no leaf.
+#[test]
+fn rows_that_do_not_agree() {
+    let train: &[&[A]] = &[&[P(&[("x", N(3.0)), ("y", N(4.0))]), N(5.0)]];
+    let two = "function f(o, i) { return g(i) + h(i); } function g(a) { return a + 1; } function h(a) { return a - 1; }";
+    trained_live(two, 1, train, |t| {
+        assert_eq!(bodies(t, &|_| (), &|_| ()), 2);
+        let swap = |live: &mut LiveIds| {
+            for c in &mut live.calls {
+                if let Callee::Body(i) = &mut c.is {
+                    *i ^= 1;
+                }
+            }
+        };
+        assert_eq!(bodies(t, &|_| (), &swap), 0, "the body of the other one");
+        let all: Vec<u32> = (0..8).collect();
+        let exited = |t: &Trained<'_>| {
+            t.with(
+                |_| (),
+                |req| {
+                    let mut list = req.inlinees.to_vec();
+                    list[0].exited = &all;
+                    let req = CompileRequest {
+                        inlinees: &list,
+                        ..*req
+                    };
+                    t.compile(&req).0.bodies.len()
+                },
+            )
+        };
+        assert_eq!(exited(t), 1, "a slot of one callee had an exit");
+    });
+    let two = "function f(o, i) { return o.v + o.len; } function get_v() { return this.x; } function get_len() { return this.y; }";
+    trained_live(two, 1, train, |t| {
+        assert_eq!(bodies(t, &|_| (), &|_| ()), 2);
+        let change = |f: fn(&mut Option<(u32, u32)>, &mut u32)| {
+            move |live: &mut LiveIds| {
+                for c in &mut live.cases {
+                    if let LiveAccess::Accessor { chain, body, .. } = &mut c.access {
+                        f(chain, body);
+                    }
+                }
+            }
+        };
+        let swap = change(|_, body| *body ^= 1);
+        assert_eq!(bodies(t, &|_| (), &swap), 0, "the getter of the other one");
+        let own = change(|chain, _| *chain = None);
+        assert_eq!(
+            bodies(t, &|_| (), &own),
+            0,
+            "a property of the object itself"
+        );
+    });
+    // The property is one of the object itself, and the row says that it is one of a prototype.
+    let own: &[&[A]] = &[&[P(&[("x", N(7.0)), ("v", Acc("v"))]), P(&[("x", N(1.0))])]];
+    let one = "function f(o, q) { return o.v + q.v; } function get_v() { return this.x; }";
+    trained_live(one, 1, own, |t| {
+        assert_eq!(bodies(t, &|_| (), &|_| ()), 2);
+        let far = |live: &mut LiveIds| {
+            let chain = live.cases.iter().find_map(|c| match c.access {
+                LiveAccess::Accessor { chain, .. } => chain,
+                _ => None,
+            });
+            assert!(chain.is_some());
+            for c in &mut live.cases {
+                if let LiveAccess::Accessor { chain: c, .. } = &mut c.access {
+                    *c = chain;
+                }
+            }
+        };
+        assert_eq!(bodies(t, &|_| (), &far), 1, "a property of the prototype");
+    });
+}
+
+/// Rule T1: what the request says about a function, and how long it is.
+#[test]
+fn which_functions_are_leaves() {
+    let flags = LAYOUT.function;
+    let bodies = |t: &Trained<'_>, change: &dyn Fn(&mut Inlinee<'_>)| bodies(t, change, &|_| ());
+    let train: &[&[A]] = &[&[N(5.0)]];
+    let small = "function f(x) { return g(x); } function g(a) { return a + 1; }";
+    trained_live(small, 1, train, |t| {
+        assert_eq!(bodies(t, &|_| ()), 1);
+        for flag in [
+            flags.flag_generator,
+            flags.flag_async,
+            flags.flag_async_generator,
+            flags.flag_class_constructor,
+        ] {
+            assert_eq!(bodies(t, &|leaf| leaf.flags |= flag), 0, "{flag:#x}");
+        }
+        assert_eq!(bodies(t, &|leaf| leaf.function += 1), 0, "another function");
+    });
+    // Around the limit.
+    let mut seen = BTreeSet::new();
+    for adds in 20..36 {
+        let src = format!(
+            "function f(x) {{ return g(x); }} function g(a) {{ return a{}; }}",
+            " + 1".repeat(adds)
+        );
+        trained_live(&src, 1, train, |t| {
+            let long = t.with(|_| (), |req| length(req, &req.inlinees[0]));
+            let taken = bodies(t, &|_| ()) == 1;
+            assert_eq!(taken, long <= MOST, "{long} instructions");
+            seen.insert(long);
+        });
+    }
+    assert!(
+        seen.contains(&MOST) && seen.contains(&(MOST + 1)),
+        "{seen:?}"
+    );
+}
+
+/// The number of the instructions of `leaf`.
+fn length(req: &CompileRequest<'_>, leaf: &Inlinee<'_>) -> usize {
+    let req = CompileRequest {
+        function: leaf.function,
+        bytecode: leaf.bytecode,
+        constants: leaf.constants,
+        slot_kinds: leaf.slot_kinds,
+        register_count: leaf.register_count,
+        parameter_count: leaf.parameter_count,
+        flags: leaf.flags,
+        ..*req
+    };
+    cfg::build(&req).expect("blocks").insns.len()
+}
+
+/// Rule T7: a body that is no leaf leaves nothing behind. The graph is the one without the row of the call.
+#[test]
+fn a_body_that_goes_away() {
+    let mut seen = 0;
+    for (src, train, ..) in LEAVES.iter().chain(ACCESSORS) {
+        trained_live(src, 1, train, |t| {
+            let graph = |rows: bool| {
+                t.with(
+                    |_| (),
+                    |req| {
+                        let mut live = req.live.cloned().unwrap_or_default();
+                        if !rows {
+                            live.calls.clear();
+                        }
+                        let req = CompileRequest {
+                            live: Some(&live),
+                            inlinees: if rows { req.inlinees } else { &[] },
+                            ..*req
+                        };
+                        let cfg = cfg::build(&req).expect("blocks");
+                        build::build(&req, &cfg).expect("a graph")
+                    },
+                )
+            };
+            let (with, without) = (graph(true), graph(false));
+            if with.asked.calls > 0 || !with.bodies.is_empty() {
+                return;
+            }
+            seen += 1;
+            assert_eq!(with.to_string(), without.to_string(), "{src}");
+            let sizes = |g: &Graph| {
+                [
+                    g.nodes.len(),
+                    g.blocks.len(),
+                    g.frames.len(),
+                    g.shapes.len(),
+                    g.cells.len(),
+                    g.ids.len(),
+                    g.cases.len(),
+                ]
+            };
+            assert_eq!(sizes(&with), sizes(&without), "{src}");
+        });
+    }
+    assert!(seen > 15, "{seen} functions with a call that stays");
+}

@@ -12,9 +12,15 @@
 //! | `weak_map_entries_are_ephemerons` | a value that reaches its own key, a cycle of two entries and a key1 -> value1 -> key2 chain (M4-P2 GC2: the fixpoint) |
 //! | `a_strong_key_slot_keeps_the_key` | the negative control: the same steps on a Map keep the key, so the weak test can fail |
 //! | `a_rehash_drops_dead_weak_entries` | a rehash of a weak table copies only live keys |
+//! | `undefined_finds_no_dead_weak_key` | the key word of a dead weak key reads undefined, and is no key |
+//! | `a_table_filled_by_a_walk_has_the_size_of_single_inserts` | `reserve`, `fit`, `Cx::walk_reserve` and `Cx::walk_fit`: no table stays larger than growth by doubling makes it, and a walk over an Array starts with a small one |
 //! | `an_identity_hash_is_stable_hidden_and_not_an_address` | H12-Q1: stored once, flag bit 9, not listed, frozen objects too, the same sequence in two isolates |
+//! | `the_words_of_a_chain_follow_every_rehash` | the hash and the filter in the chain words, for keys of each kind |
+//! | `keys_with_equal_hashes_stay_apart` | a number and a string, and two strings, with one 32-bit hash |
+//! | `a_copied_table_is_the_one_of_single_inserts` | `copy_into`: the entries and the size of the new table, and the ways out |
 //! | `a_map_whose_table_slot_holds_another_cell_panics` and 3 more (SAFE-COLL-FORGE) | a table or index slot written by safe `Cx` calls: a panic in every build or a bounded walk, never a raw access outside the table |
 
+use std::collections::HashMap;
 use std::hint::black_box;
 
 use ep9_heap::{GlobalHandle, WeakHandle};
@@ -24,7 +30,7 @@ use crate::abi::ObjectClass;
 use crate::frame::{HOLE, UNDEFINED, int32_bits};
 use crate::kinds::{self, FLAG_HASH_PRESENT};
 use crate::object::{self, cell};
-use crate::ordered_table::{self as table, MAP_WIDTH, SET_WIDTH};
+use crate::ordered_table::{self as table, Class, MAP_WIDTH, SET_WIDTH};
 use crate::runtime::{Root, Runtime, val};
 use crate::{Cx, Dispatch, Isolate, JsObject, Local, conv, property, string};
 
@@ -531,6 +537,100 @@ fn a_rehash_drops_dead_weak_entries() {
     });
 }
 
+/// `weakSet.has(undefined)` is false for a table with dead keys too: their words read undefined. The
+/// filter of a bucket hides most of them (it has the bits of the old keys), so many tables.
+#[test]
+fn undefined_finds_no_dead_weak_key() {
+    on_big_stack(|| {
+        let iso = isolate(config(Dispatch::DEFAULT, false));
+        let rt: &Runtime = &iso.rt;
+        let four_keys = || {
+            let set = new_collection(rt, ObjectClass::WeakSet);
+            for _ in 0..4 {
+                table::set(rt, set, object::new_plain_object(rt), UNDEFINED).unwrap();
+            }
+            rt.heap.new_global(val(set))
+        };
+        let sets: Vec<GlobalHandle> = (0..300).map(|_| below_a_pad(four_keys)).collect();
+        collect(&iso);
+        let mut dead = 0;
+        for h in sets {
+            let t = table::table_of(rt.heap.global(h).to_bits());
+            dead += (0..4).filter(|&i| table::key_at(t, i) == UNDEFINED).count();
+            assert_eq!(table::lookup(rt, t, UNDEFINED), None);
+            rt.heap.drop_global(h);
+        }
+        assert!(dead > 1000, "{dead} dead keys");
+    });
+}
+
+/// `Cx::walk_reserve` and `Cx::walk_fit` around the inserts of `new Set(array)` and
+/// `new Map(array)`: at the end the table has the size that the inserts alone give it, for each
+/// count of distinct keys; and at the start it has room for at most 256 of them, since a long
+/// Array can have few. `reserve` with the number of the keys (a Set into a Set) makes one table.
+#[test]
+fn a_table_filled_by_a_walk_has_the_size_of_single_inserts() {
+    let size = |o: u64| table::size_of_table(table::table_of(o));
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let iso: &mut Isolate = &mut iso;
+    let mut cx = Cx::new(&mut iso.cx);
+    let rt: &Runtime = &iso.rt;
+    let ids = crate::WalkIds {
+        set_values: crate::BuiltinId::new(1, 0),
+        set_next: crate::BuiltinId::new(1, 1),
+        map_entries: crate::BuiltinId::new(1, 2),
+        map_next: crate::BuiltinId::new(1, 3),
+    };
+    for class in [ObjectClass::Set, ObjectClass::Map] {
+        for len in [0u32, 1, 4, 5, 8, 9, 100, 256, 257, 1_000, 5_000] {
+            for distinct in [1, 2, 4, 5, 60, 256, 300, 5_000] {
+                let a = object::new_array(rt, 0);
+                for i in 0..len {
+                    assert!(object::array_set(rt, a, i, num(f64::from(i % distinct))));
+                }
+                let a: Local<'_, JsObject> = Local::from_bits(a);
+                let what = format!("{} of {len}, {distinct} distinct", class.name());
+                let (one, all) = (new_collection(rt, class), new_collection(rt, class));
+                let o: Local<'_, JsObject> = Local::from_bits(all);
+                let mut walk = cx.walk(a, &ids).expect("a plain Array");
+                cx.walk_reserve(o, &walk);
+                let start = size(all);
+                assert!(
+                    start <= 56 + 8 * (128 + 256 * 3),
+                    "{what}: {start} at the start"
+                );
+                let mut kept = 0;
+                while let Some(v) = cx.walk_next(&mut walk).unwrap() {
+                    kept += usize::from(get(rt, all, v.bits()).is_none());
+                    cx.collection_set(o, class, v, v).unwrap();
+                    table::set(rt, one, v.bits(), v.bits()).unwrap();
+                }
+                cx.walk_fit(o);
+                assert_eq!(size(all), size(one), "{what}");
+                assert_eq!(table::live_count(table::table_of(all)), kept, "{what}");
+                let t = table::table_of(all);
+                for i in 0..kept {
+                    assert_eq!(table::key_at(t, i), num(i as f64), "{what}");
+                    assert_eq!(get(rt, all, num(i as f64)), Some(num(i as f64)), "{what}");
+                }
+                // The next insert finds its place.
+                table::set(rt, all, num(-1.0), UNDEFINED).unwrap();
+                assert!(get(rt, all, num(-1.0)).is_some(), "{what}");
+                // Room for exactly the distinct keys: no other table is made.
+                let exact = new_collection(rt, class);
+                table::reserve(rt, exact, kept);
+                let made = table::table_of(exact);
+                for i in 0..kept {
+                    table::set(rt, exact, num(i as f64), UNDEFINED).unwrap();
+                }
+                table::fit(rt, exact);
+                assert_eq!(table::table_of(exact), made, "{what}");
+                assert_eq!(size(exact), size(one), "{what}");
+            }
+        }
+    }
+}
+
 /// The identity hashes of `n` new objects in a new isolate (with extra allocations between
 /// them when `shift`, so the addresses differ from a run without).
 fn hashes(n: usize, shift: bool) -> Vec<u32> {
@@ -890,6 +990,23 @@ fn mix_is_keyed_siphash13_of_the_key_bits() {
     }
 }
 
+/// INT-HASH: `mix` of a small int32 key is read from the process table after its first use. It is
+/// the SipHash value then too, on both sides of the bound of the table (4,096), and a second
+/// thread reads the same value.
+#[test]
+fn mix_of_a_small_int_key_is_its_siphash_at_every_use() {
+    let check = || {
+        for i in (-3..40).chain(4090..4100).chain([i32::MIN, i32::MAX]) {
+            let k = crate::frame::int32_bits(i);
+            for _ in 0..3 {
+                assert_eq!(table::mix(k), keyed_sip13(&[k]) as u32, "key {i}");
+            }
+        }
+    };
+    check();
+    std::thread::spawn(check).join().unwrap();
+}
+
 /// The bucket of each live entry of the table `t` (a walk of each bucket chain in the cell,
 /// as `table::find` walks it), as (key, bucket) pairs, and the longest chain.
 fn chain_walk(t: u64) -> (Vec<(u64, usize)>, usize) {
@@ -903,16 +1020,21 @@ fn chain_walk(t: u64) -> (Vec<(u64, usize)>, usize) {
     let mut longest = 0;
     for b in 0..buckets {
         let mut n = 0;
-        let mut i = field(table::otf::DATA + 8 * b);
-        while i >= 0 {
-            let e = table::otf::DATA + 8 * (buckets + i as usize * width);
+        let head = object::rd(c, table::otf::DATA + 8 * b);
+        let mut next = table::link::next(head);
+        while next != 0 {
+            let e = table::otf::DATA + 8 * (buckets + (next - 1) * width);
             let k = object::rd(c, e);
+            let w = object::rd(c, e + 8 * (width - 1));
+            assert_eq!(table::link::hash(w) as usize & (buckets - 1), b);
+            assert!(table::link::may_hold(head, table::link::hash(w)));
             if k != HOLE {
                 placed.push((k, b));
             }
             n += 1;
-            i = field(e + 8 * (width - 1));
+            next = table::link::next(w);
         }
+        assert!(n > 0 || head == table::link::NONE);
         longest = longest.max(n);
     }
     (placed, longest)
@@ -956,4 +1078,212 @@ fn map_and_set_place_number_keys_by_the_keyed_hash() {
             }
         }
     });
+}
+
+/// Every entry of the table `t` that has a key is in the chain of its hash, its chain word has
+/// that hash, and a lookup finds it. `chain_walk` checks the filter of each bucket.
+fn check_words(rt: &Runtime, t: u64) {
+    let (placed, _) = chain_walk(t);
+    let buckets = object::rd_i32(cell(t), table::otf::BUCKETS) as usize;
+    let live = object::rd_i32(cell(t), table::otf::LIVE) as usize;
+    // A key that the GC cleared stays in its chain as undefined and is still counted.
+    assert_eq!(placed.len(), live, "live entries in the chains");
+    for (k, b) in placed {
+        if k == UNDEFINED && table::is_weak(t) {
+            continue;
+        }
+        let h = table::hash_of(rt, k, false).expect("a stored key has a hash");
+        assert_eq!(h as usize & (buckets - 1), b, "the bucket of {k:#x}");
+        let i = table::lookup(rt, t, k).expect("a stored key is found");
+        assert_eq!(table::key_at(t, i), k, "one entry for each key");
+    }
+}
+
+/// The hash in the chain word and the filter in the bucket head (H17 has only the places of these
+/// words) stay right for keys of every kind through growth, deletes, compactions, `reserve`,
+/// `fit` and a rehash of a weak table with dead keys, with a collection before each allocation.
+#[test]
+fn the_words_of_a_chain_follow_every_rehash() {
+    on_big_stack(|| {
+        let iso = isolate(config(Dispatch::DEFAULT, true));
+        let rt: &Runtime = &iso.rt;
+        for class in [ObjectClass::Map, ObjectClass::Set] {
+            let o = new_collection(rt, class);
+            let h = rt.heap.new_global(val(o));
+            let mut keys = Vec::new();
+            let mut held = Vec::new();
+            for i in 0..90i32 {
+                let k = match i % 6 {
+                    0 => int32_bits(i * 1000),
+                    1 => num(f64::from(i) + 0.5),
+                    2 => string::new_string(rt, &format!("a key that is no atom {i}")),
+                    3 => crate::atoms::intern_str(rt, &format!("k{i}")),
+                    4 => object::new_plain_object(rt),
+                    _ => crate::symbol::new_symbol(rt, UNDEFINED),
+                };
+                held.push(rt.heap.new_global(val(k)));
+                table::set(rt, o, k, int32_bits(i)).unwrap();
+                keys.push(k);
+                if i % 3 == 0 {
+                    let gone = keys[i as usize / 2];
+                    table::delete(rt, o, gone);
+                    assert!(table::lookup(rt, table::table_of(o), gone).is_none());
+                }
+                check_words(rt, table::table_of(o));
+            }
+            for &k in &keys {
+                table::set(rt, o, k, UNDEFINED).unwrap();
+            }
+            assert_eq!(
+                object::rd_i32(cell(table::table_of(o)), table::otf::LIVE),
+                90
+            );
+            for (i, &k) in keys.iter().enumerate() {
+                check_words(rt, table::table_of(o));
+                assert!(table::delete(rt, o, k), "key {i}");
+                assert!(!table::delete(rt, o, k), "key {i} twice");
+            }
+            check_words(rt, table::table_of(o));
+            iso.verify_heap().unwrap();
+            for g in held {
+                rt.heap.drop_global(g);
+            }
+            rt.heap.drop_global(h);
+        }
+    });
+}
+
+/// Two keys with one 32-bit hash in one chain: a number and a string (a lookup reads the kind before
+/// the text), and two strings (it reads the text too, not only the hash).
+#[test]
+fn keys_with_equal_hashes_stay_apart() {
+    on_big_stack(|| {
+        let iso = isolate(config(Dispatch::DEFAULT, false));
+        let rt: &Runtime = &iso.rt;
+        let text = |i: i32| string::new_string(rt, &format!("text {i} that is long"));
+        // The hash seed is another one in each process, so the test looks for its pairs: a string
+        // has a hash of 30 bits, so 2 of about 2^15 strings share one, and one of about 2^15 strings
+        // has the hash of one of 2^17 numbers.
+        let numbers: HashMap<u32, u64> = (0..1 << 17)
+            .map(|i| (table::mix(int32_bits(i)), int32_bits(i)))
+            .collect();
+        let mut strings = HashMap::new();
+        let (mut mixed, mut texts) = (Vec::new(), Vec::new());
+        for i in 0..1 << 20 {
+            let h = string::hash(text(i));
+            mixed.extend(numbers.get(&h).map(|&n| (n, i)));
+            texts.extend(strings.insert(h, i).map(|first| (first, i)));
+            if mixed.len() > 1 && texts.len() > 1 {
+                break;
+            }
+        }
+        assert!(mixed.len() > 1 && texts.len() > 1, "no pair of keys");
+        let check = |a: &dyn Fn() -> u64, b: &dyn Fn() -> u64| {
+            let o = new_collection(rt, ObjectClass::Map);
+            table::set(rt, o, a(), int32_bits(1)).unwrap();
+            assert_eq!(get(rt, o, b()), None);
+            assert!(!table::delete(rt, o, b()));
+            table::set(rt, o, b(), int32_bits(2)).unwrap();
+            assert_eq!(get(rt, o, a()), Some(int32_bits(1)));
+            assert_eq!(get(rt, o, b()), Some(int32_bits(2)));
+            assert!(table::delete(rt, o, a()));
+            assert_eq!(get(rt, o, a()), None);
+            assert_eq!(get(rt, o, b()), Some(int32_bits(2)));
+        };
+        for (n, i) in mixed {
+            check(&|| n, &|| text(i));
+            check(&|| text(i), &|| n);
+        }
+        for (i, j) in texts {
+            check(&|| text(i), &|| text(j));
+        }
+    });
+}
+
+/// `copy_into` (`new Set(set)`): the same entries, and the table that one insert after the other
+/// makes. It does nothing if the target has an entry, or is of another class.
+#[test]
+fn a_copied_table_is_the_one_of_single_inserts() {
+    on_big_stack(|| {
+        let iso = isolate(config(Dispatch::DEFAULT, false));
+        let rt: &Runtime = &iso.rt;
+        for (class, of) in [
+            (ObjectClass::Map, Class::MAP),
+            (ObjectClass::Set, Class::SET),
+        ] {
+            for n in [0, 1, 4, 5, 8, 9, 100, 256, 257, 1000] {
+                let what = format!("{} of {n}", class.name());
+                let new = || new_collection(rt, class);
+                let (from, one, copy) = (new(), new(), new());
+                // 3 of 4 keys are deleted again: their room is not copied.
+                for i in 0..4 * n {
+                    table::set(rt, from, int32_bits(i), int32_bits(i + 1)).unwrap();
+                }
+                for i in 0..4 * n {
+                    if i % 4 == 0 {
+                        table::set(rt, one, int32_bits(i), int32_bits(i + 1)).unwrap();
+                    } else {
+                        assert!(table::delete(rt, from, int32_bits(i)));
+                    }
+                }
+                let n = n as usize;
+                assert_eq!(table::copy_into(rt, copy, from, of), Some(n), "{what}");
+                let (t, want) = (table::table_of(copy), table::table_of(one));
+                assert_eq!(
+                    table::size_of_table(t),
+                    table::size_of_table(want),
+                    "{what}"
+                );
+                assert_eq!(table::live_count(t), n, "{what}");
+                check_words(rt, t);
+                for i in 0..n {
+                    assert_eq!(table::key_at(t, i), table::key_at(want, i), "{what}");
+                }
+                if n > 0 {
+                    assert_eq!(get(rt, copy, int32_bits(0)), get(rt, one, int32_bits(0)));
+                    assert_eq!(
+                        table::copy_into(rt, copy, from, of),
+                        None,
+                        "{what}: a used one"
+                    );
+                    assert_eq!(table::table_of(copy), t, "{what}: nothing done");
+                }
+                for other in [ObjectClass::WeakMap, ObjectClass::WeakSet] {
+                    let other = new_collection(rt, other);
+                    assert_eq!(table::copy_into(rt, other, from, of), None, "{what}");
+                    assert_eq!(table::copy_into(rt, new(), other, of), None, "{what}");
+                }
+            }
+        }
+    });
+}
+
+/// A link word is a Value that is no cell: the smallest and the largest one, for the heap verifier,
+/// the trace function and the checked reads of a slot. Its parts come back.
+#[test]
+fn each_link_word_is_a_finite_double() {
+    use table::link;
+    let first = link::head(link::NONE, 0, 0);
+    let mut full = link::NONE;
+    for bit in 0..32 {
+        full = link::head(full, bit << 25, table::MAX_CAPACITY);
+    }
+    let last = link::chain(full, u32::MAX);
+    for w in [link::NONE, first, full, last, link::chain(link::NONE, 0)] {
+        assert!(val(w).as_double().is_some_and(f64::is_finite), "{w:#x}");
+    }
+    assert_eq!(
+        (link::next(link::NONE), link::next(full)),
+        (0, table::MAX_CAPACITY)
+    );
+    assert_eq!(
+        (link::next(last), link::hash(last)),
+        (table::MAX_CAPACITY, u32::MAX)
+    );
+    assert_eq!(link::hash(full), u32::MAX, "the filter of 32 keys");
+    assert!(
+        !link::may_hold(link::NONE, 7)
+            && link::may_hold(first, 7)
+            && !link::may_hold(first, 1 << 25)
+    );
 }

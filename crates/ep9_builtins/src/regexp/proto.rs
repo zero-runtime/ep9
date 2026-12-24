@@ -1,17 +1,21 @@
 //! `%RegExp.prototype%` methods and accessors (§22.2.6): exec, test, toString, flags, source
 //! and the eight flag accessors (RegExpHasFlag, §22.2.6.4.1).
 
-use ep9_vm::{Args, Cx, IntrinsicId, JsObject, JsResult, Local, ObjectClass};
+use ep9_vm::{Args, Cx, IntrinsicId, JsObject, JsResult, Local, ObjectClass, RegExpUse};
 
 use super::exec::{self, flag, is_regexp_object, slot};
+use super::fast;
 
-/// The this value as an Object, else a TypeError naming `what` (V8's text).
+/// The this value as an Object, else a TypeError naming the method `what` (V8's text).
 fn this_object<'s>(cx: &mut Cx<'s>, this: Local<'s>, what: &str) -> JsResult<Local<'s, JsObject>> {
     match this.as_object() {
         Some(o) => Ok(o),
         None => {
-            let shown = cx.display(this);
-            let msg = format!("{what} called on non-object {shown}");
+            let shown = cx.shown(this);
+            let msg = match what.ends_with(" getter") {
+                true => format!("{what} called on non-object {shown}"),
+                false => format!("Method {what} called on incompatible receiver {shown}"),
+            };
             Err(cx.throw_type_error(&msg))
         }
     }
@@ -24,13 +28,25 @@ pub(super) fn exec<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    if let Some(r) = fast::exec_direct(cx, this, args.get(0), RegExpUse::Exec) {
+        return Ok(r);
+    }
+    // (ToString of a primitive runs no JS, and the receiver check is part of `fast::ask`)
+    let text = match args.get(0) {
+        v if v.is_undefined_or_null() => cx.to_string(v)?.value(),
+        v => v,
+    };
+    if let Some((r, s, f)) = fast::ask_for_string(cx, text, this, RegExpUse::Exec) {
+        return fast::exec(cx, r, s, f);
+    }
     // 1. Let R be the this value.
     // 2. Perform ? RequireInternalSlot(R, [[RegExpMatcher]]).
     let r = match this.as_object() {
         Some(o) if is_regexp_object(cx, o) => o,
         _ => {
-            let shown = cx.display(this);
-            let msg = format!("RegExp.prototype.exec called on incompatible receiver {shown}");
+            let shown = cx.shown(this);
+            let msg =
+                format!("Method RegExp.prototype.exec called on incompatible receiver {shown}");
             return Err(cx.throw_type_error(&msg));
         }
     };
@@ -53,6 +69,12 @@ pub(super) fn test<'s>(
     args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    if let Some(hit) = fast::test_direct(cx, this, args.get(0)) {
+        return Ok(Local::boolean(hit));
+    }
+    if let Some((r, s, f)) = fast::ask_for_string(cx, args.get(0), this, RegExpUse::Test) {
+        return Ok(Local::boolean(fast::test(cx, r, s, f)?));
+    }
     // 1. Let R be the this value.
     // 2. If R is not an Object, throw a TypeError exception.
     let r = this_object(cx, this, "RegExp.prototype.test")?;
@@ -130,7 +152,7 @@ fn has_flag<'s>(cx: &mut Cx<'s>, this: Local<'s>, bit: u8, name: &str) -> JsResu
     // getters on every @@replace, @@match and @@split.)
     // 1. If R is not an Object, throw a TypeError exception.
     let Some(r) = this.as_object() else {
-        let shown = cx.display(this);
+        let shown = cx.shown(this);
         let msg = format!("RegExp.prototype.{name} getter called on non-object {shown}");
         return Err(cx.throw_type_error(&msg));
     };
@@ -142,8 +164,7 @@ fn has_flag<'s>(cx: &mut Cx<'s>, this: Local<'s>, bit: u8, name: &str) -> JsResu
             return Ok(Local::undefined());
         }
         //    b. Otherwise, throw a TypeError exception.
-        let shown = cx.display(this);
-        let msg = format!("RegExp.prototype.{name} getter called on incompatible receiver {shown}");
+        let msg = format!("RegExp.prototype.{name} getter called on non-RegExp object");
         return Err(cx.throw_type_error(&msg));
     }
     // 3. Let flags be R.[[OriginalFlags]].
@@ -168,38 +189,38 @@ macro_rules! flag_getter {
     };
 }
 
-flag_getter!(
+flag_getter! {
     /// get RegExp.prototype.dotAll (§22.2.6.3): RegExpHasFlag(R, "s").
     dot_all, flag::DOT_ALL, "dotAll"
-);
-flag_getter!(
+}
+flag_getter! {
     /// get RegExp.prototype.global (§22.2.6.5): RegExpHasFlag(R, "g").
     global, flag::GLOBAL, "global"
-);
-flag_getter!(
+}
+flag_getter! {
     /// get RegExp.prototype.hasIndices (§22.2.6.6): RegExpHasFlag(R, "d").
     has_indices, flag::HAS_INDICES, "hasIndices"
-);
-flag_getter!(
+}
+flag_getter! {
     /// get RegExp.prototype.ignoreCase (§22.2.6.7): RegExpHasFlag(R, "i").
     ignore_case, flag::IGNORE_CASE, "ignoreCase"
-);
-flag_getter!(
+}
+flag_getter! {
     /// get RegExp.prototype.multiline (§22.2.6.9): RegExpHasFlag(R, "m").
     multiline, flag::MULTILINE, "multiline"
-);
-flag_getter!(
+}
+flag_getter! {
     /// get RegExp.prototype.sticky (§22.2.6.15): RegExpHasFlag(R, "y").
     sticky, flag::STICKY, "sticky"
-);
-flag_getter!(
+}
+flag_getter! {
     /// get RegExp.prototype.unicode (§22.2.6.18): RegExpHasFlag(R, "u").
     unicode, flag::UNICODE, "unicode"
-);
-flag_getter!(
+}
+flag_getter! {
     /// get RegExp.prototype.unicodeSets (§22.2.6.19): RegExpHasFlag(R, "v").
     unicode_sets, flag::UNICODE_SETS, "unicodeSets"
-);
+}
 
 /// RegExp.escape ( S ) (§22.2.5.1, ES2025).
 pub(super) fn escape<'s>(
@@ -369,9 +390,8 @@ pub(super) fn source<'s>(
             return Ok(cx.new_string("(?:)")?.value());
         }
         //    b. Otherwise, throw a TypeError exception.
-        let shown = cx.display(this);
-        let msg = format!("RegExp.prototype.source getter called on incompatible receiver {shown}");
-        return Err(cx.throw_type_error(&msg));
+        let msg = "RegExp.prototype.source getter called on non-RegExp object";
+        return Err(cx.throw_type_error(msg));
     }
     // 4. Assert: R has an [[OriginalFlags]] internal slot.
     // 5. Let src be R.[[OriginalSource]].

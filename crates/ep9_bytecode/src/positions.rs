@@ -15,6 +15,8 @@
 //! LEB128 must be minimal: the reader rejects a redundant final 0x00 byte, so each table has
 //! exactly one encoding.
 
+use std::sync::OnceLock;
+
 use crate::unit::PositionEntry;
 
 /// Appends `v` as unsigned LEB128.
@@ -90,31 +92,246 @@ pub enum PositionTableError {
 
 /// Decodes a position table.
 pub fn decode_positions(bytes: &[u8]) -> Result<Vec<PositionEntry>, PositionTableError> {
-    let mut out = Vec::new();
-    let mut at = 0usize;
-    let (mut off, mut src) = (0u32, 0u32);
-    while at < bytes.len() {
-        let d_off = read_uleb(bytes, &mut at).ok_or(PositionTableError::Malformed)?;
-        let packed = read_uleb(bytes, &mut at).ok_or(PositionTableError::Malformed)?;
-        if !out.is_empty() && d_off == 0 {
-            return Err(PositionTableError::NotIncreasing);
-        }
-        let d_off = u32::try_from(d_off).map_err(|_| PositionTableError::Malformed)?;
-        off = off
-            .checked_add(d_off)
-            .ok_or(PositionTableError::Malformed)?;
-        let d_src = unzigzag(packed >> 1);
-        let s = i64::from(src)
-            .checked_add(d_src)
-            .ok_or(PositionTableError::Malformed)?;
-        src = u32::try_from(s).map_err(|_| PositionTableError::Malformed)?;
-        out.push(PositionEntry {
-            bytecode_offset: off,
-            source_offset: src,
-            is_statement: packed & 1 == 1,
-        });
+    let mut out = Vec::with_capacity(entry_count(bytes));
+    for entry in Entries::new(bytes) {
+        out.push(entry?);
     }
     Ok(out)
+}
+
+/// The number of entries of a good table: each has 2 numbers, and each number has 1 last byte.
+/// At most half of the bytes, also for a bad table.
+fn entry_count(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|&&b| b < 0x80).count() / 2
+}
+
+/// The entries of a serialized table, decoded one after another. It ends after the first error.
+#[derive(Clone)]
+struct Entries<'a> {
+    bytes: &'a [u8],
+    at: usize,
+    offset: u32,
+    source: u32,
+}
+
+impl<'a> Entries<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            at: 0,
+            offset: 0,
+            source: 0,
+        }
+    }
+
+    /// The next 2 numbers, if one of them has more than 1 byte or there are none.
+    #[inline(never)]
+    fn long(&mut self) -> Option<(u64, u64)> {
+        let offset = read_uleb(self.bytes, &mut self.at)?;
+        Some((offset, read_uleb(self.bytes, &mut self.at)?))
+    }
+}
+
+impl Iterator for Entries<'_> {
+    type Item = Result<PositionEntry, PositionTableError>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let first = self.at == 0;
+        let rest = self.bytes.get(self.at..)?;
+        let pair = match *rest {
+            [] => return None,
+            // The usual entry: 2 numbers of 1 byte.
+            [offset, packed, ..] if (offset | packed) < 0x80 => {
+                self.at += 2;
+                Some((u64::from(offset), u64::from(packed)))
+            }
+            _ => self.long(),
+        };
+        let entry = pair
+            .ok_or(PositionTableError::Malformed)
+            .and_then(|(offset, packed)| {
+                if !first && offset == 0 {
+                    return Err(PositionTableError::NotIncreasing);
+                }
+                let next = |v: u32, by: i64| {
+                    let sum = i64::from(v).checked_add(by)?;
+                    u32::try_from(sum).ok()
+                };
+                let offset = i64::try_from(offset)
+                    .ok()
+                    .and_then(|d| next(self.offset, d));
+                let source = next(self.source, unzigzag(packed >> 1));
+                match (offset, source) {
+                    (Some(offset), Some(source)) => {
+                        (self.offset, self.source) = (offset, source);
+                        Ok(PositionEntry {
+                            bytecode_offset: offset,
+                            source_offset: source,
+                            is_statement: packed & 1 == 1,
+                        })
+                    }
+                    _ => Err(PositionTableError::Malformed),
+                }
+            });
+        if entry.is_err() {
+            self.at = usize::MAX;
+        }
+        Some(entry)
+    }
+}
+
+/// The position table of a function. It is a `[PositionEntry]` for its users.
+///
+/// ```text
+/// made by a builder, or from a Vec     the entries
+/// read from a serialized unit          the bytes of the table, checked when the unit is read
+///                                      ([`decode_positions`] takes them); the entries are made at
+///                                      the first use
+/// ```
+///
+/// Only a stack text, an error report and a tool use the entries. They take 12 bytes each, about 5
+/// times the bytes of the table, and most functions of a big unit never need them.
+#[derive(Clone)]
+pub struct Positions {
+    /// The bytes of the table; empty if it was made from entries (then `entries` is set).
+    bytes: Box<[u8]>,
+    entries: OnceLock<Box<[PositionEntry]>>,
+}
+
+impl Positions {
+    /// The table of the serialized form `bytes`.
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, PositionTableError> {
+        for entry in Entries::new(bytes) {
+            entry?;
+        }
+        if bytes.is_empty() {
+            return Ok(Self::default());
+        }
+        Ok(Self {
+            bytes: bytes.into(),
+            entries: OnceLock::new(),
+        })
+    }
+
+    fn entries(&self) -> &[PositionEntry] {
+        self.entries.get_or_init(|| {
+            let entries = decode_positions(&self.bytes);
+            entries.expect("checked by from_bytes").into()
+        })
+    }
+
+    /// Whether the table has no entry. It makes no entries.
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty() && self.entries().is_empty()
+    }
+
+    /// Removes every entry.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Calls `f` with each entry until it gives false. The entries of a table that nobody used yet
+    /// are not kept.
+    pub(crate) fn all(&self, mut f: impl FnMut(usize, PositionEntry) -> bool) -> bool {
+        match self.entries.get() {
+            Some(entries) => entries.iter().enumerate().all(|(i, e)| f(i, *e)),
+            None => Entries::new(&self.bytes)
+                .enumerate()
+                .all(|(i, e)| e.is_ok_and(|e| f(i, e))),
+        }
+    }
+
+    /// The serialized form, if this table was read from one and not changed.
+    pub(crate) fn bytes(&self) -> Option<&[u8]> {
+        (!self.bytes.is_empty()).then_some(&self.bytes)
+    }
+
+    /// The bytes that this table has on the heap now.
+    pub fn heap_bytes(&self) -> usize {
+        let entries = self.entries.get().map_or(0, |e| e.len());
+        self.bytes.len() + entries * size_of::<PositionEntry>()
+    }
+}
+
+impl Default for Positions {
+    fn default() -> Self {
+        Self::from(Vec::new())
+    }
+}
+
+impl From<Vec<PositionEntry>> for Positions {
+    fn from(entries: Vec<PositionEntry>) -> Self {
+        Self {
+            bytes: Box::default(),
+            entries: OnceLock::from(entries.into_boxed_slice()),
+        }
+    }
+}
+
+impl FromIterator<PositionEntry> for Positions {
+    fn from_iter<I: IntoIterator<Item = PositionEntry>>(entries: I) -> Self {
+        Self::from(entries.into_iter().collect::<Vec<_>>())
+    }
+}
+
+impl core::ops::Deref for Positions {
+    type Target = [PositionEntry];
+
+    fn deref(&self) -> &[PositionEntry] {
+        self.entries()
+    }
+}
+
+impl core::ops::DerefMut for Positions {
+    /// For changes: from here on this is a table that was made from entries.
+    fn deref_mut(&mut self) -> &mut [PositionEntry] {
+        self.entries();
+        self.bytes = Box::default();
+        self.entries.get_mut().expect("made above")
+    }
+}
+
+impl<'a> IntoIterator for &'a Positions {
+    type Item = &'a PositionEntry;
+    type IntoIter = core::slice::Iter<'a, PositionEntry>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Positions {
+    type Item = &'a mut PositionEntry;
+    type IntoIter = core::slice::IterMut<'a, PositionEntry>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+// Equal tables are equal in each form: a table has one encoding (module text).
+impl PartialEq for Positions {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.bytes(), other.bytes()) {
+            (Some(a), Some(b)) => a == b,
+            _ => **self == **other,
+        }
+    }
+}
+
+impl Eq for Positions {}
+
+impl core::hash::Hash for Positions {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        (**self).hash(state);
+    }
+}
+
+impl core::fmt::Debug for Positions {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        (**self).fmt(f)
+    }
 }
 
 /// The entry that covers the instruction at `bytecode_offset`: the last entry at or before it.
@@ -233,6 +450,41 @@ fn line_start_after(bytes: &[u8], i: usize) -> Option<usize> {
     }
 }
 
+/// The first place from `i` on with a byte that can begin a line terminator (LF, CR or E2), or
+/// the end.
+fn next_mark(bytes: &[u8], mut i: usize) -> usize {
+    // A minified text has few lines: blocks with no such byte first. A sum of bytes, not of
+    // `bool`s: only that becomes SIMD code.
+    while let Some(block) = bytes.get(i..).and_then(|b| b.first_chunk::<64>()) {
+        let mut hit = 0;
+        for &b in block {
+            hit |= u8::from(b == b'\n') | u8::from(b == b'\r') | u8::from(b == 0xE2);
+        }
+        if hit != 0 {
+            break;
+        }
+        i += 64;
+    }
+    const ONES: u64 = u64::MAX / 0xFF;
+    const HIGH: u64 = ONES << 7;
+    // The high bit of each zero byte. Above the first zero byte it can also be set for a 1.
+    let zero = |x: u64| x.wrapping_sub(ONES) & !x & HIGH;
+    while let Some(eight) = bytes.get(i..).and_then(|b| b.first_chunk()) {
+        let x = u64::from_le_bytes(*eight);
+        let hits = zero(x ^ (ONES * u64::from(b'\n')))
+            | zero(x ^ (ONES * u64::from(b'\r')))
+            | zero(x ^ (ONES * 0xE2));
+        if hits != 0 {
+            return i + hits.trailing_zeros() as usize / 8;
+        }
+        i += 8;
+    }
+    while i < bytes.len() && !matches!(bytes[i], b'\n' | b'\r' | 0xE2) {
+        i += 1;
+    }
+    i
+}
+
 impl LineTable {
     /// Scans `source` once: its line terminators, then (for a text that is not all ASCII) the
     /// UTF-16 units of each `COLUMN_BLOCK` bytes.
@@ -241,7 +493,11 @@ impl LineTable {
         let mut marks = vec![LineMark { start: 0, line: 1 }];
         let (mut line, mut last) = (1u32, 0usize);
         let mut i = 0;
-        while i < bytes.len() {
+        loop {
+            i = next_mark(bytes, i);
+            if i == bytes.len() {
+                break;
+            }
             let Some(start) = line_start_after(bytes, i) else {
                 i += 1;
                 continue;
@@ -342,10 +598,11 @@ impl LineTable {
 /// The per-byte UTF-16 count of [`LineTable`]: 1 for each byte that is not a continuation
 /// byte, 1 more for each 4-byte lead.
 fn utf16_units(bytes: &[u8]) -> usize {
-    bytes
-        .iter()
-        .map(|&b| usize::from(b & 0xC0 != 0x80) + usize::from(b >= 0xF0))
-        .sum()
+    // At most 2 for a byte, so the sum of 64 of them fits a u8 (SIMD code with wide lanes).
+    let units = |&b: &u8| u8::from(b & 0xC0 != 0x80) + u8::from(b >= 0xF0);
+    let blocks = bytes.chunks(64);
+    let sums = blocks.map(|block| usize::from(block.iter().map(units).sum::<u8>()));
+    sums.sum()
 }
 
 #[cfg(test)]
@@ -420,6 +677,101 @@ mod tests {
             decode_positions(&[0x00]),
             Err(PositionTableError::Malformed)
         );
+    }
+
+    /// [`decode_positions`], one number after another with no short way.
+    fn slow(bytes: &[u8]) -> Result<Vec<PositionEntry>, PositionTableError> {
+        let bad = PositionTableError::Malformed;
+        let (mut out, mut at, mut offset, mut source) = (Vec::new(), 0, 0_u32, 0_u32);
+        while at < bytes.len() {
+            let by = read_uleb(bytes, &mut at).ok_or(bad)?;
+            let packed = read_uleb(bytes, &mut at).ok_or(bad)?;
+            if !out.is_empty() && by == 0 {
+                return Err(PositionTableError::NotIncreasing);
+            }
+            let by = u32::try_from(by).map_err(|_| bad)?;
+            offset = offset.checked_add(by).ok_or(bad)?;
+            let sum = i64::from(source).checked_add(unzigzag(packed >> 1));
+            source = u32::try_from(sum.ok_or(bad)?).map_err(|_| bad)?;
+            out.push(e(offset, source, packed & 1 == 1));
+        }
+        Ok(out)
+    }
+
+    /// Good and bad tables: a table that keeps its bytes takes the same ones, and has the same
+    /// entries in each use.
+    #[test]
+    fn a_table_of_bytes_is_its_entries() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let (mut good, mut bad) = (0, 0);
+        for round in 0..60_000 {
+            let bytes: Vec<u8> = if round % 2 == 0 {
+                // Any bytes, most of them small.
+                let keep = if round % 4 == 0 { 0x7f } else { 0xff };
+                (0..random() % 12).map(|_| random() as u8 & keep).collect()
+            } else {
+                let mut offset = 0;
+                let entries: Vec<PositionEntry> = (0..random() % 9)
+                    .map(|_| {
+                        offset += 1 + (random() >> (random() % 32 + 32)) as u32 / 16;
+                        let source = (random() >> (random() % 32 + 32)) as u32;
+                        e(offset, source, random() % 2 == 0)
+                    })
+                    .collect();
+                encode_positions(&entries)
+            };
+            let want = slow(&bytes);
+            assert_eq!(decode_positions(&bytes), want, "{bytes:?}");
+            let got = Positions::from_bytes(&bytes);
+            let (Ok(want), Ok(got)) = (&want, &got) else {
+                assert_eq!(got.err(), want.err(), "{bytes:?}");
+                bad += 1;
+                continue;
+            };
+            good += 1;
+            // Before and after the entries are made.
+            for made in [false, true] {
+                assert_eq!(got.entries.get().is_some(), made || want.is_empty());
+                assert_eq!(got.is_empty(), want.is_empty());
+                assert_eq!(got.bytes().unwrap_or_default(), bytes);
+                let mut seen = Vec::new();
+                assert!(got.all(|i, entry| {
+                    assert_eq!(i, seen.len());
+                    seen.push(entry);
+                    true
+                }));
+                assert_eq!(seen, *want);
+                let mut calls = 0;
+                assert_eq!(
+                    got.all(|i, _| {
+                        calls += 1;
+                        i < 1
+                    }),
+                    want.len() < 2
+                );
+                assert_eq!(calls, want.len().min(2));
+                assert_eq!(got.clone(), Positions::from(want.clone()));
+                if !made {
+                    assert_eq!(got[..], want[..]);
+                }
+            }
+            // A changed table does not write the bytes of before.
+            let mut changed = Positions::from_bytes(&bytes).unwrap();
+            for entry in &mut changed {
+                entry.is_statement ^= true;
+            }
+            assert_eq!(changed.bytes(), None);
+            assert_eq!(changed == got.clone(), want.is_empty());
+            changed.clear();
+            assert!(changed.is_empty() && changed == Positions::default());
+        }
+        assert!(good > 20_000 && bad > 5_000, "{good} {bad}");
     }
 
     #[test]

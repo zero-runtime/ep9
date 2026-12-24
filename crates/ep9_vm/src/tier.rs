@@ -10,7 +10,10 @@
 //!                                                                   (0 with TierStart::FirstEntry)
 //! cold sample points (no `ep9h__` handler symbol):
 //!   slow::interrupt_at   after feedback::ensure     HotReason::LoopPoll
-//!   slow::call           the call poll, after ensure HotReason::CallPoll
+//!   slow::call           the call poll, after ensure HotReason::CallPoll or DispatchCall
+//!   slow::call           the last budget unit        the same, for the callee (sample_callee)
+//!   slow::call forward   the last budget unit        DispatchCall: the target of f.call, f.apply
+//!   call::call_bytecode  the poll or the last unit   HotReason::DispatchCall
 //!   feedback::make       the vector is linked        HotReason::VectorMade
 //!   slow::count_entry    TierStart::FirstEntry only  HotReason::Forced
 //!        │ no table: 1 null test, nothing else
@@ -74,12 +77,21 @@ pub enum HotReason {
     /// The budget poll at a `JumpLoop` (`slow::interrupt_at`), after the frame's function got
     /// its vector.
     LoopPoll,
-    /// The budget poll at a call (`slow::call`), for the caller, after it got its vector.
+    /// The budget poll at a call (`slow::call`): the caller, with its vector, then the callee.
+    /// Also the callee of the call that takes the last budget unit. The function is called from
+    /// form T code, which calls form T code directly: at a plain call, a construct, a getter and a setter.
+    /// `f.call` and `f.apply` of that code count too, though they enter `f` through the dispatch: a callee
+    /// in T0 costs that code as much. Else (a spread call too) the reason is `DispatchCall`.
     CallPoll,
     /// The function just got its feedback vector (`feedback::make`).
     VectorMade,
     /// An entry from Rust of a function under [`TierStart::FirstEntry`] (`slow::count_entry`).
     Forced,
+    /// As [`HotReason::CallPoll`], for each other call: the caller is a T0 function or Rust (an
+    /// accessor, a callback of a builtin; `call::call_bytecode`), or form T code that has no direct
+    /// call for it. Such a call enters T1 code through the dispatch and its ENTER stub, so a small
+    /// function gains nothing from T1 code.
+    DispatchCall,
 }
 
 /// When the tier manager starts to compile (S4 design §10).
@@ -160,17 +172,20 @@ impl core::fmt::Debug for TierSeat {
     }
 }
 
-/// The tier word of a function (`FunctionInfo::tier`): bits 0-23 the hotness (the polls
-/// that sampled the function; it saturates), bits 24-25 the state, bits 26-31 the cause of
-/// the last refusal.
+/// The tier word of a function (`FunctionInfo::tier`): bits 0-15 the hotness (the polls
+/// that sampled the function; after [`HOTNESS_MAX`] it goes on at half of it), bits 16-23 the direct
+/// calls from T1 code in a row ([`TierWord::direct`]), bits 24-25 the state, bits 26-31 the cause of the
+/// last refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TierWord(u32);
 
-/// The highest hotness: it saturates there.
-pub const HOTNESS_MAX: u32 = (1 << 24) - 1;
+/// The highest hotness. The next sample gives 32,768, the highest power of 2, so a hook that asks a
+/// question at the powers of 2 asks 1 time in each 32,768 samples from there on.
+pub const HOTNESS_MAX: u32 = (1 << 16) - 1;
 /// The highest refusal cause (6 bits).
 pub const CAUSE_MAX: u8 = 63;
 
+const DIRECT_SHIFT: u32 = 16;
 const STATE_SHIFT: u32 = 24;
 const CAUSE_SHIFT: u32 = 26;
 
@@ -189,6 +204,28 @@ impl TierWord {
     /// The hotness.
     pub const fn hotness(self) -> u32 {
         self.0 & HOTNESS_MAX
+    }
+
+    /// The samples in a row, up to the last one, where T1 code called the function directly
+    /// ([`HotReason::CallPoll`]), at most 255. A sample in a loop of the function does not count.
+    pub const fn direct(self) -> u32 {
+        (self.0 >> DIRECT_SHIFT) & 0xff
+    }
+
+    /// The word after a sample for `reason`.
+    const fn sampled(self, reason: HotReason) -> TierWord {
+        let (n, d) = (self.hotness(), self.direct());
+        let d = match reason {
+            HotReason::CallPoll if d < 0xff => d + 1,
+            HotReason::DispatchCall => 0,
+            _ => d,
+        };
+        let n = if n < HOTNESS_MAX {
+            n + 1
+        } else {
+            HOTNESS_MAX / 2 + 1
+        };
+        TierWord((self.0 & !((1 << STATE_SHIFT) - 1)) | (d << DIRECT_SHIFT) | n)
     }
 
     /// The state.
@@ -426,7 +463,7 @@ impl<'t> TierCx<'t> {
                     fi,
                     entry,
                     word,
-                    live: true,
+                    live: Some(CodeForm::Nested),
                     pending: self.pending,
                 })
             }
@@ -451,8 +488,8 @@ pub struct Registered<'r> {
     entry: CodeEntry,
     /// The tier word before the registration.
     word: u32,
-    /// Not committed yet.
-    live: bool,
+    /// Not committed yet: `Some` of the code form that the commit writes.
+    live: Option<CodeForm>,
     /// The pending mark of the hook call ([`TierCx`]): set while this token is live.
     pending: &'r Cell<usize>,
 }
@@ -466,8 +503,8 @@ impl Registered<'_> {
     /// The slot write: the last publish step (H38 R4). From here on calls of the function
     /// enter the code. It cannot fail.
     pub fn commit(mut self) -> CodeEntry {
-        self.fi.slot.install(self.entry.kind, self.entry.start);
-        self.live = false;
+        self.write_slot();
+        self.live = None;
         self.pending.set(0);
         self.entry
     }
@@ -477,7 +514,7 @@ impl Drop for Registered<'_> {
     /// Not committed: takes the registry entry back, puts the tier word back and clears the
     /// pending mark. No deopt record of the code exists yet, so there is none to remove.
     fn drop(&mut self) {
-        if self.live {
+        if self.live.is_some() {
             self.rt.registry.borrow_mut().unregister(self.entry.start);
             self.fi.tier.set(self.word);
             self.pending.set(0);
@@ -538,8 +575,11 @@ fn sample_slow(rt: &Runtime, table: &'static TierHooks, fi: &FunctionInfo, reaso
         return;
     }
     let mut word = TierWord(fi.tier.get());
-    if matches!(reason, HotReason::LoopPoll | HotReason::CallPoll) {
-        word = TierWord((word.0 & !HOTNESS_MAX) | (word.hotness() + 1).min(HOTNESS_MAX));
+    if matches!(
+        reason,
+        HotReason::LoopPoll | HotReason::CallPoll | HotReason::DispatchCall
+    ) {
+        word = word.sampled(reason);
         fi.tier.set(word.0);
     }
     if word.state() == TierState::Installed || fi.feedback.get().is_null() || breakpoint(fi) {
@@ -571,7 +611,7 @@ fn sample_slow(rt: &Runtime, table: &'static TierHooks, fi: &FunctionInfo, reaso
 pub const RT_INLINE_CAP: usize = 128;
 
 const RT_ENTRIES: usize = size_of::<RuntimeTable>() / size_of::<usize>();
-const _: () = assert!(RT_ENTRIES <= RT_INLINE_CAP);
+const _: () = assert!(RT_ENTRIES <= RT_INLINE_CAP - 2);
 const _: () = assert!(size_of::<RuntimeTable>() == RT_ENTRIES * size_of::<usize>());
 
 /// The last field of `Cx` (VM_LAYOUT 2, S4 design §11 row 1): the words that T1 code reads
@@ -588,19 +628,22 @@ pub(crate) struct CxWords {
     pub tier_ops: [u64; 4],
     /// A copy of the process RuntimeTable (`native::RUNTIME_TABLE`), entry `i` at word `i`, so
     /// a table call is 1 load from the isolate register (S4 design §2, K4). Made once, with
-    /// the `Cx`; nothing writes it later. Words past the table are 0.
+    /// the `Cx`; nothing writes it later. Words past the table are 0, but the last 2: the stub cache
+    /// entries of the loads, and of the stores and defines (`layout::CX_STUB_LOADS`).
     pub rt_inline: [usize; RT_INLINE_CAP],
 }
 
 impl CxWords {
-    /// The words of a new `Cx` whose isolate heap is `heap`.
-    pub(crate) fn new(heap: &Heap) -> CxWords {
+    /// The words of a new `Cx` of the isolate `rt`.
+    pub(crate) fn new(rt: &Runtime) -> CxWords {
+        let heap: &Heap = &rt.heap;
         let mut rt_inline = [0usize; RT_INLINE_CAP];
         let table: *const RuntimeTable = &crate::native::RUNTIME_TABLE;
         // SAFETY: `RuntimeTable` is `repr(C)` and holds `RT_ENTRIES` function pointers (the
         // asserts above), each one word, so it reads as that many `usize` words.
         let words = unsafe { core::slice::from_raw_parts(table.cast::<usize>(), RT_ENTRIES) };
         rt_inline[..RT_ENTRIES].copy_from_slice(words);
+        rt_inline[RT_INLINE_CAP - 2..].copy_from_slice(&rt.stub_cache.tables());
         CxWords {
             out_acc: UNDEFINED,
             heap: core::ptr::from_ref(heap).cast(),
@@ -706,3 +749,553 @@ pub const fn family_of(op: ep9_bytecode::Opcode) -> Option<Family> {
         _ => None,
     }
 }
+
+// ---- the code form (the T1 CALL car; the S4 design section 5, plan D-1) ---------------------
+//
+// At the end of the file, so no cited line above moves.
+
+/// The form of native code: how T0 enters it and how it calls, returns and leaves.
+///
+/// ```text
+/// Nested    NativeEntry (cx, fp) -> acc     a T0 call enters it by a Rust call (call_any
+///                                           and the other entries nest); it returns by `ret`
+/// Threaded  the T0 handler ABI              T0 jumps to it from the handler of byte 0xFD
+///           (cx, pc, fp, acc) -> u64        (the ENTER stub); it calls by RuntimeTable entry
+///                                           22 call_push and leaves, returns and resumes by
+///                                           jumps through Cx.table; it never nests
+/// ```
+///
+/// Form T needs the threaded dispatch of T0 (`Dispatch::Sibling` or `Become`): under the
+/// match loop the ENTER stub runs the bytecode instead (a correct fallback, no native code).
+/// Refused (`InstallError::Form`): form T with an AOT kind (unit code is form N, open item
+/// O-2), and form T on Windows (no form T there: the Win64 unwind of a jump-only frame is not
+/// built).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CodeForm {
+    /// Form N: the `NativeEntry` ABI.
+    Nested,
+    /// Form T: the T0 handler ABI.
+    Threaded,
+}
+
+impl CodeForm {
+    /// The form byte of the dispatch slot.
+    pub(crate) const fn byte(self) -> u8 {
+        match self {
+            CodeForm::Nested => crate::dispatch::FORM_NESTED,
+            CodeForm::Threaded => crate::dispatch::FORM_THREADED,
+        }
+    }
+}
+
+impl Registered<'_> {
+    /// The slot write of [`Registered::commit`]: the kind, the entry and the code form (form N
+    /// unless [`TierCx::register_form`] set another).
+    fn write_slot(&self) {
+        let form = self
+            .live
+            .map_or(crate::dispatch::FORM_NESTED, CodeForm::byte);
+        self.fi
+            .slot
+            .install_form(self.entry.kind, self.entry.start, form);
+    }
+}
+
+impl<'t> TierCx<'t> {
+    /// [`TierCx::register`] for code of the form `form`. [`TierCx::register`] is this with
+    /// [`CodeForm::Nested`]. Refused (`Install(InstallError::Form(form))`) before anything
+    /// changes when the kind or the target cannot run the form (`native::form_ok`).
+    ///
+    /// # Safety
+    /// As [`TierCx::install`], with the ABI of `form`: for [`CodeForm::Threaded`], `code.start`
+    /// is the entry of a function with the T0 handler ABI (`(cx, pc, fp, acc) -> u64`, jumped to
+    /// from byte 0xFD with `pc` = ENTER stub, `fp` = frame of `f`) that runs `f`'s bytecode,
+    /// leaves only per S4 §5 (a jump through `Cx.table` or direct form T jump), has a valid DE
+    /// pad at `code.start + direct_entry_off`, and valid P/DP pads after each 0xFB resume marker.
+    pub unsafe fn register_form<'r>(
+        &mut self,
+        f: FunctionRef<'r>,
+        kind: DispatchKind,
+        form: CodeForm,
+        code: Range<usize>,
+    ) -> Result<Registered<'r>, InstallRefused>
+    where
+        't: 'r,
+    {
+        crate::native::form_ok(kind, form).map_err(InstallRefused::Install)?;
+        // SAFETY: the caller's contract.
+        let mut r = unsafe { self.register(f, kind, code) }?;
+        r.live = Some(form);
+        Ok(r)
+    }
+}
+
+// ---- T1 S6 head 2: the steps of T1 code by opcode -------------------------------------------
+//
+// At the end of the file, so no cited line above moves.
+
+/// The steps and calls that T1 code made through the RuntimeTable entries 14, 18, 19, 20 and
+/// 22, by the first byte of the instruction (a prefixed instruction counts at its prefix): the
+/// totals of the process. A [`STATS`] build only; zeros in every other build. It ranks the
+/// opcodes that T1 text does not run inline.
+pub fn step_counts() -> [u64; 256] {
+    crate::interp::dsl::step_counts()
+}
+
+// ---- T1 S6 head 3b: the named steps of T1 code by IC state -----------------------------------
+
+/// The named loads, stores and defines in [`step_counts`] (in this order; the opcode after a
+/// prefix counts too) by the IC state that the step found: the totals of the process. Zeros in
+/// each build that is not a [`STATS`] build.
+///
+/// | State | The site for the shape of the object |
+/// |---|---|
+/// | 0 | no case (or no object, no vector) |
+/// | 1, 2 | a plain field: in the object, out of line |
+/// | 3, 4 | a field with a checked representation: in the object, out of line |
+/// | 5, 6 | the length of an Array, of a string |
+/// | 7, 8 | a field of a prototype: of an object, of a string |
+/// | 9 | a key that no object has |
+/// | 10 | an add of a property |
+/// | 11 | another handler (an accessor, a dictionary, the slow path) |
+/// | 12 | a case of a polymorphic site |
+/// | 13 | a megamorphic site |
+pub fn named_step_counts() -> [[u64; 14]; 3] {
+    crate::interp::dsl::named_step_counts()
+}
+
+// ---- T1 S6 head 3: the direct calls of T1 code ------------------------------------------------
+
+/// What the RuntimeTable entry 23 `call_frame` did, as the totals of the process: the direct
+/// calls; the calls of a callee that runs in T0; then the calls that it left to entry 22: the
+/// callee is no function, has no code that the entry pushes, gets its vector at this call, is of
+/// another realm, needs a receiver object, the budget (the call polls, is in the record window, or
+/// is in the 0 to 127 units between a poll and that window, where T0 records nothing), the frame
+/// does not fit. A [`STATS`] build only; zeros in every other build.
+pub fn call_frame_counts() -> [u64; 9] {
+    crate::native::call_frame_counts()
+}
+
+/// What the RuntimeTable entry 25 `construct_frame` did, as the totals of the process: the constructs
+/// of form T code by the leaf; the ones with a receiver from the heap or a first shape from the site;
+/// those of a constructor that runs in T0; and the ones that it left to entry 22. A [`STATS`] build
+/// only; zeros in every other build.
+pub fn construct_frame_counts() -> [u64; 4] {
+    crate::native::construct_frame_counts()
+}
+
+// ---- T1 async functions and inline switches: function constant table -------------------------
+//
+// At the end of the file, so no cited line above moves.
+
+impl<'t> FunctionRef<'t> {
+    /// Its bytecode constant table (for compile-time jump tables of `SwitchOnSmi` and
+    /// `SwitchOnGeneratorState`).
+    pub fn constants(self) -> &'t [ep9_bytecode::Constant] {
+        self.fi.loaded_unit().map_or(&[], |u| {
+            u.unit
+                .functions
+                .get(self.fi.function_id as usize)
+                .map_or(&[], |f| &f.constants[..])
+        })
+    }
+}
+
+// ---- the samples of the last budget unit (T1, H38 D8) -----------------------------------------
+//
+// ```text
+// units of a loop with 1 call:  .. call  loop  call  loop  [reset] ..
+//   the call takes the last unit      -> the poll comes at the loop: it samples the loop function
+//   the loop takes the last unit      -> the same
+//   so a call poll never comes, and the callee, which has no poll of its own, stays in T0
+// ```
+//
+// So the call that takes the last unit is a sample of its callee too. Each unit of a function
+// entry then gives a sample with the same chance, wherever the poll after it lands. The direct
+// frames of `slow::construct`, `slow::call_spread` and `call::forward_frame` leave the last unit to
+// `slow::call`.
+//
+// A callee with no vector gets no sample: nothing can be decided, and the first sample that the
+// tier manager sees with a vector must not count as the second one.
+
+/// The sample of the callee of the call or construct at `pc` of the frame `fp`: the call polls, or
+/// it takes the last budget unit. A host callee takes no unit: `sample` skips it. With no tier table
+/// nothing is decoded. No GC point, and nothing else changes.
+#[cold]
+#[inline(never)]
+pub(crate) fn sample_callee(rt: &Runtime, fp: *mut u64, pc: *const u8) {
+    if rt.exec.get().tier_table().is_none() || rt.heap.gc_asked() {
+        return;
+    }
+    let site = crate::call::decode_call(fp, pc);
+    if crate::object::is_function(site.callee) {
+        let callee = crate::object::function_info(site.callee);
+        // T1 text enters the callee of a plain call or of a construct from its own way back, and the
+        // others through the dispatch.
+        let reason = if site.spread {
+            HotReason::DispatchCall
+        } else {
+            callee_reason(fp, callee)
+        };
+        sample_with_vector(rt, callee, reason);
+    }
+}
+
+/// [`sample`] of a function that has a vector; no sample of another one.
+pub(crate) fn sample_with_vector(rt: &Runtime, fi: &FunctionInfo, reason: HotReason) {
+    // As `slow::call::sample_call_poll`: no sample while a GC waits for a loop poll.
+    if !fi.feedback.get().is_null() && !rt.heap.gc_asked() {
+        sample(rt, fi, reason);
+    }
+}
+
+/// The reason of a sample of `callee`, which the live frame `fp` calls with a plain call, the construct
+/// of a class, `f.call`, `f.apply` or an accessor access: with form T code of the caller the call is direct, and a call of
+/// the function itself is direct once it has code.
+pub(crate) fn callee_reason(fp: *mut u64, callee: &FunctionInfo) -> HotReason {
+    let caller = crate::error::FrameRef(fp).info();
+    if crate::native::is_threaded(caller) || core::ptr::eq(caller, callee) {
+        HotReason::CallPoll
+    } else {
+        HotReason::DispatchCall
+    }
+}
+
+/// The same for the function of the live frame `fp`, which polls at a call of its own: its return
+/// pc names its caller. (The marker of form T code is also the return pc of a frame that a spread
+/// call or a forwarded call of that code pushed: such a function counts as called directly.)
+pub(crate) fn caller_reason(fp: *mut u64) -> HotReason {
+    let f = crate::error::FrameRef(fp);
+    // SAFETY: the return pc of a frame that runs points to an instruction of its caller, to a
+    // resume marker or to a stub byte.
+    let from = |frame: crate::error::FrameRef| unsafe { *frame.return_pc() };
+    // The caller of a constructor is the stub frame of its construct, whose caller is the function
+    // with the construct.
+    let below = if from(f) == crate::interp::OP_CONSTRUCT_RETURN {
+        f.caller()
+    } else {
+        f
+    };
+    match from(below) {
+        crate::interp::OP_RESUME_NATIVE => HotReason::CallPoll,
+        crate::interp::OP_EXIT => HotReason::DispatchCall,
+        _ => callee_reason(below.caller().0, f.info()),
+    }
+}
+
+// ---- the feedback of a site, for the choice of the sampled tier (T1, H38 D8) ------------------
+
+impl<'t> FunctionRef<'t> {
+    /// Its instructions in order.
+    pub fn instructions(self) -> impl Iterator<Item = ep9_bytecode::Instruction<'t>> {
+        // Verified bytecode decodes; a sampled function is verified.
+        ep9_bytecode::Instructions::new(self.bytecode()).map_while(Result::ok)
+    }
+
+    /// What the feedback of the instruction `insn` of this function says about its T1 text. It is a
+    /// prediction for the choice of functions, not a fact for code.
+    ///
+    /// | Slot | [`SiteUse::Step`] |
+    /// |---|---|
+    /// | LoadKeyed, StoreKeyed | a key that is no index; a receiver that is no Array ([`FunctionRef::private_site`] tells a private name) |
+    /// | BinaryOp | an operand that is no number; a double at an operator that is inline for int32 only (`is_int32_only`) |
+    /// | CompareOp | equality: BigInts; another compare: operands that are no numbers |
+    /// | LoadNamed, StoreNamed, DefineNamedOwn | a case with an accessor ([`FunctionRef::accessor_site`] tells it), a dictionary or another slow handler |
+    /// | LoadGlobal, LoadGlobalInsideTypeof | the same, and a site with 2 cases |
+    /// | Call | a host function (a construct keeps no record of one) |
+    ///
+    /// Two records of a LoadKeyed have a use of their own: [`SiteUse::Name`] and [`SiteUse::Char`].
+    ///
+    /// Only the named and the global sites give [`SiteUse::Megamorphic`] and [`SiteUse::Unused`]: they
+    /// record each run whose case an IC can keep. The `JumpLoop` of a loop with a poll gives
+    /// [`SiteUse::Inline`].
+    pub fn site_use(self, insn: &ep9_bytecode::Instruction<'_>) -> SiteUse {
+        use crate::profile::keyed;
+        use ep9_bytecode::{FeedbackSlotKind as K, Opcode as O};
+        use ep9_facts::{BinaryHint, CompareHint};
+
+        const KEYED: u32 = keyed::NAME
+            | keyed::SYMBOL
+            | keyed::OTHER_KEY
+            | keyed::OBJECT
+            | keyed::STRING
+            | keyed::PRIMITIVE;
+        const ALL: u32 = keyed::INDEX | keyed::ARRAY | KEYED;
+        const BINARY: u32 = (BinaryHint::ODDBALL.bits()
+            | BinaryHint::STRING.bits()
+            | BinaryHint::BIGINT.bits()
+            | BinaryHint::OTHER.bits()) as u32;
+        const NUMBERS: u32 = (CompareHint::INT32.bits() | CompareHint::NUMBER.bits()) as u32;
+
+        let Some((kind, key, value)) = self.site(insn) else {
+            return SiteUse::Plain;
+        };
+        // The value half of the first 3 kinds is an int32 of bits, or undefined.
+        let bits = if value >= crate::frame::int32_bits(0) {
+            int32_of(value) as u32
+        } else {
+            0
+        };
+        // The record, and whether it names a step.
+        let (ran, steps) = match kind {
+            K::LoadKeyed if bits & ALL == keyed::NAME | keyed::OBJECT => return SiteUse::Name,
+            K::LoadKeyed if bits & ALL == keyed::INDEX | keyed::STRING => return SiteUse::Char,
+            K::LoadKeyed | K::StoreKeyed => (bits != 0, bits & KEYED != 0),
+            K::BinaryOp if is_int32_only(insn.opcode) => (
+                bits != 0,
+                bits & (BINARY | BinaryHint::NUMBER.bits() as u32) != 0,
+            ),
+            K::BinaryOp => (bits != 0, bits & BINARY != 0),
+            K::CompareOp if matches!(insn.opcode, O::TestEqual | O::TestEqualStrict) => {
+                (bits != 0, bits & CompareHint::BIGINT.bits() as u32 != 0)
+            }
+            K::CompareOp => (bits != 0, bits & !NUMBERS != 0),
+            K::LoadNamed
+            | K::StoreNamed
+            | K::DefineNamedOwn
+            | K::LoadGlobal
+            | K::LoadGlobalInsideTypeof => {
+                // The state of a new slot (`feedback::make`). A key that died in a GC leaves the
+                // handler, so its site ran.
+                if key == UNDEFINED && value == crate::frame::int32_bits(0) {
+                    return SiteUse::Unused;
+                }
+                if value == crate::ic::MEGA {
+                    return SiteUse::Megamorphic;
+                }
+                let global = matches!(kind, K::LoadGlobal | K::LoadGlobalInsideTypeof);
+                (true, global && is_poly(value) || named_steps(value))
+            }
+            // It records each constructor with bytecode (the hole: 2 or more), and no host function.
+            K::Call if insn.opcode == O::Construct => {
+                let ran = key == crate::frame::HOLE || crate::object::is_function(key);
+                (ran, false)
+            }
+            K::Call => {
+                let target = crate::external_ref::ExternalRef::<FunctionInfo>::from_word(key);
+                // No native word: undefined or the hole.
+                let ran = target.addr().is_some();
+                // SAFETY: a native word there names a FunctionInfo (`profile::record_call`), which
+                // lives as long as the runtime.
+                let host = ran && unsafe { &*target.get() }.host.is_some();
+                (ran, host)
+            }
+            K::JumpLoop => (bits != 0, false),
+            _ => (false, false),
+        };
+        match (steps, ran) {
+            (true, _) => SiteUse::Step,
+            (false, true) => SiteUse::Inline,
+            (false, false) => SiteUse::Plain,
+        }
+    }
+}
+
+/// FACT_SCHEMA. Keyed slot, value half: the bit of a string key that is no array index
+/// (`profile::keyed::NAME`), for the shared routine of T1 text that asks the stub cache for a key.
+pub const KEYED_NAME_BIT: u32 = crate::profile::keyed::NAME.trailing_zeros();
+/// IC_LAYOUT. The operation of a load with an atom key (`stub_cache::PrivateOp::Name`).
+pub const STUB_OP_NAME_LOAD: u32 = crate::stub_cache::PrivateOp::Name as u32;
+
+/// What the feedback of an instruction says about its T1 text ([`FunctionRef::site_use`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SiteUse {
+    /// No record: an instruction with no site, or a site that keeps none of the cases that it saw (an
+    /// int32 pair, an int32 index of an Array).
+    Plain,
+    /// An inline path takes each case of the record.
+    Inline,
+    /// The text calls a table entry each time: the site has a case with no inline path.
+    Step,
+    /// A named or global site with more shapes than an IC keeps: the case is in the stub cache, which
+    /// a routine of the text asks for a named one.
+    Megamorphic,
+    /// A named or global site with no record: it never ran, or never with a case that an IC keeps (a
+    /// number as the receiver).
+    Unused,
+    /// A keyed load with names as its keys, from objects only: a routine of the text asks the stub
+    /// cache. A hit is cheaper than in T0, a miss is a step after 2 probes.
+    Name,
+    /// A keyed load from strings only: a step, and T0 reads the character with no call.
+    Char,
+}
+
+/// The BinaryOp sites that T1 text runs inline for int32 operands only. The others have a path for
+/// doubles: the arithmetic of 2 registers, `MulSmi` and `Negate`, and each bit operator and shift
+/// whose result is an int32 for every operand (not `>>>`).
+fn is_int32_only(op: ep9_bytecode::Opcode) -> bool {
+    use ep9_bytecode::Opcode as O;
+    matches!(
+        op,
+        O::AddSmi
+            | O::SubSmi
+            | O::Inc
+            | O::Dec
+            | O::ToNumeric
+            | O::ToNumber
+            | O::ShiftRightLogical
+            | O::ShiftRightLogicalSmi
+    )
+}
+
+/// The LoadNamed, StoreNamed and DefineNamedOwn row of [`FunctionRef::site_use`] for the value
+/// half `h` of the site: the handler of its one case, or its POLY_IC cell with 2 to 4 cases.
+fn named_steps(h: u64) -> bool {
+    use crate::ic::{POLY_CASES, pc};
+    if !is_poly(h) {
+        return handler_steps(h);
+    }
+    let handler = |i: usize| pc::CASES + i * pc::CASE + pc::HANDLER;
+    (0..POLY_CASES).any(|i| handler_steps(crate::object::rd(crate::object::cell(h), handler(i))))
+}
+
+/// True for the value half of a site with 2 to 4 cases.
+fn is_poly(h: u64) -> bool {
+    crate::kinds::is_cell_bits(h) && crate::kinds::cell_kind(h) == crate::kinds::POLY_IC.get()
+}
+
+/// True for a handler (`ic.rs`) that no inline path of T1 text takes; false for no handler.
+fn handler_steps(h: u64) -> bool {
+    use crate::ic::{hc, hk, smi};
+    if h >= crate::frame::int32_bits(0) {
+        return int32_of(h) & smi::KIND_MASK == smi::SLOW;
+    }
+    crate::kinds::is_cell_bits(h)
+        && crate::kinds::cell_kind(h) == crate::kinds::IC_HANDLER.get()
+        && !matches!(
+            crate::object::rd_i32(crate::object::cell(h), hc::KIND),
+            hk::PROTO_LOAD | hk::MISSING | hk::ADD | hk::GLOBAL
+        )
+}
+
+// ---- the sites whose table entry is no whole step in form T (T1-ACCESS, T1-STUB) ---------------
+
+impl FunctionRef<'_> {
+    /// The kind, the key half and the value half of the last feedback slot that `insn` names; `None`
+    /// with no vector or no slot.
+    fn site(
+        self,
+        insn: &ep9_bytecode::Instruction<'_>,
+    ) -> Option<(ep9_bytecode::FeedbackSlotKind, u64, u64)> {
+        let v = crate::feedback::vector(self.fi)?;
+        let operands = insn.opcode.info().operands.iter().enumerate();
+        let (slot, kind) = operands.rev().find_map(|(i, o)| match o.param {
+            ep9_bytecode::OperandParam::Slot(kind) => Some((insn.operand(i) as u32, kind)),
+            _ => None,
+        })?;
+        (slot < crate::feedback::slot_count(v)).then(|| {
+            let (key, value) = (
+                crate::feedback::key(v, slot),
+                crate::feedback::value(v, slot),
+            );
+            (kind, key, value)
+        })
+    }
+
+    /// True for a [`SiteUse::Step`] site of `GetNamedProperty`, `GetNamedPropertyStar` or
+    /// `SetNamedProperty` whose slow cases are all getters or setters with bytecode: form T pushes
+    /// their frames (`native::rt_access_push`), as for a call.
+    pub fn accessor_site(self, insn: &ep9_bytecode::Instruction<'_>) -> bool {
+        use crate::ic::{POLY_CASES, pc};
+        use ep9_bytecode::FeedbackSlotKind as K;
+        let Some((kind @ (K::LoadNamed | K::StoreNamed), _, h)) = self.site(insn) else {
+            return false;
+        };
+        let load = kind == K::LoadNamed;
+        let one = |h: u64| !handler_steps(h) || accessor_code(h, load);
+        if !is_poly(h) {
+            return handler_steps(h) && one(h);
+        }
+        let handler = |i: usize| pc::CASES + i * pc::CASE + pc::HANDLER;
+        named_steps(h)
+            && (0..POLY_CASES).all(|i| one(crate::object::rd(crate::object::cell(h), handler(i))))
+    }
+
+    /// True for a [`SiteUse::Step`] site of a keyed load, store or define whose keys were symbols on
+    /// objects that are no Array, in a function inside a class with a private name: the access to a
+    /// private name, which a routine of T1 text finds in the stub cache. (The symbol of a public key
+    /// in such a class counts too. Elsewhere most symbol keys name a property of a prototype or a
+    /// store, which the text does not have.)
+    pub fn private_site(self, insn: &ep9_bytecode::Instruction<'_>) -> bool {
+        use crate::profile::keyed;
+        use ep9_bytecode::FeedbackSlotKind as K;
+        const KEY: u32 = keyed::INDEX | keyed::NAME | keyed::SYMBOL | keyed::OTHER_KEY;
+        const RECEIVER: u32 = keyed::ARRAY | keyed::OBJECT | keyed::STRING | keyed::PRIMITIVE;
+        let Some((K::LoadKeyed | K::StoreKeyed | K::DefineKeyedOwn, _, bits)) = self.site(insn)
+        else {
+            return false;
+        };
+        bits >= crate::frame::int32_bits(0)
+            && int32_of(bits) as u32 & (KEY | RECEIVER) == keyed::SYMBOL | keyed::OBJECT
+            && self.sees_private_names()
+    }
+
+    /// True if a scope around the function has a private name: `#x`. (No variable has such a name, and
+    /// the hidden slots of a class are `#.brand`, `#.class-field-0` and so on.)
+    fn sees_private_names(self) -> bool {
+        let Some(u) = self.fi.loaded_unit() else {
+            return false;
+        };
+        let unit = &u.unit;
+        let first = unit.functions.get(self.fi.function_id as usize);
+        let first = first.and_then(|f| f.outer_scope);
+        let mut scopes = core::iter::successors(first, |s| unit.scopes[s.index()].outer);
+        scopes.any(|s| {
+            let mut slots = unit.scopes[s.index()].slots.iter();
+            slots.any(|slot| {
+                let name = &unit.strings[slot.name.index()];
+                name.len() > 1
+                    && name.code_unit(0) == u16::from(b'#')
+                    && name.code_unit(1) != u16::from(b'.')
+            })
+        })
+    }
+}
+
+/// True for the GETTER or SETTER handler `h` of an accessor with bytecode. The pair of an own accessor
+/// is in the receiver, which the site does not keep: it counts as one with bytecode.
+fn accessor_code(h: u64, load: bool) -> bool {
+    use crate::ic::{hc, hk};
+    if !crate::kinds::is_cell_bits(h)
+        || crate::kinds::cell_kind(h) != crate::kinds::IC_HANDLER.get()
+    {
+        return false;
+    }
+    let c = crate::object::cell(h);
+    if crate::object::rd_i32(c, hc::KIND) != if load { hk::GETTER } else { hk::SETTER } {
+        return false;
+    }
+    crate::ic::holder_pair(c).is_none_or(|pair| {
+        let f = if load {
+            crate::accessor::getter(pair)
+        } else {
+            crate::accessor::setter(pair)
+        };
+        crate::object::is_function(f) && crate::object::function_info(f).is_bytecode()
+    })
+}
+
+// ---- the steps that run the T0 body (T1, H38 D8) ----------------------------------------------
+//
+// At the end of the file, so no cited line above moves.
+
+macro_rules! lean_steps {
+    ( []
+      $( $(#[$doc:meta])* $name:ident = $code:literal, $snake:ident, acc: $acc:ident,
+         flags: [$($flag:ident),*],
+         operands: ($($oname:ident : $okind:ident $(($oparam:tt))?),*); )*
+    ) => {
+        /// True if a step of T1 code runs the T0 fast body of `op` with nothing around it
+        /// (`interp::dsl::if_hot`). The step of another opcode is the whole generic one, which costs
+        /// about 120 instructions more than T0.
+        pub fn is_lean_step(op: ep9_bytecode::Opcode) -> bool {
+            $( crate::interp::dsl::if_hot!($name {
+                if op == ep9_bytecode::Opcode::$name {
+                    return true;
+                }
+            } else {}); )*
+            false
+        }
+    };
+}
+ep9_bytecode::for_each_opcode!(lean_steps[]);

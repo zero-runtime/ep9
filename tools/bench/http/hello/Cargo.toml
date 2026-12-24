@@ -1,0 +1,24 @@
+[package]
+name = "ep9-http-hello"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "The hello server of the HTTP bench kit (R40 W4-1): the client headroom check of N0"
+
+# Own workspace: the root member globs (crates/*, tools/*) do not reach this dir, and this empty
+# table stops cargo's search for a workspace root here. So the root Cargo.lock and the ep9 graph
+# do not change. Build: cargo build --manifest-path tools/bench/http/hello/Cargo.toml --locked
+# --release (the VM jobs give --target-dir). The 2 crates are the R40 3.6 server crates, pinned
+# exact (tokio with only rt and net).
+[workspace]
+
+[dependencies]
+tokio = { version = "=1.54.2", default-features = false, features = ["rt", "net"] }
+httparse = "=1.10.1"
+
+# The root release profile (Cargo.toml [profile.release]): fat LTO and one codegen unit.
+[profile.release]
+lto = "fat"
+codegen-units = 1

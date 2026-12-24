@@ -282,7 +282,7 @@ pub fn set_number_format_digit_options<'s>(
         get_number_option(cx, options, "roundingIncrement", 1, 5000, Some(1))?.unwrap_or(1) as u16;
     // 8. If roundingIncrement is not in the list, throw a RangeError exception.
     if !INCREMENTS.contains(&increment) {
-        return Err(cx.throw_range_error("roundingIncrement value is out of range"));
+        return Err(cx.throw_range_error("roundingIncrement value is out of range."));
     }
     // 9. roundingMode.
     let mode = get_string_option(

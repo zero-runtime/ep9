@@ -186,6 +186,38 @@ fn truncated_and_extended_inputs_are_rejected() {
     }
 }
 
+/// The hash of a big unit is made beside the reading of its parts. A wrong one comes before each error
+/// that the reading finds, as with a small unit.
+#[test]
+fn a_wrong_hash_comes_before_the_errors_behind_it() {
+    for (text, step) in [(10, 1), (HASH_BESIDE, 37)] {
+        let good = common::text_unit(&" ".repeat(text)).to_bytes();
+        assert_eq!(good.len() >= HASH_BESIDE, text >= HASH_BESIDE);
+        assert!(CompiledUnit::from_bytes(&good).is_ok());
+        let mut behind = 0;
+        for at in (header_offsets::CONTENT_HASH..good.len().min(600)).step_by(step) {
+            let mut bad = good.clone();
+            bad[at] ^= 0xff;
+            let first = CompiledUnit::from_bytes(&bad);
+            // The build id is not a part of the hash.
+            if (header_offsets::BUILD_ID..header_offsets::BUILD_ID + 16).contains(&at) {
+                assert!(first.is_ok());
+                continue;
+            }
+            let first = first.unwrap_err();
+            rehash(&mut bad);
+            let second = CompiledUnit::from_bytes(&bad);
+            if first != LoadError::HashMismatch {
+                // The layout is checked before the hash.
+                assert_eq!(second.unwrap_err(), first, "byte {at}");
+            } else {
+                behind += usize::from(second.is_err());
+            }
+        }
+        assert!(behind > 100 / step, "{behind}");
+    }
+}
+
 #[test]
 fn header_errors_map_to_h35_outcomes() {
     let bytes = common::tiny_unit().to_bytes();

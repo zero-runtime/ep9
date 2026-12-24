@@ -1,0 +1,162 @@
+# One line for each opcode: byte, name | generic form | accumulator | registers read | registers written | more
+0x00 Illegal | leave | - | - | - |
+0x01 Wide | prefix | - | - | - |
+0x02 ExtraWide | prefix | - | - | - |
+0x03 LdaZero | none | write | - | - |
+0x04 LdaSmi | none | write | - | - |
+0x05 LdaUndefined | none | write | - | - |
+0x06 LdaNull | none | write | - | - |
+0x07 LdaTheHole | none | write | - | - |
+0x08 LdaTrue | none | write | - | - |
+0x09 LdaFalse | none | write | - | - |
+0x0a LdaConstant | step access | write | - | - |
+0x0b Ldar | none | write | src | - |
+0x0c Star | none | read | - | dst |
+0x0d Mov | none | - | src | dst |
+0x0e LdaCurrentFunction | step step1 | write | - | - |
+0x0f LdaNewTarget | step step1 | write | - | - |
+0x10 LdaGlobal | step access | write | - | - |
+0x11 LdaGlobalInsideTypeof | step access | write | - | - |
+0x12 StaGlobal | step step1 | read, lost | - | - |
+0x13 PushContext | step step1 | read | - | save |
+0x14 PopContext | step step1 | - | context | - |
+0x15 LdaCurrentContext | step step1 | write | - | - |
+0x16 LdaContextSlot | step access | write | context | - |
+0x17 LdaImmutableContextSlot | step access | write | context | - |
+0x18 LdaCurrentContextSlot | step access | write | - | - |
+0x19 LdaImmutableCurrentContextSlot | step access | write | - | - |
+0x1a StaContextSlot | step access | read | context | - |
+0x1b StaCurrentContextSlot | step access | read | - | - |
+0x1c LdaLookupSlot | step step1 | write | - | - |
+0x1d LdaLookupSlotInsideTypeof | step step1 | write | - | - |
+0x1e StaLookupSlot | step step1 | read, write | - | - |
+0x1f LdaModuleVariable | step step1 | write | - | - |
+0x20 StaModuleVariable | step step1 | read | - | - |
+0x21 GetNamedProperty | step access | write | object | - |
+0x22 GetNamedPropertyFromSuper | step step1 | read, write | receiver | - |
+0x23 GetKeyedProperty | step step1 | read, write | object | - |
+0x24 SetNamedProperty | step access | read, lost | object | - |
+0x25 DefineNamedOwnProperty | step access | read, lost | object | - |
+0x26 SetKeyedProperty | step step1 | read, lost | object, key | - |
+0x27 DefineKeyedOwnProperty | step step1 | read, lost | object, key | - |
+0x28 StaInArrayLiteral | step step1 | read, lost | array, index | - |
+0x29 DefineKeyedOwnPropertyInLiteral | step step1 | read | object, key | - |
+0x2a Add | step number | read, write | lhs | - |
+0x2b Sub | step number | read, write | lhs | - |
+0x2c Mul | step number | read, write | lhs | - |
+0x2d Div | step number | read, write | lhs | - |
+0x2e Mod | step number | read, write | lhs | - |
+0x2f Exp | step number | read, write | lhs | - |
+0x30 BitwiseOr | step number | read, write | lhs | - |
+0x31 BitwiseXor | step number | read, write | lhs | - |
+0x32 BitwiseAnd | step number | read, write | lhs | - |
+0x33 ShiftLeft | step number | read, write | lhs | - |
+0x34 ShiftRight | step number | read, write | lhs | - |
+0x35 ShiftRightLogical | step number | read, write | lhs | - |
+0x36 AddSmi | step number | read, write | - | - |
+0x37 SubSmi | step number | read, write | - | - |
+0x38 MulSmi | step number | read, write | - | - |
+0x39 DivSmi | step number | read, write | - | - |
+0x3a ModSmi | step number | read, write | - | - |
+0x3b ExpSmi | step number | read, write | - | - |
+0x3c BitwiseOrSmi | step number | read, write | - | - |
+0x3d BitwiseXorSmi | step number | read, write | - | - |
+0x3e BitwiseAndSmi | step number | read, write | - | - |
+0x3f ShiftLeftSmi | step number | read, write | - | - |
+0x40 ShiftRightSmi | step number | read, write | - | - |
+0x41 ShiftRightLogicalSmi | step number | read, write | - | - |
+0x42 Inc | step number | read, write | - | - |
+0x43 Dec | step number | read, write | - | - |
+0x44 Negate | step number | read, write | - | - |
+0x45 BitwiseNot | step number | read, write | - | - |
+0x46 ToBooleanLogicalNot | step step1 | read, write | - | - |
+0x47 LogicalNot | step step1 | read, write | - | - |
+0x48 TypeOf | step step1 | read, write | - | - |
+0x49 DeletePropertyStrict | step step1 | read, write | object | - |
+0x4a DeletePropertySloppy | step step1 | read, write | object | - |
+0x4b TestEqual | step number | read, write | lhs | - |
+0x4c TestEqualStrict | step number | read, write | lhs | - |
+0x4d TestLessThan | step number | read, write | lhs | - |
+0x4e TestGreaterThan | step number | read, write | lhs | - |
+0x4f TestLessThanOrEqual | step number | read, write | lhs | - |
+0x50 TestGreaterThanOrEqual | step number | read, write | lhs | - |
+0x51 TestReferenceEqual | step step1 | read, write | lhs | - |
+0x52 TestInstanceOf | step step1 | read, write | lhs | - |
+0x53 TestIn | step step1 | read, write | lhs | - |
+0x54 TestUndetectable | step step1 | read, write | - | - |
+0x55 TestNull | step step1 | read, write | - | - |
+0x56 TestUndefined | step step1 | read, write | - | - |
+0x57 TestTypeOf | step step1 | read, write | - | - |
+0x58 ToName | step step1 | read, write | - | - |
+0x59 ToNumber | step step1 | read, write | - | - |
+0x5a ToNumeric | step step1 | read, write | - | - |
+0x5b ToObject | step step1 | read | - | dst |
+0x5c ToString | step step1 | read, write | - | - |
+0x5d ToBoolean | step step1 | read, write | - | - |
+0x5e CallAnyReceiver | call | write | callee, args n | - |
+0x5f CallProperty | call | write | callee, args n | - |
+0x60 CallProperty0 | call | write | callee, receiver | - |
+0x61 CallProperty1 | call | write | callee, receiver, arg0 | - |
+0x62 CallProperty2 | call | write | callee, receiver, arg0, arg1 | - |
+0x63 CallUndefinedReceiver | call | write | callee, args n | - |
+0x64 CallUndefinedReceiver0 | call | write | callee | - |
+0x65 CallUndefinedReceiver1 | call | write | callee, arg0 | - |
+0x66 CallUndefinedReceiver2 | call | write | callee, arg0, arg1 | - |
+0x67 CallWithSpread | leave | write | callee, args n | - |
+0x68 CallRuntime | step step1 | write | args n | - |
+0x69 Construct | leave | read, write | constructor, args n | - |
+0x6a ConstructWithSpread | leave | read, write | constructor, args n | - |
+0x6b TailCall | leave | write | callee, args n | - |
+0x6c CreateRegExpLiteral | step step1 | write | - | - |
+0x6d CreateArrayLiteral | step step1 | write | - | - |
+0x6e CreateEmptyArrayLiteral | step step1 | write | - | - |
+0x6f CreateArrayFromIterable | step step1 | read, write | - | - |
+0x70 CreateObjectLiteral | step step1 | write | - | - |
+0x71 CreateEmptyObjectLiteral | step step1 | write | - | - |
+0x72 CloneObject | step step1 | write | source | - |
+0x73 GetTemplateObject | step step1 | write | - | - |
+0x74 CreateClosure | step step1 | write | - | - |
+0x75 CreateFunctionContext | step step1 | write | - | - |
+0x76 CreateBlockContext | step step1 | write | - | - |
+0x77 CreateCatchContext | step step1 | write | exception | - |
+0x78 CreateEvalContext | step step1 | write | - | - |
+0x79 CreateWithContext | step step1 | write | object | - |
+0x7a CreateMappedArguments | refuse | write | - | - | reads the parameters
+0x7b CreateUnmappedArguments | step step1 | write | - | - | reads the parameters
+0x7c CreateRestParameter | step step1 | write | - | - | reads the parameters
+0x7d JumpLoop | none | lost | - | - |
+0x7e Jump | none | - | - | - |
+0x7f JumpIfTrue | none | read | - | - |
+0x80 JumpIfFalse | none | read | - | - |
+0x81 JumpIfToBooleanTrue | branch step1 | read | - | - |
+0x82 JumpIfToBooleanFalse | branch step1 | read | - | - |
+0x83 JumpIfNull | none | read | - | - |
+0x84 JumpIfNotNull | none | read | - | - |
+0x85 JumpIfUndefined | none | read | - | - |
+0x86 JumpIfNotUndefined | none | read | - | - |
+0x87 JumpIfUndefinedOrNull | none | read | - | - |
+0x88 JumpIfJSReceiver | branch step1 | read | - | - |
+0x89 JumpIfForInDone | branch step1 | - | index, cache_length | - |
+0x8a SwitchOnSmi | leave | read | - | - |
+0x8b ForInEnumerate | step step1 | write | receiver | - |
+0x8c ForInPrepare | step step1 | read, lost | - | cache 3 |
+0x8d ForInNext | step step1 | write | receiver, index, cache 2 | - |
+0x8e ForInStep | step step1 | - | index | index |
+0x8f GetIterator | step step1 | write | object | - |
+0x90 Throw | leave | read | - | - |
+0x91 ReThrow | leave | read | - | - |
+0x92 Return | none | read | - | - |
+0x93 SetPendingMessage | step step1 | read, write | - | - |
+0x94 ThrowReferenceErrorIfHole | step step1 | read | - | - |
+0x95 ThrowSuperNotCalledIfHole | step step1 | read | - | - |
+0x96 ThrowSuperAlreadyCalledIfNotHole | step step1 | read | - | - |
+0x97 ThrowIfNotSuperConstructor | step step1 | - | constructor | - |
+0x98 GetSuperConstructor | step step1 | read | - | dst |
+0x99 SwitchOnGeneratorState | leave | - | generator | - |
+0x9a SuspendGenerator | leave | read | generator, registers n | - | reads the frame
+0x9b ResumeGenerator | leave | write | generator | registers n | reads the frame
+0x9c Debugger | leave | lost | - | - | reads the frame
+0x9d CallRuntimeForPair | step step1 | - | args n | out 2 |
+0x9e GetNamedPropertyStar | step access | write | object | dst |
+0x9f LdaCurrentContextSlotStar | step access | write | - | dst |
+0xa0 LdaContextSlotStar | step access | write | context | dst |

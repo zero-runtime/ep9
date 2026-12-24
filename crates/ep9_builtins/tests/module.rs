@@ -11,11 +11,11 @@ mod common;
 use std::cell::RefCell;
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind};
-use ep9_frontend::{CodegenError, CompileError, CompileOptions, SourceOpts, Strictness};
+use ep9_frontend::{CodegenError, CompileError, CompileOptions, LazyEval, SourceOpts, Strictness};
 use ep9_heap::HeapConfig;
 use ep9_vm::{
     Args, CompileFailure, CompileResult, CompilerHooks, Cx, Dispatch, Isolate, IsolateConfig,
-    JsResult, Local, TerminateHandle,
+    JsObject, JsResult, Local, TerminateHandle, Throw,
 };
 
 thread_local! {
@@ -140,6 +140,7 @@ fn new_isolate(dispatch: Dispatch, stress: bool) -> Isolate {
         ..IsolateConfig::default()
     })
     .expect("an isolate");
+    common::lazy_default(&mut iso);
     iso.register_host_function("print", 1, print);
     iso.register_host_function("stop", 0, stop);
     iso.register_host_function("createRealm", 0, create_realm);
@@ -213,6 +214,19 @@ fn run_every_with(files: Files, entries: &'static [&'static str], host: bool) ->
         }
     }
     first.expect("at least one dispatch").1
+}
+
+/// [`run_in`] in each lazy mode (A1 EVAL-LAZY: off, on, force), with and without GC stress;
+/// all runs give `want`.
+fn check_lazy_modes(files: Files, entries: &'static [&'static str], want: &[String]) {
+    for mode in LazyEval::ALL {
+        for stress in [false, true] {
+            let r = common::on_big_stack(move || {
+                common::in_lazy_mode(mode, || run_in(files, entries, Dispatch::DEFAULT, stress))
+            });
+            assert_eq!(r, want, "lazy-eval {} stress={stress}", mode.name());
+        }
+    }
 }
 
 fn lines(v: &[&str]) -> Vec<String> {
@@ -616,7 +630,7 @@ fn a_failed_load_strands_no_record() {
         ("p.js", "import './q.js';\nprint('p');\n"),
         ("q.js", "import './c.js';\nprint('q');\n"),
     ];
-    let syntax = "uncaught SyntaxError: Identifier `x` has already been declared";
+    let syntax = "uncaught SyntaxError: Identifier 'x' has already been declared";
     assert_eq!(
         run_every(
             FILES,
@@ -1203,16 +1217,15 @@ fn an_import_call_from_another_realm_uses_the_referrer_module_map() {
             "import * as a from './dep.js';\nconst other = createRealm();\nconst p = new other.Function(\"return import('./dep.js')\")();\nprint('promise realm', p instanceof other.Promise, p instanceof Promise);\nconst ns = await p;\nprint('same', ns === a, ns.o === a.o);\nprint('eval same', (await other.eval(\"(function () { return import('./dep.js'); })\")()) === a);\nconst f = await new other.Function(\"return import('./fresh.js')\")();\nprint('fresh realm', Object.getPrototypeOf(f.arr) === Array.prototype, Object.getPrototypeOf(f.fn) === Function.prototype, f.g() === globalThis);\nprint('fresh same', (await import('./fresh.js')) === f);",
         ),
     ];
-    assert_eq!(
-        run_every(FILES, &["r.js"]),
-        lines(&[
-            "promise realm true false",
-            "same true true",
-            "eval same true",
-            "fresh realm true true true",
-            "fresh same true",
-        ])
-    );
+    let want = lines(&[
+        "promise realm true false",
+        "same true true",
+        "eval same true",
+        "fresh realm true true true",
+        "fresh same true",
+    ]);
+    assert_eq!(run_every(FILES, &["r.js"]), want);
+    check_lazy_modes(FILES, &["r.js"], &want);
 }
 
 /// A function made by eval code or by `Function()` keeps the ScriptOrModule of the code that
@@ -1235,16 +1248,15 @@ fn functions_made_by_eval_code_import_from_their_maker() {
             "import { make, makeFn, makeNested, makeDirect } from './sub/creator.js';\nconst show = (tag) => [ns => print(tag, ns.where), e => print(tag, 'err', e.message)];\nawait make()().then(...show('indirect eval'));\nawait makeFn()().then(...show('Function'));\nawait makeNested()().then(...show('Function in eval code'));\nawait makeDirect()().then(...show('direct eval'));\nawait (0, eval)(\"import('./dep.js')\").then(...show('main eval'));",
         ),
     ];
-    assert_eq!(
-        run_every(FILES, &["main.js"]),
-        lines(&[
-            "indirect eval sub",
-            "Function sub",
-            "Function in eval code sub",
-            "direct eval sub",
-            "main eval root",
-        ])
-    );
+    let want = lines(&[
+        "indirect eval sub",
+        "Function sub",
+        "Function in eval code sub",
+        "direct eval sub",
+        "main eval root",
+    ]);
+    assert_eq!(run_every(FILES, &["main.js"]), want);
+    check_lazy_modes(FILES, &["main.js"], &want);
 }
 
 /// `import()` attributes (C-TLA6; EvaluateImportCall step 10, ES2025): EnumerableOwnProperties
@@ -1446,8 +1458,22 @@ const FRAME_FILES: Files = &[
     ),
 ];
 
-/// Runs `maker.js` of `files` ([`KEEP_FILES`], [`FRAME_FILES`]) in a new realm and drops
-/// every reference to that realm but the one of `sink.f` (its ScriptOrModule `maker.js`).
+/// [`KEEP_FILES`] with 2 functions of one eval text of the main realm (`h1`, `h2`) in place of
+/// `sink.f`. The text makes no call, so it is lazy in on and force.
+const TWO_FILES: Files = &[
+    (
+        "maker.js",
+        "import './dep.js';\n(0, sink.eval)(\"var h1 = function () { return 1 }; var h2 = function () { return import('./dep.js') }\");",
+    ),
+    (
+        "dep.js",
+        "sink.evals = (sink.evals | 0) + 1;\nexport function g() { return globalThis; }",
+    ),
+];
+
+/// Runs `maker.js` of `files` ([`KEEP_FILES`], [`FRAME_FILES`], [`TWO_FILES`]) in a new realm
+/// and drops every reference to that realm but the one of `sink.f` (`h1` and `h2`): its
+/// ScriptOrModule `maker.js`.
 #[inline(never)]
 fn make_cross_realm_importer(iso: &mut Isolate, files: Files) {
     iso.with_cx(|cx| {
@@ -1522,6 +1548,62 @@ fn a_function_keeps_its_referrer_realm_alive() {
         first.expect("at least one dispatch").1,
         lines(&["before false 1", "after false 1", "loads 0"])
     );
+}
+
+/// A1 EVAL-LAZY (review A-3): the functions of a lazy eval text keep the realm of the text's
+/// ScriptOrModule, here another realm. `h1()` loads the eager unit and dies; collections run
+/// while `h2`, still a function of the lazy unit, is the only holder of the maker's realm; then
+/// the first call of `h2` moves it to the eager unit. Its `import('./dep.js')` gives the
+/// `dep.js` of that realm, loaded and evaluated once, as in the eager mode, and again after
+/// more collections. The eager unit's weak slot (`EvalReferrer::twin`) outlives `h1`: the GC
+/// clears a slot only when the realm is dead, and `h2` marks the realm through the lazy
+/// unit's slot.
+#[test]
+fn a_lazy_function_keeps_the_referrer_realm_of_its_text() {
+    const FIRST: &str = "print(h1()); h1 = undefined;";
+    const IMPORT: &str = "h2().then(ns => print(tag, ns.g() === globalThis, sink.evals));";
+    fn run(stress: bool) -> Vec<String> {
+        let mut iso = new_isolate(Dispatch::DEFAULT, stress);
+        iso.with_cx(|cx| {
+            let g = cx.global();
+            cx.set(g, "sink", g, true)
+        })
+        .expect("no throw");
+        make_cross_realm_importer(&mut iso, TWO_FILES);
+        let mut resolve = |referrer: &str, spec: &str| resolve_in(TWO_FILES, referrer, spec);
+        let mut loads = 0;
+        let mut load = |name: &str| {
+            loads += 1;
+            compile(source(TWO_FILES, name).expect("a file"))
+        };
+        iso.with_module_host(&mut resolve, &mut load, |iso| {
+            let first = format!("var tag = 'first';\n{IMPORT}");
+            let again = format!("var tag = 'again';\n{IMPORT}");
+            for src in [FIRST, &first, &again] {
+                let unit = hook_script(src).expect("compiles");
+                iso.with_cx_checkpoint(|cx| cx.run_script(unit, "main.js").map(|_| ()))
+                    .expect("no throw");
+                for _ in 0..3 {
+                    common::scrub_and_collect(iso);
+                }
+            }
+        });
+        let mut out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));
+        out.push(format!("loads {loads}"));
+        iso.verify_heap().expect("a valid heap");
+        out
+    }
+    for mode in LazyEval::ALL {
+        for stress in [false, true] {
+            let r = common::on_big_stack(move || common::in_lazy_mode(mode, || run(stress)));
+            assert_eq!(
+                r,
+                lines(&["1", "first false 1", "again false 1", "loads 0"]),
+                "lazy-eval {} stress={stress}",
+                mode.name()
+            );
+        }
+    }
 }
 
 /// A running frame of eval code keeps its referrer realm alive when no reference to its
@@ -1618,5 +1700,396 @@ fn a_referrer_realm_dies_with_its_last_function() {
                 "{label}: dead realms stay marked: {marked:?}"
             );
         }
+    }
+}
+
+// ---- the import.meta hook (RT S5 HH-2, `Isolate::set_import_meta_hook`) -----------------------
+//
+// The hook gets the new `import.meta` object (null prototype) and the module's name once per
+// module; the VM stores the object only after `Ok`. Every run has a time guard (a watchdog
+// thread that terminates the isolates after `META_GUARD`; the programs have no loop).
+
+/// The type of an import.meta hook (the parameter of `Isolate::set_import_meta_hook`).
+type MetaHook = for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, &str) -> JsResult<()>;
+
+/// The time guard of one `hh2_` run.
+const META_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
+thread_local! {
+    /// The names that the import.meta hooks of this thread were called with, in order.
+    static META_CALLS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Notes a hook call with `name`: the number of calls so far, this one included.
+fn meta_call(name: &str) -> usize {
+    META_CALLS.with(|c| {
+        c.borrow_mut().push(name.to_string());
+        c.borrow().len()
+    })
+}
+
+/// Defines the data property `url` on `meta` (writable, enumerable, configurable).
+fn define_url<'s>(cx: &mut Cx<'s>, meta: Local<'s, JsObject>, url: &str) -> JsResult<()> {
+    let url = cx.new_string(url)?;
+    cx.create_data_property_or_throw(meta, "url", url)
+}
+
+/// A hook that defines `url` = "test:<name>".
+fn url_hook<'s>(cx: &mut Cx<'s>, meta: Local<'s, JsObject>, name: &str) -> JsResult<()> {
+    meta_call(name);
+    define_url(cx, meta, &format!("test:{name}"))
+}
+
+/// [`url_hook`], but the first call throws `TypeError: meta 1`.
+fn throw_once_hook<'s>(cx: &mut Cx<'s>, meta: Local<'s, JsObject>, name: &str) -> JsResult<()> {
+    if meta_call(name) == 1 {
+        return Err(cx.throw_type_error("meta 1"));
+    }
+    define_url(cx, meta, &format!("test:{name}"))
+}
+
+/// [`url_hook`], but the first call returns `Err` with no pending exception.
+fn fail_once_hook<'s>(cx: &mut Cx<'s>, meta: Local<'s, JsObject>, name: &str) -> JsResult<()> {
+    if meta_call(name) == 1 {
+        return Err(Throw);
+    }
+    define_url(cx, meta, &format!("test:{name}"))
+}
+
+/// Defines `url` = "test:<name>#<call>"; the first call also calls `globalThis.probe()` (a
+/// read of the same module's `import.meta`, so a nested hook call) and stores its result as
+/// `globalThis.inner`.
+fn nested_hook<'s>(cx: &mut Cx<'s>, meta: Local<'s, JsObject>, name: &str) -> JsResult<()> {
+    let n = meta_call(name);
+    define_url(cx, meta, &format!("test:{name}#{n}"))?;
+    if n == 1 {
+        let g = cx.global();
+        let probe = cx.get(g, "probe")?;
+        let inner = cx.call(probe, Local::undefined(), &[])?;
+        cx.set(g, "inner", inner, true)?;
+    }
+    Ok(())
+}
+
+/// Calls `globalThis.probe()` (module code), then defines `url` = "test:<name>".
+fn probe_hook<'s>(cx: &mut Cx<'s>, meta: Local<'s, JsObject>, name: &str) -> JsResult<()> {
+    meta_call(name);
+    let g = cx.global();
+    let probe = cx.get(g, "probe")?;
+    cx.call(probe, Local::undefined(), &[])?;
+    define_url(cx, meta, &format!("test:{name}"))
+}
+
+/// Calls `globalThis.probe()` on each call with no flag and notes no call: when `probe` reads
+/// the module's `import.meta`, each read calls the hook again, with no end.
+fn deep_hook<'s>(cx: &mut Cx<'s>, _meta: Local<'s, JsObject>, _name: &str) -> JsResult<()> {
+    let g = cx.global();
+    let probe = cx.get(g, "probe")?;
+    cx.call(probe, Local::undefined(), &[])?;
+    Ok(())
+}
+
+/// Runs `f` with a watchdog: if `f` takes more than [`META_GUARD`], the watchdog terminates
+/// every isolate of `handles` (the run then ends at its next interrupt poll) and the test
+/// fails with "time guard".
+fn guarded<R>(handles: Vec<TerminateHandle>, f: impl FnOnce() -> R) -> R {
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let dog = std::thread::spawn(move || {
+        let late = wait.recv_timeout(META_GUARD) == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        if late {
+            for h in &handles {
+                h.terminate();
+            }
+        }
+        late
+    });
+    let r = f();
+    drop(done);
+    assert!(
+        !dog.join().expect("the watchdog"),
+        "time guard: the run took more than {META_GUARD:?}"
+    );
+    r
+}
+
+/// Runs the module `entry` of `files` on `iso` (`Cx::run_module`, then a microtask
+/// checkpoint); a throw adds the line "uncaught Name: message".
+fn run_entry(iso: &mut Isolate, files: Files, entry: &str) {
+    let unit = compile(source(files, entry).expect("an entry file")).expect("compiles");
+    let mut resolve = |referrer: &str, spec: &str| resolve_in(files, referrer, spec);
+    let mut load = |name: &str| compile(source(files, name).expect("a resolved file"));
+    let r = iso.with_cx(|cx| {
+        cx.run_module(unit, entry, &mut resolve, &mut load)
+            .map(|_| ())
+    });
+    let c = iso.perform_microtask_checkpoint();
+    if let Err(e) = r.and(c) {
+        OUT.with(|o| o.borrow_mut().push(format!("uncaught {}", e.message)));
+    }
+}
+
+/// The printed lines, then the line "calls [names]" of the hook calls; clears both.
+fn take_meta_out() -> Vec<String> {
+    let mut out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));
+    let calls = META_CALLS.with(|c| core::mem::take(&mut *c.borrow_mut()));
+    out.push(format!("calls [{}]", calls.join(", ")));
+    out
+}
+
+/// [`run_in`] with `hook` as the isolate's import.meta hook, under the time guard: the
+/// printed lines and the "calls" line. Then collects and verifies the heap.
+fn run_in_meta(
+    files: Files,
+    entries: &[&str],
+    dispatch: Dispatch,
+    stress: bool,
+    hook: Option<MetaHook>,
+) -> Vec<String> {
+    let mut iso = new_isolate(dispatch, stress);
+    iso.set_import_meta_hook(hook);
+    META_CALLS.with(|c| c.borrow_mut().clear());
+    guarded(vec![iso.terminate_handle()], || {
+        for entry in entries {
+            run_entry(&mut iso, files, entry);
+        }
+    });
+    let out = take_meta_out();
+    iso.collect_garbage();
+    iso.verify_heap().expect("a valid heap");
+    out
+}
+
+/// [`run_in_meta`] under every dispatch expansion, with and without GC stress; all runs agree.
+fn run_every_meta(
+    files: Files,
+    entries: &'static [&'static str],
+    hook: Option<MetaHook>,
+) -> Vec<String> {
+    let mut first: Option<(String, Vec<String>)> = None;
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let r = common::on_big_stack(move || run_in_meta(files, entries, d, stress, hook));
+            let label = format!("{} stress={stress}", d.name());
+            match &first {
+                None => first = Some((label, r)),
+                Some((l0, r0)) => assert_eq!(&r, r0, "{label} differs from {l0}"),
+            }
+        }
+    }
+    first.expect("at least one dispatch").1
+}
+
+/// No hook (the default): `import.meta` is one empty, extensible object with a null
+/// prototype per module (as before HH-2).
+#[test]
+fn hh2_no_hook_keeps_the_empty_object() {
+    const FILES: Files = &[(
+        "main.mjs",
+        r#"const m = import.meta;
+print(Object.getPrototypeOf(m) === null, Reflect.ownKeys(m).length, m === import.meta,
+  Object.isExtensible(m));
+"#,
+    )];
+    assert_eq!(
+        run_every_meta(FILES, &["main.mjs"], None),
+        lines(&["true 0 true true", "calls []"])
+    );
+}
+
+/// The hook runs once per module, at the first read, with the name that the module host gave
+/// the module (`resolve_in`); what it defines is on the module's one `import.meta` object,
+/// which keeps its null prototype.
+#[test]
+fn hh2_the_hook_runs_once_per_module_with_its_name() {
+    const FILES: Files = &[
+        (
+            "main.mjs",
+            r#"import { meta as depMeta, url as depUrl } from './lib/dep.mjs';
+const a = import.meta, b = import.meta;
+print(a === b, Object.getPrototypeOf(a) === null, JSON.stringify(Reflect.ownKeys(a)), a.url);
+const d = Object.getOwnPropertyDescriptor(a, 'url');
+print(d.writable, d.enumerable, d.configurable);
+print(depUrl, depMeta() === depMeta(), depMeta() !== a, depMeta().url);
+"#,
+        ),
+        (
+            "lib/dep.mjs",
+            r#"export const url = import.meta.url;
+export function meta() { return import.meta; }
+"#,
+        ),
+    ];
+    assert_eq!(
+        run_every_meta(FILES, &["main.mjs"], Some(url_hook)),
+        lines(&[
+            "true true [\"url\"] test:main.mjs",
+            "true true true",
+            "test:lib/dep.mjs true true test:lib/dep.mjs",
+            "calls [lib/dep.mjs, main.mjs]",
+        ])
+    );
+}
+
+/// A throw from the hook reaches the module code, and nothing is stored: the next read calls
+/// the hook again and gets a new object.
+#[test]
+fn hh2_a_throw_from_the_hook_is_not_kept() {
+    const FILES: Files = &[(
+        "main.mjs",
+        r#"let first;
+try { first = import.meta; } catch (e) { print(e instanceof TypeError, e.message); }
+print(first === undefined, import.meta.url, import.meta === import.meta);
+"#,
+    )];
+    assert_eq!(
+        run_every_meta(FILES, &["main.mjs"], Some(throw_once_hook)),
+        lines(&[
+            "true meta 1",
+            "true test:main.mjs true",
+            "calls [main.mjs, main.mjs]",
+        ])
+    );
+}
+
+/// An `Err` with no pending exception throws an `Error` with the VM's message; nothing is
+/// stored, so the next read calls the hook again.
+#[test]
+fn hh2_err_with_no_pending_exception_is_an_error() {
+    const FILES: Files = &[(
+        "main.mjs",
+        r#"try { const m = import.meta; print('no throw', m); }
+catch (e) { print(e.constructor === Error, e.message); }
+print(import.meta.url);
+"#,
+    )];
+    assert_eq!(
+        run_every_meta(FILES, &["main.mjs"], Some(fail_once_hook)),
+        lines(&[
+            "true the import.meta host hook failed with no exception",
+            "test:main.mjs",
+            "calls [main.mjs, main.mjs]",
+        ])
+    );
+}
+
+/// The hook is per isolate (two isolates on one thread): an isolate without a hook keeps the
+/// empty object; after `set_import_meta_hook(None)` a new module of the first isolate gets
+/// no hook call.
+#[test]
+fn hh2_hooks_are_per_isolate() {
+    const FILES: Files = &[
+        ("a.mjs", "print('a', import.meta.url);"),
+        ("b.mjs", "print('b', import.meta.url);"),
+        ("c.mjs", "print('c', import.meta.url);"),
+    ];
+    let mut first: Option<(String, Vec<String>)> = None;
+    for &d in Dispatch::ALL {
+        for stress in [false, true] {
+            let r = common::on_big_stack(move || {
+                let mut a = new_isolate(d, stress);
+                let mut b = new_isolate(d, stress);
+                a.set_import_meta_hook(Some(url_hook));
+                META_CALLS.with(|c| c.borrow_mut().clear());
+                guarded(vec![a.terminate_handle(), b.terminate_handle()], || {
+                    run_entry(&mut a, FILES, "a.mjs");
+                    run_entry(&mut b, FILES, "b.mjs");
+                    a.set_import_meta_hook(None);
+                    run_entry(&mut a, FILES, "c.mjs");
+                });
+                let out = take_meta_out();
+                for iso in [&mut a, &mut b] {
+                    iso.collect_garbage();
+                    iso.verify_heap().expect("a valid heap");
+                }
+                out
+            });
+            let label = format!("{} stress={stress}", d.name());
+            match &first {
+                None => first = Some((label, r)),
+                Some((l0, r0)) => assert_eq!(&r, r0, "{label} differs from {l0}"),
+            }
+        }
+    }
+    assert_eq!(
+        first.expect("at least one dispatch").1,
+        lines(&[
+            "a test:a.mjs",
+            "b undefined",
+            "c undefined",
+            "calls [a.mjs]"
+        ])
+    );
+}
+
+/// A read of the same module's `import.meta` while the hook runs (the hook calls module code)
+/// is a nested hook call; the object that it stores first stays, so the outer read returns
+/// it too and the module sees one object.
+#[test]
+fn hh2_a_nested_read_wins() {
+    const FILES: Files = &[(
+        "main.mjs",
+        r#"globalThis.probe = () => import.meta;
+const m = import.meta;
+print(globalThis.inner === m, m === import.meta, m.url);
+"#,
+    )];
+    assert_eq!(
+        run_every_meta(FILES, &["main.mjs"], Some(nested_hook)),
+        lines(&["true true test:main.mjs#2", "calls [main.mjs, main.mjs]"])
+    );
+}
+
+/// A termination while the hook runs (`stop()` in code that the hook calls; H40 rule 5) is not
+/// an exception: the module's `catch` does not run, nothing after it runs, the run ends with
+/// "execution terminated", and nothing is stored.
+#[test]
+fn hh2_a_termination_in_the_hook_is_not_caught() {
+    const FILES: Files = &[(
+        "main.mjs",
+        r#"globalThis.probe = () => { stop(); for (;;) {} };
+try { const m = import.meta; print('no throw', m.url); } catch (e) { print('caught', e); }
+print('after');
+"#,
+    )];
+    assert_eq!(
+        run_every_meta(FILES, &["main.mjs"], Some(probe_hook)),
+        lines(&["uncaught execution terminated", "calls [main.mjs]"])
+    );
+}
+
+/// A hook that reads its own module's `import.meta` with no end (plan 11, risk row "a hook that
+/// reads import.meta of its own module with no flag"): the native stack check of each nested
+/// JS entry ends it with a catchable RangeError, not a native stack overflow; nothing is
+/// stored, the isolate stays usable, and the heap is valid. On a 4 MiB thread (a debug level
+/// is about 245 KiB, `isolate.rs` `margin_for`: a 1 MiB margin holds it), every dispatch, no
+/// GC stress (release takes thousands of levels; `a_deep_resolve_export_is_a_range_error` has
+/// the same form).
+#[test]
+fn hh2_a_hook_that_reads_its_own_module_without_end_is_a_range_error() {
+    const FILES: Files = &[(
+        "main.mjs",
+        r#"globalThis.probe = () => import.meta;
+try { const m = import.meta; print('no throw', m); } catch (e) { print(e.constructor.name, e.message); }
+globalThis.probe = () => {};
+print(Reflect.ownKeys(import.meta).length, import.meta === import.meta);
+"#,
+    )];
+    for &d in Dispatch::ALL {
+        let out = std::thread::Builder::new()
+            .stack_size(4 << 20)
+            .spawn(move || run_in_meta(FILES, &["main.mjs"], d, false, Some(deep_hook)))
+            .expect("a thread")
+            .join()
+            .expect("no panic");
+        assert_eq!(
+            out,
+            lines(&[
+                "RangeError Maximum call stack size exceeded",
+                "0 true",
+                "calls []"
+            ]),
+            "{}",
+            d.name()
+        );
     }
 }

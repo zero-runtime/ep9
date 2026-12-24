@@ -1,0 +1,13 @@
+GET /books 200 content-type=application/json;x-count=1 "[{\"id\":\"1\",\"title\":\"A\"}]"
+GET /books/1 200 content-type=application/json;x-count=1 "{\"id\":\"1\",\"title\":\"A\"}"
+GET /books/2 404 content-type=application/json;x-count=1 "{\"error\":\"not found\",\"path\":\"/books/2\"}"
+POST /books 201 content-type=application/json;location=/books/2;x-count=2 "{\"id\":\"2\",\"title\":\"B é\"}"
+POST /books 400 content-type=application/json;x-count=2 "{\"error\":\"SyntaxError\"}"
+PUT /books/2 200 content-type=application/json;x-count=2 "{\"id\":\"2\",\"title\":\"C\",\"year\":1999}"
+PUT /books/9 404 content-type=application/json;x-count=2 "{\"error\":\"not found\",\"path\":\"/books/9\"}"
+GET /books?title=C 200 content-type=application/json;x-count=2 "[{\"id\":\"2\",\"title\":\"C\",\"year\":1999}]"
+DELETE /books/1 204 x-count=1 ""
+DELETE /books/1 404 content-type=application/json;x-count=1 "{\"error\":\"not found\",\"path\":\"/books/1\"}"
+GET /books/x 404 content-type=application/json;x-count=1 "{\"error\":\"not found\",\"path\":\"/books/x\"}"
+GET /books 200 content-type=application/json;x-count=1 "[{\"id\":\"2\",\"title\":\"C\",\"year\":1999}]"
+router PatternRouter 12 GET /books, GET /books/1, GET /books/2, POST /books

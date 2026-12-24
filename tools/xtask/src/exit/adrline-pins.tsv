@@ -5,9 +5,9 @@
 #   history  <doc file name> <token> <text the doc line holds> <commit> <pattern> [<path>]
 # A pattern is a literal with optional ^ and $ anchors; write \ before a punctuation character.
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/layout.rs:67	crates/ep9_heap/src/layout.rs	^pub const PAGE_REMEMBERED_OFFSET: usize = 16;$	0
-pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:600	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:636	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:175	crates/ep9_vm/src/interp/mod.rs	pub const TERMINATE: u32 = 1;	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:379	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:381	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:412	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:418	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn prototype\(	0
 pin	H34-relocation-kinds.md	docs/adr/H07-address-space-and-code-range.md:88	docs/adr/H07-address-space-and-code-range.md	^\| H07-Q2 \|	0
@@ -124,7 +124,7 @@ history	H16-ics-and-feedback.md	crates/ep9_facts/src/facts.rs:260-265	| 1 Review
 history	H16-ics-and-feedback.md	`:300-305`	| 1 Reviewer (M4-P0 addendum: the 2026-10-26 rewrite (version) row, IC_LAYOUT 1 -> 2; re-c	d1c350b	^pub struct CloneCase \{$	crates/ep9_facts/src/facts.rs
 history	H16-ics-and-feedback.md	crates/ep9_vm/src/object.rs:347	| 3 Verifier (M4-P2 amendment: the 2026-10-27 CacheIR global-store fill row, P2-ORCH-9)	2dbf2b0	^pub\(crate\) fn wr\(heap\: \&Heap\, c\: CellPtr\, off\: usize\, v\: u64\) \{$
 history	H36-fp-semantics.md	crates/ep9_math/src/exact.rs:745	| 3 Verifier	b34fd01	^    fn soft_fma_sticky_of_shifted_product\(\) \{$
-pin	H23-limits-and-failure-policy.md	crates/ep9_heap/src/heap.rs:113	crates/ep9_heap/src/heap.rs	^    pub near_limit\: Option<fn\(committed\: usize, limit\: usize\) \-> usize>,$	0
+pin	H23-limits-and-failure-policy.md	crates/ep9_heap/src/heap.rs:118	crates/ep9_heap/src/heap.rs	^    pub near_limit\: Option<fn\(committed\: usize, limit\: usize\) \-> usize>,$	0
 # M5-P0 integration fixer (ADRLINE of the M5-P0 merge head): two refs whose line text P0-VM5
 # changed in place (OBJECT_LAYOUT 5 added +32 to the ARRAY row; the IC hit path lost the epoch
 # argument), and one dated record row that keeps the native.rs lines of its commit.
@@ -264,8 +264,8 @@ history	13-execution-modes.md	spikes/spike-c/src/vm_layout.rs:460-463	**The set 
 # F-R7 pin of facts_export.rs:86-100 is gone: the doc now cites 96-110 (its FIX value). H20:66 names
 # builtins.rs:1024 by its full path (the bare `:1024` was an older H20 token of abi/mod.rs).
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1199	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinDef \{	0
-pin	H22-isolates-and-realms.md	crates/ep9_vm/src/runtime.rs:184	crates/ep9_vm/src/runtime.rs	^pub\(crate\) struct Shared \{	0
-pin	13-execution-modes.md	crates/ep9_vm/src/ic.rs:606	crates/ep9_vm/src/ic.rs	if rd\_i32\(hcell\, hc\:\:KIND\) \!\= hk\:\:ADD	0
+pin	H22-isolates-and-realms.md	crates/ep9_vm/src/runtime.rs:185	crates/ep9_vm/src/runtime.rs	^pub\(crate\) struct Shared \{	0
+pin	13-execution-modes.md	crates/ep9_vm/src/ic.rs:617	crates/ep9_vm/src/ic.rs	if rd\_i32\(hcell\, hc\:\:KIND\) \!\= hk\:\:ADD	0
 # spec-int merge (spec-temporal on m1m6/p5, 2026-11-05): dated record and Change-log rows keep the line of the
 # commit they name (M3-P1-REVIEWROW-REFS); the BigInt and Temporal code moved those lines.
 history	H05-always-linked-compiler.md	.github/scripts/dep-guards.sh:191-213	| 1 Reviewer	b34fd01e	\# 12\) H5\: the bytecode compiler is always linked\. ep9 \(the runtime crate\, ep9_cl
@@ -289,7 +289,7 @@ history	H27-compiler-features.md	.github/scripts/dep-guards.sh:215-277	| 3 Verif
 # spec-int merge: three FIX values equal an older token of the same doc with another line (the H23:34
 # case), so the drift map would read them from that older commit; each is pinned to its line at HEAD.
 pin	H19-strings.md	`:286`	crates/ep9_vm/src/conv.rs	^pub\(crate\) fn type_of\(b: u64\) -> Atom \{	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:488	crates/ep9_vm/src/abi/mod.rs	^impl Drop for ArgsBuilder<'_> \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:490	crates/ep9_vm/src/abi/mod.rs	^impl Drop for ArgsBuilder<'_> \{	0
 pin	13-execution-modes.md	crates/ep9_vm/Cargo.toml:28	crates/ep9_vm/Cargo.toml	^jit = \["ep9_platform/jit"\]	0
 # M7-P0 CONTRACT10 (MC-P5-FACTTOP): the M6-P5 and spec-int review rows of H16 and H17 cite the
 # ep9_facts, facts_out and facts_export test lines that the append-safe tests changed or moved;
@@ -389,7 +389,7 @@ history	H30-ir-fact-model.md	crates/ep9_vm/src/bigint.rs:222	| 1 Reviewer (spec-
 history	H30-ir-fact-model.md	crates/ep9_vm/src/bigint.rs:222	| 4 Data (spec-int amendment: the 2026-11-06 rewrite row, PROVEN bitwise facts for Number operands (Frozen Model))	c69556aee	\/\/\/ \`a OP b\` on two BigInts \(§6\.1\.6\.2\)\. \`\>\>\>\` is a TypeError\. GC point \(the result\)\.
 history	H30-ir-fact-model.md	crates/ep9_vm/src/bigint.rs:241	| 1 Reviewer (spec-int amendment: the 2026-11-06 rewrite row, PROVEN bitwise facts for Number operands (Frozen Model)) | spec-int Claude reviewer,	c69556aee	\"BigInts have no unsigned right shift\, use \>\> instead\"\,
 history	H30-ir-fact-model.md	crates/ep9_vm/src/bigint.rs:241	| 1b Second reviewer (spec-int amendment: the 2026-11-06 rewrite row, PROVEN bitwise facts for Number operands (Frozen Model); README §3.2 Frozen part, GATES10 role)	c69556aee	\"BigInts have no unsigned right shift\, use \>\> instead\"\,
-pin	H22-isolates-and-realms.md	crates/ep9_vm/src/runtime.rs:202	crates/ep9_vm/src/runtime.rs	roots: \(0\.\.TABLE_SLOTS\)\.map\(	0
+pin	H22-isolates-and-realms.md	crates/ep9_vm/src/runtime.rs:203	crates/ep9_vm/src/runtime.rs	roots: \(0\.\.TABLE_SLOTS\)\.map\(	0
 pin	H29-deopt-contract.md	crates/ep9_vm/src/versions.rs:107-108	crates/ep9_vm/src/versions.rs	^/// Deoptimization metadata \(H29\)	0	^pub const DEOPT_META_VERSION: u32 = 	0
 history	H16-ics-and-feedback.md	crates/ep9_unit/src/host.rs:40	1 Reviewer (M5-P0 amendment: the 2026-10-28 rewrite (version) row, IC_LAYOUT 2 -> 3)	3c1c495	ic: vm::IC_LAYOUT_VERSION,
 history	H35-aot-unit-format.md	crates/ep9_unit/build.rs:1-22	4 Data (M7-P0 amendment: the 2026-11-06 rewrite row, AOT0, the C-19 build-id rule)	cf100de92593535eff6b038e0e3a55245b090a1b	^//! The engine build id \(H35-Q8\): writes
@@ -407,7 +407,7 @@ history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/realm.rs:266	4 Data (M7
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1424	crates/ep9_vm/src/builtins.rs	^pub struct PropDef \{	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1504	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinModule \{	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1583	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinTable \{	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1635	crates/ep9_vm/src/builtins.rs	^pub fn check_tables\(	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1649	crates/ep9_vm/src/builtins.rs	^pub fn check_tables\(	0
 # M7-P3 A2-ENTRY (C-10): `mod native` and `Cx::runtime_table` are no longer behind `spike-native`;
 # these rows say where 18492a40 (tag m7-p2) put the lines they name.
 history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/lib.rs:102-103	| Failed deopt (2026-10-29) |	18492a40	^#\[cfg\(feature \= \"spike\-native\"\)\]$
@@ -437,8 +437,8 @@ history	H17-object-layout.md	crates/ep9_vm/src/tests/layout6.rs:211	| 4 Data (sp
 # number of another exec.rs cite of the same H23 lines, so the diff map (from bfea3c7e) reads the
 # old token as the install_panic_hook line; the pin names the line it means.
 # TypedArray TA-4 R2: the TA-4 test262 runner code (CanBlock and the async-waiter host loop) moved
-# the line to 989; the pin token follows it (H23:44).
-pin	H23-limits-and-failure-policy.md	tools/test262/src/exec.rs:989	tools/test262/src/exec.rs	^        let run = catch\_unwind\(AssertUnwindSafe\(\|\| \{$	0
+# the line to 989, and A1 EVAL-LAZY (2026-12-17) to 994; the pin token follows it (H23:44).
+pin	H23-limits-and-failure-policy.md	tools/test262/src/exec.rs:995	tools/test262/src/exec.rs	^        let run = catch\_unwind\(AssertUnwindSafe\(\|\| \{$	0
 history	H20-builtin-abi.md	.github/scripts/dep-guards.sh:159	T1 Temporal namespace, ep9_temporal edge (Frozen-part route)	17a0c841	^deps_within 8 ep9_builtins ep9_vm ep9_math ep9_temporal$
 history	H20-builtin-abi.md	.github/scripts/dep-guards.sh:159	T9 clock row provider (part 2)	17a0c841	^deps_within 8 ep9_builtins ep9_vm ep9_math ep9_temporal$
 history	H36-fp-semantics.md	tools/xtask/src/fpcheck.rs:1669	3 Verifier (spec-int amendment: the 2026-11-06 rewrite row, T0 allow-crate form (Frozen, G8))	17a0c841	^    fn allow_crate_via_is_only_ep9_temporal\(\) \{$
@@ -478,8 +478,8 @@ history	H17-object-layout.md	crates/ep9_vm/src/shape.rs:1721-1726	| 4 Data (M7-P
 # TA-1 fixer: H18:54 and 55 name object.rs 1069 (`element_at`) and 1037 (`double_bits`) at HEAD, and each
 # number was an older H18 token of the other line (0ec3c00d, ad9cc525), so the diff map would read
 # it from there: each is pinned to its line at HEAD.
-pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1069	crates/ep9_vm/src/object.rs	^fn element_at\(e\: CellPtr\, i\: u32\)	0
-pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1037	crates/ep9_vm/src/object.rs	^pub\(crate\) fn double_bits\(v\: u64\)	0
+pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1075	crates/ep9_vm/src/object.rs	^fn element_at\(e\: CellPtr\, i\: u32\)	0
+pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1043	crates/ep9_vm/src/object.rs	^pub\(crate\) fn double_bits\(v\: u64\)	0
 # TypedArray TA-4 R1: the H31 TA-3 fill row (2026-11-12) records link_prototypes at builtins.rs:2030
 # of 3e3182c8; TA-4 R1 moved the line to 2036 (the body line 71 cites 2036).
 history	H31-fuse-registry.md	crates/ep9_vm/src/builtins.rs:2030	| 2026-11-12 | fill (proposed; H31 is Frozen (API): README §3.2 "Frozen part" fill, the orchestrator, the review record and gate output (the TA-3 R1 acceptance logs)	3e3182c8	if !is_object\(c\) \|\| !is_object\(p\) \|\| !crate::property::set_prototype_of\(rt, c, p\) \{
@@ -547,12 +547,12 @@ history	H16-ics-and-feedback.md	.github/workflows/ci.yml:689	| Approval (M11-P3 
 # M12-P0 integration fixer r3 (ADRLINE after the P0-NOTES merge 27adee25, bytecodegen/tests.rs line shifts):
 # H24:279 now names tests.rs:2225 for the "unmarked" case (2206 before), and 2225 was an older H24 token
 # of the "expression dead" line (4776dae3), so the diff map would read it from there: it is pinned to its line at HEAD.
-pin	H24-debug-and-profiling-hooks.md	crates/ep9_frontend/src/bytecodegen/tests.rs:2225	crates/ep9_frontend/src/bytecodegen/tests.rs	^        \(\"unmarked\"\, Sloppy\, \"function f\(p\) \{ return \(0\, p\, 1\)\; \}\"\)\,$	0
+pin	H24-debug-and-profiling-hooks.md	crates/ep9_frontend/src/bytecodegen/tests.rs:2471	crates/ep9_frontend/src/bytecodegen/tests.rs	^        \(\"unmarked\"\, Sloppy\, \"function f\(p\) \{ return \(0\, p\, 1\)\; \}\"\)\,$	0
 # M12-P1 integration fixer (ADRLINE after the L1-STACK-CHECK commits, the ci.yml steps T-SITES 9f94ab25 and oxc sync c486d1a7):
 # 2 moved H15 numbers equal older H15 tokens of other ci.yml lines (51895a7e), so the diff map would read them from there:
 # they are pinned to their lines at HEAD (the TA-1 fixer form).
 pin	H15-interpreter-dispatch.md	.github/workflows/ci.yml:702	.github/workflows/ci.yml	^        run\: cargo xtask disasm\-check \-\-manifest\-path crates/ep9_vm/Cargo\.toml \-p ep9_vm \-\-expect	0
-pin	H15-interpreter-dispatch.md	.github/workflows/ci.yml:1384	.github/workflows/ci.yml	^          path\: bench/base$	0
+pin	H15-interpreter-dispatch.md	.github/workflows/ci.yml:1661	.github/workflows/ci.yml	^          path\: bench/base$	0
 # The H15 row 1b of the M11-P1 set (X86-ALIGN-RULE, checked at e5cf109e) names the FRESH_PATHS and ENGINE_PATHS lines of
 # m2_exit.rs; the oxc fork commit c99a1ee0 changed both lines (9 -> 11 and 8 -> 10 paths), so the row keeps the numbers of its commit.
 history	H15-interpreter-dispatch.md	tools/xtask/src/m2_exit.rs:190	| 1b Second reviewer (M11-P1 amendment: the 2026-11-22 rewrite row, H15:39 x64 function alignment, X86-ALIGN-RULE	e5cf109e	^const FRESH_PATHS\: \[&str; 9\] = \[$
@@ -571,8 +571,8 @@ history	H16-ics-and-feedback.md	`:606`	| 1b Second reviewer (M6-P5 amendment	f0d
 history	H18-elements-kinds.md	tools/xtask/src/exit/records.rs:230-232	| 4 Data (M11-P3 amendment	4302c4b8	^fn adrline_row\(
 history	H18-elements-kinds.md	tools/xtask/src/exit/records.rs:444-487	| 4 Data (M11-P3 amendment	4302c4b8	^fn lint_proven\(
 history	H18-elements-kinds.md	tools/xtask/src/exit/records.rs:567-575	| 4 Data (M11-P3 amendment	4302c4b8	Err\(why\) => \{$
-pin	H14-frames-and-dispatch.md	.github/workflows/ci.yml:709	.github/workflows/ci.yml	^        run\: cargo xtask disasm\-check \-\-manifest\-path crates/ep9_vm/Cargo\.toml \-p ep9_vm \-\-expect	0
-pin	H15-interpreter-dispatch.md	.github/workflows/ci.yml:709	.github/workflows/ci.yml	^        run\: cargo xtask disasm\-check \-\-manifest\-path crates/ep9_vm/Cargo\.toml \-p ep9_vm \-\-expect	0
+pin	H14-frames-and-dispatch.md	.github/workflows/ci.yml:894	.github/workflows/ci.yml	^        run\: cargo xtask disasm\-check \-\-manifest\-path crates/ep9_vm/Cargo\.toml \-p ep9_vm \-\-expect	0
+pin	H15-interpreter-dispatch.md	.github/workflows/ci.yml:894	.github/workflows/ci.yml	^        run\: cargo xtask disasm\-check \-\-manifest\-path crates/ep9_vm/Cargo\.toml \-p ep9_vm \-\-expect	0
 # MH16 records fixer (plan v18 rule 21, V18-D13: an approved Change-log row is byte-frozen; a line move uses a history pin):
 # 1993ee22 and 3299c7cb moved lib.rs 193 -> 195 in the approved 2026-11-23 rows of H14 and H15 and shape.rs 1461 -> 1495
 # in the approved 2026-11-04 row of H31. The 3 rows have their 7e29f284 text again and keep the number of their commit.
@@ -625,3 +625,71 @@ history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:93-108	[Note 
 history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:93-108	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the RuntimeTable list note	9e455b2b	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$
 history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/native.rs:109	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the RuntimeTable list note	9e455b2b	^#\[cfg\(feature = "spike-native"\)\]$
 history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/native.rs:93-108	| 4 Data (M7-P3 amendment: the 2026-11-08 clarify row, the Failed deopt note	140871c65	^pub\(crate\) static RUNTIME_TABLE: RuntimeTable = RuntimeTable \{$
+pin	H40-runtime-host-contract.md	docs/plan/07-runtime.md:18-19	docs/plan/07-runtime.md	^\| Event loop \| tokio 1\.54\.0, one current-thread runtime per isolate thread\.	0	^\| Job order \|	0
+# E1 NOELEM-SCOPED (2026-12-17) adds a dated note at the end of H17:72, so the text of that line changed. The row 2 Codex
+# of the M5-P1 OM-10 set cites the line; it still names the same row.
+pin	H17-object-layout.md	docs/adr/H17-object-layout.md:72	docs/adr/H17-object-layout.md	^\| Dictionary mode \(OM-10\) \|	0
+# T1-OFF-START (lane L3): native.rs:23, the module rule on feedback, changes in place (T1 code records through entries
+# 14 and 16-20 now). Doc 13 cites the line (note (1): call_any records no Call slot; it is still not one of the entries
+# that record), so the token is pinned to the new text.
+pin	13-execution-modes.md	crates/ep9_vm/src/native.rs:23	crates/ep9_vm/src/native.rs	^//! \| Native code records feedback only through table entries	0
+# T1 CALL car (commit 3, the stub handlers 0xFD and 0xFB): THREADED_HANDLERS + 3 -> + 5 changes lib.rs:195 and
+# tests/interp.rs:30 in place. The rows that name them are dated records of the 2026-11-23 sets, so each keeps the line
+# of its time (V18-D13: a line change in an approved row uses a history pin).
+history	H14-frames-and-dispatch.md	crates/ep9_vm/src/lib.rs:195	the handler count 290 of the H15:50 command, STAR-DST)	4338b4f3	pub const THREADED_HANDLERS: usize = ep9_bytecode::OPCODE_COUNT \+ COLD_OPCODES \+ 3;
+history	H15-interpreter-dispatch.md	crates/ep9_vm/src/lib.rs:195	the 2026-11-23 rewrite row H15:167, dispatch core, STAR-DST	4338b4f3	pub const THREADED_HANDLERS: usize = ep9_bytecode::OPCODE_COUNT \+ COLD_OPCODES \+ 3;
+history	H15-interpreter-dispatch.md	crates/ep9_vm/src/tests/interp.rs:27-30	| 2026-11-23 | rewrite (proposed; Frozen part dispatch core, G8 +1	565a740a	^    let n = crate::internals::THREADED_HANDLERS;$
+# T1 CALL car (commit 4, the T0 push of form T callees, and its frames fix): the aarch64 call_fast tests the slot
+# through call::t0_pushes (ops.rs:441 changes in place: that test in place of the Interp kind test). H04 cites the
+# line as the slot test of the T0 call, which it still is (pin). Doc 13 cites it for the state of its time ("Today ... sends any non-Interp kind cold"), so it keeps
+# the line of that time (history).
+pin	H04-lazy-compile-contract.md	crates/ep9_vm/src/interp/ops.rs:485	crates/ep9_vm/src/interp/ops.rs	^    if !call::t0_pushes\(fi\) \|\| fi\.is_class_constructor\(\) \{$	0
+history	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:441	Today the shipped call path cannot enter native code	4338b4f3	^    if fi\.slot\.kind_byte\(\) != DispatchKind::Interp as u8 \|\| fi\.is_class_constructor\(\) \{$
+# T1 CALL car (round-2 fix, H14-2): a dated note at the end of H14:69 (the dispatch slot form byte) changes that line in
+# place. H32 cites it as the H14 dispatch slots paragraph, which it still is (pin).
+pin	H32-guard-failure-policy.md	docs/adr/H14-frames-and-dispatch.md:69	docs/adr/H14-frames-and-dispatch.md	^\*\*Dispatch slots\.\*\* Each FunctionInfo holds one slot	0
+# A1 EVAL-LAZY (2026-12-17) put one more dated note in H14:69 (kind byte 5); H32:49 still means that line.
+# H23:33 cites the budget line of the construct path, now slow/call.rs:231. H23 had the token :223 for
+# another line before (from 1709c9eb), so the diff map reads it from there; the pin names the line.
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:251	crates/ep9_vm/src/interp/slow/call.rs	^        // must not keep the budget from running out, or the poll never comes\.$	1
+pin	H01-front-end-boundary.md	.github/workflows/ci.yml:1509-1511	.github/workflows/ci.yml	^      \- name\: release tests \(ep9_vm, ep9_frontend\)$	0	^        run\: cargo test \-\-release \-\-locked \-p ep9_vm \-p ep9_frontend 	0
+# T1 S6 head 3b (2026-12-17): `mod strf` is `pub(crate)` now, so the first line of H19:29 changed in place (pin).
+pin	H19-strings.md	crates/ep9_vm/src/string.rs:73-76	crates/ep9_vm/src/string.rs	^pub\(crate\) mod strf \{$	0	^    pub const DATA: usize = 16;$	0
+# RX switch P5 (2026-12-18): CACHE_ENTRIES raised from 256 to 1024 (Cause D part 2, validatorjs), so regexp.rs:18 changes in place (doc 13:122 still names the per-isolate cache doc lines).
+pin	13-execution-modes.md	crates/ep9_vm/src/regexp.rs:18-19	crates/ep9_vm/src/regexp.rs	^//!   cache:   at most 1024 programs by \(source units, flag bits\); a clock picks the one that goes$	0	^//!            \(Rc<Compiled> shared with the entries; no Value, no GC hook\)$	0
+# RegExp matcher (2026-12-21): two review rows of 2026-12-15 cite the stack check before an exec as it was at the commit
+# that they name. The check is part of `with_engine` in regexp.rs now, so the old number stays with that commit.
+history	H27-compiler-features.md	crates/ep9_vm/src/regexp.rs:1475	| 1 Reviewer (RX1 step 5 PR 2 amendment: the 2026-12-15 fill row H27:129	cf92c7ca	^        if \!crate\:\:regexp_rx1\:\:native_stack_ok\(rt\) \{$
+history	H27-compiler-features.md	crates/ep9_vm/src/regexp.rs:1475	| 2 Codex (RX1 step 5 PR 2 amendment: the 2026-12-15 fill row H27:129	cf92c7ca	^        if \!crate\:\:regexp_rx1\:\:native_stack_ok\(rt\) \{$
+# The same change says in regexp.rs:18 how the cache picks the entry that goes, so the pin of that line has new text. A row of
+# 2026-12-18 cites the pin as it was.
+history	H27-compiler-features.md	tools/xtask/src/exit/adrline-pins.tsv:659	| 1 Reviewer (RX switch amendment	34d446ebc	the last 1024 programs by \\\(source units
+# RegExp and text builtins (2026-12-21): the `ForInNext` fast body takes a cached key now, so the last line of the
+# record point table of profile.rs changed in place (doc 13:119 still names the table).
+pin	13-execution-modes.md	crates/ep9_vm/src/profile.rs:47-70	crates/ep9_vm/src/profile.rs	^//! \| Flow \| Fast bodies \| Record 	0	^//! \| \[`record_for_in_next`\] \| the `ForInNext` cold body 	0
+# The same change: H23 names the unit that `call_fast` takes by a line number that it had at 37b341278 too, for another
+# line (the pin names the line by the one 3 lines after it).
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:524	crates/ep9_vm/src/interp/ops.rs	^        uncount_call\(fi\);$	-3
+# CODE-LOAD stage 2: H03 names the ABI 4 row of `ABI_VERSION` by a line number that it had at 5d6faa3 too, for
+# another line.
+pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:40	crates/ep9_bytecode/src/unit.rs	^/// \| 4 \| Runtime ids 	0
+# Wave 1 (2026-12-22): H20 names `get_own_property` by a line number that it had at a3fb67e5c too, for `get_index`.
+pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1872	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
+# Wave 2 (2026-12-22): H09 names `Heap::collect_minor` by a line number that it had at fc368e1b4 too, for another line.
+pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/heap.rs:1129	crates/ep9_heap/src/heap.rs	^    pub fn collect_minor\(&self\) \{$	0
+# Wave 3 (2026-12-22): rule O13 keeps its line, but its text changed (the immutable context loads fuse too), so the
+# diff map of H02 has no line for it.
+pin	H02-bytecode-abi.md	crates/ep9_frontend/src/bytecodegen/regopt.rs:31	crates/ep9_frontend/src/bytecodegen/regopt.rs	^//! \| O13 \| At an emitted `Star` from the accumulator, the builder fuses 	0
+# doc 13:842 names keepcall.rs:40-42 for the stack rule now (37-39 before), and 40-42 was an older token of that line (the
+# GC rule, now 43-45), so the diff map would move the new cite too.
+pin	13-execution-modes.md	crates/ep9_vm/src/interp/keepcall.rs:40-42	crates/ep9_vm/src/interp/keepcall.rs	^//! \- \*\*Stack\.\*\* No `nostack` option	0	^//!   and 8 bytes; Win64\: 8 pushes	0
+# Wave 3 (2026-12-22): the probe of the cold 0x21 body keeps its line, but its text changed (no closure after it).
+pin	H16-ics-and-feedback.md	crates/ep9_vm/src/ic.rs:1862	crates/ep9_vm/src/ic.rs	^    let h \= stub_cache\:\:probe\(rt, stub_cache\:\:Op\:\:Load, id, key\)\?;	0
+# A budget GC at the poll (2026-12-23): the rule of the stale stack word keeps its line, but its text changed (which words these are).
+pin	H16-ics-and-feedback.md	crates/ep9_heap/src/css.rs:14	crates/ep9_heap/src/css.rs	^//! \- A stale word can keep a dead cell\.	0
+# T1 text reads the stub cache itself since 2026-12-23: the dated row cites the old rule of the module docs.
+history	H16-ics-and-feedback.md	crates/ep9_vm/src/stub_cache.rs:51	| 1 Reviewer (M17-P2 amendment: the 2026-12-05 rewrite row, car 3 MEGA-LEAN	6b1376dc8	^//! \- The table is not part of any export
+# The checkpoint asks for pending cells in the other direction since 2026-12-24 (the promise jobs run in `run_jobs`): these dated rows quote the old line.
+history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:232	`cargo xtask adr-lint --base m4-p5` at 7de9373: 2 FIX lines	05ed586a1	if rt\.kept_objects\.is_pending\(\) \{
+history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:232	Checked at 8f82862. (1) 2 moves	05ed586a1	if rt\.kept_objects\.is_pending\(\) \{
+history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:232	`cargo xtask adr-lint --base m4-p5` at f618a85: 2 FIX lines	05ed586a1	if rt\.kept_objects\.is_pending\(\) \{

@@ -25,8 +25,8 @@
 //! Realms (M3-P1 REALMS, H22): an isolate holds N realms. Each is a REALM record (realm.rs);
 //! the current realm's values are the roots, and a cross-realm call switches them
 //! (`realm::switch`, V8-A10). The embedder API is in `abi/realm.rs` (`Cx::create_realm`,
-//! `Cx::with_realm`, `Cx::evaluate_script_in`). Async functions (M3-P1 ASYNC): an async
-//! function's state is a GENERATOR object in `MODE_ASYNC_FUNCTION`, and the runtime ids 32-35
+//! `Cx::with_realm`, `Cx::evaluate_script_in`). Async functions (M3-P1 ASYNC): the state is a
+//! GENERATOR object in `MODE_ASYNC_FUNCTION` if the body has an await point; the ids 32-35
 //! are in `interp/slow/async_fn.rs`. Each resume after `await` is one promise reaction job
 //! (`generator::resume_async_function`), so an `await` adds no native recursion.
 //!
@@ -68,6 +68,7 @@ mod atoms;
 mod bound;
 mod builtins;
 mod call;
+mod closure_site;
 mod compiler;
 mod construct_ic;
 mod conv;
@@ -98,6 +99,7 @@ mod kinds;
 #[doc(hidden)]
 pub mod layout;
 mod literal_site;
+mod lookup_cache;
 mod module;
 // The native entry (C-10): in every build; its spike API is behind `spike-native` (below).
 mod native;
@@ -115,6 +117,7 @@ mod runtime;
 mod set_arm_init;
 mod shape;
 mod shape_cache;
+mod site_text;
 mod slack;
 mod string;
 mod stub_cache;
@@ -148,8 +151,9 @@ pub use abi::{
     Args, ArgsBuilder, ArrayIterKind, CollectionCursor, Cx, DenseFind, DenseShift, Downcast,
     FlatStr, HostFn, IntoKey, IteratorRecord, JsArray, JsFunction, JsKey, JsObject, JsString,
     JsSymbol, JsValue, Local, MatchRecord, ObjectClass, PrimitiveType, PromiseCapability,
-    PromiseRejectionOperation, PromiseRejectionTracker, PromiseState, PropertyDescriptor, Rest,
-    ScratchList, SharedBlockRef, ToPrimitiveHint,
+    PromiseCombination, PromiseCombinator, PromiseListState, PromiseRejectionOperation,
+    PromiseRejectionTracker, PromiseState, PropertyDescriptor, Rest, ScratchList, SharedBlockRef,
+    ToPrimitiveHint,
 };
 pub use atoms::Atom;
 pub use builtins::{
@@ -179,6 +183,12 @@ pub use native::{
     native_target, uninstall_native,
 };
 
+// JSON-OBJECT-BUILD (`abi/json_object.rs`): the key tree and the values of a JSON.parse. Here, so no
+// cited line above moves.
+pub use abi::{JsonNode, JsonObjects, JsonValues};
+// JSON-SIMD-READ (`string/json_scan.rs`): how a JSON.parse reads its text.
+pub use string::json_scan::{JsonScalar, JsonScan, JsonUnit, JsonVector, json_vector};
+
 /// Facts for tests and tools (not a stable API).
 #[doc(hidden)]
 pub mod internals {
@@ -188,30 +198,87 @@ pub mod internals {
     pub fn take_fastdiff_hits() -> Vec<(&'static str, u64)> {
         crate::call::fast_hits::take()
     }
+    /// FASTDIFF: counts a hit of the row `regexp-batch` (`batch`) or `regexp-direct`, whose code
+    /// is in `ep9_builtins` (`regexp/fast.rs`). Nothing without the feature `fastdiff-hits`.
+    #[inline(always)]
+    pub fn count_regexp_hit(batch: bool) {
+        #[cfg(feature = "fastdiff-hits")]
+        crate::call::fast_hits::hit(35 + usize::from(batch));
+        #[cfg(not(feature = "fastdiff-hits"))]
+        let _ = batch;
+    }
     /// Opcodes with a cold block in the interpreter DSL.
     pub const COLD_OPCODES: usize = crate::interp::ops::COLD_COUNT;
-    /// Handlers per threaded expansion: one per opcode, one per cold block, plus `Exit`,
-    /// `BadOpcode` and `ConstructReturn` (the `cargo xtask disasm-check --expect` value).
-    pub const THREADED_HANDLERS: usize = ep9_bytecode::OPCODE_COUNT + COLD_OPCODES + 3;
+    /// Per threaded expansion: 1 per opcode and cold block, `Exit`, `BadOpcode`, `ConstructReturn`,
+    /// `EnterNative`, `ResumeNative` (the `cargo xtask disasm-check --expect` value).
+    pub const THREADED_HANDLERS: usize = ep9_bytecode::OPCODE_COUNT + COLD_OPCODES + 5;
     /// The VM's own builtin table (block 0): for its id golden
     /// (`crates/ep9_vm/tests/golden/vm-builtin-ids.txt`) and table checks.
     pub static VM_BUILTINS: &crate::BuiltinTable = &crate::natives::VM_TABLE;
     /// The host function of `String.prototype.charCodeAt` (`BuiltinId` 6.2). The builtin
-    /// table of `ep9_builtins` names this const. It is the one use of `internals` in
-    /// `ep9_builtins/src`, for this reason: the arm of `CallProperty1` in the interpreter knows
+    /// table of `ep9_builtins` names this const. Its code uses `internals` here and for the
+    /// counter `count_regexp_hit` only. The reason here: the arm of `CallProperty1` knows
     /// the builtin by its function pointer (M15-P1 CHARCODE), so the body is in this crate
     /// (`abi::strings::char_code_at`, not public), and `abi` gets no new public name (H20
     /// "Public paths"). The table gets only the pointer: the builtin body reaches the VM only
     /// through `Cx`, as before.
     #[doc(hidden)]
     pub const STRING_CHAR_CODE_AT: crate::HostFn = crate::abi::strings::char_code_at;
+    /// The leaf forms (`leaf.rs`) that a builtin table gives its builtins
+    /// (`BuiltinTable::with_leaves`): a call instruction answers such a builtin with no host
+    /// frame when nothing can see the difference.
+    #[doc(hidden)]
+    pub use crate::leaf::{Leaf, forms as leaf};
 }
 
 // The eval cache (route EVAL-LAZY-CACHE): `eval_cache.rs`. Declared here, after the cited lines
 // above, so their line numbers stay.
 mod eval_cache;
 
+// Lazy eval units (A1 EVAL-LAZY): `lazy_eval.rs`, and the host's hooks. Here for the same reason.
+mod lazy_eval;
+// The leaf forms of builtins (lane host-calls). Here for the same reason.
+mod leaf;
+pub use compiler::{LazyCompileResult, LazyEvalHooks, LazyUnit};
+
 // The tier hooks (T1 stage S4a, H38 R14): `tier.rs`, in every build. Declared here, after the
 // cited lines above, so their line numbers stay.
 #[doc(hidden)]
 pub mod tier;
+
+// RX1 as the RegExp backend (RX1 step 5 PR 2, H27): `regexp_rx1.rs`, only with the `rx1`
+// feature on and `rx0` off (`rx0`: the RX0 override); regexp.rs names it as its `Engine` then.
+// Declared here, after the cited lines above, so their line numbers stay.
+#[cfg(all(feature = "rx1", not(feature = "rx0")))]
+mod regexp_rx1;
+
+// The RegExp matcher with one receiver check and one span buffer (H20 part 2,
+// `abi/regexp.rs`). Here, after the cited lines above, so their line numbers stay.
+pub use abi::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, RegExpUse};
+// The span that stands for undefined in `Cx::push_substrings` (H20 part 2, `abi/strings.rs`).
+pub use abi::NO_SPAN;
+// The calls, the walks and the own keys of the builtin loops (H20 part 2, `abi/callback.rs`,
+// `abi/walk.rs`, `abi/own.rs`).
+pub use abi::{COLLECTION_IDS, Callback, LateArray, OwnKind, Walk, WalkIds};
+// The process state of the first isolate, for an embedder that hashes before it (`set_arm_init.rs`).
+pub use set_arm_init::prepare_process;
+
+// The answers of the local time zone lookup, per thread: `tz_offsets.rs`, for `abi/time.rs`.
+// Here, after the cited lines above, so their line numbers stay.
+mod tz_offsets;
+
+/// Tests (not a stable API): how many RegExp programs of `iso` got machine code (RX2; one with code
+/// for both text forms counts twice). `None`: the isolate makes none, as each one in a build with no
+/// RX2. The feature is that of `internals::take_fastdiff_hits`: the tests of `ep9_builtins` turn it
+/// on. Here, after the cited lines above, so their line numbers stay.
+#[doc(hidden)]
+#[cfg(feature = "fastdiff-hits")]
+pub fn regexp_code_made(iso: &Isolate) -> Option<u32> {
+    #[cfg(all(feature = "rx1", feature = "rx2", not(feature = "rx0")))]
+    return iso.rt.regexp_programs.native_stats().map(|s| s.made);
+    #[cfg(not(all(feature = "rx1", feature = "rx2", not(feature = "rx0"))))]
+    {
+        let _ = iso;
+        None
+    }
+}

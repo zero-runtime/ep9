@@ -6,7 +6,8 @@
 //!  turn 0 of a module entry: boot script import(WRAP_NAME) ─► wrapper `import "<token>"` ─► entry
 //!  import "x" in module R     VM: load_graph
 //!    resolve(R, "x") ──► Loader: graph[R] ─► builtin table (R1) | Resolve (R2-R11) ─► name N
-//!    load(N) ──────────► Loader: the entry unit, or read + compile (Esm; through the unit
+//!    load(N) ──────────► Loader: the entry unit, or read, then the bytecode unit of the file if
+//!                         the run has one (`load.rs`), else a compile (Esm; through the unit
 //!                         cache, `units.rs`); for Cjs the facade
 //!                         `export default K.req(<id>)` (design 7.4, the default only); for
 //!                         Detect read, then node's syntax detection (Esm or the Cjs facade);
@@ -26,6 +27,7 @@ pub(crate) mod cjs;
 pub(crate) mod detect;
 mod format;
 mod graph;
+pub(crate) mod meta;
 mod package;
 mod resolve;
 #[cfg(test)]
@@ -40,10 +42,14 @@ use ep9_bytecode::VerifiedUnit;
 use ep9_frontend::{CompileOptions, SourceOpts};
 use ep9_vm::{CompileFailure, CompileResult};
 
+use crate::load::{self, Asked, Compile};
+use crate::runtime::EVAL_MODULE_NAME;
 use builtin::Builtin;
 pub(crate) use format::Format;
 pub(crate) use graph::{ModuleGraph, ModuleId, ModuleNode};
-pub(crate) use resolve::{NodeResolver, Resolve, ResolveError, file_url, file_url_path, plain};
+pub(crate) use resolve::{
+    NodeResolver, Resolve, ResolveError, by_text, file_url, file_url_path, plain,
+};
 
 /// The file name of `[eval]` code (as node and the ep9 CLI name it).
 pub(crate) const EVAL_NAME: &str = "[eval]";
@@ -57,13 +63,19 @@ pub(crate) const BOOT_NAME: &str = "[ep9rt boot]";
 /// empty namespace: a `then` export of the entry is not called (node runs the entry directly).
 pub(crate) const WRAP_NAME: &str = "[ep9rt entry wrapper]";
 
-/// The specifier of the entry in the wrapper's source; it resolves to the entry's name, so no
-/// path goes into JS source text.
+/// The specifier of the entry in the wrapper's source (`lib/entry.mjs`); it resolves to the entry's
+/// name, so no path goes into JS source text.
 pub(crate) const ENTRY_TOKEN: &str = "[ep9rt entry]";
 
-/// The source of the entry wrapper.
-pub(crate) fn wrap_source() -> String {
-    format!("import \"{ENTRY_TOKEN}\";")
+/// The source of the entry wrapper. With `serve` (the default-export rule, `RuntimeOptions::port`)
+/// it gives the namespace of the entry to `K.serveMain` (`serve.rs`) after the entry ran; it still
+/// exports nothing.
+pub(crate) fn wrap_source(serve: bool) -> &'static str {
+    if serve {
+        include_str!("lib/entry_serve.mjs")
+    } else {
+        include_str!("lib/entry.mjs")
+    }
 }
 
 /// What asks for a module.
@@ -240,6 +252,118 @@ impl Loader {
         }
     }
 
+    /// The values of `import.meta` of the module `name` (`meta::fill`; node's rules): its file's
+    /// URL, path and directory, and whether it is the entry. `-e` module code (`[eval1]`) is the
+    /// file `[eval1]` in the cwd. `None` for a name with no file (a host module, a built-in
+    /// facade, `[eval]`).
+    pub(crate) fn meta_of(&self, name: &str) -> Option<meta::Meta> {
+        let windows = cfg!(windows);
+        let (url, filename) = if name == EVAL_MODULE_NAME {
+            let cwd = self.cwd.display().to_string();
+            let url = format!("{}/{EVAL_MODULE_NAME}", file_url(&cwd, windows)?);
+            (url, self.cwd.join(EVAL_MODULE_NAME).display().to_string())
+        } else {
+            let id = self.graph.id_of(name)?;
+            let path = self.graph.node(id)?.path.as_ref()?.display().to_string();
+            (file_url(&path, windows)?, path)
+        };
+        let dirname = meta::dirname_of(&filename, windows).to_string();
+        Some(meta::Meta {
+            url,
+            filename,
+            dirname,
+            main: self.entry.as_deref() == Some(name),
+        })
+    }
+
+    /// `import.meta.resolve(specifier)` in the module `referrer` (node's `defaultResolve` and
+    /// `finalizeResolution`): a bare built-in id is its `node:` name; a `node:` specifier is
+    /// itself, as written; a URL whose scheme is not `file:` is its href; else what `import`
+    /// resolves (the file's URL, or the built-in name). A file that `import` does not load (a
+    /// `.wasm` file, a `.node` addon) still has its URL: node's resolve has no format step. A
+    /// relative, absolute or `file:` specifier names a URL against the module's URL: its
+    /// pathname must have no encoded `/` or `\`, and off Windows it must have no host; its
+    /// query and fragment go on the result; a file that is not there or a directory is that
+    /// URL (node takes the `url` of the error). A file that resolves gets its graph node, as
+    /// under `import`.
+    pub(crate) fn resolve_url(
+        &mut self,
+        referrer: &str,
+        specifier: &str,
+    ) -> Result<String, ResolveError> {
+        if !specifier.starts_with("node:")
+            && let Builtin::Known(name) = builtin::lookup(specifier)
+        {
+            return Ok(name);
+        }
+        // node's `shouldBeTreatedAsRelativeOrAbsolutePath`.
+        let path_like = specifier.starts_with("./")
+            || specifier.starts_with("../")
+            || specifier.starts_with('/')
+            || specifier == "."
+            || specifier == "..";
+        let alone = if path_like {
+            None
+        } else {
+            ep9_url::parse(specifier.as_bytes(), None).ok()
+        };
+        if let Some(u) = &alone
+            && u.protocol() != "file:"
+        {
+            if u.protocol() == "node:" {
+                return Ok(specifier.to_string());
+            }
+            return Ok(u.href().to_string());
+        }
+        // The URL that a relative, absolute or `file:` specifier names (`None` for a bare one).
+        let meta = self.meta_of(referrer);
+        let target = if path_like {
+            meta.as_ref()
+                .and_then(|m| ep9_url::parse(m.url.as_bytes(), None).ok())
+                .and_then(|base| ep9_url::parse(specifier.as_bytes(), Some(&base)).ok())
+        } else {
+            alone
+        };
+        if let Some(t) = &target {
+            let from = meta.as_ref().map_or(referrer, |m| m.filename.as_str());
+            check_file_url(t, from)?;
+        }
+        let suffix = target
+            .as_ref()
+            .map_or_else(String::new, |t| format!("{}{}", t.search(), t.hash()));
+        let from = self.referrer(referrer);
+        let path = match self.resolve_from(from, specifier, Kind::Import) {
+            Ok(to) => match self.graph.node(to) {
+                Some(n) if n.format == Format::Builtin => return Ok(n.name.clone()),
+                Some(n) => n
+                    .path
+                    .as_ref()
+                    .map_or_else(|| n.name.clone(), |p| p.display().to_string()),
+                None => {
+                    return Err(ResolveError::new(
+                        "ERR_MODULE_NOT_FOUND",
+                        format!("ep9_rt: no graph node for module id {}", to.raw()),
+                    ));
+                }
+            },
+            Err(ResolveError { found: Some(p), .. }) => p.display().to_string(),
+            Err(e) => {
+                if matches!(
+                    e.code,
+                    "ERR_MODULE_NOT_FOUND" | "ERR_UNSUPPORTED_DIR_IMPORT"
+                ) && let Some(t) = &target
+                {
+                    return Ok(t.href().to_string());
+                }
+                return Err(e);
+            }
+        };
+        Ok(match file_url(&path, cfg!(windows)) {
+            Some(url) => url + &suffix,
+            None => path,
+        })
+    }
+
     /// `require(specifier)` in the module `from`: the node it names.
     pub(crate) fn require(
         &mut self,
@@ -269,7 +393,7 @@ impl Loader {
             Some((Format::Esm, Some(path))) => LoadPlan::Read(path),
             // A script named by a module's import is CommonJS by rule R4 (a `.js` file with no
             // `type`): the facade, as a CommonJS module.
-            Some((Format::Cjs | Format::Script, Some(_))) => LoadPlan::Facade(id),
+            Some((Format::Cjs | Format::Script, Some(path))) => LoadPlan::Facade(id, path),
             Some((Format::Json, _)) => LoadPlan::Fail(CompileFailure::Syntax(format!(
                 "Module \"{name}\" needs an import attribute of \"type: json\" [ERR_IMPORT_ATTRIBUTE_MISSING]"
             ))),
@@ -296,13 +420,41 @@ impl Loader {
     }
 }
 
+/// node's checks of a `file:` URL that a relative, absolute or `file:` specifier names, in the
+/// module whose file is `from` (node 24.22.1 `finalizeResolution`, then `fileURLToPath`): an
+/// encoded `/` or `\` in the pathname is `ERR_INVALID_MODULE_SPECIFIER`; off Windows a host
+/// other than `localhost` is `ERR_INVALID_FILE_URL_HOST` (on Windows it is a UNC path).
+fn check_file_url(url: &ep9_url::Url, from: &str) -> Result<(), ResolveError> {
+    let path = url.pathname();
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%2f") || lower.contains("%5c") {
+        return Err(ResolveError::new(
+            "ERR_INVALID_MODULE_SPECIFIER",
+            format!(
+                "Invalid module \"{path}\" must not include encoded \"/\" or \"\\\" characters imported from {from}"
+            ),
+        ));
+    }
+    let host = url.hostname();
+    if !cfg!(windows) && !host.is_empty() && host != "localhost" {
+        return Err(ResolveError::new(
+            "ERR_INVALID_FILE_URL_HOST",
+            format!(
+                "File URL host must be \"localhost\" or empty on {}",
+                crate::node::process::platform()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// What `load` does with a module name. The entry's unit is boxed (it is 10 times the size of
 /// the other variants: clippy large_enum_variant).
 enum LoadPlan {
     Unit(Box<VerifiedUnit>),
     Read(PathBuf),
-    /// A CommonJS module under `import`: the facade module of [`facade_source`].
-    Facade(ModuleId),
+    /// A CommonJS module (its file) under `import`: the facade module of [`facade_source`].
+    Facade(ModuleId, PathBuf),
     /// A file of [`Format::Detect`]: read it, then an ES module or the facade.
     Detect(ModuleId, PathBuf),
     /// A built-in module under `import`: the facade of [`builtin_facade_source`].
@@ -342,7 +494,9 @@ pub(crate) fn builtin_facade_source(id: ModuleId, names: &[&str]) -> String {
     s
 }
 
-fn compile_module(source: &str) -> CompileResult {
+/// Compiles `source` as an ES module; `what`: how it counts (`load.rs`).
+fn compile_module(source: &str, what: Compile) -> CompileResult {
+    load::count(what);
     ep9_frontend::compile(source, SourceOpts::module(), CompileOptions::default())
         .map_err(crate::hooks::hook_failure)
 }
@@ -378,37 +532,63 @@ impl Hooks {
 
     /// `load(name)`: a module unit. The file is read and compiled after the borrow ends. A
     /// module that each realm loads (one module map per realm) is compiled at most twice: the
-    /// unit cache keys it by its name and text, so a changed file compiles again.
+    /// unit cache keys it by its name and text, so a changed file compiles again. A file with a
+    /// bytecode unit that fits is not compiled (`load.rs`).
     pub(crate) fn load(&self, name: &str) -> CompileResult {
         let plan = self.loader.borrow_mut().load_plan(name);
         let path = match plan {
             LoadPlan::Unit(unit) => return Ok(*unit),
             LoadPlan::Fail(f) => return Err(f),
-            LoadPlan::Facade(id) => return self.compile(name, &facade_source(id)),
+            LoadPlan::Facade(id, path) => {
+                load::refuse(&path);
+                return self.facade(name, &facade_source(id));
+            }
             LoadPlan::Builtin(id, names) => {
-                return self.compile(name, &builtin_facade_source(id, names));
+                return self.facade(name, &builtin_facade_source(id, names));
             }
             LoadPlan::Detect(id, path) => {
                 let source = read_text(name, &path)?;
-                let esm = detect::esm_syntax(&source);
+                let asked = load::ask(&path, &source);
+                // A unit that fits and has an import or export entry needs no syntax check.
+                let esm = asked.as_ref().is_some_and(Asked::proves_module)
+                    || detect::esm_syntax(&source, Compile::File);
                 let format = if esm { Format::Esm } else { Format::Cjs };
                 self.loader.borrow_mut().set_format(id, format);
                 return if esm {
-                    self.compile(name, &source)
+                    self.module(name, &source, || asked)
                 } else {
-                    self.compile(name, &facade_source(id))
+                    if let Some(a) = asked {
+                        a.refuse();
+                    }
+                    self.facade(name, &facade_source(id))
                 };
             }
             LoadPlan::Read(path) => path,
         };
         let source = read_text(name, &path)?;
-        self.compile(name, &source)
+        self.module(name, &source, || load::ask(&path, &source))
     }
 
-    /// The module unit of `source` (the module `name`), through the unit cache.
-    fn compile(&self, name: &str, source: &str) -> CompileResult {
+    /// The module unit of `source`, the text of the file of the module `name`: from the unit
+    /// cache, else the bytecode unit of the answer `ask` (`load.rs`), else a compile. A second
+    /// realm hits the cache as before; no loader borrow is held (rule G-5).
+    fn module(
+        &self,
+        name: &str,
+        source: &str,
+        ask: impl FnOnce() -> Option<Asked>,
+    ) -> CompileResult {
         let key = units::UnitKey::file(units::UnitKind::Module, name, source);
-        units::compile_cached(&self.loader, &key, || compile_module(source))
+        units::compile_cached(&self.loader, &key, || match ask().and_then(Asked::take) {
+            Some(unit) => Ok(unit),
+            None => compile_module(source, Compile::File),
+        })
+    }
+
+    /// The module unit of the facade text `source` (the module `name`), through the unit cache.
+    fn facade(&self, name: &str, source: &str) -> CompileResult {
+        let key = units::UnitKey::file(units::UnitKind::Module, name, source);
+        units::compile_cached(&self.loader, &key, || compile_module(source, Compile::Host))
     }
 
     /// `text(name, type)`: the text of a JSON or text module (`type` is `"json"` or `"text"`;

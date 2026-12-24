@@ -10,11 +10,13 @@ abi: #[derive(Clone, Copy)] pub struct Rest<'s> { .. }
 abi: #[derive(Clone, Copy, Debug)] pub struct PromiseCapability<'s> { pub promise: Local<'s, JsObject>, pub resolve: Local<'s>, pub reject: Local<'s> }
 abi: #[derive(Clone, Copy, Debug, Default)] pub struct PropertyDescriptor<'s> { pub value: Option<Local<'s>>, pub get: Option<Local<'s>>, pub set: Option<Local<'s>>, pub writable: Option<bool>, pub enumerable: Option<bool>, pub configurable: Option<bool> }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum PrimitiveType { Number, Boolean, String, Symbol }
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum PromiseCombinator { All, AllSettled, Any, Race }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum PromiseRejectionOperation { Reject, Handle }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum PromiseState { Pending, Fulfilled, Rejected }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum ToPrimitiveHint { Default, Number, String }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] #[repr(u16)] #[non_exhaustive] pub enum ObjectClass { .. (part 2: the ObjectClass golden) }
 abi: #[derive(Clone, Debug, Default, PartialEq, Eq)] pub struct MatchRecord { .. }
+abi: #[derive(Debug)] pub enum PromiseCombination<'s> { Done(Local<'s, JsObject>), NotStarted, Partial(PromiseListState<'s>) }
 abi: #[derive(Debug)] pub struct CollectionCursor<'s> { .. }
 abi: #[derive(Debug)] pub struct IteratorRecord<'s> { .. }
 abi: #[repr(transparent)] pub struct Local<'s, T = JsValue> { .. }
@@ -102,6 +104,7 @@ abi: impl<'s> Cx<'s> :: pub fn code_unit_at(&self, Local<'s, FlatStr>, usize) ->
 abi: impl<'s> Cx<'s> :: pub fn collect_garbage(&mut self)
 abi: impl<'s> Cx<'s> :: pub fn collect_garbage_minor(&mut self)
 abi: impl<'s> Cx<'s> :: pub fn collection_clear(&mut self, impl Into<Local<'s>>, ObjectClass) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn collection_copy(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>, ObjectClass) -> JsResult<bool>
 abi: impl<'s> Cx<'s> :: pub fn collection_cursor(&mut self, impl Into<Local<'s>>, ObjectClass) -> JsResult<CollectionCursor<'s>>
 abi: impl<'s> Cx<'s> :: pub fn collection_delete(&mut self, impl Into<Local<'s>>, ObjectClass, impl Into<Local<'s>>) -> JsResult<bool>
 abi: impl<'s> Cx<'s> :: pub fn collection_get(&mut self, impl Into<Local<'s>>, ObjectClass, impl Into<Local<'s>>) -> JsResult<Option<Local<'s>>>
@@ -113,6 +116,7 @@ abi: impl<'s> Cx<'s> :: pub fn collection_size(&mut self, impl Into<Local<'s>>, 
 abi: impl<'s> Cx<'s> :: pub fn construct(&mut self, impl Into<Local<'s>>, &[Local<'s>], impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn construct_args(&mut self, impl Into<Local<'s>>, Rest<'s>, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn construct_built(&mut self, impl Into<Local<'s>>, ArgsBuilder<'s>, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn construct_promise(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn create_array_from_list(&mut self, &[Local<'s>]) -> JsResult<Local<'s, JsArray>>
 abi: impl<'s> Cx<'s> :: pub fn create_data_property(&mut self, impl Into<Local<'s, JsObject>>, impl IntoKey<'s>, impl Into<Local<'s>>) -> JsResult<bool>
 abi: impl<'s> Cx<'s> :: pub fn create_data_property_index_or_throw(&mut self, impl Into<Local<'s, JsObject>>, u64, impl Into<Local<'s>>) -> JsResult<()>
@@ -189,6 +193,7 @@ abi: impl<'s> Cx<'s> :: pub fn new_string_utf16(&mut self, &[u16]) -> JsResult<L
 abi: impl<'s> Cx<'s> :: pub fn new_symbol(&mut self, impl Into<Local<'s>>) -> JsResult<Local<'s, JsSymbol>>
 abi: impl<'s> Cx<'s> :: pub fn new_weak_ref(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Local<'s, JsObject>
 abi: impl<'s> Cx<'s> :: pub fn new_wrapper(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn next_element(&self, impl Into<Local<'s, JsObject>>, u32, u32, u32) -> Option<u32>
 abi: impl<'s> Cx<'s> :: pub fn not_implemented(&mut self, &str) -> Throw
 abi: impl<'s> Cx<'s> :: pub fn now_epoch_ns(&mut self) -> i128
 abi: impl<'s> Cx<'s> :: pub fn number_to_bigint(&mut self, f64) -> JsResult<Local<'s>>
@@ -201,9 +206,12 @@ abi: impl<'s> Cx<'s> :: pub fn poll_interrupt(&mut self) -> JsResult<()>
 abi: impl<'s> Cx<'s> :: pub fn prevent_extensions(&mut self, impl Into<Local<'s, JsObject>>) -> JsResult<bool>
 abi: impl<'s> Cx<'s> :: pub fn primitive_data(&self, impl Into<Local<'s>>) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn promise_is_handled(&mut self, impl Into<Local<'s>>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn promise_record<const N: usize>(&self, Local<'s, JsObject>) -> [Local<'s>; N]
 abi: impl<'s> Cx<'s> :: pub fn promise_resolve(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn promise_result(&mut self, impl Into<Local<'s>>) -> JsResult<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn promise_species_constructor(&mut self, impl Into<Local<'s, JsObject>>) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn promise_state(&mut self, impl Into<Local<'s>>) -> JsResult<PromiseState>
+abi: impl<'s> Cx<'s> :: pub fn promise_with_resolvers(&mut self, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn prototype_walk_step(&mut self, impl Into<Local<'s, JsObject>>, &mut u32) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn proxy_create(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn proxy_revoke(&mut self, impl Into<Local<'s>>)
@@ -229,6 +237,7 @@ abi: impl<'s> Cx<'s> :: pub fn set_index(&mut self, impl Into<Local<'s, JsObject
 abi: impl<'s> Cx<'s> :: pub fn set_prototype_of(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> JsResult<bool>
 abi: impl<'s> Cx<'s> :: pub fn set_slot(&mut self, impl Into<Local<'s>>, ObjectClass, usize, impl Into<Local<'s>>) -> JsResult<()>
 abi: impl<'s> Cx<'s> :: pub fn set_with_receiver(&mut self, impl Into<Local<'s, JsObject>>, impl IntoKey<'s>, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn settled_result(&mut self, bool, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn slot(&mut self, impl Into<Local<'s>>, ObjectClass, usize) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn string_len(&self, impl Into<Local<'s, JsString>>) -> usize
 abi: impl<'s> Cx<'s> :: pub fn substring(&mut self, impl Into<Local<'s, JsString>>, usize, usize) -> JsResult<Local<'s, JsString>>
@@ -381,6 +390,8 @@ embed (not core): impl Feedback :: pub const FULL: Feedback
 embed (not core): impl Feedback :: pub const ICS_ONLY: Feedback
 embed (not core): impl Feedback :: pub const fn name(self) -> &'static str
 embed (not core): impl Feedback :: pub fn from_name(&str) -> Option<Feedback>
+embed (not core): impl FunctionRef<'_> :: pub fn accessor_site(self, &ep9_bytecode::Instruction<'_>) -> bool
+embed (not core): impl FunctionRef<'_> :: pub fn private_site(self, &ep9_bytecode::Instruction<'_>) -> bool
 embed (not core): impl InterruptHandle :: pub fn request(&self, Box<dyn FnOnce() + Send>)
 embed (not core): impl Isolate :: pub fn builtin_table(&self) -> Option<&'static BuiltinTable>
 embed (not core): impl Isolate :: pub fn collect_garbage(&mut self)
@@ -416,6 +427,7 @@ embed (not core): pub const ARRAY_LENGTH: i32
 embed (not core): pub const ARRAY_LENGTH: u32
 embed (not core): pub const BUILTIN_ABI_VERSION: u32
 embed (not core): pub const COLD_OPCODES: usize
+embed (not core): pub const COMPARE_HINT_ATOM: u32
 embed (not core): pub const CONTEXT_LENGTH: u32
 embed (not core): pub const CONTEXT_PREVIOUS: u32
 embed (not core): pub const CONTEXT_SCOPE: u32
@@ -428,9 +440,15 @@ embed (not core): pub const CX_OUT_FP: usize
 embed (not core): pub const CX_OUT_PC: usize
 embed (not core): pub const CX_RUNTIME_TABLE: usize
 embed (not core): pub const CX_STACK_LIMIT: usize
+embed (not core): pub const CX_STUB_LOADS: usize
+embed (not core): pub const CX_STUB_STORES: usize
 embed (not core): pub const CX_TABLE: usize
 embed (not core): pub const CX_UNIT_DATA: usize
+embed (not core): pub const DEFINE_PRIVATE_FLAGS: u8
 embed (not core): pub const DEOPT_META_VERSION: u32
+embed (not core): pub const DESCRIPTORS_DETAILS: u32
+embed (not core): pub const DESCRIPTOR_SIZE_LOG2: u32
+embed (not core): pub const DETAILS_REP_SHIFT: u32
 embed (not core): pub const DUMP_BYTES: u32
 embed (not core): pub const ELEMENTS_CAPACITY: u32
 embed (not core): pub const ELEMENTS_DATA: u32
@@ -467,6 +485,7 @@ embed (not core): pub const FP_RETURN_PC: isize
 embed (not core): pub const FRAME_HEADER_WORDS: usize
 embed (not core): pub const FRAME_VERSION: u32
 embed (not core): pub const FUNCTION_CONTEXT: usize
+embed (not core): pub const FUNCTION_FIELDS: u32
 embed (not core): pub const FUNCTION_INFO: isize
 embed (not core): pub const FUNCTION_INFO: usize
 embed (not core): pub const FUSE_ENTRIES: u32
@@ -476,7 +495,14 @@ embed (not core): pub const FUSE_SIZE: u32
 embed (not core): pub const HOLE: u32
 embed (not core): pub const HOLE: u64
 embed (not core): pub const IC_LAYOUT_VERSION: u32
+embed (not core): pub const IC_MEGA: u64
+embed (not core): pub const INSTANCEOF_CELL: u32
+embed (not core): pub const INSTANCEOF_FIELD: u32
+embed (not core): pub const INSTANCEOF_SHAPE: u32
 embed (not core): pub const KEYED_KINDS_SET_SHIFT: u32
+embed (not core): pub const KEYED_NAME_BIT: u32
+embed (not core): pub const KEYED_OBJECT_BIT: u32
+embed (not core): pub const KEYED_SYMBOL_BIT: u32
 embed (not core): pub const KIND_ARRAY: u8
 embed (not core): pub const KIND_BYTE: u32
 embed (not core): pub const KIND_CONTEXT: u8
@@ -486,6 +512,7 @@ embed (not core): pub const KIND_ELEMENTS_DOUBLE: u8
 embed (not core): pub const KIND_FUSE: u8
 embed (not core): pub const KIND_OBJECT: u8
 embed (not core): pub const KIND_PROPS_INDEXED: u8
+embed (not core): pub const KIND_PROXY: u8
 embed (not core): pub const KIND_SHAPE: u8
 embed (not core): pub const NATIVE_WORD_OFFSET: u64
 embed (not core): pub const NO_CODE: u8
@@ -514,9 +541,15 @@ embed (not core): pub const RT_STACK_OVERFLOW: usize
 embed (not core): pub const RT_THROW: usize
 embed (not core): pub const RT_UNWIND: usize
 embed (not core): pub const SHAPE_CAGE_ALIGN: u64
+embed (not core): pub const SHAPE_CAPACITY_BITS: u32
+embed (not core): pub const SHAPE_CAPACITY_SHIFT: u32
 embed (not core): pub const SHAPE_COUNTS: u32
+embed (not core): pub const SHAPE_COUNT_MASK: u32
+embed (not core): pub const SHAPE_DESCRIPTORS: u32
 embed (not core): pub const SHAPE_ELEMENTS_KIND_SHIFT: u32
 embed (not core): pub const SHAPE_ID_BYTE: u32
+embed (not core): pub const SHAPE_PROTO: u32
+embed (not core): pub const SLOTS_CAPACITY: u32
 embed (not core): pub const SLOTS_DATA: u32
 embed (not core): pub const SMI_ARRAY_LENGTH: i32
 embed (not core): pub const SMI_FIELD_IN_OBJECT: i32
@@ -611,6 +644,9 @@ path: ep9_vm::ObjectProps = builtins::ObjectProps
 path: ep9_vm::Preset = exec::Preset
 path: ep9_vm::PrimitiveType = abi::PrimitiveType
 path: ep9_vm::PromiseCapability = abi::PromiseCapability
+path: ep9_vm::PromiseCombination = abi::PromiseCombination
+path: ep9_vm::PromiseCombinator = abi::PromiseCombinator
+path: ep9_vm::PromiseListState = abi::PromiseListState
 path: ep9_vm::PromiseRejectionOperation = abi::PromiseRejectionOperation
 path: ep9_vm::PromiseRejectionTracker = abi::PromiseRejectionTracker
 path: ep9_vm::PromiseState = abi::PromiseState
@@ -651,6 +687,9 @@ path: ep9_vm::abi::MatchRecord
 path: ep9_vm::abi::ObjectClass
 path: ep9_vm::abi::PrimitiveType
 path: ep9_vm::abi::PromiseCapability
+path: ep9_vm::abi::PromiseCombination
+path: ep9_vm::abi::PromiseCombinator
+path: ep9_vm::abi::PromiseListState
 path: ep9_vm::abi::PromiseRejectionOperation
 path: ep9_vm::abi::PromiseRejectionTracker
 path: ep9_vm::abi::PromiseState
@@ -846,10 +885,11 @@ abi: impl<'s> Cx<'s> :: pub fn regexp_symbol_method(&self, impl Into<Local<'s>>,
 abi: impl<'s> Cx<'s> :: pub fn well_known_symbol(&self, WellKnownSymbol) -> Local<'s, JsSymbol>
 embed (not core): #[derive(Clone, Copy)] pub struct FunctionRef<'t> { .. }
 embed (not core): #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)] pub enum TierStart { Sampled, FirstEntry }
-embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallError { NotBytecode, ClassConstructor, Generator, Kind(DispatchKind), AlreadyNative, NotNative, Registry(RegistryError) }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallError { NotBytecode, ClassConstructor, Generator, Kind(DispatchKind), AlreadyNative, NotNative, Registry(RegistryError), Form(tier::CodeForm) }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallRefused { Breakpoint, NoVector, Install(InstallError) }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct TierWord(_)
-embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum HotReason { LoopPoll, CallPoll, VectorMade, Forced }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum HotReason { LoopPoll, CallPoll, VectorMade, Forced, DispatchCall }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum SiteUse { Plain, Inline, Step, Megamorphic, Unused, Name, Char }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum TierState { Idle, Installed, Refused }
 embed (not core): #[derive(Debug)] pub struct TierHooks { one line per pub field }
 embed (not core): TierHooks field 00: pub on_hot: fn(&mut TierCx<'_>, FunctionRef<'_>, HotReason)
@@ -865,6 +905,7 @@ embed (not core): impl TierCx<'_> :: pub fn refuse(&mut self, FunctionRef<'_>, u
 embed (not core): impl TierCx<'_> :: pub fn state(&mut self) -> &mut Option<Box<dyn Any>>
 embed (not core): impl TierCx<'_> :: pub unsafe fn install(&mut self, FunctionRef<'_>, DispatchKind, Range<usize>) -> Result<CodeEntry, InstallRefused>
 embed (not core): impl TierWord :: pub const fn cause(self) -> u8
+embed (not core): impl TierWord :: pub const fn direct(self) -> u32
 embed (not core): impl TierWord :: pub const fn hotness(self) -> u32
 embed (not core): impl TierWord :: pub const fn state(self) -> TierState
 embed (not core): impl core::fmt::Debug for FunctionRef<'_> { fn fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result }
@@ -876,8 +917,10 @@ embed (not core): impl<'t> FunctionRef<'t> :: pub fn function_id(self) -> u32
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn handlers(self) -> &'t [ep9_bytecode::Handler]
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn has_vector(self) -> bool
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn id(self) -> usize
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn instructions(self) -> impl Iterator<Item = ep9_bytecode::Instruction<'t>>
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn parameter_count(self) -> u32
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn register_count(self) -> u32
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn site_use(self, &ep9_bytecode::Instruction<'_>) -> SiteUse
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn tier(self) -> TierWord
 embed (not core): impl<'t> TierCx<'t> :: pub unsafe fn register<'r>(&mut self, FunctionRef<'r>, DispatchKind, Range<usize>) -> Result<Registered<'r>, InstallRefused> where 't: 'r
 embed (not core): pub const CAUSE_MAX: u8
@@ -887,10 +930,13 @@ embed (not core): pub const CX_RT_INLINE: usize
 embed (not core): pub const CX_TIER_OPS: usize
 embed (not core): pub const FI_CONSTS: usize
 embed (not core): pub const FI_VECTOR: usize
+embed (not core): pub const FLAGS_BYTE: u32
+embed (not core): pub const FLAG_ATOM_BIT: u32
 embed (not core): pub const HEAP_BARRIER_THRESHOLD: usize
 embed (not core): pub const HEAP_TLAB_CURSOR: usize
 embed (not core): pub const HEAP_TLAB_LIMIT: usize
 embed (not core): pub const HOTNESS_MAX: u32
+embed (not core): pub const IC_HANDLER_ADD: i32
 embed (not core): pub const RT_INLINE_CAP: usize
 embed (not core): pub struct Registered<'r> { .. }
 embed (not core): pub struct TierCx<'t> { .. }
@@ -917,3 +963,321 @@ embed (not core): pub const RT_RUN_T0: usize
 embed (not core): pub const RT_STEP1: usize
 embed (not core): pub const STATS: bool
 embed (not core): pub const fn family_of(ep9_bytecode::Opcode) -> Option<Family>
+abi: impl<'s> Cx<'s> :: pub fn run_script_from_code_units(&mut self, VerifiedUnit, &str, &[u16]) -> JsResult<Local<'s>>
+embed (not core): impl Isolate :: pub fn set_import_meta_hook(&mut self, Option<for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, &str) -> JsResult<()>>)
+abi: impl<'s> Cx<'s> :: pub fn create_iterator_result(&mut self, impl Into<Local<'s>>, bool) -> Local<'s, JsObject>
+abi: impl<'s> Cx<'s> :: pub fn promise_reject(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn promise_finally_fast(&mut self, Local<'s, JsObject>, impl Into<Local<'s>>) -> Option<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn promise_get_resolve(&mut self, impl Into<Local<'s>>) -> JsResult<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn promise_invoke_then<const N: usize>(&mut self, impl Into<Local<'s>>, [Local<'s>; N]) -> JsResult<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn json_push_number(&self, Local<'s>, &mut JsonText) -> bool
+abi: impl<'s> Cx<'s> :: pub fn json_shape_members(&mut self, impl Into<Local<'s, JsObject>>, impl FnMut(&mut Self, Local<'s, JsKey>, Option<&[u8]>, Local<'s>) -> JsResult<()>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn json_lacks_to_json(&mut self, Local<'s>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn set_index_numbers(&mut self, impl Into<Local<'s, JsObject>>, u64, &[f64]) -> JsResult<()>
+embed (not core): RuntimeTableTail field 06: pub construct: RtFn1
+embed (not core): RuntimeTableTail field 07: pub unwind_frame: RtFn0
+embed (not core): pub const RT_CONSTRUCT: usize
+embed (not core): pub const RT_UNWIND_FRAME: usize
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum CodeForm { Nested, Threaded }
+embed (not core): impl<'t> TierCx<'t> :: pub unsafe fn register_form<'r>(&mut self, FunctionRef<'r>, DispatchKind, CodeForm, Range<usize>) -> Result<Registered<'r>, InstallRefused> where 't: 'r
+embed (not core): pub const ACCESS_PUSHED: u64
+embed (not core): pub const ACCESS_SLOTS: usize
+embed (not core): pub const CONSTRUCT_FRAME_SLOT: u32
+embed (not core): pub const CONSTRUCT_FRAME_STUB: usize
+embed (not core): RuntimeTableTail field 08: pub call_push: RtFn1
+embed (not core): pub const RT_CALL_PUSH: usize
+embed (not core): pub const IC_HANDLER_CELL: u32
+embed (not core): pub const IC_HANDLER_KIND: u32
+embed (not core): pub const IC_HANDLER_LOCATION: u32
+embed (not core): pub const IC_HANDLER_MISSING: i32
+embed (not core): pub const IC_HANDLER_PROTO_LOAD: i32
+embed (not core): pub const IC_HANDLER_REF: u32
+embed (not core): pub const VALIDITY_STATE: u32
+embed (not core): pub const VALIDITY_VALID: u64
+embed (not core): pub fn step_counts() -> [u64; 256]
+embed (not core): pub const BINARY_HINT_INT32_OVERFLOW: u32
+embed (not core): pub const BINARY_HINT_NUMBER: u32
+embed (not core): pub const COMPARE_HINT_NULLISH: u32
+embed (not core): pub const COMPARE_HINT_NUMBER: u32
+embed (not core): pub const COMPARE_HINT_RECEIVER: u32
+embed (not core): pub const COMPARE_HINT_STRING: u32
+embed (not core): pub const CX_REALM: usize
+embed (not core): pub const IC_HANDLER_GLOBAL: i32
+embed (not core): pub const PROFILE_WINDOW_FLOOR: i64
+embed (not core): pub const REALM_GLOBAL_LEXICAL: u32
+embed (not core): pub const REPS_HEAP: u32
+embed (not core): pub const REPS_INT32: u32
+embed (not core): pub const REPS_NUMBER: u32
+embed (not core): pub const RT_ACCESS_PUSH: usize
+embed (not core): pub const RT_CONSTRUCT_FRAME: usize
+embed (not core): #[derive(Clone, Copy, Debug)] pub struct LazyEvalHooks { one line per pub field }
+embed (not core): #[derive(Clone, Debug, PartialEq, Eq)] pub struct LazyUnit { one line per pub field }
+embed (not core): LazyEvalHooks field 00: pub compile_eval: fn(source: &str, ctx: &EvalContext) -> LazyCompileResult
+embed (not core): LazyEvalHooks field 01: pub compile_function: Option<fn(kind: FunctionCtorKind, params: &str, body: &str) -> LazyCompileResult>
+embed (not core): LazyEvalHooks field 02: pub compile_one: Option<fn(request: &FunctionRequest<'_>) -> Option<FragmentUnit>>
+embed (not core): LazyEvalHooks field 03: pub release: Option<fn()>
+embed (not core): LazyEvalHooks field 04: pub thread_stack: Option<fn(low: usize)>
+embed (not core): LazyUnit field 00: pub unit: VerifiedUnit
+embed (not core): LazyUnit field 01: pub lazy: bool
+embed (not core): impl Isolate :: pub fn set_lazy_eval_hooks(&mut self, Option<&'static LazyEvalHooks>)
+embed (not core): pub type LazyCompileResult = Result<LazyUnit, CompileFailure>
+path: ep9_vm::LazyCompileResult = compiler::LazyCompileResult
+path: ep9_vm::LazyEvalHooks = compiler::LazyEvalHooks
+path: ep9_vm::LazyUnit = compiler::LazyUnit
+embed (not core): pub fn named_step_counts() -> [[u64; 14]; 3]
+embed (not core): pub const GC_STATE_BYTE: u32
+embed (not core): pub const KIND_STRING_LAST: u8
+embed (not core): pub const SMI_FIELD_HEAP_IN_OBJECT: i32
+embed (not core): pub const SMI_FIELD_INT32_IN_OBJECT: i32
+embed (not core): pub const SMI_FIELD_NUMBER_IN_OBJECT: i32
+embed (not core): pub const SMI_STRING_LENGTH: i32
+embed (not core): pub const STRING_CELL_LENGTH: u32
+abi: impl<'s> Cx<'s> :: pub fn promise_then_element(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, i32, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn promise_then_steps(&mut self, Local<'s, JsObject>, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<Local<'s>>
+embed (not core): RuntimeTableTail field 09: pub call_frame: RtFn1
+embed (not core): RuntimeTableTail field 10: pub access_push: RtFn1
+embed (not core): RuntimeTableTail field 11: pub construct_frame: RtFn1
+embed (not core): pub const CALL_FRAME_ARGC: u32
+embed (not core): pub const CALL_FRAME_CALLEE: u32
+embed (not core): pub const CALL_FRAME_RECEIVER: u32
+embed (not core): pub const CALL_FRAME_RECEIVER_BIAS: i16
+embed (not core): pub const CALL_FRAME_REGISTERS: u32
+embed (not core): pub const CALL_FRAME_T0: u64
+embed (not core): pub const RT_CALL_FRAME: usize
+embed (not core): pub const STUB_CONSTRUCT_RETURN: u8
+embed (not core): pub const STUB_ENTER_NATIVE: u8
+embed (not core): pub const STUB_ENTRIES_LOG2: u32
+embed (not core): pub const STUB_ENTRY_LOG2: u32
+embed (not core): pub const STUB_OP_DEFINE: u32
+embed (not core): pub const STUB_OP_LOAD: u32
+embed (not core): pub const STUB_OP_NAME_LOAD: u32
+embed (not core): pub const STUB_OP_STORE: u32
+embed (not core): pub const STUB_OP_SYMBOL_DEFINE: u32
+embed (not core): pub const STUB_OP_SYMBOL_LOAD: u32
+embed (not core): pub const STUB_OP_SYMBOL_STORE: u32
+embed (not core): pub const STUB_RESUME_NATIVE: u8
+embed (not core): pub const STUB_VICTIM_LOADS: usize
+embed (not core): pub const STUB_VICTIM_LOG2: u32
+embed (not core): pub const STUB_VICTIM_STORES: usize
+embed (not core): pub fn call_frame_counts() -> [u64; 9]
+embed (not core): pub fn construct_frame_counts() -> [u64; 4]
+embed (not core): pub const FI_SLOT_FORM: usize
+embed (not core): pub const KIND_OBJECT_LAST: u8
+embed (not core): pub const KIND_POLY_IC: u8
+embed (not core): pub const SLOT_FORM_THREADED: u8
+embed (not core): impl<'t> FunctionRef<'t> :: pub fn constants(self) -> &'t [ep9_bytecode::Constant]
+embed (not core): pub const GEN_STATE: u32
+embed (not core): pub const GEN_STATE_EXECUTING: i32
+embed (not core): pub const KIND_GENERATOR: u8
+embed (not core): pub const COMPARE_HINT_BOOLEAN: u32
+embed (not core): pub const COMPARE_HINT_OTHER: u32
+embed (not core): pub const COMPARE_HINT_SYMBOL: u32
+embed (not core): pub const KIND_BIGINT: u8
+embed (not core): pub const KIND_BOUND_FUNCTION: u8
+embed (not core): pub const KIND_FUNCTION: u8
+embed (not core): pub const KIND_MODULE: u8
+embed (not core): pub const KIND_PROXY_CALLABLE: u8
+embed (not core): pub const KIND_SYMBOL: u8
+embed (not core): pub const MODULE_ENVIRONMENT: u32
+embed (not core): pub const MODULE_ENV_CELLS: u32
+abi: #[derive(Clone, Copy, Debug)] pub struct RegExpFast { .. }
+abi: #[derive(Clone, Copy, Debug)] pub struct RegExpIds { pub exec: BuiltinId, pub flags: [BuiltinId; 9], pub species: BuiltinId, pub match_: BuiltinId, pub match_all: BuiltinId, pub replace: BuiltinId, pub search: BuiltinId, pub split: BuiltinId }
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum BatchEnd { Done, More(usize) }
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum RegExpUse { Exec, Test, Match, MatchAll, Replace, Search, Split }
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct LastMatch { pub start: u32, pub end: u32, pub groups: u32, pub named: bool }
+abi: #[derive(Clone, Debug, Default)] pub struct MatchBatch { .. }
+abi: impl MatchBatch :: pub const fn new() -> MatchBatch
+abi: impl MatchBatch :: pub fn get(&self, usize, usize) -> Option<(usize, usize)>
+abi: impl MatchBatch :: pub fn group_count(&self) -> usize
+abi: impl MatchBatch :: pub fn is_empty(&self) -> bool
+abi: impl MatchBatch :: pub fn len(&self) -> usize
+abi: impl MatchBatch :: pub fn named(&self) -> bool
+abi: impl MatchBatch :: pub fn whole(&self, usize) -> (usize, usize)
+abi: impl RegExpFast :: pub fn flags(self) -> u8
+abi: impl RegExpFast :: pub fn last_index(self) -> usize
+abi: impl<'s> Cx<'s> :: pub fn regexp_exec_batch(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsString>>, usize, &mut MatchBatch) -> JsResult<BatchEnd>
+abi: impl<'s> Cx<'s> :: pub fn regexp_exec_last(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsString>>, usize) -> JsResult<Option<LastMatch>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_fast(&mut self, impl Into<Local<'s>>, &RegExpIds, RegExpUse) -> Option<RegExpFast>
+abi: impl<'s> Cx<'s> :: pub fn regexp_last_array(&mut self, impl Into<Local<'s, JsString>>) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_last_span(&self, usize) -> Option<(usize, usize)>
+abi: impl<'s> Cx<'s> :: pub fn regexp_exec_direct(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, &'static RegExpIds, RegExpUse) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_replace_direct(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, impl Into<Local<'s>>, &'static RegExpIds) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_test_direct(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, &'static RegExpIds) -> Option<bool>
+path: ep9_vm::BatchEnd = abi::BatchEnd
+path: ep9_vm::LastMatch = abi::LastMatch
+path: ep9_vm::MatchBatch = abi::MatchBatch
+path: ep9_vm::RegExpFast = abi::RegExpFast
+path: ep9_vm::RegExpIds = abi::RegExpIds
+path: ep9_vm::RegExpUse = abi::RegExpUse
+path: ep9_vm::abi::BatchEnd
+path: ep9_vm::abi::LastMatch
+path: ep9_vm::abi::MatchBatch
+path: ep9_vm::abi::RegExpFast
+path: ep9_vm::abi::RegExpIds
+path: ep9_vm::abi::RegExpUse
+abi: impl<'s> Cx<'s> :: pub fn array_length(&self, impl Into<Local<'s>>) -> Option<u64>
+abi: impl<'s> Cx<'s> :: pub fn array_length_is(&self, impl Into<Local<'s>>, u64) -> bool
+abi: impl<'s> Cx<'s> :: pub fn array_species_is_intrinsic(&self, impl Into<Local<'s>>, BuiltinId) -> bool
+abi: impl<'s> Cx<'s> :: pub fn dense_copy(&mut self, impl Into<Local<'s, JsObject>>, u64, impl Into<Local<'s, JsObject>>, u64, u64, u64) -> JsResult<u64>
+abi: impl<'s> Cx<'s> :: pub fn dense_count(&self, impl Into<Local<'s>>) -> u64
+abi: impl<'s> Cx<'s> :: pub fn dense_reverse(&mut self, impl Into<Local<'s, JsObject>>, u64) -> JsResult<u64>
+abi: impl<'s> Cx<'s> :: pub fn new_array_of_length(&mut self, u32) -> Local<'s, JsArray>
+abi: impl<'s> Cx<'s> :: pub fn push_substrings(&mut self, Local<'s, JsArray>, impl Into<Local<'s, JsString>>, &[(u32, u32)]) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn string_concat(&mut self, impl Into<Local<'s, JsString>>, impl Into<Local<'s, JsString>>) -> JsResult<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn string_splice(&mut self, impl Into<Local<'s, JsString>>, &[(u32, u32)], &[Local<'s, JsString>]) -> JsResult<Local<'s, JsString>>
+abi: pub const NO_SPAN: u32 = u32::MAX
+embed (not core): pub fn count_regexp_hit(bool)
+path: ep9_vm::NO_SPAN = abi::NO_SPAN
+path: ep9_vm::abi::NO_SPAN
+embed (not core): pub fn prepare_process()
+path: ep9_vm::prepare_process = set_arm_init::prepare_process
+abi: impl<'s> Cx<'s> :: pub fn dense_items(&self, impl Into<Local<'s>>, u64, &mut [Local<'s>]) -> usize
+abi: impl<'s> Cx<'s> :: pub fn own_data_fields(&self, impl Into<Local<'s, JsObject>>, &mut [(Local<'s, JsKey>, Local<'s>)]) -> Option<usize>
+abi: impl<'s> Cx<'s> :: pub fn read_buffer_bytes(&mut self, impl Into<Local<'s>>, u64, u64, &mut Vec<u8>) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn write_buffer_bytes(&mut self, impl Into<Local<'s>>, u64, &[u8]) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn string_ascii_case(&mut self, impl Into<Local<'s, JsString>>, bool) -> Option<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn string_of_unit(&mut self, u16) -> Local<'s, JsString>
+abi: impl<'s> Cx<'s> :: pub fn new_promise_list(&mut self, &IteratorRecord<'s>, impl Into<Local<'s>>) -> (Local<'s, JsObject>, u32, Local<'s, JsObject>)
+abi: impl<'s> Cx<'s> :: pub fn new_promise_record<const N: usize>(&mut self, [Local<'s>; N]) -> Local<'s, JsObject>
+abi: #[derive(Clone, Copy, Debug)] pub struct WalkIds { pub set_values: BuiltinId, pub set_next: BuiltinId, pub map_entries: BuiltinId, pub map_next: BuiltinId }
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum OwnKind { Keys, Values, Entries }
+abi: #[derive(Debug)] pub struct Callback<'s> { .. }
+abi: #[derive(Debug)] pub struct Walk<'s>(_)
+abi: impl<'s> Cx<'s> :: pub fn assign_own(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s, JsObject>>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn bind_plain(&mut self, impl Into<Local<'s, JsFunction>>, impl Into<Local<'s>>, Rest<'s>) -> Option<Local<'s, JsFunction>>
+abi: impl<'s> Cx<'s> :: pub fn call_back<const N: usize>(&mut self, &Callback<'s>, [Local<'s>; N]) -> JsResult<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn callback(&self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Callback<'s>
+abi: impl<'s> Cx<'s> :: pub fn dense_element(&self, impl Into<Local<'s, JsObject>>, u64) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn dense_pop(&mut self, impl Into<Local<'s, JsObject>>) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn dense_replace(&mut self, impl Into<Local<'s, JsObject>>, u64, u64, Rest<'s>) -> JsResult<Option<u64>>
+abi: impl<'s> Cx<'s> :: pub fn has_builtin_adder(&mut self, impl Into<Local<'s, JsObject>>, ObjectClass, BuiltinId) -> bool
+abi: impl<'s> Cx<'s> :: pub fn is_intrinsic(&self, impl Into<Local<'s>>, IntrinsicId) -> bool
+abi: impl<'s> Cx<'s> :: pub fn is_plain_spreadable(&self, impl Into<Local<'s, JsObject>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn own_enumerable(&mut self, impl Into<Local<'s, JsObject>>, OwnKind) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn prototype_of_new(&mut self, Local<'s, JsObject>, IntrinsicId, IntrinsicId) -> JsResult<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn put_element(&mut self, impl Into<Local<'s, JsArray>>, u64, Local<'s>, u64) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn walk(&self, impl Into<Local<'s>>, &WalkIds) -> Option<Walk<'s>>
+abi: impl<'s> Cx<'s> :: pub fn walk_close<T>(&mut self, Walk<'s>, Throw) -> JsResult<T>
+abi: impl<'s> Cx<'s> :: pub fn walk_guess(&self, &Walk<'s>) -> u64
+abi: impl<'s> Cx<'s> :: pub fn walk_is_map(&self, &Walk<'s>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn walk_next(&mut self, &mut Walk<'s>) -> JsResult<Option<Local<'s>>>
+abi: impl<'s> Cx<'s> :: pub fn walk_next_entry(&mut self, &mut Walk<'s>) -> JsResult<Option<(Local<'s>, Local<'s>)>>
+abi: impl<'s> Cx<'s> :: pub fn walk_reserve(&mut self, impl Into<Local<'s, JsObject>>, &Walk<'s>)
+abi: impl<'s> Cx<'s> :: pub fn walk_to_array(&mut self, Walk<'s>) -> JsResult<Local<'s, JsArray>>
+path: ep9_vm::Callback = abi::Callback
+path: ep9_vm::OwnKind = abi::OwnKind
+path: ep9_vm::Walk = abi::Walk
+path: ep9_vm::WalkIds = abi::WalkIds
+path: ep9_vm::abi::Callback
+path: ep9_vm::abi::OwnKind
+path: ep9_vm::abi::Walk
+path: ep9_vm::abi::WalkIds
+abi: impl<'s> Cx<'s> :: pub fn set_result_length(&mut self, impl Into<Local<'s, JsArray>>, u64)
+abi: impl<'s> Cx<'s> :: pub fn walk_fit(&mut self, impl Into<Local<'s, JsObject>>)
+abi: impl MatchBatch :: pub fn append(&mut self, &MatchBatch)
+abi: impl MatchBatch :: pub fn bytes(&self) -> usize
+abi: impl<'s> Cx<'s> :: pub fn new_substrings(&mut self, impl Into<Local<'s, JsString>>, &[(u32, u32)]) -> JsResult<Local<'s, JsArray>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_keep_matches(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsString>>, &MatchBatch) -> Option<Local<'s, JsArray>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_kept_matches(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsString>>, &mut MatchBatch) -> Option<Local<'s, JsArray>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_kept_text(&self, Local<'s, JsArray>, usize, usize, usize) -> Local<'s>
+abi: impl<'s> Cx<'s> :: pub fn regexp_made_before(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Option<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn regexp_note_made(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, Local<'s, JsObject>)
+abi: impl<'s> Cx<'s> :: pub fn regexp_push_spliced(&mut self, &mut JsonText, impl Into<Local<'s, JsString>>, usize, &[(u32, u32)], &[Local<'s, JsString>]) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn regexp_split_keep(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsString>>, impl Into<Local<'s>>, bool)
+abi: impl<'s> Cx<'s> :: pub fn regexp_split_kept(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsString>>) -> Option<Local<'s, JsArray>>
+abi: impl<'s> Cx<'s> :: pub fn single_units(&mut self, impl Into<Local<'s, JsString>>, usize) -> Option<Local<'s, JsArray>>
+abi: impl<'s> Cx<'s> :: pub fn split_keep(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, impl Into<Local<'s>>)
+abi: impl<'s> Cx<'s> :: pub fn split_kept(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Option<Local<'s, JsArray>>
+embed (not core): #[doc(hidden)] #[cfg(feature = "fastdiff-hits")] pub fn regexp_code_made(&Isolate) -> Option<u32>
+embed (not core): #[derive(Clone, Copy)] pub struct Leaf { .. }
+embed (not core): forms: no item in the source text (a macro makes it: M3-P3-H20-GOLDEN-LIMIT)
+path: ep9_vm::internals::Leaf = leaf::Leaf
+path: ep9_vm::internals::leaf = leaf::forms as leaf
+tables: impl BuiltinTable :: #[doc(hidden)] pub const fn with_leaves(mut self, &'static [(BuiltinId, leaf::Leaf)]) -> BuiltinTable
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct JsonNode(_)
+abi: impl Default for JsonValues<'_>
+abi: impl JsonNode :: pub const ROOT: JsonNode = JsonNode(0)
+abi: impl JsonObjects<'_> :: pub fn find_key(&mut self, JsonNode, JsonNode, JsStr<'_>) -> Option<JsonNode>
+abi: impl JsonObjects<'_> :: pub fn first_key(&self, JsonNode, JsStr<'_>, usize) -> Option<(JsonNode, usize)>
+abi: impl JsonObjects<'_> :: pub fn key_count(&self, JsonNode) -> usize
+abi: impl JsonObjects<'_> :: pub fn next_key(&self, JsonNode, JsStr<'_>, usize) -> Option<(JsonNode, usize)>
+abi: impl<'s> Cx<'s> :: pub fn json_add_key(&mut self, &mut JsonObjects<'s>, JsonNode, JsonNode, Local<'s, JsKey>) -> Option<JsonNode>
+abi: impl<'s> Cx<'s> :: pub fn json_array(&mut self, &mut JsonObjects<'s>, &mut JsonValues<'s>, usize) -> JsResult<Local<'s, JsArray>>
+abi: impl<'s> Cx<'s> :: pub fn json_known_string(&self, JsStr<'_>) -> Option<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn json_object(&mut self, &mut JsonObjects<'s>, JsonNode, &mut JsonValues<'s>) -> JsResult<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn json_objects(&mut self) -> JsonObjects<'s>
+abi: impl<'s> Cx<'s> :: pub fn json_objects_keep(&mut self, JsonObjects<'s>)
+abi: impl<'s> Cx<'s> :: pub fn json_spill(&mut self, &mut JsonValues<'s>)
+abi: impl<'s> Cx<'s> :: pub fn json_text_begin(&self) -> JsonText
+abi: impl<'s> Cx<'s> :: pub fn json_text_end(&mut self, JsonText) -> JsResult<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn json_write_elements<T>(&mut self, Local<'s, JsObject>, u64, usize, &mut T, impl Fn(&mut T) -> &mut JsonText, impl FnMut(&mut Self, &mut T, u64, Local<'s>) -> JsResult<()>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn json_write_members<T>(&mut self, Local<'s, JsObject>, usize, &mut T, impl Fn(&mut T) -> &mut JsonText, impl FnMut(&mut Self, &mut T, Local<'s, JsKey>, Option<&[u8]>, Local<'s>, bool) -> JsResult<bool>) -> JsResult<Option<bool>>
+abi: impl<'s> Cx<'s> :: pub fn poll_interrupts(&mut self, u32) -> JsResult<()>
+abi: impl<'s> JsonValues<'s> :: pub fn has_room(&self, usize) -> bool
+abi: impl<'s> JsonValues<'s> :: pub fn is_empty(&self) -> bool
+abi: impl<'s> JsonValues<'s> :: pub fn last(&mut self, usize) -> Local<'s>
+abi: impl<'s> JsonValues<'s> :: pub fn len(&self) -> usize
+abi: impl<'s> JsonValues<'s> :: pub fn pop(&mut self) -> Local<'s>
+abi: impl<'s> JsonValues<'s> :: pub fn push(&mut self, impl Into<Local<'s>>)
+abi: impl<'s> JsonValues<'s> :: pub fn set_last(&mut self, impl Into<Local<'s>>)
+abi: pub struct JsonObjects<'s> { .. }
+abi: pub struct JsonValues<'s> { .. }
+path: ep9_vm::JsonNode = abi::JsonNode
+path: ep9_vm::JsonObjects = abi::JsonObjects
+path: ep9_vm::JsonValues = abi::JsonValues
+path: ep9_vm::abi::JsonNode
+path: ep9_vm::abi::JsonObjects
+path: ep9_vm::abi::JsonValues
+abi: #[derive(Debug)] pub struct LateArray<'s> { .. }
+abi: #[derive(Debug)] pub struct PromiseListState<'s> { pub iterator: IteratorRecord<'s>, pub capability: PromiseCapability<'s>, pub promise_resolve: Local<'s>, pub next_promise: Local<'s>, pub index: u32, pub list: Option<(Local<'s, JsObject>, u32, Local<'s, JsObject>)> }
+abi: impl<'s> Cx<'s> :: pub fn close_join(&mut self)
+abi: impl<'s> Cx<'s> :: pub fn dense_concat(&mut self, impl Into<Local<'s, JsObject>>, Args<'s>, BuiltinId) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn dense_put_all(&mut self, impl Into<Local<'s, JsObject>>, usize, impl Fn(usize) -> Local<'s>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn dense_slice(&mut self, impl Into<Local<'s, JsObject>>, u64, u64, BuiltinId) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn end_late_array(&mut self, LateArray<'s>, u64) -> Local<'s, JsArray>
+abi: impl<'s> Cx<'s> :: pub fn late_array(&self, u64) -> LateArray<'s>
+abi: impl<'s> Cx<'s> :: pub fn open_join(&mut self, impl Into<Local<'s, JsObject>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn put_late(&mut self, &mut LateArray<'s>, u64, Local<'s>) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn string_order(&self, impl Into<Local<'s, JsString>>, impl Into<Local<'s, JsString>>) -> core::cmp::Ordering
+abi: pub const COLLECTION_IDS: WalkIds = { const BLOCK: u8 = 13; WalkIds { set_values: BuiltinId::new(BLOCK, 30), set_next: BuiltinId::new(BLOCK, 31), map_entries: BuiltinId::new(BLOCK, 8), map_next: BuiltinId::new(BLOCK, 13) } }
+path: ep9_vm::COLLECTION_IDS = abi::COLLECTION_IDS
+path: ep9_vm::LateArray = abi::LateArray
+path: ep9_vm::abi::COLLECTION_IDS
+path: ep9_vm::abi::LateArray
+abi: impl<'s> Cx<'s> :: pub fn as_key(&self, Local<'s>) -> Option<Local<'s, JsKey>>
+abi: impl<'s> Cx<'s> :: pub fn clear_dead_stack(&self)
+abi: impl<'s> Cx<'s> :: pub fn find_key(&self, impl Into<Local<'s>>, u64, Local<'s, JsKey>) -> Option<Option<u64>>
+abi: impl<'s> Cx<'s> :: pub fn memo_get(&self, Local<'s, JsArray>, Local<'s, JsKey>) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn memo_put(&mut self, Local<'s, JsArray>, Local<'s, JsKey>, impl Into<Local<'s>>)
+abi: impl<'s> Cx<'s> :: pub fn new_aggregate_error(&mut self, impl Into<Local<'s, JsObject>>) -> JsResult<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn new_builtin_constructor(&mut self, HostFn, &str, u32, impl Into<Local<'s>>, impl Into<Local<'s, JsObject>>) -> Local<'s, JsFunction>
+abi: impl<'s> Cx<'s> :: pub fn new_object_like(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> Option<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn new_private_name(&mut self, &str) -> Local<'s, JsKey>
+abi: impl<'s> Cx<'s> :: pub fn new_private_object(&mut self, impl Into<Local<'s, JsObject>>, Local<'s, JsKey>, impl Into<Local<'s>>) -> Local<'s, JsObject>
+abi: impl<'s> Cx<'s> :: pub fn new_record(&mut self, &[Local<'s>]) -> Local<'s, JsArray>
+abi: impl<'s> Cx<'s> :: pub fn new_string_latin1(&mut self, &[u8]) -> JsResult<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn own_is(&self, impl Into<Local<'s, JsObject>>, Local<'s, JsKey>, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn private_get(&self, impl Into<Local<'s>>, Local<'s, JsKey>) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn private_name(&self, impl Into<Local<'s, JsObject>>) -> Option<Local<'s, JsKey>>
+abi: impl<'s> Cx<'s> :: pub fn promise_combinator(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, PromiseCombinator) -> JsResult<PromiseCombination<'s>>
+abi: impl<'s> Cx<'s> :: pub fn reads_undefined(&self, impl Into<Local<'s, JsObject>>, Local<'s, JsKey>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn set_dense_item(&mut self, impl Into<Local<'s>>, u64, impl Into<Local<'s>>) -> bool
+abi: impl JsonObjects<'_> :: pub fn buffers(&mut self) -> (&mut Vec<u8>, &mut Vec<u16>)
+abi: impl<'s> Cx<'s> :: pub fn json_string_of(&mut self, JsStr<'_>) -> Local<'s, JsString>
+embed (not core): #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"), all(target_arch = "wasm32", target_feature = "simd128")))] #[derive(Clone, Copy, Debug)] pub struct JsonVector
+embed (not core): #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", target_feature = "neon", target_endian = "little"), all(target_arch = "wasm32", target_feature = "simd128")))] impl JsonScan for JsonVector { fn plain_end<U: JsonUnit>(&[U], usize) -> usize; fn word8<U: JsonUnit>(&[U; 8]) -> u64; fn stop16<U: JsonUnit>(&[U; 16]) -> Option<usize>; fn copy16<U: JsonUnit>(&[U; 16], &mut [u8; 16]) -> Option<usize> }
+embed (not core): #[derive(Clone, Copy, Debug)] pub struct JsonScalar
+embed (not core): impl JsonScan for JsonScalar { fn plain_end<U: JsonUnit>(&[U], usize) -> usize; fn word8<U: JsonUnit>(&[U; 8]) -> u64; fn stop16<U: JsonUnit>(&[U; 16]) -> Option<usize>; fn copy16<U: JsonUnit>(&[U; 16], &mut [u8; 16]) -> Option<usize> }
+embed (not core): pub fn json_vector() -> bool
+embed (not core): pub trait JsonScan: Copy + 'static { fn plain_end<U: JsonUnit>(&[U], usize) -> usize; fn word8<U: JsonUnit>(&[U; 8]) -> u64; fn stop16<U: JsonUnit>(&[U; 16]) -> Option<usize>; fn copy8<U: JsonUnit>(&[U; 8], &mut [u8; 8]) -> Option<usize>; fn copy16<U: JsonUnit>(&[U; 16], &mut [u8; 16]) -> Option<usize> }
+embed (not core): pub trait JsonUnit: Copy + Eq + Into<u16> + 'static { const WIDE: bool; fn low(self) -> u8 }
+path: ep9_vm::JsonScalar = string::json_scan::JsonScalar
+path: ep9_vm::JsonScan = string::json_scan::JsonScan
+path: ep9_vm::JsonUnit = string::json_scan::JsonUnit
+path: ep9_vm::JsonVector = string::json_scan::JsonVector
+path: ep9_vm::json_vector = string::json_scan::json_vector
+abi: impl<'s> Cx<'s> :: pub fn local_tz_epoch(&mut self) -> u64
+embed (not core): impl Isolate :: pub fn set_site_text_hook(&mut self, Option<ep9_bytecode::SiteTextHook>)
+abi: impl<'s> Cx<'s> :: pub fn take_rejected_promises(&mut self) -> JsResult<Local<'s, JsArray>>
+embed (not core): impl Isolate :: pub fn has_unhandled_rejections(&self) -> bool
+abi: impl<'s> Cx<'s> :: pub fn proxy_parts(&self, impl Into<Local<'s>>) -> Option<(Local<'s>, Local<'s>)>

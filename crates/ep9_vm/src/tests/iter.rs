@@ -9,10 +9,11 @@ use ep9_bytecode::{FeedbackSlotKind, Register, RuntimeId, VerifiedUnit};
 
 use super::{Asm, config, isolate, on_big_stack, take_output, unit};
 use crate::builtins::IntrinsicId;
-use crate::frame::UNDEFINED;
+use crate::frame::{FALSE, TRUE, UNDEFINED, int32_bits};
 use crate::interp::slow;
 use crate::object;
-use crate::runtime::Runtime;
+use crate::runtime::{Atom, Root, Runtime};
+use crate::shape;
 use crate::string;
 use crate::symbol::{self, WellKnownSymbol};
 use crate::{
@@ -393,15 +394,17 @@ fn get_iterator_calls_at_iterator_and_checks_the_result() {
             cx.set(bad, iter, Local::int32(1), true)?;
             for (v, text) in [
                 (Local::undefined(), "undefined"),
-                (Local::null(), "null"),
-                (Local::int32(5), "5"),
+                (Local::null(), "object null"),
+                (Local::int32(5), "number 5"),
                 (plain.value(), "object"),
                 (bad.value(), "object"),
             ] {
+                // (no front end is linked here, so the messages show the value)
+                let end = "is not iterable (cannot read property Symbol(Symbol.iterator))";
                 let e = get_iterator(cx, v).unwrap_err();
-                assert_eq!(e, format!("TypeError: {text} is not iterable"));
+                assert_eq!(e, format!("TypeError: {text} {end}"));
                 let e = array_from_iterable(cx, v).unwrap_err();
-                assert_eq!(e, format!("TypeError: {text} is not iterable"));
+                assert_eq!(e, format!("TypeError: {text} {end}"));
             }
             // A method whose result is not an object.
             let prim = cx.new_object();
@@ -869,6 +872,219 @@ fn object_to_string_reads_to_string_tag() {
             assert_eq!(text(cx, it), "[object String Iterator]");
             let plain = cx.new_object();
             assert_eq!(text(cx, plain.value()), "[object Object]");
+            Ok(())
+        })
+        .unwrap();
+    });
+}
+
+// ---- the kept shape of the iterator results (ITER-RESULT-SHAPE) ----------------------------------
+
+/// Checks that `o` is what CreateIteratorResultObject (§7.4.14) gives in the realm whose
+/// %Object.prototype% is `proto`: `value`, then `done`, with the default attributes, and no more.
+#[track_caller]
+fn assert_result(rt: &Runtime, o: u64, proto: u64, value: u64, done: u64) {
+    let d = object::attr::DEFAULT;
+    assert_eq!(shape::proto(shape::shape_of(o)), proto, "the prototype");
+    assert_eq!(object::own_count(o), 2);
+    assert_eq!(
+        crate::props::own_entry(o, 0),
+        (rt.atom(Atom::ValueKey), value, d)
+    );
+    assert_eq!(
+        crate::props::own_entry(o, 1),
+        (rt.atom(Atom::Done), done, d)
+    );
+}
+
+/// `%ArrayIteratorPrototype%.next`, the string one and `Cx::create_iterator_result` (the builtin
+/// crates) take the kept shape: 2 in-object slots, the shape that an object of 2 slots with the
+/// same 2 defines gets (an object literal `{ value, done }`). With the human fast paths off a
+/// result is the same for JS, in the 4 slots of `{}`.
+#[test]
+fn the_results_of_every_maker_have_one_shape() {
+    each_isolate(|iso| {
+        iso.with_cx(|cx| {
+            let a = cx.new_array();
+            cx.create_data_property_index_or_throw(a, 0, Local::int32(7))?;
+            let s = cx.new_string("s")?;
+            let iter = well_known(cx, WellKnownSymbol::Iterator);
+            let mut results = Vec::new();
+            for (proto, this) in [
+                (IntrinsicId::ArrayPrototype, a.value()),
+                (IntrinsicId::StringPrototype, s.value()),
+            ] {
+                let proto = cx.intrinsic(proto);
+                let make = cx.get(proto, iter)?;
+                let it = cx.call(make, this, &[])?.as_object().expect("an iterator");
+                let next = cx.get(it, "next")?;
+                results.push((cx.call(next, it, &[])?, cx.call(next, it, &[])?));
+            }
+            results.push((
+                cx.create_iterator_result(s, false).value(),
+                cx.create_iterator_result(Local::undefined(), true).value(),
+            ));
+            let rt: &Runtime = cx.inner().rt();
+            let proto = rt.root(Root::ObjectPrototype);
+            let kept = shape::kept_iter_result_shape(rt);
+            assert_eq!(shape::iter_result_shape(rt), Some(kept));
+            assert_eq!(shape::field_layout(kept).0, 2, "2 in-object slots");
+            // The string iterator gives the single-character atom.
+            let first = [int32_bits(7), rt.single_char(b's'), s.value().bits()];
+            for (i, &(one, end)) in results.iter().enumerate() {
+                assert_ne!(one.bits(), end.bits());
+                assert_result(rt, one.bits(), proto, first[i], FALSE);
+                assert_result(rt, end.bits(), proto, UNDEFINED, TRUE);
+                for r in [one, end] {
+                    assert_eq!(shape::shape_of(r.bits()), kept);
+                }
+            }
+            let o = object::new_object_with_capacity(rt, proto, 2);
+            let d = object::attr::DEFAULT;
+            object::own_define(rt, o, rt.atom(Atom::ValueKey), int32_bits(1), d);
+            object::own_define(rt, o, rt.atom(Atom::Done), int32_bits(2), d);
+            assert_eq!(shape::shape_of(o), kept, "a literal of 2 keys");
+            cx.set_human_fast_paths(false);
+            let rt: &Runtime = cx.inner().rt();
+            let o = object::new_iter_result(rt, int32_bits(3), false);
+            assert_result(rt, o, proto, int32_bits(3), FALSE);
+            assert_eq!(shape::field_layout(shape::shape_of(o)).0, 4);
+            cx.set_human_fast_paths(true);
+            Ok(())
+        })
+        .unwrap();
+    });
+}
+
+/// 2 realms: a switch empties the slot, so a result has the prototype of the current realm. The
+/// new roots of `realm::create` come before its first switch, so there the slot can hold the
+/// shape of the old realm: the prototype test of the hit refuses it.
+#[test]
+fn a_result_has_the_prototype_of_the_current_realm() {
+    each_isolate(|iso| {
+        iso.with_cx(|cx| {
+            let g = cx.create_realm()?;
+            let rt: &Runtime = cx.inner().rt();
+            let first = rt.root(Root::ObjectPrototype);
+            let mut second = UNDEFINED;
+            for _ in 0..3 {
+                let rt: &Runtime = cx.inner().rt();
+                let o = object::new_iter_result(rt, int32_bits(1), false);
+                assert_result(rt, o, first, int32_bits(1), FALSE);
+                assert_ne!(shape::kept_iter_result_shape(rt), UNDEFINED);
+                cx.with_realm(g, |cx| {
+                    let rt: &Runtime = cx.inner().rt();
+                    assert_eq!(shape::kept_iter_result_shape(rt), UNDEFINED, "a switch");
+                    second = rt.root(Root::ObjectPrototype);
+                    let o = object::new_iter_result(rt, int32_bits(2), true);
+                    assert_result(rt, o, second, int32_bits(2), TRUE);
+                    Ok(())
+                })?;
+                assert_ne!(second, first);
+                let rt: &Runtime = cx.inner().rt();
+                assert_eq!(shape::kept_iter_result_shape(rt), UNDEFINED, "a switch");
+            }
+            // As in `realm::create`: other roots, and no switch.
+            let rt: &Runtime = cx.inner().rt();
+            object::new_iter_result(rt, UNDEFINED, true);
+            assert_ne!(shape::kept_iter_result_shape(rt), UNDEFINED);
+            rt.set_root(Root::ObjectPrototype, second);
+            let o = object::new_iter_result(rt, int32_bits(3), false);
+            rt.set_root(Root::ObjectPrototype, first);
+            assert_result(rt, o, second, int32_bits(3), FALSE);
+            let o = object::new_iter_result(rt, int32_bits(4), false);
+            assert_result(rt, o, first, int32_bits(4), FALSE);
+            Ok(())
+        })
+        .unwrap();
+    });
+}
+
+/// A step of the fill has no free place: the root of the 2-slot objects of %Object.prototype% has
+/// [`shape::MAX_TRANSITIONS`] live children (no place for `value`), or the shape `{ value }` has
+/// them (no place for `done`). So there is no kept shape, and the spec steps make the object.
+/// The slot counts the results to the next try; a try after a GC that freed a place keeps the
+/// shape.
+#[test]
+fn a_full_shape_root_gives_no_kept_shape() {
+    fn check(iso: &mut Isolate, value_first: bool) {
+        iso.with_cx(|cx| {
+            let rt: &Runtime = cx.inner().rt();
+            let proto = rt.root(Root::ObjectPrototype);
+            let d = object::attr::DEFAULT;
+            let n = shape::MAX_TRANSITIONS + 6;
+            let live = object::new_list(rt, n, UNDEFINED);
+            for i in 0..n {
+                let o = object::new_object_with_capacity(rt, proto, 2);
+                object::list_set(rt, live, i, o);
+                if value_first {
+                    object::own_define(rt, o, rt.atom(Atom::ValueKey), int32_bits(0), d);
+                    assert!(!shape::is_dictionary(shape::shape_of(o)), "{{ value }}");
+                }
+                let key = crate::atoms::intern_str(rt, &format!("key{i}"));
+                object::own_define(rt, o, key, int32_bits(1), d);
+            }
+            let last = shape::shape_of(object::list_get(live, n - 1));
+            assert!(shape::is_dictionary(last), "no free place for the last key");
+            let retry = shape::ITER_RESULT_RETRY;
+            let left = || shape::kept_iter_result_shape(rt);
+            assert_eq!(shape::iter_result_shape(rt), None);
+            assert_eq!(left(), int32_bits(retry), "a failed try");
+            for (v, done) in [(int32_bits(5), false), (UNDEFINED, true)] {
+                let o = object::new_iter_result(rt, v, done);
+                assert_result(rt, o, proto, v, crate::conv::boolean(done));
+            }
+            assert_eq!(left(), int32_bits(retry - 2), "2 results");
+            for _ in 0..retry - 2 {
+                assert_eq!(shape::iter_result_shape(rt), None);
+            }
+            assert_eq!(left(), int32_bits(0));
+            assert_eq!(shape::iter_result_shape(rt), None);
+            assert_eq!(left(), int32_bits(retry), "there is still no free place");
+            assert_eq!(object::list_len(live), n);
+            for i in 0..n {
+                object::list_set(rt, live, i, UNDEFINED);
+            }
+            rt.heap.collect();
+            for _ in 0..retry {
+                assert_eq!(shape::iter_result_shape(rt), None);
+            }
+            let s = shape::iter_result_shape(rt);
+            assert_eq!(s, Some(left()), "the next try finds a free place");
+            let o = object::new_iter_result(rt, UNDEFINED, true);
+            assert_eq!(Some(shape::shape_of(o)), s);
+            Ok(())
+        })
+        .unwrap();
+    }
+    each_isolate(|iso| check(iso, false));
+    each_isolate(|iso| check(iso, true));
+}
+
+/// Field representations: user objects `{ value: 1, done: 2 }` come first, so the bits of both
+/// fields are INT32 and const. The fill widens them to ANY, not const, before the first direct
+/// store (`field_rep.rs`, the rule of the writers outside its list).
+#[test]
+fn the_kept_shape_has_any_fields() {
+    each_isolate(|iso| {
+        iso.with_cx(|cx| {
+            let rt: &Runtime = cx.inner().rt();
+            let proto = rt.root(Root::ObjectPrototype);
+            let d = object::attr::DEFAULT;
+            let user = object::new_object_with_capacity(rt, proto, 2);
+            object::own_define(rt, user, rt.atom(Atom::ValueKey), int32_bits(1), d);
+            object::own_define(rt, user, rt.atom(Atom::Done), int32_bits(2), d);
+            let s = shape::shape_of(user);
+            let int = (shape::rep::INT32 << shape::rep::SHIFT) | shape::DETAILS_CONST;
+            assert_eq!([0, 1].map(|f| shape::field_bits_at(s, f)), [int; 2]);
+            let o = object::new_iter_result(rt, proto, true);
+            assert_eq!(shape::shape_of(o), s, "one shape");
+            assert_eq!(
+                [0, 1].map(|f| shape::field_bits_at(s, f)),
+                [shape::ANY_FIELD; 2]
+            );
+            assert_result(rt, o, proto, proto, TRUE);
+            assert_result(rt, user, proto, int32_bits(1), int32_bits(2));
             Ok(())
         })
         .unwrap();

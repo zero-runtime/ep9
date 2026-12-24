@@ -1766,7 +1766,7 @@ fn evaluate(cx: &mut Cx, module: u64, entry: bool) -> Res<u64> {
     }
     let p = new_promise(cx)?;
     if entry {
-        object::slot_set(rt, p, jobs::promise::IS_HANDLED, TRUE);
+        jobs::PromiseFields::of(p).set_handled(rt);
     }
     object::record_set(rt, m, modf::TOP_LEVEL_CAPABILITY, p);
     let mut stack = Stack {
@@ -1873,6 +1873,8 @@ pub(crate) fn run_module(
 /// `[[ScriptOrModule]]` (OrdinaryFunctionCreate, §10.2.3), so its `import()` resolves from
 /// there, not from the code that calls it later. Holds no Value (a realm of another realm
 /// is in a weak root slot that the functions of the unit trace: [`ReferrerRealm::Other`]).
+/// The units of one lazy eval code share it (`lazy_eval.rs`): then the functions of all of them
+/// trace the one slot.
 pub(crate) enum EvalReferrer {
     /// A null ScriptOrModule (no script or module code ran, for example `Function` called
     /// by a promise job): GetActiveScriptOrModule skips the frames of this code and goes on
@@ -1928,7 +1930,7 @@ fn active_script_or_module(fp: *mut u64, context: u64) -> Option<(String, u64)> 
                 }
                 return Some((u.file.clone(), object::function_realm(callee)));
             }
-            if let Some(EvalReferrer::Of { name, realm }) = &u.script_or_module {
+            if let Some(EvalReferrer::Of { name, realm }) = u.script_or_module.as_deref() {
                 let realm = match realm {
                     ReferrerRealm::Own => {
                         // SAFETY: as above.
@@ -2038,7 +2040,7 @@ pub(crate) fn trace_referrer_realm(info: &FunctionInfo, t: &mut Tracer<'_>) {
         && let Some(EvalReferrer::Of {
             realm: ReferrerRealm::Other(s),
             ..
-        }) = &u.script_or_module
+        }) = u.script_or_module.as_deref()
     {
         t.visit(s.slot());
     }
@@ -2520,4 +2522,52 @@ fn json_parse_id(rt: &Runtime) -> Option<crate::builtins::BuiltinId> {
                 _ => None,
             })
     })
+}
+
+// ---- GetImportMeta with the import.meta hook (HH-2) ------------------------------------------
+
+/// GetImportMeta (§13.3.12.1) of the module `m` with the isolate's import.meta hook
+/// ([`crate::Isolate::set_import_meta_hook`], RT S5 HH-2). The object of an earlier read
+/// comes back as it is; with no hook, [`import_meta`] makes it. With a hook, the first read
+/// makes an object with a null prototype and calls the hook with it and the module's name
+/// (HostGetImportMetaProperties and HostFinalizeImportMeta in one call); the object is stored
+/// only after the hook returns `Ok` (V8's order). If a nested read of the same module stored
+/// an object while the hook ran, that object stays (first stored wins), so the module sees
+/// one object. An `Err` stores nothing: the next read calls the hook again. An `Err` with no
+/// pending exception throws an `Error` ([`crate::host::META_FAILED`]). GC point; with a
+/// hook, it can run JS (the conservative stack scan keeps `m` and the new object).
+pub(crate) fn import_meta_with_hook(cx: &mut Cx, m: u64) -> Res<u64> {
+    let rt = cx.rt();
+    match object::context_get(environment(m), env::IMPORT_META) {
+        Some(o) if object::is_object(o) => return Ok(o),
+        _ => {}
+    }
+    let Some(hook) = crate::host::import_meta_hook_of(rt) else {
+        return Ok(import_meta(rt, m));
+    };
+    let o = object::new_object(rt, NULL);
+    let name = string::to_rust_string(name_of(m));
+    let r = {
+        let mut acx = abi::Cx::new(cx);
+        hook(&mut acx, Local::<JsObject>::from_bits(o), &name)
+    };
+    let rt = cx.rt();
+    match r {
+        Ok(()) => {
+            // R4: `Ok` comes with no pending exception.
+            debug_assert!(rt.pending() == 0, "Ok with a pending exception");
+            let env = environment(m);
+            match object::context_get(env, env::IMPORT_META) {
+                Some(first) if object::is_object(first) => Ok(first),
+                _ => {
+                    object::context_set(rt, env, env::IMPORT_META, o);
+                    Ok(o)
+                }
+            }
+        }
+        Err(Throw) if rt.pending() == 0 => {
+            Err(throw_error(cx, ErrorKind::Error, crate::host::META_FAILED))
+        }
+        Err(Throw) => Err(Throw),
+    }
 }

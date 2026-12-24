@@ -143,7 +143,7 @@ fi
 
 # 5) The jitless ep9 (ep9_cli without default features) links no JIT crate (H27).
 if grep -q "ep9_cli" <<< "$members"; then
-  for c in ep9_masm ep9_baseline ep9_opt; do
+  for c in ep9_masm ep9_baseline ep9_opt ep9_rx2; do
     if absent_from -p ep9_cli --no-default-features -e normal,build -i "$c"; then ok "(5) jitless ep9 has no $c"; else bad "(5) jitless ep9 links $c"; fi
   done
 fi
@@ -329,16 +329,16 @@ fi
 
 # 16) The regress fork is live (V9-D15; third_party/patches/regress/README.md). A [patch] table
 #     applies only at its own workspace root, so the root, spikes/spike-b, spikes/spike-c, fuzz
-#     (RX1-FUZZ-EXEC) and crates/ep9_rt (lane L5, H40) each have a `[patch.crates-io] regress` path entry. In each of the 5
+#     (RX1-FUZZ-EXEC) each have a `[patch.crates-io] regress` path entry. In each of the 4
 #     workspaces `cargo metadata --locked` must show regress, and every regress package must have
 #     no source (a path package) and the manifest third_party/regress/Cargo.toml
 #     (scripts/sync-regress.sh makes it). Without the entry regress comes from crates.io (or the
 #     lock no longer matches) and this fails. Controls: a sample graph with a crates.io regress
 #     must fail the rule and a sample with the path package must pass it, so a rule that always
 #     (or never) passes fails. The same for icu_calendar (INTL W1 R2; third_party/patches/icu4x)
-#     in the root, spikes/spike-c and crates/ep9_rt (not in spike-b and fuzz): the path package with the manifest
+#     in the root and spikes/spike-c (not in spike-b and fuzz): the path package with the manifest
 #     third_party/icu4x/components/calendar/Cargo.toml (scripts/sync-icu4x.sh makes it). The same
-#     for oxc_parser (H01 layer 1; third_party/patches/oxc) in all 5 workspaces (each builds
+#     for oxc_parser (H01 layer 1; third_party/patches/oxc) in all 4 workspaces (each builds
 #     ep9_frontend): the path package with the manifest third_party/oxc/crates/oxc_parser/Cargo.toml
 #     (scripts/sync-oxc.sh makes it).
 # fork_live <metadata json> [<package> <manifest path suffix>]: 0 when the graph has the
@@ -365,7 +365,7 @@ if fork_live "$reg" || ! fork_live "$fork" || fork_live '{"packages":[]}' \
   || fork_live "$oxc_reg" oxc_parser "$oxc_par" || ! fork_live "$oxc_fork" oxc_parser "$oxc_par"; then
   bad "(16) control: the fork rule passes a crates.io regress, icu_calendar or oxc_parser or an empty graph, or fails the path package, in a sample graph"
 else
-  for m in Cargo.toml spikes/spike-b/Cargo.toml spikes/spike-c/Cargo.toml fuzz/Cargo.toml crates/ep9_rt/Cargo.toml; do
+  for m in Cargo.toml spikes/spike-b/Cargo.toml spikes/spike-c/Cargo.toml fuzz/Cargo.toml; do
     if ! wmeta="$(cargo metadata --locked --format-version 1 --manifest-path "$m")"; then
       bad "(16) cargo metadata --locked --manifest-path $m failed (run scripts/sync-regress.sh first; is the lock up to date?)"
     elif fork_live "$wmeta"; then
@@ -456,15 +456,22 @@ fi
 deps_within 21 ep9_masm
 
 # 22) ep9_rx1 (RX1, the irregexp port; plan v12 section 7.2, decisions-log M6-ORCH-300) is
-#     reached only from ep9_vm, as ep9_regexp in check 14: no other workspace member has an
-#     edge to it, of any kind (normal, build or dev). Nothing depends on it before the RX1
-#     backend lands, so no dependent passes too. Control: check 14's query on its sample graph
-#     (above).
+#     reached only from ep9_vm and from ep9_rx2 (its machine code, RX2), as ep9_regexp in check 14:
+#     no other workspace member has an edge to it, of any kind (normal, build or dev). ep9_vm has
+#     both as optional dependencies (features `rx1`, `rx2`), and is the only dependent of ep9_rx2;
+#     no dependent passes too. Control: check 14's query on its sample graph (above).
 if ! member_exists ep9_rx1; then
   ok "(22) ep9_rx1 does not exist yet"
 else
   users="$(dependents_of ep9_rx1 "$meta" | paste -sd ' ' -)"
-  if [ "$users" = ep9_vm ] || [ -z "$users" ]; then ok "(22) ep9_rx1 has no dependent but ep9_vm (${users:-none yet})"; else bad "(22) ep9_rx1 must have ep9_vm as its only dependent; it has: $users"; fi
+  case $users in
+    "ep9_rx2 ep9_vm" | ep9_vm | "") ok "(22) ep9_rx1 has no dependent but ep9_vm and ep9_rx2 (${users:-none yet})" ;;
+    *) bad "(22) ep9_rx1 must have no dependent but ep9_vm and ep9_rx2; it has: $users" ;;
+  esac
+  if member_exists ep9_rx2; then
+    users="$(dependents_of ep9_rx2 "$meta" | paste -sd ' ' -)"
+    if [ "$users" = ep9_vm ] || [ -z "$users" ]; then ok "(22) ep9_rx2 has no dependent but ep9_vm (${users:-none yet})"; else bad "(22) ep9_rx2 must have ep9_vm as its only dependent; it has: $users"; fi
+  fi
 fi
 
 # 23) The jitless ep9 has the ep9_platform `unwind` feature, and no `jit` (H27-Q3, H28; DL
@@ -559,83 +566,140 @@ if [ "${CI:-}" = true ]; then
 fi
 bash tools/ep9-typecheck/lock-guard.sh || fail=1
 
-# 28) ep9_baseline (H38 R7) has normal and build dependencies within ep9_masm: no edge to
-#     ep9_bytecode until the unlock row (engine line, DL RD-6; or DEBT-5b, DL RD-5). Since T1
-#     PR 3 (seam S-1, the T1 S4 design section 12) it is the translator only: the code space
-#     moved to ep9_tier, so it has no ep9_platform edge (the translator places no code).
-deps_within 28 ep9_baseline ep9_masm
+# 28) ep9_baseline (H38) has normal and build dependencies within {ep9_masm, ep9_bytecode,
+#     ep9_unit}. The H38 R7 lock ended with DL row T1-UNLOCK, and the S4b translator PR takes the
+#     bytecode edge and the site table edge (the T1 S4 design section 12). Since T1 PR 3 (seam
+#     S-1) it is the translator only: the code space is in ep9_tier, so it has no ep9_platform
+#     edge (the translator places no code).
+deps_within 28 ep9_baseline ep9_masm ep9_bytecode ep9_unit
 
-# 29) No workspace member depends on ep9_baseline or on ep9_tier, of any edge kind (H38 R7: no
-#     binary links the T1 code until the unlock row; since T1 PR 3 the code space and the
-#     publish into the VM are in ep9_tier). Control: check 14's query on its sample graph
-#     (above).
+# 29) ep9_tier is the one workspace member that depends on ep9_baseline (any edge kind), and
+#     only ep9_cli and ep9_test262 depend on ep9_tier, each with `default-features = false` (check
+#     9 refuses the default `jit`) and `jit` forwarded (the ep9_tier lines below). The jitless ep9
+#     and runner link ep9_tier with no `jit` and no T1 crate (check 5 and the lines below).
+#     Control: check 14's query on its sample graph (above).
 for c in ep9_baseline ep9_tier; do
   if ! member_exists "$c"; then
     ok "(29) $c does not exist yet"
+    continue
+  fi
+  users="$(dependents_of "$c" "$meta" | paste -sd ' ' -)"
+  allowed="ep9_cli ep9_test262"
+  [ "$c" = ep9_baseline ] && allowed=ep9_tier
+  if [ -z "$users" ] || [ "$users" = "$allowed" ]; then
+    ok "(29) the dependents of $c are within {${allowed}}"
   else
-    users="$(dependents_of "$c" "$meta" | paste -sd ' ' -)"
-    if [ -z "$users" ]; then ok "(29) no workspace member depends on $c"; else bad "(29) $c must have no dependent; it has: $users"; fi
+    bad "(29) $c may have only {${allowed}} as a dependent; it has: $users"
   fi
 done
+# 29, the T1 edges of the binaries: ep9_masm comes in with `jit` only, never `aot` (H27; control:
+# -p ep9_masm, whose defaults have it); ep9_tier has `jit` in the default ep9 and runner; the
+# jitless runner has no `jit` and no T1 crate (the check 9 and check 5 forms for ep9_test262).
+if member_exists ep9_tier; then
+  feature_check 29 ep9_masm aot on "control: -p ep9_masm" -p ep9_masm
+  feature_check 29 ep9_masm aot off "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 29 ep9_tier jit on "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 29 ep9_tier jit on "the default runner (-p ep9_test262)" -p ep9_test262
+  feature_check 29 ep9_platform jit on "control: the default runner (-p ep9_test262)" -p ep9_test262
+  feature_check 29 ep9_platform jit off "the jitless runner (-p ep9_test262 --no-default-features)" -p ep9_test262 --no-default-features
+  for c in ep9_masm ep9_baseline; do
+    if absent_from -p ep9_test262 --no-default-features -e normal,build -i "$c"; then ok "(29) the jitless runner has no $c"; else bad "(29) the jitless runner links $c"; fi
+  done
+fi
 
-# 30) The source of ep9_baseline names no ep9_bytecode path (H38 R7) and has no feature gate
-#     (H38 R5: the finalizer call of A3 is the one allowed gate; it is not built yet): no
-#     `feature =` of a cfg, cfg_attr or cfg! in any file of the crate, Cargo.toml included.
-if ! printf '%s\n' '#[cfg(any(test, feature = "x"))]' 'use ep9_bytecode::Op;' | grep -cE 'ep9_bytecode|feature *=' | grep -qx 2; then
-  bad "(30) control: the pattern misses a feature gate or an ep9_bytecode path in a sample"
+# 30) The source of ep9_baseline has no feature gate (H38 R5: the finalizer call of A3 is the
+#     one allowed gate; it is not built yet): no `feature =` of a cfg, cfg_attr or cfg! in any
+#     file of the crate, Cargo.toml included. (The R7 half, no ep9_bytecode path, ended with DL
+#     row T1-UNLOCK in the S4b translator PR.)
+if ! printf '%s\n' '#[cfg(any(test, feature = "x"))]' 'use ep9_bytecode::Op;' | grep -cE 'feature *=' | grep -qx 1; then
+  bad "(30) control: the pattern misses a feature gate in a sample"
 elif [ ! -d crates/ep9_baseline ]; then
   ok "(30) ep9_baseline does not exist yet"
 else
-  hits30="$(grep -rnE 'ep9_bytecode|feature *=' crates/ep9_baseline || true)"
-  if [ -z "$hits30" ]; then ok "(30) crates/ep9_baseline names no ep9_bytecode and has no feature gate"; else bad "(30) crates/ep9_baseline names ep9_bytecode or has a feature gate (H38 R5, R7): $hits30"; fi
+  hits30="$(grep -rnE 'feature *=' crates/ep9_baseline || true)"
+  if [ -z "$hits30" ]; then ok "(30) crates/ep9_baseline has no feature gate"; else bad "(30) crates/ep9_baseline has a feature gate (H38 R5): $hits30"; fi
 fi
 
-# 31) ep9_url (the ada-url port; DL URL-CRATE, research 38 section 4.1) has 0 normal and build
-#     dependencies. Until the join (lane L5 stage 6) it is its own workspace: the root Cargo.toml
-#     lists crates/ep9_url in `exclude`, so it is no root member and this passes with the "does
-#     not exist yet" note. Until then .github/scripts/rt-guards.mjs URLCRATE keeps its manifest
-#     free of dependency and target tables on every PR.
-deps_within 31 ep9_url
+# 31) ep9_url (the ada-url port; DL URL-CRATE, research 38 section 4.1) is a root member (since the
+#     join, lane L5 stage 6; DL RT-JOIN) with 0 normal and build dependencies.
+#     .github/scripts/rt-guards.mjs URLCRATE keeps its manifest free of every dependency and
+#     target table (dev-dependencies too).
+if member_exists ep9_url; then deps_within 31 ep9_url; else bad "(31) ep9_url is no root member"; fi
 
 # 32) ep9_url is reached only from ep9_rt (DL URL-CRATE; the check 22 form): no other root
-#     workspace member has an edge to it, of any kind (normal, build or dev). Before the join no
-#     root member may depend on it at all. It is no root member then (the root Cargo.toml lists
-#     it in `exclude`), but a root member can still name it as a path dependency, and the
-#     metadata then lists that edge, so the edges are read whether or not ep9_url is a member.
-#     Controls: sample graphs with ep9_url excluded (an edge must fail, none must pass) and with
-#     ep9_url a member (only ep9_rt may pass).
-# url_users_err <metadata json>: empty if check 32 holds for the graph, else the reason.
-url_users_err() {
+#     workspace member has an edge to it, of any kind (normal, build or dev), and it is a root
+#     member. The edges are read by name, so an edge to an excluded ep9_url is seen too.
+#     Controls: a sample graph with ep9_url no member must fail; with ep9_url a member, only
+#     ep9_rt may depend on it.
+# rt_only_err <crate> <metadata json>: empty if the rule holds for the graph, else the reason.
+rt_only_err() {
   local users
-  users="$(dependents_of ep9_url "$1" | paste -sd ' ' -)"
-  if jq -e '.workspace_members as $m | .packages[] | select(.name == "ep9_url" and (.id as $id | $m | index($id)))' <<< "$1" > /dev/null; then
-    if [ -n "$users" ] && [ "$users" != ep9_rt ]; then echo "ep9_url must have ep9_rt as its only dependent; it has: $users"; fi
-  elif [ -n "$users" ]; then
-    echo "ep9_url is no root member yet (exclude, until the join), so no root member may depend on it; it has: $users"
+  if ! jq -e --arg n "$1" '.workspace_members as $m | .packages[] | select(.name == $n and (.id as $id | $m | index($id)))' <<< "$2" > /dev/null; then
+    echo "$1 is no root member"
+    return
+  fi
+  users="$(dependents_of "$1" "$2" | paste -sd ' ' -)"
+  if [ -n "$users" ] && [ "$users" != ep9_rt ]; then echo "$1 must have ep9_rt as its only dependent; it has: $users"; fi
+}
+# rt_only <check> <crate>: the 3 controls on sample graphs, then the rule on the root graph.
+rt_only() {
+  local check="$1" crate="$2" err users
+  local own="{\"id\":\"o\",\"name\":\"$crate\",\"dependencies\":[]}"
+  local b="{\"id\":\"b\",\"name\":\"ep9_builtins\",\"dependencies\":[{\"name\":\"$crate\",\"kind\":\"dev\"}]}"
+  local r="{\"id\":\"r\",\"name\":\"ep9_rt\",\"dependencies\":[{\"name\":\"$crate\",\"kind\":null}]}"
+  if [ -z "$(rt_only_err "$crate" "{\"workspace_members\":[\"r\"],\"packages\":[$r,$own]}")" ]; then
+    bad "($check) control: a graph where $crate is not a member passes"
+  elif [ -n "$(rt_only_err "$crate" "{\"workspace_members\":[\"r\",\"o\"],\"packages\":[$r,$own]}")" ]; then
+    bad "($check) control: ep9_rt -> $crate fails"
+  elif [ -z "$(rt_only_err "$crate" "{\"workspace_members\":[\"b\",\"r\",\"o\"],\"packages\":[$b,$r,$own]}")" ]; then
+    bad "($check) control: ep9_builtins -> $crate passes"
+  else
+    err="$(rt_only_err "$crate" "$meta")"
+    users="$(dependents_of "$crate" "$meta" | paste -sd ' ' -)"
+    if [ -n "$err" ]; then bad "($check) $err"; else ok "($check) $crate has no dependent but ep9_rt (${users:-none})"; fi
   fi
 }
-u_out='{"id":"u","name":"ep9_url","dependencies":[]}'
-u_b='{"id":"b","name":"ep9_builtins","dependencies":[{"name":"ep9_url","kind":"dev"}]}'
-u_r='{"id":"r","name":"ep9_rt","dependencies":[{"name":"ep9_url","kind":null}]}'
-u_v='{"id":"v","name":"ep9_vm","dependencies":[]}'
-if [ -z "$(url_users_err "{\"workspace_members\":[\"b\",\"v\"],\"packages\":[$u_b,$u_v,$u_out]}")" ]; then
-  bad "(32) control: an edge from a root member to the excluded ep9_url passes"
-elif [ -n "$(url_users_err "{\"workspace_members\":[\"v\"],\"packages\":[$u_v,$u_out]}")" ]; then
-  bad "(32) control: no edge to the excluded ep9_url fails"
-elif [ -n "$(url_users_err "{\"workspace_members\":[\"r\",\"u\",\"v\"],\"packages\":[$u_r,$u_out,$u_v]}")" ]; then
-  bad "(32) control: ep9_rt -> ep9_url fails after the join"
-elif [ -z "$(url_users_err "{\"workspace_members\":[\"b\",\"r\",\"u\"],\"packages\":[$u_b,$u_r,$u_out]}")" ]; then
-  bad "(32) control: ep9_builtins -> ep9_url passes after the join"
+rt_only 32 ep9_url
+
+# 33) ep9_http (the HTTP/1.1 request parser; R40 W4-3) is a root member (since the join) with no
+#     normal or build dependency but httparse. .github/scripts/rt-guards.mjs HTTPCRATE keeps its
+#     manifest at that 1 dependency (its exact pin; no dev or target dependency, no feature).
+if member_exists ep9_http; then deps_within 33 ep9_http httparse; else bad "(33) ep9_http is no root member"; fi
+
+# 34) ep9_http is reached only from ep9_rt (R40 section 3.6): the check 32 rule and controls.
+rt_only 34 ep9_http
+
+# 35) The ep9_rt feature `url-bench` (the global ep9UrlBench, a bench build only: R39 ticket A-1) is
+#     never in the ep9 graph, default or jitless: ep9 links ep9_rt since the join. Control: -p ep9_rt.
+if member_exists ep9_rt && grep -q "ep9_cli" <<< "$members"; then
+  feature_check 35 ep9_rt url-bench on "control: -p ep9_rt --features url-bench" -p ep9_rt --features url-bench
+  feature_check 35 ep9_rt url-bench off "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 35 ep9_rt url-bench off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
 else
-  err32="$(url_users_err "$meta")"
-  if [ -n "$err32" ]; then
-    bad "(32) $err32"
-  elif member_exists ep9_url; then
-    users="$(dependents_of ep9_url "$meta" | paste -sd ' ' -)"
-    ok "(32) ep9_url has no dependent but ep9_rt (${users:-none yet})"
-  else
-    ok "(32) ep9_url is no root member yet, and no root member depends on it"
-  fi
+  bad "(35) ep9_rt or ep9_cli is no root member"
+fi
+
+# 22, continued: the ep9_vm feature `rx1` (RX1 as the RegExp backend; RX1 step 5, H27)
+#     is on in the default and the jitless ep9, and in the whole workspace with dev edges, since
+#     the flip row of H27 (the RX switch: `default = ["rx1"]` in ep9_vm; every dependent keeps
+#     the default features). Control: -p ep9_vm --no-default-features, with no `rx1`. At the
+#     file end, so no line that an ADR cites moves.
+if grep -q "ep9_cli" <<< "$members" && member_exists ep9_vm && member_exists ep9_rx1; then
+  feature_check 22 ep9_vm rx1 off "control: -p ep9_vm --no-default-features" -p ep9_vm --no-default-features
+  feature_check 22 ep9_vm rx1 on "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 22 ep9_vm rx1 on "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
+  feature_check 22 ep9_vm rx1 on "the workspace with dev edges (--workspace)" --workspace
+fi
+
+# 22, the RX0 override: the ep9_vm feature `rx0` (RX0 as the RegExp backend even with `rx1` on;
+#     the RX0 side of the differential checks, H27) is off in the default and the jitless ep9 and
+#     in the whole workspace with dev edges: features add up, so one crate with `rx0` would put
+#     the whole graph on RX0. Control: -p ep9_vm --features rx0. At the file end, as above.
+if grep -q "ep9_cli" <<< "$members" && member_exists ep9_vm && member_exists ep9_rx1; then
+  feature_check 22 ep9_vm rx0 on "control: -p ep9_vm --features rx0" -p ep9_vm --features rx0
+  feature_check 22 ep9_vm rx0 off "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 22 ep9_vm rx0 off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
+  feature_check 22 ep9_vm rx0 off "the workspace with dev edges (--workspace)" --workspace
 fi
 
 exit "$fail"

@@ -13,6 +13,8 @@
 //! | [`log2()`], [`log10()`], [`log1p()`], [`expm1()`], [`cbrt()`] | the `Math` functions of the same names | correctly rounded (CORE-MATH ports, M4-P4) |
 //! | [`hypot_js`] | `Math.hypot` | V8 `MathHypot` port: IEEE operations only, the same bits as node (M4-P4) |
 //! | [`round_js`], [`fround`], [`f16round()`]; [`ExactSum`], [`sum_precise`] | `Math.round`, `Math.fround`, `Math.f16round`; `Math.sumPrecise` | exact (sumPrecise: the xsum algorithm, a V8 port, M7-P0) |
+//! | [`shortest_decimal`] | Number::toString (the digits) | exact (Schubfach, integer arithmetic only) |
+//! | [`decimal_to_double`] | the numbers of JSON.parse | correctly rounded (Eisel-Lemire, a simdjson port, integer arithmetic only) |
 //! | [`fma_exact`], [`two_prod`], [`two_sum`], [`fma_soft`] | building blocks of the CR functions | exact |
 //!
 //! Rules (H36): every public function is `#[inline(never)]`, so FMA instructions stay inside
@@ -41,6 +43,7 @@ mod atanh;
 mod cbrt;
 mod cos;
 mod cosh;
+mod decimal;
 mod exp;
 mod expm1;
 pub mod f16;
@@ -71,6 +74,8 @@ pub use atanh::atanh;
 pub use cbrt::cbrt;
 pub use cos::cos;
 pub use cosh::cosh;
+pub use decimal::decimal_to_double;
+pub use decimal::shortest_decimal;
 pub use exact::{fma_exact, fma_soft, two_prod, two_sum};
 pub use exp::exp;
 pub use expm1::expm1;

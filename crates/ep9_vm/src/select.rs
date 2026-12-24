@@ -25,8 +25,8 @@
 //! | lowering classes (H32, C-07; [`lowering`]) | no accept list names it: never picked |
 //! | static fuses (H31, `fuse::STATIC`) and dynamic descriptor kinds (H31, `fuse::descriptor`) | the dependency is not intact: the object is skipped |
 //!
-//! The candidate kinds GenInterp (5) and Lazy (6) of doc 13 §1.3 join the install ranks when
-//! they are built (C-03); until then the jitless rank goes AotOpt > AotBaseline > Interp.
+//! The candidate kind GenInterp (6) of doc 13 §1.3 joins the install ranks when it is built
+//! (C-03); until then the jitless rank goes AotOpt > AotBaseline > Interp. Lazy (5) never joins.
 //! Counter sessions (doc 13 §3.2, MC-w15-17) are not part of this rule; the loader keeps none.
 //!
 //! This is the selector, so the rule 40 policy grep exempts it (plan v11 rule 40).

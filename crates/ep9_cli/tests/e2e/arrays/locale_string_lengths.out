@@ -1,0 +1,27 @@
+String RangeError: Invalid string length
+join RangeError: Invalid string length
+toString RangeError: Invalid string length
+toLocaleString RangeError: Invalid string length
+concat RangeError: Invalid string length
+template RangeError: Invalid string length
+nested toLocaleString RangeError: Invalid string length
+empty separator 0
+length 2**32 TypeError: Invalid array length
+length 1e100 TypeError: Invalid array length
+length Infinity TypeError: Invalid array length
+length -1 0
+own error first Error: mine
+array 703 ,,,a<197>b<500>c
+undefined elements 299 <299>
+ordinary object 902 ,,,a<197>b<500>c<199>
+proxy 703 ,,,a<197>b<500>c
+an element adds one 706 ,,,a<197>m<50>new<450>c
+an element cuts 704 ,,,a<197>cut<500>
+getter 708 ,,,a<197>b<250>G<10>late<240>c
+prototype index 704 ,,,a<197>b<200>P<300>c
+prototype index, join 704 ,,,a<197>b<200>P<300>c
+two prototypes 705 ,,,a<197>b<200>P<100>O<200>c
+two prototypes, object 602 ,,,a<197>b<300>O<99>
+getter on a prototype 706 ,,,a<197>b<300>701<200>c
+after them 703 ,,,a<197>b<500>c
+subclass 704 ,,,a<197>b<133>S<367>c

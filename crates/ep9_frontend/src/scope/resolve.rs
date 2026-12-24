@@ -7,12 +7,10 @@
 //! names of direct eval code are Dynamic, and its `this`, `new.target`, home object and callee
 //! are the caller's, looked up by name.
 
-use std::collections::HashMap;
-
-use super::collect::{Builder, EvalSite};
+use super::collect::{Builder, EvalSite, Made};
 use super::{
     BindingId, BindingKind, BindingLocation, ContextReason, EvalKind, FrameSlot, FunctionId,
-    ImplicitRef, NameId, RefId, RefKind, Resolution, ScopeId, ScopeKind,
+    ImplicitRef, NONE, NameId, RefId, RefKind, Resolution, ScopeId, ScopeKind,
 };
 use crate::bytecodegen::EVAL_RESULT;
 
@@ -30,17 +28,19 @@ impl Builder<'_> {
 
         // 1. A non-simple parameter list initializes its bindings left to right, so a default
         //    value that reads a later parameter throws (ECMA-262 IteratorBindingInitialization).
+        let base = self.fn_extra[f.index()].param_base;
         if !simple {
-            for &(b, end) in &self.fn_extra[f.index()].param_ends {
+            for &(b, end) in &self.param_ends[base..] {
                 let binding = &mut self.bindings[b.index()];
                 binding.tdz = true;
                 binding.init_pos = end;
             }
         }
+        self.param_ends.truncate(base);
 
         // 2. argumentsObjectNeeded (ECMA-262 FunctionDeclarationInstantiation steps 15-18).
         let mut needed = kind.may_have_arguments();
-        if needed && let Some(&b) = self.scope_extra[scope.index()].names.get(&self.n_arguments) {
+        if needed && let Some(b) = self.own(scope, self.n_arguments) {
             match self.bindings[b.index()].kind {
                 BindingKind::Parameter => needed = false,
                 // `var arguments` shares the binding with the arguments object.
@@ -57,11 +57,18 @@ impl Builder<'_> {
         if body != scope {
             for i in 0..self.scopes[body.index()].bindings.len() {
                 let b = self.scopes[body.index()].bindings[i];
-                if self.bindings[b.index()].kind != BindingKind::Var {
-                    continue;
-                }
                 let name = self.bindings[b.index()].name;
-                if let Some(&p) = self.scope_extra[scope.index()].names.get(&name) {
+                match self.bindings[b.index()].kind {
+                    BindingKind::Var => {}
+                    BindingKind::Function => continue,
+                    _ => {
+                        if let Some(p) = self.own(scope, name) {
+                            self.conflict_of(p, b);
+                        }
+                        continue;
+                    }
+                }
+                if let Some(p) = self.own(scope, name) {
                     if self.bindings[p.index()].kind == BindingKind::Parameter {
                         self.bindings[b.index()].init_from = Some(p);
                     }
@@ -92,7 +99,7 @@ impl Builder<'_> {
         let name = self.bindings[b.index()].name;
         let info = &self.functions[f.index()];
         let (top, var_scope) = (info.scope, info.body_scope);
-        if let Some(&p) = self.scope_extra[top.index()].names.get(&name)
+        if let Some(p) = self.own(top, name)
             && self.bindings[p.index()].kind == BindingKind::Parameter
         {
             return;
@@ -104,20 +111,8 @@ impl Builder<'_> {
             .parent
             .expect("a block has a parent");
         loop {
-            if let Some(&other) = self.scope_extra[s.index()].names.get(&name) {
-                let conflict = match self.bindings[other.index()].kind {
-                    BindingKind::Let
-                    | BindingKind::Const
-                    | BindingKind::Using
-                    | BindingKind::Class
-                    | BindingKind::BlockFunction => true,
-                    // B.3.4: `var e` may redeclare a simple catch parameter.
-                    BindingKind::CatchParameter => self.scope_extra[s.index()].catch_pattern,
-                    _ => false,
-                };
-                if conflict {
-                    return;
-                }
+            if self.own(s, name).is_some_and(|b| self.stops_var(s, b)) {
+                return;
             }
             if s == var_scope {
                 break;
@@ -126,8 +121,8 @@ impl Builder<'_> {
                 .parent
                 .expect("the var scope is an ancestor");
         }
-        let var = match self.scope_extra[var_scope.index()].names.get(&name) {
-            Some(&v) => v,
+        let var = match self.own(var_scope, name) {
+            Some(v) => v,
             None => {
                 // Not a declaration site of its own: `declared_at` keeps the block binding.
                 let span = self.bindings[b.index()]
@@ -166,7 +161,7 @@ impl Builder<'_> {
     /// `.result` or one of its backups: the names that the completion-value rewrite (`eval.rs`,
     /// eval code and a completion Script) writes. No JS identifier can spell them.
     fn is_completion_name(&self, name: NameId) -> bool {
-        self.names[name.index()].starts_with(EVAL_RESULT)
+        self.names.get(name).starts_with(EVAL_RESULT)
     }
 
     /// A root binding for each completion name. Mutable, no TDZ, never an eval or global var.
@@ -176,7 +171,7 @@ impl Builder<'_> {
             let name = self.references[r].name;
             if !matches!(self.references[r].kind, RefKind::Identifier { .. })
                 || !self.is_completion_name(name)
-                || self.scope_extra[root.index()].names.contains_key(&name)
+                || self.own(root, name).is_some()
             {
                 continue;
             }
@@ -194,17 +189,14 @@ impl Builder<'_> {
         if matches!(
             self.scopes[scope.index()].kind,
             ScopeKind::Script | ScopeKind::Eval
-        ) || self.scope_extra[scope.index()]
-            .names
-            .contains_key(&self.n_eval_ext)
+        ) || self.own(scope, self.n_eval_ext).is_some()
         {
             return;
         }
         let b = self.declare(scope, self.n_eval_ext, BindingKind::EvalExt, None);
         let list = &mut self.scopes[scope.index()].bindings;
         debug_assert_eq!(list.last(), Some(&b), "declare appends the new binding");
-        list.pop();
-        list.insert(0, b);
+        list.last_to_front();
         self.bindings[b.index()].referenced = true;
     }
 
@@ -264,7 +256,7 @@ impl Builder<'_> {
         let mut s = from;
         let mut dynamic = false;
         loop {
-            if let Some(&b) = self.scope_extra[s.index()].names.get(&name)
+            if let Some(b) = self.own(s, name)
                 && !self.is_eval_var(b)
             {
                 return (Some(b), dynamic);
@@ -309,7 +301,7 @@ impl Builder<'_> {
         let mut s = from;
         loop {
             if !skip.contains(&s)
-                && let Some(&b) = self.scope_extra[s.index()].names.get(&name)
+                && let Some(b) = self.own(s, name)
             {
                 return (Some(b), false);
             }
@@ -324,7 +316,24 @@ impl Builder<'_> {
         }
     }
 
-    fn hole_check(&self, b: BindingId, function: FunctionId, at: u32) -> bool {
+    /// Whether a reference to `b` at `at` in `function` can run before the initialization of
+    /// `b`. V8 checks each reference from a closure. Here a closure needs no check if it is made
+    /// after the initialization, in the same environment:
+    ///
+    /// ```text
+    /// { f = () => x;  let x = 1;  g = () => x;  function h() { x } }
+    ///           ^check                     ^no check             ^check: made at the start of the block
+    /// ```
+    ///
+    /// | # | Rule | Why |
+    /// |---|---|---|
+    /// | T1 | In the function of `b`: a check before the end of the declaration, and in the whole scope of a `switch` | A scope is linear: a place after the declaration is reached only through it. A case can skip it |
+    /// | T2 | In another function: T1 for the place where the outermost function around the reference, inside the function of `b`, is made | All code of it runs later than that place, in an environment inside the one there. A binding does not become uninitialized again |
+    /// | T3 | A function declaration is made at the entry of the scope that holds it | So a declaration in the scope of `b` itself is checked. In an inner scope, it is made at the start of that scope |
+    /// | T4 | The inner name of a class needs no check in the methods, constructors and initializers of the class | The class gets its name after its methods are made and before its static elements run, and no code can reach the methods before (`bytecodegen/class.rs`) |
+    /// | T5 | In eval code each reference from a closure is checked | A function of a lazy unit compiles alone, from the scopes around it: no table has the place of a declaration (`scope/outer.rs` O3) |
+    /// | T6 | An import and `this` are always checked | Another module, or `super()`, initializes them |
+    fn hole_check(&self, b: BindingId, function: FunctionId, at: u32, eval: bool) -> bool {
         let binding = &self.bindings[b.index()];
         if !binding.tdz {
             return false;
@@ -333,9 +342,38 @@ impl Builder<'_> {
             return true;
         }
         let scope = &self.scopes[binding.scope.index()];
-        // V8 rule: skip the check only in the declaring function, in a linear scope, after the
-        // initializer. A closure may run before the initialization; a switch case may skip it.
-        scope.function != function || scope.kind == ScopeKind::Switch || at < binding.init_pos
+        let at = if scope.function == function {
+            at
+        } else if eval {
+            return true;
+        } else {
+            match self.made_at(b, function) {
+                Some(at) => at,
+                None => return binding.kind != BindingKind::ClassInner,
+            }
+        };
+        scope.kind == ScopeKind::Switch || at < binding.init_pos
+    }
+
+    /// T2 to T4: the place where the function of `b` makes the closure that `function` is, or is
+    /// in. `None`: at the entry of the scope of `b`, or by the class whose name `b` is.
+    fn made_at(&self, b: BindingId, function: FunctionId) -> Option<u32> {
+        let scope = self.bindings[b.index()].scope;
+        let owner = self.scopes[scope.index()].function;
+        let mut f = &self.functions[function.index()];
+        while f.parent != Some(owner) {
+            let parent = f
+                .parent
+                .expect("a function inside the function of the binding");
+            f = &self.functions[parent.index()];
+        }
+        let around = f.outer_scope.expect("a function inside a scope");
+        match self.fn_extra[f.id.index()].made {
+            Made::AtScopeEntry if around == scope => None,
+            Made::AtScopeEntry => Some(self.scopes[around.index()].span.start),
+            Made::ByClass if around == scope => None,
+            Made::ByClass | Made::InPlace => Some(f.span.start),
+        }
     }
 
     pub(super) fn resolve(&mut self, eval: Option<EvalKind>) {
@@ -460,7 +498,7 @@ impl Builder<'_> {
                         Resolution::Binding {
                             binding: b,
                             hops: 0,
-                            hole_check: self.hole_check(b, function, at),
+                            hole_check: self.hole_check(b, function, at, eval.is_some()),
                         }
                     }
                 }
@@ -478,17 +516,18 @@ impl Builder<'_> {
             info.arguments = used;
             info.mapped_arguments = used.is_some() && !info.strict && info.simple_params;
         }
-        let mut param_slot: HashMap<BindingId, u32> = HashMap::new();
+        // Per binding: its place in a simple parameter list, or NONE.
+        let mut param_slot = vec![NONE; self.bindings.len()];
         for info in &self.functions {
             if info.simple_params {
                 for (i, p) in info.params.iter().enumerate() {
                     if let Some(b) = p.binding {
-                        param_slot.insert(b, u32::try_from(i).expect("few parameters"));
+                        param_slot[b.index()] = u32::try_from(i).expect("few parameters");
                     }
                 }
             }
         }
-        for s in 0..self.scopes.len() {
+        for s in self.outer_count..self.scopes.len() {
             for i in 0..self.scopes[s].bindings.len() {
                 let b = self.scopes[s].bindings[i];
                 let (location, reason) = self.place(b, &param_slot);
@@ -497,7 +536,7 @@ impl Builder<'_> {
                 binding.context_reason = reason;
             }
         }
-        for scope in &mut self.scopes {
+        for scope in &mut self.scopes[self.outer_count..] {
             scope.needs_context = !scope.context_slots.is_empty()
                 || (scope.sloppy_eval && scope.kind != ScopeKind::Script)
                 || scope.kind == ScopeKind::With;
@@ -522,7 +561,7 @@ impl Builder<'_> {
     fn place(
         &mut self,
         b: BindingId,
-        param_slot: &HashMap<BindingId, u32>,
+        param_slot: &[u32],
     ) -> (BindingLocation, Option<ContextReason>) {
         use BindingKind as K;
         if self.is_eval_var(b) {
@@ -583,9 +622,9 @@ impl Builder<'_> {
             return (BindingLocation::Context { scope: s, slot }, reason);
         }
         let location = match kind {
-            K::Parameter if simple => match param_slot.get(&b) {
-                Some(&i) => BindingLocation::Parameter(i),
-                None => self.register(fid),
+            K::Parameter if simple => match param_slot[b.index()] {
+                NONE => self.register(fid),
+                i => BindingLocation::Parameter(i),
             },
             K::This if !derived => BindingLocation::Frame(FrameSlot::Receiver),
             K::NewTarget => BindingLocation::Frame(FrameSlot::NewTarget),

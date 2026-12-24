@@ -362,7 +362,7 @@ Status of these items after M3-P4 (2026-10-26; decisions-log §12-§13):
 
 **M0 exit check and status** (the exit items are in §2.2):
 
-- How it is checked: `cargo xtask m0-exit` (`tools/xtask/src/m0_exit.rs`) prints PASS, FAIL, OPEN, NOT-RUN or N/A for each item, for one host and for Windows x64 from the jobs of a CI run. It runs no test suite: it reads the outputs of a run (the test262 parse, exec and GC-stress JSON, the corpus and nesting logs with their exit-status lines, the cross-engine run, the spike Verdict tables, the ADR index). CI makes these inputs on the 4 targets: the `test262` job uploads `m0-exit-inputs-<target>`, and the `test262-gc` job runs GC-stress as 6 shards per target (`cargo xtask m0-exit --gc-shard k/6`) and uploads one JSON per shard. Item 4 is N/A on Windows by design (a gate-host speed reading). The exit holds when the tool exits 0 on mac a64, linux a64 and x86-64 Linux, with the Windows column from the CI run of the exit head (plan v8; decisions M3-P3-GATES2-DEV, M3-P3-DRYRUN-CI).
+- How it is checked: `cargo xtask m0-exit` (`tools/xtask/src/m0_exit.rs`) prints PASS, FAIL, OPEN, NOT-RUN or N/A for each item, for one host and for Windows x64 from the jobs of a CI run. It runs no test suite: it reads the outputs of a run (the test262 parse, exec and GC-stress JSON, the corpus and nesting logs with their exit-status lines, the cross-engine run, the spike Verdict tables, the ADR index). CI makes these inputs on the 4 targets: the `test262` job uploads `m0-exit-inputs-<target>`, and the `test262-gc` job runs GC-stress as n shards per target (windows-x64 8, linux-arm64 4, the others 6; `cargo xtask m0-exit --gc-shard k/n`) and uploads one JSON per shard. Item 4 is N/A on Windows by design (a gate-host speed reading). The exit holds when the tool exits 0 on mac a64, linux a64 and x86-64 Linux, with the Windows column from the CI run of the exit head (plan v8; decisions M3-P3-GATES2-DEV, M3-P3-DRYRUN-CI).
 - Status at the M3-P3 head (`63f115a`, 2026-10-25; the GATES-2 dry run, [decisions-log §13.5](../decisions-log.md)): items 1-3, 6-8 and 10-12 PASS in every column (mac a64, linux a64, x86-64 Linux, the Windows CI column). Three items are OPEN (the item 9 text shows the status after M3-P4):
   - item 4 (host columns): perf run 3 passes the canary (richards 1.504x, deltablue 1.636x QuickJS, gate window 3), but it ran at `88dacff`, not this tree. Gate window 4 on the exit tree closes it (M3-P5);
   - item 5: SP-Dispatch condition 2 is open on AMD EPYC 7763 (Zen 3). The orchestrator applied the V8-A19 rule: branch 3, the gate stays (M3-P3-V8A19). Every other spike is GO, and SP-tsrs-win is recorded ([spike review 2](../measurements/2026-10-26-m0-spike-review.md));
@@ -424,7 +424,7 @@ This section is status. It changes no exit line. A gate change needs the owner's
 | M0 | closed 2026-10-26 | tag `m0-exit` |
 | M1 | closed 2026-11-06 | tag `m1-exit` |
 | M2 | closed 2026-12-03 | tag `m2-exit`; rows XR1-READ (the engine line) and M2X-READ (the exit read). The linux-x64 and win-x64 cells read "MARGINAL (no gate host): AGREE above"; jit TS reads "by option R: profiling cost within 3% of the jitless build" |
-| M3, M4, M5 | open; built in parallel lanes | row FWD-MAIN. T1 work that runs JS: row T1-UNLOCK. The M3 exit read is of one head; its forms come by their own rows |
+| M3, M4, M5 | open; built in parallel lanes | row FWD-MAIN. T1 work that runs JS: row T1-UNLOCK. The M3 exit read is of one head; its forms come by their own rows [2026-12-24: still open, with no exit read of any of the three. T1 runs JS code by flag and is off by default (row LINE-M3M18)] |
 | M6 to M10 | not started | §2.2 |
 
 ### 9.2 Working lanes (rows FWD-MAIN and R37-LANES)
@@ -433,7 +433,7 @@ This section is status. It changes no exit line. A gate change needs the owner's
 |---|---|
 | L0 | records, rows, routes |
 | L2 | gate reads, exit readers, pins |
-| lane L1 | the V8 13.8 levers (§9.3) [2026-12-14: and the eval and `Function()` path of L1 lazy compile (rows R37-LANES, R37-EVAL-LAZY-ORDER)] |
+| lane L1 | the V8 13.8 levers (§9.3) [2026-12-14: and the eval and `Function()` path of L1 lazy compile (rows R37-LANES, R37-EVAL-LAZY-ORDER)] [2026-12-17: the eval part is built (A1 EVAL-LAZY), `docs/research/artifacts/roadmap-r37/a1-eval-lazy-note.md`] |
 | L3 | M5: the baseline tier T1 |
 | L4 | M4 exit 2, 5, 6, 7 (the CORE-owned items) |
 | L5 | M4 exit 1, 3, 4 (the runtime) |
@@ -488,3 +488,12 @@ Only the owner posts (D12; [12-governance](./12-governance.md) §5). No work wai
 - The first fuzz run of `url_parse`, `url_idna` and `url_setters` was clean (row URL-FUZZ-FIRST-READ). The speed read is row URL-SPEED-READ. Each number of these runs is provisional (no gate host).
 - The M4 exit 4 read (WPT `url` and `encoding`) has no read row yet.
 - Row URL-PORT-BASE: the port takes the M4 seat first, so RT S5, S6 and lanes L4 and L6 move later (about 5-7 weeks, G). Route ARCH-PERF-TOOLCHAIN starts when block B merges; block B merged with phase U5c.
+
+### 9.7 The speed architecture and the toolchain seams (research 39; appended 2026-12-15)
+
+- Route ARCH-PERF-TOOLCHAIN started on 2026-12-15, when the owner said to restart everything now (row OWNER-RESUME-1215). Research 39 is its plan.
+- RA-1: no bytecode redesign. Only single targeted ABI changes, each with its own lever read. The reopen check REOPEN-BC reads 3 counters of step 0b (row ARCH-BYTECODE).
+- The v1 toolchain scope is hints + units (the TC list of §9.5) plus an opt-in closed-world host mode (TC-8). Full ECMAScript and the guards stay. There is no lean profile (row ARCH-TC-SCOPE).
+- The ARCH code has its own implementer seat, apart from the M4 seat, with tickets A-1 to A-6 (row ARCH-SEAT; the routes are in row ARCH-ROUTES).
+- Two URL bars (row URL-BARS). Parse: `ep9_url` parse time / ada 4.1.1 at or below 1.00 on x64 and arm64, in route URL-PARSE-SPEED (row OWNER-URL-BAR). Loop: S-B, ep9rt / node `--jitless` at or below 1.00, in this route. Each number is provisional (no gate host).
+- The line branch is `m3/m17` = dc99c69c (a `-s ours` merge of main 40120d40 into fd24ec00); side branches are `m3m17/<name>` (row LINE-M3M17). [2026-12-24: the next line branch is `m3/m18` (row LINE-M3M18)]

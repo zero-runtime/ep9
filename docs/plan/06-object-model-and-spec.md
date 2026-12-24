@@ -129,9 +129,9 @@ The GC side of word0 (gc_state, kind, forwarding in S3) is owned by [03-gc.md](.
 
 | Subsystem | Choice | Crate / version | Effort (PM) | When | Agent fit |
 |---|---|---|---|---|---|
-| Parser and early errors | Reuse | oxc_parser, oxc_semantic, oxc_regular_expression `=0.155.0` [2026-12-14: `=0.160.0` since DEPS-BUMP-3] | 1-2 adapter + 0.5-1 upstream | M0 | Medium |
+| Parser and early errors | Reuse | oxc_parser, oxc_semantic, oxc_regular_expression `=0.155.0` [2026-12-14: `=0.160.0` since DEPS-BUMP-3] [2026-12-24: `=0.163.0` since DEPS-BUMP-4] | 1-2 adapter + 0.5-1 upstream | M0 | Medium |
 | Scope pass, `CompiledUnit`, BytecodeGen, depth guard | Build | n/a | 4-8 | M0-M1 | Low (human-owned) |
-| TS execution (changed) | Build in BytecodeGen (H3). oxc_transformer `=0.155.0` only for legacy decorators (D4); those files get no hints [2026-12-14: the oxc pin is `=0.160.0`; oxc_transformer is not a dependency yet] | n/a | 0.5-1.5 (est.) | M4; header fields M0 wk3 | Medium |
+| TS execution (changed) | Build in BytecodeGen (H3). oxc_transformer `=0.155.0` only for legacy decorators (D4); those files get no hints [2026-12-14: the oxc pin is `=0.160.0`; oxc_transformer is not a dependency yet] [2026-12-24: the oxc pin is `=0.163.0`] | n/a | 0.5-1.5 (est.) | M4; header fields M0 wk3 | Medium |
 | TS type checking (changed) | Reuse out of process: tsrs CLI for `ep9 check` (unix; Windows after SP-tsrs-win), plus the `ep9-typecheck` oracle | tsrs at `tsrs.commit` | 0.25 (+0.25 SP-tsrs-win); oracle 1-2 in A1h (AOT lane) | M4; A1h by M4 exit | Medium (oracle) |
 | RegExp RX0 | Fork | regress 0.12.0 fork: Latin-1 cursor, interrupt hook, backtrack budget | 0.5-1 | M1 | High |
 | RegExp RX1 | Port | irregexp parser, compiler, bytecode interpreter (BSD-3). Top RegExp tier in AOT-jitless mode | 4-8 | M2-M5 | High (test262 + node diff) |

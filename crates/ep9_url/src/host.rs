@@ -13,7 +13,7 @@
 //!   "[" .. "]"                               -> parse_ipv6(the inside)       :1210-1360
 //!   the scheme is not special                -> parse_opaque_host            :1362-1383
 //!   a.b.c.d, decimal (try_parse_ipv4_fast)   -> the input (a final '.' dropped), IPv4
-//!   no forbidden byte, no "xn-"              -> lowered; ends in a number -> parse_ipv4
+//!   no forbidden byte (so ASCII)             -> lowered; ends in a number -> parse_ipv4
 //!   a '%'; the decoded bytes: the same test  -> the same, on the decoded bytes
 //!   else  to_ascii(input)                                     unicode.cpp:678-694
 //!           percent-decode; idna::to_ascii                    ada_idna.cpp:6558-6701
@@ -41,8 +41,9 @@
 //! **The IDNA step.** ada's `unicode::to_ascii` percent-decodes the host and calls
 //! `ada::idna::to_ascii` ([`crate::idna`], phase U2). That function lowercases an all-ASCII
 //! input and returns it (`from_ascii_to_ascii`, also for an `xn--` label: at v4.1.1 ada checks
-//! no Punycode in an ASCII input); it maps, normalizes, checks and Punycode-encodes every other
-//! input, and fails it with "" (U1b had a failure here until U2; U2 put the call in).
+//! no Punycode in an ASCII input, so `parse_host` here has no "xn-" test, step S3); it maps,
+//! normalizes, checks and Punycode-encodes every other input, and fails it with "" (U1b had a
+//! failure here until U2; U2 put the call in).
 //!
 //! Not ported: ada's AVX-512 IPv6 kernel (`url_aggregator.cpp:1218-1232`; R38 section 2.2), its
 //! `ada_log` lines, and the `get_hostname()` start value of `to_ascii`'s out argument (`:659`;
@@ -53,22 +54,16 @@ use std::borrow::Cow;
 use crate::character_sets;
 use crate::checkers;
 use crate::error::ParseError;
+use crate::helpers;
 use crate::idna;
 use crate::ip;
-use crate::serializers;
+use crate::serializers::{self, IpText};
 use crate::unicode;
 use crate::url::{Flow, HostType, Url};
 
-/// Whether `input` does not hold `xn-`: ada's test `find('-') == npos || find("xn-") == npos`
-/// in `parse_host` (`url_aggregator.cpp:602, 607-608, 620-621, 642-643`). The first half is a
-/// quick filter; the result is the second half.
-fn no_xn_dash(input: &[u8]) -> bool {
-    !input.contains(&b'-') || !input.windows(3).any(|w| w == b"xn-")
-}
-
 /// The index of the first `%` of `input`, `None` for none: ada's `input.find('%')`.
 fn find_percent(input: &[u8]) -> Option<usize> {
-    input.iter().position(|&c| c == b'%')
+    helpers::find_byte(input, b'%')
 }
 
 /// A domain to ASCII: percent-decodes `plain` (from `first_percent`, the index of its first
@@ -95,6 +90,176 @@ pub(crate) fn to_ascii(plain: &[u8], first_percent: Option<usize>) -> Option<Vec
 }
 
 // The host parser (url_aggregator.cpp). Each one takes the flow of its parse or setter.
+/// The address of `input`, the text inside `[` and `]` (the URL Standard IPv6 parser): the first
+/// part of ada `url_aggregator::parse_ipv6` (`url_aggregator.cpp:1210-1346`), its scalar body. A
+/// function of its own (step U3), because the fast path reads an address with no URL.
+fn ipv6_address(input: &[u8]) -> Result<[u16; 8], ParseError> {
+    // At most 45 bytes: 6 pieces, 6 ':' and a dotted IPv4 address.
+    if input.is_empty() || input.len() > 45 {
+        return Err(ParseError::Invalid); // ada :1215
+    }
+    let mut address = [0u16; 8];
+    // ada walks a pointer to `end`; here `pointer` is an index into `input`. ada's
+    // `compress` of -1 (none) is `None`.
+    let end = input.len();
+    let at = |i: usize| input.get(i).copied();
+    let digit = |i: usize| input.get(i).copied().filter(u8::is_ascii_digit);
+    let mut pointer = 0usize;
+    let mut piece_index = 0usize;
+    let mut compress: Option<usize> = None;
+
+    if at(pointer) == Some(b':') {
+        if input.len() == 1 || at(1) != Some(b':') {
+            return Err(ParseError::Invalid); // ada :1240
+        }
+        pointer += 2;
+        piece_index += 1;
+        compress = Some(piece_index);
+    }
+
+    while pointer != end {
+        if piece_index == 8 {
+            return Err(ParseError::Invalid); // ada :1248
+        }
+        if at(pointer) == Some(b':') {
+            if compress.is_some() {
+                return Err(ParseError::Invalid); // ada :1252
+            }
+            pointer += 1;
+            piece_index += 1;
+            compress = Some(piece_index);
+            continue;
+        }
+
+        let (length, value) = ip::parse_hex_piece(input, &mut pointer);
+
+        if pointer != end && at(pointer) == Some(b'.') {
+            if length == 0 {
+                return Err(ParseError::Invalid); // ada :1264
+            }
+            pointer -= length;
+            if piece_index > 6 {
+                return Err(ParseError::Invalid); // ada :1268
+            }
+            let mut numbers_seen = 0u32;
+            while pointer != end {
+                if numbers_seen > 0 {
+                    if at(pointer) == Some(b'.') && numbers_seen < 4 {
+                        pointer += 1;
+                    } else {
+                        return Err(ParseError::Invalid); // ada :1278
+                    }
+                }
+                // ada: `pointer == end` or a byte that is not a digit.
+                let Some(d) = digit(pointer) else {
+                    return Err(ParseError::Invalid); // ada :1282
+                };
+                let mut ipv4_piece = u32::from(d - b'0');
+                pointer += 1;
+                if let Some(d) = digit(pointer) {
+                    if ipv4_piece == 0 {
+                        return Err(ParseError::Invalid); // ada :1288
+                    }
+                    ipv4_piece = ipv4_piece * 10 + u32::from(d - b'0');
+                    pointer += 1;
+                    if let Some(d) = digit(pointer) {
+                        ipv4_piece = ipv4_piece * 10 + u32::from(d - b'0');
+                        pointer += 1;
+                        if ipv4_piece > 255 {
+                            return Err(ParseError::Invalid); // ada :1296
+                        }
+                    }
+                }
+                // ada: static_cast<uint16_t>(address[i] * 0x100 + ipv4_piece). The piece
+                // is 0 or one number (at most 255) before, so the value fits.
+                if let Some(slot) = address.get_mut(piece_index) {
+                    *slot = (u32::from(*slot) * 0x100 + ipv4_piece) as u16;
+                }
+                numbers_seen += 1;
+                if numbers_seen == 2 || numbers_seen == 4 {
+                    piece_index += 1;
+                }
+            }
+            if numbers_seen != 4 {
+                return Err(ParseError::Invalid); // ada :1309
+            }
+            break;
+        }
+
+        if length == 0 {
+            return Err(ParseError::Invalid); // ada :1315
+        }
+
+        if pointer != end && at(pointer) == Some(b':') {
+            pointer += 1;
+            if pointer == end {
+                return Err(ParseError::Invalid); // ada :1321
+            }
+        } else if pointer != end {
+            return Err(ParseError::Invalid); // ada :1324
+        }
+
+        if let Some(slot) = address.get_mut(piece_index) {
+            *slot = value;
+        }
+        piece_index += 1;
+    }
+
+    if let Some(compress) = compress {
+        // `piece_index` only grows after `compress` is set, so `right >= 0`.
+        if piece_index > compress {
+            let right = piece_index - compress;
+            let dest = 8 - right;
+            let src = compress;
+            if dest != src {
+                // ada moves the pieces after the "::" to the end, the last one first.
+                for i in (0..right).rev() {
+                    let piece = address.get(src + i).copied().unwrap_or(0);
+                    if let Some(slot) = address.get_mut(dest + i) {
+                        *slot = piece;
+                    }
+                    if let Some(slot) = address.get_mut(src + i) {
+                        *slot = 0;
+                    }
+                }
+            }
+        }
+    } else if piece_index != 8 {
+        return Err(ParseError::Invalid); // ada :1344
+    }
+    Ok(address)
+}
+
+/// An IPv6 host of the simple absolute path (step U3).
+pub(crate) struct Ipv6Host {
+    /// The position after its `]`.
+    pub(crate) end: usize,
+    /// Its serialization, with the brackets.
+    pub(crate) serialized: IpText<41>,
+    /// Whether the text of the host is its serialization.
+    pub(crate) same: bool,
+}
+
+/// The IPv6 host that starts with the `[` at `start` (step U3). `None` for a host with no `[`, for a
+/// text that is no address, and for one that no delimiter ends: the general parser then decides.
+pub(crate) fn ipv6_host(input: &[u8], start: usize) -> Option<Ipv6Host> {
+    let window = input.get(start..).filter(|w| w.first() == Some(&b'['))?;
+    // The longest address has 45 bytes between the brackets.
+    let window = window.get(..47).unwrap_or(window);
+    let close = window.iter().position(|&c| c == b']')?;
+    let end = start + close + 1;
+    if !matches!(input.get(end), None | Some(b'/' | b'?' | b'#' | b':')) {
+        return None;
+    }
+    let serialized = serializers::ipv6(&ipv6_address(window.get(1..close)?).ok()?);
+    let same = window.get(..=close)? == serialized.as_bytes();
+    Some(Ipv6Host {
+        end,
+        serialized,
+        same,
+    })
+}
+
 impl Url {
     /// Parses `input` as the host of this URL and writes it into the buffer: ada
     /// `url_aggregator::parse_host` (`url_aggregator.cpp:547-683`, declared at
@@ -134,25 +299,25 @@ impl Url {
         let is_forbidden_or_upper = unicode::contains_forbidden_domain_code_point_or_upper(input);
         if is_forbidden_or_upper & 1 == 0 {
             if is_forbidden_or_upper & 2 != 0 {
-                let mut lowered = input.to_vec();
-                unicode::to_lower_ascii(&mut lowered);
-                if no_xn_dash(&lowered) {
-                    // ada checks IPv4 before the edit, so a failure leaves the buffer as it is.
-                    if checkers::is_ipv4(&lowered) {
-                        return self.parse_ipv4(&lowered, false, flow);
-                    }
-                    self.update_base_hostname(&lowered, flow);
-                    // P-2: ada `is_valid = true` (:617).
-                    return Ok(());
+                // ada: a std::string copy (no heap block up to 15 bytes); here a stack array of
+                // 64 bytes, the heap above.
+                let mut stack = [0u8; 64];
+                let mut heap = Vec::new();
+                let lowered = unicode::lowered_copy(input, &mut stack, &mut heap);
+                // ada checks IPv4 before the edit, so a failure leaves the buffer as it is.
+                if checkers::is_ipv4(lowered) {
+                    return self.parse_ipv4(lowered, false, flow);
                 }
-            } else if no_xn_dash(input) {
-                if checkers::is_ipv4(input) {
-                    return self.parse_ipv4(input, false, flow);
-                }
-                self.update_base_hostname(input, flow);
-                // P-2: ada `is_valid = true` (:629).
+                self.update_base_hostname(lowered, flow);
+                // P-2: ada `is_valid = true` (:617).
                 return Ok(());
             }
+            if checkers::is_ipv4(input) {
+                return self.parse_ipv4(input, false, flow);
+            }
+            self.update_base_hostname(input, flow);
+            // P-2: ada `is_valid = true` (:629).
+            return Ok(());
         } else if let Some(first_percent) = find_percent(input) {
             let mut decoded = unicode::percent_decode(input, Some(first_percent));
             let decoded_flags = unicode::contains_forbidden_domain_code_point_or_upper(&decoded);
@@ -160,17 +325,16 @@ impl Url {
                 if decoded_flags & 2 != 0 {
                     unicode::to_lower_ascii(&mut decoded);
                 }
-                if no_xn_dash(&decoded) {
-                    if checkers::is_ipv4(&decoded) {
-                        return self.parse_ipv4(&decoded, false, flow);
-                    }
-                    self.update_base_hostname(&decoded, flow);
-                    // P-2: ada `is_valid = true` (:649).
-                    return Ok(());
+                if checkers::is_ipv4(&decoded) {
+                    return self.parse_ipv4(&decoded, false, flow);
                 }
+                self.update_base_hostname(&decoded, flow);
+                // P-2: ada `is_valid = true` (:649).
+                return Ok(());
             }
         }
-        // A forbidden code point, or "xn-" (in any case): the full domain to ASCII.
+        // A forbidden code point (every byte at or above 0x80 is one): the full domain to ASCII.
+        // ada comes here for "xn-" too, where an ASCII host is only lowered (step S3).
         // P-2: ada `is_valid = ada::unicode::to_ascii(...)` (:660).
         let Some(host) = to_ascii(input, find_percent(input)) else {
             return Err(ParseError::Invalid); // ada :663
@@ -284,140 +448,7 @@ impl Url {
     /// already the serialization.
     pub(crate) fn parse_ipv6(&mut self, input: &[u8], flow: &mut Flow) -> Result<(), ParseError> {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
-        // At most 45 bytes: 6 pieces, 6 ':' and a dotted IPv4 address.
-        if input.is_empty() || input.len() > 45 {
-            return Err(ParseError::Invalid); // ada :1215
-        }
-        let mut address = [0u16; 8];
-        // ada walks a pointer to `end`; here `pointer` is an index into `input`. ada's
-        // `compress` of -1 (none) is `None`.
-        let end = input.len();
-        let at = |i: usize| input.get(i).copied();
-        let digit = |i: usize| input.get(i).copied().filter(u8::is_ascii_digit);
-        let mut pointer = 0usize;
-        let mut piece_index = 0usize;
-        let mut compress: Option<usize> = None;
-
-        if at(pointer) == Some(b':') {
-            if input.len() == 1 || at(1) != Some(b':') {
-                return Err(ParseError::Invalid); // ada :1240
-            }
-            pointer += 2;
-            piece_index += 1;
-            compress = Some(piece_index);
-        }
-
-        while pointer != end {
-            if piece_index == 8 {
-                return Err(ParseError::Invalid); // ada :1248
-            }
-            if at(pointer) == Some(b':') {
-                if compress.is_some() {
-                    return Err(ParseError::Invalid); // ada :1252
-                }
-                pointer += 1;
-                piece_index += 1;
-                compress = Some(piece_index);
-                continue;
-            }
-
-            let (length, value) = ip::parse_hex_piece(input, &mut pointer);
-
-            if pointer != end && at(pointer) == Some(b'.') {
-                if length == 0 {
-                    return Err(ParseError::Invalid); // ada :1264
-                }
-                pointer -= length;
-                if piece_index > 6 {
-                    return Err(ParseError::Invalid); // ada :1268
-                }
-                let mut numbers_seen = 0u32;
-                while pointer != end {
-                    if numbers_seen > 0 {
-                        if at(pointer) == Some(b'.') && numbers_seen < 4 {
-                            pointer += 1;
-                        } else {
-                            return Err(ParseError::Invalid); // ada :1278
-                        }
-                    }
-                    // ada: `pointer == end` or a byte that is not a digit.
-                    let Some(d) = digit(pointer) else {
-                        return Err(ParseError::Invalid); // ada :1282
-                    };
-                    let mut ipv4_piece = u32::from(d - b'0');
-                    pointer += 1;
-                    if let Some(d) = digit(pointer) {
-                        if ipv4_piece == 0 {
-                            return Err(ParseError::Invalid); // ada :1288
-                        }
-                        ipv4_piece = ipv4_piece * 10 + u32::from(d - b'0');
-                        pointer += 1;
-                        if let Some(d) = digit(pointer) {
-                            ipv4_piece = ipv4_piece * 10 + u32::from(d - b'0');
-                            pointer += 1;
-                            if ipv4_piece > 255 {
-                                return Err(ParseError::Invalid); // ada :1296
-                            }
-                        }
-                    }
-                    // ada: static_cast<uint16_t>(address[i] * 0x100 + ipv4_piece). The piece
-                    // is 0 or one number (at most 255) before, so the value fits.
-                    if let Some(slot) = address.get_mut(piece_index) {
-                        *slot = (u32::from(*slot) * 0x100 + ipv4_piece) as u16;
-                    }
-                    numbers_seen += 1;
-                    if numbers_seen == 2 || numbers_seen == 4 {
-                        piece_index += 1;
-                    }
-                }
-                if numbers_seen != 4 {
-                    return Err(ParseError::Invalid); // ada :1309
-                }
-                break;
-            }
-
-            if length == 0 {
-                return Err(ParseError::Invalid); // ada :1315
-            }
-
-            if pointer != end && at(pointer) == Some(b':') {
-                pointer += 1;
-                if pointer == end {
-                    return Err(ParseError::Invalid); // ada :1321
-                }
-            } else if pointer != end {
-                return Err(ParseError::Invalid); // ada :1324
-            }
-
-            if let Some(slot) = address.get_mut(piece_index) {
-                *slot = value;
-            }
-            piece_index += 1;
-        }
-
-        if let Some(compress) = compress {
-            // `piece_index` only grows after `compress` is set, so `right >= 0`.
-            if piece_index > compress {
-                let right = piece_index - compress;
-                let dest = 8 - right;
-                let src = compress;
-                if dest != src {
-                    // ada moves the pieces after the "::" to the end, the last one first.
-                    for i in (0..right).rev() {
-                        let piece = address.get(src + i).copied().unwrap_or(0);
-                        if let Some(slot) = address.get_mut(dest + i) {
-                            *slot = piece;
-                        }
-                        if let Some(slot) = address.get_mut(src + i) {
-                            *slot = 0;
-                        }
-                    }
-                }
-            }
-        } else if piece_index != 8 {
-            return Err(ParseError::Invalid); // ada :1344
-        }
-
+        let address = ipv6_address(input)?;
         // Serialize once; no edit when the host is already the serialization. P-3: a broken
         // flow does not read the host (its offsets may have moved in part); the edit then
         // returns at once.
@@ -487,7 +518,7 @@ mod tests {
             hash_start,
         ] = c;
         let u = Url {
-            buffer: href.as_bytes().to_vec(),
+            buffer: crate::href::Href::from_slice(href.as_bytes()),
             components: UrlComponents {
                 protocol_end,
                 username_end,
@@ -887,6 +918,151 @@ mod tests {
         );
     }
 
+    /// Step U3: [`ipv6_host`] takes each host whose address the general parser takes and that a
+    /// delimiter or the end follows, and tells whether the text is its serialization. Random
+    /// addresses in each form, and one-byte changes of them, through the whole parse: a hit of the
+    /// simple absolute path is the general parse, for each kind of rest.
+    #[test]
+    fn ipv6_hosts_of_the_fast_path() {
+        let mut rng = Rng(0x0123_4567_89AB_CDEF);
+        let (mut own, mut other) = (0, 0);
+        let rounds = match (cfg!(miri), cfg!(debug_assertions)) {
+            (true, _) => 60,
+            (_, true) => 4_000,
+            _ => 20_000,
+        };
+        for round in 0..rounds {
+            let (address, mut text) = ipv6_form(&mut rng);
+            if round % 2 == 0 {
+                let serialized = serializers::ipv6(&address);
+                let serialized = serialized.as_bytes();
+                text = serialized[1..serialized.len() - 1].to_vec();
+            }
+            if round % 5 == 0 && !text.is_empty() {
+                let at = rng.below(text.len());
+                text[at] = b"0:.f1A[x"[rng.below(8)];
+            }
+            let host = [b"[", &text[..], b"]"].concat();
+            for tail in [
+                "",
+                "/",
+                "?q",
+                "#h",
+                ":81/x",
+                ":/",
+                "/a b",
+                ":81/%2e/x?'#`",
+                ":443",
+                ":99999",
+                "/a b ",
+                "x",
+                "]",
+                " ",
+                "\\p",
+                "@h/",
+            ] {
+                let input = [b"https://", &host[..], tail.as_bytes()].concat();
+                let taken = ipv6_host(&input, 8);
+                let general = crate::parser::parse_url_body::<true, false>(
+                    &input,
+                    None,
+                    u32::MAX,
+                    Flow::new(),
+                );
+                let parsed = crate::parse(&input, None);
+                assert!(parsed == general, "{}", input.escape_ascii());
+                let Some(taken) = taken else {
+                    // Not an address, or a byte after it that ends no host.
+                    assert!(
+                        matches!(tail, "x" | "]" | " " | "\\p" | "@h/") || general.is_err(),
+                        "{}",
+                        input.escape_ascii()
+                    );
+                    continue;
+                };
+                assert_eq!(taken.end, 8 + host.len(), "{}", input.escape_ascii());
+                let same = taken.same;
+                *if same { &mut own } else { &mut other } += 1;
+                let Ok(general) = general else {
+                    assert_eq!(tail, ":99999", "{}", input.escape_ascii());
+                    continue;
+                };
+                assert_eq!(general.host_type, V6);
+                assert_eq!(general.get_hostname() == host, same);
+                assert_eq!(general.get_hostname(), taken.serialized.as_bytes());
+            }
+        }
+        assert!(own > 4 * rounds && other > 2 * rounds, "{own} {other}");
+        let host = |text: &[u8]| {
+            ipv6_host(text, 0).map(|h| (h.end, h.same, h.serialized.as_bytes().to_vec()))
+        };
+        // The longest serialization, the longest text of an address, and one byte more.
+        let long = b"[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]";
+        assert_eq!(host(long), Some((41, true, long.to_vec())));
+        let mapped = b"[0000:0000:0000:0000:0000:ffff:192.168.100.228]";
+        assert_eq!(mapped.len(), 47);
+        assert_eq!(
+            host(mapped),
+            Some((47, false, b"[::ffff:c0a8:64e4]".to_vec()))
+        );
+        // A text that is shorter than its serialization.
+        let longer = b"[1:0:3:4:5:6:7:8]".to_vec();
+        assert_eq!(host(b"[1::3:4:5:6:7:8]"), Some((16, false, longer)));
+        for none in [
+            &b"["[..],
+            b"[]",
+            b"[::1",
+            b"[::1]x",
+            b"[::1]]",
+            b"[::1%25en0]",
+            b"[00000:0000:0000:0000:0000:ffff:192.168.100.228]",
+        ] {
+            assert_eq!(host(none), None, "{}", none.escape_ascii());
+        }
+    }
+
+    /// Step U3: a URL whose IPv6 host is written another way (and one that is not), at the inline edge
+    /// of the href (126 bytes) and at each limit around its length. The input is as long as the
+    /// href, longer, or 1 byte shorter; the limit holds for both.
+    #[test]
+    fn another_ipv6_form_at_the_edges() {
+        for host in [
+            "[1::2:0:0:3]",
+            "[0:0::1]",
+            "[1::3:4:5:6:7:8]",
+            "[2001:DB8::A]",
+        ] {
+            for n in (80..120).step_by(if cfg!(miri) { 13 } else { 1 }) {
+                for rest in ["", "?q", "%20 "] {
+                    let input = format!("http://{host}/{}{rest}x", "a".repeat(n));
+                    let input = input.as_bytes();
+                    let general = |max| {
+                        crate::parser::parse_url_body::<true, false>(input, None, max, Flow::new())
+                    };
+                    let url = general(u32::MAX).unwrap();
+                    let len = url.href().len().max(input.len()) as u32;
+                    for max in [len - 1, len, u32::MAX] {
+                        let parsed = crate::parser::parse_url_impl::<true>(input, None, max);
+                        assert!(parsed == general(max), "{host} {n} {rest:?} {max}");
+                        assert_eq!(parsed.is_ok(), max >= len, "{host} {n} {rest:?} {max}");
+                        // The other form of the result has its own test of the limit. The first host
+                        // is its own serialization: only there the href can be the input.
+                        let or_same = match crate::parser::parse_or_same(input, None, max) {
+                            Ok(crate::Parsed::Url(url)) => Ok(url),
+                            Ok(crate::Parsed::Same { components, .. }) => {
+                                assert_eq!((host, components), ("[1::2:0:0:3]", url.components));
+                                assert_eq!(url.href().as_bytes(), input);
+                                continue;
+                            }
+                            Err(e) => Err(e),
+                        };
+                        assert!(or_same == parsed, "{host} {n} {rest:?} {max}");
+                    }
+                }
+            }
+        }
+    }
+
     /// The host is not written again when it is already the serialization (ada `:1348-1353`).
     #[test]
     fn parse_ipv6_keeps_a_canonical_host() {
@@ -1016,7 +1192,6 @@ mod tests {
         // The decode starts at first_percent: a '%' before it is not decoded.
         assert_eq!(to_ascii(b"%41%42", Some(3)), None);
         assert_eq!(to_ascii(b"ab%43", Some(2)).as_deref(), Some(&b"abc"[..]));
-        assert!(no_xn_dash(b"a-b") && no_xn_dash(b"xn") && !no_xn_dash(b"a.xn-"));
     }
 
     /// ada's host tests, at the level of `parse_host` (the full parse of each comes with U1c):
@@ -1820,7 +1995,6 @@ mod tests {
                 // The input took a fast path when the general path would decode or lower it.
                 if ra.is_ok()
                     && unicode::contains_forbidden_domain_code_point_or_upper(&input) & 1 == 0
-                    && no_xn_dash(&input.to_ascii_lowercase())
                 {
                     fast_taken += 1;
                 }

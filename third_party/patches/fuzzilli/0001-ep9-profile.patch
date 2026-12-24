@@ -19,15 +19,15 @@ index 0000000..84f71fa
 +
 +// The REPRL child gets only processEnv (libreprl execve's with it), not the launcher's
 +// environment. So the ep9 REPRL settings are forwarded from the FuzzilliCli environment, each
-+// only when it is set: EP9_REPRL_HEAP_MB, EP9_REPRL_STACK_MB, EP9_REPRL_GC_STRESS and
-+// EP9_REPRL_PRESET (jit or jitless; ep9's crates/ep9_cli/src/reprl.rs). A panic prints its
++// only when it is set: EP9_REPRL_HEAP_MB, EP9_REPRL_STACK_MB, EP9_REPRL_GC_STRESS,
++// EP9_REPRL_LAZY_EVAL and EP9_REPRL_PRESET (ep9's crates/ep9_cli/src/reprl.rs). A panic prints its
 +// backtrace to stderr, which Fuzzilli keeps in the crash file (infra/fuzz/triage.sh dedups by
 +// the panic text and the top frames).
 +private let ep9ProcessEnv: [String: String] = {
 +    var env = ["RUST_BACKTRACE": "1"]
 +    let launcher = ProcessInfo.processInfo.environment
 +    for key in [
-+        "EP9_REPRL_HEAP_MB", "EP9_REPRL_STACK_MB", "EP9_REPRL_GC_STRESS", "EP9_REPRL_PRESET",
++        "EP9_REPRL_HEAP_MB", "EP9_REPRL_STACK_MB", "EP9_REPRL_GC_STRESS", "EP9_REPRL_PRESET", "EP9_REPRL_LAZY_EVAL",
 +    ] {
 +        if let value = launcher[key] {
 +            env[key] = value

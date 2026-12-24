@@ -24,6 +24,8 @@
 //!   skipped. The VA limit can be below 2^47: x64 Windows user space ends 64 KiB below it, so
 //!   a slot that ends at 2^47 (the top slot of the default cage) is never free there.
 //! - Everything starts inaccessible. `commit` makes pages read-write; `decommit` drops them.
+//! - Windows: the heap of a cage asks for 64 KiB units (`sys::reserve_heap_at`), so the first touch
+//!   of a unit takes one fault instead of 16. `commit` and `decommit` still take page multiples.
 //! - Exception (`jit` feature, macOS arm64): the code range is mapped with `MAP_JIT` and
 //!   read-write-execute protection, because macOS forbids `MAP_JIT` with `MAP_FIXED` (so the
 //!   slot address is a hint, and the result is checked) and forbids any `mprotect` of a
@@ -125,6 +127,22 @@ impl Reservation {
         }))
     }
 
+    /// [`Reservation::reserve_at`] for the heap of a cage: Windows gets 64 KiB units for the first
+    /// touch (`sys::reserve_heap_at` there); other systems make a plain range.
+    fn reserve_heap_at(addr: usize, size: usize) -> io::Result<Option<Self>> {
+        #[cfg(not(windows))]
+        return Self::reserve_at(addr, size);
+        #[cfg(windows)]
+        {
+            check_at(addr, size)?;
+            Ok(sys::reserve_heap_at(addr, size)?.then(|| Self {
+                base: addr,
+                size,
+                kind: Kind::Plain,
+            }))
+        }
+    }
+
     /// Reserves exactly `[addr, addr + size)` for generated code (`jit`). Returns `Ok(None)` if
     /// the range is not free.
     ///
@@ -191,6 +209,17 @@ impl Reservation {
         unsafe { sys::commit(addr, len) }
     }
 
+    /// Tells the OS that the range is worth huge pages: one fault and one TLB entry for 2 MiB instead
+    /// of 512 (Linux, `MADV_HUGEPAGE`; nothing on other systems, or if Linux has them turned off).
+    /// Advice only: contents and access stay, and an OS that refuses it is no error. A decommit of a
+    /// part ends it for that part, but see [`Reservation::split_huge`].
+    pub fn advise_huge(&self, offset: usize, len: usize) {
+        if let Ok(addr) = self.subrange(offset, len) {
+            // SAFETY: `subrange` checked that the range lies inside this reservation.
+            unsafe { sys::advise_huge(addr, len) };
+        }
+    }
+
     /// Drops the pages of `[base + offset, base + offset + len)` and makes them inaccessible.
     /// The range stays reserved. A later commit gives zero-filled pages.
     ///
@@ -202,6 +231,24 @@ impl Reservation {
         // SAFETY: the range is inside this reservation (`subrange`), and the caller guarantees
         // nothing still uses it.
         unsafe { sys::decommit(addr, len) }
+    }
+
+    /// Splits the huge page around the page at `offset`, if there is one ([`Reservation::advise_huge`]).
+    /// Call it before the first decommit of a part of a huge page.
+    ///
+    /// The decommit alone takes the part out of the page tables, but Linux keeps the huge page whole
+    /// until memory runs short, and the process (its cgroup) is charged for all of it. The resident set
+    /// does not show that. After the split (0.1 to 0.2 ms, once for all parts) each part that is
+    /// decommitted goes back at once.
+    ///
+    /// # Safety
+    /// Nothing reads the contents of the page at `offset` any more. All other pages keep theirs.
+    pub unsafe fn split_huge(&self, offset: usize) {
+        if let Ok(addr) = self.subrange(offset, page_size()) {
+            // SAFETY: `subrange` checked that the page lies inside this reservation, and the caller
+            // guarantees that nothing reads it.
+            unsafe { sys::split_huge(addr) };
+        }
     }
 
     /// `MAP_JIT` pages cannot change protection after they are RWX (EACCES), and a plain
@@ -446,7 +493,7 @@ impl Cage {
             &config.avoid,
             config.seed,
             |base, tried| {
-                let Some(heap) = Reservation::reserve_at(base, config.cage_size)? else {
+                let Some(heap) = Reservation::reserve_heap_at(base, config.cage_size)? else {
                     return Ok(None);
                 };
                 let code = if config.code_range_size == 0 {

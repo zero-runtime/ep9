@@ -12,12 +12,12 @@ members = ["crates/*", "tools/*"]
 # - spikes: throwaway code, each spike has its own empty [workspace].
 # - tools/calprobe (a copy of this lock; the icu_calendar runtime probe, INTL-I1-D2, run at each
 #   icu_calendar bump) and tools/cldr-tables (the CLDR side tables, INTL-V2-D5): own [workspace].
-exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables", "crates/ep9_rt", "tools/hint-set", "crates/ep9_inspector", "tools/cdp", "crates/ep9_url", "tools/url-ref", "crates/ep9c"]
+exclude = ["third_party", "fuzz", "tools/ep9-typecheck", "spikes", "tools/calprobe", "tools/cldr-tables", "tools/hint-set", "crates/ep9_inspector", "tools/cdp", "tools/url-ref", "crates/ep9c", "tools/rolldown-plugin-ep9"]
 
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 license = "MIT OR Apache-2.0"
 
@@ -25,14 +25,14 @@ license = "MIT OR Apache-2.0"
 # D1 = E: oxc from crates.io with exact pins. Only ep9_frontend imports oxc.
 # Bump all of them together, one bump PR at a time (08-repo section 6).
 # List only crates that a member uses (newer cargo warns on unused ones); transitive oxc crates (oxc_syntax, ...) stay pinned by Cargo.lock and --locked.
-oxc_allocator = "=0.160.0"
-oxc_ast = "=0.160.0"
-oxc_ast_visit = "=0.160.0"
-oxc_diagnostics = "=0.160.0"
-oxc_parser = "=0.160.0"
-oxc_regular_expression = "=0.160.0"
-oxc_semantic = "=0.160.0"
-oxc_span = "=0.160.0"
+oxc_allocator = "=0.163.0"
+oxc_ast = "=0.163.0"
+oxc_ast_visit = "=0.163.0"
+oxc_diagnostics = "=0.163.0"
+oxc_parser = "=0.163.0"
+oxc_regular_expression = "=0.163.0"
+oxc_semantic = "=0.163.0"
+oxc_span = "=0.163.0"
 # RX0 (docs/decisions-log.md M4-PLAN-D15): the RegExp backend of ep9_regexp, exact pin. In the
 # engine only ep9_regexp imports it, and only ep9_vm depends on ep9_regexp (dep-guards check 14);
 # ep9_rx1 uses it in tests only (the RX1 parse-equality test). Since M5-P0 the build uses the fork:
@@ -40,7 +40,7 @@ oxc_span = "=0.160.0"
 regress = "=0.12.0"
 # BigInt digits (plan 06 §4-§5: dashu first, the V8 `src/bigint` port at M8), exact pin. Only
 # ep9_bigint imports it, and only ep9_vm depends on ep9_bigint (dep-guards check 17).
-dashu-int = { version = "=0.6.2", default-features = false }
+dashu-int = { version = "=0.6.4", default-features = false }
 # Temporal (plan Q2; design SPEC-T-D12, D13, D19), exact pins. Only ep9_temporal imports them
 # (dep-guards checks 18-20). No `sys`, `sys-local` or `compiled_data` (= the `tzif` provider,
 # wrong offsets at 0.2.6, temporal_rs issue 759): the clock and the host zone come through Cx,
@@ -115,26 +115,20 @@ regress = { path = "third_party/regress" }
 # *.patch. Run `bash scripts/sync-icu4x.sh` before the first cargo command in a new tree, as for
 # regress. spikes/spike-c has the same entry; dep-guards check 16 checks both.
 icu_calendar = { path = "third_party/icu4x/components/calendar" }
-# oxc_parser 0.160.0 with the layer-1 recursion check of H01 (third_party/patches/oxc/README.md):
+# oxc_parser 0.163.0 with the layer-1 recursion check of H01 (third_party/patches/oxc/README.md):
 # the upstream commit in third_party/oxc.commit plus the patch set of that pin (its folder
 # third_party/patches/oxc/<pin>/, else third_party/patches/oxc/*.patch). Run
 # `bash scripts/sync-oxc.sh` before the first cargo command in a new tree, as for regress. fuzz,
 # spikes/spike-b and spikes/spike-c have the same entry; dep-guards check 16 checks all 4.
 oxc_parser = { path = "third_party/oxc/crates/oxc_parser" }
 
-# crates/ep9_rt (lane L5 stage 1, H40) is in `exclude` above: it has its own [workspace] and its
-# own Cargo.lock (a subset of this lock) until the join (stage 6), so this lock and the ep9 graph
-# do not change. It copies [profile.release], [profile.dev-opt] and [patch.crates-io] of this
-# file; .github/scripts/rt-guards.mjs keeps the copies and the lock versions equal.
+# The runtime crates ep9_rt, ep9_url and ep9_http (lanes L5 and the URL port; H40) are members since
+# the join (stage 6, DL RT-JOIN): each was its own workspace before. `ep9 run` (ep9_cli) links them.
+# rt-guards.mjs MEMBER keeps them plain members: this lock, these profiles and this patch table are
+# the only ones.
 #
-# crates/ep9c (lane L6 A1, PR-B; H27-Q1) is in `exclude` too, in the same form: its own [workspace]
-# and Cargo.lock (every package of it is in this lock with the same version, source and checksum)
-# until it joins this workspace (RT stage 6, or A3 when it needs ep9_baseline). It copies the 2
-# profile tables and the [patch.crates-io] lines of the forks in its graph; rt-guards.mjs keeps
-# them equal (A1 row E9: the engine build id names no lock).
-
-# crates/ep9_url (the ada-url port; docs/research/38-ada-url-port.md, DL URL-CRATE) is in
-# `exclude` above too: its own [workspace] with 0 dependencies and its own Cargo.lock, so this
-# lock and the ep9 graph do not change. It copies [profile.release] and [profile.dev-opt];
-# rt-guards.mjs URLCRATE keeps the copies equal and the manifest free of dependency tables. It
-# becomes a root member with ep9_rt at the join (stage 6).
+# crates/ep9c (lane L6 A1, PR-B; H27-Q1) is in `exclude` above: its own [workspace] and Cargo.lock
+# (every package of it is in this lock with the same version, source and checksum) until it joins
+# this workspace (A3, when it needs ep9_baseline). It copies the 2 profile tables and the
+# [patch.crates-io] lines of the forks in its graph; rt-guards.mjs keeps them equal (A1 row E9: the
+# engine build id names no lock).

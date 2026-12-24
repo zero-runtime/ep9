@@ -161,6 +161,23 @@ preset's, `full` for `jit`, `ics_only` for `jitless`; `ics_only` runs the second
 table, which writes no record bit). The result must not depend on either (doc 13 M-R9), so every
 preset and mode uses the same expectation file. The workers get both flags from the parent.
 
+`--force-tier baseline` runs every isolate under the forced T1 tier (W1-7; `ep9_tier::exec_options`:
+each function gets T1 code at its first call, a refused one runs in T0). It needs the jit preset
+and a build with T1, else it is a usage error (exit 2). It does not go with
+`--update-expectations` (the expectation file is the gate of T0). The parent and each worker
+first run a T1 self-check with a 60 s time guard: a function must get T1 code, else they exit 2
+(a worker that fails it is a worker crash, an infrastructure error). The report line adds
+"forced tier baseline" and the JSON summary adds `"force_tier":"baseline"`; a run with no flag
+keeps its JSON bytes. The forced tier must give the result of T0, so it uses the same
+expectation file.
+
+`--lazy-eval off|on|force` picks the lazy compiler hooks of every isolate (A1 EVAL-LAZY; the same
+words as `ep9 --lazy-eval`; default `ep9_frontend::LazyEval::DEFAULT`). Every mode uses the same
+expectation file. `on` takes only texts of 1 KiB or more (`LazyEval::MIN_TEXT`), which few tests
+have, so `force` is the run that covers the lazy path. The JSON has `lazy_eval` (the mode of the
+run) and `lazy_eval_default` (the engine's default): `cargo xtask m3-exit` reads a run only when
+the two are equal.
+
 | CI column (`ci.yml` test262 job) | Build | Flags |
 |---|---|---|
 | `test262 exec` | default (`jit`) | none (`jit`, `full`) |
@@ -214,11 +231,11 @@ job runs the third, each against `expectations/test262.<target-triple>.jit.txt` 
 |---|---|---|
 | test262 exec | `exec --json test262-exec.json` | 4 targets |
 | eager feedback | `exec --feedback-threshold 0 --json test262-exec-eager.json` | 4 targets |
-| GC-stress + eager feedback | `exec --gc-stress 1 --feedback-threshold 0 --timeout 60 --skip-list expectations/test262-gc-skip.txt --json test262-exec-gc.json <prefixes>` | `test262-gc` job: 4 targets, 6 shards each (one job per shard); `cargo xtask m0-exit --gc-shard k/6` prints the path prefixes of shard k |
+| GC-stress + eager feedback | `exec --gc-stress 1 --feedback-threshold 0 --timeout 60 --skip-list expectations/test262-gc-skip.txt --json test262-exec-gc.json <prefixes>` | `test262-gc` job: 4 targets, n shards each (windows-x64 8, linux-arm64 4, the others 6; one job per shard); `cargo xtask m0-exit --gc-shard k/n` prints the path prefixes of shard k |
 
 A failed `test262` job uploads the JSON files (`test262-exec-<target>`). Every run uploads the
 `cargo xtask m0-exit` inputs: `m0-exit-inputs-<target>` (the exec, eager and parse JSON, the
-corpus and nesting logs) and, for each GC-stress shard, `m0-exit-inputs-gc-<target>-<k>-of-6`
+corpus and nesting logs) and, for each GC-stress shard, `m0-exit-inputs-gc-<target>-<k>-of-<n>`
 (its `test262-exec-gc.json`).
 
 At m0/wk4 b95efd3 (after P2) the

@@ -2,30 +2,37 @@
 //! eval sites. Every recursion cycle passes through `visit_expression`, `visit_statement`,
 //! `visit_assignment_target` or `decl_pattern`, and each of them checks the depth (layer 3).
 
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
+use ep9_bytecode::intern::{HashKeys, IdMap};
 use oxc_ast::ast::BlockStatement;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, AssignmentTarget, BindingIdentifier, BindingPattern, CallExpression,
-    CatchClause, Class, ClassElement, ClassHeritage, ClassType, ExportAllDeclaration,
-    ExportDeclaration, ExportDefaultDeclaration, ExportDefaultDeclarationKind,
-    ExportFromDeclaration, ExportNamedDeclaration, Expression, ForInStatement, ForOfStatement,
-    ForStatement, ForStatementInit, ForStatementLeft, FormalParameters, Function, FunctionType,
-    IdentifierReference, IfStatement, ImportDeclaration, ImportDeclarationSpecifier,
-    MethodDefinitionKind, ModuleExportName, NewTarget, ObjectProperty, PrivateFieldExpression,
-    PrivateInExpression, Program, PropertyKey, PropertyKind, Statement, Super, SwitchStatement,
-    ThisExpression, VariableDeclaration, VariableDeclarationKind, WithStatement,
+    ArrayPatternElement, ArrowFunctionExpression, AssignmentTarget, BindingIdentifier,
+    BindingPattern, CallExpression, CatchClause, Class, ClassElement, ClassHeritage, ClassType,
+    ExportAllDeclaration, ExportDeclaration, ExportDefaultDeclaration,
+    ExportDefaultDeclarationKind, ExportFromDeclaration, ExportNamedDeclaration, Expression,
+    ForInStatement, ForOfStatement, ForStatement, ForStatementInit, ForStatementLeft,
+    FormalParameters, Function, FunctionType, IdentifierReference, IfStatement, ImportDeclaration,
+    ImportDeclarationSpecifier, MethodDefinitionKind, ModuleExportName, NewTarget,
+    ObjectMethodKind, ObjectMethodProperty, PrivateFieldExpression, PrivateInExpression, Program,
+    PropertyKey, Statement, Super, SwitchStatement, ThisExpression, VariableDeclaration,
+    VariableDeclarationKind, WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_semantic::{ScopeFlags, Scoping};
+use oxc_semantic::{ReferenceId, ScopeFlags, Scoping};
 use oxc_span::{GetSpan, Span};
 
+use super::outer::{One, Outer};
+use super::redeclare::Conflicts;
 use super::{
-    Binding, BindingId, BindingKind, BindingLocation, ClassInfo, FunctionId, FunctionInfo,
-    FunctionKind, ImplicitRef, NONE, NameId, Param, PerIteration, PrivateKind, RefId, RefKind,
-    Reference, Resolution, ScopeAnalysis, ScopeId, ScopeInfo, ScopeKind,
+    Binding, BindingId, BindingKind, BindingList, BindingLocation, ClassInfo, ContextReason,
+    FunctionId, FunctionInfo, FunctionKind, ImplicitRef, NONE, NameId, Names, Param, PerIteration,
+    PrivateKind, RefId, RefKind, Reference, Resolution, ScopeAnalysis, ScopeId, ScopeInfo,
+    ScopeKind,
 };
-use crate::{ByteSpan, FrontEnd, Goal};
+use crate::ByteSpan;
+use crate::recognize::{self, Skipped};
 
 /// A direct `eval(...)` call.
 #[derive(Clone, Copy)]
@@ -41,8 +48,6 @@ pub(super) struct EvalSite {
 /// Build-time data per scope.
 #[derive(Default)]
 pub(super) struct ScopeExtra {
-    /// Name lookup. Never iterated, so the hash order cannot reach the output (H2).
-    pub(super) names: HashMap<NameId, BindingId>,
     /// A catch scope with a destructuring parameter (Annex B.3.4 does not apply).
     pub(super) catch_pattern: bool,
 }
@@ -52,12 +57,27 @@ pub(super) struct ScopeExtra {
 pub(super) struct FunctionExtra {
     /// Sloppy plain function declarations in blocks: Annex B.3.2 candidates.
     pub(super) block_functions: Vec<BindingId>,
-    /// Parameter bindings and the end of their `FormalParameter` (TDZ for non-simple lists).
-    pub(super) param_ends: Vec<(BindingId, u32)>,
+    /// The first entry of the function in [`Builder::param_ends`].
+    pub(super) param_base: usize,
     /// ECMA-262 FunctionDeclarationInstantiation `argumentsObjectNeeded`, before use.
     pub(super) arguments_needed: bool,
     /// A `var arguments` in the function scope: it holds the arguments object.
     pub(super) arguments_var: Option<BindingId>,
+    /// When the closure of the function is made.
+    pub(super) made: Made,
+}
+
+/// When the closure of a function is made (the hole check rule in `resolve.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Made {
+    /// Where the function stands.
+    #[default]
+    InPlace,
+    /// A declaration: at the entry of the scope around it.
+    AtScopeEntry,
+    /// A method, a constructor or an initializer of a class: where it stands, and nothing can
+    /// call it before the class has its name.
+    ByClass,
 }
 
 #[derive(Clone, Copy)]
@@ -72,6 +92,14 @@ enum Decl {
     Catch,
 }
 
+/// Up to this many bindings a scope finds a name by a look at each of them.
+const FEW_NAMES: usize = 8;
+
+/// The key of a name of a scope in [`Builder::declared`].
+fn declared_key(scope: ScopeId, name: NameId) -> u64 {
+    u64::from(scope.0) << 32 | u64::from(name.0)
+}
+
 /// Walk state saved around a function.
 struct Saved {
     scope: ScopeId,
@@ -80,17 +108,31 @@ struct Saved {
     strict: bool,
 }
 
+/// The place of its scope id in an oxc node.
+type OxcScope = Cell<Option<oxc_semantic::ScopeId>>;
+
 pub(super) struct Builder<'a> {
-    scoping: &'a Scoping,
+    /// As in [`Builder::new`].
+    pub(super) ids: Option<&'a Scoping>,
     module: bool,
-    pub(super) names: Vec<Box<str>>,
-    name_ids: HashMap<&'a str, NameId>,
-    private_ids: HashMap<&'a str, NameId>,
+    pub(super) names: Names,
+    /// Never iterated (H2). The keys are texts of the source, so the hash is keyed.
+    name_ids: HashMap<&'a str, NameId, HashKeys>,
+    private_ids: HashMap<&'a str, NameId, HashKeys>,
     pub(super) functions: Vec<FunctionInfo>,
     pub(super) fn_extra: Vec<FunctionExtra>,
     pub(super) scopes: Vec<ScopeInfo>,
     pub(super) scope_extra: Vec<ScopeExtra>,
     pub(super) bindings: Vec<Binding>,
+    /// Per binding: its name again, next to each other for [`Builder::own`].
+    binding_names: Vec<NameId>,
+    /// The first binding of each name, for the scopes with more than [`FEW_NAMES`] bindings
+    /// ([`declared_key`]).
+    declared: IdMap,
+    /// The parameter bindings of the functions that the walk is in, with the end of their
+    /// `FormalParameter` (TDZ for non-simple lists). A function takes its own away when the walk
+    /// leaves it (`finish_function`).
+    pub(super) param_ends: Vec<(BindingId, u32)>,
     /// Number of declarations per binding (sloppy duplicates share one binding).
     pub(super) decls: Vec<u32>,
     pub(super) references: Vec<Reference>,
@@ -124,38 +166,70 @@ pub(super) struct Builder<'a> {
     cur_scope: ScopeId,
     cur_fn: FunctionId,
     var_scope: ScopeId,
-    strict: bool,
+    pub(super) strict: bool,
     exporting: bool,
     pattern_expressions: bool,
+    /// The facts of the blank function bodies of a skeleton text ([`Builder::skipped_body`]).
+    skipped: Option<&'a Skipped<'a>>,
+    /// The scopes of [`Builder::outer_scopes`]: their bindings have their places.
+    pub(super) outer_count: usize,
+    /// Function 1 is a declaration that the text has as an expression: it binds no name.
+    pub(super) one_is_declared: bool,
     depth: u32,
     cap: u32,
     /// Where the walk stopped, and why: true = the layer-1 backstop (StackLimit), false = the cap.
     pub(super) too_deep: Option<(u32, bool)>,
+    /// The declarations of one name that may not stand together (`redeclare.rs`).
+    pub(super) conflicts: Conflicts,
 }
 
 impl<'a> Builder<'a> {
-    pub(super) fn new(fe: &FrontEnd<'a>, cap: u32) -> Self {
-        let scoping = fe.semantic.scoping();
+    /// `ids`: the result of `oxc_semantic`, which gave the nodes their ids. Without it, the walk
+    /// gives each node with a scope or a reference its id in the analysis
+    /// ([`ScopeAnalysis::reference`], [`ScopeAnalysis::scope_for`]): for a text that has no error
+    /// of `oxc_semantic`. Then the walk does not know what a reference reads or writes, and
+    /// BytecodeGen does not ask: each one is a read, as those of [`Builder::skipped_body`].
+    /// `buffers`: [`ScopeAnalysis::cleared`]. The analysis has them, and does not depend on them.
+    pub(super) fn new(
+        ids: Option<&'a Scoping>,
+        module: bool,
+        cap: u32,
+        skipped: Option<&'a Skipped<'a>>,
+        buffers: ScopeAnalysis,
+    ) -> Self {
+        // The numbers of scopes, names and references, or room for a short function.
+        let (scopes, symbols, references) = ids.map_or((16, 32, 64), |ids| {
+            (ids.scopes_len(), ids.symbols_len(), ids.references_len())
+        });
+        let oxc = |n: usize| if ids.is_some() { n } else { 0 };
+        fn with_room<T>(mut buffer: Vec<T>, n: usize) -> Vec<T> {
+            debug_assert!(buffer.is_empty());
+            buffer.reserve_exact(n);
+            buffer
+        }
         let mut builder = Self {
-            scoping,
-            module: fe.opts.goal() == Goal::Module,
-            names: Vec::new(),
-            name_ids: HashMap::new(),
-            private_ids: HashMap::new(),
-            functions: Vec::new(),
+            ids,
+            module,
+            names: buffers.names,
+            name_ids: HashMap::with_capacity_and_hasher(symbols, HashKeys::default()),
+            private_ids: HashMap::default(),
+            functions: buffers.functions,
             fn_extra: Vec::new(),
-            scopes: Vec::with_capacity(scoping.scopes_len()),
-            scope_extra: Vec::with_capacity(scoping.scopes_len()),
-            bindings: Vec::with_capacity(scoping.symbols_len()),
-            decls: Vec::with_capacity(scoping.symbols_len()),
-            references: Vec::with_capacity(scoping.references_len()),
+            scopes: with_room(buffers.scopes, scopes),
+            scope_extra: Vec::with_capacity(scopes),
+            bindings: with_room(buffers.bindings, symbols),
+            binding_names: Vec::with_capacity(symbols),
+            declared: IdMap::default(),
+            param_ends: Vec::new(),
+            decls: Vec::with_capacity(symbols),
+            references: with_room(buffers.references, references),
             eval_sites: Vec::new(),
-            by_oxc_reference: vec![NONE; scoping.references_len()],
-            by_oxc_scope: vec![NONE; scoping.scopes_len()],
-            declared_at: Vec::with_capacity(scoping.symbols_len()),
-            implicit: Vec::new(),
-            function_at: Vec::new(),
-            synthetic_blocks: Vec::new(),
+            by_oxc_reference: vec![NONE; oxc(references)],
+            by_oxc_scope: vec![NONE; oxc(scopes)],
+            declared_at: with_room(buffers.declared_at, symbols),
+            implicit: buffers.implicit,
+            function_at: buffers.function_at,
+            synthetic_blocks: buffers.synthetic_blocks,
             heritage_of: Vec::new(),
             private_skips: HashMap::new(),
             heritage_walks: HashMap::new(),
@@ -172,9 +246,13 @@ impl<'a> Builder<'a> {
             strict: false,
             exporting: false,
             pattern_expressions: false,
+            skipped,
+            outer_count: 0,
+            one_is_declared: false,
             depth: 0,
             cap,
             too_deep: None,
+            conflicts: Conflicts::default(),
         };
         // Fixed names first, so their ids do not depend on the source.
         builder.n_this = builder.name("this");
@@ -189,6 +267,77 @@ impl<'a> Builder<'a> {
 
     pub(super) fn collect(&mut self, program: &Program<'a>) {
         self.visit_program(program);
+        self.end_nested_vars();
+    }
+
+    /// The scopes around one function, all of them of function 0 (`scope/outer.rs`). The walk
+    /// then stands in the innermost one.
+    pub(super) fn outer_scopes(&mut self, outer: &Outer<'a>) {
+        self.outer_count = outer.scopes.len();
+        let none = Span::empty(0);
+        let id = FunctionId(0);
+        for (i, s) in outer.scopes.iter().enumerate() {
+            let parent = i.checked_sub(1).map(ScopeId::of);
+            let scope = self.new_scope(s.kind, parent, id, none, s.strict, None);
+            let info = &mut self.scopes[scope.index()];
+            info.sloppy_eval = s.sloppy_eval;
+            info.parameter_env = s.parameter_env;
+            info.needs_context = s.needs_context;
+            for slot in &s.slots {
+                let name = self.name(slot.name);
+                let b = self.declare(scope, name, slot.kind, None);
+                let binding = &mut self.bindings[b.index()];
+                binding.tdz = slot.tdz;
+                binding.captured = true;
+                binding.referenced = true;
+                binding.location = BindingLocation::Context {
+                    scope,
+                    slot: slot.index,
+                };
+                binding.context_reason = Some(ContextReason::Captured);
+            }
+        }
+        let kind = if outer.this_has_tdz {
+            FunctionKind::DerivedConstructor
+        } else {
+            FunctionKind::Script
+        };
+        self.new_function(id, kind, none, outer.strict, None, ScopeId(0), None);
+        // What an arrow function has of the function around it: the nearest slot.
+        let nearest = |b: &Self, name| {
+            let scopes = (0..outer.scopes.len()).rev().map(ScopeId::of);
+            scopes.into_iter().find_map(|s| b.own(s, name))
+        };
+        let (this, new_target, home_object, callee) = (
+            nearest(self, self.n_this),
+            nearest(self, self.n_new_target),
+            nearest(self, self.n_home_object),
+            nearest(self, self.n_callee),
+        );
+        let info = &mut self.functions[0];
+        info.this = this;
+        info.new_target = new_target;
+        info.home_object = home_object;
+        info.callee = callee;
+        self.cur_fn = id;
+        self.cur_scope = ScopeId::of(outer.scopes.len() - 1);
+        self.var_scope = self.cur_scope;
+        self.strict = outer.scopes.last().is_some_and(|s| s.strict);
+    }
+
+    /// The walk over the one function, which gets the id 1.
+    pub(super) fn one(&mut self, one: One<'a>) {
+        match one {
+            One::Function(it, kind) => self.function(it, kind, false),
+            One::Arrow(it) => self.visit_arrow_function_expression(it),
+            One::DefaultConstructor(class, kind) => {
+                // The class scope is one of the unit: it gets the span of the class, which is
+                // the source range of a default constructor (`bytecodegen::function_meta`).
+                self.scopes[self.cur_scope.index()].span = ByteSpan::of(class.span);
+                self.synthetic(kind, self.cur_scope, class.body.span, false);
+            }
+        }
+        self.end_nested_vars();
     }
 
     pub(super) fn finish(mut self) -> ScopeAnalysis {
@@ -205,20 +354,33 @@ impl<'a> Builder<'a> {
             references: self.references,
             by_oxc_reference: self.by_oxc_reference,
             by_oxc_scope: self.by_oxc_scope,
+            own_ids: self.ids.is_none(),
             declared_at: self.declared_at,
             implicit: self.implicit,
             function_at: self.function_at,
             synthetic_blocks: self.synthetic_blocks,
-            caller_private: Vec::new(),
+            ..ScopeAnalysis::default()
         }
+    }
+
+    /// The id of a name that the walk has met.
+    pub(super) fn name_id(&self, text: &str) -> Option<NameId> {
+        self.name_ids.get(text).copied()
+    }
+
+    /// The names that the text declares, each one with its place.
+    pub(super) fn declared_names(&self) -> impl Iterator<Item = (NameId, u32)> + use<'_, 'a> {
+        let name = |b: BindingId| self.bindings[b.index()].name;
+        self.declared_at
+            .iter()
+            .map(move |&(start, b)| (name(b), start))
     }
 
     pub(super) fn name(&mut self, text: &'a str) -> NameId {
         if let Some(&id) = self.name_ids.get(text) {
             return id;
         }
-        let id = NameId::of(self.names.len());
-        self.names.push(text.into());
+        let id = self.names.add("", text);
         self.name_ids.insert(text, id);
         id
     }
@@ -237,7 +399,7 @@ impl<'a> Builder<'a> {
             let BindingKind::PrivateName { kind, is_static } = binding.kind else {
                 continue;
             };
-            let name = &self.names[binding.name.index()];
+            let name = self.names.get(binding.name);
             if name.starts_with("#.") {
                 continue;
             }
@@ -249,11 +411,10 @@ impl<'a> Builder<'a> {
                 }
                 _ => continue,
             };
-            markers.push((format!("{prefix}{}", &name[1..]), is_static));
+            markers.push((prefix, name[1..].to_owned(), is_static));
         }
-        for (text, is_static) in markers {
-            let id = NameId::of(self.names.len());
-            self.names.push(text.into_boxed_str());
+        for (prefix, text, is_static) in markers {
+            let id = self.names.add(prefix, &text);
             self.declare(
                 class_scope,
                 id,
@@ -297,8 +458,7 @@ impl<'a> Builder<'a> {
         if let Some(&id) = self.private_ids.get(text) {
             return id;
         }
-        let id = NameId::of(self.names.len());
-        self.names.push(format!("#{text}").into());
+        let id = self.names.add("#", text);
         self.private_ids.insert(text, id);
         id
     }
@@ -331,7 +491,7 @@ impl<'a> Builder<'a> {
         function: FunctionId,
         span: Span,
         strict: bool,
-        oxc: Option<oxc_semantic::ScopeId>,
+        oxc: Option<&OxcScope>,
     ) -> ScopeId {
         let id = ScopeId::of(self.scopes.len());
         self.scopes.push(ScopeInfo {
@@ -341,8 +501,8 @@ impl<'a> Builder<'a> {
             function,
             span: ByteSpan::of(span),
             strict,
-            bindings: Vec::new(),
-            context_slots: Vec::new(),
+            bindings: BindingList::new(),
+            context_slots: BindingList::new(),
             needs_context: false,
             sloppy_eval: false,
             parameter_env: false,
@@ -352,7 +512,13 @@ impl<'a> Builder<'a> {
             class: None,
         });
         self.scope_extra.push(ScopeExtra::default());
-        if let Some(slot) = oxc.and_then(|o| self.by_oxc_scope.get_mut(o.index())) {
+        if self.ids.is_none() {
+            if let Some(node) = oxc {
+                node.set(Some(oxc_semantic::ScopeId::from_usize(id.index())));
+            }
+        } else if let Some(o) = oxc.and_then(Cell::get)
+            && let Some(slot) = self.by_oxc_scope.get_mut(o.index())
+        {
             *slot = id.0;
         }
         id
@@ -401,7 +567,38 @@ impl<'a> Builder<'a> {
             calls_sloppy_eval: false,
             register_count: 0,
         });
-        self.fn_extra.push(FunctionExtra::default());
+        self.fn_extra.push(FunctionExtra {
+            param_base: self.param_ends.len(),
+            ..FunctionExtra::default()
+        });
+    }
+
+    /// The binding that `scope` itself declares for `name`.
+    #[inline]
+    pub(super) fn own(&self, scope: ScopeId, name: NameId) -> Option<BindingId> {
+        let list = &self.scopes[scope.index()].bindings;
+        if list.len() <= FEW_NAMES {
+            let has_name = |b: &BindingId| self.binding_names[b.index()] == name;
+            list.iter().copied().find(has_name)
+        } else {
+            self.declared.get(declared_key(scope, name)).map(BindingId)
+        }
+    }
+
+    /// The last binding of `scope` is new. [`Self::own`] finds the first one of a name.
+    fn index_last_binding(&mut self, scope: ScopeId) {
+        let list = &self.scopes[scope.index()].bindings;
+        let new = match list.len() {
+            0..=FEW_NAMES => return,
+            n if n == FEW_NAMES + 1 => 0,
+            n => n - 1,
+        };
+        for b in &list[new..] {
+            let key = declared_key(scope, self.binding_names[b.index()]);
+            if self.declared.get(key).is_none() {
+                self.declared.insert(key, b.0);
+            }
+        }
     }
 
     /// Declare `name` in `scope`. Var-like redeclarations share one binding.
@@ -424,7 +621,7 @@ impl<'a> Builder<'a> {
         record_site: bool,
     ) -> BindingId {
         use BindingKind as K;
-        if let Some(&existing) = self.scope_extra[scope.index()].names.get(&name) {
+        if let Some(existing) = self.own(scope, name) {
             let old = self.bindings[existing.index()].kind;
             let merged = match (old, kind) {
                 (K::Var | K::Function | K::Parameter | K::Arguments, K::Var)
@@ -444,9 +641,11 @@ impl<'a> Builder<'a> {
                         is_static,
                     })
                 }
-                // Other redeclarations are early errors; oxc reports them before this pass.
+                // The other ones are early errors (`redeclare.rs`).
                 _ => None,
             };
+            let place = span.map(ByteSpan::of);
+            self.declared_again(existing, kind, place, merged.is_some());
             if let Some(merged) = merged {
                 self.bindings[existing.index()].kind = merged;
                 self.decls[existing.index()] += 1;
@@ -472,12 +671,10 @@ impl<'a> Builder<'a> {
             annex_b_var: None,
             init_from: None,
         });
+        self.binding_names.push(name);
         self.decls.push(1);
         self.scopes[scope.index()].bindings.push(id);
-        self.scope_extra[scope.index()]
-            .names
-            .entry(name)
-            .or_insert(id);
+        self.index_last_binding(scope);
         if let (Some(span), true) = (span, record_site) {
             self.declared_at.push((span.start, id));
         }
@@ -521,11 +718,22 @@ impl<'a> Builder<'a> {
 
     fn identifier(&mut self, it: &IdentifierReference<'a>, export: bool) {
         let name = self.name(it.name.as_str());
+        let Some(ids) = self.ids else {
+            debug_assert!(!export, "an export of one function");
+            let read = RefKind::Identifier {
+                read: true,
+                write: false,
+            };
+            let r = self.push_reference(name, read, it.span);
+            it.reference_id
+                .set(Some(ReferenceId::from_usize(r.index())));
+            return;
+        };
         let oxc = it.reference_id.get();
         let kind = if export {
             RefKind::Export
         } else {
-            let flags = oxc.map(|id| self.scoping.get_reference(id).flags());
+            let flags = oxc.map(|id| ids.get_reference(id).flags());
             RefKind::Identifier {
                 read: flags.is_none_or(|f| f.is_read()),
                 write: flags.is_some_and(|f| f.is_write()),
@@ -542,6 +750,9 @@ impl<'a> Builder<'a> {
         match decl {
             Decl::Var { assign } => {
                 let scope = self.var_scope;
+                if self.cur_scope != scope {
+                    self.nested_var(self.cur_scope, name, ByteSpan::of(id.span));
+                }
                 let b = self.declare(scope, name, BindingKind::Var, Some(id.span));
                 self.mark_exported(b, scope);
                 if assign {
@@ -558,7 +769,7 @@ impl<'a> Builder<'a> {
             }
             Decl::Param { end } => {
                 let b = self.declare(self.cur_scope, name, BindingKind::Parameter, Some(id.span));
-                self.fn_extra[self.cur_fn.index()].param_ends.push((b, end));
+                self.param_ends.push((b, end));
                 b
             }
             Decl::Catch => self.declare(
@@ -591,7 +802,11 @@ impl<'a> Builder<'a> {
                     }
                 }
                 BindingPattern::ArrayPattern(array) => {
-                    for element in array.elements.iter().flatten() {
+                    for element in array
+                        .elements
+                        .iter()
+                        .filter_map(ArrayPatternElement::as_binding_pattern)
+                    {
                         self.decl_pattern(element, decl);
                     }
                     if let Some(rest) = &array.rest {
@@ -633,6 +848,7 @@ impl<'a> Builder<'a> {
     fn params(&mut self, params: &FormalParameters<'a>, body_span: Span) {
         let f = self.cur_fn;
         let outer_flag = std::mem::replace(&mut self.pattern_expressions, false);
+        let repeats = self.conflicts.parameters.len();
         let mut simple = params.rest.is_none();
         let mut list = Vec::with_capacity(params.items.len() + 1);
         for item in &params.items {
@@ -675,14 +891,17 @@ impl<'a> Builder<'a> {
                 rest: true,
             });
         }
-        // Sloppy duplicates: only the last parameter of a name binds it.
-        for i in 0..list.len() {
-            if let Some(b) = list[i].binding
-                && list[i + 1..].iter().any(|p| p.binding == Some(b))
-            {
-                list[i].binding = None;
-            }
-        }
+        // Sloppy duplicates: only the last parameter of a name binds it. The others stay in the
+        // list without a binding: an argument still goes to each of them, but no name reads it
+        // (`function f(a, a) { return a; }` gives its second argument).
+        //
+        // `unbind_repeats` (at the end of this file) walks a short list as it is and asks a set
+        // for a long one: `new Function` can get thousands of parameters, and a walk of all later
+        // parameters for each one is N * N / 2 steps.
+        unbind_repeats(&mut list);
+        let sloppy_function =
+            !self.strict && self.functions[f.index()].kind == FunctionKind::Normal;
+        self.end_parameters(repeats, !simple || !sloppy_function);
         let has_expressions = std::mem::replace(&mut self.pattern_expressions, outer_flag);
         let info = &mut self.functions[f.index()];
         info.params = list;
@@ -720,15 +939,17 @@ impl<'a> Builder<'a> {
             };
             let b = self.declare(scope, name, kind, it.id.as_ref().map(|id| id.span));
             self.mark_exported(b, scope);
-            self.scopes[scope.index()].hoisted_functions.push((b, fid));
-            if kind == BindingKind::BlockFunction
-                && !self.strict
-                && !it.r#async
-                && !it.generator
-                && self.decls[b.index()] == 1
-            {
-                self.fn_extra[self.cur_fn.index()].block_functions.push(b);
+            if kind == BindingKind::BlockFunction {
+                let plain = !it.r#async && !it.generator;
+                if self.decls[b.index()] == 1 {
+                    if plain && !self.strict {
+                        self.fn_extra[self.cur_fn.index()].block_functions.push(b);
+                    }
+                } else if let Some(id) = &it.id {
+                    self.block_function_again(b, ByteSpan::of(id.span), plain);
+                }
             }
+            self.scopes[scope.index()].hoisted_functions.push((b, fid));
         }
         let strict = self.strict
             || it
@@ -736,7 +957,8 @@ impl<'a> Builder<'a> {
                 .as_ref()
                 .is_some_and(|b| b.has_use_strict_directive());
         // The `Function` constructor's function binds no name (function_ctor.rs F7).
-        let own_name = fid.0 != 1 || !crate::function_ctor::is_dynamic_function();
+        let own_name =
+            fid.0 != 1 || !(self.one_is_declared || crate::function_ctor::is_dynamic_function());
         let name_scope = match (&it.id, it.r#type) {
             (Some(id), FunctionType::FunctionExpression) if own_name => {
                 let s = self.new_scope(
@@ -760,13 +982,16 @@ impl<'a> Builder<'a> {
             fid,
             it.span,
             strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         self.new_function(fid, kind, it.span, strict, Some(outer), scope, name_scope);
         let info = &mut self.functions[fid.index()];
         info.is_async = it.r#async;
         info.is_generator = it.generator;
         info.is_static = is_static;
+        if it.r#type == FunctionType::FunctionDeclaration {
+            self.fn_extra[fid.index()].made = Made::AtScopeEntry;
+        }
         self.function_at.push((it.span.start, fid));
 
         let saved = self.enter_function(fid, scope, strict);
@@ -774,9 +999,34 @@ impl<'a> Builder<'a> {
         self.params(&it.params, body_span);
         if let Some(body) = &it.body {
             self.visit_statements(&body.statements);
+            if let Some(skipped) = self.skipped {
+                self.skipped_body(skipped, body.span);
+            }
         }
         self.finish_function(fid);
         self.restore(saved);
+    }
+
+    /// The references of a blank body to what is around it, in the scope of the body (H04, a
+    /// skeleton unit). Each one is there once, as a read: only that the name is used from this
+    /// function counts for a binding outside it (register or context slot, hole checks), and
+    /// only the use of the home object for the code that makes the closure.
+    fn skipped_body(&mut self, skipped: &'a Skipped<'a>, body: Span) {
+        let Some(facts) = skipped.take(body.start) else {
+            return;
+        };
+        let at = Span::new(body.start, body.start + 1);
+        let read = RefKind::Identifier {
+            read: true,
+            write: false,
+        };
+        for name in skipped.free(facts) {
+            let name = self.name(name);
+            self.push_reference(name, read, at);
+        }
+        if facts.uses & recognize::HOME_OBJECT != 0 {
+            self.push_reference(self.n_home_object, RefKind::HomeObject, at);
+        }
     }
 
     /// A synthetic class function (default constructor, member initializers).
@@ -798,6 +1048,7 @@ impl<'a> Builder<'a> {
         );
         self.new_function(fid, kind, span, true, Some(class_scope), scope, None);
         self.functions[fid.index()].is_static = is_static;
+        self.fn_extra[fid.index()].made = Made::ByClass;
         fid
     }
 
@@ -813,7 +1064,7 @@ impl<'a> Builder<'a> {
     fn for_in_of(
         &mut self,
         span: Span,
-        oxc: Option<oxc_semantic::ScopeId>,
+        oxc: Option<&OxcScope>,
         left: &ForStatementLeft<'a>,
         right: &Expression<'a>,
         body: &Statement<'a>,
@@ -1094,7 +1345,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             FunctionId(0),
             it.span,
             strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         let fkind = if self.module {
             FunctionKind::Module
@@ -1118,7 +1369,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             self.cur_fn,
             it.span,
             self.strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         self.visit_statements(&it.body);
         self.cur_scope = outer;
@@ -1140,7 +1391,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             self.cur_fn,
             it.span,
             self.strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         self.cur_scope = scope;
         if let Some(init) = &it.init {
@@ -1165,11 +1416,11 @@ impl<'a> Visit<'a> for Builder<'a> {
     }
 
     fn visit_for_in_statement(&mut self, it: &ForInStatement<'a>) {
-        self.for_in_of(it.span, it.scope_id.get(), &it.left, &it.right, &it.body);
+        self.for_in_of(it.span, Some(&it.scope_id), &it.left, &it.right, &it.body);
     }
 
     fn visit_for_of_statement(&mut self, it: &ForOfStatement<'a>) {
-        self.for_in_of(it.span, it.scope_id.get(), &it.left, &it.right, &it.body);
+        self.for_in_of(it.span, Some(&it.scope_id), &it.left, &it.right, &it.body);
     }
 
     fn visit_switch_statement(&mut self, it: &SwitchStatement<'a>) {
@@ -1181,7 +1432,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             self.cur_fn,
             it.span,
             self.strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         for case in &it.cases {
             if let Some(test) = &case.test {
@@ -1201,7 +1452,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             self.cur_fn,
             it.span,
             self.strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         self.visit_statement(&it.body);
         self.cur_scope = outer;
@@ -1215,7 +1466,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             self.cur_fn,
             it.span,
             self.strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         self.cur_scope = scope;
         if let Some(param) = &it.param {
@@ -1234,7 +1485,9 @@ impl<'a> Visit<'a> for Builder<'a> {
                 }
             }
         }
+        let block = ScopeId::of(self.scopes.len());
         self.visit_block_statement(&it.body);
+        self.end_catch(scope, block);
         self.cur_scope = outer;
     }
 
@@ -1252,7 +1505,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             fid,
             it.span,
             strict,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         self.new_function(
             fid,
@@ -1300,7 +1553,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             self.cur_fn,
             it.span,
             true,
-            it.scope_id.get(),
+            Some(&it.scope_id),
         );
         let declaration = it.r#type == ClassType::ClassDeclaration;
         let inner_name = it.id.as_ref().map(|id| {
@@ -1394,11 +1647,6 @@ impl<'a> Visit<'a> for Builder<'a> {
         //   #.method-x, #.static-method-x, #.static-accessor-x
         //                    kind markers, only with a direct eval in the class
         //                    (`private_kind_markers`, after the body)
-        fn synthetic_name(names: &mut Vec<Box<str>>, text: String) -> NameId {
-            let id = NameId::of(names.len());
-            names.push(text.into_boxed_str());
-            id
-        }
         let private_method = |e: &ClassElement<'a>, want_static: bool| {
             matches!(e, ClassElement::MethodDefinition(m)
                 if m.r#static == want_static && matches!(m.key, PropertyKey::PrivateIdentifier(_)))
@@ -1430,8 +1678,8 @@ impl<'a> Visit<'a> for Builder<'a> {
             })
             .collect();
         for (accessor, is_static) in accessors {
-            let text = format!("#.set-{}", &self.names[accessor.index()][1..]);
-            let name = synthetic_name(&mut self.names, text);
+            let text = self.names.get(accessor)[1..].to_owned();
+            let name = self.names.add("#.set-", &text);
             self.declare(
                 class_scope,
                 name,
@@ -1451,7 +1699,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             .enumerate()
             .collect::<Vec<_>>();
         for (n, is_static) in computed_fields {
-            let name = synthetic_name(&mut self.names, format!("#.class-field-{n}"));
+            let name = self.names.add("#.class-field-", &n.to_string());
             self.declare(
                 class_scope,
                 name,
@@ -1520,7 +1768,7 @@ impl<'a> Visit<'a> for Builder<'a> {
                                 s.cur_fn,
                                 block.span,
                                 true,
-                                block.scope_id.get(),
+                                Some(&block.scope_id),
                             );
                             s.cur_scope = scope;
                             s.var_scope = scope;
@@ -1554,10 +1802,12 @@ impl<'a> Visit<'a> for Builder<'a> {
                         MethodDefinitionKind::Get => FunctionKind::Getter,
                         MethodDefinitionKind::Set => FunctionKind::Setter,
                     };
+                    let method = FunctionId::of(self.functions.len());
                     if m.kind == MethodDefinitionKind::Constructor {
-                        constructor = Some(FunctionId::of(self.functions.len()));
+                        constructor = Some(method);
                     }
                     self.function(&m.value, kind, m.r#static);
+                    self.fn_extra[method.index()].made = Made::ByClass;
                 }
                 ClassElement::PropertyDefinition(p) => {
                     self.visit_decorators(&p.decorators);
@@ -1596,22 +1846,16 @@ impl<'a> Visit<'a> for Builder<'a> {
         self.strict = saved_strict;
     }
 
-    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
+    fn visit_object_method_property(&mut self, it: &ObjectMethodProperty<'a>) {
         let kind = match it.kind {
-            PropertyKind::Get => Some(FunctionKind::Getter),
-            PropertyKind::Set => Some(FunctionKind::Setter),
-            PropertyKind::Init if it.method => Some(FunctionKind::Method),
-            PropertyKind::Init => None,
+            ObjectMethodKind::Method => FunctionKind::Method,
+            ObjectMethodKind::Get => FunctionKind::Getter,
+            ObjectMethodKind::Set => FunctionKind::Setter,
         };
-        match (kind, &it.value) {
-            (Some(kind), Expression::FunctionExpression(f)) => {
-                if it.key.is_computed() {
-                    self.visit_property_key(&it.key);
-                }
-                self.function(f, kind, false);
-            }
-            _ => walk::walk_object_property(self, it),
+        if it.key.is_computed() {
+            self.visit_property_key(&it.key);
         }
+        self.function(&it.value, kind, false);
     }
 
     // Declarations.
@@ -1755,5 +1999,83 @@ impl<'a> Visit<'a> for Builder<'a> {
         let name = self.private_name(it.left.name.as_str());
         self.private_ref(it.left.span, name);
         self.visit_expression(&it.right);
+    }
+}
+
+/// Clears the binding of each parameter whose name a later parameter binds again.
+fn unbind_repeats(list: &mut [Param]) {
+    /// Up to this many parameters the walk of the later ones is cheaper than a set.
+    const FEW: usize = 32;
+    if list.len() <= FEW {
+        for i in 0..list.len() {
+            if let Some(b) = list[i].binding
+                && list[i + 1..].iter().any(|p| p.binding == Some(b))
+            {
+                list[i].binding = None;
+            }
+        }
+        return;
+    }
+    // From the last one to the first: a binding that is in the set belongs to a later one.
+    let mut later: HashSet<BindingId> = HashSet::with_capacity(list.len());
+    for p in list.iter_mut().rev() {
+        if let Some(b) = p.binding
+            && !later.insert(b)
+        {
+            p.binding = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The loop of before: for each parameter a walk of all later ones.
+    fn old(list: &mut [Param]) {
+        for i in 0..list.len() {
+            if let Some(b) = list[i].binding
+                && list[i + 1..].iter().any(|p| p.binding == Some(b))
+            {
+                list[i].binding = None;
+            }
+        }
+    }
+
+    /// [`unbind_repeats`] gives what the loop of before gives, on both sides of its limit:
+    /// lists of 0 to 80 parameters with patterns (no binding), a rest parameter and repeats.
+    #[test]
+    fn params_last_of_a_name() {
+        // A fixed sequence (xorshift), so a failure comes again.
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % n as u64) as usize
+        };
+        let mut repeats = 0;
+        for len in 0..=80_usize {
+            for round in 0..50 {
+                // From "nearly all equal" to "nearly all different".
+                let names = [1, 2, 5, 16, 40, 1000][round % 6];
+                let list: Vec<Param> = (0..len)
+                    .map(|i| Param {
+                        span: ByteSpan {
+                            start: i as u32,
+                            end: i as u32 + 1,
+                        },
+                        binding: (next(8) != 0).then(|| BindingId::of(next(names))),
+                        rest: i + 1 == len && round % 2 == 0,
+                    })
+                    .collect();
+                let (mut a, mut b) = (list.clone(), list.clone());
+                unbind_repeats(&mut a);
+                old(&mut b);
+                assert_eq!(a, b, "{list:?}");
+                repeats += usize::from(a != list);
+            }
+        }
+        assert!(repeats > 500, "{repeats} lists with a repeat");
     }
 }

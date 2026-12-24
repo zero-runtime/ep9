@@ -28,13 +28,13 @@
 //! | G5 | `finally` uses a token register + a value register and a `SwitchOnSmi` dispatch (V8 model). Token 0 = rethrow, -1 = fall through. The pending message is saved around the finally block | Handler tables stay static; break/continue/return through finally work |
 //! | G6 | `for-of` wraps the whole loop in a try-finally with a `done` register (V8 `BuildFinalizeIteration`): the iterator is closed on break, return and throw from the body, never after `next()` fails | test262 iterator-close order |
 //! | G7 | `let` loops copy their context per iteration (CreatePerIterationEnvironment) only when the loop head scope has a context; registers need no copy | Spec semantics, no cost for uncaptured loops |
-//! | G8 | TDZ: a binding gets an explicit hole store at scope entry only if some reference checks it (or a dynamic lookup may reach it). Globals and module cells: the VM checks | Fewer stores; V8 rule |
+//! | G8 | TDZ: a binding gets an explicit hole store at scope entry only if some reference checks it (or a dynamic lookup may reach it). Globals and module cells: the VM checks. The scope pass says which references need a check (`scope/resolve.rs` T1 to T6); of those, one that comes after a check of the same binding on each way to it has none (`known.rs`) | Fewer stores and checks; V8 rule |
 //! | G9 | Runtime calls for what has no opcode: global init, direct eval, classes, super, accessors, object spread, `__proto__` (ABI 2 ids 6-18) | Opcode table unchanged |
 //! | G10 | A position entry before every instruction that may throw; statement positions at every statement | M0 exit 7 (`throw` prints file:line:col) |
 //! | G11 | Unsupported constructs fail the whole unit with [`CodegenError::Unsupported`] (async generators, `for await`, top-level `await`, class auto-accessors, decorators, ...) | No silent wrong code |
 //! | G12 | `FunctionMeta::source_start..source_end` is the function's `[[SourceText]]` (§15.4-§15.7): the function node for a declaration, an expression and an arrow; the MethodDefinition without `static` for a class method or accessor; the property for an object literal method or accessor; the Class for a class constructor, the default one too ([`SourceTexts`]). The scope pass span (`FunctionInfo::span`) stays the function node: throw and statement positions use it | `Function.prototype.toString` copies the range (M6-P2 FN-SMALL); positions do not move |
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 
 use ep9_bytecode::{
@@ -42,11 +42,12 @@ use ep9_bytecode::{
     ScopeFlags, UnitBuilder, UnitOptions, UnitString, VariableMode, VerifiedUnit,
 };
 use oxc_ast::ast::{
-    ArrowFunctionExpression, Class, Expression, FormalParameters, Function, MethodDefinition,
-    MethodDefinitionKind, ObjectProperty, Program, PropertyKind,
+    ArrowFunctionExpression, Class, FormalParameters, Function, MethodDefinition,
+    MethodDefinitionKind, ObjectMethodProperty, Program,
 };
 use oxc_ast_visit::{Visit, walk};
 
+use self::literal::Name;
 use crate::scope::{
     BindingId, BindingKind, BindingLocation, FunctionId, FunctionInfo, FunctionKind, Resolution,
     ScopeAnalysis, ScopeId, ScopeKind,
@@ -63,6 +64,7 @@ mod class_fields;
 mod expr;
 mod func;
 mod generator;
+mod known;
 mod literal;
 mod lookup;
 mod module;
@@ -71,7 +73,7 @@ mod private;
 mod stmt;
 
 #[cfg(test)]
-mod corpus;
+pub(crate) mod corpus;
 #[cfg(test)]
 mod ctx_check;
 #[cfg(test)]
@@ -256,21 +258,32 @@ pub(crate) enum Job<'a> {
     Function {
         node: &'a Function<'a>,
         id: FunctionId,
-        name: Option<UnitString>,
+        name: Option<Name<'a>>,
     },
     /// An arrow function.
     Arrow {
         node: &'a ArrowFunctionExpression<'a>,
         id: FunctionId,
-        name: Option<UnitString>,
+        name: Option<Name<'a>>,
     },
     /// The synthetic default constructor of a class, or its instance or static members
     /// initializer (P2-CLS-CG, D1): `gen_default_constructor` dispatches on the function kind.
     DefaultConstructor {
         class: &'a Class<'a>,
         id: FunctionId,
-        name: Option<UnitString>,
+        name: Option<Name<'a>>,
     },
+}
+
+impl<'a> Job<'a> {
+    fn name(&self) -> Option<Name<'a>> {
+        match self {
+            Job::Program => None,
+            Job::Function { name, .. }
+            | Job::Arrow { name, .. }
+            | Job::DefaultConstructor { name, .. } => *name,
+        }
+    }
 }
 
 /// Unit-wide data shared by every function generator.
@@ -296,6 +309,11 @@ pub(crate) struct UnitCtx<'s> {
     /// The register optimizer mode (`regopt.rs`; on, except in the tests that compare with the
     /// plain output).
     pub(crate) regopt: regopt::Mode,
+    /// The buffers of the function generators. A function takes them at its start and gives them
+    /// back at its end ([`FnGen::finish`]), so the next one needs no new buffers.
+    pub(crate) scratch: std::cell::Cell<Option<Box<regopt::Scratch>>>,
+    /// Where `source` starts in the source of the unit (wrapping; `one.rs`).
+    pub(crate) base: u32,
 }
 
 impl UnitCtx<'_> {
@@ -349,6 +367,26 @@ pub(crate) fn module_cells(sa: &ScopeAnalysis) -> Vec<i32> {
     cells
 }
 
+/// The parsed program for codegen: everything `bytecodegen` reads from [`FrontEnd`].
+/// `oxc_semantic` is read only by the scope pass and may be dropped before codegen and before
+/// parking a kept lazy-eval parse state (`keep.rs`).
+#[derive(Clone, Copy)]
+pub(crate) struct Parsed<'a> {
+    pub(crate) source: &'a str,
+    pub(crate) opts: SourceOpts,
+    pub(crate) program: &'a Program<'a>,
+}
+
+impl<'a> Parsed<'a> {
+    pub(crate) fn from_front_end(fe: &FrontEnd<'a>) -> Self {
+        Self {
+            source: fe.source,
+            opts: fe.opts,
+            program: fe.program,
+        }
+    }
+}
+
 /// The unit for `fe` from its scope analysis. The code kind follows the goal, and eval code
 /// (`eval.rs`) is recognized by its [`ScopeKind::Eval`] root.
 pub(crate) fn generate(
@@ -366,7 +404,19 @@ pub(crate) fn generate_with(
     options: CompileOptions,
     regopt: regopt::Mode,
 ) -> Result<VerifiedUnit, CodegenError> {
-    let module = fe.opts.goal() == Goal::Module;
+    generate_unit(Parsed::from_front_end(fe), sa, options, regopt, None).map(|(unit, _)| unit)
+}
+
+/// [`generate_with`]; with `lazy` (A1 EVAL-LAZY, `lazy_unit.rs`) the unit of function
+/// 0 and stubs. The bool: the functions other than 0 are stubs. `None` is the loop of before.
+pub(crate) fn generate_unit(
+    parsed: Parsed<'_>,
+    sa: &ScopeAnalysis,
+    options: CompileOptions,
+    regopt: regopt::Mode,
+    lazy: Option<Lazy<'_>>,
+) -> Result<(VerifiedUnit, bool), CodegenError> {
+    let module = parsed.opts.goal() == Goal::Module;
     let code = if module {
         CodeKind::Module
     } else if sa.scopes()[0].kind == ScopeKind::Eval {
@@ -375,7 +425,7 @@ pub(crate) fn generate_with(
         CodeKind::Script
     };
     let cx = UnitCtx {
-        source: fe.source,
+        source: parsed.source,
         sa,
         module,
         code,
@@ -385,14 +435,17 @@ pub(crate) fn generate_with(
         cells: module_cells(sa),
         script_ctx_scope: None,
         lines: std::cell::OnceCell::new(),
-        source_texts: SourceTexts::of(fe, sa),
+        source_texts: SourceTexts::of(parsed, sa),
         regopt,
+        scratch: std::cell::Cell::new(None),
+        base: 0,
     };
     let mut cx = cx;
     cx.needs_entry_ctx = entry_contexts(sa, &cx.depth);
     let strict = sa.functions()[0].strict;
-    let mut unit = UnitBuilder::new(
-        fe.source,
+    let mut scratch = regopt::Scratch::kept();
+    let mut unit = UnitBuilder::with_scratch(
+        parsed.source,
         UnitOptions {
             code_kind: code,
             strict,
@@ -400,14 +453,20 @@ pub(crate) fn generate_with(
             engine_build_id: options.engine_build_id,
             embed_source: options.embed_source,
         },
+        scratch.take_builder(),
     );
-    cx.script_ctx_scope = add_scopes(&mut unit, sa, code);
+    cx.script_ctx_scope = add_scopes(&mut unit, sa, code, 0);
+    cx.scratch.set(Some(scratch.for_unit(&mut unit)));
 
     let mut done = vec![false; sa.functions().len()];
     let mut queue: VecDeque<Job<'_>> = VecDeque::new();
     queue.push_back(Job::Program);
+    let mut stubs = false;
+    if let Some(lazy) = lazy.filter(|_| sa.functions().len() > 1) {
+        stubs = lazy_unit::program_then_stubs(&cx, parsed, &mut unit, &mut queue, &mut done, lazy)?;
+    }
     while let Some(job) = queue.pop_front() {
-        let (id, code, jobs) = gen_job(&cx, fe, job).map_err(|e| *e)?;
+        let (id, code, jobs) = gen_job(&cx, parsed, job).map_err(|e| *e)?;
         if std::mem::replace(&mut done[id.index()], true) {
             return Err(CodegenError::Internal(format!(
                 "function {} generated twice",
@@ -424,18 +483,95 @@ pub(crate) fn generate_with(
             f.kind, f.span.start
         )));
     }
+    let mut scratch = cx.scratch.take().unwrap_or_default();
+    scratch.give_back(&mut unit);
     // ABI 5 section 5 (module.rs).
     if module {
-        unit.set_module_records(module::module_records(fe.program, sa, &cx.cells).map_err(|e| *e)?);
+        unit.set_module_records(
+            module::module_records(parsed.program, sa, &cx.cells).map_err(|e| *e)?,
+        );
     }
-    unit.finish().map_err(build_error)
+    let (unit, builder) = unit.finish_scratch();
+    scratch.keep_builder(builder);
+    scratch.keep();
+    unit.map_err(build_error).map(|unit| (unit, stubs))
 }
 
-fn gen_job<'a>(
+fn gen_job<'a>(cx: &UnitCtx<'_>, parsed: Parsed<'a>, job: Job<'a>) -> func::Gen<Generated<'a>> {
+    let meta = nameless_meta(cx, &job);
+    gen_with_meta(cx, parsed, job, meta)
+}
+
+/// A function's id, its code, and the functions that it makes.
+type Generated<'a> = (FunctionId, ep9_bytecode::FunctionCode, Vec<Job<'a>>);
+
+/// [`gen_job`] with the metadata `meta`.
+fn gen_with_meta<'a>(
     cx: &UnitCtx<'_>,
-    fe: &FrontEnd<'a>,
+    parsed: Parsed<'a>,
     job: Job<'a>,
-) -> func::Gen<(FunctionId, ep9_bytecode::FunctionCode, Vec<Job<'a>>)> {
+    meta: FunctionMeta,
+) -> func::Gen<Generated<'a>> {
+    let sa = cx.sa;
+    let name = job.name();
+    match job {
+        Job::Program => {
+            let info = &sa.functions()[0];
+            let mut g = FnGen::new(cx, info, meta, name);
+            g.key_root = key_once::KeyRoot::Program(parsed.program);
+            match cx.code {
+                CodeKind::Eval => g.gen_eval_program(parsed.program)?,
+                CodeKind::Module => g.gen_module_program(parsed.program)?,
+                CodeKind::Script => g.gen_program(parsed.program)?,
+            }
+            let (code, jobs) = g.finish()?;
+            Ok((info.id, code, jobs))
+        }
+        Job::Function { node, id, .. } => {
+            let info = sa.function(id);
+            let mut g = FnGen::new(cx, info, meta, name);
+            g.key_root = key_once::KeyRoot::Function(node);
+            g.gen_function(node)?;
+            let (code, jobs) = g.finish()?;
+            Ok((id, code, jobs))
+        }
+        Job::Arrow { node, id, .. } => {
+            let info = sa.function(id);
+            let mut g = FnGen::new(cx, info, meta, name);
+            g.key_root = key_once::KeyRoot::Arrow(node);
+            g.gen_arrow(node)?;
+            let (code, jobs) = g.finish()?;
+            Ok((id, code, jobs))
+        }
+        Job::DefaultConstructor { class, id, .. } => {
+            let info = sa.function(id);
+            let mut g = FnGen::new(cx, info, meta, name);
+            g.key_root = key_once::KeyRoot::Class(class);
+            g.gen_default_constructor(class)?;
+            let (code, jobs) = g.finish()?;
+            Ok((id, code, jobs))
+        }
+    }
+}
+
+/// The metadata of `job`, as [`gen_job`] gives it to the function (A1 EVAL-LAZY: the stubs of
+/// `lazy_unit.rs` get the same).
+pub(crate) fn job_meta(cx: &UnitCtx<'_>, job: &Job<'_>) -> FunctionMeta {
+    let mut meta = nameless_meta(cx, job);
+    meta.name = job.name().and_then(|name| match name {
+        Name::Text(t) => Some(UnitString::new(t)),
+        Name::Id(id) => {
+            let scratch = cx.scratch.take();
+            let name = scratch.as_ref().and_then(|s| s.text(id).cloned());
+            cx.scratch.set(scratch);
+            name
+        }
+    });
+    meta
+}
+
+/// [`job_meta`] without the name.
+fn nameless_meta(cx: &UnitCtx<'_>, job: &Job<'_>) -> FunctionMeta {
     let sa = cx.sa;
     match job {
         Job::Program => {
@@ -443,56 +579,21 @@ fn gen_job<'a>(
             let mut meta = FunctionMeta::entry(
                 cx.code,
                 info.strict,
-                u32::try_from(fe.source.len()).unwrap_or(u32::MAX),
+                u32::try_from(cx.source.len()).unwrap_or(u32::MAX),
             );
             if cx.module {
                 // A resumable function 0 (module.rs, M3-P2-MODULE-F0).
                 meta.flags = meta.flags | FunctionFlags::ASYNC;
             }
-            let mut g = FnGen::new(cx, info, meta);
-            g.key_root = key_once::KeyRoot::Program(fe.program);
-            match cx.code {
-                CodeKind::Eval => g.gen_eval_program(fe.program)?,
-                CodeKind::Module => g.gen_module_program(fe.program)?,
-                CodeKind::Script => g.gen_program(fe.program)?,
-            }
-            let (code, jobs) = g.finish()?;
-            Ok((info.id, code, jobs))
+            meta
         }
-        Job::Function { node, id, name } => {
-            let info = sa.function(id);
-            let meta = function_meta(cx, info, Some(&node.params), name);
-            let mut g = FnGen::new(cx, info, meta);
-            g.key_root = key_once::KeyRoot::Function(node);
-            g.gen_function(node)?;
-            let (code, jobs) = g.finish()?;
-            Ok((id, code, jobs))
+        Job::Function { node, id, .. } => {
+            function_meta(cx, sa.function(*id), Some(&node.params), None)
         }
-        Job::Arrow { node, id, name } => {
-            let info = sa.function(id);
-            let meta = function_meta(cx, info, Some(&node.params), name);
-            let mut g = FnGen::new(cx, info, meta);
-            g.key_root = key_once::KeyRoot::Arrow(node);
-            g.gen_arrow(node)?;
-            let (code, jobs) = g.finish()?;
-            Ok((id, code, jobs))
+        Job::Arrow { node, id, .. } => {
+            function_meta(cx, sa.function(*id), Some(&node.params), None)
         }
-        Job::DefaultConstructor { class, id, name } => {
-            let info = sa.function(id);
-            let mut meta = function_meta(cx, info, None, name);
-            if matches!(
-                info.kind,
-                FunctionKind::DefaultConstructor | FunctionKind::DefaultDerivedConstructor
-            ) {
-                // G12: the default constructor's [[SourceText]] is its class.
-                (meta.source_start, meta.source_end) = (class.span.start, class.span.end);
-            }
-            let mut g = FnGen::new(cx, info, meta);
-            g.key_root = key_once::KeyRoot::Class(class);
-            g.gen_default_constructor(class)?;
-            let (code, jobs) = g.finish()?;
-            Ok((id, code, jobs))
-        }
+        Job::DefaultConstructor { id, .. } => function_meta(cx, sa.function(*id), None, None),
     }
 }
 
@@ -512,7 +613,7 @@ pub(crate) fn build_error(e: BuildError) -> CodegenError {
 }
 
 /// Function metadata from the scope pass and the parameter list.
-fn function_meta(
+pub(crate) fn function_meta(
     cx: &UnitCtx<'_>,
     info: &FunctionInfo,
     params: Option<&FormalParameters<'_>>,
@@ -548,7 +649,15 @@ fn function_meta(
     if info.simple_params {
         flags = flags | FunctionFlags::SIMPLE_PARAMETERS;
     }
-    let source = cx.source_texts.of_function(info);
+    let source = match (info.kind, info.outer_scope) {
+        // G12: the default constructor's [[SourceText]] is its class. The span of the function is
+        // the class body, and the closure is made in the class scope.
+        (
+            FunctionKind::DefaultConstructor | FunctionKind::DefaultDerivedConstructor,
+            Some(class),
+        ) => cx.sa.scope(class).span,
+        _ => cx.source_texts.of_function(info),
+    };
     let (parameter_count, length) = match params {
         Some(p) => {
             let count = u32::try_from(p.items.len()).unwrap_or(u32::MAX);
@@ -573,8 +682,8 @@ fn function_meta(
         name,
         parent: info.parent.map(|p| ep9_bytecode::FunctionId(p.0)),
         outer_scope: info.outer_scope.map(|s| cx.context_scope(s)),
-        source_start: source.start,
-        source_end: source.end,
+        source_start: source.start.wrapping_add(cx.base),
+        source_end: source.end.wrapping_add(cx.base),
         parameter_count,
         length,
     }
@@ -590,7 +699,7 @@ pub(crate) struct SourceTexts {
 }
 
 impl SourceTexts {
-    fn of(fe: &FrontEnd<'_>, sa: &ScopeAnalysis) -> Self {
+    fn of(parsed: Parsed<'_>, sa: &ScopeAnalysis) -> Self {
         let needed = sa.functions().iter().any(|f| {
             matches!(
                 f.kind,
@@ -602,12 +711,12 @@ impl SourceTexts {
             )
         });
         let mut walk = SourceTextWalk {
-            source: fe.source,
+            source: parsed.source,
             classes: Vec::new(),
             at: Vec::new(),
         };
         if needed {
-            walk.visit_program(fe.program);
+            walk.visit_program(parsed.program);
         }
         walk.at.sort_unstable_by_key(|&(start, _)| start);
         Self { at: walk.at }
@@ -660,14 +769,10 @@ impl<'a> Visit<'a> for SourceTextWalk<'_> {
         walk::walk_method_definition(self, it);
     }
 
-    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
-        if (it.method || it.kind != PropertyKind::Init)
-            && let Expression::FunctionExpression(f) = &it.value
-        {
-            // PropertyDefinition : MethodDefinition: the whole property.
-            self.at.push((f.span.start, ByteSpan::of(it.span)));
-        }
-        walk::walk_object_property(self, it);
+    fn visit_object_method_property(&mut self, it: &ObjectMethodProperty<'a>) {
+        // PropertyDefinition : MethodDefinition: the whole property.
+        self.at.push((it.value.span.start, ByteSpan::of(it.span)));
+        walk::walk_object_method_property(self, it);
     }
 }
 
@@ -841,13 +946,18 @@ pub(crate) fn variable_mode(kind: BindingKind) -> VariableMode {
 /// (kind Function, outer scope 0); every later scope moves up by one, and the children of
 /// scope 0 get it as their outer scope. Scope 0 of a script lists the global declarations for
 /// `DeclareGlobals` and never has a context. Scope 0 of eval code (kind Eval) is an ordinary
-/// scope: its own context (`CreateEvalContext`) when it needs one.
+/// scope: its own context (`CreateEvalContext`) when it needs one. The unit has the first `from`
+/// scopes already (a fragment, `lazy_unit.rs`).
 fn add_scopes(
     unit: &mut UnitBuilder,
     sa: &ScopeAnalysis,
     code: CodeKind,
+    from: usize,
 ) -> Option<ep9_bytecode::ScopeId> {
-    let name = |b: BindingId| UnitString::new(sa.name(sa.binding(b).name));
+    let slot = |&b: &BindingId| {
+        let b = sa.binding(b);
+        (sa.name(b.name), variable_mode(b.kind))
+    };
     let root = &sa.scopes()[0];
     let script = code == CodeKind::Script;
     let script_ctx = (script && root.needs_context).then_some(ep9_bytecode::ScopeId(1));
@@ -856,10 +966,10 @@ fn add_scopes(
     // per analysis function (`set_function` fills them). Here, not at `UnitBuilder::new`
     // above, so the ADR cites of the lines above keep their line numbers.
     unit.reserve(
-        sa.scopes().len() + usize::from(shifted),
+        sa.scopes().len() - from + usize::from(shifted),
         sa.functions().len(),
     );
-    for s in sa.scopes() {
+    for s in &sa.scopes()[from..] {
         let mut flags = ScopeFlags::default();
         if s.strict {
             flags = flags | ScopeFlags::STRICT;
@@ -874,45 +984,34 @@ fn add_scopes(
         if s.needs_context && !script_top {
             flags = flags | ScopeFlags::NEEDS_CONTEXT;
         }
-        let slots: Vec<(UnitString, VariableMode)> = if script_top {
-            // GlobalDeclarationInstantiation reads the declarations from scope 0.
-            s.bindings
-                .iter()
-                .filter(|&&b| {
-                    matches!(
-                        sa.binding(b).location,
-                        BindingLocation::Global | BindingLocation::GlobalLexical
-                    )
-                })
-                .map(|&b| (name(b), variable_mode(sa.binding(b).kind)))
-                .collect()
-        } else {
-            s.context_slots
-                .iter()
-                .map(|&b| (name(b), variable_mode(sa.binding(b).kind)))
-                .collect()
-        };
         let parent = s.parent.map(|p| match script_ctx {
             Some(ctx) if p.0 == 0 => ctx,
             _ => unit_scope_id(p, shifted),
         });
-        let id = unit.add_scope(unit_scope_kind(s.kind), flags, parent, slots);
+        let kind = unit_scope_kind(s.kind);
+        let id = if script_top {
+            // GlobalDeclarationInstantiation reads the declarations from scope 0.
+            let globals = s.bindings.iter().filter(|&&b| {
+                matches!(
+                    sa.binding(b).location,
+                    BindingLocation::Global | BindingLocation::GlobalLexical
+                )
+            });
+            unit.add_scope_texts(kind, flags, parent, globals.map(slot))
+        } else {
+            unit.add_scope_texts(kind, flags, parent, s.context_slots.iter().map(slot))
+        };
         debug_assert_eq!(id, unit_scope_id(s.id, shifted));
         if script_top && let Some(ctx) = script_ctx {
-            let slots = s
-                .context_slots
-                .iter()
-                .map(|&b| (name(b), variable_mode(sa.binding(b).kind)))
-                .collect();
             let mut flags = ScopeFlags::NEEDS_CONTEXT;
             if s.strict {
                 flags = flags | ScopeFlags::STRICT;
             }
-            let id = unit.add_scope(
+            let id = unit.add_scope_texts(
                 ep9_bytecode::ScopeKind::Function,
                 flags,
                 Some(ep9_bytecode::ScopeId(0)),
-                slots,
+                s.context_slots.iter().map(slot),
             );
             debug_assert_eq!(id, ctx);
         }
@@ -930,16 +1029,24 @@ mod key_once;
 
 // The register optimizer: every FnGen emits through it. Declared here, not with the modules at
 // the top, so that the ADR cites of the lines above keep their line numbers.
-mod regopt;
+pub(crate) mod regopt;
+
+// A1 EVAL-LAZY: the lazy unit of eval code (function 0 and stubs). Declared here for
+// the reason above.
+pub(crate) mod lazy_unit;
+pub(crate) use lazy_unit::{Lazy, LazyEval, LazyMode};
 
 /// A fresh function builder with the named locals reserved, through the register optimizer
-/// unless `mode` is [`regopt::Mode::Plain`] (`regopt.rs`).
+/// unless the mode of the unit is [`regopt::Mode::Plain`] (`regopt.rs`).
 pub(crate) fn new_builder(
+    cx: &UnitCtx<'_>,
     info: &FunctionInfo,
     meta: FunctionMeta,
-    mode: regopt::Mode,
 ) -> regopt::Emitter {
-    regopt::Emitter::new(meta, info.register_count, mode)
+    let scratch = cx.scratch.take().unwrap_or_default();
+    let mut b = regopt::Emitter::with_scratch(meta, info.register_count, cx.regopt, scratch);
+    b.set_base(cx.base);
+    b
 }
 
 /// Test only (LDAR-ELIDE): compile `source` once per mode from one scope analysis, and give the
@@ -1074,8 +1181,9 @@ impl<'a> FnGen<'a, '_> {
         // functionsToInitialize: walk the declarations backwards, keep the first of each name,
         // and put it in front.
         let mut functions: Vec<(BindingId, crate::scope::FunctionId)> = Vec::new();
+        let mut seen: HashSet<BindingId> = HashSet::new();
         for &(b, f) in root_info.hoisted_functions.iter().rev() {
-            if functions.iter().all(|&(seen, _)| seen != b) {
+            if seen.insert(b) {
                 functions.push((b, f));
             }
         }
@@ -1084,17 +1192,18 @@ impl<'a> FnGen<'a, '_> {
         // that only Annex B made (the scope pass gives it the block function's span) is not a
         // `var` of the eval code: it gets no DeclareEvalVar.
         let mut annex: Vec<BindingId> = Vec::new();
-        let mut annex_only: Vec<BindingId> = Vec::new();
+        let mut annex_seen: HashSet<BindingId> = HashSet::new();
+        let mut annex_only: HashSet<BindingId> = HashSet::new();
         for b in self.sa.bindings() {
             let Some(var) = b.annex_b_var else { continue };
             if self.binding(var).scope != root {
                 continue;
             }
-            if !annex.contains(&var) {
+            if annex_seen.insert(var) {
                 annex.push(var);
             }
-            if self.binding(var).span == b.span && !annex_only.contains(&var) {
-                annex_only.push(var);
+            if self.binding(var).span == b.span {
+                annex_only.insert(var);
             }
         }
         let vars: Vec<BindingId> = root_info
@@ -1148,6 +1257,9 @@ impl<'a> FnGen<'a, '_> {
             self.release(m);
             self.eval_annex_b.push((var, flag));
         }
+        // For the binary search of `store_annex_b_var` (stmt.rs). The calls above are in the
+        // order of `annex`.
+        self.eval_annex_b.sort_unstable_by_key(|&(var, _)| var);
         Ok(())
     }
 }

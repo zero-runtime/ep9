@@ -5,7 +5,8 @@
 //! ```text
 //!  first read or write of globalThis.EventTarget | Event | CustomEvent | MessageEvent
 //!    get ─► node::get(K, "ep9:event_target" | "ep9:message_event") ─► the class ─► a data
-//!           property of the global (writable, not enumerable, configurable: node's form)
+//!           property of the global (writable, not enumerable, configurable: node's form);
+//!           the global object keeps a fast shape (lazy_global.rs `settle`)
 //!    set ─► the receiver is the global: the same data property, with the value; another
 //!           receiver: node's [[Set]] of a writable data property on it (set_lazy)
 //!  K.mods["ep9:errors"]         lib/errors.js (node's NodeError codes and validators)
@@ -35,7 +36,7 @@
 
 use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
 
-use super::{get, inspect, k_of, object_of, run_lib, shared};
+use super::{get, inspect, k_of, object_of, run_lib, settle, shared};
 
 /// The `K.mods` key of the error codes and validators (`lib/errors.js`).
 pub(crate) const ERRORS: &str = "ep9:errors";
@@ -123,7 +124,8 @@ const GLOBALS: [(&str, HostFn); 4] = [
 
 /// Defines the 4 lazy globals: an accessor (not enumerable, configurable) until the first read
 /// or the first write with the global as the receiver; then node's data property (writable, not
-/// enumerable, configurable). A write with another receiver lands on it ([`set_lazy`]).
+/// enumerable, configurable), and the global object keeps a fast shape ([`settle`]). A write
+/// with another receiver lands on it ([`set_lazy`]).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
     for (name, getter) in GLOBALS {
         let g = cx.global();
@@ -146,8 +148,9 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
     Ok(())
 }
 
-/// The getter of a lazy global `name`: its class from the record `key`, then a data property.
-fn global_value<'s>(
+/// The getter of a lazy global `name`: its class from the record `key`, then a data property
+/// (`web/fetch/mod.rs` uses it too).
+pub(crate) fn global_value<'s>(
     cx: &mut Cx<'s>,
     args: &Args<'s>,
     name: &str,
@@ -156,8 +159,7 @@ fn global_value<'s>(
     let k = k_of(cx, args)?;
     let record = get(cx, k, key)?;
     let v = member(cx, record, name)?;
-    let g = cx.global();
-    cx.define_property_or_throw(g, name, PropertyDescriptor::data(v, true, false, true))?;
+    settle(cx, name, PropertyDescriptor::data(v, true, false, true))?;
     Ok(v)
 }
 
@@ -213,8 +215,9 @@ fn global_message_event<'s>(
 /// So a write through an object that inherits from the global (or `Reflect.set` with another
 /// receiver) never replaces the global, and the global stays lazy. Where node's `[[Set]]` gives
 /// false, a setter cannot: `Reflect.set` gives true and strict code gets no TypeError (node:
-/// false, a TypeError); the write does nothing, as in sloppy code.
-fn set_lazy<'s>(
+/// false, a TypeError); the write does nothing, as in sloppy code. `web/fetch/mod.rs` uses it
+/// too.
+pub(crate) fn set_lazy<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     args: Args<'s>,
@@ -231,8 +234,8 @@ fn set_lazy<'s>(
     };
     let g = cx.global();
     if cx.same_value(receiver, g) {
-        cx.define_property_or_throw(
-            g,
+        settle(
+            cx,
             name.as_str(),
             PropertyDescriptor::data(v, true, false, true),
         )?;
@@ -255,8 +258,8 @@ fn set_lazy<'s>(
 }
 
 /// `n.now()`: the ms since the runtime started, with a fraction (node's `performance.now()`,
-/// the `timeStamp` of an Event).
-fn host_now<'s>(
+/// the `timeStamp` of an Event; `web/performance.rs` calls it after its receiver check).
+pub(crate) fn host_now<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     _args: Args<'s>,
@@ -281,7 +284,7 @@ fn host_inspect<'s>(
     } else {
         d.clamp(0.0, MAX_INSPECT_DEPTH)
     };
-    let text = inspect::inspect(cx, args.get(0), depth as usize)?;
+    let text = inspect::inspect(cx, args.get(0), depth as i32)?;
     Ok(cx.new_string(&text)?.into())
 }
 

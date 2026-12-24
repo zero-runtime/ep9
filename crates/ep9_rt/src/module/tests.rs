@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::resolve::{file_url, plain_text};
+use super::resolve::{NodeResolver, Resolved, file_url, plain_text};
 use super::*;
 
 /// A new empty directory for one test (removed by [`Dir::drop`]).
@@ -551,7 +551,7 @@ fn the_boot_script_imports_the_entry_unit_once() {
     )
     .expect("compiles");
     let wrap = ep9_frontend::compile(
-        &wrap_source(),
+        wrap_source(false),
         SourceOpts::module(),
         CompileOptions::default(),
     )
@@ -567,6 +567,10 @@ fn the_boot_script_imports_the_entry_unit_once() {
     );
     assert_eq!(hooks.load(WRAP_NAME), Ok(wrap.clone()));
     assert_eq!(hooks.resolve(WRAP_NAME, ENTRY_TOKEN), Ok(name(&main)));
+    for serve in [false, true] {
+        let from = format!("\"{ENTRY_TOKEN}\"");
+        assert_eq!(wrap_source(serve).matches(&from).count(), 1);
+    }
     assert_eq!(hooks.load(&name(&main)), Ok(unit));
     // A second load of the name reads the file (the VM loads a name once per realm).
     assert!(hooks.load(&name(&main)).is_ok());
@@ -751,4 +755,199 @@ fn a_create_require_anchor_takes_the_format_of_an_import() {
         l.graph.node(main_id).map(|n| n.format),
         Some(Format::Script)
     );
+}
+
+/// A resolver that found files before gives, for each specifier, what a new one finds by a search:
+/// for plain names next door ([`NodeResolver::near`]), for each name that is more than that, and
+/// after the files changed.
+#[test]
+fn a_file_next_door_is_the_one_that_a_search_finds() {
+    let d = Dir::new("next-door");
+    let main = d.file("app/main.mjs", "");
+    for file in [
+        "app/a.mjs",
+        "app/b.js",
+        "app/c.cjs",
+        "app/d.json",
+        "app/e",
+        "app/f.ts",
+        "app/g.wasm",
+        "app/g.min.js",
+        "app/index.js",
+        "app/a b.mjs",
+        "app/a%20b.mjs",
+        "app/a.mjs.js",
+        "app/\u{fc}.mjs",
+        "app/sub/a.mjs",
+        "app/sub/b.js",
+        "app/sub/index.js",
+        "lib/a.mjs",
+        "lib/b.js",
+        "lib/deep/er/a.mjs",
+        "lib/deep/er/b.js",
+        "a.mjs",
+        "b.js",
+    ] {
+        d.file(file, "");
+    }
+    d.file("app/package.json", r#"{ "type": "module" }"#);
+    d.file(
+        "lib/package.json",
+        r#"{ "type": "commonjs", "main": "a.mjs" }"#,
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink("a.mjs", d.path().join("app/link.mjs")).expect("a link");
+        symlink("../lib", d.path().join("app/libs")).expect("a link");
+        symlink("nothing.mjs", d.path().join("app/broken.mjs")).expect("a link");
+    }
+    let node = |path: &Path| ModuleNode {
+        name: name(path),
+        path: Some(path.to_path_buf()),
+        format: Format::Esm,
+        edges: Vec::new(),
+    };
+    let specs = [
+        "./a.mjs",
+        "./b.js",
+        "./c.cjs",
+        "./d.json",
+        "./e",
+        "./f.ts",
+        "./g.wasm",
+        "./g.min.js",
+        "./b",
+        "./a",
+        "./sub",
+        "./sub/",
+        "./sub/a.mjs",
+        "./sub/b.js",
+        "../a.mjs",
+        "../b.js",
+        "../lib/a.mjs",
+        "../lib/b.js",
+        "../lib",
+        "../lib/deep/er/a.mjs",
+        "../lib/deep/er/b.js",
+        "../../a.mjs",
+        "./../app/a.mjs",
+        "./sub/../a.mjs",
+        ".//a.mjs",
+        "./a.mjs/",
+        "./a.mjs?x=1",
+        "./a.mjs#x",
+        "./a b.mjs",
+        "./a%20b.mjs",
+        "./\u{fc}.mjs",
+        "./A.mjs",
+        "./SUB/a.mjs",
+        "./a.mjs.",
+        "./link.mjs",
+        "./libs/a.mjs",
+        "./libs/b.js",
+        "./broken.mjs",
+        "./no.mjs",
+        ".",
+        "..",
+        "./",
+        "../",
+        "./...",
+        "app/a.mjs",
+        "a.mjs",
+        "../app/../lib/b.js",
+        "./a.mjs\0",
+    ];
+    let mut kept = NodeResolver::new(d.path().to_path_buf());
+    let short = std::cell::Cell::new(0);
+    let same = |kept: &mut NodeResolver, spec: &str, kind: Kind, from: &ModuleNode| {
+        let base = from
+            .path
+            .as_deref()
+            .and_then(Path::parent)
+            .expect("a folder");
+        short.set(short.get() + usize::from(kept.near(base, spec, kind).is_some()));
+        let want = NodeResolver::new(d.path().to_path_buf()).resolve(from, spec, kind);
+        let got = kept.resolve(from, spec, kind);
+        // Two equal paths can have two texts, and a program sees the text.
+        let text = |r: &Result<Resolved, ResolveError>| r.as_ref().ok().map(|r| name(&r.path));
+        assert_eq!(text(&got), text(&want), "{spec} {kind:?} from {base:?}");
+        assert_eq!(got, want, "{spec} {kind:?} from {base:?}");
+    };
+    // `createRequire` takes a path in any form.
+    let top = main.ancestors().nth(2).map(name).expect("2 folders");
+    let other = |text: &str| node(&PathBuf::from(format!("{top}{text}")));
+    let from = [
+        node(&main),
+        node(&plain(
+            std::fs::canonicalize(d.path().join("lib/deep/er/b.js")).expect("canonical"),
+        )),
+    ];
+    for _ in 0..3 {
+        for spec in specs {
+            for kind in [Kind::Import, Kind::Require] {
+                same(&mut kept, spec, kind, &from[0]);
+                same(&mut kept, spec, kind, &from[1]);
+                for text in ["//app/main.mjs", "/./app//x", "/app/sub/", "/lib/../app/x"] {
+                    same(&mut kept, spec, kind, &other(text));
+                }
+            }
+        }
+    }
+    // A miss forgets the folders. With none, each file is found the short way from the second time on.
+    let hits = [
+        "./a.mjs",
+        "./b.js",
+        "./c.cjs",
+        "./d.json",
+        "./f.ts",
+        "./g.min.js",
+        "./sub/a.mjs",
+        "./sub/b.js",
+        "../lib/a.mjs",
+        "../lib/b.js",
+        "../lib/deep/er/a.mjs",
+    ];
+    for round in 0..3 {
+        let before = short.get();
+        for spec in hits {
+            same(&mut kept, spec, Kind::Import, &from[0]);
+            same(&mut kept, spec, Kind::Require, &from[0]);
+        }
+        assert!(round == 0 || short.get() == before + 2 * hits.len());
+    }
+
+    // The files change: a file goes, another one is a folder now, or a link. An `import` sees that at
+    // once, a `require` can see it after the next miss, as with the search alone.
+    let app = d.path().join("app");
+    let mut again = |change: &dyn Fn()| {
+        let specs = ["./a.mjs", "./sub/a.mjs", "./sub/b.js", "../lib/a.mjs"];
+        for kind in [Kind::Import, Kind::Require, Kind::Require] {
+            for spec in specs {
+                same(&mut kept, spec, kind, &from[0]);
+            }
+        }
+        change();
+        for spec in specs {
+            same(&mut kept, spec, Kind::Import, &from[0]);
+        }
+        same(&mut kept, "./no.mjs", Kind::Require, &from[0]);
+        for spec in specs {
+            same(&mut kept, spec, Kind::Require, &from[0]);
+        }
+    };
+    again(&|| std::fs::remove_file(app.join("sub/a.mjs")).expect("removed"));
+    again(&|| std::fs::create_dir(app.join("sub/a.mjs")).expect("a folder"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        again(&|| {
+            std::fs::remove_file(app.join("sub/b.js")).expect("removed");
+            symlink("../b.js", app.join("sub/b.js")).expect("a link");
+        });
+        again(&|| {
+            std::fs::rename(app.join("sub"), app.join("old")).expect("moved");
+            symlink("../lib", app.join("sub")).expect("a link");
+        });
+    }
 }

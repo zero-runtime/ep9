@@ -1,0 +1,198 @@
+body no 200 "" [] false true 
+body no init 201 "" [["x-a","b"]] false true 
+body no 204 204 "" [] false true 
+body null 200 "" [] false true 
+body null init 201 "" [["x-a","b"]] false true 
+body null 204 204 "" [] false true 
+body text 200 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+body text init 201 "" [["content-type","text/plain;charset=UTF-8"],["x-a","b"]] false false 
+body text 204 TypeError: Response constructor: Invalid response status code 204 
+body empty 200 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+body empty init 201 "" [["content-type","text/plain;charset=UTF-8"],["x-a","b"]] false false 
+body empty 204 TypeError: Response constructor: Invalid response status code 204 
+body lone 200 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+body lone init 201 "" [["content-type","text/plain;charset=UTF-8"],["x-a","b"]] false false 
+body lone 204 TypeError: Response constructor: Invalid response status code 204 
+body number 200 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+body number init 201 "" [["content-type","text/plain;charset=UTF-8"],["x-a","b"]] false false 
+body number 204 TypeError: Response constructor: Invalid response status code 204 
+body bytes 200 "" [] false false 
+body bytes init 201 "" [["x-a","b"]] false false 
+body bytes 204 TypeError: Response constructor: Invalid response status code 204 
+body params 200 "" [["content-type","application/x-www-form-urlencoded;charset=UTF-8"]] false false 
+body params init 201 "" [["content-type","application/x-www-form-urlencoded;charset=UTF-8"],["x-a","b"]] false false 
+body params 204 TypeError: Response constructor: Invalid response status code 204 
+body object 200 "" [["content-type","text/plain;charset=UTF-8"]] false false ts
+body object init 201 "" [["content-type","text/plain;charset=UTF-8"],["x-a","b"]] false false ts
+body object 204 TypeError: Response constructor: Invalid response status code 204 ts
+no argument 200 "" [] false true 
+handle 200 "" [] false false200 "" [["a","1"],["content-type","text/plain;charset=UTF-8"]] false falsetrue 
+handle twice TypeError: Response body object should not be disturbed or locked 
+handle null status TypeError: Response constructor: Invalid response status code 304 
+init null 200 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+init number TypeError: undefined: Expected 1 to be one of: Null, Undefined, Object. 
+init function 202 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+init array 200 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+init empty 200 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+init own 404 "Gone" [["a","1"],["b","2"],["content-type","text/plain;charset=UTF-8"]] false false 
+init undefined values 200 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+init null headers TypeError: Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. 
+init getters 203 "T" [["content-type","text/plain;charset=UTF-8"],["h","1"]] false false get headers,get status,get statusText
+init one getter 203 "" [["content-type","text/plain;charset=UTF-8"],["h","1"]] false false get status
+init inherited 406 "" [["content-type","text/plain;charset=UTF-8"],["p","1"]] false false 
+init no prototype 299 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+init proxy 206 "" [["content-type","text/plain;charset=UTF-8"]] false false headers,status,statusText
+init many 222 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+init index key 223 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+status number 199 RangeError: init["status"] must be in the range of 200 to 599, inclusive. 
+status number 600 RangeError: init["status"] must be in the range of 200 to 599, inclusive. 
+status number 101 RangeError: init["status"] must be in the range of 200 to 599, inclusive. 
+status number -1 RangeError: init["status"] must be in the range of 200 to 599, inclusive. 
+status number 0 RangeError: init["status"] must be in the range of 200 to 599, inclusive. 
+status number 200.9 200 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+status string 201 201 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+status number NaN RangeError: init["status"] must be in the range of 200 to 599, inclusive. 
+status number 65736 200 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+status boolean true RangeError: init["status"] must be in the range of 200 to 599, inclusive. 
+status object null RangeError: init["status"] must be in the range of 200 to 599, inclusive. 
+status bigint 1 RangeError: init["status"] must be in the range of 200 to 599, inclusive. 
+statusText "" 200 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+statusText "ok \t" 200 "ok \t" [["content-type","text/plain;charset=UTF-8"]] false false 
+statusText "a\nb" TypeError: Invalid statusText 
+statusText "é" 200 "é" [["content-type","text/plain;charset=UTF-8"]] false false 
+statusText "Ā" TypeError: Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255. 
+statusText 5 200 "5" [["content-type","text/plain;charset=UTF-8"]] false false 
+statusText null 200 "null" [["content-type","text/plain;charset=UTF-8"]] false false 
+statusText "" TypeError: Invalid statusText 
+statusText "\u0000" TypeError: Invalid statusText 
+statusText "~ÿ" 200 "~ÿ" [["content-type","text/plain;charset=UTF-8"]] false false 
+statusText "Not Found" 200 "Not Found" [["content-type","text/plain;charset=UTF-8"]] false false 
+statusText "Not Found" 200 "Not Found" [["content-type","text/plain;charset=UTF-8"]] false false 
+bad status after bad headers RangeError: init["status"] must be in the range of 200 to 599, inclusive. 
+bad statusText after bad headers TypeError: Invalid statusText 
+bad statusText after getter of headers TypeError: Invalid statusText get a b
+statusText of parts 404 "x0123456789101112131415161718192021222324252627282930313233343536373839" [["content-type","text/html"]] false false 
+Headers of record [["a","2"],["x-b","1"]] 
+Response headers record 200 "" [["a","2"],["content-type","text/plain;charset=UTF-8"],["x-b","1"]] false false 
+Response headers record no body 200 "" [["a","2"],["x-b","1"]] false true 
+Headers of type [["content-type","text/html"]] 
+Response headers type 200 "" [["content-type","text/html"]] false false 
+Response headers type no body 200 "" [["content-type","text/html"]] false true 
+Headers of empty value [["a",""]] 
+Response headers empty value 200 "" [["a",""],["content-type","text/plain;charset=UTF-8"]] false false 
+Response headers empty value no body 200 "" [["a",""]] false true 
+Headers of bad name TypeError: Headers.append: "a b" is an invalid header name. 
+Response headers bad name TypeError: Headers.append: "a b" is an invalid header name. 
+Response headers bad name no body TypeError: Headers.append: "a b" is an invalid header name. 
+Headers of bad value TypeError: Headers.append: "x
+y" is an invalid header value. 
+Response headers bad value TypeError: Headers.append: "x
+y" is an invalid header value. 
+Response headers bad value no body TypeError: Headers.append: "x
+y" is an invalid header value. 
+Headers of wide TypeError: Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255. 
+Response headers wide TypeError: Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255. 
+Response headers wide no body TypeError: Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255. 
+Headers of number value [["a","1"]] 
+Response headers number value 200 "" [["a","1"],["content-type","text/plain;charset=UTF-8"]] false false 
+Response headers number value no body 200 "" [["a","1"]] false true 
+Headers of primitive values [["a","1.5"],["b","0"],["c","NaN"],["content-length","123"],["d","1e+21"],["e","true"],["f","null"],["g","undefined"],["h","12"]] 
+Response headers primitive values 200 "" [["a","1.5"],["b","0"],["c","NaN"],["content-length","123"],["content-type","text/plain;charset=UTF-8"],["d","1e+21"],["e","true"],["f","null"],["g","undefined"],["h","12"]] false false 
+Response headers primitive values no body 200 "" [["a","1.5"],["b","0"],["c","NaN"],["content-length","123"],["d","1e+21"],["e","true"],["f","null"],["g","undefined"],["h","12"]] false true 
+Headers of symbol value TypeError: Headers constructor: init["b"] is a symbol, which cannot be converted to a ByteString. 
+Response headers symbol value TypeError: undefined: undefined.headers["b"] is a symbol, which cannot be converted to a ByteString. 
+Response headers symbol value no body TypeError: undefined: undefined.headers["b"] is a symbol, which cannot be converted to a ByteString. 
+Headers of object value [["a","1"],["b","o"]] ts
+Response headers object value 200 "" [["a","1"],["b","o"],["content-type","text/plain;charset=UTF-8"]] false false ts
+Response headers object value no body 200 "" [["a","1"],["b","o"]] false true ts
+Headers of proto name [["b","2"]] 
+Response headers proto name 200 "" [["b","2"],["content-type","text/plain;charset=UTF-8"]] false false 
+Response headers proto name no body 200 "" [["b","2"]] false true 
+Headers of symbol key TypeError: Headers constructor: Key Symbol(s) in init is a symbol, which cannot be converted to a ByteString. 
+Response headers symbol key TypeError: undefined: Key Symbol(s) in undefined.headers is a symbol, which cannot be converted to a ByteString. 
+Response headers symbol key no body TypeError: undefined: Key Symbol(s) in undefined.headers is a symbol, which cannot be converted to a ByteString. 
+Headers of none [] 
+Response headers none 200 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+Response headers none no body 200 "" [] false true 
+Headers of getter [["a","1"],["b","2"]] get b
+Response headers getter 200 "" [["a","1"],["b","2"],["content-type","text/plain;charset=UTF-8"]] false false get b
+Response headers getter no body 200 "" [["a","1"],["b","2"]] false true get b
+Headers of inherited [] 
+Response headers inherited 200 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+Response headers inherited no body 200 "" [] false true 
+Headers of pairs [["a","2, 3"],["b","1"]] 
+Response headers pairs 200 "" [["a","2, 3"],["b","1"],["content-type","text/plain;charset=UTF-8"]] false false 
+Response headers pairs no body 200 "" [["a","2, 3"],["b","1"]] false true 
+Headers of bad pair TypeError: Headers constructor: expected name/value pair to be length 2, found 1. 
+Response headers bad pair TypeError: Headers constructor: expected name/value pair to be length 2, found 1. 
+Response headers bad pair no body TypeError: Headers constructor: expected name/value pair to be length 2, found 1. 
+Headers of map [["m","1"]] 
+Response headers map 200 "" [["content-type","text/plain;charset=UTF-8"],["m","1"]] false false 
+Response headers map no body 200 "" [["m","1"]] false true 
+Headers of text TypeError: Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. 
+Response headers text TypeError: Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. 
+Response headers text no body TypeError: Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. 
+Headers of many [["k0","0"],["k1","1"],["k10","10"],["k11","11"],["k12","12"],["k13","13"],["k14","14"],["k15","15"],["k16","16"],["k17","17"],["k18","18"],["k19","19"],["k2","2"],["k3","3"],["k4","4"],["k5","5"],["k6","6"],["k7","7"],["k8","8"],["k9","9"]] 
+Response headers many 200 "" [["content-type","text/plain;charset=UTF-8"],["k0","0"],["k1","1"],["k10","10"],["k11","11"],["k12","12"],["k13","13"],["k14","14"],["k15","15"],["k16","16"],["k17","17"],["k18","18"],["k19","19"],["k2","2"],["k3","3"],["k4","4"],["k5","5"],["k6","6"],["k7","7"],["k8","8"],["k9","9"]] false false 
+Response headers many no body 200 "" [["k0","0"],["k1","1"],["k10","10"],["k11","11"],["k12","12"],["k13","13"],["k14","14"],["k15","15"],["k16","16"],["k17","17"],["k18","18"],["k19","19"],["k2","2"],["k3","3"],["k4","4"],["k5","5"],["k6","6"],["k7","7"],["k8","8"],["k9","9"]] false true 
+Headers of own iterator [["i","1"]] iterator
+Response headers own iterator 200 "" [["content-type","text/plain;charset=UTF-8"],["i","1"]] false false iterator
+Response headers own iterator no body 200 "" [["i","1"]] false true iterator
+Headers of Headers [["a","1"],["b","2"]] 
+Response headers Headers 200 "" [["a","1"],["b","2"],["content-type","text/plain;charset=UTF-8"]] false false 
+Response headers Headers no body 200 "" [["a","1"],["b","2"]] false true 
+Headers of Headers empty value [["a","1,"]] 
+Response headers Headers empty value 200 "" [["a","1,"],["content-type","text/plain;charset=UTF-8"]] false false 
+Response headers Headers empty value no body 200 "" [["a","1,"]] false true 
+Headers of Headers own key [["a","1"]] 
+Response headers Headers own key 200 "" [["a","1"],["content-type","text/plain;charset=UTF-8"]] false false 
+Response headers Headers own key no body 200 "" [["a","1"]] false true 
+Headers of Headers own iterator [["o","1"]] 
+Response headers Headers own iterator 200 "" [["content-type","text/plain;charset=UTF-8"],["o","1"]] false false 
+Response headers Headers own iterator no body 200 "" [["o","1"]] false true 
+Headers of Headers subclass [["s","1"]] 
+Response headers Headers subclass 200 "" [["content-type","text/plain;charset=UTF-8"],["s","1"]] false false 
+Response headers Headers subclass no body 200 "" [["s","1"]] false true 
+Headers of Headers other prototype [] 
+Response headers Headers other prototype 200 "" [["content-type","text/plain;charset=UTF-8"]] false false 
+Response headers Headers other prototype no body 200 "" [] false true 
+shared lists [["a","h"]] [["a","1, x"]] [["a","y"],["content-type","text/plain;charset=UTF-8"]] [] [["e","1"]] [] [["content-type","s"]] [["content-type","text/plain;charset=UTF-8"],["t","1"]] [["content-type","text/plain;charset=UTF-8"]] 
+copy 210 "S" [["a","1"],["content-type","text/plain;charset=UTF-8"]] false false210 "S" [["a","2"],["content-type","text/plain;charset=UTF-8"]] false false 
+copy after headers 210 "S" [["a","1"],["content-type","text/plain;charset=UTF-8"],["z","2"]] false false210 "S" [["a","1"],["content-type","text/plain;charset=UTF-8"],["z","1"]] false false 
+copy no type 200 "" [["a","1"],["content-type","text/plain;charset=UTF-8"]] false false200 "" [["a","1"]] false true 
+copy empty value 210 "S" [["a","1,"],["content-type","text/plain;charset=UTF-8"]] false false 
+copy own key 211 "S" [["a","1"],["content-type","text/plain;charset=UTF-8"]] false false 
+copy subclass 212 "" [["content-type","text/plain;charset=UTF-8"]] false false sub
+copy own iterator 210 "S" [["content-type","text/plain;charset=UTF-8"],["o","1"]] false false own
+copy own entries 210 "S" [["a","1"],["content-type","text/plain;charset=UTF-8"]] false false 
+copy other prototype 210 "S" [["content-type","text/plain;charset=UTF-8"],["p","1"]] false false proto
+copy no prototype 210 "S" [["content-type","text/plain;charset=UTF-8"],["z","9"]] false false 
+copy null body status TypeError: Response constructor: Invalid response status code 204 
+call TypeError 
+call Headers TypeError 
+subclass 201 "" [["content-type","text/plain;charset=UTF-8"]] false false1truetrueSub 
+new.target getter RangeError: init["status"] must be in the range of 200 to 599, inclusive. get prototype,get status
+new.target getter 2 true get prototype
+text 0 true 
+keys 0 length,name,prototype,error,json,redirectfalsetrue{"value":0,"writable":true,"enumerable":false,"configurable":true} 
+prototype 0 constructor,type,url,redirected,status,ok,statusText,headers,body,bodyUsed,clone,blob,arrayBuffer,text,json,formData,bytes,Symbol(Symbol.toStringTag) 
+text 0 true 
+keys 0 length,name,prototypefalsetrue{"value":0,"writable":true,"enumerable":false,"configurable":true} 
+prototype 0 constructor,append,delete,get,has,set,getSetCookie,keys,values,entries,forEach,Symbol(Symbol.iterator),Symbol(Symbol.toStringTag) 
+iterator [{"value":["a","2"],"done":false},{"value":["b","1"],"done":false},{"done":true},{"done":true}]next,Symbol(Symbol.toStringTag)true 
+iterator change b,b,c,true,z 
+iterator this TypeError: 'next' called on an object that does not implement interface Headers Iterator. 
+Object.prototype.status 230 "" [["a","1"],["content-type","text/plain;charset=UTF-8"]] false false proto status
+Object.prototype iterator [["a","1"]] proto iterator
+String.prototype asyncIterator 201 "" [["content-type","text/plain;charset=UTF-8"]] false false async iterator
+Object.prototype asyncIterator 200 "" [["content-type","text/plain;charset=UTF-8"]] false false async iterator
+Headers.prototype iterator 1 patched
+Headers.prototype iterator, copy null patched
+Headers.prototype entries, copy 1 
+Headers.prototype iterator, copy after headers null patched
+Headers.prototype entries, copy after headers 1 
+Headers.prototype entries getter true,true,true,false,true,true,false,true,true 
+Headers.prototype entries 1 
+Response.prototype status S patched,done
+Response.prototype headers  patched
+Array.prototype setter 1 text/plain;charset=UTF-8 true 

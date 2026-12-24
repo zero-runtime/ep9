@@ -311,8 +311,9 @@ fn this_stack<'s>(
         Some(o) if cx.object_class(o) == Some(class(asynchronous)) => Ok(o),
         _ => {
             let msg = format!(
-                "{}.prototype.{what} called on an incompatible receiver",
-                name(asynchronous)
+                "Method {}.prototype.{what} called on incompatible receiver {}",
+                name(asynchronous),
+                cx.shown(this)
             );
             Err(cx.throw_type_error(&msg))
         }

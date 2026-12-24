@@ -21,7 +21,7 @@
 //!
 //! | Key | Why |
 //! |---|---|
-//! | [`always_primitive`]: a literal (not a regular expression), a template, a unary, update or binary operator, an arithmetic compound assignment, and `,` `?:` `&&` `||` `??` `=` of such parts | the value of the operator is a primitive |
+//! | [`always_primitive`]: a literal (not a regular expression), a template, a unary, update or binary operator, an arithmetic compound assignment, and `,` `?:` `&&` `\|\|` `??` `=` of such parts | the value of the operator is a primitive |
 //! | a `var`, `let` or `const` in a register that this function sets only to such values, and that does not start with a value: not a body `var` that starts with its parameter's value (split scope, `Binding::init_from`), not `var arguments` (the arguments object) | a register local has no closure, no eval and no `with` that could write it ([`BindingLocation::Register`]) |
 //!
 //! The second form needs a scan of the function: every write of the name ([`ObjectNames`]). It
@@ -42,6 +42,7 @@
 use std::collections::HashSet;
 
 use ep9_bytecode::Register;
+use ep9_bytecode::intern::HashKeys;
 use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentExpression, AssignmentOperator, AssignmentTarget,
     BinaryOperator, BindingPattern, CatchParameter, Class, Expression, ForInStatement,
@@ -234,14 +235,14 @@ impl<'a> FnGen<'a, '_> {
 pub(crate) struct ObjectNames<'a> {
     /// No AST to scan: every name.
     all: bool,
-    names: HashSet<&'a str>,
+    names: HashSet<&'a str, HashKeys>,
 }
 
 impl<'a> ObjectNames<'a> {
     fn scan(root: KeyRoot<'a>) -> Self {
         let mut s = Self {
             all: false,
-            names: HashSet::new(),
+            names: HashSet::default(),
         };
         match root {
             KeyRoot::None => s.all = true,
@@ -356,9 +357,15 @@ impl<'a> ObjectNames<'a> {
 
 /// Collects every identifier of a pattern or target, read or bound (a default value's names
 /// too: more names, never fewer).
-struct NamesIn<'a, 'n>(&'n mut HashSet<&'a str>);
+struct NamesIn<'a, 'n>(&'n mut HashSet<&'a str, HashKeys>);
 
 impl<'a> Visit<'a> for NamesIn<'a, '_> {
+    /// As in [`ObjectNames`]: a nested function cannot write a register local of this one. A
+    /// skeleton has blanks in its place, and gives the same unit only if no scan looks there.
+    fn visit_function(&mut self, _it: &Function<'a>, _flags: ScopeFlags) {}
+
+    fn visit_arrow_function_expression(&mut self, _it: &ArrowFunctionExpression<'a>) {}
+
     fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
         self.0.insert(it.name.as_str());
     }

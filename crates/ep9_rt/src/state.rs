@@ -25,17 +25,27 @@ pub(crate) struct Shared {
     pub(crate) lp: Loop,
     pub(crate) loader: Rc<RefCell<Loader>>,
     pub(crate) out: Out,
+    /// The groups, counters and timers of `console` (`node/console_state.rs`).
+    pub(crate) console: crate::node::console_state::State,
     /// The process facts that `process` shows (stage 3).
     pub(crate) proc: ProcInfo,
     /// The exit codes of the run (stage 3; RT call C1).
     pub(crate) exit: ExitState,
     /// The isolate's terminate handle: `process.exit` stops the running JS with it.
     pub(crate) terminate: TerminateHandle,
+    /// False: `process.nextTick` pushed nothing since a turn found the nextTick list (`K.ticks`)
+    /// empty, so a request turn does not read the list. An entry that JS code writes to `K.ticks`
+    /// itself does not set it: the next turn of another kind finds that one.
+    pub(crate) ticks_maybe: Cell<bool>,
     /// The compiled units of `vm.Script` objects (`node/vm.rs`; Rust data by id, rule G-8).
     pub(crate) vm: RefCell<crate::node::vm::Units>,
     /// The URLPatterns (`web/url_pattern.rs`; Rust data by id, rule G-8: the slab of research
     /// 38 section 7, decision 4, while HH-8 is not built).
     pub(crate) patterns: RefCell<crate::web::Patterns>,
+    /// The HTTP servers of `Ep9.serve` (`serve.rs`; R40 W4-4): empty until the first one.
+    pub(crate) serve: crate::serve::State,
+    /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
+    pub(crate) units: crate::load::Units,
 }
 
 /// The facts of the process that `process` and `node:os` show. Rust data only (rule G-1).

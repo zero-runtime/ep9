@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::run_both;
+use common::{on_big_stack, run, run_both};
 
 fn lines(v: &[&str]) -> Result<Vec<String>, String> {
     Ok(v.iter().map(|s| s.to_string()).collect())
@@ -296,6 +296,56 @@ fn termination_stops_the_m2_p4_index_walks() {
         "Array.prototype.flat.call({length: 2 ** 53 - 1})",
     ] {
         assert_terminates(call);
+    }
+}
+
+/// `join` and `toLocaleString` leave out the indices that surely have no element, and take one
+/// interrupt budget unit for each of them too. With a proxy, a string that is not empty or a typed
+/// array on the prototype chain, and with an index key among many names, they read each index.
+#[test]
+fn termination_stops_a_join_over_a_long_hole_range() {
+    const SETUP: &str = "var J = Array.prototype.join, L = Array.prototype.toLocaleString;
+         var H = 4294967295, few = { length: 50000 }, many = { length: H }, long = [], C = Array;
+         function on(p) { return Object.setPrototypeOf({ length: H }, p); }
+         for (var i = 0; i < 5000; i++) many['name' + i] = i;
+         Object.defineProperty(many, 5, { get() { return ''; } });
+         for (i = 0; i < 50000; i++) long[i] = 0; for (i = 0; i < 50000; i++) delete long[i];
+         for (i = 0; i < 9; i++) C = class extends C {}
+         var sub = new C(); sub.length = H;";
+    for call in [
+        "J.call(few)",
+        "L.call(few)",
+        "J.call(few, '')",
+        "J.call({ length: H }, '')",
+        "J.call(long)",
+        "L.call(long)",
+        "J.call(sub, '')",
+        "J.call(on(new Proxy([], {})), '')",
+        "J.call(on(new String('')), '')",
+        "J.call(on(new String('a')), '')",
+        "J.call(on(new Uint8Array(0)), '')",
+        "L.call(on(new String('a')))",
+        "J.call(many, '')",
+        "L.call(many)",
+    ] {
+        for fast in [true, false] {
+            assert_terminates_after(SETUP, call, fast);
+        }
+    }
+}
+
+/// A run of `n` elements with no text has at most log2(n / 64) + 1 searches for the next element, also
+/// when no search leaves an index out (each element here is there, and undefined; the object is no
+/// Array, whose undefined elements `join` reads in one go).
+#[test]
+fn a_run_with_no_text_has_few_searches() {
+    for f in ["join", "toLocaleString"] {
+        let src = format!(
+            "var o = {{ length: 10000 }}; for (var i = 0; i < 10000; i++) o[i] = undefined;
+             print(Array.prototype.{f}.call(o).length);"
+        );
+        let (out, hits) = run_counting(src.leak(), "join-holes");
+        assert_eq!((out.unwrap(), hits), (vec!["9999".to_owned()], 8), "{f}");
     }
 }
 
@@ -998,4 +1048,27 @@ fn termination_stops_the_dense_fast_paths() {
             "{call}: hits off"
         );
     }
+}
+
+/// A recursion through a spread call ends with the RangeError of a full stack (CALL-SPREAD: the
+/// frame push of a bytecode callee, and of a host callee that calls back).
+#[test]
+fn a_spread_recursion_ends_with_a_range_error() {
+    let started = std::time::Instant::now();
+    let src = "var n = 0; function f(...r) { n++; return f(...r); }\n\
+               function g(...r) { n++; return [1].map(() => g(...r)); }\n\
+               for (const h of [f, g, (...r) => Reflect.apply(...[f, null, r])]) {\n\
+                 n = 0; try { h(1, 2, 3); } catch (e) { print(e.name, n > 50); }\n\
+               }\n\
+               print(Math.max(...[1, 2]), f.length);";
+    assert_eq!(
+        on_big_stack(move || run(src, false)),
+        lines(&[
+            "RangeError true",
+            "RangeError true",
+            "RangeError true",
+            "2 0"
+        ])
+    );
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }

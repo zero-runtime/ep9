@@ -570,10 +570,10 @@ fn native_entry_registry_entries_and_refusals() {
             install_code(&iso.rt, print, base, free.clone()),
             Err(InstallError::NotBytecode)
         );
-        assert_eq!(
-            install_code(&iso.rt, kc, base, free.clone()),
-            Err(InstallError::ClassConstructor)
-        );
+        // Baseline installs class constructors outside `spike-native` (T1-CLASS-CTOR);
+        // `spike-native` keeps refusing them so `call_fast` cannot bypass the `new` check.
+        assert_class_ctor_install(&iso.rt, kc, base, free.clone());
+        assert_eq!(kc.slot.kind(), Some(DispatchKind::Interp));
         assert_eq!(
             install_code(&iso.rt, t, base, other.clone()),
             Err(InstallError::Registry(RegistryError::Overlap(e.start)))
@@ -601,7 +601,7 @@ fn native_entry_registry_entries_and_refusals() {
     assert_eq!(e2.range(), e.range());
 }
 
-/// A generator function gets no native code (`call::run_resumed` resumes in T0 only).
+/// Sync and async generators stay T0-only; async functions install and resume (`run_resumed`).
 #[test]
 fn native_entry_registry_refuses_a_generator() {
     let mut iso = isolate(IsolateConfig::default());
@@ -614,12 +614,12 @@ fn native_entry_registry_refuses_a_generator() {
     let r = unsafe { install_code(&iso.rt, gen_fi, DispatchKind::AotBaseline, code.clone()) };
     assert_eq!(r, Err(InstallError::Generator));
     assert_eq!(gen_fi.slot.kind(), Some(DispatchKind::Interp));
-    // An async function and an async generator resume through `call::run_resumed` too (T0
-    // only), so `install_code` refuses them in the same way (Codex M7-P3-CODEX-R1 A2-ENTRY 1).
+    // Async generators stay T0-only (`InstallError::Generator`); plain async functions are
+    // tested in `native_entry_run_resumed_handles_native_and_refuses_other_kinds`.
     for (name, flags) in [
         (
-            "af",
-            FunctionFlags::SIMPLE_PARAMETERS | FunctionFlags::ASYNC,
+            "g2",
+            FunctionFlags::SIMPLE_PARAMETERS | FunctionFlags::GENERATOR,
         ),
         (
             "ag",
@@ -633,8 +633,8 @@ fn native_entry_registry_refuses_a_generator() {
         })
         .unwrap();
         let fi = info(&iso, name);
-        assert!(!fi.is_generator(), "{name}");
-        assert!(fi.is_async_function() || fi.is_async_generator(), "{name}");
+        assert!(!fi.is_async_function(), "{name}");
+        assert!(fi.is_generator() || fi.is_async_generator(), "{name}");
         let n0 = iso.rt.registry.borrow().len();
         // SAFETY: refused before the slot or the registry changes.
         let r = unsafe { install_code(&iso.rt, fi, DispatchKind::AotBaseline, code.clone()) };
@@ -1670,6 +1670,189 @@ fn all_entries(t: &RuntimeTable) -> Vec<(&'static str, usize, usize, usize)> {
         e!(poll_loop, RT_POLL_LOOP),
         e!(family_number, RT_FAMILY_NUMBER),
         e!(family_access, RT_FAMILY_ACCESS),
+        e!(construct, RT_CONSTRUCT),
+        e!(unwind_frame, RT_UNWIND_FRAME),
+        e!(call_push, RT_CALL_PUSH),
+        e!(call_frame, RT_CALL_FRAME),
+        e!(access_push, RT_ACCESS_PUSH),
+        e!(construct_frame, RT_CONSTRUCT_FRAME),
     ]);
     all
+}
+
+/// `call::run_resumed` accepts `Interp`, `Baseline` and `AotBaseline`, and refuses other dispatch
+/// kinds (`DispatchKind::Opt`) with `not_implemented` without leaking a frame or scratch area.
+#[test]
+fn native_entry_run_resumed_handles_native_and_refuses_other_kinds() {
+    let mut iso = isolate(IsolateConfig::default());
+    let flags = FunctionFlags::SIMPLE_PARAMETERS | FunctionFlags::ASYNC;
+    iso.with_cx_checkpoint(|cx| {
+        cx.run_script(flagged_unit("af", flags), "async.js")
+            .map(|_| ())
+    })
+    .unwrap();
+    let af = iso.global_raw("af").unwrap().to_bits();
+    let code = stub_range(stub_a0 as *const () as usize, &a0_bytes());
+    let ctx = crate::object::function_context(af);
+
+    // 0. Plain async function installs `Baseline` and enters via `run_resumed`.
+    {
+        let fi = info(&iso, "af");
+        assert!(!fi.is_generator());
+        assert!(fi.is_async_function());
+        let n0 = iso.rt.registry.borrow().len();
+        // SAFETY: `stub_a0` obeys `NativeEntry` (reads parameter 0 and returns it).
+        let entry =
+            unsafe { install_code(&iso.rt, fi, DispatchKind::Baseline, code.clone()) }.unwrap();
+        assert_eq!(fi.slot.kind(), Some(DispatchKind::Baseline));
+        assert_eq!(iso.rt.registry.borrow().len(), n0 + 1);
+        assert_eq!(entry.start, fi.slot.entry());
+    }
+    let want_base = crate::frame::int32_bits(42);
+    let got =
+        crate::call::run_resumed(&mut iso.cx, af, UNDEFINED, 1, |_| want_base, ctx, UNDEFINED)
+            .expect("run_resumed enters Baseline");
+    assert_eq!(got, want_base);
+    assert!(iso.rt.stack().fp().is_null());
+    assert!(iso.rt.stack().scratch_top().is_null());
+    {
+        let fi = info(&iso, "af");
+        uninstall_code(&iso.rt, fi).unwrap();
+    }
+
+    // 1. AotBaseline enters via `run_resumed`.
+    {
+        let fi = info(&iso, "af");
+        // SAFETY: `stub_a0` obeys `NativeEntry`.
+        unsafe { install_code(&iso.rt, fi, DispatchKind::AotBaseline, code) }.unwrap();
+    }
+    let want = crate::frame::int32_bits(99);
+    let got = crate::call::run_resumed(&mut iso.cx, af, UNDEFINED, 1, |_| want, ctx, UNDEFINED)
+        .expect("run_resumed enters AotBaseline");
+    assert_eq!(got, want);
+    assert!(iso.rt.stack().fp().is_null());
+    assert!(iso.rt.stack().scratch_top().is_null());
+
+    // 2. Uninstall back to Interp -> `run_resumed` enters T0 bytecode (returns undefined).
+    {
+        let fi = info(&iso, "af");
+        uninstall_code(&iso.rt, fi).unwrap();
+    }
+    let got = crate::call::run_resumed(&mut iso.cx, af, UNDEFINED, 1, |_| want, ctx, UNDEFINED)
+        .expect("run_resumed enters Interp");
+    assert_eq!(got, UNDEFINED);
+
+    // 3. Unsupported kind (`Opt`) is refused cleanly before pushing a frame, with no leak.
+    {
+        let fi = info(&iso, "af");
+        fi.slot
+            .install(DispatchKind::Opt, fi.code.expose_provenance());
+    }
+    let err = crate::call::run_resumed(&mut iso.cx, af, UNDEFINED, 1, |_| want, ctx, UNDEFINED);
+    assert!(err.is_err());
+    let pending = iso.rt.take_pending();
+    assert_ne!(pending, 0);
+    assert!(iso.rt.stack().fp().is_null());
+    assert!(iso.rt.stack().scratch_top().is_null());
+
+    // 4. TOCTOU: slot starts as `Interp`, an interrupt callback during `poll` flips it to `Opt`.
+    //    `dispatch_resumed` must re-read the slot after `poll` and unwind cleanly with no leak.
+    let fi_ptr = info(&iso, "af") as *const FunctionInfo as usize;
+    let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ran2 = std::sync::Arc::clone(&ran);
+    {
+        let fi = info(&iso, "af");
+        fi.slot
+            .install(DispatchKind::Interp, fi.code.expose_provenance());
+    }
+    iso.interrupt_handle().request(Box::new(move || {
+        ran2.store(true, std::sync::atomic::Ordering::SeqCst);
+        // SAFETY: `fi_ptr` belongs to `iso`'s loaded unit, still live for the duration of `poll`.
+        let fi = unsafe { &*(fi_ptr as *const FunctionInfo) };
+        fi.slot
+            .install(DispatchKind::Opt, fi.code.expose_provenance());
+    }));
+    iso.cx.budget = 0;
+    let err = crate::call::run_resumed(&mut iso.cx, af, UNDEFINED, 1, |_| want, ctx, UNDEFINED);
+    assert!(ran.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(err.is_err());
+    let pending = iso.rt.take_pending();
+    assert_ne!(pending, 0);
+    assert!(iso.rt.stack().fp().is_null());
+    assert!(iso.rt.stack().scratch_top().is_null());
+}
+
+/// Checks `install_code` on a class constructor: refused under `spike-native` (leaving the
+/// registry and dispatch slot unchanged), installed and uninstalled cleanly otherwise.
+unsafe fn assert_class_ctor_install(
+    rt: &crate::runtime::Runtime,
+    kc: &FunctionInfo,
+    kind: DispatchKind,
+    code: core::ops::Range<usize>,
+) {
+    let n0 = rt.registry.borrow().len();
+    // SAFETY: caller upholds `install_code`'s contract on `kc` and `code`.
+    let r = unsafe { install_code(rt, kc, kind, code.clone()) };
+    if cfg!(feature = "spike-native") {
+        assert_eq!(r, Err(InstallError::ClassConstructor));
+        assert_eq!(rt.registry.borrow().len(), n0);
+        assert_eq!(kc.slot.kind(), Some(DispatchKind::Interp));
+    } else {
+        let ke = r.unwrap();
+        assert_eq!(ke.range(), code);
+        assert_eq!(uninstall_code(rt, kc), Ok(ke));
+        assert_eq!(rt.registry.borrow().len(), n0);
+    }
+}
+
+/// An `await` continuation of an async function with native code enters that code, not the T0
+/// bytecode: `generator::run_direct` leaves it to `run_resumed`. After the uninstall the direct
+/// run takes it. (Only async functions: a generator gets no native code.)
+#[test]
+fn native_entry_an_async_function_resumes_in_its_native_code() {
+    use crate::generator::{HOT_RUNS, resume_async_function};
+    use crate::object::{self, genf};
+    // async function af(a) { return undefined; }, with one parameter for `stub_a0`.
+    let mut m = meta("af", 1, 0, 0, 0);
+    m.flags = FunctionFlags::SIMPLE_PARAMETERS | FunctionFlags::ASYNC;
+    let mut s = Asm::new(m);
+    s.b.lda_undefined().return_();
+    let mut sc = Asm::script(0);
+    let k = sc.b.function_constant(FunctionId(1));
+    sc.b.create_closure(k, sc.closure, 0);
+    sc.sta_global("af");
+    sc.b.lda_undefined().return_();
+    let u = unit("", vec![sc.finish(), s.finish()]);
+    let mut iso = isolate(IsolateConfig::default());
+    iso.with_cx_checkpoint(|cx| cx.run_script(u, "async.js").map(|_| ()))
+        .unwrap();
+    let af = iso.global_raw("af").unwrap().to_bits();
+    let g = {
+        // The state after an `await`: suspended at an id. Saved: the input, `a`, each register.
+        let (rt, null) = (&iso.rt, crate::frame::NULL);
+        let ctx = object::function_context(af);
+        let regs = 2 + info(&iso, "af").register_count as usize;
+        let mode = genf::MODE_ASYNC_FUNCTION;
+        let g = object::new_generator(rt, null, af, UNDEFINED, ctx, mode, regs);
+        object::gen_set(rt, g, genf::STATE, crate::frame::int32_bits(0));
+        let saved = object::gen_regs(g).unwrap();
+        saved.set(rt, 1, crate::frame::int32_bits(42));
+        g
+    };
+    let direct_runs = |iso: &mut Isolate| {
+        let count = || HOT_RUNS.with(|h| h[4].get());
+        let old = count();
+        let r = resume_async_function(&mut iso.cx, g, genf::RESUME_NEXT, UNDEFINED);
+        assert!(r.is_ok());
+        assert!(iso.rt.stack().fp().is_null());
+        count() - old
+    };
+    let code = stub_range(stub_a0 as *const () as usize, &a0_bytes());
+    for kind in [DispatchKind::Baseline, DispatchKind::AotBaseline] {
+        // SAFETY: `stub_a0` obeys `NativeEntry` (it returns parameter 0, a Value).
+        unsafe { install_code(&iso.rt, info(&iso, "af"), kind, code.clone()) }.unwrap();
+        assert_eq!(direct_runs(&mut iso), 0, "{kind:?}");
+        uninstall_code(&iso.rt, info(&iso, "af")).unwrap();
+        assert_eq!(direct_runs(&mut iso), 1, "{kind:?}: back on T0");
+    }
 }

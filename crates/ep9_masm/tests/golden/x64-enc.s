@@ -129,3 +129,107 @@ ret
 nop
 int3
 ud2
+lea rcx, [rip + 0x10]
+lea rax, [rip - 0x80]
+lea r11, [rip + 0x7fffffff]
+lea r9, [rip]
+movzx r11, byte ptr [rsi]
+movzx rax, byte ptr [r13 + 8]
+movzx rcx, byte ptr [rsp + 0x100]
+movzx r12, byte ptr [r12 - 1]
+sti
+endbr64
+movq xmm0, r11
+movq xmm2, rax
+movq rcx, xmm0
+movq r11, xmm1
+movq r8, xmm9
+cvtsi2sd xmm0, r10d
+cvtsi2sd xmm1, eax
+cvttsd2si r11d, xmm0
+cvttsd2si ecx, xmm2
+addsd xmm0, xmm1
+mulsd xmm1, xmm0
+subsd xmm0, xmm1
+divsd xmm2, xmm1
+addsd xmm8, xmm1
+movapd xmm2, xmm0
+ucomisd xmm0, xmm1
+ucomisd xmm0, xmm0
+imul r11d, eax
+imul eax, ecx
+imul ecx, r10d
+# the short forms of T1 (S6 head 3b)
+mov eax, r9d
+mov ecx, edx
+add r11d, eax
+add ecx, edx
+sub eax, r8d
+cmp eax, ecx
+cmp r9d, r10d
+test eax, eax
+test r8d, ecx
+bt eax, ecx
+bt r11d, r9d
+add eax, 0x12345
+add r9d, -1
+add ecx, -0x80000000
+and ecx, 15
+and r10d, 0x1000
+cmp eax, 7
+cmp eax, 0x100
+cmp r11d, 0x7fffffff
+test eax, 2
+test r9d, 0x10000
+test edx, 1
+shl eax, 1
+shl r11d, 31
+shr ecx, 4
+shr r9d, 1
+sar eax, 0
+sar r10d, 12
+mov rax, qword ptr [rcx + rdx]
+mov r11, qword ptr [r13 + r9*8]
+mov rax, qword ptr [rbp + rax*4 - 8]
+mov rcx, qword ptr [rsp + r12*2 + 0x100]
+mov qword ptr [r10 + r11], rax
+mov qword ptr [rax + rcx*8 + 16], r8
+lea rax, [rcx + r9*8 + 24]
+mov eax, dword ptr [rcx + 4]
+mov r11d, dword ptr [r12]
+mov ecx, dword ptr [r13 + 0x100]
+rol rcx, 15
+rol r9, 1
+btc r10, 49
+btc rax, 63
+movzx edx, byte ptr [r8 + r9]
+movzx edx, byte ptr [r8 + r9 - 1]
+movzx r12d, byte ptr [rcx + rdx]
+movzx eax, byte ptr [r13 + rax + 0x100]
+movzx edx, word ptr [r8 + r9*2 + 6]
+movzx ecx, word ptr [rbp + rcx*2]
+mov edx, dword ptr [r8 + r9 + 4]
+mov eax, dword ptr [rcx + rdx*2]
+mov r15d, dword ptr [rsp + r12*4 - 0x81]
+cmp byte ptr [rax + rcx], 0
+cmp byte ptr [r13 + r9 + 8], -1
+mov dword ptr [r10], eax
+mov dword ptr [r11 + 0x100], r9d
+mov dword ptr [rsp + 4], ecx
+mov dword ptr [rbp], ecx
+mov dword ptr [r11 + 8], -1
+mov dword ptr [rcx], 0x12345678
+mov qword ptr [r11 + 8], -1
+mov qword ptr [rax], 0x7fffffff
+cmp r10, qword ptr [rbx + 40]
+cmp rax, qword ptr [r12]
+cmp r9d, dword ptr [r10 - 4]
+cmp ecx, dword ptr [rbx]
+cmp dword ptr [r11 + 0x80], 5
+cmp dword ptr [rcx + 4], 0x1000
+add dword ptr [r11 + 16], 1
+add dword ptr [rbx], -0x81
+cvtsi2sd xmm0, r11
+cvtsi2sd xmm2, rax
+sub qword ptr [r15 + 64], 1
+sub qword ptr [rbx + 0x80], -128

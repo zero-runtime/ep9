@@ -11,15 +11,28 @@
 //! tells a stale stack word ("kept by the conservative scan") from a real reference.
 #![allow(dead_code)] // each test file uses a part
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::hint::black_box;
+use std::io::Write;
+use std::sync::Once;
+use std::time::Duration;
 
-use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
+use ep9_bytecode::EvalContext;
+use ep9_frontend::{
+    CodegenError, CompileError, CompileOptions, LazyCompiled, LazyEval, LazyMode, SourceOpts,
+    Strictness,
+};
 use ep9_heap::HeapConfig;
-use ep9_vm::{Args, Cx, Isolate, IsolateConfig, JsResult, Local};
+use ep9_vm::tier::{TierHooks, TierStart};
+use ep9_vm::{
+    Args, CompileFailure, Cx, ExecOptions, Isolate, IsolateConfig, JsResult, LazyCompileResult,
+    LazyEvalHooks, LazyUnit, Local, Preset,
+};
 
 thread_local! {
     static OUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The mode of [`in_lazy_mode`] on this thread.
+    static LAZY_MODE: Cell<Option<LazyEval>> = const { Cell::new(None) };
 }
 
 /// `print(...args)`: ToString of each argument, joined by a space.
@@ -40,7 +53,12 @@ fn print<'s>(
 /// A new isolate with `ep9_builtins::TABLE` and `print`. `stress`: a collection before every
 /// allocation, then the heap verifier.
 pub fn isolate(stress: bool) -> Isolate {
-    let mut iso = Isolate::new(IsolateConfig {
+    isolate_with(stress, ExecOptions::default())
+}
+
+/// [`isolate`] with these execution options.
+fn isolate_with(stress: bool, exec: ExecOptions) -> Isolate {
+    let config = IsolateConfig {
         heap: HeapConfig {
             gc_stress: u32::from(stress),
             verify_after_gc: stress,
@@ -48,22 +66,154 @@ pub fn isolate(stress: bool) -> Isolate {
         },
         builtins: Some(&ep9_builtins::TABLE),
         ..IsolateConfig::default()
-    })
-    .expect("an isolate");
+    };
+    let mut iso = Isolate::new_with(config, exec).expect("an isolate");
     iso.register_host_function("print", 1, print);
     iso
+}
+
+/// Whether this file is a module of `tests/lazy_force.rs`, which runs the test files that call
+/// [`lazy_default`] once more, with `LazyEval::Force`: as its own target (`lazy_force::..`) and
+/// as a module of `tests/all_serial.rs` (`all_serial::lazy_force::..`).
+fn in_lazy_force() -> bool {
+    module_path!().split("::").any(|m| m == "lazy_force")
+}
+
+/// Sets the lazy compiler hooks (A1 EVAL-LAZY) of [`in_lazy_mode`]'s mode; with none, of
+/// `LazyEval::DEFAULT`, as each ep9 host does (in `tests/lazy_force.rs`: of
+/// `LazyEval::Force`). Call it right after `Isolate::new`.
+///
+/// The texts of these tests are short, and `LazyEval::On` takes only texts of
+/// `LazyEval::MIN_TEXT` bytes or more, so the hook of `on` adds spaces at their end (as
+/// `tests/eval_lazy.rs`, which also tests the limit).
+pub fn lazy_default(iso: &mut Isolate) {
+    static ON: LazyEvalHooks = LazyEvalHooks {
+        compile_eval: |source, ctx| {
+            let text = format!("{source}{}", " ".repeat(LazyEval::MIN_TEXT));
+            lazy_eval(&text, ctx, LazyMode::Auto)
+        },
+        compile_function: None,
+        compile_one: Some(ep9_frontend::compile_one),
+        release: Some(ep9_frontend::release_kept),
+        thread_stack: Some(ep9_frontend::run_small_jobs_here),
+    };
+    static FORCE: LazyEvalHooks = LazyEvalHooks {
+        compile_eval: |source, ctx| lazy_eval(source, ctx, LazyMode::Force),
+        compile_function: Some(|kind, params, body| {
+            let o = CompileOptions::default();
+            let mode = LazyMode::Force;
+            lazy_unit(ep9_frontend::compile_function_ctor_lazy(
+                kind, params, body, o, mode,
+            ))
+        }),
+        compile_one: Some(ep9_frontend::compile_one),
+        release: Some(ep9_frontend::release_kept),
+        thread_stack: Some(ep9_frontend::run_small_jobs_here),
+    };
+    let default = if in_lazy_force() {
+        LazyEval::Force
+    } else {
+        LazyEval::DEFAULT
+    };
+    let mode = LAZY_MODE.get().unwrap_or(default);
+    if mode != LazyEval::Off {
+        guard_the_process();
+    }
+    iso.set_lazy_eval_hooks(match mode {
+        LazyEval::Off => None,
+        LazyEval::On => Some(&ON),
+        LazyEval::Force => Some(&FORCE),
+    });
+}
+
+/// Runs `f` with the lazy mode `mode` for each isolate that [`lazy_default`] sets up on this
+/// thread.
+pub fn in_lazy_mode<T>(mode: LazyEval, f: impl FnOnce() -> T) -> T {
+    let old = LAZY_MODE.replace(Some(mode));
+    let r = f();
+    LAZY_MODE.set(old);
+    r
+}
+
+/// The time guard of a test process with lazy hooks (`tests/lazy_force.rs`, and the tests of
+/// [`in_lazy_mode`]): a fault of the lazy path must not hang its tests, and the test files have no
+/// guard of their own. Not a time bound (`lazy_force` takes 6 s, `module` in debug 2 min).
+fn guard_the_process() {
+    static GUARD: Once = Once::new();
+    GUARD.call_once(|| {
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(30 * 60));
+            // Not `eprintln!`: the test harness would keep the text, and the abort lose it.
+            let text = "the 30 min guard of the lazy tests ended the test process";
+            let _ = writeln!(std::io::stderr(), "{text}");
+            std::process::abort();
+        });
+    });
+}
+
+fn lazy_eval(source: &str, ctx: &EvalContext, mode: LazyMode) -> LazyCompileResult {
+    let o = CompileOptions::default();
+    lazy_unit(ep9_frontend::compile_eval_lazy(source, ctx, o, mode))
+}
+
+fn lazy_unit(r: Result<LazyCompiled, CodegenError>) -> LazyCompileResult {
+    match r {
+        Ok(c) => Ok(LazyUnit {
+            unit: c.unit,
+            lazy: c.lazy,
+        }),
+        Err(CodegenError::Compile(CompileError::Syntax(errors))) => {
+            Err(CompileFailure::Syntax(errors.first().message.clone()))
+        }
+        Err(CodegenError::Compile(CompileError::Range(r))) => Err(CompileFailure::Range(r.message)),
+        Err(CodegenError::Unsupported(u)) => {
+            Err(CompileFailure::Unsupported(u.feature.to_string()))
+        }
+        Err(CodegenError::Limit(m)) => Err(CompileFailure::Range(m)),
+        Err(CodegenError::Internal(m)) => Err(CompileFailure::Internal(m)),
+    }
 }
 
 /// Runs the sloppy script `src` on a fresh isolate: the printed lines, or the uncaught
 /// exception as "Name: message". Then collects and verifies the heap.
 pub fn run(src: &str, stress: bool) -> Result<Vec<String>, String> {
+    run_on(&mut isolate(stress), src)
+}
+
+/// [`run`] in an isolate that makes machine code for each RegExp program at its first exec (RX2).
+/// The tier table compiles no function, so T0 runs the JS. The second value: how many programs got
+/// machine code. `None` in a build with no jit.
+///
+/// # Panics
+///
+/// In a jit build without the ep9_vm feature `rx2`: it would test the interpreter a second time.
+pub fn run_rx2(src: &'static str) -> Option<(Result<Vec<String>, String>, u32)> {
+    static NO_TIER: TierHooks = TierHooks {
+        on_hot: |_, _, _| {},
+        on_osr: |_, _, _| 0,
+        on_invalidate: |_, _| {},
+    };
+    if !Preset::JIT.available() {
+        return None;
+    }
+    let exec = ExecOptions::jit().tier_hooks(&NO_TIER, TierStart::FirstEntry);
+    Some(on_big_stack(move || {
+        let mut iso = isolate_with(false, exec);
+        let lines = run_on(&mut iso, src);
+        let made = ep9_vm::regexp_code_made(&iso);
+        let made = made.expect("with ep9_vm/jit these tests need the feature ep9_vm/rx2 too");
+        (lines, made)
+    }))
+}
+
+/// [`run`] on this fresh isolate.
+fn run_on(iso: &mut Isolate, src: &str) -> Result<Vec<String>, String> {
     let unit = ep9_frontend::compile(
         src,
         SourceOpts::script(Strictness::Sloppy),
         CompileOptions::default(),
     )
     .map_err(|e| format!("compile error: {e:?}"))?;
-    let mut iso = isolate(stress);
     OUT.with(|o| o.borrow_mut().clear());
     let r = iso.with_cx_checkpoint(|cx| cx.run_script(unit, "test.js").map(|_| ()));
     let out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));

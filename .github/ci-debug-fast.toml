@@ -1,0 +1,69 @@
+# The profile of the long debug test runs of CI (CI-TIME): `cargo --config .github/ci-debug-fast.toml
+# test ...`. It compiles the engine crates with optimization, so these tests run about 20 times
+# faster. Debug assertions and overflow checks stay ON: this file sets `opt-level` only
+# (.github/scripts/ci-guard.mjs fails on any other key). A local `cargo test` does not read it.
+#
+# ep9_vm is at 2: the test forwarding_call_handlers_keep_the_sibling_dispatch_flat reads the machine
+# code of the call handlers, and it knows level 0 (it skips) and level 2 and up, not level 1.
+#
+# ep9_frontend and the oxc crates are NOT here: their stack constants and depth tests are for the
+# frames of level 0 (crates/ep9_frontend/src/stack.rs).
+#
+# What still runs at level 0 in each PR run: the list in ci.yml, job `builtins`.
+
+[profile.dev.package.ep9_vm]
+opt-level = 2
+
+[profile.dev.package.ep9_heap]
+opt-level = 1
+
+[profile.dev.package.ep9_value]
+opt-level = 1
+
+[profile.dev.package.ep9_builtins]
+opt-level = 1
+
+[profile.dev.package.ep9_bytecode]
+opt-level = 1
+
+[profile.dev.package.ep9_platform]
+opt-level = 1
+
+[profile.dev.package.ep9_intl]
+opt-level = 1
+
+[profile.dev.package.ep9_math]
+opt-level = 1
+
+[profile.dev.package.ep9_temporal]
+opt-level = 1
+
+[profile.dev.package.ep9_regexp]
+opt-level = 1
+
+[profile.dev.package.ep9_bigint]
+opt-level = 1
+
+[profile.dev.package.ep9_facts]
+opt-level = 1
+
+[profile.dev.package.ep9_tier]
+opt-level = 1
+
+[profile.dev.package.ep9_baseline]
+opt-level = 1
+
+[profile.dev.package.ep9_opt]
+opt-level = 1
+
+[profile.dev.package.ep9_unit]
+opt-level = 1
+
+[profile.dev.package.ep9_masm]
+opt-level = 1
+
+[profile.dev.package.ep9_rx2]
+opt-level = 1
+
+[profile.dev.package.regress]
+opt-level = 1

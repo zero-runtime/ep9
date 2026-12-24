@@ -1,0 +1,5 @@
+workload	run	samples	gc_pct_all_threads	isolate_samples	isolate_gc_samples	isolate_gc_pct_of_isolate	helper_gc_samples	isolate_kernel_samples	sweep_page_with_all	sweep_page_with_isolate
+doxbee-promise	2	20841	25.78	18199	2761	15.17	2612	4542	1310	184
+doxbee-async	2	7243	17.93	6672	744	11.15	555	1892	462	63
+OfflineAssembler	1	13580	16.38	12601	1274	10.11	950	164	1191	279
+FlightPlanner	1	7328	0.18	562	10	1.78	3	195	1	0

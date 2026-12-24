@@ -635,7 +635,7 @@ pub fn stored_unit_bytes(unit: &CompiledUnit, build_id: &[u8; 16]) -> Vec<u8> {
     let inner = CompiledUnit {
         header: ep9_bytecode::UnitHeader {
             engine_build_id: *build_id,
-            ..unit.header
+            ..unit.header.clone()
         },
         strings: unit.strings.clone(),
         scopes: unit.scopes.clone(),
@@ -740,7 +740,7 @@ fn read_entry_timed(
     }
     // 7. Attach the text and verify.
     let start = Instant::now();
-    u.source = Some(text.to_owned());
+    u.source = Some(text.into());
     let verified = verify(u).map_err(|_| DropReason::Verify);
     times.verify += start.elapsed();
     verified

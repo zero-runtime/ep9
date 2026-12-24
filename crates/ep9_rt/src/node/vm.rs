@@ -64,6 +64,7 @@ use ep9_frontend::{CodegenError, CompileError, CompileOptions, Strictness};
 use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor, Throw};
 
 use super::{object_of, run_lib, shared};
+use crate::load::{self, Compile};
 use crate::module::Hooks;
 use crate::module::units::{self, UnitKey, UnitKind};
 
@@ -292,6 +293,7 @@ fn compile_in<'s>(
     global: Option<Local<'s, JsObject>>,
     out: Local<'s>,
 ) -> JsResult<VerifiedUnit> {
+    load::count(Compile::Text);
     let e = match ep9_frontend::compile_script_with_completion(source, Strictness::Sloppy) {
         Ok(u) => return Ok(u),
         Err(e) => e,
@@ -403,6 +405,7 @@ fn run_in<'s>(
 /// SyntaxError counts: the lib/vm.js wrapper with the same text compiled, so another result (a
 /// construct that BytecodeGen v0 does not build, a limit) says nothing about the body's end.
 fn body_check(params: &str, body: &str) -> Option<String> {
+    load::count(Compile::Text);
     match ep9_frontend::compile_function_ctor(
         FunctionCtorKind::Normal,
         params,

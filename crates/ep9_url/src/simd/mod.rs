@@ -10,8 +10,7 @@
 //!  url-delim  src/helpers.cpp find_next_host_delimiter          sse2 ssse3 neon simd128        delim.rs
 //!             and find_next_host_delimiter_special
 //!  url-scan   src/parser.cpp:421-979 scan_plain_host,           sse2 ssse3 neon simd128        scan.rs
-//!             scan_path_run, scan_query_run, scan_hash_run,
-//!             authority_has_at
+//!             scan_path_run, scan_query_run, scan_hash_run
 //!  url-pct    src/unicode_percent_encode.cpp                    ssse3 neon simd128             pct.rs
 //!             percent_encode_suffix (48 bytes or more left)
 //!
@@ -56,7 +55,7 @@
 //! `url_simd` runs the same compare (`fuzz_twin`, a `cargo fuzz build` only).
 //!
 //! The tables live here and not in the hub of `ep9_platform` (R38 section 5.2: `ep9_url` has
-//! no dependency); at the join they move there (route URL-SIMD-HUB).
+//! no dependency); the route URL-SIMD-HUB moves them there.
 #![allow(
     unexpected_cfgs,
     reason = "cfg(fuzzing) of the twin hook comes only from cargo fuzz build (the lib.rs hooks)"
@@ -182,7 +181,7 @@ pub(crate) enum Table {
     Tabs,
     /// `find_next_host_delimiter`, `find_next_host_delimiter_special` (delim.rs).
     Delim,
-    /// The 5 scanners of the fast paths (scan.rs).
+    /// The 4 scanners of the fast paths (scan.rs).
     Scan,
     /// `percent_encode_suffix` (pct.rs).
     Pct,
@@ -425,6 +424,24 @@ mod x86 {
         let (lo, hi) = super::table_words(t);
         _mm_set_epi64x(hi as i64, lo as i64)
     }
+
+    /// A 16-byte window of `scan.rs` (an array: no length test) as a vector.
+    #[target_feature(enable = "sse2")]
+    #[inline]
+    pub(super) fn load_window(w: &[u8; 16]) -> __m128i {
+        table(w)
+    }
+
+    /// 2 8-byte words as one vector, `lo` in lanes 0-7 and `hi` in lanes 8-15: the short
+    /// window of an input of 8-15 bytes (its first and its last 8 bytes, which overlap).
+    #[target_feature(enable = "sse2")]
+    #[inline]
+    pub(super) fn load_pair(lo: &[u8; 8], hi: &[u8; 8]) -> __m128i {
+        _mm_set_epi64x(
+            u64::from_le_bytes(*hi) as i64,
+            u64::from_le_bytes(*lo) as i64,
+        )
+    }
 }
 
 /// The aarch64 vector helpers of the NEON bodies.
@@ -452,6 +469,24 @@ mod neon {
     pub(super) fn table(t: &[u8; 16]) -> uint8x16_t {
         let (lo, hi) = super::table_words(t);
         vreinterpretq_u8_u64(vcombine_u64(vcreate_u64(lo), vcreate_u64(hi)))
+    }
+
+    /// A 16-byte window of `scan.rs` (an array: no length test) as a vector.
+    #[target_feature(enable = "neon")]
+    #[inline]
+    pub(super) fn load_window(w: &[u8; 16]) -> uint8x16_t {
+        table(w)
+    }
+
+    /// 2 8-byte words as one vector, `lo` in lanes 0-7 and `hi` in lanes 8-15: the short
+    /// window of an input of 8-15 bytes (its first and its last 8 bytes, which overlap).
+    #[target_feature(enable = "neon")]
+    #[inline]
+    pub(super) fn load_pair(lo: &[u8; 8], hi: &[u8; 8]) -> uint8x16_t {
+        vreinterpretq_u8_u64(vcombine_u64(
+            vcreate_u64(u64::from_le_bytes(*lo)),
+            vcreate_u64(u64::from_le_bytes(*hi)),
+        ))
     }
 
     /// A compare result (each lane 0x00 or 0xFF) as 4 bits per lane in a word, lane `i` at
@@ -484,6 +519,19 @@ mod wasm {
     pub(super) fn table(t: &[u8; 16]) -> v128 {
         let (lo, hi) = super::table_words(t);
         u64x2(lo, hi)
+    }
+
+    /// A 16-byte window of `scan.rs` (an array: no length test) as a vector.
+    #[inline]
+    pub(super) fn load_window(w: &[u8; 16]) -> v128 {
+        table(w)
+    }
+
+    /// 2 8-byte words as one vector, `lo` in lanes 0-7 and `hi` in lanes 8-15: the short
+    /// window of an input of 8-15 bytes (its first and its last 8 bytes, which overlap).
+    #[inline]
+    pub(super) fn load_pair(lo: &[u8; 8], hi: &[u8; 8]) -> v128 {
+        u64x2(u64::from_le_bytes(*lo), u64::from_le_bytes(*hi))
     }
 }
 
@@ -535,8 +583,9 @@ pub(crate) mod tests {
     /// VM job forces each by name, the scalar twin too). Under Miri, not the bodies that Miri
     /// cannot run ([`miri_cannot_run`]). Under Miri the run-time test sees only the features
     /// of the build (std_detect), so the CI miri job runs 3 times: plain x86-64 (the sse2 arms
-    /// without ssse3), x86-64 built with +ssse3 (the sse2 and ssse3 bodies: 13 unsafe arms) and
-    /// the aarch64 target (the neon bodies but url-pct's: 6 arms), 19 of the 20.
+    /// without ssse3), x86-64 built with +ssse3 (the sse2 and ssse3 bodies: 15 unsafe arms, the
+    /// 2 of the fast entry of url-scan with them) and the aarch64 target (the neon bodies but
+    /// url-pct's: 6 arms), 21 of the 22.
     pub(crate) fn bodies_under_test(table: Table) -> Vec<Picked> {
         if std::env::var_os("EP9_SIMD").is_some() {
             return vec![pick(table)];
@@ -583,7 +632,13 @@ pub(crate) mod tests {
     }
 
     /// [`check_all`] for some tables.
-    fn check_tables(tables: &[Table], part: &str, case: usize, input: &[u8], start: usize) {
+    pub(crate) fn check_tables(
+        tables: &[Table],
+        part: &str,
+        case: usize,
+        input: &[u8],
+        start: usize,
+    ) {
         for &table in tables {
             for p in bodies_under_test(table) {
                 if let Err(f) = twin(p, table, input, start) {
@@ -614,7 +669,8 @@ pub(crate) mod tests {
     /// scanners start after "http://"; url-tabs and url-pct read `input[start..]`, a shorter
     /// buffer of this part). Under Miri (an interpreter: minutes, not seconds): the lengths
     /// 15-17, 32, 33 and 48, the positions at the window and word edges, the stop bytes and 6
-    /// others.
+    /// others, 2 of each 3 of them at a position (the third left out turns with the position
+    /// and the length, so a position that 2 lengths share meets every value).
     #[test]
     fn twin_part1_exhaustive_small() {
         print_report("twin_part1_exhaustive_small");
@@ -631,7 +687,7 @@ pub(crate) mod tests {
             (0..=255).collect()
         };
         let mut case = 0;
-        for &len in &lens {
+        for (li, &len) in lens.iter().enumerate() {
             let base: Vec<u8> = (0..len).map(|k| CLEAN[k % CLEAN.len()]).collect();
             let positions: Vec<usize> = if cfg!(miri) {
                 let edges = [0, 7, 8, 15, 16, 31, 32, len.saturating_sub(1)];
@@ -647,7 +703,10 @@ pub(crate) mod tests {
                 case += 1;
             };
             for pos in positions {
-                for &v in &values {
+                for (i, &v) in values.iter().enumerate() {
+                    if cfg!(miri) && i % 3 == (pos + li) % 3 {
+                        continue;
+                    }
                     let mut buf = base.clone();
                     buf[pos] = v;
                     check(&buf);

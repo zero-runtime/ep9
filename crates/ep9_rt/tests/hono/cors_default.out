@@ -1,0 +1,11 @@
+GET /api/x 200 access-control-allow-origin=*;content-type=text/plain; charset=UTF-8;vary=Accept "x"
+GET /api/x 200 access-control-allow-origin=*;content-type=text/plain; charset=UTF-8;vary=Accept "x"
+POST /api/x 201 access-control-allow-origin=*;content-type=application/json "{\"posted\":true}"
+GET /api/none 404 access-control-allow-origin=*;content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /api/fail 500 access-control-allow-origin=*;content-type=text/plain; charset=UTF-8 "failed"
+GET /open 200 content-type=text/plain;charset=UTF-8 "no cors"
+OPTIONS /api/x 204 access-control-allow-methods=GET,HEAD,PUT,POST,DELETE,PATCH,QUERY;access-control-allow-origin=* ""
+OPTIONS /api/x 204 access-control-allow-headers=x-q,x-r;access-control-allow-methods=GET,HEAD,PUT,POST,DELETE,PATCH,QUERY;access-control-allow-origin=*;vary=Access-Control-Request-Headers ""
+OPTIONS /api/none 204 access-control-allow-methods=GET,HEAD,PUT,POST,DELETE,PATCH,QUERY;access-control-allow-origin=* ""
+OPTIONS /open 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+preflight No Content null

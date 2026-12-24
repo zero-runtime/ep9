@@ -154,11 +154,10 @@ pub enum TagError {
 }
 
 impl TagError {
-    /// The RangeError message for the tag `tag` (the input of the step that failed). A tag
-    /// that is too long is not put in the message.
-    pub fn message(self, tag: &str) -> String {
+    /// The RangeError message (V8's: it does not name the tag).
+    pub fn message(self) -> String {
         match self {
-            TagError::Invalid => format!("Incorrect locale information provided: {tag}"),
+            TagError::Invalid => "Incorrect locale information provided".to_string(),
             TagError::TooLong(n) => format!(
                 "Incorrect locale information provided: a language tag of {n} code units is \
                  longer than the limit of {MAX_TAG_LEN}"
@@ -502,6 +501,11 @@ pub fn icu_locale(data_locale: &str) -> Locale {
 /// ResolveLocale and BestAvailableLocale steps need. `tag` is canonical; the other subtags
 /// keep their case.
 pub fn remove_unicode_extension(tag: &str) -> String {
+    // (each format of a formatter asks) No subtag with one character: no extension.
+    let mut subtags = tag.split('-').skip(1);
+    if subtags.all(|p| p.len() != 1) {
+        return tag.to_string();
+    }
     let parts: Vec<&str> = tag.split('-').collect();
     let mut out: Vec<&str> = Vec::with_capacity(parts.len());
     let mut in_u = false;
@@ -608,7 +612,7 @@ fn element_tag<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
     } else {
         canonicalize_tag(&tag)
     };
-    c.map_err(|e| cx.throw_range_error(&e.message(&tag)))
+    c.map_err(|e| cx.throw_range_error(&e.message()))
 }
 
 #[cfg(test)]

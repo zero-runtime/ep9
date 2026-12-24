@@ -1,0 +1,2 @@
+FOLD mobx-startup.ep9 ep9: 106 samples (86 with a stack), unresolved 73.6%, top unresolved 73.6%, libc-mem 11.3%, alloc 5.7%, compile 3.8%
+perf data MB 30

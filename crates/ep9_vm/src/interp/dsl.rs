@@ -10,7 +10,7 @@
 //! | `expand_threaded!([return, "sib"])` | (b) `ep9h__sib__tail__<Name>` per opcode, `..._cold` per cold block, `TABLE` |
 //! | `expand_threaded!([become, "become"])` | (c) the same with `become` |
 //! | `expand_match!([])` | (a) `ep9loop__match__run`: one `loop { match }` |
-//! | `expand_scaled!([])` | `step::<S>`: one prefixed instruction, out of line; its cold blocks in `step_cold::<S>` |
+//! | `expand_scaled!([])` | `step::<S>`: one prefixed instruction, out of line, one function per opcode; its cold block in `step_cold::<S>` |
 //! | `handler!` | one handler fn with the handler ABI of the target (x86-64: `sysv64-unwind`; `sysv64` under `panic = "abort"`) |
 //!
 //! Handler classes (read by `cargo xtask disasm-check`): `tail` handlers leave only through
@@ -425,7 +425,7 @@ pub(crate) use skip_exit;
 /// tests again and stores them (`profile::record`), so every slot gets the same bits as
 /// `profile::record_pair` gives (FACT_SCHEMA 2). A pair with no nullish side (none from
 /// `TestEqual` today) takes [`record_pair_next`]. The other opcodes keep the plain tail call:
-/// `TestEqualStrict` gives pairs of any classes, too much code for a fast handler.
+/// `TestEqualStrict` gives pairs of 2 classes (`ops::cell_pair_flow` has the others): too much code.
 macro_rules! record_pair_exit {
     (return, ics_only, $name:ident, $st:ident, $p:ident) => {{
         let _ = $p;
@@ -681,6 +681,10 @@ macro_rules! record_pair_next_fn {
             let st = unsafe { crate::interp::St::new(cx, next, fp, acc, next) };
             $crate::profile::record_pair(&st, $crate::profile::Pair::new(slot, l, r));
             let crate::interp::St { cx, fp, acc, .. } = st;
+            if const { looks_ahead(opcode_of(OP)) } {
+                // `next` follows the test `OP`, whose boolean is `acc`.
+                branch_ahead!(return, cx, next, fp, acc);
+            }
             // SAFETY: `next` is an instruction start of verified code.
             let h = cx.table[unsafe { *next } as usize];
             // SAFETY: the table holds handlers of the sibling expansion; the state is valid.
@@ -738,6 +742,10 @@ macro_rules! skip_next_fn {
             // SAFETY: caller contract: the next instruction starts `one_byte_len` of the
             // opcode `OP` bytes after `pc`.
             let next = unsafe { pc.add(const { one_byte_len(opcode_of(OP)) }) };
+            if const { looks_ahead(opcode_of(OP)) } {
+                // `next` follows the test `OP`, whose boolean is `acc`.
+                branch_ahead!(return, cx, next, fp, acc);
+            }
             // SAFETY: `next` is an instruction start of verified code.
             let h = cx.table[unsafe { *next } as usize];
             // SAFETY: the table holds handlers of the sibling expansion; the state is valid.
@@ -833,7 +841,7 @@ macro_rules! cold_handler {
                 };
                 // SAFETY: as in the fast handler.
                 let mut st = unsafe { St::new(cx, pc, fp, acc, pc.add(len)) };
-                let next = match $crate::interp::ops::$name::cold(&mut st, $($oname),*) {
+                let next = match $crate::interp::ops::cold_of_t0!($name, st; $($oname),*) {
                     Done::Next => st.next,
                     Done::Jump(t) => t,
                 };
@@ -935,6 +943,7 @@ macro_rules! expand_threaded {
                     }
                 });
                 let St { cx, fp, acc, .. } = st;
+                $crate::interp::dsl::branch_ahead_of!($tail, $name, cx, next, fp, acc);
                 let to = $crate::interp::dsl::dispatch_pc_of!($name, next);
                 // SAFETY: `to` is an instruction start of verified code or a VM stub.
                 let h = cx.table[unsafe { *to } as usize];
@@ -1023,25 +1032,23 @@ macro_rules! expand_threaded {
             }
         }
 
-        $crate::interp::dsl::handler! {
-            /// Spike B placement (b) (feature `spike-native`, P4-PLACEMENT-B): the stub byte
-            /// `OP_ENTER_B`. `fp` is the frame of a function with a (b) slot that a call just
-            /// pushed; this tail-enters its (b) code with the 4 handler arguments.
-            ///
-            /// # Safety
-            /// Only the dispatch table calls this, with `fp` the new frame of a (b) callee.
-            #[cfg(feature = "spike-native")]
-            #[unsafe(export_name = concat!("ep9h__", $exp, "__tail__EnterB"))]
-            #[allow(unused_variables)]
-            fn enter_b(cx, pc, fp, acc) {
-                #[cfg(debug_assertions)]
-                $crate::interp::dsl::debug_native_stack_check(cx);
-                // SAFETY: caller contract.
-                let (h, code) = unsafe { $crate::native::b_target(fp) };
-                // SAFETY: the (b) code has the handler ABI (`install_native_b` contract).
-                unsafe { $tail h(cx, code, fp, acc) }
-            }
-        }
+        // The stub handlers of the T1 CALL car (the S4 design section 5): `enter_native` and
+        // `resume_native`, made by `expand_native_stubs` at the end of this file (so no cited
+        // line moves). The VM stub bytes of a threaded expansion, each with its handler:
+        //
+        //   0xFF  OP_EXIT              exit              leave the dispatch (above)
+        //   0xFE  OP_CONSTRUCT_RETURN  construct_return  the [[Construct]] result check
+        //   0xFD  OP_ENTER_NATIVE      enter_native      enter the form T code of a pushed
+        //                                                callee (spike-native: also a (b)
+        //                                                callee; this was `enter_b`)
+        //   0xFC  OP_ENTER_A_HOT       enter_a_hot       spike-native only (below)
+        //   0xFB  OP_RESUME_NATIVE     resume_native     a return to a form T caller: jump
+        //                                                to its pad after the marker
+        //
+        // A return pc whose byte is 0xFB or more is a stub, not an instruction: a walker reads
+        // the caller's offset from its own offset slot (`interp::is_stub_byte`). The match
+        // loop has no stub handler: its arms for these bytes are in `expand_match`.
+        $crate::interp::dsl::expand_native_stubs!($tail, $exp);
 
         $crate::interp::dsl::handler! {
             /// Spike B report M2-P4-B-AB (feature `spike-native`): the stub byte
@@ -1073,11 +1080,10 @@ macro_rules! expand_threaded {
             $( t[$code] = $name as Handler; )*
             t[OP_EXIT as usize] = exit as Handler;
             t[OP_CONSTRUCT_RETURN as usize] = construct_return as Handler;
+            t[$crate::interp::OP_ENTER_NATIVE as usize] = enter_native as Handler;
+            t[$crate::interp::OP_RESUME_NATIVE as usize] = resume_native as Handler;
             #[cfg(feature = "spike-native")]
-            {
-                t[$crate::interp::OP_ENTER_B as usize] = enter_b as Handler;
-                t[$crate::native::OP_ENTER_A_HOT as usize] = enter_a_hot as Handler;
-            }
+            { t[$crate::native::OP_ENTER_A_HOT as usize] = enter_a_hot as Handler; }
             t
         };
     };
@@ -1168,7 +1174,10 @@ macro_rules! expand_match {
                                 Flow::Cold => {
                                     let (f, a) = (st.fp, st.acc);
                                     // SAFETY: the cold function takes the same state as this arm.
-                                    acc = unsafe { cold::$name(&mut *cx, pc, f, a) };
+                                    acc = unsafe {
+                                        $crate::interp::ops::if_access!($name { cold_t0::$name } else { cold::$name })
+                                            (&mut *cx, pc, f, a)
+                                    };
                                     fp = cx.out_fp;
                                     pc = cx.out_pc;
                                 }
@@ -1190,13 +1199,16 @@ macro_rules! expand_match {
                         fp = f;
                         acc = a;
                     }
-                    // Spike B (feature `spike-native`, D4): the match loop never enters native
-                    // code. A (b) or A-hot callee whose frame a call just pushed runs its
-                    // bytecode instead (the fallback).
+                    // D4: the match loop never enters native code. A callee whose frame a call
+                    // just pushed with a stub (0xFD: form T code, the T1 CALL car; in a
+                    // `spike-native` build also a (b) callee; 0xFC: an A-hot callee of spike B)
+                    // runs its bytecode instead (the fallback).
+                    $crate::interp::OP_ENTER_NATIVE => pc = $crate::native::bytecode_of(fp),
                     #[cfg(feature = "spike-native")]
-                    $crate::interp::OP_ENTER_B | $crate::native::OP_ENTER_A_HOT => {
-                        pc = $crate::native::bytecode_of(fp);
-                    }
+                    $crate::native::OP_ENTER_A_HOT => pc = $crate::native::bytecode_of(fp),
+                    // A return to the resume marker of form T code (plan D-6): the caller frame
+                    // `fp` goes on in T0 at the instruction after its call.
+                    $crate::interp::OP_RESUME_NATIVE => pc = $crate::native::resume_pc(fp),
                     _ => return $crate::interp::slow::bad_opcode(cx, fp, pc),
                 }
             }
@@ -1233,6 +1245,38 @@ macro_rules! expand_match {
                 } else {});
             )*
         }
+
+        /// The cold functions of the loop itself where they are not those of a step
+        /// (`ops::cold_of_t0`): they may leave the frame of an accessor.
+        pub(crate) mod cold_t0 {
+            #[allow(unused_imports)]
+            use super::*;
+            $(
+                $crate::interp::ops::if_access!($name {
+                    /// # Safety
+                    /// As for the arm of `run` with the same opcode.
+                    #[cold]
+                    #[inline(never)]
+                    #[allow(non_snake_case)]
+                    pub(crate) unsafe fn $name(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64) -> u64 {
+                        // SAFETY: as in the arm.
+                        let (len, ($($oname,)*)) = unsafe {
+                            $crate::interp::dsl::decode!($crate::interp::dsl::S1, pc; $($oname: $okind),*)
+                        };
+                        // SAFETY: as in the arm.
+                        let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, pc.add(len)) };
+                        let next = match $crate::interp::ops::cold_of_t0!($name, st; $($oname),*) {
+                            Done::Next => st.next,
+                            Done::Jump(t) => t,
+                        };
+                        let (f, a) = (st.fp, st.acc);
+                        cx.out_fp = f;
+                        cx.out_pc = next;
+                        a
+                    }
+                } else {});
+            )*
+        }
     };
 }
 pub(crate) use expand_match;
@@ -1247,22 +1291,26 @@ macro_rules! expand_scaled {
          flags: [$($flag:ident),*],
          operands: ($($oname:ident : $okind:ident $(($oparam:tt))?),*); )*
     ) => {
-        /// # Safety
-        /// `pc` points at a prefix byte of verified code in the live top frame `fp`.
-        #[inline(never)]
-        #[allow(unused_mut, unused_variables, unused_unsafe, unreachable_code)]
-        pub(crate) unsafe fn step<S: $crate::interp::dsl::Scale>(
-            cx: &mut Cx,
-            pc: *const u8,
-            fp: *mut u64,
-            acc: u64,
-        ) -> u64 {
-            #[cfg(test)]
-            $crate::interp::dsl::count_scaled(0);
-            // SAFETY: a verified prefix is followed by an opcode byte.
-            let op = unsafe { *pc.add(1) };
-            match op {
-                $( $code if const { ep9_bytecode::Opcode::$name.info().has_scalable_operands() } => {
+        /// A prefixed instruction out of line: `(cx, pc, fp, acc)`, `pc` at the prefix. Gives
+        /// the new accumulator, and the next state in `cx.out_fp` and `cx.out_pc`.
+        type Step = unsafe fn(&mut Cx, *const u8, *mut u64, u64) -> u64;
+
+        /// The step of each opcode with a scalable operand, one function per opcode, so that
+        /// each one saves only the registers that its own body needs.
+        #[allow(non_snake_case)]
+        mod whole {
+            use super::*;
+            $(
+                /// # Safety
+                /// As for [`super::step`], and the opcode after the prefix is this one.
+                #[inline(never)]
+                #[allow(unused_mut, unused_variables, unused_unsafe, unreachable_code)]
+                pub(super) unsafe fn $name<S: $crate::interp::dsl::Scale>(
+                    cx: &mut Cx,
+                    pc: *const u8,
+                    fp: *mut u64,
+                    acc: u64,
+                ) -> u64 {
                     // SAFETY: as in the threaded handlers, at scale `S`.
                     let (len, ($($oname,)*)) = unsafe {
                         $crate::interp::dsl::decode!(S, pc; $($oname: $okind),*)
@@ -1273,9 +1321,8 @@ macro_rules! expand_scaled {
                         match $crate::interp::ops::$name::fast(&mut st, $($oname),*) {
                             Flow::Next => Done::Next,
                             Flow::Jump(t) => Done::Jump(t),
-                            // Out of line in debug builds, as in the match loop: inline, the
-                            // record locals of every arm made this frame ~3x bigger. The
-                            // isolate's feedback mode is read here, on this rare path (prefixed
+                            // Out of line in debug builds, as in the match loop. The isolate's
+                            // feedback mode is read here, on this rare path (prefixed
                             // instructions), so every table shares this step.
                             f @ (Flow::Record(_)
                             | Flow::RecordPair(_)
@@ -1287,9 +1334,11 @@ macro_rules! expand_scaled {
                                 }
                             }
                             Flow::Cold => {
+                                #[cfg(test)]
+                                $crate::interp::dsl::count_scaled(1);
                                 let St { cx, fp, acc, .. } = st;
-                                // SAFETY: the cold step takes the same state as this arm.
-                                return unsafe { step_cold::<S>(cx, pc, fp, acc) };
+                                // SAFETY: the cold step takes the same state as this one.
+                                return unsafe { cold::$name::<S>(cx, pc, fp, acc) };
                             }
                         }
                     } else {
@@ -1303,27 +1352,108 @@ macro_rules! expand_scaled {
                     cx.out_fp = f;
                     cx.out_pc = next;
                     a
-                } )*
-                _ => {
-                    let r = $crate::interp::slow::bad_opcode(cx, fp, pc);
-                    cx.out_fp = fp;
-                    cx.out_pc = $crate::interp::EXIT_STUB.as_ptr();
-                    r
                 }
-            }
+            )*
         }
 
-        /// The cold blocks of `step::<S>`, out of line, so that the rare cold paths (runtime
-        /// calls, lookups, IC misses) do not shape the register use of the fast arms. Same
-        /// contract as `step::<S>`; called only after the opcode's fast body returned
-        /// `Flow::Cold`: here, or for `ops::prefix_set` in the `Wide`/`ExtraWide` fast body on
-        /// aarch64 or its cold block on x86-64 (`tails::wide`) (`St::scaled_cold`, M7-P4 TSPASS2).
+        /// The cold bodies of the opcodes with a scalable operand, out of line, so that the
+        /// rare cold paths (runtime calls, lookups, IC misses) do not shape the register use
+        /// of the fast bodies in [`whole`].
+        #[allow(non_snake_case)]
+        mod cold {
+            use super::*;
+            $( $crate::interp::ops::if_cold!($name {
+                /// # Safety
+                /// As for [`super::step_cold`], and the opcode after the prefix is this one.
+                #[inline(never)]
+                #[allow(unused_mut, unused_variables, unused_unsafe, unreachable_code)]
+                pub(super) unsafe fn $name<S: $crate::interp::dsl::Scale>(
+                    cx: &mut Cx,
+                    pc: *const u8,
+                    fp: *mut u64,
+                    acc: u64,
+                ) -> u64 {
+                    // SAFETY: as in `whole`.
+                    let (len, ($($oname,)*)) = unsafe {
+                        $crate::interp::dsl::decode!(S, pc; $($oname: $okind),*)
+                    };
+                    // SAFETY: as in `whole`.
+                    let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, pc.add(len)) };
+                    let next = match $crate::interp::dsl::scaled_cold_body!($name, st $(, $oname)*) {
+                        Done::Next => st.next,
+                        Done::Jump(t) => t,
+                    };
+                    let (f, a) = (st.fp, st.acc);
+                    cx.out_fp = f;
+                    cx.out_pc = next;
+                    a
+                }
+            } else {}); )*
+        }
+
+        /// No opcode with a scalable operand after the prefix (or no cold body): a VM bug.
         ///
         /// # Safety
-        /// As for `step::<S>`.
+        /// As for [`step`].
         #[cold]
         #[inline(never)]
-        #[allow(unused_mut, unused_variables, unused_unsafe, unreachable_code)]
+        unsafe fn bad(cx: &mut Cx, pc: *const u8, fp: *mut u64, _acc: u64) -> u64 {
+            let r = $crate::interp::slow::bad_opcode(cx, fp, pc);
+            cx.out_fp = fp;
+            cx.out_pc = $crate::interp::EXIT_STUB.as_ptr();
+            r
+        }
+
+        /// The functions of scale `S` by the opcode byte after the prefix.
+        struct Tables<S>(core::marker::PhantomData<S>);
+
+        impl<S: $crate::interp::dsl::Scale> Tables<S> {
+            const WHOLE: &'static [Step; 256] = &{
+                let mut t = [bad as Step; 256];
+                $( if ep9_bytecode::Opcode::$name.info().has_scalable_operands() {
+                    t[$code] = whole::$name::<S> as Step;
+                } )*
+                t
+            };
+            const COLD: &'static [Step; 256] = &{
+                let mut t = [bad as Step; 256];
+                $( $crate::interp::ops::if_cold!($name {
+                    if ep9_bytecode::Opcode::$name.info().has_scalable_operands() {
+                        t[$code] = cold::$name::<S> as Step;
+                    }
+                } else {}); )*
+                t
+            };
+        }
+
+        /// One prefixed instruction, out of line (its function in [`whole`]). Not inline: the
+        /// handler makes one direct call, and the jump through the table is the last step here
+        /// (`cargo xtask disasm-check` allows no indirect call in a tail handler).
+        ///
+        /// # Safety
+        /// `pc` points at a prefix byte of verified code in the live top frame `fp`.
+        #[inline(never)]
+        pub(crate) unsafe fn step<S: $crate::interp::dsl::Scale>(
+            cx: &mut Cx,
+            pc: *const u8,
+            fp: *mut u64,
+            acc: u64,
+        ) -> u64 {
+            #[cfg(test)]
+            $crate::interp::dsl::count_scaled(0);
+            // SAFETY: a verified prefix is followed by an opcode byte, whose function takes this
+            // state.
+            unsafe { Tables::<S>::WHOLE[*pc.add(1) as usize](cx, pc, fp, acc) }
+        }
+
+        /// Only the cold body of a prefixed instruction ([`cold`]), after the opcode's fast body
+        /// returned `Flow::Cold`: for `ops::prefix_set` in the `Wide`/`ExtraWide` fast body on
+        /// aarch64 or its cold block on x86-64 (`tails::wide`) (`St::scaled_cold`, M7-P4
+        /// TSPASS2). [`whole`] calls [`cold`] itself.
+        ///
+        /// # Safety
+        /// As for [`step`].
+        #[inline(never)]
         pub(crate) unsafe fn step_cold<S: $crate::interp::dsl::Scale>(
             cx: &mut Cx,
             pc: *const u8,
@@ -1332,39 +1462,8 @@ macro_rules! expand_scaled {
         ) -> u64 {
             #[cfg(test)]
             $crate::interp::dsl::count_scaled(1);
-            // SAFETY: a verified prefix is followed by an opcode byte.
-            let op = unsafe { *pc.add(1) };
-            match op {
-                $( $code if const { ep9_bytecode::Opcode::$name.info().has_scalable_operands() } => {
-                    $crate::interp::ops::if_cold!($name {{
-                        // SAFETY: as in `step::<S>`.
-                        let (len, ($($oname,)*)) = unsafe {
-                            $crate::interp::dsl::decode!(S, pc; $($oname: $okind),*)
-                        };
-                        // SAFETY: as in `step::<S>`.
-                        let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, pc.add(len)) };
-                        let next = match $crate::interp::dsl::scaled_cold_body!($name, st $(, $oname)*) {
-                            Done::Next => st.next,
-                            Done::Jump(t) => t,
-                        };
-                        let (f, a) = (st.fp, st.acc);
-                        cx.out_fp = f;
-                        cx.out_pc = next;
-                        a
-                    }} else {{
-                        let r = $crate::interp::slow::bad_opcode(cx, fp, pc);
-                        cx.out_fp = fp;
-                        cx.out_pc = $crate::interp::EXIT_STUB.as_ptr();
-                        r
-                    }})
-                } )*
-                _ => {
-                    let r = $crate::interp::slow::bad_opcode(cx, fp, pc);
-                    cx.out_fp = fp;
-                    cx.out_pc = $crate::interp::EXIT_STUB.as_ptr();
-                    r
-                }
-            }
+            // SAFETY: as in `step`.
+            unsafe { Tables::<S>::COLD[*pc.add(1) as usize](cx, pc, fp, acc) }
         }
     };
 }
@@ -1420,23 +1519,23 @@ impl R {
     }
 
     /// [`R::of_operand`] for an output register (`kind::RegOut`: `Star`, the `Mov` target,
-    /// `PushContext`, `ToObject`). aarch64 (M7-P5 Q6 DISPATCH): a branch on the sign
-    /// (`R::from_operand_branch`): `tbnz`, and `sub` on the negative arm only. A local costs 1
-    /// instruction before the store, not 2; a parameter or the receiver costs 2, as before (LLVM
-    /// copies the rest of the handler into the negative arm). `Star`: 6 instructions on the
-    /// local path, not 7. Other targets: [`R::of_operand`].
+    /// `PushContext`, `ToObject`): a branch on the sign (`R::from_operand_branch`). aarch64
+    /// (M7-P5 Q6 DISPATCH): `tbnz`, and `sub` on the negative arm only: 1 instruction before the
+    /// store of a local, not 2. x86-64 (2026-12-23): `test`, `js`, not `lea`, `test`, `cmov`, and
+    /// the store address waits for no select. Other targets: [`R::of_operand`].
     ///
     /// Only the outputs take the branch: a handler writes a parameter rarely, so the branch is
     /// well predicted. Inputs read parameters and the receiver often (`Ldar a0`, a load from
-    /// `this`), and the branch of every register kind made a64 richards about 7% slower in wall
-    /// time (2026-11-10, mac M5 Max, a report) although it ran 1.7% fewer instructions.
+    /// `this`): the branch of every register kind made richards 7% slower in wall time on a64
+    /// (2026-11-10, mac M5 Max, a report) with 1.7% fewer instructions, and 2% to 14% on x86-64
+    /// (2026-12-23, 3 AMD and 3 Intel models).
     #[inline(always)]
     pub fn of_out_operand(v: i32) -> R {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         {
             R::from_operand_branch(v)
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         {
             R::of_operand(v)
         }
@@ -1465,11 +1564,11 @@ impl R {
         R(o - (neg * HEADER) as isize)
     }
 
-    /// The aarch64 form of [`R::of_out_operand`]: `v - HEADER` for a negative `v`, else `v`,
-    /// with the subtraction on its own (cold) arm. It builds on every target for the test; only
-    /// aarch64 has the `asm!` block, which keeps the arm a branch (LLVM does not speculate an
-    /// `asm!` block into a select).
-    #[cfg(any(target_arch = "aarch64", test))]
+    /// The aarch64 and x86-64 form of [`R::of_out_operand`]: `v - HEADER` for a negative `v`,
+    /// else `v`, with the subtraction on its own (cold) arm. It builds on every target for the
+    /// test; only these two have the `asm!` block, which keeps the arm a branch (LLVM does not
+    /// speculate an `asm!` block into a select).
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64", test))]
     #[inline(always)]
     fn from_operand_branch(v: i32) -> R {
         let o = v as isize;
@@ -1477,7 +1576,7 @@ impl R {
             core::hint::cold_path();
             #[allow(unused_mut)]
             let mut n = o;
-            #[cfg(target_arch = "aarch64")]
+            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
             // SAFETY: an empty block (a comment): no instruction, no memory access, no flag
             // change. `n` comes back as it went in.
             unsafe {
@@ -1821,7 +1920,7 @@ macro_rules! expand_step {
         pub(crate) unsafe fn step(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64) -> u64 {
             let records = $crate::profile::records(cx);
             // SAFETY: caller contract.
-            let op = unsafe { *pc };
+            let op = unsafe { $crate::interp::dsl::step_byte(pc) };
             match op {
                 $( $code => {
                     // SAFETY: as in the threaded handlers.
@@ -1869,3 +1968,889 @@ macro_rules! expand_step {
     };
 }
 pub(crate) use expand_step;
+
+// ---- the T1 CALL car: the stub handlers of 0xFD and 0xFB (the S4 design section 5) ---------
+//
+// At the end of the file, so no cited line moves. `expand_threaded` calls this macro where the
+// spike handler `enter_b` was: the 0xFD handler of every build does its work now.
+
+/// The 2 stub handlers of the T1 CALL car in a threaded expansion (`expand_threaded`):
+///
+/// ```text
+/// 0xFD ENTER    a call pushed the frame fp of a callee and continues at the ENTER stub:
+///               tail-jump to the form T code of fp's function with (cx, pc, fp, acc)
+///               (`native::enter_target`; a `spike-native` (b) slot: its (b) code)
+/// 0xFB RESUME   a frame returned to a resume marker R in the text of a form T caller:
+///               tail-jump to the pad P = R + MARKER_LEN with (cx, P, fp, acc)
+/// ```
+///
+/// Each builds no frame in a release build (the `disasm-check --frames` goldens).
+macro_rules! expand_native_stubs {
+    ($tail:tt, $exp:literal) => {
+        $crate::interp::dsl::handler! {
+            /// The stub byte 0xFD (`interp::OP_ENTER_NATIVE`, the T1 CALL car). `fp` is the
+            /// frame of a callee that a call just pushed (`call::start_pc` gave the ENTER stub:
+            /// its slot holds form T code); this tail-enters the code with the 4 handler
+            /// arguments. In a `spike-native` build also a (b) slot (`native::b_target`).
+            ///
+            /// # Safety
+            /// Only the dispatch table calls this, with `pc` the ENTER stub and `fp` the new
+            /// frame of a callee.
+            #[unsafe(export_name = concat!("ep9h__", $exp, "__tail__EnterNative"))]
+            #[allow(unused_variables)]
+            fn enter_native(cx, pc, fp, acc) {
+                #[cfg(debug_assertions)]
+                $crate::interp::dsl::debug_native_stack_check(cx);
+                // SAFETY: caller contract.
+                let (h, pc) = unsafe { $crate::native::enter_target(cx, pc, fp) };
+                // SAFETY: form T code has the handler ABI (`TierCx::register_form` contract),
+                // as the (b) code (`install_native_b` contract) and the opcode handlers.
+                unsafe { $tail h(cx, pc, fp, acc) }
+            }
+        }
+
+        $crate::interp::dsl::handler! {
+            /// The stub byte 0xFB (`interp::OP_RESUME_NATIVE`, the T1 CALL car). `pc` is a
+            /// resume marker R in the text of form T code, the return pc of a frame that just
+            /// returned; `fp` is the frame of that form T code. This tail-jumps to its pad
+            /// P = R + `MARKER_LEN` with the 4 handler arguments.
+            ///
+            /// # Safety
+            /// Only the dispatch table calls this, with `pc` a resume marker of form T code and
+            /// `fp` the frame of that code.
+            #[unsafe(export_name = concat!("ep9h__", $exp, "__tail__ResumeNative"))]
+            #[allow(unused_variables)]
+            fn resume_native(cx, pc, fp, acc) {
+                #[cfg(debug_assertions)]
+                $crate::interp::dsl::debug_native_stack_check(cx);
+                // SAFETY: caller contract.
+                let (h, p) = unsafe { $crate::native::resume_target(pc) };
+                // SAFETY: P is the resume pad of form T code, with the handler ABI.
+                unsafe { $tail h(cx, p, fp, acc) }
+            }
+        }
+    };
+}
+pub(crate) use expand_native_stubs;
+
+// ---- T1 S6 head 2: the count of the steps that T1 code makes, by opcode --------------------
+//
+// At the end of the file, so no cited line moves.
+
+/// The opcode byte at `pc` for a step of T1 code, with the `tier-stats` count of it
+/// ([`count_step`]).
+///
+/// # Safety
+/// `pc` is an instruction start of verified code.
+#[inline(always)]
+pub(crate) unsafe fn step_byte(pc: *const u8) -> u8 {
+    // SAFETY: caller contract.
+    let op = unsafe { *pc };
+    count_step(op);
+    op
+}
+
+/// The `tier-stats` count of one step of T1 code: 1 more at the byte `op` (the first byte of
+/// the instruction: a prefixed instruction counts at its prefix). Every body behind the
+/// RuntimeTable entries 14, 18, 19, 20 and 22 counts 1 time, so the table ranks the opcodes
+/// that T1 text does not run inline. Nothing without the feature.
+#[inline(always)]
+pub(crate) fn count_step(op: u8) {
+    #[cfg(feature = "tier-stats")]
+    STEPS[op as usize].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "tier-stats"))]
+    let _ = op;
+}
+
+/// The counts of [`count_step`]: process totals.
+#[cfg(feature = "tier-stats")]
+static STEPS: [core::sync::atomic::AtomicU64; 256] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; 256];
+
+/// The counts of [`count_step`] so far (`tier::step_counts`): zeros without the feature.
+pub(crate) fn step_counts() -> [u64; 256] {
+    #[cfg(feature = "tier-stats")]
+    return core::array::from_fn(|i| STEPS[i].load(core::sync::atomic::Ordering::Relaxed));
+    #[cfg(not(feature = "tier-stats"))]
+    [0; 256]
+}
+
+// ---- T1 S6 head 2: one lean step per hot opcode (form 3L) ------------------------------------
+//
+// At the end of the file, so no cited line moves. The step entries 14, 18 and 19 tail-jump
+// through `interp::step_op::TABLE` (`native::step_lean`).
+
+/// The lean step list: the opcodes with 0.5% or more of the steps of one of the 8 count
+/// workloads (`tier-stats`), and their siblings with the same fast body. An opcode is here only
+/// if its fast body pushes no frame and cannot throw: so a lean step needs no return pc change
+/// before its cold body ([`crate::native::step_cold`]).
+macro_rules! if_hot {
+    (GetKeyedProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (SetKeyedProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (GetNamedProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (GetNamedPropertyStar { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (SetNamedProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (DefineNamedOwnProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaGlobal { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (StaGlobal { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaConstant { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaContextSlot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaImmutableContextSlot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaCurrentContextSlot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaImmutableCurrentContextSlot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (StaContextSlot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (StaCurrentContextSlot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaCurrentContextSlotStar { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LdaContextSlotStar { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (Add { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (Sub { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (Mul { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (Div { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (MulSmi { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (BitwiseOrSmi { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (Negate { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ToNumeric { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestEqual { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestEqualStrict { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestLessThan { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestGreaterThan { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestLessThanOrEqual { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestGreaterThanOrEqual { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestInstanceOf { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestNull { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestUndefined { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (LogicalNot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ToBooleanLogicalNot { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (JumpIfToBooleanTrue { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (JumpIfToBooleanFalse { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TypeOf { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ThrowReferenceErrorIfHole { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateObjectLiteral { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateMappedArguments { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ModSmi { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (DivSmi { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (Mod { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (StaInArrayLiteral { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (DefineKeyedOwnProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (DefineKeyedOwnPropertyInLiteral { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (GetNamedPropertyFromSuper { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (DeletePropertyStrict { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (DeletePropertySloppy { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (TestIn { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ToName { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ToObject { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ToString { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallRuntime { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateRegExpLiteral { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateArrayLiteral { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateEmptyArrayLiteral { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateArrayFromIterable { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateEmptyObjectLiteral { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CloneObject { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (GetTemplateObject { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateClosure { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateFunctionContext { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateBlockContext { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateCatchContext { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateUnmappedArguments { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CreateRestParameter { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (JumpIfForInDone { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ForInEnumerate { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ForInPrepare { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ForInNext { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ForInStep { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (GetIterator { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (SetPendingMessage { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (ThrowIfNotSuperConstructor { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    ($other:ident { $($y:tt)* } else { $($n:tt)* }) => { $($n)* };
+}
+pub(crate) use if_hot;
+
+/// `interp::step_op`: one function per hot opcode ([`if_hot`]) with the handler ABI, and the
+/// table of them. A function decodes the instruction at `pc` (one-byte scale), runs the T0 fast
+/// body and gives the step result ([`step_result`]):
+///
+/// ```text
+/// Next          the accumulator
+/// Jump          step_result
+/// Record        the T0 no-change test (`profile::adds_bit`); a new bit: `step_record`
+/// RecordPair    the same for a pair with null or undefined; else `step_record_pair`
+/// Cold          `native::step_cold`: the cold body of the match loop
+/// ```
+///
+/// A prefix byte is `native::step_wide` or `native::step_extra_wide`. Every other byte of the
+/// table (a call, a cold opcode, no opcode) is `native::step_generic`. The functions are no
+/// `ep9h__` handlers.
+macro_rules! expand_step_op {
+    ( []
+      $( $(#[$doc:meta])* $name:ident = $code:literal, $snake:ident, acc: $acc:ident,
+         flags: [$($flag:ident),*],
+         operands: ($($oname:ident : $okind:ident $(($oparam:tt))?),*); )*
+    ) => {
+        $( $crate::interp::dsl::if_hot!($name {
+            $crate::interp::dsl::handler! {
+                /// # Safety
+                /// `pc` is the start of this one-byte-scale instruction in the bytecode of the
+                /// live top frame `fp`.
+                #[inline(never)]
+                #[allow(non_snake_case, unused_mut, unused_variables, unused_unsafe, unreachable_code)]
+                fn $name(cx, pc, fp, acc) {
+                    // SAFETY: caller contract.
+                    unsafe { $crate::interp::dsl::count_step_at($code, pc, fp) };
+                    // SAFETY: caller contract.
+                    let (len, ($($oname,)*)) = unsafe {
+                        $crate::interp::dsl::decode!($crate::interp::dsl::S1, pc; $($oname: $okind),*)
+                    };
+                    let end = pc.wrapping_add(len);
+                    // SAFETY: caller contract, as in the threaded handlers.
+                    let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, end) };
+                    let flow = $crate::interp::ops::$name::fast(&mut st, $($oname),*);
+                    debug_assert!(core::ptr::eq(st.fp, fp), "a lean step pushes no frame");
+                    let acc = st.acc;
+                    $crate::interp::ops::if_cold!($name {
+                        match flow {
+                            Flow::Next => {}
+                            Flow::Jump(t) => {
+                                return $crate::interp::dsl::step_result(cx, fp, end, (fp, t, acc));
+                            }
+                            Flow::Record(r) => {
+                                if $crate::profile::adds_bit(&st, r.slot(), r.bits() as u32) {
+                                    // SAFETY: the state of this function.
+                                    return unsafe {
+                                        $crate::interp::dsl::step_record(cx, pc, fp, acc, r)
+                                    };
+                                }
+                            }
+                            Flow::RecordPair(p) => {
+                                let (l, r) = p.operands();
+                                let old = $crate::profile::nullish_pair_bits(l, r)
+                                    .is_some_and(|b| !$crate::profile::adds_bit(&st, p.slot(), b));
+                                if !old {
+                                    const PLACE: u64 =
+                                        $crate::interp::dsl::slot_place(ep9_bytecode::Opcode::$name);
+                                    // SAFETY: as above; `PLACE` is the slot operand's place.
+                                    return unsafe {
+                                        $crate::interp::dsl::step_record_pair::<PLACE>(
+                                            cx, pc, fp, acc, l, r,
+                                        )
+                                    };
+                                }
+                            }
+                            Flow::JumpRecordCall(..) => unreachable!("a lean step pushes no frame"),
+                            Flow::Cold => {
+                                let cold = $crate::interp::match_loop::cold::$name;
+                                // SAFETY: as above; the cold body of this instruction.
+                                return unsafe {
+                                    $crate::native::step_cold(cx, pc, fp, acc, cold, len)
+                                };
+                            }
+                        }
+                    } else {
+                        if let Done::Jump(t) = flow {
+                            return $crate::interp::dsl::step_result(cx, fp, end, (fp, t, acc));
+                        }
+                    });
+                    debug_assert!(acc != 0, "a plain step with accumulator 0");
+                    acc
+                }
+            }
+        } else {}); )*
+
+        /// The lean step of each first byte of an instruction.
+        pub(crate) static TABLE: [Handler; 256] = {
+            let mut t = [$crate::native::step_generic as Handler; 256];
+            $( $crate::interp::dsl::if_hot!($name { t[$code] = $name as Handler; } else {}); )*
+            t[ep9_bytecode::Opcode::Wide as usize] = $crate::native::step_wide as Handler;
+            t[ep9_bytecode::Opcode::ExtraWide as usize] = $crate::native::step_extra_wide as Handler;
+            t
+        };
+    };
+}
+pub(crate) use expand_step_op;
+
+/// The record of a lean step whose bit is new ([`crate::profile::adds_bit`]): as [`settle`],
+/// nothing in an `ics_only` isolate. Gives `acc`.
+///
+/// # Safety
+/// `pc` is an instruction of verified code in the live top frame `fp`.
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn step_record(
+    cx: &mut crate::interp::Cx,
+    pc: *const u8,
+    fp: *mut u64,
+    acc: u64,
+    r: crate::profile::Rec,
+) -> u64 {
+    if crate::profile::records(cx) {
+        // SAFETY: caller contract.
+        let st = unsafe { crate::interp::St::new(cx, pc, fp, acc, pc) };
+        crate::profile::record(&st, r);
+    }
+    acc
+}
+
+/// [`step_record`] for a comparison pair; the one-byte slot operand is at `PLACE & 0xFF`
+/// ([`slot_place`]).
+///
+/// # Safety
+/// As [`step_record`], and `pc` is a one-byte-scale instruction with that slot operand.
+#[inline(never)]
+pub(crate) unsafe fn step_record_pair<const PLACE: u64>(
+    cx: &mut crate::interp::Cx,
+    pc: *const u8,
+    fp: *mut u64,
+    acc: u64,
+    l: u64,
+    r: u64,
+) -> u64 {
+    if crate::profile::records(cx) {
+        // SAFETY: caller contract.
+        let slot = unsafe { *pc.add((PLACE & 0xFF) as usize) };
+        // SAFETY: caller contract.
+        let st = unsafe { crate::interp::St::new(cx, pc, fp, acc, pc) };
+        crate::profile::record_pair(&st, crate::profile::Pair::new(FSlot(u32::from(slot)), l, r));
+    }
+    acc
+}
+
+// ---- T1 S6 head 2: the lean calls of entry 22 `call_push` -------------------------------------
+
+/// The lean call list: the call opcodes whose fast body pushes the frame of the callee
+/// (`Construct`: the construct stub frame and the callee frame).
+macro_rules! if_lean_call {
+    (CallAnyReceiver { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallProperty0 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallProperty1 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallProperty2 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallUndefinedReceiver { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallUndefinedReceiver0 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallUndefinedReceiver1 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallUndefinedReceiver2 { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (Construct { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    ($other:ident { $($y:tt)* } else { $($n:tt)* }) => { $($n)* };
+}
+pub(crate) use if_lean_call;
+
+/// `interp::step_call`: one function per lean call ([`if_lean_call`]) with the handler ABI, but
+/// with `resume` (the pad P of entry 22) in place of the accumulator, and the table of them. It
+/// runs the T0 fast body of the one-byte-scale call at `pc`. The frame that the body pushed
+/// right above `fp` gets the resume marker before P as its return pc; the sampled call record
+/// runs after the push, as in T0. A cold call is `native::step_call_cold`. Every other byte is
+/// `native::call_generic`.
+macro_rules! expand_step_call {
+    ( []
+      $( $(#[$doc:meta])* $name:ident = $code:literal, $snake:ident, acc: $acc:ident,
+         flags: [$($flag:ident),*],
+         operands: ($($oname:ident : $okind:ident $(($oparam:tt))?),*); )*
+    ) => {
+        $( $crate::interp::dsl::if_lean_call!($name {
+            $crate::interp::dsl::handler! {
+                /// # Safety
+                /// `pc` is the start of this one-byte-scale call in the bytecode of the live top
+                /// frame `fp`, whose offset slot names it; `resume` follows a resume marker in
+                /// the text of the form T code of `fp`.
+                #[inline(never)]
+                #[allow(non_snake_case, unused_mut, unused_unsafe)]
+                fn $name(cx, pc, fp, resume) {
+                    $crate::interp::dsl::count_step($code);
+                    // SAFETY: caller contract.
+                    let (len, ($($oname,)*)) = unsafe {
+                        $crate::interp::dsl::decode!($crate::interp::dsl::S1, pc; $($oname: $okind),*)
+                    };
+                    let end = pc.wrapping_add(len);
+                    let acc = $crate::native::call_acc(cx, $code);
+                    // SAFETY: caller contract, as in the threaded handlers.
+                    let mut st = unsafe { St::new(&mut *cx, pc, fp, acc, end) };
+                    let (to, sampled) =
+                        match $crate::interp::ops::$name::fast(&mut st, $($oname),*) {
+                            Flow::Jump(t) => (t, None),
+                            Flow::JumpRecordCall(t, s) => (t, Some(s)),
+                            _ => {
+                                let cold = $crate::interp::match_loop::cold::$name;
+                                // SAFETY: caller contract; the cold body of this call.
+                                return unsafe {
+                                    $crate::native::step_call_cold(cx, pc, fp, resume, cold, len)
+                                };
+                            }
+                        };
+                    let (new, acc) = (st.fp, st.acc);
+                    if let Some(s) = sampled {
+                        // SAFETY: the fast body just pushed the frame `new`.
+                        unsafe { $crate::interp::dsl::step_call_record(cx, to, new, s) };
+                    }
+                    // SAFETY: the frames of the call are live, and `resume` follows a marker.
+                    unsafe { $crate::native::call_resumes_at(fp, new, resume) };
+                    cx.out_fp = new;
+                    cx.out_pc = to;
+                    cx.tier.out_acc = acc;
+                    0
+                }
+            }
+        } else {}); )*
+
+        /// The lean call of each first byte of an instruction.
+        pub(crate) static TABLE: [Handler; 256] = {
+            let mut t = [$crate::native::call_generic as Handler; 256];
+            $( $crate::interp::dsl::if_lean_call!($name { t[$code] = $name as Handler; } else {}); )*
+            t
+        };
+    };
+}
+pub(crate) use expand_step_call;
+
+/// The sampled record of a lean call (`Flow::JumpRecordCall`) for the Call slot `s`, after the
+/// push: nothing in an `ics_only` isolate.
+///
+/// # Safety
+/// `fp` is the frame that the fast body of the call just pushed, and `pc` its first pc.
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn step_call_record(
+    cx: &mut crate::interp::Cx,
+    pc: *const u8,
+    fp: *mut u64,
+    s: FSlot,
+) {
+    if crate::profile::records(cx) {
+        // SAFETY: caller contract.
+        let st = unsafe { crate::interp::St::new(cx, pc, fp, crate::frame::UNDEFINED, pc) };
+        crate::profile::record_call_pushed(&st, s);
+    }
+}
+
+// ---- T1 S6 head 3b: the named steps of T1 code by IC state -----------------------------------
+//
+// At the end of the file, so no cited line moves.
+
+/// [`count_step`], and in a `tier-stats` build 1 more at the IC state that a named load, store
+/// or define finds at its site (`ic::named_state`), also behind a prefix: the state
+/// before the step runs.
+///
+/// # Safety
+/// `pc` is an instruction start of verified code in the live top frame `fp`, and `op` its byte.
+#[inline(always)]
+pub(crate) unsafe fn count_step_at(op: u8, pc: *const u8, fp: *mut u64) {
+    count_step(op);
+    #[cfg(feature = "tier-stats")]
+    // SAFETY: caller contract.
+    if let Some((class, state)) = unsafe { named_site(pc, fp) } {
+        NAMED[class][state].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(feature = "tier-stats"))]
+    let _ = (pc, fp);
+}
+
+/// The class (0 a load, 1 a store, 2 a define) and the IC state of the named instruction at
+/// `pc`; `None` for another instruction.
+///
+/// # Safety
+/// As [`count_step_at`].
+#[cfg(feature = "tier-stats")]
+pub(crate) unsafe fn named_site(pc: *const u8, fp: *mut u64) -> Option<(usize, usize)> {
+    use ep9_bytecode::Opcode as O;
+    let fi = crate::error::FrameRef(fp).info();
+    // SAFETY: the code of a bytecode FunctionInfo is `code_len` bytes of verified bytecode, and
+    // `pc` lies in it (caller contract).
+    let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
+    let insn = ep9_bytecode::decode_at(code, (pc.addr() - fi.code.addr()) as u32).ok()?;
+    let class = match insn.opcode {
+        O::GetNamedProperty | O::GetNamedPropertyStar => 0,
+        O::SetNamedProperty => 1,
+        O::DefineNamedOwnProperty => 2,
+        _ => return None,
+    };
+    // Operand 0 is the object register (FRAME 2: an input is below the header), operand 2 the
+    // feedback slot.
+    let r = insn.operand(0) as isize;
+    let r = if r < 0 { r - HEADER as isize } else { r };
+    // SAFETY: a register operand of verified code in the live frame `fp`.
+    let o = unsafe { *fp.offset(r) };
+    Some((class, crate::ic::named_state(fi, o, insn.operand(2) as u32)))
+}
+
+/// The IC states of `tier::named_step_counts`.
+const NAMED_STATES: usize = 14;
+
+/// The counts of [`count_step_at`] by class and state: process totals.
+#[cfg(feature = "tier-stats")]
+static NAMED: [[core::sync::atomic::AtomicU64; NAMED_STATES]; 3] =
+    [const { [const { core::sync::atomic::AtomicU64::new(0) }; NAMED_STATES] }; 3];
+
+/// The counts of [`count_step_at`] so far (`tier::named_step_counts`): zeros without the
+/// feature.
+pub(crate) fn named_step_counts() -> [[u64; NAMED_STATES]; 3] {
+    #[cfg(feature = "tier-stats")]
+    return core::array::from_fn(|c| {
+        core::array::from_fn(|i| NAMED[c][i].load(core::sync::atomic::Ordering::Relaxed))
+    });
+    #[cfg(not(feature = "tier-stats"))]
+    [[0; NAMED_STATES]; 3]
+}
+
+// ---- the branch after a test (BRANCH-AHEAD) ---------------------------------------------------
+//
+// At the end of the file, so no cited line moves.
+//
+// BytecodeGen puts a `JumpIfTrue` or a `JumpIfFalse` after nearly every test (`if (a < b)`,
+// a `switch` case, a loop condition), and in a large function the prefixed form of it. The
+// threaded handler of a test knows the boolean and has the next opcode in a register for its
+// dispatch, so it takes such a branch itself and dispatches the instruction the branch goes to:
+//
+// ```text
+// before   TestEqualStrict ──dispatch──> Wide ──(x86-64: its cold block, a jump table)──> target
+//          TestEqualStrict ──dispatch──> JumpIfTrue ──dispatch──> target
+// now      TestEqualStrict (reads the branch too) ──dispatch──> target
+// ```
+//
+// Only the dispatch of the threaded expansions does this. The branch reads the accumulator and
+// changes only the pc, so the state at the target is the one that the branch's own handler
+// gives; a forward jump polls nothing and records nothing. The match loop, the prefixed step
+// and the steps of T1 code run each instruction on its own, as before.
+
+/// True for the tests whose dispatch looks at the branch after them ([`branch_ahead`]): their
+/// result is a boolean in the accumulator, and their fast body goes on at the next instruction.
+/// [`branch_ahead_of`] names the same opcodes.
+pub(crate) const fn looks_ahead(op: ep9_bytecode::Opcode) -> bool {
+    use ep9_bytecode::Opcode as O;
+    matches!(
+        op,
+        O::TestEqual
+            | O::TestEqualStrict
+            | O::TestLessThan
+            | O::TestGreaterThan
+            | O::TestLessThanOrEqual
+            | O::TestGreaterThanOrEqual
+            | O::TestReferenceEqual
+            | O::TestNull
+            | O::TestUndefined
+            | O::TestTypeOf
+            | O::LogicalNot
+            | O::ToBooleanLogicalNot
+    )
+}
+
+/// The dispatch of the threaded handler `$name` looks at the branch after its test
+/// ([`branch_ahead`]) if [`looks_ahead`] holds for it; else at the `Star` ([`star_ahead_of`]).
+macro_rules! branch_ahead_of {
+    (@ahead $name:ident, $tail:tt, $($a:ident),*) => {{
+        const _: () = assert!($crate::interp::dsl::looks_ahead(ep9_bytecode::Opcode::$name));
+        $crate::interp::dsl::branch_ahead!($tail, $($a),*);
+    }};
+    ($tail:tt, TestEqual, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestEqual, $tail, $($a),*)
+    };
+    ($tail:tt, TestEqualStrict, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestEqualStrict, $tail, $($a),*)
+    };
+    ($tail:tt, TestLessThan, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestLessThan, $tail, $($a),*)
+    };
+    ($tail:tt, TestGreaterThan, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestGreaterThan, $tail, $($a),*)
+    };
+    ($tail:tt, TestLessThanOrEqual, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestLessThanOrEqual, $tail, $($a),*)
+    };
+    ($tail:tt, TestGreaterThanOrEqual, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestGreaterThanOrEqual, $tail, $($a),*)
+    };
+    ($tail:tt, TestReferenceEqual, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestReferenceEqual, $tail, $($a),*)
+    };
+    ($tail:tt, TestNull, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestNull, $tail, $($a),*)
+    };
+    ($tail:tt, TestUndefined, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestUndefined, $tail, $($a),*)
+    };
+    ($tail:tt, TestTypeOf, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead TestTypeOf, $tail, $($a),*)
+    };
+    ($tail:tt, LogicalNot, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead LogicalNot, $tail, $($a),*)
+    };
+    ($tail:tt, ToBooleanLogicalNot, $($a:ident),*) => {
+        $crate::interp::dsl::branch_ahead_of!(@ahead ToBooleanLogicalNot, $tail, $($a),*)
+    };
+    ($tail:tt, $other:ident, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead_of!($tail, $other, $($a),*)
+    };
+}
+pub(crate) use branch_ahead_of;
+
+/// The branch after a test whose next instruction is `$next` and whose result is the boolean
+/// `$acc`: if `$next` is a `JumpIfTrue` or a `JumpIfFalse`, alone or behind a `Wide` prefix,
+/// dispatches its target or the instruction after it; else goes on (the caller dispatches
+/// `$next`). No other branch and no `ExtraWide` form (a jump past 64 KB): their handlers run.
+///
+/// Each arm is a branch of the processor with a dispatch of its own, as in the branch's own
+/// handler: a select would make the next pc, and with it every operand read after it, wait for
+/// the values that the test compared.
+macro_rules! branch_ahead {
+    ($tail:tt, $cx:ident, $next:ident, $fp:ident, $acc:ident) => {{
+        use $crate::interp::dsl::ahead;
+        debug_assert!($acc == $crate::frame::TRUE || $acc == $crate::frame::FALSE);
+        // SAFETY: `$next` is an instruction start of verified code.
+        let op = unsafe { *$next };
+        if ahead::is_branch(op) {
+            $crate::interp::dsl::count_t0($cx);
+            if ahead::takes(op, $acc) {
+                // SAFETY: a verified one-byte branch at `$next`.
+                let to = ahead::apart(unsafe { ahead::target::<$crate::interp::dsl::S1>($next) });
+                $crate::interp::dsl::branch_ahead!(@go $tail, $cx, to, $fp, $acc);
+            }
+            let to = ahead::apart($next.wrapping_add(ahead::LEN));
+            $crate::interp::dsl::branch_ahead!(@go $tail, $cx, to, $fp, $acc);
+        }
+        if op == ep9_bytecode::Opcode::Wide as u8 {
+            // SAFETY: verified code: an opcode byte follows the prefix.
+            let op = unsafe { *$next.add(1) };
+            if ahead::is_branch(op) {
+                $crate::interp::dsl::count_t0($cx);
+                if ahead::takes(op, $acc) {
+                    // SAFETY: a verified branch with a `Wide` prefix at `$next`.
+                    let to = ahead::apart(unsafe { ahead::target::<$crate::interp::dsl::S2>($next) });
+                    $crate::interp::dsl::branch_ahead!(@go $tail, $cx, to, $fp, $acc);
+                }
+                let to = ahead::apart($next.wrapping_add(ahead::WIDE_LEN));
+                $crate::interp::dsl::branch_ahead!(@go $tail, $cx, to, $fp, $acc);
+            }
+        }
+    }};
+    (@go $tail:tt, $cx:ident, $to:ident, $fp:ident, $acc:ident) => {{
+        // SAFETY: `$to` is an instruction start of verified code: the target of a branch, or
+        // the instruction after it.
+        let h = $cx.table[unsafe { *$to } as usize];
+        // SAFETY: the table holds handlers of this expansion; the state is valid.
+        unsafe { $tail h($cx, $to, $fp, $acc) }
+    }};
+}
+pub(crate) use branch_ahead;
+
+/// The parts of [`branch_ahead`].
+pub(crate) mod ahead {
+    use super::Scale;
+    use crate::frame::{FALSE, TRUE};
+    use ep9_bytecode::{Opcode, OperandScale};
+
+    // The low bit of the opcode says which boolean takes the branch, as the low bit of a
+    // boolean says which one it is.
+    const _: () = {
+        assert!(Opcode::JumpIfTrue as u8 & 1 == 1);
+        assert!(Opcode::JumpIfFalse as u8 == Opcode::JumpIfTrue as u8 + 1);
+        assert!(TRUE & 1 == 1 && FALSE & 1 == 0);
+    };
+
+    /// The length of a one-byte `JumpIfTrue` or `JumpIfFalse`.
+    pub(crate) const LEN: usize = Opcode::JumpIfTrue.info().size(OperandScale::Single);
+    /// The length of one behind a `Wide` prefix, the prefix included.
+    pub(crate) const WIDE_LEN: usize = Opcode::JumpIfTrue.info().size(OperandScale::Wide);
+
+    /// True for `JumpIfTrue` and `JumpIfFalse`.
+    #[inline(always)]
+    pub(crate) fn is_branch(op: u8) -> bool {
+        op.wrapping_sub(Opcode::JumpIfTrue as u8) <= 1
+    }
+
+    /// True if the branch `op` ([`is_branch`]) jumps with the boolean `acc`.
+    #[inline(always)]
+    pub(crate) fn takes(op: u8, acc: u64) -> bool {
+        (u64::from(op) ^ acc) & 1 == 0
+    }
+
+    /// The target of the branch at `pc` (at its prefix, if it has one), as `St::fwd` finds it:
+    /// the offset counts from `pc`.
+    ///
+    /// # Safety
+    /// `pc` is a branch of verified code at scale `S`.
+    #[inline(always)]
+    pub(crate) unsafe fn target<S: Scale>(pc: *const u8) -> *const u8 {
+        // SAFETY: caller contract: the offset follows the prefix and the opcode byte.
+        let off = unsafe { super::read_unsigned::<S>(pc.add(S::PREFIX + 1)) };
+        pc.wrapping_add(off as usize)
+    }
+
+    /// The register of the one-byte `Star` at `pc` (as its own handler decodes it), and the
+    /// instruction after it.
+    ///
+    /// # Safety
+    /// `pc` is a one-byte `Star` of verified code.
+    #[cfg(target_arch = "x86_64")]
+    #[inline(always)]
+    pub(crate) unsafe fn star(pc: *const u8) -> (super::R, *const u8) {
+        // SAFETY: caller contract: the operand byte follows the opcode.
+        let (len, (dst,)) = unsafe { super::decode!(super::S1, pc; dst: RegOut) };
+        (dst, pc.wrapping_add(len))
+    }
+
+    /// `pc`, through an empty `asm!` block, so the arm stays a branch: LLVM makes no select of
+    /// an arm with an `asm!` block and does not merge two of them.
+    #[inline(always)]
+    pub(crate) fn apart(pc: *const u8) -> *const u8 {
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        {
+            let mut a = pc.expose_provenance();
+            // SAFETY: an empty block (a comment): no instruction, no memory access, no flag
+            // change. `a` comes back as it went in.
+            unsafe {
+                core::arch::asm!(
+                    "/* {a} */",
+                    a = inout(reg) a,
+                    options(nomem, nostack, preserves_flags)
+                );
+            }
+            core::ptr::with_exposed_provenance(a)
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            pc
+        }
+    }
+}
+
+// ---- the `Star` after a value (x86-64) --------------------------------------------------------
+//
+// BytecodeGen puts a `Star` after most of the opcodes that `star_ahead_of` names. Their threaded
+// handlers on x86-64 have the next opcode in a register for the dispatch, so they run such a
+// `Star` themselves:
+//
+// ```text
+// before   Add ──dispatch──> Star ──dispatch──> next
+// now      Add (stores the accumulator too) ──dispatch──> next
+// ```
+//
+// Only x86-64: there a dispatch jump costs more than the compare and the store. On aarch64 the
+// compare is one more instruction in each run with no `Star` after it.
+//
+// The `Star` cannot throw, polls nothing and records nothing, so the state after it is the one
+// that its own handler gives. A break byte in its place is another opcode: its handler runs.
+
+/// The dispatch of the threaded handler `$name` runs the `Star` after it ([`star_ahead`]) or the
+/// `Return` after it ([`return_ahead`]) if `$name` is one of these; else nothing. Each of them goes on
+/// at the next instruction from its fast body. A handler that always ends in its cold block gains
+/// nothing here.
+///
+/// `GetKeyedProperty` is not in the list (2026-12-23): the geomean of 10 JetStream programs is
+/// the same without it, and it cost a loop where an `Add` follows the load (`s = s + D[i & 1023]`
+/// over doubles) on Zen 3: 0.76 to 0.78 of the old speed with it, 1.07 to 1.09 without it.
+macro_rules! star_ahead_of {
+    ($tail:tt, LdaCurrentContext, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, Return, $($a:ident),*) => {
+        $crate::interp::dsl::return_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, LdaUndefined, $($a:ident),*) => {
+        $crate::interp::dsl::return_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, Add, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, Sub, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, Mul, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, Inc, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, Dec, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, ToNumeric, $($a:ident),*) => {
+        $crate::interp::dsl::star_ahead!($tail, $($a),*)
+    };
+    ($tail:tt, $other:ident, $($a:ident),*) => {};
+}
+pub(crate) use star_ahead_of;
+
+/// x86-64: the whole dispatch of `$next`. If it is a one-byte `Star`, stores the accumulator to
+/// its register and dispatches the instruction after it. A `Star` behind a prefix runs in its own
+/// handler. Other targets: nothing (the caller dispatches `$next`). LLVM lets both arms end in
+/// one dispatch jump; a copy with a jump for each arm was not faster.
+macro_rules! star_ahead {
+    ($tail:tt, $cx:ident, $next:ident, $fp:ident, $acc:ident) => {{
+        #[cfg(target_arch = "x86_64")]
+        {
+            let to = $crate::interp::dsl::dispatch_pc($next);
+            // SAFETY: `to` is an instruction start of verified code or a VM stub.
+            let op = unsafe { *to };
+            if op != ep9_bytecode::Opcode::Star as u8 {
+                let h = $cx.table[op as usize];
+                // SAFETY: the table holds handlers of this expansion; the state is valid.
+                unsafe { $tail h($cx, to, $fp, $acc) }
+            }
+            $crate::interp::dsl::count_t0($cx);
+            #[cfg(test)]
+            $crate::interp::dsl::star_count::STAR_AHEAD.with(|n| n.set(n.get() + 1));
+            // SAFETY: a verified one-byte `Star` at `to`.
+            let (dst, after) = unsafe { $crate::interp::dsl::ahead::star(to) };
+            // SAFETY: `dst` is a register of the frame `$fp`, `after` an instruction start.
+            let mut st = unsafe { St::new($cx, to, $fp, $acc, after) };
+            st.set_reg(dst, $acc);
+            let St { cx, fp, acc, next, .. } = st;
+            let to = $crate::interp::dsl::ahead::apart(next);
+            // SAFETY: as above.
+            let h = cx.table[unsafe { *to } as usize];
+            // SAFETY: as above.
+            unsafe { $tail h(cx, to, fp, acc) }
+        }
+    }};
+}
+pub(crate) use star_ahead;
+
+// ---- the `Return` after an instruction (x86-64) -----------------------------------------------
+//
+// ```text
+// LdaUndefined ──> Return    the end of a function with no `return x`
+// Return ──> Return          `return f(x)`: the caller goes on at its own `Return`
+// ```
+//
+// The handler on the left runs the `Return` on the right, as [`branch_ahead`] does. A `Return` pops the
+// frame, polls nothing and records nothing. Measured on mobx-startup, a program of short functions:
+// 1.3% to 2.4% less time on x86-64. Only x86-64, for the reason of [`star_ahead`]: on aarch64 the
+// compare is one more instruction in each run with no `Return` after it (0.1% to 0.3% of the
+// instructions of mobx-startup, ML and doxbee-async, and no program had a gain). The same step was
+// tried for the `Return` after an `Ldar` or a `ToBoolean`, `LdaUndefined; Return` after a named store,
+// the `Star` after a `Return` or a constant, and a truth jump after an `Ldar`, a `Return` or a named
+// load: no gain, a loss on some processors, or one more register to save in a hot handler.
+
+/// x86-64: the `Return` at `$next`: if there is one, the whole dispatch of it; else nothing (the
+/// caller dispatches `$next`). Other targets: nothing.
+macro_rules! return_ahead {
+    ($tail:tt, $cx:ident, $next:ident, $fp:ident, $acc:ident) => {{
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: `$next` is an instruction start of verified code or a VM stub.
+        if unsafe { *$next } == ep9_bytecode::Opcode::Return as u8 {
+            $crate::interp::dsl::count_t0($cx);
+            #[cfg(test)]
+            $crate::interp::dsl::star_count::RETURN_AHEAD.with(|n| n.set(n.get() + 1));
+            // SAFETY: a verified `Return` of the live top frame `$fp`.
+            let mut st = unsafe { St::new($cx, $next, $fp, $acc, $next) };
+            let to = match $crate::interp::ops::Return::fast(&mut st) {
+                Done::Next => st.next,
+                Done::Jump(t) => t,
+            };
+            let St { cx, fp, acc, .. } = st;
+            let to = $crate::interp::dsl::ahead::apart(to);
+            // SAFETY: `to` is an instruction start of the caller or a VM stub.
+            let h = cx.table[unsafe { *to } as usize];
+            // SAFETY: the table holds handlers of this expansion; the state is valid.
+            unsafe { $tail h(cx, to, fp, acc) }
+        }
+    }};
+}
+pub(crate) use return_ahead;
+
+/// Test builds only: the `Star`s that the dispatch before them ran on this thread.
+#[cfg(test)]
+pub(crate) mod star_count {
+    thread_local! {
+        pub(crate) static STAR_AHEAD: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+        /// The `Return`s that [`return_ahead`] ran.
+        pub(crate) static RETURN_AHEAD: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+    }
+}

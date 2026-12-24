@@ -3,7 +3,8 @@
 //! ```text
 //! oxc AST + oxc_semantic (reference ids, scope ids)
 //!   |  collect.rs: one recursive walk (layer-3 depth check at every cycle point)
-//!   v     scopes (preorder), bindings, references, direct-eval sites, function ids (preorder)
+//!   |     scopes (preorder), bindings, references, direct-eval sites, function ids (preorder)
+//!   v     redeclare.rs: two declarations of one name that may not stand together --> Err(Syntax)
 //!   |  resolve.rs: no recursion
 //!   |     1. direct eval: mark scopes, make `this`/`arguments`/... visible to the eval code
 //!   |     2. resolve every reference: Binding (static) | Dynamic (with, sloppy eval) | Global
@@ -32,7 +33,7 @@
 //! that change where a binding must live (checked in `tests.rs`,
 //! `oxc_scope_tree_differs_from_the_spec`):
 //!
-//! | ECMA-262 | oxc 0.160 tree | Effect on ep9 if it used the oxc tree |
+//! | ECMA-262 | oxc 0.163 tree | Effect on ep9 if it used the oxc tree |
 //! |---|---|---|
 //! | Parameters and body are 2 environments when a parameter has an expression | 1 scope (oxc still resolves the names right) | eval in a default value and closures need 2 contexts |
 //! | A class has a scope with an inner, immutable name binding | no inner binding for declarations; methods see the outer one | `C = 1` in a method must throw; reassigning the outer `C` must not change the methods' `C` |
@@ -44,9 +45,13 @@
 
 use std::fmt;
 
-use crate::{ByteSpan, CompileError, DepthLayer, FrontEnd, RangeError};
+use oxc_ast::ast::Program;
+
+use crate::{ByteSpan, CompileError, DepthLayer, FrontEnd, RangeError, recognize::Skipped};
 
 mod collect;
+pub(crate) mod outer;
+pub(crate) mod redeclare;
 mod resolve;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -96,6 +101,103 @@ define_id!(
     /// An interned name. See [`ScopeAnalysis::name`].
     NameId
 );
+
+/// The texts of the names, one after the other in one string.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Names {
+    text: String,
+    /// Per name: the end of its text.
+    ends: Vec<u32>,
+}
+
+impl Names {
+    /// A new name. The text is `prefix`, then `text`.
+    fn add(&mut self, prefix: &str, text: &str) -> NameId {
+        let id = NameId::of(self.ends.len());
+        self.text.push_str(prefix);
+        self.text.push_str(text);
+        let end = u32::try_from(self.text.len()).expect("less than 4 GiB of names");
+        self.ends.push(end);
+        id
+    }
+
+    fn get(&self, id: NameId) -> &str {
+        let i = id.index();
+        let start = if i == 0 { 0 } else { self.ends[i - 1] };
+        &self.text[start as usize..self.ends[i] as usize]
+    }
+}
+
+/// The bindings of a scope, a slice. Most scopes have a few: those need no allocation.
+#[derive(Clone, Debug)]
+pub struct BindingList(List);
+
+#[derive(Clone, Debug)]
+enum List {
+    Few(u8, [BindingId; BindingList::FEW]),
+    Many(Vec<BindingId>),
+}
+
+impl BindingList {
+    /// With 5 the list is as large as a `Vec` and one word.
+    const FEW: usize = 5;
+
+    const fn new() -> Self {
+        Self(List::Few(0, [BindingId(0); Self::FEW]))
+    }
+
+    fn push(&mut self, b: BindingId) {
+        match &mut self.0 {
+            List::Few(n, few) if usize::from(*n) < Self::FEW => {
+                few[usize::from(*n)] = b;
+                *n += 1;
+            }
+            List::Few(_, few) => {
+                let mut many = Vec::with_capacity(4 * Self::FEW);
+                many.extend_from_slice(few);
+                many.push(b);
+                self.0 = List::Many(many);
+            }
+            List::Many(many) => many.push(b),
+        }
+    }
+
+    /// Moves the last binding to the front.
+    fn last_to_front(&mut self) {
+        match &mut self.0 {
+            List::Few(n, few) => few[..usize::from(*n)].rotate_right(1),
+            List::Many(many) => many.rotate_right(1),
+        }
+    }
+}
+
+impl std::ops::Deref for BindingList {
+    type Target = [BindingId];
+
+    fn deref(&self) -> &[BindingId] {
+        match &self.0 {
+            List::Few(n, few) => &few[..usize::from(*n)],
+            List::Many(many) => many,
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a BindingList {
+    type Item = &'a BindingId;
+    type IntoIter = std::slice::Iter<'a, BindingId>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl PartialEq for BindingList {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for BindingList {}
 
 /// What kind of code a function is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -350,9 +452,9 @@ pub struct ScopeInfo {
     /// Strict mode.
     pub strict: bool,
     /// Bindings in declaration order.
-    pub bindings: Vec<BindingId>,
+    pub bindings: BindingList,
     /// Context slot `i` holds `context_slots[i]`.
-    pub context_slots: Vec<BindingId>,
+    pub context_slots: BindingList,
     /// BytecodeGen pushes a context when it enters this scope.
     pub needs_context: bool,
     /// A sloppy direct eval can add `var` bindings to this scope at run time. In a function
@@ -640,15 +742,18 @@ pub(crate) enum ImplicitRef {
 
 /// The scope description of one source text. Plain Rust data: no GC object, no oxc type.
 /// All ids index the vectors. The same source and options always give an equal value (H2).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScopeAnalysis {
-    names: Vec<Box<str>>,
+    names: Names,
     functions: Vec<FunctionInfo>,
     scopes: Vec<ScopeInfo>,
     bindings: Vec<Binding>,
     references: Vec<Reference>,
     by_oxc_reference: Vec<u32>,
     by_oxc_scope: Vec<u32>,
+    /// The nodes have the ids of this analysis, not those of oxc (`collect::Builder::new`): the 2
+    /// tables above are empty.
+    own_ids: bool,
     declared_at: Vec<(u32, BindingId)>,
     implicit: Vec<(u32, ImplicitRef, RefId)>,
     function_at: Vec<(u32, FunctionId)>,
@@ -658,11 +763,60 @@ pub struct ScopeAnalysis {
     /// they are static, from the `EvalContext`. A `#x` reference of the eval code that no class
     /// of the eval code declares resolves `Dynamic`, and BytecodeGen compiles it by this kind.
     caller_private: Vec<(Box<str>, PrivateKind, bool)>,
+    /// The synthetic bindings (`#.brand`, `#.set-x`, ...) of every class scope, sorted by scope
+    /// and name text, for [`ScopeAnalysis::class_slot`].
+    class_slots: Vec<(ScopeId, BindingId)>,
 }
+
+/// The start of the names of the synthetic class bindings (D2). No source text can spell one.
+pub(crate) const SYNTHETIC: &str = "#.";
 
 const NONE: u32 = u32::MAX;
 
 impl ScopeAnalysis {
+    /// The bytes of the buffers that [`ScopeAnalysis::cleared`] keeps.
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        fn of<T>(buffer: &Vec<T>) -> usize {
+            buffer.capacity() * size_of::<T>()
+        }
+        self.names.text.capacity()
+            + of(&self.names.ends)
+            + of(&self.functions)
+            + of(&self.scopes)
+            + of(&self.bindings)
+            + of(&self.references)
+            + of(&self.declared_at)
+            + of(&self.implicit)
+            + of(&self.function_at)
+            + of(&self.synthetic_blocks)
+    }
+
+    /// Nothing, in the buffers of this analysis: for the next one (`buffers.rs`).
+    pub(crate) fn cleared(mut self) -> Self {
+        self.names.text.clear();
+        self.names.ends.clear();
+        self.functions.clear();
+        self.scopes.clear();
+        self.bindings.clear();
+        self.references.clear();
+        self.declared_at.clear();
+        self.implicit.clear();
+        self.function_at.clear();
+        self.synthetic_blocks.clear();
+        Self {
+            names: self.names,
+            functions: self.functions,
+            scopes: self.scopes,
+            bindings: self.bindings,
+            references: self.references,
+            declared_at: self.declared_at,
+            implicit: self.implicit,
+            function_at: self.function_at,
+            synthetic_blocks: self.synthetic_blocks,
+            ..Self::default()
+        }
+    }
+
     /// (E9) Sets the private names of the caller's classes (see the field).
     pub(crate) fn set_caller_private(&mut self, names: Vec<(Box<str>, PrivateKind, bool)>) {
         self.caller_private = names;
@@ -676,6 +830,40 @@ impl ScopeAnalysis {
             .iter()
             .find(|(n, _, _)| &**n == name)
             .map(|&(_, kind, is_static)| (kind, is_static))
+    }
+
+    /// Fills `class_slots`. The sort is stable: of two bindings with one name the first one
+    /// of the scope stays first.
+    fn index_class_slots(&mut self) {
+        let mut slots: Vec<(ScopeId, BindingId)> = Vec::new();
+        for (i, s) in self.scopes.iter().enumerate() {
+            if s.kind != ScopeKind::Class {
+                continue;
+            }
+            for &b in &s.bindings {
+                if self.binding_text(b).starts_with(SYNTHETIC) {
+                    slots.push((ScopeId::of(i), b));
+                }
+            }
+        }
+        slots.sort_by(|a, b| (a.0, self.binding_text(a.1)).cmp(&(b.0, self.binding_text(b.1))));
+        self.class_slots = slots;
+    }
+
+    fn binding_text(&self, b: BindingId) -> &str {
+        self.name(self.binding(b).name)
+    }
+
+    /// The first binding of class scope `scope` with the synthetic name `name` (`#.brand`,
+    /// `#.set-x`, ...).
+    #[must_use]
+    pub(crate) fn class_slot(&self, scope: ScopeId, name: &str) -> Option<BindingId> {
+        debug_assert!(name.starts_with(SYNTHETIC), "{name}");
+        let i = self
+            .class_slots
+            .partition_point(|&(s, b)| (s, self.binding_text(b)) < (scope, name));
+        let &(s, b) = self.class_slots.get(i)?;
+        (s == scope && self.binding_text(b) == name).then_some(b)
     }
 
     /// Functions by id. `functions()[0]` is the script or module.
@@ -705,7 +893,7 @@ impl ScopeAnalysis {
     /// The text of a name.
     #[must_use]
     pub fn name(&self, id: NameId) -> &str {
-        &self.names[id.index()]
+        self.names.get(id)
     }
 
     /// One function.
@@ -750,6 +938,9 @@ impl ScopeAnalysis {
     /// The reference of an `IdentifierReference`, by its oxc reference id.
     #[must_use]
     pub(crate) fn reference(&self, id: oxc_semantic::ReferenceId) -> Option<&Reference> {
+        if self.own_ids {
+            return self.references.get(id.index());
+        }
         match self.by_oxc_reference.get(id.index()) {
             Some(&r) if r != NONE => Some(&self.references[r as usize]),
             _ => None,
@@ -760,6 +951,9 @@ impl ScopeAnalysis {
     /// catch, with, class, static block).
     #[must_use]
     pub(crate) fn scope_for(&self, id: oxc_semantic::ScopeId) -> Option<ScopeId> {
+        if self.own_ids {
+            return Some(ScopeId::of(id.index()));
+        }
         match self.by_oxc_scope.get(id.index()) {
             Some(&s) if s != NONE => Some(ScopeId(s)),
             _ => None,
@@ -800,8 +994,9 @@ pub(crate) enum EvalKind {
 ///
 /// # Errors
 ///
-/// A layer-3 [`RangeError`] if the walk finds nesting above [`crate::AST_CAP`]. Layer 2 has
-/// already checked the same tree, so this is a second guard, not an expected path.
+/// Two declarations of one name that may not stand together (`redeclare.rs`). Or a layer-3
+/// [`RangeError`] if the walk finds nesting above [`crate::AST_CAP`]: layer 2 has already checked
+/// the same tree, so this is a second guard, not an expected path.
 pub(crate) fn analyze(fe: &FrontEnd<'_>) -> Result<ScopeAnalysis, CompileError> {
     analyze_with_cap(fe, crate::AST_CAP)
 }
@@ -830,18 +1025,71 @@ fn analyze_full(
     cap: u32,
     eval: Option<EvalKind>,
 ) -> Result<ScopeAnalysis, CompileError> {
-    let mut builder = collect::Builder::new(fe, cap);
+    let module = fe.opts.goal() == crate::Goal::Module;
+    let ids = Some(fe.semantic.scoping());
+    let buffers = ScopeAnalysis::default();
+    let builder = collect::Builder::new(ids, module, cap, None, buffers);
+    analyze_with(builder, fe.program, fe.source, eval)
+}
+
+/// [`analyze_eval`] of the skeleton `source` of an indirect eval text that the recognizer took, with
+/// the facts of its blank bodies (`recognize`). `oxc_semantic` did not run: the walk gives the nodes
+/// their ids. `buffers`: [`ScopeAnalysis::cleared`].
+///
+/// # Errors
+///
+/// As [`analyze`].
+pub(crate) fn analyze_skeleton<'a>(
+    program: &'a Program<'a>,
+    source: &str,
+    skipped: &'a Skipped<'a>,
+    buffers: ScopeAnalysis,
+) -> Result<ScopeAnalysis, CompileError> {
+    let builder = collect::Builder::new(None, false, crate::AST_CAP, Some(skipped), buffers);
+    analyze_with(builder, program, source, Some(EvalKind::Indirect))
+}
+
+/// The early errors that only the scope pass finds: two declarations of one name
+/// (`redeclare.rs`). For a caller that needs no analysis.
+///
+/// # Errors
+///
+/// The errors, or as [`analyze`].
+pub(crate) fn check(fe: &FrontEnd<'_>) -> Result<(), CompileError> {
+    let module = fe.opts.goal() == crate::Goal::Module;
+    let ids = Some(fe.semantic.scoping());
+    let buffers = ScopeAnalysis::default();
+    let mut builder = collect::Builder::new(ids, module, crate::AST_CAP, None, buffers);
     builder.collect(fe.program);
-    if let Some((at, stack_limit)) = builder.too_deep {
+    builder.stopped(fe.source)?;
+    builder.redeclared(fe.source)
+}
+
+impl collect::Builder<'_> {
+    /// The error of a walk that stopped before the end.
+    fn stopped(&self, source: &str) -> Result<(), RangeError> {
+        let Some((at, stack_limit)) = self.too_deep else {
+            return Ok(());
+        };
         // Review R2 F1: a stop of the layer-1 backstop is StackLimit, as in layer 2 and
         // BytecodeGen; a stop at the cap stays the layer-3 RangeError.
-        let error = if stack_limit {
-            RangeError::stack_limit(fe.source, Some(at))
+        Err(if stack_limit {
+            RangeError::stack_limit(source, Some(at))
         } else {
-            RangeError::too_deep(DepthLayer::Pass, fe.source, Some(at))
-        };
-        return Err(error.into());
+            RangeError::too_deep(DepthLayer::Pass, source, Some(at))
+        })
     }
+}
+
+fn analyze_with<'a>(
+    mut builder: collect::Builder<'a>,
+    program: &Program<'a>,
+    source: &str,
+    eval: Option<EvalKind>,
+) -> Result<ScopeAnalysis, CompileError> {
+    builder.collect(program);
+    builder.stopped(source)?;
+    builder.redeclared(source)?;
     if eval.is_some() {
         // The walk made a Script root (collect.rs `visit_program`); its function 0 keeps
         // FunctionKind::Script.
@@ -850,7 +1098,9 @@ fn analyze_full(
     }
     builder.resolve(eval);
     builder.allocate();
-    Ok(builder.finish())
+    let mut analysis = builder.finish();
+    analysis.index_class_slots();
+    Ok(analysis)
 }
 
 impl fmt::Display for ScopeAnalysis {

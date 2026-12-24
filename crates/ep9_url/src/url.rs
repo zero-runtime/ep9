@@ -12,16 +12,18 @@
 //! `url_aggregator.cpp`; R38 sections 4.2 and 4.3).
 //!
 //! ```text
-//!  Url { buffer: Vec<u8>             the href; invariant I-1: every byte < 0x80
+//!  Url { buffer: Href                the href, inline up to 126 bytes (href.rs, lever
+//!                                    UP-29); invariant I-1: every byte < 0x80
 //!        components: UrlComponents   8 x u32, ada's meaning and order (components.rs)
 //!        max_len: u32                the length limit the Url was parsed with (ada: a global)
-//!        scheme_type, host_type, has_opaque_path }                     64 bytes on 64-bit
+//!        scheme_type, host_type, has_opaque_path }                    168 bytes on 64-bit
 //!
 //!  read    get_href .. get_hash (ada names, bytes) --> href(), protocol() .. hash() (&str)
 //!          has_credentials, has_hostname, has_port, ... ; validate, to_diagram, Display
 //!  edit    update_base_*, append_base_*, clear_*, set_scheme*, copy_scheme, parse_port,
 //!          consume_prepared_path, ... : each takes the Flow of its parse or setter call
-//!  offset  shift / moved / offset_of: the only code that writes a computed offset (P-1)
+//!  offset  shift / moved / offset_of / offsets_of: the only code that writes a computed
+//!          offset (P-1)
 //! ```
 //!
 //! **Rule P-1, the offset shift.** ada keeps the length change of an edit as a `uint32_t` that
@@ -35,7 +37,8 @@
 //!
 //! **Rule P-3, the length limit.** The limit of ada's global `get_max_input_length()` is the
 //! `max_len` of this `Url` (DL URL-CRATE, D-15): `needs_rollback_snapshot` reads it. Every
-//! write of a buffer length into an offset goes through [`offset_of`]. [`MAX_OFFSET`] is the hard
+//! write of a buffer length into an offset goes through [`offset_of`] (the fast paths: through
+//! [`offsets_of`], one check of the largest position of a hit). [`MAX_OFFSET`] is the hard
 //! bound: [`OMITTED`] (`u32::MAX`) marks a missing part, so an offset stops one below it. A
 //! parse that sets `too_long` ends as `Err` (U1c); a setter restores its snapshot (U3).
 //!
@@ -65,9 +68,10 @@
 //!  is_valid (a flag in the URL)              no flag: a parse fails with Err; parse_port
 //!                                            returns Result (rule P-2)
 //!  friend parser / url_pattern               pub(crate)
-//!  buffer.insert / erase / replace / memmove Vec::splice and drain through insert_at,
-//!                                            erase_range, replace_and_resize (positions past
-//!                                            the end are clamped: no panic)
+//!  buffer.insert / erase / replace / memmove replace_range (copy_within, copy_from_slice)
+//!                                            and drain through insert_at, erase_range,
+//!                                            replace_and_resize (positions past the end are
+//!                                            clamped: no panic)
 //!  buffer[i] at i == size() (the NUL)        byte(i) gives 0 at and past the end
 //!  ADA_ASSERT_TRUE(validate()) (ada's debug  debug_assert!(flow.too_long || validate()): a
 //!  builds: ADA_DEVELOPMENT_CHECKS)           broken flow skips it, its result is discarded
@@ -100,6 +104,7 @@ use crate::checkers;
 use crate::components::{OMITTED, UrlComponents};
 use crate::error::ParseError;
 use crate::helpers;
+use crate::href::Href;
 use crate::scheme::{self, SchemeType};
 use crate::unicode;
 
@@ -201,6 +206,28 @@ pub(crate) fn shift(offset: &mut u32, delta: i64, flow: &mut Flow) {
     *offset = moved(*offset, delta, flow);
 }
 
+/// `positions` (each a buffer position, none [`OMITTED`], in order: each at most the next) as
+/// offsets, with one rule P-3 check: [`offset_of`] of the last, which is the largest (a position
+/// past `max_offset` sets `flow.too_long`), then each position as a `u32` (exact when the check
+/// passed: each is at most the last). A broken flow (now or before the call) gives the values
+/// of one `u32::try_from` per position, with the bound for a position past `u32::MAX`; the
+/// caller does not use them. The fast paths (`fast.rs`) write their offsets with it (lever
+/// UP-15: ada stores `static_cast<uint32_t>` values with no check, `parser.cpp:1584-1604`; the
+/// port keeps its one check).
+#[inline(always)]
+pub(crate) fn offsets_of<const N: usize>(positions: [usize; N], flow: &mut Flow) -> [u32; N] {
+    debug_assert!(positions.is_sorted(), "offsets_of takes positions in order");
+    let Some(&last) = positions.last() else {
+        return [0; N];
+    };
+    let bound = offset_of(last, flow);
+    if flow.too_long {
+        return positions.map(|p| u32::try_from(p).unwrap_or(bound));
+    }
+    // Each position is at most last <= max_offset <= u32::MAX: the cast is exact.
+    positions.map(|p| p as u32)
+}
+
 /// A buffer length as an offset (R38 rule P-3): a length above `max_offset` sets
 /// `flow.too_long` (ada's `uint32_t(buffer.size())` drops the high bits).
 pub(crate) fn offset_of(len: usize, flow: &mut Flow) -> u32 {
@@ -246,10 +273,82 @@ fn span(start: u32, end: u32) -> i64 {
 /// the hint for an input of 1 GiB or more is 2 GiB, so `Vec::reserve` would panic there for an
 /// input whose href fits. `try_reserve` skips such a size (and an allocation that fails); the
 /// buffer then grows as the parse appends.
-fn reserve_hint(buffer: &mut Vec<u8>, capacity: usize) {
-    if let Some(more) = capacity.checked_sub(buffer.len()) {
-        let _ = buffer.try_reserve(more);
+///
+/// The href is an [`Href`] (lever UP-29): inline, a hint up to 252 bytes changes nothing and a
+/// larger one moves the bytes to a block of that size now ([`Href::reserve_hint`]).
+fn reserve_hint(buffer: &mut Href, capacity: usize) {
+    buffer.reserve_hint(capacity);
+}
+
+/// Puts `first` and then `second` in place of `buffer[start..end]`: ada's `std::string::insert`
+/// and `replace`. Positions past the end are clamped, and an `end` before `start` replaces
+/// nothing. With nothing after `end` (the parser's edits: it writes the href from left to
+/// right), it truncates and appends, inline; else [`replace_inside`] moves the tail once.
+/// `Vec::splice` with a slice iterator fills its gap one byte at a time in its drop. An empty
+/// part is not copied (a `memcpy` of 0 bytes is still a call).
+#[inline]
+fn replace_range(buffer: &mut Href, start: usize, end: usize, first: &[u8], second: &[u8]) {
+    let len = buffer.len();
+    let end = end.min(len);
+    let start = start.min(end);
+    if end == len {
+        buffer.truncate(start);
+        buffer.extend_from_slice(first);
+        if !second.is_empty() {
+            buffer.extend_from_slice(second);
+        }
+        return;
     }
+    replace_inside(buffer, start, end, first, second);
+}
+
+/// [`replace_range`] with bytes after `end` (`start <= end < len`): one move of the tail with
+/// `copy_within` (a `memmove`), then the new bytes with `copy_from_slice` (a `memcpy`).
+#[inline(never)]
+fn replace_inside(buffer: &mut Href, start: usize, end: usize, first: &[u8], second: &[u8]) {
+    let len = buffer.len();
+    let mid = first.len() + second.len();
+    let old_mid = end - start;
+    if mid > old_mid {
+        let grow = mid - old_mid;
+        buffer.resize(len + grow, 0);
+        buffer.copy_within(end..len, end + grow);
+    } else if mid < old_mid {
+        let cut = old_mid - mid;
+        buffer.copy_within(end..len, end - cut);
+        buffer.truncate(len - cut);
+    }
+    let at = start + first.len();
+    if let Some(dst) = buffer.get_mut(start..at) {
+        dst.copy_from_slice(first);
+    }
+    if !second.is_empty()
+        && let Some(dst) = buffer.get_mut(at..start + mid)
+    {
+        dst.copy_from_slice(second);
+    }
+}
+
+/// `:` and the decimal digits of `port`, written at the end of `out` (a `u32` has at most 10
+/// digits): ada's `helpers::concat(":", std::to_string(port))` with no heap block.
+fn colon_and_digits(port: u32, out: &mut [u8; 11]) -> &[u8] {
+    let mut at = out.len();
+    let mut rest = port;
+    loop {
+        at -= 1;
+        if let Some(b) = out.get_mut(at) {
+            *b = b'0' + (rest % 10) as u8;
+        }
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    at -= 1;
+    if let Some(b) = out.get_mut(at) {
+        *b = b':';
+    }
+    out.get(at..).unwrap_or_default()
 }
 
 /// A slice of the ASCII href as `&str` (invariant I-1; `from_utf8` is one ASCII pass).
@@ -292,9 +391,9 @@ pub(crate) enum HostType {
 /// parsed (ada's `is_valid` flag is not here: a failed parse is an `Err`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Url {
-    /// The href (ada `buffer`, `url_aggregator.h:345`). Invariant I-1: every byte is below
-    /// 0x80.
-    pub(crate) buffer: Vec<u8>,
+    /// The href (ada `buffer`, `url_aggregator.h:345`): inline up to 126 bytes, else on the
+    /// heap (lever UP-29, `href.rs`). Invariant I-1: every byte is below 0x80.
+    pub(crate) buffer: Href,
     /// The 8 offsets (ada `components`, `url_aggregator.h:344`).
     pub(crate) components: UrlComponents,
     /// The length limit this `Url` was parsed with: ada's global `get_max_input_length()`
@@ -316,7 +415,7 @@ impl Url {
     /// fills it.
     pub(crate) fn new(max_len: u32) -> Url {
         Url {
-            buffer: Vec::new(),
+            buffer: Href::new(),
             components: UrlComponents::default(),
             max_len,
             scheme_type: SchemeType::NotSpecial,
@@ -350,16 +449,13 @@ impl Url {
 
     /// Inserts `bytes` at `at` (clamped to the end): ada `buffer.insert(at, bytes)`.
     pub(crate) fn insert_at(&mut self, at: usize, bytes: &[u8]) {
-        let at = at.min(self.buffer.len());
-        self.buffer.splice(at..at, bytes.iter().copied());
+        replace_range(&mut self.buffer, at, at, bytes, &[]);
     }
 
     /// Inserts the byte `first` and then `rest` at `at` (clamped to the end), with one move of
     /// the tail: ada's `buffer.insert(at, rest.size() + 1, first)` and `memmove`.
     fn insert_byte_and(&mut self, at: usize, first: u8, rest: &[u8]) {
-        let at = at.min(self.buffer.len());
-        self.buffer
-            .splice(at..at, core::iter::once(first).chain(rest.iter().copied()));
+        replace_range(&mut self.buffer, at, at, &[first], rest);
     }
 
     /// Erases the bytes `start..end`: ada `buffer.erase(start, end - start)`. Positions past
@@ -367,7 +463,7 @@ impl Url {
     fn erase_range(&mut self, start: usize, end: usize) {
         let end = end.min(self.buffer.len());
         let start = start.min(end);
-        self.buffer.drain(start..end);
+        self.buffer.erase(start, end);
     }
 }
 
@@ -659,8 +755,8 @@ impl Url {
 
     /// Puts `input` in place of the bytes `start..end` and returns the length change: ada
     /// `replace_and_resize` (`url_aggregator-inl.h:108-129`). ada's 4 branches (insert,
-    /// overwrite, shrink, grow) are one `splice` here; the change is an `i64` (rule P-1).
-    /// Positions past the end are clamped (ada's callers give `start <= end <= size()`).
+    /// overwrite, shrink, grow) are one [`replace_range`] here; the change is an `i64` (rule
+    /// P-1). Positions past the end are clamped (ada's callers give `start <= end <= size()`).
     pub(crate) fn replace_and_resize(&mut self, start: usize, end: usize, input: &[u8]) -> i64 {
         debug_assert!(
             start <= end && end <= self.buffer.len(),
@@ -669,7 +765,7 @@ impl Url {
         );
         let end = end.min(self.buffer.len());
         let start = start.min(end);
-        self.buffer.splice(start..end, input.iter().copied());
+        replace_range(&mut self.buffer, start, end, input, &[]);
         delta(input.len(), end - start)
     }
 
@@ -741,22 +837,26 @@ impl Url {
         }
         self.components.hash_start = offset_of(self.buffer.len(), flow);
         self.buffer.push(b'#');
-        let encoding_required = unicode::percent_encode_into::<true>(
+        unicode::percent_encode_append(
             input,
             &character_sets::FRAGMENT_PERCENT_ENCODE,
             &mut self.buffer,
         );
-        // When no encoding is needed, the buffer is left as it was.
-        if !encoding_required {
-            self.buffer.extend_from_slice(input);
-        }
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
     }
 
     /// Replaces the host with `input` (adds `//` when there is no authority, keeps the `@` of
     /// the credentials): ada `update_base_hostname` (`url_aggregator-inl.h:131-157`).
+    ///
+    /// When the empty host is the end of the buffer (the parser, which writes the href from left
+    /// to right; step S4), the host is appended, and each offset is a length of the buffer.
     pub(crate) fn update_base_hostname(&mut self, input: &[u8], flow: &mut Flow) {
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if !flow.too_long && ix(self.components.host_start) == self.buffer.len() {
+            self.append_hostname(input, flow);
+            debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+            return;
+        }
         // Needed for a URL like `foo://`.
         if !self.add_authority_slashes_if_needed(flow) {
             return;
@@ -771,6 +871,98 @@ impl Url {
             new_difference += 1;
         }
         self.shift_from_host_end(new_difference, flow);
+        debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+    }
+
+    /// [`Url::update_base_hostname`] for a host that starts at the end of the buffer: so the host,
+    /// the port and the path are empty, and there is no query and no fragment (each comes after
+    /// the host start, and a `?` or a `#` takes a byte). Before it is the scheme alone (then the
+    /// `//` goes in), the scheme and the `//`, or the credentials (then the `@` goes in).
+    fn append_hostname(&mut self, input: &[u8], flow: &mut Flow) {
+        let c = self.components;
+        if c.host_start == c.protocol_end {
+            self.buffer.extend_from_slice(b"//");
+            let start = offset_of(self.buffer.len(), flow);
+            self.components.username_end = start;
+            self.components.host_start = start;
+        } else if u64::from(c.protocol_end) + 2 < u64::from(c.host_start) {
+            self.buffer.push(b'@');
+        }
+        self.buffer.extend_from_slice(input);
+        let end = offset_of(self.buffer.len(), flow);
+        self.components.host_end = end;
+        self.components.pathname_start = end;
+    }
+
+    /// Writes the credentials of a URL that holds only its scheme (`scheme:`), each part
+    /// percent-encoded with the userinfo set straight into the end of the buffer (step S8): what
+    /// `append_base_username` and `append_base_password` give for the pieces of the userinfo, one
+    /// after the other (ada `parser.cpp:2164-2245`). The host comes next
+    /// ([`Url::update_base_hostname`] adds the `@`). 2 empty parts write nothing.
+    pub(crate) fn write_credentials(&mut self, username: &[u8], password: &[u8], flow: &mut Flow) {
+        debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        debug_assert!(flow.too_long || ix(self.components.protocol_end) == self.buffer.len());
+        if flow.too_long || (username.is_empty() && password.is_empty()) {
+            return;
+        }
+        let set = &character_sets::USERINFO_PERCENT_ENCODE;
+        self.buffer.extend_from_slice(b"//");
+        unicode::percent_encode_append(username, set, &mut self.buffer);
+        self.components.username_end = offset_of(self.buffer.len(), flow);
+        if !password.is_empty() {
+            self.buffer.push(b':');
+            unicode::percent_encode_append(password, set, &mut self.buffer);
+        }
+        let end = offset_of(self.buffer.len(), flow);
+        self.components.host_start = end;
+        self.components.host_end = end;
+        self.components.pathname_start = end;
+        debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+    }
+
+    /// The offsets of a URL that holds its scheme (`scheme:`) and nothing else: the end of the 4
+    /// scheme edits on an empty buffer (step S4: the parser; a setter's buffer is not empty).
+    fn only_the_scheme(&mut self, flow: &mut Flow) {
+        let end = offset_of(self.buffer.len(), flow);
+        self.components = UrlComponents {
+            protocol_end: end,
+            username_end: end,
+            host_start: end,
+            host_end: end,
+            port: OMITTED,
+            pathname_start: end,
+            search_start: OMITTED,
+            hash_start: OMITTED,
+        };
+        debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+    }
+
+    /// Makes this URL (nothing in it but a scheme and an empty host) the first `end` bytes of
+    /// `base`, a URL with an authority, with their offsets (step S4): the scheme, the
+    /// credentials, the host and the port of `base` when `end` is its path start, the path and
+    /// the query too when it is past them. ada writes each part on its own (`copy_scheme`,
+    /// `update_base_authority`, `update_host_to_base_host`, `update_base_port`,
+    /// `update_base_pathname`, `update_base_search`), with the same bytes and offsets. As there,
+    /// the host type stays as it is.
+    pub(crate) fn copy_base_prefix(&mut self, base: &Url, end: usize, flow: &mut Flow) {
+        debug_assert!(base.has_authority() && ix(base.components.pathname_start) <= end);
+        if flow.too_long {
+            return;
+        }
+        self.buffer.truncate(0);
+        self.buffer
+            .extend_from_slice(base.buffer.get(..end).unwrap_or_default());
+        self.scheme_type = base.scheme_type;
+        let c = base.components;
+        // A query or a fragment that starts at or after the end is not copied.
+        let copied = |start: u32| if ix(start) < end { start } else { OMITTED };
+        self.components = UrlComponents {
+            search_start: copied(c.search_start),
+            hash_start: copied(c.hash_start),
+            ..c
+        };
+        // P-3: each offset is at most the end.
+        offset_of(end, flow);
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
     }
 
@@ -841,15 +1033,7 @@ impl Url {
             } else {
                 self.buffer.truncate(ix_add(c.search_start, 1));
             }
-            let encoding_required = unicode::percent_encode_into::<true>(
-                input,
-                query_percent_encode_set,
-                &mut self.buffer,
-            );
-            // When no encoding is needed, the buffer is left as it was.
-            if !encoding_required {
-                self.buffer.extend_from_slice(input);
-            }
+            unicode::percent_encode_append(input, query_percent_encode_set, &mut self.buffer);
         } else {
             let idx = unicode::percent_encode_index(input, query_percent_encode_set);
             let replacement: Cow<'_, [u8]> = if idx == input.len() {
@@ -1107,8 +1291,9 @@ impl Url {
             self.clear_port_in(flow);
             return;
         }
-        // ada: helpers::concat(":", std::to_string(input)).
-        let value = format!(":{input}");
+        // ada: helpers::concat(":", std::to_string(input)); here in a stack array.
+        let mut text = [0u8; 11];
+        let value = colon_and_digits(input, &mut text);
         let mut difference = len_i64(value.len());
 
         let c = self.components;
@@ -1117,7 +1302,7 @@ impl Url {
             self.erase_range(ix(c.host_end), ix(c.pathname_start));
         }
 
-        self.insert_at(ix(c.host_end), value.as_bytes());
+        self.insert_at(ix(c.host_end), value);
         self.shift_from_pathname(difference, flow);
         self.components.port = input;
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
@@ -1305,17 +1490,18 @@ impl Url {
             return;
         }
         self.scheme_type = SchemeType::File;
+        if self.buffer.is_empty() {
+            self.buffer.extend_from_slice(b"file:");
+            self.only_the_scheme(flow);
+            return;
+        }
         let protocol_end = self.components.protocol_end;
         // ada: "next line could overflow but unsigned arithmetic has well-defined overflows";
         // here an i64 (rule P-1).
         let new_difference = 5 - i64::from(protocol_end);
 
-        if self.buffer.is_empty() {
-            self.buffer.extend_from_slice(b"file:");
-        } else {
-            self.erase_range(0, ix(protocol_end));
-            self.insert_at(0, b"file:");
-        }
+        self.erase_range(0, ix(protocol_end));
+        self.insert_at(0, b"file:");
         self.components.protocol_end = 5;
 
         // The rest of the offsets.
@@ -1371,11 +1557,9 @@ impl Url {
         if !self.has_opaque_path || self.has_hash() || self.has_search() {
             return;
         }
-        let mut path = self.get_pathname().to_vec();
-        while path.last() == Some(&b' ') {
-            path.pop();
-        }
-        self.update_base_pathname(&path, flow);
+        let path = self.get_pathname();
+        let keep = path.len() - path.iter().rev().take_while(|&&c| c == b' ').count();
+        self.truncate_pathname(keep, flow);
     }
 }
 
@@ -1427,14 +1611,16 @@ impl Url {
             }
         } else {
             // The slow path. ada: to_lower_ascii is valid only on ASCII input; the input is
-            // always ASCII here, so its result is not read.
-            let mut lowered = input.to_vec();
-            unicode::to_lower_ascii(&mut lowered);
+            // always ASCII here, so its result is not read. ada's copy is a std::string (no
+            // heap block up to 15 bytes); here a stack array of 16 bytes, the heap above.
+            let mut stack = [0u8; 16];
+            let mut heap = Vec::new();
+            let lowered = unicode::lowered_copy(input, &mut stack, &mut heap);
 
             if HAS_STATE_OVERRIDE {
                 // The "return" steps leave the URL as it is, and the setter returns false,
                 // as on the fast path.
-                if self.is_special() != scheme::is_special(&lowered) {
+                if self.is_special() != scheme::is_special(lowered) {
                     return false;
                 }
                 if (self.has_credentials() || self.components.port != OMITTED) && lowered == b"file"
@@ -1448,7 +1634,7 @@ impl Url {
                 }
             }
 
-            self.set_scheme(&lowered, flow);
+            self.set_scheme(lowered, flow);
 
             if HAS_STATE_OVERRIDE {
                 self.clear_default_port(flow);
@@ -1474,12 +1660,17 @@ impl Url {
         if flow.too_long {
             return;
         }
+        self.scheme_type = u.scheme_type;
+        if self.buffer.is_empty() {
+            self.buffer.extend_from_slice(u.get_protocol());
+            self.only_the_scheme(flow);
+            return;
+        }
         // ada: "next line could overflow but unsigned arithmetic has well-defined overflows";
         // here an i64 (rule P-1).
         let new_difference =
             i64::from(u.components.protocol_end) - i64::from(self.components.protocol_end);
 
-        self.scheme_type = u.scheme_type;
         self.erase_range(0, ix(self.components.protocol_end));
         self.insert_at(0, u.get_protocol());
         self.components.protocol_end = u.components.protocol_end;
@@ -1504,6 +1695,11 @@ impl Url {
             return;
         }
         debug_assert!(new_scheme_with_colon.last() == Some(&b':'));
+        if self.buffer.is_empty() {
+            self.buffer.extend_from_slice(new_scheme_with_colon);
+            self.only_the_scheme(flow);
+            return;
+        }
         // ada: "next line could overflow but unsigned arithmetic has well-defined overflows";
         // here an i64 (rule P-1).
         let new_difference = delta(
@@ -1511,12 +1707,8 @@ impl Url {
             ix(self.components.protocol_end),
         );
 
-        if self.buffer.is_empty() {
-            self.buffer.extend_from_slice(new_scheme_with_colon);
-        } else {
-            self.erase_range(0, ix(self.components.protocol_end));
-            self.insert_at(0, new_scheme_with_colon);
-        }
+        self.erase_range(0, ix(self.components.protocol_end));
+        self.insert_at(0, new_scheme_with_colon);
         shift(&mut self.components.protocol_end, new_difference, flow);
 
         self.apply_shifted_non_scheme_offsets(new_difference, flow);
@@ -1531,19 +1723,26 @@ impl Url {
             return;
         }
         debug_assert!(new_scheme.last() != Some(&b':'));
+        self.scheme_type = scheme::get_scheme_type(new_scheme);
+        // ada: helpers::concat(new_scheme, ":"), then the copy into the buffer; here the 2 parts
+        // go into the buffer with no temporary.
+        if self.buffer.is_empty() {
+            self.buffer.extend_from_slice(new_scheme);
+            self.buffer.push(b':');
+            self.only_the_scheme(flow);
+            return;
+        }
         // ada: "next line could overflow but unsigned arithmetic has well-defined overflows";
         // here an i64 (rule P-1).
         let new_difference = delta(new_scheme.len() + 1, ix(self.components.protocol_end));
-
-        self.scheme_type = scheme::get_scheme_type(new_scheme);
-        let with_colon = [new_scheme, b":"].concat();
-        if self.buffer.is_empty() {
-            self.buffer.extend_from_slice(&with_colon);
-        } else {
-            self.erase_range(0, ix(self.components.protocol_end));
-            self.insert_at(0, &with_colon);
-        }
-        self.components.protocol_end = offset_of(with_colon.len(), flow);
+        replace_range(
+            &mut self.buffer,
+            0,
+            ix(self.components.protocol_end),
+            new_scheme,
+            b":",
+        );
+        self.components.protocol_end = offset_of(new_scheme.len() + 1, flow);
 
         self.apply_shifted_non_scheme_offsets(new_difference, flow);
         debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
@@ -1593,14 +1792,20 @@ impl Url {
     /// Parses `input` (no tab or newline) as path segments and appends them to the path: ada
     /// `consume_prepared_path` (`url_aggregator.cpp:1558-1731`). It is ada's
     /// `helpers::parse_prepared_path` on the URL: the trivial path is appended to the buffer
-    /// when the path is at its end; else the path is copied, changed, and put back with
-    /// `update_base_pathname`.
+    /// when the path is at its end. Else ([`build_path`]) the new path is built in place when
+    /// the pathname is the end of the buffer (the parser's case), or in a copy of the pathname
+    /// that `update_base_pathname` puts back (a search or a hash follows: the setters).
     ///
     /// ```text
     ///  path_signature(input) -> trivial and at the path end : buffer += "/" + input
     ///                        -> fast (special, not file; no encode, '\' or '%'; dots only)
     ///                        -> general: segment by segment, dot segments, drive letters, encode
     /// ```
+    ///
+    /// Two more inputs than in ada are trivial (step S2), as their segments stay as they are
+    /// (but for the encoding, which writes no '/', '\', '.' or '%2e' that was not there): one
+    /// with bytes to encode, which is encoded in one call, and one with a '%' but no "%2e", the
+    /// only escape that a dot segment can hold.
     pub(crate) fn consume_prepared_path(&mut self, input: &[u8], flow: &mut Flow) {
         const NEED_ENCODING: u8 = 1;
         const BACKSLASH_CHAR: u8 = 2;
@@ -1609,19 +1814,23 @@ impl Url {
         if flow.too_long {
             return;
         }
-        let accumulator = checkers::path_signature(input);
+        let mut accumulator = checkers::path_signature(input);
+        if accumulator & PERCENT_CHAR != 0 && !has_encoded_dot(input) {
+            accumulator &= !PERCENT_CHAR;
+        }
+        let needs_percent_encoding = accumulator & NEED_ENCODING != 0;
         let t = self.scheme_type;
         let special = t != SchemeType::NotSpecial;
         let may_need_slow_file_handling =
             t == SchemeType::File && checkers::is_windows_drive_letter(input);
         let mut trivial_path = (if special {
-            accumulator == 0
+            accumulator & !NEED_ENCODING == 0
         } else {
-            accumulator & (NEED_ENCODING | DOT_CHAR | PERCENT_CHAR) == 0
+            accumulator & (DOT_CHAR | PERCENT_CHAR) == 0
         }) && !may_need_slow_file_handling;
-        if accumulator == DOT_CHAR && !may_need_slow_file_handling {
-            // At least one dot and nothing to encode or decode: only "./", "/./", "/.." and a
-            // final "/." can matter. The input is not empty (it holds a '.'), and has no '\'.
+        if accumulator & !NEED_ENCODING == DOT_CHAR && !may_need_slow_file_handling {
+            // At least one dot, and no '\' and no "%2e": only "./", "/./", "/.." and a final
+            // "/." can matter. The input is not empty (it holds a '.').
             if input.first() != Some(&b'.') {
                 let mut slashdot = 0usize;
                 let mut dot_is_file = true;
@@ -1639,115 +1848,302 @@ impl Url {
         }
         if trivial_path && self.is_at_path() {
             self.buffer.push(b'/');
-            self.buffer.extend_from_slice(input);
+            if needs_percent_encoding {
+                unicode::percent_encode_append(
+                    input,
+                    &character_sets::PATH_PERCENT_ENCODE,
+                    &mut self.buffer,
+                );
+            } else {
+                self.buffer.extend_from_slice(input);
+            }
             return;
         }
-        let mut path = self.get_pathname().to_vec();
         // No percent-encoding, no '\', no '%' and not file: only plain '.' segments to handle.
         let fast_path = (special
             && accumulator & (NEED_ENCODING | BACKSLASH_CHAR | PERCENT_CHAR) == 0)
             && t != SchemeType::File;
-        if fast_path {
-            let mut previous_location = 0usize;
-            loop {
-                match helpers::find_byte_from(input, b'/', previous_location) {
-                    None => {
-                        // The last segment.
-                        let path_view = helpers::substring_from(input, previous_location);
-                        if path_view == b".." {
-                            // ".." on an empty path gives "/".
-                            if path.is_empty() {
-                                path.clear();
-                                path.push(b'/');
-                                self.update_base_pathname(&path, flow);
-                                return;
-                            }
-                            // Nothing to do when the path already ends with '/'.
-                            if path.last() == Some(&b'/') {
-                                self.update_base_pathname(&path, flow);
-                                return;
-                            }
-                            // "/joe/myfriend" -> "/joe/". ada: path.resize(path.rfind('/') +
-                            // 1), where npos + 1 is 0.
-                            let keep = path.iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1);
-                            path.truncate(keep);
-                            self.update_base_pathname(&path, flow);
+        let split_at_backslash = special && accumulator & BACKSLASH_CHAR != 0;
+        if self.pathname_end() == self.buffer.len() {
+            // The path is the end of the buffer (no search, no hash; the parser's case): the new
+            // path is built there, in place, with no copy (ada copies it into a std::string).
+            let base = ix(self.components.pathname_start);
+            let mut path = PathOut {
+                buf: &mut self.buffer,
+                base,
+            };
+            build_path(
+                &mut path,
+                input,
+                t,
+                fast_path,
+                needs_percent_encoding,
+                split_at_backslash,
+            );
+            self.finish_pathname_in_place(flow);
+        } else {
+            let mut copy = Href::from_slice(self.get_pathname());
+            let mut path = PathOut {
+                buf: &mut copy,
+                base: 0,
+            };
+            build_path(
+                &mut path,
+                input,
+                t,
+                fast_path,
+                needs_percent_encoding,
+                split_at_backslash,
+            );
+            self.update_base_pathname(&copy, flow);
+        }
+    }
+
+    /// The end of [`Url::update_base_pathname`] for a pathname that was written in place at the
+    /// end of the buffer (no search, no hash): the new path is already there, so only the `/.`
+    /// guard is left. It goes when the path does not start with `//`; it comes when the path
+    /// starts with `//` in a URL with no authority and no opaque path. ada's order is the guard
+    /// first and then the path; the result is the same, as the guard sits before the path. The
+    /// guard is removed here without `delete_dash_dot`, whose first check reads the old path.
+    fn finish_pathname_in_place(&mut self, flow: &mut Flow) {
+        debug_assert!(
+            self.pathname_end() == self.buffer.len(),
+            "{}",
+            self.to_diagram()
+        );
+        let path_start = ix(self.components.pathname_start);
+        let begins_with_dashdash = self
+            .buffer
+            .get(path_start..)
+            .is_some_and(|p| p.starts_with(b"//"));
+        if !begins_with_dashdash && self.has_dash_dot() {
+            // The "/." must go.
+            let host_end = self.components.host_end;
+            self.erase_range(ix(host_end), ix_add(host_end, 2));
+            self.shift_from_pathname(-2, flow);
+        } else if begins_with_dashdash
+            && !self.has_opaque_path
+            && !self.has_authority()
+            && !self.has_dash_dot()
+        {
+            let c = self.components;
+            // P-3, as update_base_pathname: when an offset cannot move, nothing more changes
+            // (the flow is broken, so the parse fails and a setter restores its snapshot).
+            if !flow.fits(&[c.pathname_start, c.search_start, c.hash_start], 2) {
+                return;
+            }
+            self.insert_at(ix(c.pathname_start), b"/.");
+            self.shift_from_pathname(2, flow);
+        }
+        debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+    }
+
+    /// Cuts the pathname to its first `keep` bytes: [`Url::update_base_pathname`] with that
+    /// prefix of the pathname, with no copy of it (the "shorten a URL's path" step of the parser
+    /// and the trailing spaces of an opaque path; ada copies the prefix into a `std::string`).
+    pub(crate) fn truncate_pathname(&mut self, keep: usize, flow: &mut Flow) {
+        debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+        if flow.too_long {
+            return;
+        }
+        let path = self.get_pathname();
+        let keep = keep.min(path.len());
+        let begins_with_dashdash = path.get(..keep).is_some_and(|p| p.starts_with(b"//"));
+        if !begins_with_dashdash && self.has_dash_dot() {
+            // The "/." must go (the pathname still holds its old bytes here).
+            self.delete_dash_dot(flow);
+        }
+        if begins_with_dashdash
+            && !self.has_opaque_path
+            && !self.has_authority()
+            && !self.has_dash_dot()
+        {
+            let c = self.components;
+            // P-3: as update_base_pathname.
+            if !flow.fits(&[c.pathname_start, c.search_start, c.hash_start], 2) {
+                return;
+            }
+            self.insert_at(ix(c.pathname_start), b"/.");
+            self.shift_from_pathname(2, flow);
+        }
+        let path_start = ix(self.components.pathname_start);
+        let path_end = self.pathname_end();
+        let cut = path_start
+            .checked_add(keep)
+            .unwrap_or(path_end)
+            .min(path_end);
+        self.erase_range(cut, path_end);
+        self.shift_from_search(delta(cut, path_end), flow);
+        debug_assert!(flow.too_long || self.validate(), "{}", self.to_diagram());
+    }
+}
+
+/// The path that [`Url::consume_prepared_path`] builds: the bytes `buf[base..]`. In place,
+/// `buf` is the href buffer and `base` the pathname start (the pathname is the end of the
+/// buffer); else `buf` is a copy of the pathname and `base` is 0. ada's `std::string path`.
+struct PathOut<'a> {
+    buf: &'a mut Href,
+    base: usize,
+}
+
+impl PathOut<'_> {
+    /// The path.
+    fn bytes(&self) -> &[u8] {
+        self.buf.get(self.base..).unwrap_or_default()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.buf.len() <= self.base
+    }
+
+    fn last(&self) -> Option<u8> {
+        self.bytes().last().copied()
+    }
+
+    fn push(&mut self, byte: u8) {
+        self.buf.push(byte);
+    }
+
+    fn extend(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    /// Keeps the first `len` bytes of the path.
+    fn truncate(&mut self, len: usize) {
+        // A sum past usize::MAX is past the end: nothing to cut.
+        if let Some(end) = self.base.checked_add(len) {
+            self.buf.truncate(end);
+        }
+    }
+
+    /// The index of the last '/' of the path.
+    fn rfind_slash(&self) -> Option<usize> {
+        self.bytes().iter().rposition(|&c| c == b'/')
+    }
+
+    /// ada `helpers::shorten_path` on the path (through its view form, the same steps).
+    fn shorten(&mut self, t: SchemeType) {
+        let mut view = self.bytes();
+        if helpers::shorten_path_view(&mut view, t) {
+            let len = view.len();
+            self.truncate(len);
+        }
+    }
+}
+
+/// Whether `input` holds "%2e" in any case: the only escape that counts in a dot segment
+/// (`unicode::is_double_dot_path_segment`, `unicode::is_single_dot_path_segment`).
+fn has_encoded_dot(input: &[u8]) -> bool {
+    input
+        .windows(3)
+        .any(|w| matches!(w, [b'%', b'2', b'e' | b'E']))
+}
+
+/// The new path of [`Url::consume_prepared_path`] after its trivial case (ada
+/// `url_aggregator.cpp:1583-1729`): `input` (no tab or newline) segment by segment onto `path`.
+/// `fast_path`: special, not file, nothing to encode, no '\' and no "%2e" (only '.' segments);
+/// `split_at_backslash`: a special URL whose input holds a '\'.
+fn build_path(
+    path: &mut PathOut<'_>,
+    input: &[u8],
+    t: SchemeType,
+    fast_path: bool,
+    needs_percent_encoding: bool,
+    split_at_backslash: bool,
+) {
+    if fast_path {
+        let mut previous_location = 0usize;
+        loop {
+            match helpers::find_byte_from(input, b'/', previous_location) {
+                None => {
+                    // The last segment.
+                    let path_view = helpers::substring_from(input, previous_location);
+                    if path_view == b".." {
+                        // ".." on an empty path gives "/".
+                        if path.is_empty() {
+                            path.push(b'/');
                             return;
                         }
-                        path.push(b'/');
-                        if path_view != b"." {
-                            path.extend_from_slice(path_view);
+                        // Nothing to do when the path already ends with '/'.
+                        if path.last() == Some(b'/') {
+                            return;
                         }
-                        self.update_base_pathname(&path, flow);
+                        // "/joe/myfriend" -> "/joe/". ada: path.resize(path.rfind('/') + 1),
+                        // where npos + 1 is 0.
+                        let keep = path.rfind_slash().map_or(0, |i| i + 1);
+                        path.truncate(keep);
                         return;
                     }
-                    Some(new_location) => {
-                        // A segment that is not the last.
-                        let path_view = helpers::substring(input, previous_location, new_location);
-                        previous_location = new_location + 1;
-                        if path_view == b".." {
-                            if let Some(last_delimiter) = path.iter().rposition(|&c| c == b'/') {
-                                path.truncate(last_delimiter);
-                            }
-                        } else if path_view != b"." {
-                            path.push(b'/');
-                            path.extend_from_slice(path_view);
+                    path.push(b'/');
+                    if path_view != b"." {
+                        path.extend(path_view);
+                    }
+                    return;
+                }
+                Some(new_location) => {
+                    // A segment that is not the last.
+                    let path_view = helpers::substring(input, previous_location, new_location);
+                    previous_location = new_location + 1;
+                    if path_view == b".." {
+                        if let Some(last_delimiter) = path.rfind_slash() {
+                            path.truncate(last_delimiter);
                         }
+                    } else if path_view != b"." {
+                        path.push(b'/');
+                        path.extend(path_view);
                     }
                 }
             }
         }
-        // The general case.
-        let needs_percent_encoding = accumulator & NEED_ENCODING != 0;
-        let mut input = input;
-        loop {
-            let location = if special && accumulator & BACKSLASH_CHAR != 0 {
-                input.iter().position(|&c| c == b'/' || c == b'\\')
-            } else {
-                input.iter().position(|&c| c == b'/')
-            };
-            let mut path_view = input;
-            if let Some(loc) = location {
-                path_view = input.get(..loc).unwrap_or(input);
-                input = input.get(loc + 1..).unwrap_or_default();
-            }
-            // Path encoding keeps dots and percent signs, so the dot test comes first.
-            if unicode::is_double_dot_path_segment(path_view) {
-                helpers::shorten_path(&mut path, t);
-                if location.is_none() {
-                    path.push(b'/');
-                }
-            } else if unicode::is_single_dot_path_segment(path_view) && location.is_none() {
-                path.push(b'/');
-            } else if !unicode::is_single_dot_path_segment(path_view) {
-                // A file URL with an empty path and a drive letter: the second byte becomes ':'.
-                if t == SchemeType::File
-                    && path.is_empty()
-                    && path_view.len() == 2
-                    && checkers::is_windows_drive_letter(path_view)
-                {
-                    path.push(b'/');
-                    path.extend_from_slice(path_view.get(..1).unwrap_or_default());
-                    path.push(b':');
-                    path.extend_from_slice(path_view.get(2..).unwrap_or_default());
-                } else {
-                    // Append the encoded bytes to the path.
-                    path.push(b'/');
-                    if !needs_percent_encoding
-                        || !unicode::percent_encode_into::<true>(
-                            path_view,
-                            &character_sets::PATH_PERCENT_ENCODE,
-                            &mut path,
-                        )
-                    {
-                        path.extend_from_slice(path_view);
-                    }
-                }
-            }
+    }
+    // The general case.
+    let mut input = input;
+    loop {
+        let location = if split_at_backslash {
+            input.iter().position(|&c| c == b'/' || c == b'\\')
+        } else {
+            input.iter().position(|&c| c == b'/')
+        };
+        let mut path_view = input;
+        if let Some(loc) = location {
+            path_view = input.get(..loc).unwrap_or(input);
+            input = input.get(loc + 1..).unwrap_or_default();
+        }
+        // Path encoding keeps dots and percent signs, so the dot test comes first.
+        if unicode::is_double_dot_path_segment(path_view) {
+            path.shorten(t);
             if location.is_none() {
-                self.update_base_pathname(&path, flow);
-                return;
+                path.push(b'/');
             }
+        } else if unicode::is_single_dot_path_segment(path_view) && location.is_none() {
+            path.push(b'/');
+        } else if !unicode::is_single_dot_path_segment(path_view) {
+            // A file URL with an empty path and a drive letter: the second byte becomes ':'.
+            if t == SchemeType::File
+                && path.is_empty()
+                && path_view.len() == 2
+                && checkers::is_windows_drive_letter(path_view)
+            {
+                path.push(b'/');
+                path.extend(path_view.get(..1).unwrap_or_default());
+                path.push(b':');
+                path.extend(path_view.get(2..).unwrap_or_default());
+            } else {
+                // Append the encoded bytes to the path.
+                path.push(b'/');
+                if needs_percent_encoding {
+                    unicode::percent_encode_append(
+                        path_view,
+                        &character_sets::PATH_PERCENT_ENCODE,
+                        path.buf,
+                    );
+                } else {
+                    path.extend(path_view);
+                }
+            }
+        }
+        if location.is_none() {
+            return;
         }
     }
 }
@@ -2230,7 +2626,7 @@ mod tests {
             hash_start,
         ] = c;
         let u = Url {
-            buffer: href.as_bytes().to_vec(),
+            buffer: Href::from_slice(href.as_bytes()),
             components: UrlComponents {
                 protocol_end,
                 username_end,
@@ -2654,8 +3050,9 @@ mod tests {
             (SchemeType::NotSpecial, HostType::Default, false, 0)
         );
         assert!(u.validate());
+        // Lever UP-29 (by design): the inline href (128 bytes) in place of a `Vec` (24).
         #[cfg(target_pointer_width = "64")]
-        assert_eq!(size_of::<Url>(), 64);
+        assert_eq!(size_of::<Url>(), 168);
     }
 
     #[test]
@@ -2706,6 +3103,61 @@ mod tests {
         assert_eq!(ix_add(7, 2), 9);
         assert_eq!(delta(2, 5), -3);
         assert_eq!(len_i64(9), 9);
+    }
+
+    /// The form of `offsets_of` before lever UP-15 (any order: the bound of the largest, then
+    /// one `u32::try_from` per position).
+    fn offsets_of_any_order<const N: usize>(positions: [usize; N], flow: &mut Flow) -> [u32; N] {
+        let last = positions.iter().copied().max().unwrap_or(0);
+        let bound = offset_of(last, flow);
+        positions.map(|p| u32::try_from(p).unwrap_or(bound))
+    }
+
+    /// `offsets_of` (DL URL-SPEED-P3; positions in order since lever UP-15) against one
+    /// `offset_of` per position: the same offsets, and the flow breaks exactly when one
+    /// position is past the bound. Against its form before UP-15: the same values and flow in
+    /// every case, a flow broken before the call too.
+    #[test]
+    fn offsets_of_equals_one_offset_of_each() {
+        for bound in [0, 5, 20] {
+            for a in 0..=22usize {
+                for b in [0, 3, 21, 22] {
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    for positions in [[lo, lo, hi], [lo, hi, hi]] {
+                        let mut each_flow = Flow::with_max_offset(bound);
+                        let each = positions.map(|p| offset_of(p, &mut each_flow));
+                        let mut all_flow = Flow::with_max_offset(bound);
+                        let all = offsets_of(positions, &mut all_flow);
+                        assert_eq!(
+                            all_flow.too_long, each_flow.too_long,
+                            "{positions:?} {bound}"
+                        );
+                        if !each_flow.too_long {
+                            assert_eq!(all, each, "{positions:?} {bound}");
+                        }
+                        for broken in [false, true] {
+                            let mut old_flow = Flow::with_max_offset(bound);
+                            old_flow.too_long = broken;
+                            let mut new_flow = Flow::with_max_offset(bound);
+                            new_flow.too_long = broken;
+                            let old = offsets_of_any_order(positions, &mut old_flow);
+                            let new = offsets_of(positions, &mut new_flow);
+                            assert_eq!(new, old, "{positions:?} {bound} {broken}");
+                            assert_eq!(new_flow.too_long, old_flow.too_long);
+                        }
+                    }
+                }
+            }
+        }
+        let mut flow = Flow::new();
+        assert_eq!(offsets_of([], &mut flow), [0u32; 0]);
+        assert!(!flow.too_long);
+        if let Ok(big) = usize::try_from(u64::from(u32::MAX) + 1) {
+            let mut flow = Flow::new();
+            let got = offsets_of([3, big], &mut flow);
+            assert!(flow.too_long);
+            assert_eq!(got, [3, MAX_OFFSET]);
+        }
     }
 
     /// One edit of the P-1 test: `edit` puts `text` into the part `span` of the base URL.
@@ -2973,52 +3425,127 @@ mod tests {
         ];
         for (start, end, input, want, change) in all {
             let mut u = Url::new(u32::MAX);
-            u.buffer = b"abcdef".to_vec();
+            u.buffer = Href::from_slice(b"abcdef");
             assert_eq!(u.replace_and_resize(start, end, input.as_bytes()), change);
-            assert_eq!(u.buffer, want.as_bytes(), "{start}..{end} {input:?}");
+            assert_eq!(
+                u.buffer.as_slice(),
+                want.as_bytes(),
+                "{start}..{end} {input:?}"
+            );
         }
     }
 
     #[test]
     fn buffer_primitives_clamp() {
         let mut u = Url::new(u32::MAX);
-        u.buffer = b"abc".to_vec();
+        u.buffer = Href::from_slice(b"abc");
         u.insert_at(10, b"Z");
-        assert_eq!(u.buffer, b"abcZ");
+        assert_eq!(u.buffer.as_slice(), b"abcZ");
         u.insert_byte_and(1, b'?', b"xy");
-        assert_eq!(u.buffer, b"a?xybcZ");
+        assert_eq!(u.buffer.as_slice(), b"a?xybcZ");
         u.insert_byte_and(99, b'#', b"");
-        assert_eq!(u.buffer, b"a?xybcZ#");
+        assert_eq!(u.buffer.as_slice(), b"a?xybcZ#");
         u.erase_range(5, 99);
-        assert_eq!(u.buffer, b"a?xyb");
+        assert_eq!(u.buffer.as_slice(), b"a?xyb");
         u.erase_range(3, 1);
-        assert_eq!(u.buffer, b"a?xyb");
+        assert_eq!(u.buffer.as_slice(), b"a?xyb");
         u.erase_range(0, 2);
-        assert_eq!(u.buffer, b"xyb");
+        assert_eq!(u.buffer.as_slice(), b"xyb");
         assert_eq!((u.byte(0), u.byte(3), u.byte(usize::MAX)), (b'x', 0, 0));
         u.reserve(100);
         assert!(u.buffer.capacity() >= 100);
         u.reserve(1);
-        assert_eq!(u.buffer, b"xyb");
+        assert_eq!(u.buffer.as_slice(), b"xyb");
+    }
+
+    /// The port text of `update_base_port` is ada's `":" + std::to_string(port)` for every
+    /// digit count of a `u32`.
+    #[test]
+    fn colon_and_digits_is_decimal() {
+        let mut ports = vec![
+            0u32,
+            1,
+            9,
+            10,
+            80,
+            99,
+            100,
+            443,
+            5432,
+            65535,
+            65536,
+            u32::MAX - 1,
+            u32::MAX,
+        ];
+        let mut p = 1u32;
+        while let Some(next) = p.checked_mul(10) {
+            ports.extend([p - 1, p, p + 1]);
+            p = next;
+        }
+        for port in ports {
+            let mut text = [0u8; 11];
+            assert_eq!(
+                colon_and_digits(port, &mut text),
+                format!(":{port}").as_bytes(),
+                "{port}"
+            );
+        }
+    }
+
+    /// `replace_range` against `Vec::splice` (the form it replaced) on every position pair,
+    /// clamped and reversed ones too, for buffers of 0 to 5 bytes and 2 parts of 0 to 3 bytes.
+    #[test]
+    fn replace_range_is_splice() {
+        let parts: [&[u8]; 4] = [b"", b"P", b"QR", b"STU"];
+        for len in 0..6usize {
+            let base: Vec<u8> = (b'a'..).take(len).collect();
+            for start in 0..len + 2 {
+                for end in 0..len + 2 {
+                    for first in parts {
+                        for second in parts {
+                            let mut got = Href::from_slice(&base);
+                            replace_range(&mut got, start, end, first, second);
+                            let e = end.min(len);
+                            let s = start.min(e);
+                            let mut want = base.clone();
+                            want.splice(s..e, first.iter().chain(second).copied());
+                            assert_eq!(
+                                got.as_slice(),
+                                want.as_slice(),
+                                "{len} {start}..{end} {first:?} {second:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The reserve is a hint: a size past what a `Vec` can hold (`isize::MAX` bytes; on wasm32
     /// the parser's size for an input of 1 GiB or more) leaves the buffer as it was, with no
     /// panic. The sizes past `isize::MAX` stand for the wasm32 case on any target, and
-    /// `try_reserve` refuses them before it allocates.
+    /// `try_reserve` refuses them before it allocates. Lever UP-29 (by design): the href is an
+    /// `Href`; inline (the first loop) a hint up to 252 bytes keeps it inline, on the heap (the
+    /// second) the `Vec` rule holds.
     #[test]
     fn reserve_hint_past_the_target_limit() {
-        let mut buffer = b"xyb".to_vec();
-        let capacity = buffer.capacity();
-        for size in [usize::MAX, isize::MAX.unsigned_abs() + 1] {
-            reserve_hint(&mut buffer, size);
-            assert_eq!(buffer, b"xyb", "{size}");
-            assert_eq!(buffer.capacity(), capacity, "{size}");
+        for mut buffer in [Href::from_slice(b"xyb"), Href::Heap(b"xyb".to_vec())] {
+            let capacity = buffer.capacity();
+            for size in [usize::MAX, isize::MAX.unsigned_abs() + 1] {
+                reserve_hint(&mut buffer, size);
+                assert_eq!(buffer.as_slice(), b"xyb", "{size}");
+                assert_eq!(buffer.capacity(), capacity, "{size}");
+            }
+            reserve_hint(&mut buffer, 64);
+            assert!(buffer.capacity() >= 64);
+            reserve_hint(&mut buffer, 1);
+            assert_eq!(buffer.as_slice(), b"xyb");
         }
-        reserve_hint(&mut buffer, 64);
-        assert!(buffer.capacity() >= 64);
-        reserve_hint(&mut buffer, 1);
-        assert_eq!(buffer, b"xyb");
+        let mut inline = Href::from_slice(b"xyb");
+        reserve_hint(&mut inline, 252);
+        assert!(!inline.is_heap());
+        reserve_hint(&mut inline, 253);
+        assert!(inline.is_heap() && inline.capacity() == 253 && inline.as_slice() == b"xyb");
     }
 
     #[test]
@@ -3260,6 +3787,108 @@ mod tests {
             (u.components.username_end, u.components.host_start),
             (14, 21)
         );
+    }
+
+    /// Step S4: `copy_base_prefix` is the 6 calls of ada, for every fixture with an authority and
+    /// each of its 3 ends: the path start, the query start (or the end) and the fragment start.
+    #[test]
+    fn copy_base_prefix_equals_the_calls_of_ada() {
+        let mut copies = 0;
+        for base in [
+            full(),
+            http(),
+            foo(),
+            file(),
+            user_only(),
+            password_only(),
+            with_port(),
+            search_only(),
+            hash_only(),
+            empty_host(),
+            empty_query_hash(),
+            host_only(),
+            port_443(),
+            foo_credentials(),
+        ] {
+            let c = *base.components();
+            let len = base.buffer.len();
+            let or_end = |at: u32| if at == OM { len } else { ix(at) };
+            for (end, path, search) in [
+                (ix(c.pathname_start), false, false),
+                (
+                    or_end(c.search_start).min(or_end(c.hash_start)),
+                    true,
+                    false,
+                ),
+                (or_end(c.hash_start), true, true),
+            ] {
+                let mut want = Url::new(u32::MAX);
+                run(&mut want, |u, f| u.copy_scheme(&base, f));
+                run(&mut want, |u, f| {
+                    u.update_base_authority(base.get_href(), base.components(), f);
+                    u.update_host_to_base_host(base.get_hostname(), f);
+                    u.update_base_port(base.retrieve_base_port(), f);
+                });
+                if path {
+                    run(&mut want, |u, f| {
+                        u.update_base_pathname(base.get_pathname(), f)
+                    });
+                }
+                if search && c.search_start != OM {
+                    let s = base.get_search();
+                    run(&mut want, |u, f| {
+                        u.update_base_search(if s.is_empty() { b"?" } else { s }, f);
+                    });
+                }
+                // From an empty URL and from one with a scheme (the 2 states of the parser).
+                let mut with_scheme = Url::new(u32::MAX);
+                run(&mut with_scheme, |u, f| u.copy_scheme(&base, f));
+                for mut u in [Url::new(u32::MAX), with_scheme] {
+                    run(&mut u, |u, f| u.copy_base_prefix(&base, end, f));
+                    assert_eq!(u, want, "{} to {end}\n{}", base.href(), u.to_diagram());
+                    copies += 1;
+                }
+            }
+        }
+        assert_eq!(copies, 14 * 3 * 2);
+    }
+
+    /// Steps S4 and S8: the appended forms of the scheme, the credentials and the host against the
+    /// edits in the middle of a buffer that ada makes (here: with the path "/x" after them).
+    #[test]
+    fn appended_parts_equal_the_edits() {
+        for (username, password) in [("", ""), ("u", ""), ("", "p"), ("u:@", "p @/"), ("%4", ":")] {
+            for host in ["", "h", "example.com"] {
+                let mut u = Url::new(u32::MAX);
+                run(&mut u, |u, f| u.set_scheme(b"https", f));
+                assert_eq!(u, {
+                    let mut other = Url::new(u32::MAX);
+                    run(&mut other, |u, f| u.copy_scheme(&full(), f));
+                    other
+                });
+                run(&mut u, |u, f| {
+                    u.write_credentials(username.as_bytes(), password.as_bytes(), f);
+                });
+                run(&mut u, |u, f| u.update_base_hostname(host.as_bytes(), f));
+
+                let mut edits = Url::new(u32::MAX);
+                run(&mut edits, |u, f| u.set_scheme(b"https", f));
+                run(&mut edits, |u, f| u.update_base_pathname(b"/x", f));
+                let set = &character_sets::USERINFO_PERCENT_ENCODE;
+                run(&mut edits, |u, f| {
+                    u.append_base_username(&unicode::percent_encode(username.as_bytes(), set), f);
+                });
+                run(&mut edits, |u, f| {
+                    u.append_base_password(&unicode::percent_encode(password.as_bytes(), set), f);
+                });
+                run(&mut edits, |u, f| {
+                    u.update_base_hostname(host.as_bytes(), f)
+                });
+
+                run(&mut u, |u, f| u.update_base_pathname(b"/x", f));
+                assert_eq!(u, edits, "{username} {password} {host}\n{}", u.to_diagram());
+            }
+        }
     }
 
     #[test]
@@ -3811,6 +4440,149 @@ mod tests {
                 let mut want = Vec::new();
                 helpers::parse_prepared_path(input.as_bytes(), u.scheme_type, &mut want);
                 assert_eq!(u.get_pathname(), want, "{input:?} on {}", base().href());
+            }
+        }
+    }
+
+    /// Step S2: a path with bytes to encode, or with a '%' that starts no "%2e", takes the same
+    /// 3 cases as any other. Every path over `. / \ % 2 e space` of 0-5 bytes (19,608; 0-3 under
+    /// Miri), and the same after 16 plain bytes, on a special URL, a file URL and one that is not
+    /// special, against the rule of the URL Standard written out here.
+    #[test]
+    fn consume_prepared_path_equals_the_segment_rule() {
+        const ALPHABET: &[u8; 7] = b"./\\%2e ";
+        fn rule(input: &[u8], special: bool) -> String {
+            let segments: Vec<&[u8]> = input
+                .split(|&c| c == b'/' || (special && c == b'\\'))
+                .collect();
+            let mut path: Vec<String> = Vec::new();
+            for (i, segment) in segments.iter().enumerate() {
+                let text = String::from_utf8(segment.to_vec()).unwrap();
+                let last = i + 1 == segments.len();
+                match text.to_lowercase().replace("%2e", ".").as_str() {
+                    ".." => {
+                        path.pop();
+                    }
+                    "." => {}
+                    _ => {
+                        path.push(text.replace(' ', "%20"));
+                        continue;
+                    }
+                }
+                if last {
+                    path.push(String::new());
+                }
+            }
+            path.iter().map(|segment| format!("/{segment}")).collect()
+        }
+        let max = if cfg!(miri) { 3 } else { 5 };
+        for len in 0..=max {
+            for mut n in 0..7usize.pow(len) {
+                let mut path = Vec::new();
+                for _ in 0..len {
+                    path.push(ALPHABET[n % 7]);
+                    n /= 7;
+                }
+                let long = [&b"0123456789/abcde"[..], &path].concat();
+                for input in [path, long] {
+                    for base in [host_only as fn() -> Url, foo_host, file_empty] {
+                        let mut u = base();
+                        run(&mut u, |u, f| u.consume_prepared_path(&input, f));
+                        assert_eq!(
+                            u.pathname(),
+                            rule(&input, u.is_special()),
+                            "{} on {}",
+                            input.escape_ascii(),
+                            base().href()
+                        );
+                        assert!(u.validate(), "{}", u.to_diagram());
+                    }
+                }
+            }
+        }
+    }
+
+    /// The 2 forms of `consume_prepared_path` give one path: in place (the pathname is the end
+    /// of the buffer) and in a copy (a search follows). The bases cover the "/." guard: kept,
+    /// removed and added.
+    #[test]
+    fn consume_prepared_path_in_place_equals_copy() {
+        let bases = [
+            "http://h/a/b/c",
+            "http://h",
+            "file:///C:/a",
+            "foo://host/a/b",
+            "foo:/a",
+            "foo:/.//a/b",
+            "foo:/",
+            "web+demo:/.//not-a-host/",
+        ];
+        let inputs = [
+            "x", "a/./b", "..", "../..", "../../b", "..//b", "a b/c", "a\\b", "%2e%2E/x", "C|/x",
+            "./", "", "/", "//", ".//x",
+        ];
+        for base in bases {
+            for input in inputs {
+                let mut in_place = crate::parse(base.as_bytes(), None).unwrap();
+                let with_search = format!("{base}?q");
+                let mut copy = crate::parse(with_search.as_bytes(), None).unwrap();
+                assert!(in_place.pathname_end() == in_place.buffer.len());
+                assert!(copy.pathname_end() < copy.buffer.len());
+                run(&mut in_place, |u, f| {
+                    u.consume_prepared_path(input.as_bytes(), f)
+                });
+                run(&mut copy, |u, f| {
+                    u.consume_prepared_path(input.as_bytes(), f)
+                });
+                assert!(
+                    in_place.validate(),
+                    "{base} {input:?}\n{}",
+                    in_place.to_diagram()
+                );
+                assert!(copy.validate(), "{base} {input:?}\n{}", copy.to_diagram());
+                assert_eq!(
+                    format!("{}?q", in_place.href()),
+                    copy.href(),
+                    "{base} {input:?}"
+                );
+                assert_eq!(
+                    in_place.has_dash_dot(),
+                    copy.has_dash_dot(),
+                    "{base} {input:?}"
+                );
+            }
+        }
+        // The guard comes: "/a" + "..//b" is "//b" in a URL with no authority.
+        let mut u = crate::parse(b"foo:/a", None).unwrap();
+        run(&mut u, |u, f| u.consume_prepared_path(b"..//b", f));
+        assert_eq!(u.href(), "foo:/.//b");
+        // The guard goes: "//a/b" + "../../b" is "/b".
+        let mut u = crate::parse(b"foo:/.//a/b", None).unwrap();
+        assert!(u.has_dash_dot());
+        run(&mut u, |u, f| u.consume_prepared_path(b"../../../c", f));
+        assert_eq!(u.href(), "foo:/c");
+    }
+
+    /// `truncate_pathname` is `update_base_pathname` with a prefix of the pathname.
+    #[test]
+    fn truncate_pathname_is_update_with_a_prefix() {
+        for href in [
+            "http://h/a/b/c",
+            "http://h/a/b/c?q#f",
+            "foo:/.//a/b",
+            "foo:/.//a/b#f",
+            "foo:////a",
+            "data:abc  ",
+            "file:///C:/x/y",
+        ] {
+            let base = crate::parse(href.as_bytes(), None).unwrap();
+            for keep in 0..=base.get_pathname().len() + 1 {
+                let mut cut = base.clone();
+                run(&mut cut, |u, f| u.truncate_pathname(keep, f));
+                let mut want = base.clone();
+                let prefix = base.get_pathname()[..keep.min(base.get_pathname().len())].to_vec();
+                run(&mut want, |u, f| u.update_base_pathname(&prefix, f));
+                assert_eq!(cut, want, "{href} {keep}\n{}", cut.to_diagram());
             }
         }
     }

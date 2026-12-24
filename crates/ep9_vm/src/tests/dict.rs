@@ -11,16 +11,17 @@ use std::hint::black_box;
 
 use ep9_heap::CellPtr;
 
-use super::{config, isolate, on_big_stack};
+use super::{Asm, config, ic, isolate, meta, on_big_stack, unit};
 use crate::frame::{UNDEFINED, int32_bits, int32_of};
 use crate::interp::Cx as VmCx;
+use crate::interp::slow::property::{HOST_GETTERS, STORAGE_FIRST};
 use crate::isolate::IsolateConfig;
 use crate::key::Probe;
 use crate::object::{self, attr, obj};
 use crate::props_index::{self, pif};
 use crate::runtime::{Root, Runtime, val};
 use crate::shape::{self, MAX_FAST_PROPERTIES};
-use crate::{Dispatch, atoms, kinds, property, props, string, symbol};
+use crate::{Dispatch, accessor, atoms, kinds, property, props, string, symbol};
 
 // ---- helpers ------------------------------------------------------------------------------------
 
@@ -500,5 +501,422 @@ fn many_properties_deleted_in_random_order() {
         assert_eq!(state(o), (1024, 20, 20, 2048));
         assert_eq!(keys(o), names("r", 0..20));
         assert_eq!(own(rt, o, "q0"), None);
+    });
+}
+
+// ---- the front of a miss (DICT-FRONT, `interp/slow/property.rs`): no work is done twice --------
+
+/// The searches of a dictionary-mode table that `f` makes.
+fn finds(f: impl FnOnce()) -> u32 {
+    let before = props::DICT_FINDS.with(|c| c.get());
+    f();
+    props::DICT_FINDS.with(|c| c.get()) - before
+}
+
+/// The lookups in shapes (the shape lookup cache) that `f` makes.
+fn lookups(f: impl FnOnce()) -> u64 {
+    use crate::shape_cache::stats::{ABSENT, FOUND, MISS, get};
+    let n = || get(FOUND) + get(ABSENT) + get(MISS);
+    let before = n();
+    f();
+    n() - before
+}
+
+/// `o.x = v` that adds `x` to a dictionary-mode object, at a site that has the `SLOW` case: as
+/// many searches of the table as the generic store makes, and the same result.
+#[test]
+fn a_new_key_at_a_warm_site_is_searched_as_often_as_by_the_generic_store() {
+    ic::each(|c| {
+        let mut t = ic::T::new(c, &[ic::Site::Set("x", true)]);
+        let proto = ic::object_prototype(t.rt());
+        let o = ic::object_with(t.rt(), proto, &[("a", int(1)), ("b", int(2))]);
+        props::to_dictionary(t.rt(), o);
+        for i in 0..3 {
+            t.ok(0, o, int(i));
+            assert!(del(t.rt(), o, "x"));
+        }
+        let key = k(t.rt(), "x");
+        let generic = finds(|| {
+            property::set(&mut t.iso.cx, o, key, int(7), true).unwrap();
+        });
+        assert_eq!(own(t.rt(), o, "x"), Some(int(7)));
+        assert!(del(t.rt(), o, "x"));
+        let site = finds(|| {
+            t.ok(0, o, int(8));
+        });
+        assert_eq!(own(t.rt(), o, "x"), Some(int(8)));
+        assert_eq!(keys(o), ["a", "b", "x"]);
+        assert!(
+            site <= generic,
+            "{site} searches, the generic store {generic}"
+        );
+    });
+}
+
+/// `a[k]` with a string `k`: `length` and an element of an Array need no lookup in its shape
+/// (nor in the shape of a prototype); a method takes one per object of the walk.
+#[test]
+fn a_string_index_of_an_array_needs_no_shape_lookup() {
+    fn load() -> ep9_bytecode::VerifiedUnit {
+        let mut s = Asm::script(0);
+        let f = s.b.function_constant(ep9_bytecode::FunctionId(1));
+        s.b.create_closure(f, s.closure, 0);
+        s.sta_global("f0");
+        s.b.lda_undefined().return_();
+        let mut g = Asm::new(meta("f0", 2, 0, 0, 0));
+        let (o, key) = (g.b.parameter(0), g.b.parameter(1));
+        g.b.ldar(key).get_keyed_property(o, g.keyed).return_();
+        unit("", vec![s.finish(), g.finish()])
+    }
+    ic::each(|c| {
+        let mut t = ic::T { iso: isolate(c) };
+        t.iso
+            .with_cx_checkpoint(|cx| cx.run_script(load(), "load.js").map(|_| ()))
+            .unwrap();
+        let a = object::new_array(t.rt(), 0);
+        for i in 0..3 {
+            assert!(object::array_set(t.rt(), a, i, int(10 + i as i32)));
+        }
+        let (length, one, nine) = (k(t.rt(), "length"), k(t.rt(), "1"), k(t.rt(), "9"));
+        for _ in 0..3 {
+            t.ok(0, a, one);
+        }
+        for (key, want) in [(length, int(3)), (one, int(11))] {
+            let n = lookups(|| assert_eq!(t.ok(0, a, key), want));
+            assert_eq!(n, 0, "lookups for a key that the Array answers");
+        }
+        assert_eq!(t.ok(0, a, nine), UNDEFINED);
+        let at = k(t.rt(), "at");
+        put(t.rt(), a, "at", int(5));
+        assert_eq!(lookups(|| assert_eq!(t.ok(0, a, at), int(5))), 1);
+    });
+}
+
+// ---- the entry guess (DICT-GUESS, `shape_cache/guess.rs`) ---------------------------------------
+
+/// A dictionary-mode object with the properties `a`, `x` = 7 and `n` more ones.
+fn guessed(rt: &Runtime, n: usize) -> u64 {
+    let proto = ic::object_prototype(rt);
+    let o = ic::object_with(rt, proto, &[("a", int(1)), ("x", int(7))]);
+    props::to_dictionary(rt, o);
+    for i in 0..n {
+        put(rt, o, &format!("m{i}"), int(i as i32));
+    }
+    o
+}
+
+/// `o.x` and `o.x = v` at a site that found the entry before: no search of the table, small or with
+/// an index. After the entry moved, one search; after it is gone, the search says so.
+#[test]
+fn a_warm_site_finds_the_entry_of_a_dictionary_with_no_search() {
+    ic::each(|c| {
+        let mut t = ic::T::new(c, &[ic::Site::Get("x"), ic::Site::Set("x", true)]);
+        for more in [1, 6, 7, 40] {
+            let o = guessed(t.rt(), more);
+            assert_eq!(table_kind(o) == kinds::PROPS_INDEXED.get(), more > 6);
+            for i in 0..3 {
+                t.ok(1, o, int(i));
+                assert_eq!(t.ok(0, o, UNDEFINED), int(i));
+            }
+            assert_eq!(
+                finds(|| assert_eq!(t.ok(0, o, UNDEFINED), int(2))),
+                0,
+                "a load"
+            );
+            assert_eq!(
+                finds(|| assert_eq!(t.ok(1, o, int(9)), int(9))),
+                0,
+                "a store"
+            );
+            assert_eq!(own(t.rt(), o, "x"), Some(int(9)));
+            // `a` goes away: in a small table each entry after it moves down.
+            assert!(del(t.rt(), o, "a"));
+            assert!(finds(|| assert_eq!(t.ok(0, o, UNDEFINED), int(9))) <= 1);
+            assert_eq!(finds(|| assert_eq!(t.ok(0, o, UNDEFINED), int(9))), 0);
+            t.ok(1, o, int(10));
+            assert_eq!(finds(|| assert_eq!(t.ok(1, o, int(11)), int(11))), 0);
+            assert!(del(t.rt(), o, "x"));
+            assert_eq!(t.ok(0, o, UNDEFINED), UNDEFINED);
+            // A new `x` is the last entry.
+            t.ok(1, o, int(12));
+            assert_eq!(t.ok(0, o, UNDEFINED), int(12));
+            assert_eq!(own(t.rt(), o, "x"), Some(int(12)));
+            assert_eq!(props::own_count(o), more + 1);
+        }
+    });
+}
+
+/// The guess of one site is used for every object there: another place, a smaller table, no table, a
+/// value that is the name itself, a hole of a table with an index. Nothing but the own entry of the name
+/// is ever read or written.
+#[test]
+fn a_guess_from_another_object_is_only_a_guess() {
+    ic::each(|c| {
+        let mut t = ic::T::new(c, &[ic::Site::Get("x"), ic::Site::Set("x", true)]);
+        let rt = t.rt();
+        let name = k(rt, "x");
+        let far = guessed(rt, 40);
+        assert!(del(rt, far, "x"));
+        put(rt, far, "x", int(41));
+        let small = guessed(rt, 0);
+        let empty = guessed(rt, 0);
+        assert!(del(rt, empty, "a") && del(rt, empty, "x"));
+        let never = ic::object_with(rt, ic::object_prototype(rt), &[]);
+        props::to_dictionary(rt, never);
+        // Each value is the atom `x`, and no key is.
+        let values = guessed(rt, 40);
+        for i in 0..40 {
+            put(rt, values, &format!("m{i}"), name);
+        }
+        assert!(del(rt, values, "x"));
+        let all = [
+            (far, int(41)),
+            (small, int(7)),
+            (empty, UNDEFINED),
+            (never, UNDEFINED),
+            (values, UNDEFINED),
+        ];
+        let kept = t.keep_all(&all.map(|(o, _)| o));
+        for _ in 0..3 {
+            for (i, &(a, want)) in all.iter().enumerate() {
+                for &(b, other) in &all[i..] {
+                    assert_eq!(t.ok(0, a, UNDEFINED), want);
+                    assert_eq!(t.ok(0, b, UNDEFINED), other);
+                }
+            }
+        }
+        // Stores: the value of `far` changes, and no other object does.
+        for i in 0..5 {
+            assert_eq!(t.ok(1, far, int(i)), int(i));
+            assert_eq!(t.ok(1, small, int(-i)), int(-i));
+            assert_eq!(own(t.rt(), far, "x"), Some(int(i)));
+            assert_eq!(own(t.rt(), small, "x"), Some(int(-i)));
+        }
+        assert_eq!(own(t.rt(), values, "m39"), Some(name));
+        assert_eq!(props::own_count(empty) + props::own_count(never), 0);
+        t.release_all(kept);
+    });
+}
+
+/// A name that the table does not have, as a method of the prototype: one search of the table for each
+/// load, and the value of the chain as it is now. When the object gets the name itself, the first load
+/// finds it, and the next ones need no search.
+#[test]
+fn a_load_of_an_inherited_name_searches_the_table_once() {
+    ic::each(|c| {
+        let mut t = ic::T::new(c, &[ic::Site::Get("x")]);
+        for more in [1, 40] {
+            let rt = t.rt();
+            let proto = ic::object_with(rt, ic::object_prototype(rt), &[("x", int(1))]);
+            let o = ic::object_with(rt, proto, &[("a", int(1))]);
+            props::to_dictionary(rt, o);
+            for i in 0..more {
+                put(rt, o, &format!("m{i}"), int(i));
+            }
+            for _ in 0..3 {
+                assert_eq!(t.ok(0, o, UNDEFINED), int(1));
+            }
+            // A debug build searches one more time, to check that the name is not there.
+            assert!(finds(|| assert_eq!(t.ok(0, o, UNDEFINED), int(1))) <= 2);
+            put(t.rt(), proto, "x", int(2));
+            assert_eq!(t.ok(0, o, UNDEFINED), int(2));
+            put(t.rt(), o, "x", int(3));
+            assert_eq!(finds(|| assert_eq!(t.ok(0, o, UNDEFINED), int(3))), 1);
+            assert_eq!(finds(|| assert_eq!(t.ok(0, o, UNDEFINED), int(3))), 0);
+            assert!(del(t.rt(), o, "x"));
+            assert_eq!(t.ok(0, o, UNDEFINED), int(2));
+            assert!(del(t.rt(), proto, "x"));
+            assert_eq!(t.ok(0, o, UNDEFINED), UNDEFINED);
+        }
+    });
+}
+
+/// A guessed entry that is no plain writable value: a read-only one takes no store (a TypeError in
+/// strict code), and a store after it is writable again is found by the guess.
+#[test]
+fn a_guessed_entry_that_is_read_only_takes_no_store() {
+    ic::each(|c| {
+        let mut t = ic::T::new(c, &[ic::Site::Set("x", true), ic::Site::Set("x", false)]);
+        let o = guessed(t.rt(), 3);
+        for i in 0..3 {
+            t.ok(0, o, int(i));
+            t.ok(1, o, int(i));
+        }
+        let key = k(t.rt(), "x");
+        props::own_define(t.rt(), o, key, int(5), attr::DEFAULT & !attr::WRITABLE);
+        for _ in 0..3 {
+            t.throws(0, o, int(6), "TypeError");
+            t.ok(1, o, int(6));
+            assert_eq!(own(t.rt(), o, "x"), Some(int(5)));
+        }
+        props::own_define(t.rt(), o, key, int(5), attr::DEFAULT);
+        assert_eq!(finds(|| assert_eq!(t.ok(1, o, int(8)), int(8))), 0);
+        assert_eq!(own(t.rt(), o, "x"), Some(int(8)));
+    });
+}
+
+// ---- code with no feedback vector, and getters of the engine (`interp/slow/property.rs`) --------
+
+/// How many times code with no feedback vector got its answer from the storage while `f` ran.
+fn first(f: impl FnOnce()) -> u32 {
+    let before = STORAGE_FIRST.get();
+    f();
+    STORAGE_FIRST.get() - before
+}
+
+/// Defines the accessor `x` of `o` with a new pair.
+fn accessor_x(rt: &Runtime, o: u64, get: u64, set: u64) {
+    let pair = accessor::new_pair(rt, get, set);
+    let a = attr::ACCESSOR | attr::ENUMERABLE | attr::CONFIGURABLE;
+    props::own_define(rt, o, k(rt, "x"), pair, a);
+}
+
+/// Loads in functions that never get a feedback vector: the storage answers, with one lookup for each
+/// object of the walk, and `length` of an Array needs none. A name that the storage does not have yet
+/// (the lazy `prototype` of a function) takes `[[Get]]`. `typeof` of a global that is not there needs no
+/// other path, and with an accessor on the chain it does.
+#[test]
+fn a_load_with_no_feedback_vector_asks_the_storage_first() {
+    ic::each(|mut c| {
+        c.feedback_threshold = u32::MAX;
+        let sites = [
+            ic::Site::Get("x"),
+            ic::Site::Get("length"),
+            ic::Site::Get("prototype"),
+            ic::Site::Global("f0"),
+            ic::Site::GlobalTypeof("noSuchName"),
+        ];
+        let mut t = ic::T::new(c, &sites);
+        let rt = t.rt();
+        let top = ic::object_prototype(rt);
+        let own = ic::object_with(rt, top, &[("a", int(1)), ("x", int(7))]);
+        let below = ic::object_with(rt, own, &[("b", int(2))]);
+        let table = guessed(rt, 12);
+        let got = ic::object_with(rt, top, &[("a", int(1))]);
+        accessor_x(rt, got, ic::method(rt, "g"), UNDEFINED);
+        let list = object::new_array(rt, 0);
+        for i in 0..3 {
+            assert!(object::array_set(rt, list, i, int(i as i32)));
+        }
+        for (what, o, want, walk) in [
+            ("own", own, int(7), 1),
+            ("inherited", below, int(7), 2),
+            ("in a table", table, int(7), 0),
+            ("missing", list, UNDEFINED, 3),
+            ("a getter", got, UNDEFINED, 1),
+        ] {
+            let n = first(|| assert!(lookups(|| assert_eq!(t.ok(0, o, UNDEFINED), want)) <= walk));
+            assert_eq!(n, 1, "{what}");
+        }
+        let n = first(|| assert_eq!(lookups(|| assert_eq!(t.ok(1, list, UNDEFINED), int(3))), 0));
+        assert_eq!(n, 1, "length of an Array");
+        let f0 = t.iso.global_raw("f0").unwrap().to_bits();
+        assert_eq!(first(|| assert_eq!(t.ok(3, UNDEFINED, UNDEFINED), f0)), 1);
+        let n = first(|| assert_eq!(t.ok(4, UNDEFINED, UNDEFINED), UNDEFINED));
+        assert_eq!(n, 1, "typeof of a missing name");
+        put(t.rt(), top, "noSuchName", int(4));
+        assert_eq!(
+            first(|| assert_eq!(t.ok(4, UNDEFINED, UNDEFINED), int(4))),
+            1
+        );
+        let pair = accessor::new_pair(t.rt(), ic::method(t.rt(), "g"), UNDEFINED);
+        let missing = k(t.rt(), "noSuchName");
+        props::own_define(
+            t.rt(),
+            top,
+            missing,
+            pair,
+            attr::ACCESSOR | attr::CONFIGURABLE,
+        );
+        let n = first(|| assert_eq!(t.ok(4, UNDEFINED, UNDEFINED), UNDEFINED));
+        assert_eq!(n, 0, "typeof of an inherited accessor");
+        let p = std::cell::Cell::new(0);
+        assert_eq!(first(|| p.set(t.ok(2, f0, UNDEFINED))), 0, "not made yet");
+        assert_eq!(first(|| assert_eq!(t.ok(2, f0, UNDEFINED), p.get())), 1);
+    });
+}
+
+/// Stores in functions that never get a feedback vector: one lookup in the object, whatever it finds,
+/// and then never more than the generic store makes. `length` of an Array needs none.
+#[test]
+fn a_store_with_no_feedback_vector_searches_the_object_once() {
+    ic::each(|mut c| {
+        c.feedback_threshold = u32::MAX;
+        let sites = [
+            ic::Site::Set("x", true),
+            ic::Site::Set("x", false),
+            ic::Site::Set("length", true),
+        ];
+        let mut t = ic::T::new(c, &sites);
+        let rt = t.rt();
+        let (top, x) = (ic::object_prototype(rt), k(rt, "x"));
+        let own_x = ic::object_with(rt, top, &[("a", int(1)), ("x", int(7))]);
+        let n = first(|| assert_eq!(lookups(|| assert_eq!(t.ok(0, own_x, int(8)), int(8))), 1));
+        assert_eq!((n, own(t.rt(), own_x, "x")), (1, Some(int(8))));
+        // A new property: the same work as the generic store on an object of the same shape.
+        for more in [0, 12] {
+            let make = |rt: &Runtime| match more {
+                0 => ic::object_with(rt, top, &[("a", int(1))]),
+                n => {
+                    let o = guessed(rt, n);
+                    assert!(del(rt, o, "x"));
+                    o
+                }
+            };
+            let (o, twin) = (make(t.rt()), make(t.rt()));
+            let work = |f: &mut dyn FnMut()| {
+                let shapes = std::cell::Cell::new(0);
+                let tables = finds(|| shapes.set(lookups(f)));
+                (tables, shapes.get())
+            };
+            let generic =
+                work(&mut || property::set(&mut t.iso.cx, twin, x, int(1), true).unwrap());
+            let n = first(|| {
+                let site = work(&mut || assert_eq!(t.ok(0, o, int(1)), int(1)));
+                assert!(
+                    site.0 <= generic.0 && site.1 <= generic.1,
+                    "{site:?} searches, the generic store {generic:?}"
+                );
+            });
+            assert_eq!((n, own(t.rt(), o, "x")), (1, Some(int(1))));
+        }
+        // An own accessor: the setter runs; with no setter, and for a read-only property, the store fails.
+        let set = ic::object_with(t.rt(), top, &[("a", int(1))]);
+        accessor_x(t.rt(), set, UNDEFINED, ic::method(t.rt(), "s"));
+        let n = first(|| assert_eq!(lookups(|| assert_eq!(t.ok(0, set, int(3)), int(3))), 1));
+        assert_eq!(n, 1, "a setter");
+        accessor_x(t.rt(), set, UNDEFINED, UNDEFINED);
+        props::own_define(t.rt(), own_x, x, int(5), attr::DEFAULT & !attr::WRITABLE);
+        for o in [set, own_x] {
+            assert_eq!(first(|| t.throws(0, o, int(6), "TypeError")), 0);
+            assert_eq!(first(|| assert_eq!(t.ok(1, o, int(6)), int(6))), 0);
+        }
+        assert_eq!(own(t.rt(), own_x, "x"), Some(int(5)));
+        let list = object::new_array(t.rt(), 3);
+        let n = first(|| assert_eq!(lookups(|| assert_eq!(t.ok(2, list, int(1)), int(1))), 0));
+        assert_eq!((n, object::array_len(list)), (0, 1), "length of an Array");
+    });
+}
+
+/// A warm getter that is a function of the engine runs as a host function at once; a getter of the
+/// program does not.
+#[test]
+fn a_warm_getter_of_the_engine_is_called_as_a_host_function() {
+    ic::each(|c| {
+        let mut t = ic::T::new(c, &[ic::Site::Get("x"), ic::Site::Global("f0")]);
+        let top = ic::object_prototype(t.rt());
+        let ours = ic::method(t.rt(), "g");
+        let script = t.iso.global_raw("f1").unwrap().to_bits();
+        let f0 = t.iso.global_raw("f0").unwrap().to_bits();
+        for (get, want, calls) in [(ours, UNDEFINED, 1), (script, f0, 0)] {
+            let o = ic::object_with(t.rt(), top, &[("a", int(1))]);
+            accessor_x(t.rt(), o, get, UNDEFINED);
+            t.ok(0, o, UNDEFINED);
+            for _ in 0..3 {
+                let before = HOST_GETTERS.get();
+                assert_eq!(t.ok(0, o, UNDEFINED), want);
+                assert_eq!(HOST_GETTERS.get() - before, calls);
+            }
+        }
     });
 }

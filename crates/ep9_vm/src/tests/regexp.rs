@@ -13,7 +13,7 @@
 //! | `termination_stops_a_running_search` | (M5-P3 RX0b) a termination from another thread ends a running exponential search at the next poll inside it (fork patch 0001) |
 //! | `a_multi_match_loop_reads_the_subject_in_place` | (M5-P3 RX0b) the exec loop of a global replace on Latin-1, UTF-16 and rope subjects, before and after minor and major GCs: the engine reads the flat text in place (fork patch 0005; the M4-P3 UTF-16 copy of a Latin-1 subject is gone) |
 //! | `exec_keeps_the_receiver_across_the_flatten` | under GC stress, an exec whose only RegExp root is its argument keeps the program while the rope subject is flattened (fails before the fix in release only) |
-//! | `the_program_cache_compiles_a_pattern_once` | (M5-P2) a seen (source, flags) pair compiles no program; other flags or source compile; a SyntaxError is not cached; the cache keeps 256 programs, the least recently used goes first, and a RegExp whose program left the cache still runs |
+//! | `the_program_cache_compiles_a_pattern_once` | (M5-P2) a seen (source, flags) pair compiles no program; other flags or source compile; a SyntaxError is not cached; the cache keeps 1024 programs, the least recently used goes first, and a RegExp whose program left the cache still runs |
 //! | `a_literal_in_a_loop_compiles_once` | (M5-P2) two evaluations of one literal make two objects and one program |
 //! | `initialize_replaces_the_program` | (M5-P2) `Cx::regexp_initialize` (Annex B `compile`) keeps the table index, changes source, flags and program, keeps the legacy bit; a bad pattern or flags change nothing |
 //! | `legacy_state_keeps_no_realm_alive` | (M5-P2) the legacy static state of a realm holds its key weakly: a realm that nothing else holds is collected and its state dropped; a live realm keeps its state and string |
@@ -299,7 +299,8 @@ fn literal_compiles_at_first_exec() {
             let i = ProgramTable::index_of(r0.bits()).expect("compiled by the exec");
             let again = cx.regexp_exec(r0, s, 2)?;
             assert_eq!(ProgramTable::index_of(r0.bits()), Some(i), "kept");
-            assert!(ProgramTable::index_of(r1.bits()).is_none());
+            // Objects of one literal share their slots, so the program too.
+            assert_eq!(ProgramTable::index_of(r1.bits()), Some(i));
             let flags = cx.slot(r0, ObjectClass::RegExp, slot::FLAGS)?;
             Ok((spans(&m), again.is_none(), cx.to_rust_string(flags)?))
         });
@@ -551,14 +552,14 @@ fn the_program_cache_compiles_a_pattern_once() {
                 take_error(cx, rt);
             }
             assert_eq!(t.cached(), cached, "an error is not cached");
-            // The bound: 256 programs, the least recently used goes first.
+            // The bound: 1024 programs, the least recently used goes first.
             let first = re(cx, "first", "");
-            for i in 0..300 {
+            for i in 0..1050 {
                 re(cx, &format!("p{i}"), "");
             }
-            assert_eq!(t.cached(), 256);
+            assert_eq!(t.cached(), 1024);
             let n1 = t.compiles();
-            re(cx, "p299", "");
+            re(cx, "p1049", "");
             assert_eq!(t.compiles(), n1, "a recent pattern is still cached");
             re(cx, "p0", "");
             assert_eq!(t.compiles(), n1 + 1, "the oldest pattern left the cache");
@@ -593,11 +594,18 @@ fn a_literal_in_a_loop_compiles_once() {
 #[test]
 fn initialize_replaces_the_program() {
     with_cx(true, |cx, rt| {
-        let r = re(cx, "a", "g");
+        let proto = cx.new_object().value();
+        let (p, f) = (cx.new_string("a").unwrap(), cx.new_string("g").unwrap());
+        let r = cx.regexp_create(proto, p, f).unwrap();
+        let other = cx.regexp_create(proto, p, f).unwrap();
         let i = ProgramTable::index_of(r.bits()).unwrap();
         let (p, f) = (cx.new_string("b+").unwrap(), cx.new_string("i").unwrap());
         cx.regexp_initialize(r, p, f).unwrap();
-        assert_eq!(ProgramTable::index_of(r.bits()), Some(i), "the same entry");
+        // A new slots cell with its own entry: another RegExp can share the old one.
+        assert_ne!(ProgramTable::index_of(r.bits()), Some(i), "a new entry");
+        assert_eq!(slot_text(cx, other, slot::SOURCE), "a");
+        assert_eq!(ProgramTable::index_of(other.bits()), Some(i));
+        assert_eq!(exec(cx, other, "aBB", 0), "0-1");
         assert_eq!(slot_text(cx, r, slot::SOURCE), "b+");
         assert_eq!(slot_text(cx, r, slot::FLAGS), "i");
         // 4 = i, plus 256 = [[LegacyFeaturesEnabled]] (kept).

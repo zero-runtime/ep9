@@ -11,7 +11,7 @@
 //! v0 uses only [`DispatchKind::Interp`]: the slot entry is the bytecode start. The other kinds
 //! exist so that tiers and the unit loader write the same slot later.
 
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::ops::Range;
 use std::collections::BTreeMap;
 
@@ -71,11 +71,11 @@ impl DispatchKind {
 pub const NO_CODE: u8 = 0xFF;
 
 /// One dispatch slot: `{ kind, entry }`. A call reads it; a tier change writes it. `repr(C)`:
-/// the interpreter call path reads `kind` at offset 0 and `entry` at offset 8.
+/// the call path reads `kind` at offset 0, the code form at 1 (`FORM_OFFSET`), `entry` at 8.
 #[derive(Debug)]
 #[repr(C)]
 pub struct DispatchSlot {
-    kind: Cell<u8>,
+    kind: [Cell<u8>; 2],
     entry: Cell<usize>,
 }
 
@@ -85,7 +85,7 @@ impl DispatchSlot {
 
     pub const fn new(kind: DispatchKind, entry: usize) -> DispatchSlot {
         DispatchSlot {
-            kind: Cell::new(kind as u8),
+            kind: [Cell::new(kind as u8), Cell::new(FORM_NESTED)],
             entry: Cell::new(entry),
         }
     }
@@ -93,18 +93,18 @@ impl DispatchSlot {
     /// A slot with no code ([`NO_CODE`]).
     pub const fn empty() -> DispatchSlot {
         DispatchSlot {
-            kind: Cell::new(NO_CODE),
+            kind: [Cell::new(NO_CODE), Cell::new(FORM_NESTED)],
             entry: Cell::new(0),
         }
     }
 
     pub fn kind(&self) -> Option<DispatchKind> {
-        DispatchKind::from_u8(self.kind.get())
+        DispatchKind::from_u8(self.kind[0].get())
     }
 
     #[inline(always)]
     pub fn kind_byte(&self) -> u8 {
-        self.kind.get()
+        self.kind[0].get()
     }
 
     #[inline(always)]
@@ -112,10 +112,10 @@ impl DispatchSlot {
         self.entry.get()
     }
 
-    /// Installs new code: one slot write, no call-site patch (H14).
+    /// Installs new code: one slot write, no call-site patch (H14). The code form is N.
     pub fn install(&self, kind: DispatchKind, entry: usize) {
         self.entry.set(entry);
-        self.kind.set(kind as u8);
+        self.set_kind_form(kind as u8, FORM_NESTED);
     }
 }
 
@@ -175,43 +175,156 @@ pub trait CodeRegistry {
 
 /// A [`CodeRegistry`] over a sorted map (O(log n) lookup). Enough for v0 and tests; a lock-free
 /// reader for the sampling profiler is H24 work.
+///
+/// ```text
+/// unit load --register_unit--> later (a list) --the next other call--> by_start
+/// ```
+///
+/// A load registers each function of its unit, and most units are never asked for: `later` has
+/// their ranges until somebody asks.
 #[derive(Debug, Default)]
 pub struct RangeRegistry {
-    by_start: BTreeMap<usize, CodeEntry>,
+    by_start: RefCell<BTreeMap<usize, CodeEntry>>,
+    later: RefCell<Vec<CodeEntry>>,
 }
 
 impl RangeRegistry {
     pub fn new() -> RangeRegistry {
         RangeRegistry::default()
     }
+
+    /// [`CodeRegistry::register`] for the bytecode ranges of one unit. The unit owns the code, so
+    /// the ranges overlap no other one; a range that does is not added, and nobody hears of it.
+    pub(crate) fn register_unit(&mut self, entries: impl Iterator<Item = CodeEntry>) {
+        self.later.get_mut().extend(entries);
+    }
+
+    /// The map with every entry of `later`.
+    fn settle(&self) -> core::cell::RefMut<'_, BTreeMap<usize, CodeEntry>> {
+        let mut map = self.by_start.borrow_mut();
+        for entry in self.later.borrow_mut().drain(..) {
+            let _ = insert(&mut map, entry);
+        }
+        map
+    }
+}
+
+fn insert(map: &mut BTreeMap<usize, CodeEntry>, entry: CodeEntry) -> Result<(), RegistryError> {
+    if entry.len == 0 {
+        return Err(RegistryError::Empty);
+    }
+    let end = entry.start + entry.len;
+    if let Some((&s, e)) = map.range(..end).next_back()
+        && s + e.len > entry.start
+    {
+        return Err(RegistryError::Overlap(s));
+    }
+    map.insert(entry.start, entry);
+    Ok(())
 }
 
 impl CodeRegistry for RangeRegistry {
     fn register(&mut self, entry: CodeEntry) -> Result<(), RegistryError> {
-        if entry.len == 0 {
-            return Err(RegistryError::Empty);
-        }
-        let end = entry.start + entry.len;
-        if let Some((&s, e)) = self.by_start.range(..end).next_back()
-            && s + e.len > entry.start
-        {
-            return Err(RegistryError::Overlap(s));
-        }
-        self.by_start.insert(entry.start, entry);
-        Ok(())
+        insert(&mut self.settle(), entry)
     }
 
     fn unregister(&mut self, start: usize) -> Option<CodeEntry> {
-        self.by_start.remove(&start)
+        self.settle().remove(&start)
     }
 
     fn lookup(&self, pc: usize) -> Option<CodeEntry> {
-        let (_, e) = self.by_start.range(..=pc).next_back()?;
+        let map = self.settle();
+        let (_, e) = map.range(..=pc).next_back()?;
         e.contains(pc).then_some(*e)
     }
 
     fn len(&self) -> usize {
-        self.by_start.len()
+        self.settle().len()
+    }
+}
+
+// ---- the code form byte (the T1 CALL car, plan D-1; the S4 design section 5) ----------------
+//
+// At the end of the file, so no cited line above moves. Byte 1 of the slot was Rust padding
+// (`kind` then `entry`); `kind[1]` is now the code form of native code: 0 = form N (nested:
+// the `NativeEntry` ABI, entered by a Rust call), 1 = form T (threaded: the T0 handler ABI,
+// entered by a jump from the T0 handler of byte 0xFD). T0 reads it only when the kind byte
+// says Baseline or AotBaseline (`call::start_pc`); for every other kind it is 0. Form T code
+// also reads it (`layout::FI_SLOT_FORM`) before jumping to a callee's direct entry DE.
+
+/// The form byte of form N code (and of every slot that holds no native code).
+pub(crate) const FORM_NESTED: u8 = 0;
+/// The form byte of form T code.
+pub(crate) const FORM_THREADED: u8 = 1;
+
+impl DispatchSlot {
+    /// The byte offset of the code form in the slot.
+    pub(crate) const FORM_OFFSET: usize = 1;
+
+    /// The code form byte ([`FORM_NESTED`] or [`FORM_THREADED`]).
+    #[inline(always)]
+    pub(crate) fn form(&self) -> u8 {
+        self.kind[1].get()
+    }
+
+    /// Installs new code of the form `form` ([`FORM_NESTED`] or [`FORM_THREADED`]): as
+    /// [`DispatchSlot::install`], with the form byte.
+    pub(crate) fn install_form(&self, kind: DispatchKind, entry: usize, form: u8) {
+        debug_assert!(form == FORM_NESTED || form == FORM_THREADED);
+        self.entry.set(entry);
+        self.set_kind_form(kind as u8, form);
+    }
+
+    /// The form byte, then the kind byte (the kind byte is the one a call tests first).
+    fn set_kind_form(&self, kind: u8, form: u8) {
+        self.kind[1].set(form);
+        self.kind[0].set(kind);
+    }
+}
+
+const _: () = {
+    assert!(DispatchSlot::FORM_OFFSET == DispatchSlot::KIND_OFFSET + 1);
+    assert!(DispatchSlot::FORM_OFFSET < DispatchSlot::ENTRY_OFFSET);
+    assert!(core::mem::size_of::<DispatchSlot>() == 16);
+};
+
+/// (A1 EVAL-LAZY, `lazy_eval.rs`) The kind byte of a stub of a lazy eval unit: no code runs from
+/// it. H14 "dispatch kind bytes": 5 = Lazy, the byte after the last [`DispatchKind`]. VM-private
+/// like [`NO_CODE`]: no `DispatchKind` variant (`from_u8` gives `None`), so a unit file with the
+/// byte is refused (H35 keeps 0-4). Every call path that tests the kind sends it cold, where
+/// `lazy_eval::resolve` points the closure at the compiled function. The entry is the address of
+/// the FunctionInfo of that function, 0 until the first resolve; only [`DispatchSlot::compiled`]
+/// reads it.
+pub(crate) const LAZY: u8 = 5;
+
+impl DispatchSlot {
+    /// Marks the slot of a stub of a lazy eval unit ([`LAZY`]; entry 0). Set once, at the
+    /// unit's load, before any closure of the function exists.
+    pub(crate) fn mark_lazy(&self) {
+        self.entry.set(0);
+        self.set_kind_form(LAZY, FORM_NESTED);
+    }
+
+    /// Whether this is the slot of a stub ([`LAZY`]).
+    #[inline(always)]
+    pub(crate) fn is_lazy(&self) -> bool {
+        self.kind_byte() == LAZY
+    }
+
+    /// The FunctionInfo of the compiled function of a stub, once a call resolved it. Only for a
+    /// slot of the [`LAZY`] kind.
+    #[inline]
+    pub(crate) fn compiled(&self) -> Option<core::ptr::NonNull<crate::unit::FunctionInfo>> {
+        debug_assert!(self.is_lazy());
+        core::ptr::NonNull::new(core::ptr::with_exposed_provenance_mut(self.entry()))
+    }
+
+    /// Sets the compiled function of a stub: every closure that is made from now on, or called
+    /// for the first time, is a closure of it.
+    pub(crate) fn set_compiled(&self, info: &crate::unit::FunctionInfo) {
+        debug_assert!(self.is_lazy() && self.entry() == 0);
+        self.entry
+            .set(core::ptr::from_ref(info).expose_provenance());
     }
 }
 
@@ -234,6 +347,9 @@ mod tests {
             assert_eq!(DispatchKind::from_u8(k as u8), Some(k));
         }
         assert_eq!(DispatchKind::from_u8(NO_CODE), None);
+        // LAZY (VM-private): the byte after the last variant, and no variant itself.
+        assert_eq!(DispatchKind::from_u8(LAZY), None);
+        assert_eq!(LAZY as usize, DispatchKind::ALL.len());
         assert!(DispatchKind::AotOpt.is_aot() && !DispatchKind::Opt.is_aot());
         assert_eq!(DispatchKind::AotBaseline.name(), "aot-baseline");
     }
@@ -269,5 +385,32 @@ mod tests {
         assert_eq!(r.len(), 3);
         assert_eq!(r.unregister(110).map(|e| e.function), Some(2));
         assert_eq!(r.lookup(112), None);
+    }
+
+    /// The ranges of a unit are there for every call, in the order of the registrations: an
+    /// empty range and one that overlaps an earlier range are not added.
+    #[test]
+    fn registry_adds_the_ranges_of_a_unit_when_asked() {
+        let unit = || [e(100, 10, 1), e(50, 5, 2), e(105, 9, 3), e(70, 0, 4)];
+        let mut r = RangeRegistry::new();
+        r.register(e(200, 1, 9)).unwrap();
+        r.register_unit(unit().into_iter());
+        assert_eq!(r.lookup(109).map(|e| e.function), Some(1));
+        assert_eq!(r.lookup(112), None);
+        assert_eq!(r.lookup(200).map(|e| e.function), Some(9));
+        assert_eq!(r.len(), 3);
+
+        let mut r = RangeRegistry::new();
+        r.register_unit(unit().into_iter());
+        assert_eq!(r.register(e(52, 1, 5)), Err(RegistryError::Overlap(50)));
+        assert_eq!(r.register(e(60, 1, 5)), Ok(()));
+        assert_eq!(r.len(), 3);
+
+        let mut r = RangeRegistry::new();
+        r.register_unit(unit().into_iter());
+        assert_eq!(r.unregister(50).map(|e| e.function), Some(2));
+        r.register_unit([e(50, 1, 6)].into_iter());
+        assert_eq!(r.len(), 2);
+        assert_eq!(r.lookup(50).map(|e| e.function), Some(6));
     }
 }

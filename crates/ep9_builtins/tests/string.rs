@@ -196,11 +196,16 @@ macro_rules! esc {
     };
 }
 
-/// H26: std's case tables are Unicode 17, and the case mapping is the full one (SpecialCasing
-/// 'ß' -> "SS") with Final_Sigma.
+/// H26: the case mapping is the one of Unicode 17 (std's tables are newer: string/case.rs), and
+/// the full one (SpecialCasing 'ß' -> "SS") with Final_Sigma.
 #[test]
 fn acceptance_unicode_17_full_case_mapping_and_final_sigma() {
-    assert_eq!(char::UNICODE_VERSION, (17, 0, 0));
+    assert_eq!(
+        common::run_both(
+            r"var c = '\uA7DDa\u0277'; print(c.toLowerCase() === c, c.toLocaleLowerCase('en') === c, c.toUpperCase() === '\uA7DDA\u0277')"
+        ),
+        lines(&["true true true"])
+    );
     assert_eq!(
         common::run_both(
             "print('ß'.toUpperCase() === 'SS', 'ΑΣ'.toLowerCase() === 'ας', 'ΑΣ Α'.toLowerCase() === 'ας α', 'Σ'.toLowerCase() === 'σ')"
@@ -549,6 +554,35 @@ fn new_functions_have_length_and_name() {
     );
 }
 
+/// replaceAll joins the pieces of up to 64 matches in one step, but a result past the length
+/// limit ends at the match that passes it, as in the spec loop and in node: no replace function
+/// runs after it. (`half` and `full`, the longest string, are ropes that nothing flattens, so
+/// the test needs little memory.)
+#[test]
+fn replace_all_stops_at_the_match_that_passes_the_length_limit() {
+    let src = "var n, half = 'x'.repeat(1 << 14), full = half.slice(24);\n\
+               while (half.length < 1 << 28) { full += half; half += half; }\n\
+               full += half;\n\
+               function calls(s, small, text) {\n\
+                 n = 0;\n\
+                 try { s.replaceAll('a', () => n++ < small ? 'b' : text); } catch (e) { return [e.name, e.message, n].join(' '); }\n\
+                 return n;\n\
+               }\n\
+               print(calls('aaaaaaaa', 0, half)); print(calls('a'.repeat(100), 0, half));\n\
+               print(calls('a-'.repeat(100), 70, half)); print(calls('a--a--a', 0, full));\n\
+               print(full.length, calls('-aaa', 0, full), calls('a'.repeat(100), 100, full));";
+    assert_eq!(
+        common::run_both(src),
+        lines(&[
+            "RangeError Invalid string length 2",
+            "RangeError Invalid string length 2",
+            "RangeError Invalid string length 72",
+            "RangeError Invalid string length 2",
+            "536870888 RangeError Invalid string length 1 100",
+        ])
+    );
+}
+
 /// Loops that make a string per pass (split, replaceAll) or can run to 2^53 - 1 (String.raw)
 /// take one interrupt budget unit per pass (`Cx::poll_interrupt`), and a search (indexOf,
 /// lastIndexOf, includes, and the StringIndexOf of split, replace and replaceAll) takes one
@@ -854,6 +888,39 @@ print('abc'.indexOf(), 'undefined'.indexOf(), 'a1b'.indexOf(1), 'abc'.lastIndexO
             "TypeError",
             "TypeError",
             "-1 0 1 -1 0 1 0 3 true 0 0"
+        ])
+    );
+}
+
+/// `<`, `<=`, `>`, `>=` and `==` on strings by code unit (§7.2.13, §7.2.14): one-byte and two-byte
+/// texts, a rope, a slice, the same text in two cells, and operands that are not both strings (the
+/// general path, with its order of the conversions).
+#[test]
+fn the_relational_operators_order_strings_by_code_unit() {
+    assert_eq!(
+        common::run_both(
+            r#"
+            function ops(a, b) { return [a < b, a <= b, a > b, a >= b, a == b].map(Number).join(''); }
+            function pair(a, b) { return ops(a, b) + ' ' + ops(b, a); }
+            var w = '\u0100', x = 'abcdefghijkl', r = x; r += 'mnop'; r += 'q';
+            print(pair('a', 'b'), pair('a', 'a'), pair('', 'a'), pair('ab', 'a'), pair('B', 'a'));
+            print(pair('abcxef', 'abcdef'), pair('\xff', w), pair('a' + w, 'a\xff'), pair(w + 'a', w + 'b'), pair('\ud83d\ude00', '\uffff'));
+            print(pair(r, x + 'mnopq'), pair(r, x + 'mnoq'), pair(('--' + x + 'mnopq').slice(2), r), pair(r + w, r), pair('10', '9'));
+            print(pair('10', 9), pair('x', 9), pair('', 0), pair('2', 10n), pair(null, 'null'), pair(undefined, 'a'));
+            var log = [], o = function (n, v) { return { valueOf: function () { log.push(n); return v; } }; };
+            print(ops(o('l', 'a'), o('r', 'b')), log.join(''), ops(o('l', 'b'), 'a'), ops('a', o('r', 'a')));
+            try { 'a' < Symbol(); } catch (e) { print(e.name + ': ' + e.message); }
+            print(['b', 'a', w, 'ab', '', '\xe9', 'B'].sort(function (p, q) { return p < q ? -1 : p > q ? 1 : 0; }).map(escape).join());
+            "#
+        ),
+        lines(&[
+            "11000 00110 01011 01011 11000 00110 00110 11000 11000 00110",
+            "00110 11000 11000 00110 00110 11000 11000 00110 11000 00110",
+            "01011 01011 11000 00110 01011 01011 00110 11000 11000 00110",
+            "00110 11000 00000 00000 01011 01011 11000 00110 00000 00000 00000 00000",
+            "11000 lrlrlrlr 00110 01011",
+            "TypeError: Cannot convert a Symbol value to a number",
+            ",B,a,ab,b,%E9,%u0100",
         ])
     );
 }

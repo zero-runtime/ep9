@@ -82,7 +82,7 @@ use oxc_semantic::ScopeFlags;
 use super::async_fn::FOR_AWAIT_SUSPENDS;
 use super::func::{FnGen, Gen};
 use super::generator::{GenKind, GenState};
-use super::literal::js_string;
+use super::literal::{Name, js_string};
 use crate::scope::{BindingId, BindingKind, BindingLocation, ScopeAnalysis, ScopeId};
 
 /// The local name of an anonymous default export (§16.2.3.7).
@@ -241,7 +241,7 @@ impl<'a> FnGen<'a, '_> {
                     return self.unsupported("export default form", e.span);
                 };
                 self.stmt_pos(e.span);
-                self.named_value(expr, Some(UnitString::new("default")))?;
+                self.named_value(expr, Some(Name::Text("default")))?;
                 let b = self.default_binding()?;
                 self.store_binding_init(b);
                 Ok(())
@@ -321,6 +321,8 @@ enum ExportImport {
 struct Collector<'s> {
     /// Module cell per top-level binding name (imports and exported bindings).
     cells: HashMap<&'s str, i32>,
+    /// The index in `records.requested_modules` of each request there.
+    by_request: HashMap<ModuleRequest<UnitString>, u32>,
     records: ModuleRecords<UnitString>,
     exports: Vec<ExportEntry>,
 }
@@ -355,13 +357,10 @@ impl Collector<'_> {
             attributes,
         };
         let list = &mut self.records.requested_modules;
-        match list.iter().position(|r| *r == request) {
-            Some(i) => i as u32,
-            None => {
-                list.push(request);
-                list.len() as u32 - 1
-            }
-        }
+        *self.by_request.entry(request).or_insert_with_key(|new| {
+            list.push(new.clone());
+            list.len() as u32 - 1
+        })
     }
 
     fn cell(&self, name: &UnitString) -> Result<i32, Box<super::CodegenError>> {
@@ -612,6 +611,7 @@ pub(crate) fn module_records(
     }
     let mut c = Collector {
         cells: by_name,
+        by_request: HashMap::new(),
         records: ModuleRecords::default(),
         exports: Vec::new(),
     };
@@ -622,6 +622,11 @@ pub(crate) fn module_records(
         let cell = c.cell(&c.records.import_entries[i].local_name)?;
         c.records.import_entries[i].cell = cell;
     }
+    // The import entry of each local name (the first one, if a name could be there twice).
+    let mut imports = HashMap::with_capacity(c.records.import_entries.len());
+    for (i, ie) in c.records.import_entries.iter().enumerate() {
+        imports.entry(ie.local_name.clone()).or_insert(i);
+    }
     // Step 10: sort the export entries.
     for ee in std::mem::take(&mut c.exports) {
         match (
@@ -631,12 +636,8 @@ pub(crate) fn module_records(
             ee.local_name,
         ) {
             (None, _, Some(export_name), Some(local_name)) => {
-                let import = c
-                    .records
-                    .import_entries
-                    .iter()
-                    .find(|ie| ie.local_name == local_name);
-                match import {
+                let import = imports.get(&local_name);
+                match import.map(|&i| &c.records.import_entries[i]) {
                     // A re-export of an imported binding: an indirect entry.
                     Some(ie) if ie.import_name != ImportName::Namespace => {
                         let import_name = match &ie.import_name {

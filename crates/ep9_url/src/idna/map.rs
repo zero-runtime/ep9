@@ -13,7 +13,8 @@
 //!  result                   VALID: keep cp;  DISALLOWED: the map fails;
 //!                           else the offset of a NUL-ended UTF-8 string in IDNA_UTF8_MAPPINGS
 //!                           (IGNORED = offset 0 = the empty string)
-//!  map(input, &mut out)     pass 1: check every cp and count the output; pass 2: write it
+//!  map(input, &mut out)     each cp checked and written in one pass (step S6; ada: a pass that
+//!                           checks and counts, then one that writes)
 //! ```
 //!
 //! The tables are the generated statics of `tables.rs` (R38 section 6), so ada's
@@ -97,25 +98,6 @@ fn utf8_next(pos: &mut usize) -> u32 {
     cp | (take() & 0x3F)
 }
 
-/// The count of code points of the NUL-ended mapping string at `pos`. ada
-/// `utf8_count_codepoints` (`ada_idna.cpp:5201-5216`).
-fn utf8_count_codepoints(mut pos: usize) -> usize {
-    let mut n = 0;
-    loop {
-        let b = table_byte(pos);
-        if b == 0 {
-            return n;
-        }
-        n += 1;
-        pos += match b {
-            0x00..=0x7F => 1,
-            0x80..=0xDF => 2,
-            0xE0..=0xEF => 3,
-            _ => 4,
-        };
-    }
-}
-
 /// Lowers the ASCII letters of an ASCII input in place: ada `ascii_map`
 /// (`ada_idna.cpp:5219-5242`). ada's 8-byte step and its 3 constants are those of
 /// `unicode::to_lower_ascii` (`unicode.cpp:45-69`), so that function is called (the U1b
@@ -127,41 +109,27 @@ pub(crate) fn ascii_map(input: &mut [u8]) {
 /// Maps `input` by the IDNA mapping table into `out` (cleared first): a valid code point
 /// stays, an ignored one goes, a mapped one becomes its mapping. Returns false when a code
 /// point is disallowed (`out` then holds no useful value). ada `map(std::u32string_view,
-/// std::u32string&)` (`ada_idna.cpp:5246-5286`): a first pass checks and counts, so the
-/// second writes into one allocation.
+/// std::u32string&)` (`ada_idna.cpp:5246-5286`) checks and counts in a first pass. Here one pass
+/// looks each code point up once (step S6), with room for a few longer mappings; `out` grows for
+/// more.
 pub(crate) fn map(input: &[u32], out: &mut Vec<u32>) -> bool {
     out.clear();
-    // Pass 1: check every code point and count the output.
-    let mut out_size = 0usize;
-    for &x in input {
-        let status = idna_lookup(x);
-        if status == IDNA_DISALLOWED {
-            return false;
-        }
-        if status == IDNA_VALID {
-            out_size += 1;
-            continue;
-        }
-        if usize::from(status) >= IDNA_UTF8_MAPPINGS.len() {
-            return false;
-        }
-        out_size += utf8_count_codepoints(usize::from(status));
-    }
-    // Pass 2: write into one allocation.
-    out.reserve(out_size);
+    out.reserve(input.len() + 8);
     for &x in input {
         let status = idna_lookup(x);
         if status == IDNA_VALID {
             out.push(x);
             continue;
         }
-        // Ignored or mapped (the status was checked in pass 1).
+        if status == IDNA_DISALLOWED || usize::from(status) >= IDNA_UTF8_MAPPINGS.len() {
+            return false;
+        }
+        // Ignored or mapped.
         let mut pos = usize::from(status);
         while table_byte(pos) != 0 {
             out.push(utf8_next(&mut pos));
         }
     }
-    debug_assert_eq!(out.len(), out_size);
     true
 }
 
@@ -231,8 +199,8 @@ mod tests {
 
     #[test]
     fn every_mapping_string_decodes_as_utf8() {
-        // The 2 table walkers on every string of the table: utf8_next gives the chars of the
-        // UTF-8 text, utf8_count_codepoints their count.
+        // The table walker on every string of the table: utf8_next gives the chars of the UTF-8
+        // text.
         let mut pos = 0;
         let mut strings = 0;
         while pos < IDNA_UTF8_MAPPINGS.len() {
@@ -243,7 +211,6 @@ mod tests {
                     .unwrap();
             let text = std::str::from_utf8(&IDNA_UTF8_MAPPINGS[pos..end]).unwrap();
             let want: Vec<u32> = text.chars().map(u32::from).collect();
-            assert_eq!(utf8_count_codepoints(pos), want.len());
             let mut p = pos;
             let got: Vec<u32> =
                 std::iter::from_fn(|| (p < end).then(|| utf8_next(&mut p))).collect();

@@ -31,7 +31,7 @@ for t in "${targets[@]}"; do
   # One codegen unit gives one .s file.
   cargo rustc --manifest-path "$root/Cargo.toml" -p ep9_heap --lib --profile dev-opt \
     --target "$t" --quiet -- --emit asm -C codegen-units=1
-  asm="$(ls -t "$CARGO_TARGET_DIR/$t/dev-opt/deps/"ep9_heap-*.s | head -1)"
+  asm="$(find "$CARGO_TARGET_DIR/$t/dev-opt" -name 'ep9_heap*.s' -exec ls -t {} + | head -1)"
   # The body of ep9_probe_barrier (macOS adds a leading underscore), up to .cfi_endproc or
   # the next function.
   body="$(awk '

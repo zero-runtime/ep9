@@ -2,6 +2,8 @@
 //! the JSC-shell API, with the flags `--jitless`, `--unit` and `--profile-out`.
 //!
 //! M0 (week 3): `ep9 <file.js>` and `ep9 -e <code>` run one script through the whole engine.
+//! `ep9 run <file>` runs a program in the runtime `ep9_rt` (`runtime.rs`, H40); what follows is
+//! about the first form.
 //!
 //! ```text
 //! source --ep9_frontend::compile--> VerifiedUnit --Cx::run_script, then the jobs--> result
@@ -20,16 +22,19 @@
 #![deny(unsafe_code)]
 
 mod args;
+mod lazy;
 #[allow(unsafe_code)]
 mod reprl;
 mod run;
+mod runtime;
+mod units;
 
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let opts = match args::parse(&argv) {
-        Ok(args::Command::Run(opts)) => opts,
+    let (opts, tier) = match args::parse(&argv) {
+        Ok(args::Command::Run(opts, tier)) => (opts, tier),
         Ok(args::Command::Version) => {
             print!("{}", args::version_text());
             // P0-BUILDID: the freshness line of build.rs ("commit <sha> clean|dirty", or
@@ -38,14 +43,150 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Ok(args::Command::Help) => {
-            print!("{}", args::USAGE);
+            print!("{}{}{}", args::usage_text(), args::TIER_USAGE, units::USAGE);
             return ExitCode::SUCCESS;
         }
         Ok(args::Command::Reprl) => return ExitCode::from(reprl::main()),
+        Ok(args::Command::Runtime(argv)) => return runtime::main(&argv),
         Err(msg) => {
-            eprintln!("ep9: {msg}\n\n{}", args::USAGE);
+            eprintln!(
+                "ep9: {msg}\n\n{}{}{}",
+                args::usage_text(),
+                args::TIER_USAGE,
+                units::USAGE
+            );
             return ExitCode::from(2);
         }
     };
-    ExitCode::from(run::main(opts))
+    // The process permit (doc 13 L-P), once, before the first isolate: T1 only with a T1 flag.
+    if let Err(msg) = ep9_tier::set_permit(permit_of(tier)) {
+        eprintln!("ep9: {msg}");
+        return ExitCode::from(run::EXIT_USAGE);
+    }
+    match exec_of(tier, opts.facts_out.is_some(), opts.dispatch) {
+        Ok(exec) => run::set_exec(exec),
+        Err(msg) => {
+            eprintln!("ep9: {msg}");
+            return ExitCode::from(run::EXIT_USAGE);
+        }
+    }
+    let status = run::main(opts);
+    if tier.report {
+        // A `tier-stats` build of `ep9_vm` only; the T1 counts stay the last line.
+        for line in [ep9_tier::steps_line(), ep9_tier::calls_line()]
+            .into_iter()
+            .flatten()
+        {
+            eprintln!("ep9: {line}");
+        }
+        for line in ep9_tier::detail_lines() {
+            eprintln!("ep9: {line}");
+        }
+        eprintln!("ep9: {}", ep9_tier::report());
+    }
+    ExitCode::from(status)
+}
+
+/// The execution options of a run with the T1 flags `tier` (W1-7): no flag gives the preset's
+/// own options, as `Isolate::new` used; a flag this build cannot run is an error (M-R6), never
+/// a silent T0 run. `facts`: the run writes its facts (`--facts-out`). `dispatch` is the dispatch
+/// of the run's isolate: the T1 code form follows it.
+fn exec_of(
+    tier: args::Tier,
+    facts: bool,
+    dispatch: ep9_vm::Dispatch,
+) -> Result<ep9_vm::ExecOptions, &'static str> {
+    let exec = ep9_tier::exec_options_for(
+        ep9_vm::ExecOptions::default().preset(),
+        tier.flags,
+        dispatch,
+    )?;
+    Ok(needed_feedback(exec, tier.flags.on() || facts))
+}
+
+/// `exec` with no more type feedback than the run needs (MODES-D11): T0 runs its record hooks
+/// only if something reads the records, which is T1 or `--facts-out` (`read`). With no reader
+/// the run is as one of the jitless preset: `ics_only`.
+fn needed_feedback(exec: ep9_vm::ExecOptions, read: bool) -> ep9_vm::ExecOptions {
+    if read {
+        exec
+    } else {
+        exec.feedback(ep9_vm::Feedback::ICS_ONLY)
+    }
+}
+
+/// The process permit of a run with the T1 flags `tier` (doc 13 L-P): every producer of the
+/// build with a T1 flag, else none (T1 stays OFF by default).
+fn permit_of(tier: args::Tier) -> ep9_tier::Permit {
+    if tier.flags.on() {
+        ep9_tier::Permit::BUILD
+    } else {
+        ep9_tier::Permit::NONE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tier_of(a: &[&str]) -> args::Tier {
+        let argv: Vec<String> = a.iter().map(ToString::to_string).collect();
+        match args::parse(&argv) {
+            Ok(args::Command::Run(_, tier)) => tier,
+            other => panic!("{a:?}: {other:?}"),
+        }
+    }
+
+    /// Default OFF (W1-7 done line 4): a run with no T1 flag gets `ExecOptions::default()`, the
+    /// options of `Isolate::new` before the flags, with `ics_only` feedback if it writes no facts
+    /// (`needed_feedback`). A T1 flag gives other options (a build with T1) or an error (a build
+    /// with no T1). It sets the permit that `main` gives a T1 flag first (the one set of this
+    /// test process).
+    #[test]
+    fn no_tier_flag_gives_the_default_options() {
+        ep9_tier::set_permit(permit_of(tier_of(&["--force-tier=baseline", "x.js"])))
+            .expect("the one set of this test process");
+        let default = Ok(ep9_vm::ExecOptions::default());
+        let lean = default.map(|d| d.feedback(ep9_vm::Feedback::ICS_ONLY));
+        for dispatch in ep9_vm::Dispatch::ALL.iter().copied() {
+            assert_eq!(exec_of(tier_of(&["x.js"]), false, dispatch), lean);
+            assert_eq!(exec_of(args::Tier::default(), false, dispatch), lean);
+            assert_eq!(exec_of(args::Tier::default(), true, dispatch), default);
+        }
+        for a in [
+            &["--force-tier=baseline", "x.js"][..],
+            &["--tier=baseline", "x.js"][..],
+        ] {
+            for dispatch in ep9_vm::Dispatch::ALL.iter().copied() {
+                let exec = exec_of(tier_of(a), false, dispatch);
+                assert_ne!(exec, default, "{a:?}, {dispatch:?}");
+                // T1 reads the records.
+                if let Ok(exec) = exec {
+                    assert_eq!(exec.feedback_mode(), ep9_vm::Feedback::FULL);
+                }
+            }
+        }
+    }
+
+    /// C-P1, the permit of a run (doc 13 L-P, M-R2): no T1 flag gives none, a T1 flag gives
+    /// every producer of the build. It reads no process permit. In the jitless ep9 (the
+    /// feature-matrix jitless cell) a T1 flag gives none: this fails if `ep9_tier/jit` comes
+    /// back into that build by feature unification.
+    #[test]
+    fn the_permit_of_a_run() {
+        use ep9_tier::Permit;
+        assert_eq!(permit_of(args::Tier::default()), Permit::NONE);
+        assert_eq!(permit_of(tier_of(&["x.js"])), Permit::NONE);
+        let force = permit_of(tier_of(&["--force-tier=baseline", "x.js"]));
+        assert_eq!(force, Permit::BUILD);
+        assert_eq!(
+            permit_of(tier_of(&["--tier=baseline", "x.js"])),
+            Permit::BUILD
+        );
+        #[cfg(not(feature = "jit"))]
+        {
+            assert_eq!(Permit::BUILD, Permit::NONE);
+            assert!(!force.allows_t1());
+        }
+    }
 }

@@ -86,13 +86,13 @@ pub(super) fn from<'s>(
     //    true.
     let mapping = !mapper.is_undefined();
     if mapping && !cx.is_callable(mapper) {
-        return Err(cx.throw_type_error("TypedArray.from: the mapper is not a function"));
+        return Err(crate::messages::not_callable(cx, mapper));
     }
     // 5. Let usingIterator be ? GetMethod(source, %Symbol.iterator%). GetV throws for
     //    undefined and null (ToObject); a value that is not undefined, null or callable is a
     //    TypeError (GetMethod step 3).
     if source.is_undefined_or_null() {
-        return Err(cx.throw_type_error("TypedArray.from: the source is undefined or null"));
+        return Err(cx.throw_not_iterable(source));
     }
     let key = crate::string::well_known(cx, "iterator")?;
     let using_iterator = cx.get_v(source, key)?;

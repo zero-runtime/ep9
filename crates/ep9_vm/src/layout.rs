@@ -110,7 +110,7 @@ pub struct RuntimeTable {
     /// `o[k]` (M4-P3 KEYED, P2-ORCH-6): the generic keyed load of the `GetKeyedProperty` at
     /// `off` (`slow::prop`, `property::get_keyed`; a private name takes the private path).
     /// Operands: the receiver and the key. The loaded value, or 0. It records no feedback
-    /// (native code records none), so a keyed site of native code has a real generic path.
+    /// here; T1 code does not call it (its keyed loads run in `step1`, entry 14, which records).
     pub get_keyed: RtFn2,
     /// `o[k] = v` (M4-P3 KEYED, P2-ORCH-6): the generic keyed store of the `SetKeyedProperty`
     /// at `off`, strict when the frame's function is strict (a failed store throws a
@@ -542,20 +542,20 @@ pub const HEAP_TLAB_LIMIT: usize = ep9_heap::Heap::TLAB_LIMIT_OFFSET;
 // Appended at the end, so no line above moves. The entries from 14 on are the fields of
 // [`RuntimeTableTail`], the last field of [`RuntimeTable`]: both are `repr(C)` with one word per
 // entry, so entry `i` is at `8i` as before. Each append is an H13 index (H13-Q3) and moves no
-// version (C-18: the table length is no VM_LAYOUT fact). The next free entry is 20 (offset 160).
+// version (C-18: the table length is no VM_LAYOUT fact). The next free entry is 24 (offset 192).
 
 /// The [`RuntimeTable`] entries from 14 on (T1 stage S4b, the S4 design §4, §5, §9 and §11 row
-/// 5). They take `(cx, fp, off, ..)` and run `Runtime::enter` first, as entries 0-13 do. The
-/// step entries (`step1` and the family entries) have a new result rule (the S4 design §4):
+/// 5). They take `(cx, fp, off, ..)` and run `Runtime::enter` first, as entries 0-13 do; 14, 18, 19
+/// and 22 do it only on a cold path, as T0, and 23 only for a host callee. The step entries have their own result rule (§4):
 ///
 /// | Result | The next state |
 /// |---|---|
 /// | not 0 | frame `fp` at the next instruction; the result is the accumulator |
-/// | 0 | in `Cx::out_fp`, `Cx::out_pc` and the accumulator word [`CX_OUT_ACC`]: a jump, a frame push, a handler that `error::unwind` found in frame `fp`, or the `Exit` stub after a return (the accumulator is the result) or after an exception that left frame `fp` (the accumulator is 0 and the exception is pending) |
+/// | 0 | in `Cx::out_fp`, `Cx::out_pc` and the accumulator word [`CX_OUT_ACC`]: a jump, a frame push, a handler that `error::unwind` found in frame `fp` (form T: or below it), or the `Exit` stub after a return (the accumulator is the result) or after an exception that left frame `fp` (the accumulator is 0 and the exception is pending) |
 ///
-/// While a step entry runs, the return pc of frame `fp` is the `Exit` stub (the entry-frame
-/// form), so no step goes to a frame below `fp`. `run_t0`, `record_call` and `poll_loop` keep
-/// the old rule: 0 only with a pending exception.
+/// While a step can leave `fp`, the return pc of a form N frame `fp` is the `Exit` stub (the
+/// entry-frame form), so no step goes below `fp`; form T keeps it (the CALL car). `run_t0`,
+/// `record_call` and `poll_loop` keep the old rule: 0 only with a pending exception.
 ///
 /// The family entries (18, 19) take the `step1` form `(cx, fp, off, acc)`: the entry reads the
 /// instruction at `off`, as `call_any` and `load_global` do, and T1 code passes no instruction
@@ -587,12 +587,71 @@ pub struct RuntimeTableTail {
     /// feedback slot of the `JumpLoop` at `off`; the instruction must name it. True bits, or 0
     /// when the isolate terminates.
     pub poll_loop: RtFn1,
-    /// Entry 18, class F: `step1` for the number family only (`tier::Family::Number`); any
-    /// other opcode is an internal error (result 0 at the `Exit` stub). The step result rule.
+    /// Entry 18, class F: `step1` for the number family only (`tier::Family::Number`); debug
+    /// builds refuse any other opcode (an internal error: 0, the `Exit` stub). The step result rule.
     pub family_number: RtFn1,
-    /// Entry 19, class F: `step1` for the access family only (`tier::Family::Access`); any
-    /// other opcode is an internal error. The step result rule.
+    /// Entry 19, class F: `step1` for the access family only (`tier::Family::Access`); debug
+    /// builds refuse any other opcode, as entry 18. The step result rule.
     pub family_access: RtFn1,
+    /// Entry 20, the construct seam of form N (route T1-CONSTRUCT-RECORD): runs the
+    /// `Construct` instruction at `off` to its end with its T0 code: the T0 arm (the construct
+    /// IC fast body, else the cold path, which records the site through `construct_ic::miss`),
+    /// then, when the arm pushed the construct stub frame and the callee frame, the callee in
+    /// T0 with the `Exit` stub as the return pc of the stub frame and of `fp`. So the site holds
+    /// what T0 writes. Operand: the accumulator (new.target). The step result rule; never a
+    /// frame push. Another opcode at `off` is an internal error.
+    pub construct: RtFn1,
+    /// Entry 21, the throw seam of form N (route T1-UNWIND-AT-FP): `error::unwind` from the
+    /// instruction at `off` of frame `fp`, with the `Exit` stub as the return pc of `fp`, so the
+    /// walk stops at `fp`. The exception, with `Cx::out_fp` = `fp` and `Cx::out_pc` = the
+    /// handler; or 0, with `Cx::out_fp` = the caller of `fp`, `Cx::out_pc` = the `Exit` stub and
+    /// the exception still pending. Entry 7 walks on below `fp`. With nothing pending it throws
+    /// an internal error first, as entry 7 does.
+    pub unwind_frame: RtFn0,
+    /// Entry 22, the call seam of form T (the T1 CALL car, the S4 design §5): runs the call
+    /// instruction at `off` (`Call*`, `Construct`, `ConstructWithSpread`) as one arm of the
+    /// match loop runs it (the T0 call path: its fast body, record and cold body), and the
+    /// return pc of frame `fp` stays (a throw walks on below `fp`, as entry 7). When the arm
+    /// pushed frames above `fp`, the lowest one (its caller is `fp`) gets the resume marker
+    /// R = `resume` - marker length as return pc, so its return jumps through the 0xFB stub to
+    /// `resume`. Operand: `resume`, the pad P right after R in the text of the code of `fp`
+    /// (not 0). A construct reads new.target from the accumulator word [`CX_OUT_ACC`]. The
+    /// step result rule: the result of a call that ran to its end (a host function, form N
+    /// code, a function of another realm), or 0 with the callee's first state (accumulator
+    /// undefined), a handler or the `Exit` stub. An internal error (another opcode) walks on too.
+    pub call_push: RtFn1,
+    /// Entry 23, the direct call of form T (T1 S6 head 3): pushes the frame of the `Call*`
+    /// instruction at `off` when T0 would push it with no record and no poll (no GC point, no
+    /// throw). For a host callee it may run the whole call: a GC point that can run JS and throw.
+    /// Operand: the site word ([`CALL_FRAME_CALLEE`] and the 4 names after it). The result: the start
+    /// of the callee's form T code, or [`CALL_FRAME_T0`] for a callee that runs in T0 (its first pc in
+    /// `Cx::out_pc`), the new frame in `Cx::out_fp`, the budget unit taken, `off` in the offset slot
+    /// of `fp`. The text then writes the arguments and the return pc (the resume marker R), and
+    /// nothing may walk the frame before. 0: the text must call entry 22 next, for the same call and
+    /// with no GC point between: it makes the call, or gives the result of the host call that ran, or
+    /// the state of the callee whose frame entry 23 made (a bound function with bound arguments).
+    pub call_frame: RtFn1,
+    /// Entry 24, the access entry of form T: `step1` for `GetNamedProperty`,
+    /// `GetNamedPropertyStar`, `SetNamedProperty` and `CallRuntime`, but a call that is all the
+    /// instruction has left to do (the getter or the setter of the case of the site, or the class
+    /// field initializer of `RunClassFieldsInitializer`) gets its frame, when T0 would make it with
+    /// no record and no poll. Operand: the accumulator. The step result rule; and for a pushed frame
+    /// 0 with [`ACCESS_PUSHED`] in `Cx::out_acc`, the frame in `Cx::out_fp`, its start (as entry 22)
+    /// in `Cx::out_pc`, the budget unit taken and `off` in the offset slot of `fp`. The frame has no
+    /// return pc yet: the text writes one (a resume marker R) before anything can walk it. It
+    /// starts [`ACCESS_SLOTS`] slots above the registers of `fp`: the first one is free for a native
+    /// word of the text, the last one holds the value of a store (else undefined).
+    pub access_push: RtFn1,
+    /// Entry 25, the direct construct of form T: pushes the 2 frames of the `Construct` at `off`
+    /// (the stub frame with the receiver, then the frame of the constructor, H14) when T0 would push
+    /// them with no record and no poll. The accumulator word [`CX_OUT_ACC`] is new.target, and it
+    /// stays. Operand: the site word of entry 23, with the Call slot of the site in the field of the
+    /// receiver ([`CONSTRUCT_FRAME_SLOT`]). The result is the one of entry 23, with the frame of the
+    /// constructor in `Cx::out_fp`; the text then writes the arguments and the return pc of the
+    /// **stub frame** (the resume marker R), which starts [`CONSTRUCT_FRAME_STUB`] slots above the
+    /// registers of `fp`. 0: nothing that JS or a later step sees changed, and the text makes the
+    /// construct through entry 22. GC point (the receiver), before the first write to a frame.
+    pub construct_frame: RtFn1,
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -607,3 +666,314 @@ pub const RT_POLL_LOOP: usize = offset_of!(RuntimeTable, tail.poll_loop);
 pub const RT_FAMILY_NUMBER: usize = offset_of!(RuntimeTable, tail.family_number);
 /// VM_LAYOUT. Entry 19 (T1 S4b): the family entry of the access family (class F).
 pub const RT_FAMILY_ACCESS: usize = offset_of!(RuntimeTable, tail.family_access);
+
+// ---- T1 entries 20 and 21 (routes T1-CONSTRUCT-RECORD, T1-UNWIND-AT-FP) ----
+// Appended at the end, so no line above moves: 2 more fields at the end of
+// [`RuntimeTableTail`], each an H13 index (H13-Q3); no version moves (C-18).
+/// VM_LAYOUT. Entry 20: the construct seam `construct`.
+pub const RT_CONSTRUCT: usize = offset_of!(RuntimeTable, tail.construct);
+/// VM_LAYOUT. Entry 21: the throw seam `unwind_frame`.
+pub const RT_UNWIND_FRAME: usize = offset_of!(RuntimeTable, tail.unwind_frame);
+
+// ---- T1 entry 22 (the T1 CALL car) ----
+// Appended at the end, so no line above moves: 1 more field at the end of
+// [`RuntimeTableTail`], an H13 index (H13-Q3); no version moves (C-18).
+/// VM_LAYOUT. Entry 22: the call seam of form T `call_push`.
+pub const RT_CALL_PUSH: usize = offset_of!(RuntimeTable, tail.call_push);
+
+// ---- the prototype load of the inline caches (T1 S6) ----
+// Appended at the end, so no line above moves. Facts that exist since IC_LAYOUT 2 and
+// OBJECT_LAYOUT 4: no version moves. `tests::layout5` proves them on live cells.
+/// IC_LAYOUT. IC_HANDLER cell: the handler kind, an int32 (`ic::hc::KIND`).
+pub const IC_HANDLER_KIND: u32 = crate::ic::hc::KIND as u32;
+/// IC_LAYOUT. IC_HANDLER cell: the validity cell of a prototype load (`ic::hc::CELL`).
+pub const IC_HANDLER_CELL: u32 = crate::ic::hc::CELL as u32;
+/// IC_LAYOUT. IC_HANDLER cell: the holder of a prototype load; weak, `undefined` when it died
+/// (`ic::hc::REF`).
+pub const IC_HANDLER_REF: u32 = crate::ic::hc::REF as u32;
+/// IC_LAYOUT. IC_HANDLER cell: the field of the holder, as a smi field handler
+/// (`ic::hc::LOCATION`).
+pub const IC_HANDLER_LOCATION: u32 = crate::ic::hc::LOCATION as u32;
+/// IC_LAYOUT. The handler kind of a data property of a prototype on the chain
+/// (`ic::hk::PROTO_LOAD`).
+pub const IC_HANDLER_PROTO_LOAD: i32 = crate::ic::hk::PROTO_LOAD;
+/// OBJECT_LAYOUT. VALIDITY_CELL cell: the state word (`validity::vf::STATE`).
+pub const VALIDITY_STATE: u32 = crate::validity::vf::STATE as u32;
+/// OBJECT_LAYOUT. The whole state word of a valid cell (`validity::VALID`); every other word is
+/// not valid.
+pub const VALIDITY_VALID: u64 = crate::validity::VALID;
+
+// ---- the inline paths of T1 S6 head 2 ----
+// Appended at the end, so no line above moves. Facts that exist already: no version moves.
+// `tests::layout5` proves them on the VM's own definitions and on live cells.
+/// VM_LAYOUT. The floor of the record window of a keyed hit (H16-Q2, `profile::keyed_hit_kind`):
+/// a `GetKeyedProperty` hit on an Array records nothing while `Cx::budget` ([`CX_BUDGET`]) is at
+/// or below it.
+pub const PROFILE_WINDOW_FLOOR: i64 = crate::interp::BUDGET - crate::profile::CALL_WINDOW;
+/// FACT_SCHEMA. The bit of the value half of a BinaryOp slot for a number pair that is not 2
+/// int32 (`profile::NUMBER_PAIR`).
+pub const BINARY_HINT_NUMBER: u32 = crate::profile::NUMBER_PAIR;
+/// FACT_SCHEMA. The bit of the value half of a BinaryOp slot for 2 int32 whose result is no int32
+/// (`profile::INT32_OVERFLOW`).
+pub const BINARY_HINT_INT32_OVERFLOW: u32 = crate::profile::INT32_OVERFLOW;
+/// FACT_SCHEMA. The bit of the value half of a CompareOp slot for a number pair that is not 2
+/// int32 (`profile::NUMBER_COMPARE`).
+pub const COMPARE_HINT_NUMBER: u32 = crate::profile::NUMBER_COMPARE;
+/// FACT_SCHEMA. CompareOp slot: 2 operands that are null or undefined
+/// (`profile::nullish_pair_bits`).
+pub const COMPARE_HINT_NULLISH: u32 = ep9_facts::CompareHint::NULLISH.bits() as u32;
+/// FACT_SCHEMA. CompareOp slot: an object operand; with [`COMPARE_HINT_NULLISH`]: an object
+/// and null or undefined.
+pub const COMPARE_HINT_RECEIVER: u32 = ep9_facts::CompareHint::RECEIVER.bits() as u32;
+/// VM_LAYOUT. `Cx::realm`: the current realm (a Value).
+pub const CX_REALM: usize = offset_of!(Cx, realm);
+/// OBJECT_LAYOUT. REALM cell: the global lexical record (`object::realmf::GLOBAL_LEXICAL`).
+pub const REALM_GLOBAL_LEXICAL: u32 = crate::object::realmf::GLOBAL_LEXICAL as u32;
+/// IC_LAYOUT. The handler kind of a data property of the global object (`ic::hk::GLOBAL`); its
+/// [`IC_HANDLER_REF`] is the shape of the lexical record it was made under.
+pub const IC_HANDLER_GLOBAL: i32 = crate::ic::hk::GLOBAL;
+
+// ---- the named store and the length loads of T1 S6 head 3b ----
+// Appended at the end, so no line above moves. Facts that exist already: no version moves.
+// `tests::layout5` proves them on `field_rep::handler_fits` and on live cells.
+/// IC_LAYOUT. Smi handler kind of a store site: a field in the object that holds int32 values
+/// only (`ic::smi::FIELD_INT32_IN_OBJECT`). This kind and the 2 below plus 1: the same field out
+/// of line. A value that does not fit the field is a miss.
+pub const SMI_FIELD_INT32_IN_OBJECT: i32 = smi::FIELD_INT32_IN_OBJECT;
+/// IC_LAYOUT. The same for a field that holds numbers only (`ic::smi::FIELD_NUMBER_IN_OBJECT`).
+pub const SMI_FIELD_NUMBER_IN_OBJECT: i32 = smi::FIELD_NUMBER_IN_OBJECT;
+/// IC_LAYOUT. The same for a field that holds no number (`ic::smi::FIELD_HEAP_IN_OBJECT`).
+pub const SMI_FIELD_HEAP_IN_OBJECT: i32 = smi::FIELD_HEAP_IN_OBJECT;
+/// BARRIER_VERSION. The byte of a cell header that the barrier compares with the threshold
+/// ([`HEAP_BARRIER_THRESHOLD`]).
+pub const GC_STATE_BYTE: u32 = ep9_value::Word0::GC_STATE_OFFSET as u32;
+/// IC_LAYOUT. Smi handler kind: the `length` of a string receiver (`ic::smi::STRING_LENGTH`).
+pub const SMI_STRING_LENGTH: i32 = smi::STRING_LENGTH;
+/// OBJECT_LAYOUT. A string cell: its length in code units (a u32), for every string kind.
+pub const STRING_CELL_LENGTH: u32 = crate::string::strf::LENGTH as u32;
+/// OBJECT_LAYOUT. The last string kind; the string kinds are 1 to this one.
+pub const KIND_STRING_LAST: u8 = crate::kinds::EXT_UTF16.get();
+// A field offset is a multiple of 8, so bits 4 to 6 of a smi field handler are 0: native code
+// tests the kind with the low 5 bits as a shift count.
+const _: () = assert!(obj::FIXED.is_multiple_of(8) && crate::shape::slf::DATA.is_multiple_of(8));
+
+// ---- the direct call of T1 S6 head 3 ----
+// Appended at the end, so no line above moves: 1 more field at the end of
+// [`RuntimeTableTail`], an H13 index (H13-Q3), the operand of it, and the 3 stub bytes that T1
+// text compares with; no version moves (C-18).
+/// VM_LAYOUT. Entry 23: the direct call of form T `call_frame`.
+pub const RT_CALL_FRAME: usize = offset_of!(RuntimeTable, tail.call_frame);
+/// The site word of entry 23: the first bit of the frame slot of the callee register (an i16:
+/// a word offset from fp).
+pub const CALL_FRAME_CALLEE: u32 = 0;
+/// The site word of entry 23: the first bit of the frame slot of the receiver plus
+/// [`CALL_FRAME_RECEIVER_BIAS`] (an i16); 0 says that the receiver is undefined.
+pub const CALL_FRAME_RECEIVER: u32 = 16;
+/// The site word of entry 23: the first bit of the argument count (8 bits).
+pub const CALL_FRAME_ARGC: u32 = 32;
+/// The site word of entry 23: the first bit of the register count of the caller (16 bits).
+pub const CALL_FRAME_REGISTERS: u32 = 40;
+/// What the receiver field of a site word adds to the frame slot, so that no receiver has the
+/// field 0: the slot -1 is a header word, no register.
+pub const CALL_FRAME_RECEIVER_BIAS: i16 = 1;
+/// The result of entry 23 for a callee that runs in T0 (no code starts at this address).
+pub const CALL_FRAME_T0: u64 = 1;
+/// The stub byte at the start of a resume marker R (`interp::OP_RESUME_NATIVE`).
+pub const STUB_RESUME_NATIVE: u8 = crate::interp::OP_RESUME_NATIVE;
+/// The byte of the ENTER stub (`interp::OP_ENTER_NATIVE`): the pc after a push of a frame for
+/// form T code.
+pub const STUB_ENTER_NATIVE: u8 = crate::interp::OP_ENTER_NATIVE;
+/// The byte of the construct stub (`interp::OP_CONSTRUCT_RETURN`): the return pc of a
+/// constructor's frame.
+pub const STUB_CONSTRUCT_RETURN: u8 = crate::interp::OP_CONSTRUCT_RETURN;
+/// VM_LAYOUT. FunctionInfo: the code form byte of its dispatch slot (`DispatchSlot::FORM_OFFSET`,
+/// 0 = form N, 1 = form T). Form T code checks it before jumping to a callee's direct entry DE
+/// after `call_push` sets the ENTER stub.
+pub const FI_SLOT_FORM: usize =
+    offset_of!(FunctionInfo, slot) + crate::dispatch::DispatchSlot::FORM_OFFSET;
+/// VM_LAYOUT. Dispatch slot code form byte for form T (`dispatch::FORM_THREADED`, 1).
+pub const SLOT_FORM_THREADED: u8 = crate::dispatch::FORM_THREADED;
+/// OBJECT_LAYOUT. The last JS object kind id (63); JS object kinds are [`KIND_OBJECT`] to this
+/// one (`kinds::is_object`, 16..=63). Internal cells start at 64 (`kinds::PROPS`).
+pub const KIND_OBJECT_LAST: u8 = crate::kinds::PROPS.get() - 1;
+const _: () = assert!(KIND_OBJECT == 16 && KIND_OBJECT_LAST == 63);
+
+// ---- T1 async functions and inline switches ----
+// Appended at the end, so no line above moves. Facts that exist already: no version moves.
+// `tests::layout5` proves them on live cells.
+/// OBJECT_LAYOUT. Kind id of a GENERATOR cell (`kinds::GENERATOR`, 23; also async function
+/// objects and async generators).
+pub const KIND_GENERATOR: u8 = crate::kinds::GENERATOR.get();
+/// OBJECT_LAYOUT. GENERATOR cell: the suspend point id, or [`GEN_STATE_EXECUTING`] / closed
+/// (`object::genf::STATE`, an int32 Value).
+pub const GEN_STATE: u32 = crate::object::genf::STATE as u32;
+/// OBJECT_LAYOUT. GENERATOR cell [`GEN_STATE`] while the body runs
+/// (`object::genf::STATE_EXECUTING`, -2).
+pub const GEN_STATE_EXECUTING: i32 = crate::object::genf::STATE_EXECUTING;
+
+// ---- T1 Core Unblock: CompareHint, TypeOf kind ids, and module variable layout facts ----
+// Appended at the end, so no line above moves. Facts that exist already: no version moves.
+// `tests::layout5` proves them on live cells and `profile::compare_bits`.
+/// FACT_SCHEMA. CompareOp slot: boolean operands (`CompareHint::BOOLEAN`).
+pub const COMPARE_HINT_BOOLEAN: u32 = ep9_facts::CompareHint::BOOLEAN.bits() as u32;
+/// FACT_SCHEMA. CompareOp slot: symbol operands (`CompareHint::SYMBOL`).
+pub const COMPARE_HINT_SYMBOL: u32 = ep9_facts::CompareHint::SYMBOL.bits() as u32;
+/// FACT_SCHEMA. CompareOp slot: mixed or other operands (`CompareHint::OTHER`).
+pub const COMPARE_HINT_OTHER: u32 = ep9_facts::CompareHint::OTHER.bits() as u32;
+/// OBJECT_LAYOUT. Kind id of a Symbol cell (`kinds::SYMBOL`, 8).
+pub const KIND_SYMBOL: u8 = crate::kinds::SYMBOL.get();
+/// OBJECT_LAYOUT. Kind id of a BigInt cell (`kinds::BIGINT`, 9).
+pub const KIND_BIGINT: u8 = crate::kinds::BIGINT.get();
+/// OBJECT_LAYOUT. Kind id of a Function cell (`kinds::FUNCTION`, 17).
+pub const KIND_FUNCTION: u8 = crate::kinds::FUNCTION.get();
+/// OBJECT_LAYOUT. Kind id of a BoundFunction cell (`kinds::BOUND_FUNCTION`, 22).
+pub const KIND_BOUND_FUNCTION: u8 = crate::kinds::BOUND_FUNCTION.get();
+/// OBJECT_LAYOUT. Kind id of a callable Proxy cell (`kinds::PROXY_CALLABLE`, 28).
+pub const KIND_PROXY_CALLABLE: u8 = crate::kinds::PROXY_CALLABLE.get();
+/// OBJECT_LAYOUT. Kind id of a MODULE cell (`kinds::MODULE`, 76).
+pub const KIND_MODULE: u8 = crate::kinds::MODULE.get();
+/// OBJECT_LAYOUT. MODULE cell: its environment CONTEXT cell (`object::modf::ENVIRONMENT`, 16).
+pub const MODULE_ENVIRONMENT: u32 = crate::object::modf::ENVIRONMENT as u32;
+/// OBJECT_LAYOUT. Module environment CONTEXT: the first module-cell box slot
+/// (`module::env::CELLS`, 3).
+pub const MODULE_ENV_CELLS: u32 = crate::module::env::CELLS;
+const _: () = assert!(
+    ELEMENTS_KIND_PACKED_INT32 & 4 == 0
+        && ELEMENTS_KIND_HOLEY_INT32 & 4 == 0
+        && ELEMENTS_KIND_PACKED_ELEMENTS & 4 != 0
+        && ELEMENTS_KIND_HOLEY_ELEMENTS & 4 != 0
+        && SHAPE_ELEMENTS_KIND_SHIFT + 2 <= 30
+);
+
+// ---- T1 shared routines: the add of a field, `instanceof`, 2 strings ----
+// Appended at the end, so no line above moves. Facts that exist already: no version moves.
+// `tests::layout_shared` proves them on live cells.
+/// IC_LAYOUT. Kind id of a POLY_IC cell (`kinds::POLY_IC`).
+pub const KIND_POLY_IC: u8 = crate::kinds::POLY_IC.get();
+/// IC_LAYOUT. IC_HANDLER cell [`IC_HANDLER_KIND`]: no object on the chain has the property, so the
+/// load gives undefined while the validity cell is valid (`ic::hk::MISSING`).
+pub const IC_HANDLER_MISSING: i32 = crate::ic::hk::MISSING;
+// No kind is 0 or below, so a kind up to this one is a prototype load or a missing property.
+const _: () = assert!(crate::ic::hk::PROTO_LOAD == 1 && IC_HANDLER_MISSING == 2);
+/// IC_LAYOUT. IC_HANDLER cell [`IC_HANDLER_KIND`]: a store adds the field at
+/// [`IC_HANDLER_LOCATION`] and gives the object the shape at [`IC_HANDLER_REF`] (weak); the
+/// validity cell is undefined at a site that defines (`ic::hk::ADD`, `ic::Handler::Add`).
+pub const IC_HANDLER_ADD: i32 = crate::ic::hk::ADD;
+/// OBJECT_LAYOUT. SLOTS cell: the capacity, an int32 Value (`shape::slf::CAPACITY`).
+pub const SLOTS_CAPACITY: u32 = crate::shape::slf::CAPACITY as u32;
+/// OBJECT_LAYOUT. The bits of [`SHAPE_COUNTS`] with the field count of a fast shape
+/// (`shape.rs` `COUNT_MASK`, a private constant).
+pub const SHAPE_COUNT_MASK: u32 = 0xfff;
+/// OBJECT_LAYOUT. The first bit of [`SHAPE_COUNTS`] with the in-object capacity (`shape.rs`
+/// `CAPACITY_SHIFT`, a private constant).
+pub const SHAPE_CAPACITY_SHIFT: u32 = 12;
+/// OBJECT_LAYOUT. The bits of the in-object capacity at [`SHAPE_CAPACITY_SHIFT`].
+pub const SHAPE_CAPACITY_BITS: u32 = 8;
+/// OBJECT_LAYOUT. Shape cell: the prototype of its objects (`shape.rs` `shf::PROTO`, a private
+/// module).
+pub const SHAPE_PROTO: u32 = 8;
+/// OBJECT_LAYOUT. Fast shape cell: its DESCRIPTORS cell (`shape.rs` `shf::DESCRIPTORS`, a private
+/// module).
+pub const SHAPE_DESCRIPTORS: u32 = 24;
+/// OBJECT_LAYOUT. DESCRIPTORS cell: the details word (an int32 Value) of descriptor 0.
+pub const DESCRIPTORS_DETAILS: u32 = 40;
+/// OBJECT_LAYOUT. The bytes of 1 descriptor, as a shift.
+pub const DESCRIPTOR_SIZE_LOG2: u32 = 4;
+/// OBJECT_LAYOUT. The first of the 3 bits of a details word with the representation of the field
+/// (`shape::rep`).
+pub const DETAILS_REP_SHIFT: u32 = crate::shape::rep::SHIFT;
+/// OBJECT_LAYOUT. The set of representations (bit `r` for `shape::rep` `r`) that hold an int32.
+pub const REPS_INT32: u32 =
+    1 << crate::shape::rep::INT32 | 1 << crate::shape::rep::DOUBLE | 1 << crate::shape::rep::ANY;
+/// OBJECT_LAYOUT. The set of representations that hold a double.
+pub const REPS_NUMBER: u32 = 1 << crate::shape::rep::DOUBLE | 1 << crate::shape::rep::ANY;
+/// OBJECT_LAYOUT. The set of representations that hold a value that is no number.
+pub const REPS_HEAP: u32 = 1 << crate::shape::rep::HEAP | 1 << crate::shape::rep::ANY;
+/// IC_LAYOUT. INSTANCEOF handler cell: the validity cell (`instance_ic::io::CELL`).
+pub const INSTANCEOF_CELL: u32 = crate::instance_ic::io::CELL as u32;
+/// IC_LAYOUT. INSTANCEOF handler cell: the shape of the function, weak (`instance_ic::io::SHAPE`).
+pub const INSTANCEOF_SHAPE: u32 = crate::instance_ic::io::SHAPE as u32;
+/// IC_LAYOUT. INSTANCEOF handler cell: the field index of the `prototype` of the function, an int32
+/// Value (`instance_ic::io::FIELD`).
+pub const INSTANCEOF_FIELD: u32 = crate::instance_ic::io::FIELD as u32;
+/// OBJECT_LAYOUT. FUNCTION cell: its in-object field 0.
+pub const FUNCTION_FIELDS: u32 = (obj::FIXED + 8 * fun::FIXED) as u32;
+/// OBJECT_LAYOUT. Kind id of a proxy that is no function (`kinds::PROXY`);
+/// [`KIND_PROXY_CALLABLE`] is the next one.
+pub const KIND_PROXY: u8 = crate::kinds::PROXY.get();
+const _: () = assert!(KIND_PROXY + 1 == KIND_PROXY_CALLABLE);
+/// OBJECT_LAYOUT. The byte offset in a cell of its 16 flag bits (`Word0::FLAGS_OFFSET`).
+pub const FLAGS_BYTE: u32 = ep9_value::Word0::FLAGS_OFFSET as u32;
+/// OBJECT_LAYOUT. The flag bit of a string that is an atom (`kinds::FLAG_ATOM`).
+pub const FLAG_ATOM_BIT: u32 = crate::kinds::FLAG_ATOM.trailing_zeros();
+/// FACT_SCHEMA. CompareOp slot: 2 atoms (`CompareHint::ATOM`).
+pub const COMPARE_HINT_ATOM: u32 = ep9_facts::CompareHint::ATOM.bits() as u32;
+/// FACT_SCHEMA. CompareOp slot: 2 strings that are not 2 atoms (`CompareHint::STRING`).
+pub const COMPARE_HINT_STRING: u32 = ep9_facts::CompareHint::STRING.bits() as u32;
+
+// ---- T1-STUB: the stub cache as the shared routines of T1 text read it ----
+// Appended at the end, so no line above moves. Facts of the tables that exist already
+// (`stub_cache.rs`): no version moves. The 2 addresses are in the last words of the inline table
+// copy, which held 0. `tests::layout_stub` proves them on a live isolate.
+/// VM_LAYOUT. `Cx` word: the address of the primary stub cache entries of the loads.
+pub const CX_STUB_LOADS: usize = CX_RT_INLINE + 8 * (RT_INLINE_CAP - 2);
+/// VM_LAYOUT. `Cx` word: the address of the primary stub cache entries of the stores and defines.
+pub const CX_STUB_STORES: usize = CX_STUB_LOADS + 8;
+/// IC_LAYOUT. log2 of the entries at each of the 2 addresses.
+pub const STUB_ENTRIES_LOG2: u32 = crate::stub_cache::ENTRIES_LOG2;
+/// IC_LAYOUT. log2 of the size of an entry. Its key is at 0 (the ShapeId, and the operation in the
+/// high half), its name at 8 and its handler at 16.
+pub const STUB_ENTRY_LOG2: u32 = crate::stub_cache::ENTRY_LOG2;
+/// IC_LAYOUT. The byte offset of the second entries of the loads from the address at
+/// [`CX_STUB_LOADS`]: the cases that another one pushed out of its entry.
+pub const STUB_VICTIM_LOADS: usize = crate::stub_cache::VICTIM_AT[0];
+/// IC_LAYOUT. The same for the stores and defines, from the address at [`CX_STUB_STORES`].
+pub const STUB_VICTIM_STORES: usize = crate::stub_cache::VICTIM_AT[1];
+/// IC_LAYOUT. log2 of the second entries of a region.
+pub const STUB_VICTIM_LOG2: u32 = crate::stub_cache::VICTIM_LOG2;
+/// IC_LAYOUT. The operation of a named load.
+pub const STUB_OP_LOAD: u32 = crate::stub_cache::Op::Load as u32;
+/// IC_LAYOUT. The operation of a named store.
+pub const STUB_OP_STORE: u32 = crate::stub_cache::Op::Store as u32;
+/// IC_LAYOUT. The operation of `DefineNamedOwnProperty`.
+pub const STUB_OP_DEFINE: u32 = crate::stub_cache::Op::Define as u32;
+/// IC_LAYOUT. The operation of a load of a private name or of an own public symbol.
+pub const STUB_OP_SYMBOL_LOAD: u32 = crate::stub_cache::PrivateOp::Load as u32;
+/// IC_LAYOUT. The operation of a store to a private name.
+pub const STUB_OP_SYMBOL_STORE: u32 = crate::stub_cache::PrivateOp::Store as u32;
+/// IC_LAYOUT. The operation of the add of a private name.
+pub const STUB_OP_SYMBOL_DEFINE: u32 = crate::stub_cache::PrivateOp::Define as u32;
+/// IC_LAYOUT. The value half of a megamorphic named site (`ic::MEGA`).
+pub const IC_MEGA: u64 = crate::ic::MEGA;
+/// FACT_SCHEMA. Keyed slot, value half: the bit of a symbol key (`profile::keyed::SYMBOL`).
+pub const KEYED_SYMBOL_BIT: u32 = crate::profile::keyed::SYMBOL.trailing_zeros();
+/// FACT_SCHEMA. Keyed slot, value half: the bit of a receiver that is an object but no Array
+/// (`profile::keyed::OBJECT`).
+pub const KEYED_OBJECT_BIT: u32 = crate::profile::keyed::OBJECT.trailing_zeros();
+/// BYTECODE_ABI. The flags operand of a `DefineKeyedOwnProperty` that adds a private name
+/// (`ic::private::ADD_FLAGS`).
+pub const DEFINE_PRIVATE_FLAGS: u8 = crate::ic::private::ADD_FLAGS;
+
+// ---- T1-ACCESS: entry 24, the access entry of form T ----
+// Appended at the end, so no line above moves: 1 more field at the end of [`RuntimeTableTail`], an
+// H13 index (H13-Q3), and the 2 facts of its result; no version moves (C-18).
+/// VM_LAYOUT. Entry 24: the access entry of form T `access_push`.
+pub const RT_ACCESS_PUSH: usize = offset_of!(RuntimeTable, tail.access_push);
+/// `Cx::out_acc` after a result 0 of entry 24 that pushed a frame: the hole, which is no
+/// accumulator at a boundary.
+pub const ACCESS_PUSHED: u64 = crate::frame::HOLE;
+/// The slots between the registers of the caller and the frame that entry 24 pushes: one for the text
+/// and, as the last one, one for the value of a store.
+pub const ACCESS_SLOTS: usize = 2;
+
+// ---- the direct construct of T1 text: entry 25 ----
+// Appended at the end, so no line above moves: 1 more field at the end of [`RuntimeTableTail`], an
+// H13 index (H13-Q3), and the 2 facts of it; no version moves (C-18).
+/// VM_LAYOUT. Entry 25: the direct construct of form T `construct_frame`.
+pub const RT_CONSTRUCT_FRAME: usize = offset_of!(RuntimeTable, tail.construct_frame);
+/// The site word of entry 25: the first bit of the Call slot of the site (16 bits). The other fields
+/// are those of entry 23.
+pub const CONSTRUCT_FRAME_SLOT: u32 = CALL_FRAME_RECEIVER;
+/// The slots from the registers of the caller to the `fp` of the construct stub frame
+/// (`construct_ic::STUB_SLOTS`).
+pub const CONSTRUCT_FRAME_STUB: usize = crate::construct_ic::STUB_SLOTS;

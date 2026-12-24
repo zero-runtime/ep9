@@ -1683,7 +1683,7 @@ const NO_WRITER: [NoWriter; 16] = [
 /// exporter's read of the LoadKeyed slot bit 26, which no T0 code sets (H16 "Declared, no
 /// writer"), the definition of that bit, and the representation join, which gives `NONE` only
 /// for two `NONE` inputs.
-const NOT_WRITERS: [(&str, &str); 4] = [
+const NOT_WRITERS: [(&str, &str); 5] = [
     (
         "facts_export.rs",
         "let flags = if ran && bits & crate::profile::keyed::RAN != 0 {",
@@ -1691,6 +1691,11 @@ const NOT_WRITERS: [(&str, &str); 4] = [
     ("facts_export.rs", "RecordFlags::RAN"),
     ("profile.rs", "pub const RAN: u32 = 1 << 26;"),
     ("field_rep.rs", "(rep::NONE, x) | (x, rep::NONE) => x,"),
+    // What the front of a store says to its handler, no fact.
+    (
+        "interp/ops.rs",
+        "Some(ic::setter::StoreFront::Setter(f)) => {",
+    ),
 ];
 
 /// True if `code` has `word` with no identifier character on either side.

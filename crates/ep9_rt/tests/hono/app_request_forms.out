@@ -1,0 +1,16 @@
+path 200 content-type=application/json "{\"method\":\"GET\",\"url\":\"http://localhost/a/b?c=1\",\"path\":\"/a/b\",\"headers\":{},\"body\":null}"
+no slash 200 content-type=application/json "{\"method\":\"GET\",\"url\":\"http://localhost/rel/path\",\"path\":\"/rel/path\",\"headers\":{},\"body\":null}"
+empty 200 content-type=application/json "{\"method\":\"GET\",\"url\":\"http://localhost/\",\"path\":\"/\",\"headers\":{},\"body\":null}"
+url text 200 content-type=application/json "{\"method\":\"GET\",\"url\":\"https://ex.example:8443/a/b?c=1#d\",\"path\":\"/a/b\",\"headers\":{},\"body\":null}"
+default port 200 content-type=application/json "{\"method\":\"GET\",\"url\":\"http://ex.example/\",\"path\":\"/\",\"headers\":{},\"body\":null}"
+url object 200 content-type=application/json "{\"method\":\"GET\",\"url\":\"http://u.example/x%20y\",\"path\":\"/x y\",\"headers\":{},\"body\":null}"
+upper case 200 content-type=application/json "{\"method\":\"GET\",\"url\":\"http://localhost/HTTP://u.example/x\",\"path\":\"/HTTP://u.example/x\",\"headers\":{},\"body\":null}"
+request 200 content-type=application/json "{\"method\":\"POST\",\"url\":\"http://r.example/z?q=1\",\"path\":\"/z\",\"headers\":{\"a\":\"1\",\"content-type\":\"text/plain;charset=UTF-8\"},\"body\":\"B\"}"
+request and init 200 content-type=application/json "{\"method\":\"PATCH\",\"url\":\"http://r.example/z?q=1\",\"path\":\"/z\",\"headers\":{\"b\":\"2\"},\"body\":\"B\"}"
+request and body 200 content-type=application/json "{\"method\":\"POST\",\"url\":\"http://r.example/z?q=1\",\"path\":\"/z\",\"headers\":{\"a\":\"1\",\"content-type\":\"text/plain;charset=UTF-8\"},\"body\":\"C\"}"
+init 200 content-type=application/json "{\"method\":\"DELETE\",\"url\":\"http://localhost/i\",\"path\":\"/i\",\"headers\":{\"content-type\":\"text/plain;charset=UTF-8\"},\"body\":\"D\"}"
+refused GET TypeError
+refused bad method TypeError
+refused TRACE TypeError
+used 200 content-type=application/json "{\"method\":\"PUT\",\"url\":\"http://r.example/again\",\"path\":\"/again\",\"headers\":{\"content-type\":\"text/plain;charset=UTF-8\"},\"body\":\"was used\"}"
+refused used request TypeError

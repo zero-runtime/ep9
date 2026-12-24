@@ -43,7 +43,7 @@
 mod bigint;
 mod collections;
 mod index;
-mod iter;
+pub(crate) mod iter;
 mod jobs;
 mod local;
 mod realm;
@@ -59,11 +59,13 @@ use ep9_heap::ScratchRoots;
 use ep9_value::{JsResult, Throw};
 
 pub use self::jobs::{
-    PromiseCapability, PromiseRejectionOperation, PromiseRejectionTracker, PromiseState,
+    PromiseCapability, PromiseCombination, PromiseCombinator, PromiseListState,
+    PromiseRejectionOperation, PromiseRejectionTracker, PromiseState,
 };
 pub use self::local::{
     Downcast, FlatStr, JsArray, JsFunction, JsKey, JsObject, JsString, JsSymbol, JsValue, Local,
 };
+use self::ready::Name;
 pub use self::regexp::MatchRecord;
 pub use self::{collections::CollectionCursor, iter::IteratorRecord, slots::ObjectClass};
 use crate::builtins::{self, IntrinsicId};
@@ -71,7 +73,7 @@ use crate::conv::{self, Hint};
 use crate::descriptor::Desc;
 use crate::error;
 pub use crate::facts_export::export_facts;
-use crate::frame::{CONSTRUCT_BIT, NULL, UNDEFINED, int32_of, slot};
+use crate::frame::{CONSTRUCT_BIT, HOLE, NULL, UNDEFINED, int32_of, slot};
 use crate::interp;
 use crate::key;
 use crate::kinds;
@@ -79,7 +81,7 @@ use crate::object;
 use crate::property;
 use crate::runtime::{Atom, ErrorKind, Runtime};
 use crate::string::{self, MAX_STRING_LENGTH};
-use crate::{atoms, bound, call, symbol, wrapper};
+use crate::{atoms, bound, call, elements, symbol, wrapper};
 
 /// A host function: a builtin or an embedder function (H20 signature). `this`, the
 /// arguments and `new_target` (undefined for a call) are [`Local`]s of the call `'s`.
@@ -783,6 +785,18 @@ impl<'s> Cx<'s> {
         if items.len() > object::arr::MAX_LENGTH as usize {
             return Err(self.throw_range_error("Invalid array length"));
         }
+        let mut kind = elements::kind::PACKED_INT32;
+        for v in items {
+            kind = elements::join(kind, elements::value_kind(v.bits()));
+        }
+        // GC points: the items live in the caller's frame (CSS).
+        if elements::storage(kind) == Some(elements::Storage::Values)
+            && !items.iter().any(|v| v.bits() == HOLE)
+        {
+            let words = items.iter().map(|v| v.bits());
+            let a = dense::new_array_of(rt, kind, items.len() as u32, words);
+            return Ok(Self::local(a));
+        }
         let a = object::new_array(rt, items.len());
         for (i, v) in items.iter().enumerate() {
             object::array_set(rt, a, i as u32, v.bits());
@@ -933,6 +947,21 @@ impl<'s> Cx<'s> {
         let r = bound::new_bound_function(self.cx, target, this, bound_args);
         drop(list);
         r.map(Self::local)
+    }
+
+    /// Function.prototype.bind (§20.2.3.2) steps 3-11 on the callable `target`, in one go:
+    /// BoundFunctionCreate, SetFunctionLength and SetFunctionName. `None` (nothing done) unless
+    /// the target is a function or a bound function whose `length` and `name` are own data
+    /// properties, an int32 and a string (`bound::bind_plain`): the caller takes the steps. GC
+    /// point; runs no JS.
+    pub fn bind_plain(
+        &mut self,
+        target: impl Into<Local<'s, JsFunction>>,
+        bound_this: impl Into<Local<'s>>,
+        args: Rest<'s>,
+    ) -> Option<Local<'s, JsFunction>> {
+        let (target, this) = (target.into().bits(), bound_this.into().bits());
+        bound::bind_plain(self.rt(), target, this, args.len, |i| args.bits(i)).map(Self::local)
     }
 
     /// `[[InitialName]]` of the built-in function object `f` (§10.3): the name it was made
@@ -1103,11 +1132,7 @@ impl<'s> Cx<'s> {
         if property::define_own_property(self.cx, o, k.bits(), desc.to_desc())? {
             return Ok(());
         }
-        let msg = format!(
-            "Cannot redefine property: {}",
-            key::key_text(self.rt(), k.bits())
-        );
-        Err(self.throw_type_error(&msg))
+        Err(property::define_refused(self.cx, o, k.bits()))
     }
 
     /// CreateDataProperty(O, P, V) (§7.3.5).
@@ -1199,7 +1224,9 @@ impl<'s> Cx<'s> {
     ) -> JsResult<bool> {
         let (o, p) = (o.into().bits(), proto.into().bits());
         if p != NULL && !kinds::is_object(p) {
-            return Err(self.throw_type_error("Object prototype may only be an Object or null"));
+            let shown = crate::site_text::shown(self.inner(), p);
+            let msg = format!("Object prototype may only be an Object or null: {shown}");
+            return Err(self.throw_type_error(&msg));
         }
         property::try_set_prototype_of(self.cx, o, p)
     }
@@ -1334,7 +1361,7 @@ impl<'s> Cx<'s> {
             return self.new_wrapper(proto, v);
         }
         let Some(ty) = PrimitiveType::of(v.bits()) else {
-            return Err(self.throw_type_error("Cannot convert undefined or null to object"));
+            return Err(crate::site_text::no_object_for_receiver(self.cx));
         };
         if !self.has_intrinsic(ty.prototype()) {
             return Err(self.not_implemented("wrapper objects for primitives"));
@@ -1361,12 +1388,7 @@ impl<'s> Cx<'s> {
         {
             return Ok(Self::local(p));
         }
-        let msg = format!(
-            "{}.prototype method called on an incompatible receiver {}",
-            ty.name(),
-            conv::describe(v)
-        );
-        Err(self.throw_type_error(&msg))
+        Err(crate::site_text::needs_primitive(self.inner(), ty.name()))
     }
 
     /// ToPrimitive (§7.1.1).
@@ -1407,36 +1429,38 @@ impl<'s> Cx<'s> {
     ) -> JsResult<PropertyDescriptor<'s>> {
         let v = v.into();
         let Some(o) = v.as_object() else {
-            let msg = format!(
-                "Property description must be an object: {}",
-                conv::describe(v.bits())
-            );
+            let msg = format!("Property description must be an object: {}", self.shown(v));
             return Err(self.throw_type_error(&msg));
         };
         let mut d = PropertyDescriptor::default();
-        let field = |cx: &mut Self, name: &str| -> JsResult<Option<Local<'s>>> {
-            let k = cx.key(name);
+        // The 6 fields of an object literal, read at once with no JS run (`ready.rs`).
+        let fields = ready::descriptor_fields(self.rt(), o.bits());
+        let field = |cx: &mut Self, name: Name| -> JsResult<Option<Local<'s>>> {
+            if let Some(f) = &fields {
+                return Ok(f.get(name).map(Self::local));
+            }
+            let k = cx.key(name.text());
             if cx.has_property(o, k)? {
                 cx.get(o, k).map(Some)
             } else {
                 Ok(None)
             }
         };
-        if let Some(e) = field(self, "enumerable")? {
+        if let Some(e) = field(self, Name::Enumerable)? {
             d.enumerable = Some(self.to_boolean(e));
         }
-        if let Some(c) = field(self, "configurable")? {
+        if let Some(c) = field(self, Name::Configurable)? {
             d.configurable = Some(self.to_boolean(c));
         }
-        d.value = field(self, "value")?;
-        if let Some(w) = field(self, "writable")? {
+        d.value = field(self, Name::Value)?;
+        if let Some(w) = field(self, Name::Writable)? {
             d.writable = Some(self.to_boolean(w));
         }
-        for (name, slot) in [("get", 0), ("set", 1)] {
+        for (name, slot) in [(Name::Get, 0), (Name::Set, 1)] {
             if let Some(f) = field(self, name)? {
                 if !f.is_undefined() && !f.is_callable() {
                     let kind = if slot == 0 { "Getter" } else { "Setter" };
-                    let msg = format!("{kind} must be a function: {}", conv::describe(f.bits()));
+                    let msg = format!("{kind} must be a function: {}", self.shown(f));
                     return Err(self.throw_type_error(&msg));
                 }
                 if slot == 0 {
@@ -1464,6 +1488,15 @@ impl<'s> Cx<'s> {
         let Some(d) = desc else {
             return Ok(Local::undefined());
         };
+        let raw = |v: Option<Local<'s>>| v.map(|v| v.bits());
+        if let Some(o) = ready::from_fields(
+            self.rt(),
+            (raw(d.value), d.writable),
+            (raw(d.get), raw(d.set)),
+            (d.enumerable, d.configurable),
+        ) {
+            return Ok(Self::local(o));
+        }
         let o = self.new_object();
         let fields: [(&str, Option<Local<'s>>); 6] = [
             ("value", d.value),
@@ -1697,9 +1730,10 @@ impl<'s> Cx<'s> {
     /// The source text of the function `f` (part 2, M6-P2 REALM-CLOSE for FN-SMALL): a new
     /// String with a copy of the source range `source_start..source_end` of `f`'s compiled
     /// function, made on each call, when `f` is a bytecode function whose unit embeds its
-    /// source. `Ok(None)` for any other value: a unit with no source, a host (built-in or
-    /// embedder) function, a bound function, a Proxy (asked nothing), a value that is not a
-    /// function. Runs no JS; a GC point (the copy); RangeError past the string length limit.
+    /// source, and the text of [`Cx::new_builtin_constructor`] for a class of the host. `Ok(None)`
+    /// for any other value: a unit with no source, any other host (built-in or embedder)
+    /// function, a bound function, a Proxy (asked nothing), a value that is not a function.
+    /// Runs no JS; a GC point (the copy); RangeError past the string length limit.
     /// For Function.prototype.toString (§20.2.3.5 step 2). The range is the one the compiler
     /// wrote: ep9_frontend writes the `[[SourceText]]` (§10.2) of every function kind (its
     /// BytecodeGen G12: a method from its key, a class constructor as its class, and the
@@ -1716,13 +1750,17 @@ impl<'s> Cx<'s> {
         }
         // The text lives in the unit (Rust memory the isolate keeps), not on the heap, so
         // the copy's allocation cannot move or free it.
-        match object::function_info(f).source_text_lone() {
+        let info = object::function_info(f);
+        match info.source_text_lone() {
             Some((text, _, [])) => self.new_string(text).map(Some),
             Some((text, start, lone)) => {
                 let units = crate::unit::with_lone_units(text, start, lone);
                 self.new_string_utf16(&units).map(Some)
             }
-            None => Ok(None),
+            None => match self.rt().host_classes.text(info) {
+                Some(text) => self.new_string(&text).map(Some),
+                None => Ok(None),
+            },
         }
     }
 
@@ -1745,7 +1783,7 @@ impl<'s> Cx<'s> {
     ) -> JsResult<Local<'s>> {
         let (f, this) = (f.into().bits(), this.into().bits());
         if call::request_tail(self.cx, f, this, args.a0, args.len) {
-            return Ok(Self::local(crate::frame::HOLE));
+            return Ok(Self::local(HOLE));
         }
         call::call_with(self.cx, f, this, args.len, |k| args.bits(k), UNDEFINED).map(Self::local)
     }
@@ -1802,8 +1840,35 @@ pub(crate) mod strings;
 mod json;
 // ARRAY-DENSE-FAST (H20 part 2): the dense-Array fast paths of `shift`, `indexOf`,
 // `lastIndexOf` and `includes`.
-mod dense;
-pub use self::dense::{DenseFind, DenseShift};
+pub(crate) mod dense;
+pub use self::dense::{DenseFind, DenseShift, LateArray};
+// CALLBACK-READY, WALK and READY (H20 part 2): the calls, the iteration and the ready-made shapes
+// of the builtins on arrays, maps, sets, bound functions and descriptors.
+mod callback;
+pub use self::callback::Callback;
+pub(crate) use self::callback::call_with_args;
+mod own;
+pub use self::own::OwnKind;
+pub(crate) mod ready;
+mod walk;
+pub(crate) use self::dense::{copy_elements, copy_plain, room_for};
+pub(crate) use self::walk::collection_to_array;
+pub use self::walk::{COLLECTION_IDS, Walk, WalkIds};
 // JSON-PARSE-FAST (H20 part 2): the JSON.parse text, keys and strings on the string payload,
 // and the member add through the shape tree.
 mod json_parse;
+// JSON-OBJECT-BUILD (H20 part 2): the objects, arrays and strings of a JSON.parse from ready keys
+// and values.
+pub(crate) mod json_object;
+pub use self::json_object::{JsonNode, JsonObjects, JsonValues};
+// The matcher with one receiver check and one span buffer (H20 part 2, `regexp.rs`).
+pub use self::regexp::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, RegExpUse};
+// The target and the handler of a proxy (H20 part 2).
+mod proxy_parts;
+// The rejected promises with no handler, with their reasons (H20 part 2).
+mod rejections;
+// STRING-PIECES (H20 part 2, `strings.rs`): the span of an undefined piece.
+pub use self::strings::NO_SPAN;
+// HOST-FORMS (H20 part 2; H40 HH-10): the fields of a plain object and the byte runs of a buffer
+// for the host functions of `ep9_rt`.
+pub(crate) mod host_forms;

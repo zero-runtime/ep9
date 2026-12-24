@@ -481,6 +481,7 @@
       JSONStringify,
       ArrayPrototypeSort,
       ObjectPrototypeToString,
+      ObjectKeys: Object.keys,
     },
   };
 })

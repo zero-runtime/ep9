@@ -1,0 +1,6 @@
+0 true undefined undefined undefined
+0 0 undefined k4096 undefined undefined -5 undefined undefined
+zero nan -5 string big half true
+0 4100,4101,NaN,5,5,4095.5
+undefined undefined
+1 2 3 undefined o f y ab fz undefined undefined false undefined

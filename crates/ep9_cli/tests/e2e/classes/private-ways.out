@@ -1,0 +1,8 @@
+warm 80 1843689170 string:118m40x403839 string:38:938 string:121m41x413940 string:39:939
+receivers 440 1190477919 throws TypeError throws TypeError string:7m3x312 string:1:91
+adds 200 1623249134 number:19 throws TypeError number:19 throws TypeError
+values 72 1166522876 boolean:true boolean:true boolean:true boolean:true
+evaluations 180 2009978154 throws TypeError string:1g59truefalse throws TypeError throws TypeError
+collections 24 850341320 string:19m7x756 string:5:95 string:19m7x756 string:5:95
+symbols 324 1491164564 string:undefined number:11 number:11 string:undefined
+many names 29 -844921070 number:64650 undefined:undefined number:68250 undefined:undefined

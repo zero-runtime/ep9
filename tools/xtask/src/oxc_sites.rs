@@ -87,7 +87,10 @@
 //!   of the sources (a generic type, an inferred type) is not seen. So also no implicit callee
 //!   may reach a site (exit 1).
 //!
-//! Test code (`#[cfg(test)]` items, `#[test]` fns) is not part of the parser and is skipped.
+//! Test code (`#[cfg(test)]` items, `#[test]` fns) is not part of the parser and is skipped. So
+//! is the file of a `#[cfg(test)] mod name;` and each file under it (oxc 0.163.0:
+//! `source/tests.rs`); the run prints these files. A module with `#[path]` is not followed: its
+//! file at the usual place stays parser code.
 //!
 //! - Macro bodies of other crates are read as comma-separated expressions when they parse, else
 //!   as tokens; `macro_rules!` bodies are read only as the rules of a macro of the sources.
@@ -321,6 +324,33 @@ const ALLOW: &[Allow] = &[
         "`lexer.config.byte_handlers()[byte]` after `line_break_handler`: never `LIN` again \
          (a byte that is not a regular whitespace or line break), so one level",
     ),
+    // oxc 0.163.0: the top-level-await reparse (top_level_await.rs) and the `Source` file
+    // reader (source/reader.rs). Each is a call of std code that the graph joins with the fn
+    // that makes it.
+    (
+        "Original::take",
+        "Original::take",
+        r#"Method(None, "take")"#,
+        1,
+        "`self.items.by_ref().take(range.len())`: `by_ref` gives `&mut vec::IntoIter<T>` (the \
+         field `items`), so `take` is `Iterator::take` (std), not `Original::take`",
+    ),
+    (
+        "SourceFileError::fmt",
+        "SourceFileError::fmt",
+        r#"Path("Display", "fmt")"#,
+        1,
+        "`Display::fmt(err, f)` in the arm `Self::Io(err)`: `err` is an `io::Error`, so this is \
+         its `Display` (std), not `SourceFileError::fmt`",
+    ),
+    (
+        "SourceFileError::source",
+        "SourceFileError::source",
+        r#"Method(None, "source")"#,
+        1,
+        "`err.source()` in the arm `Self::Io(err)`: `err` is an `io::Error`, so this is its \
+         `Error::source` (std), not `SourceFileError::source`",
+    ),
 ];
 
 /// A call or a use of a name, before it is resolved to nodes.
@@ -367,7 +397,10 @@ struct Func {
 
 #[derive(Debug, Default)]
 pub(crate) struct Report {
+    /// The files that the graph reads (the test files are not counted).
     pub(crate) files: usize,
+    /// The files of the `#[cfg(test)]` modules, not read (see [`test_mods`]), sorted.
+    pub(crate) test_files: Vec<String>,
     pub(crate) funcs: usize,
     /// The statics and consts with an initializer.
     pub(crate) data: usize,
@@ -474,6 +507,12 @@ fn print_report(r: &Report, src: &Path, explain: bool) {
         r.data,
         src.display()
     );
+    if !r.test_files.is_empty() {
+        println!(
+            "oxc-sites: test code, not read (the file of a `#[cfg(test)] mod`): {}",
+            r.test_files.join(", ")
+        );
+    }
     println!("| # | Site | Function at | Check at |");
     println!("|---|---|---|---|");
     for (i, (label, file, line, check)) in r.sites.iter().enumerate() {
@@ -558,6 +597,23 @@ pub(crate) fn run(
         })?;
         asts.push((rel, ast));
     }
+    // Test code in files of its own: the file of a `#[cfg(test)] mod name;` and each file
+    // under it are not read, as a `#[cfg(test)]` item is not.
+    let mut tests = Vec::new();
+    for (rel, ast) in &asts {
+        test_mods(&ast.items, file_module(rel), &mut tests);
+    }
+    let mut test_files: Vec<String> = Vec::new();
+    asts.retain(|(rel, _)| {
+        let module = file_module(rel);
+        let test = tests.iter().any(|t| module.starts_with(t));
+        if test {
+            test_files.push((*rel).clone());
+        }
+        !test
+    });
+    test_files.sort();
+    let files = asts.len();
     // Pass 0: the macros of the sources; item macros expand in place.
     let mut defs = Macros::default();
     for (_, ast) in &asts {
@@ -888,7 +944,8 @@ pub(crate) fn run(
         .map(|((a, b, w, _, _), _)| (a.to_string(), b.to_string(), w.to_string()))
         .collect();
     Ok(Report {
-        files: sources.len(),
+        files,
+        test_files,
         funcs: funcs.len() - data,
         data,
         sites,
@@ -1035,6 +1092,27 @@ fn is_test(attrs: &[syn::Attribute]) -> bool {
         a.path().is_ident("test")
             || (a.path().is_ident("cfg") && a.parse_args::<syn::Ident>().is_ok_and(|i| i == "test"))
     })
+}
+
+/// Adds to `out` the module path of each `#[cfg(test)]` module of `items` (a file, or the body
+/// of an inline `mod`, whose module path is `here`). The files of such a module are test code:
+/// `name.rs` or `name/mod.rs` of `mod name;`, and every file under `name/` (also of an inline
+/// test module, `mod t { mod u; }`). A module with `#[path]` is not followed: the file at the
+/// usual place is no file of it, so it stays parser code.
+fn test_mods(items: &[syn::Item], here: Vec<String>, out: &mut Vec<Vec<String>>) {
+    for it in items {
+        let syn::Item::Mod(m) = it else { continue };
+        if m.attrs.iter().any(|a| a.path().is_ident("path")) {
+            continue;
+        }
+        let mut path = here.clone();
+        path.push(m.ident.to_string());
+        if is_test(&m.attrs) {
+            out.push(path);
+        } else if let Some((_, inner)) = &m.content {
+            test_mods(inner, path, out);
+        }
+    }
 }
 
 /// The names of the type parameters of `g`.
@@ -2505,7 +2583,7 @@ fn idents(ts: &TokenStream, out: &mut BTreeMap<Use, usize>) {
 // that takes all of its tokens (literal tokens, groups, `$name:kind` fragments by the syn
 // parser of that kind, `$( .. ) sep op` repetitions, greedy, no backtracking) and writes the
 // transcriber with the bound tokens. That is enough for the 10 macros of oxc_parser 0.160.0
-// (8 at 0.158.0: 0.160.0 drops `ascii_identifier_handler!` and adds `token_handlers!`,
+// and 0.163.0 (8 at 0.158.0: 0.160.0 drops `ascii_identifier_handler!` and adds `token_handlers!`,
 // `handle_plain_string_literal!` and `handle_string_literal_rest!`); a call that no rule takes
 // is an error for an item macro (exit 2) and an over-count for a macro in a body (every
 // identifier of its rules is an edge).
@@ -3109,6 +3187,55 @@ mod tests {
         );
         assert_eq!(r.places["Target::cover"].0, "g.rs");
         assert!(r.loops.iter().all(|l| !l.2));
+    }
+
+    /// The files of a `#[cfg(test)]` module are test code and not read (oxc 0.163.0:
+    /// `source/tests.rs`, of `#[cfg(test)] mod tests;` in `source/mod.rs`): `name.rs`, the files
+    /// under `name/`, and those of a test module in an inline module. Read: the file of a `mod`
+    /// with no `#[cfg(test)]` or with `#[cfg(not(test))]`, and the usual file of a test module
+    /// with `#[path]`. Each file holds a self call, so a file that is read gives a cycle.
+    #[test]
+    fn the_files_of_a_test_module_are_not_read() {
+        let lib = r#"
+            #[cfg(test)] mod tests;
+            mod source;
+            #[cfg(not(test))] mod real;
+            #[cfg(test)] #[path = "elsewhere.rs"] mod moved;
+            mod inl { #[cfg(test)] mod t2; }
+        "#;
+        let files = |source_mod: &'static str| {
+            report(&[
+                ("lib.rs", lib),
+                ("tests.rs", "fn a() { a() }"),
+                ("tests/more.rs", "fn b() { b() }"),
+                ("source/mod.rs", source_mod),
+                ("source/tests.rs", "fn inputs() { inputs() }"),
+                ("source/reader.rs", "fn rd() { rd() }"),
+                ("real.rs", "fn real() { real() }"),
+                ("moved.rs", "fn moved() { moved() }"),
+                ("inl/t2.rs", "fn t2() { t2() }"),
+            ])
+        };
+        let r = files("#[cfg(test)] mod tests; mod reader;");
+        assert_eq!(
+            r.test_files,
+            keys(&["inl/t2.rs", "source/tests.rs", "tests.rs", "tests/more.rs"])
+        );
+        assert_eq!(r.files, 5);
+        let mut cycles = r.cycles.clone();
+        cycles.sort();
+        assert_eq!(
+            cycles,
+            vec![keys(&["moved"]), keys(&["rd"]), keys(&["real"])]
+        );
+        assert!(!r.places.contains_key("inputs"));
+        // Without `#[cfg(test)]` the same file is read.
+        let r = files("mod tests; mod reader;");
+        assert_eq!(
+            r.test_files,
+            keys(&["inl/t2.rs", "tests.rs", "tests/more.rs"])
+        );
+        assert!(r.cycles.contains(&keys(&["inputs"])), "{:?}", r.cycles);
     }
 
     /// Fixture 3: the statements before the check stay edges (a check after a recursive call

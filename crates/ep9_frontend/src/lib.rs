@@ -14,8 +14,10 @@
 //!   | layer 1: the run-time budget check (l1.rs) ------ no room? --------> Err(Range)
 //!   v
 //! oxc_semantic syntax checks ------------------------ errors? --> Err(Syntax)
+//!   |   (two declarations of one name: only if the rule of scope/redeclare.rs says so too)
 //!   v
 //! scope pass v0 (scope::analyze, layer 3 checks) --> ScopeAnalysis
+//!   |   two declarations of one name (scope/redeclare.rs) --> Err(Syntax)
 //!   v
 //! BytecodeGen v0 (bytecodegen::compile) ------------> VerifiedUnit (ep9_bytecode::ABI_VERSION)
 //! ```
@@ -42,8 +44,10 @@ mod position;
 mod prescan;
 mod regex_check;
 pub mod scope;
+mod site_text;
 mod stack;
 mod surrogate;
+mod syntax_text;
 mod worker;
 
 pub use bytecodegen::{
@@ -55,6 +59,7 @@ pub use eval::{compile_eval, compile_shim_script_with_completion};
 pub use function_ctor::compile_function_ctor;
 pub use position::{LineMap, Position};
 pub use scope::ScopeAnalysis;
+pub use site_text::site_text;
 pub use surrogate::eval_source_text;
 
 /// The ECMA-262 goal symbol of a source text.
@@ -183,6 +188,29 @@ impl EarlyErrors {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.errors.is_empty()
+    }
+
+    /// Errors with these messages and places in `source`; at least one.
+    pub(crate) fn at(
+        source: &str,
+        errors: impl Iterator<Item = (String, Option<ByteSpan>)>,
+    ) -> Self {
+        let mut lines: Option<LineMap> = None;
+        let errors = errors.map(|(message, span)| {
+            let position = span.map(|span| {
+                lines
+                    .get_or_insert_with(|| LineMap::new(source.as_bytes()))
+                    .position(span.start)
+            });
+            SyntaxError {
+                message,
+                span,
+                position,
+            }
+        });
+        let errors: Vec<_> = errors.collect();
+        assert!(!errors.is_empty(), "an error with no message");
+        Self { errors }
     }
 
     /// Take the errors.
@@ -327,7 +355,8 @@ impl From<RangeError> for CompileError {
 ///
 /// It runs the depth guard (pre-scan, AST-depth pass) and, on the front-end worker,
 /// oxc_parser and the regex literal check (`regex_check`), then (only if neither found an error)
-/// oxc_semantic with syntax checks. Both oxc stages are needed: the parser alone misses about
+/// oxc_semantic with syntax checks, and the walk of the scope pass for the rule on two declarations
+/// of one name (`scope/redeclare.rs`). Both oxc stages are needed: the parser alone misses about
 /// 30% of the test262 parse-phase negatives, and without regex parsing about 8% \[R04\].
 ///
 /// # Errors
@@ -335,7 +364,7 @@ impl From<RangeError> for CompileError {
 /// [`CompileError::Syntax`] with every error of the first stage that found one, or
 /// [`CompileError::Range`] for nesting above the caps.
 pub fn check_early_errors(source: &str, opts: SourceOpts) -> Result<(), CompileError> {
-    with_front_end(source, opts, |_| Ok(()))
+    with_front_end(source, opts, scope::check)
 }
 
 /// Run the whole F1 pipeline and return the scope description of every function.
@@ -535,8 +564,13 @@ pub(crate) fn parse<'a>(
 /// the AST depth at `PASS_PER_LEVEL` with the margin does not fit the stack above the limit
 /// (only on a thread smaller than the budget).
 pub(crate) fn check_depth(program: &Program<'_>, source: &str) -> Result<(), RangeError> {
+    check_depth_of(program, source).map(drop)
+}
+
+/// [`check_depth`], which gives the AST depth that it measured.
+pub(crate) fn check_depth_of(program: &Program<'_>, source: &str) -> Result<u32, RangeError> {
     match depth::check_ast_depth(program, AST_CAP) {
-        Ok(depth) if l1::passes_fit(depth) => Ok(()),
+        Ok(depth) if l1::passes_fit(depth) => Ok(depth),
         Ok(_) => Err(RangeError::stack_limit(source, None)),
         Err(deep) if deep.stack_limit => {
             Err(RangeError::stack_limit(source, Some(deep.span.start)))
@@ -550,21 +584,23 @@ pub(crate) fn check_depth(program: &Program<'_>, source: &str) -> Result<(), Ran
 }
 
 /// oxc_semantic with syntax checks. Call only on a program that passed [`parse`] (layer 2), so
-/// the recursive visitors stay within the worker stack.
+/// the recursive visitors stay within the worker stack. A redeclaration that is none is dropped,
+/// and the scope pass finds those that oxc does not see (`scope/redeclare.rs`).
 pub(crate) fn semantic<'a>(
     source: &str,
     program: &'a Program<'a>,
 ) -> Result<Semantic<'a>, CompileError> {
     let built = SemanticBuilder::new_compiler().build(program);
     if built.diagnostics.has_errors() {
-        return Err(early_errors(source, built.diagnostics.errors()).into());
+        let (ids, errors) = (built.semantic.scoping(), built.diagnostics.errors());
+        scope::redeclare::declaration_errors(source, program, ids, errors)?;
     }
     Ok(built.semantic)
 }
 
 /// Make a Script strict without changing the source text.
 ///
-/// oxc 0.160 has no strict-script option: only the Module goal is strict. But its parser has no
+/// oxc 0.163 has no strict-script option: only the Module goal is strict. But its parser has no
 /// strict state either. Every strict-only early error is in oxc_semantic, which makes the
 /// top-level scope strict when `Program::has_use_strict_directive()` holds. So a synthetic
 /// directive at index 0 gives the same result as a `"use strict";` source prefix, keeps every
@@ -588,36 +624,24 @@ fn early_errors<'d>(
     source: &str,
     diagnostics: impl Iterator<Item = &'d OxcDiagnostic>,
 ) -> EarlyErrors {
-    let mut lines: Option<LineMap> = None;
-    let errors = diagnostics
-        .map(|diagnostic| {
-            // Use the primary label if there is one, else the first label.
-            let label = diagnostic
-                .labels
-                .iter()
-                .find(|label| label.primary())
-                .or_else(|| diagnostic.labels.first());
-            let span = label.map(|label| ByteSpan {
-                start: label.offset(),
-                end: label.offset().saturating_add(label.len()),
-            });
-            let position = span.map(|span| {
-                lines
-                    .get_or_insert_with(|| LineMap::new(source.as_bytes()))
-                    .position(span.start)
-            });
-            SyntaxError {
-                message: diagnostic.message.to_string(),
-                span,
-                position,
-            }
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        !errors.is_empty(),
-        "has_errors() was true, so errors() is not empty"
-    );
-    EarlyErrors { errors }
+    EarlyErrors::at(source, diagnostics.map(|d| error_of(source, d)))
+}
+
+/// The message and the place of `diagnostic`: its primary label if there is one, else the first.
+fn error_of(source: &str, diagnostic: &OxcDiagnostic) -> (String, Option<ByteSpan>) {
+    let label = diagnostic
+        .labels
+        .iter()
+        .find(|label| label.primary())
+        .or_else(|| diagnostic.labels.first());
+    let span = label.map(|label| ByteSpan {
+        start: label.offset(),
+        end: label.offset().saturating_add(label.len()),
+    });
+    let text = span
+        .as_ref()
+        .and_then(|s| syntax_text::text(source, diagnostic, s.start as usize, s.end as usize));
+    (text.unwrap_or_else(|| diagnostic.message.to_string()), span)
 }
 
 #[cfg(test)]
@@ -627,6 +651,22 @@ mod forms;
 pub mod hints;
 // L1 lazy compile, the C3-a frame (H04). Below every line that docs cite, so no cite moves.
 pub mod lazy;
+// A1 EVAL-LAZY: the lazy unit of eval code, and `LazyEval`, the switch of the hosts with its one
+// default. Here for the same reason.
+pub use bytecodegen::lazy_unit::{LazyEval, LazyMode, lazy_unit_matches};
+pub use eval::{LazyCompiled, compile_eval_lazy};
+mod one;
+pub use function_ctor::compile_function_ctor_lazy;
+pub use one::compile_one;
+// A2 PREPARSE: the kept parse state of the newest lazy eval text.
+mod keep;
+pub use keep::{KeepCounts, keep_counts, release_kept};
+// H04, the pre-parser: the recognizer of eval texts, and the skeleton text that oxc parses.
+mod recognize;
+pub use l1::run_small_jobs_here;
+pub use recognize::set_eval_recognizer;
+// The buffers that a thread keeps from one skeleton or first call to the next.
+mod buffers;
 #[cfg(test)]
 mod probe;
 #[cfg(test)]

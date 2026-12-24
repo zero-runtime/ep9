@@ -7,7 +7,7 @@
 //!   its ASCII text (0 allocations, node's `reuse_input`); the Latin-1 and UTF-16 paths (a lone
 //!   surrogate becomes U+FFFD, as node's `Utf8Value`); undefined for a bad input or a bad base,
 //!   with the holder left as it was.
-//! - `can_parse_*`: with and without a base, on each string path.
+//! - `can_parse_*`: `URL.canParse`, with and without a base, on each string path; the kept base.
 //! - `update_*`: each of the 10 actions; `false` for a refused value and for an href that does
 //!   not parse; a `TypeError` for an action outside 0..9.
 //! - `scratch_*`: a huge input does not keep its scratch memory.
@@ -18,6 +18,12 @@
 //! - `domain_*`: `n.domainToASCII` and `n.domainToUnicode` (node's hostname setter on `ws://x`).
 //! - `origin_*`: `n.getOrigin`.
 //! - `node_url_*`: the `node:url` object of the record, and a broken record.
+//! - R39 ticket A-1: the host object keeps its 18 functions in both builds; the default build
+//!   has no global `ep9UrlBench`; with the cargo feature `url-bench`, `mod bench` tests its 4
+//!   steps (`bench.rs`) against `n.parse`.
+//! - R39 ticket A-3 P0: the 9 numbers on each holder form (the Set of each index in order with
+//!   throw true: the stop at the first one that fails, the JS of a setter or a trap at its
+//!   index), and the href strings (ASCII text equal to `ep9_url`'s href).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -30,8 +36,8 @@ use std::sync::{Arc, Mutex};
 use ep9_vm::{Cx, JsObject, JsResult, Local};
 
 use super::{
-    FileUrl, NODE_URL, PATH_ESCAPES, SCRATCH, SCRATCH_KEEP, encode_path_chars, host_object,
-    is_uncloneable, make_node_url, path_to_file_url,
+    BASE_KEEP, FileUrl, LAST_BASE, NODE_URL, PATH_ESCAPES, SCRATCH, SCRATCH_KEEP,
+    encode_path_chars, host_object, is_uncloneable, make_node_url, path_to_file_url,
 };
 use crate::options::{RuntimeOptions, Stdio};
 use crate::runtime::Runtime;
@@ -244,6 +250,8 @@ fn parse_failure_gives_undefined_and_keeps_the_holder() {
 #[test]
 fn can_parse_with_and_without_a_base() {
     with_n(|cx, _k, n| {
+        let missing = eval(cx, "() => { throw new RangeError('missing') }")?;
+        let can_parse = call_n(cx, n, "canParseMethod", &[missing])?;
         let cases: [(&str, Option<&str>, bool); 7] = [
             ("https://example.com", None, true),
             ("/a", None, false),
@@ -258,9 +266,9 @@ fn can_parse_with_and_without_a_base() {
             let r = match base {
                 Some(b) => {
                     let b = s(cx, b)?;
-                    call_n(cx, n, "canParse", &[i, b])?
+                    cx.call(can_parse, Local::undefined(), &[i, b])?
                 }
-                None => call_n(cx, n, "canParse", &[i])?,
+                None => cx.call(can_parse, Local::undefined(), &[i])?,
             };
             assert!(
                 r.is_same_bits(&Local::boolean(want)),
@@ -273,8 +281,60 @@ fn can_parse_with_and_without_a_base() {
             .chain([0xDC00])
             .collect::<Vec<u16>>();
         let i: Local<'_> = cx.new_string_utf16(&units)?.into();
-        let r = call_n(cx, n, "canParse", &[i])?;
+        let r = cx.call(can_parse, Local::undefined(), &[i])?;
         assert!(r.is_same_bits(&Local::boolean(true)));
+        // ToString of both arguments, the URL first; an undefined base is none.
+        let r = eval(
+            cx,
+            "(f) => { const log = []; const o = (s) => ({ toString() { log.push(s); return s; } }); \
+             const threw = (g) => { try { return g(); } catch (e) { return e.message; } }; \
+             return [f(o('/a'), o('http://h/')), f(o('http://h/'), undefined), f('http://h/', null), \
+             f(1), f('1', 'http://h/'), log.join(), threw(() => f()), threw(() => f('/a', Symbol())), \
+             f.name, f.length, 'prototype' in f].join(' | '); }",
+        )?;
+        let r = cx.call(r, Local::undefined(), &[can_parse])?;
+        assert_eq!(
+            text(cx, r)?,
+            "true | true | false | false | true | /a,http://h/,http://h/ | missing | \
+             Cannot convert a Symbol value to a string | canParse | 1 | false"
+        );
+        // The function needs its thrower.
+        let f = cx.get(n, "canParseMethod")?;
+        let r = cx.call(f, Local::undefined(), &[]);
+        assert!(threw(cx, r)?);
+        Ok(())
+    });
+}
+
+/// The URL of the last base stays for the next parse (`with_base`): the results do not depend on what
+/// it holds, a base that does not parse leaves it, and a long base is not kept.
+#[test]
+fn the_kept_base_changes_no_result() {
+    with_n(|cx, _k, n| {
+        let out = holder(cx)?;
+        let long = format!("http://long/{}/", "x".repeat(BASE_KEEP));
+        let kept = || LAST_BASE.with(|c| String::from_utf8_lossy(&c.borrow().text).into_owned());
+        let rows: [(&str, Option<&str>, &str); 8] = [
+            ("http://a/b/c", Some("http://a/b/d"), "http://a/b/c"),
+            ("http://a/b/c?q", Some("http://a/b/d"), "http://a/b/c?q"),
+            ("bad", None, "http://a/b/c?q"),
+            ("http://a/b/c?q", Some("http://a/b/d"), "http://a/b/c?q"),
+            (&long, Some(&format!("{long}d")), "http://a/b/c?q"),
+            ("http://\u{e9}/", Some("http://xn--9ca/d"), "http://\u{e9}/"),
+            // A base with an opaque path parses, and "d" has no meaning against it.
+            ("mailto:x", None, "mailto:x"),
+            ("http://a/b/c", Some("http://a/b/d"), "http://a/b/c"),
+        ];
+        for (base, want, after) in rows {
+            let input = s(cx, "d")?;
+            let b = s(cx, base)?;
+            let r = call_n(cx, n, "parse", &[input, b, out.into()])?;
+            match want {
+                Some(want) => assert_eq!(text(cx, r)?, want, "{base}"),
+                None => assert!(r.is_undefined(), "{base}"),
+            }
+            assert_eq!(kept(), after, "after {base}");
+        }
         Ok(())
     });
 }
@@ -654,6 +714,570 @@ fn node_url_object_and_a_broken_record() {
         eval(cx, "globalThis[Symbol.for('ep9.rt')].mods['ep9:url'] = 0")?;
         let r = make_node_url(cx, k).map(Into::into);
         assert!(threw(cx, r)?);
+        Ok(())
+    });
+}
+
+#[test]
+fn the_host_object_has_its_18_functions_and_platform() {
+    // The URL table does not change with the url-bench feature (R39 ticket A-1): the host object
+    // `n` of lib/url.js has the 18 functions of `TABLE` and `platform`, in both builds.
+    with_n(|cx, _k, n| {
+        let names = eval(cx, "(o) => Object.getOwnPropertyNames(o).sort().join()")?;
+        let names = cx.call(names, Local::undefined(), &[n.into()])?;
+        assert_eq!(
+            text(cx, names)?,
+            "canParseMethod,copyList,domainToASCII,domainToUnicode,getOrigin,inspect,listOf,\
+             paramsMethods,parse,parseParams,pathToFileURL,plainParams,platform,\
+             resolvePosix,resolveWin32,serializeParams,slice,toUSVString,update"
+        );
+        Ok(())
+    });
+}
+
+#[cfg(not(feature = "url-bench"))]
+#[test]
+fn the_default_build_has_no_bench_global() {
+    // R39 ticket A-1: the global ep9UrlBench is only in a build with the url-bench feature.
+    with_n(|cx, _k, _n| {
+        let t = eval(cx, "typeof ep9UrlBench")?;
+        assert_eq!(text(cx, t)?, "undefined");
+        let own = eval(
+            cx,
+            "Object.getOwnPropertyNames(globalThis).includes('ep9UrlBench')",
+        )?;
+        assert_eq!(own.as_bool(), Some(false));
+        Ok(())
+    });
+}
+
+/// R39 ticket A-1 (BOUNDARY-SPLIT): the global `ep9UrlBench` of a build with the cargo feature
+/// `url-bench` (`bench.rs`): its 4 steps, each against the code of `n.parse`, and the A-3 entry
+/// `parseNoNumbers` (R39 ticket A-3, mode s4n).
+#[cfg(feature = "url-bench")]
+mod bench {
+    use ep9_vm::Local;
+
+    use super::super::bench::GLOBAL;
+    use super::{call_n, eval, expected, holder, s, text, values, with_n};
+
+    #[test]
+    fn the_bench_global_holds_5_entries() {
+        with_n(|cx, _k, _n| {
+            let r = eval(
+                cx,
+                "(() => {
+                   const d = Object.getOwnPropertyDescriptor(globalThis, 'ep9UrlBench');
+                   const o = d.value;
+                   const keys = Object.keys(o).sort();
+                   return [d.writable, d.enumerable, d.configurable, typeof o, keys.join(),
+                     keys.map((k) => typeof o[k] + ' ' + o[k].length).join()].join('|');
+                 })()",
+            )?;
+            assert_eq!(
+                text(cx, r)?,
+                "true|false|true|object|echo,parse,parseNoNumbers,scan,scanParse|\
+                 function 3,function 3,function 3,function 3,function 3"
+            );
+            assert_eq!(GLOBAL, "ep9UrlBench");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn echo_gives_back_its_argument() {
+        with_n(|cx, _k, _n| {
+            let r = eval(
+                cx,
+                "(() => {
+                   const B = ep9UrlBench;
+                   const o = {};
+                   return ['x', 1.5, undefined, o, null].every((v) => Object.is(B.echo(v), v))
+                     && B.echo() === undefined && B.echo('a', 'b', []) === 'a';
+                 })()",
+            )?;
+            assert_eq!(r.as_bool(), Some(true));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn scan_gives_the_ascii_flag_of_each_string_path() {
+        with_n(|cx, _k, _n| {
+            let r = eval(
+                cx,
+                "(() => {
+                   const B = ep9UrlBench;
+                   let rope = 'https://example.com/';
+                   for (let i = 0; i < 20; i++) rope += 'a' + i;
+                   let threw = 'none';
+                   try { B.scan(1); } catch (e) {
+                     threw = (e instanceof TypeError ? 'TypeError' : 'other') + ': ' + e.message;
+                   }
+                   return [
+                     B.scan('https://example.com/'),
+                     B.scan('https://example.com/caf\\u00e9'),
+                     B.scan('https://\\u4f8b.example/'),
+                     B.scan(rope),
+                     B.scan('https://example.com/', 1),
+                     B.scan('https://example.com/', 'https://caf\\u00e9.example/'),
+                     threw,
+                   ].join();
+                 })()",
+            )?;
+            assert_eq!(
+                text(cx, r)?,
+                "true,false,false,true,true,true,TypeError: ep9_rt: n.scan needs a string"
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn scan_parse_gives_whether_it_parses() {
+        with_n(|cx, _k, _n| {
+            let r = eval(
+                cx,
+                "(() => {
+                   const B = ep9UrlBench;
+                   const h = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+                   let threw = 'none';
+                   try { B.scanParse(undefined); } catch (e) {
+                     threw = (e instanceof TypeError ? 'TypeError' : 'other') + ': ' + e.message;
+                   }
+                   return [
+                     B.scanParse('https://example.com/', undefined, h),
+                     B.scanParse('not a url', undefined, h),
+                     B.scanParse('a', 'https://example.com/', h),
+                     B.scanParse('a', 'not a base', h),
+                     B.scanParse('https://caf\\u00e9.example/', undefined, h),
+                     B.scanParse('https://\\u4f8b.example/', undefined, h),
+                     h.join(),
+                     threw,
+                   ].join('|');
+                 })()",
+            )?;
+            assert_eq!(
+                text(cx, r)?,
+                "true|false|true|false|true|true|0,0,0,0,0,0,0,0,0|\
+                 TypeError: ep9_rt: n.scanParse needs a string"
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn bench_parse_is_n_parse() {
+        with_n(|cx, _k, n| {
+            let bench = eval(cx, "ep9UrlBench")?
+                .as_object()
+                .expect("the bench global");
+            // ASCII with href = input (the input string comes back); an href that is not the
+            // input; Latin-1; a UTF-16 host.
+            let inputs = [
+                "https://example.com/path?q=1#h",
+                "HTTPS://EXAMPLE.COM/a/../b",
+                "https://example.com/caf\u{e9}",
+                "https://\u{4f8b}.example/",
+            ];
+            for input in inputs {
+                let h1 = holder(cx)?;
+                let h2 = holder(cx)?;
+                let v = s(cx, input)?;
+                let a = call_n(cx, bench, "parse", &[v, Local::undefined(), h1.into()])?;
+                let b = call_n(cx, n, "parse", &[v, Local::undefined(), h2.into()])?;
+                let href = text(cx, a)?;
+                assert_eq!(href, text(cx, b)?, "{input}");
+                assert_eq!(values(cx, h1)?, values(cx, h2)?, "{input}");
+                assert_eq!(values(cx, h1)?, expected(&href), "{input}");
+                assert_eq!(a.is_same_bits(&v), input == inputs[0], "{input}: reuse");
+            }
+            Ok(())
+        });
+    }
+
+    /// The 16 lines of tools/url-ref/split-smoke.txt (the list of the a3-p0 smoke runs).
+    const SPLIT_SMOKE: [&str; 16] = [
+        "https://example.com/",
+        "https://example.com/a/b/c?x=1#frag",
+        "http://example.org:8080/path/to/file.html",
+        "https://example.net/search?q=url&lang=en",
+        "HTTPS://EXAMPLE.COM/A/../B",
+        "https://example.com/%7Euser/index.html",
+        "http://192.168.0.1/admin",
+        "http://[::1]:3000/api",
+        "file:///srv/data/file.txt",
+        "https://example.com/caf\u{e9}",
+        "https://\u{4f8b}\u{3048}.\u{30c6}\u{30b9}\u{30c8}/\u{30d1}\u{30b9}",
+        "ws://example.com/socket",
+        "wss://example.com:443/chat",
+        "ftp://example.org/pub/readme.txt",
+        "blob:https://example.com/0000-1111",
+        "data:text/plain,hello",
+    ];
+
+    /// R39 ticket A-3: `parseNoNumbers` (mode s4n) gives what `parse` gives (the same href text,
+    /// the input string itself when `parse` gives it) and leaves its holder as it was; undefined
+    /// for a bad input; a `TypeError` for an input that is not a string.
+    #[test]
+    fn parse_no_numbers_gives_the_href_and_leaves_the_holder() {
+        with_n(|cx, _k, _n| {
+            let bench = eval(cx, "ep9UrlBench")?
+                .as_object()
+                .expect("the bench global");
+            for input in SPLIT_SMOKE {
+                let h1 = holder(cx)?;
+                let h2 = holder(cx)?;
+                let v = s(cx, input)?;
+                let a = call_n(
+                    cx,
+                    bench,
+                    "parseNoNumbers",
+                    &[v, Local::undefined(), h1.into()],
+                )?;
+                let b = call_n(cx, bench, "parse", &[v, Local::undefined(), h2.into()])?;
+                let href = text(cx, a)?;
+                assert_eq!(href, text(cx, b)?, "{input}");
+                assert_eq!(values(cx, h1)?, vec![0.0; 9], "{input}: the holder stays");
+                assert_eq!(values(cx, h2)?, expected(&href), "{input}");
+                assert_eq!(a.is_same_bits(&v), b.is_same_bits(&v), "{input}: reuse");
+            }
+            let h = holder(cx)?;
+            let bad = s(cx, "not a url")?;
+            let r = call_n(
+                cx,
+                bench,
+                "parseNoNumbers",
+                &[bad, Local::undefined(), h.into()],
+            )?;
+            assert!(r.is_undefined());
+            assert_eq!(values(cx, h)?, vec![0.0; 9]);
+            let r = eval(
+                cx,
+                "(() => {
+                   try { ep9UrlBench.parseNoNumbers(1); return 'none'; } catch (e) {
+                     return (e instanceof TypeError ? 'TypeError' : 'other') + ': ' + e.message;
+                   }
+                 })()",
+            )?;
+            assert_eq!(
+                text(cx, r)?,
+                "TypeError: ep9_rt: n.parseNoNumbers needs a string"
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_step_loops_run() {
+        // The loop bodies of the modes s1-s4 of tools/url-ref/url-new.js (passSplit).
+        with_n(|cx, _k, _n| {
+            let r = eval(
+                cx,
+                "(() => {
+                   const bench = ep9UrlBench;
+                   const benchOut = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+                   const urls = ['https://example.com/', 'http://example.org:8080/a?b#c',
+                     'https://\\u4f8b.example/'];
+                   const sums = [];
+                   let sum = 0;
+                   for (let i = 0; i < urls.length; i++) if (bench.echo(urls[i], undefined, benchOut) !== undefined) sum++;
+                   sums.push(sum);
+                   sum = 0;
+                   for (let i = 0; i < urls.length; i++) if (bench.scan(urls[i], undefined, benchOut) !== undefined) sum++;
+                   sums.push(sum);
+                   sum = 0;
+                   for (let i = 0; i < urls.length; i++) if (bench.scanParse(urls[i], undefined, benchOut) !== undefined) sum++;
+                   sums.push(sum);
+                   sum = 0;
+                   for (let i = 0; i < urls.length; i++) if (bench.parse(urls[i], undefined, benchOut) !== undefined) sum++;
+                   sums.push(sum);
+                   return sums.join() + '|' + benchOut[8];
+                 })()",
+            )?;
+            // The last parse (https, scheme type 2) wrote the holder.
+            assert_eq!(text(cx, r)?, "3,3,3,3|2");
+            Ok(())
+        });
+    }
+}
+
+/// The 22 lines of `wrong_receiver_texts_of_null_and_undefined` at the base `lib/url.js`: a
+/// member whose first private op is a private method call reads `#<brand>` (toString, toJSON,
+/// get href, get search), get searchParams reads `#searchParams`, and the others read `#context`
+/// (set href converts its value first).
+const WRONG_RECEIVER_TEXTS: &str = "\
+toString undefined: TypeError: Cannot read properties of undefined (reading '#<brand>')
+toJSON undefined: TypeError: Cannot read properties of undefined (reading '#<brand>')
+get href undefined: TypeError: Cannot read properties of undefined (reading '#<brand>')
+set href undefined: TypeError: Cannot read properties of undefined (reading '#context')
+get search undefined: TypeError: Cannot read properties of undefined (reading '#<brand>')
+set search undefined: TypeError: Cannot read properties of undefined (reading '#context')
+get searchParams undefined: TypeError: Cannot read properties of undefined (reading '#searchParams')
+get protocol undefined: TypeError: Cannot read properties of undefined (reading '#context')
+set protocol undefined: TypeError: Cannot read properties of undefined (reading '#context')
+get origin undefined: TypeError: Cannot read properties of undefined (reading '#context')
+get hash undefined: TypeError: Cannot read properties of undefined (reading '#context')
+toString null: TypeError: Cannot read properties of null (reading '#<brand>')
+toJSON null: TypeError: Cannot read properties of null (reading '#<brand>')
+get href null: TypeError: Cannot read properties of null (reading '#<brand>')
+set href null: TypeError: Cannot read properties of null (reading '#context')
+get search null: TypeError: Cannot read properties of null (reading '#<brand>')
+set search null: TypeError: Cannot read properties of null (reading '#context')
+get searchParams null: TypeError: Cannot read properties of null (reading '#searchParams')
+get protocol null: TypeError: Cannot read properties of null (reading '#context')
+set protocol null: TypeError: Cannot read properties of null (reading '#context')
+get origin null: TypeError: Cannot read properties of null (reading '#context')
+get hash null: TypeError: Cannot read properties of null (reading '#context')";
+
+/// The TypeError of a URL member on an undefined or null receiver: the text of ep9_vm's private get
+/// (interp/slow/private.rs throw_missing). node's text differs (V8 names the class), so no e2e
+/// program pins it (tests/e2e/web/url_errors.js:81); R39 ticket A-2 keeps it.
+#[test]
+fn wrong_receiver_texts_of_null_and_undefined() {
+    with_n(|cx, _k, _n| {
+        let got = eval(
+            cx,
+            r#"(() => {
+              const p = URL.prototype, d = (k) => Object.getOwnPropertyDescriptor(p, k), out = [];
+              const tries = [
+                ['toString', (r) => p.toString.call(r)], ['toJSON', (r) => p.toJSON.call(r)],
+                ['get href', (r) => d('href').get.call(r)], ['set href', (r) => d('href').set.call(r, 'http://a/')],
+                ['get search', (r) => d('search').get.call(r)], ['set search', (r) => d('search').set.call(r, '?a')],
+                ['get searchParams', (r) => d('searchParams').get.call(r)],
+                ['get protocol', (r) => d('protocol').get.call(r)], ['set protocol', (r) => d('protocol').set.call(r, 'ws')],
+                ['get origin', (r) => d('origin').get.call(r)], ['get hash', (r) => d('hash').get.call(r)],
+              ];
+              for (const r of [undefined, null]) for (const [k, f] of tries) {
+                try { f(r); out.push(`${k} ${r}: no throw`); }
+                catch (e) { out.push(`${k} ${r}: ${e.constructor.name}: ${e.message}`); }
+              }
+              return out.join('\n');
+            })()"#,
+        )?;
+        assert_eq!(text(cx, got)?, WRONG_RECEIVER_TEXTS);
+        Ok(())
+    });
+}
+
+// ---- R39 ticket A-3 P0: the holder forms of the 9 numbers and the href strings ---------------
+
+/// The URL of the A-3 holder tests: a port, a search and a hash, so its 9 numbers are int32.
+const A3_FULL: &str = "https://user:pass@example.com:8080/b?q=1#h";
+
+/// A URL with no port, no search and no hash: 3 of its numbers are 4294967295 (a double).
+const A3_OMIT: &str = "file:///x";
+
+/// R39 ticket A-3 P0: `n.parse` writes the 9 numbers of each URL to each holder form, as the
+/// `set_index` loop of `write_components` does: the int32 array of lib/url.js (the first
+/// omitted value moves it to a DOUBLE kind), a DOUBLE and an ELEMENTS array, a holey one with
+/// no hole, a short and an empty one (they grow to `length` 9), a longer one (indices 9-19 and
+/// `length` stay), a sealed and a non-extensible one, a prototype, an instance of an Array
+/// subclass and a plain object. Each holder takes 3 parses in turn.
+#[test]
+fn parse_writes_the_9_numbers_to_each_holder_form() {
+    let holders: [(&str, &str); 12] = [
+        ("int32 (lib/url.js)", "[0, 0, 0, 0, 0, 0, 0, 0, 0]"),
+        ("double", "[0.5, 0, 0, 0, 0, 0, 0, 0, 0]"),
+        ("elements", "['', 0, 0, 0, 0, 0, 0, 0, 0]"),
+        (
+            "holey, filled",
+            "(() => { const a = new Array(9); for (let i = 0; i < 9; i++) a[i] = 0; return a; })()",
+        ),
+        ("short", "[0, 0]"),
+        ("empty", "[]"),
+        ("longer", "new Array(20).fill(7)"),
+        ("sealed", "Object.seal([0, 0, 0, 0, 0, 0, 0, 0, 0])"),
+        (
+            "not extensible",
+            "Object.preventExtensions([0, 0, 0, 0, 0, 0, 0, 0, 0])",
+        ),
+        (
+            "a prototype",
+            "(() => { const a = [0, 0, 0, 0, 0, 0, 0, 0, 0]; Object.create(a); return a; })()",
+        ),
+        (
+            "a subclass",
+            "(() => { class A extends Array {} return A.from([0, 0, 0, 0, 0, 0, 0, 0, 0]); })()",
+        ),
+        ("a plain object", "({})"),
+    ];
+    with_n(|cx, _k, n| {
+        for (name, src) in holders {
+            let out = eval(cx, src)?.as_object().expect("an object");
+            for input in [A3_FULL, A3_OMIT, A3_FULL] {
+                let i = s(cx, input)?;
+                let r = call_n(cx, n, "parse", &[i, Local::undefined(), out.into()])?;
+                let href = text(cx, r)?;
+                assert_eq!(values(cx, out)?, expected(&href), "{name}: {input}");
+            }
+            let len = cx.get(out, "length")?.as_number();
+            let want_len = match name {
+                "longer" => Some(20.0),
+                "a plain object" => None,
+                _ => Some(9.0),
+            };
+            assert_eq!(len, want_len, "{name}: length");
+            if name == "longer" {
+                for i in 9..20 {
+                    let v = cx.get_index(out, i)?.as_number();
+                    assert_eq!(v, Some(7.0), "{name}: index {i}");
+                }
+            }
+        }
+        Ok(())
+    });
+}
+
+/// The text of the JS function body `body` run with `U` = [`A3_FULL`] (the global `__n` is the
+/// host object).
+fn a3_run<'s>(cx: &mut Cx<'s>, body: &str) -> JsResult<String> {
+    let r = eval(
+        cx,
+        &format!("(() => {{ const U = '{A3_FULL}'; {body} }})()"),
+    )?;
+    text(cx, r)
+}
+
+/// R39 ticket A-3 P0: `n.parse` sets the 9 numbers in order with throw true, so it stops at the
+/// first index whose Set fails (a TypeError, the earlier indices written) and runs the JS of an
+/// own setter, an inherited setter at a hole and a proxy's `set` trap at their index, in order.
+/// A holder that is not an object is a TypeError.
+#[test]
+fn parse_stops_at_the_first_holder_index_it_cannot_set() {
+    with_n(|cx, _k, n| {
+        let g = cx.global();
+        cx.create_data_property_or_throw(g, "__n", n)?;
+        let want: Vec<String> = expected(A3_FULL).iter().map(f64::to_string).collect();
+        let with_3 = |v: &str| {
+            let mut w = want.clone();
+            w[3] = v.to_string();
+            w.join(",")
+        };
+        let cases: [(&str, String); 6] = [
+            (
+                "const h = Object.freeze([0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                 try { __n.parse(U, undefined, h); return 'no throw'; }
+                 catch (e) { return e.name + ': ' + e.message + ' | ' + h.join(); }",
+                "TypeError: Cannot assign to read only property '0' of object | 0,0,0,0,0,0,0,0,0"
+                    .to_string(),
+            ),
+            (
+                "const h = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+                 Object.defineProperty(h, '5', { writable: false });
+                 try { __n.parse(U, undefined, h); return 'no throw'; }
+                 catch (e) { return e.name + ': ' + e.message + ' | ' + h.join(); }",
+                format!(
+                    "TypeError: Cannot assign to read only property '5' of object | {},0,0,0,0",
+                    want[..5].join(",")
+                ),
+            ),
+            (
+                "const log = [];
+                 const h = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+                 Object.defineProperty(h, '3', {
+                   get() { return -1; }, set(v) { log.push(v); }, configurable: true,
+                 });
+                 __n.parse(U, undefined, h);
+                 return log.join() + ' | ' + h.join();",
+                format!("{} | {}", want[3], with_3("-1")),
+            ),
+            (
+                "const calls = [];
+                 const p = Object.create(Array.prototype);
+                 const h = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+                 Object.defineProperty(p, '3', {
+                   set(v) { calls.push((this === h) + ' ' + v); }, configurable: true,
+                 });
+                 delete h[3];
+                 Object.setPrototypeOf(h, p);
+                 __n.parse(U, undefined, h);
+                 return calls.join() + ' | ' + Object.prototype.hasOwnProperty.call(h, '3')
+                   + ' | ' + h.length;",
+                format!("true {} | false | 9", want[3]),
+            ),
+            (
+                "const log = [];
+                 const h = new Proxy([0, 0, 0, 0, 0, 0, 0, 0, 0], {
+                   set(t, k, v) { log.push(k + '=' + v); t[k] = v; return true; },
+                 });
+                 __n.parse(U, undefined, h);
+                 return log.join() + ' | ' + h.join();",
+                format!(
+                    "{} | {}",
+                    want.iter()
+                        .enumerate()
+                        .map(|(i, v)| format!("{i}={v}"))
+                        .collect::<Vec<String>>()
+                        .join(","),
+                    want.join(",")
+                ),
+            ),
+            (
+                "try { __n.parse(U, undefined, 1); return 'no throw'; }
+                 catch (e) { return e.name + ': ' + e.message; }",
+                "TypeError: ep9_rt: the URL holder is not an object".to_string(),
+            ),
+        ];
+        for (body, want) in cases {
+            assert_eq!(a3_run(cx, body)?, want, "{body}");
+        }
+        Ok(())
+    });
+}
+
+/// Checks that the href string `h` is the ASCII text `want` to JS: a string of `want.len()`
+/// code units in 0x21-0x7E, equal to the literal `want`, and a property key equal to it.
+fn check_href<'s>(cx: &mut Cx<'s>, h: Local<'s>, want: &str) -> JsResult<()> {
+    assert_eq!(text(cx, h)?, want);
+    assert!(
+        want.bytes()
+            .all(|b| (0x21..=0x7e).contains(&b) && b != b'\'' && b != b'\\'),
+        "{want}"
+    );
+    let g = cx.global();
+    cx.set(g, "__h", h, true)?;
+    let ok = eval(
+        cx,
+        &format!(
+            "typeof __h === 'string' && __h.length === {} && /^[\\x21-\\x7e]*$/.test(__h) \
+             && __h === '{want}' && ({{ [__h]: 1 }})['{want}'] === 1",
+            want.len()
+        ),
+    )?;
+    assert_eq!(ok.as_bool(), Some(true), "{want}");
+    Ok(())
+}
+
+/// R39 ticket A-3 P0: an href that is not the input comes back as a new string whose code units
+/// are the ASCII bytes of `ep9_url`'s href: from an ASCII input (a scheme and a host that
+/// change case), a Latin-1 one, a UTF-16 host, a long path, and `n.update` (the `href` action).
+#[test]
+fn href_strings_are_ascii_text_equal_to_ep9_url() {
+    let long = format!("HTTP://A/{}?", "b".repeat(10_000));
+    let inputs: [&str; 4] = [
+        "HTTP://EXAMPLE.COM",
+        "http://example.com/\u{e9}",
+        "http://\u{4f60}\u{597d}.example/",
+        &long,
+    ];
+    with_n(|cx, _k, n| {
+        let out = holder(cx)?;
+        for input in inputs {
+            let i = s(cx, input)?;
+            let r = call_n(cx, n, "parse", &[i, Local::undefined(), out.into()])?;
+            assert!(!r.is_same_bits(&i), "{input}: a new string");
+            let u = ep9_url::parse(input.as_bytes(), None).expect("the input parses");
+            check_href(cx, r, u.href())?;
+            assert_eq!(values(cx, out)?, expected(u.href()));
+        }
+        // n.update with the href action (9, lib/url.js kHref).
+        let h = s(cx, "https://a/")?;
+        let v = s(cx, "HTTP://B/c")?;
+        let r = call_n(cx, n, "update", &[h, Local::number(9.0), v, out.into()])?;
+        assert!(!r.is_same_bits(&h));
+        check_href(cx, r, "http://b/c")?;
+        assert_eq!(values(cx, out)?, expected("http://b/c"));
         Ok(())
     });
 }

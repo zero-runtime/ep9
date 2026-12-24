@@ -1,0 +1,525 @@
+clean none 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+clean none 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+clean none 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+clean none 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+clean none 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 40:________________________________________ 37:_____________________________________ 37:_____________________________________ 30:______________________________
+clean last 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+clean last 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+clean last 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+clean last 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+clean last 40 -1,-1,true,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 39 /////////// 0 39 true true 40:_______________________________________7 37:____________________________________7 37:_____________________________________ 30:______________________________
+clean second 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0 0 0 false false 1:0 0: 0: 0:
+clean second 7 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 2/4/6 0//2//4//6 2 12 false false 7:0_2_4_6 4:_4_6 4:_2_4 5:2_4_6
+clean second 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 2/4/6 0//2//4//6/ 2 12 false false 8:0_2_4_6_ 5:_4_6_ 5:_2_4_ 6:2_4_6_
+clean second 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 9 12/14/16 0//2//4//6//8//10/ 6 72 false false 17:0_2_4_6_8_10_12_14_16 14:_4_6_8_10_12_14_16 14:_2_4_6_8_10_12_14 15:2_4_6_8_10_12_14_16
+clean second 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 20 34/36/38 0//2//4//6//8//10/ 13 380 true false 40:0_2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_38_ 37:_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_38_ 37:_2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_ 30:2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_
+clean eighth 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0.5 0 0 false true 1:0.5 0: 0: 0:
+clean eighth 7 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6 4/5/6 0.5/1.5/2.5//4.5/5.5/6.5 4 18 false true 7:0.51.52.5_4.55.56.5 4:_4.55.56.5 4:1.52.5_4.5 5:2.5_4.55.56.5
+clean eighth 8 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7,7,true,7,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7 5/6/7 0.5/1.5/2.5//4.5/5.5/6.5/7.5 5 25 false true 8:0.51.52.5_4.55.56.57.5 5:_4.55.56.57.5 5:1.52.5_4.55.5 6:2.5_4.55.56.57.5
+clean eighth 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 15 14/15/16 0.5/1.5/2.5//4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 10 122 false true 17:0.51.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:_4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:1.52.5_4.55.56.57.58.59.510.5_12.513.514.5 15:2.5_4.55.56.57.58.59.510.5_12.513.514.515.516.5
+clean eighth 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false 30,30,true,30,30,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 35 37/38/39 0.5/1.5/2.5//4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 23 685 true true 40:0.51.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:1.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.5 30:2.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.5
+clean runs 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+clean runs 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+clean runs 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+clean runs 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 10/11/12 /////////s9/s10/s11 2 42 false true 17:_________s9s10s11s12____ 14:______s9s10s11s12____ 14:________s9s10s11s12__ 15:_______s9s10s11s12____
+clean runs 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 12 36/37/38 /////////s9/s10/s11 8 282 true true 40:_________s9s10s11s12_________s22s23s24s25_________s35s36s37s38_ 37:______s9s10s11s12_________s22s23s24s25_________s35s36s37s38_ 37:________s9s10s11s12_________s22s23s24s25_________s35s36s37 30:_______s9s10s11s12_________s22s23s24s25______
+clean front 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+clean front 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+clean front 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+clean front 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+clean front 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 20 37/38/39 /////////// 13 590 true true 40:____________________oooooooooooooooooooo 37:_________________oooooooooooooooooooo 37:___________________oooooooooooooooooo 30:__________________oooooooooooo
+ints 0 0 0 true -1 0 false
+ints -0 0 0 true -1 0 false
+ints 1 1 1 true -1 1 false
+ints -1 3 3 true 3 3 true
+ints 5 2 2 true 2 2 false
+ints 5.5 -1 -1 false -1 -1 false
+ints NaN -1 -1 false -1 -1 false
+ints Infinity -1 -1 false -1 -1 false
+ints -Infinity -1 -1 false -1 -1 false
+ints 2147483647 4 4 true 4 4 true
+ints -2147483648 5 5 true 5 -1 true
+ints 2147483648 -1 -1 false -1 -1 false
+ints 1e+300 -1 -1 false -1 -1 false
+ints 5e-324 -1 -1 false -1 -1 false
+ints "" -1 -1 false -1 -1 false
+ints "abc" -1 -1 false -1 -1 false
+ints "abc" -1 -1 false -1 -1 false
+ints "xxxxx" -1 -1 false -1 -1 false
+ints "é" -1 -1 false -1 -1 false
+ints "Ж" -1 -1 false -1 -1 false
+ints true -1 -1 false -1 -1 false
+ints false -1 -1 false -1 -1 false
+ints null -1 -1 false -1 -1 false
+ints undefined -1 -1 false -1 -1 false
+ints 0n -1 -1 false -1 -1 false
+ints 5n -1 -1 false -1 -1 false
+ints -5n -1 -1 false -1 -1 false
+ints 9007199254740993n -1 -1 false -1 -1 false
+ints sym -1 -1 false -1 -1 false
+ints ob -1 -1 false -1 -1 false
+ints fn -1 -1 false -1 -1 false
+ints ob -1 -1 false -1 -1 false
+ints "5" -1 -1 false -1 -1 false
+doubles 0 1 1 true -1 1 false
+doubles -0 1 1 true -1 1 false
+doubles 1 9 9 true 9 -1 true
+doubles -1 -1 -1 false -1 -1 false
+doubles 5 2 2 true 2 2 false
+doubles 5.5 3 3 true 3 3 true
+doubles NaN -1 -1 true -1 -1 true
+doubles Infinity 5 5 true 5 5 true
+doubles -Infinity -1 -1 false -1 -1 false
+doubles 2147483647 -1 -1 false -1 -1 false
+doubles -2147483648 -1 -1 false -1 -1 false
+doubles 2147483648 8 8 true 8 8 true
+doubles 1e+300 6 6 true 6 6 true
+doubles 5e-324 7 7 true 7 7 true
+doubles "" -1 -1 false -1 -1 false
+doubles "abc" -1 -1 false -1 -1 false
+doubles "abc" -1 -1 false -1 -1 false
+doubles "xxxxx" -1 -1 false -1 -1 false
+doubles "é" -1 -1 false -1 -1 false
+doubles "Ж" -1 -1 false -1 -1 false
+doubles true -1 -1 false -1 -1 false
+doubles false -1 -1 false -1 -1 false
+doubles null -1 -1 false -1 -1 false
+doubles undefined -1 -1 false -1 -1 false
+doubles 0n -1 -1 false -1 -1 false
+doubles 5n -1 -1 false -1 -1 false
+doubles -5n -1 -1 false -1 -1 false
+doubles 9007199254740993n -1 -1 false -1 -1 false
+doubles sym -1 -1 false -1 -1 false
+doubles ob -1 -1 false -1 -1 false
+doubles fn -1 -1 false -1 -1 false
+doubles ob -1 -1 false -1 -1 false
+doubles "5" -1 -1 false -1 -1 false
+zeros 0 1 1 true -1 -1 false
+zeros -0 1 1 true -1 -1 false
+zeros 1 -1 -1 false -1 -1 false
+zeros -1 -1 -1 false -1 -1 false
+zeros 5 -1 -1 false -1 -1 false
+zeros 5.5 -1 -1 false -1 -1 false
+zeros NaN -1 -1 false -1 -1 false
+zeros Infinity -1 -1 false -1 -1 false
+zeros -Infinity -1 -1 false -1 -1 false
+zeros 2147483647 -1 -1 false -1 -1 false
+zeros -2147483648 -1 -1 false -1 -1 false
+zeros 2147483648 -1 -1 false -1 -1 false
+zeros 1e+300 -1 -1 false -1 -1 false
+zeros 5e-324 -1 -1 false -1 -1 false
+zeros "" -1 -1 false -1 -1 false
+zeros "abc" -1 -1 false -1 -1 false
+zeros "abc" -1 -1 false -1 -1 false
+zeros "xxxxx" -1 -1 false -1 -1 false
+zeros "é" -1 -1 false -1 -1 false
+zeros "Ж" -1 -1 false -1 -1 false
+zeros true -1 -1 false -1 -1 false
+zeros false -1 -1 false -1 -1 false
+zeros null -1 -1 false -1 -1 false
+zeros undefined -1 -1 false -1 -1 false
+zeros 0n -1 -1 false -1 -1 false
+zeros 5n -1 -1 false -1 -1 false
+zeros -5n -1 -1 false -1 -1 false
+zeros 9007199254740993n -1 -1 false -1 -1 false
+zeros sym -1 -1 false -1 -1 false
+zeros ob -1 -1 false -1 -1 false
+zeros fn -1 -1 false -1 -1 false
+zeros ob -1 -1 false -1 -1 false
+zeros "5" -1 -1 false -1 -1 false
+all 0 0 1 true -1 1 false
+all -0 0 1 true -1 1 false
+all 1 2 2 true 2 2 false
+all -1 3 3 true 3 3 true
+all 5 4 4 true 4 4 true
+all 5.5 5 5 true 5 5 true
+all NaN -1 -1 true -1 -1 true
+all Infinity 7 7 true 7 7 true
+all -Infinity 8 8 true 8 8 true
+all 2147483647 9 9 true 9 9 true
+all -2147483648 10 10 true 10 10 true
+all 2147483648 11 11 true 11 11 true
+all 1e+300 12 12 true 12 12 true
+all 5e-324 13 13 true 13 13 true
+all "" 14 14 true 14 14 true
+all "abc" 15 16 true 15 16 true
+all "abc" 15 16 true 15 16 true
+all "xxxxx" 17 17 true 17 17 true
+all "é" 18 18 true 18 18 true
+all "Ж" 19 19 true 19 19 true
+all true 20 20 true 20 20 true
+all false 21 21 true 21 21 true
+all null 22 22 true 22 22 true
+all undefined 23 23 true 23 23 true
+all 0n 24 24 true 24 24 true
+all 5n 25 25 true 25 25 true
+all -5n 26 26 true 26 26 true
+all 9007199254740993n 27 27 true 27 27 true
+all sym 28 28 true 28 28 true
+all ob 29 29 true 29 29 true
+all fn 30 30 true 30 30 true
+all ob 31 31 true 31 31 true
+all "5" 32 32 true 32 -1 true
+boxed 0 3 3 true 3 3 true
+boxed -0 3 3 true 3 3 true
+boxed 1 -1 -1 false -1 -1 false
+boxed -1 -1 -1 false -1 -1 false
+boxed 5 1 4 true 4 4 true
+boxed 5.5 2 2 true 2 2 false
+boxed NaN -1 -1 false -1 -1 false
+boxed Infinity -1 -1 false -1 -1 false
+boxed -Infinity -1 -1 false -1 -1 false
+boxed 2147483647 -1 -1 false -1 -1 false
+boxed -2147483648 -1 -1 false -1 -1 false
+boxed 2147483648 -1 -1 false -1 -1 false
+boxed 1e+300 -1 -1 false -1 -1 false
+boxed 5e-324 -1 -1 false -1 -1 false
+boxed "" -1 -1 false -1 -1 false
+boxed "abc" 5 5 true 5 -1 true
+boxed "abc" 5 5 true 5 -1 true
+boxed "xxxxx" -1 -1 false -1 -1 false
+boxed "é" -1 -1 false -1 -1 false
+boxed "Ж" -1 -1 false -1 -1 false
+boxed true -1 -1 false -1 -1 false
+boxed false -1 -1 false -1 -1 false
+boxed null -1 -1 false -1 -1 false
+boxed undefined -1 -1 false -1 -1 false
+boxed 0n -1 -1 false -1 -1 false
+boxed 5n -1 -1 false -1 -1 false
+boxed -5n -1 -1 false -1 -1 false
+boxed 9007199254740993n -1 -1 false -1 -1 false
+boxed sym -1 -1 false -1 -1 false
+boxed ob -1 -1 false -1 -1 false
+boxed fn -1 -1 false -1 -1 false
+boxed ob -1 -1 false -1 -1 false
+boxed "5" -1 -1 false -1 -1 false
+holes 0 -1 -1 false -1 -1 false
+holes -0 -1 -1 false -1 -1 false
+holes 1 0 0 true -1 0 false
+holes -1 -1 -1 false -1 -1 false
+holes 5 2 2 true 2 2 false
+holes 5.5 -1 -1 false -1 -1 false
+holes NaN -1 -1 false -1 -1 false
+holes Infinity -1 -1 false -1 -1 false
+holes -Infinity -1 -1 false -1 -1 false
+holes 2147483647 -1 -1 false -1 -1 false
+holes -2147483648 -1 -1 false -1 -1 false
+holes 2147483648 -1 -1 false -1 -1 false
+holes 1e+300 -1 -1 false -1 -1 false
+holes 5e-324 -1 -1 false -1 -1 false
+holes "" -1 -1 false -1 -1 false
+holes "abc" -1 -1 false -1 -1 false
+holes "abc" -1 -1 false -1 -1 false
+holes "xxxxx" -1 -1 false -1 -1 false
+holes "é" -1 -1 false -1 -1 false
+holes "Ж" -1 -1 false -1 -1 false
+holes true -1 -1 false -1 -1 false
+holes false -1 -1 false -1 -1 false
+holes null -1 -1 false -1 -1 false
+holes undefined 4 4 true 4 -1 true
+holes 0n -1 -1 false -1 -1 false
+holes 5n -1 -1 false -1 -1 false
+holes -5n -1 -1 false -1 -1 false
+holes 9007199254740993n -1 -1 false -1 -1 false
+holes sym -1 -1 false -1 -1 false
+holes ob -1 -1 false -1 -1 false
+holes fn -1 -1 false -1 -1 false
+holes ob -1 -1 false -1 -1 false
+holes "5" -1 -1 false -1 -1 false
+strings 0 -1 -1 false -1 -1 false
+strings -0 -1 -1 false -1 -1 false
+strings 1 -1 -1 false -1 -1 false
+strings -1 -1 -1 false -1 -1 false
+strings 5 -1 -1 false -1 -1 false
+strings 5.5 -1 -1 false -1 -1 false
+strings NaN -1 -1 false -1 -1 false
+strings Infinity -1 -1 false -1 -1 false
+strings -Infinity -1 -1 false -1 -1 false
+strings 2147483647 -1 -1 false -1 -1 false
+strings -2147483648 -1 -1 false -1 -1 false
+strings 2147483648 -1 -1 false -1 -1 false
+strings 1e+300 -1 -1 false -1 -1 false
+strings 5e-324 -1 -1 false -1 -1 false
+strings "" 0 0 true -1 0 false
+strings "abc" 2 2 true 2 2 false
+strings "abc" 2 2 true 2 2 false
+strings "xxxxx" 5 5 true 5 5 true
+strings "é" 3 3 true 3 3 true
+strings "Ж" 4 4 true 4 4 true
+strings true -1 -1 false -1 -1 false
+strings false -1 -1 false -1 -1 false
+strings null -1 -1 false -1 -1 false
+strings undefined -1 -1 false -1 -1 false
+strings 0n -1 -1 false -1 -1 false
+strings 5n -1 -1 false -1 -1 false
+strings -5n -1 -1 false -1 -1 false
+strings 9007199254740993n -1 -1 false -1 -1 false
+strings sym -1 -1 false -1 -1 false
+strings ob -1 -1 false -1 -1 false
+strings fn -1 -1 false -1 -1 false
+strings ob -1 -1 false -1 -1 false
+strings "5" 6 6 true 6 -1 true
+0,-1,-1,-1,-1,-1,-1,false,false,0
+1,-1,-1,-1,-1,-1,-1,false,false,5
+2,-1,-1,-1,-1,-1,-1,false,false,10
+3,-1,-1,-1,-1,-1,-1,false,false,15
+4,-1,-1,-1,-1,-1,-1,false,false,21
+5,-1,-1,-1,-1,-1,-1,false,false,27
+6,-1,-1,-1,-1,-1,-1,false,false,33
+7,-1,-1,-1,-1,-1,-1,false,false,39
+8,-1,-1,-1,-1,-1,-1,false,false,45
+9,-1,-1,-1,-1,-1,-1,false,false,51
+10,-1,-1,-1,-1,-1,-1,false,false,57
+11,-1,-1,-1,-1,-1,-1,false,false,63
+12,-1,-1,-1,-1,-1,-1,false,false,69
+13,-1,-1,-1,-1,-1,-1,false,false,75
+14,-1,-1,-1,-1,-1,-1,false,false,81
+15,-1,-1,-1,-1,-1,-1,false,false,87
+16,-1,-1,-1,-1,-1,-1,false,false,93
+17,-1,-1,-1,-1,-1,-1,false,false,99
+18,-1,-1,-1,-1,-1,-1,false,false,105
+19,-1,-1,-1,-1,-1,-1,false,false,111
+20,-1,-1,-1,-1,-1,-1,false,false,117
+21,-1,-1,-1,-1,-1,-1,false,false,123
+22,-1,-1,-1,-1,-1,-1,false,false,129
+23,-1,-1,-1,-1,-1,-1,false,false,135
+24,-1,-1,-1,-1,-1,-1,false,false,141
+25,-1,-1,-1,-1,-1,-1,false,false,147
+26,-1,-1,-1,-1,-1,-1,false,false,153
+27,-1,-1,-1,-1,-1,-1,false,false,159
+28,-1,-1,-1,-1,-1,-1,false,false,165
+29,-1,-1,-1,-1,-1,-1,false,false,171
+30,-1,-1,-1,-1,-1,-1,false,false,177
+31,-1,-1,-1,-1,-1,-1,false,false,183
+32,-1,-1,-1,-1,-1,-1,false,false,189
+33,-1,-1,-1,-1,-1,-1,false,false,195
+34,-1,-1,-1,-1,-1,-1,false,false,201
+35,-1,-1,-1,-1,-1,-1,false,false,207
+36,-1,-1,-1,-1,-1,-1,false,false,213
+37,-1,-1,-1,-1,-1,-1,false,false,219
+38,-1,-1,-1,-1,-1,-1,false,false,225
+39,-1,-1,-1,-1,-1,-1,false,false,231
+40,-1,-1,-1,-1,-1,-1,false,false,237
+41,-1,-1,-1,-1,-1,-1,false,false,243
+42,-1,-1,-1,-1,-1,-1,false,false,249
+43,-1,-1,-1,-1,-1,-1,false,false,255
+44,-1,-1,-1,-1,-1,-1,false,false,261
+1 true 1 3 1
+-1 true -1
+indexOf 2 1 TypeError 2 -1 -1 2 0 -1
+lastIndexOf 5 1 TypeError 2 -1 0 2 -1 0
+includes true true TypeError true false false true true false
+2 true 0 get indexOf,get length,has 0,get 0,has 1,has 2,get 2,get includes,get length,get 0,get 1,get lastIndexOf,get length,has 2,get 2,has 1,has 0,get 0
+50000 3 true
+popped none 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+popped none 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+popped none 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+popped none 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+popped none 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 40:________________________________________ 37:_____________________________________ 37:_____________________________________ 30:______________________________
+popped last 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+popped last 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+popped last 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+popped last 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+popped last 40 -1,-1,true,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 39 /////////// 0 39 true true 40:_______________________________________7 37:____________________________________7 37:_____________________________________ 30:______________________________
+popped second 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0 0 0 false false 1:0 0: 0: 0:
+popped second 7 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 2/4/6 0//2//4//6 2 12 false false 7:0_2_4_6 4:_4_6 4:_2_4 5:2_4_6
+popped second 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 2/4/6 0//2//4//6/ 2 12 false false 8:0_2_4_6_ 5:_4_6_ 5:_2_4_ 6:2_4_6_
+popped second 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 9 12/14/16 0//2//4//6//8//10/ 6 72 false false 17:0_2_4_6_8_10_12_14_16 14:_4_6_8_10_12_14_16 14:_2_4_6_8_10_12_14 15:2_4_6_8_10_12_14_16
+popped second 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 20 34/36/38 0//2//4//6//8//10/ 13 380 true false 40:0_2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_38_ 37:_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_38_ 37:_2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_ 30:2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_
+popped eighth 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0.5 0 0 false true 1:0.5 0: 0: 0:
+popped eighth 7 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6 4/5/6 0.5/1.5/2.5//4.5/5.5/6.5 4 18 false true 7:0.51.52.5_4.55.56.5 4:_4.55.56.5 4:1.52.5_4.5 5:2.5_4.55.56.5
+popped eighth 8 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7,7,true,7,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7 5/6/7 0.5/1.5/2.5//4.5/5.5/6.5/7.5 5 25 false true 8:0.51.52.5_4.55.56.57.5 5:_4.55.56.57.5 5:1.52.5_4.55.5 6:2.5_4.55.56.57.5
+popped eighth 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 15 14/15/16 0.5/1.5/2.5//4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 10 122 false true 17:0.51.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:_4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:1.52.5_4.55.56.57.58.59.510.5_12.513.514.5 15:2.5_4.55.56.57.58.59.510.5_12.513.514.515.516.5
+popped eighth 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false 30,30,true,30,30,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 35 37/38/39 0.5/1.5/2.5//4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 23 685 true true 40:0.51.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:1.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.5 30:2.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.5
+popped runs 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+popped runs 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+popped runs 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+popped runs 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 10/11/12 /////////s9/s10/s11 2 42 false true 17:_________s9s10s11s12____ 14:______s9s10s11s12____ 14:________s9s10s11s12__ 15:_______s9s10s11s12____
+popped runs 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 12 36/37/38 /////////s9/s10/s11 8 282 true true 40:_________s9s10s11s12_________s22s23s24s25_________s35s36s37s38_ 37:______s9s10s11s12_________s22s23s24s25_________s35s36s37s38_ 37:________s9s10s11s12_________s22s23s24s25_________s35s36s37 30:_______s9s10s11s12_________s22s23s24s25______
+popped front 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+popped front 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+popped front 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+popped front 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+popped front 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 20 37/38/39 /////////// 13 590 true true 40:____________________oooooooooooooooooooo 37:_________________oooooooooooooooooooo 37:___________________oooooooooooooooooo 30:__________________oooooooooooo
+own none 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+own none 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 1 3 ///P/// 0 3 false true 7:___P___ 4:P___ 4:__P_ 5:_P___
+own none 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 1 3 ///P//// 0 3 false true 8:___P____ 5:P____ 5:__P__ 6:_P____
+own none 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 1 3 ///P//////// 0 3 false true 17:___P_____________ 14:P_____________ 14:__P___________ 15:_P_____________
+own none 40 21,21,true,21,21,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 21,21,true,21,21,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 2 3/21 ///P//////// 0 24 false false 40:___P_________________undefined__________________ 37:P_________________undefined__________________ 37:__P_________________undefined________________ 30:_P_________________undefined__________
+own last 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+own last 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 1 3 ///P/// 0 3 false true 7:___P___ 4:P___ 4:__P_ 5:_P___
+own last 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 1 3 ///P//// 0 3 false true 8:___P____ 5:P____ 5:__P__ 6:_P____
+own last 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 1 3 ///P//////// 0 3 false true 17:___P_____________ 14:P_____________ 14:__P___________ 15:_P_____________
+own last 40 21,21,true,21,21,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 3 3/21/39 ///P//////// 0 63 true false 40:___P_________________undefined_________________7 37:P_________________undefined_________________7 37:__P_________________undefined________________ 30:_P_________________undefined__________
+own second 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0 0 0 false false 1:0 0: 0: 0:
+own second 7 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 5 3/4/6 0//2/P/4//6 2 15 false false 7:0_2P4_6 4:P4_6 4:_2P4 5:2P4_6
+own second 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 5 3/4/6 0//2/P/4//6/ 2 15 false false 8:0_2P4_6_ 5:P4_6_ 5:_2P4_ 6:2P4_6_
+own second 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 10 12/14/16 0//2/P/4//6//8//10/ 6 75 false false 17:0_2P4_6_8_10_12_14_16 14:P4_6_8_10_12_14_16 14:_2P4_6_8_10_12_14 15:2P4_6_8_10_12_14_16
+own second 40 21,21,true,21,21,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 21,21,true,21,21,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 22 34/36/38 0//2/P/4//6//8//10/ 13 404 true false 40:0_2P4_6_8_10_12_14_16_18_20undefined22_24_26_28_30_32_34_36_38_ 37:P4_6_8_10_12_14_16_18_20undefined22_24_26_28_30_32_34_36_38_ 37:_2P4_6_8_10_12_14_16_18_20undefined22_24_26_28_30_32_34_36_ 30:2P4_6_8_10_12_14_16_18_20undefined22_24_26_28_30_
+own eighth 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0.5 0 0 false true 1:0.5 0: 0: 0:
+own eighth 7 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 7 4/5/6 0.5/1.5/2.5/P/4.5/5.5/6.5 4 21 false true 7:0.51.52.5P4.55.56.5 4:P4.55.56.5 4:1.52.5P4.5 5:2.5P4.55.56.5
+own eighth 8 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7,7,true,7,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 8 5/6/7 0.5/1.5/2.5/P/4.5/5.5/6.5/7.5 5 28 false true 8:0.51.52.5P4.55.56.57.5 5:P4.55.56.57.5 5:1.52.5P4.55.5 6:2.5P4.55.56.57.5
+own eighth 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 16 14/15/16 0.5/1.5/2.5/P/4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 10 125 false true 17:0.51.52.5P4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:P4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:1.52.5P4.55.56.57.58.59.510.5_12.513.514.5 15:2.5P4.55.56.57.58.59.510.5_12.513.514.515.516.5
+own eighth 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false 30,30,true,30,30,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 36 37/38/39 0.5/1.5/2.5/P/4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 23 688 true true 40:0.51.52.5P4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:P4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:1.52.5P4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.5 30:2.5P4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.5
+own runs 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+own runs 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 1 3 ///P/// 0 3 false true 7:___P___ 4:P___ 4:__P_ 5:_P___
+own runs 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 1 3 ///P//// 0 3 false true 8:___P____ 5:P____ 5:__P__ 6:_P____
+own runs 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 5 10/11/12 ///P//////s9/s10/s11 2 45 false true 17:___P_____s9s10s11s12____ 14:P_____s9s10s11s12____ 14:__P_____s9s10s11s12__ 15:_P_____s9s10s11s12____
+own runs 40 21,21,true,21,21,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 21,21,true,21,21,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 14 36/37/38 ///P//////s9/s10/s11 8 306 true false 40:___P_____s9s10s11s12________undefineds22s23s24s25_________s35s36s37s38_ 37:P_____s9s10s11s12________undefineds22s23s24s25_________s35s36s37s38_ 37:__P_____s9s10s11s12________undefineds22s23s24s25_________s35s36s37 30:_P_____s9s10s11s12________undefineds22s23s24s25______
+own front 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+own front 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 1 3 ///P/// 0 3 false true 7:___P___ 4:P___ 4:__P_ 5:_P___
+own front 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 1 3 ///P//// 0 3 false true 8:___P____ 5:P____ 5:__P__ 6:_P____
+own front 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 1 3 ///P//////// 0 3 false true 17:___P_____________ 14:P_____________ 14:__P___________ 15:_P_____________
+own front 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 3,3,true,-1,3,false 21 37/38/39 ///P//////// 13 593 true true 40:___P________________oooooooooooooooooooo 37:P________________oooooooooooooooooooo 37:__P________________oooooooooooooooooo 30:_P________________oooooooooooo
+null none 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+null none 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+null none 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+null none 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+null none 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 40:________________________________________ 37:_____________________________________ 37:_____________________________________ 30:______________________________
+null last 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+null last 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+null last 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+null last 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+null last 40 -1,-1,true,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 39 /////////// 0 39 true true 40:_______________________________________7 37:____________________________________7 37:_____________________________________ 30:______________________________
+null second 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0 0 0 false false 1:0 0: 0: 0:
+null second 7 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 2/4/6 0//2//4//6 2 12 false false 7:0_2_4_6 4:_4_6 4:_2_4 5:2_4_6
+null second 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 2/4/6 0//2//4//6/ 2 12 false false 8:0_2_4_6_ 5:_4_6_ 5:_2_4_ 6:2_4_6_
+null second 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 9 12/14/16 0//2//4//6//8//10/ 6 72 false false 17:0_2_4_6_8_10_12_14_16 14:_4_6_8_10_12_14_16 14:_2_4_6_8_10_12_14 15:2_4_6_8_10_12_14_16
+null second 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 20 34/36/38 0//2//4//6//8//10/ 13 380 true false 40:0_2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_38_ 37:_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_38_ 37:_2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_ 30:2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_
+null eighth 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0.5 0 0 false true 1:0.5 0: 0: 0:
+null eighth 7 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6 4/5/6 0.5/1.5/2.5//4.5/5.5/6.5 4 18 false true 7:0.51.52.5_4.55.56.5 4:_4.55.56.5 4:1.52.5_4.5 5:2.5_4.55.56.5
+null eighth 8 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7,7,true,7,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7 5/6/7 0.5/1.5/2.5//4.5/5.5/6.5/7.5 5 25 false true 8:0.51.52.5_4.55.56.57.5 5:_4.55.56.57.5 5:1.52.5_4.55.5 6:2.5_4.55.56.57.5
+null eighth 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 15 14/15/16 0.5/1.5/2.5//4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 10 122 false true 17:0.51.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:_4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:1.52.5_4.55.56.57.58.59.510.5_12.513.514.5 15:2.5_4.55.56.57.58.59.510.5_12.513.514.515.516.5
+null eighth 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false 30,30,true,30,30,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 35 37/38/39 0.5/1.5/2.5//4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 23 685 true true 40:0.51.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:1.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.5 30:2.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.5
+null runs 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+null runs 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+null runs 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+null runs 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 10/11/12 /////////s9/s10/s11 2 42 false true 17:_________s9s10s11s12____ 14:______s9s10s11s12____ 14:________s9s10s11s12__ 15:_______s9s10s11s12____
+null runs 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 12 36/37/38 /////////s9/s10/s11 8 282 true true 40:_________s9s10s11s12_________s22s23s24s25_________s35s36s37s38_ 37:______s9s10s11s12_________s22s23s24s25_________s35s36s37s38_ 37:________s9s10s11s12_________s22s23s24s25_________s35s36s37 30:_______s9s10s11s12_________s22s23s24s25______
+null front 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+null front 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+null front 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+null front 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+null front 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 20 37/38/39 /////////// 13 590 true true 40:____________________oooooooooooooooooooo 37:_________________oooooooooooooooooooo 37:___________________oooooooooooooooooo 30:__________________oooooooooooo
+getter none 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+getter none 7 -1,-1,true,-1,-1,true 5,5,true,5,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 5 /////7/ 1 5 false true 7:_____7_ 4:__7_ 4:____ 5:___7_
+getter none 8 -1,-1,true,-1,-1,true 5,5,true,5,5,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 5 /////7// 1 5 false true 8:_____7__ 5:__7__ 5:____7 6:___7__
+getter none 17 -1,-1,true,-1,-1,true 5,5,true,5,5,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 5 /////7////// 1 5 false true 17:_____7___________ 14:__7___________ 14:____7_________ 15:___7___________
+getter none 40 -1,-1,true,-1,-1,true 5,5,true,5,5,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 5 /////7////// 1 5 false true 40:_____7__________________________________ 37:__7__________________________________ 37:____7________________________________ 30:___7__________________________
+getter last 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+getter last 7 -1,-1,true,-1,-1,true 5,5,true,5,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 5 /////7/ 1 5 false true 7:_____7_ 4:__7_ 4:____ 5:___7_
+getter last 8 -1,-1,true,-1,-1,true 5,5,true,5,5,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 5 /////7// 1 5 false true 8:_____7__ 5:__7__ 5:____7 6:___7__
+getter last 17 -1,-1,true,-1,-1,true 5,5,true,5,5,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 5 /////7////// 1 5 false true 17:_____7___________ 14:__7___________ 14:____7_________ 15:___7___________
+getter last 40 -1,-1,true,-1,-1,false 5,39,true,5,5,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 5,39,true,5,5,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2 5/39 /////7////// 1 44 true true 40:_____7_________________________________7 37:__7_________________________________7 37:____7________________________________ 30:___7__________________________
+getter second 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0 0 0 false false 1:0 0: 0: 0:
+getter second 7 -1,-1,true,-1,-1,false 5,5,true,5,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 5 4/5/6 0//2//4/7/6 3 17 false false 7:0_2_476 4:_476 4:_2_4 5:2_476
+getter second 8 -1,-1,true,-1,-1,true 5,5,true,5,5,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 5 4/5/6 0//2//4/7/6/ 3 17 false false 8:0_2_476_ 5:_476_ 5:_2_47 6:2_476_
+getter second 17 -1,-1,true,-1,-1,false 5,5,true,5,5,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 10 12/14/16 0//2//4/7/6//8//10/ 7 77 false false 17:0_2_476_8_10_12_14_16 14:_476_8_10_12_14_16 14:_2_476_8_10_12_14 15:2_476_8_10_12_14_16
+getter second 40 -1,-1,true,-1,-1,true 5,5,true,5,5,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 21 34/36/38 0//2//4/7/6//8//10/ 14 385 true false 40:0_2_476_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_38_ 37:_476_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_38_ 37:_2_476_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_ 30:2_476_8_10_12_14_16_18_20_22_24_26_28_30_
+getter eighth 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0.5 0 0 false true 1:0.5 0: 0: 0:
+getter eighth 7 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6 4/5/6 0.5/1.5/2.5//4.5/5.5/6.5 4 18 false true 7:0.51.52.5_4.55.56.5 4:_4.55.56.5 4:1.52.5_4.5 5:2.5_4.55.56.5
+getter eighth 8 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7,7,true,7,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7 5/6/7 0.5/1.5/2.5//4.5/5.5/6.5/7.5 5 25 false true 8:0.51.52.5_4.55.56.57.5 5:_4.55.56.57.5 5:1.52.5_4.55.5 6:2.5_4.55.56.57.5
+getter eighth 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 15 14/15/16 0.5/1.5/2.5//4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 10 122 false true 17:0.51.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:_4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:1.52.5_4.55.56.57.58.59.510.5_12.513.514.5 15:2.5_4.55.56.57.58.59.510.5_12.513.514.515.516.5
+getter eighth 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false 30,30,true,30,30,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 35 37/38/39 0.5/1.5/2.5//4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 23 685 true true 40:0.51.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:1.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.5 30:2.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.5
+getter runs 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+getter runs 7 -1,-1,true,-1,-1,true 5,5,true,5,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 5 /////7/ 1 5 false true 7:_____7_ 4:__7_ 4:____ 5:___7_
+getter runs 8 -1,-1,true,-1,-1,true 5,5,true,5,5,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 5 /////7// 1 5 false true 8:_____7__ 5:__7__ 5:____7 6:___7__
+getter runs 17 -1,-1,true,-1,-1,true 5,5,true,5,5,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 5 10/11/12 /////7////s9/s10/s11 3 47 false true 17:_____7___s9s10s11s12____ 14:__7___s9s10s11s12____ 14:____7___s9s10s11s12__ 15:___7___s9s10s11s12____
+getter runs 40 -1,-1,true,-1,-1,true 5,5,true,5,5,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 13 36/37/38 /////7////s9/s10/s11 9 287 true true 40:_____7___s9s10s11s12_________s22s23s24s25_________s35s36s37s38_ 37:__7___s9s10s11s12_________s22s23s24s25_________s35s36s37s38_ 37:____7___s9s10s11s12_________s22s23s24s25_________s35s36s37 30:___7___s9s10s11s12_________s22s23s24s25______
+getter front 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+getter front 7 -1,-1,true,-1,-1,true 5,5,true,5,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 5 /////7/ 1 5 false true 7:_____7_ 4:__7_ 4:____ 5:___7_
+getter front 8 -1,-1,true,-1,-1,true 5,5,true,5,5,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 5 /////7// 1 5 false true 8:_____7__ 5:__7__ 5:____7 6:___7__
+getter front 17 -1,-1,true,-1,-1,true 5,5,true,5,5,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 5 /////7////// 1 5 false true 17:_____7___________ 14:__7___________ 14:____7_________ 15:___7___________
+getter front 40 -1,-1,true,-1,-1,false 5,5,true,5,5,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 21 37/38/39 /////7////// 14 595 true true 40:_____7______________oooooooooooooooooooo 37:__7______________oooooooooooooooooooo 37:____7______________oooooooooooooooooo 30:___7______________oooooooooooo
+true
+proxy none 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+proxy none 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+proxy none 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+proxy none 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+proxy none 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 40:________________________________________ 37:_____________________________________ 37:_____________________________________ 30:______________________________
+proxy last 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+proxy last 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+proxy last 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+proxy last 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+proxy last 40 -1,-1,true,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 39 /////////// 0 39 true true 40:_______________________________________7 37:____________________________________7 37:_____________________________________ 30:______________________________
+proxy second 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0 0 0 false false 1:0 0: 0: 0:
+proxy second 7 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 2/4/6 0//2//4//6 2 12 false false 7:0_2_4_6 4:_4_6 4:_2_4 5:2_4_6
+proxy second 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 2/4/6 0//2//4//6/ 2 12 false false 8:0_2_4_6_ 5:_4_6_ 5:_2_4_ 6:2_4_6_
+proxy second 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 9 12/14/16 0//2//4//6//8//10/ 6 72 false false 17:0_2_4_6_8_10_12_14_16 14:_4_6_8_10_12_14_16 14:_2_4_6_8_10_12_14 15:2_4_6_8_10_12_14_16
+proxy second 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 20 34/36/38 0//2//4//6//8//10/ 13 380 true false 40:0_2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_38_ 37:_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_38_ 37:_2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_ 30:2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_
+proxy eighth 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0.5 0 0 false true 1:0.5 0: 0: 0:
+proxy eighth 7 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6 4/5/6 0.5/1.5/2.5//4.5/5.5/6.5 4 18 false true 7:0.51.52.5_4.55.56.5 4:_4.55.56.5 4:1.52.5_4.5 5:2.5_4.55.56.5
+proxy eighth 8 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7,7,true,7,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7 5/6/7 0.5/1.5/2.5//4.5/5.5/6.5/7.5 5 25 false true 8:0.51.52.5_4.55.56.57.5 5:_4.55.56.57.5 5:1.52.5_4.55.5 6:2.5_4.55.56.57.5
+proxy eighth 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 15 14/15/16 0.5/1.5/2.5//4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 10 122 false true 17:0.51.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:_4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:1.52.5_4.55.56.57.58.59.510.5_12.513.514.5 15:2.5_4.55.56.57.58.59.510.5_12.513.514.515.516.5
+proxy eighth 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false 30,30,true,30,30,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 35 37/38/39 0.5/1.5/2.5//4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 23 685 true true 40:0.51.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:1.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.5 30:2.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.5
+proxy runs 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+proxy runs 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+proxy runs 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+proxy runs 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 10/11/12 /////////s9/s10/s11 2 42 false true 17:_________s9s10s11s12____ 14:______s9s10s11s12____ 14:________s9s10s11s12__ 15:_______s9s10s11s12____
+proxy runs 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 12 36/37/38 /////////s9/s10/s11 8 282 true true 40:_________s9s10s11s12_________s22s23s24s25_________s35s36s37s38_ 37:______s9s10s11s12_________s22s23s24s25_________s35s36s37s38_ 37:________s9s10s11s12_________s22s23s24s25_________s35s36s37 30:_______s9s10s11s12_________s22s23s24s25______
+proxy front 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+proxy front 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+proxy front 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+proxy front 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+proxy front 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 20 37/38/39 /////////// 13 590 true true 40:____________________oooooooooooooooooooo 37:_________________oooooooooooooooooooo 37:___________________oooooooooooooooooo 30:__________________oooooooooooo
+14814
+array none 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+array none 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 1 2 //P//// 1 2 false true 7:__P____ 4:____ 4:_P__ 5:P____
+array none 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 1 2 //P///// 1 2 false true 8:__P_____ 5:_____ 5:_P___ 6:P_____
+array none 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 1 2 //P///////// 1 2 false true 17:__P______________ 14:______________ 14:_P____________ 15:P______________
+array none 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 1 2 //P///////// 1 2 false true 40:__P_____________________________________ 37:_____________________________________ 37:_P___________________________________ 30:P_____________________________
+array last 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+array last 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 1 2 //P//// 1 2 false true 7:__P____ 4:____ 4:_P__ 5:P____
+array last 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 1 2 //P///// 1 2 false true 8:__P_____ 5:_____ 5:_P___ 6:P_____
+array last 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 1 2 //P///////// 1 2 false true 17:__P______________ 14:______________ 14:_P____________ 15:P______________
+array last 40 -1,-1,true,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 2 2/39 //P///////// 1 41 true true 40:__P____________________________________7 37:____________________________________7 37:_P___________________________________ 30:P_____________________________
+array second 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0 0 0 false false 1:0 0: 0: 0:
+array second 7 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 2/4/6 0//2//4//6 2 12 false false 7:0_2_4_6 4:_4_6 4:_2_4 5:2_4_6
+array second 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 2/4/6 0//2//4//6/ 2 12 false false 8:0_2_4_6_ 5:_4_6_ 5:_2_4_ 6:2_4_6_
+array second 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 9 12/14/16 0//2//4//6//8//10/ 6 72 false false 17:0_2_4_6_8_10_12_14_16 14:_4_6_8_10_12_14_16 14:_2_4_6_8_10_12_14 15:2_4_6_8_10_12_14_16
+array second 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 20 34/36/38 0//2//4//6//8//10/ 13 380 true false 40:0_2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_38_ 37:_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_38_ 37:_2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_ 30:2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_
+array eighth 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0.5 0 0 false true 1:0.5 0: 0: 0:
+array eighth 7 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6 4/5/6 0.5/1.5/2.5//4.5/5.5/6.5 4 18 false true 7:0.51.52.5_4.55.56.5 4:_4.55.56.5 4:1.52.5_4.5 5:2.5_4.55.56.5
+array eighth 8 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7,7,true,7,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7 5/6/7 0.5/1.5/2.5//4.5/5.5/6.5/7.5 5 25 false true 8:0.51.52.5_4.55.56.57.5 5:_4.55.56.57.5 5:1.52.5_4.55.5 6:2.5_4.55.56.57.5
+array eighth 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 15 14/15/16 0.5/1.5/2.5//4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 10 122 false true 17:0.51.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:_4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:1.52.5_4.55.56.57.58.59.510.5_12.513.514.5 15:2.5_4.55.56.57.58.59.510.5_12.513.514.515.516.5
+array eighth 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false 30,30,true,30,30,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 35 37/38/39 0.5/1.5/2.5//4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 23 685 true true 40:0.51.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:1.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.5 30:2.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.5
+array runs 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+array runs 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 1 2 //P//// 1 2 false true 7:__P____ 4:____ 4:_P__ 5:P____
+array runs 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 1 2 //P///// 1 2 false true 8:__P_____ 5:_____ 5:_P___ 6:P_____
+array runs 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 5 10/11/12 //P///////s9/s10/s11 3 44 false true 17:__P______s9s10s11s12____ 14:______s9s10s11s12____ 14:_P______s9s10s11s12__ 15:P______s9s10s11s12____
+array runs 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 13 36/37/38 //P///////s9/s10/s11 9 284 true true 40:__P______s9s10s11s12_________s22s23s24s25_________s35s36s37s38_ 37:______s9s10s11s12_________s22s23s24s25_________s35s36s37s38_ 37:_P______s9s10s11s12_________s22s23s24s25_________s35s36s37 30:P______s9s10s11s12_________s22s23s24s25______
+array front 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+array front 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 1 2 //P//// 1 2 false true 7:__P____ 4:____ 4:_P__ 5:P____
+array front 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 1 2 //P///// 1 2 false true 8:__P_____ 5:_____ 5:_P___ 6:P_____
+array front 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 1 2 //P///////// 1 2 false true 17:__P______________ 14:______________ 14:_P____________ 15:P______________
+array front 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 2,2,true,-1,2,false 21 37/38/39 //P///////// 14 592 true true 40:__P_________________oooooooooooooooooooo 37:_________________oooooooooooooooooooo 37:_P_________________oooooooooooooooooo 30:P_________________oooooooooooo
+after none 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+after none 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+after none 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+after none 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+after none 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 40:________________________________________ 37:_____________________________________ 37:_____________________________________ 30:______________________________
+after last 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+after last 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+after last 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+after last 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+after last 40 -1,-1,true,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 39 /////////// 0 39 true true 40:_______________________________________7 37:____________________________________7 37:_____________________________________ 30:______________________________
+after second 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0 0 0 false false 1:0 0: 0: 0:
+after second 7 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 2/4/6 0//2//4//6 2 12 false false 7:0_2_4_6 4:_4_6 4:_2_4 5:2_4_6
+after second 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 2/4/6 0//2//4//6/ 2 12 false false 8:0_2_4_6_ 5:_4_6_ 5:_2_4_ 6:2_4_6_
+after second 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 9 12/14/16 0//2//4//6//8//10/ 6 72 false false 17:0_2_4_6_8_10_12_14_16 14:_4_6_8_10_12_14_16 14:_2_4_6_8_10_12_14 15:2_4_6_8_10_12_14_16
+after second 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true 0,0,true,-1,0,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 20 34/36/38 0//2//4//6//8//10/ 13 380 true false 40:0_2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_38_ 37:_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_38_ 37:_2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_32_34_36_ 30:2_4_6_8_10_12_14_16_18_20_22_24_26_28_30_
+after eighth 1 -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0,0,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 1 0 0.5 0 0 false true 1:0.5 0: 0: 0:
+after eighth 7 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6,6,true,6,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 6 4/5/6 0.5/1.5/2.5//4.5/5.5/6.5 4 18 false true 7:0.51.52.5_4.55.56.5 4:_4.55.56.5 4:1.52.5_4.5 5:2.5_4.55.56.5
+after eighth 8 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7,7,true,7,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 7 5/6/7 0.5/1.5/2.5//4.5/5.5/6.5/7.5 5 25 false true 8:0.51.52.5_4.55.56.57.5 5:_4.55.56.57.5 5:1.52.5_4.55.5 6:2.5_4.55.56.57.5
+after eighth 17 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 16,16,true,16,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 15 14/15/16 0.5/1.5/2.5//4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 10 122 false true 17:0.51.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:_4.55.56.57.58.59.510.5_12.513.514.515.516.5 14:1.52.5_4.55.56.57.58.59.510.5_12.513.514.5 15:2.5_4.55.56.57.58.59.510.5_12.513.514.515.516.5
+after eighth 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false 30,30,true,30,30,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 35 37/38/39 0.5/1.5/2.5//4.5/5.5/6.5/7.5/8.5/9.5/10.5/ 23 685 true true 40:0.51.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.538.539.5 37:1.52.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.532.533.534.5_36.537.5 30:2.5_4.55.56.57.58.59.510.5_12.513.514.515.516.517.518.5_20.521.522.523.524.525.526.5_28.529.530.531.5
+after runs 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+after runs 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+after runs 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+after runs 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 4 10/11/12 /////////s9/s10/s11 2 42 false true 17:_________s9s10s11s12____ 14:______s9s10s11s12____ 14:________s9s10s11s12__ 15:_______s9s10s11s12____
+after runs 40 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 12 36/37/38 /////////s9/s10/s11 8 282 true true 40:_________s9s10s11s12_________s22s23s24s25_________s35s36s37s38_ 37:______s9s10s11s12_________s22s23s24s25_________s35s36s37s38_ 37:________s9s10s11s12_________s22s23s24s25_________s35s36s37 30:_______s9s10s11s12_________s22s23s24s25______
+after front 1 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0   0 0 false true 1:_ 0: 0: 0:
+after front 7 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  ////// 0 0 false true 7:_______ 4:____ 4:____ 5:_____
+after front 8 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////// 0 0 false true 8:________ 5:_____ 5:_____ 6:______
+after front 17 -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,true,-1,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 0  /////////// 0 0 false true 17:_________________ 14:______________ 14:______________ 15:_______________
+after front 40 -1,-1,true,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 39,39,true,39,-1,true -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false -1,-1,false,-1,-1,false 20 37/38/39 /////////// 13 590 true true 40:____________________oooooooooooooooooooo 37:_________________oooooooooooooooooooo 37:___________________oooooooooooooooooo 30:__________________oooooooooooo

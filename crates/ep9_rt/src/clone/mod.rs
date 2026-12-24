@@ -392,7 +392,7 @@ fn structured_clone<'s>(
 ) -> JsResult<Local<'s>> {
     let k = node::k_of(cx, &args)?;
     if args.is_empty() {
-        return Err(node::throw_code(
+        return Err(node::coded_error(
             cx,
             ErrorKind::TypeError,
             "The \"The value argument must be specified\" argument must be specified",
@@ -527,9 +527,8 @@ fn global_structured_clone<'s>(
 ) -> JsResult<Local<'s>> {
     let k = node::k_of(cx, &args)?;
     let f = cx.new_builtin_closure(structured_clone, "structuredClone", 2, k);
-    let g = cx.global();
-    cx.define_property_or_throw(
-        g,
+    node::settle(
+        cx,
         "structuredClone",
         PropertyDescriptor::data(f.into(), true, true, true),
     )?;
@@ -545,9 +544,8 @@ fn global_dom_exception<'s>(
 ) -> JsResult<Local<'s>> {
     let k = node::k_of(cx, &args)?;
     let c = dom_fn(cx, k, "DOMException")?;
-    let g = cx.global();
-    cx.define_property_or_throw(
-        g,
+    node::settle(
+        cx,
         "DOMException",
         PropertyDescriptor::data(c, true, false, true),
     )?;
@@ -567,9 +565,8 @@ fn set_global<'s>(
     let n = cx.get(f, "name")?;
     let n = cx.to_rust_string(n)?;
     let name = n.split(' ').nth(1).unwrap_or_default().to_string();
-    let g = cx.global();
-    cx.define_property_or_throw(
-        g,
+    node::settle(
+        cx,
         name.as_str(),
         PropertyDescriptor::data(args.get(0), true, enumerable, true),
     )?;

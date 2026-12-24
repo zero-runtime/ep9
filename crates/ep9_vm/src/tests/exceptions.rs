@@ -337,7 +337,7 @@ fn type_errors_and_not_implemented_are_catchable() {
         [
             "undefined is not a function",
             "Cannot read properties of undefined (reading 'x')",
-            "function print is not a constructor",
+            "function is not a constructor",
             "Cannot mix BigInt and other types, use explicit conversions",
             "x is not defined",
         ]

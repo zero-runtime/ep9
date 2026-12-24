@@ -1,0 +1,13 @@
+GET /e/throw 500 content-type=application/json "{\"name\":\"Error\",\"message\":\"sync\",\"cause\":\"\"}"
+GET /e/reject 500 content-type=application/json "{\"name\":\"TypeError\",\"message\":\"async\",\"cause\":\"\"}"
+GET /e/ok 200 content-type=text/plain;charset=UTF-8 "ok"
+GET /e/object 500 content-type=application/json "{\"name\":\"Error\",\"message\":\"\",\"cause\":\"an object\"}"
+GET /e/string 500 content-type=application/json "{\"name\":\"Error\",\"message\":\"a string\",\"cause\":\"a string\"}"
+GET /e/none 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /twice 500 content-type=application/json "{\"name\":\"Error\",\"message\":\"next() called multiple times\",\"cause\":\"\"}"
+GET /nothing 404 content-type=text/plain; charset=UTF-8 "404 Not Found"
+GET /stuck 500 content-type=application/json "{\"name\":\"Error\",\"message\":\"Context is not finalized. Did you forget to return a Response object or `await next()`?\",\"cause\":\"\"}"
+GET /after 500 content-type=application/json "{\"name\":\"Error\",\"message\":\"after next\",\"cause\":\"\"}"
+GET /catch 500 content-type=application/json;x-seen=inner "{\"name\":\"Error\",\"message\":\"inner\",\"cause\":\"\"}"
+request rejects RangeError from onError
+log /e/throw sync 500; /e/reject async 500; /e/ok none 200; /e/object  500; /e/string a string 500; /e/none none 404

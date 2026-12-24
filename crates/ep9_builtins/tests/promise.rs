@@ -528,14 +528,16 @@ fn run_then(src: &'static str, on: bool, stress: bool) -> (Result<Vec<String>, S
 /// `Promise[Symbol.species]` are the intrinsic ones: settled and pending promises, empty
 /// handlers, a throw, a thenable, a self-resolution, an own property that is not
 /// `constructor`, a promise in dictionary mode (a delete that is not the last property;
-/// `Object.freeze`), `catch` and `finally` (through their Invoke of `then`). It takes the spec
-/// steps for each other case: a subclass instance, an own `constructor` (a getter, %Promise%,
+/// `Object.freeze`), `catch` (through its Invoke of `then`), and the `then` after a `finally`
+/// (that `finally` itself calls no `then`: PROMISE-FINALLY-FAST). It takes the spec
+/// steps of SpeciesConstructor for each other case: a subclass instance, an own `constructor` (a getter, %Promise%,
 /// a number; on a promise in dictionary mode, where the shape counts 0 properties, by a delete
 /// or by `Object.freeze`), `Promise.prototype.constructor` stored or made a getter or deleted
 /// (and the fast path again once it is put back), `Promise[Symbol.species]` changed (a getter,
 /// a getter that is not the builtin, a capability constructor, deleted), a promise or a `then`
-/// of another realm, a receiver that is not a promise. The hits are the `then` calls that took
-/// the fast path. The lines are node v26.13.1's for the same script (`createRealm` = a node:vm
+/// of another realm, a receiver that is not a promise. When these steps end at the %Promise% of the
+/// realm of `then`, the new promise is made directly too (`Cx::promise_then_steps`). The hits are
+/// the `then` calls that made their promise directly. The lines are node v26.13.1's for the same script (`createRealm` = a node:vm
 /// context's global); the run with the fast paths off and the run under GC stress print the
 /// same lines.
 #[test]
@@ -599,7 +601,7 @@ fn then_takes_the_species_fast_path_only_when_each_guard_holds() {
             "an own constructor that is %Promise%",
             "var p = Promise.resolve(1); p.constructor = Promise; var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype);",
             &["true"],
-            0,
+            1,
         ),
         (
             "an own constructor that is not an object",
@@ -629,13 +631,13 @@ fn then_takes_the_species_fast_path_only_when_each_guard_holds() {
             "a constructor getter on Promise.prototype",
             "var p = Promise.resolve(1); Object.defineProperty(Promise.prototype, 'constructor', { get: function () { log('proto get'); return Promise; }, configurable: true }); var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype);",
             &["proto get", "true"],
-            0,
+            1,
         ),
         (
             "Promise.prototype.constructor deleted",
             "var p = Promise.resolve(1); delete Promise.prototype.constructor; var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype, 'constructor' in Promise.prototype);",
             &["true true"],
-            0,
+            1,
         ),
         (
             "Promise[Symbol.species] changed, then put back",
@@ -647,7 +649,7 @@ fn then_takes_the_species_fast_path_only_when_each_guard_holds() {
             "a species getter that is not the builtin",
             "var p = Promise.resolve(1); Object.defineProperty(Promise, Symbol.species, { get: function () { log('own species'); return this; }, configurable: true }); var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype);",
             &["own species", "true"],
-            0,
+            1,
         ),
         (
             "Promise[Symbol.species] a constructor of capabilities",
@@ -659,13 +661,13 @@ fn then_takes_the_species_fast_path_only_when_each_guard_holds() {
             "Promise[Symbol.species] deleted",
             "var p = Promise.resolve(1); delete Promise[Symbol.species]; var d = p.then(); log(Object.getPrototypeOf(d) === Promise.prototype);",
             &["true"],
-            0,
+            1,
         ),
         (
             "a promise and a then of another realm",
             "var other = createRealm(); var op = other.Promise.resolve(1); var d1 = Promise.prototype.then.call(op, function () {}); var d2 = other.Promise.prototype.then.call(Promise.resolve(2), function () {}); var d3 = op.then(function () {}); log(d1 instanceof other.Promise, d1 instanceof Promise, d2 instanceof Promise, d3 instanceof other.Promise);",
             &["true false true true"],
-            0,
+            1,
         ),
         (
             "not a promise: a thenable and a number",
@@ -674,12 +676,13 @@ fn then_takes_the_species_fast_path_only_when_each_guard_holds() {
             0,
         ),
         (
-            "catch and finally reach then by Invoke",
+            "catch reaches then by Invoke, and a then after finally",
             "Promise.reject(1).catch(function (e) { log('caught', e); }); Promise.resolve(2).finally(function () { log('fin'); }).then(function (v) { log('fin value', v); });",
             &["caught 1", "fin", "fin value 2"],
-            // catch's then; finally's then; the then after it; thenFinally's then of its
-            // PromiseResolve promise; the thenable job's then of that promise.
-            5,
+            // catch's then and the then after finally. finally itself calls no then here: it
+            // adds its reaction directly, and its jobs make no inner promise
+            // (PROMISE-FINALLY-FAST).
+            2,
         ),
         (
             "catch calls a then that user code replaced",

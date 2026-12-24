@@ -1,0 +1,108 @@
+op | gives | guard | safepoint | effect | proven | goes with no use
+Param(a1) | tagged | false | None | false | false | true
+Const(undefined) | tagged | false | None | false | true | true
+ConstInt32(-7) | int32 | false | None | false | true | true
+ConstFloat64(0.5) | float64 | false | None | false | true | true
+UnitConst(k3) | tagged | false | None | false | true | true
+Phi | tagged | false | None | false | false | true
+SlotLoad(r4) | tagged | false | None | false | false | true
+FrameWord(Context) | tagged | false | None | false | true | true
+CheckInt32 | int32 | true | None | false | false | false
+CheckNumber | float64 | true | None | false | false | false
+CheckBool | bool | true | None | false | false | false
+CheckNotHole | tagged | true | None | false | false | false
+TruncateInt32 | int32 | true | None | false | true | false
+TruncateFloat64 | int32 | true | None | false | true | false
+CheckShape(c0, s0..s1, 0x19) | tagged | true | None | false | false | false
+CheckArray(packed-int32, store) | tagged | true | None | false | false | false
+Int32And | int32 | false | None | false | true | true
+Int32Or | int32 | false | None | false | true | true
+Int32Xor | int32 | false | None | false | true | true
+Int32Shl | int32 | false | None | false | true | true
+Int32Sar | int32 | false | None | false | true | true
+Int32Add | int32 | true | None | false | false | false
+Int32Sub | int32 | true | None | false | false | false
+Int32Mul | int32 | true | None | false | false | false
+Int32Div | int32 | true | None | false | false | false
+Int32Mod | int32 | true | None | false | false | false
+Int32Shr | int32 | true | None | false | false | false
+Int32Min | int32 | false | None | false | true | true
+Int32Max | int32 | false | None | false | true | true
+Int32Imul | int32 | false | None | false | true | true
+Int32AddIn | int32 | false | None | false | true | true
+Int32SubIn | int32 | false | None | false | true | true
+Int32MulIn | int32 | false | None | false | true | true
+Int32MulZero | int32 | true | None | false | false | false
+Int32MulWide | int32 | true | None | false | false | false
+Int32ModIn | int32 | false | None | false | true | true
+Int32ShrIn | int32 | false | None | false | true | true
+Float64Add | float64 | false | None | false | true | true
+Float64Sub | float64 | false | None | false | true | true
+Float64Mul | float64 | false | None | false | true | true
+Float64Div | float64 | false | None | false | true | true
+Float64Min | float64 | false | None | false | true | true
+Float64Max | float64 | false | None | false | true | true
+Float64Sqrt | float64 | false | None | false | true | true
+Float64Abs | float64 | false | None | false | true | true
+Float64Floor | float64 | false | None | false | true | true
+Float64Ceil | float64 | false | None | false | true | true
+Float64Trunc | float64 | false | None | false | true | true
+Float64Round | float64 | false | None | false | true | true
+Float64Fround | float64 | false | None | false | true | true
+Float64Sign | float64 | false | None | false | true | true
+Float64Neg | float64 | false | None | false | true | true
+Int32ToFloat64 | float64 | false | None | false | true | true
+CompareInt32Lt | bool | false | None | false | true | true
+CompareInt32Gt | bool | false | None | false | true | true
+CompareInt32Le | bool | false | None | false | true | true
+CompareInt32Ge | bool | false | None | false | true | true
+CompareInt32Eq | bool | false | None | false | true | true
+CompareInt32Ne | bool | false | None | false | true | true
+CompareFloat64Lt | bool | false | None | false | true | true
+CompareFloat64Gt | bool | false | None | false | true | true
+CompareFloat64Le | bool | false | None | false | true | true
+CompareFloat64Ge | bool | false | None | false | true | true
+CompareFloat64Eq | bool | false | None | false | true | true
+CompareFloat64Ne | bool | false | None | false | true | true
+IsTrue | bool | false | None | false | true | true
+IsFalse | bool | false | None | false | true | true
+IsNullish | bool | false | None | false | true | true
+RefEqual | bool | false | None | false | true | true
+Clz32 | int32 | false | None | false | true | true
+Float64ToInt32 | int32 | true | None | false | false | false
+CheckIs(h3) | tagged | true | None | false | false | false
+BoolNot | bool | false | None | false | true | true
+Float64ToBool | bool | false | None | false | true | true
+BoxInt32 | tagged | false | None | false | false | true
+BoxFloat64 | tagged | false | None | false | false | true
+BoxBool | tagged | false | None | false | false | true
+LoadField(+24) | tagged | false | None | false | false | true
+LoadSlotsField(+8) | tagged | false | None | false | false | true
+ArrayLength | int32 | false | None | false | false | true
+DoubleElements | tagged | false | None | false | false | true
+LoadElement(both) | tagged | true | None | false | false | false
+LoadElement(values, inside) | tagged | true | None | false | false | false
+StoreElement(doubles) | none | true | Cold | true | false | false
+LoadContextSlot(^1, 2) | tagged | true | None | false | false | false
+Realm(Global) | tagged | false | None | false | true | true
+Realm(Lexical) | tagged | false | None | false | true | true
+CheckShapes(i0) | tagged | true | None | false | false | false
+CheckValid(h1, h0) | tagged | true | None | false | false | false
+CheckString | tagged | true | None | false | false | false
+CheckIsNumber | tagged | true | None | false | false | false
+CheckNoNumber | tagged | true | None | false | false | false
+StringLength | int32 | false | None | false | true | true
+LoadCases(t0) | tagged | true | None | false | false | false
+StoreField(+24) | none | false | None | true | false | false
+StoreField(slots+16, barrier) | none | false | Cold | true | false | false
+StoreCases(t1) | none | true | None | true | false | false
+StoreCases(t1, barrier) | none | true | Cold | true | false | false
+AddField(i0 -> i1, slots+24) | none | false | Cold | true | false | false
+Step(step1, r2, r3, r4) | tagged | false | Hot | true | false | false
+StepBranch(number) | none | false | Hot | true | false | false
+CallAny | tagged | false | Hot | true | false | false
+Poll(slot 9) | none | false | Cold | false | false | false
+Jump | none | false | None | false | false | false
+Branch | none | false | None | false | false | false
+Return | none | false | None | false | false | false
+LeaveT0 | none | false | Hot | true | false | false

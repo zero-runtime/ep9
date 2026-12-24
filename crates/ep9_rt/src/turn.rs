@@ -8,7 +8,11 @@
 //!           guard(callback(cx, K))              a throw ─► the uncaught rule below
 //!           drain(cx, K)))                      the nextTick list, then the checkpoint, until
 //!                                               both are empty; each throw ─► guard
-//!         then: unhandled rejections ─► one more drain (its error dropped), report the first
+//!         then: unhandled rejections ─► the `unhandledRejection` listeners, else guard, and a
+//!               drain, until none is left; with no `process`: one more drain (its error
+//!               dropped), report the first
+//!  Task::Io (an HTTP request: serve.rs) = the fetch handler, then the drain; a promise of the
+//!           handler ─► after the drain its answer, then one more drain (both: Ticks::Pushed)
 //!  guard(throw) = K.hooks.fatal(error, "uncaughtException") (node/process.rs):
 //!                  an 'uncaughtException' listener took it ─► the turn goes on
 //!                  else ─► the 'exit' event (code 1), then the throw goes on
@@ -23,7 +27,8 @@
 //! | the same with no listener | the `exit` event (code 1), the report, at once: nothing behind it runs. Status: the low 8 bits of `process.exitCode` (1 if it is not set), so an `exit` listener can change it (node's rule) |
 //! | the CommonJS entry or `[eval]` code throws | as a callback (node: no drain; RT call R5) |
 //! | the entry script of `--script` (the ep9 CLI form) throws | one drain in the same host form (the jobs it queued run; an error there is dropped), then status 1 |
-//! | a rejection has no handler after a full drain | the `exit` event (code 1), its report; the status as for an uncaught error (status 1 after the `--script` entry turn, the ep9 CLI form) |
+//! | a rejection has no handler after a full drain, with an `unhandledRejection` listener (or one of `uncaughtException`: origin `unhandledRejection`) | the listener gets it, then a drain; the run goes on |
+//! | the same with no listener | the `exit` event (code 1), its report; the status as for an uncaught error (status 1 after the `--script` entry turn, the ep9 CLI form) |
 //! | `process.exit(n)` (a termination) | no report: status n (RT call C1) |
 //! | a listener of `uncaughtException` throws | its report, status 7 (node's code) |
 #![deny(
@@ -43,9 +48,11 @@ use ep9_vm::{Cx, Exception, Isolate, JsObject, JsResult, Local};
 
 use crate::error::EXIT_JS_ERROR;
 use crate::keep;
-use crate::loop_::{Task, Turn, TurnHost};
+use crate::loop_::{Stop, Task, Turn, TurnHost};
 use crate::module::{BOOT_NAME, EVAL_NAME, Hooks, ModuleId, WRAP_NAME, cjs};
+use crate::net::http::Next;
 use crate::node::process;
+use crate::serve;
 use crate::state::ExitState;
 use crate::state::Shared;
 
@@ -107,11 +114,19 @@ fn guard<'s>(
 /// The drain: the nextTick list (each batch, until it stays empty), then a microtask
 /// checkpoint (promise jobs, ClearKeptObjects, FinalizationRegistry cleanup: one VM call),
 /// again until both are empty. A throw goes to [`guard`]; if a listener takes it, the ticks
-/// and jobs behind it still run. The only checkpoint call of `ep9_rt`.
-fn drain<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, threw: &Cell<bool>) -> JsResult<()> {
+/// and jobs behind it still run. The only checkpoint call of `ep9_rt`. With [`Ticks::Pushed`] it
+/// does not read the list while `maybe` (`Shared::ticks_maybe`) is false.
+fn drain<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    ticks: Ticks,
+    maybe: &Cell<bool>,
+    threw: &Cell<bool>,
+) -> JsResult<()> {
+    let read = || ticks == Ticks::All || maybe.get();
     loop {
-        loop {
-            match keep::run_ticks(cx, k) {
+        while read() {
+            match keep::run_ticks(cx, k, maybe) {
                 Ok(true) => {}
                 Ok(false) => break,
                 Err(t) => guard(cx, k, t, threw)?,
@@ -121,7 +136,7 @@ fn drain<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, threw: &Cell<bool>) -> JsR
             guard(cx, k, t, threw)?;
             continue;
         }
-        if !keep::ticks_pending(cx, k)? {
+        if !read() || !keep::ticks_pending(cx, k)? {
             return Ok(());
         }
     }
@@ -157,19 +172,20 @@ impl<'a> VmHost<'a> {
         threw: &Cell<bool>,
         f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
     ) -> Result<(), Exception> {
-        self.host_with(guarded, true, threw, f)
+        self.host_with(guarded, Some(Ticks::All), threw, f)
     }
 
-    /// [`VmHost::host`]; with `then_drain` false no drain runs after `f` (the `exit` event:
-    /// node runs no tick and no job after it).
+    /// [`VmHost::host`] with the kind of the drain; `None`: no drain runs after `f` (the `exit`
+    /// event: node runs no tick and no job after it).
     fn host_with(
         &mut self,
         guarded: bool,
-        then_drain: bool,
+        then_drain: Option<Ticks>,
         threw: &Cell<bool>,
         f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
     ) -> Result<(), Exception> {
         let hooks = Hooks::new(Rc::clone(&self.shared.loader));
+        let maybe = &self.shared.ticks_maybe;
         self.iso.with_cx(|cx| {
             let k = keep::of_global(cx)?;
             let mut resolve = |r: &str, s: &str| hooks.resolve(r, s);
@@ -181,21 +197,12 @@ impl<'a> VmHost<'a> {
                     Err(t) if guarded => guard(cx, k, t, threw)?,
                     Err(t) => return Err(t),
                 }
-                if then_drain {
-                    drain(cx, k, threw)
-                } else {
-                    Ok(())
+                match then_drain {
+                    Some(ticks) => drain(cx, k, ticks, maybe, threw),
+                    None => Ok(()),
                 }
             })
         })
-    }
-
-    /// Runs `f` and the drain with no guard on `f` (a throw of `f` ends the call).
-    fn in_host(
-        &mut self,
-        f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
-    ) -> Result<(), Exception> {
-        self.host(false, &Cell::new(false), f)
     }
 
     fn report(&self, e: &Exception) {
@@ -248,36 +255,179 @@ impl<'a> VmHost<'a> {
         }
     }
 
+    /// Runs a batch of ready HTTP `Task::Io` tasks from one POLL pass, reusing shared batch setup
+    /// (`Rc<Shared>` and module [`Hooks`]) across the batch while preserving per-request microtask
+    /// drains, per-request unhandled-rejection checks (`after_drain`), termination checks, and
+    /// prompt per-connection flushes (`serve::flush`, including on exit/termination so answers
+    /// already buffered still reach the client).
+    fn requests_batch(&mut self, tasks: &[Task]) -> Option<Stop> {
+        let shared = Rc::clone(&self.shared);
+        let hooks = Hooks::new(Rc::clone(&shared.loader));
+        let maybe = &shared.ticks_maybe;
+        for task in tasks {
+            let Task::Io { handle, mut token } = *task else {
+                continue;
+            };
+            let mut ran = 0usize;
+            let mut next = None;
+            loop {
+                if self.terminated() {
+                    if ran > 0 {
+                        serve::flush(&shared, handle, None);
+                    }
+                    return Some(Stop::Terminated);
+                }
+                if !serve::begin(&shared, handle, token) {
+                    break;
+                }
+                ran += 1;
+                let threw = Cell::new(false);
+                let res = self.iso.with_cx(|cx| {
+                    let k = keep::of_global(cx)?;
+                    let mut resolve = |r: &str, s: &str| hooks.resolve(r, s);
+                    let mut load = |n: &str| hooks.load(n);
+                    let mut text = |n: &str, t: &str| hooks.text(n, t);
+                    cx.with_module_text_host(&mut resolve, &mut load, &mut text, |cx| {
+                        if let Some(p) = serve::dispatch(cx, k, &shared, handle, token)? {
+                            drain(cx, k, Ticks::Pushed, maybe, &threw)?;
+                            serve::settle_after_drain(cx, k, &shared, handle, token, p)?;
+                        }
+                        drain(cx, k, Ticks::Pushed, maybe, &threw)
+                    })
+                });
+                let turn = match res {
+                    Ok(()) => self.after_drain(true),
+                    Err(e) => self.failed(&e, threw.get(), true),
+                };
+                if let Turn::Exit(s) = turn {
+                    serve::flush(&shared, handle, None);
+                    return Some(Stop::Exit(s));
+                }
+                if self.terminated() {
+                    serve::flush(&shared, handle, None);
+                    return Some(Stop::Terminated);
+                }
+                next = serve::after_turn(&shared, handle);
+                match next {
+                    Some(Next::Ready(s))
+                        if ran < serve::BATCH_MAX && !serve::batch_full(&shared) =>
+                    {
+                        token = s;
+                    }
+                    _ => break,
+                }
+            }
+            if ran > 0 {
+                serve::flush(&shared, handle, next);
+            }
+        }
+        None
+    }
+
     /// The last turn of a run: `f` (the `exit` event), guarded, with no drain after it.
     pub(crate) fn last_turn(
         &mut self,
         f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
     ) -> Turn {
         let threw = Cell::new(false);
-        match self.host_with(true, false, &threw, f) {
+        match self.host_with(true, None, &threw, f) {
             Ok(()) => Turn::Continue,
             Err(e) => self.failed(&e, threw.get(), true),
         }
     }
 
-    /// The promises rejected with no handler after a full drain: the `exit` event (code 1),
-    /// then the report of the first. The status is node's [`VmHost::error_status`] with `node`
-    /// (a guarded turn), else 1 (the `--script` entry turn, the ep9 CLI form). Their reasons'
-    /// ToString can queue jobs, so one more drain runs first (its error is dropped), inside the
-    /// same host form. An `unhandledRejection` or `uncaughtException` listener does not see
-    /// them yet: the VM gives the host the report text, not the reason (a VM hook can add it).
+    /// Runs `f` and the drain with no guard on `f` (a throw of `f` ends the call).
+    fn in_host(
+        &mut self,
+        f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
+    ) -> Result<(), Exception> {
+        self.host(false, &Cell::new(false), f)
+    }
+
+    /// The promises rejected with no handler after a full drain. In a guarded turn (`node`) of a
+    /// program that uses `process`, the listeners get them ([`VmHost::offer_rejections`]), then
+    /// a drain runs, and so on until none is left.
+    fn after_drain(&mut self, node: bool) -> Turn {
+        while self.iso.has_unhandled_rejections() {
+            let (made, threw) = (Cell::new(false), Cell::new(false));
+            if !node {
+                return self.report_rejections(node);
+            }
+            match self.offer_rejections(&made, &threw) {
+                Err(e) => return self.failed(&e, threw.get(), node),
+                Ok(()) if made.get() => {}
+                Ok(()) => return self.report_rejections(node),
+            }
+        }
+        Turn::Continue
+    }
+
+    /// node's `processPromiseRejections`: each rejected promise that has no handler goes to the
+    /// `unhandledRejection` listeners; if there is none, its reason is an uncaught error of the
+    /// origin `unhandledRejection` (`K.hooks.fatal`). The promise of a module entry goes there at
+    /// once, before the others. If no listener takes one, its reason is thrown (after the `exit`
+    /// event). `made` is set if `process` is made: with no `process` no listener can exist, and
+    /// this does nothing.
+    ///
+    /// One step is not node's: after a listener that throws, the rejections behind it come at
+    /// once. node keeps them for its next callback, and drops them if none comes.
+    fn offer_rejections(&mut self, made: &Cell<bool>, threw: &Cell<bool>) -> Result<(), Exception> {
+        self.host(false, threw, |cx, k| {
+            if !process::made(cx, k)? {
+                return Ok(());
+            }
+            made.set(true);
+            let list = cx.take_rejected_promises()?;
+            let len = cx.get(list, "length")?.as_number().unwrap_or(0.0) as u64;
+            for main in [true, false] {
+                for i in (0..len).step_by(2) {
+                    let (p, reason) = (cx.get_index(list, i)?, cx.get_index(list, i + 1)?);
+                    // (a listener can give a later promise of the list a handler: it comes all the
+                    // same, as in node)
+                    if keep::is_main(cx, k, p)? != main {
+                        continue;
+                    }
+                    let error = match main {
+                        true => Some(reason),
+                        false => match process::rejected(cx, k, reason, p) {
+                            Ok(error) => error,
+                            Err(t) => {
+                                guard(cx, k, t, threw)?;
+                                None
+                            }
+                        },
+                    };
+                    let Some(error) = error else { continue };
+                    match process::fatal(cx, k, error, "unhandledRejection") {
+                        Ok(true) => {}
+                        Ok(false) => return Err(cx.throw(reason)),
+                        Err(t) => {
+                            threw.set(true);
+                            return Err(t);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The report of the first rejected promise with no handler: the `exit` event (code 1), then
+    /// its text. The status is node's [`VmHost::error_status`] with `node` (a guarded turn), else
+    /// 1 (the `--script` entry turn, the ep9 CLI form). Their reasons' ToString can queue jobs, so
+    /// one more drain runs first (its error is dropped), inside the same host form.
     /// An `exit` listener that throws here ends the event; node drops its error too. No drain
     /// runs after the event: a job or a tick that an `exit` listener queues does not run, as in
     /// node (M: node 24.22.1, a job that sets `process.exitCode = 9` in an `exit` listener after
     /// `Promise.reject(...)` does not run; the status is 1).
-    fn after_drain(&mut self, node: bool) -> Turn {
+    fn report_rejections(&mut self, node: bool) -> Turn {
         let rejections: Vec<Exception> = self.iso.take_unhandled_rejections();
         let Some(first) = rejections.first() else {
             return Turn::Continue;
         };
         let _ = self.in_host(|_, _| Ok(()));
         let shared = Rc::clone(&self.shared);
-        let r = self.host_with(false, false, &Cell::new(false), |cx, k| {
+        let r = self.host_with(false, None, &Cell::new(false), |cx, k| {
             if process::made(cx, k)? && !shared.exit.exit_emitted.get() {
                 shared.exit.exit_code.set(Some(1));
                 process::exit_event(cx, k, 1)?;
@@ -345,9 +495,28 @@ impl<'a> VmHost<'a> {
     }
 }
 
+/// The nextTick entries that a [`drain`] runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ticks {
+    /// Each entry of `K.ticks`, also one that JS code wrote there.
+    All,
+    /// The entries of `process.nextTick` (a request turn): the list is read only after a push
+    /// (`Shared::ticks_maybe`).
+    Pushed,
+}
+
 impl TurnHost for VmHost<'_> {
     fn run_task(&mut self, task: Task) -> Turn {
         match task {
+            // The timer of the HTTP servers: Rust only, so no drain. Only a server that ended
+            // since the last one needs a turn.
+            Task::Timer(id) if self.shared.serve.is_sweep(id) => {
+                let gone = serve::sweep(&self.shared);
+                if gone.is_empty() {
+                    return Turn::Continue;
+                }
+                self.turn(|cx, k| serve::forget(cx, k, &gone))
+            }
             Task::Timer(id) => {
                 // A timer that runs once left the loop's table: its entry goes before the call.
                 let release = !self.shared.lp.timer_live(id);
@@ -355,9 +524,19 @@ impl TurnHost for VmHost<'_> {
             }
             Task::Immediate(id) => self.turn(|cx, k| keep::call(cx, k, id, true)),
             Task::Drain => self.turn(|_, _| Ok(())),
+            Task::Io { handle, token } => {
+                match self.requests_batch(&[Task::Io { handle, token }]) {
+                    Some(Stop::Exit(s)) => Turn::Exit(s),
+                    _ => Turn::Continue,
+                }
+            }
             // Stage 4: no op and no handle posts these yet.
             Task::Completion { .. } | Task::Close(_) => Turn::Continue,
         }
+    }
+
+    fn run_io_batch(&mut self, tasks: &[Task]) -> Option<Stop> {
+        self.requests_batch(tasks)
     }
 
     fn waiters(&mut self) -> usize {
@@ -368,5 +547,10 @@ impl TurnHost for VmHost<'_> {
     /// without clearing it (the host recipe of `Isolate::block_for_async_waiters`).
     fn terminated(&mut self) -> bool {
         self.iso.block_for_async_waiters(std::time::Duration::ZERO)
+    }
+
+    /// Before POLL blocks: release any kept lazy-eval parse state at once (0 ms idle release).
+    fn on_idle(&mut self) {
+        ep9_frontend::release_kept();
     }
 }

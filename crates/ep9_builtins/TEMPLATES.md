@@ -653,7 +653,7 @@ git diff crates/ep9_builtins/tests/golden
 
 ## 5. Test it
 
-- **Unit tests** in `tests/<module>.rs` (the P3 owner adds the file):
+- **Unit tests** in `tests/<module>.rs` (the P3 owner adds the file, and its 2 lines in `tests/all.rs`, or in `tests/all_serial.rs` when it calls `set_human_fast_paths`; `tests/table.rs` fails without them):
 
   ```rust,ignore
   mod common;

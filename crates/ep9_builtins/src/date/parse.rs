@@ -60,7 +60,11 @@ pub fn parse(s: &str) -> Option<Parsed> {
     {
         return Some(p);
     }
-    let units: Vec<u16> = s.encode_utf16().collect();
+    let units: Vec<u16> = if s.is_ascii() {
+        s.bytes().map(u16::from).collect()
+    } else {
+        s.encode_utf16().collect()
+    };
     parse_v8(&units).or_else(|| parse_legacy(s))
 }
 

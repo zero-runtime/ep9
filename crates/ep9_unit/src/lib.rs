@@ -22,7 +22,7 @@
 //! The A1 files (docs/plan/notes/a1-design.md sections 2-4): [`cache`] is the code cache (an
 //! entry `.ep9cc` = a 64-byte envelope and one CompiledUnit with no source; key text version
 //! 1), [`bunit`] opens a bytecode unit (`.ep9u`, a container with a `bytecode` and a `source`
-//! section), and `blob` (feature `aot`) writes one. No binary uses them yet.
+//! section), and `blob` (feature `aot`) writes one. `ep9` opens units with `bunit`.
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 

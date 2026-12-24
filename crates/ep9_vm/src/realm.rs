@@ -57,10 +57,10 @@
 //! | `call::run_resumed` (generator resume) | around the nested run |
 //! | `abi/jobs.rs` NewPromiseResolveThenableJob, NewPromiseReactionJob | around the whole job (GetFunctionRealm(then), §27.2.2.2; GetFunctionRealm(handler) when the handler is not empty, §27.2.2.1) |
 //!
-//! Caches that hold a realm value: the function shape caches (`shape::function_shape`, its
-//! generator and async forms) check the prototype on each hit, and [`switch`] empties them
-//! (`shape::clear_realm_caches`), so they hold only a shape of the current realm and keep no
-//! other realm live. Feedback vectors belong to one FunctionInfo, whose functions are all of
+//! Caches that hold a realm value: the shape caches (`shape::function_shape`, its generator and
+//! async forms, `shape::iter_result_shape`) check the prototype on each hit, and [`switch`]
+//! empties them and the promise cache (`jobs::clear_realm_caches`): none holds a shape of another
+//! realm or keeps it live. Feedback vectors belong to one FunctionInfo, whose functions are all of
 //! one realm. Template objects (GetTemplateObject, `interp/slow/literal.rs`) too, and their
 //! lifetime follows the realm: the realm that made one owns it (`realmf::TEMPLATES`,
 //! [`add_template`]), and the isolate map `Runtime::templates` (key: FunctionInfo and
@@ -140,6 +140,7 @@ fn init_core(rt: &Runtime, first: bool) {
     rt.set_root(Root::ArrayPrototype, object_proto); // `new_array` reads it: the [[Prototype]]
     let array_proto = object::new_array(rt, 0); // an Array exotic object (§23.1.3)
     rt.set_root(Root::ArrayPrototype, array_proto);
+    crate::fuse::note_initial_prototypes(rt); // static fuse 11 (E1 NOELEM-SCOPED)
     for (r, v) in [
         (Root::StringPrototype, rt.atom(Atom::Empty)),
         (Root::NumberPrototype, num(0.0)),
@@ -219,10 +220,9 @@ pub(crate) fn new_realm_record(rt: &Runtime) -> u64 {
     realm
 }
 
-/// Copies every intrinsic of the realm (`builtins::intrinsic`; undefined for one nothing made
-/// and for the intrinsics of a lazy group, which `builtins::install_group` writes later) into
-/// the intrinsics list of the `Root::Realm` record, at index `IntrinsicId`. Runs after
-/// `builtins::install`. Allocates nothing.
+/// Copies every intrinsic of the realm (`builtins::intrinsic`; undefined for one nothing made and
+/// for those of a lazy group, which `builtins::install_group` writes later) into the intrinsics
+/// list of the `Root::Realm` record, at its index. After `builtins::install`. Allocates nothing.
 pub(crate) fn fill_intrinsics(rt: &Runtime) {
     let realm = rt.root(Root::Realm);
     let list = object::record_get(realm, realmf::INTRINSICS);
@@ -285,8 +285,8 @@ pub(crate) fn create(cx: &mut Cx) -> conv::Res<u64> {
 
 /// Makes `realm` the current realm (V8-A10): writes its global object, lexical record, every
 /// intrinsic of its intrinsics list and the record itself into the current-realm roots, the
-/// builtin intrinsic slots and `%Symbol.prototype%`, empties the function shape caches
-/// (`shape::clear_realm_caches`), and sets `Cx::realm` and `Cx::global_this`. About 68
+/// builtin intrinsic slots and `%Symbol.prototype%`, empties the realm's caches
+/// (`jobs::clear_realm_caches`), and sets `Cx::realm` and `Cx::global_this`. About 68
 /// stores; no allocation, no GC point.
 #[cold]
 #[inline(never)]
@@ -305,7 +305,7 @@ pub(crate) fn switch(cx: &mut Cx, realm: u64) {
         object::record_get(realm, realmf::GLOBAL_LEXICAL),
     );
     rt.set_root(Root::Realm, realm);
-    crate::shape::clear_realm_caches(rt);
+    crate::jobs::clear_realm_caches(rt);
     cx.realm = realm;
     cx.global_this = object::record_get(realm, realmf::GLOBAL_OBJECT);
     debug_assert!(cx.global_this == rt.global());

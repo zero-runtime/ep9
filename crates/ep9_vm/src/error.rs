@@ -79,7 +79,7 @@ pub(crate) fn capture(rt: &Runtime, limit: usize, mut each: impl FnMut(&str, Opt
                 .loaded_unit()
                 .zip(fi.source_offset(off))
                 .map(|(u, o)| Site {
-                    unit: u.index,
+                    unit: u.code,
                     offset: o,
                 });
             each(&fi.name, site);
@@ -340,7 +340,7 @@ pub(crate) fn unwind(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
             return 0;
         }
         f = caller;
-        off = f.info().offset_of(ret.wrapping_sub(1));
+        off = caller_offset(f, ret);
     }
 }
 
@@ -368,6 +368,25 @@ impl FrameRef {
     pub fn callee(self) -> u64 {
         self.word(slot::CALLEE)
     }
+}
+
+// ---- the T1 CALL car: the stub-byte walk rule (the S4 design section 5, "Walkers") -------
+//
+// Before the test module at the end of the file, so no cited line above moves.
+
+/// The bytecode offset in the frame `f` of the call that its callee returns to at `ret`: the
+/// instruction that ends at `ret` (a bytecode return pc), else, when `ret` is a VM stub (its
+/// byte is 0xFB or more: the resume marker in the text of form T code, the construct stub),
+/// the frame's own offset slot (H14:73: code that calls out writes it first). `None` when
+/// neither names an offset of `f`.
+fn caller_offset(f: FrameRef, ret: *const u8) -> Option<u32> {
+    let fi = f.info();
+    fi.offset_of(ret.wrapping_sub(1)).or_else(|| {
+        // SAFETY: a return pc is the address of a VM stub, of bytecode or of a resume marker
+        // in the text of form T code: each is a readable byte.
+        let stub = crate::interp::is_stub_byte(unsafe { *ret });
+        (stub && fi.is_bytecode()).then(|| f.saved_offset())
+    })
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 name = "spike-c"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 publish = false
 license = "MIT OR Apache-2.0"
 description = "Spike C (M1, throwaway): a small SSA compiler for 2-3 v8-v7 kernels on arm64, with SP-Facts"

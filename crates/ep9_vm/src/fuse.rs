@@ -19,7 +19,7 @@
 //!                                             `index` of its field family (M5-P2 CONSTREP)
 //!
 //!  Registry (Runtime::fuses, per isolate; Rust memory, no Value):
-//!    static:  [StaticFuse; 11]   word, wired bit, dependents (Weak<code handle>)
+//!    static:  [StaticFuse; 12]   word, wired bit, dependents (Weak<code handle>)
 //!    armed:   Descriptor -> [Subject { weak subject, kind 1-2: strong VALIDITY_CELL,
 //!                                      kind 3: the field bits at the arm,
 //!                                      word, dependents (Weak<code handle>) }]
@@ -81,9 +81,9 @@
 //!   one, R17).
 //! - Static fuses are named by index in the H31 Decision order. A static fuse is usable
 //!   ([`Registry::depend`], [`Registry::guard`], an intact read) only once its pop site is
-//!   wired ([`Registry::wire`]). One is wired: index 6 "no-elements prototypes"
-//!   ([`NO_ELEMENTS_PROTOTYPES`]), popped by `shape::note_proto_index_key` (its one writer).
-//!   The others read not intact.
+//!   wired ([`Registry::wire`]). Two are wired, at the file end: 6 "no-elements prototypes"
+//!   ([`NO_ELEMENTS_PROTOTYPES`], popped by `shape::note_proto_index_key`) and 11 "no-elements
+//!   initial prototypes" ([`NO_ELEMENTS_INITIAL_PROTOTYPES`]). The others read not intact.
 //! - Dependents are weak code handles ([`CodeHandle`]): the registry holds `Weak`s and drops
 //!   the dead ones. A pop marks each live one Invalidated; the lazy deopt of its frames and
 //!   the dispatch-slot swap come with H29 lazy deopt (month 6).
@@ -197,7 +197,7 @@ pub(crate) enum FuseRef {
 /// The static fuses, by stable index: the builtins and debugger rows of the H31 Decision
 /// list, in its order (the iterators entry is four fuses). Append-only (H31 Freeze table,
 /// H13 index list): an index never changes.
-pub(crate) const STATIC: [&str; 11] = [
+pub(crate) const STATIC: [&str; 12] = [
     "Array species",
     "Array iterator",
     "String iterator",
@@ -209,6 +209,7 @@ pub(crate) const STATIC: [&str; 11] = [
     "TypedArray species",
     "InspectorSession",
     "DebuggerBindingWrite",
+    "no-elements initial prototypes",
 ];
 
 /// Why the registry refuses a request.
@@ -252,8 +253,7 @@ impl FuseWord {
 }
 
 /// A code object's dependency handle (an InvalidatingFuse dependent). The code owns it; the
-/// registry holds it weakly, so a dropped code object leaves only a dead `Weak`, which the
-/// registry drops.
+/// registry holds it weakly and drops the dead `Weak` of a dropped code object.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CodeHandle(Rc<CodeState>);
 
@@ -468,14 +468,14 @@ pub(crate) struct Registry {
     fields_armed: Cell<usize>,
     /// Set by the heap's weak source at every GC; cleared by [`Registry::sweep_after_gc`].
     gc_since_sweep: Rc<Cell<bool>>,
-    /// The isolate word of [`NO_ELEMENTS_PROTOTYPES`] (the one in `statics`): the test of
-    /// [`pop_no_elements`] before it pops, with no borrow.
-    no_elements: Rc<FuseWord>,
+    /// The isolate words of [`NO_ELEMENTS_PROTOTYPES`] and [`NO_ELEMENTS_INITIAL_PROTOTYPES`]
+    /// (the ones in `statics`): the test of their pop sites before a pop, with no borrow.
+    no_elements: NoElements,
 }
 
 impl Registry {
-    /// The registry of a new isolate: every static fuse intact, [`NO_ELEMENTS_PROTOTYPES`]
-    /// wired (its pop site, `shape::note_proto_index_key`, always exists) and the others not,
+    /// The registry of a new isolate: every static fuse intact, [`NO_ELEMENTS_PROTOTYPES`] and
+    /// [`NO_ELEMENTS_INITIAL_PROTOTYPES`] wired (their pop sites always exist), the others not,
     /// no dynamic fuse armed, no realm block yet. Registers the FUSE cell kind with `heap`, and
     /// a weak source that notes each GC (module doc: the runtime sweep). Not a GC point.
     pub(crate) fn new(heap: &Heap) -> Registry {
@@ -486,11 +486,11 @@ impl Registry {
         let statics: Vec<StaticFuse> = (0..STATIC.len() as u32)
             .map(|i| StaticFuse {
                 word: FuseWord::new(),
-                wired: i == NO_ELEMENTS_PROTOTYPES,
+                wired: matches!(i, NO_ELEMENTS_PROTOTYPES | NO_ELEMENTS_INITIAL_PROTOTYPES),
                 dependents: Dependents::default(),
             })
             .collect();
-        let no_elements = Rc::clone(&statics[NO_ELEMENTS_PROTOTYPES as usize].word);
+        let no_elements = NoElements::new(&statics);
         Registry {
             inner: RefCell::new(Inner {
                 statics,
@@ -761,7 +761,7 @@ impl Registry {
         for s in &mut inner.statics {
             s.dependents.sweep();
         }
-        inner.drop_dead_blocks(rt);
+        self.drop_dead_realms(rt, &mut inner);
         let mut empty = Vec::new();
         for (d, subjects) in &mut inner.armed {
             drop_dead_subjects(rt, subjects, &self.armed, &self.fields_armed, *d);
@@ -959,7 +959,7 @@ fn named(rt: &Runtime, r: &FunctionRef, f: u64) -> bool {
                 && fi.function_id == function
                 && fi
                     .loaded_unit()
-                    .is_some_and(|u| u.unit.content_hash() == unit)
+                    .is_some_and(|u| !u.is_fragment() && u.unit.content_hash() == unit)
         }
         FunctionRef::Builtin(bits) => {
             let id = BuiltinId::new(
@@ -1131,20 +1131,40 @@ pub(crate) fn realm_intact(rt: &Runtime, i: u32) -> bool {
     unsafe { block_entry(object::cell(b), i).read() == layout::FUSE_INTACT }
 }
 
-/// Pops "no-elements prototypes" ([`NO_ELEMENTS_PROTOTYPES`]) in the isolate and in every
-/// realm, the first time: `shape::note_proto_index_key` calls it, the one writer. After the
-/// pop: one load and a branch. Not a GC point.
+/// The prototype-mode object `o` gets an array-index own property: pops "no-elements
+/// prototypes" ([`NO_ELEMENTS_PROTOTYPES`]), and "no-elements initial prototypes"
+/// ([`NO_ELEMENTS_INITIAL_PROTOTYPES`]) if `o` is one of those, each in the isolate and in
+/// every realm, the first time. `shape::note_proto_index_key` calls it, the one writer. After
+/// both pops: one load and a branch. Not a GC point.
 #[inline]
-pub(crate) fn pop_no_elements(rt: &Runtime) {
-    if rt.fuses.no_elements.intact() {
-        pop_no_elements_now(rt);
+pub(crate) fn pop_no_elements(rt: &Runtime, o: u64) {
+    if rt.fuses.no_elements.live.get() {
+        pop_no_elements_now(rt, o);
     }
 }
 
 #[cold]
 #[inline(never)]
-fn pop_no_elements_now(rt: &Runtime) {
-    rt.fuses.pop(rt, FuseRef::Static(NO_ELEMENTS_PROTOTYPES));
+fn pop_no_elements_now(rt: &Runtime, o: u64) {
+    let n = &rt.fuses.no_elements;
+    if n.all.intact() {
+        rt.fuses.pop(rt, FuseRef::Static(NO_ELEMENTS_PROTOTYPES));
+    }
+    if n.initial.intact() {
+        if may_be_initial(o) {
+            #[cfg(test)]
+            KEY_SEARCHES.with(|c| c.set(c.get() + 1));
+            if n.is_initial(rt, o) {
+                pop_initial(rt);
+            }
+        } else {
+            debug_assert!(
+                !n.is_initial(rt, o),
+                "an initial prototype that `may_be_initial` misses"
+            );
+        }
+    }
+    n.live.set(n.all.intact() || n.initial.intact());
 }
 
 impl Registry {
@@ -1152,4 +1172,216 @@ impl Registry {
     pub(crate) fn block_count(&self) -> usize {
         self.inner.borrow().blocks.len()
     }
+}
+
+// ---- the static fuse "no-elements initial prototypes" (E1 NOELEM-SCOPED) ---------------------
+
+/// The static fuse "no-elements initial prototypes" ([`STATIC`] index 11): no realm's initial
+/// `%Array.prototype%` or `%Object.prototype%` has, or had since it entered prototype mode, an
+/// array-index own property, and none of them had its `[[Prototype]]` changed. An index key that
+/// an `%Array.prototype%` gets before its first use as a prototype (no array in its realm yet)
+/// and still has pops the fuse at that use (`shape::proto_info_for`), so a reader must take the
+/// prototype from the shape of a live object. So while it is intact, the chain from one
+/// of the 2 objects of the current realm (`Array.prototype`, then `Object.prototype`, then
+/// null) has no index key, also after fuse 6 popped (a Proxy or an object with an element
+/// became a prototype somewhere).
+///
+/// The word alone proves nothing about a receiver: a reader must also compare the prototype
+/// ([`no_index_key_from`] does both). Two writers pop it: [`pop_no_elements`] (an index key;
+/// `shape::note_proto_index_key`) and [`note_initial_set_proto`] (`object::set_proto`).
+pub(crate) const NO_ELEMENTS_INITIAL_PROTOTYPES: u32 = 11;
+
+/// The state of the 2 no-elements fuses that their pop sites read ([`Registry`]).
+struct NoElements {
+    /// The isolate word of [`NO_ELEMENTS_PROTOTYPES`].
+    all: Rc<FuseWord>,
+    /// The isolate word of [`NO_ELEMENTS_INITIAL_PROTOTYPES`].
+    initial: Rc<FuseWord>,
+    /// True while one of the 2 words may be intact: the one load of [`pop_no_elements`].
+    live: Cell<bool>,
+    /// `%Object.prototype%` and `%Array.prototype%` of every realm, weak
+    /// ([`note_initial_prototypes`]); empty once `initial` popped.
+    protos: RefCell<Vec<WeakHandle>>,
+}
+
+impl NoElements {
+    fn new(statics: &[StaticFuse]) -> NoElements {
+        let word = |i: u32| Rc::clone(&statics[i as usize].word);
+        NoElements {
+            all: word(NO_ELEMENTS_PROTOTYPES),
+            initial: word(NO_ELEMENTS_INITIAL_PROTOTYPES),
+            live: Cell::new(true),
+            protos: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// True if `o` is the initial `%Array.prototype%` or `%Object.prototype%` of a realm: the
+    /// current realm's 2 roots first, then the list. Equality only (H12). Not a GC point.
+    fn is_initial(&self, rt: &Runtime, o: u64) -> bool {
+        o == rt.root(Root::ArrayPrototype)
+            || o == rt.root(Root::ObjectPrototype)
+            || self
+                .protos
+                .borrow()
+                .iter()
+                .any(|&h| rt.heap.weak(h).is_some_and(|v| v.to_bits() == o))
+    }
+
+    /// Drops the handles of dead prototypes. Not a GC point.
+    fn drop_dead_protos(&self, rt: &Runtime) {
+        self.protos.borrow_mut().retain(|&h| {
+            let live = rt.heap.weak(h).is_some();
+            if !live {
+                rt.heap.drop_weak(h);
+            }
+            live
+        });
+    }
+}
+
+/// Adds the current realm's `%Object.prototype%` and `%Array.prototype%` to the list of
+/// initial prototypes: `realm::init_core` calls it once both are in their roots, before any
+/// code can change one. Nothing once [`NO_ELEMENTS_INITIAL_PROTOTYPES`] popped. Not a GC
+/// point.
+pub(crate) fn note_initial_prototypes(rt: &Runtime) {
+    let n = &rt.fuses.no_elements;
+    if !n.initial.intact() {
+        return;
+    }
+    for r in [Root::ObjectPrototype, Root::ArrayPrototype] {
+        let full = {
+            let protos = n.protos.borrow();
+            protos.len() == protos.capacity()
+        };
+        if full {
+            n.drop_dead_protos(rt);
+        }
+        let h = rt.heap.new_weak(val(rt.root(r)));
+        n.protos.borrow_mut().push(h);
+    }
+}
+
+/// The `[[Prototype]]` of `o` changes (`object::set_proto`, the one caller, after its checks
+/// that change nothing and before the change): pops [`NO_ELEMENTS_INITIAL_PROTOTYPES`] if `o`
+/// is an initial prototype, as its new chain may have an index key. After the pop: one load and
+/// a branch. Not a GC point.
+///
+/// While the fuse is intact, most objects need no search of the list (2 handles per realm). An
+/// initial `%Object.prototype%` is in prototype mode since `realm::init_core` made objects
+/// under it. An initial `%Array.prototype%` is in prototype mode too, or it is an Array under
+/// its first prototype, the plain `%Object.prototype%`; a new array of a subclass is an Array
+/// under an Array.
+///
+/// `property::set_prototype_of` refuses a change of the current realm's `%Object.prototype%`
+/// (§10.4.7); this pop covers `%Array.prototype%` and the objects of the other realms.
+#[inline]
+pub(crate) fn note_initial_set_proto(rt: &Runtime, o: u64) {
+    if !rt.fuses.no_elements.initial.intact() {
+        return;
+    }
+    let p = object::proto_of(o);
+    if crate::shape::is_prototype_object(o)
+        || (kind::is_array(o) && p != NULL && !kind::is_array(p))
+    {
+        note_initial_set_proto_now(rt, o);
+    } else {
+        debug_assert!(
+            !rt.fuses.no_elements.is_initial(rt, o),
+            "an initial prototype that the 2 tests above miss"
+        );
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn note_initial_set_proto_now(rt: &Runtime, o: u64) {
+    let n = &rt.fuses.no_elements;
+    if n.is_initial(rt, o) {
+        pop_initial(rt);
+        n.live.set(n.all.intact());
+    }
+}
+
+/// True if no object on the chain from the prototype `p` up has, or can have, an array-index
+/// property: `p` is the current realm's initial `%Array.prototype%` or `%Object.prototype%`,
+/// and [`NO_ELEMENTS_INITIAL_PROTOTYPES`] is intact. False says nothing: the caller walks. The
+/// roots always name the intrinsics the realm started with (only `realm::init_core` and
+/// `realm::switch` write them). A human fast path (`call::human_fast_paths`), so FASTDIFF can
+/// turn it off. A few loads and compares; not a GC point.
+#[inline]
+pub(crate) fn no_index_key_from(rt: &Runtime, p: u64) -> bool {
+    let yes = crate::call::human_fast_paths(rt)
+        && (p == rt.root(Root::ArrayPrototype) || p == rt.root(Root::ObjectPrototype))
+        && realm_intact(rt, NO_ELEMENTS_INITIAL_PROTOTYPES);
+    debug_assert!(
+        !yes || [NULL, rt.root(Root::ObjectPrototype)].contains(&object::proto_of(p)),
+        "the chain above an initial prototype"
+    );
+    yes
+}
+
+/// While [`NO_ELEMENTS_INITIAL_PROTOTYPES`] is intact: false only for an object that is no
+/// initial prototype, so [`pop_no_elements`] does not search the list (2 handles per realm) for
+/// it. An initial `%Object.prototype%` is under null and an initial `%Array.prototype%` is an
+/// Array under an object that is not an Array (`realm::init_core`), and a change of either
+/// `[[Prototype]]` pops the fuse first ([`note_initial_set_proto`]). Not a GC point.
+fn may_be_initial(o: u64) -> bool {
+    let p = object::proto_of(o);
+    p == NULL || (kind::is_array(o) && !kind::is_array(p))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the searches of the list of initial prototypes for an index key
+    /// ([`pop_no_elements`]) on this thread.
+    pub(crate) static KEY_SEARCHES: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Pops [`NO_ELEMENTS_INITIAL_PROTOTYPES`] and drops the list, which nothing reads after it.
+/// Not a GC point.
+fn pop_initial(rt: &Runtime) {
+    rt.fuses
+        .pop(rt, FuseRef::Static(NO_ELEMENTS_INITIAL_PROTOTYPES));
+    for h in rt.fuses.no_elements.protos.take() {
+        rt.heap.drop_weak(h);
+    }
+}
+
+impl Registry {
+    /// Drops the handles of dead realms: their fuse blocks and their initial prototypes
+    /// ([`Registry::sweep`]). Not a GC point.
+    fn drop_dead_realms(&self, rt: &Runtime, inner: &mut Inner) {
+        inner.drop_dead_blocks(rt);
+        self.no_elements.drop_dead_protos(rt);
+    }
+
+    /// The initial prototypes the registry holds (dead ones not yet dropped included).
+    pub(crate) fn initial_proto_count(&self) -> usize {
+        self.no_elements.protos.borrow().len()
+    }
+}
+
+/// The part of [`no_index_key_from`] that reads the fuse, with no panic path and no call, for the
+/// T0 keyed store (`keyed_ic::fast_set`): true if static fuse 11 is intact in the current realm.
+/// The caller compares the prototype of its receiver with the initial `%Array.prototype%`. Not a
+/// GC point.
+#[inline(always)]
+pub(crate) fn initial_intact(rt: &Runtime) -> bool {
+    const ENTRY: u32 =
+        layout::FUSE_ENTRIES + layout::FUSE_ENTRY_SIZE * NO_ELEMENTS_INITIAL_PROTOTYPES;
+    // UNDEFINED while the realm is made ([`realm_intact`]).
+    let Some(b) = rt
+        .root_checked(Root::RealmFuses)
+        .filter(|&b| b != crate::frame::UNDEFINED)
+    else {
+        return false;
+    };
+    // SAFETY: the root holds the live FUSE cell of the realm, whose entries are u32 words
+    // (`layout::FUSE_SIZE` covers each).
+    let w = unsafe { crate::ic::known_cell(b).field::<u32>(ENTRY as usize).read() };
+    debug_assert_eq!(
+        w == layout::FUSE_INTACT,
+        realm_intact(rt, NO_ELEMENTS_INITIAL_PROTOTYPES)
+    );
+    w == layout::FUSE_INTACT
 }

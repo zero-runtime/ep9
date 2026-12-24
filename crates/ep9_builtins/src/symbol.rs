@@ -175,13 +175,7 @@ fn key_for<'s>(
     // 1. If sym is not a Symbol, throw a TypeError exception.
     let sym = args.get(0);
     let Some(sym) = sym.as_symbol() else {
-        // V8's text: "<value> is not a symbol". ToString of an object would run JS, so an
-        // object is named by its type; ToString of any other non-symbol runs none.
-        let text = if sym.is_object() {
-            cx.type_of(sym).to_string()
-        } else {
-            cx.to_rust_string(sym)?
-        };
+        let text = cx.shown(sym);
         return Err(cx.throw_type_error(&format!("{text} is not a symbol")));
     };
     // 2. Return KeyForSymbol(sym).

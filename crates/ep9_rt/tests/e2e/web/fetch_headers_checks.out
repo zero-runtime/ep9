@@ -1,0 +1,50 @@
+set: [["a-b","y"]]
+set place: [["a","1"],["b","9"],["c","3"]]
+set dup: [["a","9"],["b","2"],["c","4"]]
+set num: [["6","null"],["n","5"],["u","undefined"]]
+set 1 arg: TypeError: Headers.set: 2 arguments required, but only 1 found.
+set bad name: TypeError: Headers.set: "a b" is an invalid header name.
+set empty name: TypeError: Headers.set: "" is an invalid header name.
+set bad value: TypeError: Headers.set: "x
+y" is an invalid header value.
+set wide name: TypeError: Cannot convert argument to a ByteString because the character at index 1 has a value of 256 which is greater than 255.
+set wide value: TypeError: Cannot convert argument to a ByteString because the character at index 1 has a value of 256 which is greater than 255.
+set both bad: TypeError: Cannot convert argument to a ByteString because the character at index 1 has a value of 256 which is greater than 255.
+set latin1: é
+set symbol: TypeError: Headers.set: name is a symbol, which cannot be converted to a ByteString.
+append: [["a","1, 2"]]
+cookie: [[["set-cookie","a=1"],["set-cookie","b=2"]],["a=1","b=2"]]
+set cookie: [["set-cookie","c"]]
+copy: [[["b",""],["x-a","1"]],[["b","2"],["x-a","1"]]]
+copy dup: [[["a","1, 2"]],[["a","1, 2, 3"]]]
+copy empty join: [["a","1,"]]
+record: [["b","2"],["content-type","x"]]
+record wide: TypeError: Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255.
+record wide key: TypeError: Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255.
+record symbol: TypeError: Headers constructor: Key Symbol(s) in init is a symbol, which cannot be converted to a ByteString.
+record proto key: [["b","c"]]
+record symbol value: TypeError: Headers constructor: init["a"] is a symbol, which cannot be converted to a ByteString.
+pairs 3: TypeError: Headers constructor: expected name/value pair to be length 2, found 3.
+res headers: [["content-type","text/plain;charset=UTF-8"],["x-q","1"]]
+res copy: [201,[["content-type","text/plain;charset=UTF-8"],["x-q","1"]],[["content-type","text/plain;charset=UTF-8"],["x-q","2"]]]
+res copy H: [[["a","2"]],[["a","1"],["content-type","text/plain;charset=UTF-8"]]]
+res json ct: [["content-type","application/json"]]
+res wide: TypeError: Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255.
+statusText: TypeError: Cannot convert argument to a ByteString because the character at index 1 has a value of 256 which is greater than 255.
+statusText bad: TypeError: Invalid statusText
+statusText ok:  hi 
+iter live: ["a1","b2","c3"]
+record: wide value, then a symbol value: TypeError: Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255.
+record: wide key, then a symbol value: TypeError: Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255.
+record: bad name, then a wide value: TypeError: Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255.
+record: wide value stops the reads: ["Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255."]
+record: wide key stops the reads: ["Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255."]
+record: wide value stops a toString: ["Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255."]
+c.json shape with a wide header: TypeError: Cannot convert argument to a ByteString because the character at index 1 has a value of 256 which is greater than 255.
+set wide then ok: ["Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255.",[["a","1"]]]
+set bad value keeps: ["Headers.set: \"x\u0000y\" is an invalid header value.",[["a","1"]]]
+set object: [["n","v"]]
+copy with a patched species: [0,[["a","1"],["b","2"]]]
+copy of a copy of a copy: [[["a","1"],["b","2"]],[["a","1, 9"],["b","2"]]]
+copy of a joined list: [[["a","1, 2"],["b","x"]],[["a","3"],["b","x"]]]
+init twice with one Headers: [[["a","1"]],[["a","2"],["content-type","text/plain;charset=UTF-8"]],[["a","1, 3"],["content-type","text/plain;charset=UTF-8"]]]

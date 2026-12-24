@@ -59,9 +59,43 @@ use super::{enter, info, ret, strict};
 // ---- CallRuntime ---------------------------------------------------------------------------
 
 /// `CallRuntime(id, args)`. `first` is the slot offset of the first argument register.
+///
+/// ASYNC-ROUTE: each call of an async function runs ids 32 and 34 once, and id 33 for each `await`; an
+/// async generator runs id 36 once, and ids 37 and 38 for each `yield`. They take 2 arguments and go to their own
+/// functions from here, with no frame for the arms of [`call_runtime_by_id`].
 #[cold]
 #[inline(never)]
 pub(crate) fn call_runtime(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    id: u16,
+    first: isize,
+    argc: u32,
+) -> u64 {
+    const ENTER: u16 = RuntimeId::AsyncFunctionEnter as u16;
+    const AWAIT: u16 = RuntimeId::AsyncFunctionAwait as u16;
+    const RESOLVE: u16 = RuntimeId::AsyncFunctionResolve as u16;
+    const GENERATOR_ENTER: u16 = RuntimeId::AsyncGeneratorEnter as u16;
+    const GENERATOR_AWAIT: u16 = RuntimeId::AsyncGeneratorAwait as u16;
+    const GENERATOR_YIELD: u16 = RuntimeId::AsyncGeneratorYield as u16;
+    if argc == 2 {
+        match id {
+            ENTER => return super::async_fn::enter_at(cx, fp, pc, first),
+            AWAIT => return super::async_fn::await_at(cx, fp, pc, first),
+            RESOLVE => return super::async_fn::resolve_at(cx, fp, pc, first),
+            GENERATOR_ENTER => return super::async_gen::enter_at(cx, fp, pc, first),
+            GENERATOR_AWAIT => return super::async_gen::await_at(cx, fp, pc, first),
+            GENERATOR_YIELD => return super::async_gen::yield_at(cx, fp, pc, first),
+            _ => {}
+        }
+    }
+    call_runtime_by_id(cx, fp, pc, id, first, argc)
+}
+
+/// [`call_runtime`] for every id.
+#[inline(never)]
+fn call_runtime_by_id(
     cx: &mut Cx,
     fp: *mut u64,
     pc: *const u8,
@@ -95,11 +129,11 @@ pub(crate) fn call_runtime(
             "Result of the Symbol.iterator method is not an object",
         )),
         Some(Id::CreateIterResultObject) => {
-            let rt = cx.rt();
-            let o = object::new_plain_object(rt);
-            own_define(rt, o, rt.atom(Atom::ValueKey), a(0), attr::DEFAULT);
-            let done = conv::boolean(conv::to_boolean(a(1)));
-            own_define(rt, o, rt.atom(Atom::Done), done, attr::DEFAULT);
+            // §7.4.14, for each `yield`: the kept shape of the current realm, or the 2 defines
+            // (`object::new_iter_result`, ITER-RESULT-SHAPE). `done` is a boolean constant of
+            // the bytecode. GC point: the value is in the frame and in a Rust local.
+            let done = conv::to_boolean(a(1));
+            let o = object::new_iter_result(cx.rt(), a(0), done);
             Ok(o)
         }
         Some(Id::DefineClass) => define_class(cx, a(0), a(1)),
@@ -123,9 +157,30 @@ pub(crate) fn call_runtime(
             copy_data_properties(cx, a(0), a(1), UNDEFINED).map(|_| a(0))
         }
         Some(Id::CopyDataPropertiesExcluding) => (|| -> Res<u64> {
+            let left_out = 1..argc;
+            // A key that is an atom or a symbol already compares by its bits with a key of a shape.
+            let is_key =
+                |k: u64| crate::kinds::is_symbol(k) || is_string(k) && crate::string::is_atom(k);
+            let keys = left_out.clone().all(|i| is_key(a(i)));
+            let shape = if keys {
+                super::clone::plain(a(0))
+            } else {
+                None
+            };
+            if let Some(s) = shape
+                && let Some(o) =
+                    super::clone::fields(cx.rt(), a(0), s, |k| left_out.clone().any(|i| a(i) == k))
+            {
+                return Ok(o);
+            }
             let ex = key_array(cx, fp, first + 1, argc.saturating_sub(1))?;
             let o = object::new_plain_object(cx.rt());
-            copy_data_properties(cx, o, a(0), ex)?;
+            // With no key to convert, no JS ran since `plain`: a source that it refused is the same.
+            if keys && shape.is_none() {
+                copy_by_key(cx, o, a(0), ex)?;
+            } else {
+                copy_data_properties(cx, o, a(0), ex)?;
+            }
             Ok(o)
         })(),
         // §13.2.5.5 PropertyDefinitionEvaluation of `__proto__: v`: if `v` is an object or
@@ -177,9 +232,7 @@ pub(crate) fn call_runtime(
         }
         // ---- ABI 3 ----
         // slow/generator.rs (P1-GEN-VM).
-        Some(Id::CreateGeneratorObject) => {
-            super::generator::create_generator_object(cx, fp, a(0), a(1))
-        }
+        Some(Id::CreateGeneratorObject) => crate::generator::create_object(cx, fp, a(0), a(1)),
         Some(Id::GeneratorGetResumeMode) => super::generator::generator_get_resume_mode(cx, a(0)),
         Some(Id::GeneratorClose) => super::generator::generator_close(cx, a(0)),
         Some(Id::ThrowThrowMethodMissing) => super::generator::throw_throw_method_missing(cx),
@@ -478,7 +531,7 @@ fn define_class(cx: &mut Cx, ctor: u64, heritage: u64) -> Res<u64> {
     } else if !object::is_constructor(heritage) {
         let msg = format!(
             "Class extends value {} is not a constructor or null",
-            describe(heritage)
+            crate::site_text::shown(cx, heritage)
         );
         return Err(throw_error(cx, ErrorKind::TypeError, &msg));
     } else {
@@ -653,15 +706,20 @@ pub(super) fn copy_data_properties(
     source: u64,
     excluded: u64,
 ) -> Res<()> {
+    let skip = |k: u64| is_array(excluded) && is_excluded(excluded, k);
+    if is_object(target) && super::clone::into(cx, target, source, skip)? {
+        return Ok(());
+    }
+    copy_by_key(cx, target, source, excluded)
+}
+
+/// [`copy_data_properties`] key by key: for a source that `clone::plain` refuses.
+pub(super) fn copy_by_key(cx: &mut Cx, target: u64, source: u64, excluded: u64) -> Res<()> {
     let rt = cx.rt();
     if source == UNDEFINED || source == NULL || !is_object(target) {
         return Ok(());
     }
-    let skip = |k: u64| {
-        is_array(excluded)
-            && (0..object::array_len(excluded))
-                .any(|j| object::array_get(excluded, j).is_some_and(|e| object::key_eq(e, k)))
-    };
+    let skip = |k: u64| is_array(excluded) && is_excluded(excluded, k);
     if is_string(source) {
         // GC point for a rope; then each unit is an O(1) read of the flat form.
         let source = crate::string::flatten(cx, source);
@@ -696,6 +754,12 @@ pub(super) fn copy_data_properties(
         }
     }
     Ok(())
+}
+
+/// True if the array `excluded` of property keys has `k`. Not a GC point.
+fn is_excluded(excluded: u64, k: u64) -> bool {
+    (0..object::array_len(excluded))
+        .any(|j| object::array_get(excluded, j).is_some_and(|e| object::key_eq(e, k)))
 }
 
 /// The property keys of `count` registers from slot `first` of `fp`, as a new array.

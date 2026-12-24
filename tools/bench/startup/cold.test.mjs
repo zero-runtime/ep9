@@ -98,12 +98,12 @@ test("cold: a report from 3 fake engines", (t) => {
 test("report: unequal builds are VOID and print no ratio", () => {
   const list = [{ name: "A", cmd: "a", args: [] }, { name: "B", cmd: "b", args: [] }, { name: "N", cmd: "n", args: [] }];
   const times = { A: [1e6], B: [2e6], N: [3e6] };
-  const text = report({ list, times, mem: {}, ins: {}, voidWhy: ["PROFILE: [profile.release] lto: false, root \"fat\""] });
-  assert.match(text, /^VOID\tPROFILE: /m);
+  const text = report({ list, times, mem: {}, ins: {}, voidWhy: ["MEMBER: crates/ep9_rt/Cargo.toml has profile.release"] });
+  assert.match(text, /^VOID\tMEMBER: /m);
   assert.doesNotMatch(text, /ratio|B-A/);
   assert.match(text, /^B\tb\t2\.000\t-\t-\t-$/m);
 });
 
-test("equalBuilds holds on this tree (rt-guards LOCK and PROFILE)", () => {
+test("equalBuilds holds on this tree (rt-guards MEMBER)", () => {
   assert.deepEqual(equalBuilds(path.resolve(import.meta.dirname, "../../..")), []);
 });

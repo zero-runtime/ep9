@@ -1,0 +1,65 @@
+before                     ReferenceError: Cannot access 'x' before initialization
+before, called later       1
+after                      1
+inside                     ReferenceError: Cannot access 'x' before initialization
+inside, called later       function
+typeof                     ReferenceError: Cannot access 'x' before initialization
+two deep                   2
+two deep, early            ReferenceError: Cannot access 'x' before initialization
+declaration                ReferenceError: Cannot access 'x' before initialization
+declaration, later         1
+inner declaration          ReferenceError: Cannot access 'x' before initialization
+declaration in a block     1
+switch, skipped            ReferenceError: Cannot access 'x' before initialization
+switch, not skipped        1
+switch, in a block         3
+switch, second time        1ReferenceErrorfunction
+store                      ReferenceError: Cannot access 'x' before initialization
+store, constant            ReferenceError: Cannot access 'x' before initialization
+store, constant, later     TypeError: Assignment to constant variable.
+store, then load           5
+compound                   ReferenceError: Cannot access 'x' before initialization
+for head                   ReferenceError: Cannot access 'x' before initialization
+for head, later            ReferenceError: Cannot access 'x' before initialization
+for body                   1,2
+for update                 1,2,3
+for initializer            0
+for initializer, early     ReferenceError: Cannot access 'i' before initialization
+parameters                 1
+parameters, early          ReferenceError: Cannot access 'b' before initialization
+parameters, body           3
+parameters, pattern        1
+parameters, pattern 2      ReferenceError: Cannot access 'a' before initialization
+catch pattern              ReferenceError: Cannot access 'b' before initialization
+destructuring              4
+destructuring, early       ReferenceError: Cannot access 'a' before initialization
+class, method              C
+class, method, renamed     C
+class, constructor         true
+class, field               C
+class, static field        C
+class, static block        C
+class, computed key        ReferenceError: Cannot access 'C' before initialization
+class, computed method     ReferenceError: Cannot access 'C' before initialization
+class, heritage            ReferenceError: Cannot access 'C' before initialization
+class, private method      C
+class, before              ReferenceError: Cannot access 'C' before initialization
+class, uses a later one    ReferenceError: Cannot access 'x' before initialization
+class, uses it later       1
+expression name            D
+this, before super         ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor
+this, after super          2
+this, one way              1, ReferenceError
+this, in a loop            1
+this, super twice          ReferenceError: Super constructor may only be called once
+this, in try               ReferenceError2
+branches                   Cannot access 'y' before initialization,Cannot access 'x' before initialization,Cannot access 'y' before initialization,Cannot access 'y' before initialization,3,3
+loop, checked in the body  Cannot access 'x' before initialization,Cannot access 'x' before initialization,7,7
+try, checked in the block  Cannot access 'x' before initialization,Cannot access 'x' before initialization,8,number8
+short circuit              Cannot access 'x' before initialization9
+optional chain             Cannot access 'x' before initializationk
+direct eval                Cannot access 'x' before initialization1
+direct eval, store         4
+with                       3
+indirect eval              Cannot access 'x' before initialization1
+generator                  0,Cannot access 'x' before initialization,0,1,3

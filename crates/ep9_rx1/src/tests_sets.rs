@@ -1,7 +1,10 @@
 //! Unit tests of port step 2 (the class sets): membership against node (V8), the V8
 //! algorithms on small lists, the case data, and the tables.
 
+use std::borrow::Cow;
+
 use super::*;
+use crate::charset::{canonical, clamped_to_one_byte};
 use crate::special_case::Mode;
 
 fn flags(s: &str) -> Flags {
@@ -715,8 +718,19 @@ fn list_operations_equal_a_bit_model() {
                 let b = (next() % u64::from(N)) as u32;
                 l.push(r(a.min(b), a.max(b)));
             }
+            // The two that copy only when they must: the same list, in place when it is canonical.
+            let raw = l.clone();
             canonicalize(l);
             assert!(is_canonical(l));
+            let list = canonical(&raw);
+            assert_eq!(&*list, &**l);
+            assert_eq!(matches!(list, Cow::Borrowed(_)), is_canonical(&raw));
+            let high: Vec<_> = l.iter().map(|x| r(x.from() + 224, x.to() + 224)).collect();
+            let mut clamped = high.clone();
+            clamp_to_one_byte(&mut clamped);
+            let list = clamped_to_one_byte(canonical(&high));
+            assert_eq!(&*list, &*clamped);
+            assert_eq!(matches!(list, Cow::Borrowed(_)), clamped == high);
         }
         let (a, b) = (to_bits(&lists[0]), to_bits(&lists[1]));
         assert_eq!(to_bits(&intersect(&lists[0], &lists[1])), a & b);
@@ -947,4 +961,245 @@ fn class_subtraction_work_grows_linearly() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+/// Exhaustively verifies the O(1) Latin-1 case-folding fast paths (`add_case_equivalents_one_byte`
+/// and `add_unicode_case_equivalents_one_byte`) against the full `CASE_ORBIT`/`IGNORE_SET` closure
+/// across every single code point `0..=0x10FFFF` and across multi-range inputs, AND verifies that
+/// the public `add_case_equivalents(..., true)` / `class_ranges(..., true)` API preserves
+/// above-Latin-1 equivalents before clamping.
+#[test]
+fn one_byte_case_equivalents_match_full_closure_exhaustively() {
+    // 0. Public API preserves V8 AddCaseEquivalents(is_one_byte = true) before clamping.
+    for (pat, present, absent) in [
+        (r"[\u00FF]", &[0x00ffu32, 0x0178][..], &[0x0079u32][..]),
+        (r"[\u00B5]", &[0x00b5, 0x039c, 0x03bc][..], &[0x006d][..]),
+        (r"[\u0178]", &[0x00ff, 0x0178][..], &[0x0179][..]),
+        (r"[\u0100]", &[0x0100][..], &[0x0101][..]),
+        (
+            r"[a]",
+            &[u32::from(b'a'), u32::from(b'A')][..],
+            &[0x017f][..],
+        ),
+    ] {
+        let parsed = parse_str(pat, flags("i")).expect("valid pattern");
+        let Tree::ClassRanges(cr) = &parsed.tree else {
+            panic!("expected ClassRanges for {pat}");
+        };
+        let set = class_ranges(cr, flags("i"), true);
+        for &c in present {
+            assert!(
+                set.matches(c),
+                "public class_ranges({pat}, i, one_byte=true) should match U+{c:04X}"
+            );
+        }
+        for &c in absent {
+            assert!(
+                !set.matches(c),
+                "public class_ranges({pat}, i, one_byte=true) should not match U+{c:04X}"
+            );
+        }
+    }
+
+    // 1. Every singleton code point 0..=0x10FFFF (both legacy /i and Unicode /ui,/vi).
+    for c in 0..=MAX_CODE_POINT {
+        let mut full_legacy = vec![CharacterRange::singleton(c)];
+        add_case_equivalents(&mut full_legacy, false);
+        canonicalize(&mut full_legacy);
+        clamp_to_one_byte(&mut full_legacy);
+
+        let mut fast_legacy = vec![CharacterRange::singleton(c)];
+        crate::charset::add_case_equivalents_one_byte(&mut fast_legacy);
+        canonicalize(&mut fast_legacy);
+        clamp_to_one_byte(&mut fast_legacy);
+        assert_eq!(fast_legacy, full_legacy, "legacy one-byte U+{c:04X}");
+
+        let mut full_unicode = vec![CharacterRange::singleton(c)];
+        add_unicode_case_equivalents(&mut full_unicode);
+        clamp_to_one_byte(&mut full_unicode);
+
+        let mut fast_unicode = vec![CharacterRange::singleton(c)];
+        crate::charset::add_unicode_case_equivalents_one_byte(&mut fast_unicode);
+        assert!(is_canonical(&fast_unicode));
+        clamp_to_one_byte(&mut fast_unicode);
+        assert_eq!(fast_unicode, full_unicode, "unicode one-byte U+{c:04X}");
+    }
+
+    // 2. Explicit spot checks for cross-plane Latin-1 foldings in both modes.
+    for (cp, legacy_latin1, unicode_latin1) in [
+        (0x0178u32, vec![r(0x00ff, 0x00ff)], vec![r(0x00ff, 0x00ff)]),
+        (0x039cu32, vec![r(0x00b5, 0x00b5)], vec![r(0x00b5, 0x00b5)]),
+        (0x03bcu32, vec![r(0x00b5, 0x00b5)], vec![r(0x00b5, 0x00b5)]),
+        (
+            0x017fu32,
+            vec![],
+            vec![r(0x0053, 0x0053), r(0x0073, 0x0073)],
+        ),
+        (
+            0x212au32,
+            vec![],
+            vec![r(0x004b, 0x004b), r(0x006b, 0x006b)],
+        ),
+        (
+            0x212bu32,
+            vec![],
+            vec![r(0x00c5, 0x00c5), r(0x00e5, 0x00e5)],
+        ),
+        (0x1e9eu32, vec![], vec![r(0x00df, 0x00df)]),
+    ] {
+        let mut v = vec![CharacterRange::singleton(cp)];
+        crate::charset::add_case_equivalents_one_byte(&mut v);
+        canonicalize(&mut v);
+        clamp_to_one_byte(&mut v);
+        assert_eq!(v, legacy_latin1, "legacy spot U+{cp:04X}");
+
+        let mut u = vec![CharacterRange::singleton(cp)];
+        crate::charset::add_unicode_case_equivalents_one_byte(&mut u);
+        clamp_to_one_byte(&mut u);
+        assert_eq!(u, unicode_latin1, "unicode spot U+{cp:04X}");
+    }
+
+    // 3. Multi-range inputs spanning boundary code points and random ranges.
+    let anchors: &[u32] = &[
+        0x00, 0x40, 0x41, 0x4b, 0x53, 0x5a, 0x5b, 0x60, 0x61, 0x6b, 0x73, 0x7a, 0x7b, 0xb5, 0xbf,
+        0xc0, 0xc5, 0xd6, 0xd7, 0xd8, 0xde, 0xdf, 0xe0, 0xe5, 0xf6, 0xf7, 0xf8, 0xfe, 0xff, 0x100,
+        0x178, 0x17f, 0x39c, 0x3bc, 0x1e9e, 0x212a, 0x212b, 0xd800, 0xdfff, 0xffff, 0x10000,
+        0x10_ffff,
+    ];
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for _ in 0..500 {
+        let mut base = Vec::new();
+        for _ in 0..(next() % 6 + 1) {
+            let a = anchors[(next() as usize) % anchors.len()];
+            let b = anchors[(next() as usize) % anchors.len()];
+            base.push(r(a.min(b), a.max(b)));
+        }
+        canonicalize(&mut base);
+
+        let mut full_l = base.clone();
+        add_case_equivalents(&mut full_l, false);
+        canonicalize(&mut full_l);
+        clamp_to_one_byte(&mut full_l);
+        let mut fast_l = base.clone();
+        crate::charset::add_case_equivalents_one_byte(&mut fast_l);
+        canonicalize(&mut fast_l);
+        clamp_to_one_byte(&mut fast_l);
+        assert_eq!(fast_l, full_l, "legacy multi {base:?}");
+
+        // Public add_case_equivalents(..., true) matches V8's non-clamped closure.
+        let mut pub_l = base.clone();
+        add_case_equivalents(&mut pub_l, true);
+        let mut ref_others = Vec::new();
+        for &rg in &base {
+            if rg.from() > 0xffff {
+                continue;
+            }
+            let mut to = rg.to().min(0xffff);
+            if !crate::charset::range_contains_latin1_equivalents(rg) {
+                if rg.from() > 0xff {
+                    continue;
+                }
+                to = to.min(0xff);
+            }
+            ref_others.push(r(rg.from(), to));
+        }
+        canonicalize(&mut ref_others);
+        let already = ref_others.clone();
+        special_case::close_over(&mut ref_others, Mode::NonUnicode);
+        let mut ref_pub = base.clone();
+        ref_pub.extend(subtract(&ref_others, &already));
+        assert_eq!(pub_l, ref_pub, "public one-byte multi {base:?}");
+
+        let mut full_u = base.clone();
+        add_unicode_case_equivalents(&mut full_u);
+        clamp_to_one_byte(&mut full_u);
+        let mut fast_u = base.clone();
+        crate::charset::add_unicode_case_equivalents_one_byte(&mut fast_u);
+        clamp_to_one_byte(&mut fast_u);
+        assert_eq!(fast_u, full_u, "unicode multi {base:?}");
+    }
+}
+
+/// Verifies `close_over(..., Mode::NonUnicode)`, `WORD_UNICODE_ICASE_RANGES`, and
+/// `case_independent_letters` one-byte Unicode fast path against the full reference definitions.
+#[test]
+fn close_over_and_word_escape_match_reference() {
+    use crate::unicode_sets::{CASE_ORBIT, IGNORE_SET};
+
+    // 1. WORD_UNICODE_ICASE_RANGES matches closing WORD_RANGES under Unicode Simple_Case_Folding.
+    let mut word_ref = Vec::new();
+    add_class_escape(StandardSet::Word, &mut word_ref, false);
+    canonicalize(&mut word_ref);
+    add_unicode_case_equivalents(&mut word_ref);
+    let mut word_fast = Vec::new();
+    add_class_escape(StandardSet::Word, &mut word_fast, true);
+    assert!(is_canonical(&word_fast));
+    assert_eq!(word_fast, word_ref);
+
+    let mut not_word_fast = Vec::new();
+    add_class_escape(StandardSet::NotWord, &mut not_word_fast, true);
+    assert!(is_canonical(&not_word_fast));
+    assert_eq!(not_word_fast, negate(&word_ref));
+
+    // 2. Reference NonUnicode close_over formula vs optimized close_over on tricky ranges.
+    let ignore: Vec<CharacterRange> = IGNORE_SET.iter().map(|&(f, t)| r(f, t)).collect();
+    let ref_non_unicode = |input: &[CharacterRange]| -> Vec<CharacterRange> {
+        let mut closed = subtract(input, &ignore);
+        let mut added = Vec::new();
+        for &rg in &closed {
+            let start = CASE_ORBIT.partition_point(|&(c, _)| c < rg.from());
+            for &(c, _) in CASE_ORBIT[start..]
+                .iter()
+                .take_while(|&&(c, _)| c <= rg.to())
+            {
+                let mut cur =
+                    CASE_ORBIT[CASE_ORBIT.binary_search_by_key(&c, |&(x, _)| x).unwrap()].1;
+                while cur != c {
+                    added.push(CharacterRange::singleton(cur));
+                    cur = CASE_ORBIT[CASE_ORBIT.binary_search_by_key(&cur, |&(x, _)| x).unwrap()].1;
+                }
+            }
+        }
+        closed.extend(added);
+        canonicalize(&mut closed);
+        let closed = subtract(&closed, &ignore);
+        let closed = subtract(&closed, &[r(0x10000, MAX_CODE_POINT)]);
+        let mut out = input.to_vec();
+        out.extend(closed);
+        canonicalize(&mut out);
+        out
+    };
+    let cases = [
+        vec![r(0x0000, 0xffff)],
+        vec![r(0x0041, 0x005a), r(0x0061, 0x007a)],
+        vec![r(0x00c0, 0x00ff)],
+        vec![r(0x00df, 0x0180)],
+        vec![r(0x1e9e, 0x1e9e)],
+        vec![r(0x1f70, 0x2130)],
+        vec![r(0x0030, 0x0039)],
+        vec![r(0x0000, 0x002f), r(0x003a, 0xffff)],
+    ];
+    for case in cases {
+        let mut got = case.clone();
+        special_case::close_over(&mut got, Mode::NonUnicode);
+        assert_eq!(got, ref_non_unicode(&case), "{case:?}");
+    }
+
+    // 3. case_independent_letters one-byte == two-byte filtered to <= 0xFF for every BMP unit.
+    for unicode in [false, true] {
+        for c in 0..=0xffffu16 {
+            let full: Vec<u16> = case_independent_letters(c, unicode, false)
+                .into_iter()
+                .filter(|&u| u <= 0xff)
+                .collect();
+            let one = case_independent_letters(c, unicode, true);
+            assert_eq!(one, full, "unicode={unicode} U+{c:04X}");
+        }
+    }
 }

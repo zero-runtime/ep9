@@ -173,7 +173,8 @@ impl ErrorKind {
     }
 }
 
-/// Where a throw happened: unit index and UTF-8 source offset.
+/// Where a throw happened: unit index and UTF-8 source offset. The unit is the one that stands for
+/// the code (`LoadedUnit::code`), so all units of one eval code share its line table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Site {
     pub unit: u32,
@@ -287,6 +288,8 @@ pub(crate) struct Runtime {
     /// The microtask job queue, the rejected-promise list and the built-in closure infos
     /// (`jobs.rs`, P4-PROMISE): heap records behind a root source.
     pub jobs: crate::jobs::JobState,
+    /// The FunctionInfos of the host constructors (`Cx::new_builtin_constructor`, `abi/host_forms.rs`).
+    pub(crate) host_classes: crate::abi::host_forms::HostClasses,
     /// A number that no other runtime of the process gets ([`NEXT_ID`]): the key of the
     /// isolate's module hosts (`module::host_key`). An address can come again after a drop;
     /// this number does not.
@@ -299,6 +302,12 @@ pub(crate) struct Runtime {
     /// The shape lookup cache (`shape_cache.rs`, M14-P1 SHAPE-CACHE): (shape, key) -> the
     /// descriptor index or absent, flushed at every GC. Rust memory, no root slot.
     pub shape_cache: crate::shape_cache::ShapeCache,
+    /// The for-in key cache (`property.rs`, FOR-IN-KEYS): receiver shape -> key array, emptied at
+    /// every GC. Rust memory, no root slot.
+    pub(crate) for_in_cache: crate::property::ForInCache,
+    /// The lookup cache (`lookup_cache.rs`): (scope of the start context, name) -> where a lookup by
+    /// name found it, emptied at every GC. Rust memory, no root slot.
+    pub(crate) lookup_cache: crate::lookup_cache::LookupCache,
     /// The xorshift128+ state of `Math.random` (`Cx::math_random`; M4-P1 MATH1, V9-D16), seeded per
     /// isolate from the process hash key and [`Runtime::id`] ([`rng_seed`]). Never both words 0.
     pub rng: Cell<[u64; 2]>,
@@ -336,6 +345,11 @@ pub(crate) struct Runtime {
     pub buffers: crate::array_buffer::BufferTable,
     /// The tier slot (`tier.rs`, T1 S4a): the tier manager's state, only through `TierCx::state`.
     pub tier_state: Cell<Option<Box<dyn core::any::Any>>>,
+    /// The first shape of the objects of each constructor (`construct_ic.rs`, FIRST-SHAPE), emptied
+    /// at every GC. Rust memory, no root slot.
+    pub(crate) first_shapes: crate::construct_ic::FirstShapes,
+    /// The texts for the messages of TypeErrors (`site_text.rs`). Rust memory, no Value.
+    pub(crate) site_texts: crate::site_text::SiteTexts,
 }
 
 /// The next [`Runtime::id`].
@@ -372,6 +386,11 @@ impl Runtime {
         compiler: Option<&'static CompilerHooks>,
     ) -> Box<Runtime> {
         crate::object::register_kinds(&heap);
+        // STR-FILL: every maker of a flat string writes all its units before the next GC point
+        // (`string::alloc_string` and its callers), so the heap need not fill the text first.
+        const { assert!(crate::string::strf::DATA == Heap::RAW_TEXT_OFFSET) };
+        heap.set_raw_text(crate::kinds::SEQ_LATIN1);
+        heap.set_raw_text(crate::kinds::SEQ_UTF16);
         let shared = Rc::new(Shared::new(stack_slots));
         let sh = Rc::clone(&shared);
         heap.add_root_source(move |t| sh.trace(t));
@@ -379,8 +398,11 @@ impl Runtime {
         let rt = Box::new(Runtime {
             // The fields that register a heap source come before `heap` moves in.
             jobs: crate::jobs::JobState::new(&heap),
+            host_classes: crate::abi::host_forms::HostClasses::default(),
             stub_cache: crate::stub_cache::StubCache::new(&heap),
             shape_cache: crate::shape_cache::ShapeCache::new(&heap),
+            for_in_cache: crate::property::ForInCache::new(&heap),
+            lookup_cache: crate::lookup_cache::LookupCache::new(&heap),
             rng: Cell::new(rng_seed(id)),
             kept_objects: crate::weakref::KeptObjects::new(&heap),
             regexp_programs: crate::regexp::ProgramTable::new(&heap),
@@ -390,6 +412,8 @@ impl Runtime {
             call_window_jitter: Cell::new(0),
             buffers: crate::array_buffer::BufferTable::new(&heap),
             tier_state: Cell::new(None),
+            first_shapes: crate::construct_ic::FirstShapes::new(&heap),
+            site_texts: crate::site_text::SiteTexts::default(),
             heap,
             shared,
             units: RefCell::new(Vec::new()),
@@ -838,6 +862,21 @@ fn atom_slot(a: Atom) -> usize {
         ATOM_ROOTS + v
     } else {
         APPENDED_ATOM_SLOTS[v - A2_ATOM_COUNT]
+    }
+}
+
+impl Runtime {
+    /// [`Runtime::atom`] with no panic path, for a T0 fast body (`TypeOf`): `None` only if the
+    /// root table had no slot for `a`, which no table lacks.
+    #[inline(always)]
+    pub(crate) fn atom_checked(&self, a: Atom) -> Option<u64> {
+        self.shared.roots.get(atom_slot(a)).map(Cell::get)
+    }
+
+    /// [`Runtime::root`] with no panic path, for a T0 fast body (as [`Runtime::atom_checked`]).
+    #[inline(always)]
+    pub(crate) fn root_checked(&self, r: Root) -> Option<u64> {
+        self.shared.roots.get(root_slot(r)).map(Cell::get)
     }
 }
 

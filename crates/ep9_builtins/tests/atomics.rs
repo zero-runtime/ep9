@@ -486,6 +486,35 @@ fn wait_async_timeouts_resolve_in_a_spin_and_in_a_host_loop() {
     }
 }
 
+/// A cleanup callback of a FinalizationRegistry that queues a job and ends an async waiter: the job
+/// runs before the waiter is served, so what the job queues comes before the reaction of the waiter.
+/// Node's order for this script (`--expose-gc`).
+#[test]
+fn a_job_of_a_cleanup_callback_runs_before_a_waiter_that_it_ended() {
+    common::on_big_stack(|| {
+        let mut iso = agent(false);
+        script(
+            &mut iso,
+            "const i32 = new Int32Array(new SharedArrayBuffer(4));
+             Atomics.waitAsync(i32, 0, 0).value.then(() => say('W'));
+             let first = true;
+             const registry = new FinalizationRegistry(() => {
+               if (!first) return;
+               first = false;
+               Promise.resolve().then(() => { say('A'); Promise.resolve().then(() => say('B')); });
+               Atomics.notify(i32, 0);
+             });
+             (() => { for (let i = 0; i < 100; i++) registry.register({ i }, i); })();",
+        )
+        .unwrap();
+        assert_eq!(said(), [""; 0]);
+        iso.collect_garbage();
+        iso.perform_microtask_checkpoint().unwrap();
+        assert_eq!(said(), ["A", "B", "W"]);
+        assert_eq!(iso.async_waiter_count(), 0);
+    });
+}
+
 /// A notify from an isolate on another thread resolves the `waitAsync` promise of this one
 /// through its inbox and the host loop (the other side spins until the waiter is in the list).
 #[test]

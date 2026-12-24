@@ -2,7 +2,7 @@
 # So keep it to aliases and the x86-64 [target] rustflags below: no [build] table, no other flag.
 # The x86-64 rustflags are the handler alignment of H15:39 (M10-PRE-ALIGN-FORM): every function that
 # LLVM compiles starts on a 64-byte line (not naked_asm! functions or compiler_builtins). They change
-# code placement only, never behavior. Stable Rust 1.99.1 has no per-function align attribute, so this
+# code placement only, never behavior. Stable Rust 1.100.1 has no per-function align attribute, so this
 # is the only form. Cargo joins and replaces flag sources by its own precedence rules: RUSTFLAGS (or
 # CARGO_ENCODED_RUSTFLAGS) in the environment replaces these rustflags, and other sources (for example
 # extra rustc arguments) can add flags. So the flag text is not the evidence: `disasm-check --frames`

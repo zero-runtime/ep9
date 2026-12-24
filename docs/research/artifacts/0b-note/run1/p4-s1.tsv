@@ -1,0 +1,141 @@
+workload	what	other	attr	add-limit	delete	prevent-ext	set-proto	elements	born	all
+Air	slow-visit	0	0	0	0	0	272194	0	0	272194
+Air	slow-objects	0	0	0	0	0	1	0	0	1
+Air	to-dictionary	0	0	0	0	0	13	0	0	13
+Air	miss-path-all									4607853
+Babylon	slow-visit	0	0	202435	0	0	124	0	0	202559
+Babylon	slow-objects	0	0	1	0	0	1	0	0	2
+Babylon	to-dictionary	0	0	1	0	0	14	0	0	15
+Babylon	miss-path-all									223005
+Basic	slow-visit	0	0	0	0	0	0	0	0	0
+Basic	slow-objects	0	0	0	0	0	0	0	0	0
+Basic	to-dictionary	0	0	0	0	0	11	0	0	11
+Basic	miss-path-all									2825
+Box2D	slow-visit	0	0	6391098	0	0	0	0	0	6391098
+Box2D	slow-objects	0	0	9	0	0	0	0	0	9
+Box2D	to-dictionary	0	0	38	0	0	11	0	0	49
+Box2D	miss-path-all									6399956
+FlightPlanner	slow-visit	0	0	0	0	0	2460526	0	0	2460526
+FlightPlanner	slow-objects	0	0	0	0	0	2	0	0	2
+FlightPlanner	to-dictionary	0	0	1	0	0	21	0	0	22
+FlightPlanner	miss-path-all									2481793
+ML	slow-visit	0	0	0	0	0	10626818	0	0	10626818
+ML	slow-objects	0	0	0	0	0	5	0	0	5
+ML	to-dictionary	0	1	7560	0	0	23	0	0	7584
+ML	miss-path-all									13878788
+OfflineAssembler	slow-visit	0	0	0	0	0	1939787	0	0	1939787
+OfflineAssembler	slow-objects	0	0	0	0	0	11	0	0	11
+OfflineAssembler	to-dictionary	0	0	0	0	0	50	0	0	50
+OfflineAssembler	miss-path-all									1952360
+Sunspider	slow-visit	0	0	0	0	0	0	0	0	0
+Sunspider	slow-objects	0	0	0	0	0	0	0	0	0
+Sunspider	to-dictionary	0	0	1920	0	0	132	0	0	2052
+Sunspider	miss-path-all									1947163
+UniPoker	slow-visit	0	0	0	0	0	0	0	0	0
+UniPoker	slow-objects	0	0	0	0	0	0	0	0	0
+UniPoker	to-dictionary	0	0	0	0	0	12	0	0	12
+UniPoker	miss-path-all									181
+ai-astar	slow-visit	0	0	0	0	0	0	0	0	0
+ai-astar	slow-objects	0	0	0	0	0	0	0	0	0
+ai-astar	to-dictionary	0	0	0	0	0	11	0	0	11
+ai-astar	miss-path-all									159
+cdjs	slow-visit	0	0	0	0	0	0	0	0	0
+cdjs	slow-objects	0	0	0	0	0	0	0	0	0
+cdjs	to-dictionary	0	0	0	0	0	11	0	0	11
+cdjs	miss-path-all									594
+crypto	slow-visit	0	0	0	0	0	0	0	0	0
+crypto	slow-objects	0	0	0	0	0	0	0	0	0
+crypto	to-dictionary	0	0	0	0	0	11	0	0	11
+crypto	miss-path-all									712
+delta-blue	slow-visit	0	0	0	0	0	0	0	0	0
+delta-blue	slow-objects	0	0	0	0	0	0	0	0	0
+delta-blue	to-dictionary	0	0	0	0	0	11	0	0	11
+delta-blue	miss-path-all									803
+doxbee-async	slow-visit	0	0	3	0	0	0	0	0	3
+doxbee-async	slow-objects	0	0	1	0	0	0	0	0	1
+doxbee-async	to-dictionary	0	0	2	0	0	11	0	0	13
+doxbee-async	miss-path-all									659
+doxbee-promise	slow-visit	0	0	3	0	0	0	0	0	3
+doxbee-promise	slow-objects	0	0	1	0	0	0	0	0	1
+doxbee-promise	to-dictionary	0	0	2	0	0	11	0	0	13
+doxbee-promise	miss-path-all									934
+earley-boyer	slow-visit	0	0	0	0	0	0	0	0	0
+earley-boyer	slow-objects	0	0	0	0	0	0	0	0	0
+earley-boyer	to-dictionary	0	0	0	0	0	11	0	0	11
+earley-boyer	miss-path-all									941
+first-inspector-code-load	slow-visit	0	0	0	0	0	0	0	0	0
+first-inspector-code-load	slow-objects	0	0	0	0	0	0	0	0	0
+first-inspector-code-load	to-dictionary	0	0	0	0	0	11	0	0	11
+first-inspector-code-load	miss-path-all									36
+hash-map	slow-visit	0	0	0	0	0	0	0	0	0
+hash-map	slow-objects	0	0	0	0	0	0	0	0	0
+hash-map	to-dictionary	0	0	0	0	0	14	0	0	14
+hash-map	miss-path-all									1956
+js-tokens	slow-visit	0	0	0	0	0	0	0	0	0
+js-tokens	slow-objects	0	0	0	0	0	0	0	0	0
+js-tokens	to-dictionary	0	0	0	0	0	11	0	0	11
+js-tokens	miss-path-all									198
+json-parse-inspector	slow-visit	0	0	0	0	0	0	0	0	0
+json-parse-inspector	slow-objects	0	0	0	0	0	0	0	0	0
+json-parse-inspector	to-dictionary	0	0	42	0	0	11	0	0	53
+json-parse-inspector	miss-path-all									357
+json-stringify-inspector	slow-visit	0	0	0	0	0	0	0	0	0
+json-stringify-inspector	slow-objects	0	0	0	0	0	0	0	0	0
+json-stringify-inspector	to-dictionary	0	0	0	0	0	11	0	0	11
+json-stringify-inspector	miss-path-all									356
+mobx-startup	slow-visit	0	6763140	2766103	1176898	2460	33690	0	0	10742291
+mobx-startup	slow-objects	0	90	60	44983	30	30	0	0	45193
+mobx-startup	to-dictionary	0	151	120	45210	90	102	0	0	45673
+mobx-startup	miss-path-all									11006681
+multi-inspector-code-load	slow-visit	0	0	0	0	0	0	0	0	0
+multi-inspector-code-load	slow-objects	0	0	0	0	0	0	0	0	0
+multi-inspector-code-load	to-dictionary	0	0	0	0	0	11	0	0	11
+multi-inspector-code-load	miss-path-all									36
+navier-stokes	slow-visit	0	0	0	0	0	0	0	0	0
+navier-stokes	slow-objects	0	0	0	0	0	0	0	0	0
+navier-stokes	to-dictionary	0	0	0	0	0	11	0	0	11
+navier-stokes	miss-path-all									39
+octane-code-load	slow-visit	0	0	0	0	0	0	0	0	0
+octane-code-load	slow-objects	0	0	0	0	0	0	0	0	0
+octane-code-load	to-dictionary	0	0	120	0	0	11	0	0	131
+octane-code-load	miss-path-all									13612
+octane-typescript	slow-visit	0	0	0	0	0	0	0	0	0
+octane-typescript	slow-objects	0	0	0	0	0	0	0	0	0
+octane-typescript	to-dictionary	0	0	30157	0	0	11	0	0	30168
+octane-typescript	miss-path-all									139191
+proxy-mobx	slow-visit	0	0	2464973	2973151	397690	81032	0	0	5916846
+proxy-mobx	slow-objects	0	0	2	38313	2	4	0	0	38321
+proxy-mobx	to-dictionary	0	3	3	39960	3	17	0	0	39986
+proxy-mobx	miss-path-all									6384084
+proxy-vue	slow-visit	0	0	0	0	0	0	0	0	0
+proxy-vue	slow-objects	0	0	0	0	0	0	0	0	0
+proxy-vue	to-dictionary	0	0	0	0	0	15	0	0	15
+proxy-vue	miss-path-all									2508728
+raytrace	slow-visit	0	0	0	0	0	3593	0	0	3593
+raytrace	slow-objects	0	0	0	0	0	1	0	0	1
+raytrace	to-dictionary	0	0	0	0	0	15	0	0	15
+raytrace	miss-path-all									3979
+raytrace-private-class-fields	slow-visit	0	0	0	0	0	0	0	0	0
+raytrace-private-class-fields	slow-objects	0	0	0	0	0	0	0	0	0
+raytrace-private-class-fields	to-dictionary	0	0	0	0	0	15	0	0	15
+raytrace-private-class-fields	miss-path-all									222
+raytrace-public-class-fields	slow-visit	0	0	0	0	0	7179	0	0	7179
+raytrace-public-class-fields	slow-objects	0	0	0	0	0	2	0	0	2
+raytrace-public-class-fields	to-dictionary	0	0	0	0	0	15	0	0	15
+raytrace-public-class-fields	miss-path-all									7605
+regexp-octane	slow-visit	0	0	0	0	0	0	0	0	0
+regexp-octane	slow-objects	0	0	0	0	0	0	0	0	0
+regexp-octane	to-dictionary	0	0	0	0	0	11	0	0	11
+regexp-octane	miss-path-all									1534
+richards	slow-visit	0	0	0	0	0	0	0	0	0
+richards	slow-objects	0	0	0	0	0	0	0	0	0
+richards	to-dictionary	0	0	0	0	0	11	0	0	11
+richards	miss-path-all									275
+splay	slow-visit	0	0	0	0	0	0	0	0	0
+splay	slow-objects	0	0	0	0	0	0	0	0	0
+splay	to-dictionary	0	0	0	0	0	11	0	0	11
+splay	miss-path-all									212
+validatorjs	slow-visit	0	0	20572	0	0	0	0	0	20572
+validatorjs	slow-objects	0	0	858	0	0	0	0	0	858
+validatorjs	to-dictionary	0	1	17727	0	0	11	0	0	17739
+validatorjs	miss-path-all									285070

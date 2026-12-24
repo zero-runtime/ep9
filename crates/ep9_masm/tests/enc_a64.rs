@@ -138,6 +138,132 @@ fn cases() -> Vec<Case> {
         ("brk #0", Ok(brk(0))),
         ("brk #0xf000", Ok(brk(0xf000))),
         ("brk #0xffff", Ok(brk(0xffff))),
+        // T1 form T (the CALL car).
+        ("adr x3, .", adr(X3, 0)),
+        ("adr x3, .+8", adr(X3, 8)),
+        ("adr x0, .-4", adr(X0, -4)),
+        ("adr x16, .+1048575", adr(X16, 1_048_575)),
+        ("adr x30, .-1048576", adr(LR, -1_048_576)),
+        ("adr x1, .+3", adr(X1, 3)),
+        ("udf #0xfb", Ok(udf(0xfb))),
+        ("bti jc", Ok(bti_jc())),
+        ("ldrb w16, [x1]", ldrb(X16, X1, 0)),
+        ("ldrb w0, [sp, #4095]", ldrb(X0, SP, 4095)),
+        ("ldrb w17, [x28, #1]", ldrb(X17, X28, 1)),
+        // The number paths of T1 (S6 head 2).
+        ("fmov d0, x17", fmov_dx(D0, X17)),
+        ("fmov d31, xzr", fmov_dx(FReg::d(31).expect("d31"), XZR)),
+        ("fmov x12, d2", fmov_xd(X12, D2)),
+        ("fmov x0, d0", fmov_xd(X0, D0)),
+        ("scvtf d1, w0", scvtf_dw(D1, X0)),
+        ("scvtf d2, w17", scvtf_dw(D2, X17)),
+        ("fcvtzs w17, d0", fcvtzs_wd(X17, D0)),
+        ("fcvtzs w0, d2", fcvtzs_wd(X0, D2)),
+        ("fadd d0, d1, d2", Ok(fadd(D0, D1, D2))),
+        ("fsub d2, d0, d1", Ok(fsub(D2, D0, D1))),
+        ("fmul d0, d0, d1", Ok(fmul(D0, D0, D1))),
+        ("fdiv d1, d2, d0", Ok(fdiv(D1, D2, D0))),
+        ("fcmp d0, d1", Ok(fcmp(D0, D1))),
+        ("fcmp d2, d2", Ok(fcmp(D2, D2))),
+        ("smull x17, w9, w0", smull(X17, X9, X0)),
+        ("smull x0, w30, wzr", smull(X0, LR, XZR)),
+        ("tst x10, #0x4", tst_bit(X10, 2)),
+        ("tst x0, #0x1", tst_bit(X0, 0)),
+        ("tst x9, #0x8000000000000000", tst_bit(X9, 63)),
+        ("tst x9, #0x80000000", tst_bit(X9, 31)),
+        // The short forms of T1 (S6 head 3b).
+        ("and x0, x1, #0xff", and_imm(X0, X1, 0xff)),
+        ("and sp, x30, #0xfffffffffffffff0", and_imm(SP, LR, !0xf)),
+        (
+            "orr x0, x1, #0xfffe000000000000",
+            orr_imm(X0, X1, 0xfffe << 48),
+        ),
+        (
+            "orr x9, xzr, #0x5555555555555555",
+            orr_imm(X9, XZR, 0x5555_5555_5555_5555),
+        ),
+        (
+            "eor x16, x10, #0xfffe000000000001",
+            eor_imm(X16, X10, (0xfffe << 48) | 1),
+        ),
+        (
+            "eor x3, x4, #0x1c1c1c1c1c1c1c1c",
+            eor_imm(X3, X4, 0x1c1c_1c1c_1c1c_1c1c),
+        ),
+        (
+            "ands x17, x16, #0xfffe00000000000f",
+            ands_imm(X17, X16, (0xfffe << 48) | 0xf),
+        ),
+        (
+            "ands x0, x1, #0xe001e001e001e001",
+            ands_imm(X0, X1, 0xe001_e001_e001_e001),
+        ),
+        (
+            "tst x9, #0xfffe000000000003",
+            tst_imm(X9, (0xfffe << 48) | 3),
+        ),
+        ("tst x28, #0xffffffff", tst_imm(X28, 0xffff_ffff)),
+        ("cmp w0, w1", cmp_w(X0, X1)),
+        ("cmp w30, wzr", cmp_w(LR, XZR)),
+        ("cmp w9, #4095", cmp_w_imm(X9, 4095, false)),
+        ("cmp wsp, #1, lsl #12", cmp_w_imm(SP, 1, true)),
+        ("adds w0, w9, w10", adds_w(X0, X9, X10)),
+        ("adds w0, w9, #7", adds_w_imm(X0, X9, 7, false)),
+        ("subs w17, w0, w30", subs_w(X17, X0, LR)),
+        (
+            "subs w0, w0, #4095, lsl #12",
+            subs_w_imm(X0, X0, 4095, true),
+        ),
+        ("lsl w0, w1, #0", lsl_w_imm(X0, X1, 0)),
+        ("lsl w0, w1, #31", lsl_w_imm(X0, X1, 31)),
+        ("lsr w16, w9, #5", lsr_w_imm(X16, X9, 5)),
+        ("asr w16, w9, #31", asr_w_imm(X16, X9, 31)),
+        ("lsr w16, w17, w9", lsrv_w(X16, X17, X9)),
+        ("add x16, x10, w9, uxtw #3", add_uxtw(X16, X10, X9, 3)),
+        ("add x0, sp, w30, uxtw", add_uxtw(X0, SP, LR, 0)),
+        ("cbz w0, .", cbz_w(X0, 0)),
+        ("cbz w30, .+1048572", cbz_w(LR, 1_048_572)),
+        ("cbnz w16, .-8", cbnz_w(X16, -8)),
+        ("ldr x0, [x1, x2]", ldr_x(X0, X1, X2)),
+        ("ldr x16, [sp, x30]", ldr_x(X16, SP, LR)),
+        ("str xzr, [x9, x17]", str_x(XZR, X9, X17)),
+        // The RegExp machine code (RX2).
+        ("ldrh w0, [x1]", ldrh(X0, X1, 0)),
+        ("ldrh w30, [sp, #8190]", ldrh(LR, SP, 8190)),
+        ("ldr w4, [x10, #4]", ldr_w(X4, X10, 4)),
+        ("ldr wzr, [sp, #16380]", ldr_w(XZR, SP, 16380)),
+        ("str w9, [x7]", str_w(X9, X7, 0)),
+        ("str wzr, [x7, #16380]", str_w(XZR, X7, 16380)),
+        ("ldurb w4, [x10, #-1]", ldurb(X4, X10, -1)),
+        ("ldurb w30, [sp, #255]", ldurb(LR, SP, 255)),
+        ("ldurh w4, [x10, #-256]", ldurh(X4, X10, -256)),
+        ("ldur w4, [x10, #3]", ldur_w(X4, X10, 3)),
+        ("ldur w4, [sp, #-4]", ldur_w(X4, SP, -4)),
+        ("ldr w9, [x5, #-4]!", ldr_w_pre(X9, X5, -4)),
+        ("ldr w30, [sp, #255]!", ldr_w_pre(LR, SP, 255)),
+        ("str w9, [x5], #4", str_w_post(X9, X5, 4)),
+        ("str wzr, [sp], #-256", str_w_post(XZR, SP, -256)),
+        ("ldrb w4, [x1, x2]", ldrb_x(X4, X1, X2)),
+        ("ldrb w30, [sp, xzr]", ldrb_x(LR, SP, XZR)),
+        ("ldrh w4, [x1, x2, lsl #1]", ldrh_x(X4, X1, X2)),
+        ("ldrh w30, [sp, x17, lsl #1]", ldrh_x(LR, SP, X17)),
+        ("ldr w4, [x1, x2]", ldr_w_x(X4, X1, X2)),
+        ("ldr wzr, [sp, x30]", ldr_w_x(XZR, SP, LR)),
+        ("mov w9, w0", mov_w(X9, X0)),
+        ("add w9, w2, w10", add_w(X9, X2, X10)),
+        ("sub w9, w3, w30", sub_w(X9, X3, LR)),
+        ("add w2, w2, #1", add_w_imm(X2, X2, 1, false)),
+        ("add w9, w2, #4095, lsl #12", add_w_imm(X9, X2, 4095, true)),
+        ("sub w2, w2, #4095", sub_w_imm(X2, X2, 4095, false)),
+        ("and w9, w4, w10", and_w(X9, X4, X10)),
+        ("tst w4, w30", tst_w(X4, LR)),
+        ("and w9, w4, #0x7f", and_w_imm(X9, X4, 0x7f)),
+        ("and w9, w4, #0xffdfffdf", and_w_imm(X9, X4, 0xffdf_ffdf)),
+        ("and wsp, w30, #0xdfdfdfdf", and_w_imm(SP, LR, 0xdfdf_dfdf)),
+        ("tst w8, #0xf", tst_w_imm(X8, 0xf)),
+        ("tst w30, #0x80000001", tst_w_imm(LR, 0x8000_0001)),
+        ("ucvtf d1, w0", ucvtf_dw(D1, X0)),
+        ("ucvtf d2, w17", ucvtf_dw(D2, X17)),
     ]
 }
 
@@ -189,9 +315,21 @@ fn sp_and_xzr_are_refused_where_number_31_means_the_other() {
     assert_eq!(stp(SP, X0, X1, 0, PairMode::Offset), Err(Sp));
     assert_eq!(movz(SP, 1, 0), Err(Sp));
     assert_eq!(cbz(SP, 0), Err(Sp));
+    assert_eq!(smull(X0, SP, X1), Err(Sp));
+    assert_eq!(fmov_dx(D0, SP), Err(Sp));
+    assert_eq!(tst_bit(SP, 0), Err(Sp));
+    assert_eq!(tst_bit(X0, 64), Err(EncError::Range));
+    assert_eq!(FReg::d(32), None);
     assert_eq!(tbz(SP, 1, 0), Err(Sp));
     assert_eq!(lsl_imm(SP, X0, 1), Err(Sp));
     assert_eq!(adds_imm(SP, X0, 1, false), Err(Sp));
+    assert_eq!(and_imm(X0, SP, 1), Err(Sp));
+    assert_eq!(ands_imm(SP, X0, 1), Err(Sp));
+    assert_eq!(cmp_w(SP, X0), Err(Sp));
+    assert_eq!(lsrv_w(X0, X1, SP), Err(Sp));
+    assert_eq!(add_uxtw(X0, X1, SP, 0), Err(Sp));
+    assert_eq!(cbz_w(SP, 0), Err(Sp));
+    assert_eq!(ldr_x(X0, X1, SP), Err(Sp));
     // Number 31 is SP here: the add/sub immediate operands and every base register.
     assert_eq!(add_imm(X0, XZR, 1, false), Err(Zr));
     assert_eq!(sub_imm(XZR, X0, 1, false), Err(Zr));
@@ -201,6 +339,10 @@ fn sp_and_xzr_are_refused_where_number_31_means_the_other() {
     assert_eq!(ldur(X0, XZR, -8), Err(Zr));
     assert_eq!(ldp(X0, X1, XZR, 0, PairMode::Offset), Err(Zr));
     assert_eq!(mov(SP, XZR), Err(Zr));
+    assert_eq!(orr_imm(XZR, X0, 1), Err(Zr));
+    assert_eq!(cmp_w_imm(XZR, 1, false), Err(Zr));
+    assert_eq!(add_uxtw(X0, XZR, X1, 0), Err(Zr));
+    assert_eq!(str_x(X0, XZR, X1), Err(Zr));
     // A branch register is X0-X30.
     assert_eq!(br(SP), Err(Sp));
     assert_eq!(blr(XZR), Err(Zr));
@@ -223,11 +365,29 @@ fn immediates_offsets_and_distances_out_of_range_are_refused() {
     assert_eq!(lsr_imm(X0, X1, 64), Err(Range));
     assert_eq!(asr_imm(X0, X1, 64), Err(Range));
     assert_eq!(tbz(X0, 64, 0), Err(Range));
+    assert_eq!(lsl_w_imm(X0, X1, 32), Err(Range));
+    assert_eq!(lsr_w_imm(X0, X1, 32), Err(Range));
+    assert_eq!(asr_w_imm(X0, X1, 32), Err(Range));
+    assert_eq!(add_uxtw(X0, X1, X2, 5), Err(Range));
+    assert_eq!(adds_w_imm(X0, X1, 4096, false), Err(Range));
     // LDR, STR: 0 to 32,760, a multiple of 8.
     assert_eq!(ldr(X0, X1, 32768), Err(Range));
     assert_eq!(ldr(X0, X1, -8), Err(Range));
     assert_eq!(ldr(X0, X1, 4), Err(Alignment));
     assert_eq!(a64::str(X0, X1, 12), Err(Alignment));
+    // The short loads and stores of RX2: the scale is the size.
+    assert_eq!(ldrh(X0, X1, 8192), Err(Range));
+    assert_eq!(ldrh(X0, X1, 1), Err(Alignment));
+    assert_eq!(ldr_w(X0, X1, 16384), Err(Range));
+    assert_eq!(str_w(X0, X1, 6), Err(Alignment));
+    assert_eq!(str_w(X0, X1, -4), Err(Range));
+    assert_eq!(ldurb(X0, X1, 256), Err(Range));
+    assert_eq!(ldur_w(X0, X1, -257), Err(Range));
+    assert_eq!(ldr_w_pre(X5, X5, -4), Err(Unpredictable));
+    assert_eq!(str_w_post(X5, X5, 4), Err(Unpredictable));
+    assert_eq!(and_w_imm(X0, X1, 0), Err(Range));
+    assert_eq!(and_w_imm(X0, X1, u32::MAX), Err(Range));
+    assert_eq!(tst_w_imm(X0, 0x1234), Err(Range));
     // LDUR, STUR: -256 to 255.
     assert_eq!(ldur(X0, FP, -257), Err(Range));
     assert_eq!(stur(X0, FP, 256), Err(Range));
@@ -283,4 +443,55 @@ fn branch_and_load_words_pass_the_opcode_check_of_their_form() {
     assert!(Form::A64Ldst64Imm12.write(&mut text, 0, 8).is_err());
     let mut text = n(blr(X16)).to_le_bytes().to_vec();
     assert!(Form::A64Branch26.write(&mut text, 0, 8).is_err());
+}
+
+/// The logical immediates (S6 head 3b): the value of each `N:immr:imms` that the Arm ARM defines
+/// (DecodeBitMasks) encodes to a field of the same value, there are 5,334 values, and a value
+/// that is none of them is refused.
+#[test]
+fn head_3b_each_logical_immediate() {
+    use std::collections::HashSet;
+    let decode = |n: u32, immr: u32, imms: u32| -> Option<u64> {
+        let len = 31 - (n << 6 | (!imms & 0x3f)).leading_zeros().min(31);
+        let levels = (1u32 << len) - 1;
+        if len == 0 || imms & levels == levels {
+            return None;
+        }
+        let (size, s, r) = (1u32 << len, imms & levels, immr & levels);
+        let run = (1u64 << (s + 1)) - 1;
+        let mask = u64::MAX >> (64 - size);
+        let e = if r == 0 {
+            run
+        } else {
+            ((run >> r) | (run << (size - r))) & mask
+        };
+        Some((0..64 / size).fold(0, |v, i| v | e << (i * size)))
+    };
+    let field = |w: u32| ((w >> 22) & 1, (w >> 16) & 0x3f, (w >> 10) & 0x3f);
+    let mut all = HashSet::new();
+    for word in 0..1u32 << 13 {
+        let Some(v) = decode(word >> 12, (word >> 6) & 0x3f, word & 0x3f) else {
+            continue;
+        };
+        all.insert(v);
+        let (n, immr, imms) = field(tst_imm(X0, v).unwrap_or_else(|e| panic!("{v:#x}: {e:?}")));
+        assert_eq!(decode(n, immr, imms), Some(v), "{v:#x}");
+    }
+    assert_eq!(all.len(), 5334);
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    for i in 0..10_000u64 {
+        // xorshift64; every second value is a logical immediate with 1 bit changed.
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let v = if i % 2 == 0 {
+            x
+        } else {
+            (0xfffe << 48 | 3) ^ 1 << (x % 64)
+        };
+        assert_eq!(tst_imm(X0, v).is_ok(), all.contains(&v), "{v:#x}");
+    }
+    for v in [0, u64::MAX] {
+        assert_eq!(and_imm(X0, X1, v), Err(EncError::Range));
+    }
 }

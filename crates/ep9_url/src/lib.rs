@@ -84,7 +84,7 @@
 //!   lint set of `ep9_rt`'s `web/` (`unwrap_used`, `expect_used`, `indexing_slicing`, `panic`,
 //!   `unreachable`): slices use `.get()`.
 //! - The 2 workspace lints of the root `Cargo.toml` (`unsafe_op_in_unsafe_fn`,
-//!   `undocumented_unsafe_blocks`) do not reach an own workspace, so they are set here.
+//!   `undocumented_unsafe_blocks`) reach this crate since the join; the lines here stay.
 #![deny(unsafe_code)]
 #![deny(missing_docs)]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -97,13 +97,6 @@
     clippy::unreachable
 )]
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "U1c: the form-urlencoded set has no caller: url_search_params is not ported (R38 D-2)"
-    )
-)]
 mod character_sets;
 mod checkers;
 mod components;
@@ -111,6 +104,7 @@ mod error;
 mod fast;
 mod helpers;
 mod host;
+mod href;
 pub mod idna;
 mod ip;
 mod parser;
@@ -170,6 +164,26 @@ pub use error::ParseError;
 pub use scheme::SchemeType;
 pub use url::Url;
 
+/// The result of [`parse_or_same`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a box for the Url would be the heap block that this form is there to avoid"
+)]
+pub enum Parsed {
+    /// The href is the input, byte for byte (so the input is ASCII). The input is the text of
+    /// the URL; here is the rest.
+    Same {
+        /// The 8 offsets of the parts, as [`Url::components`].
+        components: UrlComponents,
+        /// The scheme type, as [`Url::scheme_type`].
+        scheme_type: SchemeType,
+    },
+    /// Any other URL. Its href can still equal the input (a form that only the general parser
+    /// reads, such as `file:///a`): a caller that wants to know compares the 2.
+    Url(Url),
+}
+
 /// The options of a parse: ada's one process-wide setting, the length limit of
 /// `set_max_input_length` / `get_max_input_length` (`implementation.h`,
 /// `implementation.cpp:23-32`), as a value that each call takes (R38 section 4.5, D-15). A
@@ -208,6 +222,40 @@ pub fn parse(input: &[u8], base: Option<&Url>) -> Result<Url, ParseError> {
 /// `options.max_input_length` bytes (ada's limit, R38 rule P-3).
 pub fn parse_with(input: &[u8], base: Option<&Url>, options: &Options) -> Result<Url, ParseError> {
     parser::parse_url_impl::<true>(input, base, options.max_input_length)
+}
+
+/// [`parse`] for a caller that keeps the input: when the href is the input it gives only the
+/// offsets and the scheme type ([`Parsed::Same`]), with no [`Url`] and no copy of the bytes; else
+/// the URL. The offsets, the scheme type and the failures are those of [`parse`].
+///
+/// ```
+/// use ep9_url::Parsed;
+/// let input = b"https://example.com/a?b#c";
+/// let Ok(Parsed::Same { components, .. }) = ep9_url::parse_or_same(input, None) else {
+///     panic!("the href is the input");
+/// };
+/// assert_eq!(components, *ep9_url::parse(input, None).unwrap().components());
+/// let Ok(Parsed::Url(url)) = ep9_url::parse_or_same(b"https://example.com/a b", None) else {
+///     panic!("the href is not the input");
+/// };
+/// assert_eq!(url.href(), "https://example.com/a%20b");
+/// ```
+pub fn parse_or_same(input: &[u8], base: Option<&Url>) -> Result<Parsed, ParseError> {
+    parser::parse_or_same(input, base, Options::default().max_input_length)
+}
+
+/// Appends `text` (UTF-8 bytes) to `out` in the form of `application/x-www-form-urlencoded`
+/// (the URL Standard's serializer for one name or value): an ASCII letter or digit and
+/// `* - . _` as they are, a space as `+`, every other byte as `%XX`. The `=` and the `&` are the
+/// caller's.
+///
+/// ```
+/// let mut out = b"a=".to_vec();
+/// ep9_url::form_urlencode_append("1 é&~".as_bytes(), &mut out);
+/// assert_eq!(out, b"a=1+%C3%A9%26%7E");
+/// ```
+pub fn form_urlencode_append(text: &[u8], out: &mut Vec<u8>) {
+    unicode::form_urlencode_append(text, out);
 }
 
 /// Whether `input` parses as a URL against the URL `base` (a text, parsed first when given),
@@ -380,21 +428,20 @@ impl Options {
         parser::parse_url_body::<true, false>(input, base, self.max_input_length, url::Flow::new())
     }
 
-    /// The fast entry of [`parse_with`] alone (the simple absolute path with no base, the
-    /// simple relative path with one): `None` when it declines. A hit is the URL before the
-    /// limit check of the parse (`ada :1931`).
+    /// The fast entry of [`parse_with`] alone (the simple absolute path, or with a base the
+    /// simple relative path for an input that does not start as an absolute one): `None` when it
+    /// declines. A hit is the URL before the limit check of the parse (`ada :1931`).
     #[cfg(fuzzing)]
     #[doc(hidden)]
     pub fn fuzz_fast_entry(&self, input: &[u8], base: Option<&Url>) -> Option<Url> {
-        match base {
-            None => fast::try_parse_simple_absolute(input, self.max_input_length, url::Flow::new()),
-            Some(base) => fast::try_parse_simple_relative(
-                input,
-                base,
-                self.max_input_length,
-                url::Flow::new(),
-            ),
-        }
+        parser::fast_entry(
+            simd::pick(simd::Table::Scan),
+            input,
+            base,
+            self.max_input_length,
+            &url::Flow::new(),
+        )
+        .map(|hit| hit.into_url(input, self.max_input_length))
     }
 
     /// The 2 `can_parse` fronts, each alone: `try_can_parse_clean_http`,

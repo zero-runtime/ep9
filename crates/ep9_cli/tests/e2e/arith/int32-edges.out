@@ -1,0 +1,178 @@
+adds: 4 | 1 | 2147483650 | -2147483645 | 3.5 | string 73
+subs: -2 | -5 | 2147483644 | -2147483651 | -2.5 | 4
+submax: -2147483646 | -2147483649 | 0 | -4294967295 | -2147483646.5 | -2147483640
+inc: 2 | -1 | 2147483648 | -2147483647 | 1.5 | 8
+dec: 0 | -3 | 2147483646 | -2147483649 | -0.5 | 6
+ors: 5 | -1 | 2147483647 | -2147483643 | 5 | 7
+orz: 1 | -2 | 2147483647 | -2147483648 | 0 | 7
+xors: 2 | -3 | 2147483644 | -2147483645 | 3 | 4
+ands: 1 | 6 | 7 | 0 | 0 | 7
+not: -2 | 1 | -2147483648 | 2147483647 | -1 | -8
+shl0: 1 | -2 | 2147483647 | -2147483648 | 0 | 7
+shl1: 2 | -4 | -2 | 0 | 0 | 14
+shl31: -2147483648 | 0 | -2147483648 | 0 | 0 | -2147483648
+shl33: 2 | -4 | -2 | 0 | 0 | 14
+sar0: 1 | -2 | 2147483647 | -2147483648 | 0 | 7
+sar3: 0 | -1 | 268435455 | -268435456 | 0 | 0
+sar31: 0 | -1 | 0 | -1 | 0 | 0
+sar32: 1 | -2 | 2147483647 | -2147483648 | 0 | 7
+shr0: 1 | 4294967294 | 2147483647 | 2147483648 | 0 | 7
+shr1: 0 | 2147483647 | 1073741823 | 1073741824 | 0 | 3
+shr31: 0 | 1 | 0 | 1 | 0 | 0
+shr32: 1 | 4294967294 | 2147483647 | 2147483648 | 0 | 7
+add 0: 2 | -1 | 2147483648 | -2147483647 | 1.5 | string 17
+add 1: -1 | -4 | 2147483645 | -2147483650 | -1.5 | string -27
+add 2: 2147483648 | 2147483645 | 4294967294 | -1 | 2147483647.5 | string 21474836477
+add 3: -2147483647 | -2147483650 | -1 | -4294967296 | -2147483647.5 | string -21474836487
+add 4: 1.5 | -1.5 | 2147483647.5 | -2147483647.5 | 1 | string 0.57
+add 5: string 71 | string 7-2 | string 72147483647 | string 7-2147483648 | string 70.5 | string 77
+sub 0: 0 | 3 | -2147483646 | 2147483649 | 0.5 | -6
+sub 1: -3 | 0 | -2147483649 | 2147483646 | -2.5 | -9
+sub 2: 2147483646 | 2147483649 | 0 | 4294967295 | 2147483646.5 | 2147483640
+sub 3: -2147483649 | -2147483646 | -4294967295 | 0 | -2147483648.5 | -2147483655
+sub 4: -0.5 | 2.5 | -2147483646.5 | 2147483648.5 | 0 | -6.5
+sub 5: 6 | 9 | -2147483640 | 2147483655 | 6.5 | 0
+or 0: 1 | -1 | 2147483647 | -2147483647 | 1 | 7
+or 1: -1 | -2 | -1 | -2 | -2 | -1
+or 2: 2147483647 | -1 | 2147483647 | -1 | 2147483647 | 2147483647
+or 3: -2147483647 | -2 | -1 | -2147483648 | -2147483648 | -2147483641
+or 4: 1 | -2 | 2147483647 | -2147483648 | 0 | 7
+or 5: 7 | -1 | 2147483647 | -2147483641 | 7 | 7
+xor 0: 0 | -1 | 2147483646 | -2147483647 | 1 | 6
+xor 1: -1 | 0 | -2147483647 | 2147483646 | -2 | -7
+xor 2: 2147483646 | -2147483647 | 0 | -1 | 2147483647 | 2147483640
+xor 3: -2147483647 | 2147483646 | -1 | 0 | -2147483648 | -2147483641
+xor 4: 1 | -2 | 2147483647 | -2147483648 | 0 | 7
+xor 5: 6 | -7 | 2147483640 | -2147483641 | 7 | 0
+and 0: 1 | 0 | 1 | 0 | 0 | 1
+and 1: 0 | -2 | 2147483646 | -2147483648 | 0 | 6
+and 2: 1 | 2147483646 | 2147483647 | 0 | 0 | 7
+and 3: 0 | -2147483648 | 0 | -2147483648 | 0 | 0
+and 4: 0 | 0 | 0 | 0 | 0 | 0
+and 5: 1 | 6 | 7 | 0 | 0 | 7
+lt 0: boolean false | boolean false | boolean true | boolean false | boolean false | boolean true
+lt 1: boolean true | boolean false | boolean true | boolean false | boolean true | boolean true
+lt 2: boolean false | boolean false | boolean false | boolean false | boolean false | boolean false
+lt 3: boolean true | boolean true | boolean true | boolean false | boolean true | boolean true
+lt 4: boolean true | boolean false | boolean true | boolean false | boolean false | boolean true
+lt 5: boolean false | boolean false | boolean true | boolean false | boolean false | boolean false
+gt 0: boolean false | boolean true | boolean false | boolean true | boolean true | boolean false
+gt 1: boolean false | boolean false | boolean false | boolean true | boolean false | boolean false
+gt 2: boolean true | boolean true | boolean false | boolean true | boolean true | boolean true
+gt 3: boolean false | boolean false | boolean false | boolean false | boolean false | boolean false
+gt 4: boolean false | boolean true | boolean false | boolean true | boolean false | boolean false
+gt 5: boolean true | boolean true | boolean false | boolean true | boolean true | boolean false
+le 0: boolean true | boolean false | boolean true | boolean false | boolean false | boolean true
+le 1: boolean true | boolean true | boolean true | boolean false | boolean true | boolean true
+le 2: boolean false | boolean false | boolean true | boolean false | boolean false | boolean false
+le 3: boolean true | boolean true | boolean true | boolean true | boolean true | boolean true
+le 4: boolean true | boolean false | boolean true | boolean false | boolean true | boolean true
+le 5: boolean false | boolean false | boolean true | boolean false | boolean false | boolean true
+ge 0: boolean true | boolean true | boolean false | boolean true | boolean true | boolean false
+ge 1: boolean false | boolean true | boolean false | boolean true | boolean false | boolean false
+ge 2: boolean true | boolean true | boolean true | boolean true | boolean true | boolean true
+ge 3: boolean false | boolean false | boolean false | boolean true | boolean false | boolean false
+ge 4: boolean false | boolean true | boolean false | boolean true | boolean true | boolean false
+ge 5: boolean true | boolean true | boolean false | boolean true | boolean true | boolean true
+eq 0: boolean true | boolean false | boolean false | boolean false | boolean false | boolean false
+eq 1: boolean false | boolean true | boolean false | boolean false | boolean false | boolean false
+eq 2: boolean false | boolean false | boolean true | boolean false | boolean false | boolean false
+eq 3: boolean false | boolean false | boolean false | boolean true | boolean false | boolean false
+eq 4: boolean false | boolean false | boolean false | boolean false | boolean true | boolean false
+eq 5: boolean false | boolean false | boolean false | boolean false | boolean false | boolean true
+seq 0: boolean true | boolean false | boolean false | boolean false | boolean false | boolean false
+seq 1: boolean false | boolean true | boolean false | boolean false | boolean false | boolean false
+seq 2: boolean false | boolean false | boolean true | boolean false | boolean false | boolean false
+seq 3: boolean false | boolean false | boolean false | boolean true | boolean false | boolean false
+seq 4: boolean false | boolean false | boolean false | boolean false | boolean true | boolean false
+seq 5: boolean false | boolean false | boolean false | boolean false | boolean false | boolean true
+chain 0: -1 | 0 | 0 | -1 | -1 | 124
+chain 1: 3 | 129 | 2 | 2 | 2 | 6
+chain 2: -2147483647 | -2147483520 | -2147483520 | -2147483647 | -2147483647 | -2147483644
+chain 3: 2147483775 | 2147483649 | 2147483648 | 2147483648 | 2147483648 | 2147483772
+chain 4: -0.5 | 0.5 | 0.5 | -0.5 | -0.5 | 124.5
+chain 5: -7 | 0 | 0 | -7 | -7 | -4
+jlt 0: 2 | 2 | 1 | 2 | 2 | 1
+jlt 1: 1 | 2 | 1 | 2 | 1 | 1
+jlt 2: 2 | 2 | 2 | 2 | 2 | 2
+jlt 3: 1 | 1 | 1 | 2 | 1 | 1
+jlt 4: 1 | 2 | 1 | 2 | 2 | 1
+jlt 5: 2 | 2 | 1 | 2 | 2 | 2
+jgt 0: 2 | 1 | 2 | 1 | 1 | 2
+jgt 1: 2 | 2 | 2 | 1 | 2 | 2
+jgt 2: 1 | 1 | 2 | 1 | 1 | 1
+jgt 3: 2 | 2 | 2 | 2 | 2 | 2
+jgt 4: 2 | 1 | 2 | 1 | 2 | 2
+jgt 5: 1 | 1 | 2 | 1 | 1 | 2
+jle 0: 1 | 2 | 1 | 2 | 2 | 1
+jle 1: 1 | 1 | 1 | 2 | 1 | 1
+jle 2: 2 | 2 | 1 | 2 | 2 | 2
+jle 3: 1 | 1 | 1 | 1 | 1 | 1
+jle 4: 1 | 2 | 1 | 2 | 1 | 1
+jle 5: 2 | 2 | 1 | 2 | 2 | 1
+jge 0: 1 | 1 | 2 | 1 | 1 | 2
+jge 1: 2 | 1 | 2 | 1 | 2 | 2
+jge 2: 1 | 1 | 1 | 1 | 1 | 1
+jge 3: 2 | 2 | 2 | 1 | 2 | 2
+jge 4: 2 | 1 | 2 | 1 | 1 | 2
+jge 5: 1 | 1 | 2 | 1 | 1 | 1
+jeq 0: 1 | 2 | 2 | 2 | 2 | 2
+jeq 1: 2 | 1 | 2 | 2 | 2 | 2
+jeq 2: 2 | 2 | 1 | 2 | 2 | 2
+jeq 3: 2 | 2 | 2 | 1 | 2 | 2
+jeq 4: 2 | 2 | 2 | 2 | 1 | 2
+jeq 5: 2 | 2 | 2 | 2 | 2 | 1
+jseq 0: 1 | 2 | 2 | 2 | 2 | 2
+jseq 1: 2 | 1 | 2 | 2 | 2 | 2
+jseq 2: 2 | 2 | 1 | 2 | 2 | 2
+jseq 3: 2 | 2 | 2 | 1 | 2 | 2
+jseq 4: 2 | 2 | 2 | 2 | 1 | 2
+jseq 5: 2 | 2 | 2 | 2 | 2 | 1
+jne 0: 2 | 1 | 1 | 1 | 1 | 1
+jne 1: 1 | 2 | 1 | 1 | 1 | 1
+jne 2: 1 | 1 | 2 | 1 | 1 | 1
+jne 3: 1 | 1 | 1 | 2 | 1 | 1
+jne 4: 1 | 1 | 1 | 1 | 2 | 1
+jne 5: 1 | 1 | 1 | 1 | 1 | 2
+nlt 0: 1 | 1 | 2 | 1 | 1 | 2
+nlt 1: 2 | 1 | 2 | 1 | 2 | 2
+nlt 2: 1 | 1 | 1 | 1 | 1 | 1
+nlt 3: 2 | 2 | 2 | 1 | 2 | 2
+nlt 4: 2 | 1 | 2 | 1 | 1 | 2
+nlt 5: 1 | 1 | 2 | 1 | 1 | 1
+nge 0: 2 | 2 | 1 | 2 | 2 | 1
+nge 1: 1 | 2 | 1 | 2 | 1 | 1
+nge 2: 2 | 2 | 2 | 2 | 2 | 2
+nge 3: 1 | 1 | 1 | 2 | 1 | 1
+nge 4: 1 | 2 | 1 | 2 | 2 | 1
+nge 5: 2 | 2 | 1 | 2 | 2 | 2
+tor 0: 2 | 1 | 1 | 1 | 1 | 1
+tor 1: 1 | 2 | 1 | 1 | 1 | 1
+tor 2: 1 | 1 | 2 | 1 | 1 | 1
+tor 3: 1 | 1 | 1 | 2 | 1 | 1
+tor 4: 1 | 1 | 1 | 1 | 2 | 1
+tor 5: 1 | 1 | 1 | 1 | 1 | 2
+tand 0: 1 | 2 | 2 | 2 | 2 | 2
+tand 1: 2 | 1 | 2 | 2 | 2 | 2
+tand 2: 2 | 2 | 1 | 2 | 2 | 2
+tand 3: 2 | 2 | 2 | 1 | 2 | 2
+tand 4: 2 | 2 | 2 | 2 | 1 | 2
+tand 5: 2 | 2 | 2 | 2 | 2 | 1
+oror 0: boolean false | boolean true | boolean true | boolean true | boolean true | boolean true
+oror 1: boolean true | boolean false | boolean true | boolean true | boolean true | boolean true
+oror 2: boolean true | boolean true | boolean false | boolean true | boolean true | boolean true
+oror 3: boolean true | boolean true | boolean true | boolean false | boolean true | boolean true
+oror 4: boolean true | boolean true | boolean true | boolean true | boolean false | boolean true
+oror 5: boolean true | boolean true | boolean true | boolean true | boolean true | boolean false
+andand 0: boolean true | boolean false | boolean false | boolean false | boolean false | boolean false
+andand 1: boolean false | boolean true | boolean false | boolean false | boolean false | boolean false
+andand 2: boolean false | boolean false | boolean true | boolean false | boolean false | boolean false
+andand 3: boolean false | boolean false | boolean false | boolean true | boolean false | boolean false
+andand 4: boolean false | boolean false | boolean false | boolean false | boolean true | boolean false
+andand 5: boolean false | boolean false | boolean false | boolean false | boolean false | boolean true
+down 0: 0 | 3 | 0 | 3 | 1 | 0
+down 1: 0 | 0 | 0 | 3 | 0 | 0
+down 2: 3 | 3 | 0 | 3 | 3 | 3
+down 3: 0 | 0 | 0 | 0 | 0 | 0
+down 4: 0 | 3 | 0 | 3 | 0 | 0
+down 5: 3 | 3 | 0 | 3 | 3 | 0

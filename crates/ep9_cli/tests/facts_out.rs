@@ -91,8 +91,8 @@ fn check_header(b: &[u8], hash: &[u8; 32]) -> u32 {
     u32_at(b, 56)
 }
 
-/// Whether the isolates of the `ep9` binary run feedback `ics_only`. The CLI makes them with
-/// `Isolate::new`, so with `ExecOptions::default()`: the `jit` preset (feedback `full`) with
+/// Whether the isolates of the `ep9` binary run feedback `ics_only` with `--facts-out`. The CLI
+/// makes them with `ExecOptions::default()` then: the `jit` preset (feedback `full`) with
 /// the `jit` feature, else the `jitless` preset (feedback `ics_only`, MODES-D11;
 /// `crates/ep9_vm/src/exec.rs`). This test links the same `ep9_vm` build as the binary; the
 /// second line of `ep9 --version` checks that.

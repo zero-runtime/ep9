@@ -1,0 +1,9 @@
+read-only searchParams: new http://a/?x=1#h ?x=1 http://a/?x=1#h "http://a/?x=1#h" 1 1
+read-only searchParams: no search http://a/p  http://a/p "http://a/p"  0
+read-only searchParams: parse http://a/?x=2 null
+read-only searchParams: subclass http://a/?x=3 ?x=3 http://a/?x=3 "http://a/?x=3" 3 1
+accessor searchParamsModified http://a/?x=4#h ?x=4 http://a/?x=4#h "http://a/?x=4#h" 4 1
+accessor searchParamsModified: parse http://a/?x=5 null
+setter searchParams http://a/?x=6 ?x=6 http://a/?x=6 "http://a/?x=6" 6 1 setter calls 0
+getter searchParams false true http://a/?x=8 setter calls 0
+a write of node's state still reaches Object.prototype: number

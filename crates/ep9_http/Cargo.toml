@@ -1,0 +1,21 @@
+[package]
+name = "ep9_http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The HTTP/1.1 request parser of ep9 with no IO: bytes in, events out (R40 W4-3)"
+
+# A member of the root workspace since the join (lane L5 stage 6; DL RT-JOIN); before it this crate
+# was its own workspace. Exactly 1 dependency: httparse at an exact pin, default features (std),
+# behind src/head.rs only (R40 OM-6: httparse now, own code later). .github/scripts/rt-guards.mjs
+# HTTPCRATE keeps this manifest at that one [dependencies] key, with no other dependency, feature or
+# target table, and MEMBER keeps it a plain member (no [workspace], [profile] or [patch] table, no
+# own lock); dep-guards checks 33 and 34 read the graph. CI: the ep9_http step of the `rt` job
+# (release leg) in .github/workflows/ci.yml (fmt, clippy, rustdoc, tests in debug and release).
+[dependencies]
+httparse = "=1.10.1"
+
+[lints]
+workspace = true

@@ -145,7 +145,7 @@ pub fn default_number_option<'s>(
     let n = cx.to_number(value)?;
     // 3. If value is NaN or less than minimum or greater than maximum, throw a RangeError.
     if n.is_nan() || n < f64::from(minimum) || n > f64::from(maximum) {
-        return Err(cx.throw_range_error(&format!("{property} value is out of range")));
+        return Err(cx.throw_range_error(&format!("{property} value is out of range.")));
     }
     // 4. Return floor(ℝ(value)).
     Ok(Some(n.floor() as i32))
@@ -180,8 +180,8 @@ pub fn get_locale_matcher<'s>(cx: &mut Cx<'s>, options: Local<'s, JsObject>) -> 
     Ok(())
 }
 
-/// Code units of work per interrupt budget unit: the string search rate (H23, the
-/// `SearchWork` of `ep9_builtins`).
+/// Code units of work per interrupt budget unit: the string search rate (H23,
+/// `POLL_UNITS` of `ep9_vm`'s string search).
 pub const POLL_UNITS: usize = 256;
 
 /// The code units of the string `s`, copied out (a view cannot live across a GC point). The

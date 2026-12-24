@@ -1,0 +1,721 @@
+//! The leaf forms of the host functions (`ep9_vm/src/leaf.rs`, the FASTDIFF row `host-leaf`): a
+//! call instruction answers `Math.floor(x)`, `map.get(k)`, `a.push(v)` and the other functions of
+//! `ep9_builtins/src/leaves.rs` with no host frame, when the form knows the answer.
+//!
+//! ```text
+//! the_forms_equal_the_builtins    the scripts of host_leaf/: every value kind, the wrong
+//!                                 receivers, the errors with their messages, changed methods and
+//!                                 prototypes, both stack limits, Wide calls. Fast paths on and
+//!                                 off, each with and without a collection at every allocation:
+//!                                 the 4 outputs are equal
+//! each_form_takes_its_calls       1 call in a loop: the form answers it (the hit count)
+//! each_way_out_takes_no_form      1 call in a loop that a form must not answer: 0 hits
+//! a_form_that_allocates_keeps_the_values_of_the_caller
+//!                                 objects that only a register of the calling function holds
+//! ```
+//!
+//! With the fast paths off no form runs, so that output is the one of the builtins.
+
+use std::cell::RefCell;
+
+use ep9_frontend::{CompileOptions, SourceOpts, Strictness};
+use ep9_heap::HeapConfig;
+use ep9_vm::{Args, Cx, Isolate, IsolateConfig, JsResult, Local};
+
+thread_local! {
+    static OUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+fn print<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let mut parts = Vec::new();
+    for v in args.iter() {
+        parts.push(cx.to_rust_string(v)?);
+    }
+    OUT.with(|o| o.borrow_mut().push(parts.join(" ")));
+    Ok(Local::undefined())
+}
+
+/// `createRealm()`: a new realm; its global object.
+fn create_realm<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(cx.create_realm()?.into())
+}
+
+/// The printed lines and the uncaught exception of a run.
+type RunOut = (Vec<String>, Option<String>);
+
+/// Runs `src` in a new isolate with the fast paths `on` or off; `stress`: a collection at each
+/// `stress`-th allocation (0: none), then the heap verifier. Gives the output and the calls that a
+/// form answered. On its own thread with a big stack: the counters are per thread, and debug builds
+/// have no tail calls.
+fn run(src: String, on: bool, stress: u32) -> (RunOut, u64) {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let opts = SourceOpts::script(Strictness::Sloppy);
+            let unit = ep9_frontend::compile(&src, opts, CompileOptions::default())
+                .expect("the script compiles");
+            let mut iso = Isolate::new(IsolateConfig {
+                heap: HeapConfig {
+                    gc_stress: stress,
+                    verify_after_gc: stress > 0,
+                    // A read of a freed cell gives no old value, in a release build too.
+                    zap: stress > 0,
+                    ..HeapConfig::default()
+                },
+                builtins: Some(&ep9_builtins::TABLE),
+                ..IsolateConfig::default()
+            })
+            .expect("an isolate");
+            iso.register_host_function("print", 1, print);
+            iso.register_host_function("createRealm", 0, create_realm);
+            OUT.with(|o| o.borrow_mut().clear());
+            let _ = ep9_vm::internals::take_fastdiff_hits();
+            let r = iso.with_cx_checkpoint(|cx| {
+                cx.set_human_fast_paths(on);
+                cx.run_script(unit, "leaf.js").map(|_| ())
+            });
+            let out = OUT.with(|o| core::mem::take(&mut *o.borrow_mut()));
+            let hits = ep9_vm::internals::take_fastdiff_hits();
+            iso.collect_garbage();
+            iso.verify_heap().expect("a valid heap");
+            // The switch is process-wide and keyed by the isolate: leave no key behind.
+            let _ = iso.with_cx(|cx| {
+                cx.set_human_fast_paths(true);
+                Ok(())
+            });
+            let hits = hits
+                .iter()
+                .find(|(n, _)| *n == "host-leaf")
+                .expect("the row host-leaf")
+                .1;
+            ((out, r.err().map(|e| e.message)), hits)
+        })
+        .expect("a thread")
+        .join()
+        .expect("no panic")
+}
+
+/// An empty loop first: a call in the call record window of x86-64 (`profile::CALL_WINDOW`)
+/// takes no form.
+const WARM: &str = "for (var warm = 0; warm < 300; warm++) {}\n";
+
+/// A function with 90 x 12 calls: from the feedback slot 256 on they are `Wide` calls.
+fn wide() -> String {
+    let mut s = String::from(
+        "function w() { var t = [], a = [], m = new Map([['k', 4]]), o = { a: 1 }, \
+         h = o.hasOwnProperty, S = String;\n",
+    );
+    for i in 0..90 {
+        s += &format!(
+            "t.push(Math.floor({i}.5), Math.max({i}, 45)); a.push({i}); t.push(m.get('k'), \
+             'abc'.charCodeAt(1), S({i}), Array.isArray(a), h.call(o, 'a'), h.apply(o, ['b']), \
+             'ab'.concat({i}), Math.random() < 1, a.pop());\n"
+        );
+    }
+    s + "return t.join(); }\n var r = w(); for (var i = 0; i < R; i++) print(w() === r); print(r);"
+}
+
+#[test]
+fn the_forms_equal_the_builtins() {
+    let wide = wide();
+    let files = [
+        ("arr", include_str!("host_leaf/arr.js")),
+        ("coll", include_str!("host_leaf/coll.js")),
+        ("iter", include_str!("host_leaf/iter.js")),
+        ("math", include_str!("host_leaf/math.js")),
+        ("obj", include_str!("host_leaf/obj.js")),
+        ("pat", include_str!("host_leaf/pat.js")),
+        ("prom", include_str!("host_leaf/prom.js")),
+        ("rx", include_str!("host_leaf/rx.js")),
+        ("str", include_str!("host_leaf/str.js")),
+        ("wide", wide.as_str()),
+    ];
+    std::thread::scope(|s| {
+        for (name, src) in files {
+            s.spawn(move || {
+                let text = |rounds: u32| format!("var R = {rounds};\n{WARM}{src}");
+                let (want, none) = run(text(3), false, 0);
+                assert_eq!(want.1, None, "{name}");
+                assert!(want.0.len() > 1 || name == "wide", "{name}: {want:?}");
+                let (got, hits) = run(text(3), true, 0);
+                assert_eq!(got, want, "{name}");
+                assert!(hits > 100 && none == 0, "{name}: hits {hits}, off {none}");
+                // One round: the loops of a script that ends in a full stack are not run with a
+                // collection at each call.
+                let src = text(1).replace(
+                    "function rec() {",
+                    "function rec() { if (depth > 200) throw new RangeError('');",
+                );
+                let (want, _) = run(src.clone(), false, 0);
+                for on in [true, false] {
+                    assert_eq!(run(src.clone(), on, 1).0, want, "{name}: GC stress, {on}");
+                }
+            });
+        }
+    });
+}
+
+/// `setup`, then `call` 200 times in a function: the output with the fast paths on and off is the
+/// same. The number of the 200 calls that a form answered.
+fn hits_of(setup: &str, call: &str) -> u64 {
+    let script = |n: u32| {
+        format!(
+            "{setup}\n{WARM}function run() {{ var r; for (var i = 0; i < {n}; i++) r = {call}; return r; }}\n\
+             print(run());"
+        )
+    };
+    let (on, hits) = run(script(200), true, 0);
+    let (off, none) = run(script(200), false, 0);
+    assert_eq!(on, off, "{setup} {call}");
+    assert_eq!((on.1, none), (None, 0), "{setup} {call}");
+    // Without the calls of `setup`.
+    hits - run(script(0), true, 0).1
+}
+
+#[test]
+fn each_form_takes_its_calls() {
+    let coll = "var o = {}, m = new Map([[1, 2], ['k', 3], [o, 4]]), s = new Set([1, 'k', o]), \
+                w = new WeakMap([[o, 5]]), ws = new WeakSet([o]);";
+    for (setup, call) in [
+        ("", "Math.floor(i / 3)"),
+        ("var f = Math.floor;", "f(i / 3)"),
+        // Such a form reads nothing of a realm.
+        ("var m = createRealm().Math;", "m.floor(i / 3)"),
+        ("", "Math.ceil(i / 3)"),
+        ("", "Math.trunc(-i / 3)"),
+        ("", "Math.round(i / 3)"),
+        ("", "Math.abs(-i)"),
+        ("", "Math.sqrt(i)"),
+        ("", "Math.sign(-i)"),
+        ("", "Math.max(i, 7.5)"),
+        ("", "Math.min(i, 7.5)"),
+        ("", "Math.imul(i, 77777)"),
+        ("", "Math.random() < 1"),
+        (coll, "m.get(o)"),
+        (coll, "m.get(i)"),
+        (coll, "m.has('k')"),
+        (coll, "s.has('k')"),
+        (coll, "w.get(o)"),
+        (coll, "w.has(o)"),
+        (coll, "ws.has(o)"),
+        // An entry that is there, a new one (the table grows), a key with no identity hash.
+        (coll, "m.set(o, i) === m"),
+        (coll, "m.set(i, i) === m"),
+        (coll, "m.set({}, i) === m"),
+        (coll, "s.add('k') === s"),
+        (coll, "s.add('k' + i) === s"),
+        (coll, "w.set(o, i) === w"),
+        (coll, "w.set({}, i) === w"),
+        (coll, "w.set(Symbol(), i) === w"),
+        (coll, "ws.add(o) === ws"),
+        (coll, "ws.add([]) === ws"),
+        (coll, "m.delete('x')"),
+        (coll, "s.delete(o)"),
+        (coll, "w.delete(o)"),
+        (coll, "ws.delete('k')"),
+        (coll, "typeof m.keys()"),
+        (coll, "typeof m.values()"),
+        (coll, "typeof m.entries()"),
+        (coll, "typeof m[Symbol.iterator]()"),
+        (coll, "typeof s.keys()"),
+        (coll, "typeof s.values()"),
+        (coll, "typeof s.entries()"),
+        (coll, "m.clear()"),
+        (coll, "s.clear()"),
+        (
+            "var m = new Map(); for (var j = 0; j < 300; j++) m.set(j, j); var it = m.keys();",
+            "it.next().value",
+        ),
+        ("var it = new Map([[1, 2]]).entries();", "it.next().done"),
+        ("var it = new Set([1]).values();", "it.next().done"),
+        // An element, the end, and the end again.
+        (
+            "var a = []; for (var j = 0; j < 300; j++) a[j] = j; var it = a.values();",
+            "it.next().value",
+        ),
+        ("var it = [1].values();", "it.next().done"),
+        ("var it = [1.5, 2][Symbol.iterator]();", "it.next().value"),
+        // A key, an entry, a hole, and the iterated objects whose elements are read with no JS.
+        ("var it = [1].keys();", "it.next().done"),
+        ("var it = new Array(300).keys();", "it.next().value"),
+        ("var it = [1].entries();", "it.next().done"),
+        (
+            "var a = []; for (var j = 0; j < 300; j++) a[j] = j / 2; var it = a.entries();",
+            "it.next().value.join()",
+        ),
+        ("var it = new Array(300).values();", "it.next().value"),
+        ("var it = new Uint8Array(300).values();", "it.next().value"),
+        ("var it = new Uint8Array(3).values();", "it.next().done"),
+        ("var it = new Float64Array(300).keys();", "it.next().value"),
+        (
+            "var it = new BigInt64Array(300).entries();",
+            "it.next().value.join()",
+        ),
+        (
+            "var b = new ArrayBuffer(8, { maxByteLength: 600 }), it = new Uint8Array(b).values(); b.resize(600);",
+            "it.next().value",
+        ),
+        (
+            "var it = (function () { return Array.prototype.values.call(arguments); })(1, 2);",
+            "it.next().done",
+        ),
+        (
+            "var it = (function (p) { p = 'x'; return Array.prototype.entries.apply(arguments); }).apply(null, Array(300).fill(7));",
+            "it.next().value.join()",
+        ),
+        (
+            "var o = { length: 300 }; for (var j = 0; j < 300; j++) o[j] = j; \
+             var it = Array.prototype.values.call(o);",
+            "it.next().value",
+        ),
+        // A getter: the read of the property, for one that has no case at its site yet: `run` is called one
+        // time here. (With a case, `interp/slow/property.rs` `get_cached` makes the host call.) It reads
+        // nothing of a realm.
+        (coll, "m.size"),
+        (coll, "s.size"),
+        ("var m = new (createRealm().Map)();", "m.size"),
+        ("class M extends Map { } var m = new M();", "m.size"),
+        // A constructor of the realm with no argument.
+        ("", "new Map() instanceof Map"),
+        ("", "new Set() instanceof Set"),
+        ("", "new WeakMap() instanceof WeakMap"),
+        ("", "new WeakSet() instanceof WeakSet"),
+        ("var t = 'abc\\ud83c\\udca1';", "t.codePointAt(i % 5)"),
+        ("var t = 'abc';", "t.codePointAt(3)"),
+        ("var t = 'abcdef';", "t.charAt(i % 6)"),
+        ("var t = 'abc';", "t.charAt(3)"),
+        ("var t = 'ab\\u0100';", "t.charAt(2)"),
+        ("", "String.fromCharCode(i)"),
+        ("", "String.fromCharCode(i + 256)"),
+        ("var t = 'abc def';", "t.toLowerCase()"),
+        ("var t = 'Abc Def';", "t.toLowerCase()"),
+        // A rope, and a part of a string.
+        (
+            "var t = 'abcdefghijklm' + Math.sqrt(4) + 'Z';",
+            "t.toLowerCase()",
+        ),
+        (
+            "var t = ('ab' + 'Z'.repeat(40)).substring(1);",
+            "t.toLowerCase()",
+        ),
+        ("var t = 'ABC DEF';", "t.toUpperCase()"),
+        ("var t = 'a';", "t.toUpperCase()"),
+        ("", "String(i)"),
+        ("var t = 'text';", "String(t)"),
+        ("var a = [1];", "Array.isArray(a)"),
+        ("var a = []; a.push(1);", "Array.isArray(a) && a.length"),
+        (
+            "var a = []; for (var j = 0; j < 300; j++) a[j] = j;",
+            "a.pop()",
+        ),
+        ("var a = [];", "a.pop()"),
+        // The store grows, a new Array gets its first store, and the elements kind changes.
+        ("var a = [];", "a.push(i)"),
+        ("", "[].push(i)"),
+        ("var v = [1.5, 'x', {}];", "[1].push(v[i % 3])"),
+        ("var o = { a: 1 };", "o.hasOwnProperty('a')"),
+        ("var o = { a: 1 }, h = o.hasOwnProperty;", "h.call(o, 'a')"),
+        ("var f = Math.floor;", "f.call(null, i / 3)"),
+        ("", "Promise.resolve(i) instanceof Promise"),
+        ("var p = Promise.resolve(1);", "Promise.resolve(p) === p"),
+        // An object with no `then`, known from the second call on.
+        ("var x = {};", "Promise.resolve(x) instanceof Promise"),
+        ("", "Promise.resolve([i]) instanceof Promise"),
+        ("var x = /b/;", "x.test('abc')"),
+        ("var x = /b/;", "x.test('xyz')"),
+        ("var x = /5/;", "x.test(i)"),
+        ("var x = /5/;", "x.exec(i / 2)"),
+        ("var x = /b/;", "x.test(undefined)"),
+        ("var x = /b/;", "x.test(null)"),
+        ("var x = /b/;", "x.exec(true)"),
+        ("var x = /b/;", "x.exec(undefined)"),
+        ("var x = /u/;", "x.exec(null)"),
+        ("var x = /(b)(c)?/;", "x.exec('abc')"),
+        ("var x = /b/g;", "x.exec('abc')"),
+        ("var x = /b/y;", "x.exec('abc')"),
+        ("var x = /(b)/;", "'abc'.match(x)"),
+        ("var x = /b/g;", "'abcb'.match(x)"),
+        ("var x = /b/gu;", "'ab\\u0100b'.match(x)"),
+        ("var x = /b/;", "'abc'.search(x)"),
+        ("var x = /b/;", "'abc'.replace(x, 'x')"),
+        ("var x = /b/g;", "'abc'.replace(x, '')"),
+        ("var x = /b/y;", "'abc'.replace(x, '')"),
+        ("var x = /(b)(c)?/;", "'abc'.replace(x, '$2$1$&$$')"),
+        ("var x = /(?<n>b)/;", "'abc'.replace(x, '$<n>$<m>')"),
+        ("var x = /(?<n>b)|(?<n>c)/g;", "'abc'.replace(x, '[$<n>]')"),
+        ("var x = /b/;", "'abc'.replace(x, i)"),
+        ("var x = /b/;", "'abc'.replace(x, null)"),
+        ("var x = /b/;", "'abc'.replace(x, '\\u0100')"),
+        ("var x = /b/g;", "'ab\\u0100b'.replace(x, '$&-')"),
+        ("var x = /q/;", "'ab\\u0100'.replace(x, '')"),
+        ("var x = /,/;", "'a,b'.split(x)"),
+        ("var x = /(,)|x/g;", "'a,bxc'.split(x)"),
+        // A String for the pattern.
+        ("", "'abc'.replace('b', 'x')"),
+        ("", "'abc'.replace('q', 'x')"),
+        ("", "'abc'.replace('b', i)"),
+        ("", "'abc'.replace('b', undefined)"),
+        ("", "'abc'.replace('b', false)"),
+        ("", "'abc'.replace('b', \"$$$&$`$'\")"),
+        ("", "'ab\\u0100'.replace('b', '\\u0101')"),
+        (
+            "var t = 'abcdefghijklm' + Math.sqrt(4);",
+            "t.replace('2', '')",
+        ),
+        ("", "'a,b'.split(',')"),
+        ("", "'a,b'.split('q')"),
+        ("", "'a,b'.split('')"),
+        ("", "'\\u0100,b'.split(',')"),
+        ("var x = /(?<n>b)|(?<k>c)/;", "x.exec('abc').groups.n"),
+        // Another method of the prototype than the ones that `exec` reads.
+        (
+            "RegExp.prototype[Symbol.replace] = null; var x = /b/;",
+            "x.exec('abc')",
+        ),
+        // No promise was resolved with a promise: `catch` looks the place of `then` up.
+        ("var p = Promise.resolve(1);", "p.catch(null) !== p"),
+        (
+            "var p = Promise.resolve(1), g = function (x) { return x; };",
+            "p.then(g) !== p",
+        ),
+        (
+            "var g = function () {}, p = Promise.reject(1); p.catch(g);",
+            "p.catch(g) !== p",
+        ),
+        (
+            "var p = Promise.resolve(1), g = function (x) { return x; }, \
+             q = new Promise(function (r) { r(p); });",
+            "p.catch(g) !== p",
+        ),
+    ] {
+        let hits = hits_of(setup, call);
+        assert!((190..=210).contains(&hits), "{setup} {call}: {hits} hits");
+    }
+}
+
+/// The value, the receiver, the argument count, the method or the realm is not the one of a form.
+#[test]
+fn each_way_out_takes_no_form() {
+    for (setup, call) in [
+        // Another argument count.
+        ("", "Math.floor()"),
+        ("", "Math.floor(i / 3, 1)"),
+        ("", "Math.max(i)"),
+        ("var m = new Map();", "m.get()"),
+        ("var m = new Map();", "m.set(1) === m"),
+        ("var m = new Map();", "typeof m.keys(1)"),
+        (
+            "var m = new Map(), s = new Set(); m.f = s.keys; s.f = m.entries; \
+             function f(c) { try { return c.f(); } catch (e) { return e.name; } }",
+            "f(i & 1 ? m : s)",
+        ),
+        (
+            "var m = new Map(); m.f = createRealm().Map.prototype.keys;",
+            "m.f() === m",
+        ),
+        ("var s = new Set();", "s.add() === s"),
+        ("var s = new Set([1]);", "s.delete()"),
+        ("var it = new Set([1]).values();", "it.next(1).done"),
+        ("var it = [1].values();", "it.next(1).done"),
+        ("", "new Map(undefined) instanceof Map"),
+        // A hole that an index key can fill: one on a prototype, an accessor in the Array.
+        (
+            "Array.prototype[7] = 'proto'; var it = new Array(300).values();",
+            "it.next().value",
+        ),
+        (
+            "var a = new Array(300); Object.defineProperty(a, 7, { get: function () { return 'got'; } }); var it = a.values();",
+            "it.next().value",
+        ),
+        // Iterated objects with a `length` or an element that JS code, a prototype or a conversion gives.
+        (
+            "var it = Array.prototype.values.call('a'.repeat(300));",
+            "it.next().value",
+        ),
+        (
+            "var it = Array.prototype.keys.call({ get length() { return 300; } });",
+            "it.next().value",
+        ),
+        (
+            "class L { get length() { return 300; } } var it = Array.prototype.keys.call(new L());",
+            "it.next().value",
+        ),
+        (
+            "var it = Array.prototype.keys.call({ length: '300' });",
+            "it.next().value",
+        ),
+        (
+            "var it = Array.prototype.values.call({ length: 300 });",
+            "it.next().value",
+        ),
+        (
+            "var it = (function () { arguments.length = 300; return Array.prototype.values.call(arguments); })();",
+            "it.next().value",
+        ),
+        (
+            "var it = (function () { Object.defineProperty(arguments, 'length', { get() { return 300; } }); return Array.prototype.keys.call(arguments); })();",
+            "it.next().value",
+        ),
+        (
+            "var it = Array.prototype.values.call(new Proxy(new Array(300), {}));",
+            "it.next().value",
+        ),
+        // A step in a step of the same iterator: the TypeError.
+        (
+            "var it, o = { get length() { try { it.next(); return 1; } catch (e) { return e.name === 'TypeError' ? 2 : 3; } } }; \
+             function steps() { it = Array.prototype.keys.call(o); var n = 0; while (!it.next().done) n++; return n; }",
+            "steps()",
+        ),
+        // A TypedArray out of bounds: `next` throws.
+        (
+            "var b = new ArrayBuffer(8, { maxByteLength: 16 }), t = new Uint8Array(b, 4), it; \
+             function f() { try { return it.next(); } catch (e) { return e.name; } }",
+            "(b.resize(16), it = t.values(), b.resize(2), f())",
+        ),
+        ("var it = Object.create([1].values());", "typeof it"),
+        (
+            "var g = createRealm(), it = g.Array.of(1).values();",
+            "Object.getPrototypeOf(it.next()) === g.Object.prototype",
+        ),
+        // Another new.target, a subclass, a function of another realm.
+        ("", "Reflect.construct(Map, [], Array) instanceof Array"),
+        ("class M extends Map { }", "new M() instanceof M"),
+        (
+            "class M extends Map { constructor() { super(); } }",
+            "new M() instanceof M",
+        ),
+        ("var C = createRealm().Set;", "new C() instanceof C"),
+        (
+            "function f() { try { return Map(); } catch (e) { return e.name; } }",
+            "f()",
+        ),
+        // The receiver is no Map, and the getter as a function.
+        (
+            "var o = Object.create(new Map()); \
+             function f() { try { return o.size; } catch (e) { return e.name; } }",
+            "f()",
+        ),
+        (
+            "var m = new Map(); \
+             m.g = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;",
+            "m.g()",
+        ),
+        ("var x = /b/;", "x.test()"),
+        ("", "'abc'.replace('b')"),
+        // A value that a conversion must read.
+        ("", "Math.floor('7.5')"),
+        ("", "Math.max(i, '7')"),
+        ("", "Math.imul(1.5, 2)"),
+        ("var t = 'abc';", "t.codePointAt(1.5)"),
+        ("var t = 'abc';", "t.charAt(1.5)"),
+        ("", "String.fromCharCode(1.5)"),
+        ("var t = 'abc\\u00e9';", "t.toUpperCase()"),
+        ("", "String(true)"),
+        // Another receiver.
+        ("var t = new String('abc');", "t.charAt(1)"),
+        (
+            "var m = Object.create(new Map()), w = new WeakMap(), s = new Set(), g = Map.prototype; \
+             m.f = s.f = w.f = g.set; var a = [m, s, w]; \
+             function f(c, i) { try { return c.f(i, i); } catch (e) { return e.name; } }",
+            "f(a[i % 3], i)",
+        ),
+        (
+            "var s = new Set([1]), m = new Map([[1, 1]]), it = m.keys(); it.f = s.keys().next; \
+             function f() { try { return it.f(); } catch (e) { return e.name; } }",
+            "f()",
+        ),
+        // A key that a weak collection does not take.
+        (
+            "var w = new WeakMap(), k = [1, 'k', Symbol.for('k'), null, undefined]; \
+             function f(i) { try { return w.set(k[i % 5], i); } catch (e) { return e.name; } }",
+            "f(i)",
+        ),
+        (
+            "var a = Object.freeze([1]); \
+             function f(m) { try { m === 1 ? a.push(1) : a.pop(); } catch (e) { return e.name; } }",
+            "f(i & 1)",
+        ),
+        ("var a = new Array(300);", "a.pop()"),
+        ("var a = [], o = Object.create(a);", "a.push(i)"),
+        ("Array.prototype[3] = 1; var a = [];", "a.push(i)"),
+        ("var p = new Proxy([], {});", "Array.isArray(p)"),
+        ("var o = new Proxy({ a: 1 }, {});", "o.hasOwnProperty('a')"),
+        ("var o = { a: 1 };", "o.hasOwnProperty(-1)"),
+        ("var o = { a: 1 };", "o.hasOwnProperty(1.5)"),
+        ("class P extends Promise { }", "P.resolve(1) instanceof P"),
+        // An object that has a `then`, or may have one.
+        (
+            "var x = { then: undefined };",
+            "Promise.resolve(x) instanceof Promise",
+        ),
+        (
+            "class C { get then() {} } var x = new C();",
+            "Promise.resolve(x) instanceof Promise",
+        ),
+        (
+            "var x = Object.create(new Proxy({}, {}));",
+            "Promise.resolve(x) instanceof Promise",
+        ),
+        (
+            "var p = Promise.resolve(1); p.constructor = Promise;",
+            "p.then() !== p",
+        ),
+        (
+            "var p = Promise.resolve(1); p.constructor = Promise;",
+            "Promise.resolve(p) === p",
+        ),
+        // The first handler of a rejected promise: the embedder's hook hears of it.
+        (
+            "var g = function () {};",
+            "Promise.reject(i).catch(g) !== g",
+        ),
+        (
+            "var t = Promise.prototype.then, p = Promise.resolve(1); \
+             Promise.prototype.then = function (a, b) { return t.call(this, a, b); };",
+            "p.catch(null) !== p",
+        ),
+        // A function of another realm that makes an object, and one behind this realm's `call`.
+        (
+            "var P = createRealm().Promise;",
+            "P.resolve(i) instanceof P",
+        ),
+        (
+            "var o = { a: 1 }, h = createRealm().Object.prototype.hasOwnProperty; \
+             h.call = Function.prototype.call;",
+            "h.call(o, 'a')",
+        ),
+        (
+            "var S = createRealm().Set, p = Object.getPrototypeOf(new S().values()); \
+             var it = new Set([1]).values(); it.next = p.next;",
+            "it.next().done",
+        ),
+        // `apply` runs the host function with its frame (row `forward-apply`).
+        (
+            "var o = { a: 1 }, h = o.hasOwnProperty, l = ['a'];",
+            "h.apply(o, l)",
+        ),
+        // A RegExp that is not as it was made, or a result that is no plain Array.
+        ("var x = /(?<n>b)|(?<n>c)/;", "x.exec('abc').groups.n"),
+        ("var x = /5/;", "x.test(5n)"),
+        ("var x = /b/;", "x.test({})"),
+        ("var x = /b/, o = new String('abc');", "x.exec(o)"),
+        ("var x = /b/; x.x = 1;", "x.test('abc')"),
+        ("var x = Object.freeze(/b/);", "x.test('abc')"),
+        (
+            "class R extends RegExp { } var x = new R('b');",
+            "x.test('abc')",
+        ),
+        (
+            "var x = new (createRealm().RegExp)('b');",
+            "RegExp.prototype.test.call(x, 'abc')",
+        ),
+        ("var x = /b/d;", "x.exec('abc')"),
+        (
+            "var x = /b/g, o = { valueOf() { return 0; } };",
+            "(x.lastIndex = o, x.exec('abc'))",
+        ),
+        ("var x = /b/g;", "(x.lastIndex = -1, x.exec('abc'))"),
+        (
+            "RegExp.prototype.exec = function () { return null; }; var x = /b/;",
+            "x.test('abc')",
+        ),
+        (
+            "var x = /b/, f = function () { return 'x'; };",
+            "'abc'.replace(x, f)",
+        ),
+        ("var x = /b/;", "'abc'.replace(x, 1n)"),
+        ("var x = /b/;", "'abc'.replace(x, '\\u0100$&')"),
+        ("var x = /b/, w = '$&'.repeat(129);", "'abc'.replace(x, w)"),
+        ("var x = /b/y;", "'abc'.split(x)"),
+        // A String for the pattern, and what the forms leave to the builtins.
+        (
+            "var f = function () { return 'x'; };",
+            "'abc'.replace('b', f)",
+        ),
+        ("", "'anullb'.replace(null, '')"),
+        ("var o = new String('x');", "'abc'.replace('b', o)"),
+        ("", "'abc'.replace('b', '\\u0100$&')"),
+        ("var o = new String('abc');", "o.replace('b', '')"),
+        ("var o = new String('abc');", "o.split('b')"),
+        ("", "'a1b'.split(1)"),
+        ("", "'abc'.split(undefined)"),
+        ("", "'ab\\u0100'.split('')"),
+        ("", "'abc'.search('b')"),
+        ("", "'abc'.match('b')"),
+        (
+            "var x = /b/; RegExp.prototype.constructor = function (x, f) { return new RegExp(x, f); };",
+            "'abc'.split(x)",
+        ),
+        // Another method under the name.
+        (
+            "Math.floor = function (x) { return x + 1; };",
+            "Math.floor(1.5)",
+        ),
+        (
+            "Map.prototype.get = function (x) { return x; }; var m = new Map();",
+            "m.get(1)",
+        ),
+        (
+            "class M extends Map { set(k, v) { return k; } } var m = new M();",
+            "m.set(i, 1)",
+        ),
+        // `new` is no call.
+        ("", "typeof new String('abc')"),
+    ] {
+        assert_eq!(hits_of(setup, call), 0, "{setup} {call}");
+    }
+}
+
+/// A form that can allocate publishes the frame of its caller first: after the call, that function
+/// reads objects that only its registers hold. A release build shows a missing `publish` (in a debug
+/// build a handler leaves the values on the native stack, which the GC scans too), but not if the
+/// function allocates before the call: that publishes its frame, so the caller makes the key `k`.
+#[test]
+fn a_form_that_allocates_keeps_the_values_of_the_caller() {
+    let calls = [
+        "c.set(i, 1)",
+        "c.set(k, 1)",
+        "c.clear()",
+        "c.keys()",
+        "c.entries().next()",
+        "s.add(i)",
+        "s.add(k)",
+        "s.clear()",
+        "s.values()",
+        "s.entries().next()",
+        "w.set(k, 1)",
+        "ws.add(k)",
+        "a.next()",
+        "new Map()",
+        "new WeakSet()",
+    ];
+    let mut src = String::from(WARM);
+    for (n, call) in calls.iter().enumerate() {
+        src += &format!(
+            "function f{n}(o, k, c, s, w, ws, i, a) {{ var x = o.p, y = o.q; o.p = o.q = null; {call}; \
+             return x.v + y[0].v; }}\n\
+             var bad = 0; for (var r = 0; r < 5; r++) {{ \
+             let c = new Map(), s = new Set(), w = new WeakMap(), ws = new WeakSet(); \
+             for (let i = 0; i < 20; i++) {{ c.set(-1, i); s.add(-1); \
+             if (f{n}({{ p: {{ v: i }}, q: [{{ v: 1 }}] }}, {{}}, c, s, w, ws, i, [1, 2].values()) !== i + 1) bad++; }} }} \
+             print({n}, bad);\n"
+        );
+    }
+    let want: Vec<String> = (0..calls.len()).map(|n| format!("{n} 0")).collect();
+    let strides = if cfg!(debug_assertions) { 3..=3 } else { 1..=4 };
+    for stress in strides {
+        let (got, hits) = run(src.clone(), true, stress);
+        assert_eq!(got, (want.clone(), None), "stress {stress}");
+        assert!(hits > 100 * calls.len() as u64, "stress {stress}: {hits}");
+    }
+}

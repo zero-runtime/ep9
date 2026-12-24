@@ -1,0 +1,48 @@
+# RX1 step 5 known differences (src/tests/regexp_rx1.rs, feature rx1): the (flags, pattern)
+# pairs where RX0 and RX1 through ep9_regexp's Backend trait do not agree (one refuses the
+# pattern, or an exec gives another outcome or other spans). The tests fail on a pair that
+# differs with no row here, and on a row whose pair agrees.
+#
+# Form: <class> TAB <flags, - for none> TAB <pattern> TAB <note>
+# The pattern escapes a backslash as \\ and every code unit outside ASCII 0x20-0x7E as \uXXXX.
+# Classes:
+#   prepass    ep9_regexp's pre-pass and RX1 still differ on the pattern text
+#   regress    regress differs from V8 (node); RX1 agrees with node
+#   rx1-gap    RX1 differs from node: a gap of the port
+#   rx1-stack  RX1 stops on a cap (nesting, backtrack stack) where RX0 runs on
+#   case       the case tables differ (Unicode versions); node decides
+#   v8-pin     V8 at the RX1 pin differs from node (a V8 change newer than node's V8; the
+#              pin's mjsunit files show it); RX1 agrees with the pin
+#
+# regress: \p{RGI_Emoji} with v on a thumbs-up and a skin tone modifier (an RGI emoji modifier
+# sequence, 4 units): node and RX1 match the sequence (1-5); regress matches the base only (1-3).
+regress	v	\\p{RGI_Emoji}	node 1-5 on a\uD83D\uDC4D\uD83C\uDFFD (compiler_exec.txt); RX0 1-3
+regress	vg	\\p{RGI_Emoji}	node 1-5 from 0 (bytecode_start.txt); RX0 1-3
+regress	vy	\\p{RGI_Emoji}	node 1-5 from 1 (bytecode_start.txt); RX0 1-3
+#
+# RX1 step 5 PR 3: the pairs of the V8 mjsunit RegExp files in differential_test262 (node
+# v26.15.0 for the node column). v8-pin: V8 c758a331fd (2026-10-23) closes \p{ASCII} over simple
+# case folding in /vi mode, so \u017F is not in \P{ASCII} (regexp-unicode-sets.js lines
+# 301-304 at the pin); node v26.15.0 and regress still match it.
+regress	vi	[K&&\\u{212A}]	node and RX1 3-4, RX0 null on \u00E9\u00C9\u017FK... from 0 (mjsunit regexp-unicode-sets.js)
+regress	vi	[K&&\u212A]	node and RX1 3-4, RX0 null on \u00E9\u00C9\u017FK... from 0 (mjsunit regexp-unicode-sets.js)
+regress	vi	[K--\\u{212A}]	node and RX1 null, RX0 3-4 on \u00E9\u00C9\u017FK... from 0 (mjsunit regexp-unicode-sets.js)
+regress	vi	[K--\u212A]	node and RX1 null, RX0 3-4 on \u00E9\u00C9\u017FK... from 0 (mjsunit regexp-unicode-sets.js)
+v8-pin	vi	[\\p{Any}--\\p{ASCII}]	RX1 4-5 as V8 at the pin, node and RX0 2-3 on \u00E9\u00C9\u017FK... from 2 (mjsunit regexp-unicode-sets.js)
+regress	v	[\\q{W|}a-c]	node and RX1 0-0, RX0 null on the empty subject from 0 (mjsunit regexp-unicode-sets.js)
+regress	vi	[\\q{foo|bar|0|5}&&\\q{bAr}]	node and RX1 8-11, RX0 null on the pattern from 0 (mjsunit regexp-unicode-sets.js)
+regress	vi	[\\q{foo|bar|0|5}--\\q{FoO}]	node and RX1 8-11, RX0 4-7 on the pattern from 0 (mjsunit regexp-unicode-sets.js)
+regress	v	[\\q{}]	node and RX1 0-0, RX0 null on the empty subject from 0 (mjsunit regexp-unicode-sets.js)
+regress	vi	[\\q{\u0100\u0102\u0104\u0106|AaAc}&&\\q{\u0101\u0103\u0105\u0107}]	node and RX1 4-8, RX0 null on the pattern from 0 (mjsunit regexp-unicode-sets.js)
+regress	vi	[\\q{\u0100\u0102\u0104\u0106|AaAc}--\\q{\u0101\u0103\u0105\u0107}]	node and RX1 9-13, RX0 4-8 on the pattern from 0 (mjsunit regexp-unicode-sets.js)
+regress	vi	[\\u{212A}&&K]	node and RX1 3-4, RX0 null on \u00E9\u00C9\u017FK... from 0 (mjsunit regexp-unicode-sets.js)
+regress	vi	[\\u{212A}--k]	node and RX1 null, RX0 3-4 on \u00E9\u00C9\u017FK... from 0 (mjsunit regexp-unicode-sets.js)
+regress	vi	[\\w&&[^a-z_]]	node and RX1 6-7, RX0 0-1 on aAbBzZ09_ -\u000A... from 0 (mjsunit regexp-unicode-sets.js)
+regress	giv	[^\\P{Lowercase_Letter}]	node and RX1 0-1, RX0 null on aAbBzZ09_ -\u000A... from 0 (mjsunit regexp-unicode-sets.js)
+regress	v	[^\\q{a|b|c}]	node and RX1 1-2, RX0 0-1 on aAbBzZ09_ -\u000A... from 0 (mjsunit regexp-unicode-sets.js)
+regress	vi	[\u212A&&K]	node and RX1 3-4, RX0 null on \u00E9\u00C9\u017FK... from 0 (mjsunit regexp-unicode-sets.js)
+regress	vi	[\u212A--k]	node and RX1 null, RX0 3-4 on \u00E9\u00C9\u017FK... from 0 (mjsunit regexp-unicode-sets.js)
+v8-pin	iv	\\P{ASCII}	RX1 4-5 as V8 at the pin, node and RX0 2-3 on \u00E9\u00C9\u017FK... from 2 (mjsunit regexp-unicode-sets.js)
+v8-pin	vi	\\P{ASCII}	RX1 4-5 as V8 at the pin, node and RX0 2-3 on \u00E9\u00C9\u017FK... from 2 (mjsunit regexp-unicode-sets.js)
+regress	vi	^[\\q{a|}]$	node and RX1 0-0, RX0 null on the empty subject from 0 (mjsunit harmony/regexp-unicode-sets-class-string-disjunction.js)
+regress	iv	^\\P{Lowercase}	node and RX1 null, RX0 0-1 on aAbBzZ09_ -\u000A... from 0 (mjsunit regexp-unicode-sets.js)

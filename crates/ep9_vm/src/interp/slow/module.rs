@@ -88,7 +88,7 @@ pub(crate) fn sta_module_variable(
 /// Id 42: the `import.meta` object of the running module (§13.3.12.1).
 pub(crate) fn get_import_meta(cx: &mut Cx, fp: *mut u64) -> Res<u64> {
     match module::module_of_context(context(fp), 0) {
-        Some(m) => Ok(module::import_meta(cx.rt(), m)),
+        Some(m) => module::import_meta_with_hook(cx, m),
         None => Err(not_implemented(cx, "GetImportMeta")),
     }
 }

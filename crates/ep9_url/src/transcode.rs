@@ -13,6 +13,10 @@
 //! node gets the same bytes from V8 (`Utf8Value`: a lone surrogate becomes U+FFFD; R38 section
 //! 5.1). Both functions append to `out`, so a caller can keep one buffer and clear it between
 //! uses; each reserves its exact output size, so neither allocates when `out` already has room.
+//!
+//! The UTF-16 one writes through a small stack buffer (step S9): a unit writes a word of 4 bytes and
+//! counts those that belong to it, and 32 characters go out in one append. (The same form of the
+//! Latin-1 one was slower: a URL has few bytes at or above 0x80.)
 
 /// Appends the UTF-8 form of Latin-1 text: a byte below 0x80 is copied, a byte at or above 0x80
 /// (U+0080 ..= U+00FF) becomes 2 bytes.
@@ -44,11 +48,72 @@ pub fn utf16_to_utf8_lossy(units: &[u16], out: &mut Vec<u8>) {
     out.reserve(head.len() + utf16_lossy_utf8_len(rest));
     // Every unit of the head is below 0x80: one byte each.
     out.extend(head.iter().map(|&u| u as u8));
-    for r in char::decode_utf16(rest.iter().copied()) {
-        let c = r.unwrap_or(char::REPLACEMENT_CHARACTER);
-        let mut buf = [0u8; 4];
-        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+    if !rest.is_empty() {
+        append_utf16(rest, out);
     }
+}
+
+/// The part of [`utf16_to_utf8_lossy`] from the first unit at or above 0x80 on. Out of line, so a
+/// text of ASCII units only (most URLs) does not pay for the stack buffer.
+#[inline(never)]
+fn append_utf16(units: &[u16], out: &mut Vec<u8>) {
+    let mut units = units.iter().copied().peekable();
+    while units.peek().is_some() {
+        // 32 characters of at most 4 bytes.
+        let mut bytes = [0u8; 128];
+        let mut len = 0;
+        for _ in 0..32 {
+            let Some(unit) = units.next() else {
+                break;
+            };
+            let low = |u: &u16| (0xDC00..=0xDFFF).contains(u);
+            let (word, size) = match utf8_word(unit) {
+                Some(one) => one,
+                // A high surrogate and the low one after it: one character of 4 bytes. Any other
+                // surrogate is U+FFFD.
+                None if unit < 0xDC00 => match units.next_if(low) {
+                    Some(low) => utf8_pair(unit, low),
+                    None => REPLACEMENT,
+                },
+                None => REPLACEMENT,
+            };
+            if let Some(dst) = bytes.get_mut(len..len + 4) {
+                dst.copy_from_slice(&word.to_le_bytes());
+            }
+            len += size;
+        }
+        out.extend_from_slice(bytes.get(..len).unwrap_or_default());
+    }
+}
+
+/// U+FFFD (EF BF BD) as a word of [`utf8_word`].
+const REPLACEMENT: (u32, usize) = (0x00BD_BFEF, 3);
+
+/// The UTF-8 bytes of `unit` in the low bytes of a word (the first byte lowest) and their number;
+/// `None` for a surrogate.
+#[inline(always)]
+fn utf8_word(unit: u16) -> Option<(u32, usize)> {
+    let u = u32::from(unit);
+    match unit {
+        0..0x80 => Some((u, 1)),
+        0x80..0x800 => Some(((0xC0 | u >> 6) | (0x80 | u & 0x3F) << 8, 2)),
+        0xD800..0xE000 => None,
+        _ => {
+            let word = (0xE0 | u >> 12) | (0x80 | u >> 6 & 0x3F) << 8 | (0x80 | u & 0x3F) << 16;
+            Some((word, 3))
+        }
+    }
+}
+
+/// [`utf8_word`] of the character of a surrogate pair (U+10000 ..= U+10FFFF).
+#[inline(always)]
+fn utf8_pair(high: u16, low: u16) -> (u32, usize) {
+    let c = 0x1_0000 + ((u32::from(high) & 0x3FF) << 10 | u32::from(low) & 0x3FF);
+    let word = (0xF0 | c >> 18)
+        | (0x80 | c >> 12 & 0x3F) << 8
+        | (0x80 | c >> 6 & 0x3F) << 16
+        | (0x80 | c & 0x3F) << 24;
+    (word, 4)
 }
 
 /// The number of bytes that `utf16_to_utf8_lossy` appends for `units`.

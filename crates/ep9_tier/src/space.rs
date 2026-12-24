@@ -112,7 +112,9 @@ impl UnwindSpec {
     fn object_len(&self, text_len: usize) -> Option<usize> {
         #[cfg(windows)]
         {
-            text_len.next_multiple_of(4).checked_add(self.info.len())
+            text_len
+                .checked_next_multiple_of(4)?
+                .checked_add(self.info.len())
         }
         #[cfg(not(windows))]
         {
@@ -227,11 +229,9 @@ impl CodeSpace {
                 "an object needs a non-empty text",
             ));
         }
-        let offset = self.next.next_multiple_of(OBJECT_ALIGN);
-        let fits = unwind
-            .object_len(text_len)
-            .filter(|&len| offset <= self.capacity() && len <= self.capacity() - offset);
-        let Some(obj_len) = fits else {
+        // Shared layout check with `CodeSpace::fits` and `CodeSpace::min_chunk_len`
+        // (same alignment and platform unwind-info sizing).
+        let Some((offset, obj_len)) = self.object_layout(text_len, &unwind) else {
             return Err(io::Error::new(
                 io::ErrorKind::OutOfMemory,
                 "the code space is full",
@@ -374,6 +374,142 @@ impl Published {
     }
 }
 
+impl CodeSpace {
+    /// Computes `(offset, obj_len)` for reserving an object of `text_len` bytes with `unwind`
+    /// in this space, or `None` if `text_len == 0`, the size overflows, or the space lacks room.
+    fn object_layout(&self, text_len: usize, unwind: &UnwindSpec) -> Option<(usize, usize)> {
+        if text_len == 0 {
+            return None;
+        }
+        let offset = self.next.checked_next_multiple_of(OBJECT_ALIGN)?;
+        let obj_len = unwind.object_len(text_len)?;
+        let rem = self.capacity().checked_sub(offset)?;
+        (obj_len <= rem).then_some((offset, obj_len))
+    }
+
+    /// True if [`CodeSpace::reserve`] will accept an object of `text_len` bytes with `unwind`
+    /// in this chunk.
+    pub(crate) fn fits(&self, text_len: usize, unwind: &UnwindSpec) -> bool {
+        self.object_layout(text_len, unwind).is_some()
+    }
+
+    /// Minimum page-aligned chunk length needed for a fresh [`CodeSpace`] (`next == 0`) to
+    /// accept an object of `text_len` bytes with `unwind`, or `None` if `text_len == 0` or the
+    /// size overflows.
+    pub(crate) fn min_chunk_len(text_len: usize, unwind: &UnwindSpec) -> Option<usize> {
+        if text_len == 0 {
+            return None;
+        }
+        let obj_len = unwind.object_len(text_len)?;
+        obj_len.checked_next_multiple_of(ep9_platform::page_size())
+    }
+
+    /// Reserves `(offset, obj_len)` in this chunk and advances the cursor, without constructing
+    /// [`Reserved`] yet. Paired with [`CodeSpace::rewind`] and [`CodeSpace::make_reserved`] for
+    /// cancellable reservations before writing.
+    pub(crate) fn reserve_parts(
+        &mut self,
+        text_len: usize,
+        unwind: &UnwindSpec,
+    ) -> io::Result<(usize, usize)> {
+        if text_len == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an object needs a non-empty text",
+            ));
+        }
+        let Some((offset, obj_len)) = self.object_layout(text_len, unwind) else {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "the code space is full",
+            ));
+        };
+        self.next = offset + obj_len;
+        Ok((offset, obj_len))
+    }
+
+    /// Restores the bump cursor to `prev_next` after cancelling an unwritten reservation.
+    pub(crate) fn rewind(&mut self, prev_next: usize) {
+        debug_assert!(prev_next <= self.next);
+        self.next = prev_next;
+    }
+
+    /// Wraps an already-reserved `(offset, text_len, obj_len)` span in [`Reserved`].
+    pub(crate) fn make_reserved(
+        &mut self,
+        offset: usize,
+        text_len: usize,
+        obj_len: usize,
+        unwind: UnwindSpec,
+    ) -> Reserved<'_> {
+        debug_assert!(offset + obj_len <= self.next);
+        Reserved {
+            space: self,
+            offset,
+            text_len,
+            obj_len,
+            unwind,
+        }
+    }
+
+    /// Opens the write window for an already-reserved `(offset, text_len, obj_len)` span,
+    /// copies `text` (and Windows UNWIND_INFO), and closes the window.
+    ///
+    /// Returns `Err((bytes_written, err))` where `bytes_written` is `false` if length validation
+    /// or `open_write` failed before touching any code bytes (so rollback is still safe), and
+    /// `true` if `close` failed after bytes were written.
+    pub(crate) fn write_bytes(
+        &mut self,
+        offset: usize,
+        text_len: usize,
+        obj_len: usize,
+        unwind: &UnwindSpec,
+        text: &[u8],
+    ) -> Result<(), (bool, io::Error)> {
+        if text.len() != text_len {
+            return Err((
+                false,
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the text length differs from the reserved length",
+                ),
+            ));
+        }
+        let mut w = self
+            .mem
+            .open_write(offset, obj_len)
+            .map_err(|e| (false, e))?;
+        let b = w.bytes();
+        b[..text.len()].copy_from_slice(text);
+        #[cfg(not(windows))]
+        let _ = unwind;
+        #[cfg(windows)]
+        {
+            let at = text_len.next_multiple_of(4);
+            b[at..].copy_from_slice(&unwind.info);
+        }
+        w.close().map_err(|e| (true, e))
+    }
+
+    /// Wraps an already-written and closed `(offset, text_len, obj_len)` span in [`Closed`].
+    pub(crate) fn make_closed(
+        &mut self,
+        offset: usize,
+        text_len: usize,
+        obj_len: usize,
+        unwind: UnwindSpec,
+    ) -> Closed<'_> {
+        debug_assert!(offset + obj_len <= self.next);
+        Closed {
+            space: self,
+            offset,
+            text_len,
+            obj_len,
+            unwind,
+        }
+    }
+}
+
 /// One `.eh_frame` section (the host CIE and one FDE for the text).
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 fn register(
@@ -436,4 +572,115 @@ fn register(
         io::ErrorKind::Unsupported,
         "no unwind registration on this target",
     ))
+}
+
+#[cfg(all(
+    test,
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+mod tests {
+    use super::*;
+    use ep9_platform::{CodeRange, page_size};
+
+    fn dummy_unwind() -> UnwindSpec {
+        #[cfg(unix)]
+        {
+            // SAFETY: these unit tests only inspect layout and reserve bounds; no unwind
+            // registration or execution happens.
+            unsafe { UnwindSpec::cfi(ep9_platform::unwind::cfi::CfiProgram::new()) }
+        }
+        #[cfg(windows)]
+        {
+            // SAFETY: these unit tests only inspect layout and reserve bounds; no unwind
+            // registration or execution happens.
+            unsafe { UnwindSpec::win64(vec![0u8; 8]) }
+        }
+    }
+
+    #[test]
+    fn fits_and_min_chunk_len_match_reserve_edge_cases() {
+        let ps = page_size();
+        let unwind = dummy_unwind();
+        let range = CodeRange::process().expect("process code range");
+        let mut space = CodeSpace::new(range.alloc(ps).expect("1-page chunk")).expect("space");
+
+        // Empty text never fits and has no minimum chunk length.
+        assert!(!space.fits(0, &unwind));
+        assert_eq!(CodeSpace::min_chunk_len(0, &unwind), None);
+        assert_eq!(
+            space.reserve(0, unwind.clone()).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        // Overflowing lengths must return false / None / OutOfMemory without panicking.
+        // `usize::MAX - ps + 1` is the largest page multiple; `+ 1` past it overflows rounding.
+        for huge in [
+            usize::MAX,
+            usize::MAX - 1,
+            usize::MAX - 3,
+            usize::MAX - ps + 2,
+        ] {
+            assert!(!space.fits(huge, &unwind), "huge={huge:#x}");
+            assert_eq!(
+                CodeSpace::min_chunk_len(huge, &unwind),
+                None,
+                "huge={huge:#x}"
+            );
+            assert_eq!(
+                space.reserve(huge, unwind.clone()).unwrap_err().kind(),
+                io::ErrorKind::OutOfMemory,
+                "huge={huge:#x}"
+            );
+        }
+
+        // Exact page boundary and unwind overhead: min_chunk_len must always produce a chunk
+        // where `fits` is true and `reserve` succeeds.
+        for len in [1, 3, 4, OBJECT_ALIGN, ps - 12, ps - 8, ps - 1, ps, ps + 1] {
+            let chunk_len = CodeSpace::min_chunk_len(len, &unwind).expect("valid chunk len");
+            assert_eq!(chunk_len % ps, 0, "len={len}: must be page-aligned");
+            let mut fresh =
+                CodeSpace::new(range.alloc(chunk_len).expect("fresh chunk")).expect("fresh space");
+            assert!(
+                fresh.fits(len, &unwind),
+                "len={len}, chunk_len={chunk_len}: fresh space must fit"
+            );
+            fresh
+                .reserve(len, unwind.clone())
+                .expect("fresh space sized by min_chunk_len must accept reserve");
+            // A chunk one page smaller (if non-zero) must NOT fit `len`.
+            if chunk_len > ps {
+                let smaller = CodeSpace::new(range.alloc(chunk_len - ps).expect("smaller chunk"))
+                    .expect("smaller space");
+                assert!(
+                    !smaller.fits(len, &unwind),
+                    "len={len}: chunk_len={chunk_len} must be minimal"
+                );
+            }
+        }
+
+        // Alignment padding after an unaligned reservation: exact boundary check.
+        space.reserve(1, unwind.clone()).expect("first 1-byte obj");
+        let aligned_next = space.used().next_multiple_of(OBJECT_ALIGN);
+        let rem = space.capacity() - aligned_next;
+        #[cfg(windows)]
+        let max_text = rem - 8;
+        #[cfg(not(windows))]
+        let max_text = rem;
+        assert!(space.fits(max_text, &unwind));
+        assert!(!space.fits(max_text + 1, &unwind));
+        assert_eq!(
+            space
+                .reserve(max_text + 1, unwind.clone())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::OutOfMemory
+        );
+        space
+            .reserve(max_text, unwind.clone())
+            .expect("exact remaining space must fit");
+        assert!(!space.fits(1, &unwind));
+    }
 }

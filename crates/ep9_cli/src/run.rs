@@ -4,13 +4,14 @@ use std::io::Write as _;
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind};
 use ep9_frontend::{CodegenError, CompileError, CompileOptions, Position, SourceOpts, Strictness};
-use ep9_heap::HeapConfig;
+use ep9_heap::{GcPhaseStats, GcStats, HeapConfig};
 use ep9_vm::{
     Args, CompileFailure, CompileResult, CompilerHooks, Cx, Exception, Isolate, IsolateConfig,
     JsResult, Local,
 };
 
-use crate::args::{Options, Source};
+use crate::args::{GcStatsMode, Options, Source};
+use crate::units::with_stats;
 
 /// Exit status of a run (see the usage text).
 pub const EXIT_OK: u8 = 0;
@@ -113,7 +114,7 @@ pub fn uncaught_text(e: &Exception) -> String {
     s
 }
 
-fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
+fn run_program(opts: &Options, file: &str, source: &str) -> u8 {
     // Test hook (crates/ep9_cli/tests/cli.rs): a panic on the isolate thread.
     if std::env::var_os("EP9_CLI_FAULT").is_some_and(|v| v == "panic") {
         panic!("injected panic (EP9_CLI_FAULT=panic)");
@@ -125,23 +126,22 @@ fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
     } else {
         SourceOpts::script(Strictness::Sloppy)
     };
-    let unit = match ep9_frontend::compile(source, source_opts, CompileOptions::default()) {
+    // The bytecode unit of `--unit` if it fits the text, else the compile of the text (units.rs),
+    // before the isolate in both cases. An error is written already; its status is EXIT_JS_ERROR
+    // for a compile error and for a unit that `--unit-strict` refuses, and EXIT_INTERNAL for an
+    // internal BytecodeGen error.
+    // (docs/adr and docs/plan cite lines of this file by number, from the host functions below
+    // on: a change here keeps the line count.)
+    let unit = match crate::units::entry(opts, file, source, source_opts) {
         Ok(unit) => unit,
-        Err(e) => {
-            eprintln!("{}", compile_error_text(file, &e));
-            return if matches!(e, CodegenError::Internal(_)) {
-                EXIT_INTERNAL
-            } else {
-                EXIT_JS_ERROR
-            };
-        }
+        Err(status) => return status,
     };
     if opts.print_bytecode {
         println!("{}", ep9_bytecode::disassemble(&unit));
     }
-    // `--facts-out`: the content hash names the unit in the isolate after the run (the unit
-    // moves into the run).
+    // `--facts-out`: the content hash names the unit after the run (the run takes the unit).
     let facts_unit = opts.facts_out.as_ref().map(|_| unit.content_hash());
+    ep9_heap::set_gc_phase_stats(opts.gc_stats == GcStatsMode::Phases);
     let config = IsolateConfig {
         heap: HeapConfig {
             gc_stress: opts.gc_stress,
@@ -151,10 +151,10 @@ fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
         dispatch: opts.dispatch,
         feedback_threshold: opts.feedback_threshold,
         builtins: Some(&ep9_builtins::TABLE),
-        compiler: Some(&COMPILER),
+        compiler: Some(&crate::units::COMPILER),
         ..IsolateConfig::default()
     };
-    let mut isolate = match Isolate::new(config) {
+    let mut isolate = match Isolate::new_with(config, exec_options()) {
         Ok(i) => i,
         Err(e) => {
             eprintln!("ep9: cannot create the isolate: {e}");
@@ -163,6 +163,8 @@ fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
     };
     isolate.register_host_function("print", 1, print);
     isolate.register_host_function("gc", 0, gc);
+    isolate.set_lazy_eval_hooks(crate::lazy::hooks(opts.lazy_eval)); // `--lazy-eval`
+    isolate.set_site_text_hook(Some(ep9_frontend::site_text));
     // `with_cx_checkpoint` drains the microtask queue (promise jobs) before it returns; a
     // module run does the same (`run_module`). The file loader is the module host of the run
     // and its jobs, so `import()` works in a script too.
@@ -208,12 +210,12 @@ fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
         },
         _ => status,
     };
-    if opts.gc_stats {
-        let st = isolate.gc_stats();
-        eprintln!(
-            "ep9: gc collections={} freed_cells={} allocated_bytes={}",
-            st.collections, st.freed_cells, st.allocated_bytes
-        );
+    if opts.gc_stats != GcStatsMode::Off {
+        // The counts line comes first and keeps its old form: gc-count.mjs, e2e.rs and cli.rs
+        // parse it. `--gc-stats=phases` adds the 3 GC phase lines (ep9_heap phase.rs).
+        let phases = (opts.gc_stats == GcStatsMode::Phases).then(ep9_heap::gc_phase_stats);
+        let text = gc_stats_text(&isolate.gc_stats(), phases.as_ref());
+        eprint!("{text}");
     }
     if opts.verify_heap {
         isolate.collect_garbage();
@@ -224,6 +226,11 @@ fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
             }
             return EXIT_INTERNAL;
         }
+    }
+    // The process ends now, so its memory goes back as a whole: no walk over the units, the heap and
+    // the tables (`ep9 run` ends the same way). A debug build drops them: the checks of the drop run.
+    if !cfg!(debug_assertions) {
+        core::mem::forget(isolate);
     }
     status
 }
@@ -352,8 +359,8 @@ fn load_module(name: &str) -> CompileResult {
         }
         Err(e) => return Err(CompileFailure::Internal(format!("cannot read {name}: {e}"))),
     };
-    ep9_frontend::compile(&source, SourceOpts::module(), CompileOptions::default())
-        .map_err(hook_failure)
+    // Never from a unit: `--unit` is for the entry file only.
+    crate::units::compile_module(&source).map_err(hook_failure)
 }
 
 /// The text of the file `name` (a canonical path) for a JSON module or a text module
@@ -398,7 +405,7 @@ fn hook_compile_script(source: &str) -> CompileResult {
 }
 
 /// A front-end error as the VM's [`CompileFailure`] (the message without a position).
-fn hook_failure(e: CodegenError) -> CompileFailure {
+pub(crate) fn hook_failure(e: CodegenError) -> CompileFailure {
     match e {
         CodegenError::Compile(CompileError::Syntax(errors)) => {
             CompileFailure::Syntax(errors.first().message.clone())
@@ -477,6 +484,41 @@ pub fn main(opts: Options) -> u8 {
             EXIT_INTERNAL
         }
     }
+}
+
+/// One program on the isolate thread, then the `--load-stats` block if the flag is set.
+fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
+    ep9_frontend::set_eval_recognizer(opts.eval_recognizer);
+    with_stats(&opts.unit, || run_program(opts, file, source))
+}
+
+/// The `--gc-stats` text, each line with its `\n`: the counts line (its form is read by
+/// gc-count.mjs, e2e.rs and cli.rs), then with `phases` the 3 `ep9: gc-phase v=1` lines
+/// ([`GcPhaseStats::lines`]).
+fn gc_stats_text(st: &GcStats, phases: Option<&GcPhaseStats>) -> String {
+    let mut text = format!(
+        "ep9: gc collections={} freed_cells={} allocated_bytes={}",
+        st.collections, st.freed_cells, st.allocated_bytes
+    );
+    text.push('\n');
+    if let Some(p) = phases {
+        text.push_str(&p.lines());
+    }
+    text
+}
+
+/// The execution options of the run's isolate ([`set_exec`]).
+static EXEC: std::sync::OnceLock<ep9_vm::ExecOptions> = std::sync::OnceLock::new();
+
+/// Sets the execution options of the run's isolate (`ep9_tier::exec_options` of the T1 flags):
+/// once, before [`main`] starts the isolate thread. A second call keeps the first options.
+pub fn set_exec(exec: ep9_vm::ExecOptions) {
+    let _ = EXEC.set(exec);
+}
+
+/// The options of [`set_exec`], else `ExecOptions::default()` (what `Isolate::new` uses).
+fn exec_options() -> ep9_vm::ExecOptions {
+    EXEC.get().copied().unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -671,5 +713,30 @@ mod tests {
                 .compiler()
                 .is_none()
         );
+    }
+
+    /// C4: without the phase lines the text is the old counts line, byte for byte; with them
+    /// the counts line comes first.
+    #[test]
+    fn gc_stats_text_counts_only() {
+        let st = GcStats {
+            collections: 3,
+            freed_cells: 5,
+            allocated_bytes: 7,
+            ..GcStats::default()
+        };
+        assert_eq!(
+            gc_stats_text(&st, None),
+            "ep9: gc collections=3 freed_cells=5 allocated_bytes=7\n"
+        );
+        let both = gc_stats_text(&st, Some(&GcPhaseStats::ZERO));
+        assert_eq!(
+            both,
+            format!(
+                "ep9: gc collections=3 freed_cells=5 allocated_bytes=7\n{}",
+                GcPhaseStats::ZERO.lines()
+            )
+        );
+        assert_eq!(both.lines().count(), 4);
     }
 }

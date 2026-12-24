@@ -33,7 +33,7 @@ pub(super) fn weak_map_ctor<'s>(
     };
     // 2. Let map be ? OrdinaryCreateFromConstructor(NewTarget, "%WeakMap.prototype%",
     //    « [[WeakMapData]] »). 3. Set map.[[WeakMapData]] to a new empty List.
-    let proto = cx.get_prototype_from_constructor(nt, IntrinsicId::WeakMapPrototype)?;
+    let proto = cx.prototype_of_new(nt, IntrinsicId::WeakMap, IntrinsicId::WeakMapPrototype)?;
     let map = cx.new_collection(proto, WEAK_MAP);
     // 4-7. As Map: adder = ? Get(map, "set"); AddEntriesFromIterable.
     add_from_iterable(cx, map, args.get(0), "set", Adder::Entries)?;
@@ -141,9 +141,7 @@ pub(super) fn weak_map_get_or_insert_computed<'s>(
     }
     // 4. If IsCallable(callbackfn) is false, throw a TypeError exception.
     if !cx.is_callable(callback) {
-        return Err(cx.throw_type_error(
-            "WeakMap.prototype.getOrInsertComputed: the callback is not a function",
-        ));
+        return Err(crate::messages::not_callable(cx, callback));
     }
     // 5. An existing entry's value.
     if let Some(v) = cx.collection_get(this, WEAK_MAP, key)? {
@@ -170,7 +168,7 @@ pub(super) fn weak_set_ctor<'s>(
     };
     // 2-3. OrdinaryCreateFromConstructor(NewTarget, "%WeakSet.prototype%",
     //      « [[WeakSetData]] »), with an empty List.
-    let proto = cx.get_prototype_from_constructor(nt, IntrinsicId::WeakSetPrototype)?;
+    let proto = cx.prototype_of_new(nt, IntrinsicId::WeakSet, IntrinsicId::WeakSetPrototype)?;
     let set = cx.new_collection(proto, WEAK_SET);
     // 4-8. As Set: adder = ? Get(set, "add"); each value goes to it.
     add_from_iterable(cx, set, args.get(0), "add", Adder::Values)?;

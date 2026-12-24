@@ -361,6 +361,7 @@ fn run_hooked(src: &str, dispatch: Dispatch, stress: bool) -> Result<Vec<String>
         ..IsolateConfig::default()
     })
     .expect("an isolate");
+    common::lazy_default(&mut iso);
     for (name, length, f) in HOST {
         iso.register_host_function(name, length, f);
     }

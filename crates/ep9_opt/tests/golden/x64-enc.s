@@ -1,0 +1,78 @@
+// One instruction for each line, in the order of the cases of tests/enc.rs.
+.intel_syntax noprefix
+movsd xmm0, qword ptr [rax]
+movsd xmm0, qword ptr [rbp]
+movsd xmm0, qword ptr [r13 - 72]
+movsd xmm0, qword ptr [rsp + 8]
+movsd xmm0, qword ptr [r12]
+movsd xmm0, qword ptr [r8 + 4096]
+movsd xmm0, qword ptr [rax + 8*rcx + 16]
+movsd xmm0, qword ptr [r13 + 8*r9]
+movsd xmm0, qword ptr [r8 + 8*r10 - 8]
+movsd xmm0, qword ptr [rbp + 8*rax + 1024]
+movsd xmm0, qword ptr [r12 + 8*r15 + 16]
+movsd qword ptr [r13 + 40], xmm13
+mov r9, qword ptr [r13 + 40]
+mov qword ptr [r13 + 40], rsi
+mov dword ptr [r13 + 40], r10d
+movsd qword ptr [r11 + 8*rdx + 16], xmm13
+mov r9, qword ptr [r11 + 8*rdx + 16]
+mov qword ptr [r11 + 8*rdx + 16], rsi
+mov dword ptr [r11 + 8*rdx + 16], r10d
+mov dword ptr [rax + 8], ecx
+cmp ecx, dword ptr [rax + 24]
+cmp r8d, dword ptr [r11 + 8]
+cmp byte ptr [rax + 4], 21
+cmp byte ptr [r11 + 4], 200
+xorpd xmm0, xmm0
+xorpd xmm14, xmm3
+cvttsd2si rax, xmm1
+cvttsd2si r11, xmm15
+sete al
+setl sil
+setnp r10b
+movzx eax, al
+movzx ecx, dil
+movzx r9d, r10b
+cmove rax, rcx
+cmovg r8, r15
+shl eax, cl
+shr r8d, cl
+sar esi, cl
+idiv ecx
+idiv r10d
+neg eax
+neg r9d
+movsxd rax, ecx
+movsxd r11, r8d
+movabs rax, 0x1122334455667788
+movabs r11, 0xfffe000000000000
+and eax, ecx
+or r8d, esi
+xor ecx, r9d
+or eax, 1
+or eax, 1000
+sub ecx, 1
+sub r8d, 4096
+xor edx, -1
+xor r10d, 65536
+imul eax, ecx, 3
+imul r8d, r9d, 1000
+cdq
+mov qword ptr [r13 - 24], 7
+mov qword ptr [r12 + 8], -1
+mov qword ptr [rsp + 8*r11 + 384], 65536
+cmp r11b, byte ptr [rax + 4]
+cmp r15b, byte ptr [r12]
+cmp al, byte ptr [rbp + 8*rcx + 128]
+sqrtsd xmm0, xmm1
+sqrtsd xmm8, xmm3
+andpd xmm2, xmm15
+orpd xmm15, xmm14
+minsd xmm15, xmm0
+maxsd xmm1, xmm9
+cvtsi2sd xmm15, r11
+cvtsd2ss xmm15, xmm2
+cvtss2sd xmm2, xmm15
+bsr r11, r11
+bsr rax, rcx

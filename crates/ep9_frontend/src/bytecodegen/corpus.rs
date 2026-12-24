@@ -16,7 +16,8 @@
 //! verifier rejection) or any determinism mismatch fails the test. In the release run, each
 //! unit is also compiled with the register optimizer off (`regopt.rs`): the two units must have
 //! the same binding loads and stores (H24 R4, V12-D46) and the same instructions other than
-//! transfers.
+//! transfers. Then each file compiles as eval code, lazy against eager (H04-Q2, `lazy_unit.rs`),
+//! and each of its functions alone against the eager unit (`one.rs`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -457,6 +458,17 @@ fn corpus_verifier_clean_and_deterministic() {
     );
     let digest = report.digest();
     check_digest(&digest, report.hashes.len());
+    // Release run only, as the register optimizer guard: the result does not depend on the
+    // profile (a test build runs the skipped walks of eval.rs in both), and the debug run is the
+    // slow one.
+    if !cfg!(debug_assertions) {
+        let paths: Vec<&Path> = files.iter().map(|(p, _, _)| p.as_path()).collect();
+        crate::prescan::tests::check_corpus(&paths);
+        super::lazy_unit::tests::check_corpus(paths);
+        let paths: Vec<PathBuf> = files.iter().map(|(p, _, _)| p.clone()).collect();
+        crate::recognize::tests::check_corpus(&paths);
+        crate::one::tests::check_corpus(&paths);
+    }
 }
 
 #[test]

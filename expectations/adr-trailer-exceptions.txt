@@ -73,3 +73,21 @@ c7af8de8ebdb498e023ff9392adc836b804eefbb none M11-MAIN-MERGE
 # T1-INFRA round 2: 8ecc97b4 carries "ADR: H38, H01 (cite kept, no H01 line changed)", a trailer form
 # adr-lint does not read. No history rewrite (orchestrator decision; the row T1R2-TRAILER).
 8ecc97b402002a4bae4d4e5a89f17767416a1e45 H38,H01 T1R2-TRAILER
+#
+# F5-GC-PHASE-STATS (m3m17/l1-f5): the 2 messages end with a 3-line block 'rule 81: ...' /
+# 'ADR: none ...' / 'Co-Authored-By: ...'. 'rule 81' has a space in its key, so git does not
+# parse the block as trailers. No history rewrite: the VM evidence names these shas. Both
+# commits change no ep9_vm API (the ADR line says none).
+818291f35cbc2bdc59666cc9b3d325c16eedd676 none F5-GC-PHASE-STATS
+b2fae264a28a630c7328152b45fc387f0c2cfc7f none F5-GC-PHASE-STATS
+#
+# STEP6-BATCH1 (m3m17/l1-batch1, C0): the message ends with a 3-line block 'rule 81: ...' /
+# 'ADR: none ...' / 'Co-Authored-By: ...'. 'rule 81' has a space in its key, so git does not
+# parse the block as trailers. No history rewrite: the VM runs and the batch manifest name this
+# sha. The commit adds 2 FASTDIFF counter names under a test feature; its ADR line says none.
+c16abc587bc615d3098a4cf248ef439934e7df9d none STEP6-BATCH1
+#
+# MERGE-NO-TEXT: the squash merges of #185 and #186 lost their message (a wrong path of the message
+# file). No history rewrite: the messages of the pull requests said `ADR: none` for both.
+1b54416935bac61e7acf8594df5e0774c24f1d55 none MERGE-NO-TEXT
+b7b2ae18f48afff85e6ea0bf300b4f1cbc5a8cde none MERGE-NO-TEXT

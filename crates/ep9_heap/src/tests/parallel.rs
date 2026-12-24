@@ -10,18 +10,25 @@
 //! | `ephemerons_*`, `the_random_mutator_*` | the ephemeron model fixpoint and the random mutators of stress.rs, every drain in parallel |
 //! | `a_panic_*` | a trace function panics on some marker: the panic reaches `collect`, the marks are reset, the next GC keeps every live cell, the pool still works |
 //! | `two_heaps_*` | two heaps on two threads mark at once: one holds the pool, the other marks alone; both keep the right cells |
+//! | `a_sleeping_marker_*` | a marker that found no work and sleeps: a segment that stays queued, the end of the mark and a stop wake it, no time limit does |
+//! | `a_list_*` | a list whose nodes hold one more cell: the other marker is not woken for each node |
+//! | `a_long_list_*`, `two_long_lists_*`, `a_long_stack_*` | MARK-SHARE: a list stays with its marker, two lists do not, a long stack is shared at once |
+//! | `a_short_stack_*`, `a_list_of_chains_*` | MARK-SHARE: a marker learns from its gifts; a list whose values are chains is shared at each node |
 //! | `the_helpers_really_mark` | some helper traces cells (a mark repeated until one does) |
 //! | `no_helper_*` | 0 helpers, or a mark below the start threshold: no parallel drain |
 
 #![cfg(not(miri))]
 
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::collections::BTreeSet;
 
 use ep9_value::Value;
 
 use super::*;
-use crate::parallel::{MAX_EXPLICIT_HELPERS, helpers_from, test_controls};
+use crate::parallel::{
+    Few, MAX_EXPLICIT_HELPERS, Marker, SHARE_EVERY, SHARE_FEW_EVERY, SHARE_FROM, SHARE_WORTH, Work,
+    helpers_from, run, test_controls,
+};
 use crate::{GlobalHandle, Space, set_shape};
 
 /// Parallel drains run on this thread so far.
@@ -544,4 +551,405 @@ fn no_helper_or_a_small_mark_means_no_parallel_drain() {
     assert_eq!(drains(), before);
     g.check(&heap, &live, "sequential");
     g.drop_roots(&heap);
+}
+
+/// A marker of numbers for the sleep tests. A 1 waits until the other marker sleeps and pushes 10,
+/// 11 and 12, so the look after it shares the 10 and the look after the 12 wakes the other marker;
+/// the 11 waits until the 10 was traced. A 2 waits until the other marker sleeps, and the mark
+/// ends; a 3 waits and stops the mark. The even numbers from [`LIST`] on are the nodes of a list:
+/// each waits until the other marker sleeps and pushes the next node, then its own cell (odd).
+struct Waiter<'w> {
+    work: &'w Work<u32>,
+    /// The 10 was traced.
+    ten: &'w AtomicBool,
+    stack: Vec<u32>,
+    traced: Vec<u32>,
+}
+
+/// The first node of the list of [`Waiter`], and the number after its last cell.
+const LIST: u32 = 100;
+const LIST_END: u32 = LIST + 2 * 40;
+
+impl Marker for Waiter<'_> {
+    type Item = u32;
+
+    fn pop(&mut self) -> Option<u32> {
+        self.stack.pop()
+    }
+
+    fn trace(&mut self, n: u32) {
+        self.traced.push(n);
+        let node = n >= LIST && n.is_multiple_of(2);
+        if (1..=3).contains(&n) || node {
+            while self.work.asleep() == 0 {
+                std::thread::yield_now();
+            }
+        }
+        match n {
+            1 => self.stack.extend([10, 11, 12]),
+            3 => self.work.stop(),
+            10 => self.ten.store(true, Relaxed),
+            11 => {
+                let start = std::time::Instant::now();
+                while !self.ten.load(Relaxed) && start.elapsed().as_secs() < 12 {
+                    std::thread::yield_now();
+                }
+            }
+            _ if node && n + 2 < LIST_END => self.stack.extend([n + 2, n + 1]),
+            _ if node => self.stack.push(n + 1),
+            _ => {}
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.stack.len()
+    }
+
+    fn take_oldest(&mut self, n: usize) -> Vec<u32> {
+        self.stack.drain(..n).collect()
+    }
+
+    fn refill(&mut self, seg: Vec<u32>) {
+        self.stack.extend(seg);
+    }
+}
+
+/// Two markers that look each `share_every` cells, the first with `items`: what each traced, and
+/// the wakes. The time shows that a wake ended each sleep: without one a marker sleeps 20 s in this
+/// build.
+fn two_waiters(share_every: u32, items: &[u32]) -> ([Vec<u32>; 2], usize) {
+    let (work, ten) = (Work::new(2, share_every), AtomicBool::new(false));
+    let start = std::time::Instant::now();
+    let traced = std::thread::scope(|s| {
+        let marker = |me: usize, stack: Vec<u32>| {
+            let (work, ten) = (&work, &ten);
+            move || {
+                let has_work = !stack.is_empty();
+                let mut m = Waiter {
+                    work,
+                    ten,
+                    stack,
+                    traced: Vec::new(),
+                };
+                run(work, me, &mut m, has_work);
+                m.traced
+            }
+        };
+        let helper = s.spawn(marker(1, Vec::new()));
+        let first = marker(0, items.to_vec())();
+        [first, helper.join().unwrap()]
+    });
+    assert_eq!(work.asleep(), 0);
+    let time = start.elapsed();
+    assert!(time < std::time::Duration::from_secs(10), "{time:?}");
+    (traced, work.wakes())
+}
+
+#[test]
+fn a_sleeping_marker_wakes_for_a_segment() {
+    assert_eq!(two_waiters(1, &[1]).0, [vec![1, 12, 11], vec![10]]);
+}
+
+#[test]
+fn a_sleeping_marker_wakes_at_the_end_of_the_mark() {
+    assert_eq!(two_waiters(1, &[2]).0, [vec![2], vec![]]);
+}
+
+#[test]
+fn a_sleeping_marker_wakes_at_a_stop() {
+    assert_eq!(two_waiters(1, &[3]).0, [vec![3], vec![]]);
+}
+
+/// The first look after each node shares the next node, because the marker holds that and the cell
+/// of this node. It traces the cell and takes the next node back, so a wake would find an empty
+/// queue. (With a wake for each shared segment a GC of a list of 3 million `{ prev, state: { i } }`
+/// took 4 times as long.) The other marker counts as asleep a moment before it waits, so it can
+/// still take a node by itself: the test does not say who traced what.
+#[test]
+fn a_list_wakes_the_other_marker_only_at_its_end() {
+    let (traced, wakes) = two_waiters(crate::parallel::SHARE_EVERY, &[LIST]);
+    let mut all = traced.concat();
+    all.sort_unstable();
+    assert_eq!(all, (LIST..LIST_END).collect::<Vec<_>>());
+    assert!(wakes <= 1, "{wakes} wakes for 40 nodes");
+}
+
+/// A marker of lists: an item is a list and the number of its nodes that are left. A node pushes the
+/// next node, then a cell of its own (an item with 0 nodes). `both`: the last node of a list waits
+/// until the other marker traced something too, so a test sees that work reached it.
+struct Lists<'w> {
+    work: &'w Work<(u32, u32)>,
+    stack: Vec<(u32, u32)>,
+    traced: usize,
+    markers: &'w AtomicUsize,
+    both: bool,
+}
+
+impl Marker for Lists<'_> {
+    type Item = (u32, u32);
+
+    fn pop(&mut self) -> Option<(u32, u32)> {
+        self.stack.pop()
+    }
+
+    fn trace(&mut self, (list, left): (u32, u32)) {
+        if self.traced == 0 {
+            self.markers.fetch_add(1, Relaxed);
+        }
+        self.traced += 1;
+        // Not for ever: a panic stops the other marker (the drop below).
+        let start = std::time::Instant::now();
+        while self.both && left == 1 && self.markers.load(Relaxed) < 2 {
+            assert!(start.elapsed().as_secs() < 12, "no work for the other one");
+            std::thread::yield_now();
+        }
+        if left > 1 {
+            self.stack.push((list, left - 1));
+        }
+        if left > 0 {
+            self.stack.push((list, 0));
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.stack.len()
+    }
+
+    fn take_oldest(&mut self, n: usize) -> Vec<(u32, u32)> {
+        self.stack.drain(..n).collect()
+    }
+
+    fn refill(&mut self, seg: Vec<(u32, u32)>) {
+        self.stack.extend(seg);
+    }
+}
+
+impl Drop for Lists<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.work.stop();
+        }
+    }
+}
+
+/// `lists` lists of `nodes` nodes, marked by two markers with the numbers of a real mark: the
+/// segments that moved. Each node and each cell is traced once.
+fn mark_lists(lists: u32, nodes: u32, both: bool) -> usize {
+    let work = Work::new(2, SHARE_EVERY).few_every(SHARE_FEW_EVERY);
+    let markers = AtomicUsize::new(0);
+    let traced = std::thread::scope(|s| {
+        let marker = |me: usize, stack: Vec<(u32, u32)>| {
+            let (work, markers) = (&work, &markers);
+            move || {
+                let has_work = !stack.is_empty();
+                let mut m = Lists {
+                    work,
+                    stack,
+                    traced: 0,
+                    markers,
+                    both,
+                };
+                run(work, me, &mut m, has_work);
+                m.traced
+            }
+        };
+        let helper = s.spawn(marker(1, Vec::new()));
+        // The helper waits for work before the first look.
+        while work.asleep() == 0 {
+            std::thread::yield_now();
+        }
+        let first = marker(0, (0..lists).map(|l| (l, nodes)).collect())();
+        first + helper.join().unwrap()
+    });
+    assert_eq!(traced, (lists * nodes * 2) as usize);
+    work.shares()
+}
+
+/// The most moves of one list with `cells` cells: each marker learns from 3 gifts, then one look in
+/// SHARE_FEW_EVERY gives. Each segment that a marker takes adds a look, after its first cell.
+fn most_shares(cells: usize, markers: usize) -> usize {
+    let looks = cells / SHARE_EVERY as usize;
+    looks / SHARE_FEW_EVERY as usize * 2 + 8 * markers
+}
+
+/// One list has work for one marker. It moves (or a cell of it does) once in SHARE_FEW_EVERY looks,
+/// not at almost each node.
+#[test]
+fn a_long_list_stays_with_its_marker() {
+    let shares = mark_lists(1, 200_000, false);
+    let most = most_shares(400_000, 2);
+    assert!(shares <= most, "{shares} moves, at most {most} expected");
+}
+
+/// The same in the mark of a heap: the pool uses these rules.
+#[test]
+fn a_long_list_of_a_heap_stays_with_its_marker() {
+    let heap = test_heap(|_| {});
+    let roots = heap.scratch_roots();
+    roots.push(Value::UNDEFINED);
+    roots.push(Value::UNDEFINED);
+    for i in 0..100_000 {
+        roots.set(1, new_node(&heap, i, 0).to_value());
+        let n = new_node(&heap, i, 2);
+        store(&heap, n, 0, roots.get(0));
+        store(&heap, n, 1, roots.get(1));
+        roots.set(0, n.to_value());
+    }
+    for helpers in [1, 3] {
+        let (drained, before) = (drains(), test_controls::SHARES.get());
+        parallel(helpers, || heap.collect_with_words(&[]));
+        assert!(drains() > drained);
+        assert!(heap.stats().last_marked_cells >= 200_000);
+        let shares = test_controls::SHARES.get() - before;
+        let most = most_shares(200_000, helpers + 1) + 8 * (drains() - drained) as usize;
+        assert!(shares <= most, "{shares} moves, at most {most} expected");
+    }
+}
+
+/// What a marker learns from its gifts of a short stack.
+#[test]
+fn a_short_stack_is_shared_by_what_the_last_gift_was_worth() {
+    let mut few = Few::new(SHARE_FEW_EVERY);
+    // A list of single cells: the marker has no work after each gift. Fewer and fewer looks give.
+    for every in [1, 2, 4, 8, 8] {
+        assert_eq!(few.every, every);
+        for _ in 1..every {
+            assert!(!few.share(2, 2));
+            few.learn(SHARE_EVERY);
+        }
+        assert!(few.share(SHARE_FROM - 1, 1));
+        few.learn(1);
+    }
+    // A long stack is shared at each look, and says nothing about the lists.
+    for _ in 0..3 {
+        assert!(few.share(SHARE_FROM, 1));
+        few.learn(1);
+        assert_eq!(few.every, 8);
+    }
+    // A value of SHARE_WORTH cells, wherever in it the gift comes.
+    for before in [1, SHARE_WORTH / 2, SHARE_WORTH - 1] {
+        few.every = 1;
+        assert!(few.share(2, before));
+        few.learn(SHARE_WORTH - 1 - before);
+        assert_eq!(few.every, 2, "{before}");
+        assert!(!few.share(2, before) && few.share(2, before));
+        few.learn(SHARE_WORTH - before);
+        assert_eq!(few.every, 1, "{before}");
+    }
+}
+
+/// A cell of a list of chains: a node, with the nodes that are left and the cells of each chain, or a
+/// cell of a chain with the cells that are left.
+enum Part {
+    Node(u32),
+    Chain(u32),
+}
+
+/// A marker of a list whose first `plain` nodes hold one cell, and the others a chain of `cells`. The
+/// marker that has the list waits at each node until the other one has no work: then only the rule
+/// decides if the list moves.
+struct Chains<'w> {
+    work: &'w Work<Part>,
+    stack: Vec<Part>,
+    chains: u32,
+    cells: u32,
+}
+
+impl Marker for Chains<'_> {
+    type Item = Part;
+
+    fn pop(&mut self) -> Option<Part> {
+        self.stack.pop()
+    }
+
+    fn trace(&mut self, part: Part) {
+        match part {
+            Part::Node(left) => {
+                let start = std::time::Instant::now();
+                while !self.work.hungry() {
+                    assert!(start.elapsed().as_secs() < 12, "the other one has work");
+                    std::thread::yield_now();
+                }
+                if left > 1 {
+                    self.stack.push(Part::Node(left - 1));
+                }
+                let plain = left > self.chains;
+                self.stack
+                    .push(Part::Chain(if plain { 1 } else { self.cells }));
+            }
+            Part::Chain(left) if left > 1 => self.stack.push(Part::Chain(left - 1)),
+            Part::Chain(_) => {}
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.stack.len()
+    }
+
+    fn take_oldest(&mut self, n: usize) -> Vec<Part> {
+        self.stack.drain(..n).collect()
+    }
+
+    fn refill(&mut self, seg: Vec<Part>) {
+        self.stack.extend(seg);
+    }
+}
+
+impl Drop for Chains<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.work.stop();
+        }
+    }
+}
+
+/// A list whose values are chains (or ropes, or lists) is work for two markers: it moves at each node,
+/// also after a part of the list that was not worth a gift.
+#[test]
+fn a_list_of_chains_goes_on_with_the_other_marker() {
+    // 80: the look after 64 cells is inside the chain, and few cells are left after it.
+    for cells in [SHARE_WORTH + 2, 80, 300] {
+        for plain in [0, 1000] {
+            let chains = 400;
+            let work = Work::new(2, SHARE_EVERY).few_every(SHARE_FEW_EVERY);
+            std::thread::scope(|s| {
+                let marker = |me: usize, stack: Vec<Part>| {
+                    let work = &work;
+                    move || {
+                        let has_work = !stack.is_empty();
+                        let mut m = Chains {
+                            work,
+                            stack,
+                            chains,
+                            cells,
+                        };
+                        run(work, me, &mut m, has_work);
+                    }
+                };
+                let helper = s.spawn(marker(1, Vec::new()));
+                marker(0, vec![Part::Node(plain + chains)])();
+                helper.join().unwrap();
+            });
+            let shares = work.shares();
+            // Both markers may have to unlearn the plain nodes first: 8 looks each.
+            let least = chains as usize * 9 / 10;
+            assert!(
+                shares >= least,
+                "{shares} moves, {cells} cells, {plain} plain"
+            );
+        }
+    }
+}
+
+/// Two long lists are a short stack too, but there is work for both markers.
+#[test]
+fn two_long_lists_go_to_two_markers() {
+    assert!(mark_lists(2, 200_000, true) > 0);
+}
+
+/// A stack is shared at the first look, after one cell. (The marks end before a second look of the first
+/// marker.)
+#[test]
+fn a_long_stack_is_shared_at_once() {
+    assert!(mark_lists(SHARE_FROM as u32, 2, false) > 0);
 }

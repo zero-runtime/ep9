@@ -6,7 +6,7 @@
 //!   v
 //! check: for each RegExp token of the final token list
 //!   oxc_regular_expression::LiteralParser (the same pattern text, flags text and span
-//!   offsets as oxc_parser 0.160 parse_literal_regexp) --> an error goes into diagnostics
+//!   offsets as oxc_parser 0.163 parse_literal_regexp) --> an error goes into diagnostics
 //!   v
 //! the callers read the diagnostics as before (lib.rs parse, eval.rs on_worker)
 //! ```
@@ -31,6 +31,14 @@
 //!   its group and class nesting at `stack::REGEX_PER_GROUP` with the margin must fit the stack
 //!   above the limit, else the parse gives RangeError(StackLimit) (l1.rs).
 //!
+//! Once for each text (`Literals::Checked`): the recognizer (`recognize`) runs the same check on
+//! each literal of an eval text that it takes, so the parse of its skeleton does not run it
+//! again. No function of a lazy unit compiles from a text that was not checked, so neither the
+//! recognizer nor the parse of its first call (`one.rs`) does. Debug builds check again.
+//!
+//! A literal with only the common forms does not need the parser there: [`plain_nesting`] reads it
+//! in one loop. Each other one, and each one with an error, goes to the parser.
+//!
 //! Limits (the result is a SyntaxError in each case, as before):
 //! - After a fatal parse error, oxc gives an empty token list (and an empty AST). Then only
 //!   the parser errors are reported. Before, the regex errors in front of the fatal error
@@ -51,6 +59,14 @@ use oxc_span::{SourceType, Span};
 
 use crate::l1::L1Config;
 use crate::{CompileError, RangeError};
+
+/// What is known of the regex literals of a text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Literals {
+    Unknown,
+    /// The check took each one, in this text or in the one that it is a part of.
+    Checked,
+}
 
 /// Why [`parse`] gave no parse result.
 #[derive(Debug)]
@@ -103,10 +119,10 @@ fn stack_stop(parsed: &ParserReturn<'_>) -> Option<Stopped> {
 /// ```
 ///
 /// Why pass 1 (fuzz.yml run 41579263254, frontend_compile; decision M6-ORCH-23): after a
-/// fatal error, oxc_parser 0.160 keeps the current token but moves the lexer to the end of
+/// fatal error, oxc_parser 0.163 keeps the current token but moves the lexer to the end of
 /// the text. If that token is `/` or `/=` and the parser then parses an expression
 /// (`export default@import/f`), `Lexer::next_regex` takes the end of the text as the token
-/// start. With tokens on, a `debug_assert!` of the oxc lexer (lexer/mod.rs:491) then fails.
+/// start. With tokens on, a `debug_assert!` of the oxc lexer (lexer/mod.rs:515) then fails.
 /// With tokens off nothing fails. A fatal error makes oxc drop the tokens anyway, so pass 1
 /// gives the diagnostics of a tokens-on parse. The tokens setting only adds the token list,
 /// so pass 2 takes the path of pass 1: no fatal error, and the lexer never jumps ahead.
@@ -124,6 +140,20 @@ pub(crate) fn parse<'a>(
     allocator: &'a Allocator,
     source: &'a str,
     source_type: SourceType,
+) -> Result<ParserReturn<'a>, Stopped> {
+    parse_with(allocator, source, source_type, Literals::Unknown)
+}
+
+/// [`parse`], with no [`check`] of literals that are [`Literals::Checked`].
+///
+/// # Errors
+///
+/// As [`parse`].
+pub(crate) fn parse_with<'a>(
+    allocator: &'a Allocator,
+    source: &'a str,
+    source_type: SourceType,
+    literals: Literals,
 ) -> Result<ParserReturn<'a>, Stopped> {
     // Regex literals: oxc_parser keeps the pattern text; `check` parses each one once (with
     // this option on, oxc parses a pattern again on each rescan of its text).
@@ -152,8 +182,15 @@ pub(crate) fn parse<'a>(
     if let Some(stop) = stack_stop(&parsed) {
         return Err(stop);
     }
-    check(source, &parsed.tokens, &mut parsed.diagnostics)
-        .map_err(|at| Stopped::StackLimit(Some(at)))?;
+    if literals == Literals::Unknown {
+        check(source, &parsed.tokens, &mut parsed.diagnostics)
+            .map_err(|at| Stopped::StackLimit(Some(at)))?;
+    } else if cfg!(debug_assertions) {
+        // A literal that does not fit this stack ends the check: no error of the text.
+        let mut errors = Vec::new();
+        let _ = check(source, &parsed.tokens, &mut errors);
+        debug_assert!(errors.is_empty(), "a checked literal: {errors:?}");
+    }
     Ok(parsed)
 }
 
@@ -197,6 +234,205 @@ pub(crate) fn check(
         allocator.reset();
     }
     Ok(())
+}
+
+/// [`check`] of the one regex literal at `source[start..end]`, for the recognizer: true when it has
+/// no error and at most `max_nest` nested groups and classes. The count is the same on each
+/// stack; `regex_fits` alone is not, so the eval could pass and the first call fail. The caller
+/// resets `arena`.
+pub(crate) fn check_one(
+    arena: &Allocator,
+    source: &str,
+    start: u32,
+    end: u32,
+    max_nest: u32,
+) -> bool {
+    let literal = &source[start as usize..end as usize];
+    let plain = plain_nesting(literal);
+    let nest = plain.unwrap_or_else(|| nesting(literal));
+    debug_assert_eq!(nest, nesting(literal), "{literal}");
+    let fits = nest <= max_nest && crate::l1::regex_fits(nest);
+    if fits && plain.is_some() {
+        debug_assert!(check_literal(arena, source, start, end).is_none());
+        return true;
+    }
+    fits && check_literal(arena, source, start, end).is_none()
+}
+
+/// The [`nesting`] of a literal that has no error for sure: ASCII text with no `u` or `v` flag,
+/// and only the forms of this table. `None`: something else, or an error.
+///
+/// | Form | Here |
+/// |---|---|
+/// | A term | A char that is no syntax char, `.`, a class, a group, an escape |
+/// | An escape | `\d \D \w \W \s \S \t \n \r \f \v`, a digit, `\xHH`, `\uHHHH`, punctuation; outside a class `\b \B`, which is no term |
+/// | A group | `(`, `(?:`; `(?=` and `(?!`, which are no terms |
+/// | A quantifier | After a term: `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}` with n <= m of up to 9 digits; then a `?` |
+/// | A class | Chars and escapes. The ends of a range are chars, in order |
+fn plain_nesting(literal: &str) -> Option<u32> {
+    let close = literal.rfind('/').filter(|&i| i > 0)?;
+    let (pattern, flags) = (
+        &literal.as_bytes()[1..close],
+        &literal.as_bytes()[close + 1..],
+    );
+    let mut seen = 0u32;
+    for flag in flags {
+        let bit = 1 << (flag.checked_sub(b'a')?.min(31));
+        if !b"dgimsy".contains(flag) || seen & bit != 0 {
+            return None;
+        }
+        seen |= bit;
+    }
+    let mut p = Plain { rest: pattern };
+    // One bit for each open group: it is a term.
+    let (mut open, mut groups, mut deepest) = (0u64, 0u32, 0u32);
+    // The last thing is a term with no quantifier.
+    let mut term = false;
+    while let Some(b) = p.next() {
+        term = match b {
+            b'\\' if p.rest.first().is_some_and(|b| matches!(b, b'b' | b'B')) => {
+                p.next();
+                false
+            }
+            b'\\' => {
+                p.escape()?;
+                true
+            }
+            b'[' => {
+                deepest = deepest.max(groups + 1);
+                p.class()?;
+                true
+            }
+            b'(' => {
+                let is_term = match p.rest {
+                    [b'?', b':', ..] => Some(true),
+                    [b'?', b'=' | b'!', ..] => Some(false),
+                    [b'?', ..] => return None,
+                    _ => None,
+                };
+                if is_term.is_some() {
+                    p.rest = &p.rest[2..];
+                }
+                groups += 1;
+                deepest = deepest.max(groups);
+                if groups > u64::BITS {
+                    return None;
+                }
+                open = open << 1 | u64::from(is_term.unwrap_or(true));
+                false
+            }
+            b')' => {
+                groups = groups.checked_sub(1)?;
+                let is_term = open & 1 != 0;
+                open >>= 1;
+                is_term
+            }
+            b'|' | b'^' | b'$' => false,
+            b'*' | b'+' | b'?' | b'{' => {
+                if !term || (b == b'{' && !p.braces()) {
+                    return None;
+                }
+                if p.rest.first() == Some(&b'?') {
+                    p.next();
+                }
+                false
+            }
+            b']' | b'}' => return None,
+            _ => b.is_ascii().then_some(true)?,
+        };
+    }
+    (groups == 0).then_some(deepest)
+}
+
+/// The rest of the pattern of [`plain_nesting`].
+struct Plain<'t> {
+    rest: &'t [u8],
+}
+
+impl Plain<'_> {
+    fn next(&mut self) -> Option<u8> {
+        let (&b, rest) = self.rest.split_first()?;
+        self.rest = rest;
+        Some(b)
+    }
+
+    /// The escape after a `\`: its char, or `Some(None)` for a set of chars or a reference.
+    fn escape(&mut self) -> Option<Option<u32>> {
+        let b = self.next()?;
+        Some(match b {
+            b'd' | b'D' | b'w' | b'W' | b's' | b'S' | b'0'..=b'9' => None,
+            b't' => Some(9),
+            b'n' => Some(10),
+            b'v' => Some(11),
+            b'f' => Some(12),
+            b'r' => Some(13),
+            b'x' => Some(self.hex(2)?),
+            b'u' => Some(self.hex(4)?),
+            _ if b.is_ascii_punctuation() => Some(u32::from(b)),
+            _ => return None,
+        })
+    }
+
+    fn hex(&mut self, digits: usize) -> Option<u32> {
+        let (number, rest) = self.rest.split_at_checked(digits)?;
+        self.rest = rest;
+        number
+            .iter()
+            .try_fold(0, |n, &b| Some(n * 16 + char::from(b).to_digit(16)?))
+    }
+
+    /// The class after its `[`.
+    fn class(&mut self) -> Option<()> {
+        if self.rest.first() == Some(&b'^') {
+            self.next();
+        }
+        loop {
+            let from = match self.next()? {
+                b']' => return Some(()),
+                b => self.class_char(b)?,
+            };
+            if let [b'-', to, ..] = *self.rest
+                && to != b']'
+            {
+                self.rest = &self.rest[2..];
+                if from? > self.class_char(to)?? {
+                    return None;
+                }
+            }
+        }
+    }
+
+    fn class_char(&mut self, b: u8) -> Option<Option<u32>> {
+        match b {
+            // In a class a digit is a char.
+            b'\\' if self.rest.first()?.is_ascii_digit() => None,
+            b'\\' => self.escape(),
+            _ => b.is_ascii().then_some(Some(u32::from(b))),
+        }
+    }
+
+    /// The rest of a quantifier after its `{`.
+    fn braces(&mut self) -> bool {
+        let Some(least) = self.number() else {
+            return false;
+        };
+        let most = match self.next() {
+            Some(b'}') => return true,
+            Some(b',') => self.number(),
+            _ => return false,
+        };
+        self.next() == Some(b'}') && most.is_none_or(|most| least <= most)
+    }
+
+    fn number(&mut self) -> Option<u32> {
+        let digits = self.rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        if digits == 0 || digits > 9 {
+            return None;
+        }
+        let (number, rest) = self.rest.split_at(digits);
+        self.rest = rest;
+        Some(number.iter().fold(0, |n, b| n * 10 + u32::from(b - b'0')))
+    }
 }
 
 /// The deepest group and class nesting of the regex literal `/pattern/flags`: the levels that
@@ -249,8 +485,9 @@ fn check_literal(
 ) -> Option<OxcDiagnostic> {
     let literal = &source[start as usize..end as usize];
     debug_assert!(literal.starts_with('/'));
-    // The flags are ASCII letters, digits, `$` and `_` (oxc lexer read_regex), so the last `/`
-    // closes the pattern. The opening `/` is at index 0.
+    // The flags are ASCII letters, digits, `$` and `_`, and (since oxc 0.162) non-ASCII
+    // identifier parts that the lexer reports as invalid flags (oxc lexer read_regex): no `/`,
+    // so the last `/` closes the pattern. The opening `/` is at index 0.
     let close = literal.rfind('/').filter(|&i| i > 0)?;
     let pattern_end = start + u32::try_from(close).ok()?;
     // As oxc_parser parse_literal_regexp: the pattern starts after the opening `/`, the flags
@@ -283,17 +520,17 @@ fn check_literal(
     }
 }
 
-/// The end of oxc_regular_expression 0.160's message for a braced quantifier number above
+/// The end of oxc_regular_expression 0.163's message for a braced quantifier number above
 /// 2^53 - 1.
 const TOO_LARGE_QUANTIFIER: &str = "Number is too large in braced quantifier";
 
-/// oxc_regular_expression 0.160's limit for a braced quantifier number (2^53 - 1).
+/// oxc_regular_expression 0.163's limit for a braced quantifier number (2^53 - 1).
 const MAX_QUANTIFIER: u64 = 9_007_199_254_740_991;
 
-/// The early errors of Unicode mode (`u` or `v`) that oxc_regular_expression 0.160 does not
+/// The early errors of Unicode mode (`u` or `v`) that oxc_regular_expression 0.163 does not
 /// report (route FE-RX-BUFBOUND, and the `[\c]` case of the M7-P4 regexp fuzz target):
 ///
-/// | Text | oxc 0.160 | ECMA-262 (node v26.13.0) |
+/// | Text | oxc 0.163 | ECMA-262 (node v26.13.0) |
 /// |---|---|---|
 /// | `\A`, `\z`, `\Z` | the assertions of the TC39 buffer boundaries proposal | IdentityEscape[+UnicodeMode] is only SyntaxCharacter or `/` (22.2.1): SyntaxError ("Invalid escape") |
 /// | `\c` with no ASCII letter after it, in a class (`[\c]`, `[\c_]`) | the Annex B ClassControlLetter form | ClassControlLetter is `[~UnicodeMode]` only (B.1.2): SyntaxError ("Invalid Unicode escape") |
@@ -554,6 +791,109 @@ mod tests {
         }
     }
 
+    fn has_error(literal: &str) -> bool {
+        let end = literal.len() as u32;
+        check_literal(&Allocator::default(), literal, 0, end).is_some()
+    }
+
+    #[test]
+    fn the_plain_forms_need_no_parser() {
+        for (literal, nest) in [
+            ("/a/", 0),
+            ("/^\\s*(?:a|b+?)$/gi", 1),
+            ("/[^a-z\\d_-]/", 1),
+            ("/([\\]\\/[]{2,3}?)(?=x)/m", 2),
+            ("/[--a][a-][-a]/", 1),
+            ("/\\bfoo\\B.\\1\\0/s", 0),
+            ("/\\x41{3}\\u0041{3,}/", 0),
+            ("/[\\x41-\\u005a]|/dy", 1),
+            ("/(?!a)|()/", 1),
+        ] {
+            assert_eq!(plain_nesting(literal), Some(nest), "{literal}");
+            assert_eq!(nesting(literal), nest, "{literal}");
+            assert!(!has_error(literal), "{literal}");
+        }
+        // Each way to the parser, for a literal with no error and for one with an error.
+        for (literal, error) in [
+            ("/a/u", false),
+            ("/a/gg", true),
+            ("/a/x", true),
+            ("/caf\u{e9}/", false),
+            ("/[\u{e9}]/", false),
+            ("/\\cA/", false),
+            ("/\\k<a>/", false),
+            ("/(?<a>x)\\k<b>/", true),
+            ("/[\\b]/", false),
+            ("/[\\0-1]/", false),
+            ("/[\\d-z]/", false),
+            ("/[z-a]/", true),
+            ("/[z-\\x41]/", true),
+            ("/\\u{61}/", false),
+            ("/\\u41/", false),
+            ("/\\x4/", false),
+            ("/(?<a>x)/", false),
+            ("/(?i:x)/", false),
+            ("/(?=a)*/", false),
+            ("/(?<=a)*/", true),
+            ("/*a/", true),
+            ("/a**/", true),
+            ("/^*/", true),
+            ("/\\b+/", true),
+            ("/a|+/", true),
+            ("/(+)/", true),
+            ("/a{2,1}/", true),
+            ("/a{0123456789}/", false),
+            ("/a{,3}/", false),
+            ("/a{/", false),
+            ("/{1}/", true),
+            ("/a}/", false),
+            ("/a]/", false),
+            ("/(a/", true),
+            ("/a)/", true),
+        ] {
+            assert_eq!(plain_nesting(literal), None, "{literal}");
+            assert_eq!(has_error(literal), error, "{literal}");
+        }
+        let deep = |n: usize| format!("/{}{}/", "(".repeat(n), ")".repeat(n));
+        assert_eq!(plain_nesting(&deep(64)), Some(64));
+        assert_eq!(plain_nesting(&deep(65)), None);
+    }
+
+    /// Every short pattern of these pieces: a plain one has no error.
+    #[test]
+    fn a_plain_literal_has_no_error() {
+        const PIECES: [&str; 22] = [
+            "a", "z", "-", "[", "]", "^", "(", ")", "?", ":", "=", "!", "*", "{", "}", "1", ",",
+            "\\", "\\d", "\\b", "|", "\\x41",
+        ];
+        let n = PIECES.len();
+        let mut plain = 0;
+        let mut check = |ids: &[usize]| {
+            let pattern: String = ids.iter().map(|&i| PIECES[i]).collect();
+            // The lexer ends a literal at the first `/` that is no part of an escape or a class.
+            let literal = format!("/{pattern}/");
+            if let Some(nest) = plain_nesting(&literal) {
+                assert!(!has_error(&literal), "{literal}");
+                assert_eq!(nest, nesting(&literal), "{literal}");
+                plain += 1;
+            }
+        };
+        for i in 0..n * n * n {
+            check(&[i / n / n, i / n % n, i % n]);
+        }
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..4_000 {
+            let ids: [usize; 9] = std::array::from_fn(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed >> 32) as usize % n
+            });
+            check(&ids);
+        }
+        assert!(plain > 1_000, "{plain}");
+    }
+
     /// The RegExpLiteral spans of the AST.
     #[derive(Default)]
     struct Literals(Vec<Span>);
@@ -645,8 +985,8 @@ mod tests {
 
     /// Fuzz crash of fuzz.yml run 41579263254 (frontend_compile; M6-ORCH-23): a fatal error
     /// in a decorator moves the oxc lexer to the end of the text, and `export default` then
-    /// reads the current `/` as a regex literal. With tokens on, oxc_parser 0.160
-    /// debug-asserts (lexer/mod.rs:491), so [`parse`] runs a tokens-off pass first when
+    /// reads the current `/` as a regex literal. With tokens on, oxc_parser 0.163
+    /// debug-asserts (lexer/mod.rs:515), so [`parse`] runs a tokens-off pass first when
     /// debug assertions are on. The debug and the release test runs (CI runs both) must give
     /// the same SyntaxError, with no panic, at each entry point: the messages below are the
     /// release messages of the one-pass parse.
@@ -665,7 +1005,7 @@ mod tests {
                 Ok(_) => panic!("compiled"),
             }
         }
-        const MSG: &str = "SyntaxError: Unterminated regular expression";
+        const MSG: &str = "SyntaxError: Invalid regular expression: missing /";
         // (text, the position of compile, check_early_errors and eval; of the Function body)
         for (src, at, body_at) in [
             ("export default@import/f", "1:23", "4:2"),

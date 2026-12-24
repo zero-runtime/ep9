@@ -164,3 +164,107 @@ fn the_position_of_the_deepest_token() {
     // First reached at the third `[`.
     assert_eq!(e.at, 5);
 }
+
+/// The texts of one corpus file for [`corpus_estimates`]: the whole text, then 2 parts of it. A
+/// part starts or ends at any character, so the scanner also sees unmatched closers, open frames
+/// at the end, and literals and comments that are cut.
+fn texts_of(src: &str) -> [&str; 3] {
+    let cut = |mut at: usize| {
+        while !src.is_char_boundary(at) {
+            at += 1;
+        }
+        at
+    };
+    [
+        src,
+        &src[cut(src.len() / 3)..],
+        &src[..cut(src.len() / 3 * 2)],
+    ]
+}
+
+/// SHA-256 over the estimates (depth, at) of every corpus file in the order of `files`: the 3
+/// [`texts_of`] the file, each for both goals. Also the number of estimates.
+fn corpus_estimates(files: &[&std::path::Path]) -> (String, usize) {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let next = AtomicUsize::new(0);
+    let rows = Mutex::new(vec![[Estimate { depth: 0, at: 0 }; 6]; files.len()]);
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(12);
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = files.get(i) else { break };
+                    let src = std::fs::read_to_string(path)
+                        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                    let mut row = [Estimate { depth: 0, at: 0 }; 6];
+                    for (k, text) in texts_of(&src).into_iter().enumerate() {
+                        row[2 * k] = estimate(text.as_bytes(), false);
+                        row[2 * k + 1] = estimate(text.as_bytes(), true);
+                    }
+                    rows.lock().unwrap()[i] = row;
+                }
+            });
+        }
+    });
+    let rows = rows.into_inner().unwrap();
+    let mut h = ep9_bytecode::sha256::Sha256::default();
+    for e in rows.iter().flatten() {
+        h.update(&e.depth.to_le_bytes());
+        h.update(&e.at.to_le_bytes());
+    }
+    let digest = ep9_bytecode::sha256::to_hex(&h.finish());
+    (digest, rows.len() * 6)
+}
+
+/// [`corpus_estimates`] of the corpus, measured with the scanner before W4 of A2 PREPARSE (debug
+/// and release, linux-arm64). It changes only with a rule of the estimate or with the corpus.
+const CORPUS_ESTIMATES: &str = "7069d801d84cac3e225fd5306a338eaa39152f8dd06e6a102d61c391978468a9";
+
+/// No estimate of the corpus moves when the scanner gets faster (also a part of the corpus run,
+/// `bytecodegen/corpus.rs`).
+#[test]
+#[ignore = "corpus check; needs third_party checkouts; run on demand"]
+fn corpus_estimates_do_not_change() {
+    let files = crate::bytecodegen::corpus::corpus_files();
+    check_corpus(
+        &files
+            .iter()
+            .map(|(p, _, _)| p.as_path())
+            .collect::<Vec<_>>(),
+    );
+}
+
+pub(crate) fn check_corpus(files: &[&std::path::Path]) {
+    let (digest, n) = corpus_estimates(files);
+    println!("PRESCAN-CORPUS {digest} over {n} estimates");
+    assert_eq!(digest, CORPUS_ESTIMATES, "an estimate changed");
+}
+
+/// The filter in front of the keyword match lets every keyword through, and no other word is one.
+#[test]
+fn the_keyword_filter_passes_every_keyword() {
+    for word in KEYWORDS {
+        assert_ne!(keyword(word), Kw::None, "{word:?}");
+        assert_eq!(keyword(word), keyword_of(word), "{word:?}");
+        let longer = [word, &b"x"[..]].concat();
+        for other in [&word[1..], &word[..word.len() - 1], &longer] {
+            assert_eq!(keyword(other), keyword_of(other), "{other:?}");
+        }
+    }
+    for word in [
+        "",
+        "$",
+        "_",
+        "\u{e9}",
+        "IF",
+        "Function",
+        "instanceofinstanceof",
+    ] {
+        assert_eq!(keyword(word.as_bytes()), Kw::None, "{word}");
+    }
+}

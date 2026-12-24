@@ -39,13 +39,12 @@ fn validated<'s>(cx: &mut Cx<'s>, this: Local<'s>) -> JsResult<(Local<'s, JsObje
     Ok((o, len))
 }
 
-/// The callback argument `f` of `method`, if IsCallable(f), else a TypeError.
-fn callback<'s>(cx: &mut Cx<'s>, f: Local<'s>, method: &str) -> JsResult<Local<'s>> {
+/// The callback argument `f` of a method, if IsCallable(f), else a TypeError.
+fn callback<'s>(cx: &mut Cx<'s>, f: Local<'s>, _method: &str) -> JsResult<Local<'s>> {
     if cx.is_callable(f) {
         return Ok(f);
     }
-    let msg = format!("TypedArray.prototype.{method}: the callback is not a function");
-    Err(cx.throw_type_error(&msg))
+    Err(crate::messages::not_callable(cx, f))
 }
 
 /// 𝔽(k) for an index (below 2^53, so exact).
@@ -549,8 +548,7 @@ fn reduce_in<'s>(
     // 5. If len = 0 and initialValue is not present, throw a TypeError exception.
     let has_initial = args.len() > 1;
     if len == 0 && !has_initial {
-        let msg = format!("TypedArray.prototype.{method} of an empty array with no initial value");
-        return Err(cx.throw_type_error(&msg));
+        return Err(cx.throw_type_error(crate::messages::EMPTY_REDUCE));
     }
     // 6. Let k be 0 (reduce) or len - 1 (reduceRight); here `i` counts the steps.
     // 7. Let accumulator be undefined.

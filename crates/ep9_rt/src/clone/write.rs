@@ -458,8 +458,7 @@ impl<'s> Writer<'s> {
                 self.varint(len);
             }
         }
-        self.out.reserve(len as usize);
-        read_bytes(cx, o, len, &mut self.out)
+        cx.read_buffer_bytes(o, 0, len, &mut self.out)
     }
 
     /// `WriteJSArrayBufferView` (the buffer was written before): the view tag, the byte offset
@@ -752,31 +751,6 @@ pub(crate) fn index_of<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<
         n = n * 10 + u64::from(u - u16::from(b'0'));
     }
     Ok((n < u64::from(u32::MAX)).then_some(n))
-}
-
-/// The bytes `0..len` of the ArrayBuffer `b`, 4 at a time (no bulk read in the public API:
-/// HH-10).
-pub(crate) fn read_bytes<'s>(
-    cx: &mut Cx<'s>,
-    b: Local<'s, JsObject>,
-    len: u64,
-    out: &mut Vec<u8>,
-) -> JsResult<()> {
-    const UINT8: u8 = 1;
-    const UINT32: u8 = 6;
-    let mut i = 0;
-    while i + 4 <= len {
-        let v = cx.get_value_from_buffer(b, i, UINT32, true)?;
-        let w = v.as_number().map_or(0, |n| n as u32);
-        out.extend_from_slice(&w.to_le_bytes());
-        i += 4;
-    }
-    while i < len {
-        let v = cx.get_value_from_buffer(b, i, UINT8, true)?;
-        out.push(v.as_number().map_or(0, |n| n as u8));
-        i += 1;
-    }
-    Ok(())
 }
 
 /// The flag bits of V8's `JSRegExp::Flags` from a flags string.

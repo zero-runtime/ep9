@@ -1807,9 +1807,11 @@ fn every_other_call_falls_through_to_the_decode_path() {
             // (`construct_native_cold`; M8-PLAN-D25: row 3 flips with D25, it was "not
             // implemented in ep9 v0: calling code of this dispatch kind"). No early entry hit.
             let obj = "[object Object]";
+            // (this code has no source text, so V8 shows the type and the value)
+            let not_callable = "number 1 is not a function";
             assert_eq!(
                 out,
-                ["w", "undefined", obj, "x", "t0!", "1 is not a function"],
+                ["w", "undefined", obj, "x", "t0!", not_callable],
                 "{label}"
             );
             assert_eq!(hits, 0, "{label}");
@@ -2460,7 +2462,7 @@ mod placement_b {
     }
 
     /// The aarch64 handler ABI that (b) code relies on (plan-v6 task 6): `Handler` is the Rust
-    /// ABI there (an unstable ABI; rustc 1.99.1 puts `(cx, pc, fp, acc)` in x0-x3 and the result
+    /// ABI there (an unstable ABI; rustc 1.100.1 puts `(cx, pc, fp, acc)` in x0-x3 and the result
     /// in x0). A production (b) needs an `extern "C"` handler ABI on aarch64 (an H15 rewrite).
     #[cfg(target_arch = "aarch64")]
     #[test]
@@ -4962,7 +4964,7 @@ fn the_keyed_table_entries_run_the_generic_operations() {
 }
 
 /// The keyed entries refuse an offset outside the frame's bytecode (the internal error of
-/// every table function), and they record no feedback: native code records none.
+/// every table function), and they record no feedback (T1 code does not call them).
 #[test]
 fn the_keyed_entries_check_the_offset_and_record_nothing() {
     on_big_stack(|| {

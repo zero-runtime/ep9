@@ -163,7 +163,7 @@ pub fn resolve_locale(
     } else {
         match insert_unicode_extension(&found, &supported) {
             Ok(l) => l,
-            Err(e) => return Err(cx.throw_range_error(&e.message(&found))),
+            Err(e) => return Err(cx.throw_range_error(&e.message())),
         }
     };
     Ok(ResolvedLocale {

@@ -39,6 +39,7 @@
 
 mod annex_b;
 mod exec;
+pub(crate) mod fast;
 mod iter;
 mod proto;
 mod symbols;
@@ -298,6 +299,10 @@ pub const MODULE: BuiltinModule = BuiltinModule {
     props: PROPS,
 };
 
+pub(crate) use exec::flag;
+pub(crate) use iter::match_all_string;
+pub(crate) use symbols::{push_flat_slice, replace_string};
+
 /// IsRegExp ( argument ) (§7.2.8).
 pub(crate) fn is_reg_exp<'s>(cx: &mut Cx<'s>, argument: Local<'s>) -> JsResult<bool> {
     // 1. If argument is not an Object, return false.
@@ -305,8 +310,13 @@ pub(crate) fn is_reg_exp<'s>(cx: &mut Cx<'s>, argument: Local<'s>) -> JsResult<b
         return Ok(false);
     };
     // 2. Let matcher be ? Get(argument, %Symbol.match%).
-    let sym = cx.well_known_symbol(WellKnownSymbol::MATCH);
-    let matcher = cx.get(o, sym)?;
+    let matcher = match cx.regexp_symbol_method(o, WellKnownSymbol::MATCH) {
+        Some(v) => v,
+        None => {
+            let sym = cx.well_known_symbol(WellKnownSymbol::MATCH);
+            cx.get(o, sym)?
+        }
+    };
     // 3. If matcher is not undefined, return ToBoolean(matcher).
     if !matcher.is_undefined() {
         return Ok(cx.to_boolean(matcher));
@@ -350,6 +360,17 @@ fn regexp<'s>(
     new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let (pattern, flags) = (args.get(0), args.get(1));
+    // (a text and flags that made an object before: no step runs JS or throws)
+    let ctor = if new_target.is_undefined() {
+        args.callee().value()
+    } else {
+        new_target
+    };
+    if pattern.is_string()
+        && let Some(o) = cx.regexp_made_before(ctor, pattern, flags)
+    {
+        return Ok(o.value());
+    }
     // 1. Let patternIsRegExp be ? IsRegExp(pattern).
     let pattern_is_regexp = is_reg_exp(cx, pattern)?;
     // 2. If NewTarget is undefined, then
@@ -417,14 +438,16 @@ fn regexp<'s>(
         .expect("NewTarget is a constructor, an Object");
     let proto = cx.get_prototype_from_constructor(nt, IntrinsicId::RegExpPrototype)?;
     // 8. Return ? RegExpInitialize(O, P, F).
-    let p = initialize_text(cx, p)?;
-    let f = initialize_text(cx, f)?;
-    let o = cx.regexp_create(proto, p, f)?;
+    let (p_text, f_text) = (initialize_text(cx, p)?, initialize_text(cx, f)?);
+    let o = cx.regexp_create(proto, p_text, f_text)?;
     // (RegExpAlloc, Annex B legacy features: [[LegacyFeaturesEnabled]] is true only when
     // newTarget is the current realm's %RegExp%.)
     let this_realm_regexp = cx.intrinsic(IntrinsicId::RegExp);
     if !cx.same_value(new_target, this_realm_regexp) {
         cx.regexp_disable_legacy_features(o);
+    } else if pattern.is_string() {
+        // (`regexp_made_before` answers only for this constructor and a string)
+        cx.regexp_note_made(p, f, o);
     }
     Ok(o.value())
 }

@@ -5,15 +5,10 @@
 //! ```text
 //!  lib/encoding.js (the classes, node's checks and codes) ─► n.lookup / n.encode /
 //!      n.encodeInto / n.decode (here) ─► codec.rs
-//!  bytes in:  read_bytes   8 bytes per call: get_value_from_buffer(Float64) gives the raw bits
-//!                          of any pattern but a NaN (the VM makes a NaN one pattern); a NaN
-//!                          word is read again as 2 Uint32
-//!  bytes out: write_bytes  8 bytes per call: set_value_in_buffer(Float64), a NaN pattern as
-//!                          2 Uint32; a new buffer is all 0, so a 0 word needs no call
+//!  bytes in:  Cx::read_buffer_bytes, one copy
+//!  bytes out: Cx::write_buffer_bytes, one copy
 //! ```
 //!
-//! The public `ep9_vm` API has no bulk byte read or write (route W6-HOOKS, HH-10), so a call
-//! moves at most 8 bytes: the byte cost of `encode` and `decode` is one host call per 8 bytes.
 //! `decode` keeps no JS value and no state in Rust: the state of a stream is a number that the
 //! decoder object holds (`codec::State::pack`). `n.decode` gives the next state back in its
 //! result, also for a fatal error, and runs no JS: `lib/encoding.js` keeps the state on the
@@ -35,10 +30,8 @@ use crate::node::{object_of, run_lib};
 /// `getEncodingFromLabel`): not a module id.
 pub(crate) const RECORD: &str = "ep9:encoding";
 
-/// Element types (rows of spec Table 71; `ep9_vm::abi::typed` module docs).
+/// The element type of a Uint8Array (a row of spec Table 71; `ep9_vm::abi::typed` module docs).
 const UINT8: u8 = 1;
-const UINT32: u8 = 6;
-const FLOAT64: u8 = 11;
 
 /// The byte size of the element type of each Table 71 row.
 const ELEMENT_SIZE: [u64; 12] = [1, 1, 1, 2, 2, 4, 4, 8, 8, 2, 4, 8];
@@ -47,6 +40,9 @@ const ELEMENT_SIZE: [u64; 12] = [1, 1, 1, 2, 2, 4, 4, 8, 8, 2, 4, 8];
 const FLAG_STREAM: u32 = 1;
 const FLAG_FATAL: u32 = 2;
 const FLAG_IGNORE_BOM: u32 = 4;
+
+/// The text of `lib/encoding.js`.
+pub(super) static SOURCE: &str = include_str!("lib/encoding.js");
 
 /// Makes the record: runs `lib/encoding.js` with its host functions.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
@@ -57,11 +53,7 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         ("decode", 4, host_decode),
     ];
     let n = object_of(cx, &table, k.into())?;
-    let f = run_lib(
-        cx,
-        "node:internal/encoding",
-        include_str!("lib/encoding.js"),
-    )?;
+    let f = run_lib(cx, "node:internal/encoding", SOURCE)?;
     cx.call(f, Local::undefined(), &[n.into()])
 }
 
@@ -171,8 +163,8 @@ fn host_lookup<'s>(
 }
 
 /// `n.encode(string)`: a new Uint8Array (on a new ArrayBuffer of that length) with the UTF-8
-/// bytes of the string (a lone surrogate gives U+FFFD).
-fn host_encode<'s>(
+/// bytes of the string (a lone surrogate gives U+FFFD). `lib/fetch.js` calls it too.
+pub(super) fn host_encode<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
@@ -188,11 +180,25 @@ fn host_encode<'s>(
 }
 
 /// A new Uint8Array of the current realm with `bytes`.
-fn new_uint8_array<'s>(cx: &mut Cx<'s>, bytes: &[u8]) -> JsResult<Local<'s, JsObject>> {
+pub(crate) fn new_uint8_array<'s>(cx: &mut Cx<'s>, bytes: &[u8]) -> JsResult<Local<'s, JsObject>> {
     let len = bytes.len() as u64;
-    let ab_proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
-    let buffer = cx.allocate_array_buffer(ab_proto, len, None)?;
-    write_bytes(cx, buffer, 0, bytes, true)?;
+    let buffer = new_array_buffer(cx, len)?;
+    cx.write_buffer_bytes(buffer, 0, bytes)?;
+    uint8_array_on(cx, buffer, len)
+}
+
+/// A new ArrayBuffer of the current realm of `len` bytes, all 0.
+pub(super) fn new_array_buffer<'s>(cx: &mut Cx<'s>, len: u64) -> JsResult<Local<'s, JsObject>> {
+    let proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
+    cx.allocate_array_buffer(proto, len, None)
+}
+
+/// A new Uint8Array of the current realm on the `len` bytes of `buffer`.
+pub(super) fn uint8_array_on<'s>(
+    cx: &mut Cx<'s>,
+    buffer: Local<'s, JsObject>,
+    len: u64,
+) -> JsResult<Local<'s, JsObject>> {
     let proto = cx.intrinsic(IntrinsicId::Uint8ArrayPrototype);
     cx.new_typed_array(proto, UINT8, buffer, 0, Some(len))
 }
@@ -227,7 +233,7 @@ fn host_encode_into<'s>(
         let (read, bytes) = codec::encode_into_prefix(&units, room);
         let buffer = cx.typed_array_buffer(dest)?;
         let offset = cx.typed_array_byte_offset(dest)?;
-        write_bytes(cx, buffer, offset, &bytes, false)?;
+        cx.write_buffer_bytes(buffer, offset, &bytes)?;
         (read, bytes.len())
     };
     let o = cx.new_object();
@@ -239,7 +245,7 @@ fn host_encode_into<'s>(
 /// The buffer, byte offset and byte length of a BufferSource (an ArrayBuffer, a
 /// SharedArrayBuffer, a TypedArray or a DataView), or `None` for another value. A detached or
 /// out-of-bounds view has length 0.
-fn buffer_source<'s>(
+pub(super) fn buffer_source<'s>(
     cx: &mut Cx<'s>,
     v: Local<'s>,
 ) -> JsResult<Option<(Local<'s, JsObject>, u64, u64)>> {
@@ -313,7 +319,7 @@ fn host_decode<'s>(
     bytes.extend_from_slice(state.pending());
     if let Some((buffer, offset, len)) = source {
         bytes.reserve(usize::try_from(len).unwrap_or(0));
-        read_bytes(cx, buffer, offset, len, &mut bytes)?;
+        cx.read_buffer_bytes(buffer, offset, len, &mut bytes)?;
     }
     let (text, next): (Local<'s>, State) = match codec::decode(enc, state, bytes, flags) {
         Ok((text, next)) => {
@@ -330,73 +336,4 @@ fn host_decode<'s>(
     cx.create_data_property_or_throw(o, "text", text)?;
     cx.create_data_property_or_throw(o, "state", Local::number(f64::from(next.pack())))?;
     Ok(o.into())
-}
-
-/// Appends `len` bytes of `buffer` from byte `offset` to `out`, 8 bytes per host call.
-pub(crate) fn read_bytes<'s>(
-    cx: &mut Cx<'s>,
-    buffer: Local<'s, JsObject>,
-    offset: u64,
-    len: u64,
-    out: &mut Vec<u8>,
-) -> JsResult<()> {
-    let end = offset.saturating_add(len);
-    let mut i = offset;
-    while i + 8 <= end {
-        let v = cx.get_value_from_buffer(buffer, i, FLOAT64, true)?;
-        let f = v.as_number().unwrap_or(f64::NAN);
-        if f.is_nan() {
-            // The VM gives one NaN for every NaN pattern: read the 8 bytes as 2 words.
-            for at in [i, i + 4] {
-                let w = cx.get_value_from_buffer(buffer, at, UINT32, true)?;
-                let w = w.as_number().map_or(0, |n| n as u32);
-                out.extend_from_slice(&w.to_le_bytes());
-            }
-        } else {
-            out.extend_from_slice(&f.to_bits().to_le_bytes());
-        }
-        i += 8;
-    }
-    while i < end {
-        let v = cx.get_value_from_buffer(buffer, i, UINT8, true)?;
-        out.push(v.as_number().map_or(0, |n| n as u8));
-        i += 1;
-    }
-    Ok(())
-}
-
-/// Writes `bytes` to `buffer` from byte `offset`, 8 bytes per host call. `fresh`: the range
-/// is all 0 now (a new buffer), so a 0 word or byte needs no call.
-pub(crate) fn write_bytes<'s>(
-    cx: &mut Cx<'s>,
-    buffer: Local<'s, JsObject>,
-    offset: u64,
-    bytes: &[u8],
-    fresh: bool,
-) -> JsResult<()> {
-    let (words, rest) = bytes.as_chunks::<8>();
-    let mut i = offset;
-    for w in words {
-        let x = u64::from_le_bytes(*w);
-        if !(fresh && x == 0) {
-            let f = f64::from_bits(x);
-            if f.is_nan() {
-                // A NaN pattern would be stored as the VM's one NaN: 2 words.
-                let lo = Local::number(f64::from(x as u32));
-                let hi = Local::number(f64::from((x >> 32) as u32));
-                cx.set_value_in_buffer(buffer, i, UINT32, lo, true)?;
-                cx.set_value_in_buffer(buffer, i + 4, UINT32, hi, true)?;
-            } else {
-                cx.set_value_in_buffer(buffer, i, FLOAT64, Local::number(f), true)?;
-            }
-        }
-        i += 8;
-    }
-    for &b in rest {
-        if !(fresh && b == 0) {
-            cx.set_value_in_buffer(buffer, i, UINT8, Local::number(f64::from(b)), true)?;
-        }
-        i += 1;
-    }
-    Ok(())
 }

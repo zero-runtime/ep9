@@ -18,18 +18,22 @@
 use ep9_frontend::{CompileError, SourceOpts, Strictness};
 
 use super::cjs;
+use crate::load::{self, Compile};
 
-/// True if `source` is ES module syntax by node's rule (the text above).
-pub(crate) fn esm_syntax(source: &str) -> bool {
+/// True if `source` is ES module syntax by node's rule (the text above). `what`: how the checks
+/// count (`load.rs`): the text of a file, or `-e` code.
+pub(crate) fn esm_syntax(source: &str, what: Compile) -> bool {
+    load::count(what);
     let as_cjs = ep9_frontend::check_early_errors(
         &cjs::wrap(source),
         SourceOpts::script(Strictness::Sloppy),
     );
-    matches!(as_cjs, Err(CompileError::Syntax(_))) && module_ok(source)
+    matches!(as_cjs, Err(CompileError::Syntax(_))) && module_ok(source, what)
 }
 
 /// True if `source` compiles as a module (a CommonJS compile failed already).
-pub(crate) fn module_ok(source: &str) -> bool {
+pub(crate) fn module_ok(source: &str, what: Compile) -> bool {
+    load::count(what);
     let s = source.strip_prefix('\u{feff}').unwrap_or(source);
     ep9_frontend::check_early_errors(s, SourceOpts::module()).is_ok()
 }
@@ -51,7 +55,10 @@ mod tests {
             // node too: an ES module (its `require` is then a ReferenceError at run time).
             "const fs = require('fs');\nexport const a = 1;",
         ] {
-            assert!(esm_syntax(esm), "{esm:?} is ES module syntax");
+            assert!(
+                esm_syntax(esm, Compile::File),
+                "{esm:?} is ES module syntax"
+            );
         }
         for cjs in [
             "module.exports = 1;",
@@ -61,7 +68,7 @@ mod tests {
             "let let = 1;",
             "",
         ] {
-            assert!(!esm_syntax(cjs), "{cjs:?} is CommonJS");
+            assert!(!esm_syntax(cjs, Compile::File), "{cjs:?} is CommonJS");
         }
     }
 }

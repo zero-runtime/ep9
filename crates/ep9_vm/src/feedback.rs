@@ -217,6 +217,14 @@ pub(crate) fn set_slot(rt: &Runtime, v: u64, i: u32, key: u64, value: u64) {
     wr(&rt.heap, c, off + fv::VALUE, value);
 }
 
+/// Sets the value word of slot `i` of the vector `v` to the int32 Value `count`, which needs no
+/// barrier (E1).
+#[inline(always)]
+pub(crate) fn set_count(v: u64, i: u32, count: u64) {
+    debug_assert!(i < slot_count(v) && crate::runtime::val(count).is_int32());
+    crate::object::init(cell(v), slot_offset(i as usize) + fv::VALUE, count);
+}
+
 // ---- kind ----------------------------------------------------------------------------------
 #[cfg(test)]
 fn vector_size(c: CellPtr) -> usize {

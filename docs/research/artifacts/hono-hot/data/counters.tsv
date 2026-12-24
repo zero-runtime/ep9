@@ -1,0 +1,120 @@
+run	route	counter	per_call
+hhe-pr2	HR1	alloc	62.00
+hhe-pr2	HR1	prop	49.00
+hhe-pr2	HR1	LdaGlobal-cold	48.00
+hhe-pr2	HR1	host-call-from-rust	26.00
+hhe-pr2	HR1	own_add	21.00
+hhe-pr2	HR1	call-slow	14.00
+hhe-pr2	HR1	runtime	13.00
+hhe-pr2	HR1	host-call	11.00
+hhe-pr2	HR1	generic-get	8.00
+hhe-pr2	HR1	get_named	5.00
+hhe-pr2	HR1	own_define	4.00
+hhe-pr2	HR1	job-enqueue	3.00
+hhe-pr2	HR1	hash-compute	2.00
+hhe-pr2	HR1	literal-miss	1.00
+hhe-pr2	HR1	intern-cell	1.00
+hhe-pr2	HR1	compare-slow	1.00
+hhe-pr2	HR1	intern-str	1.00
+hhe-pr2	HR1	ic load hit	103.00
+hhe-pr2	HR1	ic load-global miss	48.00
+hhe-pr2	HR1	ic store hit	33.00
+hhe-pr2	HR1	ic load miss	5.00
+hhe-pr2	HR2	host-call-from-rust	110.00
+hhe-pr2	HR2	alloc	86.00
+hhe-pr2	HR2	prop	54.00
+hhe-pr2	HR2	LdaGlobal-cold	49.00
+hhe-pr2	HR2	call-slow	46.00
+hhe-pr2	HR2	own_add	22.00
+hhe-pr2	HR2	host-call	18.00
+hhe-pr2	HR2	generic-get	15.00
+hhe-pr2	HR2	runtime	14.00
+hhe-pr2	HR2	intern-str	7.00
+hhe-pr2	HR2	own_define	5.00
+hhe-pr2	HR2	hash-compute	5.00
+hhe-pr2	HR2	get_named	5.00
+hhe-pr2	HR2	job-enqueue	3.00
+hhe-pr2	HR2	compare-cold	2.00
+hhe-pr2	HR2	literal-miss	1.00
+hhe-pr2	HR2	intern-cell	1.00
+hhe-pr2	HR2	compare-slow	1.00
+hhe-pr2	HR2	ic-record	0.02
+hhe-pr2	HR2	ic load hit	149.97
+hhe-pr2	HR2	ic load-global miss	49.00
+hhe-pr2	HR2	ic store hit	36.96
+hhe-pr2	HR2	ic load miss	5.03
+hhe-pr2	HR2	ic store miss	0.04
+hhe-pr2	HR3	alloc	107.00
+hhe-pr2	HR3	prop	92.00
+hhe-pr2	HR3	LdaGlobal-cold	51.00
+hhe-pr2	HR3	host-call	36.00
+hhe-pr2	HR3	own_add	30.00
+hhe-pr2	HR3	host-call-from-rust	27.00
+hhe-pr2	HR3	call-slow	18.00
+hhe-pr2	HR3	runtime	16.00
+hhe-pr2	HR3	generic-get	13.00
+hhe-pr2	HR3	get_named	9.99
+hhe-pr2	HR3	own_define	8.00
+hhe-pr2	HR3	compare-cold	5.00
+hhe-pr2	HR3	job-enqueue	3.00
+hhe-pr2	HR3	compare-slow	2.00
+hhe-pr2	HR3	literal-miss	2.00
+hhe-pr2	HR3	hash-compute	2.00
+hhe-pr2	HR3	intern-str	2.00
+hhe-pr2	HR3	intern-cell	1.00
+hhe-pr2	HR3	ic-record	0.02
+hhe-pr2	HR3	ic load hit	182.99
+hhe-pr2	HR3	ic load-global miss	51.00
+hhe-pr2	HR3	ic store hit	47.97
+hhe-pr2	HR3	ic load miss	10.01
+hhe-pr2	HR3	ic store miss	0.03
+hhe-pr2	HR4	host-call-from-rust	210.00
+hhe-pr2	HR4	alloc	141.00
+hhe-pr2	HR4	call-slow	84.00
+hhe-pr2	HR4	prop	76.00
+hhe-pr2	HR4	LdaGlobal-cold	52.00
+hhe-pr2	HR4	host-call	31.00
+hhe-pr2	HR4	generic-get	27.00
+hhe-pr2	HR4	own_add	27.00
+hhe-pr2	HR4	runtime	20.00
+hhe-pr2	HR4	intern-str	14.00
+hhe-pr2	HR4	hash-compute	11.00
+hhe-pr2	HR4	job-enqueue	7.00
+hhe-pr2	HR4	get_named	7.00
+hhe-pr2	HR4	own_define	5.00
+hhe-pr2	HR4	literal-miss	2.00
+hhe-pr2	HR4	compare-cold	2.00
+hhe-pr2	HR4	intern-cell	1.00
+hhe-pr2	HR4	compare-slow	1.00
+hhe-pr2	HR4	ic load hit	219.00
+hhe-pr2	HR4	ic load-global miss	52.00
+hhe-pr2	HR4	ic store hit	47.00
+hhe-pr2	HR4	ic load miss	7.00
+hhe-pr2	HR5	alloc	651.04
+hhe-pr2	HR5	prop	318.00
+hhe-pr2	HR5	compare-cold	230.00
+hhe-pr2	HR5	host-call	184.00
+hhe-pr2	HR5	own_add	137.03
+hhe-pr2	HR5	generic-get	105.03
+hhe-pr2	HR5	own_define	105.03
+hhe-pr2	HR5	LdaGlobal-cold	78.00
+hhe-pr2	HR5	runtime	76.00
+hhe-pr2	HR5	get_named	69.03
+hhe-pr2	HR5	host-call-from-rust	69.00
+hhe-pr2	HR5	call-slow	58.04
+hhe-pr2	HR5	intern-str	48.02
+hhe-pr2	HR5	hash-compute	41.02
+hhe-pr2	HR5	job-enqueue	36.00
+hhe-pr2	HR5	compare-slow	21.00
+hhe-pr2	HR5	literal-miss	2.02
+hhe-pr2	HR5	set_named	1.03
+hhe-pr2	HR5	intern-cell	1.00
+hhe-pr2	HR5	ic-record	0.06
+hhe-pr2	HR5	new-shape	0.03
+hhe-pr2	HR5	gc	0.00
+hhe-pr2	HR5	construct-miss	0.00
+hhe-pr2	HR5	ic load hit	1009.97
+hhe-pr2	HR5	ic store hit	134.97
+hhe-pr2	HR5	ic load-global miss	78.00
+hhe-pr2	HR5	ic load miss	69.03
+hhe-pr2	HR5	ic store miss	2.03

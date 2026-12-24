@@ -35,21 +35,19 @@ function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs
       5 E 0 (1:1)
      15 E 0 (1:1)
 function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] params=1 length=1 regs=1 range=0..82
-  code (27 bytes):
+  code (24 bytes):
       0 E> CreateFunctionContext k0, [3]  ; k0 = Scope scope1 ; 75 00 03
       3    PushContext r0                               ; 13 00
       5    Ldar a0                                      ; 0b fe
       7    StaCurrentContextSlot [0]                    ; 1b 00
-      9    LdaTheHole                                   ; 07
-     10    StaCurrentContextSlot [2]                    ; 1b 02
-     12 S> LdaSmi [1]                                   ; 04 01
-     14    StaCurrentContextSlot [1]                    ; 1b 01
-     16 S> LdaSmi [2]                                   ; 04 02
-     18    StaCurrentContextSlot [2]                    ; 1b 02
-     20 S> CreateClosure k1, s0, #0x00  ; k1 = Function f2 ; 74 01 00 00
-     24    Return                                       ; 92
-     25    LdaUndefined                                 ; 05
-     26    Return                                       ; 92
+      9 S> LdaSmi [1]                                   ; 04 01
+     11    StaCurrentContextSlot [1]                    ; 1b 01
+     13 S> LdaSmi [2]                                   ; 04 02
+     15    StaCurrentContextSlot [2]                    ; 1b 02
+     17 S> CreateClosure k1, s0, #0x00  ; k1 = Function f2 ; 74 01 00 00
+     21    Return                                       ; 92
+     22    LdaUndefined                                 ; 05
+     23    Return                                       ; 92
   constants (2):
       0 Scope scope1
       1 Function f2
@@ -58,29 +56,26 @@ function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] p
   handlers (0):
   positions (4):
       0 E 0 (1:1)
-     12 S 20 (1:21)
-     16 S 31 (1:32)
-     20 S 38 (1:39)
+      9 S 20 (1:21)
+     13 S 31 (1:32)
+     17 S 38 (1:39)
 function f2 normal name="g" parent=f1 outer_scope=scope1 flags=[simple-params] params=0 length=0 regs=2 range=45..79
-  code (20 bytes):
+  code (18 bytes):
       0 S> LdaCurrentContextSlotStar [0], r1            ; 9f 00 01
       3    LdaCurrentContextSlot [1]                    ; 18 01
       5 E> Add r1, s0                                   ; 2a 01 00
       8    Star r0                                      ; 0c 00
      10    LdaCurrentContextSlot [2]                    ; 18 02
-     12 E> ThrowReferenceErrorIfHole k0  ; k0 = String str3 "c" ; 94 00
-     14 E> Add r0, s1                                   ; 2a 00 01
+     12 E> Add r0, s1                                   ; 2a 00 01
+     15    Return                                       ; 92
+     16    LdaUndefined                                 ; 05
      17    Return                                       ; 92
-     18    LdaUndefined                                 ; 05
-     19    Return                                       ; 92
-  constants (1):
-      0 String str3 "c"
+  constants (0):
   feedback (2):
       0 BinaryOp
       1 BinaryOp
   handlers (0):
-  positions (4):
+  positions (3):
       0 S 60 (1:61)
       5 E 67 (1:68)
-     12 E 75 (1:76)
-     14 E 67 (1:68)
+     12 E 67 (1:68)

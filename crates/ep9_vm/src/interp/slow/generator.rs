@@ -39,8 +39,7 @@ use crate::generator::is_generator;
 use crate::interp::Cx;
 use crate::kinds;
 use crate::object::{self, genf};
-use crate::property;
-use crate::runtime::{Atom, ErrorKind};
+use crate::runtime::ErrorKind;
 
 use super::{context, enter, info};
 
@@ -172,17 +171,26 @@ pub(crate) fn suspend_generator(
         return internal_unwind(cx, fp, pc, "suspend id out of range");
     };
     let rt = cx.rt();
-    for i in 0..params {
+    // The hot body comes here while the barrier would log a store into the REGS cell or into `g`.
+    // The stores below log a host only for a cell among the values, so a generator that saves
+    // only numbers, or has no context, would come here at each suspend: these stores of a cell
+    // log both hosts, for one GC cycle (a REGS cell in large object space only gets a dirty card,
+    // so an old one comes here at each suspend). The input keeps its value: an object that waits in
+    // the list of a promise has its NEXT there (`jobs::Waiting`).
+    let input = regs.get(genf::REGS_INPUT);
+    regs.set(rt, genf::REGS_INPUT, g);
+    regs.set(rt, genf::REGS_INPUT, input);
+    object::gen_set(rt, g, genf::CONTEXT, g);
+    regs.set_each(rt, 1, params, |i| {
         // SAFETY: a frame has max(argc, parameter_count) argument slots (`call::push_frame`),
         // so parameter `i < parameter_count` is a slot of the live frame `fp`.
-        let v = unsafe { *fp.offset(slot::PARAM0 - i as isize) };
-        regs.set(rt, 1 + i, v);
-    }
-    for i in 0..count as usize {
-        // The verifier checked that the list `registers .. registers + count` lies in the
-        // frame (`RegList`).
-        regs.set(rt, 1 + params + i, reg(fp, registers + i as isize));
-    }
+        unsafe { *fp.offset(slot::PARAM0 - i as isize) }
+    });
+    // The verifier checked that the list `registers .. registers + count` lies in the frame
+    // (`RegList`).
+    regs.set_each(rt, 1 + params, count as usize, |i| {
+        reg(fp, registers + i as isize)
+    });
     object::gen_set(rt, g, genf::CONTEXT, context(fp));
     object::gen_set(rt, g, genf::STATE, int32_bits(id));
     // `Return` (ops.rs): pop the frame.
@@ -222,18 +230,13 @@ pub(crate) fn resume_generator(
         Ok(v) => v,
         Err(msg) => return internal_unwind(cx, fp, pc, msg),
     };
-    let rt = cx.rt();
-    for i in 0..count as usize {
-        let at = 1 + params + i;
+    regs.take_each(1 + params, count as usize, |i, v| {
         // SAFETY: the verifier checked that the list lies in the frame (`RegOutList`).
-        unsafe { *fp.offset(registers + i as isize) = regs.get(at) };
-        regs.set(rt, at, UNDEFINED);
-    }
-    for i in 0..params {
-        regs.set(rt, 1 + i, UNDEFINED);
-    }
+        unsafe { *fp.offset(registers + i as isize) = v }
+    });
     let sent = regs.get(genf::REGS_INPUT);
-    regs.set(rt, genf::REGS_INPUT, UNDEFINED);
+    // The input and the parameters.
+    regs.take_each(genf::REGS_INPUT, 1 + params, |_, _| {});
     cx.out_fp = fp;
     cx.out_pc = next;
     sent
@@ -241,48 +244,7 @@ pub(crate) fn resume_generator(
 
 // ---- runtime ids 19-22 (ABI 3) -------------------------------------------------------------
 
-/// `CreateGeneratorObject(function, receiver)` (runtime id 19): the generator object of the
-/// running generator function `function` in frame `fp`, with `receiver` as its `this`
-/// (§15.5.2 EvaluateGeneratorBody steps 2-4: OrdinaryCreateFromConstructor(functionObject,
-/// "%GeneratorPrototype%")). Its REGS cell has room for the input, the parameters and every
-/// register of the frame; the context is the frame's current one. The new generator is
-/// executing until the first `SuspendGenerator`. GC point.
-pub(crate) fn create_generator_object(
-    cx: &mut Cx,
-    fp: *mut u64,
-    function: u64,
-    receiver: u64,
-) -> Res<u64> {
-    let fi = info(fp);
-    if !fi.is_generator()
-        || !kinds::is_function(function)
-        || !core::ptr::eq(object::function_info(function), fi)
-    {
-        return Err(internal(
-            cx,
-            "CreateGeneratorObject outside its generator function",
-        ));
-    }
-    let rt = cx.rt();
-    // §10.1.14 GetPrototypeFromConstructor: `prototype` is a data property of a generator
-    // function ({w}, made lazily: GC point), so this runs no JS.
-    let p = property::get(cx, function, rt.atom(Atom::Prototype))?;
-    let proto = if kinds::is_object(p) {
-        p
-    } else {
-        crate::builtins::intrinsic(rt, crate::builtins::IntrinsicId::GeneratorPrototype)
-    };
-    let n = 1 + fi.parameter_count as usize + fi.register_count as usize;
-    Ok(object::new_generator(
-        rt,
-        proto,
-        function,
-        receiver,
-        context(fp),
-        genf::MODE_SYNC,
-        n,
-    ))
-}
+// Id 19, `CreateGeneratorObject(function, receiver)`: `crate::generator::create_object`.
 
 /// `GeneratorGetResumeMode(generator)` (runtime id 20): next 0, return 1 or throw 2, as a Smi
 /// (the mode of the `next`/`return`/`throw` call that resumed the frame).

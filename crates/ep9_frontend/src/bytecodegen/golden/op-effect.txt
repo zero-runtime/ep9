@@ -1,0 +1,96 @@
+# op-effect: script (sloppy)
+# | function f(a, b) { a && b(); a || b(); a ?? b(); a ? b() : b(1); a && (b = 1); (a == 1 || b) && b(); a, b(); }
+; ep9 bytecode, ABI 7
+unit kind=script strict=false ts=none source_len=110 source=embedded hints=none
+source_hash=a6527dffc4d106807e4d3d31e007cf2255bf856f397cf578cd1b32ea27e0a371
+strings (1):
+  str0 "f"
+scopes (2):
+  scope0 script outer=- flags=[] slots=["f":function]
+  scope1 function outer=scope0 flags=[] slots=[]
+function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs=2 range=0..110
+  code (22 bytes):
+      0 S> CallRuntime DeclareGlobals, ()               ; 68 05 00 00 00
+      5 E> CreateClosure k0, s0, #0x00  ; k0 = Function f1 ; 74 00 00 00
+      9    Star r1                                      ; 0c 01
+     11    LdaConstant k1  ; k1 = String str0 "f"       ; 0a 01
+     13    Star r0                                      ; 0c 00
+     15 E> CallRuntime InitializeGlobal, r0-r1          ; 68 06 00 00 02
+     20    LdaUndefined                                 ; 05
+     21    Return                                       ; 92
+  constants (2):
+      0 Function f1
+      1 String str0 "f"
+  feedback (1):
+      0 CreateClosure
+  handlers (0):
+  positions (3):
+      0 S 0 (1:1)
+      5 E 0 (1:1)
+     15 E 0 (1:1)
+function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] params=2 length=2 regs=2 range=0..110
+  code (88 bytes):
+      0 S> Ldar a0                                      ; 0b fe
+      2    JumpIfToBooleanFalse @10                     ; 82 08
+      4    Mov a1, r0                                   ; 0d fd 00
+      7 E> CallUndefinedReceiver0 r0, s0                ; 64 00 00
+     10 S> Ldar a0                                      ; 0b fe
+     12    JumpIfToBooleanTrue @20                      ; 81 08
+     14    Mov a1, r0                                   ; 0d fd 00
+     17 E> CallUndefinedReceiver0 r0, s1                ; 64 00 01
+     20 S> Ldar a0                                      ; 0b fe
+     22    JumpIfUndefinedOrNull @26                    ; 87 04
+     24    Jump @32                                     ; 7e 08
+     26    Mov a1, r0                                   ; 0d fd 00
+     29 E> CallUndefinedReceiver0 r0, s2                ; 64 00 02
+     32 S> Ldar a0                                      ; 0b fe
+     34    JumpIfToBooleanFalse @44                     ; 82 0a
+     36    Mov a1, r0                                   ; 0d fd 00
+     39 E> CallUndefinedReceiver0 r0, s3                ; 64 00 03
+     42    Jump @55                                     ; 7e 0d
+     44    LdaSmi [1]                                   ; 04 01
+     46    Star r1                                      ; 0c 01
+     48    Mov a1, r0                                   ; 0d fd 00
+     51 E> CallUndefinedReceiver1 r0, r1, s4            ; 65 00 01 04
+     55 S> Ldar a0                                      ; 0b fe
+     57    JumpIfToBooleanFalse @63                     ; 82 06
+     59    LdaSmi [1]                                   ; 04 01
+     61    Star a1                                      ; 0c fd
+     63 S> LdaSmi [1]                                   ; 04 01
+     65 E> TestEqual a0, s5                             ; 4b fe 05
+     68    JumpIfTrue @74                               ; 7f 06
+     70    Ldar a1                                      ; 0b fd
+     72    JumpIfToBooleanFalse @80                     ; 82 08
+     74    Mov a1, r0                                   ; 0d fd 00
+     77 E> CallUndefinedReceiver0 r0, s6                ; 64 00 06
+     80 S> Mov a1, r0                                   ; 0d fd 00
+     83 E> CallUndefinedReceiver0 r0, s7                ; 64 00 07
+     86    LdaUndefined                                 ; 05
+     87    Return                                       ; 92
+  constants (0):
+  feedback (8):
+      0 Call
+      1 Call
+      2 Call
+      3 Call
+      4 Call
+      5 CompareOp
+      6 Call
+      7 Call
+  handlers (0):
+  positions (15):
+      0 S 19 (1:20)
+      7 E 24 (1:25)
+     10 S 29 (1:30)
+     17 E 34 (1:35)
+     20 S 39 (1:40)
+     29 E 44 (1:45)
+     32 S 49 (1:50)
+     39 E 53 (1:54)
+     51 E 59 (1:60)
+     55 S 65 (1:66)
+     63 S 79 (1:80)
+     65 E 80 (1:81)
+     77 E 96 (1:97)
+     80 S 101 (1:102)
+     83 E 104 (1:105)

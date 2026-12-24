@@ -11,7 +11,7 @@
 use ep9_vm::abi::{JsObject, ObjectClass};
 use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local};
 
-use super::{Adder, add_from_iterable, close_with, iter_result, number, requires_new};
+use super::{Adder, add_from_iterable, close_with, number, requires_new};
 
 const SET: ObjectClass = ObjectClass::Set;
 
@@ -28,7 +28,7 @@ pub(super) fn set_ctor<'s>(
     };
     // 2. Let set be ? OrdinaryCreateFromConstructor(NewTarget, "%Set.prototype%",
     //    « [[SetData]] »).
-    let proto = cx.get_prototype_from_constructor(nt, IntrinsicId::SetPrototype)?;
+    let proto = cx.prototype_of_new(nt, IntrinsicId::Set, IntrinsicId::SetPrototype)?;
     // 3. Set set.[[SetData]] to a new empty List.
     let set = cx.new_collection(proto, SET);
     // 4-8. If iterable is undefined or null, return set; else adder = ? Get(set, "add"),
@@ -120,13 +120,19 @@ pub(super) fn for_each<'s>(
     let mut cursor = cx.collection_cursor(this, SET)?;
     // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
     if !cx.is_callable(callback) {
-        return Err(cx.throw_type_error("Set.prototype.forEach: the callback is not a function"));
+        return Err(cx.throw_not_callable(callback));
     }
     // 4-7. For each element e, in order, with the elements added during the walk: Perform
     //      ? Call(callbackfn, thisArg, « e, e, S »).
-    while let Some((e, _)) = cx.collection_next(&mut cursor) {
-        cx.call(callback, this_arg, &[e, e, this])?;
+    let mut entry = cx.collection_next(&mut cursor);
+    if entry.is_none() {
+        return Ok(Local::undefined());
+    }
+    let callback = cx.callback(callback, this_arg);
+    while let Some((e, _)) = entry {
+        cx.call_back(&callback, [e, e, this])?;
         cx.poll_interrupt()?;
+        entry = cx.collection_next(&mut cursor);
     }
     // 8. Return undefined.
     Ok(Local::undefined())
@@ -151,8 +157,8 @@ pub(super) fn iterator_next<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     match cx.collection_iterator_next(this, ObjectClass::SetIterator)? {
-        Some(v) => iter_result(cx, v, false),
-        None => iter_result(cx, Local::undefined(), true),
+        Some(v) => Ok(cx.create_iterator_result(v, false).value()),
+        None => Ok(cx.create_iterator_result(Local::undefined(), true).value()),
     }
 }
 
@@ -228,6 +234,9 @@ fn new_set<'s>(cx: &mut Cx<'s>) -> Local<'s, JsObject> {
 /// A new Set with `%Set.prototype%` and a copy of the elements of the Set `o`, in order.
 fn copy_set<'s>(cx: &mut Cx<'s>, o: Local<'s>) -> JsResult<Local<'s, JsObject>> {
     let result = new_set(cx);
+    if cx.collection_copy(result, o, SET)? {
+        return Ok(result);
+    }
     let mut cursor = cx.collection_cursor(o, SET)?;
     while let Some((e, _)) = cx.collection_next(&mut cursor) {
         cx.collection_set(result, SET, e, Local::undefined())?;

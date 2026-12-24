@@ -3,7 +3,7 @@
 //! ```text
 //!   ep9_vm::bigint (BIGINT cells, kind 9) --View (sign, &[u64])--> ep9_bigint --Big--> new cell
 //!                                                                     |
-//!                                                                dashu-int 0.6.2
+//!                                                                dashu-int 0.6.4
 //! ```
 //!
 //! Only `ep9_vm` depends on this crate (`.github/scripts/dep-guards.sh` check 17). The API takes

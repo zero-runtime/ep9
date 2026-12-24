@@ -1,0 +1,113 @@
+# op-undefined: script (sloppy)
+# | function f(a) { return [undefined, typeof undefined, a === undefined, void 0 === a, void a]; } function g(undefined) { return undefined; } with (f) undefined;
+; ep9 bytecode, ABI 7
+unit kind=script strict=false ts=none source_len=158 source=embedded hints=none
+source_hash=1e30629ecd6b2c65c5ba86b84e150ce7fff76aaf18906cfd29c5e37a87c5d4fb
+strings (3):
+  str0 "f"
+  str1 "g"
+  str2 "undefined"
+scopes (4):
+  scope0 script outer=- flags=[] slots=["f":function, "g":function]
+  scope1 function outer=scope0 flags=[] slots=[]
+  scope2 function outer=scope0 flags=[] slots=[]
+  scope3 with outer=scope0 flags=[needs-context] slots=[]
+function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs=2 range=0..158
+  code (51 bytes):
+      0 S> CallRuntime DeclareGlobals, ()               ; 68 05 00 00 00
+      5 E> CreateClosure k0, s0, #0x00  ; k0 = Function f1 ; 74 00 00 00
+      9    Star r1                                      ; 0c 01
+     11    LdaConstant k1  ; k1 = String str0 "f"       ; 0a 01
+     13    Star r0                                      ; 0c 00
+     15 E> CallRuntime InitializeGlobal, r0-r1          ; 68 06 00 00 02
+     20 E> CreateClosure k2, s1, #0x00  ; k2 = Function f2 ; 74 02 01 00
+     24    Star r1                                      ; 0c 01
+     26    LdaConstant k3  ; k3 = String str1 "g"       ; 0a 03
+     28    Star r0                                      ; 0c 00
+     30 E> CallRuntime InitializeGlobal, r0-r1          ; 68 06 00 00 02
+     35 S> LdaGlobal k1, s2  ; k1 = String str0 "f"     ; 10 01 02
+     38 E> ToObject r0                                  ; 5b 00
+     40 E> CreateWithContext r0, k4  ; k4 = Scope scope3 ; 79 00 04
+     43    PushContext r1                               ; 13 01
+     45 S> LdaLookupSlot k5  ; k5 = String str2 "undefined" ; 1c 05
+     47    PopContext r1                                ; 14 01
+     49    LdaUndefined                                 ; 05
+     50    Return                                       ; 92
+  constants (6):
+      0 Function f1
+      1 String str0 "f"
+      2 Function f2
+      3 String str1 "g"
+      4 Scope scope3
+      5 String str2 "undefined"
+  feedback (3):
+      0 CreateClosure
+      1 CreateClosure
+      2 LoadGlobal
+  handlers (0):
+  positions (9):
+      0 S 0 (1:1)
+      5 E 0 (1:1)
+     15 E 0 (1:1)
+     20 E 95 (1:96)
+     30 E 95 (1:96)
+     35 S 139 (1:140)
+     38 E 145 (1:146)
+     40 E 139 (1:140)
+     45 S 148 (1:149)
+function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] params=1 length=1 regs=2 range=0..94
+  code (61 bytes):
+      0 S> CreateArrayLiteral k0, s0, #0x01  ; k0 = ArrayBoilerplate [_, _, _, _, _] ; 6d 00 00 01
+      4    Star r0                                      ; 0c 00
+      6    LdaZero                                      ; 03
+      7    Star r1                                      ; 0c 01
+      9    LdaUndefined                                 ; 05
+     10 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     14    LdaSmi [1]                                   ; 04 01
+     16    Star r1                                      ; 0c 01
+     18    LdaUndefined                                 ; 05
+     19    TypeOf s2                                    ; 48 02
+     21 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     25    LdaSmi [2]                                   ; 04 02
+     27    Star r1                                      ; 0c 01
+     29    Ldar a0                                      ; 0b fe
+     31    TestUndefined                                ; 56
+     32 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     36    LdaSmi [3]                                   ; 04 03
+     38    Star r1                                      ; 0c 01
+     40    Ldar a0                                      ; 0b fe
+     42    TestUndefined                                ; 56
+     43 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     47    LdaSmi [4]                                   ; 04 04
+     49    Star r1                                      ; 0c 01
+     51    LdaUndefined                                 ; 05
+     52 E> StaInArrayLiteral r0, r1, s1                 ; 28 00 01 01
+     56    Ldar r0                                      ; 0b 00
+     58    Return                                       ; 92
+     59    LdaUndefined                                 ; 05
+     60    Return                                       ; 92
+  constants (1):
+      0 ArrayBoilerplate [_, _, _, _, _]
+  feedback (3):
+      0 Literal
+      1 StoreInArrayLiteral
+      2 TypeOf
+  handlers (0):
+  positions (6):
+      0 S 16 (1:17)
+     10 E 23 (1:24)
+     21 E 23 (1:24)
+     32 E 23 (1:24)
+     43 E 23 (1:24)
+     52 E 23 (1:24)
+function f2 normal name="g" parent=f0 outer_scope=scope0 flags=[simple-params] params=1 length=1 regs=0 range=95..138
+  code (5 bytes):
+      0 S> Ldar a0                                      ; 0b fe
+      2    Return                                       ; 92
+      3    LdaUndefined                                 ; 05
+      4    Return                                       ; 92
+  constants (0):
+  feedback (0):
+  handlers (0):
+  positions (1):
+      0 S 119 (1:120)

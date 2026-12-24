@@ -13,8 +13,12 @@
 //! - A private element of `o` is an own entry of `o`'s property storage keyed by the private
 //!   symbol, with the attributes WRITABLE only. `[[OwnPropertyKeys]]` and for-in never list a
 //!   private key (property.rs), so the entries are invisible to JS. Every path here looks at
-//!   the own storage only: no prototype walk, no getter, no exotic hook, no IC (C7: T0 records
-//!   no keyed IC; ic.rs asserts that IC code never sees a private key).
+//!   the own storage only: no prototype walk, no getter, no exotic hook.
+//! - The cache (E8 PRIVATE-NAME-IC, `ic/private.rs`): the four functions first ask the private
+//!   cases of the megamorphic stub cache for (operation, the shape of `o`, `k`). A hit gives the
+//!   result. After a miss the own operation below runs, and its normal result fills the case;
+//!   what throws fills nothing. The slot of a private site holds no IC state (C7), and the named
+//!   IC code never sees a private key.
 //! - Private methods and accessors are not entries: the front end adds one brand (a private
 //!   name) per class to each instance (or to the constructor for static ones), checks it with
 //!   `GetKeyed`, and takes the closure from the class context. So the VM sees fields and brands
@@ -33,11 +37,13 @@ use ep9_value::Throw;
 use crate::conv::Res;
 use crate::error::throw_error;
 use crate::frame::{NULL, UNDEFINED};
+use crate::ic::private::{self as cache, Access, Event};
 use crate::interp::Cx;
 use crate::kinds::is_string;
 use crate::object::{attr, is_object};
 use crate::props;
 use crate::runtime::ErrorKind;
+use crate::shape;
 use crate::string;
 use crate::symbol;
 
@@ -106,8 +112,15 @@ fn throw_missing(cx: &mut Cx, o: u64, k: u64, write: bool) -> Throw {
 /// has one: ToObject would give a new wrapper). Not a GC point unless it throws.
 pub(crate) fn keyed_get(cx: &mut Cx, o: u64, k: u64) -> Res<u64> {
     debug_assert!(symbol::is_private_key(k));
+    if let Some(v) = cache::load(cx.rt(), o, k) {
+        return Ok(v);
+    }
+    cache::note(Access::Load, Event::Miss);
     match is_object(o).then(|| props::own_get(o, k)).flatten() {
-        Some((v, _)) => Ok(v),
+        Some((v, _)) => {
+            cache::fill_load(cx.rt(), o, k, Access::Load);
+            Ok(v)
+        }
         None => Err(throw_missing(cx, o, k, false)),
     }
 }
@@ -118,7 +131,12 @@ pub(crate) fn keyed_get(cx: &mut Cx, o: u64, k: u64) -> Res<u64> {
 /// throws. Not a GC point unless it throws.
 pub(crate) fn keyed_set(cx: &mut Cx, o: u64, k: u64, v: u64, _strict: bool) -> Res<()> {
     debug_assert!(symbol::is_private_key(k));
+    if cache::store(cx.rt(), o, k, v) {
+        return Ok(());
+    }
+    cache::note(Access::Store, Event::Miss);
     if is_object(o) && props::own_replace(cx.rt(), o, k, v) {
+        cache::fill_store(cx.rt(), o, k);
         return Ok(());
     }
     Err(throw_missing(cx, o, k, true))
@@ -129,9 +147,15 @@ pub(crate) fn keyed_set(cx: &mut Cx, o: u64, k: u64, v: u64, _strict: bool) -> R
 /// PrivateMethodOrAccessorAdd (§7.3.29) for a brand. TypeError if `o` is not an object, is
 /// not extensible (step 1), or already has `k` (step 3). Bit 0 ([`SET_NAME`]): an anonymous
 /// function value is named from the key's description first (SetFunctionName §10.2.9 step
-/// 3: a private name gives its description). GC point.
+/// 3: a private name gives its description), and the cache takes no part. GC point.
 pub(crate) fn keyed_define(cx: &mut Cx, o: u64, k: u64, v: u64, flags: u8) -> Res<()> {
     debug_assert!(symbol::is_private_key(k));
+    let cached = flags & SET_NAME == 0;
+    // GC point (the growth of the SLOTS cell): `o`, `k` and `v` live in Rust locals (CSS).
+    if cached && cache::define(cx.rt(), o, k, v) {
+        return Ok(());
+    }
+    cache::note(Access::Define, Event::Miss);
     if !is_object(o) {
         return Err(throw_error(
             cx,
@@ -162,8 +186,13 @@ pub(crate) fn keyed_define(cx: &mut Cx, o: u64, k: u64, v: u64, flags: u8) -> Re
         // GC point: `o`, `k` and `v` live in Rust locals (CSS).
         super::class_fields::name_anonymous_function(cx, v, description)?;
     }
+    let from = shape::shape_of(o);
     // GC point (a new shape or table).
     props::own_add(cx.rt(), o, k, v, attr::WRITABLE);
+    if cached {
+        // GC point: `o`, `k` and `from` live in Rust locals (CSS).
+        cache::fill_define(cx.rt(), o, k, from);
+    }
     Ok(())
 }
 
@@ -171,15 +200,21 @@ pub(crate) fn keyed_define(cx: &mut Cx, o: u64, k: u64, v: u64, flags: u8) -> Re
 /// `k`. TypeError if `o` is not an object. Not a GC point unless it throws.
 pub(crate) fn keyed_has(cx: &mut Cx, o: u64, k: u64) -> Res<bool> {
     debug_assert!(symbol::is_private_key(k));
+    if cache::has(cx.rt(), o, k) {
+        return Ok(true);
+    }
+    cache::note(Access::Has, Event::Miss);
     if !is_object(o) {
-        let msg = format!(
-            "Cannot use 'in' operator to search for '{}' in {}",
-            element_text(k),
-            crate::conv::describe(o).trim_matches('"')
-        );
+        let shown = crate::site_text::shown(cx, o);
+        let name = element_text(k);
+        let msg = format!("Cannot use 'in' operator to search for '{name}' in {shown}");
         return Err(throw_error(cx, ErrorKind::TypeError, &msg));
     }
-    Ok(props::own_get(o, k).is_some())
+    let found = props::own_get(o, k).is_some();
+    if found {
+        cache::fill_load(cx.rt(), o, k, Access::Has);
+    }
+    Ok(found)
 }
 
 /// `CreatePrivateName(description)` (runtime id 23): a new private name symbol

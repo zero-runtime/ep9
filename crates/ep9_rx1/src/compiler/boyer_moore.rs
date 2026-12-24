@@ -156,6 +156,16 @@ impl FrequencyCollator {
     /// `Compile` does with its sample subject.
     #[must_use]
     pub fn from_subject(subject: &[u16]) -> FrequencyCollator {
+        Self::from_units(subject)
+    }
+
+    /// [`FrequencyCollator::from_subject`] of a Latin-1 subject (one byte per unit).
+    #[must_use]
+    pub fn from_latin1(subject: &[u8]) -> FrequencyCollator {
+        Self::from_units(subject)
+    }
+
+    fn from_units<T: Copy + Into<u32>>(subject: &[T]) -> FrequencyCollator {
         let mut f = FrequencyCollator::default();
         let (start, end) = if subject.len() > Self::SAMPLE_SIZE {
             let start = (subject.len() - Self::SAMPLE_SIZE) / 2;
@@ -164,7 +174,7 @@ impl FrequencyCollator {
             (0, subject.len())
         };
         for &c in &subject[start..end] {
-            f.count_character(u32::from(c));
+            f.count_character(c.into());
         }
         f
     }
@@ -393,8 +403,7 @@ impl BoyerMooreLookahead {
         let mut found_single_position = false;
         let mut char_one = 0u32;
         let mut char_two = 0u32;
-        for i in min_lookahead..=max_lookahead {
-            let map = &self.bitmaps[i];
+        for map in &self.bitmaps[min_lookahead..=max_lookahead] {
             if map.map_count() == 0 {
                 // No unit can be here; another alternative or start may still match.
                 return SkipPlan::Backtrack;
@@ -580,8 +589,7 @@ impl Program {
         let TextElementKind::Class(cr) = &t.elements[0].kind else {
             return None;
         };
-        let mut ranges = cr.ranges.clone();
-        crate::charset::canonicalize(&mut ranges);
+        let ranges = crate::charset::canonical(&cr.ranges);
         if cr.negated {
             return ranges.is_empty().then_some(t.on_success);
         }

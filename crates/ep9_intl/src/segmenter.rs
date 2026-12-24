@@ -658,14 +658,6 @@ fn segments_iterator<'s>(
     Ok(it.into())
 }
 
-/// CreateIteratorResultObject ( value, done ) (ECMA-262 §7.4.14).
-fn iter_result<'s>(cx: &mut Cx<'s>, value: Local<'s>, done: bool) -> JsResult<Local<'s>> {
-    let o = cx.new_object();
-    cx.create_data_property_or_throw(o, "value", value)?;
-    cx.create_data_property_or_throw(o, "done", Local::boolean(done))?;
-    Ok(o.into())
-}
-
 /// %IntlSegmentIteratorPrototype%.next ( ) (19.6.2.1).
 fn next<'s>(
     cx: &mut Cx<'s>,
@@ -688,7 +680,7 @@ fn next<'s>(
     // 6. Let len be the length of string.
     // 7. If startIndex ≥ len, return CreateIteratorResultObject(undefined, true).
     if start >= cx.string_len(string) {
-        return iter_result(cx, Local::undefined(), true);
+        return Ok(cx.create_iterator_result(Local::undefined(), true).value());
     }
     // 8. Let endIndex be FindBoundary(segmenter, string, startIndex, after): the end of the
     //    table entry at the iterator's position (the segment that starts at startIndex).
@@ -711,7 +703,7 @@ fn next<'s>(
     // 10. Let segmentData be CreateSegmentDataObject(segmenter, string, startIndex, endIndex).
     let data = segment_data(cx, segmenter, string, start, end, word_like)?;
     // 11. Return CreateIteratorResultObject(segmentData, false).
-    iter_result(cx, data, false)
+    Ok(cx.create_iterator_result(data, false).value())
 }
 
 #[cfg(test)]

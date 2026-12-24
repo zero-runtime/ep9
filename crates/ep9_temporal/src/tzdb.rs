@@ -130,15 +130,40 @@ pub fn zones_in_region(region: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// The UTC offset in seconds and the DST flag ("the rule applies": not standard time) of the
-/// time zone `zone` (any name that [`canonical_zone`] knows) at the instant `epoch_ns`
-/// (nanoseconds since the epoch), or `None` for an unknown name.
-pub fn offset_at(zone: &str, epoch_ns: i128) -> Option<(i32, bool)> {
-    let name = canonical_zone(zone)?;
+/// A time zone of the tz data: a caller that asks for many times looks its name up once.
+#[derive(Clone, Copy, Debug)]
+pub struct Zone(zoneinfo64::Zone<'static>);
+
+/// The time zone `id` (any name that [`canonical_zone`] knows).
+pub fn zone(id: &str) -> Option<Zone> {
+    let name = canonical_zone(id)?;
     let name = if name == "UTC" { "Etc/UTC" } else { name };
-    let z = zoneinfo().get(name)?;
-    let seconds = epoch_ns.div_euclid(1_000_000_000);
-    let seconds = i64::try_from(seconds).ok()?;
-    let o = z.for_timestamp(seconds);
-    Some((o.offset.seconds(), o.rule_applies))
+    zoneinfo().get(name).map(Zone)
+}
+
+impl Zone {
+    /// The UTC offset in seconds and the DST flag ("the rule applies": not standard time) at the
+    /// second `at` since the epoch.
+    pub fn offset_at(self, at: i64) -> (i32, bool) {
+        let o = self.0.for_timestamp(at);
+        (o.offset.seconds(), o.rule_applies)
+    }
+
+    /// The second at which the last daylight time that starts before `at` starts, and its offset.
+    pub fn last_daylight(self, mut at: i64) -> Option<(i64, i32)> {
+        loop {
+            let t = self.0.prev_transition(at, true, false)?;
+            if t.rule_applies {
+                return Some((t.since, t.offset.seconds()));
+            }
+            at = t.since;
+        }
+    }
+}
+
+/// [`Zone::offset_at`] of the time zone `zone` at the instant `epoch_ns` (nanoseconds since the
+/// epoch), or `None` for an unknown name.
+pub fn offset_at(zone: &str, epoch_ns: i128) -> Option<(i32, bool)> {
+    let seconds = i64::try_from(epoch_ns.div_euclid(1_000_000_000)).ok()?;
+    Some(self::zone(zone)?.offset_at(seconds))
 }

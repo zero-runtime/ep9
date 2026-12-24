@@ -10,6 +10,10 @@
 //!                                   tests/node_driver.cjs (print, gc; RT call R5)
 //! tests/plain/<name>.js, .out       a program that is too slow for a --gc-stress run, with
 //!                                   its own test (plain mode only; node checks its .out)
+//! tests/hono/<name>.mjs, .out       a HONO-SET program (R40 W2-3): hono 5.0.3 from the
+//!                                   vendored tests/hono/node_modules/hono (VENDOR.md);
+//!                                   tests/hono/lib/ holds the helper show.mjs (not a program),
+//!                                   tests/hono/serve/ the programs of tests/serve.rs
 //!
 //! directives   exit: N        expected exit status (default 0)
 //!              stderr: TEXT   stderr contains TEXT (repeatable)
@@ -19,6 +23,8 @@
 //!                             that reads node's internal modules (ep9rt gives the same
 //!                             records through `K`), `--expose-gc` for one that needs node's
 //!                             real `gc()`
+//!              node: V        the output has texts that change from one node to the next
+//!                             (messages): only a node of the version V checks the .out file
 //! ```
 //!
 //! T1.5: every program runs once as is and once with `--gc-stress` (a collection before every
@@ -32,12 +38,26 @@
 //! globals `process` and `console`, the lazy web globals of map M4 W6, such as `EventTarget`
 //! (`node/event_target.rs`), the V8 stack shim's 3 properties of `Error` (`node/stack.rs`) and
 //! the web globals of map M4 W7 and research 38 (`web/`: `TextEncoder`, `TextDecoder`,
-//! `URLSearchParams`, `URL`, `URLPattern`) to the ep9 CLI's globals, and nothing else).
+//! `URLSearchParams`, `URL`, `URLPattern`), of R40 W2-2 (`atob`, `btoa`, `performance`;
+//! `global` in `node/`) and of R40 W2-1 (the lazy globals `Headers`, `Request` and `Response`,
+//! `web/fetch/`) to the ep9 CLI's globals, and nothing else).
+//!
+//! Time guard: every child process (ep9rt and node) runs under [`run_guarded`]: it is killed
+//! (its own `Child` handle) after the limit, `EP9_RT_E2E_LIMIT_S` seconds (default
+//! [`DEFAULT_LIMIT_S`]), and the run is a failure line "timed out after N s".
+//!
+//! Time budget (a margin check, off when `EP9_RT_E2E_BUDGET_S` is not set): an ep9rt run of
+//! [`check_run`] that ends, but after more than `EP9_RT_E2E_BUDGET_S` seconds, is a failure
+//! line "took N s, over the budget of B s". The limit stops a run; the budget checks on a known
+//! machine (the arm64 VM) that each run ends well inside the limit. CI does not set it: the
+//! speed of its runners differs by up to 2x. The gc-stress tests print the time of each run.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// The node flags that a `node-flag:` directive can name (any other one fails the walk).
 const NODE_FLAGS: [&str; 2] = ["--expose-internals", "--expose-gc"];
@@ -46,6 +66,24 @@ const NODE_FLAGS: [&str; 2] = ["--expose-internals", "--expose-gc"];
 const MIN_PROGRAMS: usize = 20;
 /// At least this many ep9 CLI programs (its M0 gate).
 const MIN_CLI_PROGRAMS: usize = 150;
+/// At least this many HONO-SET programs (R40 W2-3: programs 1-73).
+const MIN_HONO: usize = 73;
+/// The `--gc-stress=<n>` of the hono programs in a debug build (a collection before every n-th
+/// allocation); a release build uses n = 1. The rule of the fetch plan (VM job ff-05): the sum
+/// of the debug program times / the 4 test threads of a CI runner <= 360 s, else the smallest n
+/// of 4, 16, 64 under it. A CI runner is slower than a VM lane (8 threads). Measured with 20
+/// programs at n = 1: the lane sums are 1,795 s (jit) and 1,666 s (jitless; VM job ff-11), / 4 =
+/// 449 s and 417 s; this test took 898-1151 s on the linux and windows debug legs of PR #131
+/// (macOS: 642 s and 941 s). So linux and windows CI takes 2.0-2.2 times the lane value, and 2.8
+/// times on one slow runner.
+///
+/// With 73 programs at n = 16 the lane sums are 716 s (jit) and 702 s (jitless; VM jobs hset-b
+/// and hset-c). With the CI times above that gives about 360-400 s on most legs and 485 s on
+/// the slow runner (calculated, not measured): over the 360 s of the rule. 16 stays, because 64
+/// tests 4 times fewer allocations and the limit of a CI leg is 151 min.
+const HONO_DEBUG_STRESS: u32 = 16;
+/// The time limit of one child process in seconds, when `EP9_RT_E2E_LIMIT_S` is not set.
+const DEFAULT_LIMIT_S: u64 = 1200;
 
 fn e2e_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e")
@@ -53,6 +91,10 @@ fn e2e_dir() -> PathBuf {
 
 fn cli_e2e_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../ep9_cli/tests/e2e")
+}
+
+fn hono_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hono")
 }
 
 fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
@@ -83,6 +125,15 @@ fn programs() -> Vec<PathBuf> {
     out
 }
 
+/// The HONO-SET programs: `tests/hono/*.mjs` (depth 1 only: `lib/` holds helpers and
+/// `node_modules/` the vendored hono).
+fn hono_programs() -> Vec<PathBuf> {
+    sorted_entries(&hono_dir())
+        .into_iter()
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "mjs"))
+        .collect::<Vec<PathBuf>>()
+}
+
 /// The ep9 CLI programs: every `.js` file under its `tests/e2e`.
 fn cli_programs() -> Vec<PathBuf> {
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -105,6 +156,7 @@ struct Directives {
     stderr: Vec<String>,
     error_at: Option<String>,
     node_flags: Vec<String>,
+    node: Option<String>,
 }
 
 /// The directives of `src` (the form of `crates/ep9_cli/tests/e2e.rs`).
@@ -122,6 +174,7 @@ fn directives(src: &str) -> Directives {
             "exit" => d.exit = value.trim().parse().expect("exit: <number>"),
             "stderr" => d.stderr.push(value.to_string()),
             "error-at" => d.error_at = Some(value.trim().to_string()),
+            "node" => d.node = Some(value.trim().to_string()),
             "node-flag" => {
                 let flag = value.trim();
                 assert!(
@@ -139,6 +192,7 @@ fn directives(src: &str) -> Directives {
 fn rel(p: &Path) -> String {
     p.strip_prefix(e2e_dir())
         .or_else(|_| p.strip_prefix(cli_e2e_dir()))
+        .or_else(|_| p.strip_prefix(hono_dir()))
         .unwrap_or(p)
         .display()
         .to_string()
@@ -174,32 +228,153 @@ struct Output {
     code: Option<i32>,
     stdout: String,
     stderr: String,
+    /// The run passed the time limit and was killed.
+    timed_out: bool,
+}
+
+/// The time limit of one child process: `EP9_RT_E2E_LIMIT_S` seconds, else
+/// [`DEFAULT_LIMIT_S`].
+fn limit() -> Duration {
+    let s = std::env::var("EP9_RT_E2E_LIMIT_S")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_LIMIT_S);
+    Duration::from_secs(s)
+}
+
+/// The time budget of one ep9rt run of [`check_run`]: `EP9_RT_E2E_BUDGET_S` seconds; `None`
+/// when it is not set. Any other value than a whole number above 0 fails the test (a typo must
+/// not turn the check off).
+fn budget() -> Option<Duration> {
+    let v = std::env::var("EP9_RT_E2E_BUDGET_S").ok()?;
+    let s = v
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|s| *s > 0)
+        .unwrap_or_else(|| {
+            panic!("EP9_RT_E2E_BUDGET_S={v:?}: want a whole number of seconds above 0")
+        });
+    Some(Duration::from_secs(s))
+}
+
+/// Runs `cmd` (stdin null, stdout and stderr piped, each read by its own thread) and waits for
+/// it, polling every 20 ms. At `limit` it kills the child through its own `Child` handle (never
+/// by name) and marks the output `timed_out`; when the poll itself fails, it kills and waits the
+/// same way (so the pipe readers end). An `Err` is a spawn failure (node not installed).
+fn run_guarded(mut cmd: Command, limit: Duration) -> std::io::Result<Output> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    fn reader<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut buf: Vec<u8> = Vec::new();
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        })
+    }
+    let out = reader(child.stdout.take());
+    let err = reader(child.stderr.take());
+    let start = Instant::now();
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) => {}
+            Err(_) => {
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+        }
+        if start.elapsed() >= limit {
+            timed_out = true;
+            let _ = child.kill();
+            break child.wait().ok();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    Ok(Output {
+        code: status.and_then(|s| s.code()),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        timed_out,
+    })
 }
 
 fn run_ep9rt(args: &[&str], file: &Path) -> Output {
-    let out = Command::new(env!("CARGO_BIN_EXE_ep9rt"))
-        .args(args)
-        .arg(file)
-        .env_remove("EP9_RT_TRACE")
-        .env_remove("EP9_RT_FAULT")
-        .output()
-        .expect("run ep9rt");
-    Output {
-        code: out.status.code(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    }
+    run_ep9rt_within(args, file, limit())
 }
 
-/// Runs `file` through ep9rt with `args`; the failures against its `.out` and directives.
+/// [`run_ep9rt`] with the time limit `within` (`a_hung_program_is_stopped` gives 3 s).
+fn run_ep9rt_within(args: &[&str], file: &Path, within: Duration) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ep9rt"));
+    cmd.args(args)
+        .arg(file)
+        .env_remove("EP9_RT_TRACE")
+        .env_remove("EP9_RT_FAULT");
+    run_guarded(cmd, within).expect("run ep9rt")
+}
+
+/// Runs `file` through node with the preload `tests/node_driver.cjs` and `flags` (under the
+/// time guard); `Err` when node cannot be started.
+fn run_node(node: &str, flags: &[String], file: &Path) -> std::io::Result<Output> {
+    run_node_within(node, flags, file, limit())
+}
+
+/// [`run_node`] with the time limit `within` (`a_hung_program_is_stopped` gives 3 s).
+fn run_node_within(
+    node: &str,
+    flags: &[String],
+    file: &Path,
+    within: Duration,
+) -> std::io::Result<Output> {
+    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_driver.cjs");
+    let mut cmd = Command::new(node);
+    cmd.args(flags).arg("--require").arg(&driver).arg(file);
+    run_guarded(cmd, within)
+}
+
+/// Runs `file` through ep9rt with `args`; the failures against its `.out` and directives (and
+/// against the time [`budget`], when it is set).
 fn check_run(file: &Path, mode: &str, args: &[&str]) -> Vec<String> {
+    check_run_within(file, mode, args, limit(), budget())
+}
+
+/// [`check_run`] with the time limit `within` and the time budget `budget`
+/// (`a_run_over_the_budget_fails` gives its own).
+fn check_run_within(
+    file: &Path,
+    mode: &str,
+    args: &[&str],
+    within: Duration,
+    budget: Option<Duration>,
+) -> Vec<String> {
     let src = std::fs::read_to_string(file).expect("read program");
     let d = directives(&src);
     let expected = std::fs::read_to_string(file.with_extension("out"))
         .unwrap_or_else(|_| panic!("{}: no .out file", rel(file)));
-    let out = run_ep9rt(args, file);
+    let t0 = Instant::now();
+    let out = run_ep9rt_within(args, file, within);
+    let took = t0.elapsed();
     let name = format!("{} [{mode}]", rel(file));
+    if out.timed_out {
+        return vec![format!("{name}: timed out after {} s", within.as_secs())];
+    }
     let mut errs = Vec::new();
+    if let Some(b) = budget
+        && took > b
+    {
+        errs.push(format!(
+            "{name}: took {:.1} s, over the budget of {} s (EP9_RT_E2E_BUDGET_S)",
+            took.as_secs_f64(),
+            b.as_secs()
+        ));
+    }
     if out.code != Some(d.exit) {
         errs.push(format!(
             "{name}: exit {:?}, expected {}; stderr: {}",
@@ -239,6 +414,22 @@ fn check_run(file: &Path, mode: &str, args: &[&str]) -> Vec<String> {
 
 fn assert_all_pass(what: &str, files: &[PathBuf], args: &[&str], mode: &str) {
     let failures = par_check(files, |f| check_run(f, mode, args));
+    report(what, files, mode, failures);
+}
+
+/// [`assert_all_pass`] that also prints `"<name> <ms> ms"` for each program (the gc-stress
+/// tests).
+fn assert_all_pass_timed(what: &str, files: &[PathBuf], args: &[&str], mode: &str) {
+    let failures = par_check(files, |f| {
+        let t0 = Instant::now();
+        let errs = check_run(f, mode, args);
+        println!("{} {} ms", rel(f), t0.elapsed().as_millis());
+        errs
+    });
+    report(what, files, mode, failures);
+}
+
+fn report(what: &str, files: &[PathBuf], mode: &str, failures: Vec<String>) {
     assert!(
         failures.is_empty(),
         "{} of {} {what} failed:\n{}",
@@ -261,15 +452,18 @@ fn programs_print_the_expected_output() {
     assert_all_pass("programs", &files, &[], "plain");
 }
 
-/// T1.5, with a collection before every allocation and the heap verifier.
+/// T1.5, with a collection before every allocation and the heap verifier (each run's time is
+/// printed).
 #[test]
 fn programs_pass_under_gc_stress() {
-    assert_all_pass("programs", &programs(), &["--gc-stress"], "gc-stress");
+    assert_all_pass_timed("programs", &programs(), &["--gc-stress"], "gc-stress");
 }
 
 /// T1.6: the ep9 CLI's programs through ep9rt. ep9rt also makes the web globals of map M4 W7
 /// at the bootstrap, as data properties (`web/`: `TextEncoder`, `TextDecoder`, `URLSearchParams`,
-/// `URL`, `URLPattern`); no CLI program reads them.
+/// `URL`, `URLPattern`), the globals of R40 W2-2 (`atob`, `btoa`, `global`: data
+/// properties; `performance`: an accessor) and the lazy globals `Headers`, `Request` and
+/// `Response` of R40 W2-1 (accessors until their first read); no CLI program reads them.
 #[test]
 fn ep9_cli_programs_give_the_same_results() {
     let files = cli_programs();
@@ -283,10 +477,31 @@ fn ep9_cli_programs_give_the_same_results() {
 
 #[test]
 fn expected_outputs_match_node() {
+    let Some((node, v)) = reference_node() else {
+        return;
+    };
+    let mut files = programs();
+    files.retain(|file| {
+        let d = directives(&std::fs::read_to_string(file).expect("read program"));
+        d.node.is_none_or(|n| v == format!("v{n}"))
+    });
+    let failures = node_failures(&node, &files, false);
+    assert!(
+        failures.is_empty(),
+        "node {v} disagrees with {} expectations:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    println!("node {v} agrees with all {} expectations", files.len());
+}
+
+/// The node of the node checks (`EP9_NODE`, else `node`) and its version; `None` (a `skip:`
+/// line) when node is not installed. It fails if node is older than the CI pin.
+fn reference_node() -> Option<(String, String)> {
     let node = std::env::var("EP9_NODE").unwrap_or_else(|_| "node".into());
     let Ok(version) = Command::new(&node).arg("--version").output() else {
         println!("skip: node is not installed (set EP9_NODE to its path)");
-        return;
+        return None;
     };
     let v = String::from_utf8_lossy(&version.stdout).trim().to_string();
     // The proof line of VC-RT-3 (plan PC-5): the node that checked the `.out` files.
@@ -308,26 +523,37 @@ fn expected_outputs_match_node() {
         major(&v).is_some_and(|m| m >= pin),
         "node {v} is older than the CI pin {pin} (setup-node did not install it?)"
     );
-    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_driver.cjs");
-    let files = programs();
-    let failures = par_check(&files, |file| {
+    Some((node, v))
+}
+
+/// Runs each of `files` through node: the failures against its `.out` file and exit directive
+/// (with `timed`, a line `"<name> <ms> ms"` for each run).
+fn node_failures(node: &str, files: &[PathBuf], timed: bool) -> Vec<String> {
+    par_check(files, |file| {
         let src = std::fs::read_to_string(file).expect("read program");
         let d = directives(&src);
-        let out = Command::new(&node)
-            .args(&d.node_flags)
-            .arg("--require")
-            .arg(&driver)
-            .arg(file)
-            .output()
-            .expect("run node");
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let t0 = Instant::now();
+        let out = run_node(node, &d.node_flags, file).expect("run node");
         let name = rel(file);
+        if timed {
+            println!("{name} {} ms (node)", t0.elapsed().as_millis());
+        }
+        if out.timed_out {
+            return vec![format!(
+                "{name}: node timed out after {} s",
+                limit().as_secs()
+            )];
+        }
+        let Output {
+            code,
+            stdout,
+            stderr,
+            ..
+        } = out;
         let mut errs = Vec::new();
-        if out.status.code() != Some(d.exit) {
+        if code != Some(d.exit) {
             errs.push(format!(
-                "{name}: node exit {:?}, directive {}; stderr: {stderr}",
-                out.status.code(),
+                "{name}: node exit {code:?}, directive {}; stderr: {stderr}",
                 d.exit
             ));
         }
@@ -343,14 +569,56 @@ fn expected_outputs_match_node() {
             ));
         }
         errs
-    });
+    })
+}
+
+/// R40 W2-3, plain: the HONO-SET programs print their `.out`.
+#[test]
+fn hono_programs_print_the_expected_output() {
+    let files = hono_programs();
+    assert!(
+        files.len() >= MIN_HONO,
+        "{} hono programs, want at least {MIN_HONO}",
+        files.len()
+    );
+    assert_all_pass_timed("hono programs", &files, &[], "plain");
+}
+
+/// R40 W2-3 under GC stress: release `--gc-stress` (n = 1); debug `--gc-stress=<n>` with n =
+/// [`HONO_DEBUG_STRESS`] (the CI debug legs are slower).
+#[test]
+fn hono_programs_pass_under_gc_stress() {
+    let n = if cfg!(debug_assertions) {
+        HONO_DEBUG_STRESS
+    } else {
+        1
+    };
+    let flag = format!("--gc-stress={n}");
+    let files = hono_programs();
+    assert!(
+        files.len() >= MIN_HONO,
+        "{} hono programs, want at least {MIN_HONO}",
+        files.len()
+    );
+    assert_all_pass_timed("hono programs", &files, &[flag.as_str()], &flag);
+}
+
+/// The `.out` files of the HONO-SET programs are node's output (the vendored hono is the same
+/// for both).
+#[test]
+fn hono_outputs_match_node() {
+    let Some((node, v)) = reference_node() else {
+        return;
+    };
+    let files = hono_programs();
+    let failures = node_failures(&node, &files, true);
     assert!(
         failures.is_empty(),
-        "node {v} disagrees with {} expectations:\n{}",
+        "node {v} disagrees with {} hono expectations:\n{}",
         failures.len(),
         failures.join("\n")
     );
-    println!("node {v} agrees with all {} expectations", files.len());
+    println!("node {v} agrees with all {} hono expectations", files.len());
 }
 
 /// Codex rt-s2 F3: a symbolic link runs in the format of the file it names, as in node (the
@@ -385,7 +653,6 @@ fn a_link_runs_in_the_format_of_its_target() {
         ("req.cjs", "resolve true\n"),
     ];
     let node = std::env::var("EP9_NODE").unwrap_or_else(|_| "node".into());
-    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_driver.cjs");
     let has_node = Command::new(&node).arg("--version").output().is_ok();
     let mut errs = Vec::new();
     for (file, want) in cases {
@@ -398,18 +665,11 @@ fn a_link_runs_in_the_format_of_its_target() {
             ));
         }
         if has_node {
-            let out = Command::new(&node)
-                .arg("--require")
-                .arg(&driver)
-                .arg(&p)
-                .output()
-                .expect("run node");
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            if out.status.code() != Some(0) || stdout != want {
+            let out = run_node(&node, &[], &p).expect("run node");
+            if out.timed_out || out.code != Some(0) || out.stdout != want {
                 errs.push(format!(
-                    "node {file}: exit {:?}, stdout {stdout:?}, want {want:?}; stderr: {}",
-                    out.status.code(),
-                    String::from_utf8_lossy(&out.stderr)
+                    "node {file}: exit {:?} (timed out: {}), stdout {:?}, want {want:?}; stderr: {}",
+                    out.code, out.timed_out, out.stdout, out.stderr
                 ));
             }
         }
@@ -444,6 +704,29 @@ fn url_path_of_all_16_bit_chars() {
     plain_program_matches("url_path_all_chars.js");
 }
 
+/// R40 W2-1: the 300 Headers, Requests and Responses of `tests/plain/fetch_many.js`, kept across
+/// 3 collections. With `--gc-stress` its 900 kept objects took 680 s of a debug run;
+/// `src/web/fetch/tests.rs` has 30 rounds of the same kinds under GC stress, and
+/// `tests/e2e/web/fetch_*.js` the single cases in both modes.
+#[test]
+fn many_fetch_objects_keep_their_state() {
+    plain_program_matches("fetch_many.js");
+}
+
+/// `tests/plain/fetch_many.js` under `--gc-stress` in release builds only (about 17 s there):
+/// its 900 objects alive at once, a Request made from a Headers object and a Response made
+/// from a Request's headers are in no other GC-stress run. Debug builds skip it (680 s).
+#[test]
+fn many_fetch_objects_keep_their_state_under_gc_stress() {
+    if cfg!(debug_assertions) {
+        println!("skip: debug build; release runs tests/plain/fetch_many.js under --gc-stress");
+        return;
+    }
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plain/fetch_many.js");
+    let errs = check_run(&file, "gc-stress", &["--gc-stress"]);
+    assert!(errs.is_empty(), "{}", errs.join("\n"));
+}
+
 /// Runs `tests/plain/<name>` in plain mode: exit 0 and its `.out` (node's stdout with the
 /// preload); node runs the file too when it is installed.
 fn plain_program_matches(name: &str) {
@@ -453,31 +736,90 @@ fn plain_program_matches(name: &str) {
     let expected = std::fs::read_to_string(file.with_extension("out")).expect("read the .out");
     let out = run_ep9rt(&[], &file);
     assert!(
-        out.code == Some(0) && out.stdout == expected,
-        "ep9rt: exit {:?}\n--- expected\n{expected}--- got\n{}--- stderr\n{}",
+        !out.timed_out && out.code == Some(0) && out.stdout == expected,
+        "ep9rt: exit {:?} (timed out: {})\n--- expected\n{expected}--- got\n{}--- stderr\n{}",
         out.code,
+        out.timed_out,
         out.stdout,
         out.stderr
     );
     let node = std::env::var("EP9_NODE").unwrap_or_else(|_| "node".into());
-    let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_driver.cjs");
-    let Ok(out) = Command::new(&node)
-        .arg("--require")
-        .arg(&driver)
-        .arg(&file)
-        .output()
-    else {
+    let Ok(out) = run_node(&node, &[], &file) else {
         println!("skip: node is not installed; ep9rt gave the .out");
         return;
     };
-    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        out.status.code() == Some(0) && stdout == expected,
-        "node: exit {:?}\n--- .out\n{expected}--- node\n{stdout}--- stderr\n{}",
-        out.status.code(),
-        String::from_utf8_lossy(&out.stderr)
+        !out.timed_out && out.code == Some(0) && out.stdout == expected,
+        "node: exit {:?} (timed out: {})\n--- .out\n{expected}--- node\n{}--- stderr\n{}",
+        out.code,
+        out.timed_out,
+        out.stdout,
+        out.stderr
     );
     println!("ep9rt and node agree on tests/plain/{name}");
+}
+
+/// The time guard of every child process: a program that never ends is killed at the limit (3 s
+/// here), and the run ends well before the default limit. ep9rt and node (when it is installed)
+/// run through the inner forms of the paths that the other tests use ([`run_ep9rt_within`],
+/// [`run_node_within`]).
+#[test]
+fn a_hung_program_is_stopped() {
+    let dir = std::env::temp_dir().join(format!("ep9-rt-e2e-hung-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a temp dir");
+    let file = dir.join("hung.js");
+    std::fs::write(&file, "for (;;) {}\n").expect("a file");
+    let within = Duration::from_secs(3);
+    let check = |who: &str, out: Output, took: Duration| {
+        assert!(
+            out.timed_out,
+            "{who}: the program ended: exit {:?}; stderr: {}",
+            out.code, out.stderr
+        );
+        assert!(
+            took < Duration::from_secs(60),
+            "{who}: the guard took {} ms",
+            took.as_millis()
+        );
+        println!(
+            "{who}: a hung program was stopped after {} ms",
+            took.as_millis()
+        );
+    };
+    let t0 = Instant::now();
+    let out = run_ep9rt_within(&[], &file, within);
+    check("ep9rt", out, t0.elapsed());
+    if let Some((node, _)) = reference_node() {
+        let t0 = Instant::now();
+        let out = run_node_within(&node, &[], &file, within).expect("run node");
+        check("node", out, t0.elapsed());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The time budget: a run that ends after more than the budget is one failure line; the same
+/// run passes with a larger budget and with none. It runs through [`check_run_within`], the path
+/// of every [`check_run`].
+#[test]
+fn a_run_over_the_budget_fails() {
+    let dir = std::env::temp_dir().join(format!("ep9-rt-e2e-budget-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a temp dir");
+    let file = dir.join("slow.js");
+    std::fs::write(&file, "setTimeout(() => print('done'), 1500);\n").expect("a file");
+    std::fs::write(dir.join("slow.out"), "done\n").expect("an .out file");
+    let within = Duration::from_secs(60);
+    let over = check_run_within(&file, "plain", &[], within, Some(Duration::from_secs(1)));
+    assert!(
+        over.len() == 1 && over[0].contains("over the budget of 1 s"),
+        "{over:?}"
+    );
+    for budget in [Some(Duration::from_secs(50)), None] {
+        let errs = check_run_within(&file, "plain", &[], within, budget);
+        assert!(errs.is_empty(), "budget {budget:?}: {errs:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -499,6 +841,43 @@ fn directive_parsing_and_the_program_walk() {
         "{files:?}"
     );
     assert!(files.iter().all(|f| f.with_extension("out").is_file()));
+    // Every hono program has an .out file, and no .mjs file sits below depth 1 of tests/hono
+    // outside lib/, serve/ and node_modules/ (the walk would skip it with no error).
+    let hono = hono_programs();
+    assert!(hono.len() >= MIN_HONO, "{hono:?}");
+    assert!(
+        hono.iter().all(|f| f.with_extension("out").is_file()),
+        "{hono:?}"
+    );
+    let deep = hono_deep_mjs();
+    assert!(
+        deep.is_empty(),
+        "programs below depth 1 of tests/hono: {deep:?}"
+    );
+}
+
+/// The `.mjs` files below depth 1 of `tests/hono`, outside `lib/`, `serve/` (the programs of
+/// `tests/serve.rs`) and `node_modules/`.
+fn hono_deep_mjs() -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for p in sorted_entries(dir) {
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|e| e == "mjs") {
+                out.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for p in sorted_entries(&hono_dir()) {
+        let skip = p
+            .file_name()
+            .is_some_and(|n| n == "lib" || n == "serve" || n == "node_modules");
+        if p.is_dir() && !skip {
+            walk(&p, &mut out);
+        }
+    }
+    out
 }
 
 /// The major of the first `node-version:` pin in ci.yml (the form of

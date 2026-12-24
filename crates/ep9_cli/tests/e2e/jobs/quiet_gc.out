@@ -1,0 +1,13 @@
+script
+one 0 10485761 one0 one0
+one 1 10485762 one1 one0
+one 2 10485763 one2 one0
+one 3 10485764 one3 one0
+one 4 10485765 one4 one0
+one done
+a 0 10485761 a0 a0
+b 0 10485761 b0 b0
+a 1 10485762 a1 a0
+b 1 10485762 b1 b0
+b 2 10485763 b2 b0
+a done, b done

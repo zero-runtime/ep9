@@ -846,7 +846,7 @@ pub(crate) fn set_proto(rt: &Runtime, o: u64, p: u64) -> bool {
         // OM-10: an object with properties in a shared fast shape goes to dictionary mode.
         crate::props::to_dictionary(rt, o);
     }
-    // GC point below: `o` and `p` live in Rust locals.
+    crate::fuse::note_initial_set_proto(rt, o); // GC point below: `o` and `p` are Rust locals.
     let cap = inobject_count(cell(o)) as u8;
     let ns = shape::with_proto(rt, shape::shape_of(o), p, cap);
     shape::install(rt, o, ns);
@@ -874,12 +874,18 @@ pub(crate) fn flags_of(o: u64) -> i32 {
 /// a hint: at most [`arr::MAX_LENGTH`] is allocated. GC point.
 pub(crate) fn new_array(rt: &Runtime, capacity: usize) -> u64 {
     let capacity = capacity.min(arr::MAX_LENGTH as usize);
-    let a = new_js_object(rt, kind::ARRAY, rt.root(Root::ArrayPrototype), 0);
+    // GC points: the elements, the shape (when it is not kept), the Array. `e` and `s` live in
+    // Rust locals (CSS).
+    let e = if capacity > 0 {
+        new_elements(rt, capacity).to_value().to_bits()
+    } else {
+        UNDEFINED
+    };
+    let s = crate::abi::ready::of(rt).array_shape(rt, crate::elements::kind::PACKED_INT32);
+    let a = alloc_from_shape(rt, kind::ARRAY, s);
+    // E2: `a` is the newest cell.
+    init(a, obj::ELEMENTS, e);
     init(a, arr::LENGTH, int32_bits(0));
-    if capacity > 0 {
-        let e = new_elements(rt, capacity);
-        wr(&rt.heap, a, obj::ELEMENTS, e.to_value().to_bits());
-    }
     a.to_value().to_bits()
 }
 
@@ -1120,12 +1126,17 @@ pub(crate) fn may_have_elements(o: u64) -> bool {
 /// The indices of the elements of the JS object `o` (an Array or a plain-elements object), in
 /// ascending order. Not a GC point (the caller runs no JS while it reads them).
 pub(crate) fn element_indices(o: u64) -> impl Iterator<Item = u32> {
-    let end = match elements_of(o) {
+    (0..dense_end(o)).filter(move |&i| element_get(o, i).is_some())
+}
+
+/// The dense store of the JS object `o` (an Array or a plain-elements object) has no element from this
+/// index on.
+pub(crate) fn dense_end(o: u64) -> u32 {
+    match elements_of(o) {
         None => 0,
         Some(e) if kind::is_array(o) => array_len(o).min(rd_i32(e, elems::CAPACITY) as u32),
         Some(e) => rd_i32(e, elems::CAPACITY) as u32,
-    };
-    (0..end).filter(move |&i| element_get(o, i).is_some())
+    }
 }
 
 /// Stores element `i` as a {w, e, c} data property, growing the array; [`HOLE`] removes it.
@@ -1544,6 +1555,12 @@ pub(crate) fn set_iterator_state(rt: &Runtime, it: u64, iterated: u64, next: u32
     wr(&rt.heap, c, iter::NEXT, int32_bits(next as i32));
 }
 
+/// Updates the next index of an ITERATOR cell. Not a GC point.
+#[inline(always)]
+pub(crate) fn set_iterator_next(rt: &Runtime, it: u64, next: u32) {
+    wr(&rt.heap, cell(it), iter::NEXT, int32_bits(next as i32));
+}
+
 // ---- generators (GENERATOR cells, [`genf`]) ---------------------------------------------------
 
 /// A new GENERATOR object with prototype `proto` for the generator function `function`, in
@@ -1564,7 +1581,7 @@ pub(crate) fn new_generator(
     let r = new_elements(rt, regs.max(1));
     init(r, elems::DATA + 8 * genf::REGS_INPUT, UNDEFINED);
     let r = r.to_value().to_bits();
-    let g = new_js_object(rt, kind::GENERATOR, proto, 0);
+    let g = new_generator_object(rt, proto);
     init(g, genf::STATE, int32_bits(genf::STATE_EXECUTING));
     init(g, genf::MODE, int32_bits(mode));
     init(g, genf::FUNCTION, function);
@@ -1855,6 +1872,105 @@ pub(crate) fn engine_slot_set(rt: &Runtime, o: u64, i: usize, v: u64) {
     );
 }
 
+/// The object cell of [`new_generator`], with undefined in each field. GC point.
+fn new_generator_object(rt: &Runtime, proto: u64) -> CellPtr {
+    let s = crate::jobs::generator_shape(rt, proto);
+    alloc_with_shape(rt, kind::GENERATOR, s, 0)
+}
+
+/// A new SLOT_OBJECT of ObjectClass id `class` with the internal slots `v`, as
+/// [`new_slot_object`] makes it, from its first shape `s` (`shape::initial_shape` of
+/// SLOT_OBJECT with no in-object slot). GC point: `s` and `v` live in Rust locals (CSS).
+pub(crate) fn new_slot_object_from<const N: usize>(
+    rt: &Runtime,
+    s: u64,
+    class: u16,
+    v: [u64; N],
+) -> u64 {
+    slot_object_in_place(rt, s, class, v)
+}
+
+/// [`new_slot_object_from`] inside its caller: both cells with no call but the slow path of an
+/// allocation. For the makers of promises (`jobs.rs`). GC point, as there.
+#[inline(always)]
+pub(crate) fn slot_object_in_place<const N: usize>(
+    rt: &Runtime,
+    s: u64,
+    class: u16,
+    v: [u64; N],
+) -> u64 {
+    const { assert!(0 < N && N <= slot_obj::MAX_SLOTS) }
+    let slots = new_list_of(rt, v);
+    // `alloc_with_shape` with no in-object slot: the flags of a new cell are 0 already.
+    let c = rt.alloc(kind::SLOT_OBJECT, obj::FIXED + 8 * slot_obj::FIXED);
+    let o = c.to_value().to_bits();
+    debug_assert!(shape::is_shape(s) && shape::object_kind(s) == kind::SLOT_OBJECT.get());
+    // `shape::install`, inside this function too.
+    let id = rt.heap.shape_id_of(cell(s));
+    // SAFETY: `c` is the new live cell.
+    ep9_heap::set_shape(unsafe { c.header() }, id, rt.heap.barrier());
+    let put = crate::arguments::InitStores::new();
+    put.init(c, slot_obj::CLASS, int32_bits(i32::from(class)));
+    put.init(c, slot_obj::SLOTS, slots);
+    o
+}
+
+/// The copies of a suspend and a resume (GENERATOR-OPS, R35 B8): one bounds check, then a plain
+/// loop. No GC point.
+impl GenRegs {
+    /// The slots `at .. at + n`.
+    #[inline(always)]
+    fn range<'a>(self, at: usize, n: usize) -> &'a [Slot] {
+        let fits = at.checked_add(n).is_some_and(|end| end <= self.len);
+        assert!(fits, "generator slots {at} + {n} out of range");
+        // SAFETY: the view is of a live ELEMENTS cell with `len` Value slots from `DATA`.
+        unsafe { self.cell.slots(elems::DATA + 8 * at, n) }
+    }
+
+    /// Stores `v(i)` in slot `at + i` for each `i < n`, with the barrier. `v` must not be a GC
+    /// point: the host's state is read once for all the stores (the emitter rule of
+    /// `ep9_heap::barrier`).
+    #[inline(always)]
+    pub fn set_each(self, rt: &Runtime, at: usize, n: usize, v: impl Fn(usize) -> u64) {
+        let (slots, state) = (self.range(at, n), rt.heap.barrier());
+        // SAFETY: the cell is live, as in `wr`.
+        let host = unsafe { self.cell.header() };
+        if host.gc_state() <= state.threshold() {
+            for (i, s) in slots.iter().enumerate() {
+                s.set(host, val(v(i)), state);
+            }
+        } else {
+            for (i, s) in slots.iter().enumerate() {
+                // `Slot::set` with the test that failed above.
+                s.init(val(v(i)));
+            }
+        }
+    }
+
+    /// Gives each slot `at + i` (`i < n`) to `f` and stores undefined in it (E1: no barrier).
+    #[inline(always)]
+    pub fn take_each(self, at: usize, n: usize, mut f: impl FnMut(usize, u64)) {
+        for (i, s) in self.range(at, n).iter().enumerate() {
+            f(i, s.bits());
+            s.init(val(UNDEFINED));
+        }
+    }
+}
+
+/// A new ELEMENTS cell of the `N` Values `v`: [`new_list`] and its stores in one step, with one
+/// E2 mode test for all of them (`arguments::InitStores`). The records of `jobs.rs` use it.
+/// GC point: `v` lives in Rust locals (CSS).
+#[inline(always)]
+pub(crate) fn new_list_of<const N: usize>(rt: &Runtime, v: [u64; N]) -> u64 {
+    let c = rt.alloc(kind::ELEMENTS, elems::DATA + 8 * N);
+    let put = crate::arguments::InitStores::new();
+    put.init(c, elems::CAPACITY, int32_bits(N as i32));
+    for (i, v) in v.into_iter().enumerate() {
+        put.init(c, elems::DATA + 8 * i, v);
+    }
+    c.to_value().to_bits()
+}
+
 // ---- size forms (V9 SWEEP-NOFNPTR) ---------------------------------------------------------
 
 /// The size form of a JS object cell with `F` fixed fields: [`object_size`] with no call
@@ -1865,6 +1981,13 @@ const fn object_form<const F: usize>() -> CellSize {
         8,
         kind::FLAG_INOBJECT_MASK,
     ))
+}
+
+/// (A1 EVAL-LAZY, `lazy_eval.rs`) Points the function cell `f` at `info`: the
+/// FUNCTION +24 word, written as [`new_function`] writes it. The word is a native word (a
+/// subnormal double, never a cell: rule E1), so the store needs no barrier. Not a GC point.
+pub(crate) fn set_function_info(f: u64, info: *const FunctionInfo) {
+    init(cell(f), fun::INFO, ExternalRef::new(info).to_word());
 }
 
 /// [`elements_size`] with no call.
@@ -1960,4 +2083,41 @@ pub(crate) fn wr_keep(heap: &Heap, c: CellPtr, off: usize, v: u64) {
     // SAFETY: `c` is live (crate invariant).
     let h = unsafe { c.header() };
     crate::interp::keepcall::slot_set(slot_of(c, off), h, val(v), heap.barrier());
+}
+
+// ---- the iterator result object (ITER-RESULT-SHAPE, hono lever L5) ---------------------------
+
+/// CreateIteratorResultObject(value, done) (§7.4.14) in the current realm: the one function of
+/// every native maker (`natives.rs`, `generator.rs`, the runtime call of `yield`,
+/// `abi::Cx::create_iterator_result`). It takes the kept shape of the realm
+/// (`shape::iter_result_shape`) and writes its 2 in-object slots; with no kept shape, or with the
+/// human fast paths off, it runs the spec steps. GC point: `value` lives in a Rust local.
+#[inline(never)]
+pub(crate) fn new_iter_result(rt: &Runtime, value: u64, done: bool) -> u64 {
+    if crate::call::human_fast_paths(rt)
+        && let Some(s) = shape::iter_result_shape(rt)
+    {
+        // The last GC point: `value` and `s` live in Rust locals (CSS).
+        let o = alloc_from_shape(rt, kind::OBJECT, s);
+        // E2: `o` is new, so the stores take no barrier. The fields are ANY, so they need no
+        // field hook.
+        init(o, obj::FIXED, value);
+        init(o, obj::FIXED + 8, crate::conv::boolean(done));
+        crate::call::fast_hit!(20);
+        return o.to_value().to_bits();
+    }
+    new_iter_result_slow(rt, value, done)
+}
+
+/// The spec steps of [`new_iter_result`]: OrdinaryObjectCreate(%Object.prototype%), then
+/// CreateDataPropertyOrThrow of `value` and `done` (a define on a new object: it calls no
+/// setter). GC point.
+#[cold]
+#[inline(never)]
+fn new_iter_result_slow(rt: &Runtime, value: u64, done: bool) -> u64 {
+    let o = new_plain_object(rt);
+    own_define(rt, o, rt.atom(Atom::ValueKey), value, attr::DEFAULT);
+    let done = crate::conv::boolean(done);
+    own_define(rt, o, rt.atom(Atom::Done), done, attr::DEFAULT);
+    o
 }

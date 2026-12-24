@@ -1,0 +1,19 @@
+recursion: 55,true,true,false
+2 contexts at 1 site: 11/12,105/110,14/16,105/100
+argc 0 to 4 of 2 formals: undefined:undefined:0,x:undefined:1,x:2:2,x:2:3,x:2:4,2 undefined:undefined:0,x:undefined:1,x:2:2,x:2:3,x:2:4,2 undefined:undefined:0,x:undefined:1,x:2:2,x:2:3,x:2:4,2 undefined:undefined:0,x:undefined:1,x:2:2,x:2:3,x:2:4,2
+many arguments: 123456789123123456789 123456789123123456789 123456789123123456789 123456789123123456789
+arguments, rest, default: mn2,mundefined1,1,323,1,2,1,5,1,2 mn2,mundefined1,1,323,1,2,1,5,1,2 mn2,mundefined1,1,323,1,2,1,5,1,2 mn2,mundefined1,1,323,1,2,1,5,1,2
+registers over a call: 592,210,830
+receivers: global,undefinedundefined,objecto,objecto,o,o global,undefinedundefined,objectp,objectp,p,p global,undefinedundefined,objecto,objecto,o,o global,undefinedundefined,objectp,objectp,p,p global,undefinedundefined,objecto,objecto,o,o global,undefinedundefined,objectp,objectp,p,p global,undefinedundefined,objecto,objecto,o,o global,undefinedundefined,objectp,objectp,p,p
+primitive receivers: object5 number5,objects strings,object0.5 number0.5,objectt stringt,object6 number6
+many callees at 1 site: number4 number6 number2 object3 throws TypeError throws TypeError number4 throws TypeError number3
+and again: number4 number6 number2 object3 throws TypeError throws TypeError number4 throws TypeError number3
+a throw over 2 frames: 1,2,n2!,n3!,f0f1f2f3
+a throw to the script: 1,2,throws RangeError,throws RangeError
+a new throw in the handler: no,no,throws n2,throws n3
+constructs: 4,4,,4,4,8,true, 4,4,,4,4,8,true, 4,4,,4,4,8,true, 4,4,,4,4,8,true,
+a throw in a constructor: 0,1,throws RangeError,throws RangeError
+derived constructors: 1,no super,r,s,a primitive,4
+many constructors at 1 site: 2undefined undefined2 2undefined 2undefined 2undefined throws RangeError 2undefined 4undefined
+generator callees: 6object,12object,20object,30object
+depth: 10,200,200

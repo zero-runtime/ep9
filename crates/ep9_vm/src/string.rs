@@ -70,7 +70,7 @@ use crate::kinds::{self as kind, FLAG_ATOM, cell_kind, is_cell_bits, is_string};
 use crate::object::{cell, init, rd, wr};
 use crate::runtime::Runtime;
 
-mod strf {
+pub(crate) mod strf {
     pub const LENGTH: usize = 8;
     pub const HASH: usize = 12;
     pub const DATA: usize = 16;
@@ -233,6 +233,21 @@ impl<'a> JsStr<'a> {
         }
     }
 
+    /// The first `n` code units and the others (`n <= len()`).
+    #[inline(always)]
+    fn split_at(self, n: usize) -> (JsStr<'a>, JsStr<'a>) {
+        match self {
+            JsStr::Latin1(b) => {
+                let (x, y) = b.split_at(n);
+                (JsStr::Latin1(x), JsStr::Latin1(y))
+            }
+            JsStr::Utf16(u) => {
+                let (x, y) = u.split_at(n);
+                (JsStr::Utf16(x), JsStr::Utf16(y))
+            }
+        }
+    }
+
     pub fn to_utf16(self) -> Vec<u16> {
         match self {
             JsStr::Latin1(b) => b.iter().map(|&c| u16::from(c)).collect(),
@@ -243,7 +258,11 @@ impl<'a> JsStr<'a> {
     /// Rust text; a lone surrogate becomes U+FFFD.
     pub fn to_string_lossy(self) -> String {
         match self {
-            JsStr::Latin1(b) => b.iter().map(|&c| char::from(c)).collect(),
+            JsStr::Latin1(b) => match core::str::from_utf8(b) {
+                // (UTF-8 text of Latin-1 units is the same text only if it is ASCII)
+                Ok(t) if t.is_ascii() => t.to_owned(),
+                _ => b.iter().map(|&c| char::from(c)).collect(),
+            },
             JsStr::Utf16(u) => String::from_utf16_lossy(u),
         }
     }
@@ -288,7 +307,7 @@ impl<'a> JsStr<'a> {
 impl PartialEq<JsStr<'_>> for JsStr<'_> {
     fn eq(&self, other: &JsStr<'_>) -> bool {
         match (self, other) {
-            (JsStr::Latin1(a), JsStr::Latin1(b)) => a == b,
+            (JsStr::Latin1(a), JsStr::Latin1(b)) => eq_latin1(a, b),
             (JsStr::Utf16(a), JsStr::Utf16(b)) => a == b,
             _ => self.len() == other.len() && (0..self.len()).all(|i| self.at(i) == other.at(i)),
         }
@@ -300,14 +319,17 @@ impl Eq for JsStr<'_> {}
 /// Code-unit order (IsLessThan on strings, §7.2.13).
 impl Ord for JsStr<'_> {
     fn cmp(&self, other: &Self) -> core::cmp::Ordering {
-        let n = self.len().min(other.len());
-        for i in 0..n {
-            match self.at(i).cmp(&other.at(i)) {
-                core::cmp::Ordering::Equal => {}
-                o => return o,
+        match (self, other) {
+            (JsStr::Latin1(a), JsStr::Latin1(b)) => cmp_latin1(a, b),
+            (JsStr::Utf16(a), JsStr::Utf16(b)) => a.cmp(b),
+            // A Latin-1 byte is the code unit of the same value.
+            (JsStr::Latin1(a), JsStr::Utf16(b)) => {
+                a.iter().map(|&x| u16::from(x)).cmp(b.iter().copied())
+            }
+            (JsStr::Utf16(a), JsStr::Latin1(b)) => {
+                a.iter().copied().cmp(b.iter().map(|&x| u16::from(x)))
             }
         }
-        self.len().cmp(&other.len())
     }
 }
 
@@ -405,14 +427,23 @@ pub(crate) fn str_len(b: u64) -> usize {
 }
 
 /// Does the flat form of `b` need UTF-16 storage? Not a GC point.
-fn is_two_byte(b: u64) -> bool {
+#[inline(always)]
+pub(crate) fn is_two_byte(b: u64) -> bool {
     match cell_kind(b) {
         1 => false,
         2 => true,
         // SAFETY: `b` is a live CONS cell.
         3 => (unsafe { cell(b).header().flags() } & FLAG_TWO_BYTE) != 0,
-        4 => is_two_byte(rd(cell(b), strf::PARENT)),
-        5 => is_two_byte(thin_actual(b)),
+        _ => is_two_byte_other(b),
+    }
+}
+
+/// [`is_two_byte`] of a SLICED or THIN string: that of the SEQ string it reads.
+#[inline(never)]
+fn is_two_byte_other(b: u64) -> bool {
+    match cell_kind(b) {
+        // (the word at +16 of both; it is a SEQ string)
+        4 | 5 => cell_kind(rd(cell(b), strf::PARENT)) == kind::SEQ_UTF16.get(),
         k => panic!("string kind {k} has no reader yet"),
     }
 }
@@ -527,7 +558,7 @@ trait FlatUnit: Copy {
 impl FlatUnit for u8 {
     fn copy_from(dst: &mut [u8], src: JsStr<'_>) {
         match src {
-            JsStr::Latin1(x) => dst.copy_from_slice(x),
+            JsStr::Latin1(x) => copy_bytes(dst, x),
             // A one-byte rope has only Latin-1 leaves (FLAG_TWO_BYTE); a SEQ_UTF16 leaf whose
             // units all fit (tests make one) narrows exactly.
             JsStr::Utf16(x) => {
@@ -559,36 +590,52 @@ impl FlatUnit for u16 {
 fn write_flat<T: FlatUnit>(b: u64, dst: &mut [T]) {
     debug_assert_eq!(dst.len(), str_len(b));
     let mut work: Vec<(CellPtr, usize)> = Vec::new();
-    let mut cur = Some((b, 0usize));
-    while let Some((s, at)) = cur.take() {
-        if let Some(v) = flat_units(s) {
+    let (mut s, mut at) = (b, 0usize);
+    loop {
+        // (one look at the kind of `s`: a text made by `s += c` has one CONS per step, whose
+        // second part is a leaf)
+        let Some((first, second)) = rope_parts(s) else {
+            let v = units(s);
             T::copy_from(&mut dst[at..at + v.len()], v);
+            let Some((c, i)) = work.pop() else {
+                return;
+            };
+            (s, at) = (c.to_value().to_bits(), i);
+            continue;
+        };
+        let mid = at + str_len(first);
+        if let Some(y) = flat_units(second) {
+            T::copy_from(&mut dst[mid..mid + y.len()], y);
+            s = first;
+        } else if let Some(x) = flat_units(first) {
+            T::copy_from(&mut dst[at..mid], x);
+            (s, at) = (second, mid);
         } else {
-            let (first, second) = cons_parts(s);
-            let mid = at + str_len(first);
-            match (flat_units(first), flat_units(second)) {
-                (Some(x), Some(y)) => {
-                    T::copy_from(&mut dst[at..mid], x);
-                    T::copy_from(&mut dst[mid..mid + y.len()], y);
-                }
-                (Some(x), None) => {
-                    T::copy_from(&mut dst[at..mid], x);
-                    cur = Some((second, mid));
-                }
-                (None, Some(y)) => {
-                    T::copy_from(&mut dst[mid..mid + y.len()], y);
-                    cur = Some((first, at));
-                }
-                (None, None) => {
-                    work.push((cell(second), mid));
-                    cur = Some((first, at));
-                }
-            }
-        }
-        if cur.is_none() {
-            cur = work.pop().map(|(c, at)| (c.to_value().to_bits(), at));
+            work.push((cell(second), mid));
+            s = first;
         }
     }
+}
+
+/// Writes the text of the Latin-1 string `b` (any kind) to `dst` (`dst.len() == str_len(b)`): a rope
+/// goes there from its leaves, with no copy between. Not a GC point.
+#[inline(always)]
+pub(crate) fn write_latin1(b: u64, dst: &mut [u8]) {
+    debug_assert!(!is_two_byte(b));
+    match flat_units(b) {
+        Some(JsStr::Latin1(x)) => copy_bytes(dst, x),
+        _ => write_flat(b, dst),
+    }
+}
+
+/// The two parts of `b` if it is a rope (a CONS that is not flattened).
+#[inline(always)]
+fn rope_parts(b: u64) -> Option<(u64, u64)> {
+    if cell_kind(b) != kind::CONS.get() {
+        return None;
+    }
+    let (first, second) = cons_parts(b);
+    (str_len(second) != 0).then_some((first, second))
 }
 
 /// The text of the string `b` (any kind) as a view for `f`: the cell's own units when it is
@@ -761,6 +808,12 @@ impl Isolate {
 /// (one table per isolate, filled lazily), a new string otherwise. GC point (a rope is
 /// flattened first, so a loop over `s[i]` reads it in O(1) per unit).
 pub(crate) fn char_at(rt: &Runtime, s: u64, i: usize) -> u64 {
+    // A one-byte unit of a SEQ string whose atom is there: no call.
+    if let SeqRead::Unit(u) = seq_read(s, i as u32)
+        && let Ok(c) = u8::try_from(u)
+    {
+        return single_char(rt, c);
+    }
     let s = flatten_rt(rt, s);
     let u = units(s).at(i);
     match u8::try_from(u) {
@@ -770,11 +823,18 @@ pub(crate) fn char_at(rt: &Runtime, s: u64, i: usize) -> u64 {
 }
 
 /// The atom of the one-character Latin-1 string `c`. GC point on the first use of `c`.
+#[inline]
 pub(crate) fn single_char(rt: &Runtime, c: u8) -> u64 {
     let a = rt.single_char(c);
     if a != UNDEFINED {
         return a;
     }
+    new_single_char(rt, c)
+}
+
+#[cold]
+#[inline(never)]
+fn new_single_char(rt: &Runtime, c: u8) -> u64 {
     let a = crate::atoms::intern_latin1(rt, &[c]);
     rt.set_single_char(c, a);
     a
@@ -823,7 +883,7 @@ pub(crate) fn new_string_utf16(rt: &Runtime, units: &[u16]) -> u64 {
 
 /// A SEQ_UTF16 string of `units` (the caller checked that one unit is above 0xFF, or a
 /// test wants the cross-encoding case).
-fn new_seq_utf16(rt: &Runtime, units: &[u16]) -> u64 {
+pub(crate) fn new_seq_utf16(rt: &Runtime, units: &[u16]) -> u64 {
     let c = alloc_string(rt, units.len(), true);
     // SAFETY: the new cell has room for `len` u16 at +16 (8-aligned).
     unsafe {
@@ -851,12 +911,40 @@ pub(crate) fn concat(rt: &Runtime, a: u64, b: u64) -> Option<u64> {
     if la == 0 {
         return Some(b);
     }
-    let len = la.checked_add(lb).filter(|&n| n <= MAX_STRING_LENGTH)?;
+    // (two u32 lengths: no overflow)
+    let len = la + lb;
+    if len > MAX_STRING_LENGTH {
+        return None;
+    }
     if len >= MIN_CONS_LENGTH {
         return Some(new_cons(rt, a, b, len));
     }
-    // Both parts are shorter than MIN_CONS_LENGTH, so they are flat (SEQ); `write_flat`
-    // reads any kind anyway.
+    // Both parts are shorter than MIN_CONS_LENGTH, so they are SEQ strings (or, from a test, some
+    // other flat kind).
+    const { assert!(MIN_CONS_LENGTH <= 16) };
+    if cell_kind(a) != 1 || cell_kind(b) != 1 {
+        return Some(short_concat(rt, a, b, la, len));
+    }
+    // GC point: `a` and `b` are in this frame (their units are read after it).
+    let c = rt.alloc(kind::SEQ_LATIN1, strf::DATA + len);
+    // SAFETY: the new cell has +8 and +12 (its length and hash field) and room for `len` bytes
+    // from +16; `a` and `b` are other cells, live SEQ_LATIN1 strings of `la` and `lb` bytes, and
+    // la + lb = len < MIN_CONS_LENGTH <= 16.
+    unsafe {
+        c.field::<u32>(strf::LENGTH).write(len as u32);
+        c.field::<u32>(strf::HASH).write(0);
+        core::hint::assert_unchecked(la < 16 && lb < 16);
+        let d = c.field::<u8>(strf::DATA);
+        json_quote::copy_small(cell(a).field::<u8>(strf::DATA), d, la);
+        json_quote::copy_small(cell(b).field::<u8>(strf::DATA), d.add(la), lb);
+    }
+    Some(c.to_value().to_bits())
+}
+
+/// [`concat()`] of a result below [`MIN_CONS_LENGTH`] with a part that is no SEQ_LATIN1 string: a
+/// new flat string. GC point.
+#[inline(never)]
+fn short_concat(rt: &Runtime, a: u64, b: u64, la: usize, len: usize) -> u64 {
     let two = is_two_byte(a) || is_two_byte(b);
     let c = alloc_string(rt, len, two);
     // SAFETY: the new cell has room for `len` units of its encoding at +16 (alloc_string);
@@ -872,10 +960,11 @@ pub(crate) fn concat(rt: &Runtime, a: u64, b: u64) -> Option<u64> {
             write_flat(b, &mut d[la..]);
         }
     }
-    Some(c.to_value().to_bits())
+    c.to_value().to_bits()
 }
 
 /// A new CONS cell `first + second` of `len` code units (both parts non-empty). GC point.
+#[inline(always)]
 fn new_cons(rt: &Runtime, first: u64, second: u64, len: usize) -> u64 {
     debug_assert!(len == str_len(first) + str_len(second) && len <= MAX_STRING_LENGTH);
     let two = is_two_byte(first) || is_two_byte(second);
@@ -899,12 +988,13 @@ fn new_cons(rt: &Runtime, first: u64, second: u64, len: usize) -> u64 {
 /// The substring `s[from..to]` (`from <= to <= str_len(s)`), for the String.prototype methods
 /// through `Cx::substring` (M5-P3 STR3). GC point. A result of at least [`MIN_SLICE_LENGTH`]
 /// code units is a SLICED cell over the flat parent (O(1) after the flatten; H19), a shorter
-/// one a copy. Two cases allocate nothing: the full span gives `s` itself (checked first, so
-/// an empty parent gives itself; a SEQ cell with no units can exist), and an empty span of a
-/// non-empty `s` gives the empty atom. A slice of a SLICED string points at the SEQ parent,
-/// never at another slice. A slice keeps its whole parent alive while it lives (as in V8), and
-/// a GC frees both after its last use. Panics on a range that is not inside `s` (a caller bug:
-/// the slice would read past its parent).
+/// one a copy (except a 1-unit Latin-1 slice, which reuses the isolate's single-char atom table
+/// via [`single_char`], RX-SLICE). Two cases allocate nothing: the full span gives `s` itself
+/// (checked first, so an empty parent gives itself; a SEQ cell with no units can exist), and an
+/// empty span of a non-empty `s` gives the empty atom. A slice of a SLICED string points at the
+/// SEQ parent, never at another slice. A slice keeps its whole parent alive while it lives (as
+/// in V8), and a GC frees both after its last use. Panics on a range that is not inside `s` (a
+/// caller bug: the slice would read past its parent).
 pub(crate) fn substring(rt: &Runtime, s: u64, from: usize, to: usize) -> u64 {
     let n = str_len(s);
     assert!(from <= to && to <= n, "substring {from}..{to} of {n} units");
@@ -918,11 +1008,10 @@ pub(crate) fn substring(rt: &Runtime, s: u64, from: usize, to: usize) -> u64 {
     // GC point for a rope: `s` is in this frame.
     let f = flatten_rt(rt, s);
     if len < MIN_SLICE_LENGTH {
-        let r = match units(f) {
-            JsStr::Latin1(x) => new_string_latin1(rt, &x[from..to]),
-            JsStr::Utf16(x) => new_string_utf16(rt, &x[from..to]),
-        };
-        return r;
+        // Short slices copy, and 1-unit Latin-1 slices reuse the single-char atom table
+        // (RX-SLICE) without allocating a new string cell (`short_substring` lives at the
+        // end of this file so the ADR-cited lines below do not move).
+        return short_substring(rt, f, from, to);
     }
     let (parent, off) = if cell_kind(f) == kind::SLICED.get() {
         let c = cell(f);
@@ -1131,7 +1220,30 @@ fn rope_equals(a: u64, b: u64) -> bool {
     if fa & fb & HASH_COMPUTED != 0 && fa != fb {
         return false;
     }
-    Units::new(a).eq(Units::new(b))
+    // The parts of the two leaves of now that are not compared yet: the shorter length at a time.
+    let (mut xs, mut ys) = (Leaves::new(a), Leaves::new(b));
+    let (mut x, mut y) = (JsStr::Latin1(&[]), JsStr::Latin1(&[]));
+    loop {
+        // (one length in total, so the two end together)
+        while x.is_empty() {
+            let Some(v) = xs.next() else {
+                return true;
+            };
+            x = v;
+        }
+        while y.is_empty() {
+            let Some(v) = ys.next() else {
+                return true;
+            };
+            y = v;
+        }
+        let n = x.len().min(y.len());
+        let ((p, x2), (q, y2)) = (x.split_at(n), y.split_at(n));
+        if p != q {
+            return false;
+        }
+        (x, y) = (x2, y2);
+    }
 }
 
 /// Equal code units with a text that is not a cell (any string kind; not a GC point).
@@ -1380,6 +1492,8 @@ pub(crate) fn push_units(s: u64, from: usize, to: usize, out: &mut Vec<u16>) {
 
 pub(crate) mod json_quote;
 pub use json_quote::JsonText;
+// JSON-SIMD-READ: the text of JSON.parse, 16 units per step.
+pub(crate) mod json_scan;
 
 /// Appends QuoteJSONString of the flat string `s` to `out` by the body of `k`. Not a GC point:
 /// it takes the view itself, and the view ends when it returns.
@@ -1418,7 +1532,7 @@ pub(crate) fn json_text_string(rt: &Runtime, text: JsonText) -> u64 {
 /// into it, with no temporary copy (PREALLOC K11). GC point; `units` may be a view of a live
 /// heap string, as for [`new_seq_utf16`] (cells never move, and the conservative scan finds
 /// a cell from an interior pointer).
-fn new_latin1_from_units(rt: &Runtime, units: &[u16]) -> u64 {
+pub(crate) fn new_latin1_from_units(rt: &Runtime, units: &[u16]) -> u64 {
     debug_assert!(units.iter().all(|&u| u <= 0xFF), "a unit above 0xFF");
     let c = alloc_string(rt, units.len(), false);
     // SAFETY: the new cell has room for `len` bytes at +16 (alloc_string), and it is not
@@ -1521,7 +1635,7 @@ fn cell_of(b: u64) -> Option<CellPtr> {
 /// CONS whose first part is SEQ: one kind read, one unsigned compare with the u32 length at +8
 /// and one load from +16 (for a CONS, first the loads of its 2 parts). Every other value gives
 /// its class, with no read of its units. Inline and with no call (not even a panic path), so
-/// the `charCodeAt` arm of `interp/slow/call.rs` keeps no stack frame. Not a GC point.
+/// `leaf::char_code_at` keeps no stack frame. Not a GC point.
 #[inline(always)]
 pub(crate) fn seq_read(b: u64, i: u32) -> SeqRead {
     let Some(mut c) = cell_of(b) else {
@@ -1615,4 +1729,126 @@ pub(crate) fn view_seq_first<'c>(cx: &'c Cx, s: u64) -> JsStr<'c> {
         2 => seq_units(cell(s), true),
         _ => view(cx, s),
     }
+}
+
+/// A short substring (`1 <= to - from < MIN_SLICE_LENGTH`) of the flat string `f` (RX-SLICE):
+/// 1-unit Latin-1 slices reuse the isolate's single-char atom table (`single_char`) with no
+/// allocation after first use; 1-unit UTF-16 slices above 0xFF allocate a 1-unit `SEQ_UTF16`
+/// directly; longer short slices copy into a new `SEQ` cell. GC point.
+#[inline]
+fn short_substring(rt: &Runtime, f: u64, from: usize, to: usize) -> u64 {
+    if to - from == 1 {
+        let u = units(f).at(from);
+        return match u8::try_from(u) {
+            Ok(c) => single_char(rt, c),
+            Err(_) => new_seq_utf16(rt, &[u]),
+        };
+    }
+    match units(f) {
+        JsStr::Latin1(x) => new_string_latin1(rt, &x[from..to]),
+        JsStr::Utf16(x) => new_string_utf16(rt, &x[from..to]),
+    }
+}
+
+/// A new SEQ_LATIN1 string of `len` bytes, all written by `fill` (`len <= MAX_STRING_LENGTH`).
+/// GC point before `fill`, none in it: `fill` may read views of live strings.
+pub(crate) fn new_latin1_with(rt: &Runtime, len: usize, fill: impl FnOnce(&mut [u8])) -> u64 {
+    let c = alloc_string(rt, len, false);
+    // SAFETY: the new cell has room for `len` bytes at +16 (alloc_string), the heap fills new
+    // memory, and no other reference to the cell exists yet.
+    fill(unsafe { core::slice::from_raw_parts_mut(c.field::<u8>(strf::DATA), len) });
+    c.to_value().to_bits()
+}
+
+/// Copies `src` to `dst` (the same length): a short one, such as the parts of a short [`concat()`]
+/// and the leaves of a rope, inline and not by a call of `memcpy`.
+#[inline(always)]
+pub(crate) fn copy_bytes(dst: &mut [u8], src: &[u8]) {
+    let n = src.len();
+    assert!(n == dst.len());
+    if n > json_quote::SMALL {
+        dst.copy_from_slice(src);
+        return;
+    }
+    // SAFETY: both slices have `n <= SMALL` bytes, and a `&mut` does not overlap a `&`.
+    unsafe { json_quote::copy_small(src.as_ptr(), dst.as_mut_ptr(), n) };
+}
+
+/// The order of two Latin-1 texts (the units are the bytes), as `a.cmp(b)` gives it, without a
+/// call of `memcmp` for a short common length: 8 bytes at a time as one big-endian number, whose
+/// order is the order of the bytes; the last step may read bytes again that were equal before.
+#[inline]
+fn cmp_latin1(a: &[u8], b: &[u8]) -> core::cmp::Ordering {
+    /// From this common length on, `memcmp` (wide vectors) is the shorter way.
+    const LONG: usize = 64;
+    let n = a.len().min(b.len());
+    if n >= LONG {
+        return a.cmp(b);
+    }
+    let (x, y) = (&a[..n], &b[..n]);
+    macro_rules! step {
+        ($t:ty, $k:literal, $at:expr) => {
+            if let (Some(p), Some(q)) = (x[$at..].first_chunk::<$k>(), y[$at..].first_chunk::<$k>())
+            {
+                let (p, q) = (<$t>::from_be_bytes(*p), <$t>::from_be_bytes(*q));
+                if p != q {
+                    return p.cmp(&q);
+                }
+            }
+        };
+    }
+    if n >= 8 {
+        let mut i = 0;
+        while i + 8 < n {
+            step!(u64, 8, i);
+            i += 8;
+        }
+        step!(u64, 8, n - 8);
+    } else if n >= 4 {
+        step!(u32, 4, 0);
+        step!(u32, 4, n - 4);
+    } else {
+        for (p, q) in x.iter().zip(y) {
+            if p != q {
+                return p.cmp(q);
+            }
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// `a == b`, without a call of `memcmp` for up to 16 bytes: the first and the last bytes as two
+/// numbers each, which may overlap.
+#[inline(always)]
+fn eq_latin1(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    macro_rules! ends {
+        ($t:ty, $k:literal) => {
+            a.first_chunk::<$k>().map(|x| <$t>::from_ne_bytes(*x))
+                == b.first_chunk::<$k>().map(|x| <$t>::from_ne_bytes(*x))
+                && a.last_chunk::<$k>().map(|x| <$t>::from_ne_bytes(*x))
+                    == b.last_chunk::<$k>().map(|x| <$t>::from_ne_bytes(*x))
+        };
+    }
+    match a.len() {
+        0 => true,
+        1 => a[0] == b[0],
+        2..=3 => ends!(u16, 2),
+        4..=7 => ends!(u32, 4),
+        8..=16 => ends!(u64, 8),
+        _ => a == b,
+    }
+}
+
+/// The order of two strings when both are flat ([`compare`]), for the relational operators
+/// (`interp/slow/ops_misc.rs`): `None` if one is a rope (a CONS that is not flattened) or no
+/// string. Not a GC point, and nothing throws: the caller records no frame state.
+#[inline]
+pub(crate) fn compare_flat(a: u64, b: u64) -> Option<core::cmp::Ordering> {
+    if !(is_string(a) && is_string(b)) {
+        return None;
+    }
+    Some(flat_units(a)?.cmp(&flat_units(b)?))
 }

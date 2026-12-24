@@ -86,7 +86,8 @@ classifier header in `tools/url-ref/compare.mjs` points here). Read from the 6 d
 checkout, `git log v4.0.0..v4.1.1`), then measured once on probes of each class: node v24.22.2
 (it reports ada 4.0.0) against ada C++ v4.0.0 and v4.1.1, each built from its tag with the std
 regex provider. node and ada 4.0.0 gave the same result on every probe. The port follows
-v4.1.1. No line is in the code of U6a; each is in the code of U6b (last column). The U6b
+v4.1.1, but for the last line, which is a later fix (the port follows the standard there, not node: a
+decision of the URL review, 2026-12-23). No line is in the code of U6a; each is in the code of U6b (last column). The U6b
 goldens hold a probe of each but #1309 (the `x` patterns of `tests/support/pattern_compile.rs`);
 the unit test throwing_provider_errors_pass_through of `pattern/mod.rs` checks #1309 with a
 provider that fails, and U6c the class with ep9's engine (below the table).
@@ -99,17 +100,34 @@ provider that fails, and U6c the class with ep9's engine (below the table).
 | #1329 | a group whose prefix is longer than `/` (`{/9*}`, `/a{/9*}?`, `/a{/ab:id}?`) | the pathname property drops the braces (`/9*`, `/a/9*?`, `/a/ab:id?`), so a pattern made from it matches other URLs (`/a{/9*}?` on `https://example.com/a`: false; `/a{/ab:id}?` on `.../a`: false, on `.../a/ab`: true) | the braces stay, and the pattern made from the property matches as the first (`/a{/9*}?` on `.../a`: true; `/a{/ab:id}?` on `.../a`: true, on `.../a/ab`: false). The first pattern's results are the same on both sides | U6b: generate_pattern_string (url_pattern_helpers.cpp, `pattern/component.rs`) |
 | #1351 | (a) protocol `\:` or `\:?`; (b) an opaque pathname that starts with `//` (`{protocol: "foo", pathname: "//x/y"}`, `//x/../y`); (c) a `'` in a search (`q='x'`) | (a) TypeError (undefined behaviour in the C++ of 4.0.0; node threw); (b) `/y`; (c) the search stays `q='x'`, and `test("https://h/?q='x'")` is false | (a) TypeError: no visible change; (b) the pathname as given; (c) `q=%27x%27`, and `test` is true | U6b: canonicalize_protocol, canonicalize_opaque_pathname, canonicalize_search (url_pattern_helpers.cpp, `pattern/canonicalize.rs`) |
 | #1309 | an error of the regex engine in exec or test (probe: `{pathname: "/((?:a\|ab)*)"}`, test and exec on `/` + 10,000,000 `a` + `X`; ada's own test uses a provider that throws) | test and exec throw a RangeError ("Maximum call stack size exceeded"): node's regex provider gives no match with the V8 exception pending | the provider's error passes out of test and exec (R38 section 7, item 2): the same class shows when the ep9 RegExp raises; it depends on the engine, so U6c checks it | U6b: the regex provider and fast_test (url_pattern_regex.h, url_pattern-inl.h; `pattern/regex.rs`, `pattern/component.rs`) |
+| #1376 (after v4.1.1: not in the pin; ada 4.1.1 gives what node gives) | an init input whose search (its own, or that of its `baseURL`) still starts with `?` after the process step: `??x`, and `\t?x`, as the canonicalizer drops tabs and newlines after the cut | the process step cuts one `?` and `test` and `exec` cut one more: `{search: "\\?"}`: `test({search: "??"})` is false, and `exec` gives null; `{search: "*"}` on `{search: "??x"}`: `search.input` is `x` | one `?` is cut, as in the standard and in ada's test init_search_preserves_leading_question_mark: `test` is true and `search.input` is `?`; `?x` on the second. A string input (`https://h/??`) gives the same on all sides | `UrlPatternMatchInput::parts` (`pattern/mod.rs`): the commit takes the 2 cuts out of url_pattern::test and match |
 
 #1309 with ep9's RegExp engine (U6c, unit tests of `crates/ep9_rt/src/web/url_pattern.rs`): an
 error of the engine in a match passes out of `test` and `exec` as it is (a throw of
-`Cx::regexp_exec`, and a termination in a long match: no catch runs). ep9's engine has no
-backtrack limit (`crates/ep9_regexp/src/lib.rs`: it never answers BudgetExceeded), so the probe
-of the row gives `false` and `null` in `ep9rt` where node throws its RangeError: a difference of
-the engine, not of the port. A regex that the engine refuses is a failed construct
+`Cx::regexp_exec`, and a termination in a long match: no catch runs). On the probe of the row,
+RX1 (`ep9_vm` with `rx1` and without `rx0`) throws node's RangeError (V8's backtrack stack cap);
+RX0 (without `rx1`, or with `rx0`) has no backtrack limit, so it gives `false` and `null`: a
+difference of the engine, not of the port. A regex that the engine refuses is a failed construct
 (`ERR_INVALID_URL_PATTERN`), as node's `RegExp::New` failure. No case of the 369 of
 `urlpatterntestdata.json` shows a K7 difference: node v24.22.1 (ada 4.0.0) passes them all (its
 WPT status file lists no failure; M on v24.22.2 too), ada v4.1.1 too, and so does `ep9rt`
 (`crates/ep9_rt/tests/urlpattern.rs`).
+
+## Past ada in the URLPattern code
+
+Places where the port does less work than ada v4.1.1 for the same answers. The goldens of U6b keep
+ada's form: their engine has `RegexProvider::STEPS` false, so each component that ada gives a regex
+has one there, with ada's source.
+
+| Lever | ada v4.1.1 | Port | Why the answers are equal, and the proof |
+|---|---|---|---|
+| PU2 | each component is compiled, also the 6 or 7 that the pattern does not name (their value is `*`) | the pattern `*` is a component made at compile time of the crate, with no allocation (`UrlPatternComponent::wildcard`) | a compile of `*` gives this component with every option set, and asks its canonicalizer only for the empty string: unit test a_wildcard_is_the_component_of_a_compile |
+| PU3 | EMPTY, EXACT_MATCH and FULL_WILDCARD have no regex; any other component has one | a component type more, STEPS (`pattern/steps.rs`): a list of texts and groups for each part list whose regular expression has one way at most to match any input (`/users/:id`, `/a/:b/c/:d`, `/static/*`, `/:file.json`, `/users/:id?`, `/files/:path*`, `*.example.com`, with ignoreCase too). The condition is the table of the module docs | with one way to match, the order in which an engine tries the ways cannot be seen: unit test steps_give_what_the_regular_expression_gives (random pairs against a matcher that tries all ways), and steps_give_what_the_regexp_engine_gives of `ep9_rt` (random pairs against ep9's RegExp engine: `test`, and `exec` with the groups, their order and the undefined ones) |
+| PU3, 2 visible edges | a match can end in an error of the engine (#1309): V8's backtrack stack on a very long input | a component with steps has no engine, so it gives the answer. A pattern with more than 64 parts or 4,096 bytes of text keeps its regex, so a limit of the engine on the pattern (captures, program size) refuses the same patterns | the 2 limits: unit test the_condition |
+| PU2, parser | a hash set of the names, the segment wildcard regexp for each parse, a token list that grows | the names of up to 16 parts are compared one by one; the regexp is made only for a regexp token; the token list has its size at the start | the same tokens, parts and duplicate names: the goldens of U6a and U6b, unit test duplicate_names |
+
+`test` and `match` share the first half that ada writes twice (`UrlPatternMatchInput`), and the groups
+of `match_components` borrow from the inputs; ada copies each into the result.
 
 ## The U6a goldens
 
@@ -153,6 +171,33 @@ the tag outside the repo: no C++ in the repo, plan 11 D9):
    log; `exec` and `test` with F's log; the canonicalizers of `url_pattern_helpers`;
    `url_pattern_init::process` as "pattern" and as "url".
 3. The text of each `w` line becomes `#` and its FNV-1a 64 hash.
+
+## Where the port leaves ada's form
+
+Places where the port takes another way than ada v4.1.1 and gives the same href and the same 8
+offsets (the older levers UP-1 to UP-31 are in the module docs of their files). The proof of each
+is "fast = general" (`tests/support/fast_paths.rs`) or the test named here, and a differential
+run against ada v4.1.1 and ada main.
+
+| Step | ada | Port | Why the result is the same |
+|---|---|---|---|
+| C1 | a parse always makes its result object | `parse_or_same`: a hit whose href is the input gives the 8 offsets and the scheme type, no `Url` (`lib.rs`, `parser.rs` `Answer`) | the hit is the one that `parse` makes its `Url` from; the caller holds the bytes |
+| C4 | an absolute input with a base runs the relative path, which declines, then the general parser (`parser.cpp:1917-1926`) | it runs the simple absolute path first (`parser.rs` `absolute_scheme`) | an input with `://` after one of the 5 schemes never reads the base |
+| U1 | a host that starts with a digit goes to the general parser (`parser.cpp:1400-1403, 1910-1913`) | a dotted IPv4 host in its own serialization is a hit of the simple absolute path (`fast.rs` `is_canonical_ipv4`); the host type is IPv4 | the general parser copies such a host as it is (`url_aggregator.cpp:1106-1118`); any other number form declines |
+| U1 | `authority_has_at` (`parser.cpp:353-402`) reads 16 bytes for an `@` before the simple absolute path | no gate: the path declines at the `@`, or at the `:` of a port that is not digits | the gate only chose the path; the general parser gives the URL in both forms |
+| U3 | a host that starts with `[` goes to the general parser | an IPv6 host is a hit of the simple absolute path (`host.rs` `ipv6_host`): a host that is its own serialization is copied, and for any other text the path goes on with the serialization in its place (`fast.rs` `ipv6_hit`); the host type is IPv6; tests `ipv6_hosts_of_the_fast_path`, `another_ipv6_form_at_the_edges` | the general parser writes the serialization too (`url_aggregator.cpp:1348-1353`), and no part after the host depends on the text of the host |
+| - | a hit of the simple relative path starts from a copy of the base, and writers put its parts in (`parser.cpp:1765-1811`) | the path gives the offsets and the length of the base prefix, and the parse makes the URL from that prefix and the input (`fast.rs` `RelativeHit`, `href.rs` `from_parts`) | every byte of such an input is copied as it is |
+| S2 | a path with a byte to encode or a `%` goes segment by segment (`url_aggregator.cpp:1558-1731`) | with no dot segment and no `%2e` the whole path is encoded in one call (`url.rs` `consume_prepared_path`; test `consume_prepared_path_equals_the_segment_rule`) | the encoding writes no `/`, `\`, `.` or `%2e`, so it makes and hides no dot segment |
+| S3 | a host with `xn-` leaves the fast paths and the plain cases of `parse_host` | no test for `xn-` (`fast.rs`, `host.rs`; test `a_host_with_xn_is_only_lowered`) | the domain to ASCII step only lowers an ASCII host (`ada_idna.cpp:6490-6493`) |
+| S4 | the general parser edits the middle of the buffer: each part shifts the parts after it | the parts are appended from left to right; a base with an authority is copied as one prefix (`url.rs` `append_hostname`, `only_the_scheme`, `copy_base_prefix`; tests `appended_parts_equal_the_edits`, `copy_base_prefix_equals_the_calls_of_ada`) | the parts after the edit are empty, so an insert is an append; a prefix keeps its offsets |
+| S5 | an opaque path is encoded into a string, then copied into the buffer | it is encoded straight into the end of the buffer (`parser.rs`, state OpaquePath; test `opaque_path_goldens`) | the buffer holds only the scheme then |
+| S6 | `is_already_nfc` runs 3 tests per code point; the map runs 2 passes; the validity step reads a range table for each code point | a 1-bit table of the code points that no normalization changes (`tables.rs` `NFC_QUICK_BLOCK`, made by `data/gen-idna-tables.py`), one pass, and no table below U+0300 or outside the 5 spans with RTL characters (`idna/normalize.rs`, `map.rs`, `validity.rs`) | tests over every code point: `quick_code_points_pass_the_3_tests`, `shortcuts_equal_the_ranges` |
+| S7 | a `%` ends the scan of the fast paths | a `%` that is not `%2e` is stepped over (`fast.rs` `scan_path_escapes`; test `a_path_with_escapes_stays_on_the_fast_paths`) | a `%` is copied as it is; only `%2e` can be part of a dot segment |
+| S8 | the credentials are read one `@` at a time, each piece encoded, then inserted (`parser.cpp:2146-2264`) | the last `@` of the authority and its first `:` cut the userinfo, and each part is encoded once into the buffer (`parser.rs`, state Authority; `url.rs` `write_credentials`; test `credentials_equal_the_split_rule`) | `@` and `:` are in the userinfo set, so each `@` before the last one is `%40` |
+| S1 | a window with bytes to encode is written with one append per clean run and per `%XX` | 4 bytes per table lookup into a stack buffer, one append per window (`simd/pct.rs` `spread`; test `every_mask_of_a_window`) | the twin test of the body, and each of the 65,536 masks |
+| C2 | the NEON scanners are inline in the fast path | the NEON body has them inline too, as the SSE2 and SSSE3 bodies had (`simd/scan.rs` `Windows`, `parse_neon`) | the same drivers and closures as the per-call bodies, which the twin tests check |
+| - | an input with no `:` and no base runs the general parser, which fails in the no scheme state (`parser.cpp:2100`) | it fails before the general parser (`parser.rs` `has_no_scheme`; test `no_colon_and_no_base_fails`) | a scheme needs a `:`, and the bytes that the parser drops first are tabs, newlines, spaces and controls |
+| - | the general parser returns its own object | it writes into the place of the caller's result (`parser.rs` `parse_general`) | one move less; no other change |
 
 ## The port map
 
@@ -208,10 +253,10 @@ the tag outside the repo: no C++ in the repo, plan 11 D9):
 | `src/checkers.cpp` | 124 | fc00c213ed636a5489cd629255eba492b3a91b2f | in | `checkers.rs` | U1a | ported | - |
 | `src/helpers.cpp` | 1093 | e8c43094604f9184c7574d1cc8dda03efa0a4623 | in | `helpers.rs`; `state.rs`; `url.rs`; `simd/delim.rs` | U1a; U1b; U5b | ported | U1a: the scalar and table bodies; U1b: get_state and to_string(state) with state.rs, strip_trailing_spaces_from_opaque_path with url.rs; U5b: the SIMD bodies of the 2 host-delimiter scans (SSE2, SSSE3, NEON, and a new simd128 body; the table bodies of helpers.rs are their scalar twins); overlaps is not ported |
 | `src/implementation.cpp` | 552 | 1a56482ef3176c00861ef5e4ce67aa58f2f06516 | in | `lib.rs`; `fast.rs` | U1c; U3; U5a | ported | parse, can_parse and the limit as Options (U1c); href_from_file (U3); the 2 can_parse fast fronts try_can_parse_clean_http and try_can_parse_absolute_fast with their SWAR host test (U5a, fast.rs; their call in lib.rs) |
-| `src/parser.cpp` | 2897 | d69f514d90a09b375b5f345015dff4d545d0cdcf | in | `parser.rs`; `fast.rs`; `simd/scan.rs` | U1c; U5a; U5b | ported | lines 1840-2897 = parse_url_impl (U1c; the call of the fast entries at :1902-1946: U5a); lines 1-1839 = the class tables, the scalar scanners and the 3 fast paths (U5a, fast.rs; the 8-byte scheme compare as SWAR on a u64), their SIMD bodies and nibble tables (U5b, simd/scan.rs: SSE2, SSSE3, NEON, and new simd128 bodies; `trailing_zeroes32/64` are `u64::trailing_zeros`; the SIMD bodies of authority_has_at read on past a window with no `@` and no delimiter, where ada's return false: simd/scan.rs module docs) |
+| `src/parser.cpp` | 2897 | d69f514d90a09b375b5f345015dff4d545d0cdcf | in | `parser.rs`; `fast.rs`; `simd/scan.rs` | U1c; U5a; U5b | ported | lines 1840-2897 = parse_url_impl (U1c; the call of the fast entries at :1902-1946: U5a); lines 1-1839 = the class tables, the scalar scanners and the 3 fast paths (U5a, fast.rs; the 8-byte scheme compare as SWAR on a u64), their SIMD bodies and nibble tables (U5b, simd/scan.rs: SSE2, SSSE3, NEON, and new simd128 bodies; `trailing_zeroes32/64` are `u64::trailing_zeros`); authority_has_at (:353-402) is not ported any more: section "Where the port leaves ada's form", U1 |
 | `src/serializers.cpp` | 136 | b1b207f72df071423ce81d53eed4bb670b415877 | in | `serializers.rs` | U1a | ported | - |
 | `src/unicode.cpp` | 717 | 453978abab8bf07816cba29b3dc5606614893839 | in | `unicode.rs`; `host.rs`; `simd/tabs.rs` | U1a; U1b; U5b | ported | U1a: the scalar and SWAR bodies; U1b: to_ascii in `host.rs` (R38 section 3; its IDNA step, `ada::idna::to_ascii`, is the `src/ada_idna.cpp` row: U2 put the call in); U5b: the tab scan SIMD bodies (SSE2, SSSE3, NEON, and a new simd128 body; the SWAR body stays in unicode.rs) |
-| `src/unicode_percent_encode.cpp` | 313 | ac98b17bc27f02e1251f38243a205b0e4ec4c12b | in | `simd/pct.rs` | U5b | ported | the scalar percent_encode is in unicode.rs (U1a); U5b: percent_encode_suffix with the SSSE3 and NEON bodies, a new simd128 body and the scalar twin (the RVV body is not ported), called by 2 of the 3 percent_encode forms as in ada |
+| `src/unicode_percent_encode.cpp` | 313 | ac98b17bc27f02e1251f38243a205b0e4ec4c12b | in | `simd/pct.rs` | U5b | ported | the scalar percent_encode is in unicode.rs (U1a); encode_mask_window (:59-77) is `spread` (section "Where the port leaves ada's form", S1); U5b: percent_encode_suffix with the SSSE3 and NEON bodies, a new simd128 body and the scalar twin (the RVV body is not ported), called by 2 of the 3 percent_encode forms as in ada |
 | `src/url.cpp` | 931 | 3a2d6b9925de59a15451b862918b54d14deeeed0 | out | - | - | - | the ada::url type |
 | `src/url_aggregator.cpp` | 1732 | 17dbbac08dda6f329f99031ef869a4d0e105d1bf | in | `host.rs`; `setters.rs`; `url.rs` | U1b; U3 | ported | U1b: the scheme and path edits, the getters, to_string, to_diagram in `url.rs`; parse_host, parse_ipv4, parse_ipv6 (not its AVX-512 block), parse_opaque_host in `host.rs`; U3: the 10 setters, set_host_or_hostname and get_origin in `setters.rs` |
 | `src/url_components.cpp` | 50 | c6f95b624a74207ddc1c10cb10a943d561b6d062 | in | `components.rs` | U1a | ported | check_offset_consistency = validate() |
@@ -220,4 +265,4 @@ the tag outside the repo: no C++ in the repo, plan 11 D9):
 | `src/url_pattern_list.cpp` | 1152 | fc6db30ffcd4671e05124f2fb72c72627ac3299d | out | - | - | - | url_pattern_list |
 | `src/url_pattern_list_compiler.h` | 141 | d89755d37c30096d92bb3b797722c04e3757ee5e | out | - | - | - | url_pattern_list |
 | `src/url_pattern_regex.cpp` | 87 | 42321eb8275f65a66cc4b8ee3154e7533199788a | out | - | - | - | the std regex provider |
-| (not in ada) | - | - | new | `transcode.rs`; `simd/mod.rs` | U1a; U5b | ported | Latin-1 and UTF-16 to UTF-8, for the VM string boundary (U1a); the run-time test, the pick, the force (`EP9_SIMD`), the report and the twin tests of the 4 SIMD body tables (U5b, R38 section 5.2) |
+| (not in ada) | - | - | new | `transcode.rs`; `simd/mod.rs`; `href.rs`; `pattern/steps.rs` | U1a; U5b | ported | Latin-1 and UTF-16 to UTF-8, for the VM string boundary (U1a); the run-time test, the pick, the force (`EP9_SIMD`), the report and the twin tests of the 4 SIMD body tables (U5b, R38 section 5.2); the href buffer of a `Url`, inline up to 126 bytes (lever UP-29, DL URL-SPEED-HREF; ada: a `std::string`); the URLPattern components with no regular expression (section "Past ada in the URLPattern code") |

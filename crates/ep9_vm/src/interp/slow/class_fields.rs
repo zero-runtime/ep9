@@ -72,12 +72,14 @@ pub(crate) fn set_class_fields_initializer(
 
 /// The initializer that [`set_class_fields_initializer`] stored on `constructor` (an own
 /// entry only), or None. Not a GC point.
+#[inline(always)]
 pub(crate) fn class_fields_initializer(cx: &Cx, constructor: u64) -> Option<u64> {
     if !is_object(constructor) {
         return None;
     }
     let key = symbol::class_fields_key(cx.rt());
-    props::own_get(constructor, key).map(|(f, _)| f)
+    // A private name is a symbol: it compares by bits, so the shape lookup cache keeps the answer.
+    props::own_get_with(cx.rt(), constructor, key, crate::key::Probe::Bits).map(|(f, _)| f)
 }
 
 /// `RunClassFieldsInitializer(constructor, receiver)` (runtime id 25): InitializeInstanceElements
@@ -88,10 +90,18 @@ pub(crate) fn run_class_fields_initializer(
     constructor: u64,
     receiver: u64,
 ) -> Res<u64> {
+    // The object came with the constant fields of the class (`construct_ic.rs`, FIRST-FIELDS).
+    if crate::construct_ic::has_first_fields(constructor, receiver) {
+        return Ok(UNDEFINED);
+    }
     let Some(f) = class_fields_initializer(cx, constructor) else {
         return Ok(UNDEFINED);
     };
+    let first = crate::construct_ic::fields_start(cx.rt(), constructor, receiver, f);
     crate::call::call_function(cx, f, receiver, &[])?;
+    if let Some(first) = first {
+        crate::construct_ic::fields_end(cx.rt(), constructor, receiver, &first);
+    }
     Ok(UNDEFINED)
 }
 

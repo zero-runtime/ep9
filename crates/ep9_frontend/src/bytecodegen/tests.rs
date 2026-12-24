@@ -97,6 +97,11 @@ const CASES: &[(&str, Mode, &str)] = &[
         "function f(a) { return [-a, +a, ~a, !a, typeof a, void a, -1, -0]; }",
     ),
     (
+        "op-not",
+        Sloppy,
+        "function f(a, b) { !0; if (!a) return [!0, !1, !'', !null, !!2, !!!a, !!a, !!(a < b), !(a in b), !!(a != b), !(a !== b), !!delete a.b]; while (!0) if (!1) a = {x: !0, y: !1}; else if (a === !0 || !1 === b.c) return !!(a & 1); return a ? {x: !0, y: a} : !!!!0; }",
+    ),
+    (
         "op-typeof",
         Sloppy,
         "typeof undeclared; typeof undeclared === 'undefined'; let t; typeof t == 'number'; typeof t !== 'object';",
@@ -125,7 +130,32 @@ const CASES: &[(&str, Mode, &str)] = &[
     (
         "op-null-compare",
         Sloppy,
-        "function f(a) { return [a === null, a !== null, a == null]; }",
+        "function f(a) { return [a === null, a !== null, a == null, a === undefined, a !== void 0, void 0 !== a.b]; }",
+    ),
+    (
+        "op-literal-left",
+        Sloppy,
+        "function f(a, o) { return [0 < a, 1 >= a, null === a, 'x' == a, 'object' == typeof a, 2 * a, 1 + a, 3 & o.x]; } if (null == g) g(); if (1 < f.x) g();",
+    ),
+    (
+        "op-number-operands",
+        Sloppy,
+        "function f(a) { return [a & 0xffffffff, a | 0x80000000, a ^ -1, a * -2, a % -3, a << -1, a | 0.5, a & 1e300, a ** -1, a / -0]; }",
+    ),
+    (
+        "op-undefined",
+        Sloppy,
+        "function f(a) { return [undefined, typeof undefined, a === undefined, void 0 === a, void a]; } function g(undefined) { return undefined; } with (f) undefined;",
+    ),
+    (
+        "op-effect",
+        Sloppy,
+        "function f(a, b) { a && b(); a || b(); a ?? b(); a ? b() : b(1); a && (b = 1); (a == 1 || b) && b(); a, b(); }",
+    ),
+    (
+        "op-logical-boolean",
+        Sloppy,
+        "function f(a, b, c) { return [a !== b && c, a < b || c, null !== a && 'object' == typeof a, !a && b, !(a && b) || c, a in b && c, a instanceof b || c, (a == b && b == c) || c, (a == b && c) || b, (a == b ?? c) && b, delete a.b ? b : c]; }",
     ),
     // ---- assignment and update ----
     (
@@ -163,6 +193,16 @@ const CASES: &[(&str, Mode, &str)] = &[
         "var-tdz",
         Sloppy,
         "function f() { x; let x = 1; return () => x; }",
+    ),
+    (
+        "var-tdz-closure",
+        Sloppy,
+        "function f() { const a = 1; const g = () => a; function h() { return a; } { function k() { return a; } } class C { m() { return C; } } return [g, h, C]; }",
+    ),
+    (
+        "var-tdz-known",
+        Sloppy,
+        "function f() { function g(c) { x; x; if (c) { y; x; y; } else y; y; while (y) y; try { z; } catch { z; } return () => x; } let x = 1, y = 2, z = 3; return g; }",
     ),
     (
         "var-tdz-loop",
@@ -249,6 +289,21 @@ const CASES: &[(&str, Mode, &str)] = &[
         "function f(a, b) { if (a) return 1; else if (b && a) return 2; else { return 3; } }",
     ),
     (
+        "ctl-if-compare",
+        Sloppy,
+        "function f(a, b) { if (a != b) b(); if (a !== b) b(); if (!(a == b)) b(); if (a < b) b(); if (!(a < b)) b(); if (a, b) b(); if ('string' != typeof a) b(); return !(a !== b); }",
+    ),
+    (
+        "ctl-if-nullish",
+        Sloppy,
+        "function f(a, b) { if (a == null) b(); if (a != null) b(); if (null == a) b(); if (a === null) b(); if (a !== null) b(); if (a === undefined) b(); if (a !== void 0) b(); if (typeof a == 'undefined') b(); while (a != undefined) a = a.b; }",
+    ),
+    (
+        "ctl-return-conditional",
+        Sloppy,
+        "function f(a, b) { return a ? b : (b ? 1 : a); } var g = a => a ? 1 : 2; function h(a) { try { return a ? 1 : 2; } finally { a(); } } class C extends f { constructor(a) { return a ? super() : a; } }",
+    ),
+    (
         "ctl-while",
         Sloppy,
         "function f(a) { while (a) { a--; if (a == 3) continue; if (a == 1) break; } }",
@@ -277,6 +332,11 @@ const CASES: &[(&str, Mode, &str)] = &[
         "ctl-switch",
         Sloppy,
         "function f(a) { switch (a) { case 1: return 'one'; default: a = 0; case 2: { break; } case 3: let z = 3; (() => z)(); } return a; }",
+    ),
+    (
+        "ctl-switch-far",
+        Sloppy,
+        "function f(a, g) { switch (a) { case 0: g('0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789'); case 1: return g; default: case 2: return a; } }",
     ),
     (
         "ctl-try-catch",
@@ -651,6 +711,50 @@ fn render(name: &str, mode: Mode, src: &str) -> String {
     out
 }
 
+/// The buffers go from one unit to the next one on a thread ([`super::regopt::Scratch::keep`]): no
+/// unit shows what came before it. Among them: texts with an error, and one whose buffers are too
+/// large to be kept.
+#[test]
+fn a_unit_does_not_depend_on_the_one_before() {
+    let large = format!(
+        "function f(a) {{ {} }}",
+        "a.b = a.c(1, 'd') + 2n;".repeat(4_000)
+    );
+    let more = [
+        "var let = 1; (",
+        "with (a) { b }",
+        large.as_str(),
+        "1n; 2n; 'd'; a.b",
+    ];
+    let texts: Vec<(SourceOpts, &str)> = CASES
+        .iter()
+        .map(|&(_, mode, text)| (mode.opts(), text))
+        .chain(more.map(|text| (Sloppy.opts(), text)))
+        .collect();
+    let unit = |&(opts, text): &(SourceOpts, &str)| {
+        let unit = compile(text, opts, super::CompileOptions::default());
+        unit.map(|unit| unit.to_bytes()).map_err(|e| e.to_string())
+    };
+    // The worker of a new thread has no buffers.
+    let alone: Vec<_> = std::thread::scope(|s| {
+        let threads = texts.iter().map(|t| s.spawn(move || unit(t)).join());
+        threads.collect::<Result<_, _>>().expect("no panic")
+    });
+    for round in 0..2 {
+        for (i, text) in texts.iter().enumerate() {
+            assert_eq!(
+                unit(text),
+                alone[i],
+                "round {round}: {}",
+                &text.1[..text.1.len().min(80)]
+            );
+        }
+    }
+    for (i, text) in texts.iter().enumerate().rev() {
+        assert_eq!(unit(text), alone[i], "{}", &text.1[..text.1.len().min(80)]);
+    }
+}
+
 /// Every case matches its golden file (or writes it with `EP9_BLESS=1`).
 #[test]
 fn golden_disassembly() {
@@ -820,8 +924,11 @@ pub(crate) fn regopt_differences(src: &str, opts: SourceOpts) -> Vec<String> {
     };
     // STAR-DST (rule O13): the optimized unit through the expansion, so a fused instruction
     // equals its pair (the default fuses the set; the expansion gives each pair back).
-    let opt = star_dst_expand_unit(opt.unit());
-    let (p, o) = (plain.unit(), &opt);
+    let (plain, opt) = (
+        star_dst_expand_unit(plain.unit()),
+        star_dst_expand_unit(opt.unit()),
+    );
+    let (p, o) = (&plain, &opt);
     let mut out = Vec::new();
     // Guard v2 (LDAR-ELIDE, M11-P0): plain against the merged mode. A binding load may be
     // missing only if T1 (arm 0 against the merged mode) proves it dead, and a statement entry
@@ -1049,6 +1156,144 @@ fn throwing_instructions_have_positions() {
         missing.len(),
         missing.join("\n")
     );
+}
+
+/// A part of a statement whose value nobody reads, and a test, give fewer instructions than a
+/// value, but an error in them has the same place: the source offset of the first instruction of
+/// this opcode is at the `@` (`FnGen::expr_unused`, `Leaf`, X4).
+#[test]
+fn errors_keep_their_place_in_effects_and_tests() {
+    use Opcode::LdaGlobalInsideTypeof as TypeofGlobal;
+    use Opcode::{GetNamedProperty, Inc, LdaGlobal, StaGlobal, ToNumeric};
+    let cases: &[(Opcode, &str)] = &[
+        // No value, but the position of the value: the `(`.
+        (StaGlobal, "a && @(g = 1);"),
+        (StaGlobal, "a ? @(g = 1) : 0;"),
+        (StaGlobal, "@(g = 1) || a;"),
+        (StaGlobal, "!@(g = 1) || a;"),
+        (StaGlobal, "a && (@(g = 1) || (null ?? a));"),
+        (StaGlobal, "a && (a, @(g = 1));"),
+        (StaGlobal, "if (a, @(g = 1)) a;"),
+        (StaGlobal, "return a ? @(g = 1) : 2;"),
+        (StaGlobal, "a && @++g;"),
+        (ToNumeric, "a && @(b++);"),
+        (Inc, "a && @b++;"),
+        // A whole statement and a test: the start without the `(`.
+        (StaGlobal, "(@g = 1);"),
+        (StaGlobal, "a, @g = 1;"),
+        (StaGlobal, "if (a && (@g = 1)) a;"),
+        (StaGlobal, "++@g;"),
+        // The first instruction of a statement has the position of the statement.
+        (LdaGlobal, "true && @nope;"),
+        (LdaGlobal, "false || @nope;"),
+        (LdaGlobal, "null == @nope;"),
+        (GetNamedProperty, "1 < b.@x;"),
+        (LdaGlobal, "@return nope ? 1 : 2;"),
+        // So a test of a literal writes one if the same statement goes on (`keep_statement_start`).
+        (LdaGlobal, "if (!1 || @nope) a;"),
+        (LdaGlobal, "if (!0 && !!1 && @nope) a;"),
+        (LdaGlobal, "if (0 || @nope) a;"),
+        (LdaGlobal, "if (!(false || @nope)) a;"),
+        (LdaGlobal, "if (('a' && @nope) || b) a;"),
+        (LdaGlobal, "while (!0 && @nope) a;"),
+        (LdaGlobal, "do a; while (!null && @nope);"),
+        (LdaGlobal, "for (; !0 && @nope; ) a;"),
+        (LdaGlobal, "for (; !0; @nope) {}"),
+        (LdaGlobal, "for (; true; @nope) ;"),
+        (LdaGlobal, "for (;; @nope) ;"),
+        (LdaGlobal, "!0 && @nope;"),
+        // The taken side of `!0 ? x : y` too; V8 names the statement there. A test that is false jumps.
+        (LdaGlobal, "!0 ? @nope : a;"),
+        (LdaGlobal, "('a') ? @nope : a;"),
+        (LdaGlobal, "return !0 ? @nope : a;"),
+        (LdaGlobal, "while (!0 ? @nope : 1) a;"),
+        (LdaGlobal, "true ? !!1 ? @nope : a : b;"),
+        (LdaGlobal, "!1 ? a : @nope;"),
+        // But `true` and `!false` never wrote a test.
+        (LdaGlobal, "@true ? nope : a;"),
+        (LdaGlobal, "@return !(!true) ? nope : a;"),
+        // An `if` that writes nothing, before a condition that is no statement of its own.
+        (LdaGlobal, "do { if (!0) {} } while (@nope);"),
+        (LdaGlobal, "do { @if (true) {} } while (nope);"),
+        (LdaGlobal, "a = (!1 || @nope) ? 1 : 2;"),
+        (GetNamedProperty, "if (!0 && b.@x) a;"),
+        // `typeof` of a script-level `let`, which has no position of its own: the start of the
+        // side of the compare that the literal stands before, else the start of the compare.
+        (TypeofGlobal, "a && ('undefined' == @typeof x);"),
+        (TypeofGlobal, "if (a && 'undefined' != @typeof x) a;"),
+        (TypeofGlobal, "if (a && 'number' === @(typeof x)) a;"),
+        (TypeofGlobal, "a && @(typeof x == 'undefined');"),
+        (TypeofGlobal, "if (a && @typeof x != 'undefined') a;"),
+        (TypeofGlobal, "return [!@(typeof x == 'undefined')];"),
+        (TypeofGlobal, "return [!('number' !== @typeof x)];"),
+    ];
+    for &(op, marked) in cases {
+        let before = "'use strict'; let x; function f(a, b) { ";
+        let want = before.len() + marked.find('@').unwrap();
+        let src = format!("{before}{} }}", marked.replace('@', ""));
+        let unit = compile_case(Sloppy, &src).unwrap();
+        let f = &unit.unit().functions[1];
+        let at = ep9_bytecode::Instructions::new(&f.bytecode)
+            .map(|insn| insn.expect("verified code decodes"))
+            .find(|insn| insn.opcode == op)
+            .expect(marked)
+            .offset;
+        let entry = f.positions.iter().find(|p| p.bytecode_offset == at);
+        let found = entry.map(|p| p.source_offset as usize);
+        assert_eq!(found, Some(want), "{marked}");
+    }
+}
+
+/// The load of `keep_statement_start` is only there if the statement goes on, or if it would write
+/// nothing: a loop or a body behind a literal test pays nothing.
+#[test]
+fn a_literal_test_alone_writes_no_load() {
+    for (src, loads) in [
+        ("while (!0) a();", 0),
+        ("while (true) a();", 0),
+        ("for (; 1; ) a();", 0),
+        ("for (; !0; a++) a();", 0),
+        ("for (;; a++) {}", 1),
+        ("if (!0) a();", 0),
+        ("do a(); while (!0);", 0),
+        ("while (!0 && a) a();", 1),
+        ("if (!1 || !1 || a) a();", 1),
+        ("if (a && !0) a();", 0),
+        ("if (!0) {}", 1),
+        ("!0 ? a() : 0;", 1),
+        ("true ? a() : 0;", 0),
+        ("!1 ? 0 : a();", 0),
+    ] {
+        let unit = compile_case(Sloppy, &format!("function f(a) {{ {src} }}")).unwrap();
+        let code = &unit.unit().functions[1].bytecode;
+        let n = ep9_bytecode::Instructions::new(code)
+            .filter(|insn| insn.as_ref().expect("verified code decodes").opcode == Opcode::LdaTrue)
+            .count();
+        assert_eq!(n, loads, "{src}");
+    }
+}
+
+/// An array literal with a spread writes `length` only if a hole can be its last place.
+#[test]
+fn a_spread_literal_writes_length_after_its_last_hole() {
+    for (src, stores) in [
+        ("[...a]", 0),
+        ("[...a, 1]", 0),
+        ("[1, , ...a]", 0),
+        ("[...a, , 1, ...a]", 0),
+        ("[...a, , ]", 1),
+        ("[...a, , ...a]", 1),
+        ("[...a, 1, , ...a, ...a]", 1),
+    ] {
+        let unit = compile_case(Sloppy, &format!("function f(a) {{ return {src}; }}")).unwrap();
+        let code = &unit.unit().functions[1].bytecode;
+        let n = ep9_bytecode::Instructions::new(code)
+            .filter(|insn| {
+                insn.as_ref().expect("verified code decodes").opcode == Opcode::SetNamedProperty
+            })
+            .count();
+        assert_eq!(n, stores, "{src}");
+    }
 }
 
 /// Every golden case has a consistent context chain (static check, see `ctx_check`).
@@ -1472,7 +1717,8 @@ show("c15 p.x = this; this.a", () => c15({}));
 /// Route LDAR-A1-MOV-TEXT (reduced from lebab f3179): an owed `Ldar i` comes before a `Mov`
 /// that the replay makes for an operand (the key of `u[e++] = i`), and the next instruction
 /// (`SetKeyedProperty`) reads the accumulator. Rule O2 emits the owed load before that `Mov`.
-const LDAR_MOV: &str = "function mv(n, i) { var e = 0, u = []; i && (u[e++] = i); return u; }";
+/// The value of `u[e++] = i` is used (`n =`), so `i` is loaded again after it.
+const LDAR_MOV: &str = "function mv(n, i) { var e = 0, u = []; n = i && (u[e++] = i); return u; }";
 
 /// One unit per arm, from one scope analysis.
 fn arm_units(src: &str, opts: SourceOpts, arms: &[Arm]) -> Vec<VerifiedUnit> {
@@ -1619,16 +1865,16 @@ fn ldar_elide_expected_texts() {
     let want1 = format!(
         "{head}9 JumpIfToBooleanFalse @34\n11 Ldar r1\n13 Ldar r0\n15 E> ToNumeric s1\n\
          17 Star r4\n19 E> Inc s1\n21 Star r0\n23 Ldar a1\n25 Mov r4, r3\n\
-         28 E> SetKeyedProperty r1, r3, s2\n32 Ldar a1\n34 S> Ldar r1\n36 Return\n\
-         37 LdaUndefined\n38 Return\n| 0 S 24 (1:25)\n| 3 S 31 (1:32)\n| 7 S 39 (1:40)\n\
-         | 15 E 47 (1:48)\n| 19 E 47 (1:48)\n| 28 E 45 (1:46)\n| 34 S 58 (1:59)"
+         28 E> SetKeyedProperty r1, r3, s2\n32 Ldar a1\n34 Star a0\n36 S> Ldar r1\n38 Return\n\
+         39 LdaUndefined\n40 Return\n| 0 S 24 (1:25)\n| 3 S 31 (1:32)\n| 7 S 39 (1:40)\n\
+         | 15 E 51 (1:52)\n| 19 E 51 (1:52)\n| 28 E 49 (1:50)\n| 36 S 62 (1:63)"
     );
     let want2 = format!(
         "{head}9 JumpIfToBooleanFalse @32\n11 Ldar r0\n13 E> ToNumeric s1\n15 Star r4\n\
          17 E> Inc s1\n19 Star r0\n21 Ldar a1\n23 Mov r4, r3\n\
-         26 E> SetKeyedProperty r1, r3, s2\n30 Ldar a1\n32 S> Ldar r1\n34 Return\n\
-         35 LdaUndefined\n36 Return\n| 0 S 24 (1:25)\n| 3 S 31 (1:32)\n| 7 S 39 (1:40)\n\
-         | 13 E 47 (1:48)\n| 17 E 47 (1:48)\n| 26 E 45 (1:46)\n| 32 S 58 (1:59)"
+         26 E> SetKeyedProperty r1, r3, s2\n30 Ldar a1\n32 Star a0\n34 S> Ldar r1\n36 Return\n\
+         37 LdaUndefined\n38 Return\n| 0 S 24 (1:25)\n| 3 S 31 (1:32)\n| 7 S 39 (1:40)\n\
+         | 13 E 51 (1:52)\n| 17 E 51 (1:52)\n| 26 E 49 (1:50)\n| 34 S 62 (1:63)"
     );
     for ((arm, unit), want) in ["arm 1", "arm 2"].iter().zip(&units).zip([want1, want2]) {
         let got = arm_listing(unit, "mv");
@@ -1881,8 +2127,8 @@ pub(crate) fn ldar_elision_differences(src: &str, opts: SourceOpts, arm: Arm) ->
     };
     // STAR-DST (rule O13): the arm through the expansion (a fused instruction equals its pair;
     // the arm-2 default fuses the set; the expansion gives each pair back).
-    let expanded = star_dst_expand_unit(units[1].unit());
-    let (u0, un) = (units[0].unit(), &expanded);
+    let [u0, un] = [0, 1].map(|i| star_dst_expand_unit(units[i].unit()));
+    let (u0, un) = (&u0, &un);
     if u0.functions.len() != un.functions.len() {
         rep.differences.push("function counts differ".into());
         return rep;
@@ -2419,7 +2665,7 @@ fn ldar_elision_statement_cases() {
                function s3(x) { this; while (x) { x = 0; } }\n\
                function s4() { this; try { s4(); } catch (e) {} }\n\
                function s5() { this; }\n\
-               class B {} class D extends B { constructor() { super(); this; this.a; } }\n\
+               class B {} class D extends B { constructor(c) { if (c) super(); this; } }\n\
                function s7() { return () => { this.a; }; }\n\
                function s8(p) { switch (p) { case 1: p = 2; break; case 2: return p; } }\n";
     for arm in [Arm::Arm1, Arm::Arm2] {
@@ -2457,8 +2703,8 @@ fn ldar_elision_statement_cases() {
             has(u, "s5", "0 S> LdaUndefined\n1 Return\n| 0 S 181 (5:17)"),
             "{arm}"
         );
-        // A derived constructor reads `this` with a hole check (the load is live); an arrow
-        // reads it from a context slot (no `Ldar`).
+        // A derived constructor reads `this` with a hole check if `super()` may not have run (the
+        // load is live); an arrow reads it from a context slot (no `Ldar`).
         assert_eq!(arm_listing(u, "D"), arm_listing(&units[1], "D"), "{arm}");
         assert!(has(
             u,
@@ -2548,6 +2794,25 @@ fn star_family_load(op: Opcode, family: u8) -> bool {
         Opcode::LdaCurrentContextSlot | Opcode::LdaContextSlot => family >= 2,
         _ => false,
     }
+}
+
+/// `u` with `LdaContextSlot` for `LdaImmutableContextSlot`, and the same for the current context:
+/// a fused load does not say that its slot never changes, so its pair has the plain form.
+pub(crate) fn plain_context_loads(u: &ep9_bytecode::CompiledUnit) -> ep9_bytecode::CompiledUnit {
+    let mut x = u.clone();
+    for (f, from) in x.functions.iter_mut().zip(&u.functions) {
+        for insn in ep9_bytecode::Instructions::new(&from.bytecode) {
+            let insn = insn.expect("verified code decodes");
+            let plain = match insn.opcode {
+                Opcode::LdaImmutableContextSlot => Opcode::LdaContextSlot,
+                Opcode::LdaImmutableCurrentContextSlot => Opcode::LdaCurrentContextSlot,
+                _ => continue,
+            };
+            let prefix = usize::from(insn.scale != ep9_bytecode::OperandScale::Single);
+            f.bytecode[insn.offset as usize + prefix] = plain as u8;
+        }
+    }
+    x
 }
 
 /// One instruction of an expansion: the opcode, the operand values and, for a jump, the index
@@ -2699,12 +2964,12 @@ pub(crate) fn star_dst_expand(f: &ep9_bytecode::Function) -> (ep9_bytecode::Func
     (g, map)
 }
 
-/// `u` with every function expanded ([`star_dst_expand`]); `u` itself with no fused
-/// instruction. The H24 R4 guard and LDAR-ELIDE T1 read the optimized unit through it, so they
+/// `u` with every function expanded ([`star_dst_expand`]) and [`plain_context_loads`]. The
+/// H24 R4 guard and LDAR-ELIDE T1 read the optimized unit through it, so they
 /// hold with the fused default (rule O13 in [`super::regopt::DEFAULT`]; a fused instruction
 /// equals its pair).
 pub(crate) fn star_dst_expand_unit(u: &ep9_bytecode::CompiledUnit) -> ep9_bytecode::CompiledUnit {
-    let mut x = u.clone();
+    let mut x = plain_context_loads(u);
     for f in &mut x.functions {
         *f = star_dst_expand(f).0;
     }
@@ -2779,6 +3044,7 @@ fn star_dst_compare(
     family: u8,
 ) -> StarReport {
     use ep9_bytecode::OperandScale;
+    let (u0, un) = (&plain_context_loads(u0), &plain_context_loads(un));
     let mut rep = StarReport::default();
     if u0.functions.len() != un.functions.len() {
         rep.differences.push("function counts differ".into());
@@ -3035,9 +3301,9 @@ fn star_dst_differential() {
     // octane-typescript dump has none either). A lost fusion moves a pair from `fused` to
     // "other", so both counts are pinned: a change of the cases or of codegen updates them.
     let want: std::collections::BTreeMap<&str, usize> = [
-        ("GetNamedPropertyStar", 245),
+        ("GetNamedPropertyStar", 246),
         ("LdaContextSlotStar", 1),
-        ("LdaCurrentContextSlotStar", 46),
+        ("LdaCurrentContextSlotStar", 51),
     ]
     .into();
     assert_eq!(fused, want, "the fused instructions");
@@ -3115,7 +3381,7 @@ type StarBody = fn(&mut super::regopt::Emitter);
 fn star_bodies() -> Vec<(&'static str, StarBody)> {
     use ep9_bytecode::{FeedbackSlotKind, HandlerKind, Register};
     fn load(e: &mut super::regopt::Emitter) {
-        let k = e.string_constant("b");
+        let k = e.text_constant("b");
         let s = e.feedback_slot(FeedbackSlotKind::LoadNamed);
         e.get_named_property(Register::RECEIVER, k, s);
     }
@@ -3563,4 +3829,494 @@ fn strict_stores_to_undeclared_names_resolve_first() {
             assert!(null < store, "{src}: {ops:?}");
         }
     }
+}
+
+// ---- The duplicate-key check of object literals (N0B-7, literal.rs `SeenKeys`) ----
+
+/// The string `k` of the constant pool of function 0.
+fn constant_text(unit: &VerifiedUnit, k: ep9_bytecode::ConstIndex) -> String {
+    let Some(ep9_bytecode::Constant::String(s)) = unit.unit().functions[0].constants.get(k.index())
+    else {
+        panic!("constant {k:?} is not a string");
+    };
+    String::from_utf16_lossy(&unit.unit().string(*s).to_utf16())
+}
+
+/// The boilerplate keys of the object literal `literal` (a script of one expression), and the
+/// operations that define its other properties, in code order.
+fn object_literal(literal: &str) -> (Vec<String>, Vec<&'static str>) {
+    let src = format!("var x = 0; ({literal});");
+    let unit = compile_case(Sloppy, &src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let f = &unit.unit().functions[0];
+    let boilerplates: Vec<Vec<String>> = f
+        .constants
+        .iter()
+        .filter_map(|c| match c {
+            ep9_bytecode::Constant::ObjectBoilerplate(p) => {
+                Some(p.iter().map(|&(k, _)| constant_text(&unit, k)).collect())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(boilerplates.len() <= 1, "{src}: {boilerplates:?}");
+    let define = [
+        "DefineNamedOwnProperty",
+        "DefineKeyedOwnPropertyInLiteral",
+        "SetPrototypeInLiteral",
+        "DefineAccessorInLiteral",
+    ];
+    let ops = op_names(&unit, 0);
+    let rest = ops
+        .iter()
+        .filter_map(|o| define.iter().copied().find(|d| d == o))
+        .collect();
+    let keys = boilerplates.into_iter().next().unwrap_or_default();
+    // The literal is one `CreateObjectLiteral`, also as an array element; a literal that is a
+    // constant in an array has none (the array boilerplate holds it).
+    let creates = ops.iter().filter(|o| *o == "CreateObjectLiteral").count();
+    let constant_element = literal.starts_with('[') && !keys.is_empty() && creates == 0;
+    assert!(constant_element || creates == usize::from(!keys.is_empty()));
+    (keys, rest)
+}
+
+/// The boilerplate of an object literal holds the properties up to the first key that is there
+/// already, is `__proto__`, is computed or is an accessor; code defines the others. A repeated
+/// key is found as the 2nd key and after many keys.
+#[test]
+fn object_literal_keys() {
+    const NAMED: &str = "DefineNamedOwnProperty";
+    const KEYED: &str = "DefineKeyedOwnPropertyInLiteral";
+    const PROTO: &str = "SetPrototypeInLiteral";
+    const ACCESSOR: &str = "DefineAccessorInLiteral";
+    let named = |n: usize| -> Vec<String> { (0..n).map(|i| format!("a{i}")).collect() };
+    // (the literal, its boilerplate keys, the operations after it)
+    let mut cases: Vec<(String, Vec<String>, Vec<&str>)> = Vec::new();
+    // A repeat as key `at` (1 = the first key) of the first key or of the key before it, then
+    // one more key.
+    for at in [2, 16, 17, 18, 31, 32, 33, 34, 35, 80] {
+        let keys = named(at - 1);
+        let list: Vec<String> = keys.iter().map(|k| format!("{k}: 1")).collect();
+        let list = list.join(", ");
+        for again in [0, at - 2] {
+            cases.push((
+                format!("{{{list}, a{again}: 2, z: 3}}"),
+                keys.clone(),
+                vec![NAMED, NAMED],
+            ));
+        }
+        // No repeat: every key is in the boilerplate.
+        cases.push((format!("{{{list}}}"), keys, vec![]));
+    }
+    let fixed: &[(&str, &[&str], &[&str])] = &[
+        ("{}", &[], &[]),
+        ("{'1': 0, 1: 1}", &["1"], &[NAMED]),
+        ("{1: 0, 0x1: 1}", &["1"], &[NAMED]),
+        ("{0x1: 0, '1': 1}", &["1"], &[NAMED]),
+        ("{1.0: 0, '1': 1}", &["1"], &[NAMED]),
+        ("{'1.0': 0, 1.0: 1}", &["1.0", "1"], &[]),
+        ("{'': 0, '': 1}", &[""], &[NAMED]),
+        // A Latin-1 key and a two-byte key; the repeat is spelled with an escape.
+        (
+            "{'caf\u{e9}': 0, 'caf\u{20ac}': 1, caf\\u00e9: 2}",
+            &["caf\u{e9}", "caf\u{20ac}"],
+            &[NAMED],
+        ),
+        (
+            "{'caf\u{20ac}': 0, caf\u{e9}: 1, 'caf\\u20ac': 2}",
+            &["caf\u{20ac}", "caf\u{e9}"],
+            &[NAMED],
+        ),
+        ("{a: 0, [x]: 1, b: 2}", &["a"], &[KEYED, NAMED]),
+        ("{a: 0, ['b']: 1, a: 2}", &["a"], &[NAMED, NAMED]),
+        (
+            "{a: 0, get b() { return 1; }, set b(v) {}, b: 2}",
+            &["a"],
+            &[ACCESSOR, ACCESSOR, NAMED],
+        ),
+        (
+            "{b: 0, get b() { return 1; }, set b(v) {}}",
+            &["b"],
+            &[ACCESSOR, ACCESSOR],
+        ),
+        ("{a: 0, __proto__: null, b: 1}", &["a"], &[PROTO, NAMED]),
+        ("{a: 0, '__proto__': null, b: 1}", &["a"], &[PROTO, NAMED]),
+        ("{a: 0, ['__proto__']: null, b: 1}", &["a"], &[NAMED, NAMED]),
+        ("{a: 0, __proto__() {}, b: 1}", &["a"], &[NAMED, NAMED]),
+    ];
+    for &(src, keys, ops) in fixed {
+        cases.push((
+            src.to_owned(),
+            keys.iter().map(|&k| k.to_owned()).collect(),
+            ops.to_vec(),
+        ));
+    }
+    for (src, keys, ops) in &cases {
+        assert_eq!(object_literal(src), (keys.clone(), ops.clone()), "{src}");
+        if src == "{}" {
+            continue;
+        }
+        // In an array the same keys end the constant form of the literal (`boilerplate_value`):
+        // code then makes the element, as for the literal alone.
+        assert_eq!(
+            object_literal(&format!("[{src}]")),
+            (keys.clone(), ops.clone()),
+            "[{src}]"
+        );
+    }
+    // A shorthand `__proto__` is an own property, and a value that is not a constant leaves a
+    // place in the boilerplate (the key counts as seen).
+    assert_eq!(
+        object_literal("{a: 0, __proto__, b: 1}"),
+        (vec!["a".to_owned()], vec![NAMED, NAMED])
+    );
+    assert_eq!(
+        object_literal("{a: x, b: 1, a: 2}"),
+        (vec!["a".to_owned(), "b".to_owned()], vec![NAMED, NAMED])
+    );
+}
+
+/// Two `__proto__: v` in one literal are an early error (B.3.1), however many keys are between
+/// them. A shorthand, a method or a computed key does not count.
+#[test]
+fn two_proto_setters_are_an_early_error() {
+    let between: String = (0..100).map(|i| format!("a{i}: {i}, ")).collect();
+    for keys in ["", between.as_str()] {
+        let twice = format!("({{__proto__: null, {keys}'__proto__': null}});");
+        match compile_case(Sloppy, &twice) {
+            Err(CodegenError::Compile(e)) => assert!(e.as_syntax().is_some(), "{e}"),
+            other => panic!("no early error: {other:?}"),
+        }
+        let once = format!(
+            "var __proto__; ({{__proto__: null, {keys}__proto__, ['__proto__']: 1, __proto__() {{}}}});"
+        );
+        compile_case(Sloppy, &once).unwrap_or_else(|e| panic!("{once}: {e:?}"));
+    }
+}
+
+/// A literal with 100,000 keys compiles, and its boilerplate has them in source order. The
+/// time limit only finds a hang; it is not a speed test.
+#[test]
+fn literal_with_100k_keys() {
+    const N: usize = 100_000;
+    let start = std::time::Instant::now();
+    let list: Vec<String> = (0..N).map(|i| format!("k{i}: {i}")).collect();
+    let (keys, rest) = object_literal(&format!("{{{}}}", list.join(",\n")));
+    assert_eq!(keys.len(), N);
+    for (i, k) in keys.iter().enumerate() {
+        assert_eq!(k.strip_prefix('k'), Some(i.to_string().as_str()));
+    }
+    assert!(rest.is_empty());
+    let took = start.elapsed();
+    assert!(took.as_secs() < 120, "100,000 keys took {took:?}");
+}
+
+// ---- Module records: requests and re-exports by name (module.rs) ----
+
+fn module_records(src: &str) -> ep9_bytecode::ModuleRecords<String> {
+    let unit = compile_module(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let unit = unit.unit();
+    unit.module_records
+        .clone()
+        .expect("a module unit")
+        .map_strings(|s| String::from_utf16_lossy(&unit.string(s).to_utf16()))
+}
+
+/// One ModuleRequest Record per module, in the order of the first statement that names it, and
+/// each later statement finds its index.
+#[test]
+fn module_requests_of_many_modules() {
+    const N: usize = 1_000;
+    let mut src = String::new();
+    for i in 0..N {
+        writeln!(src, "import i{i} from './m{i}.mjs';").unwrap();
+    }
+    for i in (0..N).rev() {
+        writeln!(src, "export {{x as e{i}}} from './m{i}.mjs';").unwrap();
+        writeln!(src, "export * from './m{i}.mjs';").unwrap();
+    }
+    let r = module_records(&src);
+    let requests: Vec<&str> = r
+        .requested_modules
+        .iter()
+        .map(|m| m.specifier.as_str())
+        .collect();
+    let expected: Vec<String> = (0..N).map(|i| format!("./m{i}.mjs")).collect();
+    assert_eq!(requests, expected);
+    assert!(r.requested_modules.iter().all(|m| m.attributes.is_empty()));
+    let imports: Vec<u32> = r.import_entries.iter().map(|e| e.module_request).collect();
+    assert_eq!(imports, (0..N as u32).collect::<Vec<_>>());
+    let down: Vec<u32> = (0..N as u32).rev().collect();
+    assert_eq!(r.star_export_entries, down);
+    let indirect: Vec<u32> = r
+        .indirect_export_entries
+        .iter()
+        .map(|e| e.module_request)
+        .collect();
+    assert_eq!(indirect, down);
+}
+
+/// ModuleRequestsEqual (§16.2.1.3.1) compares the specifier and the attributes; the order of
+/// the attributes in the source does not count.
+#[test]
+fn module_requests_with_attributes() {
+    let r = module_records(
+        "import a from 'm' with { type: 'json' }; \
+         import b from 'm'; \
+         import c from 'm' with { type: 'css' }; \
+         import d from 'm' with { 'type': 'json' }; \
+         export * from 'm' with { x: '1', y: '2' }; \
+         import e from 'm' with { y: '2', x: '1' }; \
+         import f from 'm' with { y: '1', x: '2' }; \
+         import g from 'm' with {}; \
+         import h from 'n' with { type: 'json' };",
+    );
+    let requests: Vec<String> = r
+        .requested_modules
+        .iter()
+        .map(|m| {
+            let list: Vec<String> = m
+                .attributes
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            format!("{} {}", m.specifier, list.join(","))
+        })
+        .collect();
+    assert_eq!(
+        requests,
+        [
+            "m type=json",
+            "m ",
+            "m type=css",
+            "m x=1,y=2",
+            "m x=2,y=1",
+            "n type=json"
+        ]
+    );
+    let imports: Vec<(&str, u32)> = r
+        .import_entries
+        .iter()
+        .map(|e| (e.local_name.as_str(), e.module_request))
+        .collect();
+    assert_eq!(
+        imports,
+        [
+            ("a", 0),
+            ("b", 1),
+            ("c", 2),
+            ("d", 0),
+            ("e", 3),
+            ("f", 4),
+            ("g", 1),
+            ("h", 5)
+        ]
+    );
+    assert_eq!(r.star_export_entries, [3]);
+}
+
+/// ParseModule step 10.a.ii: an export of an imported name is an indirect entry with the
+/// module and the name of its import; an export of a namespace object or of a local binding is
+/// a local entry.
+#[test]
+fn module_requests_of_exported_imports() {
+    use ep9_bytecode::ExportImportName as E;
+    let r = module_records(
+        "export { l, l as l2, d, ns, v, s as default }; \
+         import d, { n as l, 'a b' as s } from 'm'; \
+         import * as ns from 'n'; \
+         import other, { n as l3 } from 'o'; \
+         export { l3, other }; \
+         export { default as q } from 'm'; \
+         export * as all from 'p'; \
+         var v;",
+    );
+    let name = |n: &str| E::Name(n.to_owned());
+    let indirect: Vec<(&str, u32, E<String>)> = r
+        .indirect_export_entries
+        .iter()
+        .map(|e| {
+            (
+                e.export_name.as_str(),
+                e.module_request,
+                e.import_name.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        indirect,
+        [
+            ("l", 0, name("n")),
+            ("l2", 0, name("n")),
+            ("d", 0, name("default")),
+            ("default", 0, name("a b")),
+            ("l3", 2, name("n")),
+            ("other", 2, name("default")),
+            ("q", 0, name("default")),
+            ("all", 3, E::All),
+        ]
+    );
+    let local: Vec<(&str, &str)> = r
+        .local_export_entries
+        .iter()
+        .map(|e| (e.export_name.as_str(), e.local_name.as_str()))
+        .collect();
+    assert_eq!(local, [("ns", "ns"), ("v", "v")]);
+    // The local entry of a namespace object names the cell of its import.
+    let import = r.import_entries.iter().find(|e| e.local_name == "ns");
+    assert_eq!(
+        r.local_export_entries[0].cell,
+        import.expect("ns is imported").cell
+    );
+}
+
+// ---- The declarations of sloppy eval code (`declare_eval_bindings`) ----
+
+/// The `DeclareEval*` calls of function 0 of the eval code `src`, in code order: `fn name/P`
+/// (P parameters), `var name`, `annex name`; and its `StoreEvalAnnexBFunction` calls: `store
+/// name`, one per block function. Each store must read the flag register of the
+/// `DeclareEvalAnnexBFunction` of the same name.
+fn eval_declarations(src: &str, ctx: &ep9_bytecode::EvalContext) -> Vec<String> {
+    let unit = crate::compile_eval(src, ctx, super::CompileOptions::default())
+        .unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    let text = ep9_bytecode::disassemble(unit.unit());
+    let text = text.split("\nfunction f1 ").next().expect("function 0");
+    let lines: Vec<&str> = text.lines().collect();
+    // The register of `op` (`op` or `op.Wide`) in line `i`.
+    let register = |i: usize, op: &str| {
+        let mut words = lines[i].split_whitespace();
+        let found = words.any(|w| w.split('.').next() == Some(op));
+        assert!(found, "no {op} in line {i}: {text}");
+        words.next().expect("a register")
+    };
+    let (mut name, mut params, mut flag) = ("", 0, "");
+    let mut flags = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if let Some((_, f)) = l.split_once("= Function f") {
+            let f: usize = f.split(' ').next().unwrap().parse().unwrap();
+            params = unit.unit().functions[f].parameter_count;
+        } else if l.contains("LdaConstant")
+            && let Some((_, s)) = l.split_once("= String ")
+        {
+            name = s.split('"').nth(1).unwrap();
+        } else if l.contains("JumpIfFalse") {
+            flag = register(i - 1, "Ldar");
+        } else if l.contains("DeclareEvalFunction,") {
+            out.push(format!("fn {name}/{params}"));
+        } else if l.contains("DeclareEvalVar,") {
+            out.push(format!("var {name}"));
+        } else if l.contains("DeclareEvalAnnexBFunction,") {
+            assert!(
+                flags.insert(name, register(i + 1, "Star")).is_none(),
+                "{name} twice: {text}"
+            );
+            out.push(format!("annex {name}"));
+        } else if l.contains("StoreEvalAnnexBFunction,") {
+            assert_eq!(flags.get(name), Some(&flag), "{name}: {text}");
+            out.push(format!("store {name}"));
+        }
+    }
+    out
+}
+
+/// EvalDeclarationInstantiation (§19.2.1.3) in V8's order (eval.rs E7-ORDER): the functions
+/// (the last one of each name, in source order of those), the `var` names, then the Annex B
+/// names. Each name once. Then each block function stores to its Annex B name where it runs.
+#[test]
+fn eval_declarations_in_order() {
+    let direct = ep9_bytecode::EvalContext {
+        direct: true,
+        in_function: true,
+        ..ep9_bytecode::EvalContext::default()
+    };
+    let cases: &[(&str, &[&str])] = &[
+        ("1;", &[]),
+        ("var a; var b, a; var c = 1;", &["var a", "var b", "var c"]),
+        (
+            "function a() {} function b() {} function a(p) {} function c() {} function b(p, q) {}",
+            &["fn a/1", "fn c/0", "fn b/2"],
+        ),
+        (
+            "var a; function a() {} var b; var a; function b(p) {} var c;",
+            &["fn a/0", "fn b/1", "var c"],
+        ),
+        (
+            "var aa1; { function bb1() {} } function cc1() {}",
+            &["fn cc1/0", "var aa1", "annex bb1", "store bb1"],
+        ),
+        (
+            "{ function f() {} } { function f(p) {} } { function g() {} }",
+            &["annex f", "annex g", "store f", "store f", "store g"],
+        ),
+        // A `var` of the eval code with the name of a block function keeps its own call.
+        (
+            "var v; { function w() {} } var f; { function f() {} } { function f() {} }",
+            &[
+                "var v", "var f", "annex w", "annex f", "store w", "store f", "store f",
+            ],
+        ),
+        (
+            "{ function f() {} } var f; function g() {} { function g() {} }",
+            &[
+                "fn g/0", "var f", "annex f", "annex g", "store f", "store g",
+            ],
+        ),
+        // The binding of `c` is older than those of `b` and `a`.
+        (
+            "{ function b() {} } var c; { function c() {} } { function a() {} } { function b() {} }",
+            &[
+                "var c", "annex b", "annex c", "annex a", "store b", "store c", "store a",
+                "store b",
+            ],
+        ),
+        // A `let` of the same name stops Annex B; so does a block function in strict code.
+        ("let f; { function f() {} } var v;", &["var v"]),
+        (
+            "switch (1) { case 1: function s() {} default: function t() {} } if (1) function u() {}",
+            &[
+                "annex s", "annex t", "annex u", "store s", "store t", "store u",
+            ],
+        ),
+    ];
+    for &(src, expected) in cases {
+        for ctx in [&direct, &ep9_bytecode::EvalContext::default()] {
+            assert_eq!(eval_declarations(src, ctx), expected, "{src}");
+        }
+    }
+}
+
+/// The same with 300 names, each declared twice.
+#[test]
+fn eval_declarations_of_many_names() {
+    const N: usize = 300;
+    let ctx = ep9_bytecode::EvalContext::default();
+    let twice = |f: &dyn Fn(usize) -> String| -> String { (0..2 * N).map(|i| f(i % N)).collect() };
+    let names = |kind: &str, tail: &str| -> Vec<String> {
+        (0..N).map(|i| format!("{kind} n{i}{tail}")).collect()
+    };
+    assert_eq!(
+        eval_declarations(&twice(&|i| format!("function n{i}() {{}}\n")), &ctx),
+        names("fn", "/0")
+    );
+    assert_eq!(
+        eval_declarations(&twice(&|i| format!("var n{i};\n")), &ctx),
+        names("var", "")
+    );
+    let stores = names("store", "");
+    assert_eq!(
+        eval_declarations(&twice(&|i| format!("{{ function n{i}() {{}} }}\n")), &ctx),
+        [names("annex", ""), stores.clone(), stores].concat()
+    );
+    // One block function per name, then a `var` of each name in the other order: the Annex B
+    // names are in the order of the block functions, the bindings in the order of the `var` names.
+    let blocks: String = (0..N)
+        .map(|i| format!("{{ function n{i}() {{}} }}\n"))
+        .collect();
+    let vars: String = (0..N).rev().map(|i| format!("var n{i};\n")).collect();
+    let mut down = names("var", "");
+    down.reverse();
+    assert_eq!(
+        eval_declarations(&format!("{blocks}{vars}"), &ctx),
+        [down, names("annex", ""), names("store", "")].concat()
+    );
 }

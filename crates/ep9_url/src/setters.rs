@@ -898,7 +898,7 @@ mod tests {
         // "foo:" with the path "//p", no "/." and a query (the state before the insert):
         // pathname_start 4, search_start 7.
         let mut base = url("foo:/?q");
-        base.buffer = b"foo://p?q".to_vec();
+        base.buffer = crate::href::Href::from_slice(b"foo://p?q");
         base.components.search_start = 7;
         assert_eq!(base.get_pathname(), b"//p");
         assert!(!base.has_authority() && !base.has_dash_dot());
@@ -966,6 +966,25 @@ mod tests {
             u.set_port(port.as_bytes());
             assert_eq!(u.get_href_size(), u.href().len(), "{port}");
         }
+    }
+
+    /// The F review, finding C2: a long clean query or fragment goes into the href in one copy
+    /// (the url-pct body of this process, or the scalar form), so the inline href of
+    /// `http://h/?old` spills once, into exactly the size it needs, and does not grow (before
+    /// the fix the vector bodies copied 32 bytes at a time and the spilled href grew 5 times,
+    /// to 8,064 bytes of room).
+    #[test]
+    fn a_long_clean_search_or_hash_spills_once() {
+        let t0 = std::time::Instant::now();
+        let clean = vec![b'a'; 4096];
+        let mut u = url("http://h/?old");
+        assert!(!u.buffer.is_heap());
+        u.set_search(&clean);
+        assert_eq!((u.buffer.len(), u.buffer.capacity()), (4106, 4106));
+        let mut u = url("http://h/?old");
+        u.set_hash(&clean);
+        assert_eq!((u.buffer.len(), u.buffer.capacity()), (4110, 4110));
+        assert!(t0.elapsed().as_secs() < 10, "{:?}", t0.elapsed());
     }
 
     /// The origin (ada `get_origin`): a special URL but `file`, a `blob:` URL whose path is an

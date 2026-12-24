@@ -22,5 +22,5 @@ if (r === "x") {
 } else if (r === "k") {
   process.kill(process.pid, "SIGKILL");
 } else {
-  console.log(JSON.stringify({ "JetStream3.0": { tests: { [name]: { metrics: { Score: { current: [Number(r)] } } } } } }));
+  console.log(JSON.stringify({ "JetStream3.0": { tests: { [name]: { metrics: { Score: { current: [Number(r)] } }, tests: { First: { metrics: { Time: { current: [5000 / Number(r)] } } } } } } } }));
 }

@@ -1,0 +1,31 @@
+sync
+t0
+settle
+t1
+then called
+throws no thrown
+all empty ok 0
+first A
+await A
+finally
+rejected B
+caught B
+t2
+chain ok s12
+thenable ok T
+added in a job
+await settled s
+through no B
+all rejects no B
+t3
+adopted ok A
+all ok s,A,3,4
+t4
+t5
+t6
+nested ok s123
+t7
+t8
+t9
+t10
+t11

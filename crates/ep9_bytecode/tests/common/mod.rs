@@ -425,9 +425,15 @@ pub fn sample_module_unit() -> VerifiedUnit {
 /// The smallest unit: an empty script that returns undefined. Its full hex dump is a golden
 /// file, so it pins the byte layout.
 pub fn tiny_unit() -> VerifiedUnit {
-    let mut b = FunctionBuilder::new(FunctionMeta::entry(CodeKind::Script, false, 0));
+    text_unit("")
+}
+
+/// A unit with the text `text` inside.
+pub fn text_unit(text: &str) -> VerifiedUnit {
+    let len = text.len() as u32;
+    let mut b = FunctionBuilder::new(FunctionMeta::entry(CodeKind::Script, false, len));
     b.lda_undefined().return_();
-    let mut u = UnitBuilder::new("", script_options(true));
+    let mut u = UnitBuilder::new(text, script_options(true));
     u.set_function(FunctionId(0), b.finish().unwrap());
     u.finish().unwrap()
 }

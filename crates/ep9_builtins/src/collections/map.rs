@@ -4,7 +4,7 @@
 use ep9_vm::abi::{JsObject, ObjectClass};
 use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local};
 
-use super::{Adder, add_from_iterable, iter_result, number, requires_new};
+use super::{Adder, add_from_iterable, number, requires_new};
 
 const MAP: ObjectClass = ObjectClass::Map;
 
@@ -24,7 +24,7 @@ pub(super) fn map_ctor<'s>(
     };
     // 2. Let map be ? OrdinaryCreateFromConstructor(NewTarget, "%Map.prototype%",
     //    « [[MapData]] »).
-    let proto = cx.get_prototype_from_constructor(nt, IntrinsicId::MapPrototype)?;
+    let proto = cx.prototype_of_new(nt, IntrinsicId::Map, IntrinsicId::MapPrototype)?;
     // 3. Set map.[[MapData]] to a new empty List.
     let map = cx.new_collection(proto, MAP);
     // 4-7. If iterable is undefined or null, return map; else let adder be ? Get(map, "set");
@@ -46,11 +46,11 @@ pub(super) fn group_by<'s>(
     let (items, callback) = (args.get(0), args.get(1));
     // GroupBy 1. Perform ? RequireObjectCoercible(items).
     if items.is_undefined_or_null() {
-        return Err(cx.throw_type_error("Map.groupBy: items is undefined or null"));
+        return Err(cx.throw_type_error("Map.groupBy called on null or undefined"));
     }
     // GroupBy 2. If IsCallable(callback) is false, throw a TypeError exception.
     if !cx.is_callable(callback) {
-        return Err(cx.throw_type_error("Map.groupBy: the callback is not a function"));
+        return Err(crate::messages::not_callable(cx, callback));
     }
     // 2. Let map be ! Construct(%Map%). (Made first: it holds the groups.)
     let proto = cx.intrinsic(IntrinsicId::MapPrototype);
@@ -219,13 +219,19 @@ pub(super) fn for_each<'s>(
     let mut cursor = cx.collection_cursor(this, MAP)?;
     // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
     if !cx.is_callable(callback) {
-        return Err(cx.throw_type_error("Map.prototype.forEach: the callback is not a function"));
+        return Err(cx.throw_not_callable(callback));
     }
     // 4-7. For each entry, in order, with the entries added during the walk: Perform
     //      ? Call(callbackfn, thisArg, « e.[[Value]], e.[[Key]], M »).
-    while let Some((key, value)) = cx.collection_next(&mut cursor) {
-        cx.call(callback, this_arg, &[value, key, this])?;
+    let mut entry = cx.collection_next(&mut cursor);
+    if entry.is_none() {
+        return Ok(Local::undefined());
+    }
+    let callback = cx.callback(callback, this_arg);
+    while let Some((key, value)) = entry {
+        cx.call_back(&callback, [value, key, this])?;
         cx.poll_interrupt()?;
+        entry = cx.collection_next(&mut cursor);
     }
     // 8. Return undefined.
     Ok(Local::undefined())
@@ -250,8 +256,8 @@ pub(super) fn iterator_next<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     match cx.collection_iterator_next(this, ObjectClass::MapIterator)? {
-        Some(v) => iter_result(cx, v, false),
-        None => iter_result(cx, Local::undefined(), true),
+        Some(v) => Ok(cx.create_iterator_result(v, false).value()),
+        None => Ok(cx.create_iterator_result(Local::undefined(), true).value()),
     }
 }
 
@@ -286,9 +292,7 @@ pub(super) fn get_or_insert_computed<'s>(
     cx.collection_size(this, MAP)?;
     // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
     if !cx.is_callable(callback) {
-        return Err(cx.throw_type_error(
-            "Map.prototype.getOrInsertComputed: the callback is not a function",
-        ));
+        return Err(crate::messages::not_callable(cx, callback));
     }
     // 4. Set key to CanonicalizeKeyedCollectionKey(key). 5. An existing entry's value.
     if let Some(v) = cx.collection_get(this, MAP, key)? {

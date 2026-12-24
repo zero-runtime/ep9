@@ -63,11 +63,6 @@
 "a=%C3%A9%" -> [["a","\u00e9%"]]
 "a=%C3%A9%2" -> [["a","\u00e9%2"]]
 "a=%%C3%A9" -> [["a","%\u00e9"]]
-"a=\u00e9%zz%41" -> [["a","\ufffd%zzA"]]
-"a=\u4e2d%zz%41" -> [["a","-%zzA"]]
-"a=\u00ff%zz%41" -> [["a","\ufffd%zzA"]]
-"a=\u0100%zz%41" -> [["a","\u0000%zzA"]]
-"a=\ud83d\ude00%zz%41" -> [["a","=\u0000%zzA"]]
 "a=%E2%82%zz%AC" -> [["a","\ufffd%zz\ufffd"]]
 -- lone surrogates
 "\ud800" -> [["\ufffd",""]]

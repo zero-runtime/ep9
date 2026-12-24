@@ -22,7 +22,8 @@ use crate::ast::StandardSet;
 use crate::bytecode::{StandardCharacterSet, TABLE_MASK, TABLE_SIZE};
 use crate::charset::{self, CharacterRange};
 use crate::compiler::analysis::{
-    LINE_TERMINATOR_RANGES, SPACE_RANGES, WORD_RANGES, compare_inverse_ranges, compare_ranges,
+    DIGIT_RANGES, LINE_TERMINATOR_RANGES, SPACE_RANGES, WORD_RANGES, compare_inverse_ranges,
+    compare_ranges,
 };
 use crate::compiler::node::ClassNode;
 use crate::compiler::quick_check::{QuickCheckPosition, char_mask};
@@ -49,9 +50,13 @@ fn standard_character_set(set: StandardSet) -> StandardCharacterSet {
     }
 }
 
-/// The table compares of V8 `ClassRanges::is_standard`, in V8's order.
+/// The table compares of V8 `ClassRanges::is_standard`, in V8's order (plus `\d`/`\D`).
 fn compare_standard(ranges: &[CharacterRange]) -> Option<StandardCharacterSet> {
-    if compare_ranges(ranges, SPACE_RANGES) {
+    if compare_ranges(ranges, DIGIT_RANGES) {
+        Some(StandardCharacterSet::Digit)
+    } else if compare_inverse_ranges(ranges, DIGIT_RANGES) {
+        Some(StandardCharacterSet::NotDigit)
+    } else if compare_ranges(ranges, SPACE_RANGES) {
         Some(StandardCharacterSet::Whitespace)
     } else if compare_inverse_ranges(ranges, SPACE_RANGES) {
         Some(StandardCharacterSet::NotWhitespace)
@@ -86,10 +91,9 @@ fn standard_type(
         return Some(standard_character_set(set));
     }
     if flags.ignore_case() && !flags.either_unicode() {
-        let mut ranges = cr.ranges.clone();
-        charset::canonicalize(&mut ranges);
-        if let Some(set) = compare_standard(&ranges) {
-            return Some(set);
+        let found = compare_standard(&charset::canonical(&cr.ranges));
+        if found.is_some() {
+            return found;
         }
     }
     compare_standard(emitted)
@@ -107,11 +111,10 @@ pub(super) fn emit_class_ranges(
     preloaded: bool,
     known: Option<QuickCheckPosition>,
 ) {
-    let mut ranges = cr.ranges.clone();
-    charset::canonicalize(&mut ranges);
+    let mut ranges = charset::canonical(&cr.ranges);
     // Only the code units the subject can hold.
     if one_byte {
-        charset::clamp_to_one_byte(&mut ranges);
+        ranges = charset::clamped_to_one_byte(ranges);
     }
 
     if ranges.is_empty() {

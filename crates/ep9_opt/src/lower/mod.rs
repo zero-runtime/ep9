@@ -1,0 +1,933 @@
+//! Graph and allocation to machine code, once for both CPUs, on top of [`Mach`].
+//!
+//! ```text
+//!  text     entry seam, overflow test, spill area          seams.rs
+//!           block 0 .. block n in order: for each node
+//!              before moves ; sync ; op                    this file, moves.rs, memory.rs
+//!           cold blocks in the order they were asked for:
+//!              polls, slow arms of stores, full tests      this file, memory.rs
+//!              step results that are 0                     seams.rs (leave, throw)
+//!              the full native stack                       seams.rs
+//!           exit stubs in guard order, those of the added
+//!           fields, the shared exit                        exit.rs
+//!           aarch64: the addresses of the live cells       Mach::finish
+//!  deopt    1 record for each stub                         deopt_meta.rs
+//! ```
+//!
+//! | Rule | Text |
+//! |---|---|
+//! | W1 | A safepoint writes `sync.unsynced(n)` to the frame slots first: each value from its place in `state`, boxed, with the scratch registers only |
+//! | W2 | A table call that gives 0 means: the state is in the isolate. `Step`: the leave seam. `StepBranch`: if `out_fp` is this frame and `out_pc` is the bytecode address of successor 1, go there; else the leave seam. `CallAny`: the throw seam |
+//! | W3 | A compare or a test whose one use is the `Branch` of its block, with only constants between and no move before the `Branch`, makes no boolean: it is a compare and branch. Its `out` in the allocation is then not written |
+//! | W4 | `Branch` and `StepBranch` fall through to a successor that is the next block; `Jump` to the next block is no code |
+//! | W5 | `TestControls::fail_guard = k`: guard k jumps to its stub with no test. `poison`: before a safepoint a bad Value goes to each frame slot that is not in the state and that the code does not rely on later (`lower/poison.rs`); after it, to each register that has no value |
+//! | W6 | Text has no address: the relocations are `Local`, `Runtime`, `IcCell` and `HeapConst` |
+//! | W7 | The code of a `CheckShape`, a `CheckArray` and the element ops follows the meaning in `ir::eval` and the layout facts. A bound test is one unsigned compare ([`Mach::br_index`]) |
+//! | W8 | The stores of one safepoint are parallel, like moves (rule K7): a store must not write a slot that a later one still reads as a [`Loc::Home`]. [`moves::order`] orders them, and breaks a cycle (two locals that change places) with one more native slot. An exit record has no order: its reader reads every value before it writes one |
+//! | W9 | The accumulator of a slow arm is read below the stores of rule W1. If its only place is the slot of a register that gets another value there, it goes to a native slot first |
+
+pub mod deopt_meta;
+pub mod exit;
+mod memory;
+pub mod moves;
+mod poison;
+mod prop;
+pub mod seams;
+
+use ep9_bytecode::Register;
+use ep9_masm::{Arch, Label};
+
+use crate::ir::eval::POISON;
+use crate::ir::{BlockId, Cond, FrameWord, Graph, NodeId, Op, Repr, Safepoint, StepEntry};
+use crate::mach::a64::A64;
+use crate::mach::x64::X64;
+use crate::mach::{Bits, Fp, Gp, Mach, Machine, Place, RtArg, Src, Src64, machine};
+use crate::pass::Passed;
+use crate::product::Product;
+use crate::regalloc::{Allocation, Loc, Move, NodeAlloc};
+use crate::request::{CompileRequest, OptLayout, Refusal};
+
+use exit::ExitSite;
+use memory::Arm;
+use moves::{Step, needs_slot, order};
+use seams::{Seams, Way};
+
+/// The code of `g`: the form of `req.arch` and one generic function over it. The caller fills
+/// [`Product::stats`].
+pub fn lower(
+    req: &CompileRequest<'_>,
+    g: &Graph,
+    passed: &Passed,
+    alloc: &Allocation,
+) -> Result<Product, Refusal> {
+    match req.arch {
+        Arch::A64 => Lower::<A64>::run(req, g, passed, alloc),
+        Arch::X64 => Lower::<X64>::run(req, g, passed, alloc),
+    }
+}
+
+/// A block that the hot path does not run through. `back` is where it goes on.
+#[derive(Clone, Copy, Debug)]
+enum Cold {
+    /// The step at this offset gave 0.
+    Zero { label: Label, off: u32 },
+    /// The `StepBranch` gave 0: rule W2.
+    Jumped { label: Label, n: NodeId },
+    /// The call at this offset threw.
+    Throw { label: Label, off: u32 },
+    /// The budget is gone.
+    Poll {
+        label: Label,
+        n: NodeId,
+        back: Label,
+    },
+    /// An arm of a load or a store.
+    Memory { label: Label, arm: Arm },
+}
+
+struct Lower<'a, M> {
+    m: M,
+    req: &'a CompileRequest<'a>,
+    l: &'a OptLayout,
+    g: &'a Graph,
+    passed: &'a Passed,
+    alloc: &'a Allocation,
+    machine: &'static Machine,
+    seams: Seams<'a>,
+    blocks: Vec<Label>,
+    sites: Vec<ExitSite>,
+    /// The added fields whose slow arm can go on in T0, with the labels of their stubs.
+    lost: Vec<ExitSite>,
+    /// The label of the stub of each guard.
+    exits: Vec<Option<Label>>,
+    /// How often each value is read, by nodes and by states.
+    reads: Vec<u32>,
+    /// Rule W5: the slots that each safepoint fills. Empty with no poison.
+    free: Vec<Vec<Register>>,
+    /// The slow arm of each store that has one, with the way back.
+    slow: Vec<Option<Label>>,
+    cold: Vec<Cold>,
+    /// The native slot of [`acc_slot`].
+    old_acc: Place,
+}
+
+impl<'a, M: Mach> Lower<'a, M> {
+    fn run(
+        req: &'a CompileRequest<'a>,
+        g: &'a Graph,
+        passed: &'a Passed,
+        alloc: &'a Allocation,
+    ) -> Result<Product, Refusal> {
+        let machine = machine(req.arch);
+        let mut m = M::new(req.layout.values);
+        let mut exits = vec![None; g.nodes.len()];
+        let mut sites = Vec::new();
+        for guard in g.guards() {
+            let label = m.new_label();
+            exits[guard.index()] = Some(label);
+            sites.push(ExitSite { guard, label });
+        }
+        let mut reads = vec![0; g.nodes.len()];
+        for v in g.order().flat_map(|n| g.uses(n)) {
+            reads[v.index()] += 1;
+        }
+        let blocks = g.block_ids().map(|_| m.new_label()).collect();
+        let text = m.new_label();
+        let cycles = u32::from(extra_slot(g, passed, alloc));
+        let extra = cycles + u32::from(acc_slot(g, passed, alloc));
+        let mut this = Lower {
+            m,
+            req,
+            l: req.layout,
+            g,
+            passed,
+            alloc,
+            machine,
+            seams: Seams::new(req, machine, alloc.spills + extra),
+            blocks,
+            sites,
+            lost: Vec::new(),
+            exits,
+            reads,
+            free: if req.tests.poison {
+                poison::free_slots(g, passed, alloc)
+            } else {
+                Vec::new()
+            },
+            slow: vec![None; g.nodes.len()],
+            cold: Vec::new(),
+            old_acc: Place::Spill(alloc.spills + cycles),
+        };
+        this.m.bind(text)?;
+        let data = g
+            .order()
+            .any(|n| matches!(g.node(n).op, Op::CheckShape { .. }));
+        this.seams.enter(&mut this.m, data)?;
+        for b in g.block_ids() {
+            this.block(b)?;
+        }
+        // A cold block may ask for another one.
+        let mut next = 0;
+        while let Some(&c) = this.cold.get(next) {
+            next += 1;
+            this.cold_block(c)?;
+        }
+        this.seams.full(&mut this.m)?;
+        let records = exit::emit(
+            &mut this.m,
+            &mut this.seams,
+            req,
+            g,
+            passed,
+            alloc,
+            machine,
+            &this.sites,
+            &this.lost,
+            text,
+        )?;
+        Ok(Product {
+            deopt: deopt_meta::write(&records)?,
+            unwind: this.seams.rows,
+            osr: Vec::new(),
+            exits: this.sites.len() as u32,
+            spills: alloc.spills + extra,
+            stats: Default::default(),
+            desc: this.m.finish()?,
+        })
+    }
+
+    // ---- places ----
+
+    fn alloc(&self, n: NodeId) -> &'a NodeAlloc {
+        &self.alloc.nodes[n.index()]
+    }
+
+    fn repr(&self, v: NodeId) -> Repr {
+        self.g.node(v).repr
+    }
+
+    /// The general register of input `i`.
+    fn gp(&self, n: NodeId, i: usize) -> Result<Gp, Refusal> {
+        match self.alloc(n).ins.get(i) {
+            Some(&Loc::Gp(r)) => Ok(r),
+            _ => Err(Refusal::Emit),
+        }
+    }
+
+    /// The double register of input `i`.
+    fn fp(&self, n: NodeId, i: usize) -> Result<Fp, Refusal> {
+        match self.alloc(n).ins.get(i) {
+            Some(&Loc::Fp(r)) => Ok(r),
+            _ => Err(Refusal::Emit),
+        }
+    }
+
+    /// Input `i` of an int32 operation.
+    fn src(&self, n: NodeId, i: usize) -> Result<Src, Refusal> {
+        match (self.alloc(n).ins.get(i), self.input(n, i)?) {
+            (Some(&Loc::Gp(r)), _) => Ok(Src::Reg(r)),
+            (Some(Loc::Const), Op::ConstInt32(v)) => Ok(Src::Imm(v)),
+            _ => Err(Refusal::Emit),
+        }
+    }
+
+    /// Input `i` of a compare of two Values.
+    fn src64(&self, n: NodeId, i: usize) -> Result<Src64, Refusal> {
+        match (self.alloc(n).ins.get(i), self.input(n, i)?) {
+            (Some(&Loc::Gp(r)), _) => Ok(Src64::Reg(r)),
+            (Some(Loc::Const), Op::Const(v)) => Ok(Src64::Imm(v)),
+            _ => Err(Refusal::Emit),
+        }
+    }
+
+    fn input(&self, n: NodeId, i: usize) -> Result<Op, Refusal> {
+        let v = self.g.node(n).ins.get(i).ok_or(Refusal::Emit)?;
+        Ok(self.g.node(*v).op)
+    }
+
+    /// The general register of the result.
+    fn out(&self, n: NodeId) -> Result<Gp, Refusal> {
+        match self.alloc(n).out {
+            Some(Loc::Gp(r)) => Ok(r),
+            _ => Err(Refusal::Emit),
+        }
+    }
+
+    /// The double register of the result.
+    fn fout(&self, n: NodeId) -> Result<Fp, Refusal> {
+        match self.alloc(n).out {
+            Some(Loc::Fp(r)) => Ok(r),
+            _ => Err(Refusal::Emit),
+        }
+    }
+
+    /// The label of the stub of the guard `n`.
+    fn exit(&self, n: NodeId) -> Result<Label, Refusal> {
+        self.exits[n.index()].ok_or(Refusal::Emit)
+    }
+
+    fn slot(&self, r: Register) -> Place {
+        Place::Frame(self.l.frame.slot(r))
+    }
+
+    fn extra(&self) -> Loc {
+        Loc::Spill(self.alloc.spills)
+    }
+
+    // ---- moves ----
+
+    /// Parallel moves of values in their machine form.
+    fn moves(&mut self, list: &[Move]) -> Result<(), Refusal> {
+        let ends: Vec<(Loc, Loc)> = list.iter().map(|m| (m.from, m.to)).collect();
+        for step in order(&ends) {
+            match step {
+                Step::Move(i) => self.move_value(list[i].value, list[i].from, list[i].to)?,
+                Step::Load(i) => self.move_value(list[i].value, self.extra(), list[i].to)?,
+                Step::Swap(Loc::Gp(a), Loc::Gp(b)) => self.m.swap(a, b)?,
+                Step::Swap(Loc::Fp(a), Loc::Fp(b)) => self.m.fswap(a, b)?,
+                Step::Swap(..) => return Err(Refusal::Emit),
+                Step::Save(from) => {
+                    let to = Place::Spill(self.alloc.spills);
+                    match from {
+                        Loc::Gp(r) => self.m.store64(r, to)?,
+                        Loc::Fp(r) => self.m.fstore(r, to)?,
+                        Loc::Spill(k) => self.m.copy(to, Place::Spill(k))?,
+                        Loc::Home(_) | Loc::Const => return Err(Refusal::Emit),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One move of the value `v`.
+    fn move_value(&mut self, v: NodeId, from: Loc, to: Loc) -> Result<(), Refusal> {
+        let m = &mut self.m;
+        match (from, to) {
+            (Loc::Gp(a), Loc::Gp(b)) => m.mov(b, a)?,
+            (Loc::Fp(a), Loc::Fp(b)) => m.fmov(b, a)?,
+            (Loc::Gp(a), Loc::Spill(k)) => m.store64(a, Place::Spill(k))?,
+            (Loc::Fp(a), Loc::Spill(k)) => m.fstore(a, Place::Spill(k))?,
+            (Loc::Spill(k), Loc::Gp(b)) => m.load64(b, Place::Spill(k))?,
+            (Loc::Spill(k), Loc::Fp(b)) => m.fload(b, Place::Spill(k))?,
+            (Loc::Spill(k), Loc::Spill(t)) => m.copy(Place::Spill(t), Place::Spill(k))?,
+            (Loc::Home(r), _) => {
+                let to = match to {
+                    Loc::Gp(b) => Bits::Gp(b),
+                    Loc::Fp(b) => Bits::Fp(b),
+                    Loc::Spill(t) => Bits::At(Place::Spill(t)),
+                    Loc::Home(_) | Loc::Const => return Err(Refusal::Emit),
+                };
+                let from = self.slot(r);
+                self.m.load_unboxed(self.repr(v), to, from)?;
+            }
+            (Loc::Const, _) => match (self.g.node(v).op, to) {
+                (Op::Const(bits), Loc::Gp(b)) => m.imm64(b, bits)?,
+                (Op::ConstInt32(i), Loc::Gp(b)) => m.imm32(b, i)?,
+                (Op::ConstFloat64(bits), Loc::Fp(b)) => m.fimm(b, bits)?,
+                (Op::Const(bits) | Op::ConstFloat64(bits), Loc::Spill(k)) => {
+                    m.store_imm(bits, Place::Spill(k))?;
+                }
+                (Op::ConstInt32(i), Loc::Spill(k)) => {
+                    m.store_imm(u64::from(i as u32), Place::Spill(k))?;
+                }
+                _ => return Err(Refusal::Emit),
+            },
+            _ => return Err(Refusal::Emit),
+        }
+        Ok(())
+    }
+
+    /// Rule W1: the registers of the state of `n` that their slots do not have yet.
+    fn sync(&mut self, n: NodeId) -> Result<(), Refusal> {
+        let list = stores(self.g, self.passed, self.alloc, n);
+        let ends: Vec<(Loc, Loc)> = list.iter().map(|&(_, from, to)| (from, to)).collect();
+        for step in order(&ends) {
+            let (i, from) = match step {
+                Step::Move(i) => (i, list[i].1),
+                Step::Load(i) => (i, self.extra()),
+                // Only slots of the frame are written, so a cycle is one of slots.
+                Step::Save(Loc::Home(r)) => {
+                    let from = self.slot(r);
+                    self.m.copy(Place::Spill(self.alloc.spills), from)?;
+                    continue;
+                }
+                Step::Save(_) | Step::Swap(..) => return Err(Refusal::Emit),
+            };
+            let (v, _, Loc::Home(r)) = list[i] else {
+                return Err(Refusal::Emit);
+            };
+            let to = self.slot(r);
+            let form = self.repr(v);
+            match from {
+                Loc::Gp(r) => self.m.store_boxed(form, Bits::Gp(r), to)?,
+                Loc::Fp(r) => self.m.store_boxed(form, Bits::Fp(r), to)?,
+                // The extra slot has the Value of another slot.
+                l if l == self.extra() => self.m.copy(to, Place::Spill(self.alloc.spills))?,
+                Loc::Spill(k) => self.m.store_boxed(form, Bits::At(Place::Spill(k)), to)?,
+                Loc::Home(r) => {
+                    let from = self.slot(r);
+                    self.m.copy(to, from)?;
+                }
+                Loc::Const => {
+                    let bits = self.g.const_value(v).ok_or(Refusal::Emit)?;
+                    self.m.store_imm(bits, to)?;
+                }
+            }
+        }
+        for r in self.free.get(n.index()).into_iter().flatten() {
+            let to = self.slot(*r);
+            self.m.store_imm(POISON, to)?;
+        }
+        Ok(())
+    }
+
+    /// Rule W5, after the table call of `n`: every register but the result of the call, which the
+    /// code tests next, and those that a cold block kept.
+    fn poison_registers(&mut self, n: NodeId) -> Result<(), Refusal> {
+        if !self.req.tests.poison {
+            return Ok(());
+        }
+        let a = self.alloc(n);
+        let acc = Loc::Gp(self.machine.acc);
+        let kept = |l: Loc| l == acc || a.saves.iter().any(|m| m.from == l);
+        for &r in self.machine.gp {
+            if !kept(Loc::Gp(r)) {
+                self.m.imm64(r, POISON)?;
+            }
+        }
+        for &r in self.machine.fp {
+            if !kept(Loc::Fp(r)) {
+                self.m.fimm(r, POISON)?;
+            }
+        }
+        Ok(())
+    }
+
+    // ---- blocks ----
+
+    fn block(&mut self, b: BlockId) -> Result<(), Refusal> {
+        let g = self.g;
+        let block = g.block(b);
+        self.m.bind(self.blocks[b.index()])?;
+        self.moves(&self.alloc.at_start[b.index()])?;
+        let next = Some(BlockId::at(b.index() + 1)).filter(|n| n.index() < g.blocks.len());
+        let mut fused = None;
+        for (i, &n) in block.nodes.iter().enumerate() {
+            let node = g.node(n);
+            if node.op == Op::Phi {
+                continue;
+            }
+            self.moves(&self.alloc(n).before)?;
+            if self.fuses(n, &block.nodes[i + 1..]) {
+                fused = Some(n);
+                continue;
+            }
+            match node.op {
+                Op::Jump => {
+                    self.moves(&self.alloc.at_end[b.index()])?;
+                    self.goto(block.succs[0], next)?;
+                }
+                Op::Branch => self.branch(n, fused, block.succs[0], block.succs[1], next)?,
+                Op::StepBranch { entry } => {
+                    self.step_call(n, entry)?;
+                    let label = self.m.new_label();
+                    self.m
+                        .br_eq64(self.machine.acc, Src64::Imm(0), true, label)?;
+                    self.cold.push(Cold::Jumped { label, n });
+                    self.goto(block.succs[0], next)?;
+                }
+                _ => self.node(n)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Rule W4.
+    fn goto(&mut self, to: BlockId, next: Option<BlockId>) -> Result<(), Refusal> {
+        if Some(to) != next {
+            self.m.jmp(self.blocks[to.index()])?;
+        }
+        Ok(())
+    }
+
+    /// Rule W3: `rest` are the nodes below `n`.
+    fn fuses(&self, n: NodeId, rest: &[NodeId]) -> bool {
+        let g = self.g;
+        let test = matches!(
+            g.node(n).op,
+            Op::CompareInt32(_)
+                | Op::CompareFloat64(_)
+                | Op::IsTrue
+                | Op::IsFalse
+                | Op::IsNullish
+                | Op::RefEqual
+                | Op::BoolNot
+        );
+        if !test {
+            return false;
+        }
+        let Some(&below) = rest.iter().find(|&&m| !g.const_node(m)) else {
+            return false;
+        };
+        let a = self.alloc(below);
+        g.node(below).op == Op::Branch
+            && g.node(below).ins.first() == Some(&n)
+            && a.before.is_empty()
+            && self.reads[n.index()] == 1
+    }
+
+    fn branch(
+        &mut self,
+        n: NodeId,
+        fused: Option<NodeId>,
+        yes: BlockId,
+        no: BlockId,
+        next: Option<BlockId>,
+    ) -> Result<(), Refusal> {
+        // The one jump goes to the block that is not next.
+        let (when, to, other) = if Some(yes) == next {
+            (false, no, yes)
+        } else {
+            (true, yes, no)
+        };
+        let label = self.blocks[to.index()];
+        match fused {
+            Some(c) => self.br_test(c, when, label)?,
+            None => {
+                let r = self.gp(n, 0)?;
+                self.m.br_bool(r, when, label)?;
+            }
+        }
+        self.goto(other, next)
+    }
+
+    /// To `to` if the test `c` gives `when`.
+    fn br_test(&mut self, c: NodeId, when: bool, to: Label) -> Result<(), Refusal> {
+        let v = self.l.values;
+        match self.g.node(c).op {
+            Op::CompareInt32(cond) => {
+                let cond = if when { cond } else { cond.negate_int32() };
+                let (a, b) = (self.gp(c, 0)?, self.src(c, 1)?);
+                self.m.br_int32(cond, a, b, to)?;
+            }
+            Op::CompareFloat64(cond) => {
+                let (a, b) = (self.fp(c, 0)?, self.fp(c, 1)?);
+                self.m.br_f64(cond, a, b, when, to)?;
+            }
+            Op::IsTrue | Op::IsFalse => {
+                let a = self.gp(c, 0)?;
+                let bits = v.boolean(self.g.node(c).op == Op::IsTrue);
+                self.m.br_eq64(a, Src64::Imm(bits), when, to)?;
+            }
+            Op::RefEqual => {
+                let (a, b) = (self.gp(c, 0)?, self.src64(c, 1)?);
+                self.m.br_eq64(a, b, when, to)?;
+            }
+            Op::BoolNot => {
+                let a = self.gp(c, 0)?;
+                self.m.br_bool(a, !when, to)?;
+            }
+            Op::IsNullish => {
+                let a = self.gp(c, 0)?;
+                if when {
+                    self.m.br_eq64(a, Src64::Imm(v.undefined), true, to)?;
+                    self.m.br_eq64(a, Src64::Imm(v.null), true, to)?;
+                } else {
+                    let nullish = self.m.new_label();
+                    self.m.br_eq64(a, Src64::Imm(v.undefined), true, nullish)?;
+                    self.m.br_eq64(a, Src64::Imm(v.null), false, to)?;
+                    self.m.bind(nullish)?;
+                }
+            }
+            _ => return Err(Refusal::Emit),
+        }
+        Ok(())
+    }
+
+    // ---- nodes ----
+
+    /// The code of a node that is no phi, no jump and no fused test.
+    fn node(&mut self, n: NodeId) -> Result<(), Refusal> {
+        let node = self.g.node(n);
+        let op = node.op;
+        let v = self.l.values;
+        if op.is_guard() {
+            let fails = self.req.tests.fail_guard;
+            let fails = fails.and_then(|k| self.sites.get(k as usize));
+            if fails.is_some_and(|s| s.guard == n) {
+                let stub = self.exit(n)?;
+                self.m.jmp(stub)?;
+            }
+        } else if self.alloc(n).out.is_none() && node.repr != Repr::None && op.removable() {
+            // Nothing reads it, or its readers find it in its home, or it is a constant.
+            return Ok(());
+        }
+        match op {
+            Op::Phi | Op::Const(_) | Op::ConstInt32(_) | Op::ConstFloat64(_) => {}
+            Op::Param(r) | Op::SlotLoad(r) => {
+                let (dst, from) = (self.out(n)?, self.slot(r));
+                self.m.load64(dst, from)?;
+            }
+            Op::FrameWord(w) => {
+                let f = &self.l.frame;
+                let from = match w {
+                    FrameWord::Callee => f.callee,
+                    FrameWord::NewTarget => f.new_target,
+                    FrameWord::Context => f.context,
+                };
+                let dst = self.out(n)?;
+                self.m.load64(dst, Place::Frame(from))?;
+            }
+            Op::Realm(cell) => {
+                let dst = self.out(n)?;
+                self.realm(dst, cell)?;
+            }
+            Op::UnitConst(i) => {
+                let dst = self.out(n)?;
+                let consts = self.l.function.consts;
+                self.seams.function_word(&mut self.m, dst, consts)?;
+                let at = i.checked_mul(8).and_then(|o| i32::try_from(o).ok());
+                let at = at.ok_or(Refusal::Emit)?;
+                self.m.load64(dst, Place::At(dst, at))?;
+            }
+
+            Op::CheckInt32 => {
+                let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
+                self.m.check_int32(dst, a, exit)?;
+            }
+            Op::CheckNumber => {
+                let (dst, a, exit) = (self.fout(n)?, self.gp(n, 0)?, self.exit(n)?);
+                self.m.check_number(dst, a, exit)?;
+            }
+            Op::CheckBool => {
+                let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
+                self.m.check_bool(dst, a, exit)?;
+            }
+            Op::CheckNotHole => {
+                let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
+                self.m.br_eq64(a, Src64::Imm(v.hole), true, exit)?;
+                self.m.mov(dst, a)?;
+            }
+            Op::TruncateInt32 => {
+                let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
+                self.m.truncate_number(dst, a, exit)?;
+            }
+            Op::TruncateFloat64 => {
+                let (dst, a, exit) = (self.out(n)?, self.fp(n, 0)?, self.exit(n)?);
+                self.m.truncate_f64(dst, a, exit)?;
+            }
+            Op::CheckShape { .. } => self.check_shape(n)?,
+            Op::CheckArray { .. } => self.check_array(n)?,
+            Op::CheckShapes(ids) => self.check_shapes(n, ids)?,
+            Op::CheckValid { cell, holder } => self.check_valid(n, cell, holder)?,
+            Op::CheckString => self.check_string(n)?,
+            Op::CheckIs(cell) => self.check_is(n, cell)?,
+            Op::Float64ToInt32 => {
+                let (dst, a, exit) = (self.out(n)?, self.fp(n, 0)?, self.exit(n)?);
+                self.m.f64_to_int32(dst, a, exit)?;
+            }
+            Op::CheckTag(number) => {
+                let (dst, a, exit) = (self.out(n)?, self.gp(n, 0)?, self.exit(n)?);
+                self.m.br_number(a, !number, exit)?;
+                self.m.mov(dst, a)?;
+            }
+
+            Op::Int32(o) => {
+                let exit = if o.proven() {
+                    None
+                } else {
+                    Some(self.exit(n)?)
+                };
+                let (dst, a, b) = (self.out(n)?, self.gp(n, 0)?, self.src(n, 1)?);
+                self.m.int32(o, dst, a, b, exit)?;
+            }
+            Op::Clz32 => {
+                let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+                self.m.clz32(dst, a)?;
+            }
+            Op::Float64Fn(f) => {
+                let (dst, a) = (self.fout(n)?, self.fp(n, 0)?);
+                self.m.float_fn(f, dst, a)?;
+            }
+            Op::Float64(o) => {
+                let (dst, a, b) = (self.fout(n)?, self.fp(n, 0)?, self.fp(n, 1)?);
+                self.m.float64(o, dst, a, b)?;
+            }
+            Op::Float64Neg => {
+                let (dst, a) = (self.fout(n)?, self.fp(n, 0)?);
+                self.m.fneg(dst, a)?;
+            }
+            Op::Int32ToFloat64 => {
+                let (dst, a) = (self.fout(n)?, self.gp(n, 0)?);
+                self.m.int32_to_f64(dst, a)?;
+            }
+
+            Op::CompareInt32(c) => {
+                let (dst, a, b) = (self.out(n)?, self.gp(n, 0)?, self.src(n, 1)?);
+                self.m.set_int32(dst, c, a, b)?;
+            }
+            Op::CompareFloat64(c) => {
+                let (dst, a, b) = (self.out(n)?, self.fp(n, 0)?, self.fp(n, 1)?);
+                self.m.set_f64(dst, c, a, b)?;
+            }
+            Op::IsTrue | Op::IsFalse => {
+                let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+                let bits = v.boolean(op == Op::IsTrue);
+                self.m.set_eq64(dst, a, Src64::Imm(bits))?;
+            }
+            Op::IsNullish => {
+                let (dst, no, done) = (self.out(n)?, self.m.new_label(), self.m.new_label());
+                self.br_test(n, false, no)?;
+                self.m.imm32(dst, 1)?;
+                self.m.jmp(done)?;
+                self.m.bind(no)?;
+                self.m.imm32(dst, 0)?;
+                self.m.bind(done)?;
+            }
+            Op::RefEqual => {
+                let (dst, a, b) = (self.out(n)?, self.gp(n, 0)?, self.src64(n, 1)?);
+                self.m.set_eq64(dst, a, b)?;
+            }
+            Op::BoolNot => {
+                let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+                self.m.not_bool(dst, a)?;
+            }
+            Op::Float64ToBool => {
+                let (dst, a) = (self.out(n)?, self.fp(n, 0)?);
+                self.m.set_truthy_f64(dst, a)?;
+            }
+
+            Op::BoxInt32 => {
+                let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+                self.m.box_int32(dst, a)?;
+            }
+            Op::BoxFloat64 => {
+                let (dst, a) = (self.out(n)?, self.fp(n, 0)?);
+                self.m.box_f64(dst, a)?;
+            }
+            Op::BoxBool => {
+                let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+                self.m.box_bool(dst, a)?;
+            }
+
+            Op::LoadField { offset } => {
+                let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+                self.m.load64(dst, near(a, offset)?)?;
+            }
+            Op::LoadSlotsField { offset } => {
+                let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+                self.m.load64(dst, near(a, self.l.object.slots)?)?;
+                self.m.load64(dst, near(dst, offset)?)?;
+            }
+            Op::ArrayLength => {
+                // The low half of an int32 Value is the int32.
+                let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+                self.m.load32(dst, near(a, self.l.array.length)?)?;
+            }
+            Op::DoubleElements => self.double_elements(n)?,
+            Op::LoadElement { .. } => self.load_element(n)?,
+            Op::StoreElement { .. } => self.store_element(n)?,
+            Op::LoadContextSlot { depth, index } => self.context_slot(n, depth, index)?,
+            Op::StringLength => {
+                let (dst, a) = (self.out(n)?, self.gp(n, 0)?);
+                self.m.load32(dst, near(a, self.l.object.string_length)?)?;
+            }
+            Op::LoadCases(list) => self.load_cases(n, list)?,
+            Op::StoreField { at, barrier } => self.store_field(n, at, barrier)?,
+            Op::StoreCases { cases, barrier } => self.store_cases(n, cases, barrier)?,
+            Op::AddField {
+                from: _, to, at, ..
+            } => self.add_field(n, to, at)?,
+
+            Op::Step { entry, .. } => {
+                self.step_call(n, entry)?;
+                let label = self.m.new_label();
+                self.m
+                    .br_eq64(self.machine.acc, Src64::Imm(0), true, label)?;
+                self.cold.push(Cold::Zero {
+                    label,
+                    off: node.bc,
+                });
+            }
+            Op::CallAny => {
+                self.sync(n)?;
+                // The 4th argument is `new.target` of a construct. A call has none, as in T1.
+                let arg = RtArg::Imm(v.undefined);
+                self.m.call_rt(self.l.rt.call_any, node.bc, arg)?;
+                self.poison_registers(n)?;
+                let label = self.m.new_label();
+                self.m
+                    .br_eq64(self.machine.acc, Src64::Imm(0), true, label)?;
+                self.cold.push(Cold::Throw {
+                    label,
+                    off: node.bc,
+                });
+            }
+            Op::Poll { .. } => {
+                let (label, back) = (self.m.new_label(), self.m.new_label());
+                self.m.budget_dec(self.l.cx.budget, label)?;
+                self.m.bind(back)?;
+                self.cold.push(Cold::Poll { label, n, back });
+            }
+
+            Op::Return => self.seams.out(&mut self.m, Way::Return)?,
+            Op::LeaveT0 => {
+                self.sync(n)?;
+                if node.ins.is_empty() {
+                    self.m.imm64(self.machine.acc, v.undefined)?;
+                }
+                self.seams.out(&mut self.m, Way::At(node.bc))?;
+            }
+            // `block` has these.
+            Op::Jump | Op::Branch | Op::StepBranch { .. } => return Err(Refusal::Emit),
+        }
+        Ok(())
+    }
+
+    /// The sync and the step entry of `n`, with the accumulator of its state.
+    fn step_call(&mut self, n: NodeId, entry: StepEntry) -> Result<(), Refusal> {
+        self.sync(n)?;
+        let arg = if self.g.node(n).ins.is_empty() {
+            RtArg::Imm(self.l.values.undefined)
+        } else {
+            RtArg::Reg(self.gp(n, 0)?)
+        };
+        let entry = match entry {
+            StepEntry::Step1 => self.l.rt.step1,
+            StepEntry::Number => self.l.rt.family_number,
+            StepEntry::Access => self.l.rt.family_access,
+        };
+        self.m.call_rt(entry, self.g.node(n).bc, arg)?;
+        self.poison_registers(n)
+    }
+
+    // ---- cold blocks ----
+
+    fn cold_block(&mut self, c: Cold) -> Result<(), Refusal> {
+        match c {
+            Cold::Zero { label, off } => {
+                self.m.bind(label)?;
+                self.seams.out(&mut self.m, Way::Published(off))
+            }
+            Cold::Throw { label, off } => {
+                self.m.bind(label)?;
+                self.seams.out(&mut self.m, Way::Throw(off))
+            }
+            Cold::Jumped { label, n } => {
+                self.m.bind(label)?;
+                let node = self.g.node(n);
+                let to = self.g.block(node.block).succs[1];
+                let leave = self.m.new_label();
+                let [a, b] = self.machine.seam;
+                self.m.load64(a, Place::Cx(self.l.cx.out_fp))?;
+                self.m
+                    .br_eq64(a, Src64::Reg(self.machine.vm_fp), false, leave)?;
+                self.seams
+                    .function_word(&mut self.m, b, self.l.function.code)?;
+                self.m.add_imm(b, self.g.block(to).bc)?;
+                self.m.load64(a, Place::Cx(self.l.cx.out_pc))?;
+                self.m.br_eq64(a, Src64::Reg(b), false, leave)?;
+                self.m.jmp(self.blocks[to.index()])?;
+                self.m.bind(leave)?;
+                self.seams.out(&mut self.m, Way::Published(node.bc))
+            }
+            Cold::Poll { label, n, back } => {
+                self.m.bind(label)?;
+                let node = self.g.node(n);
+                let Op::Poll { slot } = node.op else {
+                    return Err(Refusal::Emit);
+                };
+                self.moves(&self.alloc(n).saves)?;
+                self.sync(n)?;
+                let arg = RtArg::Imm(u64::from(slot));
+                self.m.call_rt(self.l.rt.poll_loop, node.bc, arg)?;
+                let threw = self.m.new_label();
+                self.m
+                    .br_eq64(self.machine.acc, Src64::Imm(0), true, threw)?;
+                self.cold.push(Cold::Throw {
+                    label: threw,
+                    off: node.bc,
+                });
+                self.restore(n)?;
+                Ok(self.m.jmp(back)?)
+            }
+            Cold::Memory { label, arm } => {
+                self.m.bind(label)?;
+                self.memory_arm(arm)
+            }
+        }
+    }
+
+    /// The registers of `saves` again, after the call of a cold block.
+    fn restore(&mut self, n: NodeId) -> Result<(), Refusal> {
+        debug_assert_eq!(self.g.node(n).op.safepoint(), Safepoint::Cold);
+        self.poison_registers(n)?;
+        for m in &self.alloc(n).saves {
+            self.move_value(m.value, m.to, m.from)?;
+        }
+        Ok(())
+    }
+}
+
+/// The stores of the safepoint `n`: the value, its place, and the slot as a [`Loc::Home`].
+fn stores(g: &Graph, passed: &Passed, alloc: &Allocation, n: NodeId) -> Vec<(NodeId, Loc, Loc)> {
+    let missing = passed.sync.unsynced(n);
+    let places = &alloc.nodes[n.index()].state;
+    let regs = g.frame_of(n).map_or(&[][..], |s| &s.regs);
+    // Both lists are in the order of the registers.
+    let mut out = Vec::with_capacity(missing.len());
+    let mut left = missing.iter().peekable();
+    for (&(r, v), &from) in regs.iter().zip(places) {
+        if left.next_if_eq(&&(r, v)).is_some() {
+            out.push((v, from, Loc::Home(r)));
+        }
+    }
+    out
+}
+
+/// True if some list of parallel moves needs one more native slot.
+fn extra_slot(g: &Graph, passed: &Passed, alloc: &Allocation) -> bool {
+    let cycle = |list: &[Move]| {
+        let ends: Vec<(Loc, Loc)> = list.iter().map(|m| (m.from, m.to)).collect();
+        needs_slot(&ends)
+    };
+    alloc.nodes.iter().any(|a| cycle(&a.before))
+        || alloc.at_start.iter().chain(&alloc.at_end).any(|l| cycle(l))
+        || g.order().any(|n| {
+            let safepoint = g.node(n).op.safepoint() != Safepoint::None;
+            safepoint && {
+                let list = stores(g, passed, alloc, n);
+                let ends: Vec<(Loc, Loc)> = list.iter().map(|&(_, a, b)| (a, b)).collect();
+                needs_slot(&ends)
+            }
+        })
+}
+
+/// The register whose slot has the accumulator of the store `n`, if the stores of its slow arm write another
+/// value there.
+fn acc_below(g: &Graph, passed: &Passed, alloc: &Allocation, n: NodeId) -> Option<Register> {
+    let state = g.frame_of(n).filter(|s| s.acc.is_some())?;
+    let from = alloc.nodes[n.index()].state.get(state.regs.len());
+    let Some(&Loc::Home(r)) = from else {
+        return None;
+    };
+    let mut written = passed.sync.unsynced(n).iter();
+    written.any(|w| w.0 == r).then_some(r)
+}
+
+/// True if some store needs one more native slot for that accumulator.
+fn acc_slot(g: &Graph, passed: &Passed, alloc: &Allocation) -> bool {
+    let store = |n: NodeId| g.node(n).op.is_effect() && g.node(n).op.safepoint() == Safepoint::Cold;
+    g.order()
+        .any(|n| store(n) && acc_below(g, passed, alloc, n).is_some())
+}
+
+/// The word at `offset` of the cell in `r`.
+fn near(r: Gp, offset: u32) -> Result<Place, Refusal> {
+    let offset = i32::try_from(offset).map_err(|_| Refusal::Emit)?;
+    Ok(Place::At(r, offset))
+}
+
+/// The condition that is true for the numbers at or above a limit.
+const NOT_BELOW: Cond = Cond::Ge;

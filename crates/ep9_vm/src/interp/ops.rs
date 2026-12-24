@@ -24,14 +24,14 @@
 //!   `set_named` through `ic::mega_load`/`ic::mega_store`), not here. In M4-P0 every hook
 //!   is empty or returns `Flow::Cold`, so T0 does not change; the hook tables are in the
 //!   module docs of `profile.rs` and each stub module.
-
 #![allow(clippy::needless_return)]
 
-use ep9_bytecode::TypeOfLiteral;
+use ep9_bytecode::{RuntimeId, TypeOfLiteral};
 use ep9_value::Value;
 
 use crate::call;
 use crate::conv::BinOp;
+#[cfg(any(feature = "spike-native", target_arch = "x86_64"))] // aarch64: `call::start_pc`
 use crate::dispatch::DispatchKind;
 use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED, int32_bits, native_ptr, slot};
 use crate::interp::dsl::{
@@ -42,7 +42,8 @@ use crate::interp::{Done, Flow, St};
 use crate::runtime::{ErrorKind, Runtime};
 use crate::unit::FunctionInfo;
 use crate::{
-    construct_ic, feedback, ic, instance_ic, keyed_ic, kinds, literal_site, object, profile, regexp,
+    construct_ic, feedback, generator, ic, instance_ic, keyed_ic, kinds, literal_site, object,
+    profile, property, regexp,
 };
 
 macro_rules! op {
@@ -121,9 +122,12 @@ fn number(b: u64) -> Option<f64> {
     }
 }
 
-/// ToBoolean for the values that need no cell access.
+/// ToBoolean of `v`, or `None` for the cold path: a double, a BigInt and the hole. A cell costs
+/// one read of its kind byte (a symbol or an object is true, `conv::cell_truth`), a string
+/// its length too.
 #[inline(always)]
 pub(crate) fn fast_truthy(v: u64) -> Option<bool> {
+    use crate::conv::{CellTruth, cell_truth};
     // Bit `k` of FALSY is set when the immediate `k` is false, undefined or null. A bit test
     // instead of a `match`: LLVM makes no jump table, so the handler has no data in its code.
     const FALSY: u64 = (1 << FALSE) | (1 << UNDEFINED) | (1 << NULL);
@@ -134,13 +138,34 @@ pub(crate) fn fast_truthy(v: u64) -> Option<bool> {
         Some(false)
     } else if is_i32(v) {
         Some(i32_of(v) != 0)
+    } else if kinds::is_cell_bits(v) {
+        match cell_truth(kinds::cell_kind(v)) {
+            CellTruth::Always => Some(true),
+            CellTruth::ByLength => Some(object::str_len(v) != 0),
+            CellTruth::ByValue => None,
+        }
     } else {
         None
     }
 }
 
-/// `l OP r` for numbers, or `None` for the cold path (other types, `**`, `%` and bitwise
-/// operators on doubles).
+/// ToInt32 (§7.1.6) of a number below 2^63 in magnitude: the low 32 bits of its integer part,
+/// with one conversion instruction. `None` (the cold path) for a larger one, an infinity and
+/// NaN. The bit operators of T0 read a double operand with it.
+#[inline(always)]
+fn low32(x: f64) -> Option<i32> {
+    const LIMIT: f64 = 9_223_372_036_854_775_808.0; // 2^63
+    if x.abs() < LIMIT {
+        // SAFETY: `x` is finite and its integer part is in the range of i64 (the test above; it
+        // is false for NaN). A checked cast (`as`) would test that range again.
+        Some(unsafe { x.to_int_unchecked::<i64>() } as i32)
+    } else {
+        None
+    }
+}
+
+/// `l OP r` for numbers, or `None` for the cold path (other types, `**`, `%` on doubles, and a
+/// bit operator with an operand that [`low32`] does not take).
 #[inline(always)]
 fn fast_binop(op: BinOp, l: u64, r: u64) -> Option<u64> {
     if is_i32(l) && is_i32(r) {
@@ -171,7 +196,16 @@ fn fast_binop(op: BinOp, l: u64, r: u64) -> Option<u64> {
         BinOp::Sub => Some(num(x - y)),
         BinOp::Mul => Some(num(x * y)),
         BinOp::Div => Some(num(x / y)),
-        _ => None,
+        // §6.1.6.1.9 to §6.1.6.1.19: ToInt32 of both (ToUint32 has the same 32 bits).
+        BinOp::BitOr => Some(int(low32(x)? | low32(y)?)),
+        BinOp::BitXor => Some(int(low32(x)? ^ low32(y)?)),
+        BinOp::BitAnd => Some(int(low32(x)? & low32(y)?)),
+        BinOp::Shl => Some(int(low32(x)?.wrapping_shl(low32(y)? as u32 & 31))),
+        BinOp::Sar => Some(int(low32(x)? >> (low32(y)? as u32 & 31))),
+        BinOp::Shr => Some(num(f64::from(
+            (low32(x)? as u32) >> (low32(y)? as u32 & 31),
+        ))),
+        BinOp::Mod | BinOp::Exp => None,
     }
 }
 
@@ -378,13 +412,23 @@ fn ctx_load(st: &mut St<'_>, c: u64, i: CSlot, depth: u32) -> Flow {
     }
 }
 
+/// A context store. The slow path of the barrier is a call, so a store that takes it goes cold
+/// before it stores (`keepcall::context_set_quiet`), and [`ctx_store_cold`] does it.
 #[inline(always)]
 fn ctx_store(st: &mut St<'_>, c: u64, i: CSlot, depth: u32) -> Flow {
-    let rt = st.rt();
     let v = st.acc;
     match ctx_walk(c, depth) {
-        Some(c) if super::keepcall::context_set(rt, c, i.0, v) => Flow::Next,
+        Some(c) if super::keepcall::context_set_quiet(st.cx, c, i.0, v) => Flow::Next,
         _ => Flow::Cold,
+    }
+}
+
+/// The cold body of a context store: the store with the barrier, else [`ctx_cold`].
+#[inline(always)]
+fn ctx_store_cold(st: &mut St<'_>, c: u64, i: CSlot, depth: u32) -> Done {
+    match ctx_walk(c, depth) {
+        Some(c) if object::context_set(st.rt(), c, i.0, st.acc) => Done::Next,
+        _ => ctx_cold(st),
     }
 }
 
@@ -438,13 +482,17 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
         return Flow::Cold;
     }
     let fi = object::function_info(callee);
-    if fi.slot.kind_byte() != DispatchKind::Interp as u8 || fi.is_class_constructor() {
+    if !call::t0_pushes(fi) || fi.is_class_constructor() {
         // A forwarded `apply` or `call` of a bytecode function (M7-P4 LEVER-3): the frame of
         // `call::forward_frame` (no call, no GC point), then the unit of the cold path. A
         // call that the cold path would record (`profile::record_call`: its budget unit is
         // in the window) goes cold, so the record stays that of `apply` or `call`.
+        // A builtin with a leaf form is neither of the 2, and a host target is the cold path's
+        // (`slow::call_forwarder`): both go cold at once (lane host-calls).
         if fi.host.is_some()
+            && fi.leaf.is_none()
             && object::is_function(this)
+            && object::function_info(this).host.is_none()
             && !profile::call_window_after_unit(st.cx.budget - 1)
         {
             let (fp, next) = (st.fp, st.next);
@@ -503,7 +551,7 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
         Some(n) => {
             st.fp = n;
             st.acc = UNDEFINED;
-            jump_to_callee(st, fi.code, s)
+            jump_to_callee(st, call::pushed_start(fi), s)
         }
         None => {
             budget_out(st);
@@ -704,11 +752,35 @@ fn call_record_cold(st: &mut St<'_>, callee: R, s: FSlot) -> Done {
     call_cold(st)
 }
 
+/// The cold body of `CallUndefinedReceiver0`-`2` (`N` arguments): [`call_record_cold`] with the
+/// call of `slow::call_undefined` in place of `slow::call` after the record: a host callee
+/// (`String(x)`, `parseInt(s)`) with nothing to decode.
+#[inline(always)]
+fn call_undefined_cold<const N: u32>(st: &mut St<'_>, callee: R, s: FSlot) -> Done {
+    let f = st.reg(callee);
+    profile::record_call(st, s, f);
+    // SAFETY: the cold handler's state: `fp` is the live top frame (bytecode runs with no scratch
+    // area) and `pc` its current `CallUndefinedReceiver<N>` (or its prefix) of verified code.
+    let v = unsafe { slow::call_undefined::<N>(st.cx, st.fp, st.pc, st.acc) };
+    st.switch(v)
+}
+
 /// Every call and construct cold path: `slow::call` pushes the frame or runs the host
 /// function, then the dispatch continues where it says.
 #[inline(always)]
 fn call_cold(st: &mut St<'_>) -> Done {
     let v = slow::call(st.cx, st.fp, st.pc, st.acc);
+    st.switch(v)
+}
+
+/// The cold path of `Construct` (`SPREAD` false) and `ConstructWithSpread` (true): the direct
+/// frames of `slow::construct`, else `slow::call`.
+#[inline(always)]
+fn construct_cold<const SPREAD: bool>(st: &mut St<'_>) -> Done {
+    // SAFETY: the cold handler's state: `fp` is the live top frame (bytecode runs with no scratch
+    // area) and `pc` its current instruction (or its prefix) of verified code, the opcode of
+    // `SPREAD`.
+    let v = unsafe { slow::construct::<SPREAD>(st.cx, st.fp, st.pc, st.acc) };
     st.switch(v)
 }
 
@@ -912,7 +984,7 @@ pub(crate) fn prefixed_fast<S: dsl::Scale, const RUN: bool>(st: &mut St<'_>, op:
 
 /// The cold block of `Wide` and `ExtraWide`: for [`prefix_runs_fast`] the cold body only (the
 /// fast body ran), for the rest of [`prefix_set`] `interp::tails::wide`, else the whole
-/// prefixed instruction (`interp::scaled::step`).
+/// prefixed instruction: its own function through the table of `interp::scaled::step`.
 #[inline(always)]
 fn scaled_cold<S: dsl::Scale>(st: &mut St<'_>) -> Done {
     // SAFETY: verified code: a prefix is followed by an opcode byte.
@@ -1032,7 +1104,7 @@ op!(LdaGlobalInsideTypeof(st, name: K, s: FSlot) {
 });
 op!(StaGlobal(st, name: K, s: FSlot) {
     let v = st.acc;
-    if ic::store_global(st.cx, st.info(), s.0, v) {
+    if ic::store_global_fast(st.cx, st.info(), s.0, v) {
         ic::ic_count!(hit, StoreGlobal);
         Flow::Next
     } else {
@@ -1040,6 +1112,10 @@ op!(StaGlobal(st, name: K, s: FSlot) {
         Flow::Cold
     }
 } cold {
+    // A hit that the fast body left (`ic::store_global_fast`).
+    if ic::store_global_logged(st.cx, st.info(), s.0, st.acc) {
+        return Done::Next;
+    }
     let n = st.constant(name);
     // With a vector, a miss that records a field case stores through it: one scan
     // (M2-P5-PLAN-D8). With none, no case is recorded: the generic path, with no extra call.
@@ -1088,11 +1164,17 @@ op!(LdaImmutableCurrentContextSlot(st, i: CSlot) {
 op!(StaContextSlot(st, context: R, i: CSlot, depth: Depth) {
     let c = st.reg(context);
     ctx_store(st, c, i, depth.0)
-} cold { ctx_cold(st) });
+} cold {
+    let c = st.reg(context);
+    ctx_store_cold(st, c, i, depth.0)
+});
 op!(StaCurrentContextSlot(st, i: CSlot) {
     let c = st.hdr(slot::CONTEXT);
     ctx_store(st, c, i, 0)
-} cold { ctx_cold(st) });
+} cold {
+    let c = st.hdr(slot::CONTEXT);
+    ctx_store_cold(st, c, i, 0)
+});
 // Dynamic scope lookup (sloppy direct eval, `with`): slow/lookup.rs (P2-LOOKUP).
 op!(LdaLookupSlot(st, name: K) { Flow::Cold } cold {
     let r = slow::lda_lookup_slot(st.cx, st.fp, st.pc, name.0, false);
@@ -1191,6 +1273,9 @@ op!(SetNamedProperty(st, object: R, name: K, s: FSlot) {
     }
 } cold {
     let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
+    if ic::store_logged(st.rt(), st.info(), o, s.0, name.0, v, false) {
+        return Done::Next;
+    }
     let r = slow::property::set_named_k::<MH_V>(st.cx, st.fp, st.pc, o, k, v, s.0, false);
     st.result(r)
 });
@@ -1206,6 +1291,9 @@ op!(DefineNamedOwnProperty(st, object: R, name: K, s: FSlot) {
     }
 } cold {
     let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
+    if ic::store_logged(st.rt(), st.info(), o, s.0, name.0, v, true) {
+        return Done::Next;
+    }
     let r = slow::property::set_named_k::<MH_V>(st.cx, st.fp, st.pc, o, k, v, s.0, true);
     st.result(r)
 });
@@ -1215,8 +1303,11 @@ op!(SetKeyedProperty(st, object: R, key: R, s: FSlot) {
     keyed_ic::fast_set(st, o, k, v, s)
 } cold {
     let (o, k, v) = (st.reg(object), st.reg(key), st.acc);
+    if keyed_ic::cold_front(st, o, k, v, s) {
+        return Done::Next;
+    }
     profile::record_keyed_cold(st, s, o, k);
-    prop_cold(st, PropOp::SetKeyed, o, k, v)
+    keyed_ic::cold_set(st, o, k, v)
 });
 op!(DefineKeyedOwnProperty(st, object: R, key: R, flags: u8, s: FSlot) {
     let (o, k, v) = (st.reg(object), st.reg(key), st.acc);
@@ -1225,7 +1316,7 @@ op!(DefineKeyedOwnProperty(st, object: R, key: R, flags: u8, s: FSlot) {
 } cold {
     let (o, k, v) = (st.reg(object), st.reg(key), st.acc);
     profile::record_keyed_cold(st, s, o, k);
-    prop_cold(st, PropOp::DefineKeyedOwn(flags), o, k, v)
+    keyed_ic::cold_define_own(st, o, k, v, flags)
 });
 op!(StaInArrayLiteral(st, array: R, index: R, s: FSlot) {
     let (o, k, v) = (st.reg(array), st.reg(index), st.acc);
@@ -1233,6 +1324,9 @@ op!(StaInArrayLiteral(st, array: R, index: R, s: FSlot) {
     keyed_ic::fast_sta_in_array_literal(st, o, k, v, s)
 } cold {
     let (o, k, v) = (st.reg(array), st.reg(index), st.acc);
+    if keyed_ic::literal_element(st.cx, (st.pc, st.fp), o, k, v, s) {
+        return Done::Next;
+    }
     profile::record_keyed_cold(st, s, o, k);
     prop_cold(st, PropOp::DefineKeyed, o, k, v)
 });
@@ -1379,7 +1473,13 @@ op!(BitwiseNot(st, s: FSlot) {
         st.acc = int(!i32_of(v));
         return Flow::Next;
     }
-    Flow::Cold
+    match number(v).and_then(low32) {
+        Some(x) => {
+            st.acc = int(!x);
+            Flow::Record(profile::Rec::new(s, profile::NUMBER_OPERAND))
+        }
+        None => Flow::Cold,
+    }
 } cold {
     profile::record_unary(st, s, st.acc);
     unary_cold(st, UnOp::BitNot)
@@ -1401,7 +1501,16 @@ op!(LogicalNot(st) {
     st.acc = boolean(st.acc == FALSE);
     Done::Next
 });
-op!(TypeOf(st, s: FSlot) { Flow::Cold } cold {
+op!(TypeOf(st, s: FSlot) {
+    let (name, bits) = typeof_fast(st.acc);
+    match st.rt().atom_checked(name) {
+        Some(a) => {
+            st.acc = a;
+            Flow::Record(profile::Rec::new(s, bits))
+        }
+        None => Flow::Cold,
+    }
+} cold {
     profile::record_typeof(st, s, st.acc);
     st.acc = slow::type_of(st.cx, st.acc);
     Done::Next
@@ -1431,7 +1540,8 @@ op!(TestEqual(st, lhs: R, s: FSlot) {
         st.acc = boolean(nl && nr);
         return Flow::RecordPair(profile::Pair::new(s, l, r));
     }
-    Flow::Cold
+    // Two cells of one kind have one type, so `==` is `===` (IsLooselyEqual step 1).
+    cell_pair_flow(st, s, l, r).unwrap_or(Flow::Cold)
 } cold {
     let l = st.reg(lhs);
     profile::record_compare(st, s, l, st.acc);
@@ -1442,6 +1552,9 @@ op!(TestEqualStrict(st, lhs: R, s: FSlot) {
     if is_i32(l) && is_i32(r) {
         st.acc = boolean(l == r);
         return Flow::Next;
+    }
+    if let Some(f) = cell_pair_flow(st, s, l, r) {
+        return f;
     }
     if let (Some(x), Some(y)) = (number(l), number(r)) {
         st.acc = boolean(x == y);
@@ -1461,10 +1574,8 @@ op!(TestEqualStrict(st, lhs: R, s: FSlot) {
     {
         return Flow::Cold;
     }
-    // Two BigInt cells with other bits: equal by their value (the cold body).
-    if kinds::is_bigint(l) && kinds::is_bigint(r) {
-        return Flow::Cold;
-    }
+    // Two BigInts have one kind: `cell_pair_flow` has them.
+    debug_assert!(!(kinds::is_bigint(l) && kinds::is_bigint(r)));
     st.acc = FALSE;
     Flow::RecordPair(profile::Pair::new(s, l, r))
 } cold {
@@ -1523,7 +1634,7 @@ op!(TestIn(st, lhs: R, s: FSlot) {
 } cold {
     let l = st.reg(lhs);
     profile::record_keyed_cold(st, s, st.acc, l);
-    compare_cold(st, CmpOp::In, l)
+    keyed_ic::cold_has(st, l)
 });
 // v0: no `document.all`, so only null and undefined are undetectable (as in V8 otherwise).
 op!(TestUndetectable(st) {
@@ -1661,37 +1772,55 @@ op!(CallUndefinedReceiver0(st, callee: R, s: FSlot) {
     let f = st.reg(callee);
     call_fast::<false, false>(st, s, f, UNDEFINED, 0, |_, _| UNDEFINED)
 } cold {
-    call_record_cold(st, callee, s)
+    call_undefined_cold::<0>(st, callee, s)
 });
 op!(CallUndefinedReceiver1(st, callee: R, a0: R, s: FSlot) {
     let (f, v0) = (st.reg(callee), call_operand(st, a0));
     call_fast::<false, false>(st, s, f, UNDEFINED, 1, move |_, _| v0)
 } cold {
-    call_record_cold(st, callee, s)
+    call_undefined_cold::<1>(st, callee, s)
 });
 op!(CallUndefinedReceiver2(st, callee: R, a0: R, a1: R, s: FSlot) {
     let (f, v0, v1) = (st.reg(callee), call_operand(st, a0), call_operand(st, a1));
     call_fast::<false, true>(st, s, f, UNDEFINED, 2, move |_, i| if i == 0 { v0 } else { v1 })
 } cold {
-    call_record_cold(st, callee, s)
+    call_undefined_cold::<2>(st, callee, s)
 });
 op!(CallWithSpread(st, callee: R, _args: RList, _argc: Count, s: FSlot) { Flow::Cold } cold {
-    call_record_cold(st, callee, s)
+    let f = st.reg(callee);
+    profile::record_call(st, s, f);
+    // SAFETY: the cold handler's state: `fp` is the live top frame (bytecode runs with no scratch
+    // area) and `pc` its current `CallWithSpread` (or its prefix) of verified code.
+    let v = unsafe { slow::call_spread(st.cx, st.fp, st.pc) };
+    st.switch(v)
 });
-op!(CallRuntime(st, id: RtId, args: RList, argc: Count) { Flow::Cold } cold {
-    let r = slow::call_runtime(st.cx, st.fp, st.pc, id.0, args.0, argc.0);
+// A generator body asks for its resume mode after each `ResumeGenerator`: one field read. The 2
+// objects of a generator, itself and the result of a `yield`, have direct calls (generator.rs).
+op!(CallRuntime(st, id: RtId, args: RList, argc: Count) {
+    if id.0 == RuntimeId::GeneratorGetResumeMode as u16 {
+        return generator::fast_resume_mode(st, args, argc);
+    }
+    Flow::Cold
+} cold {
+    let r = if id.0 == RuntimeId::CreateIterResultObject as u16 && argc.0 == 2 {
+        generator::yield_result(st.cx, st.fp, st.pc, args.0)
+    } else if id.0 == RuntimeId::CreateGeneratorObject as u16 && argc.0 == 2 {
+        generator::create(st.cx, st.fp, st.pc, args.0)
+    } else {
+        slow::call_runtime(st.cx, st.fp, st.pc, id.0, args.0, argc.0)
+    };
     st.result(r)
 });
 // The accumulator holds `new.target`.
 op!(Construct(st, ctor: R, args: RList, argc: Count, s: FSlot) {
     construct_ic::fast::<false>(st, ctor, args, argc, s)
 } cold {
-    call_cold(st)
+    construct_cold::<false>(st)
 });
 op!(ConstructWithSpread(st, ctor: R, args: RList, argc: Count, s: FSlot) {
     construct_ic::fast::<true>(st, ctor, args, argc, s)
 } cold {
-    call_cold(st)
+    construct_cold::<true>(st)
 });
 // Reserved (D7): the verifier rejects it.
 op!(TailCall(st, _callee: R, _args: RList, _argc: Count, _s: FSlot) { Flow::Cold } cold {
@@ -1743,16 +1872,40 @@ op!(GetTemplateObject(st, description: K, _s: FSlot) { Flow::Cold } cold {
 
 // ---- closures, contexts, arguments ---------------------------------------------------------
 
-op!(CreateClosure(st, function: K, s: FSlot, _flags: u8) { Flow::Cold } cold {
+op!(CreateClosure(st, function: K, s: FSlot, _flags: u8) {
+    let f = crate::closure_site::closure(st.cx, st.fp, st.pc, function.0);
+    if f == 0 {
+        return Flow::Cold;
+    }
+    profile::record_closure(st, s, f);
+    st.acc = f;
+    Flow::Next
+} cold {
     let r = slow::create_closure(st.cx, st.fp, st.pc, function.0);
     profile::record_closure(st, s, r);
     st.result(r)
 });
-op!(CreateFunctionContext(st, scope: K, slots: u32) { Flow::Cold } cold {
+op!(CreateFunctionContext(st, scope: K, slots: u32) {
+    match crate::closure_site::context(st.cx, st.fp, st.pc, scope.0, slots, false) {
+        0 => Flow::Cold,
+        c => {
+            st.acc = c;
+            Flow::Next
+        }
+    }
+} cold {
     let r = slow::create_context(st.cx, st.fp, st.pc, CtxKind::Function, scope.0, slots, UNDEFINED);
     st.result(r)
 });
-op!(CreateBlockContext(st, scope: K) { Flow::Cold } cold {
+op!(CreateBlockContext(st, scope: K) {
+    match crate::closure_site::context(st.cx, st.fp, st.pc, scope.0, 0, true) {
+        0 => Flow::Cold,
+        c => {
+            st.acc = c;
+            Flow::Next
+        }
+    }
+} cold {
     let r = slow::create_context(st.cx, st.fp, st.pc, CtxKind::Block, scope.0, 0, UNDEFINED);
     st.result(r)
 });
@@ -1839,25 +1992,33 @@ op!(ForInEnumerate(st, receiver: R) { Flow::Cold } cold {
     let r = slow::for_in_enumerate(st.cx, st.fp, st.pc, o);
     st.result(r)
 });
-// v0: the key array is the cache type and the cache array (no enum caches yet).
+// The cache registers: the cache type (`property::for_in_type`: the receiver's shape if the key
+// array is a cached one, else the key array), the key array, the key count.
 op!(ForInPrepare(st, cache: R, s: FSlot) {
-    let keys = st.acc;
-    if !object::is_array(keys) {
+    // x86-64: the cold body ([`for_in_prepare_cold`]).
+    if cfg!(target_arch = "x86_64") || !for_in_prepare::<true>(st, cache) {
         return Flow::Cold;
     }
-    let Some(n) = for_in_len(keys) else { return Flow::Cold };
-    st.set_reg(cache, keys);
-    st.set_reg(cache.plus(1), keys);
-    st.set_reg(cache.plus(2), n);
-    Flow::Record(profile::Rec::new(s, profile::for_in_bits(keys)))
+    Flow::Record(profile::Rec::new(s, profile::for_in_bits(st.acc)))
 } cold {
     profile::record_for_in(st, s, st.acc);
     for_in_prepare_cold(st, cache)
 });
-op!(ForInNext(st, receiver: R, index: R, cache: R, s: FSlot) { Flow::Cold } cold {
+op!(ForInNext(st, receiver: R, index: R, cache: R, s: FSlot) {
+    let (ty, keys) = (st.reg(cache), st.reg(cache.plus(1)));
+    match property::for_in_next_cached(st.reg(receiver), ty, keys, st.reg(index)) {
+        // The first key took the cold body, which recorded this shape.
+        Some(k) => {
+            st.acc = k;
+            Flow::Next
+        }
+        None => Flow::Cold,
+    }
+} cold {
     profile::record_for_in_next(st, s, st.reg(receiver));
-    let (o, keys, i) = (st.reg(receiver), st.reg(cache.plus(1)), st.reg(index));
-    let r = slow::for_in_next(st.cx, st.fp, st.pc, o, keys, i);
+    let (o, ty, keys) = (st.reg(receiver), st.reg(cache), st.reg(cache.plus(1)));
+    let i = st.reg(index);
+    let r = slow::for_in_next(st.cx, st.fp, st.pc, o, (ty, keys), i);
     st.result(r)
 });
 op!(ForInStep(st, index: R) {
@@ -1938,20 +2099,42 @@ op!(GetSuperConstructor(st, dst: R) {
 });
 
 // ---- generators: slow/generator.rs (P1-GEN-VM), frame-switch protocol ----------------------
+// The fast bodies are in generator.rs ("the hot bodies of the generator opcodes").
 
-op!(SwitchOnGeneratorState(st, generator: R, table: K) { Flow::Cold } cold {
+op!(SwitchOnGeneratorState(st, generator: R, table: K) {
+    generator::fast_switch(st, generator, table)
+} cold {
     let (acc, next) = (st.acc, st.next);
     let r = slow::switch_on_generator_state(st.cx, st.fp, st.pc, next, acc, generator.0, table.0);
     st.switch(r)
 });
-op!(SuspendGenerator(st, generator: R, registers: RList, count: Count, id: u32) { Flow::Cold } cold {
-    let (acc, next) = (st.acc, st.next);
-    let r = slow::suspend_generator(
-        st.cx, st.fp, st.pc, next, acc, generator.0, registers.0, count.0, id,
-    );
-    st.switch(r)
+op!(SuspendGenerator(st, generator: R, registers: RList, count: Count, id: u32) {
+    // x86-64: the cold block (as `ForInPrepare`).
+    if cfg!(target_arch = "x86_64")
+        || !generator::fast_suspend(st, generator, registers, count, id)
+    {
+        return Flow::Cold;
+    }
+    match Return::fast(st) {
+        Done::Jump(ret) => Flow::Jump(ret),
+        Done::Next => Flow::Next,
+    }
+} cold {
+    if cfg!(target_arch = "x86_64")
+        && generator::fast_suspend(st, generator, registers, count, id)
+    {
+        Return::fast(st)
+    } else {
+        let (acc, next) = (st.acc, st.next);
+        let r = slow::suspend_generator(
+            st.cx, st.fp, st.pc, next, acc, generator.0, registers.0, count.0, id,
+        );
+        st.switch(r)
+    }
 });
-op!(ResumeGenerator(st, generator: R, registers: RList, count: Count) { Flow::Cold } cold {
+op!(ResumeGenerator(st, generator: R, registers: RList, count: Count) {
+    generator::fast_resume(st, generator, registers, count)
+} cold {
     let r = slow::resume_generator(st.cx, st.fp, st.pc, st.next, generator.0, registers.0, count.0);
     st.switch(r)
 });
@@ -2125,13 +2308,13 @@ pub(crate) const COLD_COUNT: usize = {
 /// per call, 1-3% of all instructions on t0-call, deltablue, richards and t0-prop; x86-64
 /// callgrind, m5-p0). The order here:
 ///
-/// 1. the callee tests (with `EARLY`: only the function test) and the receiver test, without
-///    the global object (`call::try_bind_this(.., UNDEFINED)`);
+/// 1. the callee tests (with `EARLY`: the function test and [`refused_early`]) and the receiver
+///    test, without the global object (`call::try_bind_this(.., UNDEFINED)`);
 /// 2. the frame size test (`call::call_frame_fp`), then the missing arguments are written
 ///    (`call::fill_missing_args`), so the frame base is dead before the next tests;
 /// 3. with `EARLY` (M6-P1 CBC): the receiver with the global object
 ///    (`call::bound_with_global`) and the arguments (`call::write_call_args`), then the
-///    other callee tests (kind, class constructor, realm), so the receiver and the arguments
+///    other callee tests ([`refused_late`], realm), so the receiver and the arguments
 ///    hold no register across those tests and the count;
 /// 4. the unit (`budget <= 1` goes cold, X-PF1) and the count;
 /// 5. the decrement, without `EARLY` the receiver and the arguments as in step 3, and the
@@ -2171,6 +2354,10 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
         return Flow::Cold;
     }
     let fi = object::function_info(callee);
+    // A host function goes cold before the first write (lane host-calls).
+    if EARLY && refused_early(fi) {
+        return Flow::Cold;
+    }
     if !EARLY && !callee_runs_here(st, callee, fi) {
         return Flow::Cold;
     }
@@ -2181,7 +2368,7 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
     };
     let base = st.fp.wrapping_add(st.info().register_count as usize);
     // A frame that does not fit (R3-2).
-    let Some(nfp) = call::call_frame_fp(base, st.cx.stack_limit, fi, argc) else {
+    let Some(nfp) = call::call_frame_fp_at(base, &st.cx.stack_limit, fi, argc) else {
         return Flow::Cold;
     };
     // SAFETY: `nfp` is `call_frame_fp` of `base`, the first free slot above the live top frame
@@ -2192,7 +2379,7 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
         let this = call::bound_with_global(fi, this, rd.cx.global_this);
         // SAFETY: as above; `arg` reads registers of the current verified instruction.
         unsafe { call::write_call_args::<LIST>(nfp, this, argc, |i| arg(rd.fp, i)) };
-        if !callee_runs_here(st, callee, fi) {
+        if refused_late(fi) || object::function_realm(callee) != st.cx.realm {
             return Flow::Cold;
         }
     }
@@ -2216,12 +2403,50 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
     }
     // SAFETY: as above; the receiver and the arguments are written.
     unsafe {
-        call::write_call_header(nfp, fi, callee, argc, fp, next, || {
+        call::write_call_header::<true>(nfp, fi, callee, argc, fp, next, || {
             object::function_context(callee)
         })
     };
     st.fp = nfp;
     jump_to_callee(st, fi.code, s)
+}
+
+/// The tests of [`callee_runs_here`] on the FunctionInfo in 2 parts, for `EARLY`: this one before
+/// the first write, [`refused_late`] after the receiver and the arguments. Each part is one test of
+/// a byte in memory:
+///
+/// | Target | Before the first write | After the arguments |
+/// |---|---|---|
+/// | Windows | the flags: a host function, a class constructor | the slot kind: native code |
+/// | the others | the slot kind: a host function, native code | the flags: a class constructor |
+///
+/// Windows has another order because LLVM makes one 64-bit address constant for each field there,
+/// not one base for all. The constant of the slot kind (offset 0) is also the last word of the
+/// header (int32 0). With the kind test first, it stays in a register from there to the header,
+/// and 4 handlers save 1 or 2 registers more on entry (rule 81). The flags are read as one volatile
+/// byte: LLVM would keep a word that it can use again for the strict bit, which costs the same.
+#[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
+#[inline(always)]
+fn refused_early(fi: &FunctionInfo) -> bool {
+    use crate::function_info::fi_flags::{CLASS_CONSTRUCTOR, HOST};
+    if cfg!(not(windows)) {
+        return fi.slot.kind_byte() != DispatchKind::Interp as u8;
+    }
+    const { assert!(HOST | CLASS_CONSTRUCTOR <= u8::MAX as u32) };
+    // SAFETY: the low byte of a field of the live FunctionInfo (x86-64 is little-endian).
+    let low = unsafe { (&raw const fi.flags).cast::<u8>().read_volatile() };
+    u32::from(low) & (HOST | CLASS_CONSTRUCTOR) != 0
+}
+
+/// The second part of [`refused_early`].
+#[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
+#[inline(always)]
+fn refused_late(fi: &FunctionInfo) -> bool {
+    if cfg!(windows) {
+        fi.slot.kind_byte() != DispatchKind::Interp as u8
+    } else {
+        fi.is_class_constructor()
+    }
 }
 
 /// The callee tests of the x86-64 `call_fast` after the function test: bytecode that T0 runs
@@ -2320,18 +2545,23 @@ fn call_record_out_or_cold(st: &mut St<'_>) -> Done {
 }
 
 /// The cold body of `CallProperty0`, `CallProperty1` and `CallProperty2` (`N` arguments) on
-/// x86-64 (not spike-native): [`call_receiver_cold`] with the call of `slow::call_property`
+/// x86-64 (not spike-native): [`call_receiver_cold`] (for a FUNCTION receiver
+/// [`function_receiver`]) with the call of `slow::call_property`
 /// in place of `slow::call` at its end (M9 OXC-W2-HOSTCALL), where a call with a receiver
 /// that is not a FUNCTION and no record due arrives (a host method of a String, an Array,
-/// `Math`). `slow::call_property` runs a host callee with `N` known and gives every other
-/// call to `slow::call`, so the tests, the record and the forward run as before, and the
+/// `Math`). `slow::call_property` runs a host callee with `N` known and sends every other call on
+/// by its callee (`call_fixed`), so the tests, the record and the forward run as before, and the
 /// handler keeps one call and the state of the base cold body.
 #[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
 #[inline(always)]
 fn call_property_cold<const N: u32>(st: &mut St<'_>, callee: R, s: FSlot, receiver: R) -> Done {
+    // As in `call_receiver_cold`.
+    let _ = (callee, s);
     let this = st.reg(receiver);
     if object::is_function(this) {
-        return call_receiver_cold(st, callee, s, Some(receiver));
+        // SAFETY: as in `call_receiver_cold`, and `this` is the receiver.
+        let v = unsafe { function_receiver::<N>(st.cx, st.pc, st.fp, this) };
+        return st.switch(v);
     }
     if st.cx.budget > crate::interp::BUDGET - profile::CALL_WINDOW {
         // SAFETY: as in `call_receiver_cold`.
@@ -2343,6 +2573,43 @@ fn call_property_cold<const N: u32>(st: &mut St<'_>, callee: R, s: FSlot, receiv
     // verified code, and `this` its receiver register.
     let v = unsafe { slow::call_property::<N>(st.cx, st.fp, st.pc, this, st.acc) };
     st.switch(v)
+}
+
+/// [`call_property_cold`] of a FUNCTION receiver `this`, out of line (inline it cost the cold
+/// handler 3 callee-saved registers). A builtin with a leaf form (`Array.isArray(x)`,
+/// `Promise.resolve(x)`; lane host-calls) is no `apply` and no `call`, so it takes
+/// `slow::call_property` at once; every other call takes the way of [`call_receiver_cold`].
+///
+/// # Safety
+/// As [`forward_or_call`], for a `CallProperty<N>` or its prefix; `this` is its receiver.
+#[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
+#[inline(never)]
+unsafe fn function_receiver<const N: u32>(
+    cx: &mut crate::interp::Cx,
+    pc: *const u8,
+    fp: *mut u64,
+    this: u64,
+) -> u64 {
+    let window = cx.budget > crate::interp::BUDGET - profile::CALL_WINDOW;
+    // SAFETY: caller contract.
+    unsafe {
+        let Some(f) = fixed_callee(pc, fp) else {
+            return record_call_out(cx, pc, fp);
+        };
+        if object::is_function(f) {
+            let fi = object::function_info(f);
+            if fi.leaf.is_some() && !window {
+                return slow::call_property::<N>(cx, fp, pc, this, UNDEFINED);
+            }
+            if fi.host.is_some() {
+                return forward_or_call(cx, pc, fp, f);
+            }
+        }
+        if window {
+            return record_call_out(cx, pc, fp);
+        }
+    }
+    slow::call(cx, fp, pc, UNDEFINED)
 }
 
 /// The cold body of `CallProperty0`-`2` on the other targets and builds: [`call_record_cold`]
@@ -2485,9 +2752,10 @@ unsafe fn record_call_out(cx: &mut crate::interp::Cx, pc: *const u8, fp: *mut u6
 /// forwarded `apply` or `call`; then the call takes its budget unit (after the push, as
 /// `slow::call`'s `forward`) and the dispatch goes on at the callee's first instruction. Every
 /// forward that `forward_frame` refuses takes `slow::call` after the record (a list form with
-/// no receiver: [`record_call_out`]). Same VM state as the cold path: `slow::call` takes no step
-/// before its `forward` in these cases (its poll runs only at a budget of 0 or below, which
-/// `forward_frame` refuses).
+/// no receiver: [`record_call_out`]), and a `CallProperty0`-`2` whose callee is not `apply` or
+/// `call` takes `slow::call_property` (RESOLVE-RECEIVER). Same VM state as the cold path:
+/// `slow::call` takes no step before its `forward` in these cases (its poll runs only at a
+/// budget of 0 or below, which `forward_frame` refuses).
 ///
 /// Out of line, with the state of the cold handler and the callee as arguments (4, all in
 /// registers): only `cx` lives across the call in the cold handler, as across `slow::call`.
@@ -2553,10 +2821,38 @@ unsafe fn forward_or_call(cx: &mut crate::interp::Cx, pc: *const u8, fp: *mut u6
     };
     // SAFETY: as above.
     let this = unsafe { *fp.offset(this) };
+    if object::function_info(this).host.is_some() && call::may_forward(cx, f) {
+        use crate::interp::dsl::S1;
+        // A host target of `apply` or `call` (HOST-FORWARD).
+        // SAFETY: the contract of this function: `pc` is the `CallProperty<N>` of its arm, with no
+        // prefix, and `this` its receiver, a FUNCTION.
+        return unsafe {
+            match op {
+                CALL_PROPERTY0 => slow::call_forwarder::<0, S1>(cx, fp, pc, this, f),
+                CALL_PROPERTY1 => slow::call_forwarder::<1, S1>(cx, fp, pc, this, f),
+                CALL_PROPERTY2 => slow::call_forwarder::<2, S1>(cx, fp, pc, this, f),
+                _ => slow::call(cx, fp, pc, acc),
+            }
+        };
+    }
     // SAFETY: the contract of this function.
     let (nfp, code) = unsafe { call::forward_frame(cx, fp, next, f, this, argc, arg) };
     if nfp.is_null() {
-        return slow::call(cx, fp, pc, acc);
+        // RESOLVE-RECEIVER: a host callee that cannot forward to its FUNCTION receiver
+        // (`Promise.resolve(x)`) takes the short host call.
+        if call::may_forward(cx, f) {
+            return slow::call(cx, fp, pc, acc);
+        }
+        // SAFETY: the contract of this function: `pc` is the `CallProperty<N>` of its arm, with
+        // no prefix, `this` its receiver, and its callee no `may_forward`.
+        return unsafe {
+            match op {
+                CALL_PROPERTY0 => slow::call_property::<0>(cx, fp, pc, this, acc),
+                CALL_PROPERTY1 => slow::call_property::<1>(cx, fp, pc, this, acc),
+                CALL_PROPERTY2 => slow::call_property::<2>(cx, fp, pc, this, acc),
+                _ => slow::call(cx, fp, pc, acc),
+            }
+        };
     }
     cx.budget -= 1;
     cx.out_fp = nfp;
@@ -2667,8 +2963,8 @@ fn int32_mul(a: i32, b: i32) -> Option<i32> {
 //
 // - `LdaGlobalInsideTypeof` has the `LdaGlobal` form of M8-P1 X86-SHAPE2
 //   (`ic::load_global_fast`, `interp::tails::load_global`): 4 entry saves to 0.
-// - `ForInPrepare` leaves a key array with a long length to its cold body ([`for_in_len`],
-//   [`for_in_prepare_cold`]): 7 entry saves to 0.
+// - `ForInPrepare` leaves its work to its cold body ([`for_in_prepare_cold`]): 7 entry saves
+//   to 0.
 // - The x86-64 `call_fast` sets the accumulator to undefined first, not last. The `Call*`
 //   opcodes write it (`acc: Write`), and no `Call*` cold body reads it (`slow::call` reads
 //   its `acc` only as the `new.target` of a `Construct`, which does not use `call_fast`),
@@ -2678,40 +2974,40 @@ fn int32_mul(a: i32, b: i32) -> Option<i32> {
 //   `CallUndefinedReceiver2` 4 to 3; `CallProperty2` and `CallUndefinedReceiver` keep 6 and
 //   4).
 
-/// The key count of a `ForInPrepare` key array `keys` (an Array), as an int32 value. On
-/// x86-64 `None` for an array whose length is not an int32 (2^31 or more): the fast body
-/// sends it to its cold body, so it has no call of `object::array_len`'s cold part
-/// (`ForInPrepare` saved 7 registers on entry for that call). Other targets: always `Some`.
+/// The steps of `ForInPrepare` for the key array in the accumulator: the cache type
+/// (`property::for_in_type`), the key array and the key count as an int32 value go into the 3
+/// `cache` registers. False, with nothing changed, if the accumulator is no Array, or with `FAST`
+/// an Array whose length is not an int32 (2^31 or more; a call reads it).
 #[inline(always)]
-fn for_in_len(keys: u64) -> Option<u64> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let w = object::rd(object::cell(keys), object::arr::LENGTH);
-        is_i32(w).then(|| int(w as i32))
+fn for_in_prepare<const FAST: bool>(st: &mut St<'_>, cache: R) -> bool {
+    let keys = st.acc;
+    if !object::is_array(keys) {
+        return false;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        Some(int(object::array_len(keys) as i32))
-    }
+    let n = if !FAST {
+        object::array_len(keys)
+    } else if is_i32(object::rd(object::cell(keys), object::arr::LENGTH)) {
+        object::array_len_dense(keys)
+    } else {
+        return false;
+    };
+    let (ty, n) = property::for_in_type(keys, n);
+    st.set_reg(cache, ty);
+    st.set_reg(cache.plus(1), keys);
+    st.set_reg(cache.plus(2), int(n as i32));
+    true
 }
 
-/// The cold body of `ForInPrepare` after its record. On x86-64 the fast body also leaves a
-/// key array with a long length here ([`for_in_len`]): this does what the fast body does
-/// (the record ran already: `profile::record_for_in` adds the bits of the fast record).
-/// Any other accumulator is a VM bug (the key array comes from `ForInEnumerate`).
+/// The cold body of `ForInPrepare` after its record. On x86-64 it does the whole work: the fast
+/// body goes there at once, one time per loop, as the steps of a cached key array need more
+/// registers than an x86-64 handler has free (the record ran already: `profile::record_for_in`
+/// adds the bits of the fast record). Other targets leave a long key array here. An accumulator
+/// that is no Array is a VM bug (the key array comes from `ForInEnumerate`).
 #[inline(always)]
 fn for_in_prepare_cold(st: &mut St<'_>, cache: R) -> Done {
-    #[cfg(target_arch = "x86_64")]
-    if object::is_array(st.acc) {
-        let keys = st.acc;
-        let n = int(object::array_len(keys) as i32);
-        st.set_reg(cache, keys);
-        st.set_reg(cache.plus(1), keys);
-        st.set_reg(cache.plus(2), n);
+    if for_in_prepare::<false>(st, cache) {
         return Done::Next;
     }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = cache;
     throw_msg(
         st,
         ErrorKind::Error,
@@ -2838,7 +3134,7 @@ op!(GetNamedPropertyStar(st, object: R, name: K, s: FSlot, dst: R) {
         Some(v) => {
             ic::ic_count!(hit, Load);
             st.acc = v;
-            let d = named_star_dst(st.pc, st.next, dst);
+            let d = dsl::star_dst::<GET_NAMED_STAR_LEN>(st.pc, st.next, dst);
             st.set_reg(d, v);
             Flow::Next
         }
@@ -2885,63 +3181,6 @@ op!(LdaContextSlotStar(st, context: R, i: CSlot, depth: Depth, dst: R) {
         other => other,
     }
 } cold { star_cold(ctx_cold(st), st, dst) });
-
-/// The `dst` of `GetNamedPropertyStar` at its hit exit: [`dsl::star_dst`], and on x86-64 the
-/// same register with a branch on the sign of the one-byte operand in place of the select of
-/// [`R::of_out_operand`] (the aarch64 form of that function; K-4 fix of the STAR-DST probe).
-///
-/// The hit paths of the IC (the field kinds, the array and string lengths, the prototype
-/// load) join before this read, so its code is one block. With the select it was 9
-/// instructions on x86-64 (the read, `lea`, `test`, `cmov`, the store and a dispatch of 4),
-/// too long for LLVM to copy into each hit path, as it does with the 3-instruction dispatch of
-/// `GetNamedProperty`; a hit then also takes a jump to it. The branch form is 7 (the read,
-/// `test`, `js`, the store and the dispatch of 3): a field hit runs the 41 instructions of
-/// `GetNamedProperty` + 5 (the read, `test`, `js`, the store, the jump to the shared block).
-/// The negative arm (a parameter or the receiver as `dst`) is cold.
-#[inline(always)]
-fn named_star_dst(pc: *const u8, next: *const u8, decoded: R) -> R {
-    #[cfg(target_arch = "x86_64")]
-    {
-        star_dst_branch::<GET_NAMED_STAR_LEN>(pc, next, decoded)
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        dsl::star_dst::<GET_NAMED_STAR_LEN>(pc, next, decoded)
-    }
-}
-
-/// [`dsl::star_dst`] with the `R::from_operand_branch` decode (the aarch64 form of
-/// [`R::of_out_operand`]): `v - HEADER` for a negative operand on its own cold arm. The
-/// `asm!` block keeps the arm a branch (LLVM does not speculate it into a select). It builds
-/// on every target for the test; only x86-64 calls it.
-#[cfg(any(target_arch = "x86_64", test))]
-#[inline(always)]
-fn star_dst_branch<const LEN: usize>(pc: *const u8, next: *const u8, decoded: R) -> R {
-    if next == pc.wrapping_add(LEN) {
-        // SAFETY: as in `dsl::star_dst`: `pc` is a one-byte-scale fused opcode of verified
-        // code (`next` is `pc + LEN`), whose last byte is its one-byte `dst` operand.
-        let b = unsafe { core::ptr::read_volatile(pc.add(LEN - 1)) };
-        let o = isize::from(b as i8);
-        if o < 0 {
-            core::hint::cold_path();
-            let mut n = o;
-            // SAFETY: an empty block (a comment): no instruction, no memory access, no flag
-            // change. `n` comes back as it went in.
-            unsafe {
-                core::arch::asm!(
-                    "/* {n} */",
-                    n = inout(reg) n,
-                    options(pure, nomem, nostack, preserves_flags)
-                );
-            }
-            R(n - crate::frame::HEADER as isize)
-        } else {
-            R(o)
-        }
-    } else {
-        decoded
-    }
-}
 
 /// The end of the cold body of a fused context load: the `Star dst` of the pair only when the
 /// load gave a value (`Done::Next`).
@@ -3373,97 +3612,49 @@ mod int32_fast_paths {
     }
 }
 
-/// [`star_dst_branch`] (the x86-64 hit exit of `GetNamedPropertyStar`) gives the register of
-/// [`dsl::star_dst`] for every one-byte `dst`, and the decoded one at another scale.
+/// [`dsl::star_dst`] gives the register of a `Star` operand for every one-byte `dst`, and the
+/// decoded one at another scale.
 #[cfg(test)]
-mod star_dst_branch_form {
-    use super::{GET_NAMED_STAR_LEN, R, dsl, star_dst_branch};
+mod star_dst_form {
+    use super::{GET_NAMED_STAR_LEN, R, dsl};
 
     #[test]
-    fn equals_the_select_form() {
+    fn equals_the_decoded_operand() {
         const LEN: usize = GET_NAMED_STAR_LEN;
         let decoded = R(1234);
         for b in 0..=u8::MAX {
             let mut code = [0u8; LEN + 2];
             code[LEN - 1] = b;
             let pc = code.as_ptr();
-            let one = pc.wrapping_add(LEN);
-            let want = dsl::star_dst::<LEN>(pc, one, decoded);
+            let one = dsl::star_dst::<LEN>(pc, pc.wrapping_add(LEN), decoded);
             assert_eq!(
-                star_dst_branch::<LEN>(pc, one, decoded),
-                want,
+                one,
+                R::from_operand(i32::from(b as i8)),
                 "dst byte {b:#04x}"
             );
-            assert_eq!(want, R::of_out_operand(i32::from(b as i8)));
             let wide = pc.wrapping_add(LEN + 1);
-            assert_eq!(star_dst_branch::<LEN>(pc, wide, decoded), decoded);
+            assert_eq!(dsl::star_dst::<LEN>(pc, wide, decoded), decoded);
         }
     }
 }
 
-// ---- TO-BOOL' (SET-16 car 2, T'): the cell test of the ToBoolean cold bodies ----------------
+// ---- TO-BOOL': the ToBoolean cold bodies --------------------------------------------------------
 // At the file end: no line above moves (the `path:line` cites of docs/adr and docs/plan).
 
 /// The cold body of the 4 ToBoolean opcodes (`ToBoolean`, `ToBooleanLogicalNot`,
 /// `JumpIfToBooleanTrue`, `JumpIfToBooleanFalse`): ToBoolean of a value that [`fast_truthy`]
-/// did not answer (a double, a cell or the hole). Their fast bodies do not change, so the hot
-/// handler bytes are the bytes of the base (seam rule R-B).
-///
-/// T' (redesign r3 section 2.5): a cell whose kind is always true (a symbol or an object:
-/// `conv::cell_truth`) gives true with no call: one byte load (the kind byte), no write. Every
-/// other value (a double, a string, a BigInt, the hole) takes the `#[inline(never)]` call
-/// `slow::to_boolean`, as in the base; so does every value when a test turns the cell test
-/// off on its thread (`TO_BOOL_ARM_OFF`).
+/// did not answer (a double, a BigInt or the hole). The cell test that was here (T', redesign
+/// r3 section 2.5) is in the fast body: `if (node)` ran this body for each object.
 /// The same function runs in each cold body: the cold handlers, the match loop and
 /// `step_cold::<S>` (`Wide` and `ExtraWide`).
 #[inline(always)]
 pub(crate) fn to_bool_cold(v: u64) -> bool {
-    use crate::conv::{CellTruth, cell_truth};
-    // The cell test is explicit: `cell_kind` gives 0 for a value that is not a cell, and
-    // class 0 is `Always`.
-    if kinds::is_cell_bits(v)
-        && cell_truth(kinds::cell_kind(v)) == CellTruth::Always
-        && to_bool_arm_on()
-    {
-        #[cfg(test)]
-        TO_BOOL_ARM_HITS.with(|n| n.set(n.get() + 1));
-        to_bool_stats::arm();
-        true
-    } else {
-        slow::to_boolean(v)
-    }
+    slow::to_boolean(v)
 }
 
-/// The T' cell test is on in every build that is not a test.
-#[cfg(not(test))]
-#[inline(always)]
-const fn to_bool_arm_on() -> bool {
-    true
-}
-
-/// A test can turn the T' cell test off on its thread (`TO_BOOL_ARM_OFF`), to compare it with
-/// the base call in one process.
-#[cfg(test)]
-#[inline(always)]
-fn to_bool_arm_on() -> bool {
-    !TO_BOOL_ARM_OFF.get()
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Tests: the hits of the T' cell test of [`to_bool_cold`] on this thread (the
-    /// `tails::WIDE_RUNS` form).
-    pub(crate) static TO_BOOL_ARM_HITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-    /// Tests: true turns the T' cell test of [`to_bool_cold`] off on this thread (every value
-    /// takes `slow::to_boolean`).
-    pub(crate) static TO_BOOL_ARM_OFF: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-}
-
-/// The TO-BOOL counts of the route line (feature `ic-stats`; without it the functions are
+/// The TO-BOOL count of the route line (feature `ic-stats`; without it the function is
 /// empty). Per thread; one line to stderr when the thread ends:
-/// `ep9 ic-stats: to-boolean slow=N arm=N` (`slow` = the calls of `slow::to_boolean`; `arm` =
-/// the hits of the T' cell test). The line of the route TO-BOOL: `arm` is the number of calls
-/// of `slow::to_boolean` that T' removes.
+/// `ep9 ic-stats: to-boolean slow=N` (the calls of `slow::to_boolean`).
 pub(crate) mod to_bool_stats {
     /// Counts one call of `slow::ops_misc::to_boolean`; gives `v` back.
     #[inline(always)]
@@ -3473,33 +3664,23 @@ pub(crate) mod to_bool_stats {
         v
     }
 
-    /// Counts one hit of the T' cell test.
-    #[inline(always)]
-    pub(crate) fn arm() {
-        #[cfg(feature = "ic-stats")]
-        imp::COUNTS.with(|c| c.arm.set(c.arm.get() + 1));
-    }
-
     #[cfg(feature = "ic-stats")]
     mod imp {
         use core::cell::Cell;
 
         pub(super) struct Counts {
             pub(super) slow: Cell<u64>,
-            pub(super) arm: Cell<u64>,
         }
 
         impl Drop for Counts {
             fn drop(&mut self) {
-                let (slow, arm) = (self.slow.get(), self.arm.get());
-                eprintln!("ep9 ic-stats: to-boolean slow={slow} arm={arm}");
+                let slow = self.slow.get();
+                eprintln!("ep9 ic-stats: to-boolean slow={slow}");
             }
         }
 
         std::thread_local! {
-            pub(super) static COUNTS: Counts = const {
-                Counts { slow: Cell::new(0), arm: Cell::new(0) }
-            };
+            pub(super) static COUNTS: Counts = const { Counts { slow: Cell::new(0) } };
         }
     }
 }
@@ -3589,4 +3770,173 @@ pub(crate) mod k_side {
             st.result(r)
         }
     }
+}
+
+// ---- `===` and `==` of two cells of one kind (CELL-PAIR) --------------------------------------
+//
+// At the end of the file, so no cited line moves.
+
+/// The result and the record of `===` for two cells of one kind byte, or `None` for any other
+/// pair. Two symbols, two objects of one kind or two atoms: their bits decide (an atom is the
+/// only one of its text), and the record is the class of the kind, a constant of one table read
+/// (`profile::cell_pair`), so the exit is the plain record exit with its no-change test
+/// (`dsl::record_exit`), not the pair record of [`TestEqualStrict`]'s other arms. The cold body
+/// if a text or a BigInt value decides: nothing is changed then.
+#[inline(always)]
+fn cell_pair_flow(st: &mut St<'_>, s: FSlot, l: u64, r: u64) -> Option<Flow> {
+    match profile::cell_pair(l, r) {
+        profile::CellPair::Bits(bits) => {
+            st.acc = boolean(l == r);
+            Some(Flow::Record(profile::Rec::new(s, bits)))
+        }
+        profile::CellPair::Value => Some(Flow::Cold),
+        profile::CellPair::Other => None,
+    }
+}
+
+// ---- `typeof` with no call (TYPEOF-FAST) ------------------------------------------------------
+
+/// The atom of `typeof v` (`conv::type_of`) and the record bits of `v` (`profile::type_bits`: one
+/// `TypeSet` bit): the bit names the string, so one classification gives both.
+#[inline(always)]
+fn typeof_fast(v: u64) -> (crate::runtime::Atom, u32) {
+    use crate::runtime::Atom;
+    use ep9_facts::TypeSet;
+    let bits = profile::type_bits(v);
+    const fn bit(t: TypeSet) -> u32 {
+        t.bits() as u32
+    }
+    const INT32: u32 = bit(TypeSet::INT32);
+    const DOUBLE: u32 = bit(TypeSet::DOUBLE);
+    const UNDEFINED: u32 = bit(TypeSet::UNDEFINED);
+    const BOOLEAN: u32 = bit(TypeSet::BOOLEAN);
+    const STRING: u32 = bit(TypeSet::STRING);
+    const SYMBOL: u32 = bit(TypeSet::SYMBOL);
+    const BIGINT: u32 = bit(TypeSet::BIGINT);
+    const FUNCTION: u32 = bit(TypeSet::FUNCTION);
+    let name = match bits {
+        INT32 | DOUBLE => Atom::Number,
+        UNDEFINED => Atom::Undefined,
+        BOOLEAN => Atom::Boolean,
+        STRING => Atom::String,
+        SYMBOL => Atom::Symbol,
+        BIGINT => Atom::Bigint,
+        FUNCTION => Atom::Function,
+        // null and every other object.
+        _ => Atom::Object,
+    };
+    debug_assert!(name.id() == crate::conv::type_of(v).id());
+    (name, bits)
+}
+
+// ---- the cold bodies of T0 that push the frame of an accessor (ACCESS-FRAME, slow/access.rs) ----
+
+/// The opcodes whose cold body in a handler of T0 (and in an arm of the match loop) is not the one of
+/// a step of T1 code: it may leave the frame of an accessor or of a field initializer ([`cold_of_t0`]).
+macro_rules! if_access {
+    (GetNamedProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (SetNamedProperty { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    (CallRuntime { $($y:tt)* } else { $($n:tt)* }) => { $($y)* };
+    ($other:ident { $($y:tt)* } else { $($n:tt)* }) => { $($n)* };
+}
+pub(crate) use if_access;
+
+/// The cold body of an instruction at one-byte scale in T0.
+macro_rules! cold_of_t0 {
+    (GetNamedProperty, $st:ident; $o:ident, $k:ident, $s:ident) => {
+        $crate::interp::ops::access_load(&mut $st, $o, $k, $s)
+    };
+    (SetNamedProperty, $st:ident; $o:ident, $k:ident, $s:ident) => {
+        $crate::interp::ops::access_store(&mut $st, $o, $k, $s)
+    };
+    (CallRuntime, $st:ident; $id:ident, $args:ident, $argc:ident) => {
+        if $id.0 == ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u16 && $argc.0 == 2 {
+            $crate::interp::ops::access_initializer(&mut $st, $args)
+        } else {
+            $crate::interp::ops::CallRuntime::cold(&mut $st, $id, $args, $argc)
+        }
+    };
+    ($name:ident, $st:ident; $($a:ident),*) => {
+        $crate::interp::ops::$name::cold(&mut $st, $($a),*)
+    };
+}
+pub(crate) use cold_of_t0;
+
+/// The result 0 of an access: the new frame (no exception is pending), or the unwind.
+#[inline(always)]
+fn access_zero(st: &mut St<'_>) -> Done {
+    if st.rt().pending() != 0 {
+        return st.unwind();
+    }
+    st.fp = st.cx.out_fp;
+    st.acc = UNDEFINED;
+    Done::Jump(st.cx.out_pc)
+}
+
+/// The cold body of `GetNamedProperty`. A getter that a case of the site names is found first: a field
+/// read (`accessor::direct_read`), its frame in this loop, or the call from Rust. `get_named_as` takes
+/// everything else.
+#[inline(always)]
+pub(crate) fn access_load(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
+    let (o, k) = (st.reg(object), st.constant(name));
+    if let Some(g) = ic::setter::getter_front(st.rt(), st.info(), o, s.0, k) {
+        if let Some(v) = crate::accessor::direct_read(st.rt(), g, o) {
+            st.acc = v;
+            return Done::Next;
+        }
+        if slow::access::getter_frame(st.cx, st.fp, st.pc, g, o) {
+            st.fp = st.cx.out_fp;
+            st.acc = UNDEFINED;
+            return Done::Jump(st.cx.out_pc);
+        }
+        let r = slow::access::getter_call(st.cx, st.fp, st.pc, g, o);
+        return st.result(r);
+    }
+    let r = slow::property::get_named_as::<true>(st.cx, st.fp, st.pc, o, k, s.0);
+    if r == 0 {
+        return access_zero(st);
+    }
+    st.acc = r;
+    Done::Next
+}
+
+/// The cold body of `SetNamedProperty`. A `SETTER` or a `SLOW` case is no case of `store_logged` and
+/// `handler_mega_store_k`, so the front comes first: it reads the case once.
+#[inline(always)]
+pub(crate) fn access_store(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
+    let (o, k, v) = (st.reg(object), st.constant(name), st.acc);
+    // As `slow::property::set_named_miss`, but the setter gets a frame of this loop if it can.
+    let r = match ic::setter::store_front(st.rt(), st.info(), o, s.0, k) {
+        Some(ic::setter::StoreFront::Setter(f)) => {
+            if slow::access::setter_frame(st.cx, st.fp, st.pc, f, o, v) {
+                st.fp = st.cx.out_fp;
+                st.acc = UNDEFINED;
+                return Done::Jump(st.cx.out_pc);
+            }
+            slow::property::set_cached(st.cx, st.fp, st.pc, f, o, v)
+        }
+        Some(ic::setter::StoreFront::Dictionary) => {
+            slow::property::set_named_guessed(st.cx, st.fp, st.pc, o, k, v, s.0)
+        }
+        None => {
+            if ic::store_logged(st.rt(), st.info(), o, s.0, name.0, v, false)
+                || ic::handler_mega_store_k::<MH_V>(st.rt(), st.info(), o, s.0, k, v, false)
+            {
+                return Done::Next;
+            }
+            slow::property::set_named_unknown(st.cx, st.fp, st.pc, o, k, v, s.0)
+        }
+    };
+    st.result(r)
+}
+
+/// `CallRuntime RunClassFieldsInitializer`.
+#[inline(always)]
+pub(crate) fn access_initializer(st: &mut St<'_>, args: RList) -> Done {
+    let r = slow::access::initializer(st.cx, st.fp, st.pc, args.0);
+    if r == 0 {
+        return access_zero(st);
+    }
+    st.acc = r;
+    Done::Next
 }

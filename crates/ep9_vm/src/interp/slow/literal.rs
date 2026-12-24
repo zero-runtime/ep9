@@ -2,16 +2,19 @@
 
 use ep9_bytecode::{Constant, ScopeKind};
 
+use crate::abi::dense::new_array_of;
 use crate::conv::{self, Res};
 use crate::error::{not_implemented, stack_overflow};
-use crate::frame::{HOLE, UNDEFINED};
+use crate::external_ref::ExternalRef;
+use crate::frame::{HOLE, UNDEFINED, int32_bits};
+use crate::function_info::fi_flags;
 use crate::interp::Cx;
-use crate::object::{self, own_define};
-use crate::property;
-use crate::runtime::{Atom, Root, val};
+use crate::object::{self, fun, init, own_define};
+use crate::runtime::{Atom, Root, Runtime, val};
 use crate::unit::FunctionInfo;
+use crate::{elements, kinds, property, shape};
 
-use super::runtime::copy_data_properties;
+use super::runtime::{copy_by_key, copy_data_properties};
 use super::{context, enter, info, ret, throw_msg_now};
 
 // ---- closures, contexts, literals ----------------------------------------------------------
@@ -26,8 +29,39 @@ pub(crate) fn create_closure(cx: &mut Cx, fp: *mut u64, pc: *const u8, k: u32) -
         return throw_msg_now(cx, "CreateClosure constant is not a function");
     };
     let u = fi.loaded_unit().expect("a bytecode function");
-    let target: *const FunctionInfo = &u.infos[id.index()];
-    object::new_function(cx.rt(), target, context(fp))
+    let target = &u.infos[id.index()];
+    let rt = cx.rt();
+    // CLOSURE-DIRECT: a plain function of this unit (no generator, no async function, no stub of
+    // a lazy unit). The steps of `object::new_function` with what this instruction knows: the
+    // name is an atom of the unit, and the shape has the 2 slots `length` and `name`.
+    if target.flags & (fi_flags::GENERATOR | fi_flags::ASYNC | fi_flags::ASYNC_GENERATOR) != 0
+        || target.slot.is_lazy()
+    {
+        let target = crate::lazy_eval::info_for_closure(target);
+        return object::new_function(rt, target, context(fp));
+    }
+    let name = match u.unit.functions[id.index()].name {
+        Some(n) => u.string(n.index()),
+        None => rt.atom(Atom::Empty),
+    };
+    #[cfg(test)]
+    CLOSURES_DIRECT.with(|n| n.set(n.get() + 1));
+    // GC points: the shape, then the cell. The shape is in a root, the name in the unit.
+    let f = object::alloc_from_shape(rt, kinds::FUNCTION, crate::shape::function_shape(rt));
+    init(f, fun::INFO, ExternalRef::new(target).to_word());
+    init(f, fun::CONTEXT, context(fp));
+    init(f, fun::REALM, rt.root(Root::Realm));
+    let slots = object::obj::FIXED + 8 * fun::FIXED;
+    init(f, slots, int32_bits(target.length as i32));
+    init(f, slots + 8, name);
+    f.to_value().to_bits()
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Tests: the functions that [`create_closure`] and `closure_site::closure` filled in place
+    /// (CLOSURE-DIRECT).
+    pub(crate) static CLOSURES_DIRECT: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
 }
 
 /// The kinds of `Create*Context`.
@@ -152,8 +186,55 @@ fn array_from_boilerplate(cx: &mut Cx, fi: &FunctionInfo, k: u32) -> Res<u64> {
         return Err(not_implemented(cx, "array literal constant"));
     };
     let n = elems.len();
-    // `a` is a Rust local: the conservative stack scan keeps it alive across the nested
-    // allocations below.
+    // The elements kind first, so the array is born with its last shape and its last store.
+    let (mut kind, mut nested) = (elements::kind::PACKED_INT32, false);
+    for e in elems.iter() {
+        kind = match e {
+            // A computed element is a hole until code after the creation stores it.
+            None => elements::holey(kind),
+            Some(ci) => match fi.constant_entry(ci.0) {
+                Constant::ArrayBoilerplate(_) | Constant::ObjectBoilerplate(_) => {
+                    nested = true;
+                    elements::join(kind, elements::kind::PACKED_ELEMENTS)
+                }
+                _ => match fi.constant(ci.0) {
+                    HOLE => elements::holey(kind),
+                    v => elements::join(kind, elements::value_kind(v)),
+                },
+            },
+        };
+    }
+    if elements::storage(kind) == Some(elements::Storage::Values) {
+        let is_nested = |ci: u32| {
+            nested
+                && matches!(
+                    fi.constant_entry(ci),
+                    Constant::ArrayBoilerplate(_) | Constant::ObjectBoilerplate(_)
+                )
+        };
+        // The constants go in at once; `undefined` keeps the place of a nested literal up to its
+        // turn. GC point: the constants live in the unit.
+        let words = elems.iter().map(|e| match e {
+            Some(ci) if is_nested(ci.0) => UNDEFINED,
+            Some(ci) => fi.constant(ci.0),
+            None => HOLE,
+        });
+        let a = new_array_of(rt, kind, n as u32, words);
+        if nested {
+            // `a` is a Rust local: the conservative stack scan keeps it alive across the nested
+            // allocations. No JS runs, so nobody sees it before it is full.
+            let e = object::cell(object::rd(object::cell(a), object::obj::ELEMENTS));
+            for (i, ci) in elems.iter().enumerate() {
+                if let Some(ci) = ci
+                    && is_nested(ci.0)
+                    && let Some(v) = boilerplate_value(cx, fi, ci.0)?
+                {
+                    object::wr(&rt.heap, e, elems_at(i), v);
+                }
+            }
+        }
+        return Ok(a);
+    }
     let a = object::new_array(rt, n);
     for (i, e) in elems.iter().enumerate() {
         let Some(ci) = e else { continue };
@@ -165,6 +246,11 @@ fn array_from_boilerplate(cx: &mut Cx, fi: &FunctionInfo, k: u32) -> Res<u64> {
     Ok(a)
 }
 
+/// The byte offset of element `i` in an ELEMENTS cell.
+const fn elems_at(i: usize) -> usize {
+    object::elems::DATA + 8 * i
+}
+
 fn object_from_boilerplate(cx: &mut Cx, fi: &FunctionInfo, k: u32) -> Res<u64> {
     let rt = cx.rt();
     if !rt.native_stack_ok() {
@@ -173,6 +259,9 @@ fn object_from_boilerplate(cx: &mut Cx, fi: &FunctionInfo, k: u32) -> Res<u64> {
     let Constant::ObjectBoilerplate(props) = fi.constant_entry(k) else {
         return Err(not_implemented(cx, "object literal constant"));
     };
+    if let Some(shape) = shape_of_keys(rt, fi, props) {
+        return object_of_shape(cx, fi, props, shape);
+    }
     // One in-object slot per named key (H17 v0); index keys go to dictionary mode anyway.
     let named = props
         .iter()
@@ -195,6 +284,58 @@ fn object_from_boilerplate(cx: &mut Cx, fi: &FunctionInfo, k: u32) -> Res<u64> {
         property::define(cx, o, key, v)?;
     }
     Ok(o)
+}
+
+/// The entries of an object boilerplate: the constant of each key, and of its value (`None`: a
+/// computed one).
+type Props = [(ep9_bytecode::ConstIndex, Option<ep9_bytecode::ConstIndex>)];
+
+/// The shape that the defines of [`object_from_boilerplate`] give the object of `props`, if each
+/// step on the way is there already: an object with these keys was made before. `None` too for an
+/// index key and for a key that comes twice: no step leads to them. GC point (the first shape).
+fn shape_of_keys(rt: &Runtime, fi: &FunctionInfo, props: &Props) -> Option<u64> {
+    if props.is_empty() || props.len() > object::obj::MAX_INOBJECT {
+        return None;
+    }
+    let proto = rt.root(Root::ObjectPrototype);
+    let mut s = shape::initial_shape(rt, proto, kinds::OBJECT, props.len() as u8);
+    for (kc, _) in props {
+        let key = fi.constant(kc.0);
+        if !object::is_string(key) || !crate::string::is_atom(key) {
+            return None;
+        }
+        s = shape::find_transition(s, key, object::attr::DEFAULT, crate::key::probe(key))?;
+    }
+    Some(s)
+}
+
+/// The object of the boilerplate `props` with its shape ([`shape_of_keys`]):
+/// the define of key `i` with no setter and no other object in sight is a store into field `i`.
+/// GC point: `shape` and `o` live in Rust locals (CSS).
+fn object_of_shape(cx: &mut Cx, fi: &FunctionInfo, props: &Props, shape: u64) -> Res<u64> {
+    let rt = cx.rt();
+    // Every field is `undefined` first, as a computed value stays.
+    let o = object::alloc_from_shape(rt, kinds::OBJECT, shape);
+    let mut newest = true;
+    for (i, (_, vc)) in props.iter().enumerate() {
+        let Some(ci) = vc else { continue };
+        let off = object::OBJECT_FIELD0 + 8 * i;
+        let entry = fi.constant_entry(ci.0);
+        let nested = matches!(
+            entry,
+            Constant::ArrayBoilerplate(_) | Constant::ObjectBoilerplate(_)
+        );
+        // A nested literal is a GC point: `o` is the newest cell (E2) only before the first one.
+        newest &= !nested;
+        let v = boilerplate_value(cx, fi, ci.0)?.unwrap_or(UNDEFINED);
+        crate::field_rep::on_init_store(rt, shape, i, v);
+        if newest {
+            init(o, off, v);
+        } else {
+            object::wr(&rt.heap, o, off, v);
+        }
+    }
+    Ok(o.to_value().to_bits())
 }
 
 /// GetTemplateObject (§13.2.8.4): one frozen array per site (its `raw` is frozen), cached per
@@ -255,8 +396,19 @@ fn template_object(cx: &mut Cx, fp: *mut u64, k: u32) -> Res<u64> {
 #[inline(never)]
 pub(crate) fn clone_object(cx: &mut Cx, fp: *mut u64, pc: *const u8, source: u64) -> u64 {
     enter(cx, fp, pc);
-    let o = object::new_plain_object(cx.rt());
-    let r = copy_data_properties(cx, o, source, UNDEFINED).map(|_| o);
+    let shape = super::clone::plain(source);
+    let r = match shape.and_then(|s| super::clone::fields(cx.rt(), source, s, |_| false)) {
+        Some(o) => Ok(o),
+        None => {
+            let o = object::new_plain_object(cx.rt());
+            let copy = if shape.is_some() {
+                copy_data_properties
+            } else {
+                copy_by_key
+            };
+            copy(cx, o, source, UNDEFINED).map(|()| o)
+        }
+    };
     // The literal-site hook of CloneObject (M4-P0; M4-P1 OBJ-ALLOC): a stub.
     if let Ok(o) = r {
         crate::literal_site::miss_clone(cx, fp, pc, source, o);

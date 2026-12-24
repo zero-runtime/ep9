@@ -7,9 +7,22 @@
 //! The expected lines are node v24.22.1's output for the same script (`print` = the
 //! arguments' ToString joined by spaces), except where a test says that the spec (the
 //! legacy RegExp features proposal, which test262 `legacy-regexp` tests) and V8 differ. `common::run_both` runs each script with and without
-//! GC stress (a collection before every allocation, then the heap verifier).
+//! GC stress (a collection before every allocation, then the heap verifier); [`run_all`] adds a run
+//! with machine code (RX2) in a jit build.
 
 mod common;
+
+/// `common::run_both`; and in a jit build once more with machine code for each program (RX2), which
+/// must print the same. For a script that execs a pattern which is more than plain text: at least one
+/// program must get code.
+fn run_all(src: &'static str) -> Result<Vec<String>, String> {
+    let lines = common::run_both(src);
+    if let Some((rx2, made)) = common::run_rx2(src) {
+        assert_eq!(lines, rx2, "RX2 changed the result of {src:?}");
+        assert!(made > 0, "no program got machine code: {src:?}");
+    }
+    lines
+}
 
 fn lines(v: &[&str]) -> Result<Vec<String>, String> {
     Ok(v.iter().map(|s| s.to_string()).collect())
@@ -19,7 +32,7 @@ fn lines(v: &[&str]) -> Result<Vec<String>, String> {
 #[test]
 fn acceptance_typeof_and_test() {
     assert_eq!(
-        common::run_both(r#"print(typeof /a+/g, /a+/g.test("aa"))"#),
+        run_all(r#"print(typeof /a+/g, /a+/g.test("aa"))"#),
         lines(&[r#"object true"#])
     );
 }
@@ -86,7 +99,7 @@ print("abcb".replace(r, "X"), r.calls, "abcb".match(r).length);"#
 #[test]
 fn exec_result() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"var m = /(a)(x)?(c)/.exec("zabc".replace("b", ""));
 print(m.length, m.index, m.input, m[0], m[1], m[2], m[3], m.groups, Object.keys(m).join());
 var d = /(?<l>a)(?<n>x)?/d.exec("_a");
@@ -110,7 +123,7 @@ print(/x/.exec("y"), /\u{1F600}/u.exec("a\u{1F600}").index, /(?<ab>.)/.exec("q")
 #[test]
 fn last_index_global_and_sticky() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"var g = /a/g, s = "aXaXa", out = [];
 while (g.exec(s)) out.push(g.lastIndex);
 print(out.join(), g.lastIndex);
@@ -176,7 +189,7 @@ print(RegExp.prototype.toString.call({ source: "S", flags: "F" }), Object.protot
 #[test]
 fn symbol_match() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"print("abcabc".match(/b/).index, "abcabc".match(/b/g).join(), "xyz".match(/b/g), "a.c".match(".").index);
 print("\u{1F4A9}\u{1F4A9}".match(/(?:)/gu).length, "\u{1F4A9}".match(/(?:)/g).length, "aaa".match(/a*?/g).join("|"));
 var r = /a/g; r.lastIndex = 2; print("aaa".match(r).length, r.lastIndex);
@@ -197,7 +210,7 @@ print(String.prototype.match.length, String.prototype.match.name);"#
 #[test]
 fn symbol_replace() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"print("abc".replace(/b/, "[$&|$`|$'|$$|$0|$1]"), "abc".replace(/(b)/, "[$1|$01|$10|$2|$11]"));
 var ten = /(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/;
 print("abcdefghij".replace(ten, "$10-$11-$1$2"), "2024-05".replace(/(?<y>\d+)-(?<m>\d+)/, "$<m>/$<y>|$<zz>|$<"));
@@ -249,7 +262,7 @@ try { "a".replace(bad, ""); } catch (e) { print(e.name); }"#
 #[test]
 fn symbol_search() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"var r = /b/g; r.lastIndex = 2;
 print("abc".search(r), r.lastIndex, "abc".search(/z/), "a.b".search("."), "a.b".search(/\./));
 print("ab".search({ [Symbol.search]: function () { return 42; } }), String.prototype.search.name);"#
@@ -262,7 +275,7 @@ print("ab".search({ [Symbol.search]: function () { return 42; } }), String.proto
 #[test]
 fn symbol_split() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"print(JSON.stringify("a-b-c".split(/-/)), JSON.stringify("a-b-c".split(/-/, 2)), JSON.stringify("a-b".split(/(-)/)));
 print(JSON.stringify("abc".split(/(?:)/)), JSON.stringify("".split(/x/)), JSON.stringify("".split(/(?:)/)));
 print(JSON.stringify("\u{1F4A9}a".split(/(?:)/u).length), JSON.stringify("\u{1F4A9}a".split(/(?:)/).length));
@@ -285,7 +298,7 @@ print(JSON.stringify("A<B>bold</B>and<CODE>coded</CODE>".split(/<(\/)?([^<>]+)>/
 #[test]
 fn split_slow_path_equals_fast_path() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"var inputs = ["a, b,c ,  d", "", "xx", "\u{1F4A9},\u{1F4A9}", ";;a;", "no separators here"];
 var pats = [/\s*,\s*/, /(,)/, /x*/, /(?:)/u, /;/y, /(?=a)/];
 function viaSpecies(re, s) {
@@ -314,7 +327,7 @@ print(same, all, viaExec);"#
 #[test]
 fn species_constructor_in_split() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"var seen;
 class Spy extends RegExp {
   static get [Symbol.species]() { return function (p, f) { seen = [p.source, f]; return new RegExp(p, f); }; }
@@ -352,7 +365,7 @@ print(name(function () { "a".endsWith(plain); }));"#
 #[test]
 fn regexp_kernel_shapes() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"var s = "ZFPhygher=VC=74.125.75.1&VCPhygher=ra-HF&CersreerqPhygher=ra-HF; __hgzn=1; __hgzo=2";
 print(s.split(/\s?;\s?/).length, s.split(/[+, ]/).length, s.replace(/=/g, ":").length);
 print(s.replace(/(\w+)=(\w*)/g, function (all, k, v) { return v + "=" + k; }).slice(0, 30));
@@ -379,7 +392,7 @@ print(big.split(/\s+/).length, big.replace(/w/g, "").length, big.match(/\d+/g).l
 #[test]
 fn many_regexps_under_gc() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"var ok = 0;
 for (var i = 0; i < 60; i++) {
   var r = new RegExp("(?<n>a" + i + ")b", i % 2 ? "g" : "");
@@ -399,7 +412,7 @@ print(ok);"#
 #[test]
 fn match_all_and_the_string_iterator() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"function name(f) { try { f(); return "none"; } catch (e) { return e.name; } }
 var it = "a1b22c333".matchAll(/\d+/g);
 print(Object.prototype.toString.call(it), it[Symbol.toStringTag], it[Symbol.iterator]() === it);
@@ -463,7 +476,7 @@ var d = Object.getOwnPropertyDescriptor(RegExp, "escape"); print(d.writable, d.e
 #[test]
 fn annex_b_compile() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"function name(f) { try { f(); return "none"; } catch (e) { return e.name; } }
 var re = /a/g; re.lastIndex = 3; var r2 = re.compile("b+", "i");
 print(r2 === re, re.source, re.flags, re.lastIndex, re.test("BB"), re.global);
@@ -496,7 +509,7 @@ var calls = []; var p = { toString: function () { calls.push("p"); return "c"; }
 #[test]
 fn annex_b_legacy_statics() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"function name(f) { try { f(); return "none"; } catch (e) { return e.name; } }
 print(JSON.stringify([RegExp.input, RegExp.lastMatch, RegExp.$1]));
 /(\w)(\d)?/.exec("--a1--");
@@ -535,7 +548,7 @@ print(Object.getOwnPropertyNames(RegExp).join());
 #[test]
 fn annex_b_legacy_statics_after_a_subclass_exec() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"function name(f) { try { f(); return "none"; } catch (e) { return e.name; } }
 /(z)/.exec("z"); class R extends RegExp {} new R("b").exec("abc");
 print(name(function () { return RegExp.lastMatch; }), name(function () { return RegExp.input; }), name(function () { return RegExp.$1; }));
@@ -552,7 +565,7 @@ print(name(function () { return RegExp.lastMatch; }), name(function () { return 
 #[test]
 fn replace_in_list_order() {
     assert_eq!(
-        common::run_both(
+        run_all(
             r#"print("a1b2c3".replace(/(\d)/g, "[$1]"), "a1b2c3".replace(/(?<n>\d)/g, "{$<n>$`}"), "aaa".replace(/a*?/g, "-"));
 print("a1b2c3".replace(/(?<n>\d)/g, function (m, c, i, str, g) { return "<" + m + c + i + g.n + str.length + ">"; }));
 var re2 = /(\d)/g, k = 0, bexec = RegExp.prototype.exec;
@@ -569,4 +582,253 @@ print("x".replace(/x/g, "$'$`$$"), "abc".replace(/b/g, "$0$1$01"));"#
             r#"$ a$0$1$01c"#
         ])
     );
+}
+
+// ---- RX1 step 5 edge items (E1-E10) -----------------------------------------------------------
+// The tests below passed with both backends at the RX switch (H27): RX1, the default, and RX0
+// (`--features ep9_vm/rx0`). CI runs them with RX1 only (RX0 keeps the mjsunit and rx-compare
+// columns). Their lines are node v24.22.2's output, except the line of E6 its comment names.
+
+/// E1 (RX1 step 5 edge items): `lastIndex` at the length, past it, -1, 2**53, from `valueOf`; `g` and `y`; a start past the length is no exec, a start at the length runs.
+#[test]
+fn e1_last_index_bounds() {
+    assert_eq!(
+        run_all(
+            r#"function t(re, s, li) { re.lastIndex = li; var m = re.exec(s); return (m ? m.index + ":" + m[0] : "null") + "@" + re.lastIndex; }
+print(t(/a/g, "aa", 1), t(/a/g, "aa", 2), t(/a/g, "aa", 3), t(/a/g, "aa", -1), t(/a/g, "aa", 2 ** 53), t(/(?:)/g, "aa", 2));
+print(t(/a/y, "aa", 1), t(/a/y, "aa", 2), t(/a/y, "aa", 3), t(/a/y, "ba", -1), t(/a/y, "aa", 2 ** 53), t(/(?:)/y, "aa", 2));
+var log = [], re = /b/g;
+re.lastIndex = { valueOf: function () { log.push("valueOf"); return 2; } };
+var m = re.exec("abcb");
+print(m.index, re.lastIndex, log.join());
+print(t(/a/, "aa", 5), t(/a$/g, "aa", 1), t(/$/g, "", 0), t(/$/y, "", 1), t(/a|/g, "a", 1));"#
+        ),
+        lines(&[
+            r#"1:a@2 null@0 null@0 0:a@1 null@0 2:@2"#,
+            r#"1:a@2 null@0 null@0 null@0 null@0 2:@2"#,
+            r#"3 4 valueOf"#,
+            r#"0:a@5 1:a@2 0:@0 null@0 1:@1"#
+        ])
+    );
+}
+
+/// E2: `y` matches only at `lastIndex`; `/(?:)/y` at the length; `replace`, `split`, `search` and `match` with `y`.
+#[test]
+fn e2_sticky_only_at_last_index() {
+    assert_eq!(
+        run_all(
+            r#"var y = /a/y;
+y.lastIndex = 1;
+print(y.test("ba"), y.lastIndex);
+y.lastIndex = 1;
+print(y.test("ab"), y.lastIndex);
+var e = /(?:)/y;
+e.lastIndex = 3;
+print(e.exec("abc").index, e.lastIndex);
+print("aba".replace(/a/gy, "-"), "baa".replace(/a/gy, "-"), "aab".replace(/a/gy, "-"), "a,a".split(/,/y).join("|"));
+print(/b/y.test("ab"), "ab".search(/b/y), "ab".match(/b/y), "aab".match(/a/gy).length);"#
+        ),
+        lines(&[
+            r#"true 2"#,
+            r#"false 0"#,
+            r#"3 3"#,
+            r#"-ba baa --b a|a"#,
+            r#"false -1 null 2"#
+        ])
+    );
+}
+
+/// E3: empty matches with `g` in `replace`, `matchAll`, `match` and `split` (the builtins advance `lastIndex`, by a code point with `u`).
+#[test]
+fn e3_empty_matches() {
+    assert_eq!(
+        run_all(
+            r#"print("aaa".replace(/a*?/g, "-"), "aaa".replace(/a*/g, "-"), "abc".replace(/(?:)/g, "-"), "baa".replace(/a*/g, "<$&>"));
+print(Array.from("aab".matchAll(/a*/g), function (m) { return m.index + ":" + m[0]; }).join(" "));
+print("\u{1F600}\u{1F600}".replace(/(?:)/gu, "-").length, "\u{1F600}".replace(/(?:)/g, "-").length);
+print("aaa".match(/a*?/g).length, "".match(/(?:)/g).length, "abc".split(/(?:)/).join("|"));"#
+        ),
+        lines(&[
+            r#"-a-a-a- -- -a-b-c- <>b<aa><>"#,
+            r#"0:aa 2: 3:"#,
+            r#"7 5"#,
+            r#"4 1 a|b|c"#
+        ])
+    );
+}
+
+/// E4: `lastIndex` inside a surrogate pair: with `u` or `v` the exec starts at the pair (V8), without them at the trail.
+#[test]
+fn e4_last_index_inside_a_pair() {
+    assert_eq!(
+        run_all(
+            r#"var s = "\u{1F600}x";
+function at(re, li) { re.lastIndex = li; var m = re.exec(s); return m ? m.index + "," + m[0].length + "@" + re.lastIndex : "null@" + re.lastIndex; }
+print(at(/./gu, 1), at(/./yu, 1), at(/./g, 1), at(/./y, 1), at(/./gv, 1), at(/./yv, 1));
+print(at(/x/yu, 1), at(/x/gu, 1), at(/\udc00/gu, 1), at(/\ude00/g, 1), at(/\ude00/gu, 1), at(/(?:)/gu, 1));
+print(at(/./gu, 2), at(/./gu, 3), at(/^/gmu, 1), at(/\b/gu, 1));"#
+        ),
+        lines(&[
+            r#"0,2@2 0,2@2 1,1@2 1,1@2 0,2@2 0,2@2"#,
+            r#"null@0 2,1@3 null@0 1,1@2 null@0 0,0@0"#,
+            r#"2,1@3 null@0 0,0@0 2,0@2"#
+        ])
+    );
+}
+
+/// E5: `split`'s searcher (no `y`) on subjects with a surrogate pair, with and without `u` and `v`; a lone half as the separator.
+#[test]
+fn e5_split_at_a_pair() {
+    assert_eq!(
+        run_all(
+            r#"function lens(a) { return a.map(function (p) { return p.length; }).join(); }
+var s = "\u{1F600}x";
+print(lens(s.split(/(?:)/u)), lens(s.split(/(?:)/)), lens(s.split(/x/u)), lens(s.split(/(?:)/v)));
+print(lens("\u{1F600}".split(/\ude00/)), lens("\u{1F600}".split(/\ude00/u)), lens("\u{1F600}".split(/\ud83d/)), lens("\u{1F600}".split(/\ud83d/u)));
+print(lens("a\u{1F600}b".split(/(?:)/u)), lens("a\u{1F600}b".split(/(?=b)/u)), lens("a,b,,c".split(/,/)), lens("abc".split(/(b)/)));"#
+        ),
+        lines(&[
+            r#"2,1 1,1,1 2,0 2,1"#,
+            r#"1,0 2 0,1 2"#,
+            r#"1,2,1 3,1 1,1,0,1 1,1,1"#
+        ])
+    );
+}
+
+/// E6: the SyntaxError text of the flags `uv` and `vu`; `v` set operations, `\q{}`, a property of strings, `i` with `v`.
+///
+/// One line is not node's: for the flags `vu`, node prints the flags as given
+/// (`... constructor 'vu'`), and ep9 prints them in the fixed order `dgimsuvy` (`'uv'`), with RX0
+/// and with RX1 (both backends build the text from `Flags::to_letters`).
+#[test]
+fn e6_flag_texts_and_v_classes() {
+    assert_eq!(
+        run_all(
+            r#"try { new RegExp("a", "uv"); } catch (e) { print(e.name, e.message); }
+try { new RegExp("a", "vu"); } catch (e) { print(e.name, e.message); }
+print(/[\p{L}--[a-z]]/v.exec("abcD")[0], /[\p{L}--[a-z]]/v.test("abc"), /[[a-z]&&[aeiou]]/v.exec("xyzea")[0]);
+print(/[\q{abc|d}]/v.exec("xabc")[0], /^\p{RGI_Emoji}$/v.test("\u{1F600}"), /[^\d]/v.exec("1a")[0], /\p{Lu}/vi.exec("a")[0]);"#
+        ),
+        lines(&[
+            r#"SyntaxError Invalid flags supplied to RegExp constructor 'uv'"#,
+            // node: 'vu' (the doc comment above).
+            r#"SyntaxError Invalid flags supplied to RegExp constructor 'uv'"#,
+            r#"D false e"#,
+            r#"abc true a a"#
+        ])
+    );
+}
+
+/// E7: duplicate named groups in two alternatives (ES2025): `groups`, `$<a>`, the unmatched side, a backreference to the name.
+#[test]
+fn e7_duplicate_named_groups() {
+    assert_eq!(
+        run_all(
+            r#"var d = /(?<a>x)|(?<a>y)/;
+print(d.exec("x").groups.a, d.exec("y").groups.a, "y".replace(d, "[$<a>]"), "x".replace(d, "[$<a>]"));
+print(Object.keys(d.exec("y").groups).join(), d.exec("y").length, d.exec("y")[1], d.exec("y")[2]);
+var d2 = /(?:(?<n>a)|(?<n>b))\k<n>/;
+print(d2.test("aa"), d2.test("bb"), d2.test("ab"), "xbb".replace(d2, "$<n>"));"#
+        ),
+        lines(&[
+            r#"x y [y] [x]"#,
+            r#"a 3 undefined y"#,
+            r#"true true false xb"#
+        ])
+    );
+}
+
+/// E8: the `d` indices in code units with a surrogate pair, an unmatched group, named groups and a `lastIndex` start.
+#[test]
+fn e8_indices() {
+    assert_eq!(
+        run_all(
+            r#"var m = /(?<a>.)(b)?/du.exec("\u{1F600}c");
+print(m.indices[0].join(), m.indices[1].join(), m.indices[2], m.indices.groups.a.join());
+var m2 = /(a)|(b)/d.exec("xb");
+print(m2.indices[0].join(), m2.indices[1], m2.indices[2].join(), m2.indices.groups);
+var m3 = /./dg;
+m3.lastIndex = 2;
+print(m3.exec("abc").indices[0].join(), m3.lastIndex);"#
+        ),
+        lines(&[
+            r#"0,2 0,2 undefined 0,2"#,
+            r#"1,2 undefined 1,2 undefined"#,
+            r#"2,3 3"#
+        ])
+    );
+}
+
+/// E9: the legacy statics (`RegExp.$1`, `lastMatch`, `leftContext`, `rightContext`, `lastParen`, `input`) after a match, after a failed match (kept), after `replace`, with a pair.
+#[test]
+fn e9_legacy_statics() {
+    assert_eq!(
+        run_all(
+            r#"/(b)(c)/.exec("abcd");
+print(RegExp.$1, RegExp.$2, RegExp.lastMatch, RegExp.leftContext, RegExp.rightContext, RegExp.lastParen, RegExp.input);
+/z/.exec("abcd");
+print(RegExp.$1, RegExp.lastMatch);
+"xyz".replace(/(y)/, "-");
+print(RegExp.$1, RegExp["$&"], RegExp["$`"], RegExp["$'"]);
+/(\u{1F600})/u.exec("a\u{1F600}b");
+print(RegExp.leftContext, RegExp.rightContext, RegExp.$1.length);"#
+        ),
+        lines(&[r#"b c bc a d c abcd"#, r#"b bc"#, r#"y y x z"#, r#"a b 2"#])
+    );
+}
+
+/// E10: `Symbol.replace`, `search`, `split` and `test` with a user `exec` (the slow path) and without (the fast path); the count of `exec` calls of `split`.
+#[test]
+fn e10_fast_and_slow_paths() {
+    assert_eq!(
+        run_all(
+            r#"var re = /b/g, calls = 0;
+re.exec = function (s) { calls++; return RegExp.prototype.exec.call(this, s); };
+print("abcb".replace(re, "-"), calls);
+var re2 = /b/;
+re2.exec = function () { return null; };
+print("abc".search(re2), "abc".replace(re2, "-"), re2.test("abc"));
+print("abcb".replace(/b/g, "-"), "abcb".search(/c/), "a1b2c".split(/\d/).join("|"), "a1b2".match(/\d/g).join());
+var orig = RegExp.prototype.exec, n = 0;
+RegExp.prototype.exec = function (s) { n++; return orig.call(this, s); };
+print("a,b,c".split(/,/).join("|"), n, "a1b".replace(/\d/, "-"), "a1b".search(/\d/));
+RegExp.prototype.exec = orig;
+print("\u{1F600}a".replace(/(?:)/gu, ".").length, "\u{1F600}".split(/(?:)/u).length, "\u{1F600}a".replace(/(?:)/g, ".").length);"#
+        ),
+        lines(&[
+            r#"a-c- 3"#,
+            r#"-1 abc false"#,
+            r#"a-c- 2 a|b|c 1,2"#,
+            r#"a|b|c 5 a-b 1"#,
+            r#"6 1 7"#
+        ])
+    );
+}
+
+/// RX2: dead programs fill the code memory (8 MiB) some times, and each time the next program asks for
+/// a GC in the middle of its operation, which still gives what it always gives. All programs get code.
+/// (A pattern of more than 4,096 units is in no cache, so its program dies with its RegExp object.)
+#[test]
+fn machine_code_with_a_full_memory() {
+    let src = r#"var tail = "[b-f]".repeat(1000), bad = 0, n = 0;
+for (var i = 0; i < 500; i++) {
+  var re = new RegExp("(k)" + i + "x|(m)" + i + ";|" + tail, i % 4 > 1 ? "g" : ""), s = "-k" + i + "x-m" + i + ";-k" + i + "x";
+  var got;
+  switch (i % 4) {
+    case 0: got = re.test(s) + "," + re.test(s) + "," + re.test("-") + "," + RegExp.$1; break;
+    case 1: got = re.exec(s).index + "," + re.exec(s)[1] + "," + re.exec("-") + "," + s.match(re)[0].length; break;
+    case 2: got = s.replace(re, "[$1$2]") + "," + s.replace(re, function (m, a, b, at) { return at; }); break;
+    default: got = Array.from(s.matchAll(re), function (m) { return m.index; }).join() + "," + s.split(re).length;
+  }
+  var w = String(i).length, want = [
+    "true,true,false,k", "1,k,null," + (w + 2),
+    "-[k]-[m]-[k],-1-" + (w + 4) + "-" + (2 * w + 7), "1," + (w + 4) + "," + (2 * w + 7) + ",10"][i % 4];
+  if (got !== want) { bad++; if (bad < 4) print(i, got, want); }
+  n++;
+}
+print(n, bad);"#;
+    if let Some((lines, made)) = common::run_rx2(src) {
+        assert_eq!(lines, self::lines(&["500 0"]));
+        assert!(made >= 500, "{made} programs got machine code");
+    }
 }

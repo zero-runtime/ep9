@@ -8,12 +8,12 @@
 //! `str::to_uppercase` use the full mappings (UnicodeData plus the unconditional
 //! SpecialCasing rows, so 'ß' upper-cases to "SS"), and `str::to_lowercase` applies the one
 //! language-independent conditional rule, Final_Sigma (Unicode §3.13, Table 3-17), with the
-//! Cased and Case_Ignorable properties. std's tables are at `char::UNICODE_VERSION`, Unicode 17
-//! in rustc 1.99.1: the H26 version (docs/adr/H26-toolchain-and-unicode.md). No new
-//! dependency.
+//! Cased and Case_Ignorable properties. std's tables are at `char::UNICODE_VERSION`, Unicode 18
+//! in rustc 1.100.1. The H26 version is 17 (docs/adr/H26-toolchain-and-unicode.md; node 24 too),
+//! so [`new_in_18`] keeps the mapping of 17. No new dependency.
 //!
 //! ```text
-//! code units ──> runs of valid code points, split at each lone surrogate
+//! code units ──> runs of valid code points, split at each lone surrogate and `new_in_18`
 //!   run ──> String ──> str::to_lowercase / to_uppercase ──> UTF-16
 //!   lone surrogate ──> copied as it is (the spec maps code points; a lone surrogate has no
 //!                      case mapping, §6.1.4)
@@ -21,8 +21,9 @@
 //!
 //! Splitting at a lone surrogate keeps Final_Sigma exact: a surrogate code point is neither
 //! Cased nor Case_Ignorable (General_Category Cs), so the context of a Σ never reaches past
-//! one, and std sees the end of a run where the context stops. An ASCII string maps with no
-//! copy through `String`.
+//! one, and std sees the end of a run where the context stops. A one-byte string of ASCII only
+//! maps in the VM (`Cx::string_ascii_case`): no copy into Rust, and the string itself when no
+//! letter changes.
 
 use ep9_intl::casemap::{self, TargetCase};
 use ep9_vm::{Args, Cx, JsResult, Local};
@@ -34,6 +35,41 @@ use super::{new_str, this_string, units};
 enum Case {
     Lower,
     Upper,
+}
+
+/// The code points that Unicode 18 maps in another way than 17: for the lower case also those
+/// whose Cased or Case_Ignorable property is other. 17 maps each one to itself. In the lower list
+/// each one is unassigned in 17: neither Cased nor Case_Ignorable, so it ends a context as a lone
+/// surrogate does. (A range also holds code points that are unassigned in both.)
+fn new_in_18(c: char, case: Case) -> bool {
+    // The blocks of 256 that hold one (most text has none of them).
+    let block = u32::from(c) >> 8;
+    if c < '\u{277}'
+        || !matches!(
+            block,
+            0x02 | 0x05 | 0x0B | 0x1A | 0x20 | 0xA7 | 0xAB | 0x107..=0x1DF
+        )
+    {
+        return false;
+    }
+    match case {
+        Case::Lower => matches!(c,
+            '\u{558}' | '\u{58B}'..='\u{58C}' | '\u{5C8}'..='\u{5C9}' | '\u{B53}'..='\u{B54}'
+            | '\u{1ADE}'..='\u{1ADF}' | '\u{1AEC}'..='\u{1AF0}' | '\u{208F}'
+            | '\u{209D}'..='\u{209F}' | '\u{A7DD}'..='\u{A7E2}' | '\u{AB6C}'..='\u{AB6D}'
+            | '\u{107BB}'..='\u{107BF}' | '\u{10EC9}'..='\u{10ECF}' | '\u{10EF0}'..='\u{10EF9}'
+            | '\u{11DF0}' | '\u{1D127}'..='\u{1D128}' | '\u{1D25B}'..='\u{1D25C}' | '\u{1D6A6}'
+            | '\u{1DF1F}'..='\u{1DF24}' | '\u{1DF2B}'..='\u{1DFFF}'),
+        Case::Upper => matches!(c,
+            '\u{277}' | '\u{27C}' | '\u{AB4B}'..='\u{AB4C}' | '\u{1DF41}'..='\u{1DF95}'),
+    }
+}
+
+/// `s` in lower case, as `String.prototype.toLowerCase` gives it: node's `path.win32` compares
+/// with that, so ep9_rt does too.
+pub fn to_lowercase(s: &str) -> String {
+    let units: Vec<u16> = s.encode_utf16().collect();
+    String::from_utf16_lossy(&map_case(&units, Case::Lower))
 }
 
 /// The case mapping of the code units `s`.
@@ -64,13 +100,21 @@ fn map_case(s: &[u16], case: Case) -> Vec<u16> {
         run.clear();
     };
     for c in char::decode_utf16(s.iter().copied()) {
-        match c {
-            Ok(c) => run.push(c),
-            Err(e) => {
-                flush(&mut run, &mut out);
-                out.push(e.unpaired_surrogate());
+        // What is copied as it is, and ends the run.
+        let mut units = [0; 2];
+        let kept = match c {
+            Ok(c) if !new_in_18(c, case) => {
+                run.push(c);
+                continue;
             }
-        }
+            Ok(c) => &*c.encode_utf16(&mut units),
+            Err(e) => {
+                units[0] = e.unpaired_surrogate();
+                &units[..1]
+            }
+        };
+        flush(&mut run, &mut out);
+        out.extend_from_slice(kept);
     }
     flush(&mut run, &mut out);
     out
@@ -81,6 +125,10 @@ fn convert<'s>(cx: &mut Cx<'s>, this: Local<'s>, case: Case, name: &str) -> JsRe
     // 1. Let O be ? RequireObjectCoercible(this value).
     // 2. Let S be ? ToString(O).
     let s = this_string(cx, this, name)?;
+    // (ASCII text: the same mapping with no copy into Rust)
+    if let Some(mapped) = cx.string_ascii_case(s, matches!(case, Case::Upper)) {
+        return Ok(mapped.value());
+    }
     // 3. Let sText be StringToCodePoints(S).
     // 4. Let lowerText be toLowercase(sText) (toUppercase(sText)) according to the Unicode
     //    Default Case Conversion algorithm.
@@ -152,4 +200,57 @@ pub(super) fn to_upper_case<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     convert(cx, this, Case::Upper, "toUpperCase")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Case, map_case, to_lowercase};
+
+    fn to_uppercase(s: &str) -> String {
+        let units: Vec<u16> = s.encode_utf16().collect();
+        String::from_utf16(&map_case(&units, Case::Upper)).unwrap()
+    }
+
+    /// H26: the mapping of every code point, and what each one does to the Final_Sigma rule, is
+    /// the one of Unicode 17. The digest is from `str::to_lowercase` and `str::to_uppercase` of
+    /// rustc 1.99.1 (Unicode 17); they gave the results of node 24.22.1 for every code point. If
+    /// a new std fails here, compare its tables with those of 1.99.1 and correct `new_in_18`.
+    #[test]
+    fn every_code_point_maps_as_in_unicode_17() {
+        let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+        let mut add = |s: &str| {
+            for b in s.bytes().chain([0xFF]) {
+                digest = (digest ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+            }
+        };
+        for c in '\0'..=char::MAX {
+            add(&to_uppercase(c.encode_utf8(&mut [0; 4])));
+            // Cased and Case_Ignorable: is the sigma after c final, alone and after a letter?
+            for before in ["", "Α"] {
+                add(&to_lowercase(&format!("{before}{c}Σ")));
+            }
+            // The same two properties after the sigma.
+            add(&to_lowercase(&format!("ΑΣ{c}Α")));
+        }
+        assert_eq!(digest, 0x8081_a6ad_9e71_d473, "{digest:#x}");
+    }
+
+    #[test]
+    fn code_points_of_unicode_18_stay_as_they_are() {
+        // A pair that is new in 18 (U+A7DD, U+0277), alone, in a text and at both ends.
+        assert_eq!(to_lowercase("\u{A7DD}"), "\u{A7DD}");
+        assert_eq!(to_uppercase("\u{277}"), "\u{277}");
+        assert_eq!(
+            to_lowercase("\u{A7DD}ÄB\u{A7DD}\u{A7DD}ÇD\u{A7DD}"),
+            "\u{A7DD}äb\u{A7DD}\u{A7DD}çd\u{A7DD}"
+        );
+        assert_eq!(to_uppercase("ß\u{277}ß"), "SS\u{277}SS");
+        // U+1DF95 maps to "SS" in 18.
+        assert_eq!(to_uppercase("a\u{1DF95}"), "A\u{1DF95}");
+        // A new letter or mark ends the context of a sigma.
+        assert_eq!(to_lowercase("ΑΣ\u{A7DD}Α"), "ας\u{A7DD}α");
+        assert_eq!(to_lowercase("Α\u{1ADE}Σ"), "α\u{1ADE}σ");
+        // U+0277 is a letter of 17: it stays Cased.
+        assert_eq!(to_lowercase("\u{277}Σ"), "\u{277}ς");
+    }
 }

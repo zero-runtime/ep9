@@ -1588,6 +1588,8 @@ pub struct BuiltinTable {
     /// The lazy namespace groups of the VM table followed by this table ([`LazyGroups`];
     /// once per process, after [`check`]).
     lazy: OnceLock<LazyGroups>,
+    /// The leaf forms of builtins of `modules` ([`BuiltinTable::with_leaves`]).
+    leaves: &'static [(BuiltinId, crate::leaf::Leaf)],
 }
 
 impl BuiltinTable {
@@ -1597,7 +1599,19 @@ impl BuiltinTable {
             modules,
             checked: OnceLock::new(),
             lazy: OnceLock::new(),
+            leaves: &[],
         }
+    }
+
+    /// The table with the leaf forms `leaves` (`ep9_vm::internals::leaf`): a call instruction
+    /// answers the builtin of an entry with that form when it can, with the same result.
+    #[doc(hidden)]
+    pub const fn with_leaves(
+        mut self,
+        leaves: &'static [(BuiltinId, crate::leaf::Leaf)],
+    ) -> BuiltinTable {
+        self.leaves = leaves;
+        self
     }
 }
 
@@ -1904,7 +1918,7 @@ pub(crate) fn prepare(rt: &Runtime, embedder: Option<&'static BuiltinTable>) {
         let infos = if lazy.module.get(mi).copied().flatten().is_some() {
             Box::default()
         } else {
-            function_infos(module)
+            function_infos(module, embedder)
         };
         let functions: Box<[Slot]> = module
             .defs
@@ -1929,16 +1943,25 @@ pub(crate) fn prepare(rt: &Runtime, embedder: Option<&'static BuiltinTable>) {
     rt.builtins.definitions.set(first);
 }
 
-/// One FunctionInfo per definition of `module`.
-fn function_infos(module: &BuiltinModule) -> Box<[FunctionInfo]> {
-    module
+/// One FunctionInfo per definition of `module`, with the leaf forms of the table `embedder`.
+fn function_infos(
+    module: &BuiltinModule,
+    embedder: Option<&'static BuiltinTable>,
+) -> Box<[FunctionInfo]> {
+    let mut infos: Box<[FunctionInfo]> = module
         .defs
         .iter()
         .map(|d| {
             let constructor = d.kind == BuiltinKind::Constructor;
             FunctionInfo::host(d.f, &d.function_name(), d.length, constructor)
         })
-        .collect()
+        .collect();
+    let marks = embedder.map_or(&[][..], |t| t.leaves);
+    for (id, leaf) in marks.iter().filter(|(id, _)| id.block() == module.block) {
+        let fi = &mut infos[usize::from(id.index())];
+        (fi.leaf, fi.leaf_key) = leaf.parts();
+    }
+    infos
 }
 
 /// Starts the install of a realm after the first: a new install list (one undefined entry per
@@ -2483,13 +2506,18 @@ struct LazyGroup {
 /// intrinsics or its own intrinsics, and at least one group intrinsic. A group is lazy only if
 /// no module outside it names a group intrinsic (as a target, a value or a prototype), no
 /// group module is the VM's own, and no group intrinsic is core or in [`FIXED_PROTOTYPES`];
-/// else its modules stay eager. The map holds no `Value` (rule 8).
+/// else its modules stay eager. The map holds no `Value` (rule 8). It is the per-table cache
+/// of the table data, so it also holds the 2 promise ids of [`promise_ids`].
 pub(crate) struct LazyGroups {
     groups: Vec<LazyGroup>,
     /// The group of each module in walk order; `None`: eager.
     module: Vec<Option<u8>>,
     /// The group of each intrinsic id (index `IntrinsicId as usize`); `None`: eager.
     id: [Option<u8>; IntrinsicId::ALL.len()],
+    /// (species getter, `then`) as the tables install them ([`find_promise_ids`]).
+    promise: Option<(BuiltinId, BuiltinId)>,
+    /// `Promise.resolve` ([`promise_resolve_id`]).
+    promise_resolve: Option<BuiltinId>,
 }
 
 impl LazyGroups {
@@ -2497,6 +2525,8 @@ impl LazyGroups {
         groups: Vec::new(),
         module: Vec::new(),
         id: [None; IntrinsicId::ALL.len()],
+        promise: None,
+        promise_resolve: None,
     };
 
     fn compute(modules: &[&'static BuiltinModule]) -> LazyGroups {
@@ -2663,7 +2693,11 @@ fn lazy_groups(embedder: Option<&'static BuiltinTable>) -> &'static LazyGroups {
     t.lazy.get_or_init(|| {
         let modules: Vec<&'static BuiltinModule> =
             tables(embedder).flat_map(|t| t.modules.iter()).collect();
-        LazyGroups::compute(&modules)
+        LazyGroups {
+            promise: find_promise_ids(&modules),
+            promise_resolve: find_promise_resolve_id(&modules),
+            ..LazyGroups::compute(&modules)
+        }
     })
 }
 
@@ -2671,6 +2705,64 @@ fn lazy_groups(embedder: Option<&'static BuiltinTable>) -> &'static LazyGroups {
 fn lazy_of(rt: &Runtime) -> &'static LazyGroups {
     static NONE: LazyGroups = LazyGroups::NONE;
     rt.builtins.lazy.get().unwrap_or(&NONE)
+}
+
+/// The ids of the getter of `Promise[@@species]` and of `Promise.prototype.then` as `modules`
+/// install them (in walk order): the getter of the accessor `[Symbol.species]` on %Promise%,
+/// and the definition of the key `then` on %Promise.prototype% when its value is a `Builtin`.
+/// `None` if either key is missing or has another form (a data `[Symbol.species]`, a `then`
+/// that is an alias or a constant). `check_tables` allows each key once per object, so each
+/// has one answer.
+fn find_promise_ids(modules: &[&'static BuiltinModule]) -> Option<(BuiltinId, BuiltinId)> {
+    let (mut species, mut then) = (None, None);
+    for m in modules {
+        for op in m.props {
+            for p in op.props {
+                match (op.target, p.value) {
+                    (IntrinsicId::Promise, PropValue::Accessor { get, .. })
+                        if p.key == PropKey::Symbol(WellKnownSymbol::SPECIES) =>
+                    {
+                        species = get.map(|i| m.id(i));
+                    }
+                    (IntrinsicId::PromisePrototype, PropValue::Builtin(i))
+                        if p.key.string_text() == Some("then") =>
+                    {
+                        then = Some(m.id(i));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    species.zip(then)
+}
+
+/// The id of the definition of the key `resolve` on %Promise% as `modules` install it, if its value
+/// is a `Builtin`.
+fn find_promise_resolve_id(modules: &[&'static BuiltinModule]) -> Option<BuiltinId> {
+    let of = |m: &&'static BuiltinModule| {
+        let props = m.props.iter().filter(|o| o.target == IntrinsicId::Promise);
+        let mut props = props.flat_map(|o| o.props);
+        props.find_map(|p| match p.value {
+            PropValue::Builtin(i) if p.key.string_text() == Some("resolve") => Some(m.id(i)),
+            _ => None,
+        })
+    };
+    modules.iter().find_map(of)
+}
+
+/// The id of `Promise.resolve` as the isolate's tables install it, or `None`. The guard of
+/// COMBINATOR-DIRECT (`Cx::promise_combinator`) reads it. Not a GC point.
+pub(crate) fn promise_resolve_id(rt: &Runtime) -> Option<BuiltinId> {
+    lazy_of(rt).promise_resolve
+}
+
+/// (species getter, `then`): the ids of the getter of `Promise[@@species]` and of
+/// `Promise.prototype.then` that the isolate's tables install ([`find_promise_ids`], once per
+/// table), or `None` (no such keys; before [`prepare`]). The guard of THENABLE-JOB-SHORTCUT
+/// (`Cx::thenable_job_shortcut`) reads them. Not a GC point.
+pub(crate) fn promise_ids(rt: &Runtime) -> Option<(BuiltinId, BuiltinId)> {
+    lazy_of(rt).promise
 }
 
 /// The lazy group of the intrinsic `id`, if it has one. Not a GC point.
@@ -2714,7 +2806,7 @@ pub(crate) fn install_group(rt: &Runtime, realm: u64, g: u8) {
         .zip(&lazy_of(rt).module)
     {
         if *lg == Some(g) && st.infos.is_empty() {
-            st.infos = function_infos(st.module);
+            st.infos = function_infos(st.module, rt.builtins.table());
         }
     }
     // GC points below: `current` and `saved` live in Rust locals (conservative scan), so the
@@ -2747,7 +2839,7 @@ pub(crate) fn install_group(rt: &Runtime, realm: u64, g: u8) {
 /// Whether `realm` is the first realm of the isolate: the one whose function objects the
 /// module slots hold (its %Function.prototype%, VM builtin 0.0, is in the slot). Not a GC
 /// point.
-fn is_first_realm(rt: &Runtime, realm: u64) -> bool {
+pub(crate) fn is_first_realm(rt: &Runtime, realm: u64) -> bool {
     let mods = rt.builtins.modules.borrow();
     let f = mods[0].functions[usize::from(crate::natives::vm::FUNCTION_PROTOTYPE)].bits();
     f != UNDEFINED && object::function_realm(f) == realm
@@ -2755,7 +2847,7 @@ fn is_first_realm(rt: &Runtime, realm: u64) -> bool {
 
 /// The root part of `realm::switch`: writes `realm`'s intrinsics, lexical record and record
 /// into the current-realm roots, the intrinsic slots and `%Symbol.prototype%`, and empties
-/// the function shape caches (`shape::clear_realm_caches`). `Cx::realm` and
+/// the realm's caches (`jobs::clear_realm_caches`). `Cx::realm` and
 /// `Cx::global_this` stay: no JS runs before the switch back. Not a GC point.
 fn load_realm_roots(rt: &Runtime, realm: u64) {
     use crate::object::realmf;
@@ -2768,7 +2860,7 @@ fn load_realm_roots(rt: &Runtime, realm: u64) {
         object::record_get(realm, realmf::GLOBAL_LEXICAL),
     );
     rt.set_root(Root::Realm, realm);
-    crate::shape::clear_realm_caches(rt);
+    crate::jobs::clear_realm_caches(rt);
 }
 
 /// Whether the function object `f` was made from a definition of an installed builtin table

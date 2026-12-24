@@ -1,0 +1,102 @@
+# ctl-if-compare: script (sloppy)
+# | function f(a, b) { if (a != b) b(); if (a !== b) b(); if (!(a == b)) b(); if (a < b) b(); if (!(a < b)) b(); if (a, b) b(); if ('string' != typeof a) b(); return !(a !== b); }
+; ep9 bytecode, ABI 7
+unit kind=script strict=false ts=none source_len=175 source=embedded hints=none
+source_hash=e523ef25f6cb877ed85756c44f76ce8488394706a01f6ee71d3ccdb1f09cc121
+strings (1):
+  str0 "f"
+scopes (2):
+  scope0 script outer=- flags=[] slots=["f":function]
+  scope1 function outer=scope0 flags=[] slots=[]
+function f0 script name=- parent=- outer_scope=- flags=[] params=0 length=0 regs=2 range=0..175
+  code (22 bytes):
+      0 S> CallRuntime DeclareGlobals, ()               ; 68 05 00 00 00
+      5 E> CreateClosure k0, s0, #0x00  ; k0 = Function f1 ; 74 00 00 00
+      9    Star r1                                      ; 0c 01
+     11    LdaConstant k1  ; k1 = String str0 "f"       ; 0a 01
+     13    Star r0                                      ; 0c 00
+     15 E> CallRuntime InitializeGlobal, r0-r1          ; 68 06 00 00 02
+     20    LdaUndefined                                 ; 05
+     21    Return                                       ; 92
+  constants (2):
+      0 Function f1
+      1 String str0 "f"
+  feedback (1):
+      0 CreateClosure
+  handlers (0):
+  positions (3):
+      0 S 0 (1:1)
+      5 E 0 (1:1)
+     15 E 0 (1:1)
+function f1 normal name="f" parent=f0 outer_scope=scope0 flags=[simple-params] params=2 length=2 regs=1 range=0..175
+  code (74 bytes):
+      0 S> Ldar a1                                      ; 0b fd
+      2 E> TestEqual a0, s0                             ; 4b fe 00
+      5    JumpIfTrue @10                               ; 7f 05
+      7 S> CallUndefinedReceiver0 a1, s1                ; 64 fd 01
+     10 S> Ldar a1                                      ; 0b fd
+     12 E> TestEqualStrict a0, s2                       ; 4c fe 02
+     15    JumpIfTrue @20                               ; 7f 05
+     17 S> CallUndefinedReceiver0 a1, s3                ; 64 fd 03
+     20 S> Ldar a1                                      ; 0b fd
+     22 E> TestEqual a0, s4                             ; 4b fe 04
+     25    JumpIfTrue @30                               ; 7f 05
+     27 S> CallUndefinedReceiver0 a1, s5                ; 64 fd 05
+     30 S> Ldar a1                                      ; 0b fd
+     32 E> TestLessThan a0, s6                          ; 4d fe 06
+     35    JumpIfFalse @40                              ; 80 05
+     37 S> CallUndefinedReceiver0 a1, s7                ; 64 fd 07
+     40 S> Ldar a1                                      ; 0b fd
+     42 E> TestLessThan a0, s8                          ; 4d fe 08
+     45    JumpIfTrue @50                               ; 7f 05
+     47 S> CallUndefinedReceiver0 a1, s9                ; 64 fd 09
+     50 S> Ldar a1                                      ; 0b fd
+     52    JumpIfToBooleanFalse @57                     ; 82 05
+     54 S> CallUndefinedReceiver0 a1, s10               ; 64 fd 0a
+     57 S> Ldar a0                                      ; 0b fe
+     59    TestTypeOf string                            ; 57 01
+     61    JumpIfTrue @66                               ; 7f 05
+     63 S> CallUndefinedReceiver0 a1, s11               ; 64 fd 0b
+     66 S> Ldar a1                                      ; 0b fd
+     68 E> TestEqualStrict a0, s12                      ; 4c fe 0c
+     71    Return                                       ; 92
+     72    LdaUndefined                                 ; 05
+     73    Return                                       ; 92
+  constants (0):
+  feedback (13):
+      0 CompareOp
+      1 Call
+      2 CompareOp
+      3 Call
+      4 CompareOp
+      5 Call
+      6 CompareOp
+      7 Call
+      8 CompareOp
+      9 Call
+     10 Call
+     11 Call
+     12 CompareOp
+  handlers (0):
+  positions (21):
+      0 S 19 (1:20)
+      2 E 23 (1:24)
+      7 S 31 (1:32)
+     10 S 36 (1:37)
+     12 E 40 (1:41)
+     17 S 49 (1:50)
+     20 S 54 (1:55)
+     22 E 60 (1:61)
+     27 S 69 (1:70)
+     30 S 74 (1:75)
+     32 E 78 (1:79)
+     37 S 85 (1:86)
+     40 S 90 (1:91)
+     42 E 96 (1:97)
+     47 S 104 (1:105)
+     50 S 109 (1:110)
+     54 S 119 (1:120)
+     57 S 124 (1:125)
+     63 S 150 (1:151)
+     66 S 155 (1:156)
+     68 E 164 (1:165)

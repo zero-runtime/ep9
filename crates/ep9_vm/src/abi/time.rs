@@ -11,17 +11,22 @@
 //!                                     LC_MESSAGES or LANG; Intl DefaultLocale, INTL W1)
 //! ```
 //!
+//! `local_tz_offset_ms` keeps its answers in a table of the thread (`tz_offsets.rs`).
+//!
 //! This is the seam of docs/plan/06-object-model-and-spec.md "Same tz provider as Temporal":
 //! when `ep9_temporal` exists, the body of `local_tz_offset_ms` calls its tz provider, and the
 //! signature stays (H20 part 2 is append-only).
 
 use super::Cx;
+use crate::tz_offsets;
 
 impl<'s> Cx<'s> {
     /// The current time: nanoseconds since the epoch (1970-01-01T00:00:00Z). Date divides by
     /// 10^6 (§21.4.1.1 time values are milliseconds); Temporal.Now can use the nanoseconds.
     pub fn now_epoch_ns(&mut self) -> i128 {
-        ep9_platform::time::now_epoch_ns()
+        let ns = ep9_platform::time::now_epoch_ns();
+        tz_offsets::note_clock(ns);
+        ns
     }
 
     /// The local time zone offset in milliseconds at the time value `t_ms` (§21.4.1.25
@@ -29,7 +34,13 @@ impl<'s> Cx<'s> {
     /// repeated hour gives the offset before the change, and so does a local time in a
     /// skipped hour (the spec's rule). NaN or an infinity gives 0.
     pub fn local_tz_offset_ms(&mut self, t_ms: f64, is_utc: bool) -> f64 {
-        ep9_platform::time::local_offset_ms(t_ms, is_utc)
+        tz_offsets::offset_ms(t_ms, is_utc)
+    }
+
+    /// A number that changes when [`Cx::local_tz_offset_ms`] looks at the system's zone again. So
+    /// a caller can keep what it knows about the zone after a call of that function.
+    pub fn local_tz_epoch(&mut self) -> u64 {
+        tz_offsets::epoch()
     }
 
     /// The host time zone identifier (the host part of the Temporal operation

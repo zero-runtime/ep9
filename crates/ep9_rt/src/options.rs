@@ -3,8 +3,11 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use ep9_frontend::LazyEval;
 use ep9_heap::HeapConfig;
 use ep9_vm::{Dispatch, ExecOptions, IsolateConfig};
+
+use crate::load::UnitFolder;
 
 /// The settings of one [`Runtime`](crate::Runtime). [`Default`] gives the values of the ep9
 /// CLI: the build's default [`ExecOptions`], the default heap and dispatch, a 64 MiB isolate
@@ -18,6 +21,10 @@ pub struct RuntimeOptions {
     pub dispatch: Dispatch,
     /// `IsolateConfig::feedback_threshold`.
     pub feedback_threshold: u32,
+    /// The lazy compiler hooks of the isolate (A1 EVAL-LAZY): when the inner functions of eval
+    /// code and of `Function()` bodies compile. No execution mode: a program sees it only in R2,
+    /// an unsupported construct that throws at the first call, not at the eval.
+    pub lazy_eval: LazyEval,
     /// The native stack of the isolate thread that [`run`](crate::run) spawns, in MiB.
     pub stack_mib: usize,
     pub entry: Entry,
@@ -30,6 +37,16 @@ pub struct RuntimeOptions {
     pub cwd: Option<PathBuf>,
     pub stdio: Stdio,
     pub clock: ClockKind,
+    /// The default-export rule (R40 MD-8; `ep9rt --port <N>`): when the default export of an ES
+    /// module file entry is an object or a function with a `fetch` function, the runtime serves
+    /// it on 127.0.0.1 at this port (0: the OS picks one) after the entry ran. `None`: no rule.
+    pub port: Option<u16>,
+    /// The bytecode units of the program's ES module files (`ep9 run --unit-dir`; `load.rs`).
+    /// `None`: every file is compiled.
+    pub units: Option<UnitFolder>,
+    /// `--load-stats`: the counts of the compiles and the units on stderr, after turn 0 and at the
+    /// end ([`crate::load::stats_text`]).
+    pub load_stats: bool,
 }
 
 impl Default for RuntimeOptions {
@@ -39,6 +56,7 @@ impl Default for RuntimeOptions {
             heap: HeapConfig::default(),
             dispatch: Dispatch::DEFAULT,
             feedback_threshold: IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD,
+            lazy_eval: LazyEval::DEFAULT,
             stack_mib: 64,
             entry: Entry::Eval {
                 code: String::new(),
@@ -48,6 +66,9 @@ impl Default for RuntimeOptions {
             cwd: None,
             stdio: Stdio::Inherit,
             clock: ClockKind::Monotonic,
+            port: None,
+            units: None,
+            load_stats: false,
         }
     }
 }
@@ -118,6 +139,7 @@ mod tests {
             o.feedback_threshold,
             IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD
         );
+        assert_eq!(o.lazy_eval, LazyEval::DEFAULT);
         assert_eq!(o.stack_mib, 64);
         assert_eq!(o.heap.gc_stress, 0);
         assert_eq!(
@@ -131,5 +153,8 @@ mod tests {
         assert_eq!(o.cwd, None);
         assert!(matches!(o.stdio, Stdio::Inherit));
         assert_eq!(o.clock, ClockKind::Monotonic);
+        assert_eq!(o.port, None);
+        assert!(o.units.is_none());
+        assert!(!o.load_stats);
     }
 }

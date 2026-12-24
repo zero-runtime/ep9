@@ -492,3 +492,81 @@ fn sp_va_uncommitted_page_faults() {
         "expected an access violation"
     );
 }
+
+/// The bytes of huge pages in `[from, to)` now.
+#[cfg(target_os = "linux")]
+fn huge_bytes(from: usize, to: usize) -> usize {
+    let mut inside = false;
+    let mut kib = 0;
+    for line in std::fs::read_to_string("/proc/self/smaps").unwrap().lines() {
+        let first = line.split_whitespace().next().unwrap_or("");
+        if let Some((a, b)) = first.split_once('-') {
+            let at = |x| usize::from_str_radix(x, 16).unwrap();
+            inside = at(a) >= from && at(b) <= to;
+        } else if inside && first == "AnonHugePages:" {
+            kib += line
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+        }
+    }
+    kib << 10
+}
+
+/// The huge pages that the kernel split so far, in the whole system. So another process can hide a
+/// split that is missing here, but not make the test below fail.
+#[cfg(target_os = "linux")]
+fn splits() -> usize {
+    let stat = std::fs::read_to_string("/proc/vmstat").unwrap();
+    let line = stat.lines().find_map(|l| l.strip_prefix("thp_split_page "));
+    line.map_or(0, |n| n.parse().unwrap())
+}
+
+/// A part of a huge page goes back: the split changes no other part, and Linux really splits. On
+/// systems without huge pages the calls do nothing.
+#[test]
+fn sp_va_split_huge_before_a_part_goes() {
+    const HUGE: usize = 2 << 20;
+    const N: usize = 8;
+    const PART: usize = 256 << 10;
+    let r = Reservation::reserve((N + 1) * HUGE).unwrap();
+    let start = r.base().next_multiple_of(HUGE) - r.base();
+    r.commit(start, N * HUGE).unwrap();
+    r.advise_huge(start, N * HUGE);
+    let word = |at: usize| (r.base() + start + at) as *mut u64;
+    for at in (0..N * HUGE).step_by(4096) {
+        // SAFETY: the range was committed just now, and nothing else uses it.
+        unsafe { word(at).write_volatile(PATTERN + at as u64) };
+    }
+    #[cfg(target_os = "linux")]
+    let (huge, before) = {
+        let base = r.base() + start;
+        (huge_bytes(base, base + N * HUGE), splits())
+    };
+    let gone = |at: usize| (PART..2 * PART).contains(&(at % HUGE));
+    for h in 0..N {
+        let part = start + h * HUGE + PART;
+        // SAFETY: nothing reads this part again before the commit below.
+        unsafe {
+            r.split_huge(part);
+            r.decommit(part, PART).unwrap();
+        }
+        r.commit(part, PART).unwrap();
+    }
+    for at in (0..N * HUGE).step_by(4096) {
+        let want = if gone(at) { 0 } else { PATTERN + at as u64 };
+        // SAFETY: all of the range is committed again.
+        assert_eq!(unsafe { word(at).read_volatile() }, want, "{at:#x}");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let (split, huge) = (splits() - before, huge / HUGE);
+        println!("{huge} of {N} huge pages, {split} splits");
+        assert!(split >= huge, "{split} splits for {huge} huge pages");
+    }
+    // Outside the reservation: nothing happens.
+    // SAFETY: no page is there.
+    unsafe { r.split_huge(r.size()) };
+}

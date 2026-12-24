@@ -148,6 +148,7 @@ fn isolate_slots(dispatch: Dispatch, stress: bool, slots: usize) -> Isolate {
         ..IsolateConfig::default()
     })
     .expect("an isolate");
+    common::lazy_default(&mut iso);
     for (name, length, f) in HOST {
         iso.register_host_function(name, length, f);
     }
@@ -711,6 +712,57 @@ function innerF(g) { return g.call(innerF); }
             "B arguments throws TypeError",
             "B2 arguments throws TypeError",
             "F arguments throws TypeError",
+        ])
+    );
+}
+
+/// The arguments of `super(...a)` live until the constructor's frame holds them, also when the
+/// read of `new.target.prototype` runs JS that empties `a` and drops the elements
+/// (SPREAD-IN-PLACE, ARGS-ALIVE: more than `call::INLINE_ARGS` values are in memory that the GC
+/// does not scan). The base class is a bytecode constructor of this realm or of another one, or
+/// a bound one; new.target is a Proxy with a `get` trap, or a bound function with a getter.
+#[test]
+fn spread_arguments_live_while_new_target_runs_js() {
+    let r = run_both(
+        r#"
+var a, junk, runs = 0, src = 'return class { constructor(...r) { this.r = r; } }';
+function wipe() {
+  runs++;
+  a.fill(0);
+  a.length = 0;
+  junk = [];
+  for (var i = 0; i < 16; i++) junk.push({ id: 'junk' + i });
+}
+var proxy = new Proxy(function () {}, {
+  get: function (t, k) { if (k === 'prototype') wipe(); return t[k]; },
+});
+var bound = function () {}.bind();
+Object.defineProperty(bound, 'prototype', { get: function () { wipe(); return Array.prototype; } });
+var here = Function(src)(), there = createRealm().Function(src)();
+var first = here.bind(null, 'first');
+first.prototype = here.prototype;
+for (var [name, B, skip] of [['here', here, 0], ['there', there, 0], ['bound', first, 1]]) {
+  class D extends B { constructor() { super(...a); } }
+  class E extends B { constructor() { super(0, ...a); } }
+  var out = [];
+  for (var n of [4, 12]) for (var nt of [proxy, bound]) for (var [K, from] of [[D, skip], [E, skip + 1]]) {
+    a = [];
+    for (var i = 0; i < n; i++) a.push({ id: i });
+    var r = Reflect.construct(K, [], nt).r, good = 0;
+    for (var i = 0; i < n; i++) if (r[from + i].id === i) good++;
+    out.push(r.length - from + ':' + good);
+  }
+  print(name, out.join(' '), runs, a.length);
+}
+"#,
+    );
+    let good = "4:4 4:4 4:4 4:4 12:12 12:12 12:12 12:12";
+    assert_eq!(
+        r,
+        lines(&[
+            &format!("here {good} 8 0"),
+            &format!("there {good} 16 0"),
+            &format!("bound {good} 24 0"),
         ])
     );
 }

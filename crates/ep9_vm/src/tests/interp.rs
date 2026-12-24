@@ -27,7 +27,7 @@ fn expansions_and_defaults() {
     let n = crate::internals::THREADED_HANDLERS;
     assert_eq!(
         n,
-        ep9_bytecode::OPCODE_COUNT + crate::internals::COLD_OPCODES + 3
+        ep9_bytecode::OPCODE_COUNT + crate::internals::COLD_OPCODES + 5
     );
     eprintln!("threaded handlers per expansion: {n}");
 }
@@ -596,13 +596,17 @@ fn extra_wide_jumps_over_64_kib() {
                 assert!(i.operand(0) > 0x8000, "{:?} {}", i.opcode, i.operand(0));
             }
         }
-        // x86-64: one run of `tails::wide` per prefixed jump: 3 per loop turn and the exit.
-        let wide = if crate::interp::ops::PREFIXED_FAST {
-            0
-        } else {
-            3 * 3 + 1
-        };
         for &d in Dispatch::ALL {
+            // x86-64: one run of `tails::wide` per prefixed jump: 3 per loop turn and the exit.
+            // The threaded dispatch of TestLessThan takes a `Wide` JumpIfFalse after it itself
+            // (`interp::dsl::branch_ahead`), not an `ExtraWide` one.
+            let wide = if crate::interp::ops::PREFIXED_FAST {
+                0
+            } else if d != Dispatch::Match && scale == S::Wide {
+                3 * 2
+            } else {
+                3 * 3 + 1
+            };
             for stress in [false, true] {
                 let (r, n, w) = on_big_stack(move || {
                     let before = (
@@ -768,13 +772,15 @@ enum Acc {
     Null,
     Undef,
     Smi(i32),
+    Num(f64),
     Str(&'static str),
     Obj,
 }
 
 /// The 11 forward jumps of `ops::prefix_set`, each with accumulator values and whether the
-/// jump is taken. The strings are no fast ToBoolean case (`ops.rs` `fast_truthy`): their
-/// `JumpIfToBoolean*` runs the cold body after the fast body.
+/// jump is taken. The strings are a fast ToBoolean case that reads the cell; the doubles are
+/// none (`ops.rs` `fast_truthy`): their `JumpIfToBoolean*` runs the cold body after the fast
+/// body.
 const PREFIX_JUMPS: &[(ep9_bytecode::Opcode, &[(Acc, bool)])] = {
     use Acc::*;
     use ep9_bytecode::Opcode as O;
@@ -796,6 +802,8 @@ const PREFIX_JUMPS: &[(ep9_bytecode::Opcode, &[(Acc, bool)])] = {
                 (Null, false),
                 (Str("a"), true),
                 (Str(""), false),
+                (Num(0.5), true),
+                (Num(f64::NAN), false),
             ],
         ),
         (
@@ -806,6 +814,8 @@ const PREFIX_JUMPS: &[(ep9_bytecode::Opcode, &[(Acc, bool)])] = {
                 (Undef, true),
                 (Str(""), true),
                 (Str("a"), false),
+                (Num(f64::NAN), true),
+                (Num(0.5), false),
             ],
         ),
         (
@@ -844,6 +854,10 @@ fn prefix_set_unit() -> (VerifiedUnit, Vec<String>, u64) {
                 Acc::Null => s.b.lda_null(),
                 Acc::Undef => s.b.lda_undefined(),
                 Acc::Smi(i) => s.b.lda_smi(i),
+                Acc::Num(x) => {
+                    let c = s.b.number_constant(x);
+                    s.b.lda_constant(c)
+                }
                 Acc::Str(t) => &mut s.lda_str(t).b,
                 Acc::Obj => s.b.create_empty_object_literal(),
             };
@@ -903,7 +917,7 @@ fn prefix_set_unit() -> (VerifiedUnit, Vec<String>, u64) {
 /// `Wide` scale with values that take them and values that do not, and an `ExtraWide`
 /// GetNamedProperty) runs its fast body with the opcode's own answer, and never the whole
 /// instruction in `interp::scaled::step`: on aarch64 in the `Wide` fast body, on x86-64 in the
-/// cold block through `interp::tails::wide` (one run per prefixed instruction). The string
+/// cold block through `interp::tails::wide` (one run per prefixed instruction). The double
 /// ToBoolean cases and the first (missing) load run the cold body in `step_cold` after it.
 /// Every expansion, with and without GC stress.
 #[test]
@@ -953,7 +967,7 @@ fn prefix_set_opcodes_run_their_fast_body_on_every_arch() {
             assert_eq!(ok(&r), "undefined", "{label}");
             assert_eq!(r.output, want, "{label}");
             assert_eq!(n[0], 0, "{label}: the runs of interp::scaled::step");
-            // 2 ToBoolean of "a" and of "", 2 of "" and "a", and the first load (a miss).
+            // 2 ToBoolean of 0.5 and of NaN, 2 of NaN and 0.5, and the first load (a miss).
             assert!(n[1] >= 5, "{label}: the runs of step_cold: {n:?}");
             assert_eq!(w, helper, "{label}: the runs of interp::tails::wide");
         }

@@ -121,6 +121,64 @@ pub(crate) fn get_with_receiver(cx: &mut Cx, mut o: u64, key: u64, receiver: u64
     }
 }
 
+/// The first property `key` on the chain from the object `o`, read from the property storage
+/// only: (value or ACCESSOR_PAIR, attributes), `(undefined, 0)` if no object on the chain has
+/// it. `None` if the storage does not tell: a kind whose hooks answer keys (`exotic::is_hooked`:
+/// a proxy, an arguments object, a view), a name or an index that an exotic own property may
+/// have (`exotic.rs`), a lazy namespace key. Then the caller takes [`get_with_receiver`], which
+/// gives the same answer for every other object. `key` is an atom or a symbol. No JS, no
+/// allocation, not a GC point (DICT-FRONT, `interp/slow/property.rs`).
+///
+/// A stored property is the own property for every kind that is not hooked: `exotic::get`
+/// answers before the storage only for keys that the storage of that object cannot have
+/// (`length` of an Array or a String wrapper, an index with an element, a lazy `prototype`).
+#[inline(always)]
+pub(crate) fn stored_get(rt: &Runtime, mut o: u64, key: u64) -> Option<(u64, i32)> {
+    debug_assert!(is_object(o) && key::probe(key) == Probe::Bits);
+    loop {
+        let k = kind::cell_kind(o);
+        if exotic::is_hooked(k) {
+            return None;
+        }
+        match props::own_value_or_proto(rt, o, key, Probe::Bits) {
+            Ok((HOLE, a)) if a & attr::ACCESSOR == 0 => return None,
+            Ok(hit) => return Some(hit),
+            Err(_) if may_be_exotic(rt, k, o, key) => return None,
+            Err(NULL) => return Some((UNDEFINED, 0)),
+            Err(p) => o = p,
+        }
+    }
+}
+
+/// The value of `length` or of the element `key` of the Array `a`, as `exotic::get` gives it.
+/// `None` for any other key and for an index that the dense store does not have. `key` is an atom
+/// or a symbol. No JS, no allocation, not a GC point.
+#[inline(always)]
+pub(crate) fn array_own(rt: &Runtime, a: u64, key: u64) -> Option<u64> {
+    debug_assert!(is_array(a) && key::probe(key) == Probe::Bits);
+    if key == rt.atom(Atom::Length) {
+        return Some(num(f64::from(object::array_len(a))));
+    }
+    object::array_get(a, array_index_of(key)?)
+}
+
+/// True if the object `o` of the kind `k` (not a hooked one) may have the own property `key`
+/// though its property storage has none: an element, `length` of an Array, `length` or an index
+/// of a String wrapper, the lazy `prototype` of a function. Not a GC point.
+#[inline(always)]
+pub(crate) fn may_be_exotic(rt: &Runtime, k: u8, o: u64, key: u64) -> bool {
+    if k == kind::OBJECT.get() && !object::has_elements_cell(o) {
+        return false;
+    }
+    if k == kind::FUNCTION.get() && key == rt.atom(Atom::Prototype) {
+        return true;
+    }
+    if k == kind::ARRAY.get() || k == kind::PRIMITIVE_WRAPPER.get() {
+        return key == rt.atom(Atom::Length) || array_index_of(key).is_some();
+    }
+    object::has_elements_cell(o) && array_index_of(key).is_some()
+}
+
 /// The value of the first property `key` on the chain from the object `o` if it is a data
 /// property; `None` for an accessor (its getter does not run) or no property. For engine
 /// text that must run no JS: an error's "Name: message" header (`error::error_header`, made
@@ -192,14 +250,7 @@ fn get_primitive(cx: &mut Cx, base: u64, key: u64) -> Res<u64> {
         if kind::is_bigint(base) {
             return Err(not_implemented(cx, "BigInt.prototype"));
         }
-        let msg = bounded_message(&[
-            Text("Cannot read properties of "),
-            Key(base),
-            Text(" (reading '"),
-            Key(key),
-            Text("')"),
-        ]);
-        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+        return Err(crate::site_text::no_object_for_access(cx, base, key, false));
     };
     get_with_receiver(cx, proto, key, base)
 }
@@ -266,16 +317,7 @@ pub(crate) fn get_keyed(cx: &mut Cx, base: u64, k: u64) -> Res<u64> {
         }
     }
     if base == UNDEFINED || base == NULL {
-        // The key's length is checked before its text is read (H19-Q5, Codex H19 H-1): a
-        // rope key near the length limit gives `<error>` with no flatten and no copy.
-        let msg = bounded_message(&[
-            Text("Cannot read properties of "),
-            Key(base),
-            Text(" (reading '"),
-            Key(k),
-            Text("')"),
-        ]);
-        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+        return Err(crate::site_text::no_object_for_access(cx, base, k, false));
     }
     let key = to_property_key(cx, k)?;
     get(cx, base, key)
@@ -310,6 +352,26 @@ pub(crate) fn set(cx: &mut Cx, base: u64, key: u64, v: u64, strict: bool) -> Res
     set_primitive(cx, base, key, v, strict)
 }
 
+/// [`set`] on the object `o` for a key that `o` is known not to have, in its storage or as an
+/// exotic own property ([`may_be_exotic`]). It is the rest of [`set`] past the search in `o`
+/// (§10.1.9.2 step 1): the `[[Set]]` of the prototype, or a new property if there is none. `o` is
+/// of a kind with no `[[Set]]` hook. GC point (a setter or a trap runs JS): the values live in
+/// Rust locals.
+pub(crate) fn set_absent(cx: &mut Cx, o: u64, key: u64, v: u64, strict: bool) -> Res<()> {
+    debug_assert!(!exotic::is_hooked(kind::cell_kind(o)));
+    debug_assert!(!may_be_exotic(cx.rt(), kind::cell_kind(o), o, key));
+    let p = object::proto_of(o);
+    let done = if p == NULL {
+        define_on_receiver(cx, o, key, v)?
+    } else {
+        set_with_receiver(cx, p, key, v, o)?
+    };
+    if done {
+        return Ok(());
+    }
+    fail(cx, o, o, key, strict)
+}
+
 /// [`set`] on a primitive `base` (or undefined / null: TypeError). Kept out of line so `set`
 /// inlines its one call of [`set_with_receiver`]. GC point.
 #[cold]
@@ -319,14 +381,7 @@ fn set_primitive(cx: &mut Cx, base: u64, key: u64, v: u64, strict: bool) -> Res<
         if kind::is_bigint(base) {
             return Err(not_implemented(cx, "BigInt.prototype"));
         }
-        let msg = bounded_message(&[
-            Text("Cannot set properties of "),
-            Key(base),
-            Text(" (setting '"),
-            Key(key),
-            Text("')"),
-        ]);
-        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+        return Err(crate::site_text::no_object_for_access(cx, base, key, true));
     };
     // Step 5.a: ToObject(base).[[Set]](key, v, base). The wrapper's own properties come
     // first: a String's `length` and indices are not writable (§10.4.3); the other wrappers
@@ -511,25 +566,25 @@ fn define_on_receiver(cx: &mut Cx, receiver: u64, key: u64, v: u64) -> Res<bool>
 /// `a[i] = v` on the array `a` (receiver `a`) without the walk: an existing element is a
 /// writable own data property (§10.1.9.2 step 2.d). A missing one is added (step 2.e) only
 /// if `a` is extensible and no prototype has an index key (`shape::proto_index_keys`).
-/// Otherwise the caller takes the walk (step 1.b), where an inherited setter, a getter
-/// without a setter or a read-only property `i` decides. False if it stored nothing (also
-/// past the v0 dense limit).
+/// Once one has, only if none above `a` has one (`shape::store_walks`). Else the caller takes
+/// the walk (step 1.b), where an inherited setter, a getter without a setter or a read-only
+/// property `i` decides. False if it stored nothing (also past the v0 dense limit).
 fn array_store(rt: &Runtime, a: u64, i: u32, v: u64) -> bool {
     if object::array_get(a, i).is_none() && (!is_extensible(a) || shape::proto_index_keys(rt)) {
-        return false;
+        // Some prototype has an index key, but maybe none above `a` (static fuse 11).
+        return is_extensible(a) && !shape::store_walks(rt, a) && object::array_set(rt, a, i, v);
     }
     object::array_set(rt, a, i, v)
 }
 
-/// [`array_store`] for an object `o` of an `elements::plain_elements_kind` (H18-Q3): an
-/// existing element takes the value; a missing one is added to the elements store only if
-/// `o` has a fast shape (extensible, and no index key among its stored properties: an index
-/// key makes a dictionary, OM-10) and no prototype has an index key. False if it stored
-/// nothing (also an index too far for the elements store, `object::element_set`): the caller
-/// takes the key path. GC point.
+/// [`array_store`] for an object `o` of an `elements::plain_elements_kind` (H18-Q3): a missing
+/// element is added to the elements store only if `o` has a fast shape (extensible, no stored
+/// index key: one makes a dictionary, OM-10) and no object above `o` has an index key. False if
+/// it stored nothing (also an index too far for the elements store, `object::element_set`): the
+/// caller takes the key path. GC point.
 fn plain_store(rt: &Runtime, o: u64, i: u32, v: u64) -> bool {
     if object::element_get(o, i).is_none()
-        && (shape::is_dictionary(shape::shape_of(o)) || shape::proto_index_keys(rt))
+        && (shape::is_dictionary(shape::shape_of(o)) || shape::store_walks(rt, o))
     {
         return false;
     }
@@ -659,8 +714,13 @@ fn fail(cx: &mut Cx, base: u64, start: u64, key: u64, strict: bool) -> Res<()> {
     }
     let rt = cx.rt();
     // `what`: the receiver as V8 names it, `#<Object>` or a primitive's `type 'text'`.
+    let shown = if is_object(base) {
+        crate::site_text::shown(cx, base)
+    } else {
+        String::new()
+    };
     let what = if is_object(base) {
-        [Text("#<Object>"), Text(""), Text("")]
+        [Text(&shown), Text(""), Text("")]
     } else {
         [Text(primitive_type(base)), Key(base), Text("'")]
     };
@@ -774,14 +834,7 @@ pub(crate) fn set_keyed(cx: &mut Cx, base: u64, k: u64, v: u64, strict: bool) ->
         }
     }
     if base == UNDEFINED || base == NULL {
-        let msg = bounded_message(&[
-            Text("Cannot set properties of "),
-            Key(base),
-            Text(" (setting '"),
-            Key(k),
-            Text("')"),
-        ]);
-        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+        return Err(crate::site_text::no_object_for_access(cx, base, k, true));
     }
     let key = to_property_key(cx, k)?;
     set(cx, base, key, v, strict)
@@ -876,6 +929,12 @@ fn define_slow(cx: &mut Cx, o: u64, key: u64, v: u64, exists: bool) -> Res<()> {
     if define_own_property(cx, o, key, Desc::data(v, attr::DEFAULT))? {
         return Ok(());
     }
+    Err(refused(cx, key, exists))
+}
+
+/// The TypeError of a `[[DefineOwnProperty]]` that gave false, for a property that `exists` or
+/// for a new one of an object that is not extensible.
+fn refused(cx: &mut Cx, key: u64, exists: bool) -> ep9_value::Throw {
     let msg = if exists {
         bounded_message(&[Text("Cannot redefine property: "), Key(key)])
     } else {
@@ -885,7 +944,22 @@ fn define_slow(cx: &mut Cx, o: u64, key: u64, v: u64, exists: bool) -> Res<()> {
             Text(", object is not extensible"),
         ])
     };
-    Err(throw_error(cx, ErrorKind::TypeError, &msg))
+    throw_error(cx, ErrorKind::TypeError, &msg)
+}
+
+/// The TypeError of DefinePropertyOrThrow (§7.3.8) of `key` of `o`, whose `[[DefineOwnProperty]]`
+/// gave false. Runs no JS: a proxy counts as an object that has the property. GC point.
+#[cold]
+#[inline(never)]
+pub(crate) fn define_refused(cx: &mut Cx, o: u64, key: u64) -> ep9_value::Throw {
+    if kind::is_view(o) && array_index_of(key).is_some() {
+        return throw_error(cx, ErrorKind::TypeError, "Invalid typed array index");
+    }
+    let how = key::probe(key);
+    let exists = crate::proxy::is_proxy(o)
+        || own_attrs(cx.rt(), o, key, how).is_some()
+        || props::own_get_with(cx.rt(), o, key, how).is_some();
+    refused(cx, key, exists)
 }
 
 /// Keyed define (CreateDataPropertyOrThrow) for any key value.
@@ -1007,14 +1081,7 @@ fn deny(cx: &mut Cx, o: u64, key: u64, strict: bool) -> Res<bool> {
 /// HasProperty (§7.3.12) for the `in` operator: `k in o`.
 pub(crate) fn has(cx: &mut Cx, o: u64, k: u64) -> Res<bool> {
     if !is_object(o) {
-        return Err(throw_error(
-            cx,
-            ErrorKind::TypeError,
-            &format!(
-                "Cannot use 'in' operator to search for a key in {}",
-                describe(o)
-            ),
-        ));
+        return Err(crate::site_text::no_object_for_in(cx, k, o));
     }
     // An int32 index `>= 0` needs no string key (M4-P3 KEYED): [`try_has_index`] answers an
     // element, a String wrapper index and a missing index, and asks a routed kind with the
@@ -1233,11 +1300,9 @@ fn ordinary_has_instance_of_function(cx: &mut Cx, c: u64, o: u64) -> Res<bool> {
     let proto = get(cx, c, key)?;
     // 5. If P is not an Object, throw a TypeError exception.
     if !is_object(proto) {
-        return Err(throw_error(
-            cx,
-            ErrorKind::TypeError,
-            "Function has non-object prototype in instanceof check",
-        ));
+        let shown = crate::site_text::shown(cx, proto);
+        let msg = format!("Function has non-object prototype '{shown}' in instanceof check");
+        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
     }
     // 6. Repeat: O = ? O.[[GetPrototypeOf]](); null gives false, P gives true. GC point (a
     //    proxy on the chain, the interrupt poll): `proto` lives in a Rust local. A proxy may
@@ -1336,6 +1401,9 @@ pub(crate) fn for_in_keys(cx: &mut Cx, o: u64) -> Res<u64> {
     let mut kept = UNDEFINED;
     let mut hops = 0;
     let mut cur = o;
+    // An Array was `cur`: its `length`, which is no entry of its property store, is not enumerable
+    // and hides an inherited one.
+    let mut hides_length = false;
     let mut index_keys: Vec<(u32, bool)> = Vec::new();
     let mut string_keys: Vec<(u64, bool)> = Vec::new();
     loop {
@@ -1422,6 +1490,9 @@ pub(crate) fn for_in_keys(cx: &mut Cx, o: u64) -> Res<u64> {
                 continue;
             }
             if enumerable {
+                if hides_length && k == cx.rt().atom(Atom::Length) {
+                    continue;
+                }
                 let len = object::array_len(keys);
                 object::array_set(cx.rt(), keys, len, k);
             } else if kept != UNDEFINED {
@@ -1431,6 +1502,7 @@ pub(crate) fn for_in_keys(cx: &mut Cx, o: u64) -> Res<u64> {
             }
         }
         std::hint::black_box(own);
+        hides_length |= is_array(cur);
         // GC point (a proxy's [[GetPrototypeOf]], the poll). V8's walk ([`for_in_step`]) ends
         // after the first proxy unless `o` is one; a proxy `o` may make the chain a cycle, so
         // the step is bounded and `kept` holds at most one key array per hop up to the bound.
@@ -1442,6 +1514,301 @@ pub(crate) fn for_in_keys(cx: &mut Cx, o: u64) -> Res<u64> {
     }
     std::hint::black_box(kept);
     Ok(keys)
+}
+
+// ---- the for-in key cache (FOR-IN-KEYS) ----------------------------------------------------
+
+/// log2 of the entries of a [`ForInCache`].
+const FOR_IN_BITS: u32 = 6;
+
+/// The for-in key cache of an isolate: the key array of a receiver shape S, made by the first
+/// loop over an object of S and given to every later one until a collection.
+///
+/// ```text
+///  ForInEnumerate(o) --> entry of S = shape_of(o)
+///      S, and the validity cell of S's prototype valid, and o has no elements cell
+///          HIT  --> its key array   [k0, .., kn-1, S]      every key is an own key of S
+///                                   [k0, .., kn-1, S, C]   some prototype has an enumerable
+///                                                          key; C is that validity cell
+///          MISS --> C --> for_in_keys (the spec) --> for_in_note: may S have an entry, and is C
+///                         valid still? then it is that array with S, or S and C, after its last key
+///  ForInPrepare(keys) --> the last element is the cache type (S or C), count = n; no S: keys
+///  ForInNext(o, i)    --> type S: shape_of(o) == S            \
+///                         type C: shape_of(o) == S, C valid   / ki, with no lookup
+///                         else for_in_has(o, ki)
+///  every GC (a weak source) --> every entry empty
+/// ```
+///
+/// **Which shape has an entry** ([`for_in_note`]): a fast shape, not of a prototype, of the
+/// kind OBJECT, while the object has no elements cell, and each object on the prototype chain
+/// is of the kind OBJECT with no elements cell. Then the for-in keys are the enumerable string
+/// keys of S, then those of each prototype that no object before it has (enumerable or not).
+///
+/// **Why an entry is right while it lives.** The keys and attributes of a fast shape never
+/// change. The validity cell of S's prototype guards the chain (`validity.rs`): a key or an
+/// element that appears or goes away, an attribute (such as enumerable) or a prototype that
+/// changes on any object of it clears the cell. A Proxy, a typed array and each other kind with
+/// keys of its own is not of the kind OBJECT, so no chain with one has an entry. The elements cell
+/// is tested at each loop. The ShapeId names S until a collection frees S, and every
+/// collection empties the table before its sweep, so the table needs no root.
+///
+/// **Why the cell is older than the walk.** A trap of a Proxy on the chain runs script in the walk,
+/// and it may take that Proxy out: then the chain looks plain after the walk, but the keys are
+/// those of the chain before. That change clears a cell that was there before the walk.
+///
+/// **Why ForInNext may skip the lookup.** `for_in_has` asks if the receiver still has the key
+/// (the body may delete it). While its shape is S, it has each key of S. A key of a prototype is
+/// there while C is valid too: a delete on the chain, or another prototype, clears C.
+///
+/// No script sees a key array, so all loops over S may read the same one. The array of a
+/// loop that runs is in its registers, so a collection that empties the entry keeps the array.
+pub(crate) struct ForInCache(std::rc::Rc<ForInTable>);
+
+struct ForInTable {
+    entries: [ForInEntry; 1 << FOR_IN_BITS],
+    /// True if an entry was made since the last collection.
+    used: std::cell::Cell<bool>,
+}
+
+/// An entry: S (0: empty), the validity cell of its prototype and its key array.
+#[derive(Default)]
+struct ForInEntry {
+    shape: std::cell::Cell<u64>,
+    chain: std::cell::Cell<u64>,
+    keys: std::cell::Cell<u64>,
+    /// The index after the key that [`for_in_listed`] found last.
+    next: std::cell::Cell<u32>,
+}
+
+impl ForInCache {
+    /// The empty cache of a new isolate; its weak source empties it at every collection.
+    pub(crate) fn new(heap: &ep9_heap::Heap) -> ForInCache {
+        let table = std::rc::Rc::new(ForInTable {
+            entries: [const {
+                ForInEntry {
+                    shape: std::cell::Cell::new(0),
+                    chain: std::cell::Cell::new(0),
+                    keys: std::cell::Cell::new(0),
+                    next: std::cell::Cell::new(0),
+                }
+            }; 1 << FOR_IN_BITS],
+            used: std::cell::Cell::new(false),
+        });
+        let t = std::rc::Rc::clone(&table);
+        heap.add_weak_source(move |_| {
+            if t.used.replace(false) {
+                t.entries.iter().for_each(|e| e.shape.set(0));
+            }
+        });
+        ForInCache(table)
+    }
+
+    #[inline]
+    fn entry(&self, shape: u64) -> &ForInEntry {
+        // ShapeIds are 64-byte aligned offsets.
+        let h = (shape as u32 >> 6).wrapping_mul(0x9E37_79B1) >> (32 - FOR_IN_BITS);
+        &self.0.entries[h as usize]
+    }
+
+    /// The entries in use (tests).
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        let entries = self.0.entries.iter();
+        entries.filter(|e| e.shape.get() != 0).count()
+    }
+}
+
+/// `ForInEnumerate`: [`for_in_keys`] through the key cache ([`ForInCache`]). GC point.
+pub(crate) fn for_in_enumerate(cx: &mut Cx, o: u64) -> Res<u64> {
+    let plain = kind::is_object(o)
+        && kind::cell_kind(o) == kind::OBJECT.get()
+        && !object::has_elements_cell(o)
+        && crate::call::human_fast_paths(cx.rt());
+    if !plain {
+        return for_in_keys(cx, o);
+    }
+    let s = shape::shape_of(o);
+    let e = cx.rt().for_in_cache.entry(s);
+    if e.shape.get() == s && crate::validity::valid_cell(e.chain.get()) {
+        crate::call::fast_hit!(33);
+        return Ok(e.keys.get());
+    }
+    for_in_miss(cx, o, s)
+}
+
+/// [`for_in_enumerate`] of `o` with the shape `s` and no entry: the walk, then maybe the entry.
+/// Not inline, so a hit saves no register for it. GC point.
+#[inline(never)]
+fn for_in_miss(cx: &mut Cx, o: u64, s: u64) -> Res<u64> {
+    // The cell first: a trap in the walk may change the chain ([`ForInCache`]). GC point; the cell
+    // lives in a Rust local.
+    let chain = if shape::is_dictionary(s) || shape::is_prototype_object(o) {
+        None
+    } else {
+        crate::validity::cell_for(cx.rt(), shape::proto(s))
+    };
+    let keys = for_in_keys(cx, o)?;
+    if let Some(chain) = chain {
+        for_in_note(cx.rt(), o, s, chain, keys);
+    }
+    Ok(keys)
+}
+
+/// After the walk of [`for_in_miss`]: `keys` are the for-in keys of `o`. Before the walk its
+/// shape was `s` (fast, not of a prototype), and `chain` was the valid cell of the prototype of `s`.
+/// Makes the entry of `s` if both still hold and `s` may have one ([`ForInCache`]). GC point.
+fn for_in_note(rt: &Runtime, o: u64, s: u64, chain: u64, keys: u64) {
+    if shape::shape_of(o) != s || !crate::validity::valid_cell(chain) {
+        return;
+    }
+    let mut p = shape::proto(s);
+    // Some prototype has an enumerable string key (it may be a key of the loop).
+    let mut inherits = false;
+    while p != NULL {
+        if kind::cell_kind(p) != kind::OBJECT.get() || object::has_elements_cell(p) {
+            return;
+        }
+        inherits = inherits
+            || (0..object::own_count(p)).any(|i| {
+                let (k, _, a) = object::own_entry(p, i);
+                a & attr::ENUMERABLE != 0 && !is_symbol_key(k)
+            });
+        p = object::proto_of(p);
+    }
+    // `for_in_key` reads PACKED_ELEMENTS only, and the shape makes an empty array that.
+    let kind = elements::join(elements::kind_of(keys), elements::kind::PACKED_ELEMENTS);
+    if kind != elements::kind::PACKED_ELEMENTS {
+        return;
+    }
+    // GC point (a larger store): `chain` lives in a Rust local.
+    object::array_set(rt, keys, object::array_len(keys), s);
+    if inherits {
+        object::array_set(rt, keys, object::array_len(keys), chain);
+    }
+    debug_assert_eq!(elements::kind_of(keys), kind, "a packed key array");
+    let cache = &rt.for_in_cache;
+    let e = cache.entry(s);
+    e.shape.set(s);
+    e.chain.set(chain);
+    e.keys.set(keys);
+    e.next.set(0);
+    cache.0.used.set(true);
+}
+
+/// True if `k` is the key that a loop over an object of the shape of `o` reads now: the entry of
+/// that shape ([`ForInCache`]) holds, and `k` is its first key or the key after the last one found
+/// here. Each key of an entry that holds is on the chain of `o`. False says nothing (two loops over
+/// one shape at the same time, for example): the caller looks the key up. Not a GC point.
+#[inline]
+fn for_in_listed(rt: &Runtime, o: u64, k: u64) -> bool {
+    let s = shape::shape_of(o);
+    let e = rt.for_in_cache.entry(s);
+    if e.shape.get() != s || !crate::validity::valid_cell(e.chain.get()) {
+        return false;
+    }
+    let keys = e.keys.get();
+    let len = object::array_len_dense(keys);
+    for i in [e.next.get(), 0] {
+        // (a cell after the last key is no key, so it is not `k`)
+        if i < len && for_in_key(keys, i) == Some(k) {
+            e.next.set(i + 1);
+            return true;
+        }
+    }
+    false
+}
+
+/// `ForInPrepare` of the key array `keys` with the length `n`: its cache type and its key count.
+/// The type is the last element of a cached array ([`ForInCache`]: the shape after the last key,
+/// or the validity cell after that shape), else `keys`. Not a GC point.
+#[inline(always)]
+pub(crate) fn for_in_type(keys: u64, n: u32) -> (u64, u32) {
+    if let Some(i) = n.checked_sub(1)
+        && let Some(t) = for_in_key(keys, i)
+        && is_shape_value(t)
+    {
+        // (the element before a validity cell is the shape)
+        return (t, i - u32::from(is_chain_cell(t) && i > 0));
+    }
+    (keys, n)
+}
+
+/// Element `i` of the key array `keys`, for `i` below its length: a read with no call, so that the
+/// `ForInPrepare` and `ForInNext` fast bodies save no register. `None` for an Array that is not
+/// PACKED_ELEMENTS (every key array of the VM is). Not a GC point.
+#[inline(always)]
+fn for_in_key(keys: u64, i: u32) -> Option<u64> {
+    if elements::kind_of(keys) != elements::kind::PACKED_ELEMENTS {
+        return None;
+    }
+    // The elements are always a cell. `?` leaves no panic path here: its call makes a stack frame
+    // for each run of the handler on Windows (the frame check of `disasm-check`).
+    let e = object::rd(object::cell(keys), object::obj::ELEMENTS);
+    let e = ep9_heap::CellPtr::from_value(val(e))?;
+    Some(object::rd(e, object::elems::DATA + 8 * i as usize))
+}
+
+/// `ForInNext` with no lookup: key `index` of the key array `keys`, if the receiver `o` has the
+/// shape of that array ([`ForInCache`]): `ty`, the cache type of [`for_in_type`], or, when `ty` is a
+/// validity cell, the element before it, while that cell is valid. `None` for index 0 too: its cold
+/// body records the receiver's shape. Any operand may be any Value (a verified unit has no
+/// register types): the reads are safe then too, and the bytecode of a for-in loop gives a receiver
+/// that is an object. The shape test compares the ShapeId in word0 of `o` with the low half of the
+/// SHAPE value (a cell's offset in the cage, so no other cell has it): no cage mask in a register.
+/// Not a GC point.
+#[inline(always)]
+pub(crate) fn for_in_next_cached(o: u64, ty: u64, keys: u64, index: u64) -> Option<u64> {
+    let i = index as u32;
+    if !val(index).is_int32() || i == 0 || !kind::is_cell_bits(o) {
+        return None;
+    }
+    // SAFETY: a cell value the VM holds is live (crate invariant, object.rs).
+    let id = unsafe { object::cell(o).header() }.shape_id().get();
+    if id != ty as u32 {
+        // x86-64: the steps for a validity cell need more registers than a handler has free (each
+        // run would save 3 on entry); the cold body has [`for_in_listed`].
+        if cfg!(target_arch = "x86_64") {
+            return None;
+        }
+        return for_in_next_chain(id, ty, keys, i);
+    }
+    // The last element is the shape: not a key.
+    if !is_array(keys) || i >= object::array_len_dense(keys).saturating_sub(1) {
+        return None;
+    }
+    for_in_key(keys, i)
+}
+
+/// [`for_in_next_cached`] for a key array with keys of a prototype: the receiver has the ShapeId
+/// `id`. Not a GC point.
+#[inline(always)]
+fn for_in_next_chain(id: u32, ty: u64, keys: u64, i: u32) -> Option<u64> {
+    if !is_chain_cell(ty) || !crate::validity::valid_cell(ty) || !is_array(keys) {
+        return None;
+    }
+    // The last two elements are the shape and the validity cell: no keys.
+    let n = object::array_len_dense(keys).checked_sub(2)?;
+    if i >= n || for_in_key(keys, n)? as u32 != id {
+        return None;
+    }
+    for_in_key(keys, i)
+}
+
+/// True if `v` is a cell that a cached key array has after its last key ([`ForInCache`]): a SHAPE
+/// or a VALIDITY_CELL. No key is one.
+#[inline(always)]
+pub(crate) fn is_shape_value(v: u64) -> bool {
+    if !kind::is_cell_bits(v) {
+        return false;
+    }
+    let k = kind::cell_kind(v);
+    k == kind::SHAPE.get() || k == kind::VALIDITY_CELL.get()
+}
+
+/// True if `v` is a VALIDITY_CELL (the cache type of a key array with keys of a prototype).
+#[inline(always)]
+fn is_chain_cell(v: u64) -> bool {
+    kind::is_cell_bits(v) && kind::cell_kind(v) == kind::VALIDITY_CELL.get()
 }
 
 // ---- [[GetOwnProperty]], [[DefineOwnProperty]], [[OwnPropertyKeys]] (builtin ABI, H20) ------
@@ -1959,11 +2326,11 @@ pub(crate) fn ordinary_own_property_keys(cx: &mut Cx, o: u64) -> u64 {
 //   routed kind (ARGUMENTS, MODULE_NAMESPACE,
 //                PROXY, PROXY_CALLABLE)          -> Unknown: its hooks, with the key
 //   array element / String wrapper index        -> found
-//   array-index i: fast shape                    -> absent (an array-index key makes a
-//                                                   dictionary, OM-10)
+//   array-index i: fast shape                    -> absent (OM-10: such a key makes a dictionary)
 //   stored keys ≤ INDEX_SCAN_MAX                 -> scan them: array_index_of, or the digits
 //   more stored keys                             -> Unknown: the key path from that object
 //   array-index i and no proto_index_keys        -> the walk stops after the receiver
+//   array-index i and read_ends_at(next object)  -> the walk stops before that object
 // i > 2^53 - 1, or Unknown: the key (number_key, an atom) and the ordinary path
 // ```
 
@@ -2073,8 +2440,8 @@ fn own_index(o: u64, i: u64, text: &[u8]) -> OwnIndex {
 
 /// The first object on the prototype chain from `o` that has the own property
 /// `! ToString(𝔽(i))` (`text`), and where it is; `Absent` if none has it, `Unknown` if that
-/// object must be asked with the key. While no prototype has an array-index property
-/// (`shape::proto_index_keys`), an array index stops at the receiver. Not a GC point.
+/// object must be asked with the key. An array index stops at the receiver while no prototype
+/// has one (`shape::proto_index_keys`), else where `shape::read_ends_at` says. Not a GC point.
 fn find_index(rt: &Runtime, o: u64, i: u64, text: &[u8]) -> (u64, OwnIndex) {
     let array_index = array_index_u64(i).is_some();
     let mut cur = o;
@@ -2084,7 +2451,7 @@ fn find_index(rt: &Runtime, o: u64, i: u64, text: &[u8]) -> (u64, OwnIndex) {
             return (cur, w);
         }
         cur = object::proto_of(cur);
-        if cur == NULL {
+        if cur == NULL || (array_index && shape::read_ends_at(rt, cur)) {
             return (o, OwnIndex::Absent);
         }
     }
@@ -2093,6 +2460,19 @@ fn find_index(rt: &Runtime, o: u64, i: u64, text: &[u8]) -> (u64, OwnIndex) {
 /// The key `! ToString(𝔽(i))` (an atom). GC point when the atom is new.
 fn index_key_of(rt: &Runtime, i: u64) -> u64 {
     key::number_key(rt, i as f64)
+}
+
+/// Element `i` of the Array `o`, if its dense store holds one: an own data property, so the
+/// first step of `[[Get]]` and `[[HasProperty]]` ends there and needs no digits of `i`. `None`
+/// for a hole, a DICTIONARY array and any other object. Not a GC point.
+#[inline(always)]
+fn dense_element(o: u64, i: u64) -> Option<u64> {
+    let n = u32::try_from(i).ok()?;
+    if is_array(o) {
+        object::array_get(o, n)
+    } else {
+        None
+    }
 }
 
 /// HasProperty(O, ! ToString(𝔽(i))) (§7.3.12) on the object `o`, for a chain with no proxy
@@ -2123,6 +2503,9 @@ pub(crate) fn has_index(cx: &Cx, o: u64, i: u64) -> bool {
 /// routed kind), and the key path asks it ([`try_has_property`]). GC point on the key path.
 pub(crate) fn try_has_index(cx: &mut Cx, o: u64, i: u64) -> Res<bool> {
     debug_assert!(is_object(o));
+    if dense_element(o, i).is_some() {
+        return Ok(true);
+    }
     if i <= MAX_SAFE_INDEX {
         let mut buf = [0u8; 20];
         let text = index_digits(i, &mut buf);
@@ -2144,6 +2527,9 @@ pub(crate) fn try_has_index(cx: &mut Cx, o: u64, i: u64) -> Res<bool> {
 /// too) or a missing index. GC point (a getter, a wrapper's character, a BigInt, the key path).
 pub(crate) fn get_index(cx: &mut Cx, o: u64, i: u64) -> Res<u64> {
     debug_assert!(is_object(o));
+    if let Some(v) = dense_element(o, i) {
+        return Ok(v);
+    }
     if i <= MAX_SAFE_INDEX {
         // A view: the key `i` is canonical numeric, so §10.4.5.4 reads the element or
         // undefined, with no prototype walk (the hook `typed_array::get` with no key).
@@ -2277,10 +2663,12 @@ fn delete_failed(cx: &mut Cx, o: u64, key: u64) -> ep9_value::Throw {
     if crate::proxy::delete_trap_said_false(cx.rt(), o) {
         return crate::proxy::falsish(cx, "deleteProperty", key);
     }
+    let shown = crate::site_text::shown(cx, o);
     let msg = bounded_message(&[
         Text("Cannot delete property '"),
         Key(key),
-        Text("' of object"),
+        Text("' of "),
+        Text(&shown),
     ]);
     throw_error(cx, ErrorKind::TypeError, &msg)
 }
@@ -2306,9 +2694,13 @@ fn for_in_attrs(cx: &mut Cx, o: u64, k: u64) -> Res<Option<i32>> {
 /// [`try_has_property`] walk (no trap to run). From the first proxy on, the first object
 /// that has the key answers with its ENUMERABLE bit, a proxy by `[[GetOwnProperty]]` (the
 /// `getOwnPropertyDescriptor` trap), never `[[HasProperty]]`: see [`for_in_has_at_proxy`].
-/// GC point at a proxy only.
+/// The cached keys of the receiver's shape answer first ([`for_in_listed`]). GC point at a proxy
+/// only.
 pub(crate) fn for_in_has(cx: &mut Cx, o: u64, k: u64) -> Res<bool> {
     debug_assert!(is_object(o));
+    if for_in_listed(cx.rt(), o, k) {
+        return Ok(true);
+    }
     let key = to_property_key(cx, k)?;
     let how = key::probe(key);
     let mut cur = o;
@@ -2471,4 +2863,24 @@ pub(crate) fn for_in_seen(atoms: &[u64], other: &[u64], k: u64, atom: bool) -> b
         ..ForInSeen::default()
     };
     seen.has_string(k, atom)
+}
+
+// ---- the storage first (DICT-GUESS, and code with no feedback vector) -----------------------
+// At the file end: no line above moves.
+
+/// [`stored_get`] on the chain above the object `o`, whose own storage is known not to have `key`. `o`
+/// is of a kind that is not hooked. `None` also if an exotic own property of `o` may have the key.
+/// Not a GC point.
+#[inline(always)]
+pub(crate) fn stored_get_above(rt: &Runtime, o: u64, key: u64) -> Option<(u64, i32)> {
+    let k = kind::cell_kind(o);
+    debug_assert!(!exotic::is_hooked(k));
+    debug_assert!(props::own_get_with(rt, o, key, Probe::Bits).is_none());
+    if may_be_exotic(rt, k, o, key) {
+        return None;
+    }
+    match object::proto_of(o) {
+        NULL => Some((UNDEFINED, 0)),
+        p => stored_get(rt, p, key),
+    }
 }

@@ -214,7 +214,7 @@ const MAX_PROBE_SOURCES: usize = 48;
 
 /// The reviewed front-end/RX1 identifier difference of check 1 (the module doc): the
 /// code points, as inclusive ranges in order, that are ID_Continue for the front end
-/// (oxc_regular_expression 0.160.0 with `unicode-id-start` 1.5.0, Unicode 18.0.0) and not for
+/// (oxc_regular_expression 0.163.0 with `unicode-id-start` 1.5.0, Unicode 18.0.0) and not for
 /// RX1 (`ep9_rx1` unicode_tables.rs, UCD 17.0.0): 12,860 code points in 38 ranges (12,823 of
 /// them in 27 ranges are also ID_Start; the other way, 0). Made at the M9-P1 merge from a
 /// probe of every code point U+0080..U+10FFFF with a copy of [`probe_id_differs`],
@@ -951,7 +951,11 @@ fn check_class_set(units: &[u16], flags: Flags, rx1: &Pattern) {
         |subject: &[u16]| match rx0_exec(&program, subject, &mut caps, &mut scratch) {
             ExecResult::Match => Some(true),
             ExecResult::NoMatch => Some(false),
-            ExecResult::Interrupted | ExecResult::BudgetExceeded => None,
+            // StackOverflow and TooLarge: RX1 only (RX0 never returns them).
+            ExecResult::Interrupted
+            | ExecResult::BudgetExceeded
+            | ExecResult::StackOverflow
+            | ExecResult::TooLarge => None,
         };
     for c in probes(units, &ranges, flags) {
         subject.clear();

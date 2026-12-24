@@ -290,8 +290,8 @@ pub(crate) unsafe fn construct_result(fp: *mut u64, acc: u64) -> (*const u8, *mu
 
 /// The throw of [`construct_return`] for a derived constructor's result `acc` that is not an
 /// object. The stub frame is popped: `caller` is the top frame, and the throw is at its
-/// construct instruction, the return pc `ret` minus one (the H14 offset of a frame below a
-/// stub). Returns the dispatch state of the handler that catches it.
+/// construct instruction ([`construct_throw_pc`]: the return pc `ret` minus one, or for a
+/// resume marker the caller's offset slot). Returns the state of the handler that catches it.
 #[cold]
 #[inline(never)]
 fn derived_construct_error(
@@ -300,7 +300,7 @@ fn derived_construct_error(
     ret: *const u8,
     acc: u64,
 ) -> (*const u8, *mut u64, u64) {
-    let pc = ret.wrapping_sub(1);
+    let pc = construct_throw_pc(caller, ret);
     let (kind, msg) = derived_result_error(acc);
     slow::throw_msg(cx, caller, pc, kind, msg);
     let acc = crate::error::unwind(cx, caller, pc);
@@ -634,3 +634,92 @@ pub(crate) unsafe fn run_from(cx: &mut Cx, pc: *const u8, fp: *mut u64, acc: u64
         }
     }
 }
+
+// ---- the T1 CALL car: the stub bytes 0xFD and 0xFB (the S4 design section 5) ---------------
+//
+// At the file end, so no cited line moves. A return pc or a pc whose byte is >= 0xFB is a VM
+// stub (`OP_RESUME_NATIVE`, `native::OP_ENTER_A_HOT`, `OP_ENTER_NATIVE`, `OP_CONSTRUCT_RETURN`,
+// `OP_EXIT`); the opcodes end below 0xFB (the asserts below). A walker that meets a stub as a
+// return pc reads the offset of the caller from the caller's own offset slot (H14:73).
+
+/// VM-internal opcode ENTER: the pc a call continues at after the frame push of a callee with
+/// form T code (`call::start_pc`). Its handler tail-jumps to the code with `(cx, pc, fp, acc)`.
+/// The match loop runs the bytecode instead (D4). In a `spike-native` build the same byte is
+/// `OP_ENTER_B`; its handler also enters a (b) slot.
+pub(crate) const OP_ENTER_NATIVE: u8 = 0xFD;
+/// VM-internal opcode RESUME: the first byte of the resume marker R that form T code puts
+/// before each resume pad P (a return pc in the text of form T code). Its handler jumps to
+/// P = R + [`MARKER_LEN`]. The match loop resumes the caller in T0 instead (plan D-6).
+pub(crate) const OP_RESUME_NATIVE: u8 = 0xFB;
+
+/// The pc that a call continues at after the frame push of a form T callee.
+pub(crate) static ENTER_NATIVE_STUB: [u8; 1] = [OP_ENTER_NATIVE];
+
+/// The length of the resume marker: `sti` (1 byte) on x86-64, `udf #0xfb` (1 word) on aarch64.
+pub(crate) const MARKER_LEN: usize = if cfg!(target_arch = "x86_64") { 1 } else { 4 };
+
+/// The smallest VM stub byte: a byte >= this is a stub, not an opcode.
+pub(crate) const FIRST_STUB: u8 = OP_RESUME_NATIVE;
+
+const _: () = {
+    assert!(Opcode::from_u8(OP_ENTER_NATIVE).is_none());
+    assert!(Opcode::from_u8(OP_RESUME_NATIVE).is_none());
+    assert!((ep9_bytecode::OPCODE_COUNT as u32) < FIRST_STUB as u32);
+    assert!(OP_ENTER_NATIVE != OP_EXIT && OP_ENTER_NATIVE != OP_CONSTRUCT_RETURN);
+    assert!(OP_RESUME_NATIVE != crate::native::OP_ENTER_A_HOT);
+    assert!(OP_RESUME_NATIVE < crate::native::OP_ENTER_A_HOT);
+    assert!(OP_ENTER_NATIVE > crate::native::OP_ENTER_A_HOT);
+    #[cfg(feature = "spike-native")]
+    assert!(OP_ENTER_B == OP_ENTER_NATIVE);
+};
+
+/// True if the byte at a return pc names a VM stub, not an instruction (the walk rule).
+#[inline(always)]
+pub(crate) fn is_stub_byte(b: u8) -> bool {
+    b >= FIRST_STUB
+}
+
+/// The pc of the construct instruction in `caller` whose construct stub frame returned to
+/// `ret`, for the throw of a derived constructor's result ([`derived_construct_error`]): the
+/// instruction that ends at `ret` (`ret - 1`, the H14 offset of a frame below a stub). When
+/// `ret` is the resume marker R of form T code (its byte is [`OP_RESUME_NATIVE`]; entry 22
+/// `call_push` made it the stub's return pc), the instruction at the caller's own offset slot,
+/// which entry 22 wrote (H14:73, `error::caller_offset`). Not for the `Exit` stub: form N
+/// `native::construct_run` gives it to the stub so that the walk stops at `caller`, then throws
+/// again at the `Construct` itself.
+fn construct_throw_pc(caller: *mut u64, ret: *const u8) -> *const u8 {
+    let f = crate::error::FrameRef(caller);
+    let fi = f.info();
+    if fi.offset_of(ret.wrapping_sub(1)).is_none()
+        && fi.is_bytecode()
+        // SAFETY: a return pc is the address of a VM stub, of bytecode or of a resume marker in
+        // the text of form T code: each is a readable byte.
+        && unsafe { *ret } == OP_RESUME_NATIVE
+    {
+        fi.code.wrapping_add(f.saved_offset() as usize)
+    } else {
+        ret.wrapping_sub(1)
+    }
+}
+
+// ---- T1 S6 head 2: the lean steps, at the file end, so no cited line moves -------------------
+
+/// One step function per hot opcode, and the table that the step entries of T1 code jump
+/// through (`dsl::expand_step_op`, `native::step_lean`). Not `ep9h__` handlers.
+pub(crate) mod step_op {
+    use super::*;
+    use crate::interp::dsl::expand_step_op;
+    ep9_bytecode::for_each_opcode!(expand_step_op[]);
+}
+
+/// One function per call opcode of entry 22 `call_push`, and its table
+/// (`dsl::expand_step_call`, `native::rt_call_lean`). Not `ep9h__` handlers.
+pub(crate) mod step_call {
+    use super::*;
+    use crate::interp::dsl::expand_step_call;
+    ep9_bytecode::for_each_opcode!(expand_step_call[]);
+}
+
+/// The budget GC at an interrupt poll, over a clear native stack (H10); at the file end, so no
+/// cited line moves.
+pub(crate) mod stack_clear;

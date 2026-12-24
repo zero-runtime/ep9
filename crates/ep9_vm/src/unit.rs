@@ -2,8 +2,8 @@
 //!
 //! ```text
 //! VerifiedUnit --load--> LoadedUnit (boxed, never freed while the isolate lives)
-//!                          strings:  [Slot]       unit string table as atoms         (root range)
-//!                          consts:   [[Slot]]     constant pool per function          (root ranges)
+//!                          slots:    [Slot]       unit string table as atoms, then the
+//!                                                 constant pool of each function     (root range)
 //!                          infos:    [FunctionInfo] { dispatch slot, code, counts, consts, unit }
 //!                          feedback: UnitFeedback  per-function feedback (H16, lazy)
 //!                          context_scopes: [ContextScope] { unit, scope } per unit scope (C5)
@@ -19,15 +19,16 @@
 use core::{cell::OnceCell, ptr::NonNull};
 
 use ep9_bytecode::{Constant, EvalContext, LineTable, Oddball, Scope, VerifiedUnit};
-use ep9_heap::{RootId, RootStrength, Slot};
+use ep9_heap::{RootStrength, Slot};
 use ep9_value::Value;
 
 use crate::atoms;
-use crate::dispatch::{CodeEntry, CodeRegistry, DispatchKind};
+use crate::dispatch::{CodeEntry, DispatchKind};
 use crate::feedback::UnitFeedback;
 use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED, int32_bits};
 use crate::runtime::{Runtime, val};
 
+use crate::function_info::FnName;
 pub(crate) use crate::function_info::FunctionInfo;
 
 /// The VM-side record that a context's SCOPE word points at (C5): the unit and one of its
@@ -94,6 +95,9 @@ pub(crate) struct EvalPrologue {
 /// and dispatch slots point into it.
 pub(crate) struct LoadedUnit {
     pub index: u32,
+    /// (A1 EVAL-LAZY, `lazy_eval.rs` Z6) The index of the unit that stands for the code of this
+    /// one: the lazy unit, for a unit that holds a part or all of the same eval code; else its own.
+    pub code: u32,
     pub file: String,
     pub unit: VerifiedUnit,
     pub infos: Box<[FunctionInfo]>,
@@ -110,31 +114,63 @@ pub(crate) struct LoadedUnit {
     pub eval_prologue: OnceCell<EvalPrologue>,
     /// The ScriptOrModule of a `CodeKind::Eval` unit (eval code, `Function()`) for `import()` in
     /// it and its functions (`module::EvalReferrer`); set before the push. Else `None`.
-    pub script_or_module: Option<crate::module::EvalReferrer>,
-    /// Lone surrogates of eval or `Function()` source ([`LoneUnit`]); set after the push.
+    pub script_or_module: Option<std::rc::Rc<crate::module::EvalReferrer>>,
+    /// Lone surrogates of the source ([`LoneUnit`] names the units); set after the push.
     pub lone: OnceCell<std::rc::Rc<[LoneUnit]>>,
-    strings: Box<[Slot]>,
-    consts: Box<[Box<[Slot]>]>,
-    roots: Vec<RootId>,
+    /// The first `names` unit strings, then the constant pool of each function, in function id
+    /// order: one strong root range.
+    slots: Box<[Slot]>,
+    /// The unit strings with a slot: all, or the ones that the code of a fragment reads
+    /// ([`names_read`]).
+    names: usize,
     lines: OnceCell<LineTable>,
+    /// (A1 EVAL-LAZY) The record of a lazy eval unit or of a fragment of one (they have stubs
+    /// with the `LAZY` slot kind, `lazy_eval.rs`); set once, at the load.
+    pub lazy: OnceCell<Box<crate::lazy_eval::LazyRecord>>,
 }
 
 impl LoadedUnit {
     /// Loads `unit`: materializes strings and constants (GC points; everything is rooted
     /// before the first allocation), builds function infos and registers bytecode ranges.
+    ///
+    /// ```text
+    /// slots   string 0 .. string s-1 | constants of function 0 | of function 1 | ...
+    ///                                  ^ FunctionInfo::consts    ^
+    /// ```
     pub fn load(rt: &Runtime, unit: VerifiedUnit, file: String, index: u32) -> Box<LoadedUnit> {
-        let undefined = || Slot::new(Value::UNDEFINED);
+        let names = unit.strings.len();
+        Self::load_names(rt, unit, file, index, names)
+    }
+
+    /// [`LoadedUnit::load`] of a fragment (`lazy_eval.rs`): only the names that its code reads
+    /// become atoms ([`names_read`]).
+    pub fn load_fragment(
+        rt: &Runtime,
+        unit: VerifiedUnit,
+        file: String,
+        index: u32,
+    ) -> Box<LoadedUnit> {
+        let names = names_read(&unit);
+        Self::load_names(rt, unit, file, index, names)
+    }
+
+    fn load_names(
+        rt: &Runtime,
+        unit: VerifiedUnit,
+        file: String,
+        index: u32,
+        names: usize,
+    ) -> Box<LoadedUnit> {
+        let constants: usize = unit.functions.iter().map(|f| f.constants.len()).sum();
         let feedback = UnitFeedback::new(rt, unit.functions.len());
         let mut lu = Box::new(LoadedUnit {
             index,
+            code: index,
             file,
-            strings: (0..unit.strings.len()).map(|_| undefined()).collect(),
-            consts: unit
-                .functions
-                .iter()
-                .map(|f| (0..f.constants.len()).map(|_| undefined()).collect())
+            names,
+            slots: (0..names + constants)
+                .map(|_| Slot::new(Value::UNDEFINED))
                 .collect(),
-            roots: Vec::with_capacity(1 + unit.functions.len()),
             unit,
             infos: Box::new([]),
             context_scopes: Box::new([]),
@@ -145,42 +181,36 @@ impl LoadedUnit {
             script_or_module: None,
             lone: OnceCell::new(),
             lines: OnceCell::new(),
+            lazy: OnceCell::new(),
         });
-        // SAFETY: the slices live in boxes that the LoadedUnit owns. LoadedUnit has no Drop and
-        // nothing removes these ranges (`roots` only records the ids). The Runtime keeps every
-        // LoadedUnit until it drops (`Runtime::units` only grows), and it declares `heap`
-        // before `units`, so the heap and its range table drop before the boxes. The slices
-        // hold `undefined` now and Value bits later (never 0).
-        unsafe {
-            let id = rt
-                .heap
-                .add_root_range(NonNull::from(&lu.strings[..]), RootStrength::Strong);
-            lu.roots.push(id);
-            for c in lu.consts.iter() {
-                let id = rt
-                    .heap
-                    .add_root_range(NonNull::from(&c[..]), RootStrength::Strong);
-                lu.roots.push(id);
-            }
-        }
+        // SAFETY: the slice lives in a box that the LoadedUnit owns. LoadedUnit has no Drop and
+        // nothing removes this range or replaces the box. The Runtime keeps every LoadedUnit
+        // until it drops (`Runtime::units` only grows), and it declares `heap` before `units`,
+        // so the heap and its range table drop before the box. The slice holds `undefined` now
+        // and Value bits later (never 0).
+        let range = unsafe {
+            rt.heap
+                .add_root_range(NonNull::from(&lu.slots[..]), RootStrength::Strong)
+        };
         // Every unit string is an atom (H19): one cell per text in the isolate, so a name
         // from two units, or from a unit and ToPropertyKey, is one key (bits compare).
-        for (i, s) in lu.unit.strings.iter().enumerate() {
+        for (i, s) in lu.unit.strings[..names].iter().enumerate() {
             let b = match s {
                 ep9_bytecode::UnitString::Latin1(b) => atoms::intern_latin1(rt, b),
                 ep9_bytecode::UnitString::Utf16(u) => atoms::intern_utf16(rt, u),
             };
-            lu.strings[i].init(val(b));
+            lu.slots[i].init(val(b));
         }
-        for (fi, f) in lu.unit.functions.iter().enumerate() {
+        let mut pool = names;
+        for f in &lu.unit.functions {
             for (k, c) in f.constants.iter().enumerate() {
                 let b = match c {
                     Constant::Number(n) => Value::number(n.value()).to_bits(),
-                    Constant::String(id) => lu.strings[id.index()].bits(),
+                    Constant::String(id) => lu.string(id.index()),
                     // A literal: no size check (`load` cannot throw). A literal above MAX_BITS
                     // loads; a result above MAX_BITS throws (`bigint::from_result`). GC
-                    // point: every const slot is a strong root range and holds undefined or a
-                    // Value before the first allocation (above).
+                    // point: every const slot is in a strong root range and holds undefined or
+                    // a Value before the first allocation (above).
                     Constant::BigInt(c) => crate::bigint::alloc_literal(rt, c.negative, &c.limbs),
                     Constant::Oddball(o) => match o {
                         Oddball::Undefined => UNDEFINED,
@@ -189,32 +219,40 @@ impl LoadedUnit {
                         Oddball::False => FALSE,
                         Oddball::Hole => HOLE,
                     },
+                    // CLOSURE-SITE: the fast bodies of `closure_site.rs` read the id here.
+                    Constant::Function(id) => int32_bits(id.index() as i32),
+                    Constant::Scope(id) => int32_bits(id.index() as i32),
                     _ => int32_bits(k as i32),
                 };
-                lu.consts[fi][k].init(val(b));
+                lu.slots[pool + k].init(val(b));
             }
+            pool += f.constants.len();
         }
+        // SAFETY: the 2 loops above are the only stores into the slots (`string` and
+        // `FunctionInfo::constant` read them), so from here on no slot changes.
+        let fixed = unsafe { rt.heap.fix_root_range(range) };
+        debug_assert!(fixed, "the range of the unit is a strong range");
         // A raw pointer straight from the box (`&raw const`, no shared reborrow): the writes to
         // `lu.infos` and `lu.context_scopes` below go through the box, and a `&*lu` pointer would
         // be frozen and lose its permission at the first one (Miri, Tree Borrows).
         // `object::context_scope` later makes a `&LoadedUnit` from it.
         let unit_ptr: *const LoadedUnit = &raw const *lu;
+        let mut pool = names;
         let infos: Box<[FunctionInfo]> = lu
             .unit
             .functions
             .iter()
             .enumerate()
             .map(|(i, f)| {
-                let name = f
-                    .name
-                    .map(|id| match &lu.unit.strings[id.index()] {
-                        ep9_bytecode::UnitString::Latin1(b) => {
-                            b.iter().map(|&c| char::from(c)).collect()
-                        }
-                        ep9_bytecode::UnitString::Utf16(u) => String::from_utf16_lossy(u),
-                    })
-                    .unwrap_or_default();
-                FunctionInfo::bytecode(f, i as u32, lu.consts[i].as_ptr(), unit_ptr, name)
+                let name = match f.name {
+                    // SAFETY: the infos are dropped with the unit, whose strings never change (no
+                    // DerefMut) and stay where they are when the box is moved.
+                    Some(id) => unsafe { FnName::in_unit(&lu.unit.strings[id.index()]) },
+                    None => FnName::InUnit(""),
+                };
+                let consts = &lu.slots[pool..pool + f.constants.len()];
+                pool += consts.len();
+                FunctionInfo::bytecode(f, i as u32, consts.as_ptr(), unit_ptr, name)
             })
             .collect();
         lu.infos = infos;
@@ -230,22 +268,20 @@ impl LoadedUnit {
             })
             .collect();
         lu.context_scopes = scopes;
-        let mut reg = rt.registry.borrow_mut();
-        for info in lu.infos.iter() {
-            // Empty bytecode never verifies, so len >= 1.
-            let _ = reg.register(CodeEntry {
-                kind: DispatchKind::Interp,
-                start: info.code.addr(),
-                len: info.code_len as usize,
-                function: core::ptr::from_ref(info).addr(),
-            });
-        }
+        let entries = lu.infos.iter().map(|info| CodeEntry {
+            kind: DispatchKind::Interp,
+            start: info.code.addr(),
+            // Empty bytecode never verifies, so this is 1 or more.
+            len: info.code_len as usize,
+            function: core::ptr::from_ref(info).addr(),
+        });
+        rt.registry.borrow_mut().register_unit(entries);
         lu
     }
 
     /// The heap string for unit string `id`.
     pub fn string(&self, id: usize) -> u64 {
-        self.strings[id].bits()
+        self.slots[..self.names][id].bits()
     }
 
     /// 1-based line and UTF-16 column of a UTF-8 source offset, if the unit embeds source.
@@ -278,12 +314,68 @@ impl LoadedUnit {
     }
 }
 
+impl LoadedUnit {
+    /// (A1 EVAL-LAZY) Whether `self` and `other` are the same eval code: the same unit, or 2 of
+    /// a lazy unit, its fragments and its eager unit ([`LoadedUnit::code`]). The private-name walks
+    /// (`slow/lookup.rs` `resolve_private`, `slow/eval.rs` `private_environment`) use it: a
+    /// function of one of them runs in contexts that functions of the others made.
+    pub fn same_code(&self, other: &LoadedUnit) -> bool {
+        self.code == other.code
+    }
+
+    /// (A1 EVAL-LAZY) Whether this is a fragment of a lazy eval unit. No unit file has one, so
+    /// no fact snapshot names its functions, and nobody hashes its content (it has the whole
+    /// text of the eval code).
+    pub fn is_fragment(&self) -> bool {
+        self.lazy.get().is_some_and(|r| r.is_fragment())
+    }
+}
+
+/// The number of strings of the fragment `unit`, from the first one, that hold every string that
+/// its code can read: the constants, the function names, and the slot names of the scopes from
+/// function 1 on. The names of the scopes around function 1 are for the front end and for the
+/// checks at the load: at run time, a name of an outer scope is read through a context, and that
+/// is a context of the unit whose function made it (`object::context_scope`). `UnitBuilder` puts
+/// the strings that only these scopes have at the end of the table.
+fn names_read(unit: &ep9_bytecode::CompiledUnit) -> usize {
+    let mut names = 0;
+    let mut read = |id: ep9_bytecode::StringId| names = names.max(id.index() + 1);
+    for f in &unit.functions {
+        f.name.into_iter().for_each(&mut read);
+        for c in &f.constants {
+            match c {
+                Constant::String(id) => read(*id),
+                Constant::TemplateObject(strings) => {
+                    for &(raw, cooked) in strings {
+                        read(raw);
+                        cooked.into_iter().for_each(&mut read);
+                    }
+                }
+                // Strings of a boilerplate are constants of their own.
+                Constant::ArrayBoilerplate(_) | Constant::ObjectBoilerplate(_) => {}
+                Constant::Number(_)
+                | Constant::BigInt(_)
+                | Constant::Function(_)
+                | Constant::Scope(_)
+                | Constant::JumpTable(_)
+                | Constant::Oddball(_) => {}
+            }
+        }
+    }
+    let outer = unit.functions.get(1).and_then(|f| f.outer_scope);
+    let first = outer.map_or(0, |s| s.index() + 1);
+    for slot in unit.scopes[first..].iter().flat_map(|s| &s.slots) {
+        read(slot.name);
+    }
+    names
+}
+
 /// (SHIM-TOSTRING; 07-runtime.md §7, the VM part; H05-Q3) One lone surrogate of the JS string
-/// that an eval or `Function()` unit was compiled from: the unit source (the decoded text, H05
-/// A2) has U+FFFD at the byte offset `at`, where the string had the code unit `unit`.
-/// `Cx::load_kept` keeps the list in [`LoadedUnit::lone`] (`abi/script.rs` `lone_units`), set
-/// once right after the push; the units of eval-cache hits share the list of the kept unit.
-/// `Cx::function_source_text` puts the code units back ([`with_lone_units`]).
+/// that an eval or `Function()` unit, or a Script unit of `Cx::run_script_from_code_units`, was
+/// compiled from: the unit source (the decoded text, H05 A2) has U+FFFD at the byte offset
+/// `at`, where the string had the code unit `unit`. `Cx::load_kept` keeps the list in
+/// [`LoadedUnit::lone`] (`abi/script.rs` `lone_units`), set once right after the push; the
+/// units of eval-cache hits share it. `Cx::function_source_text` puts the code units back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LoneUnit {
     pub at: u32,
@@ -292,7 +384,7 @@ pub(crate) struct LoneUnit {
 
 impl LoadedUnit {
     /// The kept lone surrogates with `start <= at < end` ([`LoneUnit`]): none for a unit that
-    /// keeps no list (every unit but eval or `Function()` code from a string with one).
+    /// keeps no list (every unit but the ones that [`LoneUnit`] names, from a string with one).
     pub fn lone_within(&self, start: u32, end: u32) -> &[LoneUnit] {
         lone_in(self.lone.get().map_or(&[], |l| &l[..]), start, end)
     }

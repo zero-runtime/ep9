@@ -81,7 +81,7 @@ function f1 class-constructor name="A" parent=f0 outer_scope=scope1 flags=[stric
   positions (1):
       0 S 0 (1:1)
 function f2 derived-constructor name="B" parent=f0 outer_scope=scope3 flags=[strict,simple-params] params=0 length=0 regs=4 range=11..98
-  code (42 bytes):
+  code (39 bytes):
       0    LdaTheHole                                   ; 07
       1    Star r0                                      ; 0c 00
       3 S> LdaCurrentFunction                           ; 0e
@@ -95,29 +95,26 @@ function f2 derived-constructor name="B" parent=f0 outer_scope=scope3 flags=[str
      20    Ldar r0                                      ; 0b 00
      22 E> ThrowSuperAlreadyCalledIfNotHole             ; 96
      23    Mov r2, r0                                   ; 0d 02 00
-     26 S> Ldar r0                                      ; 0b 00
-     28 E> ThrowSuperNotCalledIfHole                    ; 95
-     29    LdaSmi [2]                                   ; 04 02
-     31 E> SetNamedProperty r0, k0, s1  ; k0 = String str3 "y" ; 24 00 00 01
-     35    LdaUndefined                                 ; 05
-     36    JumpIfUndefined @39                          ; 85 03
+     26 S> LdaSmi [2]                                   ; 04 02
+     28 E> SetNamedProperty r0, k0, s1  ; k0 = String str3 "y" ; 24 00 00 01
+     32    LdaUndefined                                 ; 05
+     33    JumpIfUndefined @36                          ; 85 03
+     35    Return                                       ; 92
+     36    Ldar r0                                      ; 0b 00
      38    Return                                       ; 92
-     39    Ldar r0                                      ; 0b 00
-     41    Return                                       ; 92
   constants (1):
       0 String str3 "y"
   feedback (2):
       0 Call
       1 StoreNamed
   handlers (0):
-  positions (7):
+  positions (6):
       3 S 47 (1:48)
       8 E 47 (1:48)
      13 E 47 (1:48)
      22 E 47 (1:48)
      26 S 57 (1:58)
      28 E 57 (1:58)
-     31 E 57 (1:58)
 function f3 method name="m" parent=f0 outer_scope=scope3 flags=[strict,simple-params] params=0 length=0 regs=5 range=71..96
   code (21 bytes):
       0 S> LdaCurrentFunction                           ; 0e

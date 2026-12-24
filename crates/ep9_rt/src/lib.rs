@@ -6,28 +6,36 @@
 //! relative and absolute paths. Stage 2 (RT-PKG) adds package resolution (`oxc_resolver`), the
 //! `package.json` type and the CommonJS loader. Stage 3 (RT-NODE-A) adds node's syntax
 //! detection, the first `node:*` modules, the lazy globals `process` and `console`, the exit
-//! events and node's exit codes (`node/`). The dev binary is `ep9rt`. The `ep9` binary does not
-//! link this crate before the join (stage 6).
+//! events and node's exit codes (`node/`). The join (stage 6) makes the crate a root member: `ep9 run`
+//! (`ep9_cli`) and the dev binary `ep9rt` are the 2 binaries with its command line (`cli.rs`).
 //!
 //! ```text
 //!  Runtime ── Loop (timers, poll, check, close)   loop_/: no ep9_vm type
 //!     │          └─ TurnHost::run_task ─► Turn: 1 callback, then the drain (turn.rs)
 //!     ├─ keep table K = globalThis[Symbol.for("ep9.rt")]: JS values by u32 id (keep.rs)
 //!     ├─ Loader: resolve, format, graph; the 3 module hooks of every turn; require (module/)
-//!     └─ node:* modules and the process hooks, made at first use (node/)
+//!     │        load.rs: the bytecode unit of a module file, if the binary has one; --load-stats
+//!     ├─ node:* modules and the process hooks, made at first use (node/)
+//!     ├─ net/: TCP on the reactor (listen, accept, read, write) and the HTTP/1.1 handler
+//!     │        (net/http.rs over the crate ep9_http); no ep9_vm type
+//!     └─ serve.rs: Ep9.serve, the request turn's dispatch and the answers (R40 W4-4)
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod cli;
 mod clone;
 mod error;
 mod globals;
 mod hooks;
 mod keep;
+pub mod load;
 mod loop_;
 mod module;
+mod net;
 mod node;
 mod options;
 mod runtime;
+mod serve;
 mod state;
 mod turn;
 mod web;

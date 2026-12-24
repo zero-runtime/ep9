@@ -131,9 +131,18 @@ fn locale_from_posix(name: &str) -> Option<String> {
 /// §21.4.1.25). `is_utc`: `t_ms` is a UTC time value; else it is a local time. `t_ms` is a
 /// finite time value; NaN or an infinity gives 0.
 pub fn local_offset_ms(t_ms: f64, is_utc: bool) -> f64 {
+    local_offset_ms_by(t_ms, is_utc, utc_offset_secs)
+}
+
+/// [`local_offset_ms`] with `at` in place of [`utc_offset_secs`]: a caller that keeps answers
+/// gives them here (`ep9_vm` `tz_offsets.rs`). The result is right if `at` gives what
+/// `utc_offset_secs` gives.
+#[inline]
+pub fn local_offset_ms_by(t_ms: f64, is_utc: bool, at: impl Fn(i64) -> Option<i64>) -> f64 {
     if !t_ms.is_finite() {
         return 0.0;
     }
+    let offset_at_utc = |t: f64| offset_at_utc(t, &at);
     if is_utc {
         return offset_at_utc(t_ms);
     }
@@ -153,16 +162,38 @@ pub fn local_offset_ms(t_ms: f64, is_utc: bool) -> f64 {
     }
 }
 
-/// The offset in milliseconds at the UTC time `t_ms` (finite). Integer day math only: float
-/// `%` lowers to the C `fmod`, which engine code does not call (H36).
-fn offset_at_utc(t_ms: f64) -> f64 {
+/// The offset in seconds at `secs` seconds since the epoch, or `None` when the C runtime
+/// cannot convert that time (windows: before 1970 or after 3000).
+pub fn utc_offset_secs(secs: i64) -> Option<i64> {
+    sys_offset_secs(secs)
+}
+
+/// True if `TZ` holds a rule or a file of its own, not a zone of the tz database: a POSIX rule
+/// such as "A0B,J100,J103", whose changes can be as near to each other as its writer likes, or a
+/// path outside "zoneinfo/".
+pub fn zone_is_custom() -> bool {
+    #[cfg(unix)]
+    {
+        std::env::var_os("TZ")
+            .is_some_and(|tz| !tz.is_empty() && zone_id_from_tz(&tz.to_string_lossy()).is_none())
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// The offset in milliseconds at the UTC time `t_ms` (finite), from `at`. Integer day math only:
+/// float `%` lowers to the C `fmod`, which engine code does not call (H36).
+#[inline]
+fn offset_at_utc(t_ms: f64, at: &impl Fn(i64) -> Option<i64>) -> f64 {
     let secs = (t_ms / 1000.0).floor() as i64;
-    if let Some(off) = sys_offset_secs(secs) {
+    if let Some(off) = at(secs) {
         return off as f64 * 1000.0;
     }
     // The C runtime cannot convert this time: use the same day of an equivalent year.
     equivalent_secs(secs)
-        .and_then(sys_offset_secs)
+        .and_then(at)
         .map_or(0.0, |off| off as f64 * 1000.0)
 }
 

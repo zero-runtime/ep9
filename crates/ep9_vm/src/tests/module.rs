@@ -530,3 +530,39 @@ fn a_text_module_record_holds_its_text() {
         });
     }
 }
+
+/// The import.meta hook table (RT S5 HH-2; the form of `the_compile_strings_hook_is_per_isolate`
+/// in `tests/eval.rs`): one entry per isolate with a hook; `None` removes the entry; the entry
+/// of a dropped isolate goes at the next set; the compile-strings table does not change. The
+/// hook calls are JS-level tests in `ep9_builtins/tests/module.rs` (the `hh2_` tests).
+#[test]
+fn the_import_meta_hook_table_drops_dead_isolates() {
+    fn hook<'s>(
+        _cx: &mut crate::Cx<'s>,
+        _meta: crate::Local<'s, crate::JsObject>,
+        _name: &str,
+    ) -> ep9_value::JsResult<()> {
+        Ok(())
+    }
+    let mut a = isolate(config(Dispatch::DEFAULT, false));
+    let mut b = isolate(config(Dispatch::DEFAULT, false));
+    a.set_import_meta_hook(Some(hook));
+    b.set_import_meta_hook(Some(hook));
+    b.set_import_meta_hook(None);
+    assert_eq!(crate::host::meta_hook_count(), 1, "a's entry");
+    assert!(crate::host::import_meta_hook_of(&a.rt).is_some());
+    assert!(crate::host::import_meta_hook_of(&b.rt).is_none());
+    assert_eq!(crate::host::hook_count(), 0, "the compile-strings table");
+    drop(a);
+    let mut c = isolate(config(Dispatch::DEFAULT, false));
+    c.set_import_meta_hook(Some(hook));
+    assert_eq!(
+        crate::host::meta_hook_count(),
+        1,
+        "c's entry; a's went with a"
+    );
+    c.set_import_meta_hook(None);
+    assert_eq!(crate::host::meta_hook_count(), 0);
+    assert!(crate::host::import_meta_hook_of(&c.rt).is_none());
+    drop(b);
+}

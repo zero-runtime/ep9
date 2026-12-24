@@ -1,0 +1,109 @@
+1 hit or none: a: ["1",true,true,[["b","2"],["c","3"]]]
+1 hit or none: B: ["2",true,true,[["a","1"],["c","3"]]]
+1 hit or none: c: ["3",true,true,[["a","1"],["b","2"]]]
+1 hit or none: d: [null,false,true,[["a","1"],["b","2"],["c","3"]]]
+1 hit or none: 1: [null,false,true,[["a","1"],["b","2"],["c","3"]]]
+2 and 3 hits: A: ["1, 3, 5",true,true,[["b","2, 6"],["c","4"]]]
+2 and 3 hits: b: ["2, 6",true,true,[["a","1, 3, 5"],["c","4"]]]
+2 and 3 hits: c: ["4",true,true,[["a","1, 3, 5"],["b","2, 6"]]]
+an empty list: [null,false,true,[]]
+an empty value: ["",true,true,[["b","2"]]]
+2 empty values: [", ",true,true,[]]
+a value that is the name: ["x",true,true,[["x","a"],["y","a"]]]
+names of one length: ["2",true,true,[["x-aa","1"],["x-ac","3"]]]
+a name that is a part of another: ["2",true,true,[["x","3"],["x-ab","1"]]]
+cookie, 2: ["a=1; c=3",true,true,[["b","2"]]]
+set-cookie, 2: ["a=1, c=3",true,true,[["b","2"]]]
+getSetCookie after a delete: [["1","3"],[],[["b","2"]]]
+__proto__ and constructor: [null,false,["1",true,true,[["constructor","2"]]]]
+the name "": [["TypeError Headers.get: \"\" is an invalid header name.","TypeError Headers.has: \"\" is an invalid header name.","TypeError Headers.delete: \"\" is an invalid header name."],3]
+the name "a b": [["TypeError Headers.get: \"a b\" is an invalid header name.","TypeError Headers.has: \"a b\" is an invalid header name.","TypeError Headers.delete: \"a b\" is an invalid header name."],3]
+the name " a": [["TypeError Headers.get: \" a\" is an invalid header name.","TypeError Headers.has: \" a\" is an invalid header name.","TypeError Headers.delete: \" a\" is an invalid header name."],3]
+the name "a:": [["TypeError Headers.get: \"a:\" is an invalid header name.","TypeError Headers.has: \"a:\" is an invalid header name.","TypeError Headers.delete: \"a:\" is an invalid header name."],3]
+the name "é": [["TypeError Headers.get: \"é\" is an invalid header name.","TypeError Headers.has: \"é\" is an invalid header name.","TypeError Headers.delete: \"é\" is an invalid header name."],3]
+the name "\u0000": [["TypeError Headers.get: \"\u0000\" is an invalid header name.","TypeError Headers.has: \"\u0000\" is an invalid header name.","TypeError Headers.delete: \"\u0000\" is an invalid header name."],3]
+the name "aĀ": [["TypeError Cannot convert argument to a ByteString because the character at index 1 has a value of 256 which is greater than 255.","TypeError Cannot convert argument to a ByteString because the character at index 1 has a value of 256 which is greater than 255.","TypeError Cannot convert argument to a ByteString because the character at index 1 has a value of 256 which is greater than 255."],3]
+the name "a bĀ": [["TypeError Cannot convert argument to a ByteString because the character at index 3 has a value of 256 which is greater than 255.","TypeError Cannot convert argument to a ByteString because the character at index 3 has a value of 256 which is greater than 255.","TypeError Cannot convert argument to a ByteString because the character at index 3 has a value of 256 which is greater than 255."],3]
+the token chars !#$%&'*+-.^_`|~0123456789: ["2",true,true,[["a","1"]]]
+the token chars ABCDEFGHIJKLMNOPQRSTUVWXYZ: ["2",true,true,[["a","1"]]]
+next to a token char "[": throws TypeError Headers.has: "[" is an invalid header name.
+next to a token char "@": throws TypeError Headers.has: "@" is an invalid header name.
+next to a token char "{": throws TypeError Headers.has: "{" is an invalid header name.
+next to a token char "/": throws TypeError Headers.has: "/" is an invalid header name.
+next to a token char "(": throws TypeError Headers.has: "(" is an invalid header name.
+next to a token char "": throws TypeError Headers.has: "" is an invalid header name.
+a name of 1 chars with capitals: ["1","1",true,false,true,2,"2, 3",2,[["z","0"]]]
+a name of 63 chars with capitals: ["1","1",true,false,true,2,"2, 3",2,[["z","0"]]]
+a name of 64 chars with capitals: ["1","1",true,false,true,2,"2, 3",2,[["z","0"]]]
+a name of 65 chars with capitals: ["1","1",true,false,true,2,"2, 3",2,[["z","0"]]]
+a name of 200 chars with capitals: ["1","1",true,false,true,2,"2, 3",2,[["z","0"]]]
+a long name that is bad at the end: throws TypeError Headers.get: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA " is an invalid header name.
+a long name that is wide at the end: throws TypeError Cannot convert argument to a ByteString because the character at index 70 has a value of 256 which is greater than 255.
+a long latin1 name: throws TypeError Headers.get: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAé" is an invalid header name.
+a joined name: ["1",true,true,[["ab","2"]]]
+a joined name with capitals: ["1",true,true,[["ab","2"]]]
+a slice: ["1",true,true,[["ab","2"]]]
+a slice of a wide string: ["2",true,true,[["x-abcdefghijklmnopqrstuvwxyz","1"]]]
+a slice of a wide string with capitals: ["1",true,true,[["ab","2"]]]
+a slice of a wide string, not a token: throws TypeError Headers.get: "a b" is an invalid header name.
+a joined name in the list: ["v",true,true,[]]
+a name of the list as the argument: ["1","2","3"]
+get, 0 arguments: throws TypeError Headers.get: 1 argument required, but 0 found.
+get, undefined, null, a number: ["u","n","five",[["5","five"],["a","1"],["null","n"],["undefined","u"]]]
+get, a symbol: throws TypeError Headers.get: name is a symbol, which cannot be converted to a ByteString.
+get, a String object and an array: ["1","2",[["a","1"],["b","2"],["c","3"]]]
+get, a toString that changes the list: ["2, 9",[["b","2, 9"],["c","3"],["d","4"]]]
+get, a toString that throws: throws RangeError
+get, a wrong receiver: throws TypeError ERR_INVALID_THIS Illegal invocation
+get, a wrong receiver and 0 arguments: throws TypeError ERR_INVALID_THIS Illegal invocation
+get, a wrong receiver and a toString: throws TypeError ERR_INVALID_THIS Illegal invocation
+get, through call: ["2",[["a","1"],["b","2"],["c","3"]]]
+has, 0 arguments: throws TypeError Headers.has: 1 argument required, but 0 found.
+has, undefined, null, a number: [true,true,true,[["5","five"],["a","1"],["null","n"],["undefined","u"]]]
+has, a symbol: throws TypeError Headers.has: name is a symbol, which cannot be converted to a ByteString.
+has, a String object and an array: [true,true,[["a","1"],["b","2"],["c","3"]]]
+has, a toString that changes the list: [true,[["b","2, 9"],["c","3"],["d","4"]]]
+has, a toString that throws: throws RangeError
+has, a wrong receiver: throws TypeError ERR_INVALID_THIS Illegal invocation
+has, a wrong receiver and 0 arguments: throws TypeError ERR_INVALID_THIS Illegal invocation
+has, a wrong receiver and a toString: throws TypeError ERR_INVALID_THIS Illegal invocation
+has, through call: [true,[["a","1"],["b","2"],["c","3"]]]
+delete, 0 arguments: throws TypeError Headers.delete: 1 argument required, but 0 found.
+delete, undefined, null, a number: [null,null,null,[["a","1"]]]
+delete, a symbol: throws TypeError Headers.delete: name is a symbol, which cannot be converted to a ByteString.
+delete, a String object and an array: [null,null,[["c","3"]]]
+delete, a toString that changes the list: [null,[["c","3"],["d","4"]]]
+delete, a toString that throws: throws RangeError
+delete, a wrong receiver: throws TypeError ERR_INVALID_THIS Illegal invocation
+delete, a wrong receiver and 0 arguments: throws TypeError ERR_INVALID_THIS Illegal invocation
+delete, a wrong receiver and a toString: throws TypeError ERR_INVALID_THIS Illegal invocation
+delete, through call: [null,[["a","1"],["c","3"]]]
+a subclass: ["sub 1","sub null",true,true,[]]
+iterate, delete this name: [["b2","f6"],[["d","4"]]]
+iterate, delete the next name: [["b2","f6"],[["b","2"],["f","6"]]]
+iterate, delete a name before: [["b2","d4"],[["d","4"],["f","6"]]]
+iterate, delete an absent name: [["b2","d4","f6"],[["b","2"],["d","4"],["f","6"]]]
+iterate, a delete that throws: [["b2","d4"],[["b","2"],["d","4"]]]
+iterate, forEach: ["b2","f6"]
+iterate, delete and set: [["b2","e5","f6"],[["d","4"],["e","5"],["f","6"]]]
+a read after each delete: [[[["a","1"],["b","2"],["c","3"]],[["a","1"],["b","2"],["c","3"]],[["a","1"],["c","3"]],[["a","1"],["c","3"]],[["c","3"]],[]],[["b","9"]]]
+delete, then append, then set: ["7","8",[["a","7"],["b","8"],["c","4"]]]
+a list that grows from 127 to 130 pairs and gets short again: [["Z-0 new true v0 v126 false","Z-0 set true v0 Z-0 false","Z-1 new true v0 Z-0 false","Z-1 set true v0 Z-1 false","Z-2 new true v0 Z-1 false","Z-2 set true v0 Z-2 false","Z-2  false v0 Z-2 false","Z-1  false v0 Z-2 false","Z-0  false v0 Z-2 false"],127,130,"v0","copy","set"]
+a copy of 0 pairs: [true,"h","c",false,false,2,1]
+a copy of 1 pairs: [true,"h","c",false,false,2,1]
+a copy of 2 pairs: [true,"h","c",false,true,3,1]
+a copy of 3 pairs: [true,"h","c",false,true,4,2]
+a copy of 32 pairs: [true,"h","c",false,true,33,31]
+a copy of 33 pairs: [true,"h","c",false,true,34,32]
+an empty value at 0: [[["a",", 3"],["b","2, 8"]],[["a",", 3, 9"],["b","2"]],", 3, 9"]
+an empty value at 1: [[["a","1, 3"],["b",", 8"]],[["a","1, 3, 9"],["b",""]],"1, 3, 9"]
+an empty value at 2: [[["a","1, "],["b","2, 8"]],[["a","1,, 9"],["b","2"]],"1,, 9"]
+an empty value in 2 pairs: [["a","1"],["b",""]]
+a copy with a name 2 times: [[["b","2, 6"],["c","4"]],[["a","1, 3, 5, 7"],["b","2, 6"],["c","4"]]]
+a copy with set-cookie: [[],["1","3","4"],[["a","2"],["set-cookie","1"],["set-cookie","3"],["set-cookie","4"]]]
+a copy of a copy: [[["a","1"],["b","2"],["c","3"]],[["a","9"],["b","2"],["c","3"]],[["a","1"],["b","2"],["c","3"]]]
+a copy of itself after a delete: [["a","1"],["c","3"]]
+a copy through a Response: [[["a","1"],["b","2"],["c","3"]],[["a","1"],["c","3"],["content-type","text/plain;charset=UTF-8"]],[["a","9"],["b","2"],["c","3"],["content-type","text/plain;charset=UTF-8"]]]
+a copy of 3 pairs through a Request: [[["a","1"],["b","2"],["c","3"]],[["a","1"],["b","2"],["c","3"]],[["b","2"],["c","3"]]]
+a clone: [[["a","1"],["b","9"],["c","3"],["content-type","text/plain;charset=UTF-8"]],[["b","2"],["c","3"],["content-type","text/plain;charset=UTF-8"]]]
+a status getter that copies 3 pairs: [[["b","2"],["c","3"]],[["a","1, 3, 5"],["b","9"],["c","4"]]]

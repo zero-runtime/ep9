@@ -26,14 +26,16 @@
 //! Every unit made here stays loaded until the isolate drops (`Runtime::units` only grows):
 //! each eval or `Function()` call costs its unit (P3-EVAL-VM task 8), a hit of the eval cache too.
 
+use std::rc::Rc;
+
 use ep9_bytecode::{CodeKind, EvalContext, FunctionCtorKind, VerifiedUnit};
 use ep9_value::{JsResult, Throw};
 
 use super::{Args, Cx, JsFunction, JsString, Local};
 use crate::builtins::{self, IntrinsicId};
-use crate::compiler::{CompileFailure, CompileResult, CompilerHooks};
+use crate::compiler::{CompileFailure, CompileResult, CompilerHooks, LazyCompileResult};
 use crate::eval_cache::{self, Compiled, EvalSite, Form, Key, calling_function};
-use crate::frame::UNDEFINED;
+use crate::frame::{HOLE, UNDEFINED};
 use crate::runtime::{ErrorKind, Root};
 use crate::string::{self, JsStr};
 use crate::unit::{EvalPrivateName, EvalReceiver, FunctionInfo, LoadedUnit};
@@ -75,7 +77,7 @@ impl<'s> Cx<'s> {
     pub(crate) fn source_text(&mut self, s: Local<'s, JsString>) -> JsResult<String> {
         let b = string::flatten(self.cx, s.bits());
         let text = match string::view(self.cx, b) {
-            JsStr::Latin1(bytes) => bytes.iter().map(|&c| char::from(c)).collect(),
+            JsStr::Latin1(bytes) => latin1_text(bytes),
             JsStr::Utf16(units) => shim_text(units),
         };
         // Every JS string has a shim text, so the v0 not-implemented Error for a lone
@@ -133,7 +135,7 @@ impl<'s> Cx<'s> {
         if lu.unit.header.code_kind == CodeKind::Eval {
             // The ScriptOrModule of the code that runs eval or `Function()` now: `import()`
             // in the new code and in its functions resolves from there (M3-P3).
-            lu.script_or_module = Some(crate::module::eval_referrer(rt, context));
+            lu.script_or_module = Some(Rc::new(crate::module::eval_referrer(rt, context)));
         }
         let entry: *const FunctionInfo = &lu.infos[0];
         rt.units.borrow_mut().push(lu);
@@ -276,7 +278,17 @@ impl<'s> Cx<'s> {
         };
         let strings: (&[String], &str, bool) = (&[], text, site.is_some());
         let pieces = [Piece::Shim(text)];
-        self.compile_cached(strings, form, text, &pieces, |h| {
+        // A text with no U+FDD0 has no lone surrogate.
+        let plain = !text.contains(SHIM_ESC);
+        let pieces: &[Piece<'_>] = if plain { &[] } else { &pieces };
+        // A1 EVAL-LAZY: the lazy hook, if the isolate has one and the text has no U+FDD0.
+        let lazy = crate::host::lazy_eval_hooks(self.rt())
+            .filter(|_| plain)
+            .map(|h| (h.compile_eval as usize, move || (h.compile_eval)(text, ctx)));
+        let lazy = lazy
+            .as_ref()
+            .map(|(a, f)| (*a, f as &dyn Fn() -> LazyCompileResult));
+        self.compile_cached(strings, form, text, pieces, lazy, |h| {
             (h.compile_eval)(text, ctx)
         })
     }
@@ -303,7 +315,16 @@ impl<'s> Cx<'s> {
             Piece::Shim(body),
             Piece::Glue("\n})"),
         ];
-        self.compile_cached((strings, body, false), form, body, &pieces, |h| {
+        // A1 EVAL-LAZY: the lazy hook, if the isolate has one with `compile_function` and
+        // neither text has U+FDD0.
+        let lazy = crate::host::lazy_eval_hooks(self.rt())
+            .and_then(|h| h.compile_function)
+            .filter(|_| !params.contains(SHIM_ESC) && !body.contains(SHIM_ESC))
+            .map(|c| (c as usize, move || c(kind, params, body)));
+        let lazy = lazy
+            .as_ref()
+            .map(|(a, f)| (*a, f as &dyn Fn() -> LazyCompileResult));
+        self.compile_cached((strings, body, false), form, body, &pieces, lazy, |h| {
             (h.compile_function)(kind, params, body)
         })
     }
@@ -328,43 +349,91 @@ impl<'s> Cx<'s> {
     /// [`lone_units`] of `pieces` (SHIM-TOSTRING). A hit shares the list of the kept unit:
     /// the key holds `form` and `text`, so the pieces and the unit are the same (Codex r1 C2:
     /// before, each hit kept a new list for the isolate's life). GC point (the host hook).
+    ///
+    /// (A1 EVAL-LAZY) `lazy`: the address and the call of the isolate's lazy hook
+    /// for this input (`None`: off, or a text with U+FDD0). With it, the hook part of the key
+    /// is the lazy hook's address and the lazy hook compiles; a unit it marks `lazy`, or a
+    /// hit on a kept lazy unit, gives `Compiled::lazy` (the record, `lazy_eval.rs`).
     fn compile_cached<'a>(
         &mut self,
         strings: (&[String], &str, bool),
         form: Form<'a>,
         text: &'a str,
         pieces: &[Piece<'_>],
+        lazy: Option<(usize, &dyn Fn() -> LazyCompileResult)>,
         compile: impl FnOnce(&CompilerHooks) -> CompileResult,
     ) -> JsResult<Compiled<'a>> {
+        use crate::lazy_eval::{LazyInput, LazyRecord};
         let rt = self.rt();
         let mut keep = None;
         let mut hit = None;
+        // The realm and script parts of the key of a lazy unit.
+        let mut lazy_at: Option<(u64, u32)> = None;
         let unit = self.compile_with(Some(strings), |hooks| {
-            if !crate::call::human_fast_paths(rt) {
-                return compile(hooks);
-            }
-            let (hook, script) = match form {
-                Form::Direct { function, .. } => (hooks.compile_eval as usize, function.0),
-                Form::Indirect => (hooks.compile_eval as usize, eval_cache::nearest_script(rt)),
-                Form::Function { .. } => (
-                    hooks.compile_function as usize,
-                    eval_cache::nearest_script(rt),
-                ),
+            let script = || match form {
+                Form::Direct { function, .. } => function.0,
+                Form::Indirect | Form::Function { .. } => eval_cache::nearest_script(rt),
             };
-            let key = Key::new(form, text, rt.root(Root::Realm), script, hook);
-            if let Some((unit, lone)) = eval_cache::get(rt, &key) {
-                hit = Some(lone);
-                return Ok(unit);
+            // The lazy hook's unit, and the record's place when it is lazy.
+            let run = |at: &mut Option<(u64, u32)>, place: (u64, u32)| match lazy {
+                Some((_, f)) => f().map(|r| {
+                    if r.lazy {
+                        *at = Some(place);
+                    }
+                    r.unit
+                }),
+                None => compile(hooks),
+            };
+            if !crate::call::human_fast_paths(rt) {
+                return run(&mut lazy_at, (rt.root(Root::Realm), script()));
             }
-            let unit = compile(hooks)?;
+            let hook = match (lazy, form) {
+                (Some((a, _)), _) => a,
+                (None, Form::Direct { .. } | Form::Indirect) => hooks.compile_eval as usize,
+                (None, Form::Function { .. }) => hooks.compile_function as usize,
+            };
+            let (realm, script) = (rt.root(Root::Realm), script());
+            let key = Key::new(form, text, realm, script, hook);
+            if let Some(found) = eval_cache::get(rt, &key) {
+                if found.reuse.is_some() {
+                    lazy_at = Some((realm, script));
+                }
+                hit = Some((found.lone, found.reuse));
+                return Ok(found.unit);
+            }
+            let unit = run(&mut lazy_at, (realm, script))?;
             keep = Some(key);
             Ok(unit)
         })?;
-        let lone = match hit {
-            Some(lone) => lone,
-            None => lone_units(unit.source.as_deref(), pieces),
+        let (lone, reuse) = match hit {
+            Some(hit) => hit,
+            None => (lone_units(unit.source.as_deref(), pieces), None),
         };
-        Ok(Compiled { unit, keep, lone })
+        let lazy = lazy_at.map(|key| {
+            let (input, ctx) = match form {
+                Form::Direct {
+                    ctx,
+                    function,
+                    position,
+                } => (LazyInput::Direct { function, position }, ctx.clone()),
+                Form::Indirect => (LazyInput::Indirect, EvalContext::default()),
+                Form::Function { kind, params } => (
+                    LazyInput::Function {
+                        kind,
+                        params: params.into(),
+                        body: text.into(),
+                    },
+                    EvalContext::default(),
+                ),
+            };
+            LazyRecord::new(input, ctx, key, unit.functions.len(), reuse)
+        });
+        Ok(Compiled {
+            unit,
+            keep,
+            lone,
+            lazy,
+        })
     }
 
     /// [`Cx::load_entry`] of a [`Compiled`]; after a miss, the eval cache keeps a copy of the
@@ -386,11 +455,77 @@ impl<'s> Cx<'s> {
             if let Some(lone) = compiled.lone {
                 let _ = u.lone.set(lone);
             }
+            // A1 EVAL-LAZY: a lazy unit's stubs get the LAZY kind before function 0 runs, so
+            // before any closure of them exists (`lazy_eval.rs` Z1).
+            if let Some(rec) = compiled.lazy {
+                crate::lazy_eval::mark_stubs(u, 1);
+                let _ = u.lazy.set(Box::new(rec));
+            }
             if let Some(key) = compiled.keep {
                 eval_cache::keep(self.rt(), &key, u.index);
             }
         }
         f
+    }
+
+    /// Loads `unit` and runs it as [`Cx::run_script`](crate::Cx::run_script) does, for a unit
+    /// that the host compiled from the JS string `code_units` (UTF-16 code units; it may hold
+    /// a lone surrogate, which no `&str` can hold). `file` names the unit in stack traces. The
+    /// completion value comes back; a throw is the pending exception (`Err`).
+    ///
+    /// (SHIM-EVALSCRIPT-TOSTRING; H05-Q3, 07-runtime.md §7) A Script unit keeps the lone
+    /// surrogates of `code_units` (`LoadedUnit::lone`), so [`Cx::function_source_text`] of a
+    /// function it makes gives their code units, as for eval code. The list is kept only when
+    /// the unit source is `code_units` decoded as ep9_frontend decodes a shim text: U+FFFD for
+    /// each lone surrogate, every other code unit as it is (`lone_units`). That is the unit of
+    /// `ep9_frontend::compile_shim_script_with_completion` of
+    /// `ep9_frontend::eval_source_text(code_units)`. The check cannot tell a lone surrogate from
+    /// a real U+FFFD at the same place: the unit holds only the decoded text, and in a comment
+    /// both texts give the same unit. So pass the code units that the unit was compiled from.
+    /// In every other case (no lone surrogate, another source, a unit that is not a Script)
+    /// this is `run_script` itself, with no list (Codex r1 C2 of SHIM-EVALSCRIPT-TOSTRING: an
+    /// Eval unit gets no `import()` referrer here either). The test262 runner's
+    /// `$262.evalScript` of a text with a lone surrogate calls it. GC point.
+    ///
+    /// # Errors
+    ///
+    /// Whatever the code throws.
+    pub fn run_script_from_code_units(
+        &mut self,
+        unit: VerifiedUnit,
+        file: &str,
+        code_units: &[u16],
+    ) -> JsResult<Local<'s>> {
+        let lone = if unit.header.code_kind == CodeKind::Script
+            && char::decode_utf16(code_units.iter().copied()).any(|c| c.is_err())
+        {
+            let shim = shim_text(code_units);
+            lone_units(unit.source.as_deref(), &[Piece::Shim(&shim)])
+        } else {
+            None
+        };
+        let Some(lone) = lone else {
+            return self.run_script(unit, file);
+        };
+        // A Script unit: `load_entry` sets what `run_unit` sets (no receiver flags, no private
+        // names, no referrer), and `load_kept` adds the list.
+        let compiled = Compiled {
+            unit,
+            keep: None,
+            lone: Some(lone),
+            lazy: None,
+        };
+        let f = self.load_kept(
+            compiled,
+            file,
+            UNDEFINED,
+            EvalReceiver::default(),
+            Box::new([]),
+        );
+        let this = self.rt().global();
+        let b = crate::call::call_function(self.cx, f.bits(), this, &[])?;
+        // The hole never leaves the VM (as `run_script`).
+        Ok(Self::local(if b == HOLE { UNDEFINED } else { b }))
     }
 }
 
@@ -480,8 +615,9 @@ enum Piece<'a> {
 
 /// The lone surrogates of a unit that a compiler hook made from shim texts (SHIM-TOSTRING;
 /// 07-runtime.md §7, the VM part; H05-Q3), for `LoadedUnit::lone`; `None` for no list. `source`
-/// is the unit source, `pieces` the text it must be: eval code `[Shim(text)]`; a `Function()`
-/// body the wrapper of ep9_frontend's text (c) around `Shim(params)` and `Shim(body)`.
+/// is the unit source, `pieces` the text it must be: eval code, and a Script unit of
+/// `Cx::run_script_from_code_units`, `[Shim(text)]`; a `Function()` body the wrapper of
+/// ep9_frontend's text (c) around `Shim(params)` and `Shim(body)`.
 /// `Cx::function_source_text` puts the code units back.
 ///
 /// ```text
@@ -555,6 +691,28 @@ fn escaped_surrogate(s: &str) -> Option<u16> {
     }
     let u = u16::from_str_radix(digits, 16).ok()?;
     (0xD800..=0xDFFF).contains(&u).then_some(u)
+}
+
+/// The text of a Latin-1 string (no shim: it has no lone surrogate and no U+FDD0). An ASCII text has
+/// the same bytes in UTF-8, so a block of only ASCII is copied at once, also in a text with other
+/// bytes: a library has one such char in a string or a comment. A byte above 0x7F is a char of its
+/// own: "\u{C3}\u{A9}" is C3 A9, which is no UTF-8 of U+E9 here.
+fn latin1_text(bytes: &[u8]) -> String {
+    // A count of the bytes of a block fits a u8.
+    const BLOCK: usize = 128;
+    let blocks = || bytes.chunks(BLOCK);
+    let above = |block: &[u8]| usize::from(block.iter().map(|b| b >> 7).sum::<u8>());
+    let mut text = String::with_capacity(bytes.len() + blocks().map(above).sum::<usize>());
+    for block in blocks() {
+        if block.is_ascii()
+            && let Ok(ascii) = str::from_utf8(block)
+        {
+            text.push_str(ascii);
+        } else {
+            text.extend(block.iter().map(|&b| char::from(b)));
+        }
+    }
+    text
 }
 
 #[cfg(test)]
@@ -694,6 +852,43 @@ mod tests {
                 }][..]
             )
         );
+    }
+
+    /// Every Latin-1 text gives one char per byte, also when its bytes are UTF-8 by chance.
+    #[test]
+    fn latin1_text_is_one_char_per_byte() {
+        let all: Vec<u8> = (0..=255).collect();
+        let long_ascii: Vec<u8> = (0..1000u32).map(|i| (i % 128) as u8).collect();
+        let mut late = long_ascii.clone();
+        late[999] = 0xE9;
+        for bytes in [
+            &b""[..],
+            b"a",
+            b"\0\x7f",
+            &all,
+            &long_ascii,
+            &late,
+            b"\xc3\xa9",
+            b"\xef\xb7\x90",
+            b"\x80",
+        ] {
+            let want: String = bytes.iter().map(|&c| char::from(c)).collect();
+            assert_eq!(latin1_text(bytes), want, "{bytes:?}");
+            assert_eq!(latin1_text(bytes).chars().count(), bytes.len());
+        }
+        // One other byte at each place near the ends of the blocks, and blocks of only those.
+        for len in [127, 128, 129, 256, 300] {
+            for at in (0..len).filter(|at| at % 128 < 2 || at % 128 > 125) {
+                let mut bytes = long_ascii[..len].to_vec();
+                bytes[at] = 0xA0;
+                let want: String = bytes.iter().map(|&c| char::from(c)).collect();
+                let got = latin1_text(&bytes);
+                assert_eq!(got, want, "{len} {at}");
+                assert_eq!(got.len(), len + 1);
+            }
+            let bytes = vec![0xFF; len];
+            assert_eq!(latin1_text(&bytes), "\u{FF}".repeat(len));
+        }
     }
 
     /// Codex r1 C1: equal U+FFFD counts are not enough. The text has a lone surrogate in a

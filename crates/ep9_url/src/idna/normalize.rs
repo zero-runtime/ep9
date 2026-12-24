@@ -9,7 +9,8 @@
 //! ```text
 //!  normalize(s)        is_already_nfc(s)? -> keep s                              :5744-5759
 //!                      else decompose_nfc(s), then compose(s)
-//!  is_already_nfc(s)   1. no character whose canonical decomposition does not   :5623-5655
+//!  is_already_nfc(s)   0. every character is of the NFC quick table: yes (step S6, not in ada)
+//!                      1. no character whose canonical decomposition does not   :5623-5655
 //!                         compose back to it (singletons, exclusions,
 //!                         non-starter decompositions, a decomposition whose first
 //!                         code point composes with the character before)
@@ -29,6 +30,7 @@
 //!  CCC_INDEX[c >> 8] -> a row of CCC_BLOCK; row[c & 255] = the combining class
 //!  COMPOSITION_INDEX[c >> 8] -> a row of COMPOSITION_BLOCK; row[c & 255], row[c & 255 + 1]
 //!    = [start, end) in COMPOSITION_DATA: sorted pairs (second code point, composite)
+//!  NFC_QUICK_INDEX[c >> 8] -> a row of NFC_QUICK_BLOCK: 1 bit a code point
 //! ```
 //!
 //! ada clamps a block index past the rows to row 0, an empty row (`table_store.hpp`,
@@ -43,7 +45,7 @@
 
 use super::tables::{
     CCC_BLOCK, CCC_INDEX, COMPOSITION_BLOCK, COMPOSITION_DATA, COMPOSITION_INDEX,
-    DECOMPOSITION_BLOCK, DECOMPOSITION_DATA, DECOMPOSITION_INDEX,
+    DECOMPOSITION_BLOCK, DECOMPOSITION_DATA, DECOMPOSITION_INDEX, NFC_QUICK_BLOCK, NFC_QUICK_INDEX,
 };
 use crate::tables;
 
@@ -421,10 +423,24 @@ fn decomposition_is_not_nfc(previous: u32, c: u32) -> bool {
         && has_composition(composition_entries(previous), decomposition_data(base))
 }
 
+/// Whether `c` has NFC_Quick_Check Yes and combining class 0 (step S6, not in ada): it is not
+/// changed by a normalization, and it does not compose with a character before it. Every code
+/// point below U+0300 is one.
+fn is_nfc_quick(c: u32) -> bool {
+    c < 0x300
+        || NFC_QUICK_INDEX
+            .get((c >> 8) as usize)
+            .and_then(|&bi| NFC_QUICK_BLOCK.get(usize::from(bi)))
+            .and_then(|row| row.get((c >> 5 & 7) as usize))
+            .is_some_and(|&word| word >> (c & 31) & 1 == 1)
+}
+
 /// Whether `input` is already in Normalization Form C (the 3 tests of the module docs). ada
 /// `is_already_nfc` (`ada_idna.cpp:5623-5655`).
 pub(crate) fn is_already_nfc(input: &[u32]) -> bool {
-    if input.is_empty() {
+    // 0) Only characters of the quick table (also: no character). Then each test below passes:
+    //    the test `quick_code_points_pass_the_3_tests` proves it per code point.
+    if input.iter().all(|&c| is_nfc_quick(c)) {
         return true;
     }
     // 1) A character whose canonical decomposition does not compose back to it.
@@ -614,6 +630,42 @@ mod tests {
         assert_eq!(nfc("\u{1100}\u{11A7}"), cps("\u{1100}\u{11A7}")); // U+11A7 is not a T
         assert_eq!(nfc(""), cps(""));
         assert_eq!(nfc("abc"), cps("abc"));
+    }
+
+    /// Step S6: what makes any string of quick code points pass the 3 tests of `is_already_nfc`,
+    /// for every code point: test 1, no decomposition that is not NFC, and one whose first code
+    /// point composes with nothing before it; test 2, class 0; test 3, it is the second code point
+    /// of no pair and no Hangul vowel or trailing consonant.
+    #[test]
+    fn quick_code_points_pass_the_3_tests() {
+        let seconds: std::collections::BTreeSet<u32> = COMPOSITION_DATA[1..]
+            .chunks(2)
+            .map(|pair| pair[0])
+            .collect();
+        let never_second = |c: u32| !seconds.contains(&c) && !is_hangul_v(c) && !is_hangul_t(c);
+        let mut quick = 0;
+        for c in (0..CODE_POINT_END + 0x200).step_by(if cfg!(miri) { 251 } else { 1 }) {
+            if !is_nfc_quick(c) {
+                continue;
+            }
+            quick += 1;
+            assert_eq!(get_ccc(c), 0, "{c:#x}");
+            assert!(!decomposition_is_not_nfc(CODE_POINT_END, c), "{c:#x}");
+            assert!(never_second(c), "{c:#x}");
+            let (e0, e1) = decomposition_entries(c);
+            if !is_hangul_syllable(c) && canonical_length(e0, e1) > 0 {
+                let first = decomposition_data(usize::from(e0 >> 2));
+                assert!(never_second(first), "{c:#x}");
+            }
+        }
+        // The rest of the 1,114,112: 125 lines of NFC_QC and the marks.
+        assert!(
+            cfg!(miri) || (1_110_000..1_114_112).contains(&quick),
+            "{quick}"
+        );
+        assert!(!is_nfc_quick(0x300) && !is_nfc_quick(0x1161) && !is_nfc_quick(0x958));
+        assert!(is_nfc_quick(0xE9) && is_nfc_quick(0x4E00) && is_nfc_quick(0xAC01));
+        assert!(!is_nfc_quick(CODE_POINT_END) && !is_nfc_quick(u32::MAX));
     }
 
     #[test]

@@ -7,14 +7,14 @@
 //     [--node node] [--bench target/release/ep9-bench] [--rounds 201] [--warmup 5] \
 //     [--rss-runs 5] [--root .]
 //
-// Build A in the root workspace and B in crates/ep9_rt (its own workspace), both release:
+// Build A and B in the root workspace, both release (2 commands, so each has its own features):
 //
 //   cargo build --release --locked -p ep9_cli -p ep9_bench
-//   cargo build --release --locked --manifest-path crates/ep9_rt/Cargo.toml --target-dir target
+//   cargo build --release --locked -p ep9_rt
 //
-// 1. Equal builds: the LOCK and PROFILE checks of .github/scripts/rt-guards.mjs on --root. If
-//    one fails, A and B are not equal builds (B - A would read the profile, not the runtime):
-//    the report is VOID and prints no ratio.
+// 1. Equal builds: the MEMBER check of .github/scripts/rt-guards.mjs on --root (ep9_rt has the
+//    lock, the profiles and the patch table of the root). If it fails, A and B are not equal
+//    builds (B - A would read the profile, not the runtime): VOID, and no ratio.
 // 2. Each subject must exit 0 with no stdout.
 // 3. Wall time: --warmup runs of each, then --rounds paired rounds; the order alternates
 //    (A B N, then N B A). The ratios B/N and A/N of each round; the median and its 95%
@@ -159,10 +159,9 @@ export function instructions(bench, s, spawn = spawnSync) {
   }
 }
 
-/** The equal-build check: the LOCK and PROFILE checks of rt-guards.mjs. Errors, or []. */
+/** The equal-build check: the MEMBER check of rt-guards.mjs. Errors, or []. */
 export function equalBuilds(root) {
-  const input = load(root);
-  return ["LOCK", "PROFILE"].flatMap((name) => CHECKS[name](input).errs.map((e) => `${name}: ${e}`));
+  return CHECKS.MEMBER(load(root)).errs.map((e) => `MEMBER: ${e}`);
 }
 
 const ms = (ns) => (ns / 1e6).toFixed(3);

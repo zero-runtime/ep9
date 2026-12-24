@@ -548,12 +548,12 @@ fn getter_recursion_a_million_deep_is_a_range_error() {
             assert_eq!(r.output.len(), 3, "{at}");
             assert_eq!(r.output[0], "Maximum call stack size exceeded", "{at}");
             assert_eq!(r.output[2], "true", "{at}");
-            // Thousands of nested getter calls in release (8 MiB: about 10 k on macOS
-            // arm64); debug frames are much larger (match expansion: about 100 KiB a level).
+            // Thousands of nested getter calls in release (8 MiB: about 10 k on macOS arm64, 4,678 in
+            // the match loop on Windows); debug frames are much larger (match: about 100 KiB a level).
             let depth: u32 = r.output[1]
                 .parse()
                 .unwrap_or_else(|_| panic!("{:?}", r.output));
-            let min = if cfg!(debug_assertions) { 100 } else { 5_000 };
+            let min = if cfg!(debug_assertions) { 100 } else { 4_000 };
             assert!(depth > min, "{at}: depth {depth}");
         }
     }

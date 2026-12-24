@@ -42,7 +42,6 @@
 mod choice;
 mod class;
 
-use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crate::bytecode::{
@@ -116,6 +115,21 @@ fn mentions(action: Action, register: u32) -> bool {
     (from..=to).contains(&register)
 }
 
+/// Which fixed-length loop form a [`SpecialLoop`] trace is emitting inside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpecialLoopKind {
+    /// V8 greedy unbounded fixed-length loop (back edge at `ChoiceNode`).
+    GreedyUnbounded,
+    /// Backtrack-free exact counted `{N}` / `{N}?` loop over pure fixed-length text
+    /// (back edge at `Action::IncrementRegister { register }` -> `node`).
+    ExactCounted {
+        increment_node: NodeId,
+        register: u32,
+        count: i32,
+        step: i32,
+    },
+}
+
 /// The state of a fixed-length loop the code is in (V8 `SpecialLoopState`, the part a
 /// trace reads).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +138,8 @@ pub(crate) struct SpecialLoop {
     node: NodeId,
     /// The top of the loop body.
     loop_top: Label,
+    /// Unbounded greedy fixed-length loop or exact counted loop.
+    kind: SpecialLoopKind,
 }
 
 /// V8 `Trace`.
@@ -288,6 +304,11 @@ pub(crate) struct Emitter<'a> {
     work_list: Vec<NodeId>,
     recursion_depth: u32,
     limiting_recursion: bool,
+    /// What the traces that are open now do to registers on backtrack: a flush adds its part at
+    /// the end, and takes it off when the code of its successor is there.
+    undos: Vec<(u32, Undo)>,
+    /// A buffer of [`Emitter::perform_deferred_actions`].
+    affected: Vec<u32>,
     /// V8 `RegExpMacroAssembler::global()`: the pattern has `g`.
     global: bool,
 }
@@ -319,6 +340,8 @@ impl<'a> Emitter<'a> {
             work_list: Vec::new(),
             recursion_depth: 0,
             limiting_recursion: false,
+            undos: Vec::new(),
+            affected: Vec::new(),
             global: program.flags().contains(Flags::GLOBAL),
         }
     }
@@ -450,14 +473,15 @@ impl<'a> Emitter<'a> {
 
     // ---- flush -----------------------------------------------------------------------------
 
-    /// V8 `Trace::FindAffectedRegisters`.
-    fn affected_registers(trace: &Trace) -> BTreeSet<u32> {
-        let mut affected = BTreeSet::new();
+    /// V8 `Trace::FindAffectedRegisters`: each register once, in order.
+    fn find_affected_registers(trace: &Trace, affected: &mut Vec<u32>) {
+        affected.clear();
         for d in Deferred::iter(trace.actions.as_ref()) {
             let (from, to) = register_span(d.action);
             affected.extend(from..=to);
         }
-        affected
+        affected.sort_unstable();
+        affected.dedup();
     }
 
     /// V8 `Trace::ScanDeferredActions`: for `register`, the last action (newest first in the
@@ -515,17 +539,15 @@ impl<'a> Emitter<'a> {
         info
     }
 
-    /// V8 `Trace::PerformDeferredActions`: the registers to pop and to clear on undo.
-    fn perform_deferred_actions(
-        &mut self,
-        trace: &Trace,
-        affected: &BTreeSet<u32>,
-    ) -> (BTreeSet<u32>, BTreeSet<u32>) {
-        let mut to_pop = BTreeSet::new();
-        let mut to_clear = BTreeSet::new();
+    /// V8 `Trace::PerformDeferredActions`: puts the registers to pop and to clear on undo on
+    /// [`Emitter::undos`], in order. Returns where they start there.
+    fn perform_deferred_actions(&mut self, trace: &Trace) -> usize {
+        let start = self.undos.len();
+        let mut affected = std::mem::take(&mut self.affected);
+        Self::find_affected_registers(trace, &mut affected);
         // A push checks the stack limit now and then.
         let mut pushes = 0;
-        for &register in affected {
+        for &register in &affected {
             let info = Self::scan_deferred_actions(trace, register);
             match info.undo {
                 Undo::Restore => {
@@ -536,11 +558,9 @@ impl<'a> Emitter<'a> {
                         pushes = 0;
                     }
                     self.masm.push_register(register, check);
-                    to_pop.insert(register);
+                    self.undos.push((register, Undo::Restore));
                 }
-                Undo::Clear => {
-                    to_clear.insert(register);
-                }
+                Undo::Clear => self.undos.push((register, Undo::Clear)),
                 Undo::Ignore => {}
             }
             // The last action (or the sum of the increments).
@@ -555,29 +575,27 @@ impl<'a> Emitter<'a> {
                 self.masm.advance_register(register, info.value);
             }
         }
-        (to_pop, to_clear)
+        self.affected = affected;
+        start
     }
 
-    /// V8 `Trace::RestoreAffectedRegisters`: highest register first; runs of cleared
-    /// registers become one clear.
-    fn restore_affected_registers(&mut self, to_pop: &BTreeSet<u32>, to_clear: &BTreeSet<u32>) {
-        let regs: Vec<u32> = to_pop.union(to_clear).copied().collect();
-        let mut i = regs.len();
-        while i > 0 {
-            i -= 1;
-            let reg = regs[i];
-            if to_pop.contains(&reg) {
-                self.masm.pop_register(reg);
-            } else {
-                let clear_to = reg;
-                let mut from = reg;
-                while from > 0 && to_clear.contains(&(from - 1)) {
-                    from -= 1;
-                }
-                // The registers from..clear_to are the entries just below in regs.
-                i -= (clear_to - from) as usize;
-                self.masm.clear_registers(from, clear_to);
+    /// V8 `Trace::RestoreAffectedRegisters`: takes the registers from `start` on off
+    /// [`Emitter::undos`], highest register first; runs of cleared registers become one clear.
+    fn restore_affected_registers(&mut self, start: usize) {
+        while self.undos.len() > start {
+            let Some((clear_to, undo)) = self.undos.pop() else {
+                break;
+            };
+            if undo == Undo::Restore {
+                self.masm.pop_register(clear_to);
+                continue;
             }
+            let mut from = clear_to;
+            while from > 0 && self.undos[start..].last() == Some(&(from - 1, Undo::Clear)) {
+                self.undos.pop();
+                from -= 1;
+            }
+            self.masm.clear_registers(from, clear_to);
         }
     }
 
@@ -600,12 +618,12 @@ impl<'a> Emitter<'a> {
             // A choice set the backtrack place: it expects the position saved.
             self.masm.push_current_position();
         }
-        let affected = Self::affected_registers(trace);
-        let (to_pop, to_clear) = self.perform_deferred_actions(trace, &affected);
+        let undo_start = self.perform_deferred_actions(trace);
         if update_current_position {
             self.masm.advance_current_position(trace.cp_offset);
         }
         if mode == FlushMode::Success {
+            self.undos.truncate(undo_start);
             let mut new_state = Trace::default();
             return self.emit(successor, &mut new_state);
         }
@@ -621,7 +639,7 @@ impl<'a> Emitter<'a> {
         }
         // On backtrack: undo, then go on backtracking.
         self.masm.bind_jump_target(undo);
-        self.restore_affected_registers(&to_pop, &to_clear);
+        self.restore_affected_registers(undo_start);
         if trace.backtrack.is_none() {
             self.masm.backtrack();
         } else {
@@ -707,6 +725,23 @@ impl<'a> Emitter<'a> {
 
     /// V8 `ActionNode::Emit`.
     fn emit_action(&mut self, id: NodeId, trace: &mut Trace) -> EmitResult {
+        if let Some(special) = trace.special_loop
+            && let SpecialLoopKind::ExactCounted {
+                increment_node,
+                register,
+                count,
+                step,
+            } = special.kind
+            && id == increment_node
+        {
+            debug_assert_eq!(trace.cp_offset, step);
+            debug_assert!(!trace.has_any_actions());
+            self.masm.advance_register(register, 1);
+            self.masm.advance_current_position(step);
+            self.masm
+                .if_register_lt(register, count, Some(special.loop_top));
+            return Ok(());
+        }
         if self.limit_versions(id, trace)? == Limit::Done {
             return Ok(());
         }
@@ -1397,7 +1432,7 @@ impl Program {
         frequencies: &FrequencyCollator,
         options: AssembleOptions,
     ) -> Result<Code, Error> {
-        let mut generator = BytecodeGenerator::new(self.one_byte());
+        let mut generator = BytecodeGenerator::with_node_hint(self.one_byte(), self.nodes.len());
         if let Some(by) = options.position_from_end {
             generator.set_current_position_from_end(by);
         }

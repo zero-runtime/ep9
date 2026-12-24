@@ -10,6 +10,7 @@
 //!
 //! | File | Entries |
 //! |---|---|
+//! | `access.rs` | the frame of a getter, a setter or a field initializer (ACCESS-FRAME) |
 //! | `mod.rs` | shared helpers, unwind, interrupts, throws, bad opcode or context |
 //! | `ops_misc.rs` | operators, conversions, typeof, compare, switch |
 //! | `property.rs` | globals and property access |
@@ -30,7 +31,7 @@ use core::sync::atomic::Ordering;
 
 use ep9_value::Throw;
 
-use crate::conv::{Res, describe};
+use crate::conv::Res;
 use crate::error::{self, FrameRef, not_implemented, throw_error};
 use crate::feedback;
 use crate::frame::{TRUE, UNDEFINED, slot};
@@ -39,10 +40,12 @@ use crate::object;
 use crate::runtime::{ErrorKind, Site};
 use crate::unit::FunctionInfo;
 
+pub(crate) mod access;
 pub(crate) mod async_fn;
 pub(crate) mod async_gen;
 mod call;
-mod class_fields;
+pub(crate) mod class_fields;
+pub(crate) mod clone;
 mod eval;
 mod generator;
 mod iter;
@@ -54,13 +57,23 @@ mod private;
 pub(crate) mod property;
 mod runtime;
 
-pub(crate) use call::{call, call_property};
+#[cfg(test)]
+pub(crate) use call::DIRECT_FRAMES;
+#[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
+pub(crate) use call::call_forwarder;
+#[cfg(feature = "ic-stats")]
+pub(crate) use call::char_code_seam_count;
+pub(crate) use call::{call, call_property, call_spread, call_undefined, construct};
 #[cfg(test)]
 pub(crate) use eval::PROLOGUE_DECODES;
 pub(crate) use generator::{resume_generator, suspend_generator, switch_on_generator_state};
+#[cfg(test)]
+pub(crate) use iter::{RESTS_DIRECT, SPREADS_IN_PLACE};
 pub(crate) use iter::{
     arguments, array_from_iterable, for_in_enumerate, for_in_next, get_iterator,
 };
+#[cfg(test)]
+pub(crate) use literal::CLOSURES_DIRECT;
 pub(crate) use literal::{CtxKind, Lit, clone_object, create_closure, create_context, literal};
 pub(crate) use lookup::{create_with_context, lda_lookup_slot, sta_lookup_slot};
 pub(crate) use module::{lda_module_variable, sta_module_variable};
@@ -74,6 +87,7 @@ pub(crate) use runtime::{call_runtime, call_runtime_pair};
 
 #[inline(always)]
 fn enter(cx: &Cx, fp: *mut u64, pc: *const u8) {
+    crate::native::no_call_mark(cx);
     cx.rt().enter(fp, pc);
 }
 
@@ -129,9 +143,10 @@ pub(crate) fn bad_opcode(cx: &mut Cx, _fp: *mut u64, pc: *const u8) -> u64 {
 #[inline(never)]
 pub(crate) fn interrupt(cx: &mut Cx, _fp: *mut u64) -> u64 {
     // A jittered reset, so the sampled-call window does not come at a fixed period
-    // (`profile::budget_after_poll`, M5-P1 PROFILE5).
-    cx.budget = crate::profile::budget_after_poll(cx.rt());
+    // (`profile::budget_after_poll`, M5-P1 PROFILE5). Less when a GC is near: it runs at a poll
+    // (`interp::stack_clear`).
     let rt = cx.rt();
+    cx.budget = rt.heap.poll_units(crate::profile::budget_after_poll(rt));
     // SAFETY: `cx.interrupt` points at the runtime's interrupt word (`Runtime::terminate`, an
     // Arc the Runtime holds), and the Runtime outlives the Cx (Isolate drop order).
     let word = unsafe { &*cx.interrupt };
@@ -155,9 +170,25 @@ pub(crate) fn interrupt(cx: &mut Cx, _fp: *mut u64) -> u64 {
 /// `interrupt` at a `JumpLoop`. A running function without a feedback vector gets one here
 /// (OM-13), so a loop in code that runs once still gets feedback. GC point: the loop's
 /// Values are in the frame, and the accumulator stays in the handler (a Rust local).
+///
+/// A budget GC that waits for a poll runs here first (`interp::stack_clear`). This function has
+/// no frame of its own (two tail calls): its holes would keep what they hide from the clear.
 #[cold]
 #[inline(never)]
 pub(crate) fn interrupt_at(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
+    if cx.rt().heap.gc_asked() {
+        // SAFETY: the arguments of this function, a poll at a GC point; nothing of it is live.
+        return unsafe {
+            crate::interp::stack_clear::gc_at_loop(core::ptr::from_mut(cx).cast(), fp, pc)
+        };
+    }
+    interrupt_at_now(cx, fp, pc)
+}
+
+/// [`interrupt_at`] after the GC that waited, if any.
+#[cold]
+#[inline(never)]
+pub(crate) fn interrupt_at_now(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
     enter(cx, fp, pc);
     let r = interrupt(cx, fp);
     if r != 0 {
@@ -254,7 +285,7 @@ pub(crate) fn throw(cx: &mut Cx, fp: *mut u64, pc: *const u8, v: u64, rethrow: b
             .loaded_unit()
             .zip(fi.offset_of(pc).and_then(|o| fi.source_offset(o)))
             .map(|(u, offset)| Site {
-                unit: u.index,
+                unit: u.code,
                 offset,
             });
         rt.shared.throw_site.set(site);
@@ -281,10 +312,14 @@ pub(crate) fn bad_context(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
 #[inline(never)]
 pub(crate) fn not_super_constructor(cx: &mut Cx, fp: *mut u64, pc: *const u8, ctor: u64) -> u64 {
     enter(cx, fp, pc);
-    let msg = format!(
-        "Super constructor {} of anonymous class is not a constructor",
-        describe(ctor)
-    );
-    throw_error(cx, ErrorKind::TypeError, &msg);
+    crate::site_text::not_super_constructor(cx, ctor);
     0
+}
+
+/// The budget GC that waits for a poll, then the poll of the `JumpLoop` at `pc`
+/// ([`interrupt_at`]). The dead stack below the caller is clear.
+pub(crate) fn gc_then_interrupt_at(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
+    enter(cx, fp, pc);
+    cx.rt().heap.collect_asked();
+    interrupt_at_now(cx, fp, pc)
 }

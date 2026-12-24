@@ -26,6 +26,7 @@ pub enum Arch {
 /// | [`Form::A64Branch19`] | B.cond, CBZ, CBNZ, LDR (literal): bits 5-23 | byte distance / 4, +-1 MiB | pc-relative |
 /// | [`Form::A64Branch14`] | TBZ, TBNZ: bits 5-18 | byte distance / 4, +-32 KiB | pc-relative |
 /// | [`Form::A64Ldst64Imm12`] | LDR, STR Xt, \[Xn, #imm\] (64-bit, unsigned offset): bits 10-21 | byte offset / 8, 0 to 32,760 | register-relative |
+/// | [`Form::A64Adr21`] | ADR: immlo bits 29-30, immhi bits 5-23 | byte distance, +-1 MiB | pc-relative |
 /// | [`Form::X64Rel32`] | 4 bytes (call, jmp, jcc rel32) | byte distance from the end of the field | pc-relative |
 /// | [`Form::X64Disp32`] | 4 bytes, the disp32 of \[reg + disp32\] | byte offset | register-relative |
 /// | [`Form::Abs64`] | 8 bytes (a literal word or a movabs imm64) | an absolute value | absolute: JIT only |
@@ -48,6 +49,8 @@ pub enum Form {
     X64Disp32,
     /// 8 bytes of absolute value. JIT only: unit text holds no absolute value.
     Abs64,
+    /// AArch64 ADR (the address of a label in the text; T1 form T, the CALL car).
+    A64Adr21,
 }
 
 /// The class of a [`Form`].
@@ -76,9 +79,11 @@ impl Form {
     /// The architecture of the form; `None` for [`Form::Abs64`] (both).
     pub const fn arch(self) -> Option<Arch> {
         match self {
-            Form::A64Branch26 | Form::A64Branch19 | Form::A64Branch14 | Form::A64Ldst64Imm12 => {
-                Some(Arch::A64)
-            }
+            Form::A64Branch26
+            | Form::A64Branch19
+            | Form::A64Branch14
+            | Form::A64Ldst64Imm12
+            | Form::A64Adr21 => Some(Arch::A64),
             Form::X64Rel32 | Form::X64Disp32 => Some(Arch::X64),
             Form::Abs64 => None,
         }
@@ -87,9 +92,11 @@ impl Form {
     /// The class of the form.
     pub const fn class(self) -> FormClass {
         match self {
-            Form::A64Branch26 | Form::A64Branch19 | Form::A64Branch14 | Form::X64Rel32 => {
-                FormClass::PcRelative
-            }
+            Form::A64Branch26
+            | Form::A64Branch19
+            | Form::A64Branch14
+            | Form::X64Rel32
+            | Form::A64Adr21 => FormClass::PcRelative,
             Form::A64Ldst64Imm12 | Form::X64Disp32 => FormClass::RegisterRelative,
             Form::Abs64 => FormClass::Absolute,
         }
@@ -129,6 +136,20 @@ impl Form {
                 }
                 a64_field(text, at, value, 8, 12, 10, is_ldst64_uimm)
             }
+            Form::A64Adr21 => {
+                let w = word(text, at);
+                if !is_adr(w) {
+                    return Err(FieldError::Opcode(w));
+                }
+                if !(-(1i64 << 20)..1i64 << 20).contains(&value) {
+                    return Err(FieldError::Range);
+                }
+                let v = value as u32;
+                let mask = (3 << 29) | (0x7_ffff << 5);
+                let w = (w & !mask) | ((v & 3) << 29) | (((v >> 2) & 0x7_ffff) << 5);
+                text[at..at + 4].copy_from_slice(&w.to_le_bytes());
+                Ok(())
+            }
             Form::X64Rel32 | Form::X64Disp32 => {
                 let v = i32::try_from(value).map_err(|_| FieldError::Range)?;
                 text[at..at + 4].copy_from_slice(&v.to_le_bytes());
@@ -149,6 +170,10 @@ impl Form {
             Form::A64Branch19 => sext((word(text, at) >> 5) & 0x7_ffff, 19) * 4,
             Form::A64Branch14 => sext((word(text, at) >> 5) & 0x3fff, 14) * 4,
             Form::A64Ldst64Imm12 => (((word(text, at) >> 10) & 0xfff) as i64) * 8,
+            Form::A64Adr21 => {
+                let w = word(text, at);
+                sext((((w >> 5) & 0x7_ffff) << 2) | ((w >> 29) & 3), 21)
+            }
             Form::X64Rel32 | Form::X64Disp32 => {
                 i32::from_le_bytes(text[at..at + 4].try_into().expect("4 bytes")) as i64
             }
@@ -216,7 +241,6 @@ pub(crate) const fn is_tbz(w: u32) -> bool {
 }
 
 /// AArch64 ADR.
-#[cfg(feature = "aot")]
 pub(crate) const fn is_adr(w: u32) -> bool {
     w & 0x9f00_0000 == 0x1000_0000
 }
@@ -444,6 +468,11 @@ impl Assembler {
         }
     }
 
+    /// The offset of `label`, once it is bound.
+    pub fn bound(&self, label: Label) -> Option<u32> {
+        self.labels.get(label.0 as usize).copied().flatten()
+    }
+
     /// Records a relocation at the field `at`, which is already written. The record's
     /// instruction start is `at` ([`Reloc::new`]): an x86-64 register-relative field recorded
     /// here fails the unit check, so x86-64 code uses [`Assembler::x64`].
@@ -550,15 +579,22 @@ fn x64_instructions(b: &[u8]) -> bool {
 }
 
 /// An [`Assembler::x64`] chunk that is one whole x86-64 instruction with the field at its
-/// end: `call`, `jmp` or `jcc` rel32 (e8, e9, 0f 80-8f), or a load that [`x64_load`]
-/// decodes with the disp32 at the field.
+/// end: `call`, `jmp` or `jcc` rel32 (e8, e9, 0f 80-8f), an instruction whose RIP-relative
+/// disp32 is the field (`lea r, [rip + disp32]`, T1 form T; the length decoder reads it as one
+/// instruction of the chunk's length), or a load that [`x64_load`] decodes with the disp32 at
+/// the field.
 fn x64_whole(b: &[u8], field: u32, form: Form) -> bool {
     let f = field as usize;
     if b.len() != f + form.size() {
         return false;
     }
     match form {
-        Form::X64Rel32 => matches!(&b[..f], [0xe8] | [0xe9] | [0x0f, 0x80..=0x8f]),
+        Form::X64Rel32 => {
+            matches!(&b[..f], [0xe8] | [0xe9] | [0x0f, 0x80..=0x8f])
+                || crate::x64::decode(b, 0).is_some_and(|i| {
+                    usize::from(i.len) == b.len() && i.rip.map(usize::from) == Some(f)
+                })
+        }
         Form::X64Disp32 => x64_load(b, 0, field).is_some(),
         _ => false,
     }
@@ -655,6 +691,74 @@ mod tests {
             Form::A64Branch26.write(&mut t, 4, 0),
             Err(FieldError::Opcode(word(&t, 4)))
         );
+    }
+
+    /// `Form::A64Adr21` (T1 form T, the CALL car): a byte distance of +-1 MiB in an ADR word,
+    /// with any low 2 bits (immlo); out of range and a word that is not ADR are refused, and
+    /// the field leaves the register bits as they are.
+    #[test]
+    fn adr_form_round_trip() {
+        let adr_x3 = 0x1000_0003u32;
+        let mut t = adr_x3.to_le_bytes().to_vec();
+        for v in [
+            0i64,
+            1,
+            2,
+            3,
+            -1,
+            -4,
+            8,
+            (1 << 20) - 1,
+            -(1 << 20),
+            0x1_2345,
+        ] {
+            assert_eq!(Form::A64Adr21.write(&mut t, 0, v), Ok(()), "{v}");
+            assert_eq!(Form::A64Adr21.read(&t, 0), v, "{v}");
+            assert!(is_adr(word(&t, 0)));
+            assert_eq!(word(&t, 0) & 31, 3, "{v}: rd stays x3");
+        }
+        assert_eq!(
+            Form::A64Adr21.write(&mut t, 0, 1 << 20),
+            Err(FieldError::Range)
+        );
+        assert_eq!(
+            Form::A64Adr21.write(&mut t, 0, -(1 << 20) - 1),
+            Err(FieldError::Range)
+        );
+        // ADRP and B are not ADR.
+        for w in [0x9000_0003u32, 0x1400_0000] {
+            let mut t = w.to_le_bytes().to_vec();
+            assert_eq!(
+                Form::A64Adr21.write(&mut t, 0, 8),
+                Err(FieldError::Opcode(w))
+            );
+        }
+        assert_eq!(Form::A64Adr21.class(), FormClass::PcRelative);
+        assert_eq!(Form::A64Adr21.arch(), Some(Arch::A64));
+        assert!(!Form::A64Adr21.is_call());
+        assert_eq!((Form::A64Adr21.size(), Form::A64Adr21.pc_base()), (4, 0));
+    }
+
+    /// `lea r, [rip + disp32]` through [`Assembler::x64`] with an `X64Rel32` field: one whole
+    /// instruction, so the next chunk starts at a known boundary (a later `X64Disp32` load gets
+    /// its own instruction start, not its field offset).
+    #[test]
+    fn a_lea_rip_chunk_is_a_known_boundary() {
+        let mut a = Assembler::new(Arch::X64);
+        let l = a.new_label();
+        let lea = crate::enc::x64::lea_rip(crate::enc::x64::RCX, 0);
+        a.x64(lea.as_bytes(), 3, Form::X64Rel32, Target::Local(l))
+            .unwrap();
+        let load = crate::enc::x64::load_disp32(
+            crate::enc::x64::R11,
+            crate::enc::x64::Mem::new(crate::enc::x64::R15, 0),
+        );
+        a.x64(load.as_bytes(), 3, Form::X64Disp32, Target::Runtime(1))
+            .unwrap();
+        a.bind(l).unwrap();
+        let d = a.finish().unwrap();
+        assert_eq!((d.relocs[0].insn, d.relocs[0].at), (0, 3));
+        assert_eq!((d.relocs[1].insn, d.relocs[1].at), (7, 10));
     }
 
     #[test]
