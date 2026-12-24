@@ -552,7 +552,7 @@ pin	H24-debug-and-profiling-hooks.md	crates/ep9_frontend/src/bytecodegen/tests.r
 # 2 moved H15 numbers equal older H15 tokens of other ci.yml lines (51895a7e), so the diff map would read them from there:
 # they are pinned to their lines at HEAD (the TA-1 fixer form).
 pin	H15-interpreter-dispatch.md	.github/workflows/ci.yml:702	.github/workflows/ci.yml	^        run\: cargo xtask disasm\-check \-\-manifest\-path crates/ep9_vm/Cargo\.toml \-p ep9_vm \-\-expect	0
-pin	H15-interpreter-dispatch.md	.github/workflows/ci.yml:1661	.github/workflows/ci.yml	^          path\: bench/base$	0
+pin	H15-interpreter-dispatch.md	.github/workflows/ci.yml:1670	.github/workflows/ci.yml	^          path\: bench/base$	0
 # The H15 row 1b of the M11-P1 set (X86-ALIGN-RULE, checked at e5cf109e) names the FRESH_PATHS and ENGINE_PATHS lines of
 # m2_exit.rs; the oxc fork commit c99a1ee0 changed both lines (9 -> 11 and 8 -> 10 paths), so the row keeps the numbers of its commit.
 history	H15-interpreter-dispatch.md	tools/xtask/src/m2_exit.rs:190	| 1b Second reviewer (M11-P1 amendment: the 2026-11-22 rewrite row, H15:39 x64 function alignment, X86-ALIGN-RULE	e5cf109e	^const FRESH_PATHS\: \[&str; 9\] = \[$
@@ -652,7 +652,7 @@ pin	H32-guard-failure-policy.md	docs/adr/H14-frames-and-dispatch.md:69	docs/adr/
 # H23:33 cites the budget line of the construct path, now slow/call.rs:231. H23 had the token :223 for
 # another line before (from 1709c9eb), so the diff map reads it from there; the pin names the line.
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:251	crates/ep9_vm/src/interp/slow/call.rs	^        // must not keep the budget from running out, or the poll never comes\.$	1
-pin	H01-front-end-boundary.md	.github/workflows/ci.yml:1509-1511	.github/workflows/ci.yml	^      \- name\: release tests \(ep9_vm, ep9_frontend\)$	0	^        run\: cargo test \-\-release \-\-locked \-p ep9_vm \-p ep9_frontend 	0
+pin	H01-front-end-boundary.md	.github/workflows/ci.yml:1518-1520	.github/workflows/ci.yml	^      \- name\: release tests \(ep9_vm, ep9_frontend\)$	0	^        run\: cargo test \-\-release \-\-locked \-p ep9_vm \-p ep9_frontend 	0
 # T1 S6 head 3b (2026-12-17): `mod strf` is `pub(crate)` now, so the first line of H19:29 changed in place (pin).
 pin	H19-strings.md	crates/ep9_vm/src/string.rs:73-76	crates/ep9_vm/src/string.rs	^pub\(crate\) mod strf \{$	0	^    pub const DATA: usize = 16;$	0
 # RX switch P5 (2026-12-18): CACHE_ENTRIES raised from 256 to 1024 (Cause D part 2, validatorjs), so regexp.rs:18 changes in place (doc 13:122 still names the per-isolate cache doc lines).

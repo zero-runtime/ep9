@@ -64,11 +64,11 @@
 // loses x at the exit).
 // Refused (ERR_INVALID_ARG_VALUE, "is not supported by ep9_rt"; never dropped): `timeout` (no
 // script timeout), `breakOnSigint: true` (no SIGINT watch), `microtaskMode: 'afterEvaluate'`
-// (one job queue per isolate; a host function runs no checkpoint, H40), `codeGeneration.strings:
-// false` (one compile-strings hook per isolate). `codeGeneration.wasm: false` holds as it is
-// (no WebAssembly). `importModuleDynamically` of a Script: import() calls that run while the
-// script runs are rejected as node rejects them, unless the option is
-// USE_MAIN_CONTEXT_DEFAULT_LOADER (then the ep9_rt loader); import() calls that run later (a
+// (one job queue per isolate; a host function runs no checkpoint, H40).
+// `codeGeneration.strings: false` marks the realm (node/vm.rs `compile_strings`), and
+// `codeGeneration.wasm: false` holds as it is (no WebAssembly). `importModuleDynamically` of a
+// Script: import() calls that run while the script runs are rejected as node rejects them,
+// unless the option is USE_MAIN_CONTEXT_DEFAULT_LOADER (then the ep9_rt loader); import() calls that run later (a
 // function of the script called after the run, a job, compileFunction's function) use the
 // ep9_rt loader (G: the VM has no host data per script). Not built: cached data
 // (`createCachedData` gives an empty Uint8Array; given cachedData is rejected),
@@ -377,8 +377,7 @@
     validateImport(importModuleDynamically);
     // After node's checks, before the realm exists. `wasm: false` holds: no WebAssembly.
     if (microtaskMode !== undefined) throw unsupported('options.microtaskMode', microtaskMode);
-    if (!strings) throw unsupported('options.codeGeneration.strings', strings);
-    const G = n.makeContext();
+    const G = n.makeContext(strings);
     const keysG = ReflectOwnKeys(G);
     if (lastBase === null || !sameList(keysG, lastBaseKeys)) {
       lastBaseKeys = keysG;
@@ -822,7 +821,7 @@
   // `contextObject`: the object of the call. node checks these options for each call, but if
   // the object is a context already, its createContext returns it at once and uses no option:
   // then nothing is refused (M, node 24.22.1: the code runs; check R2).
-  function contextArgs(options, contextObject) {
+  function contextArgs(options) {
     if (!options) return {};
     const out = { name: options.contextName, origin: options.contextOrigin, microtaskMode: options.microtaskMode };
     if (out.name !== undefined) validateString(out.name, 'options.contextName');
@@ -835,12 +834,6 @@
       out.codeGeneration = { strings, wasm };
     }
     if (out.microtaskMode !== undefined) validateString(out.microtaskMode, 'options.microtaskMode');
-    // After node's checks of these options (createContext refuses microtaskMode with node's
-    // name for it), but before node's later checks: createContext's object and one-of checks,
-    // the script checks and the run checks (G, README).
-    if (out.codeGeneration !== undefined && out.codeGeneration.strings === false && !contexts.has(contextObject)) {
-      throw unsupported('options.contextCodeGeneration.strings', false);
-    }
     return out;
   }
 
@@ -931,7 +924,7 @@
     }
 
     runInNewContext(contextObject, options) {
-      const context = createContext(contextObject, contextArgs(options, contextObject));
+      const context = createContext(contextObject, contextArgs(options));
       return this.runInContext(context, options);
     }
   }
@@ -954,7 +947,7 @@
 
   function runInNewContext(code, contextObject, options) {
     const o = typeof options === 'string' ? { filename: options } : options;
-    const context = createContext(contextObject, contextArgs(o, contextObject));
+    const context = createContext(contextObject, contextArgs(o));
     const o2 = { ...o, [kParsingContext]: context };
     return runOnce(scriptArgs(code, o2), contexts.get(context), o2);
   }

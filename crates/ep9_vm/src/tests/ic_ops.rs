@@ -748,21 +748,27 @@ fn named_store_lists_match_the_hit_path() {
         ];
         let mut t = T::new(c, &sites);
         let vals = [int(4), num(2.5), UNDEFINED, NULL];
+        // A site keeps no case of a shape that died, and the last step reads all sites: so each
+        // receiver stays alive (the scan of the stack finds it only if the compiler left it there).
+        let held = |t: &T, o: u64| {
+            t.rt().heap.new_global(val(o));
+            o
+        };
         let one = |t: &T| -> Vec<u64> {
             let rt = t.rt();
             vec![object_with(rt, object_prototype(rt), &[("x", int(1))])]
         };
-        let o = one(&t)[0];
+        let o = held(&t, one(&t)[0]);
         t.ok(0, o, int(2));
         check_stores(&mut t, 0, Operation::StoreNamed, &one, &vals);
-        let o = one(&t)[0];
+        let o = held(&t, one(&t)[0]);
         t.ok(0, o, num(0.5));
         check_stores(&mut t, 0, Operation::StoreNamed, &one, &vals);
         let empty = |t: &T| -> Vec<u64> { vec![object::new_plain_object(t.rt())] };
-        let o = empty(&t)[0];
+        let o = held(&t, empty(&t)[0]);
         t.ok(1, o, int(1));
         check_stores(&mut t, 1, Operation::StoreNamed, &empty, &vals);
-        let o = empty(&t)[0];
+        let o = held(&t, empty(&t)[0]);
         t.ok(2, o, int(1));
         check_stores(&mut t, 2, Operation::DefineNamed, &empty, &vals);
         let wide = |t: &T| -> Vec<u64> {
@@ -771,7 +777,7 @@ fn named_store_lists_match_the_hit_path() {
             let pairs: Vec<(&str, u64)> = pairs.iter().map(|(n, v)| (n.as_str(), *v)).collect();
             vec![object_with(rt, object_prototype(rt), &pairs)]
         };
-        let o = wide(&t)[0];
+        let o = held(&t, wide(&t)[0]);
         t.ok(3, o, int(1));
         check_stores(&mut t, 3, Operation::StoreNamed, &wide, &vals);
         let ro = |t: &T| -> Vec<u64> {
@@ -780,7 +786,7 @@ fn named_store_lists_match_the_hit_path() {
             props::own_define(rt, o, key(rt, "x"), int(1), attr::DEFAULT & !attr::WRITABLE);
             vec![o]
         };
-        let o = ro(&t)[0];
+        let o = held(&t, ro(&t)[0]);
         t.ok(4, o, int(1));
         check_stores(&mut t, 4, Operation::StoreNamed, &ro, &vals);
         let actions: Vec<Op> = (0..5)
@@ -799,7 +805,8 @@ fn named_store_lists_match_the_hit_path() {
         assert!(
             actions
                 .iter()
-                .any(|a| matches!(a, Op::GuardType(Val::Value, _)))
+                .any(|a| matches!(a, Op::GuardType(Val::Value, _))),
+            "{actions:?}"
         );
         for want in [
             Op::GuardProtoValidity(Proto::OfShape(Ref::CaseKey)),

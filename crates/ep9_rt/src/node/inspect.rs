@@ -1148,6 +1148,9 @@ impl<'s> Inspector<'_, 's> {
         o: Local<'s, JsObject>,
         recurse: usize,
     ) -> JsResult<String> {
+        // Each level of the value comes here, up to `MAX_PATH` levels, and with no depth limit
+        // that is more than a stack of 2 MiB holds.
+        cx.check_native_stack()?;
         // node passes `typedArray` to `formatRaw` of this value only (not to the value that a
         // custom inspect function gives).
         let typed_buffer = std::mem::take(&mut self.typed_buffer);
