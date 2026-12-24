@@ -381,8 +381,8 @@ fn the_site_sizes_with_their_blocks() {
             "a[i]",
             "function f(a, i) { return a[i]; }",
             O::GetKeyedProperty,
-            284,
-            377,
+            316,
+            414,
         ),
         (
             "a[i] = v",
@@ -480,7 +480,7 @@ fn the_site_cap() {
     use Opcode as O;
     let n = IC_SITES_MAX + 40;
     type Row = (&'static str, fn(u32) -> String, &'static [Opcode]);
-    let rows: [Row; 5] = [
+    let rows: [Row; 6] = [
         (
             "o",
             |i| format!("o.p{i}"),
@@ -488,6 +488,7 @@ fn the_site_cap() {
         ),
         ("o", |i| format!("(o.p{i} = 1)"), &[O::SetNamedProperty]),
         ("", |_| "ga".into(), &[O::LdaGlobal]),
+        ("", |_| "(ga = 1)".into(), &[O::StaGlobal]),
         ("a, i", |_| "a[i]".into(), &[O::GetKeyedProperty]),
         ("a, i", |_| "(a[i] = 1)".into(), &[O::SetKeyedProperty]),
     ];

@@ -49,7 +49,7 @@ fn the_text_finds_the_entries_of_the_stub_cache() {
         let rt = &*iso.rt;
         // Each operation, with its number in the text, and whether it is in the store region.
         type Insert = fn(&crate::runtime::Runtime, u32, u64, u64);
-        let rows: [(u32, bool, Insert); 6] = [
+        let rows: [(u32, bool, Insert); 7] = [
             (layout::STUB_OP_LOAD, false, |rt, id, name, h| {
                 stub_cache::insert_rt(rt, Op::Load, id, name, h);
             }),
@@ -61,6 +61,9 @@ fn the_text_finds_the_entries_of_the_stub_cache() {
             }),
             (layout::STUB_OP_SYMBOL_LOAD, false, |rt, id, name, h| {
                 stub_cache::insert_private(rt, PrivateOp::Load, id, name, h);
+            }),
+            (crate::tier::STUB_OP_NAME_LOAD, false, |rt, id, name, h| {
+                stub_cache::insert_private(rt, PrivateOp::Name, id, name, h);
             }),
             (layout::STUB_OP_SYMBOL_STORE, true, |rt, id, name, h| {
                 stub_cache::insert_private(rt, PrivateOp::Store, id, name, h);

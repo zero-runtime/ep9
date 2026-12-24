@@ -27,6 +27,7 @@
 //! | named load `GetNamedProperty`, `GetNamedPropertyStar` (S6) | I, the miss is the access family entry; a site past the limits of the request (`IcFacts`) is F |
 //! | `DefineKeyedOwnProperty` with the flags of a private name | I: a routine finds the case in the stub cache, and the miss is `step1`; with other flags S |
 //! | named store, global load, context slots, `LdaConstant` | F (access family) |
+//! | `StaGlobal`, `ToObject` of an object | I with a `step1` miss; a global store past the limits of the request is S |
 //! | all other opcodes | S |
 //! | `Wide`, `ExtraWide` | decoded at compile time (never an instruction of their own) |
 
@@ -136,7 +137,7 @@ pub const fn class_of(op: Opcode) -> Class {
         O::LdaConstant => I(NONE),
         // ---- globals, contexts, lookup slots, modules ----
         O::LdaGlobal | O::LdaGlobalInsideTypeof => I(ACC),
-        O::StaGlobal => S,
+        O::StaGlobal => I(Miss::Step),
         O::PushContext | O::PopContext | O::LdaCurrentContext => I(NONE),
         O::LdaContextSlot
         | O::LdaImmutableContextSlot
@@ -194,7 +195,8 @@ pub const fn class_of(op: Opcode) -> Class {
         O::TestIn | O::TestUndetectable => S,
         // ---- conversions ----
         O::ToNumber | O::ToNumeric => I(Miss::Step),
-        O::ToName | O::ToObject | O::ToString => S,
+        O::ToObject => I(Miss::Step),
+        O::ToName | O::ToString => S,
         // ---- `!!x` and `x === undefined` (KNOWN-TRUTH, rule X7 of the front end) ----
         O::ToBoolean => I(Miss::Step),
         O::TestUndefined => I(NONE),

@@ -15,6 +15,7 @@
 //! |---|---|
 //! | `each_site_form_gives_the_t0_results_and_facts` | the e2e programs of the loads, the stores, the numbers, the equality tests, and the elements, in both control forms: the T0 result, and the T0 facts of every function (H38 R11) |
 //! | `the_shared_routine_is_what_runs` | the negative controls: code with a changed fact (the next field, a changed int32 tag, `true` and `false` changed) gives a changed result where a routine answers |
+//! | `a_global_store_needs_the_barrier` | the store of a new cell to a global name: the miss; with the barrier left out, the text |
 //! | `an_added_field_needs_the_barrier` | the add of a field that holds a new cell: the miss for an old object, the routine for a new one; with the barrier left out, the routine for both |
 //! | `each_site_form_under_gc_stress` | a small program of all routines with a collection before each allocation and the heap check after it |
 //!
@@ -229,7 +230,10 @@ fn programs() -> Vec<(&'static str, String)> {
         "arrays/keyed-elements.js",
         "objects/ic-states.js",
         "objects/ic-stores.js",
-        "scope/global-loads.js"
+        "scope/global-loads.js",
+        "objects/keyed-names.js",
+        "objects/keyed-chain.js",
+        "scope/global-stores.js"
     ];
     all.into_iter()
         .map(|(name, src)| {
@@ -256,7 +260,8 @@ fn each_site_form_gives_the_t0_results_and_facts() {
             for (control, dispatch) in ARMS {
                 // A debug sibling call is a real call: a long T0 run nests a native frame per
                 // instruction there.
-                let long = !name.starts_with("objects/") && name != "arith/int32-edges.js";
+                let short = name.starts_with("objects/") && name != "objects/keyed-chain.js";
+                let long = !short && name != "arith/int32-edges.js";
                 if cfg!(debug_assertions) && dispatch == Dispatch::Sibling && long {
                     continue;
                 }
@@ -316,7 +321,33 @@ fn the_shared_routine_is_what_runs() {
     use Change::*;
     // `f(...ARGS)` 4 times: the first call fills the slot in T0 or in the miss, the last 2 give the
     // result `real`, or `changed` with the changed code. Each in-line path misses on the operands.
-    let rows: [(&str, &str, &str, Change, &str, &str); 30] = [
+    // `warm` makes the case of a name of a prototype, which comes only after some loads.
+    let rows: [(&str, &str, &str, Change, &str, &str); 34] = [
+        ("a name key", "return a[b]", "P, 'x'", Next, "1", "2"),
+        (
+            "a name key out of line",
+            "return a[b]",
+            "W, 'x'",
+            Next,
+            "1",
+            "2",
+        ),
+        (
+            "a name key of a prototype",
+            "return a[b]",
+            "warm(Object.create(P)), 'x'",
+            Next,
+            "1",
+            "2",
+        ),
+        (
+            "a name key of a prototype, out of line",
+            "return a[b]",
+            "warm(Object.create(W)), 'x'",
+            Next,
+            "1",
+            "2",
+        ),
         (
             "proto field",
             "return a.x",
@@ -489,6 +520,7 @@ fn the_shared_routine_is_what_runs() {
             let src = format!(
                 "{first} function f(a, b) {{ {body}; }}
                  function C() {{}}
+                 function warm(o) {{ const k = 'x'; for (let i = 0; i < 200; i++) o[k]; return o; }}
                  function show(v) {{ return String(typeof v === 'object' ? v.x : v); }}
                  const old = {{toString() {{ return 'old'; }}}}, now = {{toString() {{ return 'now'; }}}};
                  function wide(o, x, y) {{ for (let i = 0; i < 20; i++) o['p' + i] = i; o.x = x; o.y = y; return o; }}
@@ -567,6 +599,39 @@ fn an_added_field_needs_the_barrier() {
     });
 }
 
+/// The store of a new cell to a global name: the barrier test sends it to the miss, because the host
+/// (the global object, or its cell of out-of-line fields) is old. Without the test (`drop_barrier`)
+/// the text does it. The biased store shows which one did it: the text writes the next field.
+#[test]
+fn a_global_store_needs_the_barrier() {
+    guarded(120, || {
+        for (control, dispatch) in ARMS {
+            for (drop_barrier, want) in [(false, "text,miss"), (true, "text,text")] {
+                let p = Plan {
+                    slot_bias: 8,
+                    drop_barrier,
+                    only: Some(20),
+                    ..site_form(control, FORMS[1])
+                };
+                let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                iso.register_host_function("hGc", 0, |cx, _, _, _| {
+                    cx.collect_garbage();
+                    Ok(Local::undefined())
+                });
+                let first: String = (1..20).map(|i| format!("function q{i}() {{}} ")).collect();
+                let src = format!(
+                    "{first} function f(v) {{ g1 = v; }}
+                     var g0 = 0, g1 = 0, g2 = 0, g3 = 0; hGc(); hGc();
+                     for (let i = 0; i < 3; i++) f(i);
+                     const how = (v) => {{ g1 = null; f(v); return g1 === v ? 'miss' : 'text'; }};
+                     how(1); how(2) + ',' + how({{}});"
+                );
+                assert_eq!(text(&mut iso, &src, p), want, "{control:?} {drop_barrier}");
+            }
+        }
+    });
+}
+
 /// Every routine, with a cell in each operand that can hold one, and shapes that die.
 const SMALL: &str = "function C(v) { this.v = v; this.w = {v}; this.x = 's' + v; this.y = v / 2; }
     function late(o, v) { o.p0 = v; o.p1 = {v}; o.p2 = 's' + v; o.p3 = [v]; o.p4 = v / 2; o.p5 = o.p1; o.p6 = v; o.p7 = {v}; return o; }
@@ -575,11 +640,14 @@ const SMALL: &str = "function C(v) { this.v = v; this.w = {v}; this.x = 's' + v;
     function bits(a, b) { return (a | b) ^ (a << b) ^ (a >>> 1) ^ -a ^ a * 3; }
     function of(o, c) { return o instanceof c; }
     function set(a, i, v) { a[i] = v; return a[i]; }
-    let s = 0; const keep = {}, sub = Object.create({deep: {v: 7}});
+    function key(o, k) { return o[k]; }
+    var top; function put(v) { top = v; return top; }
+    let s = 0; const keep = {}, sub = Object.create({deep: {v: 7}}); const names = ['v', 'x', 'y'];
     for (let i = 0; i < 10; i++) {
       const c = new C(i), o = {}; o['q' + i % 4] = i; const l = late(o, i);
       s += c.w.v + c.x.length + c.y + sum(l) + same(c, l) + same('s' + i, c.x) + same(null, undefined) + same(c, null);
       s += bits(i, 3) + bits(i + 0.5, 2) + of(c, C) + of(l, C) + of(i, C) + sub.deep.v + (sub.gone === undefined);
+      s += key(c, names[i % 3]) + key(l, 'p' + i % 8) + key(l, 'p6') + put(i) + put({v: i}).v + put('s' + i).length;
       keep.k = {i}; s += keep.k.i + set([{}, 1], 0, {i}).i + set([1, 2], 1, i) + set([0.5], 0, i) + set(Object.create([{}]), 0, {i}).i;
     }
     s;";

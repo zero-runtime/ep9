@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! GetKeyedProperty object, slot (the key is the accumulator)
-//!  the key              an int32, else the shared routine for a symbol (`templates/shared.rs`)
+//!  the key              an int32, else the shared routine for a symbol or an atom
+//!                       (`templates/shared.rs`)
 //!  Cx.budget            at or below the window floor, else miss (in the window T0 records)
 //!  T0 = the object      a cell of kind ARRAY, else miss
 //!  the key              below the length and below the capacity, else miss
@@ -66,7 +67,8 @@ impl Emitter<'_, '_> {
         let entry = self.miss_entry(miss, insn)?;
         let miss = self.new_label();
         let other = match self.hint_word(insn)? {
-            // A key that is no int32: a symbol. Then the miss block, which the stub falls into.
+            // A key that is no int32: a symbol or an atom. Then the miss block, which the stub
+            // falls into.
             Some(value) => {
                 let next = self.label(insn.next_offset())?;
                 let word = Some((R::T3, value));
@@ -74,7 +76,7 @@ impl Emitter<'_, '_> {
                     insn.offset,
                     Some(object),
                     word,
-                    Near::SymbolLoad,
+                    Near::KeyLoad { name: false },
                     next,
                     None,
                 )

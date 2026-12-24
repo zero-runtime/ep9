@@ -772,7 +772,8 @@ fn tier_runs_functions_of_a_lazy_eval_text() {
 ))]
 #[test]
 fn tier_samples_the_callee_of_each_call_form() {
-    let rounds = "x = (x ^ (x >> 3) ^ (x << 2)) & 65535; ".repeat(20);
+    // So much work gives `F` its code at its second sample (`choose.rs`, EARLY).
+    let rounds = "x = (x ^ (x >> 3) ^ (x << 2)) & 65535; ".repeat(60);
     for call in [
         "F(i, 1)",
         "F.call(null, i)",
@@ -824,6 +825,34 @@ fn tier_baseline_depth_is_the_t0_depth() {
         assert_eq!(o.stdout, plain.stdout, "{flag}");
         let n = t1_compiled(&o.stderr);
         assert!(n.is_some_and(|n| n >= 1), "{flag}: {n:?}: {}", o.stderr);
+    }
+}
+
+/// `f.call` and `f.apply` in T1 code count as direct calls of `f` at both of its samples: the call that
+/// takes the last unit, and the poll at a call of its own. So a small `f` gets its code, as with a plain
+/// call, and then the function that it calls. Release only, not Windows: as above.
+#[cfg(all(
+    feature = "jit",
+    not(debug_assertions),
+    unix,
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn tier_counts_a_forwarded_call_as_a_direct_one() {
+    // The loop needs a gain of its own.
+    let work = "s = (s ^ (s << 3) ^ (s >> 2)) & 1023; ".repeat(4);
+    for call in ["f(s ^ i)", "f.call(null, s ^ i)", "f.apply(null, [s ^ i])"] {
+        let src = format!(
+            "function leaf(a) {{ return a ^ 3; }}
+             function f(x) {{ return leaf(x) + 1 | 0; }}
+             function loop(n) {{ let s = 0; for (let i = 0; i < n; i++) {{ {work} s = {call}; }} return s; }}
+             let r = 0; for (let k = 0; k < 200; k++) r = (r + loop(5000)) | 0;
+             print(r)"
+        );
+        let o = ep9_guarded(&["--tier=baseline", "--tier-report", "-e", &src]);
+        assert_eq!(o.code, Some(0), "{call}: {}", o.stderr);
+        assert_eq!(o.stdout, ep9_guarded(&["-e", &src]).stdout, "{call}");
+        assert_eq!(t1_compiled(&o.stderr), Some(3), "{call}: {}", o.stderr);
     }
 }
 

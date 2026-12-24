@@ -316,14 +316,16 @@ struct Lean {
     /// True if an entry of `StubCache::entries` (the table of today) was inserted since the
     /// last flush.
     base_used: Cell<bool>,
+    /// The state of [`turn`].
+    turn: Cell<u32>,
 }
 
 impl Lean {
     /// The empty tables: zeroed memory (every word of an empty entry and the flag are 0).
     fn new() -> Rc<Lean> {
         let all: Rc<MaybeUninit<Lean>> = Rc::new_zeroed();
-        // SAFETY: a `Lean` is `Cell<u64>` words and 2 `Cell<bool>`; the all-zero bit pattern is
-        // a valid value of each (0, false), so the zeroed memory is an initialized `Lean`.
+        // SAFETY: a `Lean` is `Cell<u64>` words, 2 `Cell<bool>` and a `Cell<u32>`; the all-zero bit
+        // pattern is a valid value of each (0, false), so the zeroed memory is an initialized `Lean`.
         unsafe { all.assume_init() }
     }
 
@@ -713,6 +715,9 @@ pub(crate) enum PrivateOp {
     Store = 5,
     /// The add of a private field or brand to an object.
     Define = 6,
+    /// `o[k]` with an atom `k`, which is the name of the entry: an own data property, one of a
+    /// prototype, or a missing one (the handlers of a named load, `ic::load_lean`).
+    Name = 7,
 }
 
 const _: () = assert!(
@@ -725,7 +730,7 @@ impl PrivateOp {
     /// The region of the operation: loads in 0, stores and defines in 1 ([`region`]).
     #[inline(always)]
     fn region(self) -> usize {
-        usize::from(self != PrivateOp::Load)
+        usize::from(matches!(self, PrivateOp::Store | PrivateOp::Define))
     }
 
     /// The key word of the entries for the operation on ShapeId `id`.
@@ -883,3 +888,51 @@ const _: () = {
     assert!(offset_of!(LeanEntry, key) == 0 && offset_of!(LeanEntry, name) == 8);
     assert!(offset_of!(LeanEntry, handler) == 16);
 };
+
+// ---- which keyed names get a case (KEYED-NAME) --------------------------------------------------
+// At the file end: no line above moves.
+//
+// `o[k]` can have a new pair of a shape and a name in each run, or more pairs than the table has
+// entries. If each miss wrote its case, such a program would pay for all of them and hit none. So a miss
+// writes only in 1 of 2^n runs where it costs something: a pair that comes often soon has its case, and
+// the others pay for a step of a counter.
+
+/// log2 of the misses for each own property that takes an entry in use.
+const OWN_TURNS: u32 = 3;
+/// log2 of the misses for each case of a prototype or of a missing name: it needs a new cell and a second
+/// walk, about as much as 2 misses.
+const CHAIN_TURNS: u32 = 5;
+
+/// True in 1 of 2^`log2` calls, in an order with no short period. (With a plain counter a loop over 32
+/// names would give each turn to the same name, also to one that can have no case.) Not a GC point.
+#[inline(always)]
+fn turn(rt: &Runtime, log2: u32) -> bool {
+    #[cfg(test)]
+    if let Some(all) = TURNS.get() {
+        return all;
+    }
+    let t = &rt.stub_cache.lean.turn;
+    let x = t.get().wrapping_mul(0x915F_77F5).wrapping_add(0x9E37_79B9);
+    t.set(x);
+    x >> (32 - log2) == 0
+}
+
+/// True if the own property `name` of the objects with the ShapeId `id` may get its `Name` case now: its
+/// primary entry is empty, or it is its turn. Not a GC point.
+#[inline(always)]
+pub(crate) fn takes_own_name(rt: &Runtime, id: u32, name: u64) -> bool {
+    let e = &rt.stub_cache.lean.primary[0][index_lean(id, name)];
+    e.key.get() == 0 || turn(rt, OWN_TURNS)
+}
+
+/// True if it is the turn of a `Name` case with a handler cell. Not a GC point.
+#[inline(always)]
+pub(crate) fn takes_chain_name(rt: &Runtime) -> bool {
+    turn(rt, CHAIN_TURNS)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the answer of each [`turn`] on this thread, if there is one.
+    pub(crate) static TURNS: Cell<Option<bool>> = const { Cell::new(None) };
+}

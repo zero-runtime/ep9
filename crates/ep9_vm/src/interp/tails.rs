@@ -56,11 +56,51 @@ pub(crate) use super::slow::load_global;
 /// prefixed opcode (2.3% of the x86-64 TS indirect mispredicts, S0 at m7-p5). Here the cold
 /// handler runs the hit path itself (one save, as before: `rbx` on x86-64 SysV), and only the
 /// forward jumps share an indirect jump. Inline in optimized builds; out of line in debug
-/// builds, so a debug cold handler frame (no tail calls there) does not grow by the IC code.
-/// Not called where `PREFIXED_FAST` is true (the cold block runs `step_cold` there).
-#[cfg_attr(debug_assertions, inline(never))]
-#[cfg_attr(not(debug_assertions), inline(always))]
+/// builds ([`wide_apart`]), so a debug cold handler frame (no tail calls there) does not grow by the
+/// IC code. Not called where `PREFIXED_FAST` is true (the cold block runs `step_cold` there).
+#[inline(always)]
 pub(crate) fn wide<S: crate::interp::dsl::Scale>(
+    st: &mut crate::interp::St<'_>,
+    op: u8,
+) -> crate::interp::Done {
+    #[cfg(debug_assertions)]
+    {
+        st.acc = wide_apart::<S>(st.cx, st.pc, st.fp, st.acc, op);
+        st.fp = st.cx.out_fp;
+        crate::interp::Done::Jump(st.cx.out_pc)
+    }
+    #[cfg(not(debug_assertions))]
+    wide_body::<S>(st, op)
+}
+
+/// [`wide_body`] out of line, with the state by value as `interp::scaled::step` takes and gives it: the
+/// new accumulator, and the next state in `cx.out_fp` and `cx.out_pc`. A `&mut St` in this call made
+/// the handler keep its frame (no tail jump) in an optimized build with debug assertions, if the
+/// compiler had put the 2 functions in different codegen units.
+#[cfg(debug_assertions)]
+#[inline(never)]
+fn wide_apart<S: crate::interp::dsl::Scale>(
+    cx: &mut crate::interp::Cx,
+    pc: *const u8,
+    fp: *mut u64,
+    acc: u64,
+    op: u8,
+) -> u64 {
+    // SAFETY: the state of the running handler, as in `interp::scaled`; the body sets `next` before
+    // anything reads it.
+    let mut st = unsafe { crate::interp::St::new(&mut *cx, pc, fp, acc, pc) };
+    let to = match wide_body::<S>(&mut st, op) {
+        crate::interp::Done::Next => st.next,
+        crate::interp::Done::Jump(t) => t,
+    };
+    let (fp, acc) = (st.fp, st.acc);
+    cx.out_fp = fp;
+    cx.out_pc = to;
+    acc
+}
+
+#[inline(always)]
+fn wide_body<S: crate::interp::dsl::Scale>(
     st: &mut crate::interp::St<'_>,
     op: u8,
 ) -> crate::interp::Done {

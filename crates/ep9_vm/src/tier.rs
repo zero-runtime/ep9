@@ -79,8 +79,9 @@ pub enum HotReason {
     LoopPoll,
     /// The budget poll at a call (`slow::call`): the caller, with its vector, then the callee.
     /// Also the callee of the call that takes the last budget unit. The function is called from
-    /// form T code, which calls form T code directly: at a plain call, a construct, a getter and a setter
-    /// (not at a spread call, `f.call` or `f.apply`); else the reason is `DispatchCall`.
+    /// form T code, which calls form T code directly: at a plain call, a construct, a getter and a setter.
+    /// `f.call` and `f.apply` of that code count too, though they enter `f` through the dispatch: a callee
+    /// in T0 costs that code as much. Else (a spread call too) the reason is `DispatchCall`.
     CallPoll,
     /// The function just got its feedback vector (`feedback::make`).
     VectorMade,
@@ -171,17 +172,20 @@ impl core::fmt::Debug for TierSeat {
     }
 }
 
-/// The tier word of a function (`FunctionInfo::tier`): bits 0-23 the hotness (the polls
-/// that sampled the function; it saturates), bits 24-25 the state, bits 26-31 the cause of
-/// the last refusal.
+/// The tier word of a function (`FunctionInfo::tier`): bits 0-15 the hotness (the polls
+/// that sampled the function; after [`HOTNESS_MAX`] it goes on at half of it), bits 16-23 the direct
+/// calls from T1 code in a row ([`TierWord::direct`]), bits 24-25 the state, bits 26-31 the cause of the
+/// last refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TierWord(u32);
 
-/// The highest hotness: it saturates there.
-pub const HOTNESS_MAX: u32 = (1 << 24) - 1;
+/// The highest hotness. The next sample gives 32,768, the highest power of 2, so a hook that asks a
+/// question at the powers of 2 asks 1 time in each 32,768 samples from there on.
+pub const HOTNESS_MAX: u32 = (1 << 16) - 1;
 /// The highest refusal cause (6 bits).
 pub const CAUSE_MAX: u8 = 63;
 
+const DIRECT_SHIFT: u32 = 16;
 const STATE_SHIFT: u32 = 24;
 const CAUSE_SHIFT: u32 = 26;
 
@@ -200,6 +204,28 @@ impl TierWord {
     /// The hotness.
     pub const fn hotness(self) -> u32 {
         self.0 & HOTNESS_MAX
+    }
+
+    /// The samples in a row, up to the last one, where T1 code called the function directly
+    /// ([`HotReason::CallPoll`]), at most 255. A sample in a loop of the function does not count.
+    pub const fn direct(self) -> u32 {
+        (self.0 >> DIRECT_SHIFT) & 0xff
+    }
+
+    /// The word after a sample for `reason`.
+    const fn sampled(self, reason: HotReason) -> TierWord {
+        let (n, d) = (self.hotness(), self.direct());
+        let d = match reason {
+            HotReason::CallPoll if d < 0xff => d + 1,
+            HotReason::DispatchCall => 0,
+            _ => d,
+        };
+        let n = if n < HOTNESS_MAX {
+            n + 1
+        } else {
+            HOTNESS_MAX / 2 + 1
+        };
+        TierWord((self.0 & !((1 << STATE_SHIFT) - 1)) | (d << DIRECT_SHIFT) | n)
     }
 
     /// The state.
@@ -553,7 +579,7 @@ fn sample_slow(rt: &Runtime, table: &'static TierHooks, fi: &FunctionInfo, reaso
         reason,
         HotReason::LoopPoll | HotReason::CallPoll | HotReason::DispatchCall
     ) {
-        word = TierWord((word.0 & !HOTNESS_MAX) | (word.hotness() + 1).min(HOTNESS_MAX));
+        word = word.sampled(reason);
         fi.tier.set(word.0);
     }
     if word.state() == TierState::Installed || fi.feedback.get().is_null() || breakpoint(fi) {
@@ -924,7 +950,7 @@ pub(crate) fn sample_with_vector(rt: &Runtime, fi: &FunctionInfo, reason: HotRea
 }
 
 /// The reason of a sample of `callee`, which the live frame `fp` calls with a plain call, the construct
-/// of a class or an accessor access: with form T code of the caller the call is direct, and a call of
+/// of a class, `f.call`, `f.apply` or an accessor access: with form T code of the caller the call is direct, and a call of
 /// the function itself is direct once it has code.
 pub(crate) fn callee_reason(fp: *mut u64, callee: &FunctionInfo) -> HotReason {
     let caller = crate::error::FrameRef(fp).info();
@@ -978,8 +1004,11 @@ impl<'t> FunctionRef<'t> {
     /// | LoadGlobal, LoadGlobalInsideTypeof | the same, and a site with 2 cases |
     /// | Call | a host function (a construct keeps no record of one) |
     ///
+    /// Two records of a LoadKeyed have a use of their own: [`SiteUse::Name`] and [`SiteUse::Char`].
+    ///
     /// Only the named and the global sites give [`SiteUse::Megamorphic`] and [`SiteUse::Unused`]: they
-    /// record each run whose case an IC can keep.
+    /// record each run whose case an IC can keep. The `JumpLoop` of a loop with a poll gives
+    /// [`SiteUse::Inline`].
     pub fn site_use(self, insn: &ep9_bytecode::Instruction<'_>) -> SiteUse {
         use crate::profile::keyed;
         use ep9_bytecode::{FeedbackSlotKind as K, Opcode as O};
@@ -991,6 +1020,7 @@ impl<'t> FunctionRef<'t> {
             | keyed::OBJECT
             | keyed::STRING
             | keyed::PRIMITIVE;
+        const ALL: u32 = keyed::INDEX | keyed::ARRAY | KEYED;
         const BINARY: u32 = (BinaryHint::ODDBALL.bits()
             | BinaryHint::STRING.bits()
             | BinaryHint::BIGINT.bits()
@@ -1008,6 +1038,8 @@ impl<'t> FunctionRef<'t> {
         };
         // The record, and whether it names a step.
         let (ran, steps) = match kind {
+            K::LoadKeyed if bits & ALL == keyed::NAME | keyed::OBJECT => return SiteUse::Name,
+            K::LoadKeyed if bits & ALL == keyed::INDEX | keyed::STRING => return SiteUse::Char,
             K::LoadKeyed | K::StoreKeyed => (bits != 0, bits & KEYED != 0),
             K::BinaryOp if is_int32_only(insn.opcode) => (
                 bits != 0,
@@ -1048,6 +1080,7 @@ impl<'t> FunctionRef<'t> {
                 let host = ran && unsafe { &*target.get() }.host.is_some();
                 (ran, host)
             }
+            K::JumpLoop => (bits != 0, false),
             _ => (false, false),
         };
         match (steps, ran) {
@@ -1057,6 +1090,12 @@ impl<'t> FunctionRef<'t> {
         }
     }
 }
+
+/// FACT_SCHEMA. Keyed slot, value half: the bit of a string key that is no array index
+/// (`profile::keyed::NAME`), for the shared routine of T1 text that asks the stub cache for a key.
+pub const KEYED_NAME_BIT: u32 = crate::profile::keyed::NAME.trailing_zeros();
+/// IC_LAYOUT. The operation of a load with an atom key (`stub_cache::PrivateOp::Name`).
+pub const STUB_OP_NAME_LOAD: u32 = crate::stub_cache::PrivateOp::Name as u32;
 
 /// What the feedback of an instruction says about its T1 text ([`FunctionRef::site_use`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1074,6 +1113,11 @@ pub enum SiteUse {
     /// A named or global site with no record: it never ran, or never with a case that an IC keeps (a
     /// number as the receiver).
     Unused,
+    /// A keyed load with names as its keys, from objects only: a routine of the text asks the stub
+    /// cache. A hit is cheaper than in T0, a miss is a step after 2 probes.
+    Name,
+    /// A keyed load from strings only: a step, and T0 reads the character with no call.
+    Char,
 }
 
 /// The BinaryOp sites that T1 text runs inline for int32 operands only. The others have a path for
@@ -1230,3 +1274,28 @@ fn accessor_code(h: u64, load: bool) -> bool {
         crate::object::is_function(f) && crate::object::function_info(f).is_bytecode()
     })
 }
+
+// ---- the steps that run the T0 body (T1, H38 D8) ----------------------------------------------
+//
+// At the end of the file, so no cited line above moves.
+
+macro_rules! lean_steps {
+    ( []
+      $( $(#[$doc:meta])* $name:ident = $code:literal, $snake:ident, acc: $acc:ident,
+         flags: [$($flag:ident),*],
+         operands: ($($oname:ident : $okind:ident $(($oparam:tt))?),*); )*
+    ) => {
+        /// True if a step of T1 code runs the T0 fast body of `op` with nothing around it
+        /// (`interp::dsl::if_hot`). The step of another opcode is the whole generic one, which costs
+        /// about 120 instructions more than T0.
+        pub fn is_lean_step(op: ep9_bytecode::Opcode) -> bool {
+            $( crate::interp::dsl::if_hot!($name {
+                if op == ep9_bytecode::Opcode::$name {
+                    return true;
+                }
+            } else {}); )*
+            false
+        }
+    };
+}
+ep9_bytecode::for_each_opcode!(lean_steps[]);

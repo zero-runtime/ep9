@@ -1,0 +1,40 @@
+a class: own number 1 | base function | both function | got number 1 | leaf function | none undefined undefined | toString function | constructor function | 0 undefined undefined | length undefined undefined | symbol undefined undefined
+a method changes: base string a new value
+a name comes: none number 5 | nope undefined undefined
+a name goes: none undefined undefined | base string a new value
+a name is hidden: base number 6
+an own name hides it: base number 7
+not on the other: base number 6
+the own name goes: base number 6 | own number 1 | none undefined undefined
+a getter: base string got 1
+a getter that throws: base throws 8
+the getter goes: base string a new value
+another prototype: base number 9 | both function | none undefined undefined | toString function
+Object.prototype: none number 10
+Object.prototype, a literal: none number 10 | nope undefined undefined
+and gone: none undefined undefined
+no prototype: own number 1 | base undefined undefined | none undefined undefined | toString undefined undefined
+a bare object: a number 1 | none undefined undefined | __proto__ undefined undefined
+and its new name: none number 2
+a dictionary above: k0 number 0 | k3 undefined undefined | none undefined undefined
+and less in it: k0 undefined undefined | k199 number 199
+a table: none undefined undefined | k199 number 199 | toString function
+its getter: got number 2 | k1 number 1
+its getter throws: got throws 11
+and below: got throws 11
+a map: m4 number 4 | m5 undefined undefined | none undefined undefined | toString undefined undefined
+and its new name: m5 number 12 | none undefined undefined
+an array with a dictionary: length number 2 | 1 number 2 | 5 undefined undefined | x1 undefined undefined | x2 number 2 | push function | none undefined undefined
+and longer: length number 3 | 2 number 3
+an array above: length number 2 | 0 number 1 | 5 undefined undefined | push function | none undefined undefined
+an array: length number 2 | 0 number 1 | 5 undefined undefined | push function | none undefined undefined
+a longer array: length number 3 | 2 number 3
+a function: prototype object | length number 2 | name string  | call function | none undefined undefined
+a wrapper: length number 3 | 1 string b | 5 undefined undefined | none undefined undefined | slice function
+a wrapper above: length number 3 | 1 string b | 5 undefined undefined | none undefined undefined
+a typed array: length number 2 | 0 number 0 | 5 undefined undefined | -0 undefined undefined | 1.5 undefined undefined | none undefined undefined | fill function
+a typed array above: length throws TypeError | 0 number 0 | 5 undefined undefined | -0 undefined undefined | 1.5 undefined undefined | none undefined undefined
+arguments above: 0 number 4 | length number 1 | none undefined undefined
+a proxy above: a string a | none string none
+frozen: a number 2 | up number 1 | none undefined undefined
+many shapes 243780

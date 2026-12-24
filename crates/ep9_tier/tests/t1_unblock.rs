@@ -12,6 +12,8 @@
 //!    sticky-gen minor GC + `drop_barrier` negative control) for BOTH `StaCurrentContextSlot`/
 //!    `StaContextSlot` (barrier on the `CONTEXT` cell) AND `SetKeyedProperty` `Cold::ElementsValue`
 //!    (barrier on the `ELEMENTS` backing cell).
+//! 5. `ToObject` (direct bytecode): an object is itself, another value gets its wrapper from the step.
+//!    No JS program shows it: each opcode that reads the register takes a primitive value too.
 #![cfg(all(
     feature = "jit",
     any(
@@ -253,6 +255,50 @@ fn jump_if_js_receiver_inline_and_acc_preservation() {
             let mut iso = isolate_of(dispatch, Feedback::FULL, false);
             let (got, offers) = run_unit_with_driver(&mut iso, u.clone(), driver, Some(p));
             assert_eq!(got.expect("T1"), t0, "{control:?}");
+            assert!(
+                offers
+                    .iter()
+                    .any(|s| s.function_id == 1 && s.result.is_ok())
+            );
+        }
+    });
+}
+
+#[test]
+fn to_object_gives_an_object_for_each_value() {
+    guarded(|| {
+        let u = build_two_arg_unit("toObject", |fb| {
+            let (a0, a1) = (fb.parameter(0), fb.parameter(1));
+            fb.ldar(a0).to_object(a1).ldar(a1).return_();
+        });
+        let driver = "
+        const own = [{}, [], function () {}, () => {}];
+        const wrapped = [true, 0, 1.5, '', 'abc'];
+        const out = [];
+        for (let k = 0; k < 3; k++) {
+            for (const v of own) out.push(toObject(v) === v);
+            for (const v of wrapped) out.push(typeof toObject(v));
+            for (const v of [null, undefined]) {
+                try { out.push(toObject(v)); } catch (e) { out.push('throws'); }
+            }
+        }
+        out.join(',');
+    ";
+        let row = [&["true"; 4][..], &["object"; 5], &["throws"; 2]]
+            .concat()
+            .join(",");
+        let want = [row.as_str(); 3].join(",");
+        let t0 = run_unit_with_driver(&mut t0_isolate(), u.clone(), driver, None).0;
+        assert_eq!(t0.as_ref(), Ok(&want));
+        for (control, dispatch) in ARMS {
+            let p = Plan {
+                only: Some(1),
+                control,
+                ..Plan::default()
+            };
+            let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+            let (got, offers) = run_unit_with_driver(&mut iso, u.clone(), driver, Some(p));
+            assert_eq!(got.as_ref(), Ok(&want), "{control:?}");
             assert!(
                 offers
                     .iter()

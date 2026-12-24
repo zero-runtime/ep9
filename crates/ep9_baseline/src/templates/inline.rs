@@ -267,6 +267,8 @@ impl Emitter<'_, '_> {
             O::GetNamedProperty | O::GetNamedPropertyStar => self.named_load(insn, miss)?,
             O::SetNamedProperty | O::DefineNamedOwnProperty => self.named_store(insn, miss)?,
             O::LdaGlobal | O::LdaGlobalInsideTypeof => self.global_load(insn, miss)?,
+            O::StaGlobal => self.global_store(insn, miss)?,
+            O::ToObject => self.object_check(insn, miss)?,
             O::GetKeyedProperty => self.keyed_load(insn, miss)?,
             O::SetKeyedProperty => self.keyed_store(insn, miss)?,
             O::DefineKeyedOwnProperty => self.private_define(insn, miss)?,
@@ -485,6 +487,8 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::Negate,
     Opcode::MulSmi,
     Opcode::TestInstanceOf,
+    Opcode::StaGlobal,
+    Opcode::ToObject,
 ];
 
 #[cfg(test)]

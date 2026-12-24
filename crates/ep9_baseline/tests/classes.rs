@@ -138,6 +138,8 @@ fn the_inline_subset_is_named() {
         O::MulSmi,
         O::Negate,
         O::TestInstanceOf,
+        O::StaGlobal,
+        O::ToObject,
     ];
     let mut got: Vec<Opcode> = all()
         .into_iter()
