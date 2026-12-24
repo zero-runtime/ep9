@@ -25,7 +25,7 @@ use super::ic::{
 use super::{Asm, config, meta, unit};
 use crate::feedback::{self, fv};
 use crate::frame::{FALSE, TRUE, UNDEFINED};
-use crate::ic::private::{Access, counts};
+use crate::ic::private::{Access, counts, name_case, own_name_hit};
 use crate::ic::{self, smi};
 use crate::object::{self, attr};
 use crate::profile::keyed;
@@ -206,6 +206,13 @@ impl P {
     fn kind(&self, op: PrivateOp, o: u64, k: u64) -> Option<i32> {
         assert!(!self.stress);
         self.entry(op, shape::shape_of(o), k)
+            .map(|h| ic::describe_handler(h).0)
+    }
+
+    /// The handler kind of the `Name` entry (primary or victim) for the shape of `o` and the atom `k`
+    /// ([`ic::describe_handler`]).
+    fn kind_of(&self, o: u64, k: u64) -> Option<i32> {
+        stub_cache::peek_private(self.rt(), PrivateOp::Name, shape::shape_of(o) as u32, k)
             .map(|h| ic::describe_handler(h).0)
     }
 
@@ -887,7 +894,8 @@ fn the_keyed_cold_bodies_hit_with_no_runtime_call() {
             // A public name and a public symbol.
             let n = probes();
             let (p0, sym) = (key(p.rt(), "p0"), symbol::new_symbol(p.rt(), UNDEFINED));
-            p.did(&get, &[q, p0], Ok(int(0)), NONE);
+            // An own public name has a load case too, from the walk (U17).
+            p.did(&get, &[q, p0], Ok(int(0)), FILL);
             p.did(&get, &[q, sym], Ok(UNDEFINED), NONE);
             p.did(&format!("set{wide}"), &[q, sym, int(3)], Ok(int(3)), NONE);
             p.did(&format!("has{wide}"), &[q, sym], Ok(TRUE), NONE);
@@ -1043,4 +1051,224 @@ fn a_public_symbol_has_a_case_only_as_an_own_data_property() {
             black_box([o, q, hole, below, proto]);
         });
     }
+}
+
+/// U17: an atom key as an own data property of a fast shape has a case with an operation of its own: a
+/// private name or a symbol never finds it. As an accessor, in a dictionary, and as an exotic own
+/// property (`length` and an element of an Array) it has none; on the prototype and missing it waits for
+/// its turn (U18). A field with the hole is no hit. A delete or an accessor gives the object another
+/// shape. A name takes an entry in use only when it is its turn.
+#[test]
+fn an_atom_key_has_a_case_as_an_own_data_property() {
+    use crate::frame::HOLE;
+    for mode in [Feedback::FULL, Feedback::ICS_ONLY] {
+        each_with(mode, |p| {
+            stub_cache::TURNS.set(Some(false));
+            let name = key(p.rt(), "a_name");
+            let with = |p: &P, v: u64, a: i32| {
+                let o = p.object(2);
+                props::own_define(p.rt(), o, name, v, a);
+                o
+            };
+            let proto = with(p, int(1), attr::DEFAULT);
+            let below = object::new_object(p.rt(), proto);
+            let pair = crate::accessor::new_pair(p.rt(), UNDEFINED, UNDEFINED);
+            let accessor = with(p, pair, attr::ACCESSOR | attr::CONFIGURABLE);
+            let dictionary = with(p, int(2), attr::DEFAULT);
+            props::own_delete(p.rt(), dictionary, key(p.rt(), "p0"));
+            assert!(shape::is_dictionary(shape::shape_of(dictionary)));
+            let array = object::new_array(p.rt(), 0);
+            assert!(object::array_set(p.rt(), array, 0, int(5)));
+            let (length, zero) = (key(p.rt(), "length"), key(p.rt(), "0"));
+            for (x, k, want) in [
+                (below, name, int(1)),
+                (p.object(3), name, UNDEFINED),
+                (accessor, name, UNDEFINED),
+                (dictionary, name, int(2)),
+                (array, length, int(1)),
+                (array, zero, int(5)),
+                (array, name, UNDEFINED),
+                (int(7), name, UNDEFINED),
+            ] {
+                for f in ["get", "get", "getWide"] {
+                    p.did(f, &[x, k], Ok(want), NONE);
+                }
+                if crate::kinds::is_object(x) {
+                    assert_eq!(name_case(p.rt(), x, k), UNDEFINED);
+                }
+            }
+            let (o, q) = (
+                with(p, int(3), attr::DEFAULT),
+                with(p, int(4), attr::DEFAULT),
+            );
+            let hole = with(p, HOLE, attr::DEFAULT);
+            assert_eq!(shape::shape_of(o), shape::shape_of(hole));
+            p.did("get", &[o, name], Ok(int(3)), FILL);
+            p.did("get", &[q, name], Ok(int(4)), HIT);
+            p.did("getWide", &[q, name], Ok(int(4)), HIT);
+            let h = name_case(p.rt(), hole, name);
+            assert_eq!(own_name_hit(hole, name, h), None);
+            let id = shape::shape_of(o) as u32;
+            assert_eq!(
+                stub_cache::probe_private(p.rt(), PrivateOp::Load, id, name),
+                None
+            );
+            // Another case takes the primary entry: this one is in the victim entry then, which T1 text
+            // reads. In T0 it takes its entry back when it is its turn.
+            stub_cache::insert_rt(p.rt(), Op::Load, id, name, int(0));
+            assert_eq!(name_case(p.rt(), o, name), UNDEFINED);
+            p.did("get", &[o, name], Ok(int(3)), MISS);
+            assert_eq!(name_case(p.rt(), o, name), UNDEFINED);
+            assert_eq!(p.kind_of(o, name), Some(smi::FIELD_IN_OBJECT));
+            stub_cache::TURNS.set(Some(true));
+            p.did("get", &[o, name], Ok(int(3)), FILL);
+            p.did("get", &[o, name], Ok(int(3)), HIT);
+            stub_cache::TURNS.set(Some(false));
+            props::own_delete(p.rt(), q, name);
+            p.did("get", &[q, name], Ok(UNDEFINED), NONE);
+            stub_cache::flush_for_test(p.rt());
+            p.did("get", &[o, name], Ok(int(3)), FILL);
+            stub_cache::TURNS.set(None);
+            black_box([o, q, hole, below, proto, array]);
+        });
+    }
+}
+
+/// U18: an atom key that the prototype chain has as a data property, or that no object of it has, gets
+/// the case of a named load, under the same guard: each change of the chain ends the case, and a new
+/// value of the property does not. No case for an accessor or a dictionary on the chain, for a name that
+/// an exotic own property may have, and for an index.
+#[test]
+fn an_atom_key_has_a_case_on_the_prototype_chain() {
+    use crate::ic::hk;
+    for mode in [Feedback::FULL, Feedback::ICS_ONLY] {
+        each_with(mode, |p| {
+            stub_cache::TURNS.set(Some(true));
+            let (name, none) = (key(p.rt(), "a_name"), key(p.rt(), "no_name"));
+            let add = |p: &P, o: u64, k: u64, v: u64| {
+                props::own_define(p.rt(), o, k, v, attr::DEFAULT);
+            };
+            // Far enough for a field out of line in the holder too.
+            for pads in [1, p.in_place() + 2] {
+                let top = p.object(pads);
+                add(p, top, name, int(1));
+                let middle = object::new_object(p.rt(), top);
+                let (o, q) = (
+                    object::new_object(p.rt(), middle),
+                    object::new_object(p.rt(), middle),
+                );
+                for (k, v, kind) in [
+                    (name, int(1), 0x100 | hk::PROTO_LOAD),
+                    (none, UNDEFINED, 0x100 | hk::MISSING),
+                ] {
+                    p.did("get", &[o, k], Ok(v), FILL);
+                    assert!(p.stress || p.kind_of(o, k) == Some(kind));
+                    for f in ["get", "getWide"] {
+                        p.did(f, &[o, k], Ok(v), HIT);
+                        p.did(f, &[q, k], Ok(v), HIT);
+                    }
+                    let h = name_case(p.rt(), o, k);
+                    assert_eq!(own_name_hit(o, k, h), None);
+                }
+                // A new value: the case reads the holder.
+                assert!(props::own_replace(p.rt(), top, name, int(2)));
+                p.did("get", &[o, name], Ok(int(2)), HIT);
+                // A property that hides it, on the way and on the object.
+                add(p, middle, name, int(3));
+                p.did("get", &[o, name], Ok(int(3)), FILL);
+                add(p, o, name, int(4));
+                p.did("get", &[o, name], Ok(int(4)), FILL);
+                p.did("get", &[q, name], Ok(int(3)), HIT);
+                // The missing name comes to be, and goes.
+                p.did("get", &[q, none], Ok(UNDEFINED), FILL);
+                add(p, top, none, int(5));
+                p.did("get", &[q, none], Ok(int(5)), FILL);
+                props::own_delete(p.rt(), top, none);
+                // (The top is a dictionary now, so what lies behind it has a guard as before.)
+                assert_eq!(p.call("get", &[q, none]), Ok(UNDEFINED));
+                assert_eq!(p.call("get", &[q, name]), Ok(int(3)));
+                black_box([top, middle, o, q]);
+            }
+            // Its case is in the victim entry: T0 makes a new one.
+            let o = object::new_object(p.rt(), object_prototype(p.rt()));
+            p.did("get", &[o, none], Ok(UNDEFINED), FILL);
+            let id = shape::shape_of(o) as u32;
+            stub_cache::insert_rt(p.rt(), Op::Load, id, none, int(0));
+            assert_eq!(name_case(p.rt(), o, none), UNDEFINED);
+            assert!(p.stress || p.kind_of(o, none) == Some(0x100 | hk::MISSING));
+            p.did("get", &[o, none], Ok(UNDEFINED), FILL);
+            p.did("get", &[o, none], Ok(UNDEFINED), HIT);
+            // No case.
+            let getter = p.object(1);
+            let pair = crate::accessor::new_pair(p.rt(), UNDEFINED, UNDEFINED);
+            props::own_define(
+                p.rt(),
+                getter,
+                name,
+                pair,
+                attr::ACCESSOR | attr::CONFIGURABLE,
+            );
+            let table = p.object(2);
+            add(p, table, name, int(6));
+            props::own_delete(p.rt(), table, key(p.rt(), "p0"));
+            assert!(shape::is_dictionary(shape::shape_of(table)));
+            let array = object::new_array(p.rt(), 0);
+            for (x, k, want) in [
+                (object::new_object(p.rt(), getter), name, UNDEFINED),
+                (object::new_object(p.rt(), table), name, int(6)),
+                (table, none, UNDEFINED),
+                (array, key(p.rt(), "length"), int(0)),
+                (array, key(p.rt(), "0"), UNDEFINED),
+                (p.object(1), key(p.rt(), "7"), UNDEFINED),
+            ] {
+                for f in ["get", "getWide"] {
+                    p.did(f, &[x, k], Ok(want), NONE);
+                    assert_eq!(name_case(p.rt(), x, k), UNDEFINED);
+                }
+            }
+            stub_cache::TURNS.set(None);
+            black_box([o, getter, table, array]);
+        });
+    }
+}
+
+/// U19: which misses write a case. An own name takes an empty entry at once. A missing name comes about 1
+/// time in 32, in an order that gives each name of a loop its turn, also with 32 names.
+#[test]
+fn a_miss_writes_a_case_only_in_its_turn() {
+    each_with(Feedback::FULL, |p| {
+        let o = p.object(3);
+        p.did("get", &[o, key(p.rt(), "p1")], Ok(int(1)), FILL);
+        if p.stress {
+            return;
+        }
+        let names: Vec<u64> = (0..32)
+            .map(|i| {
+                let k = key(p.rt(), &format!("none{i}"));
+                p.keep(k)
+            })
+            .collect();
+        let (_, _, before) = counts::of(Access::Load);
+        for _ in 0..400 {
+            for &k in &names {
+                assert_eq!(p.call("get", &[o, k]), Ok(UNDEFINED));
+            }
+        }
+        assert!(names.iter().all(|&k| p.kind_of(o, k).is_some()));
+        // Each name that has its case misses no more, but for 2 names in 1 entry.
+        let fills = counts::of(Access::Load).2 - before;
+        assert!((32..96).contains(&fills), "{fills}");
+        // The misses alone: the table is emptied before each load. The turns come to other names each
+        // round.
+        let (mut fills, mut turns) = (0, 0u32);
+        for i in 0..4096 {
+            stub_cache::flush_for_test(p.rt());
+            assert_eq!(p.call("get", &[o, names[i % 32]]), Ok(UNDEFINED));
+            let filled = u32::from(p.kind_of(o, names[i % 32]).is_some());
+            fills += filled;
+            turns |= filled << (i % 32);
+        }
+        assert!((90..170).contains(&fills), "{fills}");
+        assert!(turns.count_ones() > 20, "{turns:#x}");
+    });
 }

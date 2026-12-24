@@ -207,13 +207,66 @@ impl Emitter<'_, '_> {
         insn: &Instruction<'_>,
         miss: Miss,
     ) -> Result<(), Refusal> {
+        let v = self.req.layout.values;
+        let entry = self.miss_entry(miss, insn)?;
+        let miss = self.miss(entry, insn)?;
+        if !self.global_place(insn, miss)? {
+            return Ok(());
+        }
+        self.field(R::T0, self.req.tests.slot_bias, miss)?;
+        self.ops.cmp_imm(R::T0, v.hole)?;
+        self.ops.jcc(Cc::Eq, miss)?;
+        Ok(self.ops.mov(R::Acc, R::T0)?)
+    }
+
+    /// `StaGlobal name, slot`: the hit of `ep9_vm::ic::store_global_fast`: the place of a load, whose
+    /// old value is not the hole (a binding in its TDZ), and the barrier test for a cell. A `const`
+    /// has no case. No miss branch after the write (rule I-2).
+    pub(super) fn global_store(
+        &mut self,
+        insn: &Instruction<'_>,
+        miss: Miss,
+    ) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let (v, bias) = (l.values, self.req.tests.slot_bias);
+        let entry = self.miss_entry(miss, insn)?;
+        let miss = self.miss(entry, insn)?;
+        if !self.global_place(insn, miss)? {
+            return Ok(());
+        }
+        let (cell, store) = (self.new_label(), self.new_label());
+        self.cold.push(Cold::GlobalValue {
+            label: cell,
+            off: insn.offset,
+            store,
+            miss,
+        });
+        self.field(R::T3, bias, miss)?;
+        self.ops.cmp_imm(R::T3, v.hole)?;
+        self.ops.jcc(Cc::Eq, miss)?;
+        self.ops.is_int32(R::Acc, v.int32_tag, cell)?;
+        self.ops.bind(store)?;
+        Ok(self.ops.st_field(R::Acc, R::T0, R::T1, l.ic.field, bias)?)
+    }
+
+    /// The block of [`Cold::GlobalValue`]: a value that is no int32 for a field of the cell T0.
+    pub(super) fn global_value_block(&mut self, store: Label, miss: Label) -> Result<(), Refusal> {
+        let v = self.req.layout.values;
+        self.ops.is_cell(R::Acc, v.not_cell_mask, store)?;
+        self.barrier(R::T0, miss)?;
+        Ok(self.ops.jmp(store)?)
+    }
+
+    /// T0 = the global object or the lexical record, T1 = the smi field handler of its field that the
+    /// site `insn` names ([`Emitter::global_load`] has the cases). False: no facts, and the text goes
+    /// to `miss`. Changes T2.
+    fn global_place(&mut self, insn: &Instruction<'_>, miss: Label) -> Result<bool, Refusal> {
         let l = self.req.layout;
         let (v, ic, h) = (l.values, l.ic, l.heap);
         let (key, value) = Self::ic_words(insn)?.ok_or(Refusal::Bytecode(insn.offset))?;
-        let entry = self.miss_entry(miss, insn)?;
-        let miss = self.miss(entry, insn)?;
         let Some(p) = ic.proto else {
-            return Ok(self.ops.jmp(miss)?);
+            self.ops.jmp(miss)?;
+            return Ok(false);
         };
         let at = |off: u32| i64::from(off);
         let (lexical, field) = (self.new_label(), self.new_label());
@@ -245,15 +298,12 @@ impl Emitter<'_, '_> {
         self.ops.ld_ic(R::T1, value)?;
         self.ops.is_int32(R::T1, v.int32_tag, miss)?;
         self.ops.bind(field)?;
-        self.field(R::T0, self.req.tests.slot_bias, miss)?;
-        self.ops.cmp_imm(R::T0, v.hole)?;
-        self.ops.jcc(Cc::Eq, miss)?;
-        Ok(self.ops.mov(R::Acc, R::T0)?)
+        Ok(true)
     }
 
     /// `dst = ` the field that the smi field handler in T1 names in the object cell in T0 (the
-    /// global object, or the lexical record), `bias` bytes on (a test control).
-    /// Changes T0 and T2.
+    /// global object, or the lexical record), `bias` bytes on (a test control). T0 = the cell with the
+    /// field: the object, or its SLOTS cell. Changes T2.
     fn field(&mut self, dst: R, bias: u32, miss: Label) -> Result<(), Refusal> {
         let l = self.req.layout;
         let in_object = self.new_label();
@@ -266,7 +316,6 @@ impl Emitter<'_, '_> {
         if bias != 0 {
             self.ops.add_imm(R::T2, bias)?;
         }
-        self.ops.ld_at(dst, R::T0, R::T2)?;
-        Ok(())
+        Ok(self.ops.ld_at(dst, R::T0, R::T2)?)
     }
 }

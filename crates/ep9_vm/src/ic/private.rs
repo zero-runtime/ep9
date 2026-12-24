@@ -41,7 +41,8 @@
 //!   misses at both places (K13, H16:69). Then the runtime call ([`define`]) grows the cell and
 //!   stores through the same entry, as the miss path of a named add does ([`super::grow_add`]).
 //! - A private name never reads the prototype chain, so no case has a validity cell. A public symbol
-//!   key has only a `Load` case, of an own data property ([`learn_symbol`]).
+//!   key has only a `Load` case, of an own data property ([`learn_symbol`]). An atom key has cases of
+//!   its own operation, `Name` ([`learn_name`], [`learn_chain_name`]).
 //! - **No entry** for a proxy (an add asks its `isExtensible` trap), a module namespace or a
 //!   dictionary-mode object (every non-extensible object is one, OM-10). No `Define` entry for a
 //!   prototype-mode object (each add makes a new unique shape) and for a FUNCTION (a lazy
@@ -316,6 +317,14 @@ pub(crate) fn probe_define(rt: &Runtime, o: u64, k: u64, v: u64) -> bool {
 /// of a namespace object has it until its first read (a public symbol only, [`learn_symbol`]).
 #[inline(always)]
 fn load_hit(o: u64, k: u64, h: u64) -> Option<u64> {
+    let v = load_field(o, k, h)?;
+    note(Access::Load, Event::Hit);
+    Some(v)
+}
+
+/// [`load_hit`] with no count.
+#[inline(always)]
+fn load_field(o: u64, k: u64, h: u64) -> Option<u64> {
     let loc = int32_of(h);
     // A load entry names a field of `o` ([`fill_load`]), and an object with a field out of line has
     // a SLOTS cell, so no word needs a test.
@@ -327,11 +336,7 @@ fn load_hit(o: u64, k: u64, h: u64) -> Option<u64> {
     };
     let v = rd(at, (loc >> smi::SHIFT) as usize);
     debug_assert_eq!(Some(v), own(o, k), "a stale private load entry");
-    if v == HOLE {
-        return None;
-    }
-    note(Access::Load, Event::Hit);
-    Some(v)
+    (v != HOLE).then_some(v)
 }
 
 /// A load case says that `o` has `k`.
@@ -552,4 +557,93 @@ pub(crate) fn learn_symbol(rt: &Runtime, o: u64, k: u64) {
 fn fill_symbol(rt: &Runtime, o: u64, k: u64) {
     note(Access::Load, Event::Miss);
     fill_load(rt, o, k, Access::Load);
+}
+
+/// The handler of `o[k]` for the object `o` and the atom `k`, if the primary entry has the case
+/// ([`learn_name`], [`learn_chain_name`]); else undefined. The entry holds `k`, so an index never has
+/// one. Not a GC point.
+#[inline(always)]
+pub(crate) fn name_case(rt: &Runtime, o: u64, k: u64) -> u64 {
+    debug_assert!(kind::is_object(o) && crate::string::is_atom(k));
+    stub_cache::probe_private(rt, PrivateOp::Name, super::shape_id(o), k).unwrap_or(UNDEFINED)
+}
+
+/// The own data property that the handler `h` of [`name_case`] names. Not a GC point.
+#[inline(always)]
+pub(crate) fn own_name_hit(o: u64, k: u64, h: u64) -> Option<u64> {
+    if is_i32(h) { load_hit(o, k, h) } else { None }
+}
+
+/// The same for a handler cell: a data property of a prototype, or undefined for a name that no object
+/// of the chain has. `None` if the chain changed. Not a GC point.
+#[inline(always)]
+pub(crate) fn chain_name_hit(rt: &Runtime, o: u64, k: u64, h: u64) -> Option<u64> {
+    if !is_cell_bits(h) {
+        return None;
+    }
+    let v = super::load_lean(rt, o, super::shape_id(o), move || k, h)?;
+    debug_assert!(v != HOLE, "a case for a lazy property that is not made yet");
+    note(Access::Load, Event::Hit);
+    Some(v)
+}
+
+/// The own property with the atom `k` of the object `o`, which has a fast shape and a kind with no hooks,
+/// by 1 lookup: the outer `None` if its storage has none, else (value or ACCESSOR_PAIR, attributes), or
+/// `None` for the hole of a lazy property. A data property gets its case in the cache, if its turn is now
+/// (`stub_cache::takes_own_name`). As [`learn_symbol`]: a shape says for good where a data property is.
+/// An exotic own property (an element, `length` of an Array, a character of a String wrapper) is in no
+/// storage, and an object whose storage has the name cannot answer it from another place
+/// (`property::stored_get`). Not a GC point.
+#[inline(always)]
+pub(crate) fn learn_name(rt: &Runtime, o: u64, k: u64) -> Option<Option<(u64, i32)>> {
+    debug_assert!(kind::is_object(o) && crate::string::is_atom(k));
+    let s = shape::shape_of(o);
+    let f = crate::shape_cache::lookup(rt, s, k, crate::key::Probe::Bits)?;
+    let h = field_location(s, usize::from(f.details.field()));
+    let v = load_field(o, k, h);
+    if v.is_some() && !f.details.is_accessor() {
+        note(Access::Load, Event::Miss);
+        if stub_cache::takes_own_name(rt, s as u32, k) {
+            stub_cache::insert_private(rt, PrivateOp::Name, s as u32, k, h);
+            note(Access::Load, Event::Fill);
+        }
+    }
+    Some(v.map(|v| (v, f.details.attrs())))
+}
+
+/// Puts the case of `o[k]` in the cache after a load that found the atom `k` as a data property of a
+/// prototype of the object `o`, or found that no object of the chain has it. The case and its guard are
+/// those of a named load with this name (`ic::load_case`, `ic::chain_cell`): `o[k]` and `o.k` are one
+/// operation for a name that is no index. No case for a dictionary, a name that an exotic own property
+/// may have, an accessor, or a holder in dictionary mode. GC point (the cells, before the insert): the
+/// caller has published its frame.
+pub(crate) fn learn_chain_name(rt: &Runtime, o: u64, k: u64) {
+    use super::{Chain, Handler};
+    let Some(case) = super::load_case(rt, o, k) else {
+        return;
+    };
+    let (kind, holder, location, seen) = match case.handler {
+        Handler::ProtoLoad {
+            holder,
+            location,
+            cell,
+            ..
+        } => (hk::PROTO_LOAD, holder, location, cell),
+        Handler::Missing { cell, .. } => (hk::MISSING, UNDEFINED, 0, cell),
+        _ => return,
+    };
+    let same = |c: Chain| match c {
+        Chain::Data(h, l, _) => h == holder && int32_of(l) == location,
+        Chain::Missing => kind == hk::MISSING,
+        _ => false,
+    };
+    // GC points: the shape, `k` and the holder live in Rust locals (conservative scan). A collection
+    // empties the table; the insert comes after it, with no allocation between.
+    let Some(cell) = super::chain_cell(rt, case.key, seen, k, same) else {
+        return;
+    };
+    let h = new_handler(rt, kind, cell, holder, location);
+    note(Access::Load, Event::Miss);
+    stub_cache::insert_private(rt, PrivateOp::Name, case.key as u32, k, h);
+    note(Access::Load, Event::Fill);
 }

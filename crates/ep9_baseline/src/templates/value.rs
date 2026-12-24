@@ -506,6 +506,22 @@ impl Emitter<'_, '_> {
         self.end_ways(ways, last)
     }
 
+    /// `ToObject dst` of an object: the object itself. Another value is the step.
+    pub(super) fn object_check(
+        &mut self,
+        insn: &Instruction<'_>,
+        miss: Miss,
+    ) -> Result<(), Refusal> {
+        let (v, h) = (self.req.layout.values, self.req.layout.heap);
+        let entry = self.miss_entry(miss, insn)?;
+        let miss = self.miss(entry, insn)?;
+        let dst = self.slot(insn.operand(0));
+        self.ops.is_cell(R::Acc, v.not_cell_mask, miss)?;
+        self.ops
+            .kind_outside(R::Acc, h.kind_off, h.kind_object, h.kind_object_last, miss)?;
+        Ok(self.ops.st_slot(R::Acc, dst)?)
+    }
+
     /// The tests of the accumulator that give a boolean, and the hole check.
     pub(super) fn acc_test(&mut self, insn: &Instruction<'_>, miss: Miss) -> Result<(), Refusal> {
         use Opcode as O;

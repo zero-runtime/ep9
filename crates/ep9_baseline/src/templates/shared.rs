@@ -21,7 +21,7 @@
 //! | [`Near::Int32`] | acc = the operand (`pair`: T0 too), T1 = the hints | acc (and T0) = its ToInt32 |
 //! | [`Near::InstanceOf`] | T0 = the left operand, acc = the function, T1 and T2 = the key and value words | acc = the boolean |
 //! | [`Near::ArrayStore`] | T0 = an Array, T1 = the key, T3 = the key word, acc = the value | the store is done |
-//! | [`Near::SymbolLoad`] | T1 = the receiver, acc = the key, T3 = the value word | acc = the value |
+//! | [`Near::KeyLoad`] | T1 = the receiver, acc = the key (a symbol, or with `name` an atom), T3 = the value word | acc = the value |
 //! | [`Near::SymbolStore`] | T0 = the receiver, T1 = the key, T3 = the value word, acc = the value | the store is done |
 //!
 //! The second most common case of a site (a method of a prototype, a field out of line, the length
@@ -149,8 +149,8 @@ pub(super) enum Near {
     InstanceOf,
     /// A store to an Array at a megamorphic site.
     ArrayStore,
-    /// A load with a symbol key.
-    SymbolLoad,
+    /// A load with a key that is a symbol, or with `name` an atom.
+    KeyLoad { name: bool },
     /// A store with a private name, or with `define` the add of one.
     SymbolStore { define: bool },
 }
@@ -232,10 +232,21 @@ impl Emitter<'_, '_> {
             self.ops.ld_ic(r, w)?;
         }
         let end = self.new_label();
-        if matches!(to, Near::SymbolLoad | Near::SymbolStore { .. }) {
-            // A site that has seen no symbol (a string key, a typed array) makes no call.
-            let bit = self.req.layout.shared.stub.symbol_bit;
-            self.ops.jz_bit(R::T3, bit, miss.unwrap_or(end))?;
+        let s = self.req.layout.shared.stub;
+        // A site that has seen no such key (a typed array, a double) makes no call.
+        let none = miss.unwrap_or(end);
+        match to {
+            Near::KeyLoad { name: false } => {
+                let name = self.new_label();
+                self.ops.jz_bit(R::T3, s.symbol_bit, name)?;
+                self.key_call(slot, false, done, none)?;
+                self.ops.bind(name)?;
+                self.ops.jz_bit(R::T3, s.name_bit, none)?;
+                self.key_call(slot, true, done, none)?;
+                return Ok(self.ops.bind(end)?);
+            }
+            Near::SymbolStore { .. } => self.ops.jz_bit(R::T3, s.symbol_bit, none)?,
+            _ => {}
         }
         if let Some(s) = slot {
             self.ops.ld_slot(R::T1, s)?;
@@ -247,6 +258,23 @@ impl Emitter<'_, '_> {
             self.ops.jmp(miss)?;
         }
         Ok(self.ops.bind(end)?)
+    }
+
+    /// The call of [`Near::KeyLoad`] for the receiver in `slot`: a hit goes on at `done`.
+    fn key_call(
+        &mut self,
+        slot: Option<i64>,
+        name: bool,
+        done: Label,
+        miss: Label,
+    ) -> Result<(), Refusal> {
+        if let Some(s) = slot {
+            self.ops.ld_slot(R::T1, s)?;
+        }
+        let to = self.near(Near::KeyLoad { name });
+        self.ops.near_call(to)?;
+        self.ops.jcc(Cc::Eq, done)?;
+        Ok(self.ops.jmp(miss)?)
     }
 
     /// The block of [`Cold::NearCases`]: `poly` comes here with the ShapeId of the object in T2,
@@ -283,6 +311,9 @@ impl Emitter<'_, '_> {
             };
             for &n in to {
                 self.near(n);
+                if n == (Near::KeyLoad { name: false }) {
+                    self.near(Near::KeyLoad { name: true });
+                }
             }
         }
         // The list stays: the cold blocks take their labels from it.
@@ -327,7 +358,8 @@ impl Emitter<'_, '_> {
                 }
                 Near::ArrayStore => self.routine(l, Self::array_store_body)?,
                 Near::InstanceOf => self.routine(l, Self::instance_of_body)?,
-                Near::SymbolLoad => self.routine(l, Self::symbol_load_body)?,
+                Near::KeyLoad { name: false } => self.routine(l, Self::symbol_load_body)?,
+                Near::KeyLoad { name: true } => self.routine(l, Self::name_load_body)?,
                 _ => {}
             }
         }
@@ -470,9 +502,9 @@ impl Emitter<'_, '_> {
         Ok(second)
     }
 
-    /// The tests of a site with a symbol key, and T2 = the ShapeId of `object`. T0 hits with no
-    /// record only when the value half of the site (T3) has the bits of the access
-    /// (`ep9_vm::ic::private::recorded`): a symbol key, and an object that is no Array. The site has
+    /// The tests of a site with a symbol or an atom key, and T2 = the ShapeId of `object`. T0 hits with
+    /// no record only when the value half of the site (T3) has the bits of the access
+    /// (`ep9_vm::ic::private::recorded`): that key, and an object that is no Array. The site has
     /// tested the first bit ([`Emitter::near_block`]); a define with the private flags has only symbol
     /// keys, so it has that bit with the other one.
     fn symbol_site(&mut self, object: R, miss: Label) -> Result<(), Refusal> {
@@ -489,14 +521,31 @@ impl Emitter<'_, '_> {
             .ld(R::T2, Base::R(object), i64::from(l.ic.shape_id_off))?)
     }
 
-    /// acc = the field of the object T1 with the symbol acc as its key, at a site with the value
-    /// half T3 (`ep9_vm::ic::private::load_hit`). The entry has the symbol in it, so the key needs
-    /// no test of its own. A field with the hole (a lazy property) misses.
+    /// [`Emitter::key_load_body`] for the entries of the symbols.
     fn symbol_load_body(&mut self, _: Label, miss: Label) -> Result<(), Refusal> {
+        self.key_load_body(self.req.layout.shared.stub.symbol_load, None, miss)
+    }
+
+    /// [`Emitter::key_load_body`] for the entries of the atoms (`ep9_vm::ic::private::own_name_hit`,
+    /// `chain_name_hit`).
+    fn name_load_body(&mut self, done: Label, miss: Label) -> Result<(), Refusal> {
+        self.key_load_body(self.req.layout.shared.stub.name_load, Some(done), miss)
+    }
+
+    /// acc = the field of the object T1 with the key acc, at a site with the value half T3
+    /// (`ep9_vm::ic::private::load_hit`), for the entries of the operation `op`. The entry has the key
+    /// in it, so the key needs no test of its own: another key (a double, an index, a string that is
+    /// no atom, a symbol for the atoms) has none. A field with the hole (a lazy property) misses.
+    ///
+    /// With `chain` (where a missing name goes with undefined in acc) an entry can have the handler cell
+    /// of a prototype or of a missing name too, as at a named site ([`Emitter::load_body`]). The cell has
+    /// the field of its holder, so the text goes back to the load of a field with the holder as the
+    /// object. An entry never has a string as its receiver.
+    fn key_load_body(&mut self, op: u32, chain: Option<Label>, miss: Label) -> Result<(), Refusal> {
         let l = self.req.layout;
         let (v, ic, s) = (l.values, l.ic, l.shared.stub);
         let bias = self.req.tests.ic_bias;
-        let case = s.load_case(s.symbol_load);
+        let case = s.load_case(op);
         let [second, found, out_of_line, load] = [0; 4].map(|_| self.new_label());
         self.symbol_site(R::T1, miss)?;
         self.ops.stub_case(R::T3, R::T2, R::Acc, case, second)?;
@@ -516,18 +565,44 @@ impl Emitter<'_, '_> {
         self.ops.mov(R::Acc, R::T1)?;
         self.ops.near_ret(true)?;
         self.ops.bind(out_of_line)?;
+        let cases = chain
+            .zip(ic.proto)
+            .map(|(done, p)| (done, p, self.new_label()));
         self.ops.smi_off(
             R::T2,
             R::T3,
             ic.field.out_of_line,
             ic.field,
             v.int32_tag,
-            miss,
+            cases.map_or(miss, |c| c.2),
         )?;
         self.ops
             .ld(R::T1, Base::R(R::T1), i64::from(ic.object_slots))?;
         self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
         self.ops.jmp(load)?;
+        if let Some((done, p, cell)) = cases {
+            let at = |off: u32| i64::from(off);
+            let holder = self.new_label();
+            self.ops.bind(cell)?;
+            self.ops.is_cell(R::T3, v.not_cell_mask, miss)?;
+            self.ops.ld(R::T2, Base::R(R::T3), at(p.cell))?;
+            self.ops.is_cell(R::T2, v.not_cell_mask, miss)?;
+            self.ops.ld(R::T2, Base::R(R::T2), at(p.state))?;
+            self.ops.cmp32_imm(R::T2, p.valid as u32)?;
+            self.ops.jcc(Cc::Ne, miss)?;
+            self.ops.ld(R::T2, Base::R(R::T3), at(p.kind))?;
+            self.ops.cmp32_imm(R::T2, p.proto_load)?;
+            self.ops.jcc(Cc::Eq, holder)?;
+            self.ops.cmp32_imm(R::T2, l.shared.missing)?;
+            self.ops.jcc(Cc::Ne, miss)?;
+            self.ops.mov_imm(R::Acc, v.undefined)?;
+            self.ops.jmp(done)?;
+            self.ops.bind(holder)?;
+            self.ops.ld(R::T1, Base::R(R::T3), at(p.holder))?;
+            self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
+            self.ops.ld(R::T3, Base::R(R::T3), at(p.location))?;
+            self.ops.jmp(found)?;
+        }
         self.ops.bind(second)?;
         self.ops.mov_imm(R::T3, u64::from(case.op))?;
         self.ops.stub_victim(R::T3, R::T2, R::Acc, case, miss)?;

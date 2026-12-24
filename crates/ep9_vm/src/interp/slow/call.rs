@@ -1112,9 +1112,11 @@ fn forward(
     }
     let fi = call::forward_target(cx, func)?;
     let this_arg = call::try_bind_this(fi, this_arg, rt.global())?;
-    // T1: the last unit samples `func` (`slow::call` sampled `apply` or `call`, a host function).
+    // T1: the last unit samples `func` (`slow::call` sampled `apply` or `call`, a host function), with the
+    // reason that the polls of its own calls give (`tier::caller_reason`). With 2 reasons its samples
+    // from T1 code would never be 2 direct calls in a row (`ep9_tier`, `choose.rs`).
     if cx.budget == 1 {
-        crate::tier::sample_with_vector(rt, fi, crate::tier::HotReason::DispatchCall);
+        crate::tier::sample_with_vector(rt, fi, crate::tier::callee_reason(fp, fi));
     }
     let r = if apply {
         let list = if argc > 1 { arg(1) } else { UNDEFINED };

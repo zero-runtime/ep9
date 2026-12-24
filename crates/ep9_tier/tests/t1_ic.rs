@@ -1403,6 +1403,24 @@ fn the_head_2_path_is_what_runs() {
                 "1,2,2",
                 SLOT,
             ),
+            (
+                "a store to the global object: a new property changes its shape",
+                "var ga = 1, gb = 2; function f(v) { ga = v; }",
+                "go(0);",
+                "go(5); r.push(ga, gb); this.gz = 0; go(7); r.push(ga, gb);",
+                "undefined,5,2,undefined,7,2",
+                "undefined,0,5,undefined,7,5",
+                SLOT,
+            ),
+            (
+                "a store to a lexical binding: the hole of the next one misses",
+                "let la = 1; function f(v) { la = v; }",
+                "go(0);",
+                "go(5); r.push(la); let lb = 2; r.push(lb); go(6); r.push(la, lb);",
+                "undefined,5,2,undefined,6,2",
+                "undefined,5,2,undefined,5,6",
+                SLOT,
+            ),
         ];
         let mut bad = Vec::new();
         for &(name, f, warm, calls, real, changed, edit) in rows {

@@ -638,6 +638,8 @@ pub struct StubFacts {
     pub define: u32,
     /// The operation of a load of a private name, or of an own public symbol.
     pub symbol_load: u32,
+    /// The operation of a load of an own property with an atom key.
+    pub name_load: u32,
     /// The operation of a store to a private name.
     pub symbol_store: u32,
     /// The operation of the add of a private name.
@@ -646,6 +648,8 @@ pub struct StubFacts {
     pub mega: u32,
     /// Keyed slot, value word: the bit of a symbol key.
     pub symbol_bit: u32,
+    /// Keyed slot, value word: the bit of a string key that is no array index.
+    pub name_bit: u32,
     /// Keyed slot, value word: the bit of a receiver that is an object but no Array.
     pub object_bit: u32,
     /// The flags operand of a `DefineKeyedOwnProperty` that adds a private name.

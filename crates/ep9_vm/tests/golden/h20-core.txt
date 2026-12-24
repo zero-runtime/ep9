@@ -495,6 +495,7 @@ embed (not core): pub const INSTANCEOF_CELL: u32
 embed (not core): pub const INSTANCEOF_FIELD: u32
 embed (not core): pub const INSTANCEOF_SHAPE: u32
 embed (not core): pub const KEYED_KINDS_SET_SHIFT: u32
+embed (not core): pub const KEYED_NAME_BIT: u32
 embed (not core): pub const KEYED_OBJECT_BIT: u32
 embed (not core): pub const KEYED_SYMBOL_BIT: u32
 embed (not core): pub const KIND_ARRAY: u8
@@ -877,7 +878,7 @@ embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallE
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallRefused { Breakpoint, NoVector, Install(InstallError) }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct TierWord(_)
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum HotReason { LoopPoll, CallPoll, VectorMade, Forced, DispatchCall }
-embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum SiteUse { Plain, Inline, Step, Megamorphic, Unused }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum SiteUse { Plain, Inline, Step, Megamorphic, Unused, Name, Char }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum TierState { Idle, Installed, Refused }
 embed (not core): #[derive(Debug)] pub struct TierHooks { one line per pub field }
 embed (not core): TierHooks field 00: pub on_hot: fn(&mut TierCx<'_>, FunctionRef<'_>, HotReason)
@@ -893,6 +894,7 @@ embed (not core): impl TierCx<'_> :: pub fn refuse(&mut self, FunctionRef<'_>, u
 embed (not core): impl TierCx<'_> :: pub fn state(&mut self) -> &mut Option<Box<dyn Any>>
 embed (not core): impl TierCx<'_> :: pub unsafe fn install(&mut self, FunctionRef<'_>, DispatchKind, Range<usize>) -> Result<CodeEntry, InstallRefused>
 embed (not core): impl TierWord :: pub const fn cause(self) -> u8
+embed (not core): impl TierWord :: pub const fn direct(self) -> u32
 embed (not core): impl TierWord :: pub const fn hotness(self) -> u32
 embed (not core): impl TierWord :: pub const fn state(self) -> TierState
 embed (not core): impl core::fmt::Debug for FunctionRef<'_> { fn fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result }
@@ -1034,6 +1036,7 @@ embed (not core): pub const STUB_ENTRIES_LOG2: u32
 embed (not core): pub const STUB_ENTRY_LOG2: u32
 embed (not core): pub const STUB_OP_DEFINE: u32
 embed (not core): pub const STUB_OP_LOAD: u32
+embed (not core): pub const STUB_OP_NAME_LOAD: u32
 embed (not core): pub const STUB_OP_STORE: u32
 embed (not core): pub const STUB_OP_SYMBOL_DEFINE: u32
 embed (not core): pub const STUB_OP_SYMBOL_LOAD: u32

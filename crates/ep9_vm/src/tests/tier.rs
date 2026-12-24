@@ -1387,3 +1387,44 @@ fn a_call_gives_no_sample_while_a_gc_waits() {
         assert_eq!(got, [2, 0], "{}", d.name());
     }
 }
+
+/// The samples in a row of direct calls from T1 code: a call from T0 starts the count again, and a sample
+/// in a loop of the function says nothing.
+#[test]
+fn the_word_counts_the_direct_calls_in_a_row() {
+    if !jit_runs() {
+        return;
+    }
+    use HotReason::{CallPoll as T1, DispatchCall as T0, LoopPoll as Loop};
+    let run = |reasons: &'static [HotReason]| {
+        on_big_stack(move || {
+            reset(Mode::Count);
+            let exec = ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled);
+            let iso = loaded(config(Dispatch::Sibling, false), exec);
+            for &r in reasons {
+                crate::tier::sample(&iso.rt, info(&iso, 1), r);
+            }
+            let w = word(&iso, 1);
+            assert_eq!((w.state(), w.cause()), (TierState::Idle, 0));
+            (w.hotness(), w.direct())
+        })
+    };
+    assert_eq!(run(&[T1]), (1, 1));
+    assert_eq!(run(&[T0]), (1, 0));
+    assert_eq!(run(&[Loop, Loop]), (2, 0));
+    assert_eq!(run(&[T1, Loop, T1, Loop]), (4, 2));
+    assert_eq!(run(&[T1, T1, T0]), (3, 0));
+    assert_eq!(run(&[T1, T0, T1, T1, T1]), (5, 3));
+    // After the highest value the hotness goes on at 32,768, a power of 2: the choice asks again.
+    let max = crate::tier::HOTNESS_MAX;
+    assert_eq!((max, max / 2 + 1), (65_535, 1 << 15));
+    for (samples, hotness) in [
+        (65_535, max),
+        (65_536, 1 << 15),
+        (65_537, (1 << 15) + 1),
+        (65_536 + (1 << 15), 1 << 15),
+    ] {
+        assert_eq!(run(Box::leak(vec![T1; samples].into())), (hotness, 255));
+        assert_eq!(run(Box::leak(vec![Loop; samples].into())), (hotness, 0));
+    }
+}

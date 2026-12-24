@@ -139,6 +139,13 @@ enum Cold {
         kind: Label,
         miss: Label,
     },
+    /// A global store of a value that is no int32: the barrier test for a cell, then `store`.
+    GlobalValue {
+        label: Label,
+        off: u32,
+        store: Label,
+        miss: Label,
+    },
     /// 2 operands (T0 and the accumulator) that are not 2 int32: the double path of the number
     /// operator `op`, or `miss`. `cell` is the IC word of its hints.
     Number {
@@ -797,6 +804,13 @@ impl<'r, 'a> Emitter<'r, 'a> {
                     Class::Step
                 }
             }
+            Opcode::StaGlobal => {
+                if self.take_site(Self::ic_words(insn)?.map(|(_, value)| value)) {
+                    class_of(insn.opcode)
+                } else {
+                    Class::Step
+                }
+            }
             Opcode::TestInstanceOf if self.hint_word(insn)?.is_none() => Class::Step,
             Opcode::SwitchOnSmi | Opcode::SwitchOnGeneratorState if !self.switch_inline(insn) => {
                 Class::Step
@@ -907,6 +921,16 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops.bind(label)?;
                 self.site(off)?;
                 self.store_value_block(kind, miss)?;
+            }
+            Cold::GlobalValue {
+                label,
+                off,
+                store,
+                miss,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.global_value_block(store, miss)?;
             }
             Cold::Number {
                 label,

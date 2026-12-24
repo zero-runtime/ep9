@@ -21,8 +21,8 @@
 use core::cell::{Cell, RefCell};
 
 use ep9_bytecode::{
-    FeedbackSlotKind, FunctionCode, FunctionId, HandlerKind, Opcode, Register, ScopeId, ScopeKind,
-    VariableMode, VerifiedUnit,
+    FeedbackSlotKind, FunctionCode, FunctionId, HandlerKind, Opcode, Register, RegisterList,
+    RuntimeId, ScopeId, ScopeKind, VariableMode, VerifiedUnit,
 };
 
 use crate::dispatch::DispatchKind;
@@ -38,7 +38,7 @@ use crate::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, Value};
 
 /// The hot opcodes with one function each: the list of `interp::dsl::if_hot` (a second copy: the table test compares
 /// them).
-const HOT: [Opcode; 42] = {
+const HOT: [Opcode; 77] = {
     use Opcode as O;
     [
         O::GetKeyedProperty,
@@ -82,8 +82,43 @@ const HOT: [Opcode; 42] = {
         O::ThrowReferenceErrorIfHole,
         O::CreateObjectLiteral,
         O::CreateMappedArguments,
-        // Last: it changes the arrays.
+        O::ModSmi,
+        O::DivSmi,
+        O::Mod,
+        O::StaInArrayLiteral,
+        O::DefineKeyedOwnProperty,
+        O::DefineKeyedOwnPropertyInLiteral,
+        O::GetNamedPropertyFromSuper,
+        O::TestIn,
+        O::ToName,
+        O::ToObject,
+        O::ToString,
+        O::CallRuntime,
+        O::CreateRegExpLiteral,
+        O::CreateArrayLiteral,
+        O::CreateEmptyArrayLiteral,
+        O::CreateArrayFromIterable,
+        O::CreateEmptyObjectLiteral,
+        O::CloneObject,
+        O::GetTemplateObject,
+        O::CreateClosure,
+        O::CreateFunctionContext,
+        O::CreateBlockContext,
+        O::CreateCatchContext,
+        O::CreateUnmappedArguments,
+        O::CreateRestParameter,
+        O::JumpIfForInDone,
+        O::ForInEnumerate,
+        O::ForInPrepare,
+        O::ForInNext,
+        O::ForInStep,
+        O::GetIterator,
+        O::SetPendingMessage,
+        O::ThrowIfNotSuperConstructor,
+        // Last: they change the arrays and the objects.
         O::SetKeyedProperty,
+        O::DeletePropertyStrict,
+        O::DeletePropertySloppy,
     ]
 };
 
@@ -455,6 +490,133 @@ fn body(a: &mut Asm, op: Opcode, caught: bool, [x, y, ctx, r]: [Register; 4]) {
             a.get_named(far, "p");
         }
         O::ExtraWide => _ = a.b.ldar(x).mod_smi(1_000_003, a.bin),
+        O::ModSmi => _ = a.b.ldar(x).mod_smi(7, a.bin),
+        O::DivSmi => _ = a.b.ldar(x).div_smi(2, a.bin),
+        O::Mod => _ = a.b.ldar(y).r#mod(x, a.bin),
+        O::StaInArrayLiteral => {
+            // Element 0, or a far one.
+            let (at, s) = (
+                a.b.new_register(),
+                a.b.feedback_slot(FeedbackSlotKind::StoreInArrayLiteral),
+            );
+            a.b.create_empty_array_literal(a.lit).star(r);
+            a.b.lda_smi(if caught { 9 } else { 0 }).star(at);
+            a.b.ldar(x).sta_in_array_literal(r, at, s);
+            a.get_named(r, "length");
+        }
+        O::DefineKeyedOwnProperty | O::DefineKeyedOwnPropertyInLiteral => {
+            let s = a.b.feedback_slot(FeedbackSlotKind::DefineKeyedOwn);
+            a.b.create_empty_object_literal().star(r).ldar(y);
+            if op == O::DefineKeyedOwnProperty {
+                a.b.define_keyed_own_property(r, x, 0, s);
+            } else {
+                a.b.define_keyed_own_property_in_literal(r, x, 0, s);
+            }
+            a.b.ldar(x).get_keyed_property(r, a.keyed);
+        }
+        O::GetNamedPropertyFromSuper => {
+            let k = a.b.string_constant("p");
+            a.b.ldar(x).get_named_property_from_super(y, k, a.named);
+        }
+        O::DeletePropertyStrict => _ = a.b.ldar(y).delete_property_strict(x),
+        O::DeletePropertySloppy => _ = a.b.ldar(y).delete_property_sloppy(x),
+        O::TestIn => {
+            let s = a.b.feedback_slot(FeedbackSlotKind::HasKeyed);
+            a.b.ldar(y).test_in(x, s);
+        }
+        O::ToName => _ = a.b.ldar(x).to_name(),
+        O::ToObject => _ = a.b.ldar(x).to_object(r).ldar(r),
+        O::ToString => _ = a.b.ldar(x).to_string(),
+        O::CallRuntime => {
+            let args = a.b.new_register_list(2);
+            a.b.ldar(x).star(args.get(0)).lda_true().star(args.get(1));
+            if caught {
+                let none = a.b.new_register_list(0);
+                a.b.call_runtime(RuntimeId::ThrowSymbolIteratorInvalid, none, 0);
+            } else {
+                a.b.call_runtime(RuntimeId::CreateIterResultObject, args, 2)
+                    .star(r);
+                a.get_named(r, "value");
+            }
+        }
+        O::CreateRegExpLiteral => {
+            let k = a.b.string_constant("a+");
+            a.b.create_reg_exp_literal(k, a.lit, 0);
+        }
+        O::CreateArrayLiteral => {
+            let v = [Some(a.b.number_constant(2.5)), None].to_vec();
+            let bp = a.b.array_boilerplate(v);
+            a.b.create_array_literal(bp, a.lit, 1).star(r);
+            a.get_named(r, "length");
+        }
+        O::CreateEmptyArrayLiteral => _ = a.b.create_empty_array_literal(a.lit),
+        O::CreateArrayFromIterable => _ = a.b.ldar(x).create_array_from_iterable(),
+        O::CreateEmptyObjectLiteral => _ = a.b.create_empty_object_literal(),
+        O::CloneObject => {
+            let s = a.b.feedback_slot(FeedbackSlotKind::CloneObject);
+            a.b.clone_object(x, 0, s).star(r);
+            a.get_named(r, "p");
+        }
+        O::GetTemplateObject => {
+            let k = a.b.template_object(vec![("x".into(), Some("x".into()))]);
+            a.b.get_template_object(k, a.lit).star(r);
+            a.get_named(r, "length");
+        }
+        O::CreateClosure => {
+            let k = a.b.function_constant(child(caught));
+            a.b.create_closure(k, a.closure, 0);
+        }
+        O::CreateFunctionContext | O::CreateBlockContext => {
+            let k =
+                a.b.scope_constant(ScopeId(u32::from(op == O::CreateBlockContext)));
+            if op == O::CreateBlockContext {
+                a.b.create_block_context(k);
+            } else {
+                a.b.create_function_context(k, 2);
+            }
+            a.b.star(r).ldar(x).sta_context_slot(r, 0, 0);
+            a.b.lda_context_slot(r, 0, 0);
+        }
+        O::CreateCatchContext => {
+            let k = a.b.scope_constant(ScopeId(2));
+            a.b.create_catch_context(x, k).star(r);
+            a.b.lda_context_slot(r, 0, 0);
+        }
+        O::CreateUnmappedArguments => {
+            a.b.create_unmapped_arguments().star(r);
+            a.get_named(r, "length");
+        }
+        O::CreateRestParameter => {
+            a.b.create_rest_parameter().star(r);
+            a.get_named(r, "length");
+        }
+        // The last key of `for (k in x)`.
+        O::JumpIfForInDone | O::ForInEnumerate | O::ForInPrepare | O::ForInNext | O::ForInStep => {
+            let s = a.b.feedback_slot(FeedbackSlotKind::ForIn);
+            let (cache, at) = (a.b.new_register_list(3), a.b.new_register());
+            let pair = RegisterList::new(cache.first().local_index().unwrap(), 2);
+            let (next, done) = (a.b.new_label(), a.b.new_label());
+            a.b.lda_null().star(r).ldar(x);
+            a.b.jump_if_undefined_or_null(done).to_object(ctx);
+            a.b.for_in_enumerate(ctx).for_in_prepare(cache, s);
+            a.b.lda_zero().star(at);
+            let head = a.b.bound_label();
+            a.b.jump_if_for_in_done(done, at, cache.get(2));
+            a.b.for_in_next(ctx, at, pair, s).jump_if_undefined(next);
+            a.b.star(r);
+            a.b.bind(next);
+            a.b.for_in_step(at).jump_loop(head, 0, a.loop_);
+            a.b.bind(done);
+            a.b.ldar(r);
+        }
+        O::GetIterator => _ = a.b.get_iterator(x, a.named, a.call),
+        O::SetPendingMessage => {
+            a.b.lda_the_hole().set_pending_message();
+            a.b.set_pending_message().ldar(x);
+        }
+        O::ThrowIfNotSuperConstructor => {
+            a.b.throw_if_not_super_constructor(x).ldar(x);
+        }
         _ => call_body(a, op, x, y),
     }
 }
@@ -487,15 +649,34 @@ fn all_ops() -> impl Iterator<Item = Opcode> {
     HOT.into_iter().chain(CALLS).chain(PREFIXES)
 }
 
+/// The function that the `CreateClosure` function with this `caught` makes a closure of: it comes
+/// right after that function in the unit.
+fn child(caught: bool) -> FunctionId {
+    let at = all_ops()
+        .position(|op| op == Opcode::CreateClosure)
+        .unwrap() as u32;
+    FunctionId(1 + 2 * at + 2 * u32::from(caught) + 1)
+}
+
 /// The script: the globals of [`VALUES`] and [`CALLEES`], `g`, and the functions `t0`, `t1`, ...
 /// (2 per opcode of [`all_ops`]).
 fn program() -> VerifiedUnit {
-    let mut fns = Vec::new();
-    for op in all_ops() {
-        fns.push(function(op, false));
-        fns.push(function(op, true));
+    let (mut fns, mut names) = (Vec::new(), Vec::new());
+    for (i, op) in all_ops().enumerate() {
+        for caught in [false, true] {
+            names.push((fns.len() + 1, format!("t{}", 2 * i + usize::from(caught))));
+            fns.push(function(op, caught));
+            if op == Opcode::CreateClosure {
+                let mut c = Asm::new(meta("child", 0, fns.len() as u32, 0, 0));
+                assert_eq!(child(caught), FunctionId(fns.len() as u32 + 1));
+                c.b.lda_undefined().return_();
+                fns.push(c.finish());
+            }
+        }
     }
-    let tests = fns.len();
+    for (i, name) in ["F", "k", "self_", "thr"].into_iter().enumerate() {
+        names.push((fns.len() + 1 + i, name.to_string()));
+    }
     let mut ctor = Asm::new(meta("F", 0, 0, 0, 0));
     ctor.b.lda_undefined().return_();
     let mut k = Asm::new(meta("k", 1, 0, 0, 0));
@@ -508,13 +689,10 @@ fn program() -> VerifiedUnit {
     thr.b.lda_smi(7).throw();
     fns.extend([ctor, k, this, thr].map(Asm::finish));
     let mut s = Asm::script(0);
-    for i in 0..fns.len() {
-        let c = s.b.function_constant(FunctionId(i as u32 + 1));
+    for (id, name) in names {
+        let c = s.b.function_constant(FunctionId(id as u32));
         s.b.create_closure(c, s.closure, 0);
-        match i.checked_sub(tests) {
-            None => _ = s.sta_global(&format!("t{i}")),
-            Some(j) => _ = s.sta_global(["F", "k", "self_", "thr"][j]),
-        }
+        s.sta_global(&name);
     }
     let none = s.b.new_register_list(0);
     s.construct_global("F", none).sta_global("inst");
@@ -546,7 +724,13 @@ fn program() -> VerifiedUnit {
     let mut all = vec![s.finish()];
     all.extend(fns);
     let names = vec![("a", VariableMode::Var), ("b", VariableMode::Let)];
-    unit_with_scopes("", vec![(ScopeKind::Function, None, names)], all)
+    let one = |name| vec![(name, VariableMode::Let)];
+    let scopes = vec![
+        (ScopeKind::Function, None, names),
+        (ScopeKind::Block, None, one("c")),
+        (ScopeKind::Catch, None, one("d")),
+    ];
+    unit_with_scopes("", scopes, all)
 }
 
 // ---- the runs ------------------------------------------------------------------------------
@@ -608,6 +792,10 @@ fn cases(op: Opcode) -> Vec<(&'static str, &'static str)> {
             | O::TestLessThanOrEqual
             | O::TestGreaterThanOrEqual
             | O::TestInstanceOf
+            | O::Mod
+            | O::TestIn
+            | O::DeletePropertyStrict
+            | O::DeletePropertySloppy
     );
     let ys = if two { &VALUES[..] } else { &VALUES[..1] };
     VALUES
@@ -616,6 +804,8 @@ fn cases(op: Opcode) -> Vec<(&'static str, &'static str)> {
         // No array of 2^31 elements; a define has an object (BytecodeGen).
         .filter(|&(_, y)| !(op == O::SetKeyedProperty && y == "max"))
         .filter(|(x, _)| op != O::DefineNamedOwnProperty || VALUES[9..].contains(x))
+        // The home object of a method.
+        .filter(|(x, _)| op != O::GetNamedPropertyFromSuper || VALUES[9..].contains(x))
         .collect()
 }
 
@@ -777,8 +967,13 @@ fn t1_lean_tables_name_the_hot_opcodes() {
     for op in HOT {
         let f = op.info().flags;
         assert!(op.prefix_scale().is_none(), "{op:?}");
-        // A call pushes a frame in its fast body: never a lean step.
-        assert!(!f.contains(ep9_bytecode::OpcodeFlags::CALL), "{op:?}");
+        // A call pushes a frame in its fast body: never a lean step. The other 2 opcodes with the
+        // flag run what they call to its end, in Rust.
+        assert!(
+            !f.contains(ep9_bytecode::OpcodeFlags::CALL)
+                || matches!(op, Opcode::CallRuntime | Opcode::GetIterator),
+            "{op:?}"
+        );
         assert!(!f.contains(ep9_bytecode::OpcodeFlags::RETURN), "{op:?}");
     }
     let calls = lean_bytes(&crate::interp::step_call::TABLE, call_generic);

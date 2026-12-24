@@ -760,8 +760,9 @@ mod view {
 /// The `GetKeyedProperty` cold body after `profile::record_keyed_cold`: the view case
 /// ([`view::get`]: the element or undefined into the accumulator), then a private name that the
 /// stub cache knows (`ic::private::probe_load`, E8), then a public symbol key
-/// (`slow::property::get_symbol`), else the generic operation (`slow::prop`, as `ops.rs`
-/// `prop_cold`). The view case is here, not in [`fast_get`], so the
+/// (`slow::property::get_symbol`), then an atom key of an object ([`get_name`]) and a character of
+/// a string ([`char_of`]), else the generic operation (`slow::prop`, as `ops.rs` `prop_cold`). The
+/// view case is here, not in [`fast_get`], so the
 /// fast handler keeps the base code of its Array path (TA-X86-KEYED: in the fast handler its
 /// bound code made the x86-64 handler save 6 registers on entry). A view load hit pays the
 /// jump to the cold handler and its record, as before TA-2.
@@ -781,6 +782,25 @@ pub(crate) fn cold_get(st: &mut St<'_>, o: u64, k: u64) -> Done {
             let r = slow::property::get_symbol(st.cx, st.fp, st.pc, o, k);
             return st.result(r);
         }
+    } else if kinds::is_object(o) {
+        // A proxy, an arguments object, a view or a namespace has no case and no answer in its storage.
+        if crate::string::is_atom(k) && !crate::exotic::is_hooked(kinds::cell_kind(o)) {
+            let h = private::name_case(st.rt(), o, k);
+            if let Some(v) = private::own_name_hit(o, k, h) {
+                st.acc = v;
+                return Done::Next;
+            }
+            // The shape of an object in dictionary mode says nothing about its names: no case.
+            let r = if h == UNDEFINED && shape::is_dictionary(shape::shape_of(o)) {
+                get_dictionary_name(st.cx, st.fp, st.pc, o, k)
+            } else {
+                get_name(st.cx, st.fp, st.pc, o, k, h)
+            };
+            return st.result(r);
+        }
+    } else if let Some(v) = char_of(st.rt(), o, k) {
+        st.acc = v;
+        return Done::Next;
     }
     let r = crate::interp::slow::prop(
         st.cx,
@@ -1255,4 +1275,94 @@ fn front_hit(cx: &mut Cx, at: (*const u8, *mut u64), o: u64, k: u64, v: u64, s: 
 thread_local! {
     /// Tests: how often the cold body ran [`set_whole`].
     pub(crate) static FRONT_RUNS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
+// ---- a name key and a character (KEYED-NAME) ----------------------------------------------------
+// At the file end: no line above moves.
+
+/// `o[k]` for the object `o` with a fast shape and a kind with no hooks, and the atom `k`, whose case
+/// `h` in the stub cache ([`private::name_case`]) is no own data property: the handler cell of a
+/// prototype or of a missing name, or none. With none: the `length` or the element of an Array, the
+/// answer of the property storage as `property::stored_get` gives it, or the generic operation where the
+/// storage does not tell. One lookup for each object of the chain, as the generic walk does. A value
+/// from an object with a fast shape gets a case for the next load, when it is its turn
+/// (`stub_cache::turn`). GC point.
+#[inline(never)]
+fn get_name(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, k: u64, h: u64) -> u64 {
+    let rt = cx.rt();
+    if let Some(v) = private::chain_name_hit(rt, o, k, h) {
+        return v;
+    }
+    if object::is_array(o)
+        && let Some(v) = crate::property::array_own(rt, o, k)
+    {
+        return v;
+    }
+    let data = |a: i32| a & object::attr::ACCESSOR == 0;
+    let hit = if let Some(own) = private::learn_name(rt, o, k) {
+        own
+    } else {
+        let above = crate::property::stored_get_above(rt, o, k);
+        if let Some((v, a)) = above
+            && data(a)
+            && crate::stub_cache::takes_chain_name(rt)
+        {
+            return learn_chain(cx, fp, pc, o, k, v);
+        }
+        above
+    };
+    match hit {
+        Some((v, a)) if data(a) => v,
+        Some((pair, _)) => run_getter(cx, fp, pc, o, pair),
+        None => slow::prop(cx, fp, pc, PropOp::GetKeyed, o, k, UNDEFINED),
+    }
+}
+
+/// `o[k]` for the object `o` in dictionary mode, whose kind has no hooks, and the atom `k`. GC point.
+#[inline(never)]
+fn get_dictionary_name(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, k: u64) -> u64 {
+    match crate::property::stored_get(cx.rt(), o, k) {
+        Some((v, a)) if a & object::attr::ACCESSOR == 0 => v,
+        Some((pair, _)) => run_getter(cx, fp, pc, o, pair),
+        // The `length` of an Array, an element.
+        None => slow::prop(cx, fp, pc, PropOp::GetKeyed, o, k, UNDEFINED),
+    }
+}
+
+/// The result of the getter of the ACCESSOR_PAIR `pair` for the object `o`, or 0 with a pending
+/// exception. GC point (it runs JS).
+#[inline(never)]
+fn run_getter(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, pair: u64) -> u64 {
+    crate::native::no_call_mark(cx);
+    cx.rt().enter(fp, pc);
+    crate::accessor::call_getter(cx, pair, o).unwrap_or(0)
+}
+
+/// [`private::learn_chain_name`] after the load `o[k]` gave `v`, which it gives back. Out of line: 1
+/// of 32 misses gets here. GC point: `v` lives in a Rust local (conservative scan).
+#[cold]
+#[inline(never)]
+fn learn_chain(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, k: u64, v: u64) -> u64 {
+    crate::native::no_call_mark(cx);
+    let rt = cx.rt();
+    rt.enter(fp, pc);
+    private::learn_chain_name(rt, o, k);
+    v
+}
+
+/// `s[k]` for a string `s` that is one piece and an int32 index below its length, if the character
+/// has its atom already. Any values. No allocation: not a GC point.
+#[inline(always)]
+fn char_of(rt: &Runtime, s: u64, k: u64) -> Option<u64> {
+    if k & NUMBER_TAG != NUMBER_TAG {
+        return None;
+    }
+    // A negative index is above every length.
+    match crate::string::seq_read(s, int32_of(k) as u32) {
+        crate::string::SeqRead::Unit(u) => {
+            let a = rt.single_char(u8::try_from(u).ok()?);
+            (a != UNDEFINED).then_some(a)
+        }
+        _ => None,
+    }
 }

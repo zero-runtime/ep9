@@ -2203,6 +2203,7 @@ ep9_vm::tier::InstallRefused :: impl core::marker::Sync for InstallRefused (auto
 ep9_vm::tier::InstallRefused :: variant Breakpoint
 ep9_vm::tier::InstallRefused :: variant Install(InstallError)
 ep9_vm::tier::InstallRefused :: variant NoVector
+ep9_vm::tier::KEYED_NAME_BIT :: const KEYED_NAME_BIT: u32
 ep9_vm::tier::OPS_F :: const OPS_F: usize
 ep9_vm::tier::OPS_I :: const OPS_I: usize
 ep9_vm::tier::OPS_S :: const OPS_S: usize
@@ -2217,6 +2218,7 @@ ep9_vm::tier::Registered :: impl<'r> !core::marker::Send for Registered<'r> (aut
 ep9_vm::tier::Registered :: impl<'r> !core::marker::Sync for Registered<'r> (auto)
 ep9_vm::tier::Registered :: struct Registered<'r> { .. }
 ep9_vm::tier::STATS :: const STATS: bool
+ep9_vm::tier::STUB_OP_NAME_LOAD :: const STUB_OP_NAME_LOAD: u32
 ep9_vm::tier::SiteUse :: enum SiteUse
 ep9_vm::tier::SiteUse :: impl core::clone::Clone for SiteUse
 ep9_vm::tier::SiteUse :: impl core::clone::TrivialClone for SiteUse
@@ -2228,8 +2230,10 @@ ep9_vm::tier::SiteUse :: impl core::marker::Copy for SiteUse
 ep9_vm::tier::SiteUse :: impl core::marker::Send for SiteUse (auto)
 ep9_vm::tier::SiteUse :: impl core::marker::StructuralPartialEq for SiteUse
 ep9_vm::tier::SiteUse :: impl core::marker::Sync for SiteUse (auto)
+ep9_vm::tier::SiteUse :: variant Char
 ep9_vm::tier::SiteUse :: variant Inline
 ep9_vm::tier::SiteUse :: variant Megamorphic
+ep9_vm::tier::SiteUse :: variant Name
 ep9_vm::tier::SiteUse :: variant Plain
 ep9_vm::tier::SiteUse :: variant Step
 ep9_vm::tier::SiteUse :: variant Unused
@@ -2282,6 +2286,7 @@ ep9_vm::tier::TierState :: variant Installed
 ep9_vm::tier::TierState :: variant Refused
 ep9_vm::tier::TierWord :: impl TierWord
 ep9_vm::tier::TierWord :: impl TierWord :: const fn cause(self) -> u8
+ep9_vm::tier::TierWord :: impl TierWord :: const fn direct(self) -> u32
 ep9_vm::tier::TierWord :: impl TierWord :: const fn hotness(self) -> u32
 ep9_vm::tier::TierWord :: impl TierWord :: const fn state(self) -> TierState
 ep9_vm::tier::TierWord :: impl core::clone::Clone for TierWord
@@ -2297,6 +2302,7 @@ ep9_vm::tier::TierWord :: struct TierWord(_)
 ep9_vm::tier::call_frame_counts :: fn call_frame_counts() -> [u64; 9]
 ep9_vm::tier::construct_frame_counts :: fn construct_frame_counts() -> [u64; 4]
 ep9_vm::tier::family_of :: const fn family_of(ep9_bytecode::opcodes::Opcode) -> core::option::Option<Family>
+ep9_vm::tier::is_lean_step :: fn is_lean_step(ep9_bytecode::opcodes::Opcode) -> bool
 ep9_vm::tier::named_step_counts :: fn named_step_counts() -> [[u64; 14]; 3]
 ep9_vm::tier::step_counts :: fn step_counts() -> [u64; 256]
 ep9_vm::versions :: mod versions

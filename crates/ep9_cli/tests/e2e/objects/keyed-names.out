@@ -1,0 +1,112 @@
+plain string a: number 1 | number 1 | number 1 | number 1 | number 1 | number 1
+plain string b: string two | string two | string two | string two | string two | string two
+plain string c: number 3.5 | number 3.5 | number 3.5 | number 3.5 | number 3.5 | number 3.5
+plain string d: object null | object null | object null | object null | object null | object null
+plain string e: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+plain string zz: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+plain symbol: string sym | string sym | string sym | string sym | string sym | string sym
+plain string a: number 1 | number 1 | number 1 | number 1 | number 1 | number 1
+plain string toString: function | function | function | function | function | function
+plain string __proto__: object | object | object | object | object | object
+plain number 0: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+plain string 0: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+plain number 1.5: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+plain number -1: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+plain boolean true: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+plain object: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+plain undefined undefined: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a key with toString object: string two | string two | string two | string two | string two | string two
+a key with toString object: throws 7 | throws 7 | throws 7 | throws 7 | throws 7 | throws 7
+out of line string f0: number 0 | number 0 | number 0 | number 0 | number 0 | number 0
+out of line string f1: number 1 | number 1 | number 1 | number 1 | number 1 | number 1
+out of line string f12: number 12 | number 12 | number 12 | number 12 | number 12 | number 12
+out of line string f29: number 29 | number 29 | number 29 | number 29 | number 29 | number 29
+out of line string f30: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a dictionary string k0: number 0 | number 0 | number 0 | number 0 | number 0 | number 0
+a dictionary string k3: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a dictionary string k199: number 199 | number 199 | number 199 | number 199 | number 199 | number 199
+inherited string a: number 1 | number 1 | number 1 | number 1 | number 1 | number 1
+inherited string own: number 5 | number 5 | number 5 | number 5 | number 5 | number 5
+inherited string zz: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a new value string a: string new | string new | string new | string new | string new | string new
+shadowed string a: string mine | string mine | string mine | string mine | string mine | string mine
+deleted string a: string new | string new | string new | string new | string new | string new
+deleted string own: number 5 | number 5 | number 5 | number 5 | number 5 | number 5
+before the getter string x: number 1 | number 1 | number 1 | number 1 | number 1 | number 1
+before the getter string y: number 2 | number 2 | number 2 | number 2 | number 2 | number 2
+a getter string x: string g | string g | string g | string g | string g | string g
+a getter string y: number 2 | number 2 | number 2 | number 2 | number 2 | number 2
+an inherited getter string x: string g | string g | number 2 | number 2 | number 2 | number 2
+an inherited getter string y: number 2 | number 2 | number 2 | number 2 | number 2 | number 2
+a getter that throws string x: throws 9 | throws 9 | throws 9 | throws 9 | throws 9 | throws 9
+a getter that throws string y: number 2 | number 2 | number 2 | number 2 | number 2 | number 2
+a value again string x: string v | string v | string v | string v | string v | string v
+a value again string y: number 2 | number 2 | number 2 | number 2 | number 2 | number 2
+an array string length: number 3 | number 3 | number 3 | number 3 | number 3 | number 3
+an array string name: string n | string n | string n | string n | string n | string n
+an array string 1: number 20 | number 20 | number 20 | number 20 | number 20 | number 20
+an array string 3: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+an array number 1: number 20 | number 20 | number 20 | number 20 | number 20 | number 20
+an array number 3: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+an array string 01: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+an array string -0: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+an array string x: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a shorter array string length: number 1 | number 1 | number 1 | number 1 | number 1 | number 1
+a shorter array string 1: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a function string length: number 2 | number 2 | number 2 | number 2 | number 2 | number 2
+a function string name: string f | string f | string f | string f | string f | string f
+a function string prototype: object | object | object | object | object | object
+a function string x: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+arguments string length: number 2 | number 2 | number 2 | number 2 | number 2 | number 2
+arguments string 0: number 4 | number 4 | number 4 | number 4 | number 4 | number 4
+arguments string 1: number 5 | number 5 | number 5 | number 5 | number 5 | number 5
+arguments string 2: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+arguments string callee: function | function | function | function | function | function
+arguments number 0: number 4 | number 4 | number 4 | number 4 | number 4 | number 4
+elements string 0: string zero | string zero | string zero | string zero | string zero | string zero
+elements string 7: string seven | string seven | string seven | string seven | string seven | string seven
+elements string 00: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+elements string a: number 1 | number 1 | number 1 | number 1 | number 1 | number 1
+elements number 0: string zero | string zero | string zero | string zero | string zero | string zero
+elements number 7: string seven | string seven | string seven | string seven | string seven | string seven
+elements number 8: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a string number 0: string a | string a | string a | string a | string a | string a
+a string number 2: string c | string c | string c | string c | string c | string c
+a string number 3: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a string number -1: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a string string 0: string a | string a | string a | string a | string a | string a
+a string string 1: string b | string b | string b | string b | string b | string b
+a string string length: number 3 | number 3 | number 3 | number 3 | number 3 | number 3
+a string string x: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a string number 1.5: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a string number 0: string a | string a | string a | string a | string a | string a
+a rope number 0: string a | string a | string a | string a | string a | string a
+a rope number 35: string 9 | string 9 | string 9 | string 9 | string 9 | string 9
+a rope number 36: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a rope string length: number 36 | number 36 | number 36 | number 36 | number 36 | number 36
+two-byte number 0: string a | string a | string a | string a | string a | string a
+two-byte number 1: string ቡ | string ቡ | string ቡ | string ቡ | string ቡ | string ቡ
+two-byte number 2: string é | string é | string é | string é | string é | string é
+two-byte number 3: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a number string a: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a number number 0: undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined | undefined undefined
+a number string toString: function | function | function | function | function | function
+null string a: throws TypeError | throws TypeError | throws TypeError | throws TypeError | throws TypeError | throws TypeError
+null number 0: throws TypeError | throws TypeError | throws TypeError | throws TypeError | throws TypeError | throws TypeError
+null symbol: throws TypeError | throws TypeError | throws TypeError | throws TypeError | throws TypeError | throws TypeError
+undefined string a: throws TypeError | throws TypeError | throws TypeError | throws TypeError | throws TypeError | throws TypeError
+undefined number 0: throws TypeError | throws TypeError | throws TypeError | throws TypeError | throws TypeError | throws TypeError
+undefined symbol: throws TypeError | throws TypeError | throws TypeError | throws TypeError | throws TypeError | throws TypeError
+with string objecttrue | string objecttrue | string objecttrue
+with string objectfalse | string objectfalse | string objectfalse
+with string objectfalse | string objectfalse | string objectfalse
+with string objectfalse | string objectfalse | string objectfalse
+with throws TypeError | throws TypeError | throws TypeError
+with throws TypeError | throws TypeError | throws TypeError
+with throws TypeError | throws TypeError | throws TypeError
+a proxy string a: string a | string a | string a | string a | string a | string a
+a proxy string zz: string zz | string zz | string zz | string zz | string zz | string zz
+a proxy string 0: string 0 | string 0 | string 0 | string 0 | string 0 | string 0
+a proxy string bad: throws TypeError | throws TypeError | throws TypeError | throws TypeError | throws TypeError | throws TypeError
+traps a,a,a,a,a,a,zz,zz,zz,zz,zz,zz,0,0,0,0,0,0,bad,bad,bad,bad,bad,bad
+number 1,number 3,number 2,undefined undefined,string sym,undefined undefined,undefined undefined,string two,number 1,undefined undefined,undefined undefined,undefined undefined,string new,undefined undefined,undefined undefined,number 3.5,undefined undefined,number 3,number 2,undefined undefined,string new,undefined undefined,undefined undefined,string two,number 1,number 3,number 2,undefined undefined,string sym,undefined undefined,undefined undefined,string two,number 1,undefined undefined,undefined undefined,undefined undefined,string new,undefined undefined,undefined undefined,number 3.5,undefined undefined,number 3,number 2,undefined undefined,string new,undefined undefined,undefined undefined,string two,
