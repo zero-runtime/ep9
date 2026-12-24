@@ -117,6 +117,11 @@ fn errors() {
         Err(AllocError::UnknownKind(unknown))
     );
     assert_eq!(heap.alloc(NODE, usize::MAX), Err(AllocError::TooLarge));
+    assert_eq!(heap.alloc(LEAF, usize::MAX), Err(AllocError::TooLarge));
+    assert_eq!(
+        heap.alloc(unknown, usize::MAX),
+        Err(AllocError::UnknownKind(unknown))
+    );
     let dup = heap.register_kind(
         NODE,
         CellKind {

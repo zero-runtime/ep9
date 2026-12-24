@@ -4,7 +4,8 @@
 //! functions, `compileFunction`), node's argument checks and the sandbox sync.
 //!
 //! ```text
-//!  n.makeContext()                  a new realm with a no-op console (V8's form) ─► its global
+//!  n.makeContext(strings)           a new realm with a no-op console (V8's form) ─► its global;
+//!                                   strings false: no code from strings in it ([`compile_strings`])
 //!  n.compile(src, file, g, out, line, column)
 //!                                   compile ─► an id in Shared::vm (the unit table); line and
 //!                                   column: the offsets of the script (in the cache key only:
@@ -57,11 +58,15 @@
     clippy::unreachable
 )]
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use ep9_bytecode::{FunctionCtorKind, VerifiedUnit};
 use ep9_frontend::{CodegenError, CompileError, CompileOptions, Strictness};
-use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor, Throw};
+use ep9_vm::{
+    Args, Cx, ErrorKind, HostFn, IntrinsicId, JsObject, JsResult, Local, PropertyDescriptor, Throw,
+    WellKnownSymbol,
+};
 
 use super::{object_of, run_lib, shared};
 use crate::load::{self, Compile};
@@ -165,7 +170,7 @@ impl Units {
 /// Makes `node:vm`: the host functions, then `lib/vm.js` with them.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let table: [(&str, u32, HostFn); 6] = [
-        ("makeContext", 0, make_context),
+        ("makeContext", 1, make_context),
         ("compile", 6, compile),
         ("run", 3, run),
         ("evaluate", 8, evaluate),
@@ -187,16 +192,18 @@ fn noop<'s>(
     Ok(Local::undefined())
 }
 
-/// `n.makeContext()`: a new realm (all builtin tables) with V8's no-op `console` (writable,
+/// `n.makeContext(strings)`: a new realm (all builtin tables) with V8's no-op `console` (writable,
 /// not enumerable, configurable) and the stack shim of the realm (`stack.rs`: its own
 /// `Error.captureStackTrace` and `Error.stackTraceLimit`; no `Error.prepareStackTrace`, as in
-/// node); gives its global object.
+/// node); gives its global object. `strings` false: `codeGeneration.strings: false`
+/// ([`refuse_strings`]).
 fn make_context<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
-    _args: Args<'s>,
+    args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    let refuse = args.get(0).as_bool() == Some(false);
     let g = cx.create_realm()?;
     cx.with_realm(g, |cx| {
         super::stack::install(cx, false)?;
@@ -205,6 +212,9 @@ fn make_context<'s>(
             let f = cx.new_builtin_closure(noop, name, 0, Local::undefined());
             cx.create_data_property_or_throw(console, *name, f)?;
         }
+        if refuse {
+            refuse_strings(cx, g)?;
+        }
         cx.define_property_or_throw(
             g,
             "console",
@@ -212,6 +222,65 @@ fn make_context<'s>(
         )
     })?;
     Ok(g.into())
+}
+
+/// V8's message of the EvalError for code from a string in a realm that allows none.
+const NO_STRINGS: &str = "Code generation from strings disallowed for this context";
+
+/// The mark of a realm that allows no code from strings: an own property of an object that each
+/// realm has and that no JS code gets (as the second place of `K`, `keep.rs`). So the mark lives
+/// as long as the realm, and Rust holds no JS value (rule G-1).
+const MARKED: IntrinsicId = IntrinsicId::AsyncFromSyncIteratorPrototype;
+const MARK: WellKnownSymbol = WellKnownSymbol::TO_PRIMITIVE;
+
+thread_local! {
+    /// True once a context of this thread had a [`MARK`]: until then the hook reads no realm.
+    static MARKS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `codeGeneration.strings: false` for the current realm, whose global object is `g`: the
+/// [`MARK`] that [`compile_strings`] reads, and an `eval` that always throws. ECMA-262 returns
+/// `eval(7)` before it asks the host (PerformEval step 2); node refuses each value there. A
+/// direct eval calls this function too, because it is not `%eval%`.
+fn refuse_strings<'s>(cx: &mut Cx<'s>, g: Local<'s, JsObject>) -> JsResult<()> {
+    MARKS.set(true);
+    let marked = cx.intrinsic(MARKED);
+    let mark = cx.well_known_symbol(MARK);
+    let yes = PropertyDescriptor::data(Local::boolean(true), false, false, false);
+    cx.define_property_or_throw(marked, mark, yes)?;
+    let eval = cx.new_builtin_closure(refused_eval, "eval", 1, Local::undefined());
+    let eval = PropertyDescriptor::data(eval.into(), true, false, true);
+    cx.define_property_or_throw(g, "eval", eval)
+}
+
+/// `eval` of a context with `codeGeneration.strings: false`.
+fn refused_eval<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Err(cx.throw_error(ErrorKind::EvalError, NO_STRINGS))
+}
+
+/// HostEnsureCanCompileStrings (sec-hostensurecancompilestrings) of a runtime: an EvalError of the
+/// callee realm if that realm has the [`MARK`] (the `Function` constructors, and `%eval%` where
+/// code still reaches it).
+pub(crate) fn compile_strings(
+    cx: &mut Cx<'_>,
+    _parameters: &[String],
+    _body: &str,
+    _direct: bool,
+) -> JsResult<()> {
+    if !MARKS.get() {
+        return Ok(());
+    }
+    let marked = cx.intrinsic(MARKED);
+    let mark = cx.well_known_symbol(MARK);
+    match cx.get_own_property(marked, mark)? {
+        None => Ok(()),
+        Some(_) => Err(cx.throw_error(ErrorKind::EvalError, NO_STRINGS)),
+    }
 }
 
 /// The global object argument `v` of a host function: an object, or undefined for the main

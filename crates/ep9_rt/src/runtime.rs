@@ -126,6 +126,8 @@ impl Runtime {
         };
         // HH-2: `import.meta` gets node's keys (`module::meta`).
         isolate.set_import_meta_hook(Some(crate::module::meta::fill));
+        // `codeGeneration.strings: false` of a node:vm context.
+        isolate.set_compile_strings_hook(Some(crate::node::vm::compile_strings));
         isolate
             .with_cx(|cx| {
                 let k = keep::install(cx)?;

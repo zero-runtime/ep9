@@ -1799,10 +1799,10 @@ fn chain_walk_cost() {
 // only when the child env var is set; `PRESCAN_CAP` keeps its value). Each T-HOLES abort row of
 // tests/stack_holes.tsv (at its `n_abort` and at 2,000,000 levels) and each FORMS row (at
 // 2,000,000 levels) must give a RangeError of layer 1 or 2 in its child: never a signal, never
-// `Range(PreScan)`. The one exception is the T-HOLES row rule: an abort row whose text is not a
+// `Range(PreScan)`. The T-HOLES row rule is an exception: an abort row whose text is not a
 // valid program (`valid` no) may also give a SyntaxError (a parse that fits the stack ends at
-// the error). Before them, 4 site jobs show that each of the 4 compares is off in a child and
-// on in this process.
+// the error). In the profile dev-opt a valid text may also give Ok at its `n_abort`. Before them,
+// 4 site jobs show that each of the 4 compares is off in a child and on in this process.
 
 /// The T-HOLES table (`tests/stack_holes.tsv`; its header has the column rules).
 const NO_L0_TABLE: &str = include_str!("../tests/stack_holes.tsv");
@@ -1920,15 +1920,30 @@ fn no_l0_site_text() -> String {
 
 /// Is `word` a right T-NO-L0 result of `job`? A RangeError of layer 1 or 2; for an abort row
 /// also a kind of its `expect` column (STOP, and Syntax when the text is not valid).
-fn no_l0_allowed(job: &NoL0Job, word: &str) -> bool {
+///
+/// `n_abort` was hunted with the parser frames of the profiles `dev` and `release`. In `dev-opt`
+/// ([`other_frames`]) they are smaller, so at that size a valid text may fit on the worker stack
+/// (linux-arm64, `((a))=0`: 432 bytes for each level, 448 in `release`; 237,398 levels fit). Then
+/// `Ok` is the right result. At [`NO_L0_BIG`] each row must stop in every profile.
+fn no_l0_allowed(job: &NoL0Job, word: &str, other_frames: bool) -> bool {
     let range = matches!(word, "Range(StackLimit)" | "Range(Ast)" | "Range(Pass)");
     match job {
-        NoL0Job::Row(.., expect) => {
-            expect.split('|').any(|k| k == word)
-                && (range || (word == "Syntax" && expect.ends_with("|Syntax")))
+        NoL0Job::Row(.., n, expect) => {
+            let valid = !expect.ends_with("|Syntax");
+            (word == "Ok" && other_frames && valid && *n != NO_L0_BIG)
+                || (expect.split('|').any(|k| k == word) && (range || (word == "Syntax" && !valid)))
         }
         _ => range,
     }
+}
+
+/// Is this test binary of a profile with other frames than `dev` and `release`? The folder of
+/// the binary has the name of the profile (`dev-opt`: no LTO, 16 codegen units).
+fn other_frames() -> bool {
+    std::env::current_exe()
+        .unwrap()
+        .components()
+        .any(|c| c.as_os_str() == "dev-opt")
 }
 
 /// The jobs: the 4 sites, the T-HOLES abort rows, the FORMS rows.
@@ -2052,6 +2067,7 @@ fn t_no_l0_layers_1_and_2_stop_every_deep_input() {
     let free = Condvar::new();
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::new());
+    let other_frames = other_frames();
     let start = Instant::now();
     std::thread::scope(|s| {
         for _ in 0..width {
@@ -2113,7 +2129,9 @@ fn t_no_l0_layers_1_and_2_stop_every_deep_input() {
                         .lines()
                         .find_map(|l| l.find(&mark).map(|at| l[at + mark.len()..].to_owned()));
                     let ok = status.is_some_and(|s| s.success())
-                        && word.as_deref().is_some_and(|w| no_l0_allowed(job, w));
+                        && word
+                            .as_deref()
+                            .is_some_and(|w| no_l0_allowed(job, w, other_frames));
                     results
                         .lock()
                         .unwrap()

@@ -892,6 +892,15 @@ jobs:
       - name: ep9_vm handlers
         if: ${{ !cancelled() && contains(matrix.parts, 'disasm') }}
         run: cargo xtask disasm-check --manifest-path crates/ep9_vm/Cargo.toml -p ep9_vm --expect 292
+      # The same check without LTO, as a developer has it in the profile dev-opt: a call that gets the address of a
+      # local costs a handler its tail jump there (H15). Not on linux-x64: a call through the GOT counts as a dispatch.
+      - name: ep9_vm handlers without LTO
+        if: ${{ !cancelled() && contains(matrix.parts, 'disasm') && matrix.name != 'linux-x64' }}
+        env:
+          CARGO_INCREMENTAL: 1
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/no-lto
+        run: cargo xtask disasm-check -p ep9_vm --manifest-path crates/ep9_vm/Cargo.toml --expect 292
       - name: ep9_vm handler frames # plan rule 81, docs/plan/10-quality.md 2026-11-16 note: its own check; a change that is meant updates the golden (--bless) in the same PR
         if: ${{ !cancelled() && contains(matrix.parts, 'disasm') }}
         run: cargo xtask disasm-check --manifest-path crates/ep9_vm/Cargo.toml -p ep9_vm --frames crates/ep9_vm/tests/golden/handler-frames.${{ matrix.name }}.txt

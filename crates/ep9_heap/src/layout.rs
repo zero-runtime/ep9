@@ -203,7 +203,10 @@ impl Page {
         self.vo_word(w).load(Relaxed) & m != 0
     }
 
-    pub(crate) fn set_vo(&self, addr: usize) {
+    /// By value: an allocation in an interpreter handler holds the page, and the address of it in
+    /// a call that is not inlined (a build without LTO) would keep the handler's frame alive, so
+    /// the jump to the next handler would be a call.
+    pub(crate) fn set_vo(self, addr: usize) {
         let (w, m) = self.bit(addr);
         let word = self.vo_word(w);
         // Only the mutator thread writes VO bits (allocation and sweep), so load + store is

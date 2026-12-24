@@ -609,15 +609,17 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - Refused, never dropped (`ERR_INVALID_ARG_VALUE`, "is not supported by ep9_rt", after node's
   checks of that option group and before any code runs): `timeout` (no script timeout),
   `breakOnSigint: true` (no SIGINT watch), `microtaskMode: 'afterEvaluate'` (one job queue per
-  isolate; a host function runs no checkpoint, H40), `codeGeneration.strings: false` and
-  `contextCodeGeneration.strings: false` (one compile-strings hook per isolate).
-  `codeGeneration.wasm: false` holds as it is (no WebAssembly). Gap (G): in `runInNewContext`
-  (the function and `Script#runInNewContext`) these refusals of context options come before
-  some of node's later checks: `contextCodeGeneration.strings: false` before createContext's
-  object check and its `microtaskMode` one-of check, and both before the script checks (the
-  script options, a SyntaxError) and the run option checks. So a call with 2 bad options can
-  name another option than node does. An object that is a context already is not refused:
+  isolate; a host function runs no checkpoint, H40). `codeGeneration.wasm: false` holds as it is
+  (no WebAssembly). Gap (G): in `runInNewContext` (the function and `Script#runInNewContext`) the
+  refusal of `microtaskMode` comes before some of node's later checks (the script options, a
+  SyntaxError, the run options). So a call with 2 bad options can name another option than node
+  does. An object that is a context already is not refused:
   node uses no context option for it.
+- `codeGeneration.strings: false` (`contextCodeGeneration` of `runInNewContext`): in that realm
+  `eval` and the 4 function constructors throw node's EvalError before a parse, also `eval` of a
+  value that is not a string (as node; ECMA-262 returns the value). The mark is on the realm
+  (`src/node/vm.rs`, `compile_strings`), so a function of the realm that other code calls throws
+  too, and an `eval` of another realm works inside it.
 - `import()` in vm code (`importModuleDynamically` of a Script and of the `runIn*` functions):
   while the script runs, an `import()` of its code (also of eval code it makes) is rejected as
   node rejects it: `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` with no option,

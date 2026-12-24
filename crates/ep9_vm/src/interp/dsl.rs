@@ -1013,10 +1013,9 @@ macro_rules! expand_threaded {
 
         $crate::interp::dsl::handler! {
             /// The cold block of `ConstructReturn` (H15 "Cold blocks"): the throw of a derived
-            /// constructor's result that is not an object. It has the handler signature but no
-            /// `ep9h__` symbol and is not in the table; `cargo xtask disasm-check` follows the
-            /// tail jump to it as part of the handler. Not `#[cold]`: on x86-64 ELF that puts it
-            /// in `.text.unlikely`, where `disasm-check` does not follow the jump.
+            /// constructor's result that is not an object. No `ep9h__` symbol, and not in the table;
+            /// `cargo xtask disasm-check` follows the tail jump to it. Not `#[cold]`: on x86-64 ELF
+            /// that puts it in `.text.unlikely`, where `disasm-check` does not follow the jump.
             ///
             /// # Safety
             /// Only `construct_return` calls this, with its arguments.
@@ -1024,7 +1023,8 @@ macro_rules! expand_threaded {
             #[allow(unused_variables)]
             fn construct_return_throw(cx, pc, fp, acc) {
                 // SAFETY: caller contract.
-                let (next, fp, acc) = unsafe { $crate::interp::construct_return(cx, fp, acc) };
+                let acc = unsafe { $crate::interp::construct_throw(cx, fp, acc) };
+                let (next, fp) = (cx.out_pc, cx.out_fp);
                 // SAFETY: `next` is the catching handler's pc or the `Exit` stub.
                 let h = cx.table[unsafe { *next } as usize];
                 // SAFETY: as in the opcode handlers.

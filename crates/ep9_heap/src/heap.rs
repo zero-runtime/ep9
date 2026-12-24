@@ -830,39 +830,39 @@ impl Heap {
         Ok(())
     }
 
-    /// Allocates a cell of `kind` with `size` bytes (word0 included). The cell is WHITE, its
-    /// ShapeId is 0, and every word after word0 holds `undefined`. The caller sets the
-    /// ShapeId and the fields that the kind's size and trace functions read before the next
-    /// GC point (no barrier needed: elision E2).
-    ///
-    /// For a kind with a fixed size, `size` must round to that size
-    /// ([`AllocError::WrongSize`] otherwise). A [`Space::Shape`] kind is not in this entry's
-    /// table, so it gives [`AllocError::UnknownKind`]: use [`Heap::alloc_shape`]. (A finer
-    /// error here would change how LLVM inlines this function: +0.4% instructions on ci-v0.)
+    /// [`Heap::alloc`] with a result of one word. `None`: no cell, and [`Heap::alloc_error`] has
+    /// the reason.
     ///
     /// This is a GC point: it may collect before it returns.
+    ///
+    /// The interpreter handlers allocate with this ([`Heap::alloc`] is only a wrapper around it). A
+    /// handler must give no address of a local to a call: its frame would have to live on, and the
+    /// jump to the next handler would be a call that leaves the frame on the native stack. The
+    /// `Result` of [`Heap::alloc`] has 16 bytes and would go through the memory of the handler
+    /// where this function is not inlined (a build without LTO).
+    ///
+    /// The code of each allocating handler has a copy of the first part, so look at the
+    /// instructions of the handlers when you change it (+0.3% on programs that make closures came
+    /// from one more compare).
     #[inline]
-    pub fn alloc(&self, kind: KindId, size: usize) -> Result<CellPtr, AllocError> {
+    fn alloc_word(&self, kind: KindId, size: usize) -> Option<CellPtr> {
         let kind_size = self.kind_sizes[kind.get() as usize].get();
-        if kind_size == NOT_REGISTERED {
-            return Err(AllocError::UnknownKind(kind));
-        }
-        let Some(size) = cell_size_for(size) else {
-            return Err(AllocError::TooLarge);
-        };
+        let size = cell_size_for(size)?;
         // Every path below (TLAB, overflow TLAB, LOS) reserves `size` bytes; the sweep uses the
-        // kind's size, so they must agree.
+        // kind's size, so they must agree. NOT_REGISTERED is 0, the size of no cell.
         if kind_size != DYNAMIC_SIZE && kind_size != size {
-            return Err(AllocError::WrongSize(kind));
+            return None;
         }
         if size <= MAX_SMALL_SIZE {
             let cur = self.hot.cursor.get();
             let end = cur.wrapping_add(size);
-            if end <= self.hot.limit.get() && end > cur {
+            // Without a TLAB both are 0. `cur != 0` tells the compiler that this cell is a `Some`,
+            // so a caller tests only the result of `alloc_slow`.
+            if cur != 0 && end <= self.hot.limit.get() {
                 self.hot.cursor.set(end);
                 // SAFETY: [cur, end) lies in the current TLAB hole: committed, inside a small
                 // page, holding no cell, and filled with `undefined` (`Inner::alloc_in`).
-                return Ok(unsafe { self.init_tlab_cell(cur, kind) });
+                return Some(unsafe { self.init_tlab_cell(cur, kind) });
             }
         }
         self.alloc_slow(kind, size)
@@ -970,7 +970,7 @@ impl Heap {
 
     #[cold]
     #[inline(never)]
-    fn alloc_slow(&self, kind: KindId, size: usize) -> Result<CellPtr, AllocError> {
+    fn alloc_slow(&self, kind: KindId, size: usize) -> Option<CellPtr> {
         // A small cell that fits the TLAB hole past its filled part needs only the next fill
         // step (GCPAR3), and no GC trigger: the budget counted the whole hole when the TLAB
         // took it, so the GCs run where they ran before the step fill. GC stress counts every
@@ -983,7 +983,7 @@ impl Heap {
                 drop(inner);
                 // SAFETY: `alloc_in_tlab` returned free, committed memory of the main TLAB
                 // for a cell of `size`, already filled with `undefined`.
-                return Ok(unsafe { self.init_tlab_cell(addr, kind) });
+                return Some(unsafe { self.init_tlab_cell(addr, kind) });
             }
         }
         let mut collected = self.collect_if_triggered(size);
@@ -995,13 +995,13 @@ impl Heap {
                 Some((addr, Place::Tlab)) => {
                     // SAFETY: `alloc_in` returned free, committed memory of the main TLAB for
                     // a cell of `size`, already filled with `undefined`.
-                    return Ok(unsafe { self.init_tlab_cell(addr, kind) });
+                    return Some(unsafe { self.init_tlab_cell(addr, kind) });
                 }
                 Some((addr, place)) => {
                     let small = place == Place::Overflow;
                     // SAFETY: `alloc_in` returned free, committed memory of this heap for a
                     // cell of `size`: the overflow TLAB of a small page, or a new LOS cell area.
-                    return Ok(unsafe { self.init_cell(addr, kind, size, small) });
+                    return Some(unsafe { self.init_cell(addr, kind, size, small) });
                 }
                 None if !collected => {
                     self.collect();
@@ -1013,7 +1013,7 @@ impl Heap {
                 None if !asked && self.near_limit_raised() => {
                     asked = true;
                 }
-                None => return Err(AllocError::OutOfMemory),
+                None => return None,
             }
         }
     }
@@ -3565,6 +3565,39 @@ impl Heap {
     pub fn release_outside(&self, n: usize) {
         self.inner.borrow_mut().mem.release_outside(n);
     }
+
+    /// Allocates a cell of `kind` with `size` bytes (word0 included). The cell is WHITE, its
+    /// ShapeId is 0, and every word after word0 holds `undefined`. The caller sets the
+    /// ShapeId and the fields that the kind's size and trace functions read before the next
+    /// GC point (no barrier needed: elision E2).
+    ///
+    /// For a kind with a fixed size, `size` must round to that size
+    /// ([`AllocError::WrongSize`] otherwise). A [`Space::Shape`] kind is not in this entry's
+    /// table, so it gives [`AllocError::UnknownKind`]: use [`Heap::alloc_shape`].
+    ///
+    /// This is a GC point: it may collect before it returns.
+    #[inline(always)]
+    pub fn alloc(&self, kind: KindId, size: usize) -> Result<CellPtr, AllocError> {
+        match self.alloc_word(kind, size) {
+            Some(c) => Ok(c),
+            None => Err(self.alloc_error(kind, size)),
+        }
+    }
+
+    /// Why [`Heap::alloc_word`] gave no cell of `kind` with `size` bytes.
+    #[cold]
+    #[inline(never)]
+    fn alloc_error(&self, kind: KindId, size: usize) -> AllocError {
+        let kind_size = self.kind_sizes[kind.get() as usize].get();
+        match cell_size_for(size) {
+            _ if kind_size == NOT_REGISTERED => AllocError::UnknownKind(kind),
+            None => AllocError::TooLarge,
+            Some(size) if kind_size != DYNAMIC_SIZE && kind_size != size => {
+                AllocError::WrongSize(kind)
+            }
+            Some(_) => AllocError::OutOfMemory,
+        }
+    }
 }
 
 /// [`Heap::commit_outside`]: the limit bounds the heap and the outside bytes together, and the steps
@@ -3577,7 +3610,9 @@ mod outside_bytes_tests {
     use crate::layout::PAGE_SIZE;
     use crate::tests::{LEAF, NODE, NODE_HEADER, clear_stack, test_heap};
 
-    /// A dead large NODE of a bit less than `pages` pages.
+    /// A dead large NODE of a bit less than `pages` pages. Out of line, so no register and no slot of
+    /// the test keeps its address (the scan of the stack is conservative).
+    #[inline(never)]
     fn large(heap: &Heap, pages: usize) -> Result<(), AllocError> {
         let slots = (pages * PAGE_SIZE - 8192) / 8;
         let c = heap.alloc(NODE, NODE_HEADER + 8 * slots)?;

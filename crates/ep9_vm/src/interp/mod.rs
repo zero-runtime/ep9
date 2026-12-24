@@ -534,6 +534,22 @@ impl<'a> St<'a> {
     }
 }
 
+/// [`construct_return`] for the cold block of the `ConstructReturn` handler: returns the
+/// accumulator, and leaves the pc and the frame in `cx.out_pc` and `cx.out_fp`. A result of 3
+/// words would go through the memory of the handler. In a build without LTO its frame would then
+/// have to live on, and the jump to the next handler would be a call. Not `#[cold]`: its caller
+/// calls it on every path, so the caller would be cold too (its doc says why that must not be).
+///
+/// # Safety
+/// `fp` is a live construct stub frame.
+#[inline(never)]
+pub(crate) unsafe fn construct_throw(cx: &mut Cx, fp: *mut u64, acc: u64) -> u64 {
+    // SAFETY: the same contract.
+    let (pc, fp, acc) = unsafe { construct_return(cx, fp, acc) };
+    (cx.out_pc, cx.out_fp) = (pc, fp);
+    acc
+}
+
 /// (a) The match loop.
 pub(crate) mod match_loop {
     use super::*;
