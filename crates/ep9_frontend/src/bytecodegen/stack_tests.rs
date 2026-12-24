@@ -129,7 +129,7 @@ fn codegen_bytes(form: &Form, n: usize) -> (u32, usize) {
         .build(&program)
         .semantic;
     let fe = crate::FrontEnd {
-        source: &src,
+        source: &src.as_str().into(),
         opts,
         program: &program,
         semantic: &semantic,

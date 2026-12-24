@@ -35,7 +35,7 @@
 //! | G12 | `FunctionMeta::source_start..source_end` is the function's `[[SourceText]]` (§15.4-§15.7): the function node for a declaration, an expression and an arrow; the MethodDefinition without `static` for a class method or accessor; the property for an object literal method or accessor; the Class for a class constructor, the default one too ([`SourceTexts`]). The scope pass span (`FunctionInfo::span`) stays the function node: throw and statement positions use it | `Function.prototype.toString` copies the range (M6-P2 FN-SMALL); positions do not move |
 
 use std::collections::{HashSet, VecDeque};
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use ep9_bytecode::{
     BuildError, CodeKind, FeedbackSlotKind, FunctionFlags, FunctionMeta, Register, RuntimeId,
@@ -294,7 +294,7 @@ pub(crate) struct UnitCtx<'s> {
     /// The code kind of the unit (and of function 0).
     pub(crate) code: CodeKind,
     /// Contexts from the root down to each scope (inclusive).
-    pub(crate) depth: Vec<u32>,
+    pub(crate) depth: &'s [u32],
     /// Per binding: a TDZ binding that needs an explicit hole store at scope entry.
     pub(crate) needs_hole: Vec<bool>,
     /// Per function: the entry context must be saved in a register.
@@ -373,6 +373,8 @@ pub(crate) fn module_cells(sa: &ScopeAnalysis) -> Vec<i32> {
 #[derive(Clone, Copy)]
 pub(crate) struct Parsed<'a> {
     pub(crate) source: &'a str,
+    /// The object of `source`, if it is one that the unit can share.
+    pub(crate) shared: Option<&'a Arc<str>>,
     pub(crate) opts: SourceOpts,
     pub(crate) program: &'a Program<'a>,
 }
@@ -381,6 +383,7 @@ impl<'a> Parsed<'a> {
     pub(crate) fn from_front_end(fe: &FrontEnd<'a>) -> Self {
         Self {
             source: fe.source,
+            shared: Some(fe.source),
             opts: fe.opts,
             program: fe.program,
         }
@@ -424,15 +427,18 @@ pub(crate) fn generate_unit(
     } else {
         CodeKind::Script
     };
+    let mut scratch = regopt::Scratch::kept();
+    let mut tables = std::mem::take(&mut scratch.tables);
+    tables.fill(sa);
     let cx = UnitCtx {
         source: parsed.source,
         sa,
         module,
         code,
-        depth: context_depths(sa),
-        needs_hole: hole_bindings(sa),
-        needs_entry_ctx: Vec::new(),
-        cells: module_cells(sa),
+        depth: sa.depths(),
+        needs_hole: tables.needs_hole,
+        needs_entry_ctx: tables.needs_entry_ctx,
+        cells: if module { module_cells(sa) } else { Vec::new() },
         script_ctx_scope: None,
         lines: std::cell::OnceCell::new(),
         source_texts: SourceTexts::of(parsed, sa),
@@ -441,24 +447,25 @@ pub(crate) fn generate_unit(
         base: 0,
     };
     let mut cx = cx;
-    cx.needs_entry_ctx = entry_contexts(sa, &cx.depth);
     let strict = sa.functions()[0].strict;
-    let mut scratch = regopt::Scratch::kept();
-    let mut unit = UnitBuilder::with_scratch(
-        parsed.source,
-        UnitOptions {
-            code_kind: code,
-            strict,
-            typescript: None,
-            engine_build_id: options.engine_build_id,
-            embed_source: options.embed_source,
-        },
-        scratch.take_builder(),
-    );
+    let unit_options = UnitOptions {
+        code_kind: code,
+        strict,
+        typescript: None,
+        engine_build_id: options.engine_build_id,
+        embed_source: options.embed_source,
+    };
+    let mut unit = match parsed.shared {
+        Some(text) if options.embed_source => {
+            debug_assert_eq!(text.as_ptr(), parsed.source.as_ptr());
+            UnitBuilder::with_text(Arc::clone(text), unit_options, scratch.take_builder())
+        }
+        _ => UnitBuilder::with_scratch(parsed.source, unit_options, scratch.take_builder()),
+    };
     cx.script_ctx_scope = add_scopes(&mut unit, sa, code, 0);
     cx.scratch.set(Some(scratch.for_unit(&mut unit)));
 
-    let mut done = vec![false; sa.functions().len()];
+    let mut done = tables.done;
     let mut queue: VecDeque<Job<'_>> = VecDeque::new();
     queue.push_back(Job::Program);
     let mut stubs = false;
@@ -485,6 +492,11 @@ pub(crate) fn generate_unit(
     }
     let mut scratch = cx.scratch.take().unwrap_or_default();
     scratch.give_back(&mut unit);
+    scratch.tables = UnitTables {
+        needs_hole: cx.needs_hole,
+        needs_entry_ctx: cx.needs_entry_ctx,
+        done,
+    };
     // ABI 5 section 5 (module.rs).
     if module {
         unit.set_module_records(
@@ -823,20 +835,43 @@ fn skip_trivia(source: &str, mut i: usize) -> usize {
     }
 }
 
-/// Contexts from the root down to each scope, inclusive (the scope pass uses the same rule
-/// for `hops`).
-fn context_depths(sa: &ScopeAnalysis) -> Vec<u32> {
-    let mut depth = vec![0u32; sa.scopes().len()];
-    for s in sa.scopes() {
-        let parent = s.parent.map_or(0, |p| depth[p.index()]);
-        depth[s.id.index()] = parent + u32::from(s.needs_context);
+/// The tables of [`UnitCtx`] and of the loop over the functions. The units of a thread use the same
+/// buffers, one after the other (`regopt::Scratch`).
+#[derive(Debug, Default)]
+pub(crate) struct UnitTables {
+    needs_hole: Vec<bool>,
+    needs_entry_ctx: Vec<bool>,
+    /// Per function: the unit has its code.
+    done: Vec<bool>,
+}
+
+impl UnitTables {
+    /// The tables of a unit with the analysis `sa`.
+    fn fill(&mut self, sa: &ScopeAnalysis) {
+        hole_bindings(sa, &mut self.needs_hole);
+        entry_contexts(sa, &mut self.needs_entry_ctx);
+        self.done.clear();
+        self.done.resize(sa.functions().len(), false);
     }
-    depth
+
+    #[cfg(test)]
+    fn with_room(bytes: usize) -> Self {
+        Self {
+            done: Vec::with_capacity(bytes),
+            ..Self::default()
+        }
+    }
+
+    /// The bytes that the buffers have room for.
+    fn capacity(&self) -> usize {
+        self.needs_hole.capacity() + self.needs_entry_ctx.capacity() + self.done.capacity()
+    }
 }
 
 /// Bindings that need a hole store at scope entry (G8).
-fn hole_bindings(sa: &ScopeAnalysis) -> Vec<bool> {
-    let mut needs = vec![false; sa.bindings().len()];
+fn hole_bindings(sa: &ScopeAnalysis, needs: &mut Vec<bool>) {
+    needs.clear();
+    needs.resize(sa.bindings().len(), false);
     for r in sa.references() {
         match r.resolution {
             Resolution::Binding {
@@ -870,13 +905,14 @@ fn hole_bindings(sa: &ScopeAnalysis) -> Vec<bool> {
             needs[i] = false;
         }
     }
-    needs
 }
 
 /// Functions that must save their entry context: a reference reaches more than 0 contexts out
 /// of the function while the function has pushed none (G2).
-fn entry_contexts(sa: &ScopeAnalysis, depth: &[u32]) -> Vec<bool> {
-    let mut needs = vec![false; sa.functions().len()];
+fn entry_contexts(sa: &ScopeAnalysis, needs: &mut Vec<bool>) {
+    let depth = sa.depths();
+    needs.clear();
+    needs.resize(sa.functions().len(), false);
     for r in sa.references() {
         let Resolution::Binding { binding, hops, .. } = r.resolution else {
             continue;
@@ -895,7 +931,6 @@ fn entry_contexts(sa: &ScopeAnalysis, depth: &[u32]) -> Vec<bool> {
             needs[r.function.index()] = true;
         }
     }
-    needs
 }
 
 /// The runtime scope kind of an analysis scope.

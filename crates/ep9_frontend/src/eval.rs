@@ -122,6 +122,19 @@ pub(crate) fn compile_lazy_at(
     {
         return unit.map(|unit| (unit, false));
     }
+    let made = compile_text(source, ctx, options, stack, lazy);
+    buffers::make_room(source.len(), true);
+    made
+}
+
+/// [`compile_lazy_at`] for a text with no kept parse state.
+fn compile_text(
+    source: &str,
+    ctx: &EvalContext,
+    options: CompileOptions,
+    stack: crate::l1::Stack,
+    lazy: Option<LazyMode>,
+) -> Result<(VerifiedUnit, bool), CodegenError> {
     // E8: the shim text of a JS string (lone surrogates, U+FDD0) -> the parse text. A text with
     // no U+FDD0 comes back borrowed.
     let len = source.len();
@@ -133,31 +146,25 @@ pub(crate) fn compile_lazy_at(
     });
     // E11: an indirect eval text whose functions are all valid by the recognizer. A `Function()`
     // text compiles inside a job.
-    let mut source = source;
+    let mut shared = plain.then(|| ep9_bytecode::shared_text(&source)).flatten();
     if let Some(mode) = lazy
         && !ctx.direct
         && recognize::is_on()
         && !crate::worker::on_worker()
     {
-        if let Some(_limit) = crate::l1::LimitScope::small_here() {
-            if let Some((unit, facts)) = skeleton_unit(&source, options, mode) {
-                recognize::kept::keep(&unit, facts);
-                return Ok((unit, true));
-            }
+        let made = if let Some(_limit) = crate::l1::LimitScope::small_here() {
+            skeleton_unit(&source, shared.as_ref(), options, mode)
         } else {
-            let text = source.into_owned();
+            let text = Arc::clone(shared.get_or_insert_with(|| (&*source).into()));
             let job = move || {
                 let _limit = crate::l1::LimitScope::small();
-                (skeleton_unit(&text, options, mode), text)
+                skeleton_unit(&text, Some(&text), options, mode)
             };
-            match crate::l1::run(stack, job) {
-                Ok((Some((unit, facts)), _)) => {
-                    recognize::kept::keep(&unit, facts);
-                    return Ok((unit, true));
-                }
-                Ok((None, text)) => source = Cow::Owned(text),
-                Err(spawn) => return Err(no_worker(spawn)),
-            }
+            crate::l1::run(stack, job).map_err(no_worker)?
+        };
+        if let Some((unit, facts)) = made {
+            recognize::kept::keep(&unit, facts);
+            return Ok((unit, true));
         }
     }
     let estimate = crate::prescan::estimate(source.as_bytes(), false);
@@ -167,7 +174,8 @@ pub(crate) fn compile_lazy_at(
     {
         return Err(too_deep(DepthLayer::PreScan, &source, estimate.at));
     }
-    let owned = source.into_owned();
+    // The unit, the kept state and the job have this one object.
+    let owned = shared.unwrap_or_else(|| source.into());
     let allow = Allow::from_context(ctx);
     let ran = match stack {
         // A `Function()` text compiles inside a job (function_ctor.rs): never kept.
@@ -238,8 +246,11 @@ const MANY: usize = 256;
 /// In [`LazyMode::Auto`] a text of more than [`MANY`] functions must have at least half of its
 /// bytes in their bodies. The skeleton of a text of tiny functions costs nearly as much as the
 /// text. If they all run, the text then compiles almost twice; if none runs, little is saved.
+///
+/// `shared`: the object of `text`, for the unit, if there is one.
 fn skeleton_unit(
     text: &str,
+    shared: Option<&Arc<str>>,
     options: CompileOptions,
     mode: LazyMode,
 ) -> Option<(VerifiedUnit, Arc<recognize::Facts>)> {
@@ -258,15 +269,18 @@ fn skeleton_unit(
     // R6: the recognizer bounds the real nesting, so no pre-scan. Layer 0 can count statements
     // side by side as nested; for a text that the recognizer takes it does not decide
     // (`recognized`).
-    let skeleton = recognize::skeleton::build(text, &facts);
     let skipped = Skipped::new(text, &facts);
-    let made = on_skeleton(&skeleton, &skipped, |parsed, analysis| {
+    let codegen = |parsed: bytecodegen::Parsed<'_>, analysis: &scope::ScopeAnalysis| {
         let lazy = Lazy {
             // No H-CALL: a function that function 0 calls compiles alone, or with it (L7).
             mode: LazyMode::Force,
             eager: &facts.eager,
         };
+        let parsed = bytecodegen::Parsed { shared, ..parsed };
         bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, Some(lazy))
+    };
+    let made = recognize::skeleton::with(text, &facts, |skeleton| {
+        on_skeleton(skeleton, &skipped, codegen)
     });
     // One function: that unit is of the skeleton, so it is no eager unit of the text.
     let unit = made.ok().filter(|&(_, stubs)| stubs)?.0;
@@ -507,7 +521,7 @@ fn on_skeleton<R>(
         return Err(NoUnit::Room);
     }
     const { assert!(!std::mem::needs_drop::<Program<'static>>()) };
-    buffers::with(source.len(), |allocator, kept| {
+    buffers::with(|allocator, kept| {
         let script = SourceType::script();
         let mut parsed = regex_check::parse_with(allocator, source, script, Literals::Checked)
             .map_err(|_| NoUnit::Parse)?;
@@ -534,6 +548,7 @@ fn on_skeleton<R>(
         }
         let parsed = bytecodegen::Parsed {
             source: skipped.text,
+            shared: None,
             opts: SourceOpts::script(Strictness::Sloppy),
             program,
         };
@@ -558,7 +573,7 @@ fn no_stack_at(step: NoUnit) -> Option<crate::l1::LimitScope> {
 /// Everything after the pre-scan, on the front-end worker: the checks and the scope pass,
 /// then `codegen`, which also gets the arena of the AST.
 fn on_worker<R>(
-    source: &str,
+    source: &Arc<str>,
     allow: &Allow,
     shim: &mut Shim,
     codegen: impl FnOnce(
@@ -670,6 +685,7 @@ fn on_worker<R>(
     analysis.set_caller_private(allow.caller_private());
     let parsed = bytecodegen::Parsed {
         source,
+        shared: Some(source),
         opts,
         program: &program,
     };
@@ -1131,7 +1147,7 @@ where
     if estimate.depth > PRESCAN_CAP && !crate::depth::layer0_off() {
         return Err(too_deep(DepthLayer::PreScan, source, estimate.at));
     }
-    let owned = source.to_owned();
+    let owned: Arc<str> = source.into();
     let job = move || {
         let allocator = Allocator::default();
         let mut program = if shim.is_empty() {
@@ -1160,7 +1176,9 @@ where
             &shim,
         )
     };
-    match crate::l1::run(stack, job) {
+    let ran = crate::l1::run(stack, job);
+    buffers::make_room(source.len(), false);
+    match ran {
         Ok(result) => result,
         Err(spawn) => Err(CompileError::Range(RangeError {
             kind: RangeErrorKind::StackUnavailable,
@@ -1484,9 +1502,12 @@ pub(crate) fn analyzed<R>(
         return Err(too_deep(DepthLayer::PreScan, source, estimate.at));
     }
     let allow = Allow::from_context(&EvalContext::default());
-    on_worker(source, &allow, &mut Shim::default(), |parsed, sa, _| {
-        Ok(f(parsed, sa))
-    })
+    on_worker(
+        &source.into(),
+        &allow,
+        &mut Shim::default(),
+        |parsed, sa, _| Ok(f(parsed, sa)),
+    )
 }
 
 /// Test only, the T-PASS columns of `probe::measure_forms`: the 4 walks of the eval path after
@@ -1561,7 +1582,7 @@ mod tests {
     /// fields and private names are P2-CLS-CG's codegen).
     fn outcome(src: &str, ctx: &EvalContext) -> String {
         let allow = Allow::from_context(ctx);
-        let owned = src.to_owned();
+        let owned = src.into();
         let r = crate::worker::run(crate::stack::WORKER_STACK_BYTES, move || {
             on_worker(&owned, &allow, &mut Shim::default(), |_, _, _| Ok(()))
         })
@@ -2449,7 +2470,7 @@ mod tests {
 
     /// The lazy unit of `text` from its skeleton, on this thread. `None`: the full path.
     fn from_skeleton(text: &str) -> Option<VerifiedUnit> {
-        let made = skeleton_unit(text, CompileOptions::default(), LazyMode::Force);
+        let made = skeleton_unit(text, None, CompileOptions::default(), LazyMode::Force);
         made.map(|(unit, _)| unit)
     }
 
@@ -2543,15 +2564,49 @@ mod tests {
             for _ in 0..50 {
                 assert_eq!(after(small), (arena, analysis));
             }
-            // 60 KB: a larger arena than a thread keeps, and too many references. 80 KB and more:
-            // the arena is of that job only.
+            // A larger arena than a thread keeps, or a name that is longer than the limit, and too
+            // many references.
             let many = |n: usize| format!("{} function f() {{}}", "a;".repeat(n));
             let long_name = format!("{} = 1; function f() {{}}", "a".repeat(limit + 1));
-            for (text, kept) in [(many(30_000), 0), (many(40_000), arena), (long_name, arena)] {
+            for (text, kept) in [(many(30_000), 0), (many(40_000), 0), (long_name, arena)] {
                 assert_eq!(after(&text), (kept, 0));
                 assert_eq!(after(small).0, arena);
             }
         });
+    }
+
+    /// A caller that offers the text as an object ([`ep9_bytecode::with_shared_text`]) gets a unit with
+    /// that object, on each way through the compiler: here, on a worker, from a skeleton or from the
+    /// whole text. A unit of a decoded text has its own.
+    #[test]
+    fn a_unit_has_the_text_that_the_caller_offers() {
+        let (indirect, direct) = (EvalContext::default(), direct());
+        let options = CompileOptions::default();
+        let compile = |text: &str, ctx: &EvalContext, lazy: Option<LazyMode>| {
+            let text: Arc<str> = text.into();
+            let stack = crate::l1::WORKER;
+            let made = ep9_bytecode::with_shared_text(&text, || {
+                compile_lazy_at(&text, ctx, options, stack, lazy)
+            });
+            let (unit, stubs) = made.expect("a unit");
+            let shared = Arc::ptr_eq(unit.source.as_ref().expect("a source"), &text);
+            (shared, stubs)
+        };
+        let ways = |which: &str| {
+            let text = |n: u32| format!("function f() {{ return {n}; }} f // {which}");
+            let force = Some(LazyMode::Force);
+            assert_eq!(compile(&text(1), &indirect, force), (true, true));
+            assert_eq!(compile(&text(2), &indirect, None), (true, false));
+            assert_eq!(compile(&text(3), &direct, force), (true, true));
+            assert_eq!(compile(&text(4), &direct, None), (true, false));
+            recognize::OFF_HERE.set(true);
+            assert_eq!(compile(&text(5), &indirect, force), (true, true));
+            recognize::OFF_HERE.set(false);
+            let shim = format!("{} \u{FDD0}D800", text(6));
+            assert_eq!(compile(&shim, &indirect, force), (false, false));
+        };
+        ways("on a worker");
+        on_big_stack(|| ways("here"));
     }
 
     /// Each way out of [`on_skeleton`].

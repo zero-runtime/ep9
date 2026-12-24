@@ -26,7 +26,7 @@
 //! - The source type is always set explicitly: Script or Module goal, no JSX; JS (TS: hint join).
 //! - Positions are byte offsets; [`LineMap`] turns them into line and UTF-16 column.
 
-use std::fmt;
+use std::{fmt, sync::Arc};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Directive, Program, StringLiteral};
@@ -378,7 +378,8 @@ pub fn analyze(source: &str, opts: SourceOpts) -> Result<ScopeAnalysis, CompileE
 
 /// What a consumer of the front end (the scope pass, later BytecodeGen) gets, on the worker.
 pub(crate) struct FrontEnd<'a> {
-    pub(crate) source: &'a str,
+    /// The unit has it too, with no copy.
+    pub(crate) source: &'a Arc<str>,
     pub(crate) opts: SourceOpts,
     pub(crate) program: &'a Program<'a>,
     pub(crate) semantic: &'a Semantic<'a>,
@@ -416,7 +417,7 @@ where
     if estimate.depth > PRESCAN_CAP && !depth::layer0_off() {
         return Err(RangeError::too_deep(DepthLayer::PreScan, source, Some(estimate.at)).into());
     }
-    let owned = source.to_owned();
+    let owned: Arc<str> = source.into();
     let job = move || {
         let allocator = Allocator::default();
         let program = parse(&allocator, &owned, opts)?;
@@ -428,7 +429,9 @@ where
             semantic: &semantic,
         })
     };
-    match l1::run(stack, job) {
+    let ran = l1::run(stack, job);
+    buffers::make_room(source.len(), false);
+    match ran {
         Ok(result) => result,
         Err(spawn) => Err(CompileError::Range(RangeError {
             kind: RangeErrorKind::StackUnavailable,

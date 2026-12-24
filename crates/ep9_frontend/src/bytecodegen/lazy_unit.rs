@@ -349,17 +349,19 @@ pub(crate) struct OneJob<'u, 'a> {
 pub(crate) fn generate_one(
     parsed: Parsed<'_>,
     sa: &ScopeAnalysis,
-    one: OneJob<'_, '_>,
+    mut one: OneJob<'_, '_>,
 ) -> Result<Option<(VerifiedUnit, Box<Scratch>)>, CodegenError> {
     let code = CodeKind::Eval;
-    let mut cx = UnitCtx {
+    let mut tables = std::mem::take(&mut one.scratch.tables);
+    tables.fill(sa);
+    let cx = UnitCtx {
         source: parsed.source,
         sa,
         module: false,
         code,
-        depth: super::context_depths(sa),
-        needs_hole: super::hole_bindings(sa),
-        needs_entry_ctx: Vec::new(),
+        depth: sa.depths(),
+        needs_hole: tables.needs_hole,
+        needs_entry_ctx: tables.needs_entry_ctx,
         cells: Vec::new(),
         script_ctx_scope: None,
         lines: std::cell::OnceCell::new(),
@@ -368,7 +370,6 @@ pub(crate) fn generate_one(
         scratch: std::cell::Cell::new(None),
         base: one.base,
     };
-    cx.needs_entry_ctx = super::entry_contexts(sa, &cx.depth);
     let found = nameless_meta(&cx, &one.job);
     let meta = FunctionMeta {
         parent: found.parent,
@@ -389,7 +390,7 @@ pub(crate) fn generate_one(
     cx.scratch.set(Some(one.scratch.for_unit(&mut unit)));
     let entry = FunctionMeta::entry(code, one.strict, unit.source_len());
     unit.set_function(FunctionId(0), FunctionCode::stub(entry, &[]));
-    let mut done = vec![false; sa.functions().len()];
+    let mut done = tables.done;
     done[0] = true;
     let (id, code, jobs) = gen_with_meta(&cx, parsed, one.job, meta).map_err(|e| *e)?;
     if id.0 != 1 {
@@ -403,6 +404,11 @@ pub(crate) fn generate_one(
     then_stubs(&cx, parsed, &mut unit, jobs, &mut done, one.eager)?;
     let mut scratch = cx.scratch.take().unwrap_or_default();
     scratch.give_back(&mut unit);
+    scratch.tables = super::UnitTables {
+        needs_hole: cx.needs_hole,
+        needs_entry_ctx: cx.needs_entry_ctx,
+        done,
+    };
     let (unit, builder) = unit.finish_scratch();
     scratch.keep_builder(builder);
     Ok(Some((unit.map_err(build_error)?, scratch)))

@@ -128,9 +128,7 @@ fn stack_stop(parsed: &ParserReturn<'_>) -> Option<Stopped> {
 /// so pass 2 takes the path of pass 1: no fatal error, and the lexer never jumps ahead.
 ///
 /// The assert exists only with debug assertions, so release keeps one parse (pass 1 costs
-/// about +11% parse time). Remove pass 1 when an oxc release has the fix. Pass 1 is a
-/// `#[cfg(debug_assertions)]` block (not `if cfg!`), so a release build has no
-/// `L1Config<false>` parse: one parser copy.
+/// about +11% parse time). Remove pass 1 when an oxc release has the fix.
 ///
 /// # Errors
 ///
@@ -144,7 +142,9 @@ pub(crate) fn parse<'a>(
     parse_with(allocator, source, source_type, Literals::Unknown)
 }
 
-/// [`parse`], with no [`check`] of literals that are [`Literals::Checked`].
+/// [`parse`], with no [`check`] of literals that are [`Literals::Checked`]. Then nothing reads the
+/// token list, so the parse makes none ([`ParserReturn::tokens`] is empty): oxc reserves 16 bytes
+/// for each byte of the text for it. Debug builds make it in a parse of their own, and check it.
 ///
 /// # Errors
 ///
@@ -166,7 +166,7 @@ pub(crate) fn parse_with<'a>(
         let scratch = Allocator::default();
         let first = Parser::new(&scratch, source, source_type)
             .with_options(options)
-            .with_config(L1Config::<false>::for_this_thread())
+            .with_config(L1Config::for_this_thread(false))
             .parse();
         if let Some(stop) = stack_stop(&first) {
             return Err(stop);
@@ -177,7 +177,7 @@ pub(crate) fn parse_with<'a>(
     }
     let mut parsed = Parser::new(allocator, source, source_type)
         .with_options(options)
-        .with_config(L1Config::<true>::for_this_thread())
+        .with_config(L1Config::for_this_thread(literals == Literals::Unknown))
         .parse();
     if let Some(stop) = stack_stop(&parsed) {
         return Err(stop);
@@ -185,13 +185,25 @@ pub(crate) fn parse_with<'a>(
     if literals == Literals::Unknown {
         check(source, &parsed.tokens, &mut parsed.diagnostics)
             .map_err(|at| Stopped::StackLimit(Some(at)))?;
-    } else if cfg!(debug_assertions) {
-        // A literal that does not fit this stack ends the check: no error of the text.
-        let mut errors = Vec::new();
-        let _ = check(source, &parsed.tokens, &mut errors);
-        debug_assert!(errors.is_empty(), "a checked literal: {errors:?}");
+    } else {
+        #[cfg(debug_assertions)]
+        check_again(source, source_type, options);
     }
     Ok(parsed)
+}
+
+/// Debug builds: no literal of `source`, whose literals are [`Literals::Checked`], has an error.
+#[cfg(debug_assertions)]
+fn check_again(source: &str, source_type: SourceType, options: ParseOptions) {
+    let scratch = Allocator::default();
+    let parsed = Parser::new(&scratch, source, source_type)
+        .with_options(options)
+        .with_config(L1Config::for_this_thread(true))
+        .parse();
+    // A literal that does not fit this stack ends the check: no error of the text.
+    let mut errors = Vec::new();
+    let _ = check(source, &parsed.tokens, &mut errors);
+    debug_assert!(errors.is_empty(), "a checked literal: {errors:?}");
 }
 
 #[cfg(test)]

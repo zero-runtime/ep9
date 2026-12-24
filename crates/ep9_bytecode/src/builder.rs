@@ -363,14 +363,26 @@ pub struct BuilderScratch {
     /// For [`UnitStrings`].
     placed: Vec<u32>,
     order: Vec<u32>,
+    /// Of the unit: [`UnitBuilder::scopes`] and [`UnitBuilder::functions`], empty.
+    scopes: Vec<Scope>,
+    functions: Vec<Option<FunctionCode>>,
 }
+
+/// A unit with more scopes takes the buffer that they are in. One with fewer gets a copy of the
+/// right size, and the buffer stays for the next unit.
+const SCOPES_COPIED: usize = 64;
+
+/// The size of a [`FunctionCode`] in strings.
+const FUNCTION_WEIGHT: usize = size_of::<FunctionCode>() / size_of::<UnitString>();
 
 impl BuilderScratch {
     /// The most instructions or strings that the buffers have room for: for a caller that keeps
-    /// them.
+    /// them. A function counts as the strings that would fill its bytes.
     pub fn capacity(&self) -> usize {
         let strings = self.pool.capacity().max(self.bigints.capacity());
-        strings.max(self.code.capacity() / 4)
+        strings
+            .max(self.code.capacity() / 4)
+            .max(self.functions.capacity() * FUNCTION_WEIGHT)
     }
 
     fn clear(&mut self) {
@@ -1406,18 +1418,37 @@ impl UnitBuilder {
     /// [`UnitBuilder::new`] with the buffers of an earlier unit ([`UnitBuilder::finish_scratch`]):
     /// the unit does not depend on them.
     pub fn with_scratch(source: &str, opts: UnitOptions, scratch: Box<BuilderScratch>) -> Self {
-        let source_len = u32::try_from(source.len());
-        let text: Option<Arc<str>> = opts.embed_source.then(|| source.into());
+        if opts.embed_source {
+            return Self::with_text(source.into(), opts, scratch);
+        }
         // Without its text the unit cannot take the hash later.
-        let hash = || sha256(source.as_bytes()).into();
+        let hash = sha256(source.as_bytes()).into();
+        Self::of_source(hash, source.len(), None, opts, scratch)
+    }
+
+    /// [`UnitBuilder::with_scratch`] for a unit that has its source (`opts.embed_source`): `text`
+    /// itself, not a copy.
+    pub fn with_text(text: Arc<str>, opts: UnitOptions, scratch: Box<BuilderScratch>) -> Self {
+        debug_assert!(opts.embed_source);
+        Self::of_source(SourceHash::of(&text), text.len(), Some(text), opts, scratch)
+    }
+
+    fn of_source(
+        source_hash: SourceHash,
+        len: usize,
+        source: Option<Arc<str>>,
+        opts: UnitOptions,
+        mut scratch: Box<BuilderScratch>,
+    ) -> Self {
+        let source_len = u32::try_from(len);
         let mut b = Self {
             opts,
-            source_hash: text.as_ref().map_or_else(hash, SourceHash::of),
+            source_hash,
             source_len: source_len.unwrap_or(0),
-            source: text,
-            scopes: Vec::new(),
+            source,
+            scopes: std::mem::take(&mut scratch.scopes),
+            functions: std::mem::take(&mut scratch.functions),
             scratch: Some(scratch),
-            functions: Vec::new(),
             hints: None,
             module_records: None,
             fragment: false,
@@ -1434,7 +1465,7 @@ impl UnitBuilder {
     /// that only the outer scopes have come last in the string table: the VM needs no atoms for
     /// them. `scratch` is new or of an earlier [`UnitBuilder::finish_scratch`]; the unit does not
     /// depend on it.
-    pub fn fragment_of(unit: &CompiledUnit, scratch: Box<BuilderScratch>) -> Self {
+    pub fn fragment_of(unit: &CompiledUnit, mut scratch: Box<BuilderScratch>) -> Self {
         let h = &unit.header;
         let opts = UnitOptions {
             code_kind: h.code_kind,
@@ -1448,9 +1479,9 @@ impl UnitBuilder {
             source_hash: h.source_hash.clone(),
             source_len: h.source_len,
             source: unit.source.clone(),
-            scopes: Vec::new(),
+            scopes: std::mem::take(&mut scratch.scopes),
+            functions: std::mem::take(&mut scratch.functions),
             scratch: Some(scratch),
-            functions: Vec::new(),
             hints: None,
             module_records: None,
             fragment: true,
@@ -1466,7 +1497,9 @@ impl UnitBuilder {
     /// Reserves room for `scopes` more scope descriptors and `functions` more functions
     /// (a capacity hint: the unit does not change).
     pub fn reserve(&mut self, scopes: usize, functions: usize) {
-        self.scopes.reserve_exact(scopes);
+        // Up to `SCOPES_COPIED` they stay in the buffer of the next unit too: no growth step by step.
+        let few = SCOPES_COPIED.saturating_sub(self.scopes.len());
+        self.scopes.reserve_exact(scopes.max(few));
         self.functions.reserve(functions);
     }
 
@@ -1619,26 +1652,38 @@ impl UnitBuilder {
         let unit = self.finish_in(scratch.as_deref_mut());
         if let Some(scratch) = &mut scratch {
             scratch.pool.clear();
+            scratch.scopes.clear();
+            scratch.functions.clear();
         }
         (unit, scratch)
     }
 
-    fn finish_in(self, scratch: Option<&mut BuilderScratch>) -> Result<VerifiedUnit, BuildError> {
+    fn finish_in(
+        mut self,
+        scratch: Option<&mut BuilderScratch>,
+    ) -> Result<VerifiedUnit, BuildError> {
         if let Some(e) = self.error {
             return Err(e);
         }
         let Some(scratch) = scratch else {
             return Err(BuildError::Limit("the buffers of the unit are not back"));
         };
-        let mut strings = UnitStrings::new(scratch);
+        let scopes_buffer = &mut scratch.scopes;
         let mut scopes = self.scopes;
+        if scopes.len() <= SCOPES_COPIED {
+            let mut few = Vec::with_capacity(scopes.len());
+            few.append(&mut scopes);
+            *scopes_buffer = std::mem::replace(&mut scopes, few);
+        }
+        let (pool, placed, order) = (&mut scratch.pool, &mut scratch.placed, &mut scratch.order);
+        let mut strings = UnitStrings::new(pool, placed, order);
         if !self.fragment {
             for slot in scopes.iter_mut().flat_map(|s| &mut s.slots) {
                 slot.name = strings.place(slot.name.0);
             }
         }
         let mut functions = Vec::with_capacity(self.functions.len());
-        for (i, f) in self.functions.into_iter().enumerate() {
+        for (i, f) in self.functions.drain(..).enumerate() {
             let Some(f) = f else {
                 return Err(BuildError::MissingFunction(FunctionId(i as u32)));
             };
@@ -1698,6 +1743,7 @@ impl UnitBuilder {
                 mapped_parameters: f.mapped_parameters,
             });
         }
+        scratch.functions = self.functions;
         if self.fragment {
             // Most of the slots around the function have the blank name, one after the other.
             let mut last = None;
@@ -1750,8 +1796,7 @@ struct UnitStrings<'p> {
 const UNPLACED: u32 = u32::MAX;
 
 impl<'p> UnitStrings<'p> {
-    fn new(scratch: &'p mut BuilderScratch) -> Self {
-        let (pool, placed, order) = (&mut scratch.pool, &mut scratch.placed, &mut scratch.order);
+    fn new(pool: &'p mut StringPool, placed: &'p mut Vec<u32>, order: &'p mut Vec<u32>) -> Self {
         placed.clear();
         placed.resize(pool.len(), UNPLACED);
         order.clear();
@@ -1897,6 +1942,76 @@ mod tests {
         let v = u.finish().unwrap();
         assert_eq!(v.functions.len(), 1);
         assert_eq!(v.functions[0].positions.len(), 1);
+    }
+
+    /// The lists of a unit builder stay with the buffers and do not change a unit, also after a unit
+    /// that fails. The unit has its scopes in memory of their size.
+    #[test]
+    fn units_one_after_the_other_in_the_same_lists() {
+        // A chain of `n` scopes around `n` functions; function 0 only with `whole`.
+        let unit = |n: u32, whole: bool, scratch: Box<BuilderScratch>| {
+            let opts = script_unit("").opts;
+            let mut u = UnitBuilder::with_scratch("abc", opts, scratch);
+            u.reserve(n as usize, n as usize);
+            for i in 0..n {
+                let (kind, outer) = match i.checked_sub(1) {
+                    None => (ScopeKind::Script, None),
+                    Some(outer) => (ScopeKind::Block, Some(ScopeId(outer))),
+                };
+                let name = format!("v{i}");
+                let slots = [(&name[..], VariableMode::Let)];
+                let slots = slots.into_iter().take(usize::from(i > 0));
+                u.add_scope_texts(kind, ScopeFlags::default(), outer, slots);
+            }
+            for i in (u32::from(!whole)..n).rev() {
+                let meta = FunctionMeta::entry(CodeKind::Script, false, 3);
+                let meta = if i == 0 {
+                    meta
+                } else {
+                    FunctionMeta {
+                        kind: FunctionKind::Normal,
+                        parent: Some(FunctionId(0)),
+                        outer_scope: Some(ScopeId(i)),
+                        ..meta
+                    }
+                };
+                u.set_function(FunctionId(i), FunctionCode::stub(meta, &[f64::from(i)]));
+            }
+            u.finish_scratch()
+        };
+        let sizes = [1, 3, 64, 65, 2, 300, 1, 64];
+        let new = |n| unit(n, true, Box::default()).0;
+        for before in [None, Some(3), Some(100)] {
+            let mut scratch = Some(Box::<BuilderScratch>::default());
+            for n in sizes {
+                if let Some(n) = before {
+                    let (made, buffers) = unit(n, false, scratch.take().unwrap());
+                    assert_eq!(made, Err(BuildError::MissingFunction(FunctionId(0))));
+                    scratch = buffers;
+                }
+                let (made, buffers) = unit(n, true, scratch.take().unwrap());
+                assert_eq!(made, new(n));
+                assert_eq!(made.unwrap().into_inner().scopes.capacity(), n as usize);
+                let buffers = buffers.unwrap();
+                assert!(buffers.scopes.is_empty() && buffers.functions.is_empty());
+                assert!(buffers.capacity() >= n as usize * FUNCTION_WEIGHT);
+                scratch = Some(buffers);
+            }
+        }
+    }
+
+    /// The unit has the text that it is given, and not a copy.
+    #[test]
+    fn a_unit_shares_its_text() {
+        let text: Arc<str> = "abc".into();
+        let mut u = UnitBuilder::with_text(Arc::clone(&text), script_unit("").opts, Box::default());
+        let meta = FunctionMeta::entry(CodeKind::Script, false, 3);
+        u.set_function(FunctionId(0), FunctionCode::stub(meta.clone(), &[]));
+        let shared = u.finish().unwrap();
+        assert!(Arc::ptr_eq(shared.source.as_ref().unwrap(), &text));
+        let mut u = script_unit("abc");
+        u.set_function(FunctionId(0), FunctionCode::stub(meta, &[]));
+        assert_eq!(u.finish().unwrap(), shared);
     }
 
     #[test]

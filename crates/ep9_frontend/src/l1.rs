@@ -43,9 +43,7 @@
 
 use std::cell::Cell;
 
-#[cfg(debug_assertions)]
-use oxc_parser::config::NoTokensLexerConfig;
-use oxc_parser::config::{ParserConfig, TokensLexerConfig};
+use oxc_parser::config::{ParserConfig, RuntimeLexerConfig};
 
 use crate::stack::{
     PASS_PER_LEVEL, RED, REGEX_PER_GROUP, SAFETY_DEN, SAFETY_NUM, SMALL_ROOM, WORKER_STACK_BYTES,
@@ -234,36 +232,39 @@ pub(crate) fn with_limit<R>(stack_bytes: usize, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// The oxc parser config of every production parse (`regex_check::parse`, the shim reparse):
-/// the static lexer config of `TOKENS` and the stack check of layer 1.
+/// The oxc parser config of every production parse (`regex_check::parse_with`, the shim reparse):
+/// with or without a token list, and the stack check of layer 1.
 ///
-/// One type with a const parameter, not a run-time `tokens` field: a field would need oxc's
-/// `RuntimeLexerConfig`, a run-time token test in the release lexer. Release links only
-/// `L1Config<true>`: one parser copy (a second copy is about +337 KB). Debug also links
-/// `L1Config<false>` for pass 1 of `regex_check::parse`.
-pub(crate) struct L1Config<const TOKENS: bool> {
+/// The token list is a run-time choice, not a const parameter: a second copy of the parser is about
+/// +337 KB. The test is one branch per token. A parse without the list writes no tokens and does
+/// not reserve their room, which is 16 bytes for each byte of the text.
+pub(crate) struct L1Config {
     limit: Cell<usize>,
+    lexer: RuntimeLexerConfig,
 }
 
-impl<const TOKENS: bool> Default for L1Config<TOKENS> {
+impl Default for L1Config {
     /// Fails closed: the first site stops. oxc 0.163 builds no default config, but a later
     /// release may.
     fn default() -> Self {
         Self {
             limit: Cell::new(usize::MAX),
+            lexer: RuntimeLexerConfig::new(true),
         }
     }
 }
 
-impl<const TOKENS: bool> L1Config<TOKENS> {
-    /// The config of one parse on this thread: this thread's limit, or the fail-closed default
-    /// when it has none.
-    pub(crate) fn for_this_thread() -> Self {
-        match thread_limit() {
-            0 => Self::default(),
-            limit => Self {
-                limit: Cell::new(limit),
-            },
+impl L1Config {
+    /// The config of one parse on this thread: this thread's limit, or the fail-closed limit
+    /// when it has none. `tokens`: the parse gives its token list.
+    pub(crate) fn for_this_thread(tokens: bool) -> Self {
+        let limit = match thread_limit() {
+            0 => usize::MAX,
+            limit => limit,
+        };
+        Self {
+            limit: Cell::new(limit),
+            lexer: RuntimeLexerConfig::new(tokens),
         }
     }
 
@@ -278,32 +279,14 @@ impl<const TOKENS: bool> L1Config<TOKENS> {
     }
 }
 
-impl ParserConfig for L1Config<true> {
-    type LexerConfig = TokensLexerConfig;
+impl ParserConfig for L1Config {
+    type LexerConfig = RuntimeLexerConfig;
 
     const CHECKS_RECURSION: bool = true;
 
     #[inline(always)]
-    fn lexer_config(&self) -> TokensLexerConfig {
-        TokensLexerConfig
-    }
-
-    #[inline(always)]
-    fn may_recurse(&self) -> bool {
-        self.above_limit()
-    }
-}
-
-/// Debug pass 1 of `regex_check::parse` only: a release build cannot use it.
-#[cfg(debug_assertions)]
-impl ParserConfig for L1Config<false> {
-    type LexerConfig = NoTokensLexerConfig;
-
-    const CHECKS_RECURSION: bool = true;
-
-    #[inline(always)]
-    fn lexer_config(&self) -> NoTokensLexerConfig {
-        NoTokensLexerConfig
+    fn lexer_config(&self) -> RuntimeLexerConfig {
+        self.lexer
     }
 
     #[inline(always)]

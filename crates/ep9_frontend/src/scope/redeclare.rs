@@ -190,7 +190,7 @@ impl Builder<'_> {
         let mut vars = std::mem::take(&mut self.conflicts.nested_vars);
         let place = |s: ScopeId, name: NameId| (self.scopes[s.index()].function, name, s);
         // Per name: one of `vars` has it, and a lexical name of a block too.
-        let mut in_both = vec![None; self.names.ends.len()];
+        let mut in_both = vec![None; self.names.len()];
         for var in &vars {
             in_both[var.name.index()] = Some(false);
         }

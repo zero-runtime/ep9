@@ -101,9 +101,18 @@ pub(crate) struct Shim {
     swaps: Vec<(String, Vec<u16>)>,
 }
 
+/// Whether `text` has the first byte of `c`: false for nearly every text with no `c`, in a tenth of
+/// the time of `contains`.
+fn may_hold(text: &str, c: char) -> bool {
+    let first = c.encode_utf8(&mut [0; 4]).as_bytes()[0];
+    // A block has no branch in it, so it compiles to vector compares.
+    let has = |block: &[u8]| block.iter().fold(false, |has, &b| has | (b == first));
+    text.as_bytes().chunks(256).any(has)
+}
+
 /// Decode the shim text `source` (S3). The text is borrowed when it holds no ESC.
 pub(crate) fn decode(source: &str) -> (Cow<'_, str>, Shim) {
-    if !source.contains(ESC) {
+    if !may_hold(source, ESC) || !source.contains(ESC) {
         return (Cow::Borrowed(source), Shim::default());
     }
     // Shim text -> WTF-16 code units.
@@ -549,7 +558,7 @@ impl<'a> Patcher<'_, 'a, '_> {
     /// reads from it, copied into the program's arena.
     ///
     /// The parse is the script `(source)` with the front end's own parser configuration
-    /// (`L1Config<true>`, as `regex_check::parse`): a second configuration would link a
+    /// (`L1Config`, as `regex_check::parse`): a second configuration would link a
     /// second copy of the oxc parser (+337 KB, and more start-up work in every run). A layer-1
     /// stop sets `stack_stop`: `patch` then gives RangeError(StackLimit).
     fn reparse<R>(
@@ -560,7 +569,7 @@ impl<'a> Patcher<'_, 'a, '_> {
         let scratch = Allocator::default();
         let script = format!("({source})");
         let parsed = Parser::new(&scratch, &script, SourceType::script())
-            .with_config(L1Config::<true>::for_this_thread())
+            .with_config(L1Config::for_this_thread(true))
             .parse();
         if parsed.stack_limit_hit {
             self.stack_stop = true;

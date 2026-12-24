@@ -32,54 +32,76 @@ pub(crate) enum One<'a> {
     DefaultConstructor(&'a Class<'a>, FunctionKind),
 }
 
-/// The scopes around the function, the root first.
-pub(crate) struct Outer<'a> {
-    pub(crate) scopes: Vec<OuterScope<'a>>,
+/// The scopes around the function, the root first, with the slots that the function can use: a copy,
+/// for the thread that has the job. [`Outer::clear`] keeps the buffers for the next function.
+#[derive(Default)]
+pub(crate) struct Outer {
+    pub(super) scopes: Vec<OuterScope>,
+    /// The slots with a binding, scope by scope and in their order.
+    slots: Vec<OuterSlot>,
+    /// The names of `slots`, one after the other.
+    names: String,
     /// The unit's code is strict.
     pub(crate) strict: bool,
     /// The function is a declaration.
     pub(crate) declared: bool,
     /// The nearest `this` slot is the one of a derived constructor.
-    pub(crate) this_has_tdz: bool,
+    pub(super) this_has_tdz: bool,
 }
 
-pub(crate) struct OuterScope<'a> {
+#[derive(Clone, Copy)]
+pub(super) struct OuterScope {
     pub(super) kind: ScopeKind,
     pub(super) strict: bool,
     pub(super) sloppy_eval: bool,
     pub(super) parameter_env: bool,
     pub(super) needs_context: bool,
-    /// The slots with a binding, in their order.
-    pub(super) slots: Vec<OuterSlot<'a>>,
+    /// Its part of [`Outer::slots`].
+    start: usize,
+    end: usize,
 }
 
-pub(super) struct OuterSlot<'a> {
+struct OuterSlot {
     /// The slot of the context.
+    index: u32,
+    /// Its name is `start..end` of [`Outer::names`].
+    start: usize,
+    end: usize,
+    kind: BindingKind,
+    tdz: bool,
+}
+
+/// A slot of a scope around the function.
+pub(super) struct Slot<'a> {
     pub(super) index: u32,
     pub(super) name: &'a str,
     pub(super) kind: BindingKind,
     pub(super) tdz: bool,
 }
 
-impl<'a> OuterScope<'a> {
-    /// A scope of a unit with the index, the name and the mode of some of its slots. `None`: no
-    /// scope of eval code.
-    pub(crate) fn new(
+impl Outer {
+    /// Slot `index` of the scope that the next [`Outer::add_scope`] adds.
+    pub(crate) fn add_slot(&mut self, index: u32, name: &str, mode: VariableMode) {
+        let kind = slot_kind(name, mode);
+        let start = self.names.len();
+        self.names.push_str(name);
+        self.slots.push(OuterSlot {
+            index,
+            start,
+            end: self.names.len(),
+            kind,
+            tdz: kind.has_tdz(),
+        });
+    }
+
+    /// A scope of a unit, in the scope that was added before it. `None`: no scope of eval code.
+    pub(crate) fn add_scope(
+        &mut self,
         kind: ep9_bytecode::ScopeKind,
         flags: ScopeFlags,
-        slots: impl Iterator<Item = (u32, &'a str, VariableMode)>,
-    ) -> Option<Self> {
+    ) -> Option<()> {
         use ep9_bytecode::ScopeKind as K;
-        let slots = slots.map(|(index, name, mode)| {
-            let kind = slot_kind(name, mode);
-            OuterSlot {
-                index,
-                name,
-                kind,
-                tdz: kind.has_tdz(),
-            }
-        });
-        Some(Self {
+        self.scopes.push(OuterScope {
             kind: match kind {
                 K::Eval => ScopeKind::Eval,
                 K::Function => ScopeKind::Function,
@@ -93,23 +115,58 @@ impl<'a> OuterScope<'a> {
             sloppy_eval: flags.contains(ScopeFlags::CALLS_SLOPPY_EVAL),
             parameter_env: flags.contains(ScopeFlags::PARAMETER_ENV),
             needs_context: flags.contains(ScopeFlags::NEEDS_CONTEXT),
-            slots: slots.collect(),
+            start: self.scopes.last().map_or(0, |s| s.end),
+            end: self.slots.len(),
+        });
+        Some(())
+    }
+
+    /// The number of scopes.
+    pub(crate) fn len(&self) -> usize {
+        self.scopes.len()
+    }
+
+    /// Slot `slot` of scope `scope` has a TDZ that its mode does not show. After the last scope.
+    pub(crate) fn set_tdz(&mut self, scope: usize, slot: u32) {
+        let OuterScope { start, end, .. } = self.scopes[scope];
+        let slots = &mut self.slots[start..end];
+        // Else it has no binding.
+        if let Ok(i) = slots.binary_search_by_key(&slot, |s| s.index) {
+            slots[i].tdz = true;
+            if slots[i].kind == BindingKind::This {
+                let has_this = |s: &OuterScope| {
+                    let mut slots = self.slots[s.start..s.end].iter();
+                    slots.any(|s| s.kind == BindingKind::This)
+                };
+                self.this_has_tdz |= self.scopes.iter().rposition(has_this) == Some(scope);
+            }
+        }
+    }
+
+    pub(super) fn slots(&self, scope: &OuterScope) -> impl Iterator<Item = Slot<'_>> {
+        self.slots[scope.start..scope.end].iter().map(|s| Slot {
+            index: s.index,
+            name: &self.names[s.start..s.end],
+            kind: s.kind,
+            tdz: s.tdz,
         })
     }
 
-    /// Slot `slot` has a TDZ. True: it is a `this` slot.
-    pub(crate) fn set_tdz(&mut self, slot: u32) -> bool {
-        let Ok(i) = self.slots.binary_search_by_key(&slot, |s| s.index) else {
-            // No binding.
-            return false;
+    /// No scope, and the buffers of before.
+    pub(crate) fn clear(&mut self) {
+        self.scopes.clear();
+        self.slots.clear();
+        self.names.clear();
+        *self = Self {
+            scopes: std::mem::take(&mut self.scopes),
+            slots: std::mem::take(&mut self.slots),
+            names: std::mem::take(&mut self.names),
+            ..Self::default()
         };
-        self.slots[i].tdz = true;
-        self.slots[i].kind == BindingKind::This
     }
 
-    /// Whether the scope has a `this` slot.
-    pub(crate) fn has_this(&self) -> bool {
-        self.slots.iter().any(|s| s.kind == BindingKind::This)
+    pub(crate) fn buffer_bytes(&self) -> usize {
+        super::bytes_of(&self.scopes) + super::bytes_of(&self.slots) + self.names.capacity()
     }
 }
 
@@ -138,7 +195,7 @@ fn slot_kind(name: &str, mode: VariableMode) -> BindingKind {
 /// has too little stack.
 pub(crate) fn analyze_one<'a>(
     ids: Option<&'a Scoping>,
-    outer: &Outer<'a>,
+    outer: &Outer,
     one: One<'a>,
     skipped: &'a Skipped<'a>,
     buffers: ScopeAnalysis,
@@ -157,7 +214,7 @@ pub(crate) fn analyze_one<'a>(
     builder.resolve(Some(EvalKind::Indirect));
     builder.allocate();
     let mut analysis = builder.finish();
-    let same = |(a, b): (&OuterScope<'_>, &super::ScopeInfo)| a.slots.len() == b.bindings.len();
+    let same = |(a, b): (&OuterScope, &super::ScopeInfo)| a.end - a.start == b.bindings.len();
     if !outer.scopes.iter().zip(&analysis.scopes).all(same) {
         return None;
     }

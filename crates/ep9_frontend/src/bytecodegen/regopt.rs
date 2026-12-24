@@ -346,8 +346,8 @@ pub(crate) struct Emitter {
 }
 
 /// The buffers of the emitter and its replay. The functions of a unit use the same ones, one
-/// after the other (`UnitCtx::scratch`), so a function allocates none of them. The fragment units
-/// of a thread do the same (`one.rs`).
+/// after the other (`UnitCtx::scratch`), so a function allocates none of them. The units of a
+/// thread do the same, those of one function too (`one.rs`).
 #[derive(Debug, Default)]
 pub(crate) struct Scratch {
     /// `None` while a function builder has it.
@@ -355,6 +355,8 @@ pub(crate) struct Scratch {
     generator: GenScratch,
     rec: Record,
     work: Work,
+    /// Of the unit, not of a function.
+    pub(crate) tables: super::UnitTables,
 }
 
 thread_local! {
@@ -373,9 +375,10 @@ impl Scratch {
     }
 
     /// Keeps the buffers for the next unit on this thread, if they are not large: here those of
-    /// the builder, which the unit needed to its end ([`Scratch::give_back`] has the others).
+    /// the builder and of the unit, which it needed to its end ([`Scratch::give_back`] has the others).
     pub(crate) fn keep(self: Box<Self>) {
-        if self.builder.as_ref().map_or(0, |b| b.capacity()) <= EVENTS_KEPT {
+        let builder = self.builder.as_ref().map_or(0, |b| b.capacity());
+        if builder.max(self.tables.capacity() / size_of::<Event>()) <= EVENTS_KEPT {
             KEPT.set(Some(self));
         }
     }
@@ -2232,6 +2235,15 @@ mod tests {
                 events <= EVENTS_KEPT && builder <= EVENTS_KEPT,
                 "{events} {builder}"
             );
+        }
+        // The tables of the unit count in bytes.
+        let limit = EVENTS_KEPT * size_of::<Event>();
+        for (room, stays) in [(limit, true), (limit + size_of::<Event>(), false)] {
+            KEPT.set(None);
+            let mut scratch = Box::<Scratch>::default();
+            scratch.tables = crate::bytecodegen::UnitTables::with_room(room);
+            scratch.keep();
+            assert_eq!(KEPT.take().is_some(), stays, "{room}");
         }
     }
 

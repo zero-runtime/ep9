@@ -48,8 +48,10 @@ use std::fmt;
 use oxc_ast::ast::Program;
 
 use crate::{ByteSpan, CompileError, DepthLayer, FrontEnd, RangeError, recognize::Skipped};
+use names::Names;
 
 mod collect;
+pub(crate) mod names;
 pub(crate) mod outer;
 pub(crate) mod redeclare;
 mod resolve;
@@ -101,32 +103,6 @@ define_id!(
     /// An interned name. See [`ScopeAnalysis::name`].
     NameId
 );
-
-/// The texts of the names, one after the other in one string.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Names {
-    text: String,
-    /// Per name: the end of its text.
-    ends: Vec<u32>,
-}
-
-impl Names {
-    /// A new name. The text is `prefix`, then `text`.
-    fn add(&mut self, prefix: &str, text: &str) -> NameId {
-        let id = NameId::of(self.ends.len());
-        self.text.push_str(prefix);
-        self.text.push_str(text);
-        let end = u32::try_from(self.text.len()).expect("less than 4 GiB of names");
-        self.ends.push(end);
-        id
-    }
-
-    fn get(&self, id: NameId) -> &str {
-        let i = id.index();
-        let start = if i == 0 { 0 } else { self.ends[i - 1] };
-        &self.text[start as usize..self.ends[i] as usize]
-    }
-}
 
 /// The bindings of a scope, a slice. Most scopes have a few: those need no allocation.
 #[derive(Clone, Debug)]
@@ -303,6 +279,21 @@ pub struct Param {
     pub rest: bool,
 }
 
+/// The parameters of a function: a part of the list of all of them ([`ScopeAnalysis::params`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParamList {
+    start: u32,
+    end: u32,
+}
+
+impl ParamList {
+    const EMPTY: Self = Self { start: 0, end: 0 };
+
+    fn of(self, all: &[Param]) -> &[Param] {
+        &all[self.start as usize..self.end as usize]
+    }
+}
+
 /// A function and the things BytecodeGen needs to emit its prologue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionInfo {
@@ -331,8 +322,8 @@ pub struct FunctionInfo {
     pub body_scope: ScopeId,
     /// The name scope of a named function expression (holds [`FunctionInfo::self_name`]).
     pub name_scope: Option<ScopeId>,
-    /// Formal parameters in order, then the rest parameter.
-    pub params: Vec<Param>,
+    /// Formal parameters in order, then the rest parameter: [`ScopeAnalysis::params`].
+    pub params: ParamList,
     /// No defaults, no patterns, no rest.
     pub simple_params: bool,
     /// A default value or a computed key in a parameter pattern.
@@ -746,6 +737,7 @@ pub(crate) enum ImplicitRef {
 pub struct ScopeAnalysis {
     names: Names,
     functions: Vec<FunctionInfo>,
+    params: Vec<Param>,
     scopes: Vec<ScopeInfo>,
     bindings: Vec<Binding>,
     references: Vec<Reference>,
@@ -766,6 +758,9 @@ pub struct ScopeAnalysis {
     /// The synthetic bindings (`#.brand`, `#.set-x`, ...) of every class scope, sorted by scope
     /// and name text, for [`ScopeAnalysis::class_slot`].
     class_slots: Vec<(ScopeId, BindingId)>,
+    depths: Vec<u32>,
+    /// For the next analysis.
+    tables: collect::Tables,
 }
 
 /// The start of the names of the synthetic class bindings (D2). No source text can spell one.
@@ -776,26 +771,34 @@ const NONE: u32 = u32::MAX;
 impl ScopeAnalysis {
     /// The bytes of the buffers that [`ScopeAnalysis::cleared`] keeps.
     pub(crate) fn buffer_bytes(&self) -> usize {
-        fn of<T>(buffer: &Vec<T>) -> usize {
-            buffer.capacity() * size_of::<T>()
+        self.names.buffer_bytes()
+            + bytes_of(&self.functions)
+            + bytes_of(&self.params)
+            + bytes_of(&self.scopes)
+            + bytes_of(&self.bindings)
+            + bytes_of(&self.references)
+            + bytes_of(&self.declared_at)
+            + bytes_of(&self.implicit)
+            + bytes_of(&self.function_at)
+            + bytes_of(&self.synthetic_blocks)
+            + bytes_of(&self.depths)
+            + self.tables.buffer_bytes()
+    }
+
+    /// Test only: an empty analysis whose tables have room for `bytes` bytes.
+    #[cfg(test)]
+    pub(crate) fn with_table_room(bytes: usize) -> Self {
+        Self {
+            tables: collect::Tables::with_room(bytes),
+            ..Self::default()
         }
-        self.names.text.capacity()
-            + of(&self.names.ends)
-            + of(&self.functions)
-            + of(&self.scopes)
-            + of(&self.bindings)
-            + of(&self.references)
-            + of(&self.declared_at)
-            + of(&self.implicit)
-            + of(&self.function_at)
-            + of(&self.synthetic_blocks)
     }
 
     /// Nothing, in the buffers of this analysis: for the next one (`buffers.rs`).
     pub(crate) fn cleared(mut self) -> Self {
-        self.names.text.clear();
-        self.names.ends.clear();
+        self.names.clear();
         self.functions.clear();
+        self.params.clear();
         self.scopes.clear();
         self.bindings.clear();
         self.references.clear();
@@ -803,9 +806,12 @@ impl ScopeAnalysis {
         self.implicit.clear();
         self.function_at.clear();
         self.synthetic_blocks.clear();
+        self.depths.clear();
+        self.tables.clear();
         Self {
             names: self.names,
             functions: self.functions,
+            params: self.params,
             scopes: self.scopes,
             bindings: self.bindings,
             references: self.references,
@@ -813,6 +819,8 @@ impl ScopeAnalysis {
             implicit: self.implicit,
             function_at: self.function_at,
             synthetic_blocks: self.synthetic_blocks,
+            depths: self.depths,
+            tables: self.tables,
             ..Self::default()
         }
     }
@@ -870,6 +878,19 @@ impl ScopeAnalysis {
     #[must_use]
     pub fn functions(&self) -> &[FunctionInfo] {
         &self.functions
+    }
+
+    /// The parameters of `f`, one per slot of the caller's argument list and then the rest
+    /// parameter.
+    #[must_use]
+    pub fn params(&self, f: &FunctionInfo) -> &[Param] {
+        f.params.of(&self.params)
+    }
+
+    /// Per scope: the contexts from the root down to it, with its own one.
+    #[must_use]
+    pub(crate) fn depths(&self) -> &[u32] {
+        &self.depths
     }
 
     /// Scopes by id. `scopes()[0]` is the root.
@@ -973,6 +994,11 @@ impl ScopeAnalysis {
             _ => None,
         }
     }
+}
+
+/// The bytes that `buffer` has room for.
+fn bytes_of<T>(buffer: &Vec<T>) -> usize {
+    buffer.capacity() * size_of::<T>()
 }
 
 fn lookup<T>(sorted: &[T], key: impl Fn(&T) -> u32, start: u32) -> Option<&T> {

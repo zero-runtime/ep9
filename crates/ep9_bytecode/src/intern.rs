@@ -288,6 +288,20 @@ struct IdEntry {
 }
 
 impl IdMap {
+    /// The bytes of the table, which [`IdMap::clear`] keeps.
+    pub fn buffer_bytes(&self) -> usize {
+        self.table.capacity() * size_of::<IdEntry>()
+    }
+
+    /// Makes the table of an empty map large enough for `n` ids.
+    pub fn reserve(&mut self, n: usize) {
+        let size = (n * 2).max(16).next_power_of_two();
+        if self.len == 0 && self.table.len() < size {
+            self.table = vec![IdEntry::default(); size];
+            self.round = 1;
+        }
+    }
+
     /// Drops every entry.
     pub fn clear(&mut self) {
         if self.len != 0 {
@@ -452,6 +466,30 @@ mod tests {
                     "{probes} probes, {keys:x?}, pattern {p}"
                 );
             }
+        }
+    }
+
+    /// A map with room finds and misses, also with no room asked for; a map with entries keeps them.
+    #[test]
+    fn id_map_with_room() {
+        for n in [0, 1, 8, 9, 1000] {
+            let mut map = IdMap::default();
+            map.reserve(n);
+            let bytes = map.buffer_bytes();
+            for id in 0..n as u64 {
+                assert_eq!(map.get(id), None);
+                map.insert(id, 7);
+            }
+            assert_eq!((map.get(n as u64), map.buffer_bytes()), (None, bytes));
+            map.insert(5000, 1);
+            map.reserve(100_000);
+            assert_eq!(
+                (map.get(5000), map.buffer_bytes() < 100_000),
+                (Some(1), true)
+            );
+            map.clear();
+            map.reserve(2000);
+            assert_eq!(map.get(5000), None);
         }
     }
 
