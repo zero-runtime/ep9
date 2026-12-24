@@ -207,8 +207,7 @@ fn run(iso: &mut Isolate, src: &str, p: Option<Plan>) -> Run {
         })
         .map_err(|e: ep9_vm::Exception| e.message);
     for s in seen() {
-        let generator = matches!(&s.result, Err(e) if e == "refused Generator");
-        assert!(s.result.is_ok() || generator, "no code: {s:?}");
+        assert!(s.result.is_ok(), "no code: {s:?}");
     }
     plan(None);
     let facts = ep9_vm::abi::export_facts(iso, &hash).expect("the unit is loaded");

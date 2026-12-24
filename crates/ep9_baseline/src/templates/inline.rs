@@ -8,6 +8,7 @@
 //! | `JumpLoop` | 1 budget unit, then the jump; at 0 the poll block (`poll_loop`) | none |
 //! | `JumpIfToBooleanTrue`, `JumpIfToBooleanFalse` | the T0 `fast_truthy` tests: true, false / undefined / null, int32 | `step1` (it may jump) |
 //! | `SwitchOnSmi`, `SwitchOnGeneratorState` | direct-branch decision tree (`templates/switch.rs`, up to 256 entries) | `step1` |
+//! | `SuspendGenerator`, `ResumeGenerator`, `CallRuntime` with `GeneratorGetResumeMode` | the saved registers, 1 field (`templates/generator.rs`) | `step1` |
 //! | `Add`, `AddSmi`, `Inc`, `Sub`, `SubSmi`, `Dec` | int32 add or subtract with the overflow test | `family_number` |
 //! | `Add`, `Sub`, `Mul`, `Div` and the compares on other numbers, `Mul` on 2 int32, `x == null` | `templates/number.rs` | `family_number` |
 //! | `BitwiseOr`, `BitwiseXor`, `BitwiseAnd`, their Smi forms, `BitwiseNot` | 1 logic operation on 2 int32; the ToInt32 of a double first (`templates/shared.rs`) | `family_number` |
@@ -275,6 +276,10 @@ impl Emitter<'_, '_> {
             O::TestInstanceOf => self.instance_of(insn, miss)?,
             O::SwitchOnSmi => self.switch_on_smi(insn)?,
             O::SwitchOnGeneratorState => self.switch_on_generator_state(insn, miss)?,
+            O::SuspendGenerator => self.suspend_generator(insn)?,
+            O::ResumeGenerator => self.resume_generator(insn)?,
+            // Only `GeneratorGetResumeMode` has a template (`Emitter::class_here`).
+            O::CallRuntime => self.resume_mode(insn)?,
             // Every other opcode of class I: a class table row with no template here is a
             // translator bug (the `TEMPLATED` test); the step entry runs it (S4b compiles
             // every opcode).
@@ -472,6 +477,8 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::DefineNamedOwnProperty,
     Opcode::SwitchOnSmi,
     Opcode::SwitchOnGeneratorState,
+    Opcode::SuspendGenerator,
+    Opcode::ResumeGenerator,
     Opcode::PushContext,
     Opcode::PopContext,
     Opcode::LdaCurrentContext,

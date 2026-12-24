@@ -20,6 +20,7 @@
 //! | constants and moves | I |
 //! | jumps, `JumpLoop` (budget + poll) | I; `JumpIfToBooleanTrue`/`False` are I with a step miss (the tag tests of TO-BOOL-2) |
 //! | `SwitchOnSmi`, `SwitchOnGeneratorState` | I with a `step1` miss (decision tree up to 256 entries; larger tables keep S) |
+//! | `SuspendGenerator`, `ResumeGenerator`; `CallRuntime` with `GeneratorGetResumeMode` | I with a `step1` miss (`templates/generator.rs`; a list of more than 64 registers keeps S) |
 //! | `Return`, `Throw`, `ReThrow` | seams (`ReThrow`: the step form of the throw seam) |
 //! | the Spike B set `Add`, `AddSmi`, `Inc`, `TestLessThan` on int32; since S6 also `Sub`, `SubSmi`, `Dec`, the logic operators, the shifts by a constant, and the other compares | I, the miss is the number family entry |
 //! | other arithmetic (`Mul`, `Div`, `Mod`, `Exp`, the shifts by a register, `Negate`) | F (number family) |
@@ -254,9 +255,8 @@ pub const fn class_of(op: Opcode) -> Class {
         O::ThrowSuperNotCalledIfHole
         | O::ThrowSuperAlreadyCalledIfNotHole
         | O::GetSuperConstructor => I(Miss::Step),
-        // ---- async / generators (sync and async generators stay refused; async functions compile) and the debugger ----
-        O::SwitchOnGeneratorState => I(Miss::Step),
-        O::SuspendGenerator | O::ResumeGenerator => S,
+        // ---- generators and async functions, and the debugger ----
+        O::SwitchOnGeneratorState | O::SuspendGenerator | O::ResumeGenerator => I(Miss::Step),
         O::Debugger => S,
     }
 }

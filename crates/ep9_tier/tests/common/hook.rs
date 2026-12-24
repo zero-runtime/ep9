@@ -2,7 +2,8 @@
 //! function that the script declares) after a [`plan`], it publishes a [`word_stub`] that
 //! returns the planned int32 through `ep9_tier::publish`, with the planned profiler step, and
 //! keeps what it saw ([`seen`]). After [`panic_at_next_offer`] it panics at the next offer of
-//! any function, before `Held::take`.
+//! any function, before `Held::take`. After [`publish_before`] it publishes another stub first, so
+//! the publish of the plan is refused.
 //!
 //! The stub returns the planned value where the bytecode of the function returns another, so
 //! a call's result tells which tier ran it. Both are int32 Values, so the VM state stays sound.
@@ -14,7 +15,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use ep9_masm::finalize_jit;
 use ep9_platform::perf::PerfMap;
-use ep9_tier::{Counts, Held};
+use ep9_tier::{Counts, Held, Unwound};
 use ep9_vm::tier::{FunctionRef, HotReason, TierCx, TierHooks, TierStart, TierState, TierWord};
 use ep9_vm::{ExecOptions, Isolate, IsolateConfig, Value};
 
@@ -71,6 +72,7 @@ thread_local! {
     static PLAN: RefCell<Option<Plan>> = const { RefCell::new(None) };
     static SEEN: RefCell<Vec<Seen>> = const { RefCell::new(Vec::new()) };
     static PANIC_AT_OFFER: Cell<bool> = const { Cell::new(false) };
+    static BEFORE: Cell<Option<i32>> = const { Cell::new(None) };
 }
 
 /// The hook table.
@@ -89,6 +91,30 @@ pub fn plan(p: Plan) {
 /// `Held::take`: the VM's sample call holds the isolate's state then (not the hook).
 pub fn panic_at_next_offer() {
     PANIC_AT_OFFER.with(|p| p.set(true));
+}
+
+/// Makes the hook publish a stub that returns `value` before the publish of the next plan.
+#[allow(dead_code)] // tests/isolate.rs
+pub fn publish_before(value: i32) {
+    BEFORE.with(|b| b.set(Some(value)));
+}
+
+/// The closed text of a stub that returns `value`, in the space of `held`.
+fn stub_code(held: &mut Held, value: i32) -> Unwound<'_> {
+    let stub = word_stub(Value::int32(value).to_bits());
+    let r = held
+        .space()
+        .reserve(stub.desc.text.len(), stub.unwind.clone())
+        .expect("reserve");
+    let env = Env {
+        at: r.addr() as u64,
+        stub: 0,
+    };
+    let code = finalize_jit(&stub.desc, &env).expect("finalize_jit");
+    r.write(&code.text)
+        .expect("write and close")
+        .register_unwind()
+        .expect("register the unwind info")
 }
 
 /// What the hook saw on this thread, from the first publish on (then cleared).
@@ -122,23 +148,14 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason) {
         return;
     };
     let mut held = Held::take(cx).expect("the tier state");
+    if let Some(value) = BEFORE.with(Cell::take) {
+        let unwound = stub_code(&mut held, value);
+        // SAFETY: as the publish below.
+        let r = unsafe { ep9_tier::publish(unwound, cx, f, "ep9 t1 test, before", |_, _| {}) };
+        r.expect("the first publish");
+    }
     let word_before = f.tier();
-    let stub = word_stub(Value::int32(plan.value).to_bits());
-    let unwound = {
-        let r = held
-            .space()
-            .reserve(stub.desc.text.len(), stub.unwind.clone())
-            .expect("reserve");
-        let env = Env {
-            at: r.addr() as u64,
-            stub: 0,
-        };
-        let code = finalize_jit(&stub.desc, &env).expect("finalize_jit");
-        r.write(&code.text)
-            .expect("write and close")
-            .register_unwind()
-            .expect("register the unwind info")
-    };
+    let unwound = stub_code(&mut held, plan.value);
     let mut calls = Vec::new();
     let mut map = PerfMap::new(FullDisk);
     let (mut not_written, mut error) = (0, None);
