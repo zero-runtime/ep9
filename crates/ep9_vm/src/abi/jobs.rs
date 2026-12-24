@@ -1235,9 +1235,10 @@ impl<'s> Cx<'s> {
         }
     }
 
-    /// The reasons of the rejected promises that still have no handler, in rejection order,
-    /// into `out`; the rejected list is emptied. Used by `Isolate::take_unhandled_rejections`.
-    pub(crate) fn take_unhandled(&mut self, out: &ep9_heap::ScratchRoots<'_>) {
+    /// Calls `each` with every rejected promise that still has no handler and its reason, in
+    /// rejection order; the rejected list is emptied. Used by `Isolate::take_unhandled_rejections`
+    /// and [`Cx::take_rejected_promises`].
+    pub(crate) fn take_unhandled(&mut self, mut each: impl FnMut(Local<'s, JsObject>, Local<'s>)) {
         let rt = self.rt();
         let mut e = Self::local::<super::JsValue>(rt.jobs.rejected_head());
         rt.jobs.set_rejected_head(UNDEFINED);
@@ -1250,7 +1251,7 @@ impl<'s> Cx<'s> {
             // The entry leaves the list: a later "handle" finds no back-link.
             self.rec_set(p, promise::REJECTED_ENTRY, Local::undefined());
             if !PromiseFields::of(p.bits()).is_handled() {
-                out.push(crate::runtime::val(self.rec_get(p, promise::RESULT).bits()));
+                each(p, self.rec_get(p, promise::RESULT));
             }
             e = self.rec_get(rec, rejected::NEXT);
         }
@@ -1267,7 +1268,7 @@ impl<'s> Cx<'s> {
         let c = c.into();
         // 1. If IsConstructor(C) is false, throw a TypeError exception.
         if !self.is_constructor(c) {
-            let msg = format!("{} is not a constructor", describe(c.bits()));
+            let msg = format!("{} is not a constructor", self.shown(c));
             return Err(self.throw_type_error(&msg));
         }
         if self.has_intrinsic(IntrinsicId::Promise)

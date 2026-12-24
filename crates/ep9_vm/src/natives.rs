@@ -1148,11 +1148,7 @@ pub(crate) fn function_has_instance<'s>(
 /// The TypeError of a `next` whose receiver is not an iterator of its kind
 /// (GeneratorValidate, §27.5.3.2).
 fn incompatible_receiver(cx: &mut Cx, what: &str, this: u64) -> ep9_value::Throw {
-    let msg = format!(
-        "Method {what}.prototype.next called on incompatible receiver {}",
-        conv::describe(this)
-    );
-    error::throw_error(cx, ErrorKind::TypeError, &msg)
+    crate::site_text::incompatible_receiver(cx, what, this)
 }
 
 /// CreateIteratorResultObject(value, done) (§7.4.14). GC point: `value` lives in a Rust local.
@@ -1596,8 +1592,15 @@ fn join(cx: &mut Cx, o: u64, sep: u64) -> JsResult<u64> {
         let len = conv::to_number(cx, len)?;
         if len.is_nan() || len <= 0.0 {
             0u32
+        } else if len >= f64::from(u32::MAX) + 1.0 {
+            // As V8: no Array is that long, and no program could wait for the loop.
+            return Err(error::throw_error(
+                cx,
+                ErrorKind::TypeError,
+                "Invalid array length",
+            ));
         } else {
-            len.min(f64::from(u32::MAX)) as u32
+            len as u32
         }
     };
     let sep = if sep == UNDEFINED {
@@ -1635,14 +1638,221 @@ fn join_steps(
     range: core::ops::Range<u32>,
     mut acc: u64,
 ) -> JsResult<u64> {
-    for i in range {
+    let (mut i, len) = (range.start, range.end);
+    // Elements in a row that give no text, and the separators that `acc` does not have yet: a long
+    // run of them makes no string, so its RangeError costs no memory.
+    let (mut empty, mut owed) = (0, 0);
+    // The run of them at which to look for the next element.
+    let mut ask = HOLE_RUN;
+    while i < len {
         if i > 0 {
-            acc = concat_or_throw(cx, acc, sep)?;
+            owed += 1;
+            check_joined_length(cx, acc, sep, owed)?;
         }
         let e = property::get_keyed(cx, o, num(f64::from(i)))?;
         if e != UNDEFINED && e != NULL {
             let s = conv::to_string(cx, e)?;
+            acc = concat_many(cx, acc, sep, owed)?;
             acc = concat_or_throw(cx, acc, s)?;
+            (empty, owed, ask) = (0, 0, HOLE_RUN);
+        } else {
+            empty += 1;
+            if empty >= ask {
+                // Not again before the run is twice as long: few searches, whatever they find.
+                ask = empty.saturating_mul(2);
+                // `next`: elements `i + 1` to `next - 1` are holes, so only their separators follow.
+                if let Some(next) = next_element(cx.rt(), o, i + 1, len, empty) {
+                    let holes = next - (i + 1);
+                    owed += holes;
+                    check_joined_length(cx, acc, sep, owed)?;
+                    HostCx::new(cx).poll_interrupts(holes + 1)?;
+                    (i, empty) = (next, empty + holes);
+                    continue;
+                }
+            }
+        }
+        HostCx::new(cx).poll_interrupt()?;
+        i += 1;
+    }
+    concat_many(cx, acc, sep, owed)
+}
+
+/// The RangeError of `acc` and `n` times `sep`, if that is past the string length limit.
+#[inline(always)]
+fn check_joined_length(cx: &mut Cx, acc: u64, sep: u64, n: u32) -> JsResult<()> {
+    let units = object::str_len(acc) as u64 + object::str_len(sep) as u64 * u64::from(n);
+    if units <= MAX_STRING_LENGTH as u64 {
+        return Ok(());
+    }
+    Err(error::throw_error(
+        cx,
+        ErrorKind::RangeError,
+        "Invalid string length",
+    ))
+}
+
+/// The elements with no text, in a row, after which [`join_steps`] looks for the next element.
+const HOLE_RUN: u32 = 64;
+
+/// An index `next` in `from..=len`: a `[[Get]]` of each index of the object `o` before it, from `from`
+/// on, finds nothing and runs no JS. It is that of the next element, own or of the prototype chain, or
+/// `len`, or where the search ended. `None` (not known): an object of the chain is not
+/// [`is_searchable`]. Not a GC point.
+///
+/// It looks only at the objects that the `[[Get]]` looks at: at `o` alone while no prototype has an index
+/// key (`property.rs` `find_index`), else at the chain up to where [`crate::fuse::no_index_key_from`]
+/// says.
+///
+/// `most` is the run of the caller: the indices in a row with no element, also those that it left out.
+/// Of each object the search reads at most `most` names, `most` places of a sparse store, or
+/// [`HOLES_READ`] times `most` elements of a dense one. The caller asks again when the run is twice as
+/// long, so a run of `n` has at most log2(`n` / 64) + 1 searches. The next search starts where this one
+/// ended: with `o` alone each element of its dense store is read once here, and once more by the caller
+/// if a search stops at it. An object above `o` can end a search before that point, and then the
+/// elements behind it are read again.
+///
+/// The caller polls after the search, not in it. So the time between two polls is bounded by what the
+/// objects hold, not by `len`: about 1 ms for 1,000,000 holes in a dense store.
+#[inline(never)]
+pub(crate) fn next_element(rt: &Runtime, o: u64, from: u32, len: u32, most: u32) -> Option<u32> {
+    if !crate::call::human_fast_paths(rt) {
+        return None;
+    }
+    let own = !crate::shape::proto_index_keys(rt);
+    let is_end = |p: u64| p == NULL || (own && p != o) || crate::fuse::no_index_key_from(rt, p);
+    #[cfg(test)]
+    searches::start(most);
+    let mut p = o;
+    while !is_end(p) {
+        #[cfg(test)]
+        searches::object();
+        if !is_searchable(p, most) {
+            return None;
+        }
+        p = object::proto_of(p);
+    }
+    crate::call::fast_hit!(41);
+    let (mut next, mut p) = (len, o);
+    while !is_end(p) {
+        next = next_own_element(p, from, next, most);
+        p = object::proto_of(p);
+    }
+    Some(next)
+}
+
+/// The elements of a dense store that [`next_element`] reads for each index of the run: a `[[Get]]` that
+/// finds nothing costs more than that.
+const HOLES_READ: u32 = 16;
+
+/// Test only: what each search of [`next_element`] on this thread has read.
+#[cfg(test)]
+pub(crate) mod searches {
+    use core::cell::RefCell;
+
+    /// One search: the run of the caller, the objects, and the most that it read of one object.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub(crate) struct Search {
+        pub most: u32,
+        pub objects: u32,
+        pub names: u32,
+        pub places: u32,
+        pub elements: u32,
+    }
+
+    thread_local! {
+        static LOG: RefCell<Vec<Search>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn start(most: u32) {
+        let new = Search {
+            most,
+            ..Search::default()
+        };
+        LOG.with_borrow_mut(|log| log.push(new));
+    }
+
+    pub(super) fn object() {
+        note(|s, n| s.objects += n, 1);
+    }
+
+    pub(super) fn note(add: impl FnOnce(&mut Search, u32), n: u32) {
+        LOG.with_borrow_mut(|log| add(log.last_mut().expect("a search"), n));
+    }
+
+    /// The searches since the last call.
+    pub(crate) fn take() -> Vec<Search> {
+        LOG.take()
+    }
+}
+
+/// Whether [`next_own_element`] knows the elements of `o`: it is an Array, or an ordinary object with
+/// no index key among its names (an accessor, or an index far from the others). A sparse store with
+/// more than `most` places, and more than `most` names, are not read: false.
+fn is_searchable(o: u64, most: u32) -> bool {
+    let array = is_array(o);
+    if !array && !crate::elements::plain_elements_kind(crate::kinds::cell_kind(o)) {
+        return false;
+    }
+    let places = crate::elements::dict_of(o).map_or(0, crate::elements::dict_buckets);
+    // (an Array has each index in its elements)
+    let names = if array { 0 } else { object::own_count(o) };
+    let is_name = |i| {
+        #[cfg(test)]
+        searches::note(|s, n| s.names = s.names.max(n), i as u32 + 1);
+        crate::key::array_index_of(object::own_entry(o, i).0).is_none()
+    };
+    places <= most && names <= most as usize && (0..names).all(is_name)
+}
+
+/// The index of the first own element of `o` in `from..to`, or `to`, or the end of what it reads: no
+/// index before it has an element. `o` [`is_searchable`].
+fn next_own_element(o: u64, from: u32, to: u32, most: u32) -> u32 {
+    if let Some(d) = crate::elements::dict_of(o) {
+        #[cfg(test)]
+        searches::note(
+            |s, n| s.places = s.places.max(n),
+            crate::elements::dict_buckets(d),
+        );
+        let mut entries = crate::elements::dict_entries(d).into_iter();
+        return entries
+            .find(|&(i, _)| i >= from)
+            .map_or(to, |(i, _)| i.min(to));
+    }
+    let end = object::dense_end(o).min(to);
+    let read = end.min(from.saturating_add(most.saturating_mul(HOLES_READ)));
+    let found = (from..read).find(|&i| object::element_get(o, i).is_some());
+    #[cfg(test)]
+    searches::note(
+        |s, n| s.elements = s.elements.max(n),
+        found.map_or(read, |i| i + 1).saturating_sub(from),
+    );
+    found.unwrap_or(if read < end { read } else { to })
+}
+
+/// `acc` and `n` times `sep`. A few come one by one: pieces of their own would be garbage. RangeError
+/// past the string length limit; the callers check the length before. GC point.
+#[inline(always)]
+fn concat_many(cx: &mut Cx, mut acc: u64, sep: u64, n: u32) -> JsResult<u64> {
+    if n > 8 {
+        return concat_doubling(cx, acc, sep, n);
+    }
+    for _ in 0..n {
+        acc = concat_or_throw(cx, acc, sep)?;
+    }
+    Ok(acc)
+}
+
+/// [`concat_many`] for more than a few: the pieces are 1, 2, 4, ... separators.
+#[inline(never)]
+fn concat_doubling(cx: &mut Cx, mut acc: u64, sep: u64, n: u32) -> JsResult<u64> {
+    let (mut left, mut piece) = (if object::str_len(sep) == 0 { 0 } else { n }, sep);
+    while left > 0 {
+        if left & 1 != 0 {
+            acc = concat_or_throw(cx, acc, piece)?;
+        }
+        left >>= 1;
+        if left > 0 {
+            piece = concat_or_throw(cx, piece, piece)?;
         }
     }
     Ok(acc)
@@ -1778,6 +1988,7 @@ fn decimal(n: i32, out: &mut [u8; 11]) -> &[u8] {
     &out[at..]
 }
 
+#[inline(always)]
 fn concat_or_throw(cx: &mut Cx, a: u64, b: u64) -> JsResult<u64> {
     object::concat(cx.rt(), a, b)
         .ok_or_else(|| error::throw_error(cx, ErrorKind::RangeError, "Invalid string length"))

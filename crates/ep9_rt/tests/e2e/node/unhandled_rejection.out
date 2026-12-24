@@ -1,0 +1,15 @@
+end of the body
+listener "late" true true 2
+listener "second" true true 2
+listener TypeError: an error true true 2
+listener undefined true true 2
+listener a symbol true true 2
+listener {"code":1} true true 2
+listener "from a job" true true 2
+tick of the listener
+caught late second
+job of the listener
+listener "from the listener" true true 2
+timer
+listener "from a timer" true true 2
+exit 0 undefined

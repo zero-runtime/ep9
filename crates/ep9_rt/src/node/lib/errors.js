@@ -1,6 +1,6 @@
 // Ported for ep9 from Node.js lib/internal/errors.js (makeNodeErrorWithCode, the message
-// builders of ERR_INVALID_ARG_TYPE, ERR_INVALID_THIS, ERR_EVENT_RECURSION, ERR_MISSING_ARGS
-// and ERR_OUT_OF_RANGE, kTypes, classRegExp, formatList, addNumericalSeparator,
+// builders of ERR_INVALID_ARG_TYPE, ERR_INVALID_THIS, ERR_EVENT_RECURSION, ERR_MISSING_ARGS,
+// ERR_UNHANDLED_ERROR and ERR_OUT_OF_RANGE, kTypes, classRegExp, formatList, addNumericalSeparator,
 // determineSpecificType, AbortError) and lib/internal/validators.js (validateObject with its
 // option bits, validateString, validateNumber, validateInteger, validateFunction,
 // validateAbortSignal, validateThisInternalField), and of lib/internal/util/inspect.js the
@@ -9,9 +9,8 @@
 // "Node.js").
 // Read from the sources in the node v24.22.1 binary (the e2e reference node).
 // ep9 changes: no primordials and no internal modules; `util.inspect` is the host function
-// n.inspect (the small inspect of node/inspect.rs); the stack of an error has the plain
-// `Name: message` head (node's head is `Name [CODE]: message`); the file is one function
-// expression.
+// n.inspect (the small inspect of node/inspect.rs); the head of the stack gets its
+// code after the error is made; the file is one function expression.
 //
 // The error codes of the embedded node files of ep9_rt that load it (lib/events.js,
 // lib/event_target.js; map M4 W6 piece P2 EVT). The completion value is a function (n) -> the
@@ -219,6 +218,11 @@
 
       constructor(...args) {
         super(getMessage(...args));
+        const head = `${this.name}: `;
+        const { stack } = this;
+        if (typeof stack === 'string' && stack.startsWith(head)) {
+          this.stack = `${this.name} [${key}]: ${stack.slice(head.length)}`;
+        }
       }
 
       get ['constructor']() {
@@ -294,6 +298,16 @@
       args = args.map((a) => (Array.isArray(a) ? a.map(wrap).join(' or ') : wrap(a)));
       msg += `${formatList(args)} argument${len > 1 ? 's' : ''}`;
       return `${msg} must be specified`;
+    }),
+    // (node: the caller inspects the value)
+    ERR_UNHANDLED_ERROR: makeNodeErrorWithCode(Error, 'ERR_UNHANDLED_ERROR', (value) => {
+      let shown = value;
+      try {
+        shown = inspect(value);
+      } catch {
+        // The value itself.
+      }
+      return `Unhandled error. (${shown})`;
     }),
     ERR_OUT_OF_RANGE: makeNodeErrorWithCode(RangeError, 'ERR_OUT_OF_RANGE', (str, range, input, replaceDefaultBoolean = false) => {
       let msg = replaceDefaultBoolean ? str : `The value of "${str}" is out of range.`;

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local};
 
-use super::{k_of, object_of, shared, throw_code};
+use super::{coded_error, k_of, object_of, shared};
 use crate::module::{builtin, cjs, file_url_path};
 
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s, JsObject>> {
@@ -82,7 +82,7 @@ fn create_require<'s>(
         let msg = format!(
             "The argument 'filename' must be a file URL object, file URL string, or absolute path string. Received {got}"
         );
-        return Err(throw_code(
+        return Err(coded_error(
             cx,
             ErrorKind::TypeError,
             &msg,

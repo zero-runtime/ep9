@@ -411,6 +411,23 @@ impl<'s> Cx<'s> {
         ready::of(self.rt()).close_join();
     }
 
+    /// An index in `from..=len`: `Get(o, i)` of each `i` before it, from `from` on, gives undefined and
+    /// runs no JS. It is the next index with an element, its own or one of its prototype chain, or
+    /// `len`, or where the search ended. `None`: not known. `empty` is the run of the caller, the
+    /// indices in a row with no element, also those that it left out: it bounds what the search reads.
+    /// In both cases the caller goes on index by index, and asks again when the run is twice as long.
+    /// It takes one interrupt budget unit for each index that it leaves out
+    /// ([`Cx::poll_interrupts`]), after the search, which does not poll. Not a GC point.
+    pub fn next_element(
+        &self,
+        o: impl Into<Local<'s, JsObject>>,
+        from: u32,
+        len: u32,
+        empty: u32,
+    ) -> Option<u32> {
+        crate::natives::next_element(self.rt(), o.into().bits(), from, len, empty)
+    }
+
     /// How many values `w` gives if nothing changes; 0 when it is not known.
     pub fn walk_guess(&self, w: &Walk<'s>) -> u64 {
         w.guess() as u64

@@ -1,0 +1,480 @@
+x.y()  |u|  TypeError: x.y is not a function
+x.y()  |n|  TypeError: x.y is not a function
+x.y()  |num|  TypeError: x.y is not a function
+x.y()  |o|  TypeError: x.y is not a function
+x.y()  |f|  ok
+x.y()  |s|  TypeError: x.y is not a function
+new x.y()  |u|  TypeError: x.y is not a constructor
+new x.y()  |n|  TypeError: x.y is not a constructor
+new x.y()  |num|  TypeError: x.y is not a constructor
+new x.y()  |o|  TypeError: x.y is not a constructor
+new x.y()  |f|  ok
+new x.y()  |s|  TypeError: x.y is not a constructor
+x.y`a`  |u|  TypeError: x.y is not a function
+x.y`a`  |n|  TypeError: x.y is not a function
+x.y`a`  |num|  TypeError: x.y is not a function
+x.y`a`  |o|  TypeError: x.y is not a function
+x.y`a`  |f|  ok
+x.y`a`  |s|  TypeError: x.y is not a function
+[...x.y]  |u|  TypeError: x.y is not iterable
+[...x.y]  |n|  TypeError: x.y is not iterable
+[...x.y]  |num|  TypeError: x.y is not iterable
+[...x.y]  |o|  TypeError: x.y is not iterable
+[...x.y]  |f|  TypeError: x.y is not iterable
+[...x.y]  |s|  TypeError: x.y is not iterable
+F(...x.y)  |u|  TypeError: x.y is not iterable (cannot read property undefined)
+F(...x.y)  |n|  TypeError: x.y is not iterable (cannot read property null)
+F(...x.y)  |num|  TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+F(...x.y)  |o|  TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+F(...x.y)  |f|  TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+F(...x.y)  |s|  TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+new F(...x.y)  |u|  TypeError: x.y is not iterable (cannot read property undefined)
+new F(...x.y)  |n|  TypeError: x.y is not iterable (cannot read property null)
+new F(...x.y)  |num|  TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+new F(...x.y)  |o|  TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+new F(...x.y)  |f|  TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+new F(...x.y)  |s|  TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+x.y(...[])  |u|  TypeError: x.y is not a function
+x.y(...[])  |n|  TypeError: x.y is not a function
+x.y(...[])  |num|  TypeError: x.y is not a function
+x.y(...[])  |o|  TypeError: x.y is not a function
+x.y(...[])  |f|  ok
+x.y(...[])  |s|  TypeError: x.y is not a function
+for (const a of x.y);  |u|  TypeError: x.y is not iterable
+for (const a of x.y);  |n|  TypeError: x.y is not iterable
+for (const a of x.y);  |num|  TypeError: x.y is not iterable
+for (const a of x.y);  |o|  TypeError: x.y is not iterable
+for (const a of x.y);  |f|  TypeError: x.y is not iterable
+for (const a of x.y);  |s|  TypeError: x.y is not iterable
+for (const [a] of [x.y]);  |u|  TypeError: .for is not iterable
+for (const [a] of [x.y]);  |n|  TypeError: .for is not iterable
+for (const [a] of [x.y]);  |num|  TypeError: .for is not iterable
+for (const [a] of [x.y]);  |o|  TypeError: .for is not iterable
+for (const [a] of [x.y]);  |f|  TypeError: .for is not iterable
+for (const [a] of [x.y]);  |s|  TypeError: .for is not iterable
+for (const {a} of [x.y]);  |u|  TypeError: Cannot destructure property 'a' of '.for' as it is undefined.
+for (const {a} of [x.y]);  |n|  TypeError: Cannot destructure property 'a' of '.for' as it is null.
+for (const {a} of [x.y]);  |num|  ok
+for (const {a} of [x.y]);  |o|  ok
+for (const {a} of [x.y]);  |f|  ok
+for (const {a} of [x.y]);  |s|  ok
+const [a] = x.y;  |u|  TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+const [a] = x.y;  |n|  TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+const [a] = x.y;  |num|  TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+const [a] = x.y;  |o|  TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+const [a] = x.y;  |f|  TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+const [a] = x.y;  |s|  TypeError: symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+var [a] = x.y;  |u|  TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+var [a] = x.y;  |n|  TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+var [a] = x.y;  |num|  TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+var [a] = x.y;  |o|  TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+var [a] = x.y;  |f|  TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+var [a] = x.y;  |s|  TypeError: symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+let v; [v] = x.y;  |u|  TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+let v; [v] = x.y;  |n|  TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+let v; [v] = x.y;  |num|  TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+let v; [v] = x.y;  |o|  TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+let v; [v] = x.y;  |f|  TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+let v; [v] = x.y;  |s|  TypeError: symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+let v; ({v} = x.y);  |u|  TypeError: Cannot destructure property 'v' of 'x.y' as it is undefined.
+let v; ({v} = x.y);  |n|  TypeError: Cannot destructure property 'v' of 'x.y' as it is null.
+let v; ({v} = x.y);  |num|  ok
+let v; ({v} = x.y);  |o|  ok
+let v; ({v} = x.y);  |f|  ok
+let v; ({v} = x.y);  |s|  ok
+const {a} = x.y;  |u|  TypeError: Cannot destructure property 'a' of 'x.y' as it is undefined.
+const {a} = x.y;  |n|  TypeError: Cannot destructure property 'a' of 'x.y' as it is null.
+const {a} = x.y;  |num|  ok
+const {a} = x.y;  |o|  ok
+const {a} = x.y;  |f|  ok
+const {a} = x.y;  |s|  ok
+const {a: {b}} = {a: x.y};  |u|  TypeError: Cannot read properties of undefined (reading 'b')
+const {a: {b}} = {a: x.y};  |n|  TypeError: Cannot read properties of null (reading 'b')
+const {a: {b}} = {a: x.y};  |num|  ok
+const {a: {b}} = {a: x.y};  |o|  ok
+const {a: {b}} = {a: x.y};  |f|  ok
+const {a: {b}} = {a: x.y};  |s|  ok
+const {a: [b]} = {a: x.y};  |u|  TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of '{(intermediate value)}' as it is undefined.
+const {a: [b]} = {a: x.y};  |n|  TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of '{(intermediate value)}' as it is null.
+const {a: [b]} = {a: x.y};  |num|  TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+const {a: [b]} = {a: x.y};  |o|  TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+const {a: [b]} = {a: x.y};  |f|  TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+const {a: [b]} = {a: x.y};  |s|  TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+const [[b]] = [x.y];  |u|  TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+const [[b]] = [x.y];  |n|  TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+const [[b]] = [x.y];  |num|  TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+const [[b]] = [x.y];  |o|  TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+const [[b]] = [x.y];  |f|  TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+const [[b]] = [x.y];  |s|  TypeError: symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+const [{b}] = [x.y];  |u|  TypeError: Cannot read properties of undefined (reading 'b')
+const [{b}] = [x.y];  |n|  TypeError: Cannot read properties of null (reading 'b')
+const [{b}] = [x.y];  |num|  ok
+const [{b}] = [x.y];  |o|  ok
+const [{b}] = [x.y];  |f|  ok
+const [{b}] = [x.y];  |s|  ok
+const {} = x.y;  |u|  TypeError: Cannot destructure 'x.y' as it is undefined.
+const {} = x.y;  |n|  TypeError: Cannot destructure 'x.y' as it is null.
+const {} = x.y;  |num|  ok
+const {} = x.y;  |o|  ok
+const {} = x.y;  |f|  ok
+const {} = x.y;  |s|  ok
+const {...r} = x.y;  |u|  TypeError: Cannot destructure 'x.y' as it is undefined.
+const {...r} = x.y;  |n|  TypeError: Cannot destructure 'x.y' as it is null.
+const {...r} = x.y;  |num|  ok
+const {...r} = x.y;  |o|  ok
+const {...r} = x.y;  |f|  ok
+const {...r} = x.y;  |s|  ok
+const {[k]: r} = x.y;  |u|  TypeError: Cannot destructure 'x.y' as it is undefined.
+const {[k]: r} = x.y;  |n|  TypeError: Cannot destructure 'x.y' as it is null.
+const {[k]: r} = x.y;  |num|  ok
+const {[k]: r} = x.y;  |o|  ok
+const {[k]: r} = x.y;  |f|  ok
+const {[k]: r} = x.y;  |s|  ok
+const {"a b": r} = x.y;  |u|  TypeError: Cannot destructure property 'a b' of 'x.y' as it is undefined.
+const {"a b": r} = x.y;  |n|  TypeError: Cannot destructure property 'a b' of 'x.y' as it is null.
+const {"a b": r} = x.y;  |num|  ok
+const {"a b": r} = x.y;  |o|  ok
+const {"a b": r} = x.y;  |f|  ok
+const {"a b": r} = x.y;  |s|  ok
+const {0: r} = x.y;  |u|  TypeError: Cannot destructure property '0' of 'x.y' as it is undefined.
+const {0: r} = x.y;  |n|  TypeError: Cannot destructure property '0' of 'x.y' as it is null.
+const {0: r} = x.y;  |num|  ok
+const {0: r} = x.y;  |o|  ok
+const {0: r} = x.y;  |f|  ok
+const {0: r} = x.y;  |s|  ok
+const {a = 1} = x.y;  |u|  TypeError: Cannot read properties of undefined (reading 'a')
+const {a = 1} = x.y;  |n|  TypeError: Cannot read properties of null (reading 'a')
+const {a = 1} = x.y;  |num|  ok
+const {a = 1} = x.y;  |o|  ok
+const {a = 1} = x.y;  |f|  ok
+const {a = 1} = x.y;  |s|  ok
+const {a, b} = x.y;  |u|  TypeError: Cannot destructure property 'a' of 'x.y' as it is undefined.
+const {a, b} = x.y;  |n|  TypeError: Cannot destructure property 'a' of 'x.y' as it is null.
+const {a, b} = x.y;  |num|  ok
+const {a, b} = x.y;  |o|  ok
+const {a, b} = x.y;  |f|  ok
+const {a, b} = x.y;  |s|  ok
+(({a}) => a)(x.y);  |u|  TypeError: Cannot destructure property 'a' of 'undefined' as it is undefined.
+(({a}) => a)(x.y);  |n|  TypeError: Cannot destructure property 'a' of 'object null' as it is null.
+(({a}) => a)(x.y);  |num|  ok
+(({a}) => a)(x.y);  |o|  ok
+(({a}) => a)(x.y);  |f|  ok
+(({a}) => a)(x.y);  |s|  ok
+(function ({a}) {})(x.y);  |u|  TypeError: Cannot destructure property 'a' of 'undefined' as it is undefined.
+(function ({a}) {})(x.y);  |n|  TypeError: Cannot destructure property 'a' of 'object null' as it is null.
+(function ({a}) {})(x.y);  |num|  ok
+(function ({a}) {})(x.y);  |o|  ok
+(function ({a}) {})(x.y);  |f|  ok
+(function ({a}) {})(x.y);  |s|  ok
+(({a} = x.y) => a)();  |u|  TypeError: Cannot destructure property 'a' of '(intermediate value)(intermediate value)(intermediate value)' as it is undefined.
+(({a} = x.y) => a)();  |n|  TypeError: Cannot destructure property 'a' of '(intermediate value)(intermediate value)(intermediate value)' as it is null.
+(({a} = x.y) => a)();  |num|  ok
+(({a} = x.y) => a)();  |o|  ok
+(({a} = x.y) => a)();  |f|  ok
+(({a} = x.y) => a)();  |s|  ok
+(([a]) => a)(x.y);  |u|  TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+(([a]) => a)(x.y);  |n|  TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+(([a]) => a)(x.y);  |num|  TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+(([a]) => a)(x.y);  |o|  TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+(([a]) => a)(x.y);  |f|  TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+(([a]) => a)(x.y);  |s|  TypeError: symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+(function* () { yield* x.y; })().next();  |u|  TypeError: yield* (intermediate value) is not iterable
+(function* () { yield* x.y; })().next();  |n|  TypeError: yield* (intermediate value) is not iterable
+(function* () { yield* x.y; })().next();  |num|  TypeError: yield* (intermediate value) is not iterable
+(function* () { yield* x.y; })().next();  |o|  TypeError: yield* (intermediate value) is not iterable
+(function* () { yield* x.y; })().next();  |f|  TypeError: yield* (intermediate value) is not iterable
+(function* () { yield* x.y; })().next();  |s|  TypeError: yield* (intermediate value) is not iterable
+x.y.z  |u|  TypeError: Cannot read properties of undefined (reading 'z')
+x.y.z  |n|  TypeError: Cannot read properties of null (reading 'z')
+x.y.z  |num|  ok
+x.y.z  |o|  ok
+x.y.z  |f|  ok
+x.y.z  |s|  ok
+x.y.z()  |u|  TypeError: Cannot read properties of undefined (reading 'z')
+x.y.z()  |n|  TypeError: Cannot read properties of null (reading 'z')
+x.y.z()  |num|  TypeError: x.y.z is not a function
+x.y.z()  |o|  TypeError: x.y.z is not a function
+x.y.z()  |f|  TypeError: x.y.z is not a function
+x.y.z()  |s|  TypeError: x.y.z is not a function
+x.y[k]  |u|  TypeError: Cannot read properties of undefined (reading 'kk')
+x.y[k]  |n|  TypeError: Cannot read properties of null (reading 'kk')
+x.y[k]  |num|  ok
+x.y[k]  |o|  ok
+x.y[k]  |f|  ok
+x.y[k]  |s|  ok
+x.y[0]  |u|  TypeError: Cannot read properties of undefined (reading '0')
+x.y[0]  |n|  TypeError: Cannot read properties of null (reading '0')
+x.y[0]  |num|  ok
+x.y[0]  |o|  ok
+x.y[0]  |f|  ok
+x.y[0]  |s|  ok
+x.y.z = 1  |u|  TypeError: Cannot set properties of undefined (setting 'z')
+x.y.z = 1  |n|  TypeError: Cannot set properties of null (setting 'z')
+x.y.z = 1  |num|  ok
+x.y.z = 1  |o|  ok
+x.y.z = 1  |f|  ok
+x.y.z = 1  |s|  ok
+x.y[k] = 1  |u|  TypeError: Cannot set properties of undefined (setting 'kk')
+x.y[k] = 1  |n|  TypeError: Cannot set properties of null (setting 'kk')
+x.y[k] = 1  |num|  ok
+x.y[k] = 1  |o|  ok
+x.y[k] = 1  |f|  ok
+x.y[k] = 1  |s|  ok
+delete x.y.z  |u|  TypeError: Cannot convert undefined or null to object
+delete x.y.z  |n|  TypeError: Cannot convert undefined or null to object
+delete x.y.z  |num|  ok
+delete x.y.z  |o|  ok
+delete x.y.z  |f|  ok
+delete x.y.z  |s|  ok
+x.y.z++  |u|  TypeError: Cannot read properties of undefined (reading 'z')
+x.y.z++  |n|  TypeError: Cannot read properties of null (reading 'z')
+x.y.z++  |num|  ok
+x.y.z++  |o|  ok
+x.y.z++  |f|  ok
+x.y.z++  |s|  ok
+x.y.z += 1  |u|  TypeError: Cannot read properties of undefined (reading 'z')
+x.y.z += 1  |n|  TypeError: Cannot read properties of null (reading 'z')
+x.y.z += 1  |num|  ok
+x.y.z += 1  |o|  ok
+x.y.z += 1  |f|  ok
+x.y.z += 1  |s|  ok
+class A extends x.y {}  |u|  TypeError: Class extends value undefined is not a constructor or null
+class A extends x.y {}  |n|  ok
+class A extends x.y {}  |num|  TypeError: Class extends value 5 is not a constructor or null
+class A extends x.y {}  |o|  TypeError: Class extends value #<Object> is not a constructor or null
+class A extends x.y {}  |f|  ok
+class A extends x.y {}  |s|  TypeError: Class extends value Symbol(q) is not a constructor or null
+1 in x.y  |u|  TypeError: Cannot use 'in' operator to search for '1' in undefined
+1 in x.y  |n|  TypeError: Cannot use 'in' operator to search for '1' in null
+1 in x.y  |num|  TypeError: Cannot use 'in' operator to search for '1' in 5
+1 in x.y  |o|  ok
+1 in x.y  |f|  ok
+1 in x.y  |s|  TypeError: Cannot use 'in' operator to search for '1' in Symbol(q)
+1 instanceof x.y  |u|  TypeError: Right-hand side of 'instanceof' is not an object
+1 instanceof x.y  |n|  TypeError: Right-hand side of 'instanceof' is not an object
+1 instanceof x.y  |num|  TypeError: Right-hand side of 'instanceof' is not an object
+1 instanceof x.y  |o|  TypeError: Right-hand side of 'instanceof' is not callable
+1 instanceof x.y  |f|  ok
+1 instanceof x.y  |s|  TypeError: Right-hand side of 'instanceof' is not an object
+new Map(x.y)  |u|  ok
+new Map(x.y)  |n|  ok
+new Map(x.y)  |num|  TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+new Map(x.y)  |o|  TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+new Map(x.y)  |f|  TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+new Map(x.y)  |s|  TypeError: symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+new Set(x.y)  |u|  ok
+new Set(x.y)  |n|  ok
+new Set(x.y)  |num|  TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+new Set(x.y)  |o|  TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+new Set(x.y)  |f|  TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+new Set(x.y)  |s|  TypeError: symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+Array.from(x.y)  |u|  TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+Array.from(x.y)  |n|  TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+Array.from(x.y)  |num|  ok
+Array.from(x.y)  |o|  ok
+Array.from(x.y)  |f|  ok
+Array.from(x.y)  |s|  ok
+Object.fromEntries(x.y)  |u|  TypeError: undefined is not iterable
+Object.fromEntries(x.y)  |n|  TypeError: undefined is not iterable
+Object.fromEntries(x.y)  |num|  TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+Object.fromEntries(x.y)  |o|  TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+Object.fromEntries(x.y)  |f|  TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+Object.fromEntries(x.y)  |s|  TypeError: symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+new Map([x.y])  |u|  TypeError: Iterator value undefined is not an entry object
+new Map([x.y])  |n|  TypeError: Iterator value null is not an entry object
+new Map([x.y])  |num|  TypeError: Iterator value 5 is not an entry object
+new Map([x.y])  |o|  ok
+new Map([x.y])  |f|  ok
+new Map([x.y])  |s|  TypeError: Iterator value Symbol(q) is not an entry object
+[].map(x.y)  |u|  TypeError: undefined is not a function
+[].map(x.y)  |n|  TypeError: object null is not a function
+[].map(x.y)  |num|  TypeError: number 5 is not a function
+[].map(x.y)  |o|  TypeError: object is not a function
+[].map(x.y)  |f|  ok
+[].map(x.y)  |s|  TypeError: symbol is not a function
+[1].forEach(x.y)  |u|  TypeError: undefined is not a function
+[1].forEach(x.y)  |n|  TypeError: object null is not a function
+[1].forEach(x.y)  |num|  TypeError: number 5 is not a function
+[1].forEach(x.y)  |o|  TypeError: object is not a function
+[1].forEach(x.y)  |f|  ok
+[1].forEach(x.y)  |s|  TypeError: symbol is not a function
+new Promise(x.y)  |u|  TypeError: Promise resolver undefined is not a function
+new Promise(x.y)  |n|  TypeError: Promise resolver null is not a function
+new Promise(x.y)  |num|  TypeError: Promise resolver 5 is not a function
+new Promise(x.y)  |o|  TypeError: Promise resolver #<Object> is not a function
+new Promise(x.y)  |f|  ok
+new Promise(x.y)  |s|  TypeError: Promise resolver Symbol(q) is not a function
+Reflect.construct(x.y, [])  |u|  TypeError: undefined is not a constructor
+Reflect.construct(x.y, [])  |n|  TypeError: null is not a constructor
+Reflect.construct(x.y, [])  |num|  TypeError: 5 is not a constructor
+Reflect.construct(x.y, [])  |o|  TypeError: #<Object> is not a constructor
+Reflect.construct(x.y, [])  |f|  ok
+Reflect.construct(x.y, [])  |s|  TypeError: Symbol(q) is not a constructor
+Object.create(x.y)  |u|  TypeError: Object prototype may only be an Object or null: undefined
+Object.create(x.y)  |n|  ok
+Object.create(x.y)  |num|  TypeError: Object prototype may only be an Object or null: 5
+Object.create(x.y)  |o|  ok
+Object.create(x.y)  |f|  ok
+Object.create(x.y)  |s|  TypeError: Object prototype may only be an Object or null: Symbol(q)
+Object.keys(x.y)  |u|  TypeError: Cannot convert undefined or null to object
+Object.keys(x.y)  |n|  TypeError: Cannot convert undefined or null to object
+Object.keys(x.y)  |num|  ok
+Object.keys(x.y)  |o|  ok
+Object.keys(x.y)  |f|  ok
+Object.keys(x.y)  |s|  ok
+Object.entries(x.y)  |u|  TypeError: Cannot convert undefined or null to object
+Object.entries(x.y)  |n|  TypeError: Cannot convert undefined or null to object
+Object.entries(x.y)  |num|  ok
+Object.entries(x.y)  |o|  ok
+Object.entries(x.y)  |f|  ok
+Object.entries(x.y)  |s|  ok
+x?.y()  |u|  TypeError: x?.y is not a function
+x?.y()  |n|  TypeError: x?.y is not a function
+x?.y()  |num|  TypeError: x?.y is not a function
+x?.y()  |o|  TypeError: x?.y is not a function
+x?.y()  |f|  ok
+x?.y()  |s|  TypeError: x?.y is not a function
+x.y?.()  |u|  ok
+x.y?.()  |n|  ok
+x.y?.()  |num|  TypeError: x.y is not a function
+x.y?.()  |o|  TypeError: x.y is not a function
+x.y?.()  |f|  ok
+x.y?.()  |s|  TypeError: x.y is not a function
+x.y?.z()  |u|  ok
+x.y?.z()  |n|  ok
+x.y?.z()  |num|  TypeError: x.y?.z is not a function
+x.y?.z()  |o|  TypeError: x.y?.z is not a function
+x.y?.z()  |f|  TypeError: x.y?.z is not a function
+x.y?.z()  |s|  TypeError: x.y?.z is not a function
+(x.y)()  |u|  TypeError: x.y is not a function
+(x.y)()  |n|  TypeError: x.y is not a function
+(x.y)()  |num|  TypeError: x.y is not a function
+(x.y)()  |o|  TypeError: x.y is not a function
+(x.y)()  |f|  ok
+(x.y)()  |s|  TypeError: x.y is not a function
+(0, x.y)()  |u|  TypeError: (0 , x.y) is not a function
+(0, x.y)()  |n|  TypeError: (0 , x.y) is not a function
+(0, x.y)()  |num|  TypeError: (0 , x.y) is not a function
+(0, x.y)()  |o|  TypeError: (0 , x.y) is not a function
+(0, x.y)()  |f|  ok
+(0, x.y)()  |s|  TypeError: (0 , x.y) is not a function
+x["y"]()  |u|  TypeError: x.y is not a function
+x["y"]()  |n|  TypeError: x.y is not a function
+x["y"]()  |num|  TypeError: x.y is not a function
+x["y"]()  |o|  TypeError: x.y is not a function
+x["y"]()  |f|  ok
+x["y"]()  |s|  TypeError: x.y is not a function
+x[k2]()  |u|  TypeError: x[k2] is not a function
+x[k2]()  |n|  TypeError: x[k2] is not a function
+x[k2]()  |num|  TypeError: x[k2] is not a function
+x[k2]()  |o|  TypeError: x[k2] is not a function
+x[k2]()  |f|  ok
+x[k2]()  |s|  TypeError: x[k2] is not a function
+const {a} = x[k2];  |u|  TypeError: Cannot destructure property 'a' of 'x[k2]' as it is undefined.
+const {a} = x[k2];  |n|  TypeError: Cannot destructure property 'a' of 'x[k2]' as it is null.
+const {a} = x[k2];  |num|  ok
+const {a} = x[k2];  |o|  ok
+const {a} = x[k2];  |f|  ok
+const {a} = x[k2];  |s|  ok
+try { throw x.y } catch ({a}) {}  |u|  TypeError: Cannot destructure property 'a' of '.catch' as it is undefined.
+try { throw x.y } catch ({a}) {}  |n|  TypeError: Cannot destructure property 'a' of '.catch' as it is null.
+try { throw x.y } catch ({a}) {}  |num|  ok
+try { throw x.y } catch ({a}) {}  |o|  ok
+try { throw x.y } catch ({a}) {}  |f|  ok
+try { throw x.y } catch ({a}) {}  |s|  ok
+for (const a in x.y) a();  |u|  ok
+for (const a in x.y) a();  |n|  ok
+for (const a in x.y) a();  |num|  ok
+for (const a in x.y) a();  |o|  TypeError: a is not a function
+for (const a in x.y) a();  |f|  TypeError: a is not a function
+for (const a in x.y) a();  |s|  ok
+eval("x.y()")  |u|  TypeError: x.y is not a function
+eval("x.y()")  |n|  TypeError: x.y is not a function
+eval("x.y()")  |num|  TypeError: x.y is not a function
+eval("x.y()")  |o|  TypeError: x.y is not a function
+eval("x.y()")  |f|  ok
+eval("x.y()")  |s|  TypeError: x.y is not a function
+x.y.call()  |u|  TypeError: Cannot read properties of undefined (reading 'call')
+x.y.call()  |n|  TypeError: Cannot read properties of null (reading 'call')
+x.y.call()  |num|  TypeError: x.y.call is not a function
+x.y.call()  |o|  TypeError: x.y.call is not a function
+x.y.call()  |f|  ok
+x.y.call()  |s|  TypeError: x.y.call is not a function
+x.y.z.w  |u|  TypeError: Cannot read properties of undefined (reading 'z')
+x.y.z.w  |n|  TypeError: Cannot read properties of null (reading 'z')
+x.y.z.w  |num|  TypeError: Cannot read properties of undefined (reading 'w')
+x.y.z.w  |o|  ok
+x.y.z.w  |f|  ok
+x.y.z.w  |s|  TypeError: Cannot read properties of undefined (reading 'w')
+throw_(x.y)  |u|  TypeError: Cannot destructure property 'q' of 'v' as it is undefined.
+throw_(x.y)  |n|  TypeError: Cannot destructure property 'q' of 'v' as it is null.
+throw_(x.y)  |num|  ok
+throw_(x.y)  |o|  ok
+throw_(x.y)  |f|  ok
+throw_(x.y)  |s|  ok
+const {a} = (0, x.y);  |u|  TypeError: Cannot destructure property 'a' of '(0 , x.y)' as it is undefined.
+const {a} = (0, x.y);  |n|  TypeError: Cannot destructure property 'a' of '(0 , x.y)' as it is null.
+const {a} = (0, x.y);  |num|  ok
+const {a} = (0, x.y);  |o|  ok
+const {a} = (0, x.y);  |f|  ok
+const {a} = (0, x.y);  |s|  ok
+const {a} = F(x.y);  |u|  TypeError: Cannot destructure property 'a' of 'F(...)' as it is undefined.
+const {a} = F(x.y);  |n|  TypeError: Cannot destructure property 'a' of 'F(...)' as it is undefined.
+const {a} = F(x.y);  |num|  TypeError: Cannot destructure property 'a' of 'F(...)' as it is undefined.
+const {a} = F(x.y);  |o|  TypeError: Cannot destructure property 'a' of 'F(...)' as it is undefined.
+const {a} = F(x.y);  |f|  TypeError: Cannot destructure property 'a' of 'F(...)' as it is undefined.
+const {a} = F(x.y);  |s|  TypeError: Cannot destructure property 'a' of 'F(...)' as it is undefined.
+const {a} = x.y ?? undefined;  |u|  TypeError: Cannot destructure property 'a' of '(x.y ?? undefined)' as it is undefined.
+const {a} = x.y ?? undefined;  |n|  TypeError: Cannot destructure property 'a' of '(x.y ?? undefined)' as it is undefined.
+const {a} = x.y ?? undefined;  |num|  ok
+const {a} = x.y ?? undefined;  |o|  ok
+const {a} = x.y ?? undefined;  |f|  ok
+const {a} = x.y ?? undefined;  |s|  ok
+const {a} = x.y || null;  |u|  TypeError: Cannot destructure property 'a' of '(x.y || null)' as it is null.
+const {a} = x.y || null;  |n|  TypeError: Cannot destructure property 'a' of '(x.y || null)' as it is null.
+const {a} = x.y || null;  |num|  ok
+const {a} = x.y || null;  |o|  ok
+const {a} = x.y || null;  |f|  ok
+const {a} = x.y || null;  |s|  ok
+for (const {a} = x.y;;) break;  |u|  TypeError: Cannot destructure property 'a' of 'x.y' as it is undefined.
+for (const {a} = x.y;;) break;  |n|  TypeError: Cannot destructure property 'a' of 'x.y' as it is null.
+for (const {a} = x.y;;) break;  |num|  ok
+for (const {a} = x.y;;) break;  |o|  ok
+for (const {a} = x.y;;) break;  |f|  ok
+for (const {a} = x.y;;) break;  |s|  ok
+for (var [a] = x.y;;) break;  |u|  TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+for (var [a] = x.y;;) break;  |n|  TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+for (var [a] = x.y;;) break;  |num|  TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+for (var [a] = x.y;;) break;  |o|  TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+for (var [a] = x.y;;) break;  |f|  TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+for (var [a] = x.y;;) break;  |s|  TypeError: symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+let { length } = x.y;  |u|  TypeError: Cannot destructure property 'length' of 'x.y' as it is undefined.
+let { length } = x.y;  |n|  TypeError: Cannot destructure property 'length' of 'x.y' as it is null.
+let { length } = x.y;  |num|  ok
+let { length } = x.y;  |o|  ok
+let { length } = x.y;  |f|  ok
+let { length } = x.y;  |s|  ok
+with ({}) { const {a} = x.y; }  |u|  TypeError: Cannot destructure property 'a' of 'x.y' as it is undefined.
+with ({}) { const {a} = x.y; }  |n|  TypeError: Cannot destructure property 'a' of 'x.y' as it is null.
+with ({}) { const {a} = x.y; }  |num|  ok
+with ({}) { const {a} = x.y; }  |o|  ok
+with ({}) { const {a} = x.y; }  |f|  ok
+with ({}) { const {a} = x.y; }  |s|  ok
+x.y(1)(2)  |u|  TypeError: x.y is not a function
+x.y(1)(2)  |n|  TypeError: x.y is not a function
+x.y(1)(2)  |num|  TypeError: x.y is not a function
+x.y(1)(2)  |o|  TypeError: x.y is not a function
+x.y(1)(2)  |f|  TypeError: x.y(...) is not a function
+x.y(1)(2)  |s|  TypeError: x.y is not a function
+x.y[Symbol.iterator]  |u|  TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+x.y[Symbol.iterator]  |n|  TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+x.y[Symbol.iterator]  |num|  ok
+x.y[Symbol.iterator]  |o|  ok
+x.y[Symbol.iterator]  |f|  ok
+x.y[Symbol.iterator]  |s|  ok
+x.y[Symbol.iterator]()  |u|  TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+x.y[Symbol.iterator]()  |n|  TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+x.y[Symbol.iterator]()  |num|  TypeError: x.y[Symbol.iterator] is not a function
+x.y[Symbol.iterator]()  |o|  TypeError: x.y[Symbol.iterator] is not a function
+x.y[Symbol.iterator]()  |f|  TypeError: x.y[Symbol.iterator] is not a function
+x.y[Symbol.iterator]()  |s|  TypeError: x.y[Symbol.iterator] is not a function

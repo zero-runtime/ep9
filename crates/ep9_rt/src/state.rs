@@ -25,6 +25,8 @@ pub(crate) struct Shared {
     pub(crate) lp: Loop,
     pub(crate) loader: Rc<RefCell<Loader>>,
     pub(crate) out: Out,
+    /// The groups, counters and timers of `console` (`node/console_state.rs`).
+    pub(crate) console: crate::node::console_state::State,
     /// The process facts that `process` shows (stage 3).
     pub(crate) proc: ProcInfo,
     /// The exit codes of the run (stage 3; RT call C1).

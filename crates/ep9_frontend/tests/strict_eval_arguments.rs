@@ -92,7 +92,7 @@ fn targets_keep_their_error() {
     for src in TARGETS {
         let message = assign_error(src);
         assert!(
-            message.starts_with("Cannot assign to '"),
+            message == "Unexpected eval or arguments in strict mode",
             "{src}: {message}"
         );
     }
@@ -187,8 +187,9 @@ const CLASS_ARGS_OK: &[&str] = &[
 fn is_class_args_error(r: Result<(), CompileError>) -> bool {
     match r {
         Err(CompileError::Syntax(e)) => e.as_slice().iter().any(|e| {
-            e.message == "'arguments' is not allowed in class field initializer"
-                || e.message == "'arguments' is not allowed in static initialization block"
+            e.message
+                == "'arguments' is not allowed in class field initializer or static \
+                    initialization block"
         }),
         _ => false,
     }

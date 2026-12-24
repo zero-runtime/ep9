@@ -71,21 +71,10 @@
     return eventTargetRecord;
   }
 
-  function typeText(v) {
-    if (v === null) return 'null';
-    if (typeof v === 'function') return `function ${v.name}`;
-    if (typeof v === 'object') return `an instance of ${v.constructor && v.constructor.name ? v.constructor.name : 'Object'}`;
-    return `type ${typeof v} (${typeof v === 'string' ? `'${v}'` : String(v)})`;
-  }
-
-  function argTypeError(name, want, v) {
-    const e = new TypeError(`The "${name}" argument must be of type ${want}. Received ${typeText(v)}`);
-    e.code = 'ERR_INVALID_ARG_TYPE';
-    return e;
-  }
-
   function checkListener(listener) {
-    if (typeof listener !== 'function') throw argTypeError('listener', 'function', listener);
+    if (typeof listener !== 'function') {
+      throw new (errs().codes.ERR_INVALID_ARG_TYPE)('listener', 'function', listener);
+    }
   }
 
   function EventEmitter(opts) {
@@ -131,14 +120,7 @@
 
   function unhandledError(er) {
     if (er instanceof Error) return er;
-    let shown;
-    try {
-      shown = typeof er === 'string' ? `'${er}'` : String(er);
-    } catch {
-      shown = typeof er;
-    }
-    const e = new Error(`Unhandled error. (${shown})`);
-    e.code = 'ERR_UNHANDLED_ERROR';
+    const e = new (errs().codes.ERR_UNHANDLED_ERROR)(er);
     e.context = er;
     return e;
   }

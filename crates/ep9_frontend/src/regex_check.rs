@@ -1005,7 +1005,7 @@ mod tests {
                 Ok(_) => panic!("compiled"),
             }
         }
-        const MSG: &str = "SyntaxError: Unterminated regular expression";
+        const MSG: &str = "SyntaxError: Invalid regular expression: missing /";
         // (text, the position of compile, check_early_errors and eval; of the Function body)
         for (src, at, body_at) in [
             ("export default@import/f", "1:23", "4:2"),

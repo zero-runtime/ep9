@@ -143,7 +143,7 @@ fn resume_checked(cx: &mut Cx, g: u64, mode: i32, v: u64, method: &str) -> Res<u
     if !is_generator(g) || object::gen_get_i32(g, genf::MODE) != genf::MODE_SYNC {
         let msg = format!(
             "Method [Generator].prototype.{method} called on incompatible receiver {}",
-            conv::describe(g)
+            crate::site_text::shown(cx, g)
         );
         return Err(throw_error(cx, ErrorKind::TypeError, &msg));
     }
@@ -881,7 +881,7 @@ fn async_generator_request(cx: &mut Cx, g: u64, mode: i32, v: u64, method: &str)
     if !is_async_generator(g) {
         let msg = format!(
             "Method [AsyncGenerator].prototype.{method} called on incompatible receiver {}",
-            conv::describe(g)
+            crate::site_text::shown(cx, g)
         );
         let e = crate::error::new_error(cx, ErrorKind::TypeError, &msg);
         reject_pending(cx, p, e);
@@ -1044,7 +1044,7 @@ fn get_method(cx: &mut Cx, v: u64, key: u64) -> Res<u64> {
         return Ok(UNDEFINED);
     }
     if !kinds::is_callable(m) {
-        let msg = format!("{} is not a function", conv::describe(m));
+        let msg = format!("{} is not a function", crate::site_text::value_text(m));
         return Err(throw_error(cx, ErrorKind::TypeError, &msg));
     }
     Ok(m)
@@ -1071,7 +1071,8 @@ fn sync_iterator_close(cx: &mut Cx, iter: u64, throw: bool) -> Res<()> {
     }
     match r? {
         Some(res) if !kinds::is_object(res) => {
-            let msg = format!("Iterator result {} is not an object", conv::describe(res));
+            let shown = crate::site_text::shown(cx, res);
+            let msg = format!("Iterator result {shown} is not an object");
             Err(throw_error(cx, ErrorKind::TypeError, &msg))
         }
         _ => Ok(()),
@@ -1220,7 +1221,8 @@ fn async_from_sync_method<'s>(
             match call::call_function(cx, next, iter, call_args) {
                 Ok(r) if kinds::is_object(r) => r,
                 Ok(r) => {
-                    let msg = format!("Iterator result {} is not an object", conv::describe(r));
+                    let shown = crate::site_text::shown(cx, r);
+                    let msg = format!("Iterator result {shown} is not an object");
                     let e = crate::error::new_error(cx, ErrorKind::TypeError, &msg);
                     reject_pending(cx, p, e);
                     return Ok(Local::from_bits(p));
@@ -1264,7 +1266,8 @@ fn async_from_sync_method<'s>(
             match call::call_function(cx, m, iter, call_args) {
                 Ok(r) if kinds::is_object(r) => r,
                 Ok(r) => {
-                    let msg = format!("Iterator result {} is not an object", conv::describe(r));
+                    let shown = crate::site_text::shown(cx, r);
+                    let msg = format!("Iterator result {shown} is not an object");
                     let e = crate::error::new_error(cx, ErrorKind::TypeError, &msg);
                     reject_pending(cx, p, e);
                     return Ok(Local::from_bits(p));

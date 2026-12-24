@@ -630,6 +630,9 @@ fn call_at(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> Res<u64> {
         } else {
             callee
         };
+        if !object::is_constructor(callee) {
+            return Err(crate::site_text::not_a_constructor(cx, callee));
+        }
         return call::construct_with(cx, callee, argc, arg, new_target);
     }
     if let Some(cfi) = native_callee(callee) {
@@ -653,6 +656,9 @@ fn call_at(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> Res<u64> {
         // free slot above it, `arg` reads registers of this verified instruction, and
         // `b_callee` checked the (b) slot.
         return unsafe { run_b(cx, base, fp, callee, bfi, this, argc, arg) };
+    }
+    if !crate::kinds::is_callable(callee) {
+        return Err(crate::site_text::not_a_function(cx, callee));
     }
     call::call_with(cx, callee, this, argc, arg, UNDEFINED)
 }

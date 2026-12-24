@@ -461,7 +461,7 @@ fn create<'s>(
 /// canonical tag `tag`: Construct(%Intl.Locale%, « tag ») with no options.
 fn create_from_tag<'s>(cx: &mut Cx<'s>, tag: &str) -> JsResult<Local<'s>> {
     let r = make_locale_record(tag, &Default::default())
-        .map_err(|e| cx.throw_range_error(&e.message(tag)))?;
+        .map_err(|e| cx.throw_range_error(&e.message()))?;
     let proto = cx.intrinsic(IntrinsicId::IntlLocalePrototype);
     create(cx, proto, &r)
 }
@@ -566,7 +566,7 @@ fn update_language_id<'s>(
         },
     };
     let new_tag = format!("{}{extensions}", new_base.text());
-    canonical_made_locale(&new_tag).map_err(|e| cx.throw_range_error(&e.message(&new_tag)))
+    canonical_made_locale(&new_tag).map_err(|e| cx.throw_range_error(&e.message()))
 }
 
 /// A Unicode extension option (GetOption string, then the `type` check): calendar,
@@ -616,7 +616,7 @@ fn constructor<'s>(
     } else {
         canonical_locale(&tag)
     };
-    let tag = canonical.map_err(|e| cx.throw_range_error(&e.message(&tag)))?;
+    let tag = canonical.map_err(|e| cx.throw_range_error(&e.message()))?;
     // 13. Set tag to ? UpdateLanguageId(tag, options).
     let tag = update_language_id(cx, &tag, options)?;
     // 14-33. The Unicode extension options, in KEYS order of reading:
@@ -646,7 +646,7 @@ fn constructor<'s>(
     opt[5] = get_boolean_option(cx, options, "numeric", None)?.map(|b| b.to_string());
     opt[6] = type_option(cx, options, "numberingSystem")?;
     // 34. Let r be MakeLocaleRecord(tag, opt, localeExtensionKeys).
-    let r = make_locale_record(&tag, &opt).map_err(|e| cx.throw_range_error(&e.message(&tag)))?;
+    let r = make_locale_record(&tag, &opt).map_err(|e| cx.throw_range_error(&e.message()))?;
     // 35-44. The slots; return locale.
     create(cx, proto, &r)
 }

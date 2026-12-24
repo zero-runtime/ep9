@@ -19,14 +19,13 @@
 # fail, the same asserts and text; a mismatch prints the failure line of the run.
 #
 # The rows and failure lines come from the runs on the VM (linux arm64), debug and release: the
-# same outcomes, asserts and texts. 94 files: 83 pass with both, 5 fail with both, 3 fail with
-# RX0 only, 2 time out with RX0 only, 1 times out with both. RX0-pass-RX1-fail: 0. 13 failure
-# lines.
+# same outcomes, asserts and texts. es6/regexp-tostring.js and regexp-static.js pass since
+# 2026-12-24 (CI, linux x64, debug): the error texts are those of V8 now. 94 files: 85 pass with
+# both, 3 fail with both, 3 fail with RX0 only, 2 time out with RX0 only, 1 times out with both.
+# RX0-pass-RX1-fail: 0. 9 failure lines.
 #
 # Why a file does not pass:
 #   fail with both
-#     es6/regexp-tostring.js, regexp-static.js: V8's error message text ("incompatible
-#       receiver"); ep9's text differs
 #     es6/unicode-regexp-ignore-case-noi18n.js: written for a V8 build with no Unicode case
 #       data (node fails it too)
 #     harmony/regexp-property-binary.js: an early error: ep9 does not take the property alias
@@ -53,9 +52,7 @@ test/mjsunit/es6/regexp-prototype.js	pass	pass
 test/mjsunit/es6/regexp-replace-lastindex.js	pass	pass
 test/mjsunit/es6/regexp-sticky.js	pass	pass
 test/mjsunit/es6/regexp-tolength.js	pass	pass
-test/mjsunit/es6/regexp-tostring.js	fail	fail
-test/mjsunit/es6/regexp-tostring.js	rx0	0	MjsUnitAssertionError: Failure: expected <true> found <false> (at testThrows (test/mjsunit/es6/regexp-tostring.js:33:5))
-test/mjsunit/es6/regexp-tostring.js	rx1	0	MjsUnitAssertionError: Failure: expected <true> found <false> (at testThrows (test/mjsunit/es6/regexp-tostring.js:33:5))
+test/mjsunit/es6/regexp-tostring.js	pass	pass
 test/mjsunit/es6/unicode-escapes-in-regexps.js	pass	pass
 test/mjsunit/es6/unicode-regexp-backrefs.js	pass	pass
 test/mjsunit/es6/unicode-regexp-ignore-case-noi18n.js	fail	fail
@@ -129,9 +126,7 @@ test/mjsunit/regexp-results-cache.js	pass	pass
 test/mjsunit/regexp-sort.js	pass	pass
 test/mjsunit/regexp-split-v-flag.js	pass	pass
 test/mjsunit/regexp-standalones.js	pass	pass
-test/mjsunit/regexp-static.js	fail	fail
-test/mjsunit/regexp-static.js	rx0	145	MjsUnitAssertionError: Failure (Error message): | expected: | "Method RegExp.prototype.test called on incompatible receiver xyz" | found: | "RegExp.prototype.test called on non-object xyz" (at test/mjsunit/regexp-static.js:161:1)
-test/mjsunit/regexp-static.js	rx1	145	MjsUnitAssertionError: Failure (Error message): | expected: | "Method RegExp.prototype.test called on incompatible receiver xyz" | found: | "RegExp.prototype.test called on non-object xyz" (at test/mjsunit/regexp-static.js:161:1)
+test/mjsunit/regexp-static.js	pass	pass
 test/mjsunit/regexp-string-methods.js	pass	pass
 test/mjsunit/regexp-unicode-sets.js	fail	pass
 test/mjsunit/regexp-unicode-sets.js	rx0	1334	MjsUnitAssertionError: Failure (/[\w&&[^a-z_]]/iv.test(a)): expected <false> found <true> (at check (test/mjsunit/regexp-unicode-sets.js:94:5))

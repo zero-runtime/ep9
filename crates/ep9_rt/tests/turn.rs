@@ -249,21 +249,26 @@ fn timers_coerce_the_delay_and_pass_their_arguments() {
 
 #[test]
 fn a_callback_that_is_not_a_function_is_a_type_error() {
-    for call in [
-        "setTimeout(1)",
-        "setInterval('x', 1)",
-        "setImmediate({})",
-        "queueMicrotask(null)",
+    // (the texts of node 24)
+    for (call, received) in [
+        ("setTimeout(1)", "type number (1)"),
+        ("setInterval('x', 1)", "type string ('x')"),
+        ("setImmediate({})", "an instance of Object"),
+        ("queueMicrotask(null)", "null"),
     ] {
         let (status, out) = script(&format!(
-            "try {{ {call}; }} catch (e) {{ print(e.name, e.message); }}"
+            "try {{ {call}; }} catch (e) {{ print(e.name, e.code, e.message); }}"
         ));
-        assert_eq!(status, 0, "{call}: {out}");
-        assert!(
-            out.starts_with(
-                "TypeError The \"callback\" argument must be of type function. Received type "
+        assert_eq!(
+            (status, out),
+            (
+                0,
+                format!(
+                    "TypeError ERR_INVALID_ARG_TYPE The \"callback\" argument must be of type \
+                     function. Received {received}\n"
+                )
             ),
-            "{call}: {out}"
+            "{call}"
         );
     }
 }

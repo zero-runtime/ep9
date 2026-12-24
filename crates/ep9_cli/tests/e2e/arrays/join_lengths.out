@@ -1,0 +1,8 @@
+all holes 0
+too long RangeError: Invalid string length
+toString too long RangeError: Invalid string length
+length 2**32 TypeError: Invalid array length
+length 1e100 TypeError: Invalid array length
+length Infinity TypeError: Invalid array length
+length -1 0
+longest text RangeError: Invalid string length

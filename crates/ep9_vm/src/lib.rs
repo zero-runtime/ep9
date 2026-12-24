@@ -117,6 +117,7 @@ mod runtime;
 mod set_arm_init;
 mod shape;
 mod shape_cache;
+mod site_text;
 mod slack;
 mod string;
 mod stub_cache;

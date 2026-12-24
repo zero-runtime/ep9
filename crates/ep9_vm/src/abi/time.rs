@@ -37,6 +37,12 @@ impl<'s> Cx<'s> {
         tz_offsets::offset_ms(t_ms, is_utc)
     }
 
+    /// A number that changes when [`Cx::local_tz_offset_ms`] looks at the system's zone again. So
+    /// a caller can keep what it knows about the zone after a call of that function.
+    pub fn local_tz_epoch(&mut self) -> u64 {
+        tz_offsets::epoch()
+    }
+
     /// The host time zone identifier (the host part of the Temporal operation
     /// SystemTimeZoneIdentifier): an IANA name, or `None` when the host gives none. The caller
     /// (Temporal.Now) checks it with its tz data, maps it to its primary identifier, and uses

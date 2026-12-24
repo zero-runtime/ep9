@@ -515,7 +515,8 @@ pub(super) fn replace_all<'s>(
 }
 
 /// The error of step 2.b.iii of replaceAll.
-const REPLACE_ALL_NOT_GLOBAL: &str = "replaceAll must be called with a global RegExp";
+const REPLACE_ALL_NOT_GLOBAL: &str =
+    "String.prototype.replaceAll called with a non-global RegExp argument";
 
 /// String.prototype.split ( separator, limit ) (§22.1.3.23).
 pub(super) fn split<'s>(

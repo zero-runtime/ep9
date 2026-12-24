@@ -59,8 +59,9 @@ pub(super) fn match_all<'s>(
     // 1. Let R be the this value.
     // 2. If R is not an Object, throw a TypeError exception.
     let Some(r) = this.as_object() else {
-        let shown = cx.display(this);
-        let msg = format!("RegExp.prototype[Symbol.matchAll] called on non-object {shown}");
+        let shown = cx.shown(this);
+        let msg =
+            format!("Method RegExp.prototype.@@matchAll called on incompatible receiver {shown}");
         return Err(cx.throw_type_error(&msg));
     };
     // 3. Let S be ? ToString(string).
@@ -149,9 +150,9 @@ pub(super) fn next<'s>(
     let it = match this.as_object() {
         Some(o) if cx.object_class(o) == Some(CLASS) => o,
         _ => {
-            let shown = cx.display(this);
+            let shown = cx.shown(this);
             let msg = format!(
-                "%RegExpStringIteratorPrototype%.next called on incompatible receiver {shown}"
+                "Method %RegExpStringIterator%.prototype.next called on incompatible receiver {shown}"
             );
             return Err(cx.throw_type_error(&msg));
         }

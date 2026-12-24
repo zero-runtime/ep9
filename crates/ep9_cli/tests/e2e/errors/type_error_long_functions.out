@@ -1,0 +1,39 @@
+new.target, function TypeError: o.k is not a function
+new.target, arrow TypeError: o.k is not a function
+super, method TypeError: o.k is not a function
+super call TypeError: this.k is not a function
+private method TypeError: o.k is not a function
+private getter TypeError: o.k is not a function
+async arrow no text
+arrow with new.target TypeError: o.k is not a function
+field TypeError: this.a.k is not a function
+static block TypeError: this.k is not a function
+constructor TypeError: o.k is not a function
+generator TypeError: o.k is not a function
+new.target, function TypeError: o.k is not a function
+new.target, arrow TypeError: o.k is not a function
+super, method TypeError: o.k is not a function
+super call TypeError: this.k is not a function
+private method TypeError: o.k is not a function
+private getter TypeError: o.k is not a function
+async arrow no text
+arrow with new.target TypeError: o.k is not a function
+field TypeError: this.a.k is not a function
+static block TypeError: this.k is not a function
+constructor TypeError: o.k is not a function
+generator TypeError: o.k is not a function
+new.target, function TypeError: o.k is not a function
+new.target, arrow TypeError: o.k is not a function
+super, method TypeError: o.k is not a function
+super call TypeError: this.k is not a function
+private method TypeError: o.k is not a function
+private getter TypeError: o.k is not a function
+async arrow no text
+arrow with new.target TypeError: o.k is not a function
+field TypeError: this.a.k is not a function
+static block TypeError: this.k is not a function
+constructor TypeError: o.k is not a function
+generator TypeError: o.k is not a function
+async arrow TypeError: o.k is not a function
+async arrow TypeError: o.k is not a function
+async arrow TypeError: o.k is not a function

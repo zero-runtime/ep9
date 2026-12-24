@@ -1617,27 +1617,25 @@ mod tests {
             (
                 "new.target",
                 &none,
-                "syntax: Unexpected new.target expression",
+                "syntax: new.target expression is not allowed here",
             ),
             ("super.x", &method, "ok"),
             (
                 "super.x",
                 &direct(),
-                "syntax: 'super' can only be referenced in members of derived classes or object \
-                 literal expressions.",
+                "syntax: 'super' keyword unexpected here",
             ),
             ("super()", &derived, "ok"),
             (
                 "super()",
                 &method,
-                "syntax: Super calls are not permitted outside constructors or in nested \
-                 functions inside constructors.",
+                "syntax: 'super' keyword unexpected here",
             ),
             ("this.#x", &private, "ok"),
             (
                 "this.#x",
                 &direct(),
-                "syntax: Private identifier '#x' is not allowed outside class bodies",
+                "syntax: Private field '#x' must be declared in an enclosing class",
             ),
             (
                 "arguments",
@@ -1649,7 +1647,7 @@ mod tests {
             (
                 "with (o) {}",
                 &strict,
-                "syntax: 'with' statements are not allowed",
+                "syntax: Strict mode code may not include a with statement",
             ),
             ("with (o) {}", &direct(), "ok"),
         ];
@@ -1663,11 +1661,11 @@ mod tests {
         let indirect = EvalContext::default();
         assert_eq!(
             outcome("return 1", &direct()),
-            "syntax: A 'return' statement can only be used within a function body."
+            "syntax: Illegal return statement"
         );
         assert_eq!(
             outcome("new.target", &indirect),
-            "syntax: Unexpected new.target expression"
+            "syntax: new.target expression is not allowed here"
         );
         // Indirect eval ignores the caller flags (E4).
         let flags = EvalContext {
@@ -1683,7 +1681,7 @@ mod tests {
         // An allowed node does not hide another error.
         assert_eq!(
             outcome("new.target; return", &direct()),
-            "syntax: A 'return' statement can only be used within a function body."
+            "syntax: Illegal return statement"
         );
         // `yield` and `await` are identifiers in a sloppy Script.
         assert_eq!(

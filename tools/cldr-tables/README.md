@@ -107,3 +107,24 @@ cargo run --locked --manifest-path tools/cldr-tables/Cargo.toml -- t3 --check   
 
 `cargo test` checks that `t3.rs` is the generator's output (`t3::tests`), so the CI step
 above also covers it.
+
+## T4: texts that ICU4X takes from another locale (`t4`)
+
+ICU4X leaves an entry out of its data where a parent has the same one, and finds the time patterns by
+the region of the locale. In three places the result is the text of another locale. The mode `t4`
+reads the right ones from the same pinned CLDR JSON (`currencies.json` and `ca-gregorian.json`) and
+writes `crates/ep9_intl/src/cldr/gen/t4.rs`:
+
+```text
+currencies.json symbol, symbol-alt-narrow   the codes that are their own symbol ("USD" in Polish)
+ca-gregorian.json dateFormats, yMMMd        the locales whose medium date has no month name (German)
+ca-gregorian.json timeFormats, H Hm Hms ... the hours and days of one digit ("3:05" in Spanish)
+```
+
+```sh
+tools/cldr-tables/sync-cldr-json.sh
+cargo run --locked --manifest-path tools/cldr-tables/Cargo.toml -- t4            # write
+cargo run --locked --manifest-path tools/cldr-tables/Cargo.toml -- t4 --check    # check
+```
+
+`cargo test` checks that `t4.rs` is the generator's output (`t4::tests`).

@@ -250,14 +250,7 @@ fn get_primitive(cx: &mut Cx, base: u64, key: u64) -> Res<u64> {
         if kind::is_bigint(base) {
             return Err(not_implemented(cx, "BigInt.prototype"));
         }
-        let msg = bounded_message(&[
-            Text("Cannot read properties of "),
-            Key(base),
-            Text(" (reading '"),
-            Key(key),
-            Text("')"),
-        ]);
-        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+        return Err(crate::site_text::no_object_for_access(cx, base, key, false));
     };
     get_with_receiver(cx, proto, key, base)
 }
@@ -324,16 +317,7 @@ pub(crate) fn get_keyed(cx: &mut Cx, base: u64, k: u64) -> Res<u64> {
         }
     }
     if base == UNDEFINED || base == NULL {
-        // The key's length is checked before its text is read (H19-Q5, Codex H19 H-1): a
-        // rope key near the length limit gives `<error>` with no flatten and no copy.
-        let msg = bounded_message(&[
-            Text("Cannot read properties of "),
-            Key(base),
-            Text(" (reading '"),
-            Key(k),
-            Text("')"),
-        ]);
-        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+        return Err(crate::site_text::no_object_for_access(cx, base, k, false));
     }
     let key = to_property_key(cx, k)?;
     get(cx, base, key)
@@ -397,14 +381,7 @@ fn set_primitive(cx: &mut Cx, base: u64, key: u64, v: u64, strict: bool) -> Res<
         if kind::is_bigint(base) {
             return Err(not_implemented(cx, "BigInt.prototype"));
         }
-        let msg = bounded_message(&[
-            Text("Cannot set properties of "),
-            Key(base),
-            Text(" (setting '"),
-            Key(key),
-            Text("')"),
-        ]);
-        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+        return Err(crate::site_text::no_object_for_access(cx, base, key, true));
     };
     // Step 5.a: ToObject(base).[[Set]](key, v, base). The wrapper's own properties come
     // first: a String's `length` and indices are not writable (§10.4.3); the other wrappers
@@ -737,8 +714,13 @@ fn fail(cx: &mut Cx, base: u64, start: u64, key: u64, strict: bool) -> Res<()> {
     }
     let rt = cx.rt();
     // `what`: the receiver as V8 names it, `#<Object>` or a primitive's `type 'text'`.
+    let shown = if is_object(base) {
+        crate::site_text::shown(cx, base)
+    } else {
+        String::new()
+    };
     let what = if is_object(base) {
-        [Text("#<Object>"), Text(""), Text("")]
+        [Text(&shown), Text(""), Text("")]
     } else {
         [Text(primitive_type(base)), Key(base), Text("'")]
     };
@@ -852,14 +834,7 @@ pub(crate) fn set_keyed(cx: &mut Cx, base: u64, k: u64, v: u64, strict: bool) ->
         }
     }
     if base == UNDEFINED || base == NULL {
-        let msg = bounded_message(&[
-            Text("Cannot set properties of "),
-            Key(base),
-            Text(" (setting '"),
-            Key(k),
-            Text("')"),
-        ]);
-        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+        return Err(crate::site_text::no_object_for_access(cx, base, k, true));
     }
     let key = to_property_key(cx, k)?;
     set(cx, base, key, v, strict)
@@ -954,6 +929,12 @@ fn define_slow(cx: &mut Cx, o: u64, key: u64, v: u64, exists: bool) -> Res<()> {
     if define_own_property(cx, o, key, Desc::data(v, attr::DEFAULT))? {
         return Ok(());
     }
+    Err(refused(cx, key, exists))
+}
+
+/// The TypeError of a `[[DefineOwnProperty]]` that gave false, for a property that `exists` or
+/// for a new one of an object that is not extensible.
+fn refused(cx: &mut Cx, key: u64, exists: bool) -> ep9_value::Throw {
     let msg = if exists {
         bounded_message(&[Text("Cannot redefine property: "), Key(key)])
     } else {
@@ -963,7 +944,22 @@ fn define_slow(cx: &mut Cx, o: u64, key: u64, v: u64, exists: bool) -> Res<()> {
             Text(", object is not extensible"),
         ])
     };
-    Err(throw_error(cx, ErrorKind::TypeError, &msg))
+    throw_error(cx, ErrorKind::TypeError, &msg)
+}
+
+/// The TypeError of DefinePropertyOrThrow (§7.3.8) of `key` of `o`, whose `[[DefineOwnProperty]]`
+/// gave false. Runs no JS: a proxy counts as an object that has the property. GC point.
+#[cold]
+#[inline(never)]
+pub(crate) fn define_refused(cx: &mut Cx, o: u64, key: u64) -> ep9_value::Throw {
+    if kind::is_view(o) && array_index_of(key).is_some() {
+        return throw_error(cx, ErrorKind::TypeError, "Invalid typed array index");
+    }
+    let how = key::probe(key);
+    let exists = crate::proxy::is_proxy(o)
+        || own_attrs(cx.rt(), o, key, how).is_some()
+        || props::own_get_with(cx.rt(), o, key, how).is_some();
+    refused(cx, key, exists)
 }
 
 /// Keyed define (CreateDataPropertyOrThrow) for any key value.
@@ -1085,14 +1081,7 @@ fn deny(cx: &mut Cx, o: u64, key: u64, strict: bool) -> Res<bool> {
 /// HasProperty (§7.3.12) for the `in` operator: `k in o`.
 pub(crate) fn has(cx: &mut Cx, o: u64, k: u64) -> Res<bool> {
     if !is_object(o) {
-        return Err(throw_error(
-            cx,
-            ErrorKind::TypeError,
-            &format!(
-                "Cannot use 'in' operator to search for a key in {}",
-                describe(o)
-            ),
-        ));
+        return Err(crate::site_text::no_object_for_in(cx, k, o));
     }
     // An int32 index `>= 0` needs no string key (M4-P3 KEYED): [`try_has_index`] answers an
     // element, a String wrapper index and a missing index, and asks a routed kind with the
@@ -1311,11 +1300,9 @@ fn ordinary_has_instance_of_function(cx: &mut Cx, c: u64, o: u64) -> Res<bool> {
     let proto = get(cx, c, key)?;
     // 5. If P is not an Object, throw a TypeError exception.
     if !is_object(proto) {
-        return Err(throw_error(
-            cx,
-            ErrorKind::TypeError,
-            "Function has non-object prototype in instanceof check",
-        ));
+        let shown = crate::site_text::shown(cx, proto);
+        let msg = format!("Function has non-object prototype '{shown}' in instanceof check");
+        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
     }
     // 6. Repeat: O = ? O.[[GetPrototypeOf]](); null gives false, P gives true. GC point (a
     //    proxy on the chain, the interrupt poll): `proto` lives in a Rust local. A proxy may
@@ -1414,6 +1401,9 @@ pub(crate) fn for_in_keys(cx: &mut Cx, o: u64) -> Res<u64> {
     let mut kept = UNDEFINED;
     let mut hops = 0;
     let mut cur = o;
+    // An Array was `cur`: its `length`, which is no entry of its property store, is not enumerable
+    // and hides an inherited one.
+    let mut hides_length = false;
     let mut index_keys: Vec<(u32, bool)> = Vec::new();
     let mut string_keys: Vec<(u64, bool)> = Vec::new();
     loop {
@@ -1500,6 +1490,9 @@ pub(crate) fn for_in_keys(cx: &mut Cx, o: u64) -> Res<u64> {
                 continue;
             }
             if enumerable {
+                if hides_length && k == cx.rt().atom(Atom::Length) {
+                    continue;
+                }
                 let len = object::array_len(keys);
                 object::array_set(cx.rt(), keys, len, k);
             } else if kept != UNDEFINED {
@@ -1509,6 +1502,7 @@ pub(crate) fn for_in_keys(cx: &mut Cx, o: u64) -> Res<u64> {
             }
         }
         std::hint::black_box(own);
+        hides_length |= is_array(cur);
         // GC point (a proxy's [[GetPrototypeOf]], the poll). V8's walk ([`for_in_step`]) ends
         // after the first proxy unless `o` is one; a proxy `o` may make the chain a cycle, so
         // the step is bounded and `kept` holds at most one key array per hop up to the bound.
@@ -2669,10 +2663,12 @@ fn delete_failed(cx: &mut Cx, o: u64, key: u64) -> ep9_value::Throw {
     if crate::proxy::delete_trap_said_false(cx.rt(), o) {
         return crate::proxy::falsish(cx, "deleteProperty", key);
     }
+    let shown = crate::site_text::shown(cx, o);
     let msg = bounded_message(&[
         Text("Cannot delete property '"),
         Key(key),
-        Text("' of object"),
+        Text("' of "),
+        Text(&shown),
     ]);
     throw_error(cx, ErrorKind::TypeError, &msg)
 }

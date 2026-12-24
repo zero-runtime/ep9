@@ -1,0 +1,2 @@
+monitor no one unhandledRejection
+exit 1

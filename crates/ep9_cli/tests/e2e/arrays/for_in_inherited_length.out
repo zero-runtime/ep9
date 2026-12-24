@@ -1,0 +1,10 @@
+no length up 0,1,x
+on Object.prototype 0,1,x | y,length |  | 0,1
+on the prototype 0,z
+object below an array q,0,1,x
+own length of the object below length,0,1,x
+subclass 0,1,2
+proxy of an array 0,z
+typed array 0,1,length,z
+arguments 0,z
+function z

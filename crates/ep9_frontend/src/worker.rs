@@ -73,6 +73,12 @@ thread_local! {
     static ON_WORKER: Cell<bool> = const { Cell::new(false) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test only: this thread cannot start a worker, as when the OS has no thread left.
+    pub(crate) static NO_THREADS: Cell<bool> = const { Cell::new(false) };
+}
+
 /// Run `job` on this thread's front-end worker, which has a `stack_bytes` stack.
 ///
 /// A panic in `job` resumes on the caller. On a worker thread, `job` runs inline.
@@ -353,6 +359,11 @@ impl Drop for Gone {
 
 impl Worker {
     fn spawn(stack_bytes: usize) -> Result<Self, SpawnError> {
+        #[cfg(test)]
+        if NO_THREADS.get() {
+            let message = "a test: no thread".into();
+            return Err(SpawnError { message });
+        }
         let mailbox = Arc::new(Mailbox {
             slot: Mutex::new(Slot::default()),
             closed: AtomicBool::new(false),

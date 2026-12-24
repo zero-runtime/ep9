@@ -153,7 +153,7 @@ pub(crate) fn encode(bytes: &[u8]) -> String {
 
 /// node's `ERR_MISSING_ARGS` TypeError of `atob()` and `btoa()`.
 fn missing_input(cx: &mut Cx<'_>) -> Throw {
-    crate::node::throw_code(
+    crate::node::coded_error(
         cx,
         ErrorKind::TypeError,
         "The \"input\" argument must be specified",

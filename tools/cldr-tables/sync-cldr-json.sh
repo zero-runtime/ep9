@@ -26,6 +26,8 @@ CLDR_PATHS=(
   /cldr-json/cldr-core/supplemental/dayPeriods.json
   /cldr-json/cldr-dates-full/package.json
   '/cldr-json/cldr-dates-full/main/*/ca-gregorian.json'
+  # T4 (src/t4.rs): the currency symbols (and the numbers.json files above).
+  '/cldr-json/cldr-numbers-full/main/*/currencies.json'
 )
 want="$rev $(printf '%s\n' "${CLDR_PATHS[@]}" | git hash-object --stdin)"
 if [ -d "$dir/.git" ] && [ "$(cat "$dir/.git/ep9-stamp" 2>/dev/null || true)" = "$want" ] &&

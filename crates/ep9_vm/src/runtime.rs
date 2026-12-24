@@ -348,6 +348,8 @@ pub(crate) struct Runtime {
     /// The first shape of the objects of each constructor (`construct_ic.rs`, FIRST-SHAPE), emptied
     /// at every GC. Rust memory, no root slot.
     pub(crate) first_shapes: crate::construct_ic::FirstShapes,
+    /// The texts for the messages of TypeErrors (`site_text.rs`). Rust memory, no Value.
+    pub(crate) site_texts: crate::site_text::SiteTexts,
 }
 
 /// The next [`Runtime::id`].
@@ -411,6 +413,7 @@ impl Runtime {
             buffers: crate::array_buffer::BufferTable::new(&heap),
             tier_state: Cell::new(None),
             first_shapes: crate::construct_ic::FirstShapes::new(&heap),
+            site_texts: crate::site_text::SiteTexts::default(),
             heap,
             shared,
             units: RefCell::new(Vec::new()),

@@ -44,8 +44,10 @@ mod position;
 mod prescan;
 mod regex_check;
 pub mod scope;
+mod site_text;
 mod stack;
 mod surrogate;
+mod syntax_text;
 mod worker;
 
 pub use bytecodegen::{
@@ -57,6 +59,7 @@ pub use eval::{compile_eval, compile_shim_script_with_completion};
 pub use function_ctor::compile_function_ctor;
 pub use position::{LineMap, Position};
 pub use scope::ScopeAnalysis;
+pub use site_text::site_text;
 pub use surrogate::eval_source_text;
 
 /// The ECMA-262 goal symbol of a source text.
@@ -621,11 +624,11 @@ fn early_errors<'d>(
     source: &str,
     diagnostics: impl Iterator<Item = &'d OxcDiagnostic>,
 ) -> EarlyErrors {
-    EarlyErrors::at(source, diagnostics.map(error_of))
+    EarlyErrors::at(source, diagnostics.map(|d| error_of(source, d)))
 }
 
 /// The message and the place of `diagnostic`: its primary label if there is one, else the first.
-fn error_of(diagnostic: &OxcDiagnostic) -> (String, Option<ByteSpan>) {
+fn error_of(source: &str, diagnostic: &OxcDiagnostic) -> (String, Option<ByteSpan>) {
     let label = diagnostic
         .labels
         .iter()
@@ -635,7 +638,10 @@ fn error_of(diagnostic: &OxcDiagnostic) -> (String, Option<ByteSpan>) {
         start: label.offset(),
         end: label.offset().saturating_add(label.len()),
     });
-    (diagnostic.message.to_string(), span)
+    let text = span
+        .as_ref()
+        .and_then(|s| syntax_text::text(source, diagnostic, s.start as usize, s.end as usize));
+    (text.unwrap_or_else(|| diagnostic.message.to_string()), span)
 }
 
 #[cfg(test)]

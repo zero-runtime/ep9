@@ -630,7 +630,7 @@ fn a_failed_load_strands_no_record() {
         ("p.js", "import './q.js';\nprint('p');\n"),
         ("q.js", "import './c.js';\nprint('q');\n"),
     ];
-    let syntax = "uncaught SyntaxError: Identifier `x` has already been declared";
+    let syntax = "uncaught SyntaxError: Identifier 'x' has already been declared";
     assert_eq!(
         run_every(
             FILES,

@@ -120,7 +120,7 @@ pub(super) fn for_each<'s>(
     let mut cursor = cx.collection_cursor(this, SET)?;
     // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
     if !cx.is_callable(callback) {
-        return Err(cx.throw_type_error("Set.prototype.forEach: the callback is not a function"));
+        return Err(cx.throw_not_callable(callback));
     }
     // 4-7. For each element e, in order, with the elements added during the walk: Perform
     //      ? Call(callbackfn, thisArg, « e, e, S »).

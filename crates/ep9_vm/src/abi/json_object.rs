@@ -1234,16 +1234,17 @@ impl<'s> Cx<'s> {
         Some(Self::local(place.cell))
     }
 
-    /// `n` interrupt polls ([`Cx::poll_interrupt`]) in one step, unless the budget ends in them.
+    /// `n` interrupt polls ([`Cx::poll_interrupt`]) in blocks: a step for each budget that ends in them.
     #[inline]
-    pub fn poll_interrupts(&mut self, n: u32) -> JsResult<()> {
-        if self.cx.budget > i64::from(n) {
-            self.cx.budget -= i64::from(n);
-            return Ok(());
-        }
-        for _ in 0..n {
+    pub fn poll_interrupts(&mut self, mut n: u32) -> JsResult<()> {
+        while self.cx.budget <= i64::from(n) && n > 0 {
+            // The last unit of the budget polls, and that sets a new budget.
+            let units = self.cx.budget.max(1);
+            self.cx.budget -= units - 1;
             self.poll_interrupt()?;
+            n -= units as u32;
         }
+        self.cx.budget -= i64::from(n);
         Ok(())
     }
 }

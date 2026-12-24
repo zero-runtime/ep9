@@ -33,15 +33,15 @@ use ep9_value::Throw;
 
 use crate::bound;
 use crate::call::{self, ArgBuf, CallSite, ForwardList};
-use crate::conv::{Res, describe};
-use crate::error::{self, not_implemented, stack_overflow, throw_error};
+use crate::conv::Res;
+use crate::error::{self, not_implemented, stack_overflow};
 use crate::feedback;
 use crate::frame::{HOLE, UNDEFINED, int32_bits};
 use crate::interp::{CONSTRUCT_RETURN_STUB, Cx};
 use crate::kinds::{is_bound, is_callable};
 use crate::leaf;
 use crate::object::{self, is_array};
-use crate::runtime::{ErrorKind, Runtime, frame_top};
+use crate::runtime::{Runtime, frame_top};
 use crate::unit::FunctionInfo;
 
 use super::iter::{KeepAlive, iterable_to_array};
@@ -144,8 +144,7 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
     let mut callee = s.callee;
     if s.construct {
         if !object::is_constructor(callee) {
-            let msg = format!("{} is not a constructor", describe(callee));
-            return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+            return Err(crate::site_text::not_a_constructor(cx, callee));
         }
         // `new.target` is the accumulator if it is a constructor (BytecodeGen sets it), else
         // the callee. The callee frame keeps it in `slot::NEW_TARGET` (push_frame).
@@ -258,8 +257,7 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
         return Ok(UNDEFINED);
     }
     if !is_callable(callee) {
-        let msg = format!("{} is not a function", describe(callee));
-        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+        return Err(crate::site_text::not_a_function(cx, callee));
     }
     let mut this = s.this;
     if !object::is_function(callee) {
@@ -313,11 +311,7 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
         return Ok(r);
     }
     if fi.is_class_constructor() {
-        let msg = format!(
-            "Class constructor {} cannot be invoked without 'new'",
-            fi.name
-        );
-        return Err(throw_error(cx, ErrorKind::TypeError, &msg));
+        return Err(crate::site_text::class_needs_new(cx, &fi.name));
     }
     #[cfg(feature = "spike-native")]
     if crate::native::b_callee(callee).is_some() {

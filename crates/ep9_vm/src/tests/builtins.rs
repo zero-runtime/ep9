@@ -866,9 +866,8 @@ fn this_primitive_value_and_wrappers() {
         let o = cx.new_object();
         assert!(cx.this_primitive_value(o, PrimitiveType::Number).is_err());
         assert!(
-            take_error(cx, rt).starts_with(
-                "TypeError: Number.prototype method called on an incompatible receiver"
-            )
+            take_error(cx, rt)
+                .starts_with("TypeError: Number.prototype.method requires that 'this' be a Number")
         );
         assert!(
             cx.this_primitive_value(Local::int32(1), PrimitiveType::String)

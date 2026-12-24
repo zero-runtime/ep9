@@ -49,6 +49,8 @@ struct OffsetTable {
     ranges: RefCell<Ranges>,
     /// `zone_is_custom` at the last [`OffsetTable::forget`]: then no range is made.
     custom: Cell<bool>,
+    /// How many times all was forgotten.
+    forgotten: Cell<u64>,
 }
 
 /// No time is between its two ends.
@@ -63,6 +65,7 @@ thread_local! {
             entries: [const { Cell::new((EMPTY, 0)) }; OFFSETS],
             ranges: RefCell::new(Ranges::new()),
             custom: Cell::new(false),
+            forgotten: Cell::new(0),
         }
     };
 }
@@ -83,6 +86,7 @@ impl OffsetTable {
         self.ranges.borrow_mut().clear();
         self.window.set(NO_WINDOW);
         self.custom.set(zone_is_custom());
+        self.forgotten.set(self.forgotten.get() + 1);
         self.left.set(REFRESH);
     }
 
@@ -161,6 +165,12 @@ pub(crate) fn note_clock(ns: i128) {
 /// the second of `t_ms`.
 pub(crate) fn offset_ms(t_ms: f64, is_utc: bool) -> f64 {
     TABLE.with(|t| t.offset_ms(t_ms, is_utc))
+}
+
+/// How many times the table of the thread was made new: while the number stays, each answer of
+/// [`offset_ms`] for a whole number of milliseconds is about the zone that the system had then.
+pub(crate) fn epoch() -> u64 {
+    TABLE.with(|t| t.forgotten.get())
 }
 
 // ---- ranges of one offset ------------------------------------------------------------------

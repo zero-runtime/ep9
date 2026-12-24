@@ -94,11 +94,7 @@ impl<'s> Cx<'s> {
         {
             return Ok(Self::local(p));
         }
-        let msg = format!(
-            "BigInt.prototype method called on an incompatible receiver {}",
-            conv::describe(v)
-        );
-        Err(self.throw_type_error(&msg))
+        Err(crate::site_text::needs_primitive(self.inner(), "BigInt"))
     }
 
     /// The BigInt of `n`.

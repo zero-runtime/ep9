@@ -296,7 +296,7 @@ fn set_and_delete_index() {
         assert!(cx.delete_index(o, 3, true).is_err());
         assert_eq!(
             take_error(cx, rt),
-            "TypeError: Cannot delete property '3' of object"
+            "TypeError: Cannot delete property '3' of #<Object>"
         );
         assert!(cx.has_index(o, 3).unwrap());
     });
@@ -493,12 +493,13 @@ fn get_iterator_steps_an_array_and_a_custom_iterator() {
 fn get_iterator_errors() {
     with_cx(false, |cx, rt| {
         assert!(cx.get_iterator(Local::undefined()).is_err());
-        assert_eq!(take_error(cx, rt), "TypeError: undefined is not iterable");
+        let end = "is not iterable (cannot read property Symbol(Symbol.iterator))";
+        assert_eq!(take_error(cx, rt), format!("TypeError: undefined {end}"));
         let o = cx.new_object();
         assert!(cx.get_iterator(o).is_err());
-        assert_eq!(take_error(cx, rt), "TypeError: object is not iterable");
+        assert_eq!(take_error(cx, rt), format!("TypeError: object {end}"));
         assert!(cx.get_iterator(Local::int32(5)).is_err());
-        assert_eq!(take_error(cx, rt), "TypeError: 5 is not iterable");
+        assert_eq!(take_error(cx, rt), format!("TypeError: number 5 {end}"));
         // @@iterator returns a primitive.
         let f = host_fn(rt, return_this, "f");
         assert!(cx.get_iterator_from_method(Local::int32(1), f).is_err());

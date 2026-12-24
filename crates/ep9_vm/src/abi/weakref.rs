@@ -31,7 +31,6 @@
 use ep9_value::JsResult;
 
 use super::{Cx, JsObject, Local, ObjectClass};
-use crate::conv;
 use crate::frame::UNDEFINED;
 use crate::kinds;
 use crate::object;
@@ -48,7 +47,7 @@ impl<'s> Cx<'s> {
         if object::slot_class(b) == Some(class.id()) && weak_slots_ok(b, class) {
             return Ok(b);
         }
-        let msg = format!("{} is not a {} object", conv::describe(b), class.name());
+        let msg = format!("{} is not a {} object", self.shown(o), class.name());
         Err(self.throw_type_error(&msg))
     }
 

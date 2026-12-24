@@ -3301,7 +3301,7 @@ fn star_dst_differential() {
     // octane-typescript dump has none either). A lost fusion moves a pair from `fused` to
     // "other", so both counts are pinned: a change of the cases or of codegen updates them.
     let want: std::collections::BTreeMap<&str, usize> = [
-        ("GetNamedPropertyStar", 247),
+        ("GetNamedPropertyStar", 246),
         ("LdaContextSlotStar", 1),
         ("LdaCurrentContextSlotStar", 51),
     ]

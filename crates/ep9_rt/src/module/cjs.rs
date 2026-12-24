@@ -144,20 +144,11 @@ fn id_of(v: Local<'_>) -> Option<ModuleId> {
 /// `ERR_INVALID_ARG_TYPE` and `ERR_INVALID_ARG_VALUE`).
 fn specifier<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
     let Some(s) = v.as_string() else {
-        let msg = format!(
-            "The \"id\" argument must be of type string. Received type {}",
-            cx.type_of(v)
-        );
-        return Err(throw_code(
-            cx,
-            ErrorKind::TypeError,
-            &msg,
-            "ERR_INVALID_ARG_TYPE",
-        ));
+        return Err(crate::node::arg_type_error(cx, "id", "string", v));
     };
     let s = cx.to_rust_string(s)?;
     if s.is_empty() {
-        return Err(throw_code(
+        return Err(crate::node::coded_error(
             cx,
             ErrorKind::TypeError,
             "The argument 'id' must be a non-empty string. Received ''",

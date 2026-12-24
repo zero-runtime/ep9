@@ -2843,7 +2843,10 @@ impl<'a, 's> FnGen<'a, 's> {
         let m = self.mark();
         let at = a.left.span().start;
         let name = match &a.left {
-            AssignmentTarget::AssignmentTargetIdentifier(id) => Some(Name::Text(id.name.as_str())),
+            // (`(f) = function () {}` gives no name: IsIdentifierRef of `(f)` is false)
+            AssignmentTarget::AssignmentTargetIdentifier(id) if id.span.start == a.span.start => {
+                Some(Name::Text(id.name.as_str()))
+            }
             _ => None,
         };
         let key = a

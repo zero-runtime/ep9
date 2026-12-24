@@ -262,18 +262,12 @@ fn well_known<'s>(cx: &mut Cx<'s>, w: WellKnownSymbol) -> JsResult<Local<'s, JsS
     Ok(cx.well_known_symbol(w))
 }
 
-/// The TypeError for a callback argument that is not callable.
-fn not_callable<'s>(cx: &mut Cx<'s>, method: &str) -> ep9_vm::Throw {
-    let msg = format!("Array.prototype.{method}: the callback is not a function");
-    cx.throw_type_error(&msg)
-}
-
-/// The callback argument `f` of `method`, if IsCallable(f), else a TypeError.
-fn callback<'s>(cx: &mut Cx<'s>, f: Local<'s>, method: &str) -> JsResult<Local<'s>> {
+/// The callback argument `f` of a method, if IsCallable(f), else a TypeError.
+fn callback<'s>(cx: &mut Cx<'s>, f: Local<'s>, _method: &str) -> JsResult<Local<'s>> {
     if cx.is_callable(f) {
         Ok(f)
     } else {
-        Err(not_callable(cx, method))
+        Err(cx.throw_not_callable(f))
     }
 }
 
@@ -916,14 +910,11 @@ fn merge_sort<'s>(
 
 /// The `comparefn` check of `sort` and `toSorted` (§23.1.3.30 step 1, §23.1.3.34 step 1):
 /// undefined or callable, else a TypeError.
-fn compare_fn<'s>(cx: &mut Cx<'s>, comparefn: Local<'s>, method: &str) -> JsResult<Local<'s>> {
+fn compare_fn<'s>(cx: &mut Cx<'s>, comparefn: Local<'s>, _method: &str) -> JsResult<Local<'s>> {
     if comparefn.is_undefined() || cx.is_callable(comparefn) {
         return Ok(comparefn);
     }
-    let msg = format!(
-        "Array.prototype.{method}: the comparison function must be either a function or undefined"
-    );
-    Err(cx.throw_type_error(&msg))
+    Err(crate::messages::bad_comparator(cx, comparefn))
 }
 
 // ---- builtins: statics -------------------------------------------------------------------------
@@ -953,7 +944,7 @@ fn from<'s>(
     // 3. Else, if IsCallable(mapper) is false, throw a TypeError exception; mapping is true.
     let mapping = !mapper.is_undefined();
     if mapping && !cx.is_callable(mapper) {
-        return Err(cx.throw_type_error("Array.from: the mapper is not a function"));
+        return Err(cx.throw_not_callable(mapper));
     }
     // WALK: %Array% as C, and items that iterate with the realm's own functions
     // (`Cx::walk`): steps 4-5 make no iterator object and no result objects.
@@ -966,7 +957,7 @@ fn from<'s>(
     let iterator_symbol = well_known(cx, WellKnownSymbol::ITERATOR)?;
     if items.is_undefined_or_null() {
         // GetMethod -> GetV -> ToObject throws for undefined and null.
-        return Err(cx.throw_type_error("Array.from: items is undefined or null"));
+        return Err(cx.throw_not_iterable(items));
     }
     let using_iterator = cx.get_v(items, iterator_symbol)?;
     let using_iterator = if using_iterator.is_undefined_or_null() {
@@ -974,7 +965,7 @@ fn from<'s>(
     } else if cx.is_callable(using_iterator) {
         Some(using_iterator)
     } else {
-        return Err(cx.throw_type_error("Array.from: items[Symbol.iterator] is not a function"));
+        return Err(cx.throw_not_callable(using_iterator));
     };
     // 5. If usingIterator is not undefined, then
     if let Some(method) = using_iterator {
@@ -1152,7 +1143,7 @@ fn object_from_entries<'s>(
     let iterable = args.get(0);
     // 1. Perform ? RequireObjectCoercible(iterable).
     if iterable.is_undefined_or_null() {
-        return Err(cx.throw_type_error("Cannot convert undefined or null to object"));
+        return Err(cx.throw_type_error("undefined is not iterable"));
     }
     // 2. Let obj be OrdinaryObjectCreate(%Object.prototype%).
     let obj = cx.new_object();
@@ -1175,7 +1166,7 @@ fn object_from_entries<'s>(
 fn add_entry<'s>(cx: &mut Cx<'s>, obj: Local<'s, JsObject>, next: Local<'s>) -> JsResult<()> {
     // c. If next is not an Object, then let error be ThrowCompletion(a TypeError).
     let Some(next) = next.as_object() else {
-        return Err(cx.throw_type_error("Iterator value is not an entry object"));
+        return Err(crate::messages::not_an_entry(cx, next));
     };
     // d. Let k be Completion(Get(next, "0")).
     let k = cx.get_index(next, 0)?;
@@ -1200,11 +1191,11 @@ fn object_group_by<'s>(
     let (items, callback) = (args.get(0), args.get(1));
     // GroupBy 1. Perform ? RequireObjectCoercible(items).
     if items.is_undefined_or_null() {
-        return Err(cx.throw_type_error("Object.groupBy: items is undefined or null"));
+        return Err(cx.throw_type_error("Object.groupBy called on null or undefined"));
     }
     // GroupBy 2. If IsCallable(callback) is false, throw a TypeError exception.
     if !cx.is_callable(callback) {
-        return Err(cx.throw_type_error("Object.groupBy: the callback is not a function"));
+        return Err(crate::messages::not_callable(cx, callback));
     }
     // 2. Let obj be OrdinaryObjectCreate(null). (Made first: it holds the groups.)
     let obj = cx.new_object_with_proto(Local::null());
@@ -1884,9 +1875,7 @@ fn reduce_with<'s>(
     // 4. If len = 0 and initialValue is not present, throw a TypeError exception.
     let has_initial = args.len() >= 2;
     if len == 0 && !has_initial {
-        let msg =
-            format!("Array.prototype.{method}: reduce of an empty array with no initial value");
-        return Err(cx.throw_type_error(&msg));
+        return Err(cx.throw_type_error(crate::messages::EMPTY_REDUCE));
     }
     // The index of step i of the walk: k = 0, 1, ... (reduce) or len - 1, len - 2, ...
     // (reduceRight).
@@ -1921,10 +1910,7 @@ fn reduce_with<'s>(
         match found {
             Some(v) => v,
             None => {
-                let msg = format!(
-                    "Array.prototype.{method}: reduce of an empty array with no initial value"
-                );
-                return Err(cx.throw_type_error(&msg));
+                return Err(cx.throw_type_error(crate::messages::EMPTY_REDUCE));
             }
         }
     };
@@ -2388,6 +2374,10 @@ fn to_locale_string<'s>(
     let array = cx.to_object(this)?;
     // 2. Let len be ? LengthOfArrayLike(array).
     let len = length_of_array_like(cx, array)?;
+    // As `join` and V8: no Array is that long, and no program could wait for the loop.
+    let Ok(len) = u32::try_from(len) else {
+        return Err(cx.throw_type_error("Invalid array length"));
+    };
     // An array that contains itself: the inner call gives the empty string, as `join` does.
     if len == 0 || !cx.open_join(array) {
         return Ok(cx.new_string("")?.value());
@@ -2402,7 +2392,7 @@ fn to_locale_string<'s>(
 fn locale_texts<'s>(
     cx: &mut Cx<'s>,
     array: Local<'s, JsObject>,
-    len: u64,
+    len: u32,
     options: [Local<'s>; 2],
 ) -> JsResult<Local<'s>> {
     // 3. Let separator be the implementation-defined list-separator String appropriate for
@@ -2410,18 +2400,44 @@ fn locale_texts<'s>(
     let separator = u16::from(b',');
     // 4. Let R be the empty String. (Code units; strings are made once, at the end.)
     let mut r: Vec<u16> = Vec::new();
+    // The separators that `r` does not have yet, and the elements in a row that gave no text: a
+    // long run of holes is counted and not written, so its RangeError costs no memory.
+    let (mut owed, mut empty) = (0, 0);
+    // The run of them at which to look for the next element.
+    let mut ask = HOLE_RUN;
+    let check = |cx: &mut Cx<'s>, units: usize| match units <= MAX_TEXT {
+        true => Ok(()),
+        false => Err(cx.throw_range_error("Invalid string length")),
+    };
     // 5. Let k be 0.
+    let mut k = 0;
     // 6. Repeat, while k < len,
-    for k in 0..len {
+    while k < len {
         cx.poll_interrupt()?;
         // a. If k > 0, set R to the string-concatenation of R and separator.
         if k > 0 {
-            r.push(separator);
+            owed += 1;
+            check(cx, r.len() + owed)?;
         }
         // b. Let element be ? Get(array, ! ToString(𝔽(k))).
-        let element = cx.get_index(array, k)?;
+        let element = cx.get_index(array, k.into())?;
         // c. If element is neither undefined nor null, then
-        if !element.is_undefined_or_null() {
+        if element.is_undefined_or_null() {
+            empty += 1;
+            if empty >= ask {
+                // Not again before the run is twice as long: few searches, whatever they find.
+                ask = empty.saturating_mul(2);
+                // (the elements up to `next` are holes: only their separators follow)
+                if let Some(next) = cx.next_element(array, k + 1, len, empty) {
+                    let holes = next - (k + 1);
+                    owed += holes as usize;
+                    check(cx, r.len() + owed)?;
+                    cx.poll_interrupts(holes)?;
+                    (k, empty) = (next, empty + holes);
+                    continue;
+                }
+            }
+        } else {
             // i. Let S be ? ToString(? Invoke(element, "toLocaleString", « locales, options
             //    »)).
             let f = cx.get_v(element, "toLocaleString")?;
@@ -2432,21 +2448,29 @@ fn locale_texts<'s>(
             let s = cx.to_string(s)?;
             let s = cx.flatten(s)?;
             // ii. Set R to the string-concatenation of R and S.
+            r.resize(r.len() + owed, separator);
+            (owed, empty, ask) = (0, 0, HOLE_RUN);
             let mut i = 0;
             while let Some(u) = cx.code_unit_at(s, i) {
                 r.push(u);
                 i += 1;
             }
-        }
-        // The string length limit: `new_string_utf16` throws the RangeError.
-        if r.len() > 1 << 30 {
-            cx.new_string_utf16(&r)?;
+            check(cx, r.len())?;
         }
         // d. Set k to k + 1.
+        k += 1;
     }
     // 7. Return R.
+    r.resize(r.len() + owed, separator);
     Ok(cx.new_string_utf16(&r)?.value())
 }
+
+/// The elements with no text, in a row, after which `toLocaleString` looks for the next element, as
+/// `join` does.
+const HOLE_RUN: u32 = 64;
+
+/// The string length limit of the VM (`ep9_vm::string`), in code units.
+const MAX_TEXT: usize = (1 << 29) - 24;
 
 /// Array.prototype.toReversed ( ) (§23.1.3.33).
 fn to_reversed<'s>(
@@ -2646,7 +2670,11 @@ fn with<'s>(
     };
     // 6. If actualIndex ≥ len or actualIndex < 0, throw a RangeError exception.
     if actual_index >= len as f64 || actual_index < 0.0 {
-        return Err(cx.throw_range_error("Invalid index"));
+        let message = format!(
+            "Invalid index : {}",
+            cx.shown(Local::number(relative_index))
+        );
+        return Err(cx.throw_range_error(&message));
     }
     let actual_index = actual_index as u64;
     // 7. Let A be ? ArrayCreate(len).

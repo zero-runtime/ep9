@@ -31,7 +31,7 @@ use core::sync::atomic::Ordering;
 
 use ep9_value::Throw;
 
-use crate::conv::{Res, describe};
+use crate::conv::Res;
 use crate::error::{self, FrameRef, not_implemented, throw_error};
 use crate::feedback;
 use crate::frame::{TRUE, UNDEFINED, slot};
@@ -312,11 +312,7 @@ pub(crate) fn bad_context(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
 #[inline(never)]
 pub(crate) fn not_super_constructor(cx: &mut Cx, fp: *mut u64, pc: *const u8, ctor: u64) -> u64 {
     enter(cx, fp, pc);
-    let msg = format!(
-        "Super constructor {} of anonymous class is not a constructor",
-        describe(ctor)
-    );
-    throw_error(cx, ErrorKind::TypeError, &msg);
+    crate::site_text::not_super_constructor(cx, ctor);
     0
 }
 

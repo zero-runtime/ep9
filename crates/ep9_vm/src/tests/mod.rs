@@ -112,6 +112,8 @@ mod eval_lazy;
 mod eval_fragments;
 // The direct paths of spread calls, constructs, rest arrays and closures.
 mod spread;
+// What `join` reads to leave out a long run of holes.
+mod join_holes;
 
 #[path = "../../../ep9_bytecode/tests/common/mod.rs"]
 pub(crate) mod common;

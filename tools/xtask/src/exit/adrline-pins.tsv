@@ -5,7 +5,7 @@
 #   history  <doc file name> <token> <text the doc line holds> <commit> <pattern> [<path>]
 # A pattern is a literal with optional ^ and $ anchors; write \ before a punctuation character.
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/layout.rs:67	crates/ep9_heap/src/layout.rs	^pub const PAGE_REMEMBERED_OFFSET: usize = 16;$	0
-pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:642	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:636	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:175	crates/ep9_vm/src/interp/mod.rs	pub const TERMINATE: u32 = 1;	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:380	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:412	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
@@ -438,7 +438,7 @@ history	H17-object-layout.md	crates/ep9_vm/src/tests/layout6.rs:211	| 4 Data (sp
 # old token as the install_panic_hook line; the pin names the line it means.
 # TypedArray TA-4 R2: the TA-4 test262 runner code (CanBlock and the async-waiter host loop) moved
 # the line to 989, and A1 EVAL-LAZY (2026-12-17) to 994; the pin token follows it (H23:44).
-pin	H23-limits-and-failure-policy.md	tools/test262/src/exec.rs:994	tools/test262/src/exec.rs	^        let run = catch\_unwind\(AssertUnwindSafe\(\|\| \{$	0
+pin	H23-limits-and-failure-policy.md	tools/test262/src/exec.rs:995	tools/test262/src/exec.rs	^        let run = catch\_unwind\(AssertUnwindSafe\(\|\| \{$	0
 history	H20-builtin-abi.md	.github/scripts/dep-guards.sh:159	T1 Temporal namespace, ep9_temporal edge (Frozen-part route)	17a0c841	^deps_within 8 ep9_builtins ep9_vm ep9_math ep9_temporal$
 history	H20-builtin-abi.md	.github/scripts/dep-guards.sh:159	T9 clock row provider (part 2)	17a0c841	^deps_within 8 ep9_builtins ep9_vm ep9_math ep9_temporal$
 history	H36-fp-semantics.md	tools/xtask/src/fpcheck.rs:1669	3 Verifier (spec-int amendment: the 2026-11-06 rewrite row, T0 allow-crate form (Frozen, G8))	17a0c841	^    fn allow_crate_via_is_only_ep9_temporal\(\) \{$
@@ -651,7 +651,7 @@ pin	H32-guard-failure-policy.md	docs/adr/H14-frames-and-dispatch.md:69	docs/adr/
 # A1 EVAL-LAZY (2026-12-17) put one more dated note in H14:69 (kind byte 5); H32:49 still means that line.
 # H23:33 cites the budget line of the construct path, now slow/call.rs:231. H23 had the token :223 for
 # another line before (from 1709c9eb), so the diff map reads it from there; the pin names the line.
-pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:252	crates/ep9_vm/src/interp/slow/call.rs	^        // must not keep the budget from running out, or the poll never comes\.$	1
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:251	crates/ep9_vm/src/interp/slow/call.rs	^        // must not keep the budget from running out, or the poll never comes\.$	1
 pin	H01-front-end-boundary.md	.github/workflows/ci.yml:1509-1511	.github/workflows/ci.yml	^      \- name\: release tests \(ep9_vm, ep9_frontend\)$	0	^        run\: cargo test \-\-release \-\-locked \-p ep9_vm \-p ep9_frontend 	0
 # T1 S6 head 3b (2026-12-17): `mod strf` is `pub(crate)` now, so the first line of H19:29 changed in place (pin).
 pin	H19-strings.md	crates/ep9_vm/src/string.rs:73-76	crates/ep9_vm/src/string.rs	^pub\(crate\) mod strf \{$	0	^    pub const DATA: usize = 16;$	0
@@ -674,7 +674,7 @@ pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:524	crates/
 # another line.
 pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:40	crates/ep9_bytecode/src/unit.rs	^/// \| 4 \| Runtime ids 	0
 # Wave 1 (2026-12-22): H20 names `get_own_property` by a line number that it had at a3fb67e5c too, for `get_index`.
-pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1878	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1872	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
 # Wave 2 (2026-12-22): H09 names `Heap::collect_minor` by a line number that it had at fc368e1b4 too, for another line.
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/heap.rs:1129	crates/ep9_heap/src/heap.rs	^    pub fn collect_minor\(&self\) \{$	0
 # Wave 3 (2026-12-22): rule O13 keeps its line, but its text changed (the immutable context loads fuse too), so the

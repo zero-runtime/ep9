@@ -191,6 +191,7 @@ abi: impl<'s> Cx<'s> :: pub fn new_string_utf16(&mut self, &[u16]) -> JsResult<L
 abi: impl<'s> Cx<'s> :: pub fn new_symbol(&mut self, impl Into<Local<'s>>) -> JsResult<Local<'s, JsSymbol>>
 abi: impl<'s> Cx<'s> :: pub fn new_weak_ref(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Local<'s, JsObject>
 abi: impl<'s> Cx<'s> :: pub fn new_wrapper(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn next_element(&self, impl Into<Local<'s, JsObject>>, u32, u32, u32) -> Option<u32>
 abi: impl<'s> Cx<'s> :: pub fn not_implemented(&mut self, &str) -> Throw
 abi: impl<'s> Cx<'s> :: pub fn now_epoch_ns(&mut self) -> i128
 abi: impl<'s> Cx<'s> :: pub fn number_to_bigint(&mut self, f64) -> JsResult<Local<'s>>
@@ -1258,3 +1259,8 @@ path: ep9_vm::JsonScan = string::json_scan::JsonScan
 path: ep9_vm::JsonUnit = string::json_scan::JsonUnit
 path: ep9_vm::JsonVector = string::json_scan::JsonVector
 path: ep9_vm::json_vector = string::json_scan::json_vector
+abi: impl<'s> Cx<'s> :: pub fn local_tz_epoch(&mut self) -> u64
+embed (not core): impl Isolate :: pub fn set_site_text_hook(&mut self, Option<ep9_bytecode::SiteTextHook>)
+abi: impl<'s> Cx<'s> :: pub fn take_rejected_promises(&mut self) -> JsResult<Local<'s, JsArray>>
+embed (not core): impl Isolate :: pub fn has_unhandled_rejections(&self) -> bool
+abi: impl<'s> Cx<'s> :: pub fn proxy_parts(&self, impl Into<Local<'s>>) -> Option<(Local<'s>, Local<'s>)>

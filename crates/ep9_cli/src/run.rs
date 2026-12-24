@@ -164,6 +164,7 @@ fn run_program(opts: &Options, file: &str, source: &str) -> u8 {
     isolate.register_host_function("print", 1, print);
     isolate.register_host_function("gc", 0, gc);
     isolate.set_lazy_eval_hooks(crate::lazy::hooks(opts.lazy_eval)); // `--lazy-eval`
+    isolate.set_site_text_hook(Some(ep9_frontend::site_text));
     // `with_cx_checkpoint` drains the microtask queue (promise jobs) before it returns; a
     // module run does the same (`run_module`). The file loader is the module host of the run
     // and its jobs, so `import()` works in a script too.

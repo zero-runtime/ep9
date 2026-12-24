@@ -159,11 +159,13 @@ fn require<'s>(cx: &mut Cx<'s>, o: Local<'s>, class: ObjectClass) -> JsResult<()
     if cx.object_class(o) == Some(class) {
         return Ok(());
     }
-    let msg = format!(
-        "{}.prototype method called on an incompatible receiver",
-        class.name()
-    );
-    Err(cx.throw_type_error(&msg))
+    Err(cx.throw_incompatible_receiver(class.name(), o))
+}
+
+/// The TypeError of an unregister token `token` that CanBeHeldWeakly refuses.
+fn bad_token<'s>(cx: &mut Cx<'s>, token: Local<'s>) -> ep9_vm::Throw {
+    let message = format!("Invalid unregisterToken ('{}')", cx.shown(token));
+    cx.throw_type_error(&message)
 }
 
 /// WeakRef ( target ) (§26.1.1.1).
@@ -248,9 +250,7 @@ fn register<'s>(
     // 5. If CanBeHeldWeakly(unregisterToken) is false, then a. if unregisterToken is not
     //    undefined, throw a TypeError exception; b. set unregisterToken to empty.
     if !token.is_undefined() && !cx.can_be_held_weakly(token) {
-        return Err(cx.throw_type_error(
-            "FinalizationRegistry.prototype.register: invalid unregister token",
-        ));
+        return Err(bad_token(cx, token));
     }
     // 6-7. Append the cell to [[Cells]]. 8. Return undefined.
     cx.finalization_registry_register(this, target, held, token)?;
@@ -269,9 +269,7 @@ fn unregister<'s>(
     require(cx, this, ObjectClass::FinalizationRegistry)?;
     // 3. If CanBeHeldWeakly(unregisterToken) is false, throw a TypeError exception.
     if !cx.can_be_held_weakly(token) {
-        return Err(cx.throw_type_error(
-            "FinalizationRegistry.prototype.unregister: invalid unregister token",
-        ));
+        return Err(bad_token(cx, token));
     }
     // 4-6. Remove every cell with this token; return whether one was removed.
     Ok(Local::boolean(

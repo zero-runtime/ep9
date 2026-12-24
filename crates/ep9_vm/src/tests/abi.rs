@@ -613,7 +613,10 @@ fn define_own_property_validates_and_applies() {
             "TypeError: Cannot assign to read only property 'x' of object"
         );
         assert!(cx.create_data_property_or_throw(o, "x", one).is_err());
-        assert_eq!(take_error(cx, rt), "TypeError: Cannot redefine property: x");
+        assert_eq!(
+            take_error(cx, rt),
+            "TypeError: Cannot define property x, object is not extensible"
+        );
         // ... and so does a non-extensible array (elements too).
         let a = cx.new_array();
         cx.create_data_property_or_throw(a, "0", one).unwrap();
@@ -662,7 +665,7 @@ fn define_own_property_validates_and_applies() {
         assert!(cx.delete_property_or_throw(o, "k").is_err());
         assert_eq!(
             take_error(cx, rt),
-            "TypeError: Cannot delete property 'k' of object"
+            "TypeError: Cannot delete property 'k' of #<Object>"
         );
         // A configurable property can change its attributes and value.
         let o = cx.new_object();

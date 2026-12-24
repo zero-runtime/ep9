@@ -210,13 +210,18 @@ pub const MODULE: BuiltinModule = BuiltinModule {
 
 // ---- shared steps --------------------------------------------------------------------------
 
-/// ToIndex (§7.1.22): an integer in [0, 2^53 - 1], else a RangeError with the text `what`.
+/// ToIndex (§7.1.22): an integer in [0, 2^53 - 1], else a RangeError with the text `what`, with the
+/// value in place of "{}".
 pub(crate) fn to_index<'s>(cx: &mut Cx<'s>, v: Local<'s>, what: &str) -> JsResult<u64> {
     // 1. Let integer be ? ToIntegerOrInfinity(value).
     let integer = cx.to_integer_or_infinity(v)?;
     // 2. If integer is not in the inclusive interval from 0 to 2^53 - 1, throw a RangeError.
     if !(0.0..=9_007_199_254_740_991.0).contains(&integer) {
-        return Err(cx.throw_range_error(what));
+        let text = match what.contains("{}") {
+            true => what.replace("{}", &cx.shown(v)),
+            false => what.into(),
+        };
+        return Err(cx.throw_range_error(&text));
     }
     // 3. Return integer.
     Ok(integer as u64)
@@ -235,8 +240,9 @@ pub(crate) fn requires_new(cx: &mut Cx<'_>, name: &str) -> ep9_vm::Throw {
 }
 
 /// The TypeError of RequireInternalSlot (§10.1.15) or of an IsSharedArrayBuffer test.
-pub(crate) fn incompatible(cx: &mut Cx<'_>, what: &str) -> ep9_vm::Throw {
-    let msg = format!("Method {what} called on incompatible receiver");
+pub(crate) fn incompatible<'s>(cx: &mut Cx<'s>, what: &str, this: Local<'s>) -> ep9_vm::Throw {
+    let shown = cx.shown(this);
+    let msg = format!("Method {what} called on incompatible receiver {shown}");
     cx.throw_type_error(&msg)
 }
 
@@ -246,7 +252,7 @@ fn this_array_buffer<'s>(cx: &mut Cx<'s>, this: Local<'s>, what: &str) -> JsResu
     if cx.is_array_buffer(this) {
         Ok(this)
     } else {
-        Err(incompatible(cx, what))
+        Err(incompatible(cx, what, this))
     }
 }
 
@@ -256,7 +262,7 @@ fn this_shared<'s>(cx: &mut Cx<'s>, this: Local<'s>, what: &str) -> JsResult<Loc
     if cx.is_shared_array_buffer(this) {
         Ok(this)
     } else {
-        Err(incompatible(cx, what))
+        Err(incompatible(cx, what, this))
     }
 }
 
@@ -467,7 +473,7 @@ fn ab_resize<'s>(
     //      TypeError.
     let o = this_array_buffer(cx, this, WHAT)?;
     if cx.array_buffer_max_byte_length(o)?.is_none() {
-        return Err(incompatible(cx, WHAT));
+        return Err(incompatible(cx, WHAT, this));
     }
     // 4. Let newByteLength be ? ToIndex(newLength).
     let new_len = to_index(cx, args.get(0), LENGTH)?;
@@ -706,7 +712,7 @@ fn sab_grow<'s>(
     //      is a TypeError.
     let o = this_shared(cx, this, WHAT)?;
     if cx.array_buffer_max_byte_length(o)?.is_none() {
-        return Err(incompatible(cx, WHAT));
+        return Err(incompatible(cx, WHAT, this));
     }
     // 4. Let newByteLength be ? ToIndex(newLength).
     let new_len = to_index(cx, args.get(0), LENGTH)?;

@@ -71,6 +71,7 @@ pub mod atomics;
 pub mod module_source;
 // The marks of the builtins with a leaf form (lane host-calls).
 mod leaves;
+mod messages;
 
 use ep9_vm::{BuiltinModule, BuiltinTable};
 

@@ -422,7 +422,7 @@ fn validate_uint8_array<'s>(
     // 2. If ta.[[TypedArrayName]] is not "Uint8Array", throw a TypeError exception.
     match (cx.typed_array_element(ta), ta.as_object()) {
         (Some(UINT8), Some(o)) => Ok(o),
-        _ => Err(crate::array_buffer::incompatible(cx, what)),
+        _ => Err(crate::array_buffer::incompatible(cx, what, ta)),
     }
 }
 

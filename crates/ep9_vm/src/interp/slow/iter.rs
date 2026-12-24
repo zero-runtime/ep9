@@ -203,8 +203,7 @@ const _: () = {
 
 /// The TypeError of GetIterator for a value without a callable `@@iterator`.
 fn not_iterable(cx: &mut Cx, v: u64) -> Throw {
-    let msg = format!("{} is not iterable", describe(v));
-    throw_error(cx, ErrorKind::TypeError, &msg)
+    crate::site_text::not_iterable(cx, v)
 }
 
 /// GetMethod(v, @@iterator) (§7.3.10) for GetIterator (§7.4.3 steps 1-3): the method, or the

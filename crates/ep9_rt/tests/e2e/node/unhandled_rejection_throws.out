@@ -1,0 +1,4 @@
+rejection 1
+uncaught in the listener 1 uncaughtException
+rejection 2
+uncaught in the listener 2 uncaughtException
