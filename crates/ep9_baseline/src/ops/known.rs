@@ -199,6 +199,8 @@ impl Ops for KnownOps {
         bind(l: Label);
         pad();
         call_rt(entry: u32, off: u32, arg: Arg) -> OpResult<u32>;
+        rem32(dst: R, a: R, b: R, tag: u64);
+        div32(dst: R, a: R, b: R, tag: u64, over: Label);
         budget_dec(budget: u32, poll: Label);
         add_counter(off: u32);
         native_stack_check(limit: u32, overflow: Label);

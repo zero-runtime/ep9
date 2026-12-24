@@ -68,6 +68,11 @@ fn disp(d: i64) -> Result<i32, OpError> {
     i32::try_from(d).map_err(|_| OpError::Range)
 }
 
+/// `xor edx, edx` and `idiv r11d` ([`S0`]): `ep9_masm` has no encoder for them.
+/// `tests/ops_golden.rs` holds them against `llvm-mc`.
+const XOR_EDX_EDX: [u8; 2] = [0x31, 0xd2];
+const IDIV_R11D: [u8; 3] = [0x41, 0xf7, 0xfb];
+
 /// The x86-64 op set.
 #[derive(Debug)]
 pub struct X64 {
@@ -709,6 +714,40 @@ impl Ops for X64 {
         self.put_r(e::shl_ri(S1, 32))?;
         self.jcc_raw(Cond::S, miss)?;
         self.bind(ok)?;
+        self.box_int32(dst, tag)
+    }
+
+    fn rem32(&mut self, dst: R, a: R, b: R, tag: u64) -> OpResult {
+        // The dividend is in edx:eax, and eax is the accumulator.
+        debug_assert!(dst == R::Acc);
+        self.put(e::mov_r32(S0, reg(b)));
+        if a != R::Acc {
+            self.put(e::mov_r32(RAX, reg(a)));
+        }
+        self.asm.put(&XOR_EDX_EDX);
+        self.asm.put(&IDIV_R11D);
+        self.put(e::mov_r32(S0, RDX));
+        self.box_int32(dst, tag)
+    }
+
+    fn div32(&mut self, dst: R, a: R, b: R, tag: u64, over: Label) -> OpResult {
+        let int = self.asm.new_label();
+        self.int_to_f(F::F0, a, false)?;
+        self.int_to_f(F::F1, b, false)?;
+        self.f_op(FOp::Div, F::F0, F::F1)?;
+        // `i32::MIN` for a quotient outside int32; unordered for a NaN.
+        self.put(e::cvttsd2si(S0, xmm(F::F0)));
+        self.put(e::cvtsi2sd(e::XMM2, S0));
+        self.put(e::ucomisd(xmm(F::F0), e::XMM2));
+        self.jcc_raw(Cond::P, over)?;
+        self.jcc_raw(Cond::Ne, over)?;
+        // 0 or -0: only 0 has the bits 0.
+        self.put(e::test_r32(S0, S0));
+        self.jcc_raw(Cond::Ne, int)?;
+        self.put(e::movq_rx(S1, xmm(F::F0)));
+        self.put(e::test(S1, S1));
+        self.jcc_raw(Cond::Ne, over)?;
+        self.bind(int)?;
         self.box_int32(dst, tag)
     }
 
