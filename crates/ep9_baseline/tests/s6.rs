@@ -17,8 +17,8 @@ mod common;
 
 use common::{
     ASYNC_SWITCH, BIT_OPERANDS, CONSTRUCT_WAYS, CONTEXT_LOADS, CORPUS, GLOBAL_LOADS, IC_CELL_MAX,
-    IC_SITES_MAX, IC_STATES, IC_STORES, INSTANCE_OF, INT32, Jit, KEYED_ELEMENTS, NUMBER_EDGES,
-    T1_UNBLOCK, Unit, request, unit,
+    IC_SITES_MAX, IC_STATES, IC_STORES, INSTANCE_OF, INT32, INT32_DIVIDE, Jit, KEYED_ELEMENTS,
+    NUMBER_EDGES, T1_UNBLOCK, Unit, request, unit,
 };
 use ep9_baseline::ops::{self, R};
 use ep9_baseline::{
@@ -45,6 +45,7 @@ fn the_run_programs_hold_each_inline_opcode() {
         ASYNC_SWITCH,
         T1_UNBLOCK,
         BIT_OPERANDS,
+        INT32_DIVIDE,
         INSTANCE_OF,
         CONSTRUCT_WAYS,
     ] {
@@ -402,8 +403,50 @@ fn the_site_sizes_with_their_blocks() {
             "a global",
             "function f() { return ga; }",
             O::LdaGlobal,
-            260,
-            329,
+            248,
+            303,
+        ),
+        (
+            "if (a)",
+            "function f(a) { if (a) return 1; return 2; }",
+            O::JumpIfToBooleanFalse,
+            184,
+            245,
+        ),
+        (
+            "a / b",
+            "function f(a, b) { return a / b; }",
+            O::Div,
+            236,
+            371,
+        ),
+        (
+            "a / 4",
+            "function f(a) { return a / 4; }",
+            O::DivSmi,
+            224,
+            378,
+        ),
+        (
+            "a % b",
+            "function f(a, b) { return a % b; }",
+            O::Mod,
+            80,
+            112,
+        ),
+        (
+            "a % 8",
+            "function f(a) { return a % 8; }",
+            O::ModSmi,
+            60,
+            78,
+        ),
+        (
+            "a % 10",
+            "function f(a) { return a % 10; }",
+            O::ModSmi,
+            76,
+            113,
         ),
     ];
     let got = rows.map(|(name, src, op, _, _)| {
@@ -536,7 +579,8 @@ fn head_3b_the_text_by_class() {
         let all = [true; 3];
         assert_eq!(row(C::Load), (2, all), "{arch:?}");
         assert_eq!(row(C::Keyed), (1, all));
-        assert_eq!(row(C::Truth), (1, [true, true, false]));
+        // The third part: the block of an int32 and of a string.
+        assert_eq!(row(C::Truth), (1, all));
         // The third part: the block of an overflow and of a double.
         assert_eq!(row(C::Number), (1, all));
         assert_eq!(row(C::Call), (1, [true, false, true]));
@@ -550,7 +594,7 @@ fn head_3b_the_text_by_class() {
 /// way to the tail), of the miss block of a named load, and of the tail (the last row).
 #[test]
 fn head_3b_the_shared_tail() {
-    let u = unit("function f(a, b, o) { const x = a % b; return o.x; }");
+    let u = unit("function f(a, b, o) { const x = a ** b; return o.x; }");
     let f = &u.functions[1];
     let off = |op: Opcode| {
         let mut all = Instructions::new(&f.bytecode).map(|i| i.expect("decodes"));
@@ -591,7 +635,7 @@ fn head_3b_the_shared_tail() {
             let mut of = (0..rows.len()).filter(|&i| rows[i].1 == off);
             of.nth(n).expect("the row")
         };
-        let (step, load) = (off(Opcode::Mod), off(Opcode::GetNamedProperty));
+        let (step, load) = (off(Opcode::Exp), off(Opcode::GetNamedProperty));
         // The miss block is the one with the second jump to the tail.
         let miss = rows.partition_point(|r| r.0 <= t.tail_jumps[1].0) - 1;
         assert_eq!(rows[miss].1, load);
