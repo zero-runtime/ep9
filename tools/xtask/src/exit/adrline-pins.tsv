@@ -478,8 +478,8 @@ history	H17-object-layout.md	crates/ep9_vm/src/shape.rs:1721-1726	| 4 Data (M7-P
 # TA-1 fixer: H18:54 and 55 name object.rs 1069 (`element_at`) and 1037 (`double_bits`) at HEAD, and each
 # number was an older H18 token of the other line (0ec3c00d, ad9cc525), so the diff map would read
 # it from there: each is pinned to its line at HEAD.
-pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1075	crates/ep9_vm/src/object.rs	^fn element_at\(e\: CellPtr\, i\: u32\)	0
-pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1043	crates/ep9_vm/src/object.rs	^pub\(crate\) fn double_bits\(v\: u64\)	0
+pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1081	crates/ep9_vm/src/object.rs	^fn element_at\(e\: CellPtr\, i\: u32\)	0
+pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1049	crates/ep9_vm/src/object.rs	^pub\(crate\) fn double_bits\(v\: u64\)	0
 # TypedArray TA-4 R1: the H31 TA-3 fill row (2026-11-12) records link_prototypes at builtins.rs:2030
 # of 3e3182c8; TA-4 R1 moved the line to 2036 (the body line 71 cites 2036).
 history	H31-fuse-registry.md	crates/ep9_vm/src/builtins.rs:2030	| 2026-11-12 | fill (proposed; H31 is Frozen (API): README §3.2 "Frozen part" fill, the orchestrator, the review record and gate output (the TA-3 R1 acceptance logs)	3e3182c8	if !is_object\(c\) \|\| !is_object\(p\) \|\| !crate::property::set_prototype_of\(rt, c, p\) \{
@@ -674,7 +674,7 @@ pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:524	crates/
 # another line.
 pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:40	crates/ep9_bytecode/src/unit.rs	^/// \| 4 \| Runtime ids 	0
 # Wave 1 (2026-12-22): H20 names `get_own_property` by a line number that it had at a3fb67e5c too, for `get_index`.
-pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1872	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1955	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
 # Wave 2 (2026-12-22): H09 names `Heap::collect_minor` by a line number that it had at fc368e1b4 too, for another line.
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/heap.rs:1245	crates/ep9_heap/src/heap.rs	^    pub fn collect_minor\(&self\) \{$	0
 # Wave 3 (2026-12-22): rule O13 keeps its line, but its text changed (the immutable context loads fuse too), so the

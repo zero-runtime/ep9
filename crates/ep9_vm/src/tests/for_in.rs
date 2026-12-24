@@ -160,6 +160,42 @@ fn the_seen_test_compares_atoms_by_bits_and_other_strings_by_content() {
     });
 }
 
+/// The hash sets of the seen test cost some 400 compares for each key, so for-in makes them only where
+/// they save more: not for one long list with few keys behind it, however long it is (its keys are not
+/// compared, and the 12 of `Object.prototype` are not enumerable), and not for two lists of 300 names,
+/// the same or others; but for two of 500, and once on a chain of many short lists.
+#[test]
+fn the_sets_of_the_seen_test_are_for_many_compares() {
+    each(|cx, _| {
+        let o = cx.new_object().bits();
+        let from = |hops: &[(usize, usize, usize, bool)]| property::for_in_sets_from(o, hops);
+        let root = (0, 12, 0, true);
+        for n in [10, 1_000, 1_400, 2_000, 100_000] {
+            assert_eq!(from(&[(n, 0, 0, true), root]), None, "{n} names");
+            assert_eq!(from(&[(0, 0, n, true), root]), None, "{n} indices");
+            assert_eq!(from(&[(n, n, n, true), root, root]), None, "{n} of each");
+        }
+        for new in [true, false] {
+            for (n, first) in [(100, None), (300, None), (500, Some(1)), (5_000, Some(1))] {
+                let hops = [(n, 0, 0, true), (n, 0, 0, new), root, (0, 0, 0, true)];
+                assert_eq!(from(&hops), first, "{n} names twice");
+            }
+            for (n, first) in [(100, None), (1_000, None), (2_000, Some(1))] {
+                let hops = [(0, 0, n, true), (0, 0, n, new), root, (0, 0, 0, true)];
+                assert_eq!(from(&hops), first, "{n} indices twice");
+            }
+            assert_eq!(
+                from(&[(100, 0, 0, true), (1_000, 0, 0, new), root]),
+                Some(1)
+            );
+        }
+        for n in [1, 5, 100] {
+            let chain = from(&vec![(n, 0, 0, true); 5_000]).expect("the sets");
+            assert!(chain * n < 5_000, "{n} names in each hop: hop {chain}");
+        }
+    });
+}
+
 /// `var P = { a: 1, b: 2 }; (P.h: not enumerable); for (k in new Proxy(Object.create(P),
 /// {}))`: `a,b` (the proxy hop lists no string key, so P is a hop with nothing seen yet).
 /// With an own `c` and `b` on the target: `c,b,a`.

@@ -641,6 +641,36 @@ pub fn t0_isolate() -> Isolate {
     Isolate::new_with(IsolateConfig::default(), ExecOptions::jit()).expect("an isolate")
 }
 
+/// Whether the handlers of `Dispatch::Sibling` are tail calls in this build. In a build with no
+/// optimization they are plain calls: each instruction that T0 runs takes native stack until its run
+/// ends, so a loop that T0 runs with no end stops the process (`interp/dsl.rs`,
+/// `debug_native_stack_check`). Measured: the native stack that 4 rounds of a T0 loop take.
+#[allow(dead_code)] // not every test file of the harness uses it
+pub fn sibling_is_a_tail_call() -> bool {
+    use ep9_vm::{Args, Cx, JsResult, Local};
+    use std::cell::Cell;
+    std::thread_local! {
+        /// The address of a local of the last `here`, and its distance to the one before.
+        static AT: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+    #[inline(never)]
+    fn here<'s>(_: &mut Cx<'s>, x: Local<'s>, _: Args<'s>, _: Local<'s>) -> JsResult<Local<'s>> {
+        let local = 0u64;
+        let at = std::hint::black_box(&raw const local).addr();
+        AT.with(|c| c.set((at, c.get().0.abs_diff(at))));
+        Ok(x)
+    }
+    let config = IsolateConfig {
+        dispatch: Dispatch::Sibling,
+        ..IsolateConfig::default()
+    };
+    let mut iso = Isolate::new_with(config, ExecOptions::jit()).expect("an isolate");
+    iso.register_host_function("here", 0, here);
+    let loops = "here(); let n = 0; for (let i = 0; i < 4; i++) n += i; here(); n;";
+    assert_eq!(run(&mut iso, loops), Ok(Some(6)));
+    AT.with(|c| c.get().1 < 1 << 10)
+}
+
 /// Runs `src` as a script: its completion value as an int32, or the message of the uncaught
 /// exception.
 pub fn run(iso: &mut Isolate, src: &str) -> Result<Option<i32>, String> {

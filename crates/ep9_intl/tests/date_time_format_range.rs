@@ -64,7 +64,8 @@ print(r.join(" "), "|", log.join(""));
 /// "02:03.23" for 234 ms and 239 ms with fractionalSecondDigits 2: the spec compares
 /// floor(ms / 10) (23 and 23: practically equal), V8 gives "02:03.23 – 02:03.23"; (3) the
 /// PlainDate range at the ends of the Temporal range: V8 throws a RangeError, test262
-/// `formatRange/temporal-objects-no-time-clip.js` asks for a string.
+/// `formatRange/temporal-objects-no-time-clip.js` asks for a string (each end with its era, as V8
+/// writes it for a range from one era to the other).
 #[test]
 fn format_range_and_to_parts() {
     assert_eq!(
@@ -85,7 +86,7 @@ fn format_range_and_to_parts() {
             "02:03 – 02:13",
             "1/3/2019 – 1/5/2019 | 1:00 – 3:30 PM | 1/3/2019, 1:00:00 PM – 3:30:00 PM",
             "1/2019 – 3/2019 | 1/3 – 1/5 | 1/1/1970, 12:00:00 AM – 1:00:00 AM",
-            "4/19/271822 BC – 9/13/275760",
+            "4/19/271822 BC – 9/13/275760 AD",
             "2 2 formatRange formatRangeToParts",
             "TypeError TypeError RangeError RangeError TypeError TypeError RangeError TypeError ok TypeError TypeError TypeError TypeError TypeError | cdefg",
         ])

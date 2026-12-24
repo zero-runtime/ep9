@@ -81,7 +81,8 @@ impl<'s> Cx<'s> {
     #[inline(never)]
     fn put_late_slow(&mut self, r: &mut LateArray<'s>, k: u64, v: Local<'s>) -> JsResult<()> {
         let (doubles, room) = (r.raw_room > 0, r.room.max(r.raw_room));
-        let far = u64::from(room + elements::ARRAY_GAP).min(u64::from(object::arr::MAX_LENGTH));
+        let limit = object::dense_limit(room, k != u64::from(r.end) || elements::is_holey(r.kind));
+        let far = u64::from(room + elements::ARRAY_GAP).min(u64::from(limit));
         if r.is_array || k >= far {
             if !r.is_array {
                 let a = self.array_of_late(r);
@@ -95,7 +96,8 @@ impl<'s> Cx<'s> {
         let room = if k < u64::from(room) {
             room
         } else {
-            (k as u32 + 1).max(r.first.max(1)).max(2 * room)
+            let end = (k as u32 + 1).max(r.first.max(1));
+            object::grown_capacity(room as usize, end as usize) as u32
         };
         let kind = elements::value_kind(v.bits());
         let doubles = if r.end == 0 {
@@ -162,7 +164,9 @@ impl<'s> Cx<'s> {
     /// element. GC point; runs no JS.
     #[inline]
     pub fn end_late_array(&mut self, mut r: LateArray<'s>, len: u64) -> Local<'s, JsArray> {
-        if !r.is_array && len <= u64::from(object::arr::MAX_LENGTH) {
+        let holey = len != u64::from(r.end) || elements::is_holey(r.kind);
+        let limit = object::dense_limit(r.room.max(r.raw_room), holey);
+        if !r.is_array && len <= u64::from(limit) {
             if len != u64::from(r.end) {
                 r.kind |= ek::HOLEY_BIT;
                 r.end = len as u32;

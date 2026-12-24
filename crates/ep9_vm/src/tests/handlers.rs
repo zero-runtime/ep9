@@ -8,7 +8,7 @@
 //! | [`typeof_answers_and_records_as_the_generic_operation`] | the `TypeOf` fast body: the atom of `conv::type_of`, one `TypeSet` bit |
 //! | [`a_store_that_logs_its_host_is_a_hit_of_the_cold_body`] | the quiet stores (`ic::store_quiet`, `ic::store_global_fast`): the first young value in an old host goes through the barrier in the cold body, the next one in the fast body; a minor GC keeps each value |
 //! | [`a_keyed_store_does_what_the_generic_store_does`] | `keyed_ic::fast_set` and its cold body against `property::set_keyed` over array kinds, keys, values, slot states and realms with and without a Proxy as a prototype |
-//! | [`a_store_at_the_dense_limit_is_not_done_in_place`] | an elements cell with room past `arr::MAX_LENGTH`: the store below the limit is done in place, the one at the limit makes the array a DICTIONARY |
+//! | [`a_store_at_the_dense_limit_is_not_done_in_place`] | an elements cell with room up to and past the dense limit (`arr::MAX_LENGTH`; with holes `arr::MAX_HOLEY`): the store below the limit is done in place, the one at the limit makes the array a DICTIONARY |
 //! | [`a_keyed_store_that_no_hit_takes_skips_the_hit_path`] | `keyed_ic::cold_front` runs the whole hit path only for a store that it can take |
 
 use ep9_bytecode::{
@@ -819,59 +819,59 @@ fn a_keyed_store_into_an_old_array_keeps_a_young_value() {
     }
 }
 
-/// Growth doubles a capacity, so it can be past the dense limit, but no dense element may be
-/// there: a store at `arr::MAX_LENGTH` moves the array to DICTIONARY, and `delete` finds the
-/// element. The store just below the limit is done in place. One dispatch only: the elements cell
-/// is 512 MiB.
+/// An elements cell can have more slots than the dense limit, but no dense element may be there: a
+/// store at the limit moves the array to DICTIONARY, and `delete` finds the element. The store just
+/// below the limit is done in place. The limit is `arr::MAX_LENGTH`, and `arr::MAX_HOLEY` for an array
+/// with holes whose store is not past that. One dispatch only: the elements cells are 1 GiB and 512
+/// MiB.
 #[test]
 fn a_store_at_the_dense_limit_is_not_done_in_place() {
-    on_big_stack(|| {
-        const MAX: u32 = object::arr::MAX_LENGTH;
-        let mode = (ExecOptions::jitless().feedback(Feedback::FULL), 0);
-        let mut t = load(Dispatch::RELEASE, false, mode, store_unit());
-        // `[0.5, , 0.5]`, then the same elements in a cell with room for `MAX + 2`.
-        let a = object::new_array(t.rt(), 0);
-        let h = t.keep_all(&[a]);
-        let e = elements::new_double_cell(t.rt(), MAX as usize + 2);
-        let at = |i: u32| object::delems::DATA + 8 * i as usize;
-        for i in [0, 2] {
-            assert!(object::array_set(t.rt(), a, i, dbl(0.5)));
-            object::raw_set(e, at(i), object::double_bits(dbl(0.5)));
-        }
-        let word = e.to_value().to_bits();
-        object::wr(&t.rt().heap, object::cell(a), object::obj::ELEMENTS, word);
-        let f = t.iso.global_raw("f0").unwrap();
-        let store = |t: &mut T, i: u32, v: u64| {
-            crate::keyed_ic::GROW_HITS.with(|c| c.set(0));
-            let args = [val(a), val(int(i as i32)), val(v)];
-            t.iso.call_raw(f, Value::UNDEFINED, &args).unwrap();
-            crate::keyed_ic::GROW_HITS.with(|c| c.get())
-        };
-        assert_eq!(
-            store(&mut t, MAX - 1, dbl(1.5)),
-            1,
-            "below the limit: in place"
-        );
-        assert_eq!(object::array_get(a, MAX - 1), Some(dbl(1.5)));
-        // 3 elements again, so the move to DICTIONARY has few to look at.
-        object::raw_set(e, at(MAX - 1), object::delems::HOLE);
-        object::set_array_len(t.rt(), a, 3);
-        assert_eq!(
-            store(&mut t, MAX, dbl(2.5)),
-            0,
-            "at the limit: not in place"
-        );
-        assert_eq!(elements::kind_of(a), elements::kind::DICTIONARY);
-        assert_eq!(object::array_len(a), MAX + 1);
-        elements::check(a).unwrap();
-        let cx = &mut t.iso.cx;
-        let i = u64::from(MAX);
-        assert_eq!(property::get_index(cx, a, i).unwrap(), dbl(2.5));
-        assert!(property::delete_index(cx, a, i, false).unwrap());
-        assert_eq!(property::get_index(cx, a, i).unwrap(), UNDEFINED);
-        assert_eq!(property::get_index(cx, a, 2).unwrap(), dbl(0.5));
-        t.release_all(h);
-    });
+    use object::arr::{MAX_HOLEY, MAX_LENGTH};
+    for (room, limit) in [(MAX_LENGTH + 2, MAX_LENGTH), (MAX_HOLEY, MAX_HOLEY)] {
+        on_big_stack(move || store_at_the_dense_limit(room, limit));
+    }
+}
+
+/// `limit` is the dense limit of an array with holes that has a cell with `room` slots.
+fn store_at_the_dense_limit(room: u32, limit: u32) {
+    let mode = (ExecOptions::jitless().feedback(Feedback::FULL), 0);
+    let mut t = load(Dispatch::RELEASE, false, mode, store_unit());
+    // `[0.5, , 0.5]`, then the same elements in a cell with `room` slots.
+    let a = object::new_array(t.rt(), 0);
+    let h = t.keep_all(&[a]);
+    let e = elements::new_double_cell(t.rt(), room as usize);
+    let at = |i: u32| object::delems::DATA + 8 * i as usize;
+    for i in [0, 2] {
+        assert!(object::array_set(t.rt(), a, i, dbl(0.5)));
+        object::raw_set(e, at(i), object::double_bits(dbl(0.5)));
+    }
+    let word = e.to_value().to_bits();
+    object::wr(&t.rt().heap, object::cell(a), object::obj::ELEMENTS, word);
+    let f = t.iso.global_raw("f0").unwrap();
+    let store = |t: &mut T, i: u32, v: u64| {
+        crate::keyed_ic::GROW_HITS.with(|c| c.set(0));
+        let args = [val(a), val(int(i as i32)), val(v)];
+        t.iso.call_raw(f, Value::UNDEFINED, &args).unwrap();
+        crate::keyed_ic::GROW_HITS.with(|c| c.get())
+    };
+    let below = store(&mut t, limit - 1, dbl(1.5));
+    assert_eq!(below, 1, "below the limit: in place");
+    assert_eq!(object::array_get(a, limit - 1), Some(dbl(1.5)));
+    // 3 elements again, so the move to DICTIONARY has few to look at.
+    object::raw_set(e, at(limit - 1), object::delems::HOLE);
+    object::set_array_len(t.rt(), a, 3);
+    let past = store(&mut t, limit, dbl(2.5));
+    assert_eq!(past, 0, "at the limit: not in place");
+    assert_eq!(elements::kind_of(a), elements::kind::DICTIONARY);
+    assert_eq!(object::array_len(a), limit + 1);
+    elements::check(a).unwrap();
+    let cx = &mut t.iso.cx;
+    let i = u64::from(limit);
+    assert_eq!(property::get_index(cx, a, i).unwrap(), dbl(2.5));
+    assert!(property::delete_index(cx, a, i, false).unwrap());
+    assert_eq!(property::get_index(cx, a, i).unwrap(), UNDEFINED);
+    assert_eq!(property::get_index(cx, a, 2).unwrap(), dbl(0.5));
+    t.release_all(h);
 }
 
 // ---- the element of an array literal ---------------------------------------------------------------

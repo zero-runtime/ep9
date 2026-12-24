@@ -34,7 +34,7 @@ fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     use std::sync::mpsc::RecvTimeoutError;
     let (tx, rx) = std::sync::mpsc::channel();
     let h = std::thread::Builder::new()
-        .stack_size(256 << 20)
+        .stack_size(1 << 30)
         .spawn(move || {
             let _ = tx.send(f());
         })
@@ -177,6 +177,8 @@ fn each_budget_unit_ends_in_a_construct() {
             function derived(n) { let s = 0; for (let i = 0; i < n; i++) { const o = new D(i & 1); s += o.a + o.d + o.v; } return s; }
             function plain(n) { let s = 0; for (let i = 0; i < n; i++) s += new F(i & 1).v; return s; }
             function spread(n) { let s = 0; for (let i = 0; i < n; i++) s += new F(...list).v; return s; }
+            // (after a first short call each function has T1 code)
+            classes(2); derived(2); plain(2); spread(2);
             let a = 0, b = 0, c = 0, d = 0;
             for (let k = 1; k < 8; k++) { const n = 3000 + k; a += classes(n); b += derived(n); c += plain(n); d += spread(n); }
             [a, b, c, d].join();";
@@ -247,8 +249,42 @@ fn a_full_stack_in_a_constructor() {
     });
 }
 
+/// Runs `src` with T1 code, and another thread ends it after 200 ms.
+fn stopped(src: &'static str, control: Control, dispatch: Dispatch) {
+    guarded(move || {
+        plan(Some(arm(control)));
+        let mut iso = isolate_with(dispatch);
+        let handle = iso.terminate_handle();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            handle.terminate();
+        });
+        let sloppy = ep9_frontend::Strictness::Sloppy;
+        let unit =
+            ep9_frontend::compile_script_with_completion(src, sloppy).expect("the script compiles");
+        let r = iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|_| ()));
+        plan(None);
+        stopper.join().expect("the stopper");
+        assert!(r.expect_err("terminated").terminated, "{src}");
+    });
+}
+
 #[test]
 fn termination_in_a_constructor() {
+    // The function that does not end has T1 code: its first calls end.
+    for src in [
+        "let left = 3; class K { constructor() { if (left-- > 0) return; for (;;); } } function f() { return new K; }
+         for (let i = 0; i < 4; i++) f();",
+        "class K { a = 1; } function f(n) { for (let i = 0; i < n; i++) new K; }
+         f(2); f(2); f(Infinity);",
+        "class K { a = 1; constructor(n) { if (n > 0) { new K(n - 1); new K(n - 1); } } } new K(2); new K(60);",
+    ] {
+        for (control, dispatch) in ARMS {
+            stopped(src, control, dispatch);
+        }
+    }
+    // T0 runs the loop: its first call does not end.
+    let tail_calls = t1::sibling_is_a_tail_call();
     for src in [
         "class K { constructor() { for (;;); } } function f() { return new K; } f();",
         "class K { a = 1; } function f() { for (;;) new K; } f();",
@@ -256,22 +292,11 @@ fn termination_in_a_constructor() {
         "class K { a = 1; constructor(n) { if (n > 0) { new K(n - 1); new K(n - 1); } } } new K(60);",
     ] {
         for (control, dispatch) in ARMS {
-            guarded(move || {
-                plan(Some(arm(control)));
-                let mut iso = isolate_with(dispatch);
-                let handle = iso.terminate_handle();
-                let stopper = std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    handle.terminate();
-                });
-                let sloppy = ep9_frontend::Strictness::Sloppy;
-                let unit = ep9_frontend::compile_script_with_completion(src, sloppy)
-                    .expect("the script compiles");
-                let r = iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|_| ()));
-                plan(None);
-                stopper.join().expect("the stopper");
-                assert!(r.expect_err("terminated").terminated, "{src}");
-            });
+            if dispatch == Dispatch::Sibling && !tail_calls {
+                println!("no tail calls in this build, T1 code only with {control:?}: {src}");
+                continue;
+            }
+            stopped(src, control, dispatch);
         }
     }
 }

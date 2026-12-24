@@ -151,3 +151,91 @@ fn resolved_options_report_the_selected_widths() {
         ])
     );
 }
+
+const OLD_YEARS: &str = r#"const f = (l, y, o) => { const e = new Date(0); e.setUTCFullYear(y); return new Intl.DateTimeFormat(l, { timeZone: "UTC", ...o }).format(e); };
+const ym = { year: "numeric", month: "long" };
+print(["pt", "pt-BR", "pt-PT", "pt-u-nu-arab", "pt-BR-u-nu-deva", "es-u-nu-arab"].map((l) => f(l, 2025, ym)).join(" | "));
+print(f("pt", 2025, { year: "2-digit", month: "long" }), "|", f("pt", 2025, { ...ym, era: "short" }), "|", f("pt", 1850, ym), "|", f("pt", 2025, { ...ym, day: "numeric" }), "|", f("pt", 2025, { year: "numeric", month: "short" }));
+print(new Intl.DateTimeFormat("pt", { ...ym, timeZone: "UTC" }).formatToParts(0).map((p) => p.type + ":" + p.value).join("/"));
+for (const y of [1000, 999, 99, 1, 0, -5]) print(f("en", y), "|", f("de", y), "|", f("en-GB", y, ym), "|", f("ja", y, { dateStyle: "long" }), "|", f("en", y, { dateStyle: "short" }), "|", f("en", y, { year: "numeric" }), "|", f("en", y, { year: "2-digit", month: "numeric" }), "|", f("pt", y, ym), "|", f("en", y, { era: "short" }));
+print(new Intl.DateTimeFormat("en", { timeZone: "UTC" }).formatRange(Date.UTC(-1, 0), Date.UTC(-1, 1)), "|", new Intl.DateTimeFormat("en", { timeZone: "UTC" }).formatRange(new Date("0099-01-01"), new Date("0099-01-03")), "|", new Intl.DateTimeFormat("en", { timeZone: "UTC", dateStyle: "long" }).formatRange(new Date("0099-01-01"), new Date("0099-03-03")), "|", new Intl.DateTimeFormat("en", { timeZone: "UTC", dateStyle: "long" }).formatRange(new Date("-000099-01-01"), new Date("0099-03-03")));
+"#;
+
+/// The year of a format that does not ask for an era. The ICU4X data of Portuguese has no year in the
+/// pattern of a long month with a year and an era (`is_year_lost`): the digits came out in ASCII, a
+/// debug build stopped, and with an era the text was "janeiro de Y d.C.". And ICU4X writes an era
+/// for a year before 1000 (`year_style`): "1/1/99 AD", also in a range. The lines are those of
+/// node v24.22.1.
+#[test]
+fn a_year_has_its_digits_and_no_era() {
+    assert_eq!(
+        run_both(OLD_YEARS),
+        lines(&[
+            "janeiro de 2025 | janeiro de 2025 | janeiro de 2025 | janeiro de ٢٠٢٥ | janeiro de २०२५ | enero de ٢٠٢٥",
+            "janeiro de 25 | janeiro de 2025 d.C. | janeiro de 1850 | 1 de janeiro de 2025 | jan. de 2025",
+            "month:janeiro/literal: de /year:1970",
+            "1/1/1000 | 1.1.1000 | January 1000 | 1000年1月1日 | 1/1/00 | 1000 | 1/00 | janeiro de 1000 | 1/1/1000 AD",
+            "1/1/999 | 1.1.999 | January 999 | 999年1月1日 | 1/1/99 | 999 | 1/99 | janeiro de 999 | 1/1/999 AD",
+            "1/1/99 | 1.1.99 | January 99 | 99年1月1日 | 1/1/99 | 99 | 1/99 | janeiro de 99 | 1/1/99 AD",
+            "1/1/1 | 1.1.1 | January 1 | 1年1月1日 | 1/1/01 | 1 | 1/01 | janeiro de 1 | 1/1/1 AD",
+            "1/1/1 | 1.1.1 | January 1 | 1年1月1日 | 1/1/01 | 1 | 1/01 | janeiro de 1 | 1/1/1 BC",
+            "1/1/6 | 1.1.6 | January 6 | 6年1月1日 | 1/1/06 | 6 | 1/06 | janeiro de 6 | 1/1/6 BC",
+            "1/1/2 – 2/1/2 | 1/1/99 – 1/3/99 | January 1 – March 3, 99 | January 1, 100 BC – March 3, 99 AD",
+        ])
+    );
+}
+
+const OTHER_CALENDARS: &str = r#"const f = (l, o) => new Intl.DateTimeFormat(l, { timeZone: "UTC", ...o }).format(1741183200000), ym = { year: "numeric", month: "long" };
+for (const ca of ["japanese", "chinese", "dangi", "buddhist"]) print(["pt", "pt-BR", "pt-PT"].map((l) => f(`${l}-u-ca-${ca}`, { ...ym, era: "short" })).join(" | "));
+print(["pt", "pt-BR"].map((l) => f(`${l}-u-ca-japanese`, ym)).join(" | "), "|", f("pt-u-ca-japanese-nu-arab", ym));
+print(["pt-Latn", "pt-Latn-BR"].map((l) => [f(l, ym), f(l, { ...ym, era: "short" }), f(`${l}-u-nu-arab`, ym)].join(" | ")).join(" | "));
+"#;
+
+/// `is_year_lost` is for the calendars with the eras of the Gregorian one: the data of the others has
+/// the year, and their short pattern has a number for the month ("03/7 Reiwa"). The locale can name
+/// its script. The lines are those of node v24.22.1.
+#[test]
+fn a_portuguese_month_keeps_its_name_in_each_calendar() {
+    assert_eq!(
+        run_both(OTHER_CALENDARS),
+        lines(&[
+            "março de 7 Reiwa | março de 7 Reiwa | março de 7 Reiwa",
+            "2025(yi-si) Mês 2 | 2025(yi-si) Mês 2 | 2025(yi-si) Mês 2",
+            "2025(yi-si) Mês 2 | 2025(yi-si) Mês 2 | 2025(yi-si) Mês 2",
+            "março de 2568 BE | março de 2568 BE | março de 2568 BE",
+            "março de 7 Reiwa | março de 7 Reiwa | março de ٧ Reiwa",
+            "março de 2025 | março de 2025 d.C. | março de ٢٠٢٥ | março de 2025 | março de 2025 d.C. | março de ٢٠٢٥",
+        ])
+    );
+}
+
+const FROM_ERA_TO_ERA: &str = r#"const at = (y, m, d, h) => { const e = new Date(Date.UTC(2000, m, d, h)); e.setUTCFullYear(y); return e; };
+const r = (l, o) => new Intl.DateTimeFormat(l, { timeZone: "UTC", ...o }).formatRange(at(-500, 2, 5, 4), at(99, 2, 7, 16));
+const n = "numeric", d2 = "2-digit", ymd = { year: n, month: n, day: n };
+print(["gl", "el", "sw", "vi", "ko", "en"].map((l) => r(l, ymd)).join(" | "));
+print(["ja", "de", "nb", "en-IN"].map((l) => r(l, ymd)).join(" | "));
+print(["gl", "en-GB", "ja", "ga"].map((l) => r(l, { ...ymd, hour: n, hour12: false })).join(" | "));
+print(["ja", "he", "en-u-nu-arab", "el"].map((l) => r(l, { ...ymd, day: d2, hour: n, hour12: false })).join(" | "));
+print(["gl", "et", "de"].map((l) => r(l, { year: n, month: n })).join(" | "), "|", ["de", "en-GB"].map((l) => r(l, { year: n, month: "short", day: n })).join(" | "));
+print(["gl", "gl-u-nu-arab", "en-GB"].map((l) => r(l, { month: "long", hour: n, minute: n, hour12: false })).join(" | "));
+print(["de", "pt"].map((l) => r(l, { month: "long", hour: n, minute: n, hour12: false })).join(" | "));
+"#;
+
+/// A range from one era to the other names both, also in a format with no year that shows one (a month
+/// with an hour). The digits of a date are those of the range pattern of the locale; next to a time
+/// they are those of the format with no era. The lines are those of node v24.22.1.
+#[test]
+fn a_range_from_one_era_to_the_other_keeps_the_digits() {
+    assert_eq!(
+        run_both(FROM_ERA_TO_ERA),
+        lines(&[
+            "5/3/501 a.C. – 7/3/99 d.C. | 5/3/501 π.Χ. – 7/3/99 μ.Χ. | 5/3/501 KK – 7/3/99 BK | 5/3/501 TCN – 7/3/99 SCN | BC 501년 3월 5일 ~ AD 99년 3월 7일 | 3/5/501 BC – 3/7/99 AD",
+            "紀元前501/03/05～西暦99/03/07 | 05.03.501 v. Chr. – 07.03.99 n. Chr. | 05.03.501 f.Kr.–07.03.99 e.Kr. | 05/03/501 BC – 07/03/99 AD",
+            "5/3/501 a.C., 04 – 7/3/99 d.C., 16 | 05/03/501 BC, 04 – 07/03/99 AD, 16 | 紀元前501/3/5 4時～西暦99/3/7 16時 | 05/03/501 RC, 04 – 07/03/99 AD, 16",
+            "紀元前501/3/05 4時～西暦99/3/07 16時 | 05/3/501 לפנה״ס, 4 – 07/3/99 לספירה, 16 | ٣/٠٥/٥٠١ BC, ٠٤ – ٣/٠٧/٩٩ AD, ١٦ | 05/3/501 π.Χ., 04 - 07/3/99 μ.Χ., 16",
+            "3/501 a.C. – 3/99 d.C. | 3.501 eKr – 3.99 pKr | 03/501 v. Chr. – 03/99 n. Chr. | 5. März 501 v. Chr. – 7. März 99 n. Chr. | 5 Mar 501 BC – 7 Mar 99 AD",
+            "5 de marzo de 501 a.C., 04:00 – 7 de marzo de 99 d.C., 16:00 | ٥ de marzo de ٥٠١ a.C., ٠٤:٠٠ – ٧ de marzo de ٩٩ d.C., ١٦:٠٠ | 5 March 501 BC at 04:00 – 7 March 99 AD at 16:00",
+            "5. März 501 v. Chr. um 04:00 – 7. März 99 n. Chr. um 16:00 | 5 de março de 501 a.C. às 04:00 – 7 de março de 99 d.C. às 16:00",
+        ])
+    );
+}

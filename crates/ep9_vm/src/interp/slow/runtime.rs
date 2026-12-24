@@ -9,7 +9,7 @@
 //! | 11 | `SetPrototypeInLiteral` | §13.2.5.5 `__proto__: v` |
 //! | 12, 16 | `DefineAccessorInLiteral`, `DefineClassAccessor` | §15.4.5 MethodDefinitionEvaluation (get, set) |
 //! | 15 | `DefineClassMethod` | DefineMethodProperty §10.2.8 |
-//! | 17, 18 | `LoadKeyedFromSuper`, `StoreToSuper` | §13.3.7 super references, receiver = `this` |
+//! | 17, 18 | `LoadKeyedFromSuper`, `StoreToSuper` | §13.3.7 super references, receiver = `this`; `StoreToSuper` with the hole as the home object: `receiver[key] = value` in strict code of a sloppy function |
 //! | 19-22 | `CreateGeneratorObject`, `GeneratorGetResumeMode`, `GeneratorClose`, `ThrowThrowMethodMissing` | §27.5 generators (`slow/generator.rs`) |
 //! | 23 | `CreatePrivateName` | Private Names (`slow/private.rs`) |
 //! | 24, 25 | `SetClassFieldsInitializer`, `RunClassFieldsInitializer` | §15.7.14 fields, InitializeInstanceElements (`slow/class_fields.rs`) |
@@ -228,7 +228,14 @@ fn call_runtime_by_id(
         // load. Returns the value.
         Some(Id::StoreToSuper) => {
             let (receiver, home, k, v) = (a(0), a(1), a(2), a(3));
-            super_set(cx, home, k, v, receiver, strict(fp)).map(|()| v)
+            if home == HOLE {
+                // Not `super`: `receiver[key] = value` in strict code of a sloppy function (a class
+                // heritage or computed key).
+                property::set_keyed_strict(cx, receiver, k, v)
+            } else {
+                super_set(cx, home, k, v, receiver, strict(fp))
+            }
+            .map(|()| v)
         }
         // ---- ABI 3 ----
         // slow/generator.rs (P1-GEN-VM).

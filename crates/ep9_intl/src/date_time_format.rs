@@ -59,8 +59,8 @@ use icu_datetime::fieldbag::DateTimeFieldBag;
 use icu_datetime::fieldbag::field;
 use icu_datetime::fieldsets::YMD;
 use icu_datetime::fieldsets::builder::{DateFields, FieldSetBuilder, ZoneStyle};
-use icu_datetime::fieldsets::enums::{CompositeFieldSet, DateFieldSet};
-use icu_datetime::options::{Length, TimePrecision};
+use icu_datetime::fieldsets::enums::{CalendarPeriodFieldSet, CompositeFieldSet, DateFieldSet};
+use icu_datetime::options::{Length, TimePrecision, YearStyle};
 use icu_datetime::{DateTimeFormatter, DateTimeFormatterPreferences};
 use icu_locale_core::Locale;
 use icu_time::zone::models::AtTime;
@@ -1011,6 +1011,11 @@ fn style_builder(s: Styles, cut: StyleCut) -> FieldSetBuilder {
 /// The ICU4X composite field set of `r` (bestFormat). An option that ICU4X does not take
 /// for the fields is dropped (alignment, year style, then length); YMD medium if none works.
 pub fn field_set(r: &Resolved) -> CompositeFieldSet {
+    field_set_with(r, None)
+}
+
+/// [`field_set`] with the year style `year_style` (none: that of the fields).
+fn field_set_with(r: &Resolved, year_style: Option<YearStyle>) -> CompositeFieldSet {
     let mut b = if r.styles.date_style.is_some() || r.styles.time_style.is_some() {
         style_builder(r.styles, r.cut)
     } else {
@@ -1023,6 +1028,13 @@ pub fn field_set(r: &Resolved) -> CompositeFieldSet {
         }
         bag.to_field_set_builder()
     };
+    let fields = b.date_fields;
+    if matches!(
+        fields,
+        Some(DateFields::Y | DateFields::YM | DateFields::YMD | DateFields::YMDE)
+    ) {
+        b.year_style = year_style.or(b.year_style);
+    }
     for step in 0..4 {
         if let Ok(fs) = b.clone().build_composite() {
             return fs;
@@ -1055,14 +1067,58 @@ fn prefs_tag(r: &Resolved) -> String {
     t
 }
 
-/// The cached ICU4X formatter of `r` (`None` if ICU4X has no data, not the case with the
-/// compiled data).
-fn formatter_for(r: &Resolved) -> Option<Rc<DateTimeFormatter<CompositeFieldSet>>> {
+/// Whether the calendar of `r` has the eras of the Gregorian calendar.
+fn has_ad_eras(r: &Resolved) -> bool {
+    matches!(r.calendar.as_str(), "gregory" | "iso8601")
+}
+
+/// The year style of the date `input` in `r`, if it is not that of the fields. ICU4X writes an era
+/// for a year before 1000, "1/1/99 AD"; the pattern of a format has the requested fields only
+/// (ICU4C and node: "1/1/99"). A style has no era to ask for: it has one in a range from one era
+/// to the other ([`range::with_eras`]).
+fn year_style(r: &Resolved, input: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>) -> Option<YearStyle> {
+    if !has_ad_eras(r) {
+        return None;
+    }
+    if r.components.0[c::ERA] != 0 {
+        return r.styles.date_style.map(|_| YearStyle::WithEra);
+    }
+    (input.date.year().extended_year() < 1000).then_some(YearStyle::NoEra)
+}
+
+/// Whether the ICU4X data of the locale and calendar of `r` has no year in its pattern of a long month
+/// with a year and an era: "MMMM 'de Y' G" in Portuguese (that of Portugal has one, and so have the
+/// other calendars). ICU4X takes the digits of a format from that pattern, so without the year it has
+/// ASCII digits only, in each numbering system, and it stops a debug build.
+fn is_year_lost(r: &Resolved) -> bool {
+    if !has_ad_eras(r) {
+        return false;
+    }
+    let locale = tag::remove_unicode_extension(&r.locale);
+    matches!(locale.as_str(), "pt" | "pt-BR" | "pt-Latn" | "pt-Latn-BR")
+}
+
+/// The cached ICU4X formatter of `r` for the date `input` (`None` if ICU4X has no data, not the
+/// case with the compiled data).
+fn formatter_for(
+    r: &Resolved,
+    input: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>,
+) -> Option<Rc<DateTimeFormatter<CompositeFieldSet>>> {
     let key = prefs_tag(r);
-    let bits =
-        u64::from(r.components.pack()) | u64::from(r.styles.pack()) << 24 | (r.cut as u64) << 33;
+    let year_style = year_style(r, input);
+    let bits = u64::from(r.components.pack())
+        | u64::from(r.styles.pack()) << 24
+        | (r.cut as u64) << 33
+        | u64::from(year_style.is_some()) << 39;
     cache::get_or_make(Service::DateTimeFormat, &key, bits, || {
-        let fs = field_set(r);
+        let mut fs = field_set_with(r, year_style);
+        if let CompositeFieldSet::CalendarPeriod(CalendarPeriodFieldSet::YM(ym)) = &mut fs
+            && ym.length == Length::Long
+            && is_year_lost(r)
+        {
+            // The pattern of the short month; `format_pieces_at` puts the long name in.
+            ym.length = Length::Medium;
+        }
         let locale = Locale::try_from_str(&key).unwrap_or(Locale::UNKNOWN);
         DateTimeFormatter::try_new(DateTimeFormatterPreferences::from(&locale), fs)
             .or_else(|_| {
@@ -1110,7 +1166,7 @@ fn date_end(r: &Resolved, input: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>) -> S
     if let Some(time) = date.components.0.get_mut(c::DAY_PERIOD..) {
         time.fill(0);
     }
-    let Some(f) = formatter_for(&date) else {
+    let Some(f) = formatter_for(&date, input) else {
         return String::new();
     };
     let formatted = f.format(input);
@@ -1127,12 +1183,12 @@ fn format_pieces_at(
     is_in_range: bool,
 ) -> Option<Vec<pattern::Piece>> {
     let long = pattern::with_long_month(r);
-    let f = formatter_for(long.as_ref().unwrap_or(r))?;
+    let f = formatter_for(long.as_ref().unwrap_or(r), input)?;
     let formatted = f.format(input);
     let p = formatted.pattern().to_string();
     let mut pieces = pattern::pieces(&formatted.to_string(), &p);
     if long.is_some() && r.components.0[c::HOUR] != 0 {
-        let medium = formatter_for(r)?;
+        let medium = formatter_for(r, input)?;
         let formatted = medium.format(input);
         let short = pattern::pieces(&formatted.to_string(), &formatted.pattern().to_string());
         let ends = [long.as_ref().unwrap_or(r), r].map(|r| date_end(r, input));
@@ -1160,7 +1216,16 @@ fn format_pieces_at(
         && r.styles.date_style.is_some()
         && pattern::field_count(&p, 'y').is_some_and(|n| n != 2)
         && {
-            let reference = f.format(&zoned(&r.time_zone, REFERENCE_MS));
+            let at = zoned(&r.time_zone, REFERENCE_MS);
+            // (the pattern with the era of `range::with_eras` has the full year)
+            let has_era = r.components.0[c::ERA] != 0;
+            let plain = has_era.then(|| {
+                let mut plain = r.clone();
+                plain.components.0[c::ERA] = 0;
+                formatter_for(&plain, &at)
+            });
+            let f = plain.flatten().unwrap_or(f);
+            let reference = f.format(&at);
             pattern::field_count(&reference.pattern().to_string(), 'y') == Some(2)
         };
     let clock = pattern::Clock {

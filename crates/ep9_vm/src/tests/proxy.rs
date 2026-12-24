@@ -1700,17 +1700,17 @@ fn nine_named<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) {
     }
 }
 
-/// PROXY-KEYLIST-PANIC end to end: a target with more than `arr::MAX_LENGTH` = 2^26 keys gives
-/// a DICTIONARY target key list. The targets are `new Uint8Array(2**26 + 1)` (configurable
-/// keys, extensible: steps 14-18) and `new String("a".repeat(2**26))` (2^26 + 1 keys with
+/// PROXY-KEYLIST-PANIC end to end: a target with more than `arr::MAX_LENGTH` = 2^27 keys gives
+/// a DICTIONARY target key list. The targets are `new Uint8Array(2**27 + 1)` (configurable
+/// keys, extensible: steps 14-18) and `new String("a".repeat(2**27))` (2^27 + 1 keys with
 /// "length", non-configurable: steps 19-21), each with 9 named properties (more than 8 own
 /// properties: an indexed table, so a lookup hashes the key, `props_index::find_indexed`).
 /// The `ownKeys` trap returns []. Before the fix each key read as undefined: its lookup
-/// hashed undefined and panicked (a release panic). Not in CI: a peak RSS of about 15 GiB
-/// (M10-P1, aarch64 release, 51 s). Run: `cargo test -p ep9_vm --lib --release -- --ignored
+/// hashed undefined and panicked (a release panic). Not in CI: a peak RSS of about 30 GiB
+/// (computed from the 15 GiB and 51 s of 2^26 keys, M10-P1, aarch64 release). Run: `cargo test -p ep9_vm --lib --release -- --ignored
 /// own_keys_takes_a_target_key_list_past_the_dense_limit`.
 #[test]
-#[ignore = "a peak RSS of about 15 GiB; run with --ignored --release"]
+#[ignore = "a peak RSS of about 30 GiB; run with --ignored --release"]
 fn own_keys_takes_a_target_key_list_past_the_dense_limit() {
     let n = u64::from(object::arr::MAX_LENGTH);
     with_cx(false, |cx, rt| {
