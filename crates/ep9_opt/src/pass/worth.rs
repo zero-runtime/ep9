@@ -65,13 +65,15 @@ pub fn weigh(g: &Graph, a: &Analysis) -> Weights {
                 | Op::SlotLoad(_)
                 | Op::FrameWord(_)
                 | Op::Realm(_)
+                | Op::ContextOf(_)
                 | Op::BoxInt32
                 | Op::BoxFloat64
                 | Op::BoxBool
                 | Op::Poll { .. }
                 | Op::Jump
                 | Op::Branch
-                | Op::Return => (0, 0),
+                | Op::Return
+                | Op::Exit => (0, 0),
                 _ => (TYPED, 0),
             };
             w.typed = w.typed.saturating_add(typed * scale);

@@ -24,9 +24,10 @@
 //! | L6 | A value is `undefined` or the hole of a field that is not filled: the type of a load is `TOP` |
 //! | L8 | A getter or a setter is typed for 1 shape, if its function is a leaf. The pair of the accessor is a cell that never changes; a new definition of the property puts another pair into the field. So the code loads the field and compares it with the pair: it does not count on the validity cell for that |
 //! | L7 | The kind in the handler of an added field may take no more than the fact says of that field (`FieldHint::rep` of the shape `to`). The ADD handler of the VM has a plain place, and T0 asks the shape at each hit: a row with that handler as it is would store any value into a field of int32 values. Such a site is generic, and so is one with no representation in the fact |
+//! | L9 | A field whose representation is int32 in every case of the fact has had int32 values only. The field may take others later, so no code counts on it. But it says where the guess of an int32 is a good one, with a check (`is_int_field`) |
 
 use ep9_bytecode::Opcode;
-use ep9_facts::{Access, FieldRep, ObjectKind, PropertyFacts, SlotFacts};
+use ep9_facts::{Access, FieldRep, ObjectKind, PropertyCase, PropertyFacts, SlotFacts};
 
 use super::{Builder, Done, field, leaf};
 use crate::ir::{Case, FieldAt, Get, Guard, IdSet, NodeId, Op, Repr, Ty};
@@ -158,6 +159,7 @@ pub(super) fn load(
         return Ok(None);
     }
     arrays(b, rows, facts);
+    let ints = facts.cases.iter().all(has_int);
     let mut cases: Vec<(Get, Vec<u32>)> = Vec::new();
     for row in rows {
         let at = field_of(b.req.layout, row.handler);
@@ -180,7 +182,11 @@ pub(super) fn load(
         let ids = b.g.add_ids(ids);
         let object = b.shapes(object, ids, guard)?;
         return Ok(Some(match *get {
-            Get::Own(at) => b.field(object, at),
+            Get::Own(at) => {
+                let v = b.field(object, at);
+                b.int_field(v, ints);
+                v
+            }
             Get::Holder { holder, cell, at } => {
                 let holder = b.valid(cell, holder, guard)?;
                 b.field(holder, at)
@@ -196,7 +202,18 @@ pub(super) fn load(
     b.g.asked.shapes += 1;
     b.g.asked.loads += 1;
     let object = b.tagged(object);
-    Ok(Some(b.check(Op::LoadCases(list), &[object], guard)?))
+    let v = b.check(Op::LoadCases(list), &[object], guard)?;
+    b.int_field(v, ints);
+    Ok(Some(v))
+}
+
+/// True if the field of `case` had int32 values only (rule L9).
+fn has_int(case: &PropertyCase) -> bool {
+    let Access::OwnField { field } = case.access else {
+        return false;
+    };
+    let hint = case.receiver.fields.get(usize::from(field));
+    hint.is_some_and(|h| h.rep == FieldRep::Int32)
 }
 
 /// The value of a getter, or of the setter that gets `value`, whose body goes into the graph (rule L8).
@@ -227,7 +244,7 @@ fn accessor(
     if !leaf::is(b, body, function) || b.ty(object).disjoint(Ty::RECEIVER) {
         return Ok(None);
     }
-    let Some(plan) = leaf::plan(b, body, true) else {
+    let Some(plan) = leaf::plan(b, body) else {
         return Ok(None);
     };
     b.attempt(|b| {
@@ -240,7 +257,7 @@ fn accessor(
         let have = b.field(host, at);
         let have = b.tagged(have);
         b.check(Op::CheckIs(pair), &[have], guard)?;
-        leaf::build(b, &plan, Some(object), value.as_slice(), slot)
+        leaf::build(b, &plan, None, (Some(object), value.as_slice()), slot)
     })
 }
 
@@ -342,6 +359,7 @@ pub(super) fn store(b: &mut Builder<'_>) -> Result<Done, Refusal> {
             cases: case_list(b, cases),
         };
         b.g.asked.shapes += 1;
+        b.settle();
         let (block, bc, state) = (b.block, b.bc(), b.state()?);
         let n =
             b.g.push_guard(block, bc, op, &[object, value], state, guard);
@@ -370,6 +388,23 @@ impl Builder<'_> {
         let n = self.g.push_guard(block, bc, op, &[v], state, guard);
         self.memo.add_shape(&self.g, v, ids, n);
         Ok(n)
+    }
+
+    /// `v` is the load of a field, which is one of rule L9 if `ints`.
+    fn int_field(&mut self, v: NodeId, ints: bool) {
+        // A value that is there already, from a load or a store, can have a lower number than the last one. Then
+        // it is in the list, or the guess is lost.
+        if ints && self.ints.last().is_none_or(|&last| last < v) {
+            self.ints.push(v);
+        }
+    }
+
+    /// True if `v` is the value of a field that had int32 values only (rule L9).
+    pub(super) fn is_int_field(&self, mut v: NodeId) -> bool {
+        while self.g.node(v).op.same_js_value() {
+            v = self.g.node(v).ins[0];
+        }
+        self.ints.binary_search(&v).is_ok()
     }
 
     /// The cell `holder` while the validity cell `cell` is valid.
@@ -434,6 +469,10 @@ impl Builder<'_> {
     ) -> Result<(), Refusal> {
         let barrier = self.may_be_cell(value);
         let op = Op::StoreField { at, barrier };
+        if self.body.is_some() && !barrier {
+            self.store_late(op, object, value);
+            return Ok(());
+        }
         let (block, bc, ins) = (self.block, self.bc(), [object, value]);
         let n = if barrier {
             let state = self.state()?;

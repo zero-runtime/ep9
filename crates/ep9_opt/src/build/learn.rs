@@ -4,7 +4,7 @@
 //! ```text
 //!  while (b) { t = b; b = a % b; a = t }        a, b: parameters
 //!
-//!  round 1   a, b: a type that is not known ; `while (b)` is a StepBranch ; the body checks that
+//!  round 1   a, b: a type that is not known ; `while (b)` has a Truthy ; the body checks that
 //!            a and b are int32
 //!  learn     each value that comes back is an int32, and each round checks the first one too
 //!  round 2   above the loop: CheckInt32 a, CheckInt32 b ; phis of int32 ; `b != 0` ; no step
@@ -13,7 +13,7 @@
 //! | Rule | Text |
 //! |---|---|
 //! | N1 | A phi gets a form if each value that comes back to it has the form for certain ([`forms_of_phis`]), and so has its first value; or else if a check of the phi runs in every round (rule H2 of `pass::hoist`): then a check of the first value goes above the loop, with the guard of that check and the state at the entry of the loop. A first value that can not pass gets none |
-//! | N2 | There is a second round only if it is better: a first value gets a check, or a step has such a phi as its accumulator (`JumpIfToBoolean` has no feedback, so only the form of its input makes it typed) |
+//! | N2 | There is a second round only if it is better: a first value gets a check, or a step or a `Truthy` has such a phi as its input (`JumpIfToBoolean` has no feedback, so only the form of its input makes it a compare) |
 //! | N3 | The form is no guess in round 2: an input with another form has no change of form and breaks the round ([`Rule::Form`](crate::ir::Rule::Form)). The graph of round 1 is then the result |
 
 use ep9_bytecode::Register;
@@ -132,8 +132,10 @@ pub fn learn(g: &Graph) -> Vec<Hint> {
         _ => false,
     };
     let step = |n: NodeId| {
-        matches!(g.node(n).op, Op::Step { .. } | Op::StepBranch { .. })
-            && g.node(n).ins.iter().any(|&v| known(v))
+        matches!(
+            g.node(n).op,
+            Op::Step { .. } | Op::StepBranch { .. } | Op::Truthy
+        ) && g.node(n).ins.iter().any(|&v| known(v))
     };
     if first.iter().all(Option::is_none) && !g.order().any(step) {
         return Vec::new();

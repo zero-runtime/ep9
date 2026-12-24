@@ -111,15 +111,16 @@ pub fn drop_empty_blocks(g: &mut Graph) {
     }
 }
 
-/// Gives new blocks their place: those of each range come right after the block with it. A block has at most
-/// one range, and a range comes after a block that was there before it.
+/// Gives new blocks their place: those of each range come right after the block with it. The ranges of one
+/// block come in their order here, each with what comes after its blocks. A range comes after a block that was
+/// there before it.
 pub fn insert_blocks(g: &mut Graph, after: &[(BlockId, Range<u32>)]) {
-    let Some(first) = after.first().map(|a| a.1.start) else {
+    let Some(first) = after.iter().map(|a| a.1.start).min() else {
         return;
     };
-    let mut ranges: Vec<Option<Range<u32>>> = vec![None; g.blocks.len()];
+    let mut ranges: Vec<Vec<Range<u32>>> = vec![Vec::new(); g.blocks.len()];
     for (b, range) in after {
-        ranges[b.index()] = Some(range.clone());
+        ranges[b.index()].push(range.clone());
     }
     let mut order: Vec<u32> = Vec::with_capacity(g.blocks.len());
     let mut open: Vec<Range<u32>> = vec![Range {
@@ -132,7 +133,7 @@ pub fn insert_blocks(g: &mut Graph, after: &[(BlockId, Range<u32>)]) {
             continue;
         };
         order.push(b);
-        open.extend(ranges[b as usize].take());
+        open.extend(ranges[b as usize].drain(..).rev());
     }
     let mut new = vec![BlockId(0); g.blocks.len()];
     for (i, &b) in order.iter().enumerate() {

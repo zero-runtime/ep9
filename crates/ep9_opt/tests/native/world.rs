@@ -167,9 +167,13 @@ impl<'r> World<'r> {
         assert_eq!(holder, self.address(HOLDER));
         let object = self.object(&mut rng);
         self.objects = [holder, object];
-        let text = self.cell(16, 0, 1 + rng.below(4) as u8, 0);
+        // A string, a symbol or a BigInt.
+        let text = self.cell(16, 0, 1 + rng.below(6) as u8, 0);
         let length = text + l.object.string_length as usize;
-        self.arena.set_half(length, rng.below(50) as u32);
+        let long = rng.below(50) as u32;
+        self.arena.set_half(length, long);
+        self.arena
+            .set_half(text + l.object.bigint_length as usize, long % 2);
         let text = self.address(text);
         self.arena
             .set_word(REALM + l.object.realm_lexical as usize, holder);
@@ -230,6 +234,10 @@ impl<'r> World<'r> {
         for i in 0..CONSTS {
             // A string or a BigInt.
             let at = self.cell(16, 0, 1 + rng.below(6) as u8, 0);
+            self.arena
+                .set_half(at + l.object.string_length as usize, i % 2);
+            self.arena
+                .set_half(at + l.object.bigint_length as usize, i / 2 % 2);
             self.arena.set_word(Arena::constant(i), self.address(at));
         }
         let f = &l.frame;
@@ -718,10 +726,26 @@ impl Host for World<'_> {
         (holder == 2).then(|| self.address(HOLDER))
     }
 
+    fn context_of(&mut self, v: u64) -> Option<u64> {
+        let at = self.arena.offset(v) + LAYOUT.object.function_context as usize;
+        Some(self.arena.word(at))
+    }
+
+    fn is_object(&mut self, v: u64) -> Option<bool> {
+        let (o, at) = (&LAYOUT.object, self.arena.offset(v));
+        Some(self.arena.byte(at + o.kind as usize) >= o.first_object)
+    }
+
     fn string_length(&mut self, v: u64) -> Option<Option<i32>> {
         let (o, at) = (&LAYOUT.object, self.arena.offset(v));
         let text = self.arena.byte(at + o.kind as usize) <= o.string_last;
         Some(text.then(|| self.arena.half(at + o.string_length as usize) as i32))
+    }
+
+    fn bigint_length(&mut self, v: u64) -> Option<Option<u32>> {
+        let (o, at) = (&LAYOUT.object, self.arena.offset(v));
+        let big = self.arena.byte(at + o.kind as usize) == o.bigint;
+        Some(big.then(|| self.arena.half(at + o.bigint_length as usize)))
     }
 
     fn realm(&mut self, cell: RealmCell) -> Option<u64> {

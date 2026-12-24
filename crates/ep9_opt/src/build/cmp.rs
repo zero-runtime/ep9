@@ -7,7 +7,7 @@
 //!  a == null                      IsNullish a
 //!  JumpIfFalse                    Branch(acc) with the target as successor 1
 //!  JumpIfToBoolean*               bool: Branch ; int32: CompareInt32(Ne, 0) ; double: Float64ToBool ;
-//!                                 a constant, nullish, an object: Jump ; else StepBranch
+//!                                 a constant, nullish, an object: Jump ; else Truthy ; Branch
 //! ```
 //!
 //! | Rule | Text |
@@ -17,7 +17,9 @@
 //! | T3 | A compare that only the next jump reads stays one node next to its `Branch`: `lower` makes one compare and branch of the two (rule W3) |
 //! | T4 | A test whose answer the type gives is a constant, and a jump on it is a `Jump`: the other edge is not built |
 //! | T5 | No object is undetectable (T0 has no `document.all`: `TestUndetectable` in `interp/ops.rs`), so an object is true as a boolean and never `== null` |
-//! | T6 | The form of a loop phi is not known in round 1, so a jump on it is a `StepBranch`. Round 2 knows it (`learn.rs`) |
+//! | T6 | The form of a loop phi is not known in round 1, so a jump on it has a `Truthy`. Round 2 knows it (`learn.rs`) |
+//! | T7 | `Truthy` needs no fact and never leaves: it has the answer for every Value. A jump on a value has no feedback slot, so an exit there could not turn itself off |
+//! | T8 | `==` and `===` of two booleans, or of two objects, is a compare of the bits below a check of each side. A site that saw another pair is generic: `==` of an object and a string runs JS |
 
 use ep9_bytecode::Opcode;
 use ep9_facts::{CompareHint, SlotFacts};
@@ -134,6 +136,11 @@ fn compare(
         return Ok(Some(same(b, left, right)));
     }
 
+    if cond == Cond::Eq
+        && let Some(test) = same_kind(b, left, right, slot)?
+    {
+        return Ok(Some(test));
+    }
     if never(b, left) || never(b, right) {
         return Ok(None);
     }
@@ -160,6 +167,39 @@ fn compare(
         },
     };
     Ok(Some(Test::Node(b.op(Op::CompareFloat64(cond), &[l, r]))))
+}
+
+/// Rule T8: `==` and `===` at a site that saw two booleans only, or two objects only.
+fn same_kind(
+    b: &mut Builder<'_>,
+    left: NodeId,
+    right: NodeId,
+    slot: u32,
+) -> Result<Option<Test>, Refusal> {
+    let Some((&SlotFacts::CompareOp(bits), guard)) = b.fact(slot) else {
+        return Ok(None);
+    };
+    // A slot starts as one that saw int32.
+    let (op, ty) = if bits | CompareHint::INT32 == CompareHint::BOOLEAN | CompareHint::INT32 {
+        (Op::CheckBool, Ty::BOOL)
+    } else if bits | CompareHint::INT32 == CompareHint::RECEIVER | CompareHint::INT32 {
+        (Op::CheckObject, Ty::RECEIVER)
+    } else {
+        return Ok(None);
+    };
+    if b.ty(left).disjoint(ty) || b.ty(right).disjoint(ty) {
+        return Ok(None);
+    }
+    let mut sides = [left, right];
+    for v in &mut sides {
+        let form = b.state_form(*v);
+        if !b.ty(form).is(ty) {
+            let v1 = b.tagged(form);
+            *v = b.check(op, &[v1], guard)?;
+        }
+    }
+    let [left, right] = sides;
+    Ok(Some(same(b, left, right)))
 }
 
 /// The two are the same Value.
@@ -224,8 +264,21 @@ fn is_boolean(b: &mut Builder<'_>, v: NodeId, which: bool) -> Test {
     Test::Node(b.op(op, &[v]))
 }
 
-/// ToBoolean of `v`; `None` if the type does not say how.
+/// ToBoolean of `v`; `None`: generic.
 fn truth(b: &mut Builder<'_>, v: NodeId) -> Option<Test> {
+    if let Some(test) = known_truth(b, v) {
+        return Some(test);
+    }
+    // The code does not run, or the value is the hole for certain, which no bytecode tests.
+    if b.ty(v).is(Ty::HOLE) {
+        return None;
+    }
+    let v = b.tagged(v);
+    Some(Test::Node(b.op(Op::Truthy, &[v])))
+}
+
+/// ToBoolean of `v`, if its type says how.
+fn known_truth(b: &mut Builder<'_>, v: NodeId) -> Option<Test> {
     let v = b.form(v);
     let values = b.g.values;
     if let Some(bits) = b.g.const_value(v) {

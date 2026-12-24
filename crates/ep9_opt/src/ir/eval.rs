@@ -216,6 +216,12 @@ pub trait Host {
         None
     }
 
+    /// The context of the function `v`.
+    fn context_of(&mut self, v: u64) -> Option<u64> {
+        let _ = v;
+        None
+    }
+
     /// Entry `i` of the constant pool.
     fn unit_const(&mut self, i: u32) -> Option<u64> {
         let _ = i;
@@ -240,8 +246,21 @@ pub trait Host {
         None
     }
 
+    /// True if the cell `v` is an object: also an array or a function.
+    fn is_object(&mut self, v: u64) -> Option<bool> {
+        let _ = v;
+        None
+    }
+
     /// The length of the string `v`; the inner `None` if `v` is no string.
     fn string_length(&mut self, v: u64) -> Option<Option<i32>> {
+        let _ = v;
+        None
+    }
+
+    /// The digit count of the BigInt `v`, with its sign as the highest bit; the inner `None` if `v` is no
+    /// BigInt.
+    fn bigint_length(&mut self, v: u64) -> Option<Option<u32>> {
         let _ = v;
         None
     }
@@ -731,6 +750,28 @@ impl Machine<'_, '_> {
             }
             Op::IsTrue => Word::Bool(self.tagged(n, 0)? == values.true_),
             Op::IsFalse => Word::Bool(self.tagged(n, 0)? == values.false_),
+            Op::Truthy => {
+                let v = self.tagged(n, 0)?;
+                let answer = if let Some(d) = values.as_number(v) {
+                    d != 0.0 && !d.is_nan()
+                } else if !values.is_cell(v) {
+                    v == values.true_
+                } else if let Some(len) = self.host.string_length(v).ok_or(Error::Host(n))? {
+                    len != 0
+                } else {
+                    let digits = self.host.bigint_length(v).ok_or(Error::Host(n))?;
+                    digits != Some(0)
+                };
+                Word::Bool(answer)
+            }
+            Op::ContextOf(cell) => {
+                let v = self.host.holder(cell).ok_or(Error::Host(n))?;
+                Word::Tagged(self.host.context_of(v).ok_or(Error::Host(n))?)
+            }
+            Op::Is(cell) => {
+                let v = self.tagged(n, 0)?;
+                Word::Bool(self.host.holder(cell).ok_or(Error::Host(n))? == v)
+            }
             Op::IsNullish => {
                 let v = self.tagged(n, 0)?;
                 Word::Bool(v == values.undefined || v == values.null)
@@ -817,6 +858,13 @@ impl Machine<'_, '_> {
                     None
                 };
                 if text.is_none() {
+                    return self.leave(n);
+                }
+                Word::Tagged(v)
+            }
+            Op::CheckObject => {
+                let v = self.tagged(n, 0)?;
+                if !values.is_cell(v) || !self.host.is_object(v).ok_or(Error::Host(n))? {
                     return self.leave(n);
                 }
                 Word::Tagged(v)
@@ -924,6 +972,7 @@ impl Machine<'_, '_> {
             Op::Jump => return Ok(Flow::To(0)),
             Op::Branch => return Ok(Flow::To(usize::from(!self.boolean(n, 0)?))),
             Op::Return => return Ok(Flow::End(End::Return(self.tagged(n, 0)?))),
+            Op::Exit => return self.leave(n),
             Op::LeaveT0 => {
                 let acc = self.sync(n)?;
                 return Ok(self.gone(node.bc, acc));

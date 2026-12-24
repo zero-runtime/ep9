@@ -53,7 +53,14 @@ fn every_fact_has_a_source_in_the_vm() {
     }
     assert!(count > 70, "{count} facts");
     // What the VM does not have yet: the seam of T2 adds it.
-    assert_eq!(seams, ["RT_DEOPT_CODE"]);
+    assert_eq!(seams, ["RT_DEOPT_CODE", "BIGINT_LENGTH"]);
+    // It has this one, under a name that no other crate can use.
+    let bigint = source("ep9_vm/src/bigint.rs");
+    assert!(
+        bigint.contains(
+            "/// u32: digit count (bits 0-30) and sign (bit 31).\n    pub const LEN: usize"
+        )
+    );
 }
 
 /// A native slot of the frame: the receiver, the parameters below it, the locals at the frame pointer.

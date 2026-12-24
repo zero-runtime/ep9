@@ -194,6 +194,8 @@ impl<'a> Mirror<'a> {
                 Cell::Context { slots, .. } => (c.slots as usize + 8 * slots.len(), c.kind),
                 Cell::Text(_) => (16, 2),
                 Cell::Native(_) | Cell::Function(_) | Cell::Pair(_) => (16, 13),
+                Cell::Symbol => (16, 5),
+                Cell::Big(_) => (16, o.bigint),
             };
             let state = match self.t.heap[i] {
                 Cell::Object(_) => state(i / 2),
@@ -280,7 +282,13 @@ impl<'a> Mirror<'a> {
                     let length = s.encode_utf16().count() as u32;
                     arena.set_half(at + o.string_length as usize, length);
                 }
-                Cell::Native(_) | Cell::Function(_) | Cell::Pair(_) => {}
+                Cell::Function(_) => {
+                    let context = self.t.context_of(value).expect("a context");
+                    let to = at + o.function_context as usize;
+                    arena.set_word(to, self.out(arena, context));
+                }
+                Cell::Big(digits) => arena.set_half(at + o.bigint_length as usize, digits),
+                Cell::Native(_) | Cell::Pair(_) | Cell::Symbol => {}
             }
         }
         // The IC entries: 1 shape, or the mark of a site with none or with more.

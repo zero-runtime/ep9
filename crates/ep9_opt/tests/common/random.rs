@@ -449,7 +449,23 @@ impl Gen {
     fn test(&mut self) -> NodeId {
         let conds = [Cond::Eq, Cond::Ne, Cond::Lt, Cond::Le, Cond::Gt, Cond::Ge];
         let c = self.rng.pick(&conds);
-        match self.rng.below(8) {
+        match self.rng.below(10) {
+            8 => {
+                let x = self.value(Repr::Tagged);
+                self.op(Op::Truthy, &[x])
+            }
+            9 => {
+                let x = match self.rng.below(3) {
+                    0 => self.value(Repr::Tagged),
+                    1 => self.params[3],
+                    _ => {
+                        let o = self.op(Op::Realm(RealmCell::Lexical), &[]);
+                        self.open.pop();
+                        o
+                    }
+                };
+                self.op(Op::Is(HOLDER), &[x])
+            }
             0..=2 => {
                 let (x, y) = (self.value(Repr::Int32), self.value(Repr::Int32));
                 self.op(Op::CompareInt32(c), &[x, y])
@@ -488,6 +504,16 @@ impl Gen {
                 x = self.op(Op::Float64Fn(FloatFn::Floor), &[x]);
             }
             return self.guard(Op::Float64ToInt32, &[x]);
+        }
+        if self.rng.chance(10) {
+            let some = [
+                self.params[3],
+                self.params[3],
+                self.params[2],
+                self.params[0],
+            ];
+            let x = self.rng.pick(&some);
+            return self.guard(Op::CheckObject, &[x]);
         }
         let x = self.value(Repr::Tagged);
         // Most checks pass: a run that ends at once tests little.
@@ -770,7 +796,9 @@ impl Gen {
         if self.features.native && self.rng.chance(40) {
             return self.unit();
         }
-        match self.rng.below(6) {
+        match self.rng.below(7) {
+            // The cell is no function here: the word is the address of its SLOTS cell, which is no context.
+            6 => self.op(Op::ContextOf(HOLDER), &[]),
             0 | 1 => {
                 let at = place(self.rng.below(8) as u32);
                 let object = self.object(None);
@@ -916,14 +944,18 @@ impl Gen {
         }
     }
 
-    /// `if (c) return x`.
+    /// `if (c) return x`, or an exit in the place of the return.
     fn early(&mut self) {
         let c = self.condition();
         let (yes, no) = (self.m.g.add_block(0), self.m.g.add_block(0));
         self.m.branch(c, yes, no);
         let open = self.open.len();
         self.enter(yes);
-        self.ret();
+        if self.rng.chance(25) {
+            self.guard(Op::Exit, &[]);
+        } else {
+            self.ret();
+        }
         self.open.truncate(open);
         self.m.bc += 4;
         self.enter(no);

@@ -2,7 +2,9 @@
 //!
 //! ```text
 //!  Math.sqrt(x)       CheckIs callee {h} ; CheckNumber x ; Float64(Sqrt)          no call
+//!  parseInt(o.i)      CheckIs callee {h} ; CheckInt32                            no call
 //!  f(x), a leaf       CheckIs callee {h} ; the nodes of its body (leaf.rs)        no call
+//!  o.m(x), 2 leaves   Is callee {h} ; Branch ; body 1 | CheckIs {k} ; body 2      no call
 //!  Fallback::Call     CallAny with the state before the call ; acc = its result
 //!  Fallback::Leave    LeaveT0 with the state ; the block ends
 //! ```
@@ -14,14 +16,19 @@
 //! | L3 | A call is typed if the fact has one callee and the row of the slot names one of the same sort: a builtin for a function of `Math`, or the same JS function. The row then says which cell the callee must be. Another cell leaves to the call, also another closure of the same function |
 //! | L4 | A function of `Math` reads no object and calls nothing, so with numbers as arguments the call is the operation. An argument that is no number leaves: T0 runs `ToNumber`. An argument that is no number for certain makes the call generic (rule B8) |
 //! | L5 | The checks of the callee and of the arguments have the slot of the call. Two exits there make the call generic |
+//! | L6 | A body that reads `this` gets the receiver of the call (rule T5 of `leaf.rs`). The receiver of most calls has a check of its shape, from the load of the method. Where nothing says that it is an object and the function is sloppy, a [`Op::CheckObject`] comes first |
+//! | L7 | **A method of objects with more than one prototype.** The fact of such a call names no callee, but the callee is a [`Op::LoadCases`] whose cases are fields of holders, and the rows [`LiveIds::methods`](crate::request::LiveIds::methods) name what each field had. If all of them are leaves, the call is a branch on the callee with one body for each function, and any other callee leaves. The rows are a guess: the code compares the function itself |
+//! | L8 | `parseInt` of an int32, with no radix, with 10 or with `undefined`, is that int32: its text in base 10 is read back as the same number. The argument of most calls is a string, and no fact of the site says what it was. So the call is a node only for an int32 for certain, and for a load of a field that had int32 values only (rule L9 of `prop.rs`), which gets a check. Any other argument is left to the call |
 
 use ep9_bytecode::{Instruction, Opcode, Register};
 use ep9_facts::{FunctionRef, IcState, SlotFacts};
 
+use super::leaf::{self, Receiver};
 use super::num::never;
-use super::{Builder, Done, leaf};
+use super::prop::{Fits, field_of};
+use super::{Builder, Done};
 use crate::effects::Fallback;
-use crate::ir::{FloatFn, FloatOp, Guard, Int32Op, JsValue, NodeId, Op};
+use crate::ir::{FloatFn, FloatOp, Get, Guard, Int32Op, JsValue, NodeId, Op};
 use crate::request::{Callee, MathFn, Refusal};
 
 /// Builds the instruction of `b`.
@@ -61,6 +68,8 @@ pub fn build(b: &mut Builder<'_>) -> Result<Done, Refusal> {
 /// The operands of a call.
 struct Call {
     callee: Register,
+    /// `None`: the receiver is `undefined`.
+    this: Option<Register>,
     args: Vec<Register>,
     slot: u32,
 }
@@ -79,11 +88,15 @@ impl Call {
             O::CallProperty2 => (2, 4),
             O::CallUndefinedReceiver | O::CallProperty | O::CallAnyReceiver => {
                 // The receiver is the first one of the list, but for the calls that have none.
-                let skip = i32::from(insn.opcode != O::CallUndefinedReceiver);
+                let has = insn.opcode != O::CallUndefinedReceiver;
                 let (list, count) = (insn.register(1).to_operand(), insn.unsigned(2) as i32);
-                let args = (skip..count).map(|i| Register::from_operand(list + i));
+                if has && count == 0 {
+                    return None;
+                }
+                let args = (i32::from(has)..count).map(|i| Register::from_operand(list + i));
                 return Some(Call {
                     callee: insn.register(0),
+                    this: has.then(|| Register::from_operand(list)),
                     args: args.collect(),
                     slot: insn.unsigned(3),
                 });
@@ -92,13 +105,14 @@ impl Call {
         };
         Some(Call {
             callee: insn.register(0),
+            this: (first == 2).then(|| insn.register(1)),
             args: (first..slot).map(|i| insn.register(i)).collect(),
             slot: insn.unsigned(slot),
         })
     }
 }
 
-/// The result of a call that is no call in the graph (rule L3).
+/// The result of a call that is no call in the graph (rules L3 and L7).
 fn typed(b: &mut Builder<'_>) -> Result<Option<NodeId>, Refusal> {
     let Some(call) = Call::of(&b.insn()?) else {
         return Ok(None);
@@ -106,49 +120,132 @@ fn typed(b: &mut Builder<'_>) -> Result<Option<NodeId>, Refusal> {
     let Some((SlotFacts::Call(facts), guard)) = b.fact(call.slot) else {
         return Ok(None);
     };
-    let (IcState::Monomorphic, &[target]) = (facts.callees.state, &facts.callees.targets[..])
-    else {
-        return Ok(None);
-    };
-    let Some(&row) = b.req.live.and_then(|l| l.call(call.slot)) else {
-        return Ok(None);
-    };
-    let good = match (target, row.is) {
-        (FunctionRef::Builtin(_), Callee::Math(_)) => true,
-        (target, Callee::Body(i)) => leaf::is(b, i, target),
-        _ => false,
-    };
-    if !good {
-        return Ok(None);
-    }
     let callee = b.reg(call.callee)?;
+    let this = match call.this {
+        Some(r) => b.reg(r)?,
+        None => {
+            let undefined = b.g.values.undefined;
+            b.constant(undefined)
+        }
+    };
     let mut args = Vec::with_capacity(call.args.len());
     for r in call.args {
         args.push(b.reg(r)?);
     }
-    let is = |b: &mut Builder<'_>| {
-        let callee = b.tagged(callee);
-        b.check(Op::CheckIs(row.callee), &[callee], guard)
+    if facts.callees.state != IcState::Monomorphic {
+        let Some(all) = methods(b, callee) else {
+            return Ok(None);
+        };
+        return bodies(b, callee, &all, (this, &args), call.slot, guard);
+    }
+    let Some(&row) = b.req.live.and_then(|l| l.call(call.slot)) else {
+        return Ok(None);
     };
-    match row.is {
-        Callee::Math(f) => {
+    match (&facts.callees.targets[..], row.is) {
+        (&[FunctionRef::Builtin(_)], Callee::Math(f)) => {
             let Some((x, y)) = operands(b, f, &args) else {
                 return Ok(None);
             };
-            is(b)?;
+            let callee = b.tagged(callee);
+            b.check(Op::CheckIs(row.callee), &[callee], guard)?;
             b.g.asked.calls += 1;
             math(b, f, x, y, guard).map(Some)
         }
-        Callee::Body(i) => {
-            let Some(plan) = leaf::plan(b, i, false) else {
+        (&[FunctionRef::Builtin(_)], Callee::ParseInt) => {
+            let Some(x) = parsed(b, &args) else {
                 return Ok(None);
             };
-            b.attempt(|b| {
-                is(b)?;
-                leaf::build(b, &plan, None, &args, call.slot)
-            })
+            let callee = b.tagged(callee);
+            b.check(Op::CheckIs(row.callee), &[callee], guard)?;
+            b.g.asked.calls += 1;
+            b.int32(x, guard).map(Some)
+        }
+        (&[target], Callee::Body(i)) if leaf::is(b, i, target) => bodies(
+            b,
+            callee,
+            &[(row.callee, i)],
+            (this, &args),
+            call.slot,
+            guard,
+        ),
+        _ => Ok(None),
+    }
+}
+
+/// The functions that `callee` can be, if it is a method of objects with more than one prototype and the
+/// rows name each of them: the cell and the inlinee.
+fn methods(b: &Builder<'_>, callee: NodeId) -> Option<Vec<(u32, u32)>> {
+    let mut v = callee;
+    while b.g.node(v).op.same_js_value() {
+        v = *b.g.node(v).ins.first()?;
+    }
+    let (Op::LoadCases(list), Some(live)) = (b.g.node(v).op, b.req.live) else {
+        return None;
+    };
+    let mut all: Vec<(u32, u32)> = Vec::new();
+    for case in b.g.cases_of(list) {
+        let Get::Holder { holder, at, .. } = case.get else {
+            return None;
+        };
+        let here = |handler| field_of(b.req.layout, handler) == Some((at, Fits::Any));
+        let rows = live.methods_of(holder);
+        let row = rows.iter().find(|m| here(m.handler))?;
+        let Callee::Body(i) = row.is else {
+            return None;
+        };
+        if !all.iter().any(|a| a.0 == row.callee) {
+            all.push((row.callee, i));
         }
     }
+    Some(all)
+}
+
+/// The bodies of `all`, the functions that the callee can be (rules L6 and L7).
+fn bodies(
+    b: &mut Builder<'_>,
+    callee: NodeId,
+    all: &[(u32, u32)],
+    (this, args): (NodeId, &[NodeId]),
+    slot: u32,
+    guard: Guard,
+) -> Result<Option<NodeId>, Refusal> {
+    // The receivers first: a call that stays one for its receiver is not counted as lost (rule T10 of
+    // `leaf.rs`), so nothing is built for it.
+    let mut checked = false;
+    for &(_, i) in all {
+        match leaf::receiver(b, i, this) {
+            None | Some(Receiver::Other) => return Ok(None),
+            Some(how) => checked |= how == Receiver::Checked,
+        }
+    }
+    let mut arms = Vec::with_capacity(all.len());
+    for &(cell, i) in all {
+        let Some(plan) = leaf::plan(b, i) else {
+            return Ok(None);
+        };
+        arms.push((cell, plan));
+    }
+    b.attempt(|b| {
+        let callee = b.tagged(callee);
+        let this = if checked {
+            let v = b.tagged(this);
+            b.check(Op::CheckObject, &[v], guard)?
+        } else {
+            this
+        };
+        leaf::switch(b, callee, &arms, (this, args), slot, guard)
+    })
+}
+
+/// The argument of `parseInt`, if something says that it is an int32 and the base is 10 (rule L8).
+fn parsed(b: &mut Builder<'_>, args: &[NodeId]) -> Option<NodeId> {
+    let (&x, more) = args.split_first()?;
+    let base = more.first().map(|&v| b.g.const_value(v));
+    let ten = [b.g.values.undefined, b.g.values.int32(10)];
+    if base.is_some_and(|v| v.is_none_or(|v| !ten.contains(&v))) {
+        return None;
+    }
+    (b.known_int32(x).is_some() || b.is_int_field(x)).then_some(x)
 }
 
 /// The arguments that `f` reads. `None` with too few, where the result is a constant that nobody asks for,

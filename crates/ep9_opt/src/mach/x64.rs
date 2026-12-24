@@ -106,12 +106,16 @@ fn needs(op: &Op) -> Needs {
             gp_temps: 2,
             ..Needs::NONE
         },
-        Op::CheckValid { .. } | Op::CheckIs(_) | Op::LoadCases(_) => Needs {
+        Op::CheckValid { .. } | Op::CheckIs(_) | Op::Is(_) | Op::LoadCases(_) => Needs {
             gp_temps: 1,
             ..Needs::NONE
         },
         Op::LoadElement { .. } | Op::StoreElement { .. } => Needs {
             gp_temps: 2,
+            fp_temps: 1,
+            ..Needs::NONE
+        },
+        Op::Truthy => Needs {
             fp_temps: 1,
             ..Needs::NONE
         },
@@ -1273,10 +1277,10 @@ impl Mach for X64 {
         self.j(if when { Flag::E } else { Flag::Ne }, to)
     }
 
-    fn br_byte_above(&mut self, p: Place, v: u8, to: Label) -> MachResult {
+    fn br_byte_above(&mut self, p: Place, v: u8, when: bool, to: Label) -> MachResult {
         let m = self.place(p)?;
         self.op(n::cmp_m8_imm(m, v))?;
-        self.j(Flag::A, to)
+        self.j(if when { Flag::A } else { Flag::Be }, to)
     }
 
     fn br_none32(&mut self, p: Place, any: &[u32], out: Label) -> MachResult {

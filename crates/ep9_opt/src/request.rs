@@ -156,6 +156,7 @@ impl TestControls {
 /// | I5 | The rows are what the IC has now. Later changes need no new code: a shape never changes the place, the attributes or the prototype that the row counts on, a field only takes more values than before, and a change on the prototype chain ends the validity cell |
 /// | I6 | A row that does not agree with the case of the fact makes its site generic |
 /// | I7 | The code knows a callee, and the pair of an accessor, by the address of its cell. So the cell is one of `holders`, and rule I2 keeps it alive: no other function can get its address |
+/// | I8 | A row of `methods` says what the field had when the caller read it. JS can store another function there, and no rule of the code counts on the row: it compares the callee of the call with the cell |
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveIds {
     /// One row for each live shape of an IC entry, sorted by slot. Two rows can name one case of the
@@ -166,6 +167,22 @@ pub struct LiveIds {
     pub holders: Vec<LiveHolder>,
     /// One row for each call site whose one callee the graph can have in it, sorted by slot.
     pub calls: Vec<LiveCall>,
+    /// The functions that the fields of the prototype holders have, sorted by holder: for a site that calls
+    /// a method of objects with more than one prototype (rule I8).
+    pub methods: Vec<LiveMethod>,
+}
+
+/// The function that a field of a prototype holder has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LiveMethod {
+    /// The holder: an index of [`LiveIds::holders`].
+    pub holder: u32,
+    /// The field: the handler of the load, as in [`LiveCase::handler`].
+    pub handler: u64,
+    /// The function: an index of [`LiveIds::holders`].
+    pub callee: u32,
+    /// What it is.
+    pub is: Callee,
 }
 
 /// The one callee of a call site.
@@ -184,6 +201,8 @@ pub struct LiveCall {
 pub enum Callee {
     /// A function of `Math`. The caller has this from the `BuiltinId` of the function.
     Math(MathFn),
+    /// The function `parseInt`, by its `BuiltinId` too.
+    ParseInt,
     /// A JS function: an index of [`CompileRequest::inlinees`].
     Body(u32),
 }
@@ -353,6 +372,13 @@ impl LiveIds {
         let from = self.cases.partition_point(|c| c.slot < slot);
         let to = self.cases.partition_point(|c| c.slot <= slot);
         self.cases.get(from..to).unwrap_or(&[])
+    }
+
+    /// The functions of the holder `holder`.
+    pub fn methods_of(&self, holder: u32) -> &[LiveMethod] {
+        let from = self.methods.partition_point(|m| m.holder < holder);
+        let to = self.methods.partition_point(|m| m.holder <= holder);
+        self.methods.get(from..to).unwrap_or(&[])
     }
 
     /// The one callee of the call site at `slot`.
@@ -607,6 +633,8 @@ facts! {
         flag_async_generator: u32 = "fi_flags::ASYNC_GENERATOR",
         /// The flag bit of a class constructor: a call of it throws.
         flag_class_constructor: u32 = "fi_flags::CLASS_CONSTRUCTOR",
+        /// The flag bit of a strict function: it gets its receiver as it is.
+        flag_strict: u32 = "fi_flags::STRICT",
     }
 }
 
@@ -692,8 +720,18 @@ facts! {
         slots_capacity: u32 = "layout::SLOTS_CAPACITY",
         /// The last kind byte of a string cell; the first one is 1.
         string_last: u8 = "layout::KIND_STRING_LAST",
+        /// The kind byte of the first object cell. A cell that is a language value and has a lower one is no
+        /// object: a string, a symbol, a BigInt.
+        first_object: u8 = "layout::KIND_OBJECT",
+        /// The offset of the context of a function cell (a Value).
+        function_context: u32 = "layout::FUNCTION_CONTEXT",
         /// The offset of the length of a string cell (32 bits).
         string_length: u32 = "layout::STRING_CELL_LENGTH",
+        /// The kind byte of a BigInt cell.
+        bigint: u8 = "layout::KIND_BIGINT",
+        /// The offset of the word of a BigInt cell with its digit count and its sign (32 bits). It is 0 for `0n`
+        /// and for no other BigInt.
+        bigint_length: u32 = "seam::BIGINT_LENGTH",
         /// The offset of the state word of a validity cell.
         validity_state: u32 = "layout::VALIDITY_STATE",
         /// The state word of a valid cell. The low half says it: no other state has it.

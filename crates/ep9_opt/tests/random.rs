@@ -13,9 +13,11 @@ mod common;
 
 use std::time::{Duration, Instant};
 
+use common::Seed;
 use common::check::{Trained, trained, trained_live};
 use common::programs::{
-    FUNCTION, MORE, MORE_OBJECTS, TRAIN, leaves, objects, source, train_objects,
+    FUNCTION, MORE, MORE_METHODS, MORE_OBJECTS, TRAIN, leaves, methods, objects, source,
+    train_methods, train_objects,
 };
 use ep9_opt::ir::Op;
 
@@ -26,7 +28,7 @@ fn number(name: &str) -> Option<u64> {
 }
 
 /// Runs `one` for each seed that there is time for: it gives the numbers of typed nodes and of steps.
-fn all(what: &str, mut one: impl FnMut(u64) -> [u32; 2]) {
+fn all(what: &str, mut one: impl FnMut(u64) -> [u32; 2]) -> u64 {
     let start = Instant::now();
     let seconds = number("EP9_OPT_TIME");
     let time = Duration::from_secs(seconds.unwrap_or(30));
@@ -41,6 +43,7 @@ fn all(what: &str, mut one: impl FnMut(u64) -> [u32; 2]) {
         if start.elapsed() > time || done == count {
             break;
         }
+        let _named = Seed(seed);
         let [t, s] = one(seed);
         typed += u64::from(t);
         generic += u64::from(s);
@@ -49,6 +52,7 @@ fn all(what: &str, mut one: impl FnMut(u64) -> [u32; 2]) {
     eprintln!("{done} {what} from seed {first}, {typed} typed nodes, {generic} steps");
     // The programs are no test of the typed forms if most of them are steps.
     assert!(typed > 4 * generic, "{done} {what}");
+    done
 }
 
 /// The typed nodes and the steps of the graph.
@@ -93,6 +97,26 @@ fn random_leaves() {
     });
     eprintln!("{taken} calls are in the graph, {calls} are left");
     assert!(taken as usize > calls / 4);
+}
+
+/// Programs that call methods, which read `this`, write it and call each other.
+#[test]
+fn random_methods() {
+    let (mut calls, mut taken) = (0, 0);
+    let programs = all("programs with methods", |seed| {
+        let train = train_methods(seed);
+        trained_live(&methods(seed), FUNCTION, train, |t| {
+            t.sample(train, 11);
+            t.sample(MORE_METHODS, 13);
+            let (g, _) = t.graph();
+            taken += g.asked.calls;
+            calls += g.order().filter(|&n| g.node(n).op == Op::CallAny).count();
+            nodes(t)
+        })
+    });
+    eprintln!("{taken} calls are in the graph, {calls} are left");
+    // No share of the calls: most of them are at sites that never ran, or call the functions of the host.
+    assert!(u64::from(taken) * 3 > programs);
 }
 
 /// Programs with named properties and globals, by the live ids.

@@ -24,9 +24,10 @@ use std::time::{Duration, Instant};
 
 use common::check::{A, A::*, Right, Trained, trained, trained_live};
 use common::functions::{GOLDEN, KERNELS};
-use common::leaves::{ACCESSORS, LEAVES, LOOPS, MATH};
+use common::leaves::{ACCESSORS, LEAVES, LOOPS, MATH, METHODS};
 use common::programs::{
-    FUNCTION, MORE, MORE_OBJECTS, TRAIN, leaves, objects, source, train_objects,
+    FUNCTION, MORE, MORE_METHODS, MORE_OBJECTS, TRAIN, leaves, methods, objects, source,
+    train_methods, train_objects,
 };
 use common::props::{PROP_KERNELS, PROPS};
 use common::random::Plan;
@@ -243,11 +244,11 @@ fn the_property_functions() {
     enough(&seen, 1000);
 }
 
-/// The functions that call `Math`, small functions, getters and setters.
+/// The functions that call `Math`, small functions, methods, getters and setters.
 #[test]
 fn the_functions_with_calls() {
     let mut seen = Seen::default();
-    for rows in [MATH, LEAVES, ACCESSORS] {
+    for rows in [MATH, LEAVES, METHODS, ACCESSORS] {
         for (src, train, more, _) in rows {
             trained_live(src, 1, train, |t| {
                 every_way(t, train, 1, &mut seen);
@@ -315,6 +316,7 @@ fn all(one: impl Fn(u64, &mut Seen)) {
             break;
         }
         done += 1;
+        let _named = Seed(seed);
         one(seed, &mut seen);
     }
     eprintln!("{done} programs from seed {first} in {:?}", start.elapsed());
@@ -339,6 +341,18 @@ fn random_leaves() {
         trained_live(&leaves(seed), FUNCTION, train, |t| {
             every_way(t, train, 11, seen);
             every_way(t, MORE_OBJECTS, 13, seen);
+        });
+    });
+}
+
+/// Programs that call methods, which read `this`, write it and call each other.
+#[test]
+fn random_methods() {
+    all(|seed, seen| {
+        let train = train_methods(seed);
+        trained_live(&methods(seed), FUNCTION, train, |t| {
+            every_way(t, train, 11, seen);
+            every_way(t, MORE_METHODS, 13, seen);
         });
     });
 }

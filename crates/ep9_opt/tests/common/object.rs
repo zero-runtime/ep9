@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use ep9_bytecode::{FeedbackSlotKind, Function, UnitString};
 use ep9_facts::*;
-use ep9_opt::request::{Callee, LiveAccess, LiveCall, LiveCase, LiveHolder, LiveIds};
+use ep9_opt::request::{Callee, LiveAccess, LiveCall, LiveCase, LiveHolder, LiveIds, LiveMethod};
 
 use super::t0::{CAPACITY, Cell, Native, T0};
 use super::{LAYOUT, V};
@@ -666,6 +666,7 @@ impl T0<'_> {
         {
             let is = match self.cell(callee) {
                 Some(&Cell::Native(Native::Math(f))) => Some(Callee::Math(f)),
+                Some(&Cell::Native(Native::ParseInt)) => Some(Callee::ParseInt),
                 Some(&Cell::Function(f)) => Some(Callee::Body(out.body(f))),
                 _ => None,
             };
@@ -739,6 +740,25 @@ impl T0<'_> {
                         valid: hold(Hold::Valid(valid)),
                     };
                     let field = field(i);
+                    let method = self.object_at(holder).expect("the holder").values[i];
+                    if let Some(&Cell::Function(f)) = self.cell(method)
+                        && method < self.known
+                        && let LiveAccess::Proto { holder, .. } = access
+                    {
+                        let callee = hold(Hold::Object(method));
+                        let is = Callee::Body(out.body(f));
+                        let handler = handler(i, None);
+                        let row = LiveMethod {
+                            holder,
+                            handler,
+                            callee,
+                            is,
+                        };
+                        if !out.ids.methods.contains(&row) {
+                            out.ids.methods.push(row);
+                            out.ids.methods.sort_by_key(|m| m.holder);
+                        }
+                    }
                     (
                         Access::ProtoField { depth, field },
                         case(handler(i, None), access),
