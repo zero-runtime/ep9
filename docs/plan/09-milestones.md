@@ -424,7 +424,7 @@ This section is status. It changes no exit line. A gate change needs the owner's
 | M0 | closed 2026-10-26 | tag `m0-exit` |
 | M1 | closed 2026-11-06 | tag `m1-exit` |
 | M2 | closed 2026-12-03 | tag `m2-exit`; rows XR1-READ (the engine line) and M2X-READ (the exit read). The linux-x64 and win-x64 cells read "MARGINAL (no gate host): AGREE above"; jit TS reads "by option R: profiling cost within 3% of the jitless build" |
-| M3, M4, M5 | open; built in parallel lanes | row FWD-MAIN. T1 work that runs JS: row T1-UNLOCK. The M3 exit read is of one head; its forms come by their own rows |
+| M3, M4, M5 | open; built in parallel lanes | row FWD-MAIN. T1 work that runs JS: row T1-UNLOCK. The M3 exit read is of one head; its forms come by their own rows [2026-12-24: still open, with no exit read of any of the three. T1 runs JS code by flag and is off by default (row LINE-M3M18)] |
 | M6 to M10 | not started | §2.2 |
 
 ### 9.2 Working lanes (rows FWD-MAIN and R37-LANES)
@@ -496,4 +496,4 @@ Only the owner posts (D12; [12-governance](./12-governance.md) §5). No work wai
 - The v1 toolchain scope is hints + units (the TC list of §9.5) plus an opt-in closed-world host mode (TC-8). Full ECMAScript and the guards stay. There is no lean profile (row ARCH-TC-SCOPE).
 - The ARCH code has its own implementer seat, apart from the M4 seat, with tickets A-1 to A-6 (row ARCH-SEAT; the routes are in row ARCH-ROUTES).
 - Two URL bars (row URL-BARS). Parse: `ep9_url` parse time / ada 4.1.1 at or below 1.00 on x64 and arm64, in route URL-PARSE-SPEED (row OWNER-URL-BAR). Loop: S-B, ep9rt / node `--jitless` at or below 1.00, in this route. Each number is provisional (no gate host).
-- The line branch is `m3/m17` = dc99c69c (a `-s ours` merge of main 40120d40 into fd24ec00); side branches are `m3m17/<name>` (row LINE-M3M17).
+- The line branch is `m3/m17` = dc99c69c (a `-s ours` merge of main 40120d40 into fd24ec00); side branches are `m3m17/<name>` (row LINE-M3M17). [2026-12-24: the next line branch is `m3/m18` (row LINE-M3M18)]
