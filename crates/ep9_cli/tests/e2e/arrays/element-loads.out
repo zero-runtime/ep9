@@ -1,0 +1,33 @@
+values 1,'two',undefined,null,true,-0,2147483648
+ints 5,6,7,8
+doubles 0.5,-0,0,1,-1,2147483647,2147483648,-2147483648,-2147483649,NaN,Infinity,-Infinity,1e+300,5e-324,4294967296
+holes 1,undefined,3,undefined,undefined,6,undefined
+double holes 1.5,undefined,2.5,undefined
+long undefined,3,undefined,undefined
+huge 'two',undefined,'last',undefined,undefined,undefined
+popped 1,undefined,undefined,undefined
+keys undefined,undefined,undefined,5,5,undefined,undefined,undefined,5,6,undefined,4,undefined,undefined,undefined
+values 1,'two',undefined,null,true,-0,2147483648
+ints 5,6,7,8
+doubles 0.5,-0,0,1,-1,2147483647,2147483648,-2147483648,-2147483649,NaN,Infinity,-Infinity,1e+300,5e-324,4294967296
+holes 1,undefined,3,undefined,undefined,6,undefined
+double holes 1.5,undefined,2.5,undefined
+long undefined,3,undefined,undefined
+huge 'two',undefined,'last',undefined,undefined,undefined
+popped 1,undefined,undefined,undefined
+keys undefined,undefined,undefined,5,5,undefined,undefined,undefined,5,6,undefined,4,undefined,undefined,undefined
+values 1,'two',undefined,null,true,-0,2147483648
+ints 5,6,7,8
+doubles 0.5,-0,0,1,-1,2147483647,2147483648,-2147483648,-2147483649,NaN,Infinity,-Infinity,1e+300,5e-324,4294967296
+holes 1,undefined,3,undefined,undefined,6,undefined
+double holes 1.5,undefined,2.5,undefined
+long undefined,3,undefined,undefined
+huge 'two',undefined,'last',undefined,undefined,undefined
+popped 1,undefined,undefined,undefined
+keys undefined,undefined,undefined,5,5,undefined,undefined,undefined,5,6,undefined,4,undefined,undefined,undefined
+prototype 'from the prototype',6,'from Object','from the prototype','from Object'
+after undefined,undefined
+others 'argument',undefined,'e',undefined,-0,undefined,2.5,'zero','minus',7,undefined,undefined
+TypeError: Cannot read properties of undefined (reading '0')
+TypeError: Cannot read properties of null (reading '0')
+sum -15

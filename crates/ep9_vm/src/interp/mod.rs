@@ -20,9 +20,12 @@
 //! Handlers return the accumulator bits to the host only through the VM-internal `Exit`
 //! opcode (byte 0xFF, never in verified bytecode). 0 means "exception pending".
 
+pub(crate) mod call_short;
 pub(crate) mod dsl;
+pub(crate) mod load_short;
 pub(crate) mod ops;
 pub(crate) mod slow;
+pub(crate) mod tag;
 
 use core::sync::atomic::AtomicU32;
 

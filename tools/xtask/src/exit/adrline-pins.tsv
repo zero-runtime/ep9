@@ -6,7 +6,7 @@
 # A pattern is a literal with optional ^ and $ anchors; write \ before a punctuation character.
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/layout.rs:67	crates/ep9_heap/src/layout.rs	^pub const PAGE_REMEMBERED_OFFSET: usize = 16;$	0
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:636	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
-pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:175	crates/ep9_vm/src/interp/mod.rs	pub const TERMINATE: u32 = 1;	0
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:178	crates/ep9_vm/src/interp/mod.rs	pub const TERMINATE: u32 = 1;	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:381	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:412	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:418	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn prototype\(	0

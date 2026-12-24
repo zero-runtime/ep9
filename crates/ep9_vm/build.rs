@@ -16,6 +16,13 @@ mod build_flags;
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+    // `no_tail_calls`: this crate is built with no optimization, so each handler of T0 that ends in a
+    // jump keeps its native frame. The steps of `interp::dsl::fast_body` that make a frame larger are
+    // left out then (docs/adr/H15-interpreter-dispatch.md, "Debug builds").
+    println!("cargo::rustc-check-cfg=cfg(no_tail_calls)");
+    if std::env::var("OPT_LEVEL").as_deref() == Ok("0") {
+        println!("cargo::rustc-cfg=no_tail_calls");
+    }
     println!("cargo::rerun-if-changed=../ep9_unit/build_flags.rs");
     let rustflags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
     let flags: Vec<&str> = rustflags.split('\x1f').filter(|f| !f.is_empty()).collect();

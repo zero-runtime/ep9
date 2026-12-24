@@ -448,7 +448,7 @@ mod lookup_cache;
 mod regexp_rx2;
 // The budget GC at an interrupt poll (`interp/stack_clear.rs`). At the file end.
 mod gc_at_poll;
-// The `Star` that the dispatch before it runs on x86-64 (star_ahead.rs). At the file end.
+// The `Star` that the dispatch before it runs (star_ahead.rs). At the file end.
 mod star_ahead;
 // The layout facts of the stub cache for T1 text, on a live isolate (layout_stub.rs).
 mod layout_stub;
@@ -458,3 +458,7 @@ mod json_scan;
 
 // The `Return` that the dispatch before it runs (return_ahead.rs). At the file end.
 mod return_ahead;
+// The first steps for an int32 compare with a branch and for an Array element (short_steps.rs).
+mod short_steps;
+// The short call path of T0 (call_short.rs).
+mod call_short;

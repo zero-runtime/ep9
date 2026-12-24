@@ -76,6 +76,8 @@ pub const NO_CODE: u8 = 0xFF;
 #[repr(C)]
 pub struct DispatchSlot {
     kind: [Cell<u8>; 2],
+    /// The call word ([`call_word`]), in bytes that were padding.
+    call: Cell<u32>,
     entry: Cell<usize>,
 }
 
@@ -86,6 +88,7 @@ impl DispatchSlot {
     pub const fn new(kind: DispatchKind, entry: usize) -> DispatchSlot {
         DispatchSlot {
             kind: [Cell::new(kind as u8), Cell::new(FORM_NESTED)],
+            call: Cell::new(call_word::NEVER),
             entry: Cell::new(entry),
         }
     }
@@ -94,6 +97,7 @@ impl DispatchSlot {
     pub const fn empty() -> DispatchSlot {
         DispatchSlot {
             kind: [Cell::new(NO_CODE), Cell::new(FORM_NESTED)],
+            call: Cell::new(call_word::NEVER),
             entry: Cell::new(0),
         }
     }
@@ -279,6 +283,12 @@ impl DispatchSlot {
     fn set_kind_form(&self, kind: u8, form: u8) {
         self.kind[1].set(form);
         self.kind[0].set(kind);
+        let call = self.call.get() & !call_word::NATIVE;
+        self.call.set(if kind == DispatchKind::Interp as u8 {
+            call
+        } else {
+            call | call_word::NATIVE
+        });
     }
 }
 
@@ -414,3 +424,76 @@ mod tests {
         assert_eq!(r.lookup(50).map(|e| e.function), Some(6));
     }
 }
+
+/// The call word of a slot (bytes 4 to 7; the lane t0-steps): what the short call path of T0
+/// (`interp::call_short`) asks about a callee, as one number that it compares once.
+///
+/// ```text
+/// bit  31      30     29      28 ........ 1      0
+///      NATIVE  NEVER  COUNTS  parameter count    SLOPPY
+///
+/// word <= limit(argc)  <=>  no bit of the top 3 is set, and argc covers the parameters
+/// ```
+///
+/// | Bit | Meaning | Who changes it |
+/// |---|---|---|
+/// | `NATIVE` | the kind byte is not `Interp` | each write of the kind byte (`set_kind_form`) |
+/// | `NEVER` | no call pushes a frame here: a host function, a VM stub, a class constructor, a function with 2^28 parameters or more | nobody (set where the slot is made) |
+/// | `COUNTS` | the function has no feedback vector: a call counts | `feedback::link`, once |
+/// | `SLOPPY` | not strict: undefined as the receiver is the global object | nobody |
+///
+/// It repeats what the kind byte, the flags, the parameter count and the vector word say, so no
+/// other code needs it.
+pub(crate) mod call_word {
+    pub(crate) const SLOPPY: u32 = 1;
+    pub(crate) const COUNTS: u32 = 1 << 29;
+    pub(crate) const NEVER: u32 = 1 << 30;
+    pub(crate) const NATIVE: u32 = 1 << 31;
+    /// Parameter counts are below this. An argument count is too: the arguments lie in registers of
+    /// a live frame, and the VM stack is far smaller.
+    pub(crate) const COUNT_END: u32 = 1 << 28;
+
+    /// The largest call word that a call with `argc` arguments takes at once.
+    #[inline(always)]
+    pub(crate) const fn limit(argc: u32) -> u32 {
+        debug_assert!(argc < COUNT_END);
+        argc * 2 + 1
+    }
+}
+
+impl DispatchSlot {
+    /// The call word ([`call_word`]).
+    #[inline(always)]
+    pub(crate) fn call_word(&self) -> u32 {
+        self.call.get()
+    }
+
+    /// [`DispatchSlot::call_word`] with a read of its own, at the place of the call of this function.
+    #[inline(always)]
+    pub(crate) fn call_word_again(&self) -> u32 {
+        // SAFETY: a live field, and no other thread writes it (the slot is not `Sync`).
+        unsafe { self.call.as_ptr().read_volatile() }
+    }
+
+    /// The call word of a new function with bytecode and no vector.
+    pub(crate) fn set_bytecode_call(&self, parameters: u32, strict: bool, class_constructor: bool) {
+        debug_assert!(self.kind_byte() == DispatchKind::Interp as u8);
+        self.call
+            .set(if class_constructor || parameters >= call_word::COUNT_END {
+                call_word::NEVER
+            } else {
+                call_word::COUNTS | (parameters << 1) | u32::from(!strict)
+            });
+    }
+
+    /// The function has its vector now.
+    #[inline(always)]
+    pub(crate) fn vector_made(&self) {
+        self.call.set(self.call.get() & !call_word::COUNTS);
+    }
+}
+
+const _: () = {
+    assert!(core::mem::offset_of!(DispatchSlot, call) == 4);
+    assert!(call_word::limit(call_word::COUNT_END - 1) < call_word::COUNTS);
+};

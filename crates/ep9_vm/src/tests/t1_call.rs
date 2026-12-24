@@ -563,7 +563,8 @@ fn mark<'s>(
 }
 
 /// [`fcall`], [`fapply`], [`mark`] and [`hid`] as the definitions of a builtin table, installed as
-/// globals: a forwarder records only a function made from a table definition.
+/// globals: a forwarder records only a function made from a table definition. The 2 forwarders have the
+/// mark of `apply` and `call`.
 pub(super) static HOST: crate::BuiltinTable = crate::BuiltinTable::new(
     "t1c-host",
     &[crate::BuiltinModule {
@@ -586,7 +587,8 @@ pub(super) static HOST: crate::BuiltinTable = crate::BuiltinTable::new(
             ],
         }],
     }],
-);
+)
+.with_leaves(&super::calls::FORWARD_MARKS);
 
 /// The call shapes of a caller `(n) => ...` of the global `g`.
 #[derive(Clone, Copy, Debug)]
@@ -1084,6 +1086,49 @@ fn t1_call_t0_enters_form_t_code() {
                         let first_host = (label.starts_with("fwd") || label.starts_with("apply"))
                             && label.ends_with("(5)");
                         assert_eq!(*exits, u32::from(first_host), "{at}: Rust entries");
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn t1_call_t0_short_path_enters_form_t_code() {
+    // aarch64: `call_short::threaded` pushes the frame for each `Call*` opcode, also for fewer
+    // arguments than parameters (`u0`, `p0`). x86-64: the cold path does.
+    use crate::interp::call_short::paths::{self, Paths};
+    if !form_t_here() {
+        return;
+    }
+    guarded(|| {
+        let callers = &T0_CALLERS[..9];
+        let mut t0 = isolate_with(Dispatch::Match, false, 0, callers, false);
+        let want = rows(&mut t0, callers);
+        for &d in Dispatch::ALL {
+            let short = super::call_short::has_paths(d)
+                && cfg!(all(target_arch = "aarch64", not(feature = "spike-native")));
+            for full in [false, true] {
+                let mut iso = isolate_fb(d, false, 0, callers, true, full);
+                // The first calls make the vectors.
+                rows(&mut iso, callers);
+                for (i, &(name, ..)) in callers.iter().enumerate() {
+                    let at = format!("{} full={full} {name}", d.name());
+                    paths::take();
+                    take_runs();
+                    let t = call_global(&mut iso, name, &[Value::int32(7)]);
+                    assert_eq!(t, want[3 * i + 2].1, "{at}");
+                    assert_eq!(take_runs().0, u32::from(d != Dispatch::Match), "{at}");
+                    let paths = paths::take();
+                    if !cfg!(feature = "spike-native") {
+                        let mut want = Paths::default();
+                        // `any` gives undefined as the receiver of a sloppy function.
+                        *if name == "any" {
+                            &mut want.rest
+                        } else {
+                            &mut want.threaded
+                        } = u32::from(short);
+                        assert_eq!(paths, want, "{at}");
                     }
                 }
             }

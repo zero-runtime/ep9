@@ -741,13 +741,17 @@ fn t1_frame_a_result_0_changes_nothing() {
     });
 }
 
+/// The functions of [`super::t1_call::HOST`] with no mark.
+static NO_MARK: crate::BuiltinTable =
+    crate::BuiltinTable::new("no-mark", super::t1_call::HOST.modules);
+
 /// `fcall`, a host function of an embedder that forwards as `Function.prototype.call`, has no mark
 /// (`leaf::FORWARD`): entry 23 leaves its call with a FUNCTION as the receiver to entry 22, which pushes the
 /// frame of that function.
 #[test]
 fn t1_frame_a_forwarder_with_no_mark_is_left_to_entry_22() {
     guarded_for(60, || {
-        let Some((mut iso, fp)) = setup_with(false, true, Some(&super::t1_call::HOST)) else {
+        let Some((mut iso, fp)) = setup_with(false, true, Some(&NO_MARK)) else {
             return;
         };
         let [fcall, cold, t1, object] = ["fcall", "cold", "t1", "O"].map(|n| global(&iso, n));
