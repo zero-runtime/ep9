@@ -13,6 +13,8 @@
 //!               dropped), report the first
 //!  Task::Io (an HTTP request: serve.rs) = the fetch handler, then the drain; a promise of the
 //!           handler ─► after the drain its answer, then one more drain (both: Ticks::Pushed)
+//!  after a Task::Io or a turn that gave an answer: Isolate::request_ended, once for all its answers
+//!           (the sampled tier asks how often a function runs in 1 request)
 //!  guard(throw) = K.hooks.fatal(error, "uncaughtException") (node/process.rs):
 //!                  an 'uncaughtException' listener took it ─► the turn goes on
 //!                  else ─► the 'exit' event (code 1), then the throw goes on
@@ -249,12 +251,22 @@ impl<'a> VmHost<'a> {
         f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
     ) -> Turn {
         let threw = Cell::new(false);
-        let r = match self.host(true, &threw, f) {
+        let turn = match self.host(true, &threw, f) {
             Ok(()) => self.after_drain(true),
             Err(e) => self.failed(&e, threw.get(), true),
         };
+        self.end_turn();
+        turn
+    }
+
+    /// The end of a turn or of a task of requests: its answers are at the kernel, and no JS runs. The
+    /// one place that tells the VM of it: the heap can have its GC here, and the sampled tier learns that
+    /// a request has ended.
+    fn end_turn(&mut self) {
         self.iso.end_turn();
-        r
+        if serve::take_over(&self.shared) {
+            self.iso.request_ended();
+        }
     }
 
     /// One request of [`VmHost::requests_batch`]: its handler, the drains, its unhandled rejections.
@@ -331,7 +343,7 @@ impl<'a> VmHost<'a> {
             }
             if ran > 0 {
                 serve::flush(&shared, handle, next);
-                self.iso.end_turn();
+                self.end_turn();
             }
         }
         None

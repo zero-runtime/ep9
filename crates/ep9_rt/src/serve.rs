@@ -142,6 +142,8 @@ pub(crate) struct State {
     date: Cell<Option<(u64, FixDate)>>,
     /// Monotonic second window `(from, until, unix_secs)` avoiding per-request `SystemTime::now()`.
     date_window: Cell<Option<(Instant, Instant, u64)>>,
+    /// A request got its answer since [`take_over`], also a late one that nobody reads.
+    over: Cell<bool>,
     /// The sweep timer: its id and its period in ms.
     sweep: Cell<Option<(u32, u64)>>,
     /// The flushes with at least 1 byte (test S5).
@@ -153,6 +155,9 @@ pub(crate) struct State {
     /// The idle trims that a request put off (test S19).
     #[cfg(test)]
     held_trims: Cell<usize>,
+    /// The ends of requests that the VM saw (test S5).
+    #[cfg(test)]
+    ended: Cell<usize>,
     /// The settings of each server that listened (test S4).
     #[cfg(test)]
     listened: RefCell<Vec<ServerOptions>>,
@@ -292,6 +297,14 @@ pub(crate) fn flush(rt: &Shared, id: u32, next: Option<Next>) {
     {
         cb(n);
     }
+}
+
+/// True once after the end of a request ([`State::over`], `Isolate::request_ended`).
+pub(crate) fn take_over(rt: &Shared) -> bool {
+    let over = rt.serve.over.replace(false);
+    #[cfg(test)]
+    rt.serve.ended.set(rt.serve.ended.get() + usize::from(over));
+    over
 }
 
 /// Writes `bytes` to the connection `id`; then what it does `next` (`None`: its request waits for
@@ -734,6 +747,7 @@ fn send(rt: &Shared, id: u32, seq: u32, a: &Answer<'_>) {
 /// client left) has the report only: nothing else tells of the error.
 fn fail(rt: &Shared, id: u32, seq: u32, text: &str) {
     rt.out.error_line(&format!("ep9rt: Ep9.serve: {text}"));
+    rt.serve.over.set(true);
     if rt.serve.http().borrow().asked(id, seq).is_none() {
         return;
     }
@@ -815,6 +829,8 @@ fn respond_to<'s>(
 ) -> JsResult<()> {
     let (id, seq) = token_arg(cx, token)?;
     let rt = shared(cx)?;
+    // Also a late answer (the client left) ends the work for the request.
+    rt.serve.over.set(true);
     if rt.serve.http().borrow().asked(id, seq).is_none() {
         return Ok(());
     }

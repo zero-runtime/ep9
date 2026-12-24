@@ -51,7 +51,7 @@ use ep9_vm::layout;
 use ep9_vm::tier::{CodeForm, FunctionRef, HotReason, TierCx, TierHooks, TierState};
 use ep9_vm::{Dispatch, Value};
 
-use crate::choose::pays;
+use crate::choose::{RUNS, pays};
 use crate::exec::{CAUSES, COMPILED, LARGEST_TEXT, REFUSED, REFUSED_TEXT, TEXT, TEXT_BY_CLASS};
 use crate::space::{Closed, UnwindSpec};
 use crate::vm::{Held, publish_form};
@@ -138,13 +138,19 @@ pub(crate) fn hooks(force: bool, control: Control) -> &'static TierHooks {
 }
 
 /// H38 D8: a function with a vector that runs at a budget poll is hot. It gets T1 code if
-/// `crate::choose` finds that the code pays; if not, it stays Idle for the later samples.
+/// `crate::choose` finds that the code pays; if not, it stays Idle for the later samples. In a server
+/// it also has to run [`RUNS`] times in 1 request: until then it waits, and each look asks again.
 fn on_hot_sampled(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason, control: Control) {
     let hot = matches!(
         reason,
         HotReason::LoopPoll | HotReason::CallPoll | HotReason::DispatchCall
     );
-    if hot && f.tier().state() == TierState::Idle && f.has_vector() && pays(f, reason, control) {
+    let wanted = match f.tier().state() {
+        TierState::Idle => hot && f.has_vector() && pays(f, reason, control),
+        TierState::Waiting => hot,
+        TierState::Installed | TierState::Refused => false,
+    };
+    if wanted && cx.runs_on(f, RUNS) {
         offer(cx, f, control);
     }
 }
@@ -152,7 +158,7 @@ fn on_hot_sampled(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason, co
 /// One compile per function: an installed or refused function stays as it is, and a function
 /// with no vector waits for the offer of its vector (H38 R10).
 fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
-    if f.tier().state() != TierState::Idle || !f.has_vector() {
+    if !matches!(f.tier().state(), TierState::Idle | TierState::Waiting) || !f.has_vector() {
         return;
     }
     match compile(cx, f, layout(), control, false, TestControls::default()) {

@@ -755,8 +755,9 @@ fn poll(cx: &mut Cx, fp: *mut u64) -> Res<()> {
 #[cold]
 #[inline(never)]
 fn last_units(cx: &mut Cx, caller: *mut u64, fi: &FunctionInfo) -> Res<()> {
+    let polled = cx.budget <= 0;
     poll(cx, caller)?;
-    crate::tier::sample_with_vector(cx.rt(), fi, crate::tier::HotReason::DispatchCall);
+    crate::tier::sample_from_rust(cx.rt(), fi, polled);
     Ok(())
 }
 

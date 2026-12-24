@@ -144,9 +144,15 @@ pub(crate) fn bad_opcode(cx: &mut Cx, _fp: *mut u64, pc: *const u8) -> u64 {
 pub(crate) fn interrupt(cx: &mut Cx, _fp: *mut u64) -> u64 {
     // A jittered reset, so the sampled-call window does not come at a fixed period
     // (`profile::budget_after_poll`, M5-P1 PROFILE5). Less when a GC is near: it runs at a poll
-    // (`interp::stack_clear`).
+    // (`interp::stack_clear`). 1 unit in a look of the sampled tier (`tier::Look`).
     let rt = cx.rt();
-    cx.budget = rt.heap.poll_units(crate::profile::budget_after_poll(rt));
+    cx.budget = match rt.look.poll() {
+        Some(units) => units,
+        None => {
+            let full = crate::profile::budget_after_poll(rt);
+            rt.look.period(rt.heap.poll_units(full))
+        }
+    };
     // SAFETY: `cx.interrupt` points at the runtime's interrupt word (`Runtime::terminate`, an
     // Arc the Runtime holds), and the Runtime outlives the Cx (Isolate drop order).
     let word = unsafe { &*cx.interrupt };

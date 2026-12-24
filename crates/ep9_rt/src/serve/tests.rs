@@ -14,7 +14,7 @@
 )]
 
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,8 @@ struct Ran {
     flushes: usize,
     /// The handler promises that got reactions.
     reactions: usize,
+    /// The ends of requests that the VM saw: 1 for each task or turn with an answer.
+    ended: usize,
     /// The settings of each server that listened.
     listened: Vec<ServerOptions>,
     /// The IO runtime was made.
@@ -127,6 +129,7 @@ fn run_entry_with(
                 out: text(&out),
                 flushes: shared.serve.flushes.get(),
                 reactions: shared.serve.reactions.get(),
+                ended: shared.serve.ended.get(),
                 listened: shared.serve.listened.take(),
                 io: shared.lp.io_started(),
                 sweep: shared.serve.sweep.get().is_some(),
@@ -616,7 +619,7 @@ fn s5_one_write_for_a_batch() {
         },
     );
     assert_eq!(r.status, 0, "{}", r.out);
-    assert_eq!((r.flushes, r.reactions), (1, 0));
+    assert_eq!((r.flushes, r.reactions, r.ended), (1, 0, 1));
 }
 
 /// S5: a task runs at most 16 pipelined requests, then the timers and the other connections get
@@ -641,11 +644,57 @@ fn s5_the_end_of_a_batch() {
     };
     let r = serve("'x'", 40);
     assert_eq!((r.status, r.out.lines().count()), (0, 1), "{}", r.out);
-    // The last answer is outside a task.
-    assert_eq!((r.flushes, r.reactions), (3, 1));
-    // 3 answers of 30,000 bytes pass the mark.
+    // The last answer is outside a task: in the turn of the timer.
+    assert_eq!((r.flushes, r.reactions, r.ended), (3, 1, 4));
+    // 3 answers of 30,000 bytes pass the mark. The last request has a task with no answer.
     let r = serve("'x'.repeat(30_000)", 10);
-    assert_eq!((r.flushes, r.reactions), (3, 1));
+    assert_eq!((r.flushes, r.reactions, r.ended), (3, 1, 4));
+}
+
+/// S5: for the VM a request ends with its answer, also with a late one (the client left in the middle).
+/// The turns of a handler that waits end nothing, nor does a request that never gets an answer, and a
+/// program that serves nothing never ends one.
+#[test]
+fn s5_only_an_answer_ends_a_request() {
+    let r = run(
+        "const later = (f, ms) => { setTimeout(f, ms); }; let late, bad;
+         const s = Ep9.serve({ port: 0, async fetch(req) {
+           const path = new URL(req.url).pathname;
+           if (path === '/never') return new Promise(() => {});
+           if (path === '/late') return new Promise((r) => { late = r; });
+           if (path === '/bad') return new Promise((_, r) => { bad = r; });
+           for (let i = 0; i < 20; i++) await new Promise((r) => later(r, 1));
+           if (path === '/go') { later(() => late(new Response('x')), 1); later(() => bad(1), 2); }
+           if (path === '/end') s.stop();
+           return new Response('x');
+         } });
+         print('listening ' + s.port);",
+        |buf| {
+            let p = port(&buf, 0);
+            // 1 end.
+            assert!(get(p, "/").starts_with("HTTP/1.1 200"));
+            // The clients leave, and the server knows it. No end.
+            for path in ["/never", "/late", "/bad"] {
+                let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, p)).expect("connect");
+                s.set_read_timeout(Some(SOCKET)).expect("read timeout");
+                s.write_all(format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes())
+                    .expect("a request");
+                s.shutdown(Shutdown::Write).expect("a shutdown");
+                let mut got = String::new();
+                s.read_to_string(&mut got).expect("the end");
+                assert_eq!(got, "");
+            }
+            // 1 end, and 1 for each of the 2 late answers. Then 1.
+            assert!(get(p, "/go").starts_with("HTTP/1.1 200"));
+            assert!(get(p, "/end").starts_with("HTTP/1.1 200"));
+        },
+    );
+    assert_eq!((r.status, r.reactions, r.ended), (0, 6, 5), "{}", r.out);
+    let code = "let n = 0;
+        const go = () => { if (++n < 50) setImmediate(go); else setTimeout(() => print('done'), 1); };
+        go();";
+    let r = run(code, |_| {});
+    assert_eq!((r.status, r.ended), (0, 0), "{}", r.out);
 }
 
 /// S6: a stopped server lets go of its options object (and so of its `fetch` function) at the sweep

@@ -1030,6 +1030,7 @@ ep9_vm::Isolate :: impl Isolate :: fn new(IsolateConfig) -> core::result::Result
 ep9_vm::Isolate :: impl Isolate :: fn new_with(IsolateConfig, ExecOptions) -> core::result::Result<Isolate, IsolateError>
 ep9_vm::Isolate :: impl Isolate :: fn perform_microtask_checkpoint(&mut self) -> core::result::Result<(), Exception>
 ep9_vm::Isolate :: impl Isolate :: fn register_host_function(&mut self, &str, u32, HostFn)
+ep9_vm::Isolate :: impl Isolate :: fn request_ended(&mut self)
 ep9_vm::Isolate :: impl Isolate :: fn set_can_block(&mut self, bool)
 ep9_vm::Isolate :: impl Isolate :: fn set_compile_strings_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, &[alloc::string::String], &str, bool) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn set_import_meta_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, &str) -> ep9_value::JsResult<()>>)
@@ -2310,6 +2311,7 @@ ep9_vm::tier::TierCx :: impl TierCx<'_>
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn frame(&self) -> usize
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn offset(&self) -> u32
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn refuse(&mut self, FunctionRef<'_>, u8)
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn runs_on(&self, FunctionRef<'_>, u32) -> bool
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn state(&mut self) -> &mut core::option::Option<alloc::boxed::Box<dyn core::any::Any>>
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: unsafe fn install(&mut self, FunctionRef<'_>, DispatchKind, core::ops::range::Range<usize>) -> core::result::Result<CodeEntry, InstallRefused>
 ep9_vm::tier::TierCx :: impl<'t> !core::marker::Send for TierCx<'t> (auto)
@@ -2353,6 +2355,7 @@ ep9_vm::tier::TierState :: impl core::marker::Sync for TierState (auto)
 ep9_vm::tier::TierState :: variant Idle
 ep9_vm::tier::TierState :: variant Installed
 ep9_vm::tier::TierState :: variant Refused
+ep9_vm::tier::TierState :: variant Waiting
 ep9_vm::tier::TierWord :: impl TierWord
 ep9_vm::tier::TierWord :: impl TierWord :: const fn cause(self) -> u8
 ep9_vm::tier::TierWord :: impl TierWord :: const fn direct(self) -> u32

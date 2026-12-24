@@ -1428,3 +1428,312 @@ fn the_word_counts_the_direct_calls_in_a_row() {
         assert_eq!(run(Box::leak(vec![Loop; samples].into())), (hotness, 0));
     }
 }
+
+// ---- the looks of a server (`TierCx::runs_on`) -------------------------------------------------
+
+thread_local! {
+    /// The function that the hook wants code for, and the runs that it asks for.
+    static WANTED: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+    /// The answers.
+    static ANSWERS: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+}
+
+static RUNS_ON: TierHooks = TierHooks {
+    on_hot: |cx, f, reason| {
+        let (id, runs) = WANTED.get();
+        if f.function_id() == id && reason != HotReason::VectorMade {
+            let yes = cx.runs_on(f, runs);
+            ANSWERS.with(|a| a.borrow_mut().push(yes));
+        }
+    },
+    on_osr: no_osr,
+    on_invalidate: no_invalidate,
+};
+
+/// Runs `test` for each dispatch with an isolate that ran [`program`], where each function has a vector
+/// and the hook wants code for `id` after `runs` runs.
+fn looks(id: u32, runs: u32, test: fn(&mut Isolate)) {
+    if !jit_runs() {
+        return;
+    }
+    for d in Dispatch::ALL {
+        let c = IsolateConfig {
+            feedback_threshold: 1,
+            ..config(*d, false)
+        };
+        on_big_stack(move || {
+            let exec = ExecOptions::jit().tier_hooks(&RUNS_ON, TierStart::Sampled);
+            let mut iso = loaded(c, exec);
+            for name in ["f", "g", "h"] {
+                call(&mut iso, name, None);
+            }
+            WANTED.set((id, runs));
+            test(&mut iso);
+        });
+    }
+}
+
+/// The answers since the last call.
+fn answers() -> Vec<bool> {
+    ANSWERS.with(RefCell::take)
+}
+
+/// A call of `f` with 1 unit left: the sample of the call makes the function wait, and the poll of its
+/// first pass takes the look. The other 2 passes are in the look.
+fn look_at_f(iso: &mut Isolate) {
+    call(iso, "f", Some(1));
+    assert_eq!(answers(), [false, false]);
+    assert_eq!(word(iso, 1).state(), TierState::Waiting);
+}
+
+/// A host that names no end of a request gets a yes at once, also after checkpoints.
+#[test]
+fn a_host_with_no_requests_has_no_look() {
+    looks(1, 1_000_000, |iso| {
+        for _ in 0..3 {
+            iso.perform_microtask_checkpoint().expect("no throw");
+            call(iso, "f", Some(1));
+            assert!(iso.cx.budget > 9_000);
+            assert_eq!(answers(), [true, true]);
+            assert_eq!(word(iso, 1).state(), TierState::Idle);
+        }
+    });
+}
+
+/// In a look each call of the function and each pass of its loop is 1 run, no unit of another
+/// function is, and the hotness does not change.
+#[test]
+fn a_look_counts_each_unit_of_the_function_once() {
+    // `f` has 4 units: its call and 3 passes. The look has 2 of the first call.
+    looks(1, 2 + 4 + 4, |iso| {
+        iso.request_ended();
+        look_at_f(iso);
+        let hotness = word(iso, 1).hotness();
+        call(iso, "f", None);
+        call(iso, "g", None);
+        assert_eq!(answers(), []);
+        call(iso, "f", None);
+        assert_eq!(answers(), [true]);
+        assert_eq!(word(iso, 1).hotness(), hotness);
+        // The look is over: a full period, whose first poll is no sample.
+        call(iso, "f", None);
+        assert!(iso.cx.budget > 9_000);
+        assert_eq!((answers(), word(iso, 1).hotness()), (vec![], hotness));
+        call(iso, "f", Some(1));
+        assert_eq!(word(iso, 1).hotness(), hotness + 2);
+    });
+    // `h`, called in `g`: the poll at the call takes the look, then 1 run for each call of `g`.
+    looks(3, 3, |iso| {
+        iso.request_ended();
+        call(iso, "g", Some(1));
+        assert_eq!(answers(), [false]);
+        iso.request_ended();
+        call(iso, "g", Some(1));
+        assert_eq!(answers(), [false]);
+        for want in [vec![], vec![], vec![true], vec![]] {
+            call(iso, "g", None);
+            assert_eq!(answers(), want);
+        }
+    });
+    // `h`, called from Rust.
+    looks(3, 3, |iso| {
+        iso.request_ended();
+        call(iso, "h", Some(0));
+        assert_eq!(answers(), [false]);
+        iso.request_ended();
+        call(iso, "h", Some(0));
+        assert_eq!(answers(), [false]);
+        for want in [vec![], vec![], vec![true], vec![]] {
+            call(iso, "h", None);
+            assert_eq!(answers(), want);
+        }
+    });
+    // The same with a unit of the library before each call. That unit polls, and not the call.
+    looks(3, 3, |iso| {
+        iso.request_ended();
+        call(iso, "h", Some(0));
+        call(iso, "h", None);
+        assert_eq!(answers(), [false]);
+        iso.request_ended();
+        call(iso, "h", None);
+        iso.request_ended();
+        iso.rt.look.period(80_000);
+        iso.request_ended();
+        call(iso, "h", Some(0));
+        assert_eq!(answers(), [false]);
+        for want in [vec![], vec![], vec![true]] {
+            iso.with_cx(|cx| cx.poll_interrupt()).expect("no throw");
+            assert_eq!(iso.cx.budget, 1);
+            call(iso, "h", None);
+            assert_eq!(answers(), want);
+        }
+    });
+}
+
+/// The unit after the poll of a period looks for a function that waits. For another one it is no sample.
+#[test]
+fn the_start_of_a_look_adds_to_no_hotness() {
+    looks(1, 3, |iso| {
+        iso.request_ended();
+        look_at_f(iso);
+        call(iso, "f", None);
+        assert_eq!(answers(), [true]);
+        call(iso, "f", None);
+        let hotness = word(iso, 3).hotness();
+        // The poll is at the last pass of `f`.
+        call(iso, "f", Some(4));
+        assert_eq!((iso.cx.budget, answers()), (1, vec![false]));
+        WANTED.set((3, 3));
+        call(iso, "h", None);
+        assert_eq!((word(iso, 3).hotness(), answers()), (hotness, vec![]));
+    });
+}
+
+/// The end of the request ends the look with no, and the next one comes some periods later.
+#[test]
+fn a_look_ends_with_its_request() {
+    looks(1, 3, |iso| {
+        iso.request_ended();
+        look_at_f(iso);
+        iso.request_ended();
+        call(iso, "f", None);
+        assert!(iso.cx.budget > 9_000);
+        assert_eq!(answers(), []);
+        // The pause: 80,000 units, 1 period of them has begun. A poll in each of these periods, with a
+        // full budget after it. In each of them a request ends.
+        for _ in 0..7 {
+            iso.request_ended();
+            call(iso, "f", Some(1));
+            assert!(iso.cx.budget > 9_000);
+        }
+        assert_eq!(answers(), [false; 14]);
+        iso.request_ended();
+        call(iso, "f", Some(1));
+        assert_eq!(answers(), [false, false]);
+        call(iso, "f", None);
+        assert_eq!(answers(), [true]);
+        call(iso, "f", None);
+        // The request ends right after the poll that takes the look, so the look counts nothing. The next
+        // one comes with no pause.
+        call(iso, "f", Some(4));
+        assert_eq!(answers(), [false]);
+        iso.request_ended();
+        call(iso, "f", None);
+        assert!(iso.cx.budget > 9_000);
+        assert_eq!(answers(), []);
+        look_at_f(iso);
+        call(iso, "f", None);
+        assert_eq!(answers(), [true]);
+    });
+}
+
+/// `n` calls of `g`, each 2 units: its call and that of `h`.
+fn calls_of_g(iso: &mut Isolate, n: usize) {
+    for _ in 0..n {
+        call(iso, "g", None);
+    }
+}
+
+/// After 1,000 units with no end of a request the next run is enough. After 2,000 with no run the look
+/// ends, also in a request that never does.
+#[test]
+fn long_work_needs_no_more_runs() {
+    looks(1, 1_000_000, |iso| {
+        iso.request_ended();
+        look_at_f(iso);
+        calls_of_g(iso, 450);
+        call(iso, "f", None);
+        assert_eq!(answers(), []);
+        calls_of_g(iso, 50);
+        call(iso, "f", None);
+        assert_eq!(answers(), [true]);
+    });
+    looks(1, 1_000_000, |iso| {
+        iso.request_ended();
+        look_at_f(iso);
+        calls_of_g(iso, 1_001);
+        assert!(iso.cx.budget > 9_000);
+        call(iso, "f", None);
+        assert_eq!(answers(), []);
+    });
+}
+
+/// The poll of a period opens a look, and the next unit is work of the library: no function takes the look,
+/// and it costs no later sample. The call with the last unit of the period samples its callee as ever.
+#[test]
+fn a_look_that_nobody_takes_costs_no_sample() {
+    looks(1, 3, |iso| {
+        iso.request_ended();
+        look_at_f(iso);
+        iso.request_ended();
+        call(iso, "f", Some(1));
+        iso.rt.look.period(80_000);
+        for name in ["h", "g"] {
+            iso.request_ended();
+            iso.cx.budget = 1;
+            for want in [1..2, 9_000..11_000] {
+                iso.with_cx(|cx| cx.poll_interrupt()).expect("no throw");
+                assert!(want.contains(&iso.cx.budget), "{name}");
+            }
+            let hotness = word(iso, 3).hotness();
+            // `h`, called from Rust, and by `g` with the last unit after the one of `g`.
+            call(iso, name, Some(if name == "h" { 1 } else { 2 }));
+            assert_eq!(word(iso, 3).hotness(), hotness + 1, "{name}");
+        }
+    });
+}
+
+/// More than 1 whole period with no end of a request: yes at once, with no look. The units count, not the
+/// polls: the periods are short near a GC.
+#[test]
+fn long_work_needs_no_look() {
+    looks(1, 1_000_000, |iso| {
+        iso.request_ended();
+        look_at_f(iso);
+        // The pause after this look goes on to the end of the test, so no other look comes.
+        iso.request_ended();
+        call(iso, "f", Some(1));
+        assert_eq!(answers(), []);
+        for short in [0, 90] {
+            iso.request_ended();
+            for _ in 0..short {
+                iso.rt.look.period(100);
+            }
+            // The sample of the call, and the one of the poll, where the next period begins.
+            for want in [[false, false], [false, true], [true, true]] {
+                call(iso, "f", Some(1));
+                assert!(iso.cx.budget > 9_000);
+                assert_eq!(answers(), want, "{short}");
+            }
+        }
+        // The pause is over, but a function has its yes in long work, so none takes a look.
+        iso.rt.look.period(80_000);
+        call(iso, "f", Some(1));
+        assert!(iso.cx.budget > 9_000);
+        assert_eq!(answers(), [true, true]);
+    });
+}
+
+/// Units of the library are no runs, and about 1,000 of them end the look.
+#[test]
+fn library_work_does_not_count_in_a_look() {
+    looks(1, 3, |iso| {
+        iso.request_ended();
+        look_at_f(iso);
+        let poll = |iso: &mut Isolate, n: usize| {
+            iso.with_cx(|cx| (0..n).try_for_each(|_| cx.poll_interrupt()))
+                .expect("no throw");
+        };
+        poll(iso, 1_000);
+        assert!(iso.cx.budget <= 1);
+        assert_eq!(answers(), []);
+        call(iso, "f", None);
+        assert_eq!(answers(), [true]);
+        call(iso, "f", None);
+        look_at_f(iso);
+        poll(iso, 1_100);
+        assert!(iso.cx.budget > 9_000);
+        call(iso, "f", None);
+        assert_eq!(answers(), []);
+    });
+}

@@ -601,6 +601,26 @@ impl Isolate {
         self.rt.jobs.rejected_head() != UNDEFINED
     }
 
+    /// The end of a request: a server calls this while no JS runs, after the answer went to the kernel
+    /// (once for the answers of 1 write), or when it came too late for its client.
+    ///
+    /// The sampled tier (`--tier=baseline`) then makes code only for functions that run often in 1
+    /// request (`tier::TierCx::runs_on`). It changes no result. A host that serves no requests does not
+    /// call it, and nothing changes for it.
+    ///
+    /// ```
+    /// use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// for _ in 0..3 {
+    ///     iso.with_cx_checkpoint(|cx| Ok(cx.global_binding("handler")?.is_none())).unwrap();
+    ///     // The host writes the answer.
+    ///     iso.request_ended();
+    /// }
+    /// ```
+    pub fn request_ended(&mut self) {
+        self.rt.look.request_ended();
+    }
+
     /// A handle that stops the running script from another thread.
     pub fn terminate_handle(&self) -> TerminateHandle {
         TerminateHandle(Arc::clone(&self.rt.terminate))
