@@ -244,8 +244,8 @@ fn used(heap: &Heap) -> usize {
     heap.inner.borrow().mem.used_bytes()
 }
 
-/// Allocates medium cells, which stay alive, until the heap has taken a new page for them. They take no
-/// page of the lazy sweep.
+/// Allocates medium cells, which stay alive, until the heap has taken a new page for them. They take a
+/// page of the lazy sweep only if it has a long free run.
 fn next_page(heap: &Heap) {
     let before = used(heap);
     while used(heap) == before {
@@ -287,6 +287,10 @@ fn no_group_at_the_end_of_the_gc_budget() {
 fn no_group_before_the_pages_of_the_last_sweep_are_full() {
     let test = |concurrent: bool| {
         let heap = filled(256 << 20);
+        // One full group more: the search for a run does not sweep all of these pages at once.
+        while huge(&heap) == 0 || committed(&heap) > used(&heap) {
+            next_page(&heap);
+        }
         heap.collect_with_words(&[]);
         let open = |heap: &Heap| {
             let (queued, _) = heap.queued_and_recyclable();
@@ -295,18 +299,18 @@ fn no_group_before_the_pages_of_the_last_sweep_are_full() {
         assert_eq!(open(&heap), (!concurrent, concurrent));
         next_page(&heap);
         assert_eq!(open(&heap), (!concurrent, concurrent), "still open");
-        assert_eq!((huge(&heap), committed(&heap)), (0, used(&heap)));
+        assert_eq!((huge(&heap), committed(&heap)), (1, used(&heap)));
         // The sweep is done, and the end of some page is free.
         heap.finish_sweeping();
         assert!(heap.queued_and_recyclable().1 > 0);
         next_page(&heap);
-        assert_eq!((huge(&heap), committed(&heap)), (0, used(&heap)));
+        assert_eq!((huge(&heap), committed(&heap)), (1, used(&heap)));
         // Small cells fill the ends of the pages. Then the next page comes with a group.
         while heap.queued_and_recyclable().1 > 0 {
             heap.new_global(node(&heap, 1).to_value());
         }
         next_page(&heap);
-        assert_eq!(huge(&heap), 1);
+        assert_eq!(huge(&heap), 2);
         assert_eq!(committed(&heap), used(&heap) + 7 * PAGE_SIZE);
     };
     test(false);

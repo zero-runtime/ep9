@@ -397,12 +397,15 @@ embed (not core): impl Isolate :: pub fn builtin_table(&self) -> Option<&'static
 embed (not core): impl Isolate :: pub fn collect_garbage(&mut self)
 embed (not core): impl Isolate :: pub fn compiler(&self) -> Option<&'static CompilerHooks>
 embed (not core): impl Isolate :: pub fn dispatch(&self) -> Dispatch
+embed (not core): impl Isolate :: pub fn end_turn(&mut self)
 embed (not core): impl Isolate :: pub fn gc_stats(&self) -> GcStats
+embed (not core): impl Isolate :: pub fn idle_trim_due(&self) -> bool
 embed (not core): impl Isolate :: pub fn interrupt_handle(&self) -> InterruptHandle
 embed (not core): impl Isolate :: pub fn new_with(IsolateConfig, ExecOptions) -> Result<Isolate, IsolateError>
 embed (not core): impl Isolate :: pub fn set_compile_strings_hook(&mut self, Option<for<'s> fn(&mut Cx<'s>, &[String], &str, bool) -> JsResult<()>>)
 embed (not core): impl Isolate :: pub fn string_view(&mut self, Value) -> Option<JsStr<'_>>
 embed (not core): impl Isolate :: pub fn terminate_handle(&self) -> TerminateHandle
+embed (not core): impl Isolate :: pub fn trim_idle(&mut self)
 embed (not core): impl Isolate :: pub fn verify_heap(&self) -> Result<VerifyReport, VerifyError>
 embed (not core): impl Ord for JsStr<'_> { fn cmp(&self, &Self) -> core::cmp::Ordering }
 embed (not core): impl PartialEq<JsStr<'_>> for JsStr<'_> { fn eq(&self, &JsStr<'_>) -> bool }

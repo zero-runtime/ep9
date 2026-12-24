@@ -249,7 +249,37 @@ impl<'a> VmHost<'a> {
         f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
     ) -> Turn {
         let threw = Cell::new(false);
-        match self.host(true, &threw, f) {
+        let r = match self.host(true, &threw, f) {
+            Ok(()) => self.after_drain(true),
+            Err(e) => self.failed(&e, threw.get(), true),
+        };
+        self.iso.end_turn();
+        r
+    }
+
+    /// One request of [`VmHost::requests_batch`]: its handler, the drains, its unhandled rejections.
+    ///
+    /// Never in line: the frame holds the arguments of the handler (the body of the request) after the
+    /// request is done. The GC between two turns ([`Isolate::end_turn`]) must not find them.
+    #[inline(never)]
+    fn request(&mut self, hooks: &Hooks, handle: u32, token: u32) -> Turn {
+        let shared = Rc::clone(&self.shared);
+        let maybe = &shared.ticks_maybe;
+        let threw = Cell::new(false);
+        let res = self.iso.with_cx(|cx| {
+            let k = keep::of_global(cx)?;
+            let mut resolve = |r: &str, s: &str| hooks.resolve(r, s);
+            let mut load = |n: &str| hooks.load(n);
+            let mut text = |n: &str, t: &str| hooks.text(n, t);
+            cx.with_module_text_host(&mut resolve, &mut load, &mut text, |cx| {
+                if let Some(p) = serve::dispatch(cx, k, &shared, handle, token)? {
+                    drain(cx, k, Ticks::Pushed, maybe, &threw)?;
+                    serve::settle_after_drain(cx, k, &shared, handle, token, p)?;
+                }
+                drain(cx, k, Ticks::Pushed, maybe, &threw)
+            })
+        });
+        match res {
             Ok(()) => self.after_drain(true),
             Err(e) => self.failed(&e, threw.get(), true),
         }
@@ -263,7 +293,6 @@ impl<'a> VmHost<'a> {
     fn requests_batch(&mut self, tasks: &[Task]) -> Option<Stop> {
         let shared = Rc::clone(&self.shared);
         let hooks = Hooks::new(Rc::clone(&shared.loader));
-        let maybe = &shared.ticks_maybe;
         for task in tasks {
             let Task::Io { handle, mut token } = *task else {
                 continue;
@@ -281,24 +310,7 @@ impl<'a> VmHost<'a> {
                     break;
                 }
                 ran += 1;
-                let threw = Cell::new(false);
-                let res = self.iso.with_cx(|cx| {
-                    let k = keep::of_global(cx)?;
-                    let mut resolve = |r: &str, s: &str| hooks.resolve(r, s);
-                    let mut load = |n: &str| hooks.load(n);
-                    let mut text = |n: &str, t: &str| hooks.text(n, t);
-                    cx.with_module_text_host(&mut resolve, &mut load, &mut text, |cx| {
-                        if let Some(p) = serve::dispatch(cx, k, &shared, handle, token)? {
-                            drain(cx, k, Ticks::Pushed, maybe, &threw)?;
-                            serve::settle_after_drain(cx, k, &shared, handle, token, p)?;
-                        }
-                        drain(cx, k, Ticks::Pushed, maybe, &threw)
-                    })
-                });
-                let turn = match res {
-                    Ok(()) => self.after_drain(true),
-                    Err(e) => self.failed(&e, threw.get(), true),
-                };
+                let turn = self.request(&hooks, handle, token);
                 if let Turn::Exit(s) = turn {
                     serve::flush(&shared, handle, None);
                     return Some(Stop::Exit(s));
@@ -319,6 +331,7 @@ impl<'a> VmHost<'a> {
             }
             if ran > 0 {
                 serve::flush(&shared, handle, next);
+                self.iso.end_turn();
             }
         }
         None
@@ -552,5 +565,17 @@ impl TurnHost for VmHost<'_> {
     /// Before POLL blocks: release any kept lazy-eval parse state at once (0 ms idle release).
     fn on_idle(&mut self) {
         ep9_frontend::release_kept();
+    }
+
+    fn trim_due(&mut self) -> bool {
+        self.iso.idle_trim_due()
+    }
+
+    fn trim(&mut self) -> bool {
+        if self.shared.serve.request_waits() {
+            return false;
+        }
+        self.iso.trim_idle();
+        true
     }
 }

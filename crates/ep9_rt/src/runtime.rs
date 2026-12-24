@@ -955,6 +955,72 @@ mod tests {
         assert_eq!((status, lines, started), (0, vec!["i", "p", "t"], false));
     }
 
+    /// Runs `code` to its end with the test clock; gives its output and the isolate's GC counts.
+    fn gcs_of(code: &'static str) -> (String, ep9_heap::GcStats) {
+        on_thread(move || {
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let mut o = opts(code, &buf);
+            o.clock = ClockKind::Test;
+            let mut rt = Runtime::new(o).expect("a runtime");
+            let _g = guard(&mut rt);
+            assert_eq!(rt.run_main(), 0);
+            (text(&buf), rt.isolate().gc_stats())
+        })
+    }
+
+    /// TURN-GC: 400 turns of about 100 KB. Each budget GC runs between two of them (a quiet GC), and
+    /// so do the GCs of a loop of immediates.
+    #[test]
+    fn the_budget_gcs_of_a_loop_run_between_its_turns() {
+        for code in [
+            "let n = 0; const t = setInterval(() => { for (let i = 0; i < 60; i++) \
+             'x'.repeat(1600 + i); if (++n === 400) { clearInterval(t); print(n); } }, 5);",
+            "let n = 0; const f = () => { for (let i = 0; i < 60; i++) 'x'.repeat(1600 + i); \
+             if (++n < 400) setImmediate(f); else print(n); }; f();",
+        ] {
+            let (out, s) = gcs_of(code);
+            assert_eq!(out, "400\n");
+            assert!(s.collections >= 3, "{s:?}");
+            assert_eq!(s.quiet_collections, s.collections, "{s:?}");
+        }
+    }
+
+    /// IDLE-TRIM: a turn that made a large heap, then a wait of 10 s: one full GC if the heap says that
+    /// it is worth it, and none before a second is over. (What the GC gives back: `ep9_heap`,
+    /// tests/sparse.rs.)
+    #[test]
+    fn a_long_wait_trims_the_heap() {
+        let trimmed = |n: u32| {
+            on_thread(move || {
+                let code = format!(
+                    "let k = []; for (let r = 0; r < 9; r++) {{ k = []; for (let i = 0; i < {n}; i++) \
+                     k.push('x'.repeat(1600 + (i & 7))); }} k = null; setTimeout(() => {{}}, 900); \
+                     setTimeout(() => print('end'), 11000);"
+                );
+                let buf = Arc::new(Mutex::new(Vec::new()));
+                let mut o = opts(&code, &buf);
+                o.clock = ClockKind::Test;
+                let mut rt = Runtime::new(o).expect("a runtime");
+                let _g = guard(&mut rt);
+                rt.run_entry().expect("the entry");
+                assert_eq!(rt.run_loop(RunMode::Once), LoopState::Alive);
+                let due = rt.isolate().idle_trim_due();
+                let before = rt.isolate().gc_stats().collections;
+                assert_eq!(rt.run_loop(RunMode::Default), LoopState::Done);
+                assert_eq!(text(&buf), "end\n");
+                let s = rt.isolate().gc_stats();
+                assert_eq!(s.collections, before + u64::from(due), "{n}: {s:?}");
+                assert!(
+                    !rt.isolate().idle_trim_due(),
+                    "nothing is left to give back"
+                );
+                due
+            })
+        };
+        let trims = [2_000, 3_000, 4_000, 5_000].map(trimmed);
+        assert!(trims.contains(&true), "{trims:?}");
+    }
+
     /// Idle POLL waits release any kept lazy-eval parse state immediately via `VmHost::on_idle`
     /// (0 ms, without waiting for the worker's 2 s timeout), whereas non-blocking `setImmediate`
     /// keeps the parse state so the first call resumes from it. (`g`: the recognizer takes no text

@@ -1021,8 +1021,10 @@ ep9_vm::Isolate :: impl Isolate :: fn collect_garbage(&mut self)
 ep9_vm::Isolate :: impl Isolate :: fn compiler(&self) -> core::option::Option<&'static CompilerHooks>
 ep9_vm::Isolate :: impl Isolate :: fn create_realm<R>(&mut self, impl for<'s> core::ops::function::FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> ep9_value::JsResult<R>) -> core::result::Result<R, Exception>
 ep9_vm::Isolate :: impl Isolate :: fn dispatch(&self) -> Dispatch
+ep9_vm::Isolate :: impl Isolate :: fn end_turn(&mut self)
 ep9_vm::Isolate :: impl Isolate :: fn gc_stats(&self) -> ep9_heap::heap::GcStats
 ep9_vm::Isolate :: impl Isolate :: fn has_unhandled_rejections(&self) -> bool
+ep9_vm::Isolate :: impl Isolate :: fn idle_trim_due(&self) -> bool
 ep9_vm::Isolate :: impl Isolate :: fn interrupt_handle(&self) -> InterruptHandle
 ep9_vm::Isolate :: impl Isolate :: fn new(IsolateConfig) -> core::result::Result<Isolate, IsolateError>
 ep9_vm::Isolate :: impl Isolate :: fn new_with(IsolateConfig, ExecOptions) -> core::result::Result<Isolate, IsolateError>
@@ -1036,6 +1038,7 @@ ep9_vm::Isolate :: impl Isolate :: fn set_site_text_hook(&mut self, core::option
 ep9_vm::Isolate :: impl Isolate :: fn string_view(&mut self, ep9_value::value::Value) -> core::option::Option<JsStr<'_>>
 ep9_vm::Isolate :: impl Isolate :: fn take_unhandled_rejections(&mut self) -> alloc::vec::Vec<Exception>
 ep9_vm::Isolate :: impl Isolate :: fn terminate_handle(&self) -> TerminateHandle
+ep9_vm::Isolate :: impl Isolate :: fn trim_idle(&mut self)
 ep9_vm::Isolate :: impl Isolate :: fn verify_heap(&self) -> core::result::Result<ep9_heap::verify::VerifyReport, ep9_heap::verify::VerifyError>
 ep9_vm::Isolate :: impl Isolate :: fn with_cx<R>(&mut self, impl for<'s> core::ops::function::FnOnce(&mut Cx<'s>) -> ep9_value::JsResult<R>) -> core::result::Result<R, Exception>
 ep9_vm::Isolate :: impl Isolate :: fn with_cx_checkpoint<R>(&mut self, impl for<'s> core::ops::function::FnOnce(&mut Cx<'s>) -> ep9_value::JsResult<R>) -> core::result::Result<R, Exception>

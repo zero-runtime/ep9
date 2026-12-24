@@ -51,6 +51,10 @@ struct Ran {
     sweep: bool,
     /// The cells of more than a page (256 KiB) that a GC at the end leaves.
     large_cells: usize,
+    /// The GCs of the run, and those of them that ran between two turns.
+    gcs: (u64, u64),
+    /// The idle trims that a request put off.
+    held_trims: usize,
 }
 
 /// Runs the module code `code` on a thread with a 64 MiB stack. A client sees the output of the
@@ -113,6 +117,8 @@ fn run_entry_with(
             });
             let status = rt.run_main();
             drop(end);
+            let s = rt.isolate().gc_stats();
+            let gcs = (s.collections, s.quiet_collections);
             rt.isolate().collect_garbage();
             let large_cells = rt.isolate().gc_stats().large_cells;
             let shared = rt.shared();
@@ -125,6 +131,8 @@ fn run_entry_with(
                 io: shared.lp.io_started(),
                 sweep: shared.serve.sweep.get().is_some(),
                 large_cells,
+                gcs,
+                held_trims: shared.serve.held_trims.get(),
             });
         })
         .expect("a thread");
@@ -1718,4 +1726,83 @@ fn s17_a_sent_response_lets_go_of_its_body() {
     assert!(r.out.ends_with(&want), "{}", r.out);
     // An old word on the native stack can hold a few (the conservative scan).
     assert!(r.large_cells <= EACH, "{} large cells", r.large_cells);
+}
+
+/// S18, TURN-GC: the GCs of a server run between two requests, where no request is alive. 400 requests on
+/// one connection, each with about 100 KB of garbage; also 4 of them in one write, which one task can run.
+/// (A GC that is due waits for 512 KB more, so each such task ends before it must run.) The handler makes
+/// no promise: between two jobs a GC can run without this hook (`Heap::quiet_point`).
+#[test]
+fn s18_the_gcs_of_a_server_run_between_its_requests() {
+    const N: usize = 400;
+    for at_once in [1, 4] {
+        let code = format!(
+            "let n = 0;
+             const s = Ep9.serve({{ port: 0, fetch() {{
+               for (let i = 0; i < 60; i++) 'x'.repeat(1600 + i);
+               if (++n === {N}) s.stop();
+               return new Response('[answer]');
+             }} }});
+             print('listening ' + s.port);"
+        );
+        let r = run(&code, move |buf| {
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port(&buf, 0)));
+            let mut s = TcpStream::connect_timeout(&addr, SOCKET).expect("a connection");
+            s.set_read_timeout(Some(SOCKET)).expect("a limit");
+            let ask = "GET / HTTP/1.1\r\nHost: h\r\n\r\n".repeat(at_once);
+            let mut part = [0; 4096];
+            for _ in 0..N / at_once {
+                s.write_all(ask.as_bytes()).expect("requests");
+                let mut got = String::new();
+                while got.matches("[answer]").count() < at_once {
+                    let n = s.read(&mut part).expect("answers");
+                    assert!(n > 0, "the connection ended: {got}");
+                    got.push_str(&String::from_utf8_lossy(&part[..n]));
+                }
+            }
+        });
+        assert_eq!(r.status, 0, "{}", r.out);
+        let (all, between) = r.gcs;
+        assert!(all >= 3, "{at_once} at once: {all} GCs");
+        assert_eq!(all, between, "{at_once} at once: a GC in a request");
+    }
+}
+
+/// S19: no idle trim while a request waits for its answer. The handler makes much garbage and answers after
+/// 1.4 s: nothing else is there to do, so the loop would trim after 1 s, if the heap says that it is worth it
+/// (it depends on the last GC: 4 sizes, 4 servers at once). With the answer after 0.5 s nobody asks for a trim.
+#[test]
+fn s19_no_idle_trim_while_a_request_waits() {
+    let held = |ms: u32, n: u32| {
+        let code = format!(
+            "const s = Ep9.serve({{ port: 0, fetch() {{
+               let k = [];
+               for (let r = 0; r < 9; r++) {{ k = []; for (let i = 0; i < {n}; i++) k.push('x'.repeat(1600 + (i & 7))); }}
+               k = null;
+               return new Promise((ok) => setTimeout(() => {{ s.stop(); ok(new Response('[answer]')); }}, {ms}));
+             }} }});
+             print('listening ' + s.port);"
+        );
+        let r = run(&code, move |buf| {
+            let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port(&buf, 0)));
+            let mut s = TcpStream::connect_timeout(&addr, SOCKET).expect("a connection");
+            s.set_read_timeout(Some(SOCKET)).expect("a limit");
+            s.write_all(b"GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")
+                .expect("a request");
+            let mut got = String::new();
+            s.read_to_string(&mut got).expect("the answer");
+            assert!(got.ends_with("[answer]"), "{got}");
+        });
+        assert_eq!(r.status, 0, "{}", r.out);
+        r.held_trims
+    };
+    let all = |ms: u32| {
+        std::thread::scope(|t| {
+            let runs = [2_000, 3_000, 4_000, 5_000].map(|n| t.spawn(move || held(ms, n)));
+            runs.map(|r| r.join().expect("a run"))
+        })
+    };
+    let (long, short) = (all(1400), all(500));
+    assert!(long.contains(&1), "{long:?}");
+    assert_eq!(short, [0; 4]);
 }

@@ -1025,3 +1025,227 @@ fn io_tasks_from_one_poll_are_grouped_into_contiguous_batches() {
     assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Terminated);
     assert_eq!(h.events, ["batch:[1:1]", "completion:9"]);
 }
+
+/// A host with memory to give back `due` times: it logs each trim.
+struct Trims {
+    rec: Rec,
+    due: usize,
+    /// A request waits before this time: no trim.
+    held_until: u64,
+}
+
+impl TurnHost for Trims {
+    fn run_task(&mut self, task: Task) -> Turn {
+        if matches!(task, Task::Drain) {
+            self.rec.waiters = self.rec.waiters.saturating_sub(1);
+        }
+        self.rec.run_task(task)
+    }
+    fn waiters(&mut self) -> usize {
+        self.rec.waiters()
+    }
+    fn trim_due(&mut self) -> bool {
+        self.due > 0
+    }
+    fn trim(&mut self) -> bool {
+        if self.rec.clock.now_ms() < self.held_until {
+            self.rec
+                .log
+                .push(format!("held@{}", self.rec.clock.now_ms()));
+            return false;
+        }
+        self.due -= 1;
+        self.rec
+            .log
+            .push(format!("trim@{}", self.rec.clock.now_ms()));
+        true
+    }
+}
+
+/// A wait longer than `IDLE_TRIM_MS` ends there for a trim, once if the host then has nothing left. The
+/// timers keep their times.
+#[test]
+fn a_long_wait_trims_once() {
+    let run = |due: usize, mode: RunMode| {
+        let mut rec = Rec::new();
+        rec.timer("a", 500);
+        rec.timer("b", 1400);
+        rec.timer("c", 5000);
+        let lp = Rc::clone(&rec.lp);
+        let mut h = Trims {
+            rec,
+            due,
+            held_until: 0,
+        };
+        let stop = lp.run(&mut h, mode);
+        (stop, log(&h.rec))
+    };
+    // 500 and 900 ms are no long waits; the third wait is.
+    let (stop, log) = run(1, RunMode::Default);
+    assert_eq!(
+        (stop, log.as_str()),
+        (Stop::Done, "a@500 b@1400 trim@2400 c@5000")
+    );
+    let (_, log) = run(0, RunMode::Default);
+    assert_eq!(log, "a@500 b@1400 c@5000");
+    // One iteration waits for the event, as before.
+    let mut rec = Rec::new();
+    rec.timer("c", 5000);
+    let lp = Rc::clone(&rec.lp);
+    let mut h = Trims {
+        rec,
+        due: 1,
+        held_until: 0,
+    };
+    assert_eq!(lp.run(&mut h, RunMode::Once), Stop::Done);
+    assert_eq!((h.rec.log.join(" ").as_str(), h.due), ("c@5000", 1));
+}
+
+/// An event in the first part of a long wait: no trim.
+#[test]
+fn an_event_in_the_wait_puts_the_trim_off() {
+    let mut rec = Rec::new();
+    rec.lp.begin_op();
+    rec.lp.waker().post(Task::Completion {
+        op: 1,
+        result: Ok(0),
+    });
+    rec.timer("t", 1200);
+    let lp = Rc::clone(&rec.lp);
+    let mut h = Trims {
+        rec,
+        due: 1,
+        held_until: 0,
+    };
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    // The virtual clock goes on by the whole wait (1000 ms), so the timer waits only 200 ms more.
+    assert_eq!(log(&h.rec), "completion 1 Ok(0) t@1200");
+    assert_eq!(h.due, 1);
+}
+
+/// The servers have an interval that does not keep the loop alive: it is no work, so the loop is idle
+/// although it never waits long. An interval that keeps the loop alive is work.
+#[test]
+fn an_unref_interval_does_not_put_the_trim_off() {
+    for (refed, want) in [
+        (false, "s@300 s@600 s@900 trim@1000 s@1200 s@1500 end@1600"),
+        (true, "s@300 s@600 s@900 s@1200 s@1500 end@1600"),
+    ] {
+        let mut rec = Rec::new();
+        let s = rec.interval("s", 300);
+        rec.lp.set_timer_ref(s, refed);
+        let end = rec.timer("end", 1600);
+        rec.on(end, move |lp| {
+            lp.clear_timer(s);
+        });
+        let lp = Rc::clone(&rec.lp);
+        let mut h = Trims {
+            rec,
+            due: 1,
+            held_until: 0,
+        };
+        assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+        assert_eq!(log(&h.rec), want);
+    }
+}
+
+/// The host of the next test: a loop with one trim due and `end`, a timer at `ms`.
+fn trims_with_end(ms: u64) -> Trims {
+    let mut rec = Rec::new();
+    rec.timer("end", ms);
+    Trims {
+        rec,
+        due: 1,
+        held_until: 0,
+    }
+}
+
+/// The host says that a request waits: the loop asks again after another second, not at once.
+#[test]
+fn a_waiting_request_puts_the_trim_off() {
+    let mut h = trims_with_end(5000);
+    h.held_until = 2500;
+    let lp = Rc::clone(&h.rec.lp);
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    assert_eq!(log(&h.rec), "held@1000 held@2000 trim@3000 end@5000");
+}
+
+/// The trim must not hold up what the loop has to do next: a timer that is due just after it runs first,
+/// and so does an immediate that a background interval queued.
+#[test]
+fn a_trim_makes_no_timer_and_no_immediate_late() {
+    let run = |mut h: Trims| {
+        let lp = Rc::clone(&h.rec.lp);
+        assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+        log(&h.rec)
+    };
+    let last = IDLE_TRIM_MS + TRIM_ROOM_MS;
+    assert_eq!(run(trims_with_end(1002)), "end@1002");
+    assert_eq!(run(trims_with_end(last - 1)), "end@1049");
+    assert_eq!(run(trims_with_end(last)), "trim@1000 end@1050");
+    // The background interval at 1020 ms puts the trim off too, but it is no work: with no immediate the trim
+    // would follow it at once, as it does at 2040 ms.
+    let mut h = trims_with_end(5000);
+    let s = h.rec.interval("s", 1020);
+    h.rec.lp.set_timer_ref(s, false);
+    let i = h.rec.lp.next_id();
+    h.rec.names.insert(i, "immediate".into());
+    let mut first = true;
+    h.rec.on(s, move |lp| {
+        if std::mem::take(&mut first) {
+            lp.add_immediate(i);
+        } else {
+            lp.clear_timer(s);
+        }
+    });
+    assert_eq!(
+        run(h),
+        "s@1020 immediate@1020 s@2040 trim@2040 end@5000",
+        "the second after the immediate ends at 2020 ms, too near to the interval at 2040"
+    );
+}
+
+/// No trim while another thread can give the loop work at any moment: an op or a waiter of
+/// `Atomics.waitAsync`. The second without work begins when it is over.
+#[test]
+fn no_trim_while_an_op_or_a_waiter_waits() {
+    let mut h = trims_with_end(4000);
+    h.rec.lp.begin_op();
+    let lp = Rc::clone(&h.rec.lp);
+    let done = h.rec.timer("done", 1500);
+    h.rec.timer("next", 1600);
+    h.rec.on(done, |lp| {
+        lp.waker().post(Task::Completion {
+            op: 7,
+            result: Ok(0),
+        });
+    });
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    assert_eq!(
+        log(&h.rec),
+        "done@1500 completion 7 Ok(0) next@1600 trim@2600 end@4000"
+    );
+    // A waiter: POLL waits in slices of 5 ms. It waits for 1500 ms here, then it is gone.
+    let mut h = trims_with_end(4000);
+    h.rec.waiters = 300;
+    let lp = Rc::clone(&h.rec.lp);
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    let log: Vec<_> = h
+        .rec
+        .log
+        .iter()
+        .filter(|l| !l.starts_with("drain"))
+        .collect();
+    assert_eq!(log, ["trim@2500", "end@4000"]);
+}
+
+/// A wait that ends with no task is no idle time: a wake, or bytes that are only a part of a request.
+#[test]
+fn a_wake_puts_the_trim_off() {
+    let mut h = trims_with_end(3000);
+    let lp = Rc::clone(&h.rec.lp);
+    lp.waker().wake();
+    assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
+    // The virtual clock goes on by the whole wait, 1000 ms.
+    assert_eq!(log(&h.rec), "trim@2000 end@3000");
+}

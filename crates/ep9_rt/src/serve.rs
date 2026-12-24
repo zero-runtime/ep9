@@ -150,6 +150,9 @@ pub(crate) struct State {
     /// The handler promises that got 2 reactions (test S5: none for a ready promise, F4).
     #[cfg(test)]
     reactions: Cell<usize>,
+    /// The idle trims that a request put off (test S19).
+    #[cfg(test)]
+    held_trims: Cell<usize>,
     /// The settings of each server that listened (test S4).
     #[cfg(test)]
     listened: RefCell<Vec<ServerOptions>>,
@@ -167,6 +170,15 @@ pub(crate) struct State {
 impl State {
     fn http(&self) -> &Rc<RefCell<Http>> {
         self.http.get_or_init(Rc::default)
+    }
+
+    /// True if a request waits for its answer ([`Http::waits`]): no idle trim then.
+    pub(crate) fn request_waits(&self) -> bool {
+        let waits = self.http.get().is_some_and(|h| h.borrow().waits());
+        #[cfg(test)]
+        self.held_trims
+            .set(self.held_trims.get() + usize::from(waits));
+        waits
     }
 
     /// Whether `id` is the loop timer of [`sweep`].

@@ -601,6 +601,14 @@ impl Http {
         })
     }
 
+    /// True if a client waits for the answer of its request, or a part of a request is here.
+    pub(crate) fn waits(&self) -> bool {
+        self.conns.iter().filter_map(|s| s.open.as_ref()).any(|o| {
+            let part = o.stage == Stage::Reading && o.conn.phase() != Phase::Idle;
+            part || matches!(o.stage, Stage::Ready | Stage::Running)
+        })
+    }
+
     /// The timers at the time `now`, `age` after the last look at the sockets (`Loop::io_age`): a
     /// time is over if it was over at that look, as bytes that came later are not read yet. `end`
     /// gets each connection whose time is over: with the 408 bytes for a request that did not come

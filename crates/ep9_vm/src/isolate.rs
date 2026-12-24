@@ -619,6 +619,28 @@ impl Isolate {
         self.rt.heap.collect();
     }
 
+    /// The end of a turn of the host's event loop: the host calls it between two calls of
+    /// [`Isolate::with_cx`], when the answer of the turn is out. If the next turn would run a garbage
+    /// collection in its middle, it runs now, where only what waits for a later turn is alive
+    /// (`ep9_heap` `Heap::end_turn`). Most calls cost a few loads.
+    #[inline]
+    pub fn end_turn(&mut self) {
+        if self.rt.heap.end_turn() {
+            self.rt.heap.collect_between_turns();
+        }
+    }
+
+    /// The host has nothing to do. True if [`Isolate::trim_idle`] would be short now and give memory
+    /// back to the system (`ep9_heap` `Heap::idle_trim_due`).
+    pub fn idle_trim_due(&self) -> bool {
+        self.rt.heap.idle_trim_due()
+    }
+
+    /// A full garbage collection that gives the free memory back to the system at once.
+    pub fn trim_idle(&mut self) {
+        self.rt.heap.trim_idle();
+    }
+
     /// Runs the heap verifier.
     pub fn verify_heap(&self) -> Result<VerifyReport, VerifyError> {
         self.rt.heap.verify()
