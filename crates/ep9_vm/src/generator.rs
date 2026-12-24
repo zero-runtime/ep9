@@ -92,8 +92,11 @@ pub(crate) fn is_generator(g: u64) -> bool {
 
 /// Completes the generator `g`: state closed, and its saved values are dropped (nothing can
 /// resume it again).
+#[inline]
 pub(crate) fn close(rt: &Runtime, g: u64) {
-    object::gen_set(rt, g, genf::STATE, int32_bits(genf::STATE_CLOSED));
+    debug_assert!(is_generator(g));
+    // An int32 is no cell: no barrier (E1).
+    put(object::cell(g), genf::STATE, int32_bits(genf::STATE_CLOSED));
     object::gen_release(rt, g);
 }
 
@@ -262,7 +265,7 @@ fn run_direct(cx: &mut Cx, g: u64, want: i32, first: i32, mode: i32, v: u64) -> 
     note_hot(Hot::Direct);
     // The frame is there, so the body runs. No GC point since the checks.
     object::wr(&rt.heap, regs, elems::DATA + 8 * genf::REGS_INPUT, v);
-    object::gen_set(rt, g, genf::RESUME_MODE, int32_bits(mode));
+    put(object::cell(g), genf::RESUME_MODE, int32_bits(mode));
     rt.stack().set_fp(fp);
     cx.budget -= 1;
     // SAFETY: `fp` is a frame for `fi` that `push_resume_frame` just wrote; its code is verified,
@@ -355,7 +358,33 @@ pub(crate) fn resume_async_function(cx: &mut Cx, g: u64, mode: i32, v: u64) -> R
             "ep9 internal error: an async function resumed while it is not suspended",
         ));
     }
-    match run_direct(cx, g, genf::MODE_ASYNC_FUNCTION, 0, mode, v) {
+    let r = run_direct(cx, g, genf::MODE_ASYNC_FUNCTION, 0, mode, v);
+    async_function_left(cx, g, mode, v, r)
+}
+
+/// The usual resume of the job of an `await` (`abi::Cx::await_job_in_place`): [`run_direct`] for an
+/// async function object. Any `g` that `await_object` takes. `None`: nothing changed.
+#[inline(always)]
+pub(crate) fn run_async_function(cx: &mut Cx, g: u64, mode: i32, v: u64) -> Option<u64> {
+    run_direct(cx, g, genf::MODE_ASYNC_FUNCTION, 0, mode, v)
+}
+
+/// True if the frame of the async function object `g` left with the accumulator `r`
+/// ([`run_async_function`]) as it should: it waits again, or it settled its promise.
+#[inline(always)]
+pub(crate) fn async_function_ran(g: u64, r: u64) -> bool {
+    r != 0 && object::gen_get_i32(g, genf::STATE) != genf::STATE_EXECUTING
+}
+
+/// The steps of [`resume_async_function`] after [`run_direct`] gave `r`.
+pub(crate) fn async_function_left(
+    cx: &mut Cx,
+    g: u64,
+    mode: i32,
+    v: u64,
+    r: Option<u64>,
+) -> Res<()> {
+    match r {
         Some(0) => return Err(Throw),
         Some(_) => {}
         None => {
@@ -385,6 +414,15 @@ pub(crate) fn await_object(v: u64) -> Option<u64> {
             genf::MODE_ASYNC_FUNCTION | genf::MODE_ASYNC_GENERATOR
         ))
     .then_some(v)
+}
+
+/// True if a program can hold `g`, an object that an `await` suspends ([`await_object`]): an async
+/// generator, or the body of a module (the module's environment holds it, `module::env::EVALUATE`; it
+/// is its own receiver). Nothing that a program can reach holds the object of an async function call.
+/// Not a GC point.
+#[inline(always)]
+pub(crate) fn is_reachable_by_programs(g: u64) -> bool {
+    is_async_generator(g) || object::gen_get(g, genf::RECEIVER) == g
 }
 
 /// The host side of `next`/`return`/`throw`.
@@ -524,70 +562,111 @@ pub(crate) fn is_async_generator(g: u64) -> bool {
 
 /// A new async generator record in state suspended-start, with an empty queue. GC point.
 pub(crate) fn new_async_generator_record(rt: &Runtime) -> u64 {
-    let r = object::new_list(rt, agf::RECORD_LEN, UNDEFINED);
-    object::list_set(rt, r, agf::STATE, int32_bits(agf::STATE_SUSPENDED_START));
-    r
+    // The order of the constants of `agf`.
+    let state = int32_bits(agf::STATE_SUSPENDED_START);
+    let fields: [u64; agf::RECORD_LEN] = [state, UNDEFINED, UNDEFINED, UNDEFINED, UNDEFINED];
+    object::new_list_of(rt, fields)
 }
 
+/// A list cell of `N` entries behind one check: an async generator record ([`agf::RECORD_LEN`]) or a
+/// request ([`agf::REQUEST_LEN`]). Only the functions here make and store one.
+#[derive(Clone, Copy)]
+struct AgList<const N: usize>(CellPtr);
+
+impl<const N: usize> AgList<N> {
+    /// Panics in every build for a list of another length: then each entry is inside its cell.
+    #[inline(always)]
+    fn of(list: u64) -> AgList<N> {
+        assert!(object::list_len(list) == N, "an async generator list");
+        AgList(object::cell(list))
+    }
+
+    #[inline(always)]
+    fn get(self, i: usize) -> u64 {
+        debug_assert!(i < N);
+        object::rd(self.0, elems::DATA + 8 * i)
+    }
+
+    /// Stores any Value.
+    #[inline(always)]
+    fn set(self, rt: &Runtime, i: usize, v: u64) {
+        debug_assert!(i < N);
+        object::wr(&rt.heap, self.0, elems::DATA + 8 * i, v);
+    }
+
+    /// Stores a value that is no cell (E1: no barrier).
+    #[inline(always)]
+    fn put(self, i: usize, v: u64) {
+        debug_assert!(i < N);
+        put(self.0, elems::DATA + 8 * i, v);
+    }
+}
+
+type AgRecord = AgList<{ agf::RECORD_LEN }>;
+type AgRequest = AgList<{ agf::REQUEST_LEN }>;
+
 /// The record of the async generator `g`.
-fn ag_record(g: u64) -> u64 {
+#[inline(always)]
+fn ag_record(g: u64) -> AgRecord {
     debug_assert!(is_async_generator(g));
-    object::gen_get(g, genf::ASYNC)
+    AgList::of(object::gen_get(g, genf::ASYNC))
 }
 
 /// `[[AsyncGeneratorState]]` of `g`.
+#[inline(always)]
 pub(crate) fn ag_state(g: u64) -> i32 {
-    crate::frame::int32_of(object::list_get(ag_record(g), agf::STATE))
+    crate::frame::int32_of(ag_record(g).get(agf::STATE))
 }
 
 /// Sets `[[AsyncGeneratorState]]` of `g`.
-pub(crate) fn set_ag_state(rt: &Runtime, g: u64, state: i32) {
-    object::list_set(rt, ag_record(g), agf::STATE, int32_bits(state));
+#[inline(always)]
+pub(crate) fn set_ag_state(g: u64, state: i32) {
+    ag_record(g).put(agf::STATE, int32_bits(state));
 }
 
 /// The first request of the queue of `g`, if any.
-fn ag_head(g: u64) -> Option<u64> {
-    let h = object::list_get(ag_record(g), agf::HEAD);
-    (h != UNDEFINED).then_some(h)
+#[inline(always)]
+fn ag_head(g: u64) -> Option<AgRequest> {
+    let h = ag_record(g).get(agf::HEAD);
+    (h != UNDEFINED).then(|| AgList::of(h))
 }
 
 /// The completion of the first request of `g`: (mode, value).
+#[inline(always)]
 fn ag_head_completion(g: u64) -> Option<(i32, u64)> {
-    ag_head(g).map(|h| {
-        (
-            crate::frame::int32_of(object::list_get(h, agf::MODE)),
-            object::list_get(h, agf::VALUE),
-        )
-    })
+    ag_head(g).map(|h| (crate::frame::int32_of(h.get(agf::MODE)), h.get(agf::VALUE)))
 }
 
 /// AsyncGeneratorEnqueue (§27.6.3.3): appends a request (`mode`, `value`, `promise`) to the
 /// queue of `g`. GC point: the values live in Rust locals.
+#[inline(always)]
 pub(crate) fn ag_enqueue(rt: &Runtime, g: u64, mode: i32, value: u64, promise: u64) {
-    let req = object::new_list(rt, agf::REQUEST_LEN, UNDEFINED);
-    object::list_set(rt, req, agf::MODE, int32_bits(mode));
-    object::list_set(rt, req, agf::VALUE, value);
-    object::list_set(rt, req, agf::PROMISE, promise);
+    // The order of the constants of `agf`.
+    let fields: [u64; agf::REQUEST_LEN] = [int32_bits(mode), value, promise, UNDEFINED];
+    let req = object::new_list_of(rt, fields);
     let record = ag_record(g);
-    let tail = object::list_get(record, agf::TAIL);
+    let tail = record.get(agf::TAIL);
     if tail == UNDEFINED {
-        object::list_set(rt, record, agf::HEAD, req);
+        record.set(rt, agf::HEAD, req);
     } else {
-        object::list_set(rt, tail, agf::NEXT, req);
+        AgRequest::of(tail).set(rt, agf::NEXT, req);
     }
-    object::list_set(rt, record, agf::TAIL, req);
+    record.set(rt, agf::TAIL, req);
 }
 
 /// Removes the first request of `g` and returns its promise. Not a GC point.
+#[inline(always)]
 pub(crate) fn ag_dequeue(rt: &Runtime, g: u64) -> Option<u64> {
     let record = ag_record(g);
     let head = ag_head(g)?;
-    let next = object::list_get(head, agf::NEXT);
-    object::list_set(rt, record, agf::HEAD, next);
+    let next = head.get(agf::NEXT);
     if next == UNDEFINED {
-        object::list_set(rt, record, agf::TAIL, UNDEFINED);
+        record.put(agf::HEAD, UNDEFINED);
+        record.put(agf::TAIL, UNDEFINED);
+    } else {
+        record.set(rt, agf::HEAD, next);
     }
-    Some(object::list_get(head, agf::PROMISE))
+    Some(head.get(agf::PROMISE))
 }
 
 /// %Promise% of the current realm, or not implemented (an embedder without ep9_builtins).
@@ -605,7 +684,18 @@ fn promise_constructor(cx: &mut Cx, what: &str) -> Res<u64> {
 
 /// A new pending promise of %Promise% (NewPromiseCapability(%Promise%): only the VM settles
 /// it). GC point.
+#[inline(always)]
 fn new_pending_promise(cx: &mut Cx, what: &str) -> Res<u64> {
+    match HostCx::new(cx).pending_in_place() {
+        Some(p) => Ok(p),
+        None => first_pending_promise(cx, what),
+    }
+}
+
+/// [`new_pending_promise`] for the first promise of a realm, or a realm with no %Promise%.
+#[cold]
+#[inline(never)]
+fn first_pending_promise(cx: &mut Cx, what: &str) -> Res<u64> {
     promise_constructor(cx, what)?;
     let proto = crate::builtins::intrinsic(cx.rt(), IntrinsicId::PromisePrototype);
     Ok(HostCx::new(cx)
@@ -624,7 +714,18 @@ fn reject_pending(cx: &mut Cx, p: u64, reason: u64) {
 
 /// Resolves the pending promise `p` with `value` (the resolve function's steps: a thenable
 /// takes a job, a throwing `then` getter rejects). GC point; may run JS (a `then` getter).
+#[inline(always)]
 fn resolve_pending(cx: &mut Cx, p: u64, value: u64) -> Res<()> {
+    let mut acx = HostCx::new(cx);
+    if acx.fulfill_in_place(p, value) {
+        return Ok(());
+    }
+    resolve_pending_steps(cx, p, value)
+}
+
+/// [`resolve_pending`] with the lookup of `then`.
+#[inline(never)]
+fn resolve_pending_steps(cx: &mut Cx, p: u64, value: u64) -> Res<()> {
     let mut acx = HostCx::new(cx);
     let p = Local::<crate::abi::JsObject>::from_bits(p);
     if acx.promise_state(p).ok() == Some(crate::abi::PromiseState::Pending) {
@@ -645,6 +746,7 @@ fn resolve_pending(cx: &mut Cx, p: u64, value: u64) -> Res<()> {
 /// | AsyncGeneratorDrainQueue, AsyncGeneratorAwaitReturn closures | the current realm | the current realm |
 ///
 /// GC point; may run JS (a `then` getter on %Object.prototype%).
+#[inline(always)]
 fn ag_complete_step(cx: &mut Cx, g: u64, throw: bool, value: u64, done: bool) -> Res<()> {
     let rt = cx.rt();
     let Some(p) = ag_dequeue(rt, g) else {
@@ -667,7 +769,7 @@ fn ag_drain_queue(cx: &mut Cx, g: u64) -> Res<()> {
     debug_assert_eq!(ag_state(g), agf::STATE_DRAINING);
     loop {
         let Some((mode, value)) = ag_head_completion(g) else {
-            set_ag_state(cx.rt(), g, agf::STATE_COMPLETED);
+            set_ag_state(g, agf::STATE_COMPLETED);
             return Ok(());
         };
         match mode {
@@ -769,9 +871,8 @@ fn await_return_settled<'s>(
 /// that ids 39 and 40 kept, [`async_generator_body_done`]) and for a frame that could not
 /// run. GC point; may run JS.
 pub(crate) fn async_generator_complete(cx: &mut Cx, g: u64, throw: bool, value: u64) -> Res<()> {
-    let rt = cx.rt();
-    close(rt, g);
-    set_ag_state(rt, g, agf::STATE_DRAINING);
+    close(cx.rt(), g);
+    set_ag_state(g, agf::STATE_DRAINING);
     ag_complete_step(cx, g, throw, value, true)?;
     ag_drain_queue(cx, g)
 }
@@ -785,28 +886,29 @@ pub(crate) fn async_generator_complete(cx: &mut Cx, g: u64, throw: bool, value: 
 /// the queue after the frame returned, in the resumer's realm (X-AG2). Not a GC point.
 pub(crate) fn async_generator_body_done(rt: &Runtime, g: u64, throw: bool, value: u64) {
     close(rt, g);
-    set_ag_state(rt, g, agf::STATE_DRAINING);
+    set_ag_state(g, agf::STATE_DRAINING);
     let record = ag_record(g);
     let kind = if throw {
         agf::RESULT_THROW
     } else {
         agf::RESULT_NORMAL
     };
-    object::list_set(rt, record, agf::RESULT, value);
-    object::list_set(rt, record, agf::RESULT_KIND, int32_bits(kind));
+    record.set(rt, agf::RESULT, value);
+    record.put(agf::RESULT_KIND, int32_bits(kind));
 }
 
 /// Takes the completion that [`async_generator_body_done`] kept for `g`, if any: (throw,
 /// value). Not a GC point.
-fn ag_take_result(rt: &Runtime, g: u64) -> Option<(bool, u64)> {
+#[inline(always)]
+fn ag_take_result(g: u64) -> Option<(bool, u64)> {
     let record = ag_record(g);
-    let kind = object::list_get(record, agf::RESULT_KIND);
+    let kind = record.get(agf::RESULT_KIND);
     if kind == UNDEFINED {
         return None;
     }
-    let value = object::list_get(record, agf::RESULT);
-    object::list_set(rt, record, agf::RESULT, UNDEFINED);
-    object::list_set(rt, record, agf::RESULT_KIND, UNDEFINED);
+    let value = record.get(agf::RESULT);
+    record.put(agf::RESULT, UNDEFINED);
+    record.put(agf::RESULT_KIND, UNDEFINED);
     Some((crate::frame::int32_of(kind) == agf::RESULT_THROW, value))
 }
 
@@ -818,7 +920,7 @@ fn ag_take_result(rt: &Runtime, g: u64) -> Option<(bool, u64)> {
 /// suspending" (step 11). GC point; may run JS.
 pub(crate) fn async_generator_yield(cx: &mut Cx, g: u64, value: u64) -> Res<()> {
     ag_complete_step(cx, g, false, value, false)?;
-    set_ag_state(cx.rt(), g, agf::STATE_SUSPENDED_YIELD);
+    set_ag_state(g, agf::STATE_SUSPENDED_YIELD);
     Ok(())
 }
 
@@ -847,16 +949,20 @@ pub(crate) fn async_generator_run(cx: &mut Cx, g: u64, mode: i32, v: u64) -> Res
                 "ep9 internal error: an async generator resumed while it is not suspended",
             ));
         }
-        set_ag_state(cx.rt(), g, agf::STATE_EXECUTING);
-        let r = resume_frame::<true>(cx, g, mode, v);
+        set_ag_state(g, agf::STATE_EXECUTING);
+        let r = match run_direct(cx, g, genf::MODE_ASYNC_GENERATOR, 0, mode, v) {
+            Some(0) => Err(Throw),
+            Some(_) => Ok(()),
+            None => resume_frame::<true>(cx, g, mode, v).map(|_| ()),
+        };
         // AsyncGeneratorStart step 4: the generator context is gone (`run_resumed`
         // restored the resumer's realm); then CompleteStep and DrainQueue.
-        if let Some((throw, value)) = ag_take_result(cx.rt(), g) {
+        if let Some((throw, value)) = ag_take_result(g) {
             debug_assert!(r.is_ok(), "a throw after the body completed");
             debug_assert_eq!(ag_state(g), agf::STATE_DRAINING);
             ag_complete_step(cx, g, throw, value, true)?;
             ag_drain_queue(cx, g)?;
-            return r.map(|_| ());
+            return r;
         }
         if let Err(t) = r {
             return ag_frame_failed(cx, g, t);
@@ -893,7 +999,7 @@ fn async_generator_request(cx: &mut Cx, g: u64, mode: i32, v: u64, method: &str)
         genf::RESUME_THROW if state == agf::STATE_SUSPENDED_START => {
             // throw step 5: a suspended-start generator is completed first.
             close(rt, g);
-            set_ag_state(rt, g, agf::STATE_COMPLETED);
+            set_ag_state(g, agf::STATE_COMPLETED);
             state = agf::STATE_COMPLETED;
         }
         _ => {}
@@ -927,7 +1033,7 @@ fn async_generator_request(cx: &mut Cx, g: u64, mode: i32, v: u64, method: &str)
             if state == agf::STATE_SUSPENDED_START {
                 close(cx.rt(), g);
             }
-            set_ag_state(cx.rt(), g, agf::STATE_DRAINING);
+            set_ag_state(g, agf::STATE_DRAINING);
             if !ag_await_return(cx, g)? {
                 ag_drain_queue(cx, g)?;
             }
@@ -1053,7 +1159,7 @@ fn get_method(cx: &mut Cx, v: u64, key: u64) -> Res<u64> {
 /// IteratorClose(iteratorRecord, completion) (§7.4.11) of the sync iterator `iter`, for a
 /// normal completion (`throw` false: errors of `return` and a non-object result throw) or a
 /// throw completion (`throw` true: they are ignored; the caller keeps its own throw).
-fn sync_iterator_close(cx: &mut Cx, iter: u64, throw: bool) -> Res<()> {
+pub(crate) fn sync_iterator_close(cx: &mut Cx, iter: u64, throw: bool) -> Res<()> {
     let r = (|| {
         let key = crate::atoms::intern_str(cx.rt(), "return");
         let m = get_method(cx, iter, key)?;
@@ -1087,18 +1193,57 @@ fn reject_with_throw(cx: &mut Cx, p: u64, t: Throw) -> Res<u64> {
     Ok(p)
 }
 
+/// `value` and `done` of the iterator result `result`, if it has the shape of the VM's own results
+/// (`object::new_iter_result`): the 2 Gets of data properties. GC point (the first result of a realm).
+#[inline(always)]
+fn own_iter_result(rt: &Runtime, result: u64) -> Option<(u64, bool)> {
+    let s = crate::shape::iter_result_shape(rt)?;
+    (kinds::is_object(result) && crate::shape::shape_of(result) == s).then(|| {
+        let field = |i: usize| object::rd(object::cell(result), object::obj::FIXED + 8 * i);
+        (field(0), conv::to_boolean(field(1)))
+    })
+}
+
+/// Step 6 to the end of AsyncFromSyncIteratorContinuation (§27.1.6.4) with no function
+/// (`abi::Cx::sync_step`), for the promise `p` of the step.
+fn async_from_sync_step(
+    cx: &mut Cx,
+    p: u64,
+    (value, done): (u64, bool),
+    iter: u64,
+    close_on_rejection: bool,
+) -> Res<u64> {
+    let closes = !done && close_on_rejection;
+    let close = if closes { iter } else { UNDEFINED };
+    if let Err(t) = HostCx::new(cx).sync_step(p, value, done, close) {
+        // 7. Not done and closeOnRejection: IteratorClose(syncIteratorRecord, valueWrapper) keeps
+        // the throw. 8. IfAbruptRejectPromise.
+        let e = HostCx::new(cx).catch_exception(t)?.bits();
+        if closes {
+            sync_iterator_close(cx, iter, true)?;
+        }
+        reject_pending(cx, p, e);
+    }
+    Ok(p)
+}
+
 /// AsyncFromSyncIteratorContinuation(result, promiseCapability, syncIteratorRecord,
-/// closeOnRejection) (§27.1.6.4). `result` is an object. GC point; may run JS.
+/// closeOnRejection) (§27.1.6.4). `result` is an object. With no `functions` (the resolving functions
+/// of `p`) it makes none ([`async_from_sync_step`]). GC point; may run JS.
 fn async_from_sync_continuation(
     cx: &mut Cx,
     result: u64,
     p: u64,
-    resolve: u64,
-    reject: u64,
+    functions: Option<(u64, u64)>,
     iter: u64,
     close_on_rejection: bool,
 ) -> Res<u64> {
     let rt = cx.rt();
+    if functions.is_none()
+        && let Some(step) = own_iter_result(rt, result)
+    {
+        return async_from_sync_step(cx, p, step, iter, close_on_rejection);
+    }
     // 2-3. done = Completion(IteratorComplete(result)); IfAbruptRejectPromise.
     let done = match crate::property::get(cx, result, rt.atom(Atom::Done)) {
         Ok(d) => conv::to_boolean(d),
@@ -1108,6 +1253,9 @@ fn async_from_sync_continuation(
     let value = match crate::property::get(cx, result, rt.atom(Atom::ValueKey)) {
         Ok(v) => v,
         Err(t) => return reject_with_throw(cx, p, t),
+    };
+    let Some((resolve, reject)) = functions else {
+        return async_from_sync_step(cx, p, (value, done), iter, close_on_rejection);
     };
     // 6. valueWrapper = Completion(PromiseResolve(%Promise%, value)).
     let c = promise_constructor(cx, "async-from-sync iterators")?;
@@ -1199,10 +1347,17 @@ fn async_from_sync_method<'s>(
     let value = args.get(0).bits();
     let o = this.bits();
     let cx = cx.inner();
-    // 2. Let promiseCapability be ! NewPromiseCapability(%Promise%).
-    let c = promise_constructor(cx, "async-from-sync iterators")?;
-    let cap = HostCx::new(cx).new_promise_capability(Local::<crate::abi::JsValue>::from_bits(c))?;
-    let (p, resolve, reject) = (cap.promise.bits(), cap.resolve.bits(), cap.reject.bits());
+    // 2. Let promiseCapability be ! NewPromiseCapability(%Promise%). Its functions are for the
+    // reaction of the last step, which needs none in the home realm.
+    let (p, functions) = if HostCx::new(cx).in_home_realm() {
+        (new_pending_promise(cx, "async-from-sync iterators")?, None)
+    } else {
+        let c = promise_constructor(cx, "async-from-sync iterators")?;
+        let c = Local::<crate::abi::JsValue>::from_bits(c);
+        let cap = HostCx::new(cx).new_promise_capability(c)?;
+        let functions = (cap.resolve.bits(), cap.reject.bits());
+        (cap.promise.bits(), Some(functions))
+    };
     // 1. Assert: O has a [[SyncIteratorRecord]] internal slot (JS never sees O).
     let Some((iter, next)) = sync_iterator_record(o) else {
         let msg = format!(
@@ -1215,6 +1370,13 @@ fn async_from_sync_method<'s>(
     };
     let args1 = [value];
     let call_args: &[u64] = if present { &args1 } else { &[] };
+    if mode == genf::RESUME_NEXT
+        && functions.is_none()
+        && let Some(step) = crate::abi::iter::step_builtin(cx.rt(), iter, next)
+    {
+        // The result object of the built-in `next` has 2 data properties: nobody sees it.
+        return async_from_sync_step(cx, p, step, iter, true).map(Local::from_bits);
+    }
     let result = match mode {
         genf::RESUME_NEXT => {
             // 4-5. IteratorNext(syncIteratorRecord, value); IfAbruptRejectPromise.
@@ -1279,7 +1441,7 @@ fn async_from_sync_method<'s>(
     // 11. AsyncFromSyncIteratorContinuation(result, promiseCapability, syncIteratorRecord,
     // closeOnRejection: true for next and throw, false for return).
     let close = mode != genf::RESUME_RETURN;
-    async_from_sync_continuation(cx, result, p, resolve, reject, iter, close).map(Local::from_bits)
+    async_from_sync_continuation(cx, result, p, functions, iter, close).map(Local::from_bits)
 }
 
 /// `%AsyncFromSyncIteratorPrototype%.next(value)` (§27.1.6.2.1).
@@ -1602,15 +1764,8 @@ pub(crate) fn create_object(cx: &mut Cx, fp: *mut u64, function: u64, receiver: 
             "ep9 internal error: CreateGeneratorObject outside its generator function",
         ));
     }
+    let p = function_prototype(cx, function)?;
     let rt = cx.rt();
-    // §10.1.14 GetPrototypeFromConstructor: `prototype` is a data property of a generator
-    // function ({w}, made lazily), so this runs no JS. The storage has it after the first read;
-    // before, the general Get makes it (GC point).
-    let key = rt.atom(Atom::Prototype);
-    let p = match property::stored_get(rt, function, key) {
-        Some((p, a)) if a & object::attr::ACCESSOR == 0 => p,
-        _ => property::get(cx, function, key)?,
-    };
     let proto = if kinds::is_object(p) {
         p
     } else {
@@ -1622,9 +1777,21 @@ pub(crate) fn create_object(cx: &mut Cx, fp: *mut u64, function: u64, receiver: 
     Ok(new_sync(rt, proto, function, receiver, context, n))
 }
 
-/// A new sync generator (`object::new_generator` in mode `genf::MODE_SYNC`) with the prototype
-/// `proto`. The REGS cell gets no fill: a new cell holds undefined, and a suspend writes the slots
-/// that its resume reads. GC point.
+/// Get(`function`, "prototype") of a generator function or an async generator function (§10.1.14
+/// GetPrototypeFromConstructor): a data property ({w}, made lazily), so this runs no JS. The storage
+/// has it after the first read; before, the general Get makes it (GC point).
+#[inline(always)]
+pub(crate) fn function_prototype(cx: &mut Cx, function: u64) -> Res<u64> {
+    let rt = cx.rt();
+    let key = rt.atom(Atom::Prototype);
+    match property::stored_get(rt, function, key) {
+        Some((p, a)) if a & object::attr::ACCESSOR == 0 => Ok(p),
+        _ => property::get(cx, function, key),
+    }
+}
+
+/// A new sync generator ([`new_in_place`] in mode `genf::MODE_SYNC`) with the prototype `proto`. GC
+/// point.
 #[inline(always)]
 fn new_sync(
     rt: &Runtime,
@@ -1634,19 +1801,78 @@ fn new_sync(
     context: u64,
     regs: usize,
 ) -> u64 {
-    // GC points: the shape, the REGS cell, then the object; the values live in Rust locals (CSS).
+    // GC point: the values live in Rust locals (CSS).
     let shape = crate::shape::initial_shape(rt, proto, kinds::GENERATOR, 0);
+    let mode = genf::MODE_SYNC;
+    new_in_place(
+        rt, shape, mode, function, receiver, context, regs, UNDEFINED,
+    )
+}
+
+/// The object of a call of the async function `function` with the pending `promise`, for `regs`
+/// saved values (`slow::async_fn` id 32). JS never sees it: its prototype is null. GC point.
+#[inline(always)]
+pub(crate) fn new_async_function_object(
+    rt: &Runtime,
+    function: u64,
+    receiver: u64,
+    context: u64,
+    regs: usize,
+    promise: u64,
+) -> u64 {
+    let shape = crate::jobs::generator_shape(rt, crate::frame::NULL);
+    let mode = genf::MODE_ASYNC_FUNCTION;
+    new_in_place(rt, shape, mode, function, receiver, context, regs, promise)
+}
+
+/// The object of a call of the async generator function `function` with the prototype `proto` (an
+/// object or null) and a new `record`, for `regs` saved values (`slow::async_gen` id 36). GC point.
+#[inline(always)]
+pub(crate) fn new_async_generator(
+    rt: &Runtime,
+    proto: u64,
+    function: u64,
+    receiver: u64,
+    context: u64,
+    regs: usize,
+) -> u64 {
+    // GC points: the values live in Rust locals (CSS).
+    let record = new_async_generator_record(rt);
+    let shape = crate::shape::initial_shape(rt, proto, kinds::GENERATOR, 0);
+    let mode = genf::MODE_ASYNC_GENERATOR;
+    new_in_place(rt, shape, mode, function, receiver, context, regs, record)
+}
+
+/// A new GENERATOR of the shape `shape` (`object::new_generator`) inside its caller, with `own` in
+/// `genf::ASYNC`. The REGS cell gets no fill: a new cell holds undefined, and a suspend writes the
+/// slots that its resume reads. GC point.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn new_in_place(
+    rt: &Runtime,
+    shape: u64,
+    mode: i32,
+    function: u64,
+    receiver: u64,
+    context: u64,
+    regs: usize,
+    own: u64,
+) -> u64 {
+    // GC points: the REGS cell, then the object; the values live in Rust locals (CSS).
     let r = rt.alloc(kinds::ELEMENTS, elems::DATA + 8 * regs);
     InitStores::new().init(r, elems::CAPACITY, int32_bits(regs as i32));
     let g = object::alloc_from_shape(rt, kinds::GENERATOR, shape);
     let to = InitStores::new();
     to.init(g, genf::STATE, int32_bits(genf::STATE_EXECUTING));
-    to.init(g, genf::MODE, int32_bits(genf::MODE_SYNC));
+    to.init(g, genf::MODE, int32_bits(mode));
     to.init(g, genf::FUNCTION, function);
     to.init(g, genf::RECEIVER, receiver);
     to.init(g, genf::CONTEXT, context);
     to.init(g, genf::REGS, r.to_value().to_bits());
     to.init(g, genf::RESUME_MODE, int32_bits(genf::RESUME_NEXT));
-    // `genf::ASYNC` stays undefined.
+    // A new cell holds undefined.
+    if own != UNDEFINED {
+        to.init(g, genf::ASYNC, own);
+    }
     g.to_value().to_bits()
 }

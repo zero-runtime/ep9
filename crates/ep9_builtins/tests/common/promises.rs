@@ -1,4 +1,5 @@
-//! The harness of the promise set's tests (`promise_cells.rs`, `promise_all_fast.rs`): scripts
+//! The harness of the promise set's tests (`promise_cells.rs`, `promise_all_fast.rs`,
+//! `promise_direct.rs`): scripts
 //! on an isolate with `ep9_builtins::TABLE` and the host functions `log`, `createRealm` and
 //! `stop`, with the human fast paths on, off, and on under GC stress, each under its own time
 //! guard; the hit counts; a tracker hook that writes into the log, and one that tries to run a
@@ -244,17 +245,22 @@ pub fn run_with(
 
 /// The cases of `golden/promise-set.txt`: a line `# <group>`, then 3 lines per case: `= <name>
 /// <hits>` (the 6 counts of [`COUNTED`]), the script, and `> ` with node's lines, joined by `|`.
-/// The counts are those of the code before the promise set, where an element of `Promise.all`
-/// counted in `promise-resolve` and `promise-then`; a plain one counts in the last one now.
+/// A plain element of `Promise.all`, `allSettled`, `any` and `race` counts in the last one alone. A
+/// `then` counts when it makes its promise with no capability.
 const CASES: &str = include_str!("../golden/promise-set.txt");
 
 /// Runs each case of `group` on, off and under GC stress, and checks the lines (node's) and the
 /// hits: a guard that takes a fast path more or less often than the case says is wrong, and with
 /// the fast paths off no path may hit. It reports every wrong case, then fails.
 pub fn check(group: &str) {
+    check_in(CASES, group);
+}
+
+/// [`check`] for the cases `cases`, a text in the form of `golden/promise-set.txt`.
+pub fn check_in(cases: &str, group: &str) {
     let mut bad = Vec::new();
     let mut count = 0;
-    let mut lines = CASES.lines();
+    let mut lines = cases.lines();
     lines.find(|l| l.strip_prefix("# ") == Some(group));
     let mut lines = lines.take_while(|l| !l.starts_with("# "));
     while let Some(name) = lines.next() {

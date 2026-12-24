@@ -10,11 +10,13 @@ abi: #[derive(Clone, Copy)] pub struct Rest<'s> { .. }
 abi: #[derive(Clone, Copy, Debug)] pub struct PromiseCapability<'s> { pub promise: Local<'s, JsObject>, pub resolve: Local<'s>, pub reject: Local<'s> }
 abi: #[derive(Clone, Copy, Debug, Default)] pub struct PropertyDescriptor<'s> { pub value: Option<Local<'s>>, pub get: Option<Local<'s>>, pub set: Option<Local<'s>>, pub writable: Option<bool>, pub enumerable: Option<bool>, pub configurable: Option<bool> }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum PrimitiveType { Number, Boolean, String, Symbol }
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum PromiseCombinator { All, AllSettled, Any, Race }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum PromiseRejectionOperation { Reject, Handle }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum PromiseState { Pending, Fulfilled, Rejected }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum ToPrimitiveHint { Default, Number, String }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] #[repr(u16)] #[non_exhaustive] pub enum ObjectClass { .. (part 2: the ObjectClass golden) }
 abi: #[derive(Clone, Debug, Default, PartialEq, Eq)] pub struct MatchRecord { .. }
+abi: #[derive(Debug)] pub enum PromiseCombination<'s> { Done(Local<'s, JsObject>), NotStarted, Partial(PromiseListState<'s>) }
 abi: #[derive(Debug)] pub struct CollectionCursor<'s> { .. }
 abi: #[derive(Debug)] pub struct IteratorRecord<'s> { .. }
 abi: #[repr(transparent)] pub struct Local<'s, T = JsValue> { .. }
@@ -204,8 +206,10 @@ abi: impl<'s> Cx<'s> :: pub fn poll_interrupt(&mut self) -> JsResult<()>
 abi: impl<'s> Cx<'s> :: pub fn prevent_extensions(&mut self, impl Into<Local<'s, JsObject>>) -> JsResult<bool>
 abi: impl<'s> Cx<'s> :: pub fn primitive_data(&self, impl Into<Local<'s>>) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn promise_is_handled(&mut self, impl Into<Local<'s>>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn promise_record<const N: usize>(&self, Local<'s, JsObject>) -> [Local<'s>; N]
 abi: impl<'s> Cx<'s> :: pub fn promise_resolve(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn promise_result(&mut self, impl Into<Local<'s>>) -> JsResult<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn promise_species_constructor(&mut self, impl Into<Local<'s, JsObject>>) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn promise_state(&mut self, impl Into<Local<'s>>) -> JsResult<PromiseState>
 abi: impl<'s> Cx<'s> :: pub fn promise_with_resolvers(&mut self, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn prototype_walk_step(&mut self, impl Into<Local<'s, JsObject>>, &mut u32) -> JsResult<Local<'s>>
@@ -640,6 +644,9 @@ path: ep9_vm::ObjectProps = builtins::ObjectProps
 path: ep9_vm::Preset = exec::Preset
 path: ep9_vm::PrimitiveType = abi::PrimitiveType
 path: ep9_vm::PromiseCapability = abi::PromiseCapability
+path: ep9_vm::PromiseCombination = abi::PromiseCombination
+path: ep9_vm::PromiseCombinator = abi::PromiseCombinator
+path: ep9_vm::PromiseListState = abi::PromiseListState
 path: ep9_vm::PromiseRejectionOperation = abi::PromiseRejectionOperation
 path: ep9_vm::PromiseRejectionTracker = abi::PromiseRejectionTracker
 path: ep9_vm::PromiseState = abi::PromiseState
@@ -680,6 +687,9 @@ path: ep9_vm::abi::MatchRecord
 path: ep9_vm::abi::ObjectClass
 path: ep9_vm::abi::PrimitiveType
 path: ep9_vm::abi::PromiseCapability
+path: ep9_vm::abi::PromiseCombination
+path: ep9_vm::abi::PromiseCombinator
+path: ep9_vm::abi::PromiseListState
 path: ep9_vm::abi::PromiseRejectionOperation
 path: ep9_vm::abi::PromiseRejectionTracker
 path: ep9_vm::abi::PromiseState
@@ -958,6 +968,8 @@ embed (not core): impl Isolate :: pub fn set_import_meta_hook(&mut self, Option<
 abi: impl<'s> Cx<'s> :: pub fn create_iterator_result(&mut self, impl Into<Local<'s>>, bool) -> Local<'s, JsObject>
 abi: impl<'s> Cx<'s> :: pub fn promise_reject(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn promise_finally_fast(&mut self, Local<'s, JsObject>, impl Into<Local<'s>>) -> Option<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn promise_get_resolve(&mut self, impl Into<Local<'s>>) -> JsResult<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn promise_invoke_then<const N: usize>(&mut self, impl Into<Local<'s>>, [Local<'s>; N]) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn json_push_number(&self, Local<'s>, &mut JsonText) -> bool
 abi: impl<'s> Cx<'s> :: pub fn json_shape_members(&mut self, impl Into<Local<'s, JsObject>>, impl FnMut(&mut Self, Local<'s, JsKey>, Option<&[u8]>, Local<'s>) -> JsResult<()>) -> JsResult<bool>
 abi: impl<'s> Cx<'s> :: pub fn json_lacks_to_json(&mut self, Local<'s>) -> bool
@@ -1021,6 +1033,7 @@ embed (not core): pub const SMI_FIELD_NUMBER_IN_OBJECT: i32
 embed (not core): pub const SMI_STRING_LENGTH: i32
 embed (not core): pub const STRING_CELL_LENGTH: u32
 abi: impl<'s> Cx<'s> :: pub fn promise_then_element(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, i32, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn promise_then_steps(&mut self, Local<'s, JsObject>, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<Local<'s>>
 embed (not core): RuntimeTableTail field 09: pub call_frame: RtFn1
 embed (not core): RuntimeTableTail field 10: pub access_push: RtFn1
 embed (not core): RuntimeTableTail field 11: pub construct_frame: RtFn1
@@ -1125,6 +1138,7 @@ abi: impl<'s> Cx<'s> :: pub fn write_buffer_bytes(&mut self, impl Into<Local<'s>
 abi: impl<'s> Cx<'s> :: pub fn string_ascii_case(&mut self, impl Into<Local<'s, JsString>>, bool) -> Option<Local<'s, JsString>>
 abi: impl<'s> Cx<'s> :: pub fn string_of_unit(&mut self, u16) -> Local<'s, JsString>
 abi: impl<'s> Cx<'s> :: pub fn new_promise_list(&mut self, &IteratorRecord<'s>, impl Into<Local<'s>>) -> (Local<'s, JsObject>, u32, Local<'s, JsObject>)
+abi: impl<'s> Cx<'s> :: pub fn new_promise_record<const N: usize>(&mut self, [Local<'s>; N]) -> Local<'s, JsObject>
 abi: #[derive(Clone, Copy, Debug)] pub struct WalkIds { pub set_values: BuiltinId, pub set_next: BuiltinId, pub map_entries: BuiltinId, pub map_next: BuiltinId }
 abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum OwnKind { Keys, Values, Entries }
 abi: #[derive(Debug)] pub struct Callback<'s> { .. }
@@ -1215,6 +1229,7 @@ path: ep9_vm::abi::JsonNode
 path: ep9_vm::abi::JsonObjects
 path: ep9_vm::abi::JsonValues
 abi: #[derive(Debug)] pub struct LateArray<'s> { .. }
+abi: #[derive(Debug)] pub struct PromiseListState<'s> { pub iterator: IteratorRecord<'s>, pub capability: PromiseCapability<'s>, pub promise_resolve: Local<'s>, pub next_promise: Local<'s>, pub index: u32, pub list: Option<(Local<'s, JsObject>, u32, Local<'s, JsObject>)> }
 abi: impl<'s> Cx<'s> :: pub fn close_join(&mut self)
 abi: impl<'s> Cx<'s> :: pub fn dense_concat(&mut self, impl Into<Local<'s, JsObject>>, Args<'s>, BuiltinId) -> JsResult<Option<Local<'s, JsArray>>>
 abi: impl<'s> Cx<'s> :: pub fn dense_put_all(&mut self, impl Into<Local<'s, JsObject>>, usize, impl Fn(usize) -> Local<'s>) -> bool
@@ -1234,6 +1249,7 @@ abi: impl<'s> Cx<'s> :: pub fn clear_dead_stack(&self)
 abi: impl<'s> Cx<'s> :: pub fn find_key(&self, impl Into<Local<'s>>, u64, Local<'s, JsKey>) -> Option<Option<u64>>
 abi: impl<'s> Cx<'s> :: pub fn memo_get(&self, Local<'s, JsArray>, Local<'s, JsKey>) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn memo_put(&mut self, Local<'s, JsArray>, Local<'s, JsKey>, impl Into<Local<'s>>)
+abi: impl<'s> Cx<'s> :: pub fn new_aggregate_error(&mut self, impl Into<Local<'s, JsObject>>) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn new_builtin_constructor(&mut self, HostFn, &str, u32, impl Into<Local<'s>>, impl Into<Local<'s, JsObject>>) -> Local<'s, JsFunction>
 abi: impl<'s> Cx<'s> :: pub fn new_object_like(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> Option<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn new_private_name(&mut self, &str) -> Local<'s, JsKey>
@@ -1243,6 +1259,7 @@ abi: impl<'s> Cx<'s> :: pub fn new_string_latin1(&mut self, &[u8]) -> JsResult<L
 abi: impl<'s> Cx<'s> :: pub fn own_is(&self, impl Into<Local<'s, JsObject>>, Local<'s, JsKey>, impl Into<Local<'s>>) -> bool
 abi: impl<'s> Cx<'s> :: pub fn private_get(&self, impl Into<Local<'s>>, Local<'s, JsKey>) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn private_name(&self, impl Into<Local<'s, JsObject>>) -> Option<Local<'s, JsKey>>
+abi: impl<'s> Cx<'s> :: pub fn promise_combinator(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, PromiseCombinator) -> JsResult<PromiseCombination<'s>>
 abi: impl<'s> Cx<'s> :: pub fn reads_undefined(&self, impl Into<Local<'s, JsObject>>, Local<'s, JsKey>) -> bool
 abi: impl<'s> Cx<'s> :: pub fn set_dense_item(&mut self, impl Into<Local<'s>>, u64, impl Into<Local<'s>>) -> bool
 abi: impl JsonObjects<'_> :: pub fn buffers(&mut self) -> (&mut Vec<u8>, &mut Vec<u16>)

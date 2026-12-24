@@ -217,7 +217,7 @@ type Case = (&'static str, &'static str, &'static [&'static str], u64);
 /// hits of each run (0 with the fast paths off): one for each result that §7.4.14 makes, the ones
 /// that a helper or a constructor reads from an inner iterator too. A built-in that reads the values
 /// of an Array makes none (ITER-DIRECT, `ep9_vm` abi/iter.rs), as `new Float64Array([1.5, 2])` of
-/// `typed`. It reports every wrong case, then fails.
+/// `typed`; nor does a step of `for await` in the first realm. It reports every wrong case, then fails.
 fn check(cases: &[Case]) {
     let mut bad = Vec::new();
     for &(name, src, want, hits) in cases {
@@ -519,6 +519,9 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
             ],
             2,
         ),
+        // SYNC-STEP (`ep9_vm` generator.rs `async_from_sync_method`): each of the 3 steps makes the
+        // result that the program gets. The built-in `next` of the Array makes none: the step reads
+        // the element from the iterator (`step_builtin` of abi/iter.rs), and no JS code can see it.
         (
             "async-from-sync: for await over a sync iterable",
             "Object.defineProperty(P0, 'then', { configurable: true, get: function () { if (Object.hasOwn(this, 'done')) log('get then:', show(this)); } }); (async function () { for await (var v of ['p', Promise.resolve('q')]) log('v', v); log('end'); })();",
@@ -530,7 +533,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "get then: value=undefined wec, done=true wec",
                 "end",
             ],
-            6,
+            3,
         ),
         (
             "async-from-sync: yield * of a sync iterator with no return",
@@ -989,6 +992,9 @@ fn a_result_belongs_to_the_realm_of_its_maker() {
             ],
             18,
         ),
+        // A call makes 4 results that the program gets: the 2 steps over `[1]`, the step over `[2]`, and
+        // the `return` of the `break`. `fa` runs 2 times in the first realm: 4 each (SYNC-STEP, above).
+        // `fb` runs in the other realm, with the spec steps: the 3 results of the built-in `next` too, 7.
         (
             "for await of 2 realms, to the end and with a break",
             "var other = createRealm(), P1 = other.Object.prototype, A = makers(globalThis), B = makers(other); function of(r) { return gpo(r) === P0 ? 'A' : gpo(r) === P1 ? 'B' : '?'; } var nextB = other.Function('it', 'return it.next();'), nextA = function (it) { return it.next(); }; [[P0, 'A'], [P1, 'B']].forEach(function (p) { Object.defineProperty(p[0], 'then', { configurable: true, get: function () { if (Object.hasOwn(this, 'done')) log(p[1], of(this), this.value, this.done); } }); }); var src = 'return (async function () { for await (var v of [1]) ; for await (var v of [2]) break; })'; var fa = Function(src)(), fb = other.Function(src)(); fa().then(fb).then(fa).then(function () { log('end'); });",
@@ -1007,7 +1013,7 @@ fn a_result_belongs_to_the_realm_of_its_maker() {
                 "A A undefined true",
                 "end",
             ],
-            21,
+            15,
         ),
         (
             "Intl segment iterators of 2 realms",

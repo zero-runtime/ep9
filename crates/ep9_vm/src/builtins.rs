@@ -2516,6 +2516,8 @@ pub(crate) struct LazyGroups {
     id: [Option<u8>; IntrinsicId::ALL.len()],
     /// (species getter, `then`) as the tables install them ([`find_promise_ids`]).
     promise: Option<(BuiltinId, BuiltinId)>,
+    /// `Promise.resolve` ([`promise_resolve_id`]).
+    promise_resolve: Option<BuiltinId>,
 }
 
 impl LazyGroups {
@@ -2524,6 +2526,7 @@ impl LazyGroups {
         module: Vec::new(),
         id: [None; IntrinsicId::ALL.len()],
         promise: None,
+        promise_resolve: None,
     };
 
     fn compute(modules: &[&'static BuiltinModule]) -> LazyGroups {
@@ -2692,6 +2695,7 @@ fn lazy_groups(embedder: Option<&'static BuiltinTable>) -> &'static LazyGroups {
             tables(embedder).flat_map(|t| t.modules.iter()).collect();
         LazyGroups {
             promise: find_promise_ids(&modules),
+            promise_resolve: find_promise_resolve_id(&modules),
             ..LazyGroups::compute(&modules)
         }
     })
@@ -2731,6 +2735,26 @@ fn find_promise_ids(modules: &[&'static BuiltinModule]) -> Option<(BuiltinId, Bu
         }
     }
     species.zip(then)
+}
+
+/// The id of the definition of the key `resolve` on %Promise% as `modules` install it, if its value
+/// is a `Builtin`.
+fn find_promise_resolve_id(modules: &[&'static BuiltinModule]) -> Option<BuiltinId> {
+    let of = |m: &&'static BuiltinModule| {
+        let props = m.props.iter().filter(|o| o.target == IntrinsicId::Promise);
+        let mut props = props.flat_map(|o| o.props);
+        props.find_map(|p| match p.value {
+            PropValue::Builtin(i) if p.key.string_text() == Some("resolve") => Some(m.id(i)),
+            _ => None,
+        })
+    };
+    modules.iter().find_map(of)
+}
+
+/// The id of `Promise.resolve` as the isolate's tables install it, or `None`. The guard of
+/// COMBINATOR-DIRECT (`Cx::promise_combinator`) reads it. Not a GC point.
+pub(crate) fn promise_resolve_id(rt: &Runtime) -> Option<BuiltinId> {
+    lazy_of(rt).promise_resolve
 }
 
 /// (species getter, `then`): the ids of the getter of `Promise[@@species]` and of

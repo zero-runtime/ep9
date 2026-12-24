@@ -611,6 +611,236 @@ fn a_tracker_hook_cannot_run_a_checkpoint_while_an_await_resumes() {
     }
 }
 
+// ---- a full native stack ---------------------------------------------------------------------
+
+/// A hook that asks for a checkpoint: one line for each call, with the messages of the reason and of
+/// what it got. It reads the `message` fields, because a ToString of an Error needs a frame.
+fn asking_tracker<'s>(cx: &mut Cx<'s>, p: Local<'s, JsObject>, op: PromiseRejectionOperation) {
+    fn message<'s>(cx: &mut Cx<'s>, e: Local<'s>) -> String {
+        let e = e.as_object().expect("an Error");
+        let m = cx.get(e, "message").expect("a data property");
+        cx.to_rust_string(m).expect("a string")
+    }
+    assert_eq!(op, PromiseRejectionOperation::Reject);
+    let reason = cx.promise_result(p).expect("a promise");
+    let reason = message(cx, reason);
+    let got = match cx.perform_microtask_checkpoint() {
+        Ok(()) => "ok".to_string(),
+        Err(t) => {
+            let e = cx.catch_exception(t).expect("no termination");
+            message(cx, e)
+        }
+    };
+    TRACKED.with(|t| t.borrow_mut().push(format!("{reason}; {got}")));
+}
+
+/// About the address of the stack pointer of the caller.
+#[inline(never)]
+fn stack_now() -> usize {
+    let here = 0u8;
+    std::ptr::from_ref(std::hint::black_box(&here)).addr()
+}
+
+/// Runs `f` with the stack pointer at `target` or up to 1 KiB below it.
+#[inline(never)]
+fn at_stack(target: usize, f: &mut dyn FnMut()) {
+    let mut pad = [0u8; 256];
+    std::hint::black_box(&mut pad);
+    if stack_now() > target {
+        at_stack(target, f);
+    } else {
+        f();
+    }
+    std::hint::black_box(&mut pad);
+}
+
+/// The job of an `await` with little native stack left: at each depth around the limit the function
+/// goes on, or its promise is rejected with the RangeError. The frame that no stack was left for is
+/// not there when the tracker hook hears that, and the mark `resuming_await` stands for the host frame
+/// of the spec steps, so a hook that asks for a checkpoint gets its Error at each depth. After the
+/// job the mark is off: the next checkpoint runs. (Not with the fast paths off: there the closure of
+/// the `await` is the call that does not fit, and its throw goes nowhere.)
+#[test]
+fn an_await_with_a_full_stack_rejects_and_the_hook_gets_the_error() {
+    const FULL: &str =
+        "Maximum call stack size exceeded; a microtask checkpoint needs an empty JS stack";
+    let run = |start: &'static str| {
+        std::thread::Builder::new()
+            .stack_size(4 << 20)
+            .spawn(move || {
+                let mut i = isolate(false, Some(asking_tracker));
+                TRACKED.with(|t| t.borrow_mut().clear());
+                i.with_cx(|cx| {
+                    let src = "async function f() { await 0; log('body'); } function g() {} \
+                               async function* h() { await 0; log('body'); }";
+                    cx.run_script(
+                        compile(&format!("{src} function start() {{ {start} }}")),
+                        "full.js",
+                    )
+                    .map(|_| ())
+                })
+                .expect("runs");
+                // The first depth, in steps of 1 KiB, where no call of a function fits.
+                let (mut limit, mut target) = (0, stack_now());
+                while limit == 0 {
+                    target -= 1 << 10;
+                    at_stack(target, &mut || {
+                        let r = i.with_cx(|cx| {
+                            let g = cx.global_binding("g")?.expect("g");
+                            cx.call(g, Local::undefined(), &[]).map(|_| ())
+                        });
+                        if r.is_err() {
+                            limit = target;
+                        }
+                    });
+                }
+                // From there up, to the depth from which the body has run 32 times in turn. That is
+                // some KiB in a release build and more in a build with no optimization.
+                let (mut ran, mut full, top) = (0, 0, stack_now());
+                let mut target = limit - (8 << 10);
+                while ran < 32 {
+                    assert!(target < top, "the body never runs 32 times in turn");
+                    i.with_cx(|cx| {
+                        let start = cx.global_binding("start")?.expect("start");
+                        cx.call(start, Local::undefined(), &[]).map(|_| ())
+                    })
+                    .expect("the part before the await runs");
+                    let mut r = Ok(());
+                    at_stack(target, &mut || r = i.perform_microtask_checkpoint());
+                    assert!(r.is_ok(), "{r:?}");
+                    let hook = TRACKED.with(|t| core::mem::take(&mut *t.borrow_mut()));
+                    let log = take_log();
+                    // The call of `log` in the body can be the one that does not fit.
+                    let at = limit as isize - target as isize;
+                    match hook.as_slice() {
+                        [] => {
+                            assert_eq!(log, ["body"], "{at} bytes below the limit");
+                            ran += 1;
+                        }
+                        [line] => {
+                            assert_eq!((line.as_str(), log.len()), (FULL, 0), "{at} below");
+                            (ran, full) = (0, full + 1);
+                        }
+                        more => panic!("{more:?}"),
+                    }
+                    let _ = i.take_unhandled_rejections();
+                    assert_eq!(
+                        i.perform_microtask_checkpoint().map_err(|e| e.message),
+                        Ok(())
+                    );
+                    target += 128;
+                }
+                finish(i);
+                full
+            })
+            .expect("a thread")
+            .join()
+            .expect("no panic")
+    };
+    for start in ["f();", "h().next();"] {
+        assert!(run(start) > 0, "{start} fits at each depth");
+    }
+}
+
+// ---- what a waiting object keeps alive ---------------------------------------------------------
+
+/// Runs `src` on `i` with a checkpoint, below a pad of zeros: its native frames leave no stale words
+/// where the next collection reads the stack.
+#[inline(never)]
+fn run_below_a_pad(i: &mut Isolate, src: &str) {
+    let mut pad = [0u8; 64 << 10];
+    std::hint::black_box(&mut pad);
+    i.with_cx_checkpoint(|cx| cx.run_script(compile(src), "waits.js").map(|_| ()))
+        .expect("runs");
+    std::hint::black_box(&mut pad);
+}
+
+/// An object that waits stands in the reaction list of its promise and holds the entry behind it
+/// (AWAIT-SELF). A program can hold an async generator, and through a closure the body of a module
+/// that waits at its top level. Such an object must not keep the older waiters of its promise, with
+/// all their locals, when nothing else reaches that promise (node frees them too).
+#[test]
+fn an_object_that_a_program_holds_keeps_no_other_waiter() {
+    // `take()` gives the promise of the round; after its last waiter took it, only the reaction lists
+    // of the waiters lead to it. `older` is the waiter that must go.
+    const START: &str = "var kept = [], freed = 0, slot = null; \
+        var reg = new FinalizationRegistry(function () { freed++; }); \
+        function take() { var p = slot[0]; if (--slot[1] === 0) slot = null; return p; } \
+        function start(n) { slot = [new Promise(function () {}), n]; } \
+        async function older() { var big = { v: 1 }; reg.register(big, 0); await take(); log(big); } \
+        async function* held() { var own = { v: 2 }; await take(); log(own); } \
+        function keep(g) { g.next(); kept.push(g); }";
+    const ROUNDS: usize = 20;
+    let cases = [
+        (
+            "an async generator behind a function",
+            "start(2); older(); keep(held());",
+        ),
+        (
+            "an async generator behind 2 functions",
+            "start(3); older(); older(); keep(held());",
+        ),
+        (
+            "a function behind an async generator",
+            "start(3); older(); keep(held()); older();",
+        ),
+        ("the body of a module", ""),
+    ];
+    let freed = |round: &'static str| {
+        common::on_big_stack(move || {
+            let mut i = isolate(false, None);
+            run_below_a_pad(&mut i, START);
+            for n in 0..ROUNDS {
+                if !round.is_empty() {
+                    run_below_a_pad(&mut i, &format!("(function () {{ {round} }})();"));
+                    continue;
+                }
+                let unit = ep9_frontend::compile(
+                    "start(2); older(); kept.push(function () { return import.meta; }); await take();",
+                    SourceOpts::module(),
+                    CompileOptions::default(),
+                )
+                .expect("compiles");
+                let mut resolve =
+                    |_: &str, _: &str| -> Result<String, String> { Err("no import".into()) };
+                let mut load = |_: &str| -> CompileResult { unreachable!("no import") };
+                let ended = i.with_cx(|cx| {
+                    let name = format!("m{n}.js");
+                    match cx.run_module(unit, &name, &mut resolve, &mut load) {
+                        Ok(_) => Ok(true),
+                        Err(t) => cx.catch_exception(t).map(|_| false),
+                    }
+                });
+                assert!(matches!(ended, Ok(false)), "the module waits for ever");
+            }
+            for _ in 0..2 {
+                common::scrub_and_collect(&mut i);
+                i.perform_microtask_checkpoint().expect("the cleanup jobs");
+            }
+            run_below_a_pad(&mut i, "log(kept.length, freed);");
+            let out = take_log();
+            finish(i);
+            out
+        })
+    };
+    for (name, round) in cases {
+        let out = freed(round);
+        let n: Vec<usize> = out[0]
+            .split(' ')
+            .map(|n| n.parse().expect("a number"))
+            .collect();
+        let each = round.matches("older()").count().max(1);
+        assert_eq!(n[0], ROUNDS, "{name}");
+        // A stale word of the stack may keep one of them.
+        assert!(
+            n[1] + 2 >= each * ROUNDS,
+            "{name}: {} of {} freed",
+            n[1],
+            each * ROUNDS
+        );
+    }
+}
+
 // ---- allocation per await ----------------------------------------------------------------
 
 /// The bytes that the script `src` allocates, with the human fast paths `on`.

@@ -175,9 +175,11 @@ pub(crate) fn suspend_generator(
     // The stores below log a host only for a cell among the values, so a generator that saves
     // only numbers, or has no context, would come here at each suspend: these stores of a cell
     // log both hosts, for one GC cycle (a REGS cell in large object space only gets a dirty card,
-    // so an old one comes here at each suspend).
+    // so an old one comes here at each suspend). The input keeps its value: an object that waits in
+    // the list of a promise has its NEXT there (`jobs::Waiting`).
+    let input = regs.get(genf::REGS_INPUT);
     regs.set(rt, genf::REGS_INPUT, g);
-    regs.set(rt, genf::REGS_INPUT, UNDEFINED);
+    regs.set(rt, genf::REGS_INPUT, input);
     object::gen_set(rt, g, genf::CONTEXT, g);
     regs.set_each(rt, 1, params, |i| {
         // SAFETY: a frame has max(argc, parameter_count) argument slots (`call::push_frame`),

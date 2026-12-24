@@ -609,9 +609,10 @@ fn allocated(src: &'static str, on: bool) -> u64 {
     })
 }
 
-/// `Promise.resolve(i)` on the fast steps allocates at least 170 bytes less than the spec
-/// steps: no capability record and 2 closures (72 + 144 B). Measured as the difference
-/// between 20,000 and 10,000 calls of the same loop, so the script's own cells cancel out.
+/// `Promise.resolve(i)` on the fast steps allocates at least 140 bytes less than the spec
+/// steps: not the 2 resolving functions of the capability (144 B; they share a flag of the promise, so
+/// they have no record). Measured as the difference between 20,000 and 10,000 calls of the same loop,
+/// so the script's own cells cancel out.
 #[test]
 fn promise_resolve_of_a_value_allocates_less() {
     let ten = "for (var i = 0; i < 10000; i++) Promise.resolve(i);";
@@ -620,7 +621,7 @@ fn promise_resolve_of_a_value_allocates_less() {
     let fast = per_call(true);
     let spec = per_call(false);
     assert!(
-        spec >= fast + 170,
+        spec >= fast + 140,
         "{spec} bytes per call with the fast paths off, {fast} on"
     );
 }
