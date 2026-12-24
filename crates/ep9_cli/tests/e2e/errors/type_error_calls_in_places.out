@@ -1,0 +1,908 @@
+stmt     | nope()                 | ReferenceError: nope is not defined
+stmt     | u()                    | TypeError: u is not a function
+stmt     | o.nope()               | TypeError: o.nope is not a function
+stmt     | o.q.nope(1)            | TypeError: o.q.nope is not a function
+stmt     | o["nope"]()            | TypeError: o.nope is not a function
+stmt     | o[five]()              | TypeError: o[five] is not a function
+stmt     | f()()                  | TypeError: f(...) is not a function
+stmt     | o.f()()                | TypeError: o.f(...) is not a function
+stmt     | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+stmt     | (0, u)()               | TypeError: (0 , u) is not a function
+stmt     | new u()                | TypeError: u is not a constructor
+stmt     | new o.nope()           | TypeError: o.nope is not a constructor
+stmt     | u`x`                   | TypeError: u is not a function
+stmt     | o.nope`x`              | TypeError: o.nope is not a function
+stmt     | u(...[])               | TypeError: u is not a function
+stmt     | o.nope(...[])          | TypeError: o.nope is not a function
+stmt     | o.nope?.x()            | ok
+stmt     | o.q?.nope()            | TypeError: o.q?.nope is not a function
+stmt     | this.nope()            | TypeError: this.nope is not a function
+stmt     | (() => 5)()            | ok
+stmt     | (function () {})()     | ok
+stmt     | id(o).nope()           | TypeError: id(...).nope is not a function
+stmt     | await0()               | ReferenceError: await0 is not defined
+stmt     | super0                 | ReferenceError: super0 is not defined
+stmt     | f()                    | ok
+stmt     | o.f()                  | ok
+stmt     | o.f(1, 2)              | ok
+stmt     | five                   | ok
+stmt     | o.five                 | ok
+stmt     | id(five)               | ok
+stmt     | id(id)(five)           | ok
+stmt     | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+stmt     | [1].nope()             | TypeError: [1].nope is not a function
+stmt     | "s".nope()             | TypeError: "s".nope is not a function
+stmt     | JSON.nope()            | TypeError: JSON.nope is not a function
+spread   | nope()                 | ReferenceError: nope is not defined
+spread   | u()                    | TypeError: u is not a function or its return value is not iterable
+spread   | o.nope()               | TypeError: o.nope is not a function or its return value is not iterable
+spread   | o.q.nope(1)            | TypeError: o.q.nope is not a function or its return value is not iterable
+spread   | o["nope"]()            | TypeError: o.nope is not a function or its return value is not iterable
+spread   | o[five]()              | TypeError: o[five] is not a function or its return value is not iterable
+spread   | f()()                  | TypeError: f is not a function or its return value is not iterable
+spread   | o.f()()                | TypeError: o.f is not a function or its return value is not iterable
+spread   | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+spread   | (0, u)()               | TypeError: (0 , u) is not a function or its return value is not iterable
+spread   | new u()                | TypeError: u is not a constructor
+spread   | new o.nope()           | TypeError: o.nope is not a constructor
+spread   | u`x`                   | TypeError: u is not a function or its return value is not iterable
+spread   | o.nope`x`              | TypeError: o.nope is not a function or its return value is not iterable
+spread   | u(...[])               | TypeError: u is not a function or its return value is not iterable
+spread   | o.nope(...[])          | TypeError: o.nope is not a function or its return value is not iterable
+spread   | o.nope?.x()            | TypeError: (intermediate value) is not iterable
+spread   | o.q?.nope()            | TypeError: o.q?.nope is not a function
+spread   | this.nope()            | TypeError: this.nope is not a function or its return value is not iterable
+spread   | (() => 5)()            | TypeError: (intermediate value) is not a function or its return value is not iterable
+spread   | (function () {})()     | TypeError: (intermediate value) is not a function or its return value is not iterable
+spread   | id(o).nope()           | TypeError: id.nope is not a function or its return value is not iterable
+spread   | await0()               | ReferenceError: await0 is not defined
+spread   | super0                 | ReferenceError: super0 is not defined
+spread   | f()                    | TypeError: f is not a function or its return value is not iterable
+spread   | o.f()                  | TypeError: o.f is not a function or its return value is not iterable
+spread   | o.f(1, 2)              | TypeError: o.f is not a function or its return value is not iterable
+spread   | five                   | TypeError: five is not iterable
+spread   | o.five                 | TypeError: o.five is not iterable
+spread   | id(five)               | TypeError: id is not a function or its return value is not iterable
+spread   | id(id)(five)           | TypeError: id is not a function or its return value is not iterable
+spread   | Object.keys(o).nope()  | TypeError: Object.keys.nope is not a function or its return value is not iterable
+spread   | [1].nope()             | TypeError: [1].nope is not a function or its return value is not iterable
+spread   | "s".nope()             | TypeError: "s".nope is not a function or its return value is not iterable
+spread   | JSON.nope()            | TypeError: JSON.nope is not a function or its return value is not iterable
+forof    | nope()                 | ReferenceError: nope is not defined
+forof    | u()                    | TypeError: u is not a function or its return value is not iterable
+forof    | o.nope()               | TypeError: o.nope is not a function or its return value is not iterable
+forof    | o.q.nope(1)            | TypeError: o.q.nope is not a function or its return value is not iterable
+forof    | o["nope"]()            | TypeError: o.nope is not a function or its return value is not iterable
+forof    | o[five]()              | TypeError: o[five] is not a function or its return value is not iterable
+forof    | f()()                  | TypeError: f is not a function or its return value is not iterable
+forof    | o.f()()                | TypeError: o.f is not a function or its return value is not iterable
+forof    | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+forof    | (0, u)()               | TypeError: (0 , u) is not a function or its return value is not iterable
+forof    | new u()                | TypeError: u is not a constructor
+forof    | new o.nope()           | TypeError: o.nope is not a constructor
+forof    | u`x`                   | TypeError: u is not a function or its return value is not iterable
+forof    | o.nope`x`              | TypeError: o.nope is not a function or its return value is not iterable
+forof    | u(...[])               | TypeError: u is not a function or its return value is not iterable
+forof    | o.nope(...[])          | TypeError: o.nope is not a function or its return value is not iterable
+forof    | o.nope?.x()            | TypeError: o.nope?.x is not iterable (cannot read property Symbol(Symbol.iterator))
+forof    | o.q?.nope()            | TypeError: o.q?.nope is not a function
+forof    | this.nope()            | TypeError: this.nope is not a function or its return value is not iterable
+forof    | (() => 5)()            | TypeError: (intermediate value) is not a function or its return value is not iterable
+forof    | (function () {})()     | TypeError: (intermediate value) is not a function or its return value is not iterable
+forof    | id(o).nope()           | TypeError: id.nope is not a function or its return value is not iterable
+forof    | await0()               | ReferenceError: await0 is not defined
+forof    | super0                 | ReferenceError: super0 is not defined
+forof    | f()                    | TypeError: f is not a function or its return value is not iterable
+forof    | o.f()                  | TypeError: o.f is not a function or its return value is not iterable
+forof    | o.f(1, 2)              | TypeError: o.f is not a function or its return value is not iterable
+forof    | five                   | TypeError: five is not iterable
+forof    | o.five                 | TypeError: o.five is not iterable
+forof    | id(five)               | TypeError: id is not a function or its return value is not iterable
+forof    | id(id)(five)           | TypeError: id is not a function or its return value is not iterable
+forof    | Object.keys(o).nope()  | TypeError: Object.keys.nope is not a function or its return value is not iterable
+forof    | [1].nope()             | TypeError: [1].nope is not a function or its return value is not iterable
+forof    | "s".nope()             | TypeError: "s".nope is not a function or its return value is not iterable
+forof    | JSON.nope()            | TypeError: JSON.nope is not a function or its return value is not iterable
+forof2   | nope()                 | ReferenceError: nope is not defined
+forof2   | u()                    | TypeError: u is not a function or its return value is not iterable
+forof2   | o.nope()               | TypeError: o.nope is not a function or its return value is not iterable
+forof2   | o.q.nope(1)            | TypeError: o.q.nope is not a function or its return value is not iterable
+forof2   | o["nope"]()            | TypeError: o.nope is not a function or its return value is not iterable
+forof2   | o[five]()              | TypeError: o[five] is not a function or its return value is not iterable
+forof2   | f()()                  | TypeError: f is not a function or its return value is not iterable
+forof2   | o.f()()                | TypeError: o.f is not a function or its return value is not iterable
+forof2   | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+forof2   | (0, u)()               | TypeError: (0 , u) is not a function or its return value is not iterable
+forof2   | new u()                | TypeError: u is not a constructor
+forof2   | new o.nope()           | TypeError: o.nope is not a constructor
+forof2   | u`x`                   | TypeError: u is not a function or its return value is not iterable
+forof2   | o.nope`x`              | TypeError: o.nope is not a function or its return value is not iterable
+forof2   | u(...[])               | TypeError: u is not a function or its return value is not iterable
+forof2   | o.nope(...[])          | TypeError: o.nope is not a function or its return value is not iterable
+forof2   | o.nope?.x()            | TypeError: o.nope?.x is not iterable (cannot read property Symbol(Symbol.iterator))
+forof2   | o.q?.nope()            | TypeError: o.q?.nope is not a function
+forof2   | this.nope()            | TypeError: this.nope is not a function or its return value is not iterable
+forof2   | (() => 5)()            | TypeError: (intermediate value) is not a function or its return value is not iterable
+forof2   | (function () {})()     | TypeError: (intermediate value) is not a function or its return value is not iterable
+forof2   | id(o).nope()           | TypeError: id.nope is not a function or its return value is not iterable
+forof2   | await0()               | ReferenceError: await0 is not defined
+forof2   | super0                 | ReferenceError: super0 is not defined
+forof2   | f()                    | TypeError: f is not a function or its return value is not iterable
+forof2   | o.f()                  | TypeError: o.f is not a function or its return value is not iterable
+forof2   | o.f(1, 2)              | TypeError: o.f is not a function or its return value is not iterable
+forof2   | five                   | TypeError: five is not iterable
+forof2   | o.five                 | TypeError: o.five is not iterable
+forof2   | id(five)               | TypeError: id is not a function or its return value is not iterable
+forof2   | id(id)(five)           | TypeError: id is not a function or its return value is not iterable
+forof2   | Object.keys(o).nope()  | TypeError: Object.keys.nope is not a function or its return value is not iterable
+forof2   | [1].nope()             | TypeError: [1].nope is not a function or its return value is not iterable
+forof2   | "s".nope()             | TypeError: "s".nope is not a function or its return value is not iterable
+forof2   | JSON.nope()            | TypeError: JSON.nope is not a function or its return value is not iterable
+decl     | nope()                 | ReferenceError: nope is not defined
+decl     | u()                    | TypeError: u is not a function or its return value is not iterable
+decl     | o.nope()               | TypeError: o.nope is not a function or its return value is not iterable
+decl     | o.q.nope(1)            | TypeError: o.q.nope is not a function or its return value is not iterable
+decl     | o["nope"]()            | TypeError: o.nope is not a function or its return value is not iterable
+decl     | o[five]()              | TypeError: o[five] is not a function or its return value is not iterable
+decl     | f()()                  | TypeError: f is not a function or its return value is not iterable
+decl     | o.f()()                | TypeError: o.f is not a function or its return value is not iterable
+decl     | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+decl     | (0, u)()               | TypeError: (0 , u) is not a function or its return value is not iterable
+decl     | new u()                | TypeError: u is not a constructor
+decl     | new o.nope()           | TypeError: o.nope is not a constructor
+decl     | u`x`                   | TypeError: u is not a function or its return value is not iterable
+decl     | o.nope`x`              | TypeError: o.nope is not a function or its return value is not iterable
+decl     | u(...[])               | TypeError: u is not a function or its return value is not iterable
+decl     | o.nope(...[])          | TypeError: o.nope is not a function or its return value is not iterable
+decl     | o.nope?.x()            | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | o.q?.nope()            | TypeError: o.q?.nope is not a function
+decl     | this.nope()            | TypeError: this.nope is not a function or its return value is not iterable
+decl     | (() => 5)()            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | (function () {})()     | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | id(o).nope()           | TypeError: id.nope is not a function or its return value is not iterable
+decl     | await0()               | ReferenceError: await0 is not defined
+decl     | super0                 | ReferenceError: super0 is not defined
+decl     | f()                    | TypeError: f is not a function or its return value is not iterable
+decl     | o.f()                  | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | o.f(1, 2)              | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | five                   | TypeError: five is not iterable
+decl     | o.five                 | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | id(five)               | TypeError: id is not a function or its return value is not iterable
+decl     | Object.keys(o).nope()  | TypeError: Object.keys.nope is not a function or its return value is not iterable
+decl     | [1].nope()             | TypeError: [1].nope is not a function or its return value is not iterable
+decl     | "s".nope()             | TypeError: "s".nope is not a function or its return value is not iterable
+decl     | JSON.nope()            | TypeError: JSON.nope is not a function or its return value is not iterable
+declvar  | nope()                 | ReferenceError: nope is not defined
+declvar  | u()                    | TypeError: u is not a function or its return value is not iterable
+declvar  | o.nope()               | TypeError: o.nope is not a function or its return value is not iterable
+declvar  | o.q.nope(1)            | TypeError: o.q.nope is not a function or its return value is not iterable
+declvar  | o["nope"]()            | TypeError: o.nope is not a function or its return value is not iterable
+declvar  | o[five]()              | TypeError: o[five] is not a function or its return value is not iterable
+declvar  | f()()                  | TypeError: f is not a function or its return value is not iterable
+declvar  | o.f()()                | TypeError: o.f is not a function or its return value is not iterable
+declvar  | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+declvar  | (0, u)()               | TypeError: (0 , u) is not a function or its return value is not iterable
+declvar  | new u()                | TypeError: u is not a constructor
+declvar  | new o.nope()           | TypeError: o.nope is not a constructor
+declvar  | u`x`                   | TypeError: u is not a function or its return value is not iterable
+declvar  | o.nope`x`              | TypeError: o.nope is not a function or its return value is not iterable
+declvar  | u(...[])               | TypeError: u is not a function or its return value is not iterable
+declvar  | o.nope(...[])          | TypeError: o.nope is not a function or its return value is not iterable
+declvar  | o.nope?.x()            | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+declvar  | o.q?.nope()            | TypeError: o.q?.nope is not a function
+declvar  | this.nope()            | TypeError: this.nope is not a function or its return value is not iterable
+declvar  | (() => 5)()            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+declvar  | (function () {})()     | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+declvar  | id(o).nope()           | TypeError: id.nope is not a function or its return value is not iterable
+declvar  | await0()               | ReferenceError: await0 is not defined
+declvar  | super0                 | ReferenceError: super0 is not defined
+declvar  | f()                    | TypeError: f is not a function or its return value is not iterable
+declvar  | o.f()                  | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+declvar  | o.f(1, 2)              | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+declvar  | five                   | TypeError: five is not iterable
+declvar  | o.five                 | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+declvar  | id(five)               | TypeError: id is not a function or its return value is not iterable
+declvar  | Object.keys(o).nope()  | TypeError: Object.keys.nope is not a function or its return value is not iterable
+declvar  | [1].nope()             | TypeError: [1].nope is not a function or its return value is not iterable
+declvar  | "s".nope()             | TypeError: "s".nope is not a function or its return value is not iterable
+declvar  | JSON.nope()            | TypeError: JSON.nope is not a function or its return value is not iterable
+two      | nope()                 | ReferenceError: nope is not defined
+two      | u()                    | TypeError: u is not a function or its return value is not iterable
+two      | o.nope()               | TypeError: o.nope is not a function or its return value is not iterable
+two      | o.q.nope(1)            | TypeError: o.q.nope is not a function or its return value is not iterable
+two      | o["nope"]()            | TypeError: o.nope is not a function or its return value is not iterable
+two      | o[five]()              | TypeError: o[five] is not a function or its return value is not iterable
+two      | f()()                  | TypeError: f is not a function or its return value is not iterable
+two      | o.f()()                | TypeError: o.f is not a function or its return value is not iterable
+two      | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+two      | (0, u)()               | TypeError: (0 , u) is not a function or its return value is not iterable
+two      | new u()                | TypeError: u is not a constructor
+two      | new o.nope()           | TypeError: o.nope is not a constructor
+two      | u`x`                   | TypeError: u is not a function or its return value is not iterable
+two      | o.nope`x`              | TypeError: o.nope is not a function or its return value is not iterable
+two      | u(...[])               | TypeError: u is not a function or its return value is not iterable
+two      | o.nope(...[])          | TypeError: o.nope is not a function or its return value is not iterable
+two      | o.nope?.x()            | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+two      | o.q?.nope()            | TypeError: o.q?.nope is not a function
+two      | this.nope()            | TypeError: this.nope is not a function or its return value is not iterable
+two      | (() => 5)()            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+two      | (function () {})()     | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+two      | id(o).nope()           | TypeError: id.nope is not a function or its return value is not iterable
+two      | await0()               | ReferenceError: await0 is not defined
+two      | super0                 | ReferenceError: super0 is not defined
+two      | f()                    | TypeError: f is not a function or its return value is not iterable
+two      | o.f()                  | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+two      | o.f(1, 2)              | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+two      | five                   | TypeError: five is not iterable
+two      | o.five                 | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+two      | id(five)               | TypeError: id is not a function or its return value is not iterable
+two      | Object.keys(o).nope()  | TypeError: Object.keys.nope is not a function or its return value is not iterable
+two      | [1].nope()             | TypeError: [1].nope is not a function or its return value is not iterable
+two      | "s".nope()             | TypeError: "s".nope is not a function or its return value is not iterable
+two      | JSON.nope()            | TypeError: JSON.nope is not a function or its return value is not iterable
+assign   | nope()                 | ReferenceError: nope is not defined
+assign   | u()                    | TypeError: u is not a function or its return value is not iterable
+assign   | o.nope()               | TypeError: o.nope is not a function or its return value is not iterable
+assign   | o.q.nope(1)            | TypeError: o.q.nope is not a function or its return value is not iterable
+assign   | o["nope"]()            | TypeError: o.nope is not a function or its return value is not iterable
+assign   | o[five]()              | TypeError: o[five] is not a function or its return value is not iterable
+assign   | f()()                  | TypeError: f is not a function or its return value is not iterable
+assign   | o.f()()                | TypeError: o.f is not a function or its return value is not iterable
+assign   | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+assign   | (0, u)()               | TypeError: (0 , u) is not a function or its return value is not iterable
+assign   | new u()                | TypeError: u is not a constructor
+assign   | new o.nope()           | TypeError: o.nope is not a constructor
+assign   | u`x`                   | TypeError: u is not a function or its return value is not iterable
+assign   | o.nope`x`              | TypeError: o.nope is not a function or its return value is not iterable
+assign   | u(...[])               | TypeError: u is not a function or its return value is not iterable
+assign   | o.nope(...[])          | TypeError: o.nope is not a function or its return value is not iterable
+assign   | o.nope?.x()            | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | o.q?.nope()            | TypeError: o.q?.nope is not a function
+assign   | this.nope()            | TypeError: this.nope is not a function or its return value is not iterable
+assign   | (() => 5)()            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | (function () {})()     | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | id(o).nope()           | TypeError: id.nope is not a function or its return value is not iterable
+assign   | await0()               | ReferenceError: await0 is not defined
+assign   | super0                 | ReferenceError: super0 is not defined
+assign   | f()                    | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | o.f()                  | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | o.f(1, 2)              | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | five                   | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | o.five                 | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | id(five)               | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | id(id)(five)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | Object.keys(o).nope()  | TypeError: Object.keys.nope is not a function or its return value is not iterable
+assign   | [1].nope()             | TypeError: [1].nope is not a function or its return value is not iterable
+assign   | "s".nope()             | TypeError: "s".nope is not a function or its return value is not iterable
+assign   | JSON.nope()            | TypeError: JSON.nope is not a function or its return value is not iterable
+arg      | nope()                 | ReferenceError: nope is not defined
+arg      | u()                    | TypeError: u is not a function
+arg      | o.nope()               | TypeError: o.nope is not a function
+arg      | o.q.nope(1)            | TypeError: o.q.nope is not a function
+arg      | o["nope"]()            | TypeError: o.nope is not a function
+arg      | o[five]()              | TypeError: o[five] is not a function
+arg      | f()()                  | TypeError: f(...) is not a function
+arg      | o.f()()                | TypeError: o.f(...) is not a function
+arg      | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+arg      | (0, u)()               | TypeError: (0 , u) is not a function
+arg      | new u()                | TypeError: u is not a constructor
+arg      | new o.nope()           | TypeError: o.nope is not a constructor
+arg      | u`x`                   | TypeError: u is not a function
+arg      | o.nope`x`              | TypeError: o.nope is not a function
+arg      | u(...[])               | TypeError: u is not a function
+arg      | o.nope(...[])          | TypeError: o.nope is not a function
+arg      | o.nope?.x()            | TypeError: (intermediate value) is not iterable (cannot read property undefined)
+arg      | o.q?.nope()            | TypeError: o.q?.nope is not a function
+arg      | this.nope()            | TypeError: this.nope is not a function
+arg      | (() => 5)()            | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | (function () {})()     | TypeError: (intermediate value)(...) is not iterable (cannot read property undefined)
+arg      | id(o).nope()           | TypeError: id(...).nope is not a function
+arg      | await0()               | ReferenceError: await0 is not defined
+arg      | super0                 | ReferenceError: super0 is not defined
+arg      | f()                    | TypeError: f(...) is not iterable (cannot read property null)
+arg      | o.f()                  | TypeError: o.f(...) is not iterable (cannot read property null)
+arg      | o.f(1, 2)              | TypeError: o.f(...) is not iterable (cannot read property null)
+arg      | five                   | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | o.five                 | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | id(five)               | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | id(id)(five)           | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+arg      | [1].nope()             | TypeError: [1].nope is not a function
+arg      | "s".nope()             | TypeError: "s".nope is not a function
+arg      | JSON.nope()            | TypeError: JSON.nope is not a function
+arg3     | nope()                 | ReferenceError: nope is not defined
+arg3     | u()                    | TypeError: u is not a function
+arg3     | o.nope()               | TypeError: o.nope is not a function
+arg3     | o.q.nope(1)            | TypeError: o.q.nope is not a function
+arg3     | o["nope"]()            | TypeError: o.nope is not a function
+arg3     | o[five]()              | TypeError: o[five] is not a function
+arg3     | f()()                  | TypeError: f(...) is not a function
+arg3     | o.f()()                | TypeError: o.f(...) is not a function
+arg3     | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+arg3     | (0, u)()               | TypeError: (0 , u) is not a function
+arg3     | new u()                | TypeError: u is not a constructor
+arg3     | new o.nope()           | TypeError: o.nope is not a constructor
+arg3     | u`x`                   | TypeError: u is not a function
+arg3     | o.nope`x`              | TypeError: o.nope is not a function
+arg3     | u(...[])               | TypeError: u is not a function
+arg3     | o.nope(...[])          | TypeError: o.nope is not a function
+arg3     | o.nope?.x()            | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | o.q?.nope()            | TypeError: o.q?.nope is not a function
+arg3     | this.nope()            | TypeError: this.nope is not a function
+arg3     | (() => 5)()            | TypeError: (intermediate value) is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | (function () {})()     | TypeError: (intermediate value) is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | id(o).nope()           | TypeError: id(...).nope is not a function
+arg3     | await0()               | ReferenceError: await0 is not defined
+arg3     | super0                 | ReferenceError: super0 is not defined
+arg3     | f()                    | TypeError: f is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | o.f()                  | TypeError: o.f is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | o.f(1, 2)              | TypeError: o.f is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | five                   | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | o.five                 | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | id(five)               | TypeError: id is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | id(id)(five)           | TypeError: id(...) is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+arg3     | [1].nope()             | TypeError: [1].nope is not a function
+arg3     | "s".nope()             | TypeError: "s".nope is not a function
+arg3     | JSON.nope()            | TypeError: JSON.nope is not a function
+newarg   | nope()                 | ReferenceError: nope is not defined
+newarg   | u()                    | TypeError: u is not a function
+newarg   | o.nope()               | TypeError: o.nope is not a function
+newarg   | o.q.nope(1)            | TypeError: o.q.nope is not a function
+newarg   | o["nope"]()            | TypeError: o.nope is not a function
+newarg   | o[five]()              | TypeError: o[five] is not a function
+newarg   | f()()                  | TypeError: f(...) is not a function
+newarg   | o.f()()                | TypeError: o.f(...) is not a function
+newarg   | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+newarg   | (0, u)()               | TypeError: (0 , u) is not a function
+newarg   | new u()                | TypeError: u is not a constructor
+newarg   | new o.nope()           | TypeError: o.nope is not a constructor
+newarg   | u`x`                   | TypeError: u is not a function
+newarg   | o.nope`x`              | TypeError: o.nope is not a function
+newarg   | u(...[])               | TypeError: u is not a function
+newarg   | o.nope(...[])          | TypeError: o.nope is not a function
+newarg   | o.nope?.x()            | TypeError: (intermediate value) is not iterable (cannot read property undefined)
+newarg   | o.q?.nope()            | TypeError: o.q?.nope is not a function
+newarg   | this.nope()            | TypeError: this.nope is not a function
+newarg   | (() => 5)()            | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+newarg   | (function () {})()     | TypeError: (intermediate value)(...) is not iterable (cannot read property undefined)
+newarg   | id(o).nope()           | TypeError: id(...).nope is not a function
+newarg   | await0()               | ReferenceError: await0 is not defined
+newarg   | super0                 | ReferenceError: super0 is not defined
+newarg   | f()                    | TypeError: f(...) is not iterable (cannot read property null)
+newarg   | o.f()                  | TypeError: o.f(...) is not iterable (cannot read property null)
+newarg   | o.f(1, 2)              | TypeError: o.f(...) is not iterable (cannot read property null)
+newarg   | five                   | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+newarg   | o.five                 | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+newarg   | id(five)               | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+newarg   | id(id)(five)           | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+newarg   | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+newarg   | [1].nope()             | TypeError: [1].nope is not a function
+newarg   | "s".nope()             | TypeError: "s".nope is not a function
+newarg   | JSON.nope()            | TypeError: JSON.nope is not a function
+yields   | nope()                 | ReferenceError: nope is not defined
+yields   | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+yields   | o.q?.nope()            | TypeError: o.q?.nope is not a function
+yields   | (() => 5)()            | TypeError: yield* (intermediate value) is not iterable
+yields   | (function () {})()     | TypeError: yield* (intermediate value) is not iterable
+yields   | await0()               | ReferenceError: await0 is not defined
+yields   | super0                 | ReferenceError: super0 is not defined
+yields   | f()                    | TypeError: yield* (intermediate value) is not iterable
+yields   | o.f()                  | TypeError: yield* (intermediate value) is not iterable
+yields   | o.f(1, 2)              | TypeError: yield* (intermediate value) is not iterable
+yields   | five                   | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | o.five                 | TypeError: yield* (intermediate value) is not iterable
+yields   | id(five)               | TypeError: yield* (intermediate value) is not iterable
+yields   | id(id)(five)           | TypeError: yield* (intermediate value) is not iterable
+map      | nope()                 | ReferenceError: nope is not defined
+map      | u()                    | TypeError: u is not a function
+map      | o.nope()               | TypeError: o.nope is not a function
+map      | o.q.nope(1)            | TypeError: o.q.nope is not a function
+map      | o["nope"]()            | TypeError: o.nope is not a function
+map      | o[five]()              | TypeError: o[five] is not a function
+map      | f()()                  | TypeError: f(...) is not a function
+map      | o.f()()                | TypeError: o.f(...) is not a function
+map      | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+map      | (0, u)()               | TypeError: (0 , u) is not a function
+map      | new u()                | TypeError: u is not a constructor
+map      | new o.nope()           | TypeError: o.nope is not a constructor
+map      | u`x`                   | TypeError: u is not a function
+map      | o.nope`x`              | TypeError: o.nope is not a function
+map      | u(...[])               | TypeError: u is not a function
+map      | o.nope(...[])          | TypeError: o.nope is not a function
+map      | o.nope?.x()            | ok
+map      | o.q?.nope()            | TypeError: o.q?.nope is not a function
+map      | this.nope()            | TypeError: this.nope is not a function
+map      | (() => 5)()            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+map      | (function () {})()     | ok
+map      | id(o).nope()           | TypeError: id(...).nope is not a function
+map      | await0()               | ReferenceError: await0 is not defined
+map      | super0                 | ReferenceError: super0 is not defined
+map      | f()                    | ok
+map      | o.f()                  | ok
+map      | o.f(1, 2)              | ok
+map      | five                   | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+map      | o.five                 | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+map      | id(five)               | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+map      | id(id)(five)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+map      | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+map      | [1].nope()             | TypeError: [1].nope is not a function
+map      | "s".nope()             | TypeError: "s".nope is not a function
+map      | JSON.nope()            | TypeError: JSON.nope is not a function
+objd     | nope()                 | ReferenceError: nope is not defined
+objd     | u()                    | TypeError: u is not a function
+objd     | o.nope()               | TypeError: o.nope is not a function
+objd     | o.q.nope(1)            | TypeError: o.q.nope is not a function
+objd     | o["nope"]()            | TypeError: o.nope is not a function
+objd     | o[five]()              | TypeError: o[five] is not a function
+objd     | f()()                  | TypeError: f(...) is not a function
+objd     | o.f()()                | TypeError: o.f(...) is not a function
+objd     | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+objd     | (0, u)()               | TypeError: (0 , u) is not a function
+objd     | new u()                | TypeError: u is not a constructor
+objd     | new o.nope()           | TypeError: o.nope is not a constructor
+objd     | u`x`                   | TypeError: u is not a function
+objd     | o.nope`x`              | TypeError: o.nope is not a function
+objd     | u(...[])               | TypeError: u is not a function
+objd     | o.nope(...[])          | TypeError: o.nope is not a function
+objd     | o.nope?.x()            | TypeError: Cannot destructure property 'a' of '(intermediate value)' as it is undefined.
+objd     | o.q?.nope()            | TypeError: o.q?.nope is not a function
+objd     | this.nope()            | TypeError: this.nope is not a function
+objd     | (() => 5)()            | ok
+objd     | (function () {})()     | TypeError: Cannot destructure property 'a' of '(intermediate value)(...)' as it is undefined.
+objd     | id(o).nope()           | TypeError: id(...).nope is not a function
+objd     | await0()               | ReferenceError: await0 is not defined
+objd     | super0                 | ReferenceError: super0 is not defined
+objd     | f()                    | TypeError: Cannot destructure property 'a' of 'f(...)' as it is null.
+objd     | o.f()                  | TypeError: Cannot destructure property 'a' of 'o.f(...)' as it is null.
+objd     | o.f(1, 2)              | TypeError: Cannot destructure property 'a' of 'o.f(...)' as it is null.
+objd     | five                   | ok
+objd     | o.five                 | ok
+objd     | id(five)               | ok
+objd     | id(id)(five)           | ok
+objd     | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+objd     | [1].nope()             | TypeError: [1].nope is not a function
+objd     | "s".nope()             | TypeError: "s".nope is not a function
+objd     | JSON.nope()            | TypeError: JSON.nope is not a function
+nest     | nope()                 | ReferenceError: nope is not defined
+nest     | u()                    | TypeError: u is not a function
+nest     | o.nope()               | TypeError: o.nope is not a function
+nest     | o.q.nope(1)            | TypeError: o.q.nope is not a function
+nest     | o["nope"]()            | TypeError: o.nope is not a function
+nest     | o[five]()              | TypeError: o[five] is not a function
+nest     | f()()                  | TypeError: f(...) is not a function
+nest     | o.f()()                | TypeError: o.f(...) is not a function
+nest     | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+nest     | (0, u)()               | TypeError: (0 , u) is not a function
+nest     | new u()                | TypeError: u is not a constructor
+nest     | new o.nope()           | TypeError: o.nope is not a constructor
+nest     | u`x`                   | TypeError: u is not a function
+nest     | o.nope`x`              | TypeError: o.nope is not a function
+nest     | u(...[])               | TypeError: u is not a function
+nest     | o.nope(...[])          | TypeError: o.nope is not a function
+nest     | o.nope?.x()            | TypeError: Cannot destructure property 'a' of '(intermediate value)' as it is undefined.
+nest     | o.q?.nope()            | TypeError: o.q?.nope is not a function
+nest     | this.nope()            | TypeError: this.nope is not a function
+nest     | (() => 5)()            | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of '(intermediate value)(...)' as it is undefined.
+nest     | (function () {})()     | TypeError: Cannot destructure property 'a' of '(intermediate value)(...)' as it is undefined.
+nest     | id(o).nope()           | TypeError: id(...).nope is not a function
+nest     | await0()               | ReferenceError: await0 is not defined
+nest     | super0                 | ReferenceError: super0 is not defined
+nest     | f()                    | TypeError: Cannot destructure property 'a' of 'f(...)' as it is null.
+nest     | o.f()                  | TypeError: Cannot destructure property 'a' of 'o.f(...)' as it is null.
+nest     | o.f(1, 2)              | TypeError: Cannot destructure property 'a' of 'o.f(...)' as it is null.
+nest     | five                   | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of 'five' as it is undefined.
+nest     | o.five                 | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of 'o.five' as it is undefined.
+nest     | id(five)               | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of 'id(...)' as it is undefined.
+nest     | id(id)(five)           | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of 'id(...)(...)' as it is undefined.
+nest     | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+nest     | [1].nope()             | TypeError: [1].nope is not a function
+nest     | "s".nope()             | TypeError: "s".nope is not a function
+nest     | JSON.nope()            | TypeError: JSON.nope is not a function
+nest2    | nope()                 | ReferenceError: nope is not defined
+nest2    | u()                    | TypeError: u is not a function
+nest2    | o.nope()               | TypeError: o.nope is not a function
+nest2    | o.q.nope(1)            | TypeError: o.q.nope is not a function
+nest2    | o["nope"]()            | TypeError: o.nope is not a function
+nest2    | o[five]()              | TypeError: o[five] is not a function
+nest2    | f()()                  | TypeError: f(...) is not a function
+nest2    | o.f()()                | TypeError: o.f(...) is not a function
+nest2    | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+nest2    | (0, u)()               | TypeError: (0 , u) is not a function
+nest2    | new u()                | TypeError: u is not a constructor
+nest2    | new o.nope()           | TypeError: o.nope is not a constructor
+nest2    | u`x`                   | TypeError: u is not a function
+nest2    | o.nope`x`              | TypeError: o.nope is not a function
+nest2    | u(...[])               | TypeError: u is not a function
+nest2    | o.nope(...[])          | TypeError: o.nope is not a function
+nest2    | o.nope?.x()            | TypeError: Cannot read properties of undefined (reading 'a')
+nest2    | o.q?.nope()            | TypeError: o.q?.nope is not a function
+nest2    | this.nope()            | TypeError: this.nope is not a function
+nest2    | (() => 5)()            | ok
+nest2    | (function () {})()     | TypeError: Cannot read properties of undefined (reading 'a')
+nest2    | id(o).nope()           | TypeError: id(...).nope is not a function
+nest2    | await0()               | ReferenceError: await0 is not defined
+nest2    | super0                 | ReferenceError: super0 is not defined
+nest2    | f()                    | TypeError: Cannot read properties of null (reading 'a')
+nest2    | o.f()                  | TypeError: Cannot read properties of null (reading 'a')
+nest2    | o.f(1, 2)              | TypeError: Cannot read properties of null (reading 'a')
+nest2    | five                   | ok
+nest2    | o.five                 | ok
+nest2    | id(five)               | ok
+nest2    | id(id)(five)           | ok
+nest2    | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+nest2    | [1].nope()             | TypeError: [1].nope is not a function
+nest2    | "s".nope()             | TypeError: "s".nope is not a function
+nest2    | JSON.nope()            | TypeError: JSON.nope is not a function
+nest3    | nope()                 | ReferenceError: nope is not defined
+nest3    | u()                    | TypeError: u is not a function
+nest3    | o.nope()               | TypeError: o.nope is not a function
+nest3    | o.q.nope(1)            | TypeError: o.q.nope is not a function
+nest3    | o["nope"]()            | TypeError: o.nope is not a function
+nest3    | o[five]()              | TypeError: o[five] is not a function
+nest3    | f()()                  | TypeError: f(...) is not a function
+nest3    | o.f()()                | TypeError: o.f(...) is not a function
+nest3    | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+nest3    | (0, u)()               | TypeError: (0 , u) is not a function
+nest3    | new u()                | TypeError: u is not a constructor
+nest3    | new o.nope()           | TypeError: o.nope is not a constructor
+nest3    | u`x`                   | TypeError: u is not a function
+nest3    | o.nope`x`              | TypeError: o.nope is not a function
+nest3    | u(...[])               | TypeError: u is not a function
+nest3    | o.nope(...[])          | TypeError: o.nope is not a function
+nest3    | o.nope?.x()            | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+nest3    | o.q?.nope()            | TypeError: o.q?.nope is not a function
+nest3    | this.nope()            | TypeError: this.nope is not a function
+nest3    | (() => 5)()            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nest3    | (function () {})()     | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+nest3    | id(o).nope()           | TypeError: id(...).nope is not a function
+nest3    | await0()               | ReferenceError: await0 is not defined
+nest3    | super0                 | ReferenceError: super0 is not defined
+nest3    | f()                    | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+nest3    | o.f()                  | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+nest3    | o.f(1, 2)              | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+nest3    | five                   | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nest3    | o.five                 | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nest3    | id(five)               | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nest3    | id(id)(five)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nest3    | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+nest3    | [1].nope()             | TypeError: [1].nope is not a function
+nest3    | "s".nope()             | TypeError: "s".nope is not a function
+nest3    | JSON.nope()            | TypeError: JSON.nope is not a function
+nest4    | nope()                 | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | u()                    | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | o.nope()               | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | o.q.nope(1)            | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | o["nope"]()            | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | o[five]()              | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | f()()                  | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | o.f()()                | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | f().x()                | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | (0, u)()               | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | new u()                | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | new o.nope()           | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | u`x`                   | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | o.nope`x`              | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | u(...[])               | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | o.nope(...[])          | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | o.nope?.x()            | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | o.q?.nope()            | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | this.nope()            | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | (() => 5)()            | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | (function () {})()     | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | id(o).nope()           | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | await0()               | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | super0                 | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | f()                    | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | o.f()                  | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | o.f(1, 2)              | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | five                   | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | o.five                 | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | id(five)               | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | id(id)(five)           | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | Object.keys(o).nope()  | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | [1].nope()             | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | "s".nope()             | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+nest4    | JSON.nope()            | TypeError: o is not iterable (cannot read property Symbol(Symbol.iterator))
+dfltp    | nope()                 | ReferenceError: nope is not defined
+dfltp    | u()                    | TypeError: u is not a function
+dfltp    | o.nope()               | TypeError: o.nope is not a function
+dfltp    | o.q.nope(1)            | TypeError: o.q.nope is not a function
+dfltp    | o["nope"]()            | TypeError: o.nope is not a function
+dfltp    | o[five]()              | TypeError: o[five] is not a function
+dfltp    | f()()                  | TypeError: f(...) is not a function
+dfltp    | o.f()()                | TypeError: o.f(...) is not a function
+dfltp    | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+dfltp    | (0, u)()               | TypeError: (0 , u) is not a function
+dfltp    | new u()                | TypeError: u is not a constructor
+dfltp    | new o.nope()           | TypeError: o.nope is not a constructor
+dfltp    | u`x`                   | TypeError: u is not a function
+dfltp    | o.nope`x`              | TypeError: o.nope is not a function
+dfltp    | u(...[])               | TypeError: u is not a function
+dfltp    | o.nope(...[])          | TypeError: o.nope is not a function
+dfltp    | o.nope?.x()            | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+dfltp    | o.q?.nope()            | TypeError: o.q?.nope is not a function
+dfltp    | this.nope()            | TypeError: this.nope is not a function
+dfltp    | (() => 5)()            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dfltp    | (function () {})()     | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+dfltp    | id(o).nope()           | TypeError: id(...).nope is not a function
+dfltp    | await0()               | ReferenceError: await0 is not defined
+dfltp    | super0                 | ReferenceError: super0 is not defined
+dfltp    | f()                    | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+dfltp    | o.f()                  | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+dfltp    | o.f(1, 2)              | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+dfltp    | five                   | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dfltp    | o.five                 | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dfltp    | id(five)               | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dfltp    | id(id)(five)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dfltp    | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+dfltp    | [1].nope()             | TypeError: [1].nope is not a function
+dfltp    | "s".nope()             | TypeError: "s".nope is not a function
+dfltp    | JSON.nope()            | TypeError: JSON.nope is not a function
+dfltq    | nope()                 | ReferenceError: nope is not defined
+dfltq    | u()                    | TypeError: u is not a function
+dfltq    | o.nope()               | TypeError: o.nope is not a function
+dfltq    | o.q.nope(1)            | TypeError: o.q.nope is not a function
+dfltq    | o["nope"]()            | TypeError: o.nope is not a function
+dfltq    | o[five]()              | TypeError: o[five] is not a function
+dfltq    | f()()                  | TypeError: f(...) is not a function
+dfltq    | o.f()()                | TypeError: o.f(...) is not a function
+dfltq    | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+dfltq    | (0, u)()               | TypeError: (0 , u) is not a function
+dfltq    | new u()                | TypeError: u is not a constructor
+dfltq    | new o.nope()           | TypeError: o.nope is not a constructor
+dfltq    | u`x`                   | TypeError: u is not a function
+dfltq    | o.nope`x`              | TypeError: o.nope is not a function
+dfltq    | u(...[])               | TypeError: u is not a function
+dfltq    | o.nope(...[])          | TypeError: o.nope is not a function
+dfltq    | o.q?.nope()            | TypeError: o.q?.nope is not a function
+dfltq    | this.nope()            | TypeError: this.nope is not a function
+dfltq    | id(o).nope()           | TypeError: id(...).nope is not a function
+dfltq    | await0()               | ReferenceError: await0 is not defined
+dfltq    | super0                 | ReferenceError: super0 is not defined
+dfltq    | five                   | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dfltq    | o.five                 | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dfltq    | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+dfltq    | [1].nope()             | TypeError: [1].nope is not a function
+dfltq    | "s".nope()             | TypeError: "s".nope is not a function
+dfltq    | JSON.nope()            | TypeError: JSON.nope is not a function
+objp     | nope()                 | ReferenceError: nope is not defined
+objp     | u()                    | TypeError: u is not a function
+objp     | o.nope()               | TypeError: o.nope is not a function
+objp     | o.q.nope(1)            | TypeError: o.q.nope is not a function
+objp     | o["nope"]()            | TypeError: o.nope is not a function
+objp     | o[five]()              | TypeError: o[five] is not a function
+objp     | f()()                  | TypeError: f(...) is not a function
+objp     | o.f()()                | TypeError: o.f(...) is not a function
+objp     | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+objp     | (0, u)()               | TypeError: (0 , u) is not a function
+objp     | new u()                | TypeError: u is not a constructor
+objp     | new o.nope()           | TypeError: o.nope is not a constructor
+objp     | u`x`                   | TypeError: u is not a function
+objp     | o.nope`x`              | TypeError: o.nope is not a function
+objp     | u(...[])               | TypeError: u is not a function
+objp     | o.nope(...[])          | TypeError: o.nope is not a function
+objp     | o.q?.nope()            | TypeError: o.q?.nope is not a function
+objp     | this.nope()            | TypeError: this.nope is not a function
+objp     | (() => 5)()            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+objp     | id(o).nope()           | TypeError: id(...).nope is not a function
+objp     | await0()               | ReferenceError: await0 is not defined
+objp     | super0                 | ReferenceError: super0 is not defined
+objp     | five                   | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+objp     | o.five                 | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+objp     | id(five)               | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+objp     | id(id)(five)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+objp     | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+objp     | [1].nope()             | TypeError: [1].nope is not a function
+objp     | "s".nope()             | TypeError: "s".nope is not a function
+objp     | JSON.nope()            | TypeError: JSON.nope is not a function
+ret      | nope()                 | ReferenceError: nope is not defined
+ret      | u()                    | TypeError: u is not a function
+ret      | o.nope()               | TypeError: o.nope is not a function
+ret      | o.q.nope(1)            | TypeError: o.q.nope is not a function
+ret      | o["nope"]()            | TypeError: o.nope is not a function
+ret      | o[five]()              | TypeError: o[five] is not a function
+ret      | f()()                  | TypeError: f(...) is not a function
+ret      | o.f()()                | TypeError: o.f(...) is not a function
+ret      | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+ret      | (0, u)()               | TypeError: (0 , u) is not a function
+ret      | new u()                | TypeError: u is not a constructor
+ret      | new o.nope()           | TypeError: o.nope is not a constructor
+ret      | u`x`                   | TypeError: u is not a function
+ret      | o.nope`x`              | TypeError: o.nope is not a function
+ret      | u(...[])               | TypeError: u is not a function
+ret      | o.nope(...[])          | TypeError: o.nope is not a function
+ret      | o.nope?.x()            | ok
+ret      | o.q?.nope()            | TypeError: o.q?.nope is not a function
+ret      | this.nope()            | TypeError: this.nope is not a function
+ret      | (() => 5)()            | ok
+ret      | (function () {})()     | ok
+ret      | id(o).nope()           | TypeError: id(...).nope is not a function
+ret      | await0()               | ReferenceError: await0 is not defined
+ret      | super0                 | ReferenceError: super0 is not defined
+ret      | f()                    | ok
+ret      | o.f()                  | ok
+ret      | o.f(1, 2)              | ok
+ret      | five                   | ok
+ret      | o.five                 | ok
+ret      | id(five)               | ok
+ret      | id(id)(five)           | ok
+ret      | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+ret      | [1].nope()             | TypeError: [1].nope is not a function
+ret      | "s".nope()             | TypeError: "s".nope is not a function
+ret      | JSON.nope()            | TypeError: JSON.nope is not a function
+paren    | nope()                 | ReferenceError: nope is not defined
+paren    | u()                    | TypeError: u is not a function
+paren    | o.nope()               | TypeError: o.nope is not a function
+paren    | o.q.nope(1)            | TypeError: o.q.nope is not a function
+paren    | o["nope"]()            | TypeError: o.nope is not a function
+paren    | o[five]()              | TypeError: o[five] is not a function
+paren    | f()()                  | TypeError: f(...) is not a function
+paren    | o.f()()                | TypeError: o.f(...) is not a function
+paren    | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+paren    | (0, u)()               | TypeError: (0 , u) is not a function
+paren    | new u()                | TypeError: u is not a constructor
+paren    | new o.nope()           | TypeError: o.nope is not a constructor
+paren    | u`x`                   | TypeError: u is not a function
+paren    | o.nope`x`              | TypeError: o.nope is not a function
+paren    | u(...[])               | TypeError: u is not a function
+paren    | o.nope(...[])          | TypeError: o.nope is not a function
+paren    | o.nope?.x()            | ok
+paren    | o.q?.nope()            | TypeError: o.q?.nope is not a function
+paren    | this.nope()            | TypeError: this.nope is not a function
+paren    | (() => 5)()            | ok
+paren    | (function () {})()     | ok
+paren    | id(o).nope()           | TypeError: id(...).nope is not a function
+paren    | await0()               | ReferenceError: await0 is not defined
+paren    | super0                 | ReferenceError: super0 is not defined
+paren    | f()                    | ok
+paren    | o.f()                  | ok
+paren    | o.f(1, 2)              | ok
+paren    | five                   | ok
+paren    | o.five                 | ok
+paren    | id(five)               | ok
+paren    | id(id)(five)           | ok
+paren    | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+paren    | [1].nope()             | TypeError: [1].nope is not a function
+paren    | "s".nope()             | TypeError: "s".nope is not a function
+paren    | JSON.nope()            | TypeError: JSON.nope is not a function
+plus     | nope()                 | ReferenceError: nope is not defined
+plus     | u()                    | TypeError: u is not a function
+plus     | o.nope()               | TypeError: o.nope is not a function
+plus     | o.q.nope(1)            | TypeError: o.q.nope is not a function
+plus     | o["nope"]()            | TypeError: o.nope is not a function
+plus     | o[five]()              | TypeError: o[five] is not a function
+plus     | f()()                  | TypeError: f(...) is not a function
+plus     | o.f()()                | TypeError: o.f(...) is not a function
+plus     | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+plus     | (0, u)()               | TypeError: (0 , u) is not a function
+plus     | new u()                | TypeError: u is not a constructor
+plus     | new o.nope()           | TypeError: o.nope is not a constructor
+plus     | u`x`                   | TypeError: u is not a function
+plus     | o.nope`x`              | TypeError: o.nope is not a function
+plus     | u(...[])               | TypeError: u is not a function
+plus     | o.nope(...[])          | TypeError: o.nope is not a function
+plus     | o.nope?.x()            | ok
+plus     | o.q?.nope()            | TypeError: o.q?.nope is not a function
+plus     | this.nope()            | TypeError: this.nope is not a function
+plus     | (() => 5)()            | ok
+plus     | (function () {})()     | ok
+plus     | id(o).nope()           | TypeError: id(...).nope is not a function
+plus     | await0()               | ReferenceError: await0 is not defined
+plus     | super0                 | ReferenceError: super0 is not defined
+plus     | f()                    | ok
+plus     | o.f()                  | ok
+plus     | o.f(1, 2)              | ok
+plus     | five                   | ok
+plus     | o.five                 | ok
+plus     | id(five)               | ok
+plus     | id(id)(five)           | ok
+plus     | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+plus     | [1].nope()             | TypeError: [1].nope is not a function
+plus     | "s".nope()             | TypeError: "s".nope is not a function
+plus     | JSON.nope()            | TypeError: JSON.nope is not a function
+arr      | nope()                 | ReferenceError: nope is not defined
+arr      | u()                    | TypeError: u is not a function
+arr      | o.nope()               | TypeError: o.nope is not a function
+arr      | o.q.nope(1)            | TypeError: o.q.nope is not a function
+arr      | o["nope"]()            | TypeError: o.nope is not a function
+arr      | o[five]()              | TypeError: o[five] is not a function
+arr      | f()()                  | TypeError: f(...) is not a function
+arr      | o.f()()                | TypeError: o.f(...) is not a function
+arr      | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+arr      | (0, u)()               | TypeError: (0 , u) is not a function
+arr      | new u()                | TypeError: u is not a constructor
+arr      | new o.nope()           | TypeError: o.nope is not a constructor
+arr      | u`x`                   | TypeError: u is not a function
+arr      | o.nope`x`              | TypeError: o.nope is not a function
+arr      | u(...[])               | TypeError: u is not a function
+arr      | o.nope(...[])          | TypeError: o.nope is not a function
+arr      | o.nope?.x()            | ok
+arr      | o.q?.nope()            | TypeError: o.q?.nope is not a function
+arr      | this.nope()            | TypeError: this.nope is not a function
+arr      | (() => 5)()            | ok
+arr      | (function () {})()     | ok
+arr      | id(o).nope()           | TypeError: id(...).nope is not a function
+arr      | await0()               | ReferenceError: await0 is not defined
+arr      | super0                 | ReferenceError: super0 is not defined
+arr      | f()                    | ok
+arr      | o.f()                  | ok
+arr      | o.f(1, 2)              | ok
+arr      | five                   | ok
+arr      | o.five                 | ok
+arr      | id(five)               | ok
+arr      | id(id)(five)           | ok
+arr      | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+arr      | [1].nope()             | TypeError: [1].nope is not a function
+arr      | "s".nope()             | TypeError: "s".nope is not a function
+arr      | JSON.nope()            | TypeError: JSON.nope is not a function
+awaited  | nope()                 | ReferenceError: nope is not defined
+awaited  | u()                    | TypeError: u is not a function
+awaited  | o.nope()               | TypeError: o.nope is not a function
+awaited  | o.q.nope(1)            | TypeError: o.q.nope is not a function
+awaited  | o["nope"]()            | TypeError: o.nope is not a function
+awaited  | o[five]()              | TypeError: o[five] is not a function
+awaited  | f()()                  | TypeError: f(...) is not a function
+awaited  | o.f()()                | TypeError: o.f(...) is not a function
+awaited  | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+awaited  | (0, u)()               | TypeError: (0 , u) is not a function
+awaited  | new u()                | TypeError: u is not a constructor
+awaited  | new o.nope()           | TypeError: o.nope is not a constructor
+awaited  | u`x`                   | TypeError: u is not a function
+awaited  | o.nope`x`              | TypeError: o.nope is not a function
+awaited  | u(...[])               | TypeError: u is not a function
+awaited  | o.nope(...[])          | TypeError: o.nope is not a function
+awaited  | o.nope?.x()            | ok
+awaited  | o.q?.nope()            | TypeError: o.q?.nope is not a function
+awaited  | this.nope()            | TypeError: this.nope is not a function
+awaited  | (() => 5)()            | ok
+awaited  | (function () {})()     | ok
+awaited  | id(o).nope()           | TypeError: id(...).nope is not a function
+awaited  | await0()               | ReferenceError: await0 is not defined
+awaited  | super0                 | ReferenceError: super0 is not defined
+awaited  | f()                    | ok
+awaited  | o.f()                  | ok
+awaited  | o.f(1, 2)              | ok
+awaited  | five                   | ok
+awaited  | o.five                 | ok
+awaited  | id(five)               | ok
+awaited  | id(id)(five)           | ok
+awaited  | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+awaited  | [1].nope()             | TypeError: [1].nope is not a function
+awaited  | "s".nope()             | TypeError: "s".nope is not a function
+awaited  | JSON.nope()            | TypeError: JSON.nope is not a function
+fora     | nope()                 | ReferenceError: nope is not defined
+fora     | u()                    | TypeError: u is not a function
+fora     | o.nope()               | TypeError: o.nope is not a function
+fora     | o.q.nope(1)            | TypeError: o.q.nope is not a function
+fora     | o["nope"]()            | TypeError: o.nope is not a function
+fora     | o[five]()              | TypeError: o[five] is not a function
+fora     | f()()                  | TypeError: f(...) is not a function
+fora     | o.f()()                | TypeError: o.f(...) is not a function
+fora     | f().x()                | TypeError: Cannot read properties of null (reading 'x')
+fora     | (0, u)()               | TypeError: (0 , u) is not a function
+fora     | new u()                | TypeError: u is not a constructor
+fora     | new o.nope()           | TypeError: o.nope is not a constructor
+fora     | u`x`                   | TypeError: u is not a function
+fora     | o.nope`x`              | TypeError: o.nope is not a function
+fora     | u(...[])               | TypeError: u is not a function
+fora     | o.nope(...[])          | TypeError: o.nope is not a function
+fora     | o.nope?.x()            | ok
+fora     | o.q?.nope()            | TypeError: o.q?.nope is not a function
+fora     | this.nope()            | TypeError: this.nope is not a function
+fora     | (() => 5)()            | ok
+fora     | (function () {})()     | ok
+fora     | id(o).nope()           | TypeError: id(...).nope is not a function
+fora     | await0()               | ReferenceError: await0 is not defined
+fora     | super0                 | ReferenceError: super0 is not defined
+fora     | f()                    | ok
+fora     | o.f()                  | ok
+fora     | o.f(1, 2)              | ok
+fora     | five                   | ok
+fora     | o.five                 | ok
+fora     | id(five)               | ok
+fora     | id(id)(five)           | ok
+fora     | Object.keys(o).nope()  | TypeError: Object.keys(...).nope is not a function
+fora     | [1].nope()             | TypeError: [1].nope is not a function
+fora     | "s".nope()             | TypeError: "s".nope is not a function
+fora     | JSON.nope()            | TypeError: JSON.nope is not a function

@@ -394,15 +394,17 @@ fn get_iterator_calls_at_iterator_and_checks_the_result() {
             cx.set(bad, iter, Local::int32(1), true)?;
             for (v, text) in [
                 (Local::undefined(), "undefined"),
-                (Local::null(), "null"),
-                (Local::int32(5), "5"),
+                (Local::null(), "object null"),
+                (Local::int32(5), "number 5"),
                 (plain.value(), "object"),
                 (bad.value(), "object"),
             ] {
+                // (no front end is linked here, so the messages show the value)
+                let end = "is not iterable (cannot read property Symbol(Symbol.iterator))";
                 let e = get_iterator(cx, v).unwrap_err();
-                assert_eq!(e, format!("TypeError: {text} is not iterable"));
+                assert_eq!(e, format!("TypeError: {text} {end}"));
                 let e = array_from_iterable(cx, v).unwrap_err();
-                assert_eq!(e, format!("TypeError: {text} is not iterable"));
+                assert_eq!(e, format!("TypeError: {text} {end}"));
             }
             // A method whose result is not an object.
             let prim = cx.new_object();

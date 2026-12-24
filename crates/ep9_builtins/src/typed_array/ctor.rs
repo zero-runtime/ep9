@@ -32,10 +32,10 @@ use crate::array_buffer::{incompatible, requires_new, to_index};
 const LITTLE_ENDIAN: bool = cfg!(target_endian = "little");
 
 /// The RangeError text of a length that is no index or does not fit.
-const LENGTH: &str = "Invalid typed array length";
+const LENGTH: &str = "Invalid typed array length: {}";
 
 /// The RangeError text of a byte offset that is no index.
-const OFFSET: &str = "Start offset is outside the bounds of the buffer";
+const OFFSET: &str = "Start offset {} is outside the bounds of the buffer";
 
 /// The TypeError text of a detached or out-of-bounds source.
 const DETACHED: &str = "Cannot perform Construct on a detached ArrayBuffer";
@@ -86,7 +86,7 @@ pub(super) fn this_typed_array<'s>(
     if cx.typed_array_element(this).is_some() {
         Ok(this)
     } else {
-        Err(incompatible(cx, what))
+        Err(incompatible(cx, what, this))
     }
 }
 
@@ -98,7 +98,7 @@ pub(super) fn buffer<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1-3. Let O be the this value; ? RequireInternalSlot(O, [[TypedArrayName]]).
-    let o = this_typed_array(cx, this, "get %TypedArray%.prototype.buffer")?;
+    let o = this_typed_array(cx, this, "get TypedArray.prototype.buffer")?;
     // 4. Let buffer be O.[[ViewedArrayBuffer]] (also when it is detached). 5. Return buffer.
     Ok(cx.typed_array_buffer(o)?.value())
 }
@@ -111,7 +111,7 @@ pub(super) fn byte_length<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1-3. Let O be the this value; ? RequireInternalSlot(O, [[TypedArrayName]]).
-    let o = this_typed_array(cx, this, "get %TypedArray%.prototype.byteLength")?;
+    let o = this_typed_array(cx, this, "get TypedArray.prototype.byteLength")?;
     let row = cx.typed_array_element(o).expect("a TypedArray");
     // 4. Let taRecord be MakeTypedArrayWithBufferWitnessRecord(O, seq-cst).
     // 5. Let size be TypedArrayByteLength(taRecord): 0 when IsTypedArrayOutOfBounds, else
@@ -131,7 +131,7 @@ pub(super) fn byte_offset<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1-3. Let O be the this value; ? RequireInternalSlot(O, [[TypedArrayName]]).
-    let o = this_typed_array(cx, this, "get %TypedArray%.prototype.byteOffset")?;
+    let o = this_typed_array(cx, this, "get TypedArray.prototype.byteOffset")?;
     // 4. Let taRecord be MakeTypedArrayWithBufferWitnessRecord(O, seq-cst).
     // 5. If IsTypedArrayOutOfBounds(taRecord) is true, return +0𝔽.
     if cx.typed_array_length(o)?.is_none() {
@@ -150,7 +150,7 @@ pub(super) fn length<'s>(
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
     // 1-3. Let O be the this value; ? RequireInternalSlot(O, [[TypedArrayName]]).
-    let o = this_typed_array(cx, this, "get %TypedArray%.prototype.length")?;
+    let o = this_typed_array(cx, this, "get TypedArray.prototype.length")?;
     // 4. Let taRecord be MakeTypedArrayWithBufferWitnessRecord(O, seq-cst).
     // 5. If IsTypedArrayOutOfBounds(taRecord) is true, return +0𝔽.
     // 6. Let length be TypedArrayLength(taRecord). 7. Return 𝔽(length).
@@ -361,7 +361,7 @@ fn from_array_buffer<'s>(
         //      newByteLength > bufferByteLength, throw a RangeError exception.
         Some(n) => {
             if offset + n * size > buffer_byte_length {
-                let msg = format!("{LENGTH}: {n}");
+                let msg = LENGTH.replace("{}", &n.to_string());
                 return Err(cx.throw_range_error(&msg));
             }
         }

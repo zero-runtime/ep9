@@ -109,7 +109,7 @@ pub(crate) fn to_primitive(cx: &mut Cx, b: u64, hint: Hint) -> Res<u64> {
         let exotic = property::get(cx, b, key)?;
         if exotic != UNDEFINED && exotic != NULL {
             if !is_callable(exotic) {
-                let msg = format!("{} is not a function", describe(exotic));
+                let msg = format!("{} is not a function", crate::site_text::value_text(exotic));
                 return Err(throw_error(cx, ErrorKind::TypeError, &msg));
             }
             // Steps 1.b.i-v. GC point (the "default" atom): `b` and `exotic` are Rust locals.

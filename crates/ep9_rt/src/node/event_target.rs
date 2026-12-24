@@ -284,7 +284,7 @@ fn host_inspect<'s>(
     } else {
         d.clamp(0.0, MAX_INSPECT_DEPTH)
     };
-    let text = inspect::inspect(cx, args.get(0), depth as usize)?;
+    let text = inspect::inspect(cx, args.get(0), depth as i32)?;
     Ok(cx.new_string(&text)?.into())
 }
 

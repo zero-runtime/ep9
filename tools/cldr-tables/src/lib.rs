@@ -40,6 +40,7 @@
 #[cfg(feature = "datagen")]
 pub mod collator_search;
 pub mod t3;
+pub mod t4;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

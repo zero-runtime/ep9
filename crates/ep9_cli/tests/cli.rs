@@ -882,3 +882,112 @@ fn a_regexp_runs_at_stack_size_2() {
     assert_eq!(o.code, Some(0), "{}", o.stderr);
     assert_eq!(o.stdout, "object true x-\ntrue\n");
 }
+
+/// The zone name of `Date.prototype.toString` and `toTimeString`, in winter and in summer. The texts
+/// are those of node 24.
+#[cfg(unix)]
+#[test]
+fn a_date_string_names_the_time_zone() {
+    let rows = [
+        (
+            "UTC",
+            "Mon Jan 15 2024 00:00:00 GMT+0000 (Coordinated Universal Time)",
+            "12:00:00 GMT+0000 (Coordinated Universal Time)",
+        ),
+        (
+            "Europe/Berlin",
+            "Mon Jan 15 2024 01:00:00 GMT+0100 (Central European Standard Time)",
+            "14:00:00 GMT+0200 (Central European Summer Time)",
+        ),
+        (
+            "America/New_York",
+            "Sun Jan 14 2024 19:00:00 GMT-0500 (Eastern Standard Time)",
+            "08:00:00 GMT-0400 (Eastern Daylight Time)",
+        ),
+        (
+            "Asia/Kolkata",
+            "Mon Jan 15 2024 05:30:00 GMT+0530 (India Standard Time)",
+            "17:30:00 GMT+0530 (India Standard Time)",
+        ),
+        (
+            "Europe/London",
+            "Mon Jan 15 2024 00:00:00 GMT+0000 (Greenwich Mean Time)",
+            "13:00:00 GMT+0100 (British Summer Time)",
+        ),
+        (
+            "Australia/Lord_Howe",
+            "Mon Jan 15 2024 11:00:00 GMT+1100 (Lord Howe Daylight Time)",
+            "22:30:00 GMT+1030 (Lord Howe Standard Time)",
+        ),
+    ];
+    for (zone, winter, summer) in rows {
+        let o = ep9_env(
+            &[
+                "-e",
+                "print(String(new Date(1705276800000))); print(new Date(1721044800000).toTimeString());",
+            ],
+            &[("TZ", zone)],
+        );
+        assert_eq!(o.code, Some(0), "{}", o.stderr);
+        assert_eq!(o.stdout, format!("{winter}\n{summer}\n"), "{zone}");
+    }
+}
+
+/// A TypeError names the expression of its place in the source: a plain callee in a text of each
+/// length, another one if the text of the function is short. A long text is not parsed again for
+/// that: the message then shows the value, and the throw stays cheap.
+#[test]
+fn a_type_error_names_the_expression() {
+    let o = ep9(&[
+        "-e",
+        "function text(f) { try { f(); } catch (e) { return e.message; } }\n\
+         var o = { a: {} }, long = ' '.repeat(1 << 20);\n\
+         var made = (code) => new Function('o', code).bind(null, o);\n\
+         print(text(() => o.a.b()));\n\
+         print(text(made('o.a.b(); ' + long)));\n\
+         print(text(made('o.a[\"b\"](); ')));\n\
+         print(text(made('o.a[\"b\"](); ' + long)));\n\
+         print(text(made(long + 'var [x] = o.a;')));\n\
+         var n = 0;\n\
+         for (var i = 0; i < 20000; i++) try { o.a.b(); } catch (e) { n += e.message.length; }\n\
+         for (var i = 0; i < 2000; i++) n += text(made('o.a.b' + i + '()')).length;\n\
+         print(n);",
+    ]);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    assert_eq!(
+        o.stdout,
+        "o.a.b is not a function\n\
+         o.a.b is not a function\n\
+         o.a.b is not a function\n\
+         undefined is not a function\n\
+         object is not iterable (cannot read property Symbol(Symbol.iterator))\n\
+         512890\n"
+    );
+}
+
+/// Very long arrays with an element, or with an index key on a prototype: the separators alone are
+/// past the string length limit. No test against node: it reads the 4 billion holes one by one.
+#[test]
+fn the_text_of_a_long_array_with_elements() {
+    let o = ep9(&[
+        "-e",
+        "var a = []; a.length = 2 ** 32 - 1; a[7] = 'x'; a[2 ** 32 - 2] = 'y';\n\
+         var text = (f) => { try { print(f()); } catch (e) { print(String(e)); } };\n\
+         text(() => a.join());\n\
+         text(() => a.join(''));\n\
+         text(() => a.toLocaleString());\n\
+         Array.prototype[400] = 'P';\n\
+         text(() => a.join());\n\
+         text(() => a.join(''));\n\
+         text(() => a.toLocaleString());\n\
+         Object.setPrototypeOf(a, new Proxy([], { get: (t, k) => t[k] }));\n\
+         a.length = 300;\n\
+         text(() => Array.prototype.join.call(a, ''));",
+    ]);
+    assert_eq!(o.code, Some(0), "{}", o.stderr);
+    let limit = "RangeError: Invalid string length\n";
+    assert_eq!(
+        o.stdout,
+        format!("{limit}xy\n{limit}{limit}xPy\n{limit}x\n")
+    );
+}

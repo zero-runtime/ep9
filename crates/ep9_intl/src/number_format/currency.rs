@@ -46,6 +46,7 @@ use icu_provider::prelude::*;
 use super::decimal::{self, Format, IntlMv, PartType, Parts};
 use super::{CURRENCY_DISPLAYS, CURRENCY_SIGNS, Resolved, STYLES};
 use crate::cache::{self, Service};
+use crate::cldr;
 use crate::digits::{DecimalValue, Interrupted, WideDecimal, Work};
 use crate::plural_rules;
 use crate::tag::icu_locale;
@@ -177,9 +178,11 @@ impl CurrencyData {
                 code: code.to_string(),
             });
         }
-        // The symbol of the width, if the data has one (a missing entry: the ISO code).
+        // The symbol of the width, if the data has one (a missing entry: the ISO code). A symbol
+        // that is the code is not in the data: its entry of a parent locale must not count.
+        let is_code = || cldr::symbol_is_code(data_locale, code, display == "narrowSymbol");
         let symbol = match (display, currency) {
-            ("symbol" | "narrowSymbol", Some(c)) => {
+            ("symbol" | "narrowSymbol", Some(c)) if !is_code() => {
                 let width = if display == "symbol" {
                     CurrencySymbolsV1::SHORT
                 } else {

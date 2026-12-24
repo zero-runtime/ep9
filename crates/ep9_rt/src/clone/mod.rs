@@ -392,7 +392,7 @@ fn structured_clone<'s>(
 ) -> JsResult<Local<'s>> {
     let k = node::k_of(cx, &args)?;
     if args.is_empty() {
-        return Err(node::throw_code(
+        return Err(node::coded_error(
             cx,
             ErrorKind::TypeError,
             "The \"The value argument must be specified\" argument must be specified",

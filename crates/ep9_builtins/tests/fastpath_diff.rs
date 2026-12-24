@@ -656,6 +656,16 @@ const INVENTORY: &[FastPath] = &[
                prototype %Promise.prototype%, while the data property then of that is the \
                builtin: no Get of then; off: the Get",
     },
+    // ---- JOIN-HOLES (the switch) ----
+    FastPath {
+        id: "join-holes",
+        site: "crates/ep9_vm/src/natives.rs next_element (from join_steps; ep9_builtins \
+               array.rs locale_texts)",
+        off: Off::Switch,
+        what: "join and toLocaleString after 64 elements in a row with no text: the next index \
+               with an element, own or of the prototype chain, when each object of the chain is an \
+               Array or an ordinary object with no index key among its names; off: a Get per index",
+    },
 ];
 
 /// Prints `typeof this`, the count and the joined arguments (the forwarded callee).
@@ -3846,6 +3856,43 @@ const CASES: &[Case] = &[
               Object.defineProperty(P, 'then', { get: function () { out.push('P getter read'); return then0; } }); to('P getter', one); back();\n\
               delete P.then; to('gone', one); back();\n\
               var t = Promise.resolve(); for (var i = 0; i < 9; i++) t = t.then(); t.then(function () { print(out.join()); });",
+        spec: None,
+    },
+    // ---- join-holes ----
+    Case {
+        path: "join-holes",
+        name: "element kinds, sparse stores, objects, undefined and null, separators, lengths",
+        src: "var J = Array.prototype.join, L = Array.prototype.toLocaleString, out = [];\n\
+              function s(t) { return t.length + ':' + t.replace(/(.)\\1{3,}/g, function (m, c) { return c + '<' + m.length + '>'; }); }\n\
+              function t(o) { out.push(s(J.call(o)), s(J.call(o, '')), s(J.call(o, '-+')), s(L.call(o))); }\n\
+              function at(o, l) { for (var i = 0; i < l.length; i += 2) o[l[i]] = l[i + 1]; return o; }\n\
+              t(at([], [3, 'a', 200, 'b', 201, null, 700, 'c'])); t(at([], [0, 1, 129, 2])); t(at([], [500, 1.5])); t(new Array(300)); t(new Array(64)); t(new Array(65));\n\
+              t(new Array(300).fill(undefined)); t(at(new Array(400).fill(null), [399, 'z'])); t(at({ length: 900 }, [3, 'a', 200, 'b', 700, 'c'])); t({ length: 200, x: 1, '01': 2 });\n\
+              t(at({ length: 200 }, [70, undefined, 140, 0])); t({ length: 300, 5: 'x', get 150() { return 'g'; } });\n\
+              var far = []; far[200000] = 'end'; far.length = 200002; delete far[200000]; far.length = 900; far[800] = 'e'; t(far);\n\
+              var acc = at([], [2, 'a', 300, 'b']); Object.defineProperty(acc, 150, { get: function () { acc[160] = 'late'; acc.length = 250; return 'G'; }, configurable: true }); t(acc);\n\
+              var me = at([], [100, { toString: function () { me[180] = 'new'; return 'm'; } }, 400, 'end']); t(me);\n\
+              var cut = at([], [100, { toString: function () { cut.length = 10; return 'cut'; } }, 400, 'end']); t(cut); t(function () {}); t(Object.assign(function () {}, { 90: 'f' }));\n\
+              var ps = []; for (var i = 0; i < 100; i++) ps.push('p' + i);\n\
+              Function('t', 'return function (' + ps + ') { p80 = 1; delete arguments[90]; t(arguments); }')(t).apply(null, new Array(100));\n\
+              print(out.join('\\n'));",
+        spec: None,
+    },
+    Case {
+        path: "join-holes",
+        name: "the prototype chain: index keys, getters, classes, proxies, strings, views, arguments",
+        src: "var J = Array.prototype.join, L = Array.prototype.toLocaleString, out = [], log = [];\n\
+              function s(t) { return t.length + ':' + t.replace(/(.)\\1{3,}/g, function (m, c) { return c + '<' + m.length + '>'; }); }\n\
+              function t(o) { out.push(s(J.call(o)), s(J.call(o, '')), s(L.call(o))); }\n\
+              function sp() { var a = []; a[3] = 'a'; a[200] = 'b'; a[330] = 'c'; return a; }\n\
+              t(sp()); Array.prototype[180] = 'P'; t(sp()); Object.prototype[260] = 'O'; t(sp()); t({ length: 300 }); delete Array.prototype[180]; t(sp());\n\
+              Object.defineProperty(Object.prototype, 260, { get: function () { return this.length; }, configurable: true }); t(sp()); delete Object.prototype[260]; t(sp());\n\
+              for (var n of [1, 6, 9, 12]) { var C = Array; for (var i = 0; i < n; i++) C = class extends C {}; var c = new C(); c.length = 250; c[1] = n; t(c); C.prototype[170] = 'k'; t(c); }\n\
+              var px = new Proxy([], { get: function (o, k) { log.push(k); return k === '140' ? 'T' : undefined; } });\n\
+              function on(p) { return Object.setPrototypeOf(sp(), p); }\n\
+              t(on(px)); out.push(log.length); t(on(new String('abc'))); t(on(__ta(1, __ab(8), 0, 8))); t(on((function () { return arguments; })(1, 2))); t(on(null)); t(on(new Array(320).fill(undefined)));\n\
+              t(new Proxy(sp(), {})); t(Object.assign(new String('abc'), { 150: 'q' })); t(on(Object.defineProperty({}, 210, { value: 'v', writable: false })));\n\
+              print(out.join('\\n'));",
         spec: None,
     },
 ];

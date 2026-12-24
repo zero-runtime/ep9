@@ -1,0 +1,58 @@
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (1) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type number (1) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (-0) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type number (-0) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (0) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type number (0) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (NaN) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type number (NaN) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type bigint (1n) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type bigint (1n) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type boolean (true) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type boolean (true) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type symbol (Symbol(s)) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type symbol (Symbol(s)) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type symbol (Symbol()) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type symbol (Symbol()) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received null | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received null | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received undefined | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received undefined | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received an instance of Object | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received an instance of Object | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received an instance of K | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received an instance of K | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received [Object: null prototype] {} | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received [Object: null prototype] {} | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received an instance of Array | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received an instance of Array | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received function  | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received function f | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received function K | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received an instance of Map | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received an instance of Map | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received an instance of Date | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received an instance of Date | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received [Object] | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received [Object] | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type string ('xxxxxxxxxxxxxxxxxxxxxxxxxxx') | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type string ('xxxxxxxxxxxxxxxxxxxxxxxxxxxx') | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type string ('yyyyyyyyyyyyyyyyyyyyyyyyy...') | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type string ("it's") | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received type string ("it's \"x\"") | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_VALUE]: The argument 'encoding' is invalid encoding. Received 'bad' | true ERR_INVALID_ARG_VALUE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "options.recursive" property must be of type boolean. Received type number (1) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_VALUE]: The argument 'id' must be a non-empty string. Received '' | true ERR_INVALID_ARG_VALUE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "id" argument must be of type string. Received type number (5) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "time" argument must be an instance of Array. Received type number (1) | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "code" argument must be of type number. Received type string ('x') | true ERR_INVALID_ARG_TYPE code TypeError
+RangeError [ERR_OUT_OF_RANGE]: The value of "code" is out of range. It must be >= -9007199254740991 && <= 9007199254740991. Received 9_007_199_254_740_992 | true ERR_OUT_OF_RANGE code RangeError
+RangeError [ERR_OUT_OF_RANGE]: The value of "code" is out of range. It must be an integer. Received 1.5 | true ERR_OUT_OF_RANGE code RangeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "code" argument must be of type number. Received an instance of Object | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received undefined | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "callback" argument must be of type function. Received undefined | true ERR_INVALID_ARG_TYPE code TypeError
+TypeError [ERR_MISSING_ARGS]: The "input" argument must be specified | true ERR_MISSING_ARGS code TypeError
+TypeError [ERR_MISSING_ARGS]: The "The value argument must be specified" argument must be specified | true ERR_MISSING_ARGS code TypeError
+TypeError [ERR_INVALID_ARG_TYPE]: The "listener" argument must be of type function. Received undefined | true ERR_INVALID_ARG_TYPE code TypeError
+Error [ERR_UNHANDLED_ERROR]: Unhandled error. (5) | true ERR_UNHANDLED_ERROR code,context Error

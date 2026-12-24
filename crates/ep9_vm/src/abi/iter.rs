@@ -344,8 +344,7 @@ impl<'s> Cx<'s> {
 
     /// The TypeError of GetIterator for a value without a callable `@@iterator`.
     fn not_iterable(&mut self, v: Local<'s>) -> Throw {
-        let msg = format!("{} is not iterable", describe(v.bits()));
-        self.throw_type_error(&msg)
+        crate::site_text::value_not_iterable(self.cx, v.bits())
     }
 }
 

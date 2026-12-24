@@ -1,0 +1,787 @@
+decl     | x                | TypeError: x is not iterable
+decl     | u                | TypeError: u is not iterable
+decl     | nn               | TypeError: nn is not iterable
+decl     | o.p              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | o.u              | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | o[k]             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | f()              | TypeError: f is not a function or its return value is not iterable
+decl     | o.g()            | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | f()()            | TypeError: f is not a function or its return value is not iterable
+decl     | new C()          | TypeError: C is not a function or its return value is not iterable
+decl     | this             | TypeError: this is not iterable
+decl     | 1                | TypeError: 1 is not iterable
+decl     | "s"              | ok
+decl     | null             | TypeError: null is not iterable
+decl     | undefined        | TypeError: undefined is not iterable
+decl     | {}               | TypeError: {} is not iterable
+decl     | [1][5]           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | a || b           | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | u ?? 5           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | k ? 5 : 6        | TypeError: (intermediate value)(intermediate value)(intermediate value) is not iterable
+decl     | 1 + 2            | TypeError: number 3 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | x + 1            | TypeError: number 6 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | !x               | TypeError: (!x) is not iterable
+decl     | typeof x === 1   | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | (0, x)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | () => 1          | TypeError: (intermediate value) is not iterable
+decl     | function () {}   | TypeError: (intermediate value) is not iterable
+decl     | x = 5            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | o.p = 5          | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | `a${k}` && 5     | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | o?.p             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | o?.u             | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | -x               | TypeError: (-x) is not iterable
+decl     | x++              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | o.p++            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | class {}         | TypeError: (intermediate value) is not iterable
+decl     | /a/              | TypeError: /a/ is not iterable
+decl     | 10n              | TypeError: (intermediate value) is not iterable
+decl     | true             | TypeError: true is not iterable
+decl     | void 0           | TypeError: (void 0) is not iterable
+decl     | JSON.parse("5")  | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+decl     | Symbol("q")      | TypeError: Symbol is not a function or its return value is not iterable
+assign   | x                | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | u                | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | nn               | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | o.p              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | o.u              | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | o[k]             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | f()              | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | o.g()            | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | f()()            | TypeError: f is not a function or its return value is not iterable
+assign   | new C()          | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | this             | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | 1                | TypeError: number 1 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | "s"              | ok
+assign   | null             | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | undefined        | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | {}               | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | [1][5]           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | a || b           | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | u ?? 5           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | k ? 5 : 6        | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | 1 + 2            | TypeError: number 3 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | x + 1            | TypeError: number 6 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | !x               | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | typeof x === 1   | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | (0, x)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | () => 1          | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | function () {}   | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | x = 5            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | o.p = 5          | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | `a${k}` && 5     | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | o?.p             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | o?.u             | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | -x               | TypeError: number -5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | x++              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | o.p++            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | class {}         | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | /a/              | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | 10n              | TypeError: bigint is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | true             | TypeError: boolean true is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | void 0           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | JSON.parse("5")  | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+assign   | Symbol("q")      | TypeError: symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+spread   | x                | TypeError: x is not iterable
+spread   | u                | TypeError: u is not iterable
+spread   | nn               | TypeError: nn is not iterable
+spread   | o.p              | TypeError: o.p is not iterable
+spread   | o.u              | TypeError: o.u is not iterable
+spread   | o[k]             | TypeError: o[k] is not iterable
+spread   | f()              | TypeError: f is not a function or its return value is not iterable
+spread   | o.g()            | TypeError: o.g is not a function or its return value is not iterable
+spread   | f()()            | TypeError: f is not a function or its return value is not iterable
+spread   | new C()          | TypeError: C is not a function or its return value is not iterable
+spread   | this             | TypeError: this is not iterable
+spread   | 1                | TypeError: 1 is not iterable
+spread   | "s"              | ok
+spread   | null             | TypeError: null is not iterable
+spread   | undefined        | TypeError: undefined is not iterable
+spread   | {}               | TypeError: {} is not iterable
+spread   | [1][5]           | TypeError: [1][5] is not iterable
+spread   | a || b           | TypeError: (a || b) is not iterable
+spread   | u ?? 5           | TypeError: (u ?? 5) is not iterable
+spread   | k ? 5 : 6        | TypeError: (intermediate value)(intermediate value)(intermediate value) is not iterable
+spread   | 1 + 2            | TypeError: 3 is not iterable
+spread   | x + 1            | TypeError: (x + 1) is not iterable
+spread   | !x               | TypeError: (!x) is not iterable
+spread   | typeof x === 1   | TypeError: ((typeof x) === 1) is not iterable
+spread   | (0, x)           | TypeError: (0 , x) is not iterable
+spread   | () => 1          | TypeError: (intermediate value) is not iterable
+spread   | function () {}   | TypeError: (intermediate value) is not iterable
+spread   | x = 5            | TypeError: x is not iterable
+spread   | o.p = 5          | TypeError: o.p is not iterable
+spread   | `a${k}` && 5     | TypeError: (k && 5) is not iterable
+spread   | o?.p             | TypeError: (intermediate value) is not iterable
+spread   | o?.u             | TypeError: (intermediate value) is not iterable
+spread   | -x               | TypeError: (-x) is not iterable
+spread   | x++              | TypeError: (x++) is not iterable
+spread   | o.p++            | TypeError: (o.p++) is not iterable
+spread   | class {}         | TypeError: (intermediate value) is not iterable
+spread   | /a/              | TypeError: /a/ is not iterable
+spread   | 10n              | TypeError: (intermediate value) is not iterable
+spread   | true             | TypeError: true is not iterable
+spread   | void 0           | TypeError: (void 0) is not iterable
+spread   | JSON.parse("5")  | TypeError: JSON.parse is not a function or its return value is not iterable
+spread   | Symbol("q")      | TypeError: Symbol is not a function or its return value is not iterable
+forof    | x                | TypeError: x is not iterable
+forof    | u                | TypeError: u is not iterable
+forof    | nn               | TypeError: nn is not iterable
+forof    | o.p              | TypeError: o.p is not iterable
+forof    | o.u              | TypeError: o.u is not iterable
+forof    | o[k]             | TypeError: o[k] is not iterable
+forof    | f()              | TypeError: f is not a function or its return value is not iterable
+forof    | o.g()            | TypeError: o.g is not a function or its return value is not iterable
+forof    | f()()            | TypeError: f is not a function or its return value is not iterable
+forof    | new C()          | TypeError: C is not a function or its return value is not iterable
+forof    | this             | TypeError: this is not iterable
+forof    | 1                | TypeError: 1 is not iterable
+forof    | "s"              | ok
+forof    | null             | TypeError: null is not iterable
+forof    | undefined        | TypeError: undefined is not iterable
+forof    | {}               | TypeError: {} is not iterable
+forof    | [1][5]           | TypeError: [1][5] is not iterable
+forof    | a || b           | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+forof    | u ?? 5           | TypeError: (u ?? 5) is not iterable
+forof    | 1 + 2            | TypeError: 3 is not iterable
+forof    | x + 1            | TypeError: (x + 1) is not iterable
+forof    | !x               | TypeError: (!x) is not iterable
+forof    | typeof x === 1   | TypeError: ((typeof x) === 1) is not iterable
+forof    | () => 1          | TypeError: (intermediate value) is not iterable
+forof    | function () {}   | TypeError: (intermediate value) is not iterable
+forof    | x = 5            | TypeError: x is not iterable
+forof    | o.p = 5          | TypeError: o.p is not iterable
+forof    | `a${k}` && 5     | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forof    | o?.p             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forof    | o?.u             | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+forof    | -x               | TypeError: (-x) is not iterable
+forof    | x++              | TypeError: (x++) is not iterable
+forof    | o.p++            | TypeError: (o.p++) is not iterable
+forof    | class {}         | TypeError: (intermediate value) is not iterable
+forof    | /a/              | TypeError: /a/ is not iterable
+forof    | 10n              | TypeError: (intermediate value) is not iterable
+forof    | true             | TypeError: true is not iterable
+forof    | void 0           | TypeError: (void 0) is not iterable
+forof    | JSON.parse("5")  | TypeError: JSON.parse is not a function or its return value is not iterable
+forof    | Symbol("q")      | TypeError: Symbol is not a function or its return value is not iterable
+arg      | x                | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | u                | TypeError: u is not iterable (cannot read property undefined)
+arg      | nn               | TypeError: nn is not iterable (cannot read property null)
+arg      | o.p              | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | o.u              | TypeError: o.u is not iterable (cannot read property undefined)
+arg      | o[k]             | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | f()              | TypeError: f(...) is not iterable (cannot read property null)
+arg      | o.g()            | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | f()()            | TypeError: f(...) is not a function
+arg      | new C()          | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | this             | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | 1                | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | "s"              | ok
+arg      | null             | TypeError: null is not iterable (cannot read property null)
+arg      | undefined        | TypeError: undefined is not iterable (cannot read property undefined)
+arg      | {}               | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | [1][5]           | TypeError: [1][5] is not iterable (cannot read property undefined)
+arg      | a || b           | TypeError: (a || b) is not iterable (cannot read property null)
+arg      | u ?? 5           | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | k ? 5 : 6        | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | 1 + 2            | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | x + 1            | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | !x               | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | typeof x === 1   | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | (0, x)           | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | () => 1          | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | function () {}   | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | x = 5            | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | o.p = 5          | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | `a${k}` && 5     | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | o?.p             | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | o?.u             | TypeError: (intermediate value) is not iterable (cannot read property undefined)
+arg      | -x               | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | x++              | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | o.p++            | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | class {}         | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | /a/              | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | 10n              | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | true             | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | void 0           | TypeError: (void 0) is not iterable (cannot read property undefined)
+arg      | JSON.parse("5")  | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg      | Symbol("q")      | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | x                | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | u                | TypeError: u is not iterable (cannot read property undefined)
+arg2     | nn               | TypeError: nn is not iterable (cannot read property null)
+arg2     | o.p              | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | o.u              | TypeError: o.u is not iterable (cannot read property undefined)
+arg2     | o[k]             | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | f()              | TypeError: f(...) is not iterable (cannot read property null)
+arg2     | o.g()            | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | f()()            | TypeError: f(...) is not a function
+arg2     | new C()          | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | this             | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | 1                | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | "s"              | ok
+arg2     | null             | TypeError: null is not iterable (cannot read property null)
+arg2     | undefined        | TypeError: undefined is not iterable (cannot read property undefined)
+arg2     | {}               | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | [1][5]           | TypeError: [1][5] is not iterable (cannot read property undefined)
+arg2     | a || b           | TypeError: (a || b) is not iterable (cannot read property null)
+arg2     | u ?? 5           | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | k ? 5 : 6        | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | 1 + 2            | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | x + 1            | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | !x               | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | typeof x === 1   | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | (0, x)           | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | () => 1          | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | function () {}   | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | x = 5            | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | o.p = 5          | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | `a${k}` && 5     | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | o?.p             | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | o?.u             | TypeError: (intermediate value) is not iterable (cannot read property undefined)
+arg2     | -x               | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | x++              | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | o.p++            | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | class {}         | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | /a/              | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | 10n              | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | true             | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | void 0           | TypeError: (void 0) is not iterable (cannot read property undefined)
+arg2     | JSON.parse("5")  | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg2     | Symbol("q")      | TypeError: Spread syntax requires ...iterable[Symbol.iterator] to be a function
+arg3     | x                | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | u                | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | nn               | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | o.p              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | o.u              | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | o[k]             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | f()              | TypeError: f is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | o.g()            | TypeError: o.g is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | f()()            | TypeError: f(...) is not a function
+arg3     | new C()          | TypeError: C is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | this             | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | 1                | TypeError: number 1 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | "s"              | ok
+arg3     | null             | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | undefined        | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | {}               | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | [1][5]           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | a || b           | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | u ?? 5           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | k ? 5 : 6        | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | 1 + 2            | TypeError: number 3 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | x + 1            | TypeError: number 6 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | !x               | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | typeof x === 1   | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | (0, x)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | () => 1          | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | function () {}   | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | x = 5            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | o.p = 5          | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | `a${k}` && 5     | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | o?.p             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | o?.u             | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | -x               | TypeError: number -5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | x++              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | o.p++            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | class {}         | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | /a/              | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | 10n              | TypeError: bigint is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | true             | TypeError: boolean true is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | void 0           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | JSON.parse("5")  | TypeError: JSON.parse is not iterable (cannot read property Symbol(Symbol.iterator))
+arg3     | Symbol("q")      | TypeError: Symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | x                | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | u                | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | nn               | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | o.p              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | o.u              | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | o[k]             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | f()()            | TypeError: f(...) is not a function
+dflt     | this             | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | 1                | TypeError: number 1 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | "s"              | ok
+dflt     | null             | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | undefined        | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | {}               | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | [1][5]           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | a || b           | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | u ?? 5           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | k ? 5 : 6        | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | 1 + 2            | TypeError: number 3 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | x + 1            | TypeError: number 6 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | !x               | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | typeof x === 1   | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | (0, x)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | () => 1          | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | function () {}   | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | x = 5            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | o.p = 5          | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | `a${k}` && 5     | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | o?.p             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | o?.u             | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | -x               | TypeError: number -5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | x++              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | o.p++            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | class {}         | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | /a/              | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | 10n              | TypeError: bigint is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | true             | TypeError: boolean true is not iterable (cannot read property Symbol(Symbol.iterator))
+dflt     | void 0           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | x                | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | u                | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | nn               | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | o.p              | TypeError: yield* (intermediate value) is not iterable
+yields   | o.u              | TypeError: yield* (intermediate value) is not iterable
+yields   | o[k]             | TypeError: yield* (intermediate value) is not iterable
+yields   | f()              | TypeError: yield* (intermediate value) is not iterable
+yields   | o.g()            | TypeError: yield* (intermediate value) is not iterable
+yields   | new C()          | TypeError: yield* (intermediate value) is not iterable
+yields   | this             | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | 1                | TypeError: number 1 is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | "s"              | ok
+yields   | null             | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | undefined        | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | {}               | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | [1][5]           | TypeError: yield* (intermediate value) is not iterable
+yields   | a || b           | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | u ?? 5           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | k ? 5 : 6        | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | x + 1            | TypeError: yield* (intermediate value) is not iterable
+yields   | !x               | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | typeof x === 1   | TypeError: yield* (intermediate value) is not iterable
+yields   | (0, x)           | TypeError: yield* (intermediate value) is not iterable
+yields   | () => 1          | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | function () {}   | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | x = 5            | TypeError: yield* (intermediate value) is not iterable
+yields   | o.p = 5          | TypeError: yield* (intermediate value) is not iterable
+yields   | `a${k}` && 5     | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | o?.p             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | o?.u             | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | x++              | TypeError: yield* (intermediate value) is not iterable
+yields   | o.p++            | TypeError: yield* (intermediate value) is not iterable
+yields   | class {}         | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | /a/              | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | 10n              | TypeError: bigint is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | true             | TypeError: boolean true is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | void 0           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+yields   | JSON.parse("5")  | TypeError: yield* (intermediate value) is not iterable
+yields   | Symbol("q")      | TypeError: yield* (intermediate value) is not iterable
+nested   | x                | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | u                | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | nn               | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | o.p              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | o.u              | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | o[k]             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | f()              | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | o.g()            | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | f()()            | TypeError: f(...) is not a function
+nested   | new C()          | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | this             | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | 1                | TypeError: number 1 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | "s"              | ok
+nested   | null             | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | undefined        | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | {}               | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | [1][5]           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | a || b           | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | u ?? 5           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | k ? 5 : 6        | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | 1 + 2            | TypeError: number 3 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | x + 1            | TypeError: number 6 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | !x               | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | typeof x === 1   | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | (0, x)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | () => 1          | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | function () {}   | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | x = 5            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | o.p = 5          | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | `a${k}` && 5     | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | o?.p             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | o?.u             | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | -x               | TypeError: number -5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | x++              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | o.p++            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | class {}         | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | /a/              | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | 10n              | TypeError: bigint is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | true             | TypeError: boolean true is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | void 0           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | JSON.parse("5")  | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+nested   | Symbol("q")      | TypeError: symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | x                | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | u                | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of '{(intermediate value)}' as it is undefined.
+prop     | nn               | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of '{(intermediate value)}' as it is null.
+prop     | o.p              | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | o.u              | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of '{(intermediate value)}' as it is undefined.
+prop     | o[k]             | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | f()              | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of '{(intermediate value)}' as it is null.
+prop     | o.g()            | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | f()()            | TypeError: f(...) is not a function
+prop     | new C()          | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | this             | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | 1                | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | "s"              | ok
+prop     | null             | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of '{(intermediate value)}' as it is null.
+prop     | undefined        | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of '{(intermediate value)}' as it is undefined.
+prop     | {}               | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | [1][5]           | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of '{(intermediate value)}' as it is undefined.
+prop     | a || b           | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of '{(intermediate value)}' as it is null.
+prop     | u ?? 5           | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | k ? 5 : 6        | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | 1 + 2            | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | x + 1            | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | !x               | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | typeof x === 1   | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | (0, x)           | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | () => 1          | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | function () {}   | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | x = 5            | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | o.p = 5          | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | `a${k}` && 5     | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | o?.p             | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | o?.u             | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of '{(intermediate value)}' as it is undefined.
+prop     | -x               | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | x++              | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | o.p++            | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | class {}         | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | /a/              | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | 10n              | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | true             | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | void 0           | TypeError: Cannot destructure property 'Symbol(Symbol.iterator)' of '{(intermediate value)}' as it is undefined.
+prop     | JSON.parse("5")  | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+prop     | Symbol("q")      | TypeError: {(intermediate value)} is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat   | x                | TypeError: .for is not iterable
+forpat   | u                | TypeError: .for is not iterable
+forpat   | nn               | TypeError: .for is not iterable
+forpat   | o.p              | TypeError: .for is not iterable
+forpat   | o.u              | TypeError: .for is not iterable
+forpat   | o[k]             | TypeError: .for is not iterable
+forpat   | f()              | TypeError: .for is not iterable
+forpat   | o.g()            | TypeError: .for is not iterable
+forpat   | f()()            | TypeError: f(...) is not a function
+forpat   | new C()          | TypeError: .for is not iterable
+forpat   | this             | TypeError: .for is not iterable
+forpat   | 1                | TypeError: .for is not iterable
+forpat   | "s"              | ok
+forpat   | null             | TypeError: .for is not iterable
+forpat   | undefined        | TypeError: .for is not iterable
+forpat   | {}               | TypeError: .for is not iterable
+forpat   | [1][5]           | TypeError: .for is not iterable
+forpat   | a || b           | TypeError: .for is not iterable
+forpat   | u ?? 5           | TypeError: .for is not iterable
+forpat   | k ? 5 : 6        | TypeError: .for is not iterable
+forpat   | 1 + 2            | TypeError: .for is not iterable
+forpat   | x + 1            | TypeError: .for is not iterable
+forpat   | !x               | TypeError: .for is not iterable
+forpat   | typeof x === 1   | TypeError: .for is not iterable
+forpat   | (0, x)           | TypeError: .for is not iterable
+forpat   | () => 1          | TypeError: .for is not iterable
+forpat   | function () {}   | TypeError: .for is not iterable
+forpat   | x = 5            | TypeError: .for is not iterable
+forpat   | o.p = 5          | TypeError: .for is not iterable
+forpat   | `a${k}` && 5     | TypeError: .for is not iterable
+forpat   | o?.p             | TypeError: .for is not iterable
+forpat   | o?.u             | TypeError: .for is not iterable
+forpat   | -x               | TypeError: .for is not iterable
+forpat   | x++              | TypeError: .for is not iterable
+forpat   | o.p++            | TypeError: .for is not iterable
+forpat   | class {}         | TypeError: .for is not iterable
+forpat   | /a/              | TypeError: .for is not iterable
+forpat   | 10n              | TypeError: .for is not iterable
+forpat   | true             | TypeError: .for is not iterable
+forpat   | void 0           | TypeError: .for is not iterable
+forpat   | JSON.parse("5")  | TypeError: .for is not iterable
+forpat   | Symbol("q")      | TypeError: .for is not iterable
+forpat2  | x                | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | u                | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | nn               | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | o.p              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | o.u              | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | o[k]             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | f()              | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | o.g()            | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | f()()            | TypeError: f(...) is not a function
+forpat2  | new C()          | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | this             | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | 1                | TypeError: number 1 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | "s"              | ok
+forpat2  | null             | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | undefined        | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | {}               | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | [1][5]           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | a || b           | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | u ?? 5           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | k ? 5 : 6        | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | 1 + 2            | TypeError: number 3 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | x + 1            | TypeError: number 6 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | !x               | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | typeof x === 1   | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | (0, x)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | () => 1          | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | function () {}   | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | x = 5            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | o.p = 5          | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | `a${k}` && 5     | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | o?.p             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | o?.u             | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | -x               | TypeError: number -5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | x++              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | o.p++            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | class {}         | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | /a/              | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | 10n              | TypeError: bigint is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | true             | TypeError: boolean true is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | void 0           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | JSON.parse("5")  | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forpat2  | Symbol("q")      | TypeError: symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | x                | TypeError: x is not iterable
+forinit  | u                | TypeError: u is not iterable
+forinit  | nn               | TypeError: nn is not iterable
+forinit  | o.p              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | o.u              | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | o[k]             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | f()              | TypeError: f is not a function or its return value is not iterable
+forinit  | o.g()            | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | f()()            | TypeError: f is not a function or its return value is not iterable
+forinit  | new C()          | TypeError: C is not a function or its return value is not iterable
+forinit  | this             | TypeError: this is not iterable
+forinit  | 1                | TypeError: 1 is not iterable
+forinit  | "s"              | ok
+forinit  | null             | TypeError: null is not iterable
+forinit  | undefined        | TypeError: undefined is not iterable
+forinit  | {}               | TypeError: {} is not iterable
+forinit  | [1][5]           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | a || b           | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | u ?? 5           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | k ? 5 : 6        | TypeError: (intermediate value)(intermediate value)(intermediate value) is not iterable
+forinit  | 1 + 2            | TypeError: number 3 is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | x + 1            | TypeError: number 6 is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | !x               | TypeError: (!x) is not iterable
+forinit  | typeof x === 1   | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | (0, x)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | () => 1          | TypeError: (intermediate value) is not iterable
+forinit  | function () {}   | TypeError: (intermediate value) is not iterable
+forinit  | x = 5            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | o.p = 5          | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | `a${k}` && 5     | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | o?.p             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | o?.u             | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | -x               | TypeError: (-x) is not iterable
+forinit  | x++              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | o.p++            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | class {}         | TypeError: (intermediate value) is not iterable
+forinit  | /a/              | TypeError: /a/ is not iterable
+forinit  | 10n              | TypeError: (intermediate value) is not iterable
+forinit  | true             | TypeError: true is not iterable
+forinit  | void 0           | TypeError: (void 0) is not iterable
+forinit  | JSON.parse("5")  | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+forinit  | Symbol("q")      | TypeError: Symbol is not a function or its return value is not iterable
+empty    | x                | TypeError: x is not iterable
+empty    | u                | TypeError: u is not iterable
+empty    | nn               | TypeError: nn is not iterable
+empty    | o.p              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | o.u              | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | o[k]             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | f()              | TypeError: f is not a function or its return value is not iterable
+empty    | o.g()            | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | f()()            | TypeError: f is not a function or its return value is not iterable
+empty    | new C()          | TypeError: C is not a function or its return value is not iterable
+empty    | this             | TypeError: this is not iterable
+empty    | 1                | TypeError: 1 is not iterable
+empty    | "s"              | ok
+empty    | null             | TypeError: null is not iterable
+empty    | undefined        | TypeError: undefined is not iterable
+empty    | {}               | TypeError: {} is not iterable
+empty    | [1][5]           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | a || b           | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | u ?? 5           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | k ? 5 : 6        | TypeError: (intermediate value)(intermediate value)(intermediate value) is not iterable
+empty    | 1 + 2            | TypeError: number 3 is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | x + 1            | TypeError: number 6 is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | !x               | TypeError: (!x) is not iterable
+empty    | typeof x === 1   | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | (0, x)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | () => 1          | TypeError: (intermediate value) is not iterable
+empty    | function () {}   | TypeError: (intermediate value) is not iterable
+empty    | x = 5            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | o.p = 5          | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | `a${k}` && 5     | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | o?.p             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | o?.u             | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | -x               | TypeError: (-x) is not iterable
+empty    | x++              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | o.p++            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | class {}         | TypeError: (intermediate value) is not iterable
+empty    | /a/              | TypeError: /a/ is not iterable
+empty    | 10n              | TypeError: (intermediate value) is not iterable
+empty    | true             | TypeError: true is not iterable
+empty    | void 0           | TypeError: (void 0) is not iterable
+empty    | JSON.parse("5")  | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+empty    | Symbol("q")      | TypeError: Symbol is not a function or its return value is not iterable
+rest     | x                | TypeError: x is not iterable
+rest     | u                | TypeError: u is not iterable
+rest     | nn               | TypeError: nn is not iterable
+rest     | o.p              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | o.u              | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | o[k]             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | f()              | TypeError: f is not a function or its return value is not iterable
+rest     | o.g()            | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | f()()            | TypeError: f is not a function or its return value is not iterable
+rest     | new C()          | TypeError: C is not a function or its return value is not iterable
+rest     | this             | TypeError: this is not iterable
+rest     | 1                | TypeError: 1 is not iterable
+rest     | "s"              | ok
+rest     | null             | TypeError: null is not iterable
+rest     | undefined        | TypeError: undefined is not iterable
+rest     | {}               | TypeError: {} is not iterable
+rest     | [1][5]           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | a || b           | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | u ?? 5           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | k ? 5 : 6        | TypeError: (intermediate value)(intermediate value)(intermediate value) is not iterable
+rest     | 1 + 2            | TypeError: number 3 is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | x + 1            | TypeError: number 6 is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | !x               | TypeError: (!x) is not iterable
+rest     | typeof x === 1   | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | (0, x)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | () => 1          | TypeError: (intermediate value) is not iterable
+rest     | function () {}   | TypeError: (intermediate value) is not iterable
+rest     | x = 5            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | o.p = 5          | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | `a${k}` && 5     | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | o?.p             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | o?.u             | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | -x               | TypeError: (-x) is not iterable
+rest     | x++              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | o.p++            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | class {}         | TypeError: (intermediate value) is not iterable
+rest     | /a/              | TypeError: /a/ is not iterable
+rest     | 10n              | TypeError: (intermediate value) is not iterable
+rest     | true             | TypeError: true is not iterable
+rest     | void 0           | TypeError: (void 0) is not iterable
+rest     | JSON.parse("5")  | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+rest     | Symbol("q")      | TypeError: Symbol is not a function or its return value is not iterable
+setctor  | x                | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | u                | ok
+setctor  | nn               | ok
+setctor  | o.p              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | o.u              | ok
+setctor  | o[k]             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | f()              | ok
+setctor  | o.g()            | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | f()()            | TypeError: f(...) is not a function
+setctor  | new C()          | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | this             | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | 1                | TypeError: number 1 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | "s"              | ok
+setctor  | null             | ok
+setctor  | undefined        | ok
+setctor  | {}               | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | [1][5]           | ok
+setctor  | a || b           | ok
+setctor  | u ?? 5           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | k ? 5 : 6        | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | 1 + 2            | TypeError: number 3 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | x + 1            | TypeError: number 6 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | !x               | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | typeof x === 1   | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | (0, x)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | () => 1          | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | function () {}   | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | x = 5            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | o.p = 5          | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | `a${k}` && 5     | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | o?.p             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | o?.u             | ok
+setctor  | -x               | TypeError: number -5 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | x++              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | o.p++            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | class {}         | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | /a/              | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | 10n              | TypeError: bigint is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | true             | TypeError: boolean true is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | void 0           | ok
+setctor  | JSON.parse("5")  | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+setctor  | Symbol("q")      | TypeError: symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | x                | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | u                | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | nn               | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | o.p              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | o.u              | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | o[k]             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | f()              | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | o.g()            | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | f()()            | TypeError: f(...) is not a function
+fnparam  | new C()          | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | this             | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | 1                | TypeError: number 1 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | "s"              | ok
+fnparam  | null             | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | undefined        | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | {}               | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | [1][5]           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | a || b           | TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | u ?? 5           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | k ? 5 : 6        | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | 1 + 2            | TypeError: number 3 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | x + 1            | TypeError: number 6 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | !x               | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | typeof x === 1   | TypeError: boolean false is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | (0, x)           | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | () => 1          | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | function () {}   | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | x = 5            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | o.p = 5          | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | `a${k}` && 5     | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | o?.p             | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | o?.u             | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | -x               | TypeError: number -5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | x++              | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | o.p++            | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | class {}         | TypeError: function is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | /a/              | TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | 10n              | TypeError: bigint is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | true             | TypeError: boolean true is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | void 0           | TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | JSON.parse("5")  | TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+fnparam  | Symbol("q")      | TypeError: symbol is not iterable (cannot read property Symbol(Symbol.iterator))
+objdecl  | x                | TypeError: Cannot destructure property 'p1' of '(x && null)' as it is null.
+objdecl  | u                | TypeError: Cannot destructure property 'p1' of '(u && null)' as it is undefined.
+objdecl  | nn               | TypeError: Cannot destructure property 'p1' of '(nn && null)' as it is null.
+objdecl  | o.p              | TypeError: Cannot destructure property 'p1' of '(o.p && null)' as it is null.
+objdecl  | o.u              | TypeError: Cannot destructure property 'p1' of '(o.u && null)' as it is undefined.
+objdecl  | o[k]             | TypeError: Cannot destructure property 'p1' of '(o[k] && null)' as it is null.
+objdecl  | f()              | TypeError: Cannot destructure property 'p1' of '(f(...) && null)' as it is null.
+objdecl  | o.g()            | TypeError: Cannot destructure property 'p1' of '(o.g(...) && null)' as it is null.
+objdecl  | f()()            | TypeError: f(...) is not a function
+objdecl  | new C()          | TypeError: Cannot destructure property 'p1' of '((intermediate value) && null)' as it is null.
+objdecl  | this             | TypeError: Cannot destructure property 'p1' of '(this && null)' as it is null.
+objdecl  | 1                | TypeError: Cannot destructure property 'p1' of '(1 && null)' as it is null.
+objdecl  | "s"              | TypeError: Cannot destructure property 'p1' of '("s" && null)' as it is null.
+objdecl  | null             | TypeError: Cannot destructure property 'p1' of '(null && null)' as it is null.
+objdecl  | undefined        | TypeError: Cannot destructure property 'p1' of '(undefined && null)' as it is undefined.
+objdecl  | {}               | TypeError: Cannot destructure property 'p1' of '({} && null)' as it is null.
+objdecl  | [1][5]           | TypeError: Cannot destructure property 'p1' of '([1][5] && null)' as it is undefined.
+objdecl  | a || b           | TypeError: Cannot destructure property 'p1' of '((a || b) && null)' as it is null.
+objdecl  | u ?? 5           | TypeError: Cannot destructure property 'p1' of '((u ?? 5) && null)' as it is null.
+objdecl  | k ? 5 : 6        | TypeError: Cannot destructure property 'p1' of '((intermediate value)(intermediate value)(intermediate value) && null)' as it is null.
+objdecl  | 1 + 2            | TypeError: Cannot destructure property 'p1' of '(3 && null)' as it is null.
+objdecl  | x + 1            | TypeError: Cannot destructure property 'p1' of '((x + 1) && null)' as it is null.
+objdecl  | !x               | ok
+objdecl  | typeof x === 1   | ok
+objdecl  | (0, x)           | TypeError: Cannot destructure property 'p1' of '((0 , x) && null)' as it is null.
+objdecl  | () => 1          | TypeError: Cannot destructure property 'p1' of '((intermediate value) && null)' as it is null.
+objdecl  | function () {}   | TypeError: Cannot destructure property 'p1' of '((intermediate value) && null)' as it is null.
+objdecl  | x = 5            | TypeError: Cannot destructure property 'p1' of '(x && null)' as it is null.
+objdecl  | o.p = 5          | TypeError: Cannot destructure property 'p1' of '(o.p && null)' as it is null.
+objdecl  | o?.p             | TypeError: Cannot destructure property 'p1' of '((intermediate value) && null)' as it is null.
+objdecl  | o?.u             | TypeError: Cannot destructure property 'p1' of '((intermediate value) && null)' as it is undefined.
+objdecl  | -x               | TypeError: Cannot destructure property 'p1' of '((-x) && null)' as it is null.
+objdecl  | x++              | TypeError: Cannot destructure property 'p1' of '((x++) && null)' as it is null.
+objdecl  | o.p++            | TypeError: Cannot destructure property 'p1' of '((o.p++) && null)' as it is null.
+objdecl  | class {}         | TypeError: Cannot destructure property 'p1' of '((intermediate value) && null)' as it is null.
+objdecl  | /a/              | TypeError: Cannot destructure property 'p1' of '(/a/ && null)' as it is null.
+objdecl  | 10n              | TypeError: Cannot destructure property 'p1' of '((intermediate value) && null)' as it is null.
+objdecl  | true             | TypeError: Cannot destructure property 'p1' of '(true && null)' as it is null.
+objdecl  | void 0           | TypeError: Cannot destructure property 'p1' of '((void 0) && null)' as it is undefined.
+objdecl  | JSON.parse("5")  | TypeError: Cannot destructure property 'p1' of '(JSON.parse(...) && null)' as it is null.
+objdecl  | Symbol("q")      | TypeError: Cannot destructure property 'p1' of '(Symbol(...) && null)' as it is null.

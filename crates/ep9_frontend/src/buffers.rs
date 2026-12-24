@@ -15,6 +15,8 @@
 //!   on what is allocated, not on what the last job used.
 //! - The thread is that of the isolate, or its front-end worker when the isolate's stack has no room
 //!   (`l1::LimitScope::small_here`). Isolates of one thread share them.
+//! - The parse for the text of a TypeError (`site_text.rs`) is no small job. It uses the arena too,
+//!   always the one of the worker.
 
 use std::cell::Cell;
 

@@ -141,9 +141,7 @@ pub(super) fn weak_map_get_or_insert_computed<'s>(
     }
     // 4. If IsCallable(callbackfn) is false, throw a TypeError exception.
     if !cx.is_callable(callback) {
-        return Err(cx.throw_type_error(
-            "WeakMap.prototype.getOrInsertComputed: the callback is not a function",
-        ));
+        return Err(crate::messages::not_callable(cx, callback));
     }
     // 5. An existing entry's value.
     if let Some(v) = cx.collection_get(this, WEAK_MAP, key)? {

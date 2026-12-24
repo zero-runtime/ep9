@@ -443,10 +443,13 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   (unix), the `utf8`, `latin1` and `ascii` encodings and the bytes of any TypedArray or
   DataView; `recursive` and `force` must be booleans. Another encoding name (`hex`, `base64`:
   `node:buffer`, stage 4) throws `ERR_INVALID_ARG_VALUE`.
+- A rejection that no handler took in the drain goes to the `unhandledRejection` listeners, else to
+  those of `uncaughtException` with the origin `unhandledRejection` (`turn.rs`).
+- `console` (`console.rs`, `console_state.rs`): the output functions, `assert`, `count`, `group`,
+  `table`, `time`, `trace`.
 - Not yet: the `Timeout` object (a timer is an int32 id), `node:buffer` (a read
-  with no encoding gives a `Uint8Array`), rejections to an `uncaughtException`
-  or `unhandledRejection` listener (the VM gives the host the report text only), the
-  `MODULE_TYPELESS_PACKAGE_JSON` warning.
+  with no encoding gives a `Uint8Array`), the event `rejectionHandled` (the VM tells no late
+  handler), the `Console` class, the `MODULE_TYPELESS_PACKAGE_JSON` warning.
 
 ## node:util (map M4 S4 RT-NODE-B, the util part)
 
@@ -478,9 +481,9 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - Gaps (route W6-HOOKS, an ep9_vm hook): `types.isArgumentsObject`, `isGeneratorObject` and
   `isModuleNamespaceObject` are near forms (shape checks); `isAsyncFunction` and
   `isGeneratorFunction` read the source text; `isExternal`, `isKeyObject` and `isCryptoKey`
-  are false; a Proxy prints through its handler (node: the target, with `showProxy`); a
+  are false; a
   null-prototype object has no name of the constructor that made it (V8's map constructor).
-- Gaps (inspect, other): a string with a lone surrogate prints U+FFFD; node's east Asian width
+- Gaps (inspect, other): node's east Asian width
   table is not used; no Map or Set iterator entries, no `arguments` and no module namespace
   forms; long outputs are built as flat strings (node's V8 ropes: a 135M-unit output takes
   node 46 ms and ep9rt release 39 s).

@@ -62,6 +62,9 @@ pub(crate) fn unary(cx: &mut Cx, fp: *mut u64, pc: *const u8, op: UnOp, v: u64) 
             UnOp::ToName => conv::to_property_key(cx, v)?,
             UnOp::ToString => conv::to_string(cx, v)?,
             // A wrapper object for a primitive (§7.1.18); TypeError for undefined and null.
+            UnOp::ToObject if v == UNDEFINED || v == NULL => {
+                return Err(crate::site_text::not_coercible(cx, v));
+            }
             UnOp::ToObject => conv::to_object(cx, v)?,
         })
     })();

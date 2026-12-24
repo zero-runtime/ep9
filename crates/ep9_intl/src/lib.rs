@@ -67,6 +67,7 @@ pub mod relative_time_format;
 pub mod resolve;
 pub mod segmenter;
 pub mod tag;
+pub mod zone_name;
 
 use ep9_vm::BuiltinModule;
 

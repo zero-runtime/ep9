@@ -18,6 +18,9 @@
 //!   gen/t3.rs       T3_*                the flexible day periods (rules and names) and the
 //!                                       availableFormats patterns yMd, yM, Md per CLDR locale
 //!                                       (`t3` mode; crate::date_time_format::pattern)
+//!   gen/t4.rs       T4_*                the currencies whose symbol in a CLDR locale is the ISO
+//!                                       code (`t4` mode; crate::number_format::currency), and
+//!                                       the locales whose medium date style has no month name
 //! ```
 //!
 //! The CLDR version of the tables is the CLDR version of the ICU4X compiled data (the tests of
@@ -80,6 +83,10 @@ mod t1;
 #[rustfmt::skip]
 #[path = "gen/t2.rs"]
 mod t2;
+/// `T4_SETS`, `T4_LOCALE_SETS`, `T4_MONTH_NAME`.
+#[rustfmt::skip]
+#[path = "gen/t4.rs"]
+mod t4;
 /// `SEARCH_COLLATIONS`.
 #[rustfmt::skip]
 #[path = "gen/collator_search/mod.rs"]
@@ -90,6 +97,9 @@ pub(crate) mod collator_search;
 #[path = "gen/t3.rs"]
 mod t3;
 
+use std::cell::RefCell;
+
+use icu_locale::LocaleExpander;
 use icu_plurals::PluralCategory;
 use icu_provider::DataLocale;
 
@@ -160,6 +170,72 @@ pub(crate) fn locale_chain(data_locale: &str) -> Vec<String> {
     }
     v.push("und".to_string());
     v
+}
+
+// ---- T4: the currencies that show as their code -----------------------------------------------
+
+thread_local! {
+    /// The last data locale of [`locale_index`] and its answer: each format of a formatter asks.
+    static LAST_LOCALE: RefCell<(String, Option<usize>)> = const {
+        RefCell::new((String::new(), None))
+    };
+}
+
+/// The index in `CLDR_LOCALES` of the data locale `data_locale`, of the same one with its script, or of
+/// the first locale that it falls back to. `None`: CLDR has none of them. (The chain of "zh-HK" and
+/// of "zh-Hant-HK" has "zh-Hant", which is Taiwan's, and not "zh-Hant-HK".)
+fn locale_index(data_locale: &str) -> Option<usize> {
+    let index_of = |l: &str| locales::CLDR_LOCALES.binary_search(&l).ok();
+    LAST_LOCALE.with_borrow_mut(|(last, index)| {
+        if last != data_locale {
+            let with_script = || {
+                let mut id = icu_locale(data_locale).id;
+                LocaleExpander::new_extended().maximize(&mut id);
+                index_of(&id.to_string())
+            };
+            let chain = || locale_chain(data_locale).iter().find_map(|l| index_of(l));
+            *index = index_of(data_locale).or_else(with_script).or_else(chain);
+            data_locale.clone_into(last);
+        }
+        *index
+    })
+}
+
+/// Whether the CLDR pattern of a year, a short month and a day has a month name in the data locale
+/// `data_locale` although its medium date style has none: "d. MMM y" and "dd.MM.y" in German.
+pub(crate) fn month_name_lost(data_locale: &str) -> bool {
+    locale_index(data_locale)
+        .and_then(|i| locales::CLDR_LOCALES.get(i))
+        .is_some_and(|l| t4::T4_MONTH_NAME.binary_search(l).is_ok())
+}
+
+/// The patterns of the data locale `data_locale` whose hour or day has one digit: the bits of
+/// [`t4::T4_ONE_DIGIT`]. `None`: a locale that CLDR does not have.
+pub(crate) fn one_digit(data_locale: &str) -> Option<u16> {
+    t4::T4_ONE_DIGIT.get(locale_index(data_locale)?).copied()
+}
+
+/// The pattern of the short date style of the data locale `data_locale` (or of its medium one), if
+/// all of its fields are digits.
+pub(crate) fn date_style_of_digits(data_locale: &str, medium: bool) -> Option<&'static str> {
+    let both = t4::T4_LOCALE_DATES.get(locale_index(data_locale)?)?;
+    let pattern = t4::T4_DATES.get(usize::from(both[usize::from(medium)]))?;
+    Some(*pattern).filter(|p| !p.is_empty())
+}
+
+/// Whether the symbol of the currency `code` (upper case) is the code itself in the data locale
+/// `data_locale`, although a parent locale has a symbol: "USD" in Polish, where the ICU4X data has
+/// no entry and its fallback finds "US$" of the root. `narrow`: the narrow symbol.
+pub(crate) fn symbol_is_code(data_locale: &str, code: &str, narrow: bool) -> bool {
+    let set = locale_index(data_locale)
+        .and_then(|i| t4::T4_LOCALE_SETS.get(i))
+        .and_then(|&set| t4::T4_SETS.get(usize::from(set)));
+    let Some((short, narrow_codes)) = set else {
+        return false;
+    };
+    let codes = if narrow { narrow_codes } else { short };
+    let (codes, _) = codes.as_bytes().as_chunks::<3>();
+    codes.iter().any(|c| c == code.as_bytes())
 }
 
 // ---- T2: the unit patterns (INTL W3 NF-UNIT) --------------------------------------------------

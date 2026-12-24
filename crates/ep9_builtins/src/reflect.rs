@@ -141,15 +141,18 @@ fn apply<'s>(
     let target = args.get(0);
     // 1. If IsCallable(target) is false, throw a TypeError exception.
     if !target.is_callable() {
-        let what = cx.type_of(target);
-        let msg = format!("Reflect.apply called on a value that is not a function ({what})");
-        return Err(cx.throw_type_error(&msg));
+        return Err(crate::messages::not_applicable(cx, target));
     }
     // 2. Let args be ? CreateListFromArrayLike(argumentsList).
     let list = cx.create_list_from_array_like(args.get(2))?;
     // 3. Perform PrepareForTailCall() (v0: no tail call; H20-Q3).
     // 4. Return ? Call(target, thisArgument, args).
     cx.call_built(target, args.get(1), list)
+}
+
+fn not_a_constructor<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> ep9_vm::Throw {
+    let msg = format!("{} is not a constructor", cx.shown(v));
+    cx.throw_type_error(&msg)
 }
 
 /// Reflect.construct ( target, argumentsList [ , newTarget ] ) (§28.1.2).
@@ -162,7 +165,7 @@ fn construct<'s>(
     let target = args.get(0);
     // 1. If IsConstructor(target) is false, throw a TypeError exception.
     if !cx.is_constructor(target) {
-        return Err(cx.throw_type_error("Reflect.construct target is not a constructor"));
+        return Err(not_a_constructor(cx, target));
     }
     // 2. If newTarget is not present, set newTarget to target.
     // 3. Else if IsConstructor(newTarget) is false, throw a TypeError exception.
@@ -171,7 +174,7 @@ fn construct<'s>(
     } else {
         let nt = args.get(2);
         if !cx.is_constructor(nt) {
-            return Err(cx.throw_type_error("Reflect.construct newTarget is not a constructor"));
+            return Err(not_a_constructor(cx, nt));
         }
         nt
     };
@@ -361,7 +364,7 @@ fn set_prototype_of<'s>(
     // 2. If proto is not an Object and proto is not null, throw a TypeError exception.
     let proto = args.get(1);
     if !proto.is_object() && !proto.is_null() {
-        return Err(cx.throw_type_error("Object prototype may only be an Object or null"));
+        return Err(crate::object::bad_prototype(cx, proto));
     }
     // 3. Return ? target.[[SetPrototypeOf]](proto).
     Ok(Local::boolean(cx.set_prototype_of(o, proto)?))

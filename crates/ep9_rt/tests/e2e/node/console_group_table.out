@@ -1,0 +1,164 @@
+G 1
+  a
+  b
+    { a: 1 }
+  [ 1 ]
+out
+c
+  default: 1
+  a: 1
+  default: 2
+  default: 3
+  null: 1
+  default: 1
+┌─────────┬───┬───┐
+│ (index) │ a │ b │
+├─────────┼───┼───┤
+│ 0       │ 1 │ 2 │
+│ 1       │ 3 │   │
+└─────────┴───┴───┘
+┌─────────┬───┬───┐
+│ (index) │ 0 │ 1 │
+├─────────┼───┼───┤
+│ 0       │ 1 │ 2 │
+│ 1       │ 3 │   │
+└─────────┴───┴───┘
+5
+x
+null
+┌─────────┐
+│ (index) │
+├─────────┤
+└─────────┘
+┌─────────┐
+│ (index) │
+├─────────┤
+└─────────┘
+┌─────────┬────────┐
+│ (index) │ Values │
+├─────────┼────────┤
+│ 0       │ 1      │
+│ 1       │ 'a'    │
+│ 2       │ null   │
+└─────────┴────────┘
+┌─────────┬──────────┐
+│ (index) │ q        │
+├─────────┼──────────┤
+│ x       │ 1        │
+│ y       │ { z: 1 } │
+└─────────┴──────────┘
+┌───────────────────┬─────┬──────────┐
+│ (iteration index) │ Key │ Values   │
+├───────────────────┼─────┼──────────┤
+│ 0                 │ 'a' │ 1        │
+│ 1                 │ 'b' │ { c: 1 } │
+└───────────────────┴─────┴──────────┘
+┌───────────────────┬────────┐
+│ (iteration index) │ Values │
+├───────────────────┼────────┤
+│ 0                 │ 1      │
+│ 1                 │ 'b'    │
+└───────────────────┴────────┘
+┌─────────┬───┐
+│ (index) │ b │
+├─────────┼───┤
+│ 0       │ 2 │
+│ 1       │ 4 │
+└─────────┴───┘
+┌─────────┬────────┬─────┐
+│ (index) │ name   │ v   │
+├─────────┼────────┼─────┤
+│ 0       │ '日本' │ 'é' │
+└─────────┴────────┴─────┘
+┌─────────┬───┬───┬────────┐
+│ (index) │ 0 │ a │ Values │
+├─────────┼───┼───┼────────┤
+│ 0       │   │   │ 1      │
+│ 1       │   │ 1 │        │
+│ 2       │ 5 │   │        │
+└─────────┴───┴───┴────────┘
+table in a group
+  ┌─────────┬───┐
+  │ (index) │ 0 │
+  ├─────────┼───┤
+  │ 0       │ 1 │
+  └─────────┴───┘
+{ a: 1 } 2
+undefined
+g
+  in
+log group 0 0 0 0
+[object console] [object global] [object global]
+[ 'a\ud800b', '\udc00' ] { '\ud801': 1 } [String: '\udfff'] [ '�' ] �
+┌───────────────────┬──────────────────────────────────────────────────┐
+│ (iteration index) │ Values                                           │
+├───────────────────┼──────────────────────────────────────────────────┤
+│ 0                 │ Symbol(Symbol.iterator)                          │
+│ 1                 │ Uint16Array(200) [ 0, 0, 0, ... 197 more items ] │
+└───────────────────┴──────────────────────────────────────────────────┘
+┌─────────┬───┬───┬───┬────┐
+│ (index) │ 0 │ 1 │ b │ zz │
+├─────────┼───┼───┼───┼────┤
+│ 0       │   │   │   │    │
+│ 1       │ 3 │ 2 │ 1 │    │
+└─────────┴───┴───┴───┴────┘
+┌─────────┐
+│ (index) │
+├─────────┤
+│ 0       │
+│ 1       │
+└─────────┘
+┌─────────┬───────────┬──────┐
+│ (index) │ undefined │ null │
+├─────────┼───────────┼──────┤
+│ 0       │           │      │
+└─────────┴───────────┴──────┘
+┌─────────┬──────────────────────────────────────────────┬──────────┐
+│ (index) │ a                                            │ b        │
+├─────────┼──────────────────────────────────────────────┼──────────┤
+│ 0       │ Uint16Array(5) [ 0, 0, 0, ... 2 more items ] │ [Object] │
+└─────────┴──────────────────────────────────────────────┴──────────┘
+TypeError [ERR_INVALID_ARG_TYPE]: The "properties" argument must be an instance of Array. Received type number (1) ERR_INVALID_ARG_TYPE
+┌─────────┐
+│ (index) │
+├─────────┤
+└─────────┘
+TypeError: Cannot convert object to primitive value
+TypeError: Cannot convert object to primitive value
+┌───────────────────┬─────┬────────┐
+│ (iteration index) │ Key │ Values │
+├───────────────────┼─────┼────────┤
+└───────────────────┴─────┴────────┘
+┌─────────┬───┐
+│ (index) │ a │
+├─────────┼───┤
+│ a       │   │
+└─────────┴───┘
+[Function (anonymous)] { p: { q: [] } }
+[Function (anonymous)]
+%s x
+5
+Symbol(x)
+null
+┌─────────┬─────────────────┐
+│ (index) │ b               │
+├─────────┼─────────────────┤
+│ a       │ { c: [Object] } │
+└─────────┴─────────────────┘
+┌─────────┬────────┐
+│ (index) │ Values │
+├─────────┼────────┤
+│ 0       │ 1      │
+│ 1       │ 2      │
+└─────────┴────────┘
+TypeError [ERR_INVALID_ARG_TYPE]: The "properties" argument must be an instance of Array. Received function 
+TypeError [ERR_INVALID_ARG_TYPE]: The "properties" argument must be an instance of Array. Received type number (5)
+TypeError [ERR_INVALID_ARG_TYPE]: The "properties" argument must be an instance of Array. Received an instance of Object
+TypeError [ERR_INVALID_ARG_TYPE]: The "properties" argument must be an instance of Array. Received type number (5)
+TypeError [ERR_INVALID_ARG_TYPE]: The "properties" argument must be an instance of Array. Received type number (5)
+TypeError: Cannot perform 'IsArray' on a proxy that has been revoked
+┌─────────┬───┐
+│ (index) │ a │
+├─────────┼───┤
+│ 0       │ 1 │
+└─────────┴───┘

@@ -205,11 +205,9 @@ pub(crate) fn keyed_has(cx: &mut Cx, o: u64, k: u64) -> Res<bool> {
     }
     cache::note(Access::Has, Event::Miss);
     if !is_object(o) {
-        let msg = format!(
-            "Cannot use 'in' operator to search for '{}' in {}",
-            element_text(k),
-            crate::conv::describe(o).trim_matches('"')
-        );
+        let shown = crate::site_text::shown(cx, o);
+        let name = element_text(k);
+        let msg = format!("Cannot use 'in' operator to search for '{name}' in {shown}");
         return Err(throw_error(cx, ErrorKind::TypeError, &msg));
     }
     let found = props::own_get(o, k).is_some();

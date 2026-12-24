@@ -1,0 +1,354 @@
+"a b" => Unexpected identifier 'b'
+"a \"s\"" => Unexpected string
+"a 1" => Unexpected number
+"a `t`" => runtime
+"a /x/g" => runtime
+"{" => Unexpected end of input
+"(" => Unexpected end of input
+"[" => Unexpected end of input
+"f(" => Unexpected end of input
+"f(a" => missing ) after argument list
+"f(a," => Unexpected end of input
+"[1" => Unexpected end of input
+"[1," => Unexpected end of input
+"({" => Unexpected end of input
+"({a" => Unexpected end of input
+"({a:" => Unexpected end of input
+"({a:1" => Unexpected end of input
+"`a" => Unexpected end of input
+"`a${" => Unexpected end of input
+"`a${b" => Missing } in template expression
+"\"abc" => Invalid or unexpected token
+"'abc" => Invalid or unexpected token
+"\"abc\n\"" => Invalid or unexpected token
+"/a" => Invalid regular expression: missing /
+"/a\nb/" => Invalid regular expression: missing /
+"/[/" => Invalid regular expression: missing /
+"/a/gg" => Invalid regular expression flags
+"/a/x" => Invalid regular expression flags
+"/*" => Invalid or unexpected token
+"var" => Unexpected end of input
+"var 1" => Unexpected number
+"var a b" => Unexpected identifier 'b'
+"var a =" => Unexpected end of input
+"var a = ;" => Unexpected token ';'
+"var a = )" => Unexpected token ')'
+"var \"s\"" => Unexpected string
+"var [" => Unexpected end of input
+"var [a" => Unexpected end of input
+"var {" => Unexpected end of input
+"var {a" => Unexpected end of input
+"var [a];" => Missing initializer in destructuring declaration
+"var {a};" => Missing initializer in destructuring declaration
+"let" => runtime
+"let a; let a" => Identifier 'a' has already been declared
+"let a; var a" => Identifier 'a' has already been declared
+"var a; let a" => Identifier 'a' has already been declared
+"const a" => Missing initializer in const declaration
+"const a;" => Missing initializer in const declaration
+"const a, b = 1" => Missing initializer in const declaration
+"let [a];" => Missing initializer in destructuring declaration
+"let let = 1" => let is disallowed as a lexically bound name
+"let a, a" => Identifier 'a' has already been declared
+"function f() { let a; var a; }" => Identifier 'a' has already been declared
+"function f(a) { let a }" => Identifier 'a' has already been declared
+"class A {} class A {}" => Identifier 'A' has already been declared
+"let a; function a() {}" => Identifier 'a' has already been declared
+"try {} catch (e) { let e }" => Identifier 'e' has already been declared
+"if" => Unexpected end of input
+"if (" => Unexpected end of input
+"if (a" => Unexpected end of input
+"if (a)" => Unexpected end of input
+"if a" => Unexpected identifier 'a'
+"if () {}" => Unexpected token ')'
+"else" => Unexpected end of input
+"if (a) else" => Unexpected token 'else'
+"for" => Unexpected end of input
+"for (" => Unexpected end of input
+"for (;;" => Unexpected end of input
+"for (var i" => Unexpected end of input
+"for (var i of" => Unexpected end of input
+"for (let a, b of c);" => Invalid left-hand side in for-of loop: Must have a single binding.
+"for (var i = 0 of c);" => for-of loop variable declaration may not have an initializer.
+"for (a of b, c);" => Unexpected token ','
+"for (let of of x)" => Unexpected end of input
+"while" => Unexpected end of input
+"while (" => Unexpected end of input
+"while ()" => Unexpected token ')'
+"do" => Unexpected end of input
+"do a" => Unexpected end of input
+"do {} (a)" => Unexpected token '('
+"do {} while" => Unexpected end of input
+"switch" => Unexpected end of input
+"switch (a)" => Unexpected end of input
+"switch (a) { foo }" => Unexpected identifier 'foo'
+"switch (a) { case }" => Unexpected token '}'
+"switch (a) { default: default: }" => More than one default clause in switch statement
+"try" => Unexpected end of input
+"try {}" => Missing catch or finally after try
+"try { } catch" => Unexpected end of input
+"try {} catch (" => Unexpected end of input
+"try {} catch () {}" => Unexpected token ')'
+"try {} foo" => Missing catch or finally after try
+"throw" => Unexpected end of input
+"throw\na" => Illegal newline after throw
+"return" => Illegal return statement
+"return 1" => Illegal return statement
+"break" => Illegal break statement
+"continue" => Illegal continue statement: no surrounding iteration statement
+"break a" => Undefined label 'a'
+"continue a" => Undefined label 'a'
+"while (1) { break a }" => Undefined label 'a'
+"a: while (1) { a: ; }" => Label 'a' has already been declared
+"a: { continue a }" => Illegal continue statement: 'a' does not denote an iteration statement
+"function" => Unexpected end of input
+"function (" => Function statements require a function name
+"function () {}" => Function statements require a function name
+"function f" => Unexpected end of input
+"function f(" => Unexpected end of input
+"function f(a" => Unexpected end of input
+"function f(a b) {}" => Unexpected identifier 'b'
+"function f(1) {}" => Unexpected number
+"function f() {" => Unexpected end of input
+"function f(...a, b) {}" => Rest parameter must be last formal parameter
+"function f(...a = 1) {}" => Rest parameter may not have a default initializer
+"function* g() { yield = 1 }" => Unexpected token '='
+"async function f() { await }" => Unexpected token '}'
+"async function f() { var await }" => Unexpected reserved word
+"await 1" => await is only valid in async functions and the top level bodies of modules
+"await x" => await is only valid in async functions and the top level bodies of modules
+"function f() { await 1 }" => await is only valid in async functions and the top level bodies of modules
+"function f() { await x }" => await is only valid in async functions and the top level bodies of modules
+"for await (a of b);" => Unexpected reserved word
+"class" => Unexpected end of input
+"class A" => Unexpected end of input
+"class A {" => Unexpected end of input
+"class A { a b }" => Unexpected identifier 'b'
+"class A { constructor() {} constructor() {} }" => A class may only have one constructor
+"class A { get constructor() {} }" => Class constructor may not be an accessor
+"class A { constructor() { super() } }" => 'super' keyword unexpected here
+"class A extends B { foo() { super() } }" => 'super' keyword unexpected here
+"class A { #a; #a }" => Identifier '#a' has already been declared
+"class A { foo() { this.#b } }" => Private field '#b' must be declared in an enclosing class
+"a.#b" => Private field '#b' must be declared in an enclosing class
+"class A { #constructor }" => Classes may not have a field named 'constructor'
+"class A { static prototype() {} }" => Classes may not have a static property named 'prototype'
+"class A { *constructor() {} }" => Class constructor may not be a generator
+"class A { async constructor() {} }" => Class constructor may not be an async method
+"class A extends {}" => Unexpected end of input
+"class A { x = arguments }" => 'arguments' is not allowed in class field initializer or static initialization block
+"super.x" => 'super' keyword unexpected here
+"super()" => 'super' keyword unexpected here
+"super" => 'super' keyword unexpected here
+"new.target" => new.target expression is not allowed here
+"import.meta" => Cannot use 'import.meta' outside a module
+"import a from \"b\"" => Cannot use import statement outside a module
+"import { a } from \"b\"" => Cannot use import statement outside a module
+"import \"a\"" => Cannot use import statement outside a module
+"import" => Cannot use import statement outside a module
+"import(" => Unexpected end of input
+"import()" => import() requires a specifier
+"export default 1" => Unexpected token 'export'
+"export const a = 1" => Unexpected token 'export'
+"export { a }" => Unexpected token 'export'
+"1 = 2" => Invalid left-hand side in assignment
+"a + b = 1" => Invalid left-hand side in assignment
+"(a, b) = 1" => Invalid left-hand side in assignment
+"1++" => Invalid left-hand side expression in postfix operation
+"++1" => Invalid left-hand side expression in prefix operation
+"for (1 of a);" => Invalid left-hand side in for-loop
+"for (1 in a);" => Invalid left-hand side in for-loop
+"[1] = a" => Invalid destructuring assignment target
+"({a: 1} = b)" => Invalid destructuring assignment target
+"({a}) = 1" => Invalid left-hand side in assignment
+"[a, ...b, c] = d" => Rest element must be last element
+"[...a = 1] = b" => Invalid destructuring assignment target
+"({a = 1})" => Invalid shorthand property initializer
+"({a: 1, a = 2})" => Invalid shorthand property initializer
+"({get a})" => Unexpected token '}'
+"({get a(b) {}})" => Getter must not have any formal parameters.
+"({set a() {}})" => Setter must have exactly one formal parameter.
+"({set a(b, c) {}})" => Setter must have exactly one formal parameter.
+"({set a(...b) {}})" => Setter function argument must not be a rest parameter
+"({a b})" => Unexpected identifier 'b'
+"({__proto__: 1, __proto__: 2})" => Duplicate __proto__ fields are not allowed in object literals
+"({async *})" => Unexpected token '}'
+"(a, )" => Unexpected token ')'
+"()" => Unexpected token ')'
+"() " => Unexpected token ')'
+"(a, b" => Unexpected end of input
+"(1) => 1" => Invalid destructuring assignment target
+"(a, 1) => 1" => Invalid destructuring assignment target
+"a => {} ()" => Unexpected token '('
+"a => {} + 1" => Unexpected token '+'
+"a => {}.x" => Unexpected token '.'
+"(a, a) => 1" => Duplicate parameter name not allowed in this context
+"async (a, 1) => 1" => Invalid destructuring assignment target
+"async a b" => Unexpected identifier 'a'
+"a\n=> 1" => Unexpected token '=>'
+"(a)\n=> 1" => Unexpected token '=>'
+"a ? b" => Unexpected end of input
+"a ? b :" => Unexpected end of input
+"a ? : c" => Unexpected token ':'
+"a ??" => Unexpected end of input
+"a &&" => Unexpected end of input
+"a +" => Unexpected end of input
+"+" => Unexpected end of input
+"-" => Unexpected end of input
+"!" => Unexpected end of input
+"typeof" => Unexpected end of input
+"delete" => Unexpected end of input
+"void" => Unexpected end of input
+"new" => Unexpected end of input
+"new (" => Unexpected end of input
+"new a?.b()" => Invalid optional chain from new expression
+"a?.b = 1" => Invalid left-hand side in assignment
+"a?.b++" => Invalid left-hand side expression in postfix operation
+"a?.`x`" => Invalid tagged template on optional chain
+"a." => Unexpected end of input
+"a.1" => Unexpected number
+"a.(" => Unexpected token '('
+"a..b" => Unexpected token '.'
+"a[" => Unexpected end of input
+"a[]" => Unexpected token ']'
+"a[1" => Unexpected end of input
+"-a ** b" => Unary operator used immediately before exponentiation expression. Parenthesis must be used to disambiguate operator precedence
+"typeof a ** b" => Unary operator used immediately before exponentiation expression. Parenthesis must be used to disambiguate operator precedence
+"1a" => Invalid or unexpected token
+"3in []" => Invalid or unexpected token
+"0x" => Invalid or unexpected token
+"0xg" => Invalid or unexpected token
+"0b2" => Invalid or unexpected token
+"0b" => Invalid or unexpected token
+"0o8" => Invalid or unexpected token
+"1e" => Invalid or unexpected token
+"1e+" => Invalid or unexpected token
+"1n.5" => Unexpected number
+"1.5n" => Invalid or unexpected token
+"01n" => Invalid or unexpected token
+"09.5n" => Invalid or unexpected token
+"\"\\x\"" => Invalid hexadecimal escape sequence
+"\"\\xg1\"" => Invalid hexadecimal escape sequence
+"\"\\u\"" => Invalid Unicode escape sequence
+"\"\\u{110000}\"" => Undefined Unicode code-point
+"\"\\u{\"" => Invalid Unicode escape sequence
+"`\\x`" => Invalid hexadecimal escape sequence
+"`\\01`" => Octal escape sequences are not allowed in template strings.
+"\\u" => Invalid Unicode escape sequence
+"\\u0031a" => Invalid or unexpected token
+"a\\u0020b" => Invalid or unexpected token
+"#" => Invalid or unexpected token
+"#!x" => Invalid or unexpected token
+"~" => Unexpected end of input
+"%" => Unexpected token '%'
+"%a" => Unexpected token '%'
+")" => Unexpected token ')'
+"]" => Unexpected token ']'
+"}" => Unexpected token '}'
+"};" => Unexpected token '}'
+"a)" => Unexpected token ')'
+"a]" => Unexpected token ']'
+"a}" => Unexpected token '}'
+"," => Unexpected token ','
+";," => Unexpected token ','
+":" => Unexpected token ':'
+"a:" => Unexpected end of input
+"if (1) let\na" => runtime
+"while (1) function f() {}" => In non-strict mode code, functions can only be declared at top level, inside a block, or as the body of an if statement.
+"if (1) class A {}" => Unexpected token 'class'
+"label: function* g() {}" => Generators can only be declared at the top level or inside a block.
+"label: class A {}" => Unexpected token 'class'
+"label: async function f() {}" => Async functions can only be declared at the top level or inside a block.
+"if (a) async function f() {}" => Async functions can only be declared at the top level or inside a block.
+"=" => Unexpected token '='
+"=>" => Unexpected token '=>'
+"=> 1" => Unexpected token '=>'
+"==" => Unexpected token '=='
+"...a" => Unexpected token '...'
+"[...]" => Unexpected token ']'
+"f(...)" => Unexpected token ')'
+"{...a}" => Unexpected token '...'
+"enum" => Unexpected reserved word
+"enum A {}" => Unexpected reserved word
+"enum = 1" => Unexpected reserved word
+"var enum" => Unexpected reserved word
+"var if" => Unexpected token 'if'
+"var class = 1" => Unexpected token 'class'
+"var this" => Unexpected token 'this'
+"var null = 1" => Unexpected token 'null'
+"var true" => Unexpected token 'true'
+"var new" => Unexpected token 'new'
+"if = 1" => Unexpected token '='
+"a.b c" => Unexpected identifier 'c'
+"a = 1 b" => Unexpected identifier 'b'
+"a\n++\n" => Unexpected end of input
+"debugger a" => Unexpected identifier 'a'
+"var a; var b c" => Unexpected identifier 'c'
+"with" => Unexpected end of input
+"with (a)" => Unexpected end of input
+"with a" => Unexpected identifier 'a'
+"in" => Unexpected token 'in'
+"a in" => Unexpected end of input
+"instanceof" => Unexpected token 'instanceof'
+"let\nlet" => let is disallowed as a lexically bound name
+"x = {a: 1 b: 2}" => Unexpected identifier 'b'
+"x = [1 2]" => Unexpected number
+"f(1 2)" => missing ) after argument list
+"x = {a: 1, b 2}" => Unexpected number
+"x = {,}" => Unexpected token ','
+"\"use strict\"; with (a) {}" => Strict mode code may not include a with statement
+"\"use strict\"; var eval" => Unexpected eval or arguments in strict mode
+"\"use strict\"; eval = 1" => Unexpected eval or arguments in strict mode
+"\"use strict\"; arguments++" => Unexpected eval or arguments in strict mode
+"\"use strict\"; var let" => Unexpected strict mode reserved word
+"\"use strict\"; let = 1" => Unexpected strict mode reserved word
+"\"use strict\"; var static" => Unexpected strict mode reserved word
+"\"use strict\"; interface" => Unexpected strict mode reserved word
+"\"use strict\"; var yield" => Unexpected strict mode reserved word
+"\"use strict\"; delete a" => Delete of an unqualified identifier in strict mode.
+"\"use strict\"; delete (a)" => Delete of an unqualified identifier in strict mode.
+"\"use strict\"; 010" => Octal literals are not allowed in strict mode.
+"\"use strict\"; 08" => Decimals with leading zeros are not allowed in strict mode.
+"\"use strict\"; \"\\01\"" => Octal escape sequences are not allowed in strict mode.
+"\"use strict\"; \"\\8\"" => \8 and \9 are not allowed in strict mode.
+"\"use strict\"; function f(a, a) {}" => Duplicate parameter name not allowed in this context
+"\"use strict\"; function eval() {}" => Unexpected eval or arguments in strict mode
+"\"use strict\"; if (a) function f() {}" => In strict mode code, functions can only be declared at top level or inside a block.
+"function f(a, a) { \"use strict\" }" => Duplicate parameter name not allowed in this context
+"function f(a = 1) { \"use strict\" }" => Illegal 'use strict' directive in function with non-simple parameter list
+"function eval() { \"use strict\" }" => Unexpected eval or arguments in strict mode
+"(a = 1, a) => 1" => Duplicate parameter name not allowed in this context
+"function f(a, a = 1) {}" => Duplicate parameter name not allowed in this context
+"function f({a}, a) {}" => Duplicate parameter name not allowed in this context
+"<!-- x\n1 2" => Unexpected number
+"a --> b c" => Unexpected identifier 'c'
+"JSON.parse(" => Unexpected end of input
+"console.log(\"a\"" => missing ) after argument list
+"console.log(\"a)" => Invalid or unexpected token
+"function f() { return 1" => Unexpected end of input
+"x = function () { return" => Unexpected end of input
+"const { a, b } = c, d;" => Missing initializer in const declaration
+"for (const a;;);" => Missing initializer in const declaration
+"for (const a in b, c d);" => Unexpected identifier 'd'
+"async () => { await }" => Unexpected token '}'
+"function f() { \"use strict\"; 010 }" => Octal literals are not allowed in strict mode.
+"new.target = 1" => new.target expression is not allowed here
+"import.meta = 1" => Cannot use 'import.meta' outside a module
+"a?.()= 1" => Invalid left-hand side in assignment
+"let [a, a] = b" => Identifier 'a' has already been declared
+"let {a, b: a} = c" => Identifier 'a' has already been declared
+"x = { get }" => runtime
+"x = { get a, b }" => Unexpected token ','
+"x = { *a }" => Unexpected token '}'
+"class A { static { return } }" => Illegal return statement
+"class A { static { arguments } }" => 'arguments' is not allowed in class field initializer or static initialization block
+"class A { \"constructor\"() {} constructor() {} }" => A class may only have one constructor
+"class A { #a() {} get #a() {} }" => Identifier '#a' has already been declared
+"class A { #a; m() { delete this.#a } }" => Private fields can not be deleted
+"`${}`" => Unexpected token '}'
+"`${a b}`" => Missing } in template expression
+"f`\\u`; 1 2" => Unexpected number
+"({ f() { super() } })" => 'super' keyword unexpected here
+"function f() { super.x }" => 'super' keyword unexpected here
+"function f() { super() }" => 'super' keyword unexpected here
+"(function () { new.target }); () => new.target" => new.target expression is not allowed here

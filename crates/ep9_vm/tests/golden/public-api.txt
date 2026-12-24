@@ -443,6 +443,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_write_members<T>(&mut self, Local<'s, J
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn key(&mut self, &str) -> Local<'s, JsKey>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn key_for(&self, Local<'s, JsSymbol>) -> core::option::Option<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn late_array(&self, u64) -> LateArray<'s>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn local_tz_epoch(&mut self) -> u64
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn local_tz_offset_ms(&mut self, f64, bool) -> f64
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn math_random(&mut self) -> f64
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn memo_get(&self, Local<'s, JsArray>, Local<'s, JsKey>) -> core::option::Option<Local<'s>>
@@ -476,6 +477,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_symbol(&mut self, impl core::convert::In
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_typed_array(&mut self, impl core::convert::Into<Local<'s>>, u8, impl core::convert::Into<Local<'s>>, u64, core::option::Option<u64>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_weak_ref(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_wrapper(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn next_element(&self, impl core::convert::Into<Local<'s, JsObject>>, u32, u32, u32) -> core::option::Option<u32>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn not_implemented(&mut self, &str) -> ep9_value::Throw
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn now_epoch_ns(&mut self) -> i128
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn number_to_bigint(&mut self, f64) -> ep9_value::JsResult<Local<'s>>
@@ -507,6 +509,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_with_resolvers(&mut self, impl core:
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn prototype_of_new(&mut self, Local<'s, JsObject>, IntrinsicId, IntrinsicId) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn prototype_walk_step(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &mut u32) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn proxy_create(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn proxy_parts(&self, impl core::convert::Into<Local<'s>>) -> core::option::Option<(Local<'s>, Local<'s>)>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn proxy_revoke(&mut self, impl core::convert::Into<Local<'s>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn push_code_units(&self, Local<'s, FlatStr>, usize, usize, &mut alloc::vec::Vec<u16>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn push_substrings(&mut self, Local<'s, JsArray>, impl core::convert::Into<Local<'s, JsString>>, &[(u32, u32)]) -> ep9_value::JsResult<()>
@@ -568,6 +571,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_with_receiver(&mut self, impl core::conv
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn settled_result(&mut self, bool, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn shared_array_buffer_block(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<SharedBlockRef>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn shared_array_buffer_grow(&mut self, impl core::convert::Into<Local<'s>>, u64) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn shown(&mut self, impl core::convert::Into<Local<'s>>) -> alloc::string::String
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn single_units(&mut self, impl core::convert::Into<Local<'s, JsString>>, usize) -> core::option::Option<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn slot(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass, usize) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn split_keep(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>)
@@ -585,10 +589,14 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn symbol_description(&self, Local<'s, JsSymbol
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn symbol_for(&mut self, impl core::convert::Into<Local<'s, JsString>>) -> ep9_value::JsResult<Local<'s, JsSymbol>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn system_time_zone_id(&mut self) -> core::option::Option<alloc::string::String>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn tail_call_args(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, Rest<'s>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn take_rejected_promises(&mut self) -> ep9_value::JsResult<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn this_bigint_value(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn this_primitive_value(&mut self, impl core::convert::Into<Local<'s>>, PrimitiveType) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::Throw
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw_error(&mut self, ErrorKind, &str) -> ep9_value::Throw
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw_incompatible_receiver(&mut self, &str, impl core::convert::Into<Local<'s>>) -> ep9_value::Throw
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw_not_callable(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::Throw
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw_not_iterable(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::Throw
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw_range_error(&mut self, &str) -> ep9_value::Throw
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn throw_type_error(&mut self, &str) -> ep9_value::Throw
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn to_bigint(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
@@ -1003,6 +1011,7 @@ ep9_vm::Isolate :: impl Isolate :: fn compiler(&self) -> core::option::Option<&'
 ep9_vm::Isolate :: impl Isolate :: fn create_realm<R>(&mut self, impl for<'s> core::ops::function::FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> ep9_value::JsResult<R>) -> core::result::Result<R, Exception>
 ep9_vm::Isolate :: impl Isolate :: fn dispatch(&self) -> Dispatch
 ep9_vm::Isolate :: impl Isolate :: fn gc_stats(&self) -> ep9_heap::heap::GcStats
+ep9_vm::Isolate :: impl Isolate :: fn has_unhandled_rejections(&self) -> bool
 ep9_vm::Isolate :: impl Isolate :: fn interrupt_handle(&self) -> InterruptHandle
 ep9_vm::Isolate :: impl Isolate :: fn new(IsolateConfig) -> core::result::Result<Isolate, IsolateError>
 ep9_vm::Isolate :: impl Isolate :: fn new_with(IsolateConfig, ExecOptions) -> core::result::Result<Isolate, IsolateError>
@@ -1012,6 +1021,7 @@ ep9_vm::Isolate :: impl Isolate :: fn set_can_block(&mut self, bool)
 ep9_vm::Isolate :: impl Isolate :: fn set_compile_strings_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, &[alloc::string::String], &str, bool) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn set_import_meta_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, &str) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn set_lazy_eval_hooks(&mut self, core::option::Option<&'static LazyEvalHooks>)
+ep9_vm::Isolate :: impl Isolate :: fn set_site_text_hook(&mut self, core::option::Option<ep9_bytecode::site_text::SiteTextHook>)
 ep9_vm::Isolate :: impl Isolate :: fn string_view(&mut self, ep9_value::value::Value) -> core::option::Option<JsStr<'_>>
 ep9_vm::Isolate :: impl Isolate :: fn take_unhandled_rejections(&mut self) -> alloc::vec::Vec<Exception>
 ep9_vm::Isolate :: impl Isolate :: fn terminate_handle(&self) -> TerminateHandle

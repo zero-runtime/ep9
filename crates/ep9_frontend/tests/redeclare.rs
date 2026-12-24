@@ -266,7 +266,11 @@ fn the_error_names_the_first_declaration() {
         let errors = check(source, SLOPPY).unwrap_or_else(|| panic!("valid: {source}"));
         let errors = errors.into_vec();
         for e in &errors {
-            assert_eq!(e.message, "Identifier `f` has already been declared");
+            let text = match source {
+                "(f, f) => 1;" => "Duplicate parameter name not allowed in this context",
+                _ => "Identifier 'f' has already been declared",
+            };
+            assert_eq!(e.message, text, "{source}");
         }
         let places = errors
             .iter()
@@ -280,9 +284,12 @@ fn the_error_names_the_first_declaration() {
 #[test]
 fn other_errors_stay() {
     for (rest, text) in [
-        ("({ __proto__: 1, __proto__: 2 });", "`__proto__` has"),
-        ("(class { #a; #a; });", "`#a` has"),
-        ("let g; let g;", "`g` has"),
+        (
+            "({ __proto__: 1, __proto__: 2 });",
+            "Duplicate __proto__ fields",
+        ),
+        ("(class { #a; #a; });", "'#a' has"),
+        ("let g; let g;", "'g' has"),
         ("break;", "Illegal break"),
         ("(function (a = 1) { 'use strict'; });", ""),
     ] {

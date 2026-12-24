@@ -46,7 +46,8 @@ pub(crate) enum BindMode {
 #[derive(Clone, Copy)]
 enum Target<'a> {
     Bind(&'a BindingPattern<'a>, BindMode),
-    Assign(&'a AssignmentTarget<'a>),
+    /// The target, and the start of its element: before the target if it is in parentheses.
+    Assign(&'a AssignmentTarget<'a>, u32),
 }
 
 impl<'a> Target<'a> {
@@ -56,7 +57,10 @@ impl<'a> Target<'a> {
             Target::Bind(BindingPattern::BindingIdentifier(id), _) => {
                 Some(Name::Text(id.name.as_str()))
             }
-            Target::Assign(AssignmentTarget::AssignmentTargetIdentifier(id)) => {
+            // (`[(f) = function () {}]` gives no name: IsIdentifierRef of `(f)` is false)
+            Target::Assign(AssignmentTarget::AssignmentTargetIdentifier(id), start)
+                if id.span.start == start =>
+            {
                 Some(Name::Text(id.name.as_str()))
             }
             _ => None,
@@ -66,7 +70,7 @@ impl<'a> Target<'a> {
     fn span(self) -> Span {
         match self {
             Target::Bind(p, _) => p.span(),
-            Target::Assign(t) => t.span(),
+            Target::Assign(t, _) => t.span(),
         }
     }
 }
@@ -156,7 +160,7 @@ impl<'a, 's> FnGen<'a, 's> {
     /// `None`: the target is bound after the value (a nested pattern, or a static binding).
     fn prepare_element(&mut self, t: Target<'a>) -> Gen<Option<Prepared<'a, 's>>> {
         match t {
-            Target::Assign(a) if a.as_simple_assignment_target().is_some() => {
+            Target::Assign(a, _) if a.as_simple_assignment_target().is_some() => {
                 let p = self.prepare_target(a)?;
                 let p = self.resolve_dynamic(p);
                 Ok(Some(self.resolve_unresolvable(p)))
@@ -186,7 +190,7 @@ impl<'a, 's> FnGen<'a, 's> {
         match (t, prepared) {
             (_, Some(p)) => self.put_prepared(&p, t.span().start, false),
             (Target::Bind(p, mode), None) => self.bind_value_in_acc(p, mode),
-            (Target::Assign(a), None) => {
+            (Target::Assign(a, _), None) => {
                 let m = self.mark();
                 let v = self.temp();
                 self.b.star(v);
@@ -311,7 +315,7 @@ impl<'a, 's> FnGen<'a, 's> {
                         self.exclude_key(&key, list.get(1 + i as u32));
                     }
                     let (target, default) = split_maybe_default(&pp.binding);
-                    let t = Target::Assign(target);
+                    let t = Target::Assign(target, pp.binding.span().start);
                     let prepared = self.prepare_element(t)?;
                     self.load_pattern_key(value, &key, pp.span.start);
                     self.finish_element(t, prepared, default)?;
@@ -320,7 +324,7 @@ impl<'a, 's> FnGen<'a, 's> {
             self.release(im);
         }
         if let (Some(rest), Some(list)) = (&o.rest, list) {
-            let t = Target::Assign(&rest.target);
+            let t = Target::Assign(&rest.target, rest.target.span().start);
             let prepared = self.prepare_element(t)?;
             self.object_rest(list, rest.span.start);
             self.finish_element(t, prepared, None)?;
@@ -354,10 +358,13 @@ impl<'a, 's> FnGen<'a, 's> {
                         Some((t, _)) => g.prepare_element(t)?,
                         None => None,
                     };
-                    g.array_step(iter, next, done, v, at);
-                    if let Some((t, default)) = el {
-                        g.b.ldar(v);
-                        g.finish_element(t, prepared, default)?;
+                    match el {
+                        Some((t, default)) => {
+                            g.array_step(iter, next, done, v, at);
+                            g.b.ldar(v);
+                            g.finish_element(t, prepared, default)?;
+                        }
+                        None => g.array_skip(iter, next, done, v, at),
                     }
                     g.release(em);
                 }
@@ -394,6 +401,17 @@ impl<'a, 's> FnGen<'a, 's> {
         self.b.bind(empty);
         self.b.lda_undefined().star(v);
         self.b.bind(have);
+    }
+
+    /// The step of a hole in the pattern: IteratorStep, which does not read `value`. `r` is a
+    /// register for the result.
+    fn array_skip(&mut self, iter: Register, next: Register, done: Register, r: Register, at: u32) {
+        let end = self.b.new_label();
+        self.b.ldar(done).jump_if_true(end);
+        self.b.lda_true().star(done);
+        self.iterator_next(iter, next, r, end, at);
+        self.b.lda_false().star(done);
+        self.b.bind(end);
     }
 
     /// `acc = [...rest of the iterator]`.
@@ -446,15 +464,16 @@ impl<'a, 's> FnGen<'a, 's> {
             .iter()
             .map(|e| {
                 e.as_assignment_target_maybe_default().map(|t| {
+                    let start = t.span().start;
                     let (t, d) = split_maybe_default(t);
-                    (Target::Assign(t), d)
+                    (Target::Assign(t, start), d)
                 })
             })
             .collect();
-        let rest = a
-            .rest
-            .as_ref()
-            .map(|r| (Target::Assign(&r.target), r.span.start));
+        let rest = a.rest.as_ref().map(|r| {
+            let t = Target::Assign(&r.target, r.target.span().start);
+            (t, r.span.start)
+        });
         self.array_destructure(value, a.span.start, elements, rest)
     }
 }

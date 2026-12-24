@@ -13,6 +13,8 @@
 //!                                     dayPeriod: the T3 flexible day period "B" (in the morning)
 //!                                     weekday / month text width per field (a second ICU4X run;
 //!                                       narrow: the ICU4X names data)
+//!                                     a short month that ICU4X writes as a number (de: "04.11."):
+//!                                       the pattern of the long month (`with_long_month`)
 //!                                     numeric month / day width of the CLDR availableFormats
 //!                                       (T3 yMd, yM, Md: de "d.M.y")
 //!                                     year "2-digit"; one numeric field alone ("6" for second)
@@ -57,6 +59,10 @@ impl Piece {
     /// The field letter (`None` for a literal).
     fn letter(&self) -> Option<char> {
         self.field.map(|(ch, _)| ch)
+    }
+
+    pub(super) fn is_literal(&self) -> bool {
+        self.field.is_none()
     }
 }
 
@@ -427,6 +433,169 @@ fn wanted_text_width(r: &Resolved, ch: char) -> Option<usize> {
     }
 }
 
+/// `r` with a long month in place of its short one, if ICU4X would write the short month of `r` as a
+/// number where the CLDR pattern has a name: ICU4X takes the medium date style for a year and a short
+/// month ("dd.MM.y" in German). [`adjust`] then puts the short name in.
+pub(super) fn with_long_month(r: &Resolved) -> Option<Resolved> {
+    let cs = &r.components.0;
+    let short = cs[c::YEAR] != 0 && matches!(cs[c::MONTH], 3 | 4);
+    if !short || !cldr::month_name_lost(&tag::remove_unicode_extension(&r.locale)) {
+        return None;
+    }
+    let mut long = r.clone();
+    long.components.0[c::MONTH] = 5;
+    Some(long)
+}
+
+/// Whether the time styles of the locale have 24 hours ([`cldr::one_digit`]).
+fn is_own_clock_24(bits: u16) -> bool {
+    bits & 1 << 10 != 0
+}
+
+/// Gives the hour and the day of `pieces` the digits of the CLDR patterns of the locale, `bits` (see
+/// [`cldr::one_digit`]): ICU4X can have the pattern of another locale of the region ("03:05" in
+/// Spanish), and it aligns the day too when only the hour is "2-digit". A day next to a month in
+/// digits follows [`cldr::numeric_date_pattern`].
+fn cldr_widths(r: &Resolved, bits: u16, nu: &str, pieces: &mut [Piece]) {
+    let has = |ch: char| pieces.iter().any(|p| p.letter() == Some(ch));
+    let fields = usize::from(has('m')) + usize::from(has('s'));
+    let has_month_name = pieces
+        .iter()
+        .any(|p| matches!(p.field, Some(('M' | 'L', n)) if n > 2));
+    let cs = &r.components.0;
+    let styles = (r.styles.date_style, r.styles.time_style);
+    let is_style = styles.0.is_some() || styles.1.is_some();
+    for p in pieces {
+        let Some((ch, n)) = p.field else { continue };
+        let bit = match ch {
+            _ if is_hour(ch) => {
+                let is_24 = matches!(ch, 'H' | 'k');
+                let own_24 = is_own_clock_24(bits);
+                match styles.1 {
+                    // The other clock keeps two digits ("03:05 AM" in German), and one digit gives
+                    // the pattern with the fields of the style, as V8 looks for it.
+                    Some(length) if is_24 == own_24 || bits & 1 << (6 + length) == 0 => 6 + length,
+                    None if cs[c::HOUR] != 2 => continue,
+                    _ if is_24 => fields,
+                    _ => 3 + fields,
+                }
+            }
+            'd' if is_style && styles.0 == Some(2) && has_month_name => 12,
+            // With no year ICU4X has the width of the locale, but for a "2-digit" hour.
+            'd' if !is_style && cs[c::YEAR] == 0 && cs[c::HOUR] != 1 => continue,
+            'd' if !is_style && cs[c::DAY] == 2 && matches!(cs[c::MONTH], 3..=5) => {
+                // yMMMd says nothing about a pattern with a long month, which has one digit (but for
+                // the one with a short weekday, made from yMMMEd), nor about a month name if it is
+                // "y-MM-dd".
+                let digits_only = || {
+                    let locale = tag::remove_unicode_extension(&r.locale);
+                    let digits = cldr::date_style_of_digits(&locale, true).is_some();
+                    digits && !cldr::month_name_lost(&locale)
+                };
+                let is_short_weekday = cs[c::WEEKDAY] == 2 && cs[c::YEAR] != 0;
+                let is_long = cs[c::MONTH] == 5 && !is_short_weekday;
+                if bits & 1 << 11 == 0 && (is_long || has_month_name && digits_only()) {
+                    p.text = numeric_width(&p.text, 1, nu);
+                    p.field = Some((ch, 1));
+                    continue;
+                }
+                11
+            }
+            'M' | 'L' if !is_style && n <= 2 && matches!(cs[c::MONTH], 3..=5) => 13,
+            _ => continue,
+        };
+        let width = if bits & 1 << bit != 0 { 1 } else { 2 };
+        if n != width {
+            p.text = numeric_width(&p.text, width, nu);
+            p.field = Some((ch, width));
+        }
+    }
+}
+
+/// Writes the text between the date and the time of `short`, the pieces of the medium length, into
+/// `long`, the pieces of the long one: ", " and not " um ". `ends`: the texts that end the dates of
+/// `long` and of `short` ("日" in Japanese), which stay.
+pub(super) fn take_joining_text(long: &mut [Piece], short: &[Piece], ends: (&str, &str)) {
+    let joint = |ps: &[Piece]| {
+        ps.windows(3).position(|w| {
+            let [date, joint, time] = w else { return false };
+            let is_time = |p: &Piece| p.letter().is_some_and(|c| is_hour(c) || is_day_period(c));
+            joint.field.is_none() && is_time(time) && !is_time(date) && date.field.is_some()
+        })
+    };
+    if let (Some(at), Some(from)) = (joint(long), joint(short))
+        && let (Some(to), Some(from)) = (long.get_mut(at + 1), short.get(from + 1))
+    {
+        let joint = from.text.strip_prefix(ends.1).unwrap_or(&from.text);
+        to.text = format!("{}{joint}", ends.0);
+    }
+}
+
+/// Writes the date in `pieces` (a year, a month in digits and a day) by the pattern `want` of the
+/// locale. `year`: that of the date. `end`: gives the text that ends the date in `pieces`, for a
+/// `want` with other texts. Whether it did.
+pub(super) fn with_date_pattern(
+    pieces: &mut Vec<Piece>,
+    want: &str,
+    year: i32,
+    nu: &str,
+    end: impl FnOnce() -> String,
+) -> bool {
+    let is_date = |p: &Piece| matches!(p.field, Some(('y' | 'd', _) | ('M' | 'L', 1 | 2)));
+    let letter = |ch: char| if ch == 'L' { 'M' } else { ch };
+    let first = pieces.iter().position(is_date);
+    let last = pieces.iter().rposition(is_date);
+    let (Some(first), Some(last)) = (first, last) else {
+        return false;
+    };
+    if year <= 0 || pieces.iter().filter(|p| is_date(p)).count() != 3 || last - first != 4 {
+        return false;
+    }
+    let digits = cldr::numbering_system_digits(nu)
+        .unwrap_or(&['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']);
+    let year: String = year
+        .to_string()
+        .bytes()
+        .filter_map(|b| digits.get(usize::from(b.wrapping_sub(b'0'))))
+        .collect();
+    let mut date: Vec<Piece> = Vec::new();
+    for (field, text) in items(want) {
+        let Some((ch, n)) = field else {
+            date.push(Piece { field, text });
+            continue;
+        };
+        let text = match ch {
+            'y' if n == 2 => two_digit_year(&year, nu),
+            'y' => year.clone(),
+            _ => {
+                let has = |p: &&Piece| p.letter().map(letter) == Some(letter(ch));
+                let Some(p) = pieces.iter().find(has) else {
+                    return false;
+                };
+                numeric_width(&p.text, n, nu)
+            }
+        };
+        date.push(Piece { field, text });
+    }
+    // The same order and texts: only the digits change, and the end of the date stays.
+    let old = pieces.get(first..=last).unwrap_or_default();
+    let same = date.len() >= old.len()
+        && old.iter().zip(&date).all(|(a, b)| {
+            a.letter().map(letter) == b.letter().map(letter)
+                && (a.field.is_some() || a.text == b.text)
+        });
+    if same {
+        date.truncate(old.len());
+    } else if let Some(next) = pieces.get_mut(last + 1).filter(|p| p.field.is_none()) {
+        let end = end();
+        if let Some(rest) = next.text.strip_prefix(end.as_str()) {
+            next.text = rest.to_string();
+        }
+    }
+    pieces.splice(first..=last, date);
+    true
+}
+
 /// The text of the field `ch` from an ICU4X run of `r` whose text fields (weekday and text
 /// month) all have the width `width` (3 abbreviated, 4 wide): the field bag gives one length
 /// to all fields, so a run per width gives each field its own width.
@@ -443,6 +612,13 @@ fn text_in_width(
     }
     if cs[c::MONTH] >= 3 {
         cs[c::MONTH] = if width == 4 { 5 } else { 4 };
+    }
+    if width == 3 && matches!(ch, 'M' | 'L') && with_long_month(&r2).is_some() {
+        // (with a year the short month would be a number, and alone it has the name of the
+        // stand-alone form: "Nov")
+        r2.components.0[c::YEAR] = 0;
+        r2.components.0[c::ERA] = 0;
+        r2.components.0[c::DAY] = 2;
     }
     let f = formatter_for(&r2)?;
     let formatted = f.format(input);
@@ -633,11 +809,12 @@ fn number_text(n: u8, nu: &str) -> String {
     }
 }
 
-/// The local time of the ICU4X input: hour, minute, second.
+/// The local time of the ICU4X input: hour, minute, second; whether it is one end of a range.
 pub(super) struct Clock {
     pub(super) hour: u8,
     pub(super) minute: u8,
     pub(super) second: u8,
+    pub(super) is_in_range: bool,
 }
 
 /// The pieces of the ICU4X output `pieces` of `r`, changed to the ICU4C form (module doc).
@@ -686,6 +863,10 @@ pub(super) fn adjust(
                 p.field = Some(('y', 2));
             }
         }
+    }
+    let one_digit = cldr::one_digit(&data_locale);
+    if let Some(bits) = one_digit {
+        cldr_widths(r, bits, nu, &mut pieces);
     }
     if styles {
         return pieces;
@@ -793,6 +974,21 @@ pub(super) fn adjust(
             if let Some(w) = want {
                 p.text = numeric_width(&p.text, w, nu);
                 p.field = Some((ch, w));
+            }
+        }
+    }
+
+    // {hour: "numeric", minute: "2-digit"}, with no second or a "2-digit" one: ICU4C writes a
+    // 24-hour hour without a zero in front ("5:06"), also where the CLDR pattern has "HH". Not for a
+    // locale whose own clock has 12 hours (English of the US with `hour12: false`), and not in a
+    // range, which has patterns of its own.
+    let is_own_clock = one_digit.is_some_and(is_own_clock_24);
+    let minutes = cs.0[c::MINUTE] == 1 && cs.0[c::SECOND] <= 1;
+    if is_own_clock && !clock.is_in_range && cs.0[c::HOUR] == 2 && minutes {
+        for p in pieces.iter_mut() {
+            if let Some((ch @ ('H' | 'k'), 2)) = p.field {
+                p.text = numeric_width(&p.text, 1, nu);
+                p.field = Some((ch, 1));
             }
         }
     }

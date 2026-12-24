@@ -36,8 +36,9 @@ fn this_object<'s>(cx: &mut Cx<'s>, this: Local<'s>, name: &str) -> JsResult<Loc
     match this.as_object() {
         Some(o) => Ok(o),
         None => {
-            let shown = cx.display(this);
-            let msg = format!("RegExp.prototype[Symbol.{name}] called on non-object {shown}");
+            let shown = cx.shown(this);
+            let msg =
+                format!("Method RegExp.prototype.@@{name} called on incompatible receiver {shown}");
             Err(cx.throw_type_error(&msg))
         }
     }

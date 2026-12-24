@@ -309,6 +309,11 @@ pub(crate) fn main_pending<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsRes
     Ok(cx.promise_state(p)? == PromiseState::Pending)
 }
 
+/// True if `p` is `K.main`.
+pub(crate) fn is_main<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, p: Local<'s>) -> JsResult<bool> {
+    Ok(cx.get(k, "main")?.is_same_bits(&p))
+}
+
 /// `K.cjs`, the require cache: an object.
 fn cjs_table<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s, JsObject>> {
     match cx.get(k, "cjs")?.as_object() {

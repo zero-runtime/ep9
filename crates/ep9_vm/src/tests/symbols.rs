@@ -810,7 +810,7 @@ fn at_at_to_primitive_gets_the_right_hint() {
             "true",
             "string",
             "1",
-            "1 is not a function",
+            "number 1 is not a function",
             "Cannot convert object to primitive value",
             "[object Object]",
             "[object Object]",

@@ -533,6 +533,7 @@ fn agent_body(
         iso.register_host_function(n, length, f);
     }
     iso.set_lazy_eval_hooks(lazy::hooks(config.lazy_eval));
+    iso.set_site_text_hook(Some(ep9_frontend::site_text));
     {
         let mut g = shared.lock();
         let handle = iso.terminate_handle();

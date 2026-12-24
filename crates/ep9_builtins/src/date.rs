@@ -11,7 +11,8 @@
 //!                      Cx::local_tz_offset_ms), the string forms, toJSON, valueOf,
 //!                      [@@toPrimitive]; Annex B getYear, setYear, toGMTString (= toUTCString)
 //! date/math.rs         Day, MakeDay, MakeDate, MakeTime, TimeClip, ... over f64 (no Value)
-//! date/format.rs       DateString, TimeString, TimeZoneString (empty tzName), ISO, UTC text
+//! date/format.rs       DateString, TimeString, TimeZoneString (`push_zone_name` adds the tzName), ISO,
+//!                      UTC text
 //! date/parse.rs        V8's date parser (node's values), then the toString/toUTCString forms
 //! ```
 //!
@@ -23,7 +24,10 @@ mod format;
 mod math;
 mod parse;
 
+use std::cell::RefCell;
+
 use ep9_intl::date_time_format::{Defaults, Required};
+use ep9_intl::zone_name::ZoneNames;
 use ep9_vm::abi::ObjectClass;
 use ep9_vm::{
     Args, Atom, BuiltinDef, BuiltinModule, Cx, IntrinsicDef, IntrinsicId, IntrinsicValue, JsResult,
@@ -256,6 +260,57 @@ fn parse_time(cx: &mut Cx<'_>, s: &str) -> f64 {
     }
 }
 
+/// The zone of the system and its names, as `Cx::local_tz_epoch` had them last.
+struct LocalZone {
+    epoch: u64,
+    names: Option<ZoneNames>,
+}
+
+thread_local! {
+    static LOCAL_ZONE: RefCell<LocalZone> = const {
+        RefCell::new(LocalZone {
+            epoch: 0,
+            names: None,
+        })
+    };
+}
+
+/// Puts the tzName of TimeZoneString (§21.4.4.41.3) behind `text`, for the time value `tv` with the
+/// offset `offset`, which [`Cx::local_tz_offset_ms`] gave: " (Coordinated Universal Time)". Nothing if
+/// the system does not say which zone it has.
+fn push_zone_name(cx: &mut Cx<'_>, text: &mut String, tv: f64, offset: f64) {
+    let mut push = |name: &str| {
+        text.push_str(" (");
+        text.push_str(name);
+        text.push(')');
+    };
+    let epoch = cx.local_tz_epoch();
+    let found = LOCAL_ZONE.with_borrow_mut(|z| {
+        if z.epoch != epoch {
+            z.epoch = epoch;
+            let id = cx.system_time_zone_id();
+            if id.as_deref() != z.names.as_ref().map(ZoneNames::id) {
+                z.names = id.as_deref().and_then(ZoneNames::new);
+            }
+        }
+        let names = z.names.as_mut();
+        let name = names.and_then(|n| n.name(tv as i64, offset as i64));
+        name.map(|name| push(name)).is_some()
+    });
+    if found || offset != 0.0 {
+        return;
+    }
+    // No name of a zone, and never an offset: UTC.
+    let mut offset_at = |t| cx.local_tz_offset_ms(t, true);
+    if offset_at(JANUARY) == 0.0 && offset_at(JULY) == 0.0 {
+        push("Coordinated Universal Time");
+    }
+}
+
+/// Two time values of 2025, in the winter and in the summer.
+const JANUARY: f64 = 1_736_899_200_000.0;
+const JULY: f64 = 1_752_537_600_000.0;
+
 /// ToDateString(tv) (§21.4.4.41.4).
 fn to_date_string_text(cx: &mut Cx<'_>, tv: f64) -> String {
     // 1. If tv is NaN, return "Invalid Date".
@@ -266,12 +321,14 @@ fn to_date_string_text(cx: &mut Cx<'_>, tv: f64) -> String {
     let offset = cx.local_tz_offset_ms(tv, true);
     let t = tv + offset;
     // 3. Return DateString(t) + " " + TimeString(t) + TimeZoneString(tv).
-    format!(
+    let mut text = format!(
         "{} {}{}",
         format::date_string(t),
         format::time_string(t),
         format::time_zone_string(offset)
-    )
+    );
+    push_zone_name(cx, &mut text, tv, offset);
+    text
 }
 
 /// A new string from Rust text, as a value.
@@ -778,11 +835,12 @@ fn to_time_string<'s>(
     let offset = cx.local_tz_offset_ms(tv, true);
     let t = tv + offset;
     // 6. Return the string-concatenation of TimeString(t) and TimeZoneString(tv).
-    let s = format!(
+    let mut s = format!(
         "{}{}",
         format::time_string(t),
         format::time_zone_string(offset)
     );
+    push_zone_name(cx, &mut s, tv, offset);
     string(cx, &s)
 }
 
@@ -868,22 +926,27 @@ fn to_primitive<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. Let O be the this value; if it is not an Object, throw a TypeError.
     let Some(o) = this.as_object() else {
-        return Err(
-            cx.throw_type_error("Date.prototype[Symbol.toPrimitive] called on a non-object")
+        let shown = cx.shown(this);
+        let message = format!(
+            "Method Date.prototype [ @@toPrimitive ] called on incompatible receiver {shown}"
         );
+        return Err(cx.throw_type_error(&message));
     };
     // 3-5. tryFirst: string for "string" and "default", number for "number"; else a
     //      TypeError.
-    let hint = args.get(0);
-    let hint = if hint.is_string() {
-        cx.to_rust_string(hint)?
+    let given = args.get(0);
+    let hint = if given.is_string() {
+        cx.to_rust_string(given)?
     } else {
         String::new()
     };
     let names = match hint.as_str() {
         "string" | "default" => ["toString", "valueOf"],
         "number" => ["valueOf", "toString"],
-        _ => return Err(cx.throw_type_error("Invalid hint")),
+        _ => {
+            let message = format!("Invalid hint: {}", cx.shown(given));
+            return Err(cx.throw_type_error(&message));
+        }
     };
     // 6. Return ? OrdinaryToPrimitive(O, tryFirst) (§7.1.1.1).
     for name in names {

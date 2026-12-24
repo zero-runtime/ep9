@@ -35,6 +35,7 @@ mod positions;
 mod same;
 mod serialize;
 pub mod sha256;
+mod site_text;
 mod source_hash;
 mod string;
 mod unit;
@@ -71,6 +72,7 @@ pub use serialize::{
     SECTION_COUNT, Section, compute_content_hash, decode_unit, flags as unit_flags,
     offsets as header_offsets, peek_header,
 };
+pub use site_text::{SiteText, SiteTextHook};
 pub use source_hash::{SourceHash, SourceId};
 pub use string::UnitString;
 pub use unit::{

@@ -1131,11 +1131,7 @@ impl<'s> Cx<'s> {
         if property::define_own_property(self.cx, o, k.bits(), desc.to_desc())? {
             return Ok(());
         }
-        let msg = format!(
-            "Cannot redefine property: {}",
-            key::key_text(self.rt(), k.bits())
-        );
-        Err(self.throw_type_error(&msg))
+        Err(property::define_refused(self.cx, o, k.bits()))
     }
 
     /// CreateDataProperty(O, P, V) (§7.3.5).
@@ -1227,7 +1223,9 @@ impl<'s> Cx<'s> {
     ) -> JsResult<bool> {
         let (o, p) = (o.into().bits(), proto.into().bits());
         if p != NULL && !kinds::is_object(p) {
-            return Err(self.throw_type_error("Object prototype may only be an Object or null"));
+            let shown = crate::site_text::shown(self.inner(), p);
+            let msg = format!("Object prototype may only be an Object or null: {shown}");
+            return Err(self.throw_type_error(&msg));
         }
         property::try_set_prototype_of(self.cx, o, p)
     }
@@ -1362,7 +1360,7 @@ impl<'s> Cx<'s> {
             return self.new_wrapper(proto, v);
         }
         let Some(ty) = PrimitiveType::of(v.bits()) else {
-            return Err(self.throw_type_error("Cannot convert undefined or null to object"));
+            return Err(crate::site_text::no_object_for_receiver(self.cx));
         };
         if !self.has_intrinsic(ty.prototype()) {
             return Err(self.not_implemented("wrapper objects for primitives"));
@@ -1389,12 +1387,7 @@ impl<'s> Cx<'s> {
         {
             return Ok(Self::local(p));
         }
-        let msg = format!(
-            "{}.prototype method called on an incompatible receiver {}",
-            ty.name(),
-            conv::describe(v)
-        );
-        Err(self.throw_type_error(&msg))
+        Err(crate::site_text::needs_primitive(self.inner(), ty.name()))
     }
 
     /// ToPrimitive (§7.1.1).
@@ -1435,10 +1428,7 @@ impl<'s> Cx<'s> {
     ) -> JsResult<PropertyDescriptor<'s>> {
         let v = v.into();
         let Some(o) = v.as_object() else {
-            let msg = format!(
-                "Property description must be an object: {}",
-                conv::describe(v.bits())
-            );
+            let msg = format!("Property description must be an object: {}", self.shown(v));
             return Err(self.throw_type_error(&msg));
         };
         let mut d = PropertyDescriptor::default();
@@ -1469,7 +1459,7 @@ impl<'s> Cx<'s> {
             if let Some(f) = field(self, name)? {
                 if !f.is_undefined() && !f.is_callable() {
                     let kind = if slot == 0 { "Getter" } else { "Setter" };
-                    let msg = format!("{kind} must be a function: {}", conv::describe(f.bits()));
+                    let msg = format!("{kind} must be a function: {}", self.shown(f));
                     return Err(self.throw_type_error(&msg));
                 }
                 if slot == 0 {
@@ -1872,6 +1862,10 @@ pub(crate) mod json_object;
 pub use self::json_object::{JsonNode, JsonObjects, JsonValues};
 // The matcher with one receiver check and one span buffer (H20 part 2, `regexp.rs`).
 pub use self::regexp::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, RegExpUse};
+// The target and the handler of a proxy (H20 part 2).
+mod proxy_parts;
+// The rejected promises with no handler, with their reasons (H20 part 2).
+mod rejections;
 // STRING-PIECES (H20 part 2, `strings.rs`): the span of an undefined piece.
 pub use self::strings::NO_SPAN;
 // HOST-FORMS (H20 part 2; H40 HH-10): the fields of a plain object and the byte runs of a buffer

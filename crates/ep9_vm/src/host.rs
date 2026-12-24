@@ -289,6 +289,13 @@ std::thread_local! {
 }
 
 impl Isolate {
+    /// Sets the hook that gives the source text for the messages of TypeErrors (`x.y is not a
+    /// function`). An isolate starts with none, because `ep9_vm` links no front end: the messages
+    /// then show the value. A host that wants the engine default sets `ep9_frontend::site_text`.
+    pub fn set_site_text_hook(&mut self, hook: Option<ep9_bytecode::SiteTextHook>) {
+        self.rt.site_texts.set_hook(hook);
+    }
+
     /// Sets the lazy compiler hooks of this isolate (A1 EVAL-LAZY). An isolate starts with none
     /// (`None`: every unit is eager), because `ep9_vm` links no front end: a host that wants
     /// the engine default sets the hooks of `ep9_frontend::LazyEval::DEFAULT`. With hooks,

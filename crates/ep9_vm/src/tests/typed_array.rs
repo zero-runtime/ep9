@@ -1211,20 +1211,20 @@ fn no_length_on_a_fixed_buffer_computes_it() {
         let six = buffer(rt, 6, None);
         assert!(matches!(
             ta::new_view(rt, NULL, 6, six, 0, None),
-            Err(ab::Fail::Range(_))
+            Err(ab::Fail::RangeOf(_))
         ));
         assert!(matches!(
             ta::new_view(rt, NULL, 6, six, 4, None),
-            Err(ab::Fail::Range(_))
+            Err(ab::Fail::RangeOf(_))
         ));
         assert!(matches!(
             ta::new_view(rt, NULL, 1, six, 7, None),
-            Err(ab::Fail::Range(_))
+            Err(ab::Fail::RangeOf(_))
         ));
         let shared6 = ab::allocate_shared(rt, NULL, 6, None).unwrap();
         assert!(matches!(
             ta::new_view(rt, NULL, 5, shared6, 0, None),
-            Err(ab::Fail::Range(_))
+            Err(ab::Fail::RangeOf(_))
         ));
         // A resizable buffer takes a byte length that is not a multiple (an auto view floors).
         let r6 = buffer(rt, 6, Some(8));

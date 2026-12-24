@@ -299,6 +299,53 @@ fn termination_stops_the_m2_p4_index_walks() {
     }
 }
 
+/// `join` and `toLocaleString` leave out the indices that surely have no element, and take one
+/// interrupt budget unit for each of them too. With a proxy, a string or a typed array on the
+/// prototype chain, with a long chain and with an index key among many names they read each index.
+#[test]
+fn termination_stops_a_join_over_a_long_hole_range() {
+    const SETUP: &str = "var J = Array.prototype.join, L = Array.prototype.toLocaleString;
+         var H = 4294967295, few = { length: 50000 }, many = { length: H }, long = [], C = Array;
+         function on(p) { return Object.setPrototypeOf({ length: H }, p); }
+         for (var i = 0; i < 5000; i++) many['name' + i] = i;
+         Object.defineProperty(many, 5, { get() { return ''; } });
+         for (i = 0; i < 50000; i++) long[i] = 0; for (i = 0; i < 50000; i++) delete long[i];
+         for (i = 0; i < 9; i++) C = class extends C {}
+         var sub = new C(); sub.length = H;";
+    for call in [
+        "J.call(few)",
+        "L.call(few)",
+        "J.call(few, '')",
+        "J.call({ length: H }, '')",
+        "J.call(long)",
+        "L.call(long)",
+        "J.call(sub, '')",
+        "J.call(on(new Proxy([], {})), '')",
+        "J.call(on(new String('')), '')",
+        "J.call(on(new Uint8Array(0)), '')",
+        "L.call(on(new String('')))",
+        "J.call(many, '')",
+        "L.call(many)",
+    ] {
+        for fast in [true, false] {
+            assert_terminates_after(SETUP, call, fast);
+        }
+    }
+}
+
+/// A run of `n` elements with no text has at most log2(n / 64) + 1 searches for the next element, also
+/// when no search leaves an index out (each element here is there, and undefined).
+#[test]
+fn a_run_with_no_text_has_few_searches() {
+    for f in ["join", "toLocaleString"] {
+        let src = format!(
+            "var a = []; for (var i = 0; i < 10000; i++) a[i] = undefined; print(a.{f}().length);"
+        );
+        let (out, hits) = run_counting(src.leak(), "join-holes");
+        assert_eq!((out.unwrap(), hits), (vec!["9999".to_owned()], 8), "{f}");
+    }
+}
+
 /// M2-P4 (B-ARRAY): names, lengths and attributes of the new methods, `get Array[@@species]`,
 /// and the two Object statics of this module. (`Array.fromAsync`: M6-P1, `array_from_async.rs`.)
 #[test]

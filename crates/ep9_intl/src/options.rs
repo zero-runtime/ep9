@@ -145,7 +145,7 @@ pub fn default_number_option<'s>(
     let n = cx.to_number(value)?;
     // 3. If value is NaN or less than minimum or greater than maximum, throw a RangeError.
     if n.is_nan() || n < f64::from(minimum) || n > f64::from(maximum) {
-        return Err(cx.throw_range_error(&format!("{property} value is out of range")));
+        return Err(cx.throw_range_error(&format!("{property} value is out of range.")));
     }
     // 4. Return floor(ℝ(value)).
     Ok(Some(n.floor() as i32))

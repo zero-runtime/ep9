@@ -115,6 +115,7 @@ impl Runtime {
         let mut isolate =
             Isolate::new_with(config, opts.exec).map_err(|e| RtError::Isolate(e.to_string()))?;
         isolate.set_lazy_eval_hooks(lazy_hooks(opts.lazy_eval));
+        isolate.set_site_text_hook(Some(ep9_frontend::site_text));
         trace.mark("isolate");
         isolate.register_host_function("print", 1, globals::print);
         isolate.register_host_function("gc", 0, globals::gc);
@@ -177,6 +178,7 @@ impl Runtime {
             terminate: isolate.terminate_handle(),
             ticks_maybe: Cell::new(false),
             vm: RefCell::default(),
+            console: Default::default(),
             patterns: RefCell::default(),
             serve: crate::serve::State::default(),
             units: load::Units::new(opts.load_stats),

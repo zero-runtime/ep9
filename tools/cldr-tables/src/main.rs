@@ -8,6 +8,8 @@
 //!   data (`collator_search` module). Options: `--icuexport ZIP`, `--pin FILE`, `--out DIR`.
 //! - `t3`: T3, the flexible day periods and the numeric date patterns, from the pinned CLDR
 //!   JSON (`t3` module). Options: `--cldr DIR`, `--pin FILE`, `--out DIR`.
+//! - `t4`: T4, the currencies whose symbol in a locale is the code, from the pinned CLDR JSON
+//!   (`t4` module). Options: `--cldr DIR`, `--pin FILE`, `--out DIR`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -24,12 +26,14 @@ const MODES: &[Mode] = &[
         collator_search,
     ),
     ("t3", &["--cldr", "--pin", "--out"], t3),
+    ("t4", &["--cldr", "--pin", "--out"], t4),
 ];
 
 /// The usage line.
 const USAGE: &str = "usage: cldr-tables [tables] [--check] [--cldr DIR] [--pin FILE] [--out DIR]\n       \
                      cldr-tables collator-search [--check] [--icuexport ZIP] [--pin FILE] [--out DIR]\n       \
-                     cldr-tables t3 [--check] [--cldr DIR] [--pin FILE] [--out DIR]";
+                     cldr-tables t3 [--check] [--cldr DIR] [--pin FILE] [--out DIR]\n       \
+                     cldr-tables t4 [--check] [--cldr DIR] [--pin FILE] [--out DIR]";
 
 /// The parsed options of a mode: `--check` and the path options it names.
 struct Args {
@@ -278,6 +282,47 @@ fn t3(a: Args) -> ExitCode {
             t.names.len(),
             t.sets.len(),
             t.locales.len()
+        );
+    }
+    ExitCode::SUCCESS
+}
+
+/// The `t4` mode: T4, the currencies whose symbol in a locale is the code.
+fn t4(a: Args) -> ExitCode {
+    use cldr_tables::t4;
+    let (cldr, pin, out) = cldr_tables::default_paths();
+    let (cldr, pin, out) = (
+        a.path("--cldr", cldr),
+        a.path("--pin", pin),
+        a.path("--out", out),
+    );
+    let t = match cldr_tables::read_pin(&pin).and_then(|p| t4::read(&cldr, &p)) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("cldr-tables: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let text = t4::render(&t);
+    let len = text.len();
+    let files = std::collections::BTreeMap::from([(t4::OUTPUT_FILE, text)]);
+    let what = format!("CLDR {} T4", t.cldr_version);
+    if let Err(code) = write_or_check(
+        &out,
+        &files,
+        a.check,
+        &what,
+        "cargo run --locked --manifest-path tools/cldr-tables/Cargo.toml -- t4",
+    ) {
+        return code;
+    }
+    if !a.check {
+        println!(
+            "cldr-tables t4: CLDR {} ({}): {} sets, {} locales, {len} B",
+            t.cldr_version,
+            t.cldr_commit,
+            t.sets.len(),
+            t.locale_sets.len()
         );
     }
     ExitCode::SUCCESS

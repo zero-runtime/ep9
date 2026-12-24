@@ -526,9 +526,9 @@ fn a_running_generator_cannot_be_resumed_and_a_throw_closes_it() {
             "7",
             "undefined",
             "true",
-            "Method [Generator].prototype.next called on incompatible receiver object",
-            "Method [Generator].prototype.return called on incompatible receiver object",
-            "Method [Generator].prototype.throw called on incompatible receiver object",
+            "Method [Generator].prototype.next called on incompatible receiver #<Object>",
+            "Method [Generator].prototype.return called on incompatible receiver #<Object>",
+            "Method [Generator].prototype.throw called on incompatible receiver #<Object>",
         ]
     );
 }

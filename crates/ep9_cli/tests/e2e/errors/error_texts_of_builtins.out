@@ -1,0 +1,254 @@
+1 new Map().entries().next.call({}) => TypeError: Method Map Iterator.prototype.next called on incompatible receiver #<Object>
+2 new Set().values().next.call(5) => TypeError: Method Set Iterator.prototype.next called on incompatible receiver 5
+3 [].values().next.call({}) => TypeError: Method Array Iterator.prototype.next called on incompatible receiver #<Object>
+4 ""[Symbol.iterator]().next.call({}) => TypeError: Method String Iterator.prototype.next called on incompatible receiver #<Object>
+5 "a".matchAll(/a/g).next.call({}) => TypeError: Method %RegExpStringIterator%.prototype.next called on incompatible receiver #<Object>
+6 GP(Map.prototype,"size").call({}) => TypeError: Method get Map.prototype.size called on incompatible receiver #<Object>
+7 GP(ArrayBuffer.prototype,"byteLength").call({}) => TypeError: Method get ArrayBuffer.prototype.byteLength called on incompatible receiver #<Object>
+8 ArrayBuffer.prototype.slice.call({}) => TypeError: Method ArrayBuffer.prototype.slice called on incompatible receiver #<Object>
+9 DataView.prototype.getInt8.call({}) => TypeError: Method DataView.prototype.getInt8 called on incompatible receiver #<Object>
+10 GP(DataView.prototype,"byteLength").call([]) => TypeError: Method get DataView.prototype.byteLength called on incompatible receiver [object Array]
+11 Uint8Array.prototype.map.call([]) => TypeError: this is not a typed array.
+12 Uint8Array.prototype.set.call([]) => TypeError: this is not a typed array.
+13 GP(TA,"length").call([]) => TypeError: Method get TypedArray.prototype.length called on incompatible receiver [object Array]
+15 FinalizationRegistry.prototype.register.call({}) => TypeError: Method FinalizationRegistry.prototype.register called on incompatible receiver #<Object>
+16 WeakMap.prototype.get.call({}) => TypeError: Method WeakMap.prototype.get called on incompatible receiver #<Object>
+17 GP(RegExp.prototype,"source").call({}) => TypeError: RegExp.prototype.source getter called on non-RegExp object
+18 GP(RegExp.prototype,"global").call({}) => TypeError: RegExp.prototype.global getter called on non-RegExp object
+19 GP(RegExp.prototype,"flags").call(1) => TypeError: RegExp.prototype.flags getter called on non-object 1
+20 RegExp.prototype.test.call(1) => TypeError: Method RegExp.prototype.test called on incompatible receiver 1
+21 RegExp.prototype[Symbol.replace].call(1) => TypeError: Method RegExp.prototype.@@replace called on incompatible receiver 1
+22 RegExp.prototype.toString.call(1) => TypeError: Method RegExp.prototype.toString called on incompatible receiver 1
+23 RegExp.prototype.compile.call({}) => TypeError: Method RegExp.prototype.compile called on incompatible receiver #<Object>
+25 Date.prototype.toJSON.call(null) => TypeError: Cannot convert undefined or null to object
+26 Date.prototype[Symbol.toPrimitive].call(1) => TypeError: Method Date.prototype [ @@toPrimitive ] called on incompatible receiver 1
+27 new Date()[Symbol.toPrimitive]("x") => TypeError: Invalid hint: x
+28 Object.setPrototypeOf(null,{}) => TypeError: Object.setPrototypeOf called on null or undefined
+29 Object.setPrototypeOf({},5) => TypeError: Object prototype may only be an Object or null: 5
+30 Object.setPrototypeOf(Object.prototype,{}) => TypeError: Immutable prototype object 'Object.prototype' cannot have their prototype set
+31 Reflect.setPrototypeOf({},1) => TypeError: Object prototype may only be an Object or null: 1
+32 Reflect.getPrototypeOf(1) => TypeError: Reflect.getPrototypeOf called on non-object
+33 Reflect.ownKeys("a") => TypeError: Reflect.ownKeys called on non-object
+34 Object.defineProperty(1,"a",{}) => TypeError: Object.defineProperty called on non-object
+35 Object.defineProperties({}, {a:1}) => TypeError: Property description must be an object: 1
+36 Object.freeze(new Uint8Array(1)) => TypeError: Cannot freeze array buffer views with elements
+37 Object.seal(new Uint8Array(1)) => TypeError: Cannot seal array buffer views with elements
+38 Map() => TypeError: Constructor Map requires 'new'
+39 Promise() => TypeError: Promise constructor cannot be invoked without 'new'
+40 Symbol.keyFor("a") => TypeError: a is not a symbol
+41 new Symbol => TypeError: Symbol is not a constructor
+42 new BigInt(1) => TypeError: BigInt is not a constructor
+43 new Uint8Array(-1) => RangeError: Invalid typed array length: -1
+44 Uint8Array() => TypeError: Constructor Uint8Array requires 'new'
+45 new Array(-1) => RangeError: Invalid array length
+46 [].reduce((a)=>a) => TypeError: Reduce of empty array with no initial value
+47 [].reduceRight((a)=>a) => TypeError: Reduce of empty array with no initial value
+48 new Uint8Array().reduce(x=>x) => TypeError: Reduce of empty array with no initial value
+49 "a".repeat(-1) => RangeError: Invalid count value: -1
+50 "a".normalize("q") => RangeError: The normalization form should be one of NFC, NFD, NFKC, NFKD.
+51 String.raw() => TypeError: Cannot convert undefined or null to object
+52 String.fromCodePoint(-1) => RangeError: Invalid code point -1
+53 (1).toFixed(101) => RangeError: toFixed() digits argument must be between 0 and 100
+54 (1).toString(1) => RangeError: toString() radix argument must be between 2 and 36
+55 (1).toPrecision(0) => RangeError: toPrecision() argument must be between 1 and 100
+56 (1).toExponential(-1) => RangeError: toExponential() argument must be between 0 and 100
+57 1n+1 => TypeError: Cannot mix BigInt and other types, use explicit conversions
+58 +1n => TypeError: Cannot convert a BigInt value to a number
+59 1n/0n => RangeError: Division by zero
+61 BigInt(1.5) => RangeError: The number 1.5 cannot be converted to a BigInt because it is not an integer
+62 BigInt("x") => SyntaxError: Cannot convert x to a BigInt
+63 BigInt(undefined) => TypeError: Cannot convert undefined to a BigInt
+64 BigInt(Symbol()) => TypeError: Cannot convert Symbol() to a BigInt
+65 `${Symbol()}` => TypeError: Cannot convert a Symbol value to a string
+66 +Symbol() => TypeError: Cannot convert a Symbol value to a number
+67 new Date(NaN).toISOString() => RangeError: Invalid time value
+68 decodeURI("%") => URIError: URI malformed
+69 encodeURI("\ud800") => URIError: URI malformed
+70 "a".startsWith(/a/) => TypeError: First argument to String.prototype.startsWith must not be a regular expression
+71 "a".matchAll(/a/) => TypeError: String.prototype.matchAll called with a non-global RegExp argument
+72 "a".replaceAll(/a/,"b") => TypeError: String.prototype.replaceAll called with a non-global RegExp argument
+73 new RegExp("(") => SyntaxError: Invalid regular expression: /(/: Unterminated group
+74 new RegExp("a","gg") => SyntaxError: Invalid flags supplied to RegExp constructor 'gg'
+75 new WeakRef(1) => TypeError: WeakRef: invalid target
+76 new WeakSet([1]) => TypeError: Invalid value used in weak set
+77 new WeakMap([[1,2]]) => TypeError: Invalid value used as weak map key
+78 new Proxy(1,{}) => TypeError: Cannot create proxy with a non-object as target or handler
+79 Proxy({},{}) => TypeError: Constructor Proxy requires 'new'
+80 new (class A{constructor(){this.x}})().foo() => TypeError: (intermediate value).foo is not a function
+81 {class A{#p;static t(o){return o.#p}}A.t({})} => TypeError: Cannot read private member #p from an object whose class did not declare it
+82 {class A{#p;static t(o){o.#p=1}}A.t({})} => TypeError: Cannot write private member #p to an object whose class did not declare it
+83 {class A{#p(){};static t(o){return o.#p()}}A.t({})} => TypeError: Receiver must be an instance of class A
+85 {class A{get #p(){return 1};static t(o){o.#p=1}}A.t(new A)} => TypeError: '#p' was defined without a setter
+86 {class A{set #p(v){};static t(o){return o.#p}}A.t(new A)} => TypeError: '#p' was defined without a getter
+87 {class A{#m(){};static t(o){o.#m=1}}A.t(new A)} => TypeError: Private method '#m' is not writable
+88 {class A{#p;static t(o){return #p in o}}A.t(1)} => TypeError: Cannot use 'in' operator to search for '#p' in 1
+89 {class A{#p;constructor(o){return o}} class B extends A{#q;constru => TypeError: Cannot initialize #q twice on the same object
+90 {class A{}A()} => TypeError: Class constructor A cannot be invoked without 'new'
+91 {(class{})()} => TypeError: Class constructors cannot be invoked without 'new'
+92 {class A extends Object{constructor(){}}new A} => ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor
+93 {class A extends Object{constructor(){super();super()}}new A} => ReferenceError: Super constructor may only be called once
+94 {class A extends Object{constructor(){return 1}}new A} => TypeError: Derived constructors may only return object or undefined
+95 {class A extends null{}new A} => TypeError: Super constructor null of A is not a constructor
+96 {class A extends null{constructor(){super()}}new A} => TypeError: Super constructor null of A is not a constructor
+97 {x;let x} => ReferenceError: Cannot access 'x' before initialization
+98 {const c=1;c=2} => TypeError: Assignment to constant variable.
+99 {undefinedVar} => ReferenceError: undefinedVar is not defined
+100 {"use strict";undefinedVar2=1} => ReferenceError: undefinedVar2 is not defined
+101 {null.a=1} => TypeError: Cannot set properties of null (setting 'a')
+102 {undefined[Symbol("k")]=1} => TypeError: Cannot set properties of undefined (setting 'Symbol(k)')
+103 {null[{}]} => TypeError: Cannot read properties of null (reading '#<Object>')
+104 {(void 0)[0]} => TypeError: Cannot read properties of undefined (reading '0')
+105 {(void 0)[[1]]} => TypeError: Cannot read properties of undefined
+106 {null[function f(){}]} => TypeError: Cannot read properties of null (reading 'function f(){}')
+107 {let o={};o.a.b.c} => TypeError: Cannot read properties of undefined (reading 'b')
+108 {let o={};o.a.b=1} => TypeError: Cannot set properties of undefined (setting 'b')
+109 {let o={};o.a.b()} => TypeError: Cannot read properties of undefined (reading 'b')
+110 {let o={};o.a()} => TypeError: o.a is not a function
+111 {let o;o()} => TypeError: o is not a function
+112 {let o={b:{}};o.b.c()} => TypeError: o.b.c is not a function
+113 {let k='z';let o={};o[k]()} => TypeError: o[k] is not a function
+114 {let o;o[Symbol.iterator]} => TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+115 {let o=null;[...o]} => TypeError: o is not iterable
+116 {let o=5;for(const a of o);} => TypeError: o is not iterable
+117 {let {a}=null} => TypeError: Cannot destructure property 'a' of 'null' as it is null.
+118 {let {a}=undefined} => TypeError: Cannot destructure property 'a' of 'undefined' as it is undefined.
+119 {(({a})=>a)()} => TypeError: Cannot destructure property 'a' of 'undefined' as it is undefined.
+120 {(({a:{b}})=>b)({})} => TypeError: Cannot read properties of undefined (reading 'b')
+121 {let [a]={}} => TypeError: {} is not iterable
+122 {let [a]=undefined} => TypeError: undefined is not iterable
+123 {let u;u`x`} => TypeError: u is not a function
+124 {new (()=>1)} => TypeError: (intermediate value) is not a constructor
+125 {new ({m(){}}).m} => TypeError: {(intermediate value)}.m is not a constructor
+126 {new Math.max} => TypeError: Math.max is not a constructor
+127 {new (async()=>1)} => TypeError: (intermediate value) is not a constructor
+128 {"use strict";Object.freeze({a:1}).a=2} => TypeError: Cannot assign to read only property 'a' of object '#<Object>'
+129 {"use strict";Object.freeze([1])[0]=2} => TypeError: Cannot assign to read only property '0' of object '[object Array]'
+130 {"use strict";Object.freeze([1]).push(2)} => TypeError: Cannot add property 1, object is not extensible
+131 {"use strict";Object.freeze([1]).length=0} => TypeError: Cannot assign to read only property 'length' of object '[object Array]'
+132 {"use strict";Object.freeze([1]).pop()} => TypeError: Cannot delete property '0' of [object Array]
+134 {"use strict";Object.preventExtensions({}).a=2} => TypeError: Cannot add property a, object is not extensible
+135 {"use strict";({get a(){return 1}}).a=2} => TypeError: Cannot set property a of #<Object> which has only a getter
+136 {"use strict";class Q{get a(){return 1}}new Q().a=2} => TypeError: Cannot set property a of #<Q> which has only a getter
+137 {"use strict";delete Object.freeze({a:1}).a} => TypeError: Cannot delete property 'a' of #<Object>
+138 {"use strict";delete [].length} => TypeError: Cannot delete property 'length' of [object Array]
+139 {"use strict";"abc".length=1} => TypeError: Cannot assign to read only property 'length' of string 'abc'
+140 {"use strict";"abc"[0]=1} => TypeError: Cannot assign to read only property '0' of string 'abc'
+141 {"use strict";(5).x=1} => TypeError: Cannot create property 'x' on number '5'
+142 {"use strict";undefined=1} => TypeError: Cannot assign to read only property 'undefined' of object '#<Object>'
+143 {"use strict";NaN=1} => TypeError: Cannot assign to read only property 'NaN' of object '#<Object>'
+144 {"use strict";(function f(){f=1})()} => TypeError: Assignment to constant variable.
+145 {"use strict";arguments.callee} => ReferenceError: arguments is not defined
+146 {Object.defineProperty(Object.freeze({}),"a",{value:1})} => TypeError: Cannot define property a, object is not extensible
+147 {Object.defineProperty(Object.freeze({a:1}),"a",{value:2})} => TypeError: Cannot redefine property: a
+149 {Object.defineProperty({},"a",{get:1})} => TypeError: Getter must be a function: 1
+150 {Object.defineProperty({},"a",{set:"x"})} => TypeError: Setter must be a function: x
+151 {var a={};a.__proto__={__proto__:a}} => TypeError: Cyclic __proto__ value
+152 {Object.setPrototypeOf(Object.freeze({}),{})} => TypeError: #<Object> is not extensible
+153 1 instanceof 1 => TypeError: Right-hand side of 'instanceof' is not an object
+154 1 instanceof {} => TypeError: Right-hand side of 'instanceof' is not callable
+155 ({}) instanceof (()=>1) => TypeError: Function has non-object prototype 'undefined' in instanceof check
+156 "a" in "b" => TypeError: Cannot use 'in' operator to search for 'a' in b
+157 Symbol() in 5 => TypeError: Cannot use 'in' operator to search for 'Symbol()' in 5
+158 new WeakSet().add(1) => TypeError: Invalid value used in weak set
+159 new WeakMap().set(1,1) => TypeError: Invalid value used as weak map key
+160 new WeakMap().set("k",1) => TypeError: Invalid value used as weak map key
+161 new FinalizationRegistry(1) => TypeError: FinalizationRegistry: cleanup must be callable
+162 new FinalizationRegistry(()=>1).register(1) => TypeError: FinalizationRegistry.prototype.register: invalid target
+163 new FinalizationRegistry(()=>1).unregister(1) => TypeError: Invalid unregisterToken ('1')
+164 {var o={};new FinalizationRegistry(()=>1).register(o,o)} => TypeError: FinalizationRegistry.prototype.register: target and holdings must not be same
+165 {var o={};new FinalizationRegistry(()=>1).register(o,1,5)} => TypeError: Invalid unregisterToken ('5')
+166 [].at.call(null) => TypeError: Cannot convert undefined or null to object
+167 "".at.call(undefined) => TypeError: String.prototype.at called on null or undefined
+168 Array.prototype.forEach.call(null,()=>1) => TypeError: Array.prototype.forEach called on null or undefined
+169 Object.entries(null) => TypeError: Cannot convert undefined or null to object
+170 Object.keys(undefined) => TypeError: Cannot convert undefined or null to object
+171 Object.assign(null) => TypeError: Cannot convert undefined or null to object
+172 Object.fromEntries(5) => TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+173 Object.fromEntries(null) => TypeError: undefined is not iterable
+174 Object.fromEntries([1]) => TypeError: Iterator value 1 is not an entry object
+175 new Set(5) => TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+176 new Map([5]) => TypeError: Iterator value 5 is not an entry object
+177 new Map(5) => TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+178 new Promise() => TypeError: Promise resolver undefined is not a function
+181 Reflect.apply(1) => TypeError: Function.prototype.apply was called on 1, which is a number and not a function
+182 Reflect.construct(1) => TypeError: 1 is not a constructor
+184 Reflect.apply(()=>1,1,1) => TypeError: CreateListFromArrayLike called on non-object
+185 (()=>1).apply(1,1) => TypeError: CreateListFromArrayLike called on non-object
+186 Function.prototype.call.call(1) => TypeError: Function.prototype.call.call is not a function
+187 Function.prototype.bind.call(1) => TypeError: Bind must be called on a function
+188 Function.prototype.toString.call({}) => TypeError: Function.prototype.toString requires that 'this' be a Function
+189 [].flat.call(null) => TypeError: Cannot convert undefined or null to object
+190 [3,1].sort(5) => TypeError: The comparison function must be either a function or undefined: 5
+191 [1].map(5) => TypeError: number 5 is not a function
+192 [1].filter() => TypeError: undefined is not a function
+193 [1].forEach({}) => TypeError: object is not a function
+194 [1].find("x") => TypeError: string "x" is not a function
+195 [1].reduce(null) => TypeError: object null is not a function
+196 Array.from(null) => TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+197 Array.from([1],5) => TypeError: number 5 is not a function
+199 [].with(5,1) => RangeError: Invalid index : 5
+200 new Array(3).fill().at(Symbol()) => TypeError: Cannot convert a Symbol value to a number
+201 new Uint8Array([1]).with(5,1) => RangeError: Invalid typed array index
+202 new Uint16Array(new ArrayBuffer(3)) => RangeError: byte length of Uint16Array should be a multiple of 2
+203 new Uint16Array(new ArrayBuffer(4),1) => RangeError: start offset of Uint16Array should be a multiple of 2
+204 new Uint8Array(new ArrayBuffer(4),9) => RangeError: Start offset 9 is outside the bounds of the buffer
+205 new ArrayBuffer(-1) => RangeError: Invalid array buffer length
+206 new DataView({}) => TypeError: First argument to DataView constructor must be an ArrayBuffer
+207 new DataView(new ArrayBuffer(1),5) => RangeError: Start offset 5 is outside the bounds of the buffer
+208 new DataView(new ArrayBuffer(1)).getInt32(0) => RangeError: Offset is outside the bounds of the DataView
+209 new Uint8Array(2).set([1,2,3]) => RangeError: offset is out of bounds
+210 new BigInt64Array([1]) => TypeError: Cannot convert 1 to a BigInt
+211 new BigInt64Array(1).set([1]) => TypeError: Cannot convert 1 to a BigInt
+212 {new BigInt64Array(1)[0]=1} => TypeError: Cannot convert 1 to a BigInt
+213 {new Uint8Array(1)[0]=1n} => TypeError: Cannot convert a BigInt value to a number
+214 Uint8Array.from(null) => TypeError: object null is not iterable (cannot read property Symbol(Symbol.iterator))
+215 Object.groupBy(null,()=>1) => TypeError: Object.groupBy called on null or undefined
+216 Object.groupBy([1],1) => TypeError: 1 is not a function
+217 Map.groupBy([1],{}) => TypeError: #<Object> is not a function
+218 [].values().map(1) => TypeError: number 1 is not a function
+219 [].values().take(-1) => RangeError: -1 must be positive
+220 [].values().take(NaN) => RangeError: NaN must be positive
+222 new Iterator => TypeError: Abstract class Iterator not directly constructable
+223 Iterator() => TypeError: Constructor Iterator requires 'new'
+224 [1].values().reduce((a)=>a)&&[].values().reduce((a)=>a) => TypeError: Reduce of a done iterator with no initial value
+225 {for(const a of {[Symbol.iterator](){return 5}});} => TypeError: Result of the Symbol.iterator method is not an object
+226 {for(const a of {[Symbol.iterator](){return {}}});} => TypeError: undefined is not a function
+227 {for(const a of {[Symbol.iterator](){return {next(){return 5}}}}); => TypeError: Iterator result 5 is not an object
+228 {function* g(){yield* 5}[...g()]} => TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+229 {function* g(){g1.next()}var g1=g();g1.next()} => TypeError: Generator is already running
+230 new (function*(){}) => TypeError: (intermediate value) is not a constructor
+231 [].toString.call(null) => TypeError: Cannot convert undefined or null to object
+232 ({}).valueOf.call(null) => TypeError: Cannot convert undefined or null to object
+234 ({toString(){return {}},valueOf(){return {}}})+1 => TypeError: Cannot convert object to primitive value
+235 ({[Symbol.toPrimitive]:5})+1 => TypeError: number 5 is not a function
+236 ({[Symbol.toPrimitive](){return {}}})+1 => TypeError: Cannot convert object to primitive value
+237 JSON.stringify(1n) => TypeError: Do not know how to serialize a BigInt
+238 new Intl.NumberFormat('xx-invalid-locale-zzzzzzzzzz') => RangeError: Incorrect locale information provided
+239 new Intl.NumberFormat('en',{style:'currency'}) => TypeError: Currency code is required with currency style.
+241 new Intl.DateTimeFormat('en',{timeZone:'Nope/X'}) => RangeError: Invalid time zone specified: Nope/X
+242 (1).toLocaleString('en',{minimumFractionDigits:200}) => RangeError: minimumFractionDigits value is out of range.
+244 new Error('a',{get cause(){throw new Error('c')}}) => Error: c
+245 eval('let a; let a') => SyntaxError: Identifier 'a' has already been declared
+246 eval('a b') => SyntaxError: Unexpected identifier 'b'
+247 eval('{') => SyntaxError: Unexpected end of input
+248 eval('var 1') => SyntaxError: Unexpected number
+249 eval('return 1') => SyntaxError: Illegal return statement
+250 eval('await 1') => SyntaxError: await is only valid in async functions and the top level bodies of modules
+251 eval("'use strict'; with(a);") => SyntaxError: Strict mode code may not include a with statement
+252 eval('"abc') => SyntaxError: Invalid or unexpected token
+253 eval('`abc') => SyntaxError: Unexpected end of input
+254 eval('/a') => SyntaxError: Invalid regular expression: missing /
+255 eval('1=2') => SyntaxError: Invalid left-hand side in assignment
+256 eval('for(;;') => SyntaxError: Unexpected end of input
+257 eval('break') => SyntaxError: Illegal break statement
+258 eval('continue') => SyntaxError: Illegal continue statement: no surrounding iteration statement
+259 eval('class A{constructor(){}constructor(){}}') => SyntaxError: A class may only have one constructor
+260 eval('super.x') => SyntaxError: 'super' keyword unexpected here
+261 eval('new.target') => SyntaxError: new.target expression is not allowed here
+262 eval('import a from "a"') => SyntaxError: Cannot use import statement outside a module
+263 eval('({a:1,a})=>1;)') => SyntaxError: Invalid destructuring assignment target
+265 eval('const a;') => SyntaxError: Missing initializer in const declaration
+266 eval('a => {} ()') => SyntaxError: Unexpected token '('
+269 eval('class A{ m(){ this.#z } }') => SyntaxError: Private field '#z' must be declared in an enclosing class
+270 new Function('a b') => SyntaxError: Unexpected identifier 'b'
+271 new Function('a','}{') => SyntaxError: Unexpected token '{'

@@ -26,7 +26,6 @@
 use ep9_value::JsResult;
 
 use super::{Cx, JsObject, Local};
-use crate::conv;
 use crate::frame::NULL;
 use crate::kinds;
 use crate::object;
@@ -358,7 +357,14 @@ impl<'s> Cx<'s> {
         if object::slot_class(b) == Some(class.id()) {
             return Ok(b);
         }
-        let msg = format!("{} is not a {} object", conv::describe(b), class.name());
+        let msg = match class {
+            // (V8's text for the getters of a Date)
+            ObjectClass::Date => "this is not a Date object.".into(),
+            _ => {
+                let shown = crate::site_text::shown(self.inner(), b);
+                format!("{shown} is not a {} object", class.name())
+            }
+        };
         Err(self.throw_type_error(&msg))
     }
 }

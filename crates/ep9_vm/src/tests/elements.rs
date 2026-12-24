@@ -1989,7 +1989,7 @@ fn a_frozen_dense_array_length_is_read_only_on_the_set_walk() {
     each(|cx, rt| {
         let length = key(rt, "length");
         let read_only =
-            "TypeError: Cannot assign to read only property 'length' of object '#<Object>'";
+            "TypeError: Cannot assign to read only property 'length' of object '[object Object]'";
         for frozen in [true, false] {
             for vs in [&[][..], &[7][..]] {
                 let p = dense(rt, vs, None);
@@ -2029,7 +2029,7 @@ fn a_frozen_dense_array_length_is_read_only_on_the_set_walk() {
         assert!(property::prevent_extensions(rt, a));
         assert!(elements::set_integrity(rt, a, true));
         assert!(property::set(cx, a, length, int(0), true).is_err());
-        assert_eq!(take_error(cx), read_only);
+        assert_eq!(take_error(cx), read_only.replace("Object]", "Array]"));
         assert_eq!(object::array_len(a), 1);
         // A DICTIONARY Array with a read-only `length` (one source for its attributes too).
         let s = dense(rt, &[4, 5], None);

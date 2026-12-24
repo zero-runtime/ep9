@@ -400,11 +400,12 @@ fn differences(t: &Resolved, ix: &Input, iy: &Input, px: &[Piece], py: &[Piece])
 /// HandleDateTimeValue), each with its origin; `true` if x and y are practically equal (all
 /// parts "shared"). `None` if ICU4X has no data (not the case with the compiled data).
 fn range_pieces(t: &Resolved, ix: &Input, iy: &Input) -> Option<(Vec<(Piece, Origin)>, bool)> {
-    let px = format_pieces_at(t, ix)?;
-    let py = format_pieces_at(t, iy)?;
+    let px = format_pieces_at(t, ix, true)?;
+    let py = format_pieces_at(t, iy, true)?;
     let (date_differs, time_differs) = differences(t, ix, iy, &px, &py);
     // 14. relevantFieldsEqual: the format of x, every part "shared".
     if !date_differs && !time_differs {
+        let px = format_pieces_at(t, ix, false)?;
         return Some((px.into_iter().map(|p| (p, Origin::X)).collect(), true));
     }
     let letters = |ps: &[Piece]| -> (bool, bool) {

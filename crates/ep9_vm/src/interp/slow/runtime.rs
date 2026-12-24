@@ -497,7 +497,7 @@ fn define_class(cx: &mut Cx, ctor: u64, heritage: u64) -> Res<u64> {
     } else if !object::is_constructor(heritage) {
         let msg = format!(
             "Class extends value {} is not a constructor or null",
-            describe(heritage)
+            crate::site_text::shown(cx, heritage)
         );
         return Err(throw_error(cx, ErrorKind::TypeError, &msg));
     } else {

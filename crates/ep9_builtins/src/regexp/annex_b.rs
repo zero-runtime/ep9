@@ -34,8 +34,9 @@ pub(super) fn compile<'s>(
     let o = match this.as_object() {
         Some(o) if is_regexp_object(cx, o) => o,
         _ => {
-            let shown = cx.display(this);
-            let msg = format!("RegExp.prototype.compile called on incompatible receiver {shown}");
+            let shown = cx.shown(this);
+            let msg =
+                format!("Method RegExp.prototype.compile called on incompatible receiver {shown}");
             return Err(cx.throw_type_error(&msg));
         }
     };
