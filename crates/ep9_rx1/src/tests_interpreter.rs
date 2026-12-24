@@ -16,6 +16,7 @@
 use super::*;
 use crate::bytecode::{Bytecode, BytecodeGenerator, Code, operand, runner};
 use crate::compiler::{AssembleOptions, FrequencyCollator};
+use crate::interpreter::native::{Hot, Ops};
 use crate::interpreter::{self, BacktrackStack, Limits, Outcome, verify};
 use crate::macro_assembler::MacroAssembler;
 use crate::regex::quick_check_rejects;
@@ -81,9 +82,52 @@ fn interpret(
     (outcome, registers)
 }
 
+/// Runs the fused form of `code`: the same outcome, and after a match the same registers.
+fn assert_hot_is_the_same(
+    code: &Code,
+    subject: &[u16],
+    start: usize,
+    limits: Limits,
+    expected: (Outcome, &[i32]),
+) {
+    let ops = interpreter::decode::decode(code);
+    if let Some(hot) = Hot::of(&ops) {
+        assert_same(code, (&ops, &hot), subject, start, limits, expected);
+    }
+}
+
+fn assert_same(
+    code: &Code,
+    (ops, hot): (&Ops, &Hot),
+    subject: &[u16],
+    start: usize,
+    limits: Limits,
+    expected: (Outcome, &[i32]),
+) {
+    let (mut registers, mut stack) = (Vec::new(), Vec::new());
+    let bytes;
+    let text = if code.one_byte() {
+        bytes = latin1(subject);
+        Subject::Latin1(&bytes)
+    } else {
+        Subject::Utf16(subject)
+    };
+    let (r, k) = (&mut registers, &mut stack);
+    let outcome = hot.run(ops, text, start, r, k, limits, &mut never);
+    let same = outcome == expected.0 && (outcome != Outcome::Match || registers == expected.1);
+    assert!(
+        same,
+        "fused: {outcome:?} {registers:?}, not {expected:?}, on \"{}\" from {start}\n{}",
+        corpus::escape(subject),
+        code.disassemble()
+    );
+}
+
 /// The interpreter's groups (a panic on an outcome other than a match or no match).
 fn interpret_groups(code: &Code, subject: &[u16], start: usize) -> Groups {
-    let (outcome, registers) = interpret(code, subject, start, Limits::default(), &mut never);
+    let limits = Limits::default();
+    let (outcome, registers) = interpret(code, subject, start, limits, &mut never);
+    assert_hot_is_the_same(code, subject, start, limits, (outcome, &registers));
     match outcome {
         Outcome::Match => Some(spans(&registers, code.capture_count())),
         Outcome::NoMatch => None,
@@ -443,7 +487,9 @@ fn least_cap(code: &Code, n: usize) -> usize {
     let subject = units(&"a".repeat(n));
     let fits = |cap: usize| {
         let limits = Limits { stack_entries: cap };
-        interpret(code, &subject, 0, limits, &mut never).0 != Outcome::StackOverflow
+        let (end, registers) = interpret(code, &subject, 0, limits, &mut never);
+        assert_hot_is_the_same(code, &subject, 0, limits, (end, &registers));
+        end != Outcome::StackOverflow
     };
     let (mut lo, mut hi) = (0usize, 64 * n + 64);
     assert!(fits(hi));
@@ -2062,6 +2108,7 @@ fn fused_loops_match_the_runner() {
                         }
                         let code = code_of(&pattern, f, one_byte);
                         let ops = interpreter::decode::decode(&code);
+                        let hot = Hot::of(&ops).expect("a fused form");
                         for _ in 0..24 {
                             // Few kinds of units, so runs are long; mostly a short text.
                             let text = TEXTS[r.below(if one_byte { 4 } else { TEXTS.len() })];
@@ -2092,6 +2139,19 @@ fn fused_loops_match_the_runner() {
                                         &ops, &subject, start, registers, stack, limits, &mut never,
                                     )
                                 };
+                                let expected_registers = (outcome, &registers[..]);
+                                let forms = (&ops, &hot);
+                                // (Half of them: a debug build is slow here.)
+                                if turn < 3 {
+                                    assert_same(
+                                        &code,
+                                        forms,
+                                        &subject,
+                                        start,
+                                        limits,
+                                        expected_registers,
+                                    );
+                                }
                                 let got = (outcome == Outcome::Match)
                                     .then(|| spans(registers, code.capture_count()));
                                 assert_eq!(

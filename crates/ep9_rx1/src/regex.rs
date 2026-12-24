@@ -28,9 +28,10 @@
 //! The caller owns the start rules of the edge (`lastIndex`, the start inside a surrogate
 //! pair): `exec` runs the code from `start` as given.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 
 use crate::atom::Atom;
+#[cfg(test)]
 use crate::bytecode::Code;
 use crate::compiler::{
     AssembleOptions, CompileOptions, FrequencyCollator, QuickCheckFilters, compile,
@@ -38,8 +39,9 @@ use crate::compiler::{
 use crate::error::Error;
 use crate::flags::Flags;
 use crate::interpreter::decode::{Ops, decode};
+use crate::interpreter::fused::{EXECS_PER_POLL, Hot, UNITS_PER_EXEC, hot_after, pays};
 use crate::interpreter::native::{NoSeat, Seat};
-use crate::interpreter::{self, BacktrackStack, Limits, Outcome};
+use crate::interpreter::{self, BacktrackStack, KEEP_BYTES, Limits, Outcome};
 use crate::parser::Pattern;
 
 /// A subject in one of the VM's two string forms. Indices are code units.
@@ -81,8 +83,10 @@ impl Subject<'_> {
 pub struct Scratch {
     registers: Vec<i32>,
     stack: BacktrackStack,
-    /// The backtrack stack of machine code ([`Seat`]).
+    /// The backtrack stack of machine code ([`Seat`]) and of the fused form.
     native: Vec<i32>,
+    /// [`Scratch::fuse_at_once`].
+    at_once: bool,
 }
 
 impl Scratch {
@@ -92,16 +96,130 @@ impl Scratch {
     pub fn stack_bytes(&self) -> usize {
         self.stack.buffer_bytes()
     }
+
+    /// From now on each program gets its fused form at its first exec, not after some of them: so a run
+    /// over many tests, where most patterns run once, tests that form.
+    pub fn fuse_at_once(&mut self) {
+        self.at_once = true;
+    }
+
+    /// The same for the other stack.
+    #[cfg(test)]
+    pub(crate) fn native_bytes(&self) -> usize {
+        self.native.capacity() * size_of::<i32>()
+    }
 }
 
 /// The code of one subject form and its quick check filters.
 #[derive(Debug)]
 struct Built {
+    /// The bytecode, which the tests look at.
+    #[cfg(test)]
     code: Code,
-    /// The decoded form of `code`: what runs.
+    /// The decoded form of the bytecode: what runs.
     ops: Ops,
     /// The one-byte filters (V8 `ComputeQuickCheckFilters`; empty for two-byte code).
     filters: QuickCheckFilters,
+    /// The execs so far, up to [`hot_after`]. A search counts for more ([`Built::ran`]).
+    heat: Cell<u32>,
+    /// What runs in place of `ops` when the program is hot; `None` inside: it stays with `ops`.
+    hot: OnceCell<Option<Box<Hot>>>,
+}
+
+impl Built {
+    /// One exec with no machine code, by a program that has the fused form or can still get it. Not a
+    /// part of [`Made::exec_each`]: a caller with machine code has no use for it, and would save more
+    /// registers. `P` is the type of the caller's poll: the compiler makes a copy of the interpreter for
+    /// it, which has more registers for the loop.
+    #[inline(never)]
+    fn run<P: FnMut() -> bool>(
+        &self,
+        subject: Subject<'_>,
+        start: usize,
+        registers: &mut Vec<i32>,
+        scratch: &mut Scratch,
+        poll: &mut P,
+    ) -> Outcome {
+        let hot = match self.hot.get() {
+            Some(hot) => hot.as_deref(),
+            None => self.warm_up(scratch.at_once),
+        };
+        let Some(hot) = hot else {
+            let mut polls = 0;
+            let poll = &mut || {
+                polls += 1;
+                poll()
+            };
+            let end = self.interpret(subject, start, registers, &mut scratch.stack, poll);
+            self.ran(end, start, subject.len(), registers, polls);
+            return end;
+        };
+        let (ops, limits, stack) = (&self.ops, Limits::default(), &mut scratch.native);
+        let end = hot.run(ops, subject, start, registers, stack, limits, poll);
+        if stack.capacity() * size_of::<i32>() > KEEP_BYTES {
+            *stack = Vec::new();
+        }
+        end
+    }
+
+    /// One exec of the steps as they are.
+    #[inline(always)]
+    fn interpret<P: FnMut() -> bool>(
+        &self,
+        subject: Subject<'_>,
+        start: usize,
+        registers: &mut Vec<i32>,
+        stack: &mut BacktrackStack,
+        poll: &mut P,
+    ) -> Outcome {
+        let (ops, limits) = (&self.ops, Limits::default());
+        let end = match subject {
+            Subject::Latin1(units) => {
+                interpreter::run_ops(ops, units, start, registers, stack, limits, poll)
+            }
+            Subject::Utf16(units) => {
+                interpreter::run_ops(ops, units, start, registers, stack, limits, poll)
+            }
+        };
+        stack.trim();
+        end
+    }
+
+    /// An exec of the steps from `start` on ended with `end`. A search that went over many units counts
+    /// for more than one exec: those up to the end of its match, or all. So does one with many steps back,
+    /// which are what `polls` counts.
+    #[inline]
+    fn ran(&self, end: Outcome, start: usize, length: usize, registers: &[i32], polls: u32) {
+        let to = match (self.ops.searches, end, registers) {
+            (true, Outcome::Match, &[_, to, ..]) => usize::try_from(to).unwrap_or(0),
+            (true, Outcome::NoMatch, _) => length,
+            _ => 0,
+        };
+        // A subject is shorter than 2^31 units, and an exec of a hot program is not counted.
+        let more = (to.saturating_sub(start) / UNITS_PER_EXEC) as u32;
+        let more = more.saturating_add(polls.saturating_mul(EXECS_PER_POLL));
+        self.heat
+            .set(self.heat.get().saturating_add(1).saturating_add(more));
+    }
+
+    /// The fused form, if the program is hot by now or `always`.
+    #[inline(always)]
+    fn warm_up(&self, always: bool) -> Option<&Hot> {
+        if always || self.heat.get() >= hot_after(self.ops.steps.len()) {
+            self.make_hot(always)
+        } else {
+            None
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn make_hot(&self, always: bool) -> Option<&Hot> {
+        let made = (always || pays(&self.ops)).then(|| Hot::of(&self.ops));
+        self.hot
+            .get_or_init(|| made.flatten().map(Box::new))
+            .as_deref()
+    }
 }
 
 const ONE_BYTE: usize = 0;
@@ -149,6 +267,16 @@ impl Regex {
         })
     }
 
+    /// Whether the program for this form of subjects has its fused form.
+    #[cfg(test)]
+    pub(crate) fn is_hot(&self, one_byte: bool) -> bool {
+        let built = self.code[usize::from(!one_byte)].get();
+        built.is_some_and(|b| {
+            b.as_ref()
+                .is_ok_and(|b| matches!(b.hot.get(), Some(Some(_))))
+        })
+    }
+
     /// The number of capturing groups (capture 0 not counted).
     #[must_use]
     pub fn capture_count(&self) -> usize {
@@ -179,9 +307,9 @@ impl Regex {
                 .is_some()
     }
 
-    /// The code of one form, if made and valid (test and probe use).
-    #[must_use]
-    pub fn code(&self, one_byte: bool) -> Option<&Code> {
+    /// The code of one form, if made and valid.
+    #[cfg(test)]
+    pub(crate) fn code(&self, one_byte: bool) -> Option<&Code> {
         match self.code[if one_byte { ONE_BYTE } else { TWO_BYTE }].get() {
             Some(Ok(built)) => Some(&built.code),
             _ => None,
@@ -282,7 +410,7 @@ impl Regex {
             if made.rejects(subject, start) {
                 return Outcome::NoMatch;
             }
-            return made.exec(subject, start, registers, scratch, seat, poll);
+            return made.exec(subject, start, registers, scratch, seat, &mut || poll());
         }
         self.run(subject, start, registers, scratch, poll, true)
     }
@@ -340,7 +468,14 @@ impl Regex {
         if shortcuts && made.rejects(subject, start) {
             return Outcome::NoMatch;
         }
-        made.exec(subject, start, registers, scratch, None::<&NoSeat>, poll)
+        made.exec(
+            subject,
+            start,
+            registers,
+            scratch,
+            None::<&NoSeat>,
+            &mut || poll(),
+        )
     }
 
     /// The code of `subject`'s form (V8 `RegExpImpl::Compile` with the subject as the
@@ -374,7 +509,16 @@ impl Regex {
         };
         let mut ops = decode(&code);
         ops.searches = program.has_search_prefix() && program.position_from_end().is_none();
-        Ok(Built { code, ops, filters })
+        // They stay as long as the pattern.
+        ops.steps.shrink_to_fit();
+        Ok(Built {
+            #[cfg(test)]
+            code,
+            ops,
+            filters,
+            heat: Cell::new(0),
+            hot: OnceCell::new(),
+        })
     }
 }
 
@@ -415,14 +559,14 @@ impl Made<'_> {
         reason = "one exec, its buffers and its two callbacks: a struct would be made for each call"
     )]
     #[inline(always)]
-    pub fn exec_each<S: Seat>(
+    pub fn exec_each<S: Seat, P: FnMut() -> bool>(
         self,
         subject: Subject<'_>,
         start: usize,
         registers: &mut Vec<i32>,
         scratch: &mut Scratch,
         seat: Option<&S>,
-        poll: &mut dyn FnMut() -> bool,
+        poll: &mut P,
         mut each: impl FnMut(&mut Vec<i32>) -> Option<usize>,
     ) -> Outcome {
         let mut start = start;
@@ -456,17 +600,14 @@ impl Made<'_> {
             // The interpreter runs the exec that the seat gave back.
             start = next;
         }
-        let (ops, limits, stack) = (&built.ops, Limits::default(), &mut scratch.stack);
         loop {
-            let end = match subject {
-                Subject::Latin1(units) => {
-                    interpreter::run_ops(ops, units, start, registers, stack, limits, poll)
-                }
-                Subject::Utf16(units) => {
-                    interpreter::run_ops(ops, units, start, registers, stack, limits, poll)
-                }
+            // With a seat, machine code comes soon. And some hot programs stay as they are.
+            let steps = seat.is_some() || matches!(built.hot.get(), Some(None));
+            let end = if steps {
+                built.interpret(subject, start, registers, &mut scratch.stack, poll)
+            } else {
+                built.run(subject, start, registers, scratch, poll)
             };
-            stack.trim();
             if end != Outcome::Match {
                 return end;
             }
@@ -480,14 +621,14 @@ impl Made<'_> {
 
     /// One exec ([`Regex::exec_registers`], or with a `seat` [`Regex::exec_registers_with`]).
     #[inline(always)]
-    pub fn exec<S: Seat>(
+    pub fn exec<S: Seat, P: FnMut() -> bool>(
         self,
         subject: Subject<'_>,
         start: usize,
         registers: &mut Vec<i32>,
         scratch: &mut Scratch,
         seat: Option<&S>,
-        poll: &mut dyn FnMut() -> bool,
+        poll: &mut P,
     ) -> Outcome {
         self.exec_each(subject, start, registers, scratch, seat, poll, |_| None)
     }

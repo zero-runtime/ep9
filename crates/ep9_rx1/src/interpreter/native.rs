@@ -16,12 +16,14 @@
 //! with the rules of the step in `run_ops`.
 
 use super::{
-    BIT_TABLE_BYTES, BacktrackStack, Char, Limits, Outcome, ScanOutcome, back_ref_matches,
-    back_ref_matches_no_case, fast_scan_range, find, run_ops, scan_chunked, skip_turns,
+    BIT_TABLE_BYTES, BacktrackStack, Char, Limits, Outcome, SCAN_POLL_UNITS, ScanOutcome,
+    back_ref_matches, back_ref_matches_no_case, fast_scan_range, find, run_ops, scan_chunked,
+    skip::Sets, skip_turns,
 };
 use crate::regex::Subject;
 
 pub use super::decode::{Case, Masked, Masked3, Op, Ops, Scan, Step, To, Until};
+pub use super::fused::Hot;
 
 /// Another way to run the steps of a program: `None` when the interpreter must run this exec
 /// from the start.
@@ -137,6 +139,7 @@ pub const fn can_scan(cp: i32, by: i32, bounds: i32) -> bool {
 /// # Panics
 ///
 /// If [`can_scan`] is false for it, or `current` is not in the subject.
+#[inline]
 pub fn scan(
     ops: &Ops,
     i: u32,
@@ -145,7 +148,7 @@ pub fn scan(
     poll: &mut dyn FnMut() -> bool,
 ) -> Option<Scanned> {
     let s = &ops.scans[i as usize];
-    on_units!(subject, |units| run_scan(
+    on_units!(subject, |units| run_scan::<false, _>(
         units,
         &s.until,
         (s.cp, s.bounds),
@@ -159,6 +162,7 @@ pub fn scan(
 /// # Panics
 ///
 /// As [`scan`].
+#[inline]
 pub fn scan_masked(
     ops: &Ops,
     i: u32,
@@ -168,7 +172,7 @@ pub fn scan_masked(
 ) -> Option<Scanned> {
     let m = &ops.masked3[i as usize];
     let until = Until::InTable(m.table);
-    on_units!(subject, |units| run_scan(
+    on_units!(subject, |units| run_scan::<false, _>(
         units,
         &until,
         (m.table_cp, m.table_cp),
@@ -177,7 +181,54 @@ pub fn scan_masked(
     ))
 }
 
-fn run_scan<C: Char>(
+/// The most turns with no poll among them.
+const NEAR: usize = SCAN_POLL_UNITS as usize - 1;
+
+/// The units from `current + place` on that the next turns look at, at most [`NEAR`], for a loop that
+/// needs the place `bounds` too and leaves the last `keep` turns alone. `None`: not one turn.
+#[inline(always)]
+fn near<C: Char>(subject: &[C], current: i32, place: i32, bounds: i32, keep: i64) -> Option<&[C]> {
+    let turns = subject.len() as i64 - i64::from(bounds) - i64::from(current) - keep;
+    if turns < 1 {
+        return None;
+    }
+    let from = usize::try_from(current.wrapping_add(place)).ok()?;
+    subject.get(from..)?.get(..NEAR.min(turns as usize))
+}
+
+/// `POLL`: with a poll after [`NEAR`] units, not only in the part after them.
+#[inline(always)]
+pub(super) fn run_scan<const POLL: bool, C: Char>(
+    subject: &[C],
+    until: &Until,
+    (cp, bounds): (i32, i32),
+    current: i32,
+    poll: &mut dyn FnMut() -> bool,
+) -> Option<Scanned> {
+    let Some(units) = near(subject, current, cp, bounds, 0) else {
+        return run_scan_far(subject, until, (cp, bounds), current, poll);
+    };
+    let (hit, at) = match find(until, units) {
+        Some(at) => (true, at),
+        None if units.len() == NEAR => {
+            if POLL && poll() {
+                return None;
+            }
+            return run_scan_far(subject, until, (cp, bounds), current + NEAR as i32, poll);
+        }
+        None => (false, units.len() - 1),
+    };
+    Some(Scanned {
+        hit,
+        position: current + at as i32 + i32::from(!hit),
+        unit: units[at].value(),
+    })
+}
+
+/// [`run_scan`] with a poll in it, or with nothing to scan.
+#[cold]
+#[inline(never)]
+fn run_scan_far<C: Char>(
     subject: &[C],
     until: &Until,
     (cp, bounds): (i32, i32),
@@ -209,6 +260,7 @@ fn run_scan<C: Char>(
 
 /// The position `current` at the head of the loop [`Op::SkipLoad`] `(i)`, moved over the turns
 /// that change nothing; `None`: `poll` ends the run.
+#[inline]
 pub fn skip(
     ops: &Ops,
     i: u32,
@@ -223,6 +275,7 @@ pub fn skip(
 /// The position after the step back of the loop [`Op::SkipBack`] `(i)` and the turns after it that
 /// change nothing. `current` is the position with the step back done. The last such turn still has
 /// to run: it writes the registers.
+#[inline]
 pub fn skip_back(
     ops: &Ops,
     i: u32,
@@ -236,6 +289,7 @@ pub fn skip_back(
 
 /// The turns from `current` on that change nothing, but not the last one before the end;
 /// `Some(None)` when there is nothing to skip.
+#[inline(always)]
 fn turns_of(
     ops: &Ops,
     i: u32,
@@ -246,18 +300,62 @@ fn turns_of(
     let Some(sets) = ops.skips[i as usize].now(ops) else {
         return Some(None);
     };
+    on_units!(subject, |units| turns_to_skip::<false, _>(
+        units, sets, current, poll
+    ))
+}
+
+/// [`turns_of`] with the sets of the loop, and `POLL` as in [`run_scan`].
+#[inline(always)]
+pub(super) fn turns_to_skip<const POLL: bool, C: Char>(
+    subject: &[C],
+    sets: &Sets,
+    current: i32,
+    poll: &mut dyn FnMut() -> bool,
+) -> Option<Option<i32>> {
+    match turns_near(subject, sets, current) {
+        None => Some(None),
+        Some(turns) if turns < NEAR as i32 => Some(Some(turns)),
+        Some(turns) => {
+            if POLL && poll() {
+                return None;
+            }
+            let more = turns_far(sets, subject, current + turns, poll)?;
+            Some(Some(turns + more.unwrap_or(0)))
+        }
+    }
+}
+
+/// The turns to skip, as far as [`NEAR`]; `None`: nothing to skip.
+#[inline(always)]
+fn turns_near<C: Char>(subject: &[C], sets: &Sets, current: i32) -> Option<i32> {
+    let first = near(subject, current, sets.first.0, sets.bounds, 1)?;
+    let found = match &sets.second {
+        None => C::find_in_set(first, &sets.first.1),
+        Some((place, set)) => {
+            let second = near(subject, current, *place, sets.bounds, 1)?;
+            C::find_in_sets(first, second, &sets.first.1, set)
+        }
+    };
+    Some(found.unwrap_or(first.len()) as i32)
+}
+
+/// [`turns_of`] with a poll in it, or with nothing to skip.
+#[cold]
+#[inline(never)]
+fn turns_far<C: Char>(
+    sets: &Sets,
+    subject: &[C],
+    current: i32,
+    poll: &mut dyn FnMut() -> bool,
+) -> Option<Option<i32>> {
     let turns = subject.len() as i32 - sets.bounds - current - 1;
     if turns <= 0 {
         return Some(None);
     }
-    let skipped = on_units!(subject, |units| skip_turns(
-        units,
-        current,
-        turns as usize,
-        sets,
-        poll
-    ));
-    Some(Some(skipped? as i32))
+    Some(Some(
+        skip_turns(subject, current, turns as usize, sets, poll)? as i32,
+    ))
 }
 
 /// The position after the back reference to the span `from..end` of the registers, or `None` when

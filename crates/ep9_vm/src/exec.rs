@@ -234,8 +234,13 @@ impl Default for ExecOptions {
 /// leave `Cx::table`, picked from the first mode, and the cold hooks, which read the second,
 /// on two modes (MC-w21-8). The test is the realm key: the first realm makes it, and no later
 /// realm or JS clears it. Tier hooks with the jitless preset are an error, never a silent
-/// drop (M-R6): a jitless isolate installs no tier hooks (doc 13 §3.4).
-pub(crate) fn install(rt: &crate::runtime::Runtime, exec: ExecOptions) -> Result<(), &'static str> {
+/// drop (M-R6): a jitless isolate installs no tier hooks (doc 13 §3.4). `threshold` is
+/// `IsolateConfig::feedback_threshold`.
+pub(crate) fn install(
+    rt: &crate::runtime::Runtime,
+    exec: ExecOptions,
+    threshold: u32,
+) -> Result<(), &'static str> {
     assert!(
         rt.root(crate::runtime::Root::RealmKey) == crate::frame::UNDEFINED,
         "the execution options of an isolate are written once, before its first realm \
@@ -246,6 +251,9 @@ pub(crate) fn install(rt: &crate::runtime::Runtime, exec: ExecOptions) -> Result
     }
     rt.exec.set(exec);
     crate::regexp::arm_native(rt, &exec);
+    if exec.feedback_threshold(threshold) == 0 {
+        crate::regexp::fuse_at_once(rt);
+    }
     Ok(())
 }
 

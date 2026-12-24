@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use ep9_masm::{JitEnv, finalize_jit};
-use ep9_rx1::interpreter::native::{self, Ops};
+use ep9_rx1::interpreter::native::{self, Ops, Scanned};
 use ep9_rx1::interpreter::{KEEP_BYTES, Outcome};
 use ep9_rx1::{Limits, Subject};
 
@@ -26,7 +26,7 @@ use crate::frame::{
     Call, FALSE_FACT, INTERRUPTED, MATCH, NO_MATCH, RETRY, ROOM_ENTRIES, TICKS, WORDS,
 };
 use crate::lower::{Refusal, lower};
-use crate::masm::{Ask, Text};
+use crate::masm::{Ask, Near, Text};
 
 #[cfg(target_arch = "aarch64")]
 use crate::a64::{A64 as Host64, cfi};
@@ -309,11 +309,34 @@ extern "C" fn host(call: *mut Call, word: u32) -> u32 {
         let state = &mut *call.state.cast::<Host<'_>>();
         (call, state)
     };
+    // A scan is what the code asks for the most, and no poll is due then.
+    if call.ticks != 0
+        && let Some(answer) = state.near(call, word)
+    {
+        return answer;
+    }
     state.answer(call, Ask::from_word(word))
 }
 
 impl Host<'_> {
+    /// The answer to a plain scan or skip; `None` for all else.
+    #[inline(always)]
+    fn near(&mut self, call: &mut Call, word: u32) -> Option<u32> {
+        let at = call.position as i32;
+        match Ask::from_word_near(word)? {
+            Near::Scan(i) => {
+                let end = native::scan(self.ops, i, self.subject, at, self.poll);
+                Some(ended(call, end))
+            }
+            Near::Skip(i) => Some(moved(
+                call,
+                native::skip(self.ops, i, self.subject, at, self.poll),
+            )),
+        }
+    }
+
     /// The answer: a code of [`crate::frame`]. [`MATCH`] is yes, [`NO_MATCH`] is no.
+    #[inline(never)]
     fn answer(&mut self, call: &mut Call, ask: Ask) -> u32 {
         if call.ticks == 0 {
             if (self.poll)() {
@@ -331,22 +354,14 @@ impl Host<'_> {
                     Ask::Scan(_) => native::scan,
                     _ => native::scan_masked,
                 };
-                let Some(end) = scan(ops, i, subject, at, self.poll) else {
-                    return INTERRUPTED;
-                };
-                (call.position, call.unit) = (end.position as u32, end.unit);
-                if end.hit { MATCH } else { NO_MATCH }
+                ended(call, scan(ops, i, subject, at, self.poll))
             }
             Ask::Skip(i) | Ask::SkipBack(i) => {
                 let skip = match ask {
                     Ask::Skip(_) => native::skip,
                     _ => native::skip_back,
                 };
-                let Some(position) = skip(ops, i, subject, at, self.poll) else {
-                    return INTERRUPTED;
-                };
-                call.position = position as u32;
-                MATCH
+                moved(call, skip(ops, i, subject, at, self.poll))
             }
             Ask::BackRef { r, case, backward } => {
                 let r = usize::from(r);
@@ -383,6 +398,26 @@ impl Host<'_> {
         call.room = base.wrapping_add(entries - ROOM_ENTRIES);
         MATCH
     }
+}
+
+/// The answer after a scan. (`None`: the poll said true.)
+#[inline(always)]
+fn ended(call: &mut Call, end: Option<Scanned>) -> u32 {
+    let Some(end) = end else {
+        return INTERRUPTED;
+    };
+    (call.position, call.unit) = (end.position as u32, end.unit);
+    if end.hit { MATCH } else { NO_MATCH }
+}
+
+/// The answer after a skip.
+#[inline(always)]
+fn moved(call: &mut Call, position: Option<i32>) -> u32 {
+    let Some(position) = position else {
+        return INTERRUPTED;
+    };
+    call.position = position as u32;
+    MATCH
 }
 
 /// The object of this text, and the offset of the unwind data that is part of it on Windows (at the

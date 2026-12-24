@@ -62,6 +62,13 @@ pub(crate) enum Ask {
     BackRef { r: u16, case: Case, backward: bool },
 }
 
+/// The two kinds of an [`Ask`] that come the most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Near {
+    Scan(u32),
+    Skip(u32),
+}
+
 /// The bits of an [`Ask`] under its kind.
 const ARGUMENT_BITS: u32 = 28;
 
@@ -85,6 +92,17 @@ impl Ask {
             }
         };
         (argument >> ARGUMENT_BITS == 0).then_some(kind << ARGUMENT_BITS | argument)
+    }
+
+    /// The word of an [`Ask::Scan`] or an [`Ask::Skip`].
+    #[inline(always)]
+    pub(crate) fn from_word_near(word: u32) -> Option<Near> {
+        let i = word & ((1 << ARGUMENT_BITS) - 1);
+        match word >> ARGUMENT_BITS {
+            2 => Some(Near::Scan(i)),
+            4 => Some(Near::Skip(i)),
+            _ => None,
+        }
     }
 
     /// The inverse of [`Ask::to_word`].
