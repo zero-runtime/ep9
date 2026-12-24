@@ -450,25 +450,25 @@ b24f3a29 ; orr x9, x17, #0xfffe000000000000
 f9402391 ; ldr x17, [x28, #0x40]
 f1000631 ; subs x17, x17, #0x1
 f9002391 ; str x17, [x28, #0x40]
-54ffffac ; b.gt 0x674 <.text+0x674>
-14000001 ; b 0x688 <.text+0x688>
+54ffffac ; b.gt 0x6f8 <.text+0x6f8>
+14000001 ; b 0x70c <.text+0x70c>
 f9402391 ; ldr x17, [x28, #0x40]
 f1000631 ; subs x17, x17, #0x1
 f9002391 ; str x17, [x28, #0x40]
-5400004d ; b.le 0x69c <.text+0x69c>
-14000001 ; b 0x69c <.text+0x69c>
+5400004d ; b.le 0x720 <.text+0x720>
+14000001 ; b 0x720 <.text+0x720>
 d2ffffd1 ; mov x17, #-0x2000000000000 // =-562949953421312
 ab11012c ; adds x12, x9, x17
-54000163 ; b.lo 0x6d0 <.text+0x6d0>
+54000163 ; b.lo 0x754 <.text+0x754>
 9e670180 ; fmov d0, x12
 eb11013f ; cmp x9, x17
-54000043 ; b.lo 0x6b8 <.text+0x6b8>
+54000043 ; b.lo 0x73c <.text+0x73c>
 1e620120 ; scvtf d0, w9
 ab11000c ; adds x12, x0, x17
-540000a3 ; b.lo 0x6d0 <.text+0x6d0>
+540000a3 ; b.lo 0x754 <.text+0x754>
 9e670181 ; fmov d1, x12
 eb11001f ; cmp x0, x17
-54000043 ; b.lo 0x6d0 <.text+0x6d0>
+54000043 ; b.lo 0x754 <.text+0x754>
 1e620001 ; scvtf d1, w0
 9e66000c ; fmov x12, d0
 d2e00051 ; mov x17, #0x2000000000000 // =562949953421312
@@ -476,13 +476,30 @@ d2e00051 ; mov x17, #0x2000000000000 // =562949953421312
 1e780011 ; fcvtzs w17, d0
 1e620222 ; scvtf d2, w17
 1e622000 ; fcmp d0, d2
-540000a0 ; b.eq 0x6fc <.text+0x6fc>
+540000a0 ; b.eq 0x780 <.text+0x780>
 9e66000c ; fmov x12, d0
 d2e00051 ; mov x17, #0x2000000000000 // =562949953421312
 8b110180 ; add x0, x12, x17
-14000006 ; b 0x710 <.text+0x710>
-b5000071 ; cbnz x17, 0x708 <.text+0x708>
+14000006 ; b 0x794 <.text+0x794>
+b5000071 ; cbnz x17, 0x78c <.text+0x78c>
 9e66000c ; fmov x12, d0
-b5ffff4c ; cbnz x12, 0x6ec <.text+0x6ec>
+b5ffff4c ; cbnz x12, 0x770 <.text+0x770>
 b24f3a20 ; orr x0, x17, #0xfffe000000000000
-14000001 ; b 0x710 <.text+0x710>
+14000001 ; b 0x794 <.text+0x794>
+1ac00d31 ; sdiv w17, w9, w0
+1b00a631 ; msub w17, w17, w0, w9
+b24f3a20 ; orr x0, x17, #0xfffe000000000000
+1aca0c11 ; sdiv w17, w0, w10
+1b0a8231 ; msub w17, w17, w10, w0
+b24f3a20 ; orr x0, x17, #0xfffe000000000000
+1e620120 ; scvtf d0, w9
+1e620001 ; scvtf d1, w0
+1e611800 ; fdiv d0, d0, d1
+1e780011 ; fcvtzs w17, d0
+1e620222 ; scvtf d2, w17
+1e622000 ; fcmp d0, d2
+540000a1 ; b.ne 0x7d8 <.text+0x7d8>
+b5000071 ; cbnz x17, 0x7d4 <.text+0x7d4>
+9e66000c ; fmov x12, d0
+b500004c ; cbnz x12, 0x7d8 <.text+0x7d8>
+b24f3a20 ; orr x0, x17, #0xfffe000000000000
