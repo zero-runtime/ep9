@@ -1982,6 +1982,13 @@ ep9_vm::layout::FUSE_ENTRY_SIZE :: const FUSE_ENTRY_SIZE: u32
 ep9_vm::layout::FUSE_INTACT :: const FUSE_INTACT: u32
 ep9_vm::layout::FUSE_SIZE :: const FUSE_SIZE: u32
 ep9_vm::layout::GC_STATE_BYTE :: const GC_STATE_BYTE: u32
+ep9_vm::layout::GEN_ASYNC :: const GEN_ASYNC: u32
+ep9_vm::layout::GEN_CONTEXT :: const GEN_CONTEXT: u32
+ep9_vm::layout::GEN_FUNCTION :: const GEN_FUNCTION: u32
+ep9_vm::layout::GEN_MODE :: const GEN_MODE: u32
+ep9_vm::layout::GEN_MODE_ASYNC_FUNCTION :: const GEN_MODE_ASYNC_FUNCTION: i32
+ep9_vm::layout::GEN_REGS :: const GEN_REGS: u32
+ep9_vm::layout::GEN_RESUME_MODE :: const GEN_RESUME_MODE: u32
 ep9_vm::layout::GEN_STATE :: const GEN_STATE: u32
 ep9_vm::layout::GEN_STATE_EXECUTING :: const GEN_STATE_EXECUTING: i32
 ep9_vm::layout::HEAP_BARRIER_THRESHOLD :: const HEAP_BARRIER_THRESHOLD: usize

@@ -30,8 +30,8 @@
 //! example `Cx::call` or a builtin callback) and a T0 call that `call_fast` sends cold
 //! (`slow::call`); since M8-P1 A2-CONSTRUCT also `[[Construct]]` of an ordinary function on both
 //! paths (M8-PLAN-D25). `call_any` takes no spread call (BytecodeGen's spread array needs the
-//! iterator path of `slow::call`). Sync and async generator functions never get native code
-//! ([`InstallError::Generator`]); async functions do (resuming via `call::run_resumed`).
+//! iterator path of `slow::call`). Async functions and sync and async generator functions get T1
+//! code (a resume enters it, `call::run_resumed`), and no unit code ([`InstallError::Generator`]).
 //!
 //! Realms (H22-Q3): native code runs in its function's realm, as T0 code does. The T0 entries
 //! (`native_entry`, `call_native`, `enter_b_cold`, `call_fast`) take a callee of the caller's
@@ -177,8 +177,8 @@ pub use crate::layout;
 // ---- the T0 entry --------------------------------------------------------------------------
 
 /// The FunctionInfo of `callee` if a call or a construct enters it natively: a FUNCTION cell
-/// (not bound), not a host function, not a class constructor, not a generator function, with a
-/// Baseline or AotBaseline slot (construct: M8-P1 A2-CONSTRUCT, M8-PLAN-D25).
+/// (not bound), not a host function, not a class constructor, with a Baseline or AotBaseline
+/// slot (construct: M8-P1 A2-CONSTRUCT, M8-PLAN-D25).
 #[inline]
 pub(crate) fn native_callee<'a>(callee: u64) -> Option<&'a FunctionInfo> {
     if !object::is_function(callee) {
@@ -187,12 +187,12 @@ pub(crate) fn native_callee<'a>(callee: u64) -> Option<&'a FunctionInfo> {
     let fi = object::function_info(callee);
     let k = fi.slot.kind_byte();
     let native = k == DispatchKind::Baseline as u8 || k == DispatchKind::AotBaseline as u8;
-    if fi.is_generator() {
-        // `install_native` refuses generators (M2-P1-R1): a resume pushes a new frame and
-        // runs T0 (`call::run_resumed`), and the runtime table has no generator entries.
-        debug_assert!(!native, "generator function {:?} has native code", fi.name);
-        return None;
-    }
+    // A generator function too: its first `SuspendGenerator` pops the frame and gives the generator
+    // to the caller, as `Return` does. A resume pushes a new frame and enters the same code at its
+    // start (`generator::run_direct`, `call::run_resumed`), and `SwitchOnGeneratorState` goes to the
+    // suspend point. Only `install_code` and `register_code` give one a slot, and only of kind
+    // Baseline (T1).
+    // `install_native` (the spike) and unit code refuse it.
     (native && fi.host.is_none() && !fi.is_class_constructor()).then_some(fi)
 }
 
@@ -677,9 +677,9 @@ pub enum InstallError {
     NotBytecode,
     /// A class constructor that `installs_class_code` refuses (`[[Call]]` always throws).
     ClassConstructor,
-    /// A sync or async generator function (M2-P1-R1): its frames stay T0-only. Async functions
-    /// (and ES module top-level bodies) are accepted and resume through `call::run_resumed` into
-    /// their installed code.
+    /// A sync or async generator function, for a kind other than Baseline (T1): no unit writer makes
+    /// code for one. T1 code of one is accepted, as for async functions and the bodies of ES modules:
+    /// a resume enters it (`generator::run_direct`, `call::run_resumed`).
     Generator,
     /// The kind is not [`DispatchKind::Baseline`] or [`DispatchKind::AotBaseline`].
     Kind(DispatchKind),
@@ -1644,7 +1644,7 @@ pub(crate) fn call_native(
 /// before the slot or the registry changes: a kind other than Baseline or AotBaseline (Opt is
 /// the spike's placement (b) marker), a function that is not bytecode (a host function), a
 /// class constructor that [`installs_class_code`] refuses (M8-P4, MC-w29-8 step 2), a sync or
-/// async generator function, a function that already has native code, and an
+/// async generator function (but for T1 code), a function that already has native code, and an
 /// empty range or one that overlaps a registered range. Returns the new entry.
 ///
 /// The check trusts `code` and `kind`: it reads no byte of the code. The unwind information of
@@ -1994,7 +1994,7 @@ pub(crate) unsafe fn register_code(
     if fi.is_class_constructor() && !installs_class_code(kind) {
         return Err(InstallError::ClassConstructor);
     }
-    if fi.is_generator() || fi.is_async_generator() {
+    if kind != DispatchKind::Baseline && (fi.is_generator() || fi.is_async_generator()) {
         return Err(InstallError::Generator);
     }
     if fi.slot.kind_byte() != DispatchKind::Interp as u8 {
@@ -3517,10 +3517,9 @@ unsafe fn call_frame<const THREADED: bool, const BOUND: bool>(
         return refused(CallFrame::Slot);
     }
     if THREADED {
-        // What a form T slot says: the installs refuse generators, and T1 compiles only a
-        // function with a vector (H38 R10), so there is no call to count.
+        // What a form T slot says: T1 compiles only a function with a vector (H38 R10), so there is
+        // no call to count. (A generator function is one too: its first suspend returns to R.)
         debug_assert!(is_threaded(fi) && fi.is_bytecode());
-        debug_assert!(!fi.is_generator() && !fi.is_async_generator());
         debug_assert!(!fi.feedback.get().is_null());
     }
     if object::function_realm(callee) != cx.realm {
@@ -4122,7 +4121,7 @@ pub(crate) fn call_frame_counts() -> [u64; 9] {
 // At the end of the file, so no cited line above moves.
 
 /// Runs the native code of `fi` (Baseline or AotBaseline slot) for the resumed frame `fp` that
-/// `call::run_resumed` pushed and published (`fp` returns to the `Exit` stub). Form N calls the
+/// `call::run_resumed` or `generator::run_direct` pushed (it returns to the `Exit` stub). Form N calls the
 /// slot entry; form T enters through the ENTER stub (`run_entry!`, which falls back to bytecode
 /// under `Dispatch::Match`).
 ///
