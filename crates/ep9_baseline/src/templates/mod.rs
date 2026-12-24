@@ -4,7 +4,8 @@
 //!  text    enter seam   pad, the native record, the stack check, the data register, acc = undefined
 //!          body         per instruction: its label, its site, [leave_at], [count], its template
 //!          return seam  the shared epilogue (leave_record)
-//!          routines     per function: the parts of the inline paths that its sites share
+//!          routines     per function: the parts of the inline paths that its sites share, then the
+//!                       generator steps (`templates/generator.rs`)
 //!          cold blocks  per site: an inline miss, a step result 0, a poll, a throw, the overflow
 //!          tail         per function: the end of each step result 0
 //! ```
@@ -48,6 +49,7 @@
 mod block;
 mod construct;
 mod elements;
+mod generator;
 mod ic;
 mod inline;
 mod number;
@@ -63,7 +65,7 @@ use ep9_bytecode::{Instruction, Opcode, OperandKind};
 use ep9_masm::Label;
 use ep9_unit::sites::SiteTableBuilder;
 
-use crate::classes::{Class, Family, class_of};
+use crate::classes::{Class, Family, Miss, class_of};
 use crate::ops::known::Known;
 use crate::ops::{
     Arg, Base, Cc, OpError, OpResult, Ops, R, STUB_CONSTRUCT, STUB_ENTER, STUB_RESUME, UnwindRow,
@@ -71,6 +73,7 @@ use crate::ops::{
 use crate::request::{CompileRequest, Control, DataReg, Refusal};
 use crate::translate::{CallSite, Share, TextClass};
 use block::{Block, Facts};
+use generator::Generators;
 use number::{NumberOp, Wide};
 use shared::Near;
 
@@ -282,6 +285,8 @@ pub(crate) struct Emitter<'r, 'a> {
     last: Option<Opcode>,
     /// The shared routines that a site calls, with their labels (`templates/shared.rs`).
     near: Vec<(Near, Label)>,
+    /// The routines of the generator steps (`templates/generator.rs`).
+    generators: Generators,
     /// What the bytecode says about each instruction (`templates/block.rs`), and about this one.
     block: Block,
     facts: Facts,
@@ -327,6 +332,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             own_sites: [0; 4],
             last: None,
             near: Vec::new(),
+            generators: Generators::default(),
             block: Block::new(req),
             facts: Facts::default(),
             known,
@@ -623,6 +629,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
         let start = self.ops.asm().offset();
         self.routines(&cold)?;
         self.share.routines = [start, self.ops.asm().offset()];
+        self.generator_routines()?;
         from = self.text_since(from, TextClass::Other, 2);
         let mut falls = false;
         for (c, class) in cold.into_iter().zip(text) {
@@ -815,6 +822,10 @@ impl<'r, 'a> Emitter<'r, 'a> {
             Opcode::SwitchOnSmi | Opcode::SwitchOnGeneratorState if !self.switch_inline(insn) => {
                 Class::Step
             }
+            Opcode::SuspendGenerator | Opcode::ResumeGenerator if !self.generator_inline(insn) => {
+                Class::Step
+            }
+            Opcode::CallRuntime if Self::is_resume_mode(insn) => Class::Inline(Miss::Step),
             op => class_of(op),
         })
     }

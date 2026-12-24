@@ -26,6 +26,7 @@
 //!          a getter or a setter with bytecode                     - ACCESSOR  - STEP
 //!            before the hotness ACCESSOR_HOT                      - STEP      - STEP
 //!          the class field initializer                            + FIELDS    - STEP
+//!          a suspend with its resume (`SUSPEND`)                  + SUSPEND + SAVED per register
 //!          construct                                              - STEP      - CALL_N
 //!          call of a host function                                - HOST      - CALL_N
 //!          another call                                           - CALL      - CALL_N
@@ -35,6 +36,7 @@
 //!                           last ones too (DIRECT)
 //!                           a loop poll before the 8th call: 1 call runs thousands of passes
 //!        gain >= DISPATCH   each other sample (form N: DISPATCH_N); at a loop poll DISPATCH_LOOP
+//!        gain >= GENERATOR  the same for a generator function, in both forms
 //!        gain >= EARLY      a call from T0 before the hotness FIRST_CALLS
 //! ```
 //!
@@ -67,6 +69,7 @@
 //! path that seldom runs (the object for a miss of a cache). As a call it gave code to more small
 //! functions, and one program then took 4% to 7% more time on x86-64 machines of AMD.
 
+use ep9_baseline::request::flags;
 use ep9_baseline::{Class, Control, Miss, Seam, class_of};
 use ep9_bytecode::{Constant, Instruction, Opcode, OpcodeFlags as F, RuntimeId};
 use ep9_vm::IsolateConfig;
@@ -123,6 +126,16 @@ const DISPATCH_LOOP: i64 = 500;
 /// The same in form N, where Rust makes the call: 2 times its cost from T0. The T0 that gave it
 /// (`--dispatch=match`) is slower than the T0 of the hosts that need form N.
 const DISPATCH_N: i64 = 1000;
+/// A suspend and the resume after it, with their switch and with the entry from Rust that the resume is: the
+/// 3 inline steps save more than the entry costs. (In T0 a `next()` of a small generator takes 960
+/// instructions on aarch64 and 63 ns on x86-64, in T1 863 and 50.)
+const SUSPEND: i64 = if X64 { 150 } else { 50 };
+/// Each register that a suspend saves and a resume puts back.
+const SAVED: i64 = 8;
+/// The bound of a generator function. Its gain counts the entry of each resume already ([`SUSPEND`]), so
+/// only the call that makes the generator has to pay. (With the bounds of the other functions, 2 programs
+/// with many small generators took 3% to 5% more time.)
+const GENERATOR: i64 = 100;
 /// The hotness of the first question at a call from T0 (a loop poll, a direct call: 2). Each sample is
 /// about 10,000 calls, so the text of a function pays for its compile and for its place in the
 /// caches only if the function stays hot.
@@ -168,6 +181,7 @@ pub(crate) fn pays(f: FunctionRef<'_>, reason: HotReason, control: Control) -> b
         _ if ask == Ask::Direct => 0,
         _ if reason == HotReason::LoopPoll && few_calls => 0,
         _ if ask == Ask::Early => EARLY,
+        _ if f.flags() & (flags::GENERATOR | flags::ASYNC_GENERATOR) != 0 => GENERATOR,
         Control::Threaded if reason == HotReason::LoopPoll => DISPATCH_LOOP,
         Control::Threaded => DISPATCH,
         Control::Nested => DISPATCH_N,
@@ -243,6 +257,10 @@ fn blocks(f: FunctionRef<'_>, control: Control) -> Vec<Block> {
         };
         let used = f.site_use(&insn);
         let weight = match (class_of(insn.opcode), used) {
+            // The way out and the way back in, which come in pairs.
+            _ if insn.opcode == Opcode::SuspendGenerator => SUSPEND + SAVED * insn.operand(2),
+            _ if insn.opcode == Opcode::ResumeGenerator => 0,
+            (Class::Step, _) if reads_resume_mode(&insn) => INLINE,
             // The text has the add of a private name only (the flags are part of the opcode's class).
             (Class::Inline(_), _) if insn.opcode == Opcode::DefineKeyedOwnProperty => {
                 if insn.operand(2) == PRIVATE_FLAGS && f.private_site(&insn) {
@@ -472,6 +490,13 @@ fn runs_initializer(insn: &Instruction<'_>) -> bool {
         && insn.operand(0) == RuntimeId::RunClassFieldsInitializer as i64
 }
 
+/// `CallRuntime` with `GeneratorGetResumeMode`, which has a template of its own
+/// (`ep9_baseline` `templates/generator.rs`).
+fn reads_resume_mode(insn: &Instruction<'_>) -> bool {
+    insn.opcode == Opcode::CallRuntime
+        && insn.operand(0) == RuntimeId::GeneratorGetResumeMode as i64
+}
+
 /// A basic block: its gain, what its sites say about its runs, and where it goes.
 #[derive(Default)]
 struct Block {
@@ -510,8 +535,8 @@ mod tests {
     use ep9_vm::{Dispatch, ExecOptions, Isolate, IsolateConfig};
 
     use super::{
-        Ask, Block, CHAR, DISPATCH, DISPATCH_N, EARLY, FIRST_CALLS, HOST, LEAN, LEAN_COLD, STEP,
-        asks, gain, never_run,
+        Ask, Block, CHAR, DISPATCH, DISPATCH_N, EARLY, FIRST_CALLS, GENERATOR, HOST, LEAN,
+        LEAN_COLD, STEP, asks, gain, never_run,
     };
 
     /// One sample: the name of the function, the reason, its gain, its state after the hook, and its tier
@@ -1299,6 +1324,34 @@ mod tests {
             assert!(has_code(&s, "large"), "{control:?}: {s:?}");
             assert!(!has_code(&s, "huge"), "{control:?}: {s:?}");
             assert!(of(&s, "huge").iter().any(|s| s.2 >= DISPATCH_N), "{s:?}");
+        }
+    }
+
+    /// A small generator gets code: the bound of the other functions is far above its gain. A generator
+    /// that suspends once and makes table calls gets none.
+    #[test]
+    fn a_small_generator_gets_code() {
+        for control in FORMS {
+            let Some(s) = samples(
+                control,
+                "function* two(a) { yield a; yield a + 1; }
+                 function* steps(o) {
+                     delete o.a; delete o.b; delete o.c; delete o.d;
+                     delete o.e; delete o.f; delete o.g; delete o.h; yield o;
+                 }
+                 let r = 0;
+                 for (let k = 0; k < 20000; k++) {
+                     for (const v of two(4)) r += v;
+                     for (const v of steps({})) r += 1;
+                 }
+                 r & 1023;",
+            ) else {
+                continue;
+            };
+            assert!(has_code(&s, "two"), "{control:?}: {s:?}");
+            assert!(!has_code(&s, "steps"), "{control:?}: {s:?}");
+            let gain = of(&s, "two").iter().map(|s| s.2).max().expect("a gain");
+            assert!((GENERATOR..DISPATCH).contains(&gain), "{control:?}: {gain}");
         }
     }
 

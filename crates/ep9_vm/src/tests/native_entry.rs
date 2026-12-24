@@ -601,9 +601,9 @@ fn native_entry_registry_entries_and_refusals() {
     assert_eq!(e2.range(), e.range());
 }
 
-/// Sync and async generators stay T0-only; async functions install and resume (`run_resumed`).
+/// A generator function gets no unit code (T1: `native_entry_a_generator_resumes_in_its_t1_code`).
 #[test]
-fn native_entry_registry_refuses_a_generator() {
+fn native_entry_registry_refuses_unit_code_of_a_generator() {
     let mut iso = isolate(IsolateConfig::default());
     iso.with_cx_checkpoint(|cx| cx.run_script(generator_unit(), "gen.js").map(|_| ()))
         .unwrap();
@@ -614,8 +614,8 @@ fn native_entry_registry_refuses_a_generator() {
     let r = unsafe { install_code(&iso.rt, gen_fi, DispatchKind::AotBaseline, code.clone()) };
     assert_eq!(r, Err(InstallError::Generator));
     assert_eq!(gen_fi.slot.kind(), Some(DispatchKind::Interp));
-    // Async generators stay T0-only (`InstallError::Generator`); plain async functions are
-    // tested in `native_entry_run_resumed_handles_native_and_refuses_other_kinds`.
+    // Plain async functions are tested in
+    // `native_entry_run_resumed_handles_native_and_refuses_other_kinds`.
     for (name, flags) in [
         (
             "g2",
@@ -1806,8 +1806,8 @@ unsafe fn assert_class_ctor_install(
 }
 
 /// An `await` continuation of an async function with native code enters that code, not the T0
-/// bytecode: `generator::run_direct` leaves it to `run_resumed`. After the uninstall the direct
-/// run takes it. (Only async functions: a generator gets no native code.)
+/// bytecode: `generator::run_direct` takes T1 code itself and leaves unit code to `run_resumed`.
+/// After the uninstall the direct run takes it too.
 #[test]
 fn native_entry_an_async_function_resumes_in_its_native_code() {
     use crate::generator::{HOT_RUNS, resume_async_function};
@@ -1851,8 +1851,60 @@ fn native_entry_an_async_function_resumes_in_its_native_code() {
     for kind in [DispatchKind::Baseline, DispatchKind::AotBaseline] {
         // SAFETY: `stub_a0` obeys `NativeEntry` (it returns parameter 0, a Value).
         unsafe { install_code(&iso.rt, info(&iso, "af"), kind, code.clone()) }.unwrap();
-        assert_eq!(direct_runs(&mut iso), 0, "{kind:?}");
+        let direct = u32::from(kind == DispatchKind::Baseline);
+        assert_eq!(direct_runs(&mut iso), direct, "{kind:?}");
         uninstall_code(&iso.rt, info(&iso, "af")).unwrap();
         assert_eq!(direct_runs(&mut iso), 1, "{kind:?}: back on T0");
+    }
+}
+
+/// A `next` of a generator function with T1 code enters that code from the direct way
+/// (`generator::run_direct`), and T0 runs the frame after the uninstall.
+#[test]
+fn native_entry_a_generator_resumes_in_its_t1_code() {
+    use crate::generator::{HOT_RUNS, resume};
+    use crate::object::{self, genf};
+    // function* g(a) { return undefined; } with no suspend, and one parameter for `stub_a0`.
+    let mut m = meta("g", 1, 0, 0, 0);
+    m.flags = FunctionFlags::SIMPLE_PARAMETERS | FunctionFlags::GENERATOR;
+    let mut s = Asm::new(m);
+    s.b.lda_undefined().return_();
+    let mut sc = Asm::script(0);
+    let k = sc.b.function_constant(FunctionId(1));
+    sc.b.create_closure(k, sc.closure, 0);
+    sc.sta_global("g");
+    sc.b.lda_undefined().return_();
+    let u = unit("", vec![sc.finish(), s.finish()]);
+    let mut iso = isolate(IsolateConfig::default());
+    iso.with_cx_checkpoint(|cx| cx.run_script(u, "g.js").map(|_| ()))
+        .unwrap();
+    let f = iso.global_raw("g").unwrap().to_bits();
+    // Suspended at id 0. Saved: the input, `a`, each register.
+    let g = {
+        let (rt, null) = (&iso.rt, crate::frame::NULL);
+        let ctx = object::function_context(f);
+        let regs = 2 + info(&iso, "g").register_count as usize;
+        let g = object::new_generator(rt, null, f, UNDEFINED, ctx, genf::MODE_SYNC, regs);
+        object::gen_set(rt, g, genf::STATE, crate::frame::int32_bits(0));
+        let saved = object::gen_regs(g).unwrap();
+        saved.set(rt, 1, crate::frame::int32_bits(42));
+        g
+    };
+    // The state stays 0, so the accumulator of the frame is the result as it is.
+    let next = |iso: &mut Isolate| {
+        let count = || HOT_RUNS.with(|h| h[4].get());
+        let old = count();
+        let r = resume(&mut iso.cx, g, genf::RESUME_NEXT, UNDEFINED, "next").unwrap();
+        assert!(iso.rt.stack().fp().is_null());
+        (r, count() - old)
+    };
+    let code = stub_range(stub_a0 as *const () as usize, &a0_bytes());
+    for _ in 0..2 {
+        let fi = info(&iso, "g");
+        // SAFETY: `stub_a0` obeys `NativeEntry` (it returns parameter 0, a Value).
+        unsafe { install_code(&iso.rt, fi, DispatchKind::Baseline, code.clone()) }.unwrap();
+        assert_eq!(next(&mut iso), (crate::frame::int32_bits(42), 1));
+        uninstall_code(&iso.rt, info(&iso, "g")).unwrap();
+        assert_eq!(next(&mut iso), (UNDEFINED, 1), "back on T0");
     }
 }

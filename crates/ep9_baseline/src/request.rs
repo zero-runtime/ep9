@@ -340,7 +340,7 @@ pub struct CompileRequest<'a> {
 pub enum Refusal {
     /// The function has no feedback vector (H38 R10).
     NoVector,
-    /// A sync or async generator function (stays T0-only; `ep9_vm` `InstallError::Generator`).
+    /// A sync or async generator function in unit text (`ep9_vm` `InstallError::Generator`).
     Generator,
     /// A class constructor (no longer refused since route T1-CLASS-CTOR; kept so cause numbers
     /// stay stable).
@@ -382,7 +382,9 @@ pub(crate) fn check(req: &CompileRequest<'_>) -> Result<(), Refusal> {
     if !req.has_vector {
         return Err(Refusal::NoVector);
     }
-    if req.flags & (flags::GENERATOR | flags::ASYNC_GENERATOR) != 0 {
+    if matches!(req.data, DataReg::UnitRw { .. })
+        && req.flags & (flags::GENERATOR | flags::ASYNC_GENERATOR) != 0
+    {
         return Err(Refusal::Generator);
     }
     if req.debug {
@@ -505,7 +507,7 @@ pub struct CallFrameFacts {
     pub t0: u64,
 }
 
-/// The cell facts of an inline `SwitchOnGeneratorState` (OBJECT_LAYOUT in `ep9_vm::layout`).
+/// The cell facts of the inline generator steps (OBJECT_LAYOUT in `ep9_vm::layout`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GeneratorFacts {
     /// The kind id of a GENERATOR cell (`layout::KIND_GENERATOR`).
@@ -514,6 +516,23 @@ pub struct GeneratorFacts {
     pub state_off: u32,
     /// The int32 Value bits for `STATE_EXECUTING` (`Value::int32(layout::GEN_STATE_EXECUTING)`).
     pub executing: u64,
+    /// GENERATOR cell: its mode (`layout::GEN_MODE`, an int32 Value).
+    pub mode_off: u32,
+    /// The int32 Value bits of the mode of an async function (`layout::GEN_MODE_ASYNC_FUNCTION`).
+    pub async_function: u64,
+    /// GENERATOR cell: its function (`layout::GEN_FUNCTION`).
+    pub function_off: u32,
+    /// GENERATOR cell: the context of the suspended frame (`layout::GEN_CONTEXT`).
+    pub context_off: u32,
+    /// GENERATOR cell: its REGS cell, or undefined (`layout::GEN_REGS`).
+    pub regs_off: u32,
+    /// GENERATOR cell: how it was resumed (`layout::GEN_RESUME_MODE`, an int32 Value).
+    pub resume_mode_off: u32,
+    /// GENERATOR cell: the promise of an async function (`layout::GEN_ASYNC`).
+    pub async_off: u32,
+    /// REGS cell: the input; the parameters and the registers come after it
+    /// (`layout::ELEMENTS_DATA`).
+    pub regs_data: u32,
 }
 
 /// The cell facts of an inline `LdaModuleVariable` (OBJECT_LAYOUT in `ep9_vm::layout`).
