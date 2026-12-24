@@ -690,6 +690,34 @@ impl Ops for A64 {
         self.box_int32(dst, tag)
     }
 
+    fn rem32(&mut self, dst: R, a: R, b: R, tag: u64) -> OpResult {
+        debug_assert!(dst == R::Acc);
+        let (n, d) = (reg(a), reg(b).code() << 16);
+        self.raw(raw::SDIV_W | d, S0, n)?;
+        self.raw(raw::MSUB_W | d | n.code() << 10, S0, S0)?;
+        self.box_int32(dst, tag)
+    }
+
+    fn div32(&mut self, dst: R, a: R, b: R, tag: u64, over: Label) -> OpResult {
+        let int = self.asm.new_label();
+        self.int_to_f(F::F0, a, false)?;
+        self.int_to_f(F::F1, b, false)?;
+        self.f_op(FOp::Div, F::F0, F::F1)?;
+        // Saturating, and 0 for a NaN: neither is equal to the quotient then.
+        self.put(e::fcvtzs_wd(S0, freg(F::F0)))?;
+        self.put(e::scvtf_dw(e::D2, S0))?;
+        self.asm.put32(e::fcmp(freg(F::F0), e::D2));
+        self.jcc(Cc::Ne, over)?;
+        // 0 or -0: only 0 has the bits 0.
+        self.asm
+            .a64(e::cbnz(S0, 0)?, Form::A64Branch19, Target::Local(int))?;
+        self.put(e::fmov_xd(S1, freg(F::F0)))?;
+        self.asm
+            .a64(e::cbnz(S1, 0)?, Form::A64Branch19, Target::Local(over))?;
+        self.bind(int)?;
+        self.box_int32(dst, tag)
+    }
+
     fn int_to_f(&mut self, dst: F, r: R, unsigned: bool) -> OpResult {
         self.put(if unsigned {
             e::ucvtf_dw(freg(dst), reg(r))
@@ -1107,6 +1135,9 @@ mod raw {
     pub(super) const LSLV_W: u32 = 0x1ac0_2000;
     pub(super) const LSRV_W: u32 = 0x1ac0_2400;
     pub(super) const ASRV_W: u32 = 0x1ac0_2800;
+    pub(super) const SDIV_W: u32 = 0x1ac0_0c00;
+    /// `rd = ra - rn x rm`, with `ra` from bit 10.
+    pub(super) const MSUB_W: u32 = 0x1b00_8000;
 }
 
 impl A64 {
