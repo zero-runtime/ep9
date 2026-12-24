@@ -1768,6 +1768,7 @@ ep9_vm::internals::leaf::MAP_HAS :: const MAP_HAS: Leaf
 ep9_vm::internals::leaf::MAP_ITERATOR_NEXT :: const MAP_ITERATOR_NEXT: Leaf
 ep9_vm::internals::leaf::MAP_KEYS :: const MAP_KEYS: Leaf
 ep9_vm::internals::leaf::MAP_SET :: const MAP_SET: Leaf
+ep9_vm::internals::leaf::MAP_SIZE :: const MAP_SIZE: Leaf
 ep9_vm::internals::leaf::MAP_VALUES :: const MAP_VALUES: Leaf
 ep9_vm::internals::leaf::MATH_ABS :: const MATH_ABS: Leaf
 ep9_vm::internals::leaf::MATH_CEIL :: const MATH_CEIL: Leaf
@@ -1780,6 +1781,10 @@ ep9_vm::internals::leaf::MATH_ROUND :: const MATH_ROUND: Leaf
 ep9_vm::internals::leaf::MATH_SIGN :: const MATH_SIGN: Leaf
 ep9_vm::internals::leaf::MATH_SQRT :: const MATH_SQRT: Leaf
 ep9_vm::internals::leaf::MATH_TRUNC :: const MATH_TRUNC: Leaf
+ep9_vm::internals::leaf::NEW_MAP :: const NEW_MAP: Leaf
+ep9_vm::internals::leaf::NEW_SET :: const NEW_SET: Leaf
+ep9_vm::internals::leaf::NEW_WEAK_MAP :: const NEW_WEAK_MAP: Leaf
+ep9_vm::internals::leaf::NEW_WEAK_SET :: const NEW_WEAK_SET: Leaf
 ep9_vm::internals::leaf::OBJECT_HAS_OWN_PROPERTY :: const OBJECT_HAS_OWN_PROPERTY: Leaf
 ep9_vm::internals::leaf::PROMISE_CATCH :: const PROMISE_CATCH: Leaf
 ep9_vm::internals::leaf::PROMISE_RESOLVE :: const PROMISE_RESOLVE: Leaf
@@ -1792,6 +1797,7 @@ ep9_vm::internals::leaf::SET_DELETE :: const SET_DELETE: Leaf
 ep9_vm::internals::leaf::SET_ENTRIES :: const SET_ENTRIES: Leaf
 ep9_vm::internals::leaf::SET_HAS :: const SET_HAS: Leaf
 ep9_vm::internals::leaf::SET_ITERATOR_NEXT :: const SET_ITERATOR_NEXT: Leaf
+ep9_vm::internals::leaf::SET_SIZE :: const SET_SIZE: Leaf
 ep9_vm::internals::leaf::SET_VALUES :: const SET_VALUES: Leaf
 ep9_vm::internals::leaf::STRING :: const STRING: Leaf
 ep9_vm::internals::leaf::STRING_CHAR_AT :: const STRING_CHAR_AT: Leaf

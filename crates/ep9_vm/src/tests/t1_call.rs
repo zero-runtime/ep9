@@ -564,7 +564,7 @@ fn mark<'s>(
 
 /// [`fcall`], [`fapply`], [`mark`] and [`hid`] as the definitions of a builtin table, installed as
 /// globals: a forwarder records only a function made from a table definition.
-static HOST: crate::BuiltinTable = crate::BuiltinTable::new(
+pub(super) static HOST: crate::BuiltinTable = crate::BuiltinTable::new(
     "t1c-host",
     &[crate::BuiltinModule {
         name: "t1c-host",
@@ -1183,6 +1183,73 @@ fn t1_call_t0_forwards_form_t_code() {
     });
 }
 
+/// `Cx::call_back` and `call::call_accessor`, the short calls from Rust, run the code of a form T callee once
+/// for each call, and form N code through `call_with`, not the bytecode of the function. A callee with no
+/// vector yet has each call counted.
+#[test]
+fn t1_call_from_rust_by_a_callback_and_an_accessor() {
+    if !form_t_here() {
+        return;
+    }
+    guarded(|| {
+        for &d in Dispatch::ALL {
+            let threaded = d != Dispatch::Match;
+            for threshold in [0, 3] {
+                let mut iso = isolate_with(d, false, threshold, &[], true);
+                for (name, form_t) in [("k", true), ("kn", false)] {
+                    let at = format!("{} {name} {threshold}", d.name());
+                    let fi: *const FunctionInfo = info(&iso, name);
+                    // SAFETY: the FunctionInfo of a loaded unit lives as long as the isolate.
+                    let fi = unsafe { &*fi };
+                    for n in 0..6 {
+                        let vector = !fi.feedback.get().is_null();
+                        let calls = fi.invocations.get();
+                        take_runs();
+                        NESTED_RUNS.with(|n| n.set(0));
+                        iso.with_cx(|cx| {
+                            let f = cx.global_binding(name)?.expect("a function");
+                            let cb = cx.callback(f, crate::Local::undefined());
+                            let five = crate::Local::from_bits(int32_bits(5));
+                            assert_eq!(cx.call_back(&cb, [five])?.bits(), int32_bits(5), "{at}");
+                            Ok(())
+                        })
+                        .unwrap();
+                        let runs = take_runs().0;
+                        if form_t {
+                            assert_eq!(runs, u32::from(threaded), "{at}: call {n}");
+                        } else {
+                            let runs = NESTED_RUNS.with(core::cell::Cell::take);
+                            assert_eq!(runs, 1, "{at}: call {n}");
+                        }
+                        let counted = fi.invocations.get() != calls || !fi.feedback.get().is_null();
+                        assert!(vector || counted, "{at}: call {n} is not counted");
+                    }
+                    assert!(!fi.feedback.get().is_null(), "{at}: a vector after 6 calls");
+                    // A getter gets no argument.
+                    take_runs();
+                    NESTED_RUNS.with(|n| n.set(0));
+                    iso.with_cx(|cx| {
+                        let f = cx.global_binding(name)?.expect("a function").bits();
+                        let vm = cx.inner();
+                        let this = vm.rt().global();
+                        assert_eq!(crate::call::call_accessor(vm, f, this, None), UNDEFINED);
+                        let r = crate::call::call_accessor(vm, f, this, Some(int32_bits(8)));
+                        assert_eq!(r, int32_bits(8), "{at}");
+                        Ok(())
+                    })
+                    .unwrap();
+                    if form_t {
+                        assert_eq!(take_runs().0, 2 * u32::from(threaded), "{at}: accessors");
+                    } else {
+                        let runs = NESTED_RUNS.with(core::cell::Cell::take);
+                        assert_eq!(runs, 2, "{at}: accessors");
+                    }
+                }
+            }
+        }
+    });
+}
+
 #[test]
 fn t1_call_class_constructor_throws() {
     // The slot of the class constructor C is written by hand: no install writes form T code
@@ -1390,8 +1457,14 @@ fn t1_call_match_resume() {
 
 // ---- entry 22 `call_push` ------------------------------------------------------------------
 
+thread_local! {
+    /// The runs of the form N code of `kn` on this thread.
+    static NESTED_RUNS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
 /// `kn(x) { return x }` as form N code.
 unsafe fn body_kn(_cx: *mut NativeCx, fp: *mut u64) -> u64 {
+    NESTED_RUNS.with(|n| n.set(n.get() + 1));
     // SAFETY: parameter 0 of the live frame.
     unsafe { *fp.offset(slot::PARAM0) }
 }

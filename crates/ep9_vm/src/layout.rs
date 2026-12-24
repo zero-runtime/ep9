@@ -628,7 +628,8 @@ pub struct RuntimeTableTail {
     /// `Cx::out_pc`), the new frame in `Cx::out_fp`, the budget unit taken, `off` in the offset slot
     /// of `fp`. The text then writes the arguments and the return pc (the resume marker R), and
     /// nothing may walk the frame before. 0: the text must call entry 22 next, for the same call and
-    /// with no GC point between: it makes the call, or gives the result of the host call that ran.
+    /// with no GC point between: it makes the call, or gives the result of the host call that ran, or
+    /// the state of the callee whose frame entry 23 made (a bound function with bound arguments).
     pub call_frame: RtFn1,
     /// Entry 24, the access entry of form T: `step1` for `GetNamedProperty`,
     /// `GetNamedPropertyStar`, `SetNamedProperty` and `CallRuntime`, but a call that is all the

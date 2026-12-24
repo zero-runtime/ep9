@@ -465,7 +465,7 @@ impl<'s> Cx<'s> {
     /// The Array « `k`, `v` » of an entry: [`Cx::create_array_from_list`] of two values that are not
     /// the hole. GC point: `k` and `v` live in Rust locals.
     #[inline(always)]
-    fn entry_array(&mut self, k: u64, v: u64) -> JsResult<Local<'s>> {
+    pub(crate) fn entry_array(&mut self, k: u64, v: u64) -> JsResult<Local<'s>> {
         debug_assert!(k != HOLE && v != HOLE);
         let kind = elements::join(elements::value_kind(k), elements::value_kind(v));
         if elements::storage(kind) == Some(elements::Storage::Values) {

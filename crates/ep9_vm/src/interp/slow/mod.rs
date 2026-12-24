@@ -61,6 +61,8 @@ mod runtime;
 pub(crate) use call::DIRECT_FRAMES;
 #[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
 pub(crate) use call::call_forwarder;
+#[cfg(feature = "ic-stats")]
+pub(crate) use call::char_code_seam_count;
 pub(crate) use call::{call, call_property, call_spread, call_undefined, construct};
 #[cfg(test)]
 pub(crate) use eval::PROLOGUE_DECODES;
@@ -85,6 +87,7 @@ pub(crate) use runtime::{call_runtime, call_runtime_pair};
 
 #[inline(always)]
 fn enter(cx: &Cx, fp: *mut u64, pc: *const u8) {
+    crate::native::no_call_mark(cx);
     cx.rt().enter(fp, pc);
 }
 

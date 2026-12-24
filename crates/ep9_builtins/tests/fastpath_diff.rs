@@ -593,6 +593,18 @@ const INVENTORY: &[FastPath] = &[
                callee's frame; off: GetMethod, a new list, and a decoded call site with an \
                argument buffer",
     },
+    // ---- CALL-BOUND (the switch) ----
+    FastPath {
+        id: "call-bound",
+        site: "crates/ep9_vm/src/interp/slow/call.rs call_bound (from call_fixed and host_entry; T1 \
+               code: entry 22, and entry 23 in native.rs: rt_call_bound_args for a call with bound \
+               arguments, which is off while any isolate has the switch off, and rt_call_bound for \
+               one with none, which has no switch)",
+        off: Off::Switch,
+        what: "a call of a bound function whose target is a FUNCTION: the frame of the target, or \
+               the host call, with the bound this and arguments read from the bound function; off: a \
+               decoded call site, an argument buffer and the walk of the bound chain",
+    },
     FastPath {
         id: "iter-direct",
         site: "crates/ep9_vm/src/abi/iter.rs get_iterator_from_method, iterator_step_value \
@@ -3747,6 +3759,60 @@ const CASES: &[Case] = &[
              for (var t of [Symbol(), 1n, { valueOf: function () { throw new EvalError('t'); } }]) try { String.fromCharCode(t, 90); } catch (e) { print(e.name, e.message); }\n\
              print(String.fromCharCode().length, String.fromCharCode(65, 90).slice(0, 1) === 'A', ({ A: 1 })[String.fromCharCode(65, 90).slice(0, 1)]);",
         ),
+    },
+    // ---- call-bound ----
+    Case {
+        path: "call-bound",
+        name: "0 to 5 bound arguments, each call form, each kind of this",
+        src: "function f() { 'use strict'; return [typeof this, this === o, new.target, arguments.length, Array.prototype.join.call(arguments)].join('|'); }\n\
+              function g(a, b, c) { return [this === globalThis ? 'g' : typeof this, a, b, c, arguments.length].join('|'); }\n\
+              var o = { p: 1 }, out = [], q = { };\n\
+              for (var h of [f, g]) for (var t of [undefined, null, o, 5, 'x', true, Symbol.iterator]) for (var n = 0; n < 6; n++) {\n\
+                var b = Function.prototype.bind.apply(h, [t].concat([1, 2, 3, 4, 5].slice(0, n))); q.b = b;\n\
+                for (var i = 0; i < 3; i++) out.push(b(), b(i), b(i, 'y'), b(i, 'y', 'z', 9), q.b(), q.b(i), q.b(i, 1), q.b(i, 1, 2, 3), b.call(q, i), b.apply(q, [i, 2]), b(...[i, 1]), typeof new b(i)); }\n\
+              print(out.join(' '));",
+        spec: None,
+    },
+    Case {
+        path: "call-bound",
+        name: "targets: a host function, apply and call, a class, a proxy, a chain, generators",
+        src: "var o = { p: 1 }, T = [], show = function () { return [typeof this, arguments.length, Array.prototype.join.call(arguments)].join('|'); };\n\
+              class C { constructor(x) { this.x = x; } }\n\
+              var fs = [Math.max.bind(null, 3), Math.max.bind(null), [].push.bind([1], 7), 'a-b'.split.bind('a-b', '-'), show.call.bind(show), show.call.bind(show, o, 1), show.apply.bind(show, o), show.apply.bind(show, o, [4, 5]),\n\
+                Function.prototype.call.bind(Object.prototype.hasOwnProperty), C.bind(null, 1), show.bind(o, 1).bind(q, 2).bind(null, 3), new Proxy(show, {}).bind(o, 8), new Proxy(show, { apply: function (t, h, a) { return 'trap' + a.length + (h === o); } }).bind(o, 9),\n\
+                (function* (a) { yield this === o; yield a; }).bind(o, 6), (async function (a) { return a; }).bind(o, 6), (() => 'arrow' + (this === globalThis)).bind(o), parseInt.bind(null, '12'), String.bind(null, 7), Array.from.bind(Array, 'ab')], q;\n\
+              for (var i = 0; i < 40; i++) for (var j = 0; j < fs.length; j++) { var f = fs[j], r; try { r = i % 3 == 0 ? f() : i % 3 == 1 ? f(o, i % 5) : f([i % 7, 2], 'p', 1); if (r && r.next) r = [r.next().value, r.next().value]; r = r instanceof Promise ? 'promise' : String(r); } catch (e) { r = e.name + ': ' + e.message; } T.push(r); }\n\
+              print(T.join(' ')); print(new (fs[9])().x, new (C.bind(null))(5).x, new (show.bind(o))() instanceof show, fs[0].name, fs[0].length, fs[2](1));",
+        spec: None,
+    },
+    Case {
+        path: "call-bound",
+        name: "a throw in the target, its stack, a full stack, a bound function that changes while it runs",
+        src: "'use strict'; function thrower(a) { throw new Error('in ' + a); } function host(x) { return null.x; }\n\
+              var b = thrower.bind(null, 1), T = []; for (var i = 0; i < 30; i++) try { b(i); } catch (e) { T.push(e.message, e.stack); } print(T[0], T[1], T[59]);\n\
+              try { [].reduce.bind([])(function () {}); } catch (e) { print(e.name, e.message, e.stack); }\n\
+              var n = 0; function rec(a, b) { n++; return r2(a, b); } var r2 = rec.bind({}, 5); try { r2(6); } catch (e) { print(e.name, e.message, n > 100); }\n\
+              var m = Math.max.bind(null, 1), k = 0; function deep() { k++; return deep2() + m(2); } var deep2 = deep.bind(null); try { deep2(); } catch (e) { print(e.name, k > 100); }\n\
+              var log = []; function self(a) { log.push(a); if (a < 3) { bs = self.bind(null, a + 1); return bs() + a; } return a; } var bs = self.bind(null, 0); print(bs(), log.join());",
+        spec: None,
+    },
+    Case {
+        path: "call-bound",
+        name: "a full stack: 64 places of the limit above the last frame",
+        // `p2` has 1 register more than `p1`, so each `n` moves the last frame by 1 slot. No call but the
+        // tried ones runs at the end of the stack.
+        // (A frame of bytecode ends with more room than the getter `size` needs, the one of `Reflect.get` does not.)
+        src: "var m = new Map([[1, 2]]), out = [], first, last, it = [1, 2].values(), b = function (a, c) { return arguments.length; }.bind(null, 1), h = Math.max.bind(null, 1), t = 'abc';\n\
+              function deep(k) { try { return deep(k); } catch (e) { if (!first) return 0; first = false; var r = '';\n\
+                try { r += m.size; } catch (x) { r += 'R'; } try { r += Reflect.get(m, 'size'); } catch (x) { r += 'R'; } try { r += typeof new Map(); } catch (x) { r += 'R'; } try { r += typeof new WeakSet(); } catch (x) { r += 'R'; }\n\
+                try { r += it.next().done; } catch (x) { r += 'R'; } try { r += Math.floor(1.5); } catch (x) { r += 'R'; } try { r += Math.max(1, 2); } catch (x) { r += 'R'; } try { r += t.charCodeAt(1); } catch (x) { r += 'R'; }\n\
+                try { r += b(); } catch (x) { r += 'R'; } try { r += b(1); } catch (x) { r += 'R'; } try { r += b(1, 2); } catch (x) { r += 'R'; } try { r += b(1, 2, 3); } catch (x) { r += 'R'; } try { r += h(); } catch (x) { r += 'R'; } try { r += h(7); } catch (x) { r += 'R'; }\n\
+                last = r; return 1; } }\n\
+              function p1(k, n) { return n > 0 ? p2(k - 1, n - 1) : k > 0 ? p1(k - 1, 0) : deep(1); }\n\
+              function p2(k, n) { var q = k - 1; return n > 0 ? p2(q, n - 1) : k > 0 ? p1(q, 0) : deep(1); }\n\
+              for (var n = 0; n < 64; n++) { first = true; last = 'none'; p1(64, n); out.push(last); }\n\
+              print(out.some((s) => s.includes('R')), out.some((s) => !s.includes('R')), out.includes('none')); print(out.join(' '));",
+        spec: None,
     },
     // ---- promise-then-get ----
     Case {

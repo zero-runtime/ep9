@@ -131,6 +131,7 @@ fn the_forms_equal_the_builtins() {
     let files = [
         ("arr", include_str!("host_leaf/arr.js")),
         ("coll", include_str!("host_leaf/coll.js")),
+        ("iter", include_str!("host_leaf/iter.js")),
         ("math", include_str!("host_leaf/math.js")),
         ("obj", include_str!("host_leaf/obj.js")),
         ("pat", include_str!("host_leaf/pat.js")),
@@ -209,10 +210,10 @@ fn each_form_takes_its_calls() {
         (coll, "ws.has(o)"),
         // An entry that is there, a new one (the table grows), a key with no identity hash.
         (coll, "m.set(o, i) === m"),
-        (coll, "m.set(i, i).size"),
-        (coll, "m.set({}, i).size"),
+        (coll, "m.set(i, i) === m"),
+        (coll, "m.set({}, i) === m"),
         (coll, "s.add('k') === s"),
-        (coll, "s.add('k' + i).size"),
+        (coll, "s.add('k' + i) === s"),
         (coll, "w.set(o, i) === w"),
         (coll, "w.set({}, i) === w"),
         (coll, "w.set(Symbol(), i) === w"),
@@ -237,6 +238,58 @@ fn each_form_takes_its_calls() {
         ),
         ("var it = new Map([[1, 2]]).entries();", "it.next().done"),
         ("var it = new Set([1]).values();", "it.next().done"),
+        // An element, the end, and the end again.
+        (
+            "var a = []; for (var j = 0; j < 300; j++) a[j] = j; var it = a.values();",
+            "it.next().value",
+        ),
+        ("var it = [1].values();", "it.next().done"),
+        ("var it = [1.5, 2][Symbol.iterator]();", "it.next().value"),
+        // A key, an entry, a hole, and the iterated objects whose elements are read with no JS.
+        ("var it = [1].keys();", "it.next().done"),
+        ("var it = new Array(300).keys();", "it.next().value"),
+        ("var it = [1].entries();", "it.next().done"),
+        (
+            "var a = []; for (var j = 0; j < 300; j++) a[j] = j / 2; var it = a.entries();",
+            "it.next().value.join()",
+        ),
+        ("var it = new Array(300).values();", "it.next().value"),
+        ("var it = new Uint8Array(300).values();", "it.next().value"),
+        ("var it = new Uint8Array(3).values();", "it.next().done"),
+        ("var it = new Float64Array(300).keys();", "it.next().value"),
+        (
+            "var it = new BigInt64Array(300).entries();",
+            "it.next().value.join()",
+        ),
+        (
+            "var b = new ArrayBuffer(8, { maxByteLength: 600 }), it = new Uint8Array(b).values(); b.resize(600);",
+            "it.next().value",
+        ),
+        (
+            "var it = (function () { return Array.prototype.values.call(arguments); })(1, 2);",
+            "it.next().done",
+        ),
+        (
+            "var it = (function (p) { p = 'x'; return Array.prototype.entries.apply(arguments); }).apply(null, Array(300).fill(7));",
+            "it.next().value.join()",
+        ),
+        (
+            "var o = { length: 300 }; for (var j = 0; j < 300; j++) o[j] = j; \
+             var it = Array.prototype.values.call(o);",
+            "it.next().value",
+        ),
+        // A getter: the read of the property, for one that has no case at its site yet: `run` is called one
+        // time here. (With a case, `interp/slow/property.rs` `get_cached` makes the host call.) It reads
+        // nothing of a realm.
+        (coll, "m.size"),
+        (coll, "s.size"),
+        ("var m = new (createRealm().Map)();", "m.size"),
+        ("class M extends Map { } var m = new M();", "m.size"),
+        // A constructor of the realm with no argument.
+        ("", "new Map() instanceof Map"),
+        ("", "new Set() instanceof Set"),
+        ("", "new WeakMap() instanceof WeakMap"),
+        ("", "new WeakSet() instanceof WeakSet"),
         ("var t = 'abc\\ud83c\\udca1';", "t.codePointAt(i % 5)"),
         ("var t = 'abc';", "t.codePointAt(3)"),
         ("var t = 'abcdef';", "t.charAt(i % 6)"),
@@ -373,6 +426,90 @@ fn each_way_out_takes_no_form() {
         ("var s = new Set();", "s.add() === s"),
         ("var s = new Set([1]);", "s.delete()"),
         ("var it = new Set([1]).values();", "it.next(1).done"),
+        ("var it = [1].values();", "it.next(1).done"),
+        ("", "new Map(undefined) instanceof Map"),
+        // A hole that an index key can fill: one on a prototype, an accessor in the Array.
+        (
+            "Array.prototype[7] = 'proto'; var it = new Array(300).values();",
+            "it.next().value",
+        ),
+        (
+            "var a = new Array(300); Object.defineProperty(a, 7, { get: function () { return 'got'; } }); var it = a.values();",
+            "it.next().value",
+        ),
+        // Iterated objects with a `length` or an element that JS code, a prototype or a conversion gives.
+        (
+            "var it = Array.prototype.values.call('a'.repeat(300));",
+            "it.next().value",
+        ),
+        (
+            "var it = Array.prototype.keys.call({ get length() { return 300; } });",
+            "it.next().value",
+        ),
+        (
+            "class L { get length() { return 300; } } var it = Array.prototype.keys.call(new L());",
+            "it.next().value",
+        ),
+        (
+            "var it = Array.prototype.keys.call({ length: '300' });",
+            "it.next().value",
+        ),
+        (
+            "var it = Array.prototype.values.call({ length: 300 });",
+            "it.next().value",
+        ),
+        (
+            "var it = (function () { arguments.length = 300; return Array.prototype.values.call(arguments); })();",
+            "it.next().value",
+        ),
+        (
+            "var it = (function () { Object.defineProperty(arguments, 'length', { get() { return 300; } }); return Array.prototype.keys.call(arguments); })();",
+            "it.next().value",
+        ),
+        (
+            "var it = Array.prototype.values.call(new Proxy(new Array(300), {}));",
+            "it.next().value",
+        ),
+        // A step in a step of the same iterator: the TypeError.
+        (
+            "var it, o = { get length() { try { it.next(); return 1; } catch (e) { return e.name === 'TypeError' ? 2 : 3; } } }; \
+             function steps() { it = Array.prototype.keys.call(o); var n = 0; while (!it.next().done) n++; return n; }",
+            "steps()",
+        ),
+        // A TypedArray out of bounds: `next` throws.
+        (
+            "var b = new ArrayBuffer(8, { maxByteLength: 16 }), t = new Uint8Array(b, 4), it; \
+             function f() { try { return it.next(); } catch (e) { return e.name; } }",
+            "(b.resize(16), it = t.values(), b.resize(2), f())",
+        ),
+        ("var it = Object.create([1].values());", "typeof it"),
+        (
+            "var g = createRealm(), it = g.Array.of(1).values();",
+            "Object.getPrototypeOf(it.next()) === g.Object.prototype",
+        ),
+        // Another new.target, a subclass, a function of another realm.
+        ("", "Reflect.construct(Map, [], Array) instanceof Array"),
+        ("class M extends Map { }", "new M() instanceof M"),
+        (
+            "class M extends Map { constructor() { super(); } }",
+            "new M() instanceof M",
+        ),
+        ("var C = createRealm().Set;", "new C() instanceof C"),
+        (
+            "function f() { try { return Map(); } catch (e) { return e.name; } }",
+            "f()",
+        ),
+        // The receiver is no Map, and the getter as a function.
+        (
+            "var o = Object.create(new Map()); \
+             function f() { try { return o.size; } catch (e) { return e.name; } }",
+            "f()",
+        ),
+        (
+            "var m = new Map(); \
+             m.g = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;",
+            "m.g()",
+        ),
         ("var x = /b/;", "x.test()"),
         ("", "'abc'.replace('b')"),
         // A value that a conversion must read.
@@ -558,16 +695,19 @@ fn a_form_that_allocates_keeps_the_values_of_the_caller() {
         "s.entries().next()",
         "w.set(k, 1)",
         "ws.add(k)",
+        "a.next()",
+        "new Map()",
+        "new WeakSet()",
     ];
     let mut src = String::from(WARM);
     for (n, call) in calls.iter().enumerate() {
         src += &format!(
-            "function f{n}(o, k, c, s, w, ws, i) {{ var x = o.p, y = o.q; o.p = o.q = null; {call}; \
+            "function f{n}(o, k, c, s, w, ws, i, a) {{ var x = o.p, y = o.q; o.p = o.q = null; {call}; \
              return x.v + y[0].v; }}\n\
              var bad = 0; for (var r = 0; r < 5; r++) {{ \
              let c = new Map(), s = new Set(), w = new WeakMap(), ws = new WeakSet(); \
              for (let i = 0; i < 20; i++) {{ c.set(-1, i); s.add(-1); \
-             if (f{n}({{ p: {{ v: i }}, q: [{{ v: 1 }}] }}, {{}}, c, s, w, ws, i) !== i + 1) bad++; }} }} \
+             if (f{n}({{ p: {{ v: i }}, q: [{{ v: 1 }}] }}, {{}}, c, s, w, ws, i, [1, 2].values()) !== i + 1) bad++; }} }} \
              print({n}, bad);\n"
         );
     }

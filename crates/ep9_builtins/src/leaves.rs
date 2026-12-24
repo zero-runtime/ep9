@@ -6,6 +6,8 @@
 //! `Function.prototype.apply` and `call` have a mark with no form: T1 code then leaves such a call
 //! to the T0 call path at its first test.
 //!
+//! The first list below has the constructors, the second the getters, then the methods.
+//!
 //! Each mark names the place where the table installs the function (`Math.floor`), and the
 //! compiler looks the id up there, so a mark cannot lie on another function.
 
@@ -36,6 +38,30 @@ const fn method(module: &BuiltinModule, target: IntrinsicId, name: &str) -> Buil
         }
     }
     panic!("no such method")
+}
+
+/// The id of the getter of the accessor `name` that `module` installs on `target`.
+const fn getter(module: &BuiltinModule, target: IntrinsicId, name: &str) -> BuiltinId {
+    let mut i = 0;
+    while i < module.props.len() {
+        let on = &module.props[i];
+        i += 1;
+        if on.target as usize != target as usize {
+            continue;
+        }
+        let mut j = 0;
+        while j < on.props.len() {
+            let p = &on.props[j];
+            j += 1;
+            if let (PropKey::Str(key), PropValue::Accessor { get: Some(def), .. }) =
+                (p.key, p.value)
+                && same(key, name)
+            {
+                return module.id(def);
+            }
+        }
+    }
+    panic!("no such getter")
 }
 
 /// The id of the constructor `target` that `module` makes.
@@ -70,10 +96,14 @@ const fn same(a: &str, b: &str) -> bool {
 
 macro_rules! leaves {
     ([$($ctors:path, $ctor:ident => $of:ident;)*]
+     [$($gets:path, $on:ident, $get:literal => $read:ident;)*]
      $($module:path, $target:ident: { $($name:literal => $form:ident),* $(,)? })*) => {
         &[$((
             const { constructor(&$ctors, IntrinsicId::$ctor) },
             leaf::$of,
+        ),)* $((
+            const { getter(&$gets, IntrinsicId::$on, $get) },
+            leaf::$read,
         ),)* $($((
             const { method(&$module, IntrinsicId::$target, $name) },
             leaf::$form,
@@ -83,7 +113,13 @@ macro_rules! leaves {
 
 /// The marks of [`crate::TABLE`].
 pub(crate) const LEAVES: &[(BuiltinId, Leaf)] = leaves! {
-    [string::MODULE, String => STRING;]
+    [string::MODULE, String => STRING;
+     collections::MODULE, Map => NEW_MAP;
+     collections::MODULE, Set => NEW_SET;
+     collections::MODULE, WeakMap => NEW_WEAK_MAP;
+     collections::MODULE, WeakSet => NEW_WEAK_SET;]
+    [collections::MODULE, MapPrototype, "size" => MAP_SIZE;
+     collections::MODULE, SetPrototype, "size" => SET_SIZE;]
     function::MODULE, FunctionPrototype: { "apply" => FUNCTION_FORWARD, "call" => FUNCTION_FORWARD }
     math::MODULE, Math: {
         "abs" => MATH_ABS,

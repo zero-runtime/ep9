@@ -518,6 +518,7 @@ fn call_bytecode(
     }
     rt.stack().set_fp(fp);
     rt.stack().clear_scratch();
+    crate::native::no_call_mark(cx);
     // SAFETY: `fp` is a frame for `fi` that `push_frame` just wrote; its code is verified.
     let r = unsafe { interp::run(cx, fi.code, fp) };
     rt.stack().set_fp(caller);
@@ -1961,6 +1962,57 @@ unsafe fn forward_frame_in(
     Some((nfp, start_pc(fi).unwrap_or(fi.code)))
 }
 
+/// The frame of the call of the bound function `callee` with the `argc` arguments that `arg` reads,
+/// right above the live top frame `fp`, and the start of its code: the frame of its target with the bound
+/// `this`, and the bound arguments before those of the call. The caller takes the unit of the call and
+/// the one of `bound::unwrap`.
+///
+/// `None`, with no state changed, for a target that is no bytecode function of this realm (a class
+/// constructor too), the call that makes its vector, a primitive `this` of a sloppy target, and a frame
+/// that does not fit. The caller has tested the budget and the switch. Not a GC point.
+///
+/// # Safety
+/// As [`forward_frame`] (`arg` as its reader); `callee` is a bound function that the frame `fp` holds.
+#[inline(always)]
+pub(crate) unsafe fn bound_frame(
+    cx: &Cx,
+    fp: *mut u64,
+    next: *const u8,
+    callee: u64,
+    argc: u32,
+    arg: impl Fn(u32) -> u64,
+) -> Option<(*mut u64, *const u8)> {
+    let func = bound::target(callee);
+    let fi = forward_target(cx, func)?;
+    // The call that makes the callee's vector (`feedback::count_call`) is a GC point.
+    let novector = fi.feedback.get().is_null();
+    if novector && fi.invocations.get() + 1 >= cx.feedback_threshold {
+        return None;
+    }
+    let this = try_bind_this(fi, bound::bound_this(callee), cx.global_this)?;
+    let n = bound::bound_len(callee);
+    let count = argc.checked_add(n)?;
+    let base = frame_top(fp);
+    let nfp = call_frame_fp(base, cx.stack_limit, fi, count)?;
+    // SAFETY: as in `forward_frame_in`; a bound function holds its arguments and never changes.
+    unsafe {
+        fill_missing_args(base, nfp, count);
+        write_call_args::<true>(nfp, this, count, |i| {
+            if i < n {
+                bound::bound_arg(callee, i)
+            } else {
+                arg(i - n)
+            }
+        });
+        write_call_header::<true>(nfp, fi, func, count, fp, next, || function_context(func));
+    }
+    if novector {
+        fi.invocations.set(fi.invocations.get() + 1);
+    }
+    crate::call::fast_hit!(40);
+    Some((nfp, start_pc(fi).unwrap_or(fi.code)))
+}
+
 /// The length n of the Array `a` and its ELEMENTS list (`None` when n is 0) when each index
 /// below n holds an element in an ELEMENTS list (not a hole, not a double list): the case of
 /// [`forward_list`]'s Array form that `forward_frame` reads in place, with
@@ -2060,6 +2112,19 @@ static ANY_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 /// The `Runtime::id` of every isolate whose human fast paths are off.
 static OFF: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
 
+/// The result of `f`, and whether the fast paths of every isolate were on while it ran: then no isolate can
+/// turn them off before `f` ends. (Another test may have them off for its isolate.) `f` changes no switch.
+#[cfg(test)]
+pub(crate) fn with_all_fast_paths_on<R>(f: impl FnOnce() -> R) -> (R, bool) {
+    let off = OFF
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let on = off.is_empty();
+    // `is_off` takes the lock while some isolate has them off.
+    let _held = on.then_some(off);
+    (f(), on)
+}
+
 /// Whether the human fast paths of `rt`'s isolate are on (the default). Not a GC point.
 #[inline(always)]
 pub(crate) fn human_fast_paths(rt: &Runtime) -> bool {
@@ -2095,7 +2160,7 @@ pub(crate) mod fast_hits {
     use core::cell::Cell;
 
     /// The Switch rows of the FASTDIFF inventory, in counter order.
-    pub const NAMES: [&str; 40] = [
+    pub const NAMES: [&str; 41] = [
         "host-entry",
         "forward-apply",
         "forward-call",
@@ -2157,6 +2222,8 @@ pub(crate) mod fast_hits {
         "promise-then-get",
         // HOST-LEAF (`leaf.rs`, `interp/slow/call.rs` answer).
         "host-leaf",
+        // CALL-BOUND (`interp/slow/call.rs` call_bound).
+        "call-bound",
     ];
 
     thread_local! {
@@ -2460,7 +2527,13 @@ pub(crate) fn host_call_fits(cx: &Cx, caller_fp: *mut u64, fi: &FunctionInfo, ar
 /// comes from the copy in `Cx`.
 #[inline(always)]
 pub(crate) fn leaf_call_fits(cx: &Cx, caller_fp: *mut u64, argc: u32) -> bool {
-    let top = frame_top(caller_fp).wrapping_add(argc as usize + 1 + HEADER);
+    leaf_stack_fits(cx, frame_top(caller_fp), argc)
+}
+
+/// [`leaf_call_fits`] with the frame top of the caller, `frame_top(caller_fp)`.
+#[inline(always)]
+pub(crate) fn leaf_stack_fits(cx: &Cx, base: *mut u64, argc: u32) -> bool {
+    let top = base.wrapping_add(argc as usize + 1 + HEADER);
     let fits = ep9_platform::stack_pointer() > cx.native_limit + HOST_ARM_NATIVE_SLACK
         && top.addr() <= cx.stack_limit.addr();
     debug_assert_eq!(cx.native_limit, cx.rt().native_limit);
@@ -2700,8 +2773,8 @@ pub(crate) fn call_frame_fp_at(
 
 /// Call(`f`, `this`) of a getter (`arg` `None`) or Call(`f`, `this`, «`arg`») of a setter:
 /// [`call_function`], with few tests for the usual accessor. That is a bytecode function of this
-/// realm that runs in T0, has its vector and gets an object as `this`: no class-constructor
-/// TypeError, no realm switch, no native code, no call to count, no receiver to wrap. Everything
+/// realm that runs in T0 or as form T code, has its vector and gets an object as `this`: no
+/// class-constructor TypeError, no realm switch, no call to count, no receiver to wrap. Everything
 /// else goes to [`call_function`] with nothing changed: a bound function, a proxy, a host function,
 /// a class constructor, a primitive receiver, a function that is not warm, a due interrupt poll,
 /// the last budget unit (its call samples `f` for T1, [`last_units`]), a full native stack. The
@@ -2716,18 +2789,62 @@ pub(crate) fn call_accessor(cx: &mut Cx, f: u64, this: u64, arg: Option<u64>) ->
         // A function with a vector has bytecode and is compiled (`feedback::count_call`).
         if fi.vector.get() != UNDEFINED
             && !fi.is_class_constructor()
-            && fi.slot.kind_byte() == crate::dispatch::DispatchKind::Interp as u8
             && object::function_realm(f) == cx.realm
+            && let Some(pc) = start_pc(fi)
         {
-            return run_accessor(cx, f, fi, this, arg);
+            return run_accessor(cx, f, fi, pc, this, arg);
+        }
+        if fi.leaf_key == crate::leaf::GETTER {
+            return form_accessor(cx, f, fi, this, arg);
         }
     }
     call_function(cx, f, this, arg.as_slice()).unwrap_or(0)
 }
 
-/// The usual accessor of [`call_accessor`].
+/// [`call_accessor`] of `get size` of a Map or a Set: the form of the getter (`leaf.rs`), which runs no JS,
+/// throws nothing and reads nothing of a realm. (As a setter it does the same: nobody reads its result.) A
+/// stack with no room for the host frame throws in the host call. Out of line: other accessors save no
+/// register for it.
+#[inline(never)]
+fn form_accessor(cx: &mut Cx, f: u64, fi: &FunctionInfo, this: u64, arg: Option<u64>) -> u64 {
+    let base = top_of(cx, cx.rt().stack().fp());
+    if let Some(r) = getter_form(cx, fi, base, this) {
+        return r;
+    }
+    call_function(cx, f, this, arg.as_slice()).unwrap_or(0)
+}
+
+/// The answer of the leaf form of the getter `fi` (its key is `leaf::GETTER`) for the receiver `this`, with
+/// `base` as the first free slot of the VM stack; `None`, with nothing changed: the host call.
 #[inline(always)]
-fn run_accessor(cx: &mut Cx, f: u64, fi: &FunctionInfo, this: u64, arg: Option<u64>) -> u64 {
+pub(crate) fn getter_form(
+    cx: &mut Cx,
+    fi: &FunctionInfo,
+    base: *mut u64,
+    this: u64,
+) -> Option<u64> {
+    let form = fi.leaf?;
+    if !human_fast_paths(cx.rt()) || !leaf_stack_fits(cx, base, 0) {
+        return None;
+    }
+    let r = form(cx, this, UNDEFINED, UNDEFINED);
+    if r == crate::leaf::DECLINE {
+        return None;
+    }
+    fast_hit!(39);
+    Some(r)
+}
+
+/// The usual accessor of [`call_accessor`]; `pc` is its start ([`start_pc`]).
+#[inline(always)]
+fn run_accessor(
+    cx: &mut Cx,
+    f: u64,
+    fi: &FunctionInfo,
+    pc: *const u8,
+    this: u64,
+    arg: Option<u64>,
+) -> u64 {
     #[cfg(test)]
     SHORT_CALLS.with(|n| n.set(n.get() + 1));
     let stack = cx.rt().stack();
@@ -2755,9 +2872,10 @@ fn run_accessor(cx: &mut Cx, f: u64, fi: &FunctionInfo, this: u64, arg: Option<u
     };
     stack.set_fp(fp);
     stack.clear_scratch();
+    crate::native::no_call_mark(cx);
     // SAFETY: `fp` is the frame of `fi` that `push_frame` just wrote, with the `Exit` stub as its
-    // return pc; its code is verified.
-    let r = unsafe { interp::run_from(cx, fi.code, fp, UNDEFINED) };
+    // return pc; its code is verified, and `pc` its start: the bytecode, or the ENTER stub.
+    let r = unsafe { interp::run_from(cx, pc, fp, UNDEFINED) };
     stack.set_fp(caller);
     restore_scratch(cx.rt(), saved);
     r
@@ -2806,6 +2924,36 @@ pub(crate) unsafe fn call_host_at(
     pc: *const u8,
     next: *const u8,
 ) -> u64 {
+    // SAFETY: caller contract.
+    match unsafe { run_host_at(cx, callee, fi, h, this, argc, arg, fp, pc, next) } {
+        Ok(v) => {
+            cx.out_fp = fp;
+            cx.out_pc = next;
+            v
+        }
+        Err(ep9_value::Throw) => crate::error::unwind(cx, fp, pc),
+    }
+}
+
+/// The host call of [`call_host_at`] alone: its result, or a pending exception, with `fp` as the top
+/// frame again. It leaves `cx.out_fp` and `cx.out_pc` to the caller.
+///
+/// # Safety
+/// As [`call_host_at`].
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn run_host_at(
+    cx: &mut Cx,
+    callee: u64,
+    fi: &FunctionInfo,
+    h: crate::host::HostFn,
+    this: u64,
+    argc: u32,
+    arg: impl Fn(u32) -> u64,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+) -> Res<u64> {
     let rt = cx.rt();
     debug_assert!(rt.stack().scratch_top().is_null());
     debug_assert!(fi.parameter_count == 0 && fi.register_count == 0);
@@ -2821,8 +2969,7 @@ pub(crate) unsafe fn call_host_at(
     if !rt.native_stack_ok() || hfp.addr() > cx.stack_limit.addr() {
         core::hint::cold_path();
         rt.stack().set_fp(fp);
-        let _ = stack_overflow::<u64>(cx);
-        return crate::error::unwind(cx, fp, pc);
+        return stack_overflow(cx);
     }
     // SAFETY: the frame lies above the live top frame and ends at `hfp`, at or below the limit.
     unsafe {
@@ -2848,12 +2995,5 @@ pub(crate) unsafe fn call_host_at(
         "host function {:?}: Err goes with a pending exception",
         fi.name
     );
-    match r {
-        Ok(v) => {
-            cx.out_fp = fp;
-            cx.out_pc = next;
-            v
-        }
-        Err(ep9_value::Throw) => crate::error::unwind(cx, fp, pc),
-    }
+    r
 }
