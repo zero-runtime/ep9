@@ -117,6 +117,7 @@ fn the_inline_subset_is_named() {
         O::DefineKeyedOwnProperty,
         O::Mul,
         O::Div,
+        O::DivSmi,
         O::LdaGlobal,
         O::LdaGlobalInsideTypeof,
         O::SetNamedProperty,
