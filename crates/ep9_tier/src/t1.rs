@@ -446,6 +446,14 @@ pub(crate) fn layout() -> VmLayout {
             kind: layout::KIND_GENERATOR,
             state_off: layout::GEN_STATE,
             executing: Value::int32(layout::GEN_STATE_EXECUTING).to_bits(),
+            mode_off: layout::GEN_MODE,
+            async_function: Value::int32(layout::GEN_MODE_ASYNC_FUNCTION).to_bits(),
+            function_off: layout::GEN_FUNCTION,
+            context_off: layout::GEN_CONTEXT,
+            regs_off: layout::GEN_REGS,
+            resume_mode_off: layout::GEN_RESUME_MODE,
+            async_off: layout::GEN_ASYNC,
+            regs_data: layout::ELEMENTS_DATA,
         },
         module: ModuleFacts {
             kind: layout::KIND_MODULE,
@@ -1724,21 +1732,18 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_is_counted_by_cause() {
+    fn a_generator_gets_code() {
         let _l = lock();
         let src = "function* g() { yield 1; yield 2; }
                    let r = 0; for (let k = 0; k < 3; k++) { for (const v of g()) r = r + v; } r;";
-        let cause = usize::from(ep9_baseline::Refusal::Generator.cause());
-        assert_eq!(cause, 2);
-        let before = report().refused[cause];
+        let before = report();
         let (want, got) = t0_and(FORCE, src);
-        let after = report().refused[cause];
+        let after = report();
         assert_eq!(want, Ok(Some(9)));
         assert_eq!(got, want);
-        assert!(
-            after > before,
-            "no refusal with cause {cause} ({before} -> {after})"
-        );
+        // The script and `g`.
+        assert_eq!(after.compiled, before.compiled + 2, "{before} -> {after}");
+        assert_eq!(after.refused_total(), before.refused_total(), "{after}");
     }
 
     /// Generates a script with `count` functions `f0..f{count-1}`, each carrying `loads` cold
@@ -2267,9 +2272,7 @@ mod tests {
             }
         }
         // The library hooks without exec_options (on purpose): every compile refuses with
-        // CAUSE_PERMIT, and the functions run in T0. `f` and `h` would compile. The translator
-        // refuses the generator `g` with its own cause, so a permit check after translate
-        // counts that cause here.
+        // CAUSE_PERMIT, and the functions run in T0. Each of them would compile.
         let exec = ExecOptions::jit().tier_hooks(&FORCED, TierStart::FirstEntry);
         let src = "function f(x) { return x + 1; } function h(x) { return x * 2; }
                    function* g() { yield 1; yield 2; }

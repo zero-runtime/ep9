@@ -604,32 +604,6 @@ fn switch_on_generator_state_oversized_falls_back_to_step1() {
     );
 }
 
-/// Ensure sync generators and async generators are STILL refused by T1 (never compiled).
-#[test]
-fn sync_and_async_generators_stay_refused() {
-    let src = "
-        function* g() { yield 1; yield 2; }
-        let s = 0;
-        for (const v of g()) s += v;
-        s;
-    ";
-    let unit = ep9_frontend::compile_script_with_completion(src, ep9_frontend::Strictness::Sloppy)
-        .expect("compiles");
-    plan(Some(Plan::default()));
-    let mut iso = isolate_of(Dispatch::Match, Feedback::FULL, false);
-    let got = iso
-        .with_cx(|cx| cx.run_script(unit, "g.js").map(|v| v.as_int32()))
-        .expect("runs");
-    let offers = seen();
-    plan(None);
-    assert_eq!(got, Some(3));
-    let gen_offer = offers
-        .iter()
-        .find(|s| s.function_id == 1)
-        .expect("generator offered");
-    assert_eq!(gen_offer.result, Err("refused Generator".into()));
-}
-
 /// Negative control (like `t1_run::the_code_that_runs_is_t1`): proves that BOTH `SwitchOnSmi`
 /// and `SwitchOnGeneratorState` genuinely execute compiled T1 machine code rather than T0.
 #[test]
