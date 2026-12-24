@@ -7,9 +7,6 @@
 # updates this file in the same PR: run that command with `--bless`, or copy the CI `frame` rows.
 target aarch64-unknown-linux-gnu
 ics BadOpcode 2
-ics CallAnyReceiver 1
-ics CallProperty 1
-ics CallProperty2 1
 ics CloneObject 12
 ics Construct 12
 ics CreateArrayLiteral 12
@@ -20,9 +17,6 @@ ics CreateFunctionContext 8
 ics CreateObjectLiteral 11
 ics TestInstanceOf 2
 sib BadOpcode 2
-sib CallAnyReceiver 1
-sib CallProperty 1
-sib CallProperty2 1
 sib CloneObject 12
 sib Construct 12
 sib CreateArrayLiteral 12

@@ -262,7 +262,7 @@ pub(crate) unsafe fn write_construct_frames(
             i += 1;
         }
         fill_undefined(stub, end.wrapping_add(1));
-        fill_undefined(fp, fp.wrapping_add(w.fi.register_count as usize));
+        crate::call::fill_registers(fp, w.fi.register_count);
     }
 }
 

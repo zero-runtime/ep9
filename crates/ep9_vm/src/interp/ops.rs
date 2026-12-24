@@ -38,7 +38,7 @@ use crate::interp::dsl::{
     self, Back, CSlot, Count, Depth, FSlot, Fwd, K, R, RList, RtId, S2, S4, TyLit,
 };
 use crate::interp::slow::{self, CmpOp, CtxKind, Lit, NameMsg, PropOp, UnOp};
-use crate::interp::{Done, Flow, St};
+use crate::interp::{Done, Flow, St, load_short};
 use crate::runtime::{ErrorKind, Runtime};
 use crate::unit::FunctionInfo;
 use crate::{
@@ -470,7 +470,7 @@ fn jump_if(st: &St<'_>, c: bool, t: Fwd) -> Done {
 /// (`profile::record_call` in `call_record_cold`; M4-P1 PROFILE-X64). x86-64: at file end.
 #[cfg(all(not(feature = "spike-native"), not(target_arch = "x86_64")))]
 #[inline(always)]
-fn call_fast<const LIST: bool, const EARLY: bool>(
+pub(super) fn call_fast<const LIST: bool, const EARLY: bool>(
     st: &mut St<'_>,
     s: FSlot,
     callee: u64,
@@ -616,7 +616,7 @@ fn uncount_call(fi: &FunctionInfo) {
 /// cold, as in the default build. The match loop runs the callee's code at both stubs (D4).
 #[cfg(feature = "spike-native")]
 #[inline(always)]
-fn call_fast<const LIST: bool, const EARLY: bool>(
+pub(super) fn call_fast<const LIST: bool, const EARLY: bool>(
     st: &mut St<'_>,
     s: FSlot,
     callee: u64,
@@ -731,7 +731,7 @@ fn call_fast<const LIST: bool, const EARLY: bool>(
 /// load), so the value `call_fast` decremented is not kept in a register across the frame
 /// push: on x86-64 that register would be one more save on entry (M4-P1 PROFILE-X64).
 #[inline(always)]
-fn jump_to_callee(st: &St<'_>, t: *const u8, s: FSlot) -> Flow {
+pub(super) fn jump_to_callee(st: &St<'_>, t: *const u8, s: FSlot) -> Flow {
     // SAFETY: a read of a field of the live `Cx`.
     let budget = unsafe { core::ptr::read_volatile(&raw const st.cx.budget) };
     if profile::call_window_after_unit(budget) {
@@ -808,7 +808,7 @@ fn call_operand(st: &St<'_>, r: R) -> u64 {
 /// instruction until a RangeError (15 Spike C unit tests on 2 MiB test threads). The readers
 /// hold copies only (`fp`, the list operand, the operand values), so they are `Copy`.
 #[inline(always)]
-fn list_at(fp: *mut u64, l: RList, i: u32) -> u64 {
+pub(super) fn list_at(fp: *mut u64, l: RList, i: u32) -> u64 {
     // SAFETY: as `St::list`: `fp` is the live top frame of the current instruction, the
     // verifier checked that the whole list lies in the frame, and callers pass `i` below the
     // count operand of the same instruction.
@@ -2341,7 +2341,7 @@ pub(crate) const COLD_COUNT: usize = {
 /// about 9 instructions per call (Mac a64: t0-call +3.0%, deltablue +2.8%).
 #[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
 #[inline(always)]
-fn call_fast<const LIST: bool, const EARLY: bool>(
+pub(super) fn call_fast<const LIST: bool, const EARLY: bool>(
     st: &mut St<'_>,
     s: FSlot,
     callee: u64,
@@ -2899,7 +2899,7 @@ fn number_bits_from_trunc(d: f64, i: i32) -> u64 {
 
 /// A relational operator of the `Test*` compares (`<`, `>`, `<=`, `>=`).
 #[derive(Clone, Copy)]
-enum Rel {
+pub(super) enum Rel {
     Lt,
     Gt,
     Le,
@@ -2911,7 +2911,7 @@ impl Rel {
     /// [`Rel::num`] on the two doubles (test `int32_fast_paths`), with one integer compare in
     /// place of two conversions and a double compare.
     #[inline(always)]
-    fn int(self, a: i32, b: i32) -> bool {
+    pub(super) fn int(self, a: i32, b: i32) -> bool {
         match self {
             Rel::Lt => a < b,
             Rel::Gt => a > b,
@@ -3021,6 +3021,24 @@ fn for_in_prepare_cold(st: &mut St<'_>, cache: R) -> Done {
 pub(crate) fn get_keyed<const RECORDS: bool>(st: &mut St<'_>, object: R, s: FSlot) -> Flow {
     let (o, k) = (st.reg(object), st.acc);
     profile::record_keyed(st, s, o, k);
+    if !RECORDS && !cfg!(no_tail_calls) {
+        let v = load_short::element(o, k);
+        debug_assert_eq!(
+            v,
+            (is_i32(k) && i32_of(k) >= 0 && object::is_array(o))
+                .then(|| object::array_get(o, i32_of(k) as u32))
+                .flatten()
+        );
+        return match v {
+            Some(v) => {
+                #[cfg(test)]
+                dsl::star_count::ELEMENT.with(|n| n.set(n.get() + 1));
+                st.acc = v;
+                Flow::Next
+            }
+            None => keyed_ic::fast_get(st, o, k, s),
+        };
+    }
     if is_i32(k)
         && i32_of(k) >= 0
         && object::is_array(o)
@@ -3939,4 +3957,10 @@ pub(crate) fn access_initializer(st: &mut St<'_>, args: RList) -> Done {
     }
     st.acc = r;
     Done::Next
+}
+
+/// Two int32s: the tag bits of both are set, and only an int32 has them all.
+#[inline(always)]
+pub(super) fn int32s(l: u64, r: u64) -> bool {
+    is_i32(l & r)
 }

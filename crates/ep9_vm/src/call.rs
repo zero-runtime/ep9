@@ -112,7 +112,7 @@ pub(crate) unsafe fn push_frame(
             *fp.offset(slot::PARAM0 - i as isize) = arg(i);
         }
         fill_undefined(base, fp.offset(slot::PARAM0 + 1 - argc as isize));
-        fill_undefined(fp, top);
+        fill_registers(fp, fi.register_count);
     }
     Some(fp)
 }
@@ -122,7 +122,7 @@ pub(crate) unsafe fn push_frame(
 /// have fewer than 10 registers), and the vector loop that LLVM makes of a plain fill costs
 /// more set-up instructions and registers than the T0 call handlers have free (M3-P2 PERF3:
 /// a64 cachegrind t0-call -1.5% against the vector loop; on a64 a loop of 2 stores per pass, or
-/// one counted down, costs more; on x86-64 that loop costs less: `fill_registers`, M10-P3).
+/// one counted down, costs more). The registers of a frame take `fill_registers`.
 /// The volatile store only keeps LLVM from making the vector loop again; it is a plain store.
 ///
 /// # Safety
@@ -183,7 +183,7 @@ pub(crate) unsafe fn push_resume_frame(
 ///
 /// ```text
 /// call site                          primitive receiver of a sloppy bytecode callee
-/// interp/ops.rs call_fast (2 cfgs)   None -> Flow::Cold -> slow::call
+/// interp/ops.rs call_fast (2 cfgs)   None -> Flow::Cold -> slow::call (interp/call_short.rs too)
 /// slow::call, enter_b_cold           None -> wrap_this before push_frame
 /// call_function_object (from Rust)   None -> push_frame, then wrap_this into the receiver slot
 /// call_host (host callee)            no bind, no wrap: the host function gets the raw receiver
@@ -1734,7 +1734,8 @@ mod tail_tests {
 // in the same dispatch run (H20-Q3 rest). Two places take it:
 //
 // ```text
-// T0 call fast path (interp/ops.rs call_fast): a host callee with a FUNCTION receiver
+// T0 call fast path (interp/ops.rs call_fast; in the threaded handlers of aarch64
+//   interp/call_short.rs forward): a host callee with a FUNCTION receiver
 //   ──> forward_frame: no GC point, nothing thrown, the budget above 0 (else None: cold)
 //   (x86-64 without spike-native: from the cold body of the call, after the call record,
 //   interp/ops.rs call_receiver_cold ──> forward_or_call; M8-P0 X86-CALL-FWD)
@@ -2420,59 +2421,104 @@ pub(crate) fn call_host_from_bytecode(
     r
 }
 
-// ---- the x86-64 register fill of a T0 call frame (M10-P3 LEVER-13, CALL-FILL) ----------------
+// ---- the register fill of a new frame (M10-P3 LEVER-13, CALL-FILL; the lane t0-steps) --------
 //
-// On x86-64 (not `spike-native`: the `call_fast` form of `interp/ops.rs`), the registers of a
-// call frame get undefined in a loop of `FILL_STEP` scalar stores per pass (variant A). The
-// count is rounded up to a multiple of `FILL_STEP`, so the last pass of an odd count writes one
-// slot past the frame top, above the new top frame:
+// The registers of a new frame get undefined `FILL_STEP` slots at a time, so the last pass can write
+// slots past the frame top, above the new top frame:
 //
 // ```text
-// fp            fp + register_count = top    top + 1 (odd count only)
+// fp            fp + register_count = top          fp + filled(register_count)
 // |  r0 .. r(m-1): undefined  |  undefined: no frame owns it, the GC does not scan it  |
 //                             ^ top <= limit <= VmStack::end(); [end, end + GUARD) is allocated
 // ```
 //
-// Bytecode runs with no scratch top (frame.rs; the module doc above), so no Value lies above the
-// top frame there, and the GC scans `[base, top)` only. The next frame push writes that slot
-// again. A frame that ends at the stack limit has the `VmStack::GUARD` slot past the end for the
-// store. The other targets take `fill_undefined`, as before.
+// Bytecode runs with no scratch top (frame.rs; the module doc above), a push from Rust lies above the
+// scratch area, and the fill is the last step of a push. So no Value lies above the top there, and
+// the GC scans `[base, top)` only. The next frame push writes those slots again. A frame that ends at
+// the stack limit has the `VmStack::GUARD` slots past the end for the stores.
+//
+// | Target | A pass |
+// |---|---|
+// | x86-64 | 2 scalar stores |
+// | aarch64 | 1 store of 2 vector registers: 4 slots |
+// | others, Miri, `spike-native` on x86-64 | 1 store: the exact range |
+//
+// A frame with no registers (a host frame, a short method) gets no pass.
 
-/// The scalar stores per pass of the x86-64 register fill of a call frame (see above).
-const FILL_STEP: usize = 2;
+/// The slots that one pass of [`fill_registers`] writes.
+const FILL_STEP: usize = if cfg!(miri) {
+    1
+} else if cfg!(target_arch = "aarch64") {
+    4
+} else if cfg!(all(not(feature = "spike-native"), target_arch = "x86_64")) {
+    2
+} else {
+    1
+};
 
 impl crate::frame::VmStack {
     /// Slots past [`VmStack::end`](crate::frame::VmStack::end) that the stack allocates and no
-    /// frame owns: room for the store of [`fill_registers`] past the top of a frame that ends
-    /// at the stack end. 0 where [`fill_registers`] takes [`fill_undefined`].
-    pub(crate) const GUARD: usize =
-        if cfg!(all(not(feature = "spike-native"), target_arch = "x86_64")) {
-            FILL_STEP - 1
-        } else {
-            0
-        };
+    /// frame owns: room for the stores of [`fill_registers`] past the top of a frame that ends
+    /// at the stack end (`filled` of a count is at most the count + this).
+    pub(crate) const GUARD: usize = FILL_STEP - 1;
 }
 
-/// Writes undefined to the `count` registers of the frame at `fp` ([`write_call_header`]). On
-/// x86-64 (not `spike-native`): a loop of `FILL_STEP` scalar stores per pass, so for an odd
-/// `count` the slot `fp + count` above the frame top gets undefined too. Else
-/// [`fill_undefined`]. The stores are volatile, as in [`fill_undefined`], so LLVM does not join
-/// them into vector stores.
+/// The slots from `fp` on that [`fill_registers`] writes for `count` registers.
+#[cfg(test)]
+pub(crate) const fn filled(count: usize) -> usize {
+    count.next_multiple_of(FILL_STEP)
+}
+
+/// Writes undefined to the `count` registers of the frame at `fp`, and to the slots above them up to
+/// `filled` (the table above). The scalar stores are volatile, as in [`fill_undefined`], so LLVM
+/// does not join them into vector stores with a set-up of their own.
 ///
 /// # Safety
-/// `[fp, fp + count)` is the register file of a call frame that ends at most at the stack limit
+/// `[fp, fp + count)` is the register file of a new frame that ends at most at the stack limit
 /// (`call_frame_fp`), above every live frame and scratch Value, and the stack limit is at most
 /// `VmStack::end()`.
 #[inline(always)]
-unsafe fn fill_registers(fp: *mut u64, count: u32) {
+pub(crate) unsafe fn fill_registers(fp: *mut u64, count: u32) {
+    // SAFETY: caller contract.
+    unsafe { fill_with(fp, count, UNDEFINED) }
+}
+
+/// [`fill_registers`] with undefined as the caller has it in a register.
+///
+/// # Safety
+/// As [`fill_registers`]; `undefined` is `UNDEFINED`.
+#[inline(always)]
+pub(crate) unsafe fn fill_with(fp: *mut u64, count: u32, undefined: u64) {
+    debug_assert_eq!(undefined, UNDEFINED);
     let top = fp.wrapping_add(count as usize);
-    #[cfg(all(not(feature = "spike-native"), target_arch = "x86_64"))]
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    if count != 0 {
+        // SAFETY: the pass that starts at `p` writes `[p, p + 4)`, and `p` is below `top`: so each
+        // slot lies below `top + GUARD`, in the stack allocation. A slot past `top` is above the new
+        // top frame, where no live Value is (caller contract). The block changes the flags, one
+        // vector register and the copy of `fp`.
+        unsafe {
+            core::arch::asm!(
+                "dup {v}.2d, {u}",
+                "2:",
+                "stp {v:q}, {v:q}, [{p}], #32",
+                "cmp {p}, {top}",
+                "b.lo 2b",
+                p = inout(reg) fp => _,
+                top = in(reg) top,
+                u = in(reg) undefined,
+                v = out(vreg) _,
+                options(nostack)
+            );
+        }
+    }
+    #[cfg(all(not(miri), not(feature = "spike-native"), target_arch = "x86_64"))]
     {
         let mut p = fp;
         while p < top {
             // SAFETY: `p < top <= limit <= end` (caller contract), so `[p, p + FILL_STEP)` lies
             // below `end + GUARD`, in the stack allocation. A slot past `top` is above the new
-            // top frame, where no live Value is (bytecode runs with no scratch top).
+            // top frame, where no live Value is.
             unsafe {
                 p.write_volatile(UNDEFINED);
                 p.wrapping_add(1).write_volatile(UNDEFINED);
@@ -2480,7 +2526,11 @@ unsafe fn fill_registers(fp: *mut u64, count: u32) {
             p = p.wrapping_add(FILL_STEP);
         }
     }
-    #[cfg(not(all(not(feature = "spike-native"), target_arch = "x86_64")))]
+    #[cfg(any(
+        miri,
+        all(feature = "spike-native", target_arch = "x86_64"),
+        not(any(target_arch = "aarch64", target_arch = "x86_64"))
+    ))]
     // SAFETY: `[fp, fp + count)` is writable (caller contract).
     unsafe {
         fill_undefined(fp, top);

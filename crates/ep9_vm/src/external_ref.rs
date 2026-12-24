@@ -85,6 +85,28 @@ impl<T> ExternalRef<T> {
     }
 }
 
+/// The encoding with its offset in a register: a fast body of T0 has the number `-offset` there
+/// (`interp::tag::Tag`), because it is the int32 tag too.
+impl<T> ExternalRef<T> {
+    /// [`ExternalRef::new`]; `minus_offset` is [`MINUS_OFFSET`].
+    #[inline(always)]
+    pub(crate) fn new_with(p: *const T, minus_offset: u64) -> ExternalRef<T> {
+        debug_assert_eq!(minus_offset, MINUS_OFFSET);
+        ExternalRef::from_word((p.expose_provenance() as u64).wrapping_sub(minus_offset))
+    }
+
+    /// [`ExternalRef::get`]; `minus_offset` is [`MINUS_OFFSET`].
+    #[inline(always)]
+    pub(crate) fn get_with(self, minus_offset: u64) -> *const T {
+        debug_assert_eq!(minus_offset, MINUS_OFFSET);
+        core::ptr::with_exposed_provenance(self.word.wrapping_add(minus_offset) as usize)
+    }
+}
+
+/// The negative of the offset of a native word: the int32 tag.
+pub(crate) const MINUS_OFFSET: u64 = ep9_value::encoding::NUMBER_TAG;
+const _: () = assert!(MINUS_OFFSET == DOUBLE_ENCODE_OFFSET.wrapping_neg());
+
 #[cfg(test)]
 mod tests {
     use super::ExternalRef;
@@ -104,6 +126,14 @@ mod tests {
         assert_eq!(back, p);
         // SAFETY: `back` is `p`, which points at the live local `x`.
         assert_eq!(unsafe { *back }, 7);
+        // The same word and pointer with the offset in a register.
+        let with = ExternalRef::new_with(p, super::MINUS_OFFSET);
+        assert_eq!(
+            (with.to_word(), with.get_with(super::MINUS_OFFSET)),
+            (r.to_word(), p)
+        );
+        // SAFETY: as above.
+        assert_eq!(unsafe { *with.get_with(super::MINUS_OFFSET) }, 7);
     }
 
     /// `addr` gives the address of a native word and `None` for any other Value (M5-P3

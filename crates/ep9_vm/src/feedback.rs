@@ -299,6 +299,7 @@ fn link(fi: &FunctionInfo, slot: &Slot, v: u64) {
     debug_assert_eq!(slot.bits(), v);
     fi.feedback.set(slot);
     fi.vector.set(v);
+    fi.slot.vector_made();
 }
 
 // ---- T1 stage S4a: the VectorMade sample (at the file end, so no line above moves) ----

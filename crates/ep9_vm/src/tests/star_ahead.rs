@@ -1,10 +1,10 @@
-//! The `Star` that the dispatch of the instruction before it runs on x86-64
+//! The `Star` that the dispatch of the instruction before it runs on x86-64 and aarch64
 //! (`interp::dsl::star_ahead`).
 //!
 //! | Test | It proves |
 //! |---|---|
 //! | [`an_opcode_and_the_star_after_it_run_as_two_instructions`] | for each opcode of `star_ahead_of`, and for `GetKeyedProperty`, on fast, cold and throwing operands: the register, the accumulator and the other registers are as after the two instructions, for a local, a parameter and a register that needs a `Wide` prefix, for two `Star`s, and with no `Star` at all; every expansion gives the same answers |
-//! | [`the_dispatch_runs_one_one_byte_star`] | the threaded dispatch on x86-64 does run the one-byte `Star` (once, also with two of them), and no `Wide` one; `GetKeyedProperty`, the match loop and the other targets never do |
+//! | [`the_dispatch_runs_one_one_byte_star`] | the threaded dispatch on x86-64 and aarch64 does run the one-byte `Star` (once, also with two of them), and no `Wide` one; `GetKeyedProperty`, the match loop and the other targets never do |
 
 use ep9_bytecode::{FeedbackSlotKind as F, FunctionBuilder, FunctionId, Register, VerifiedUnit};
 
@@ -322,7 +322,10 @@ fn the_dispatch_runs_one_one_byte_star() {
                         | Then::Same(Dst::Wide)
                         | Then::Other(Dst::Wide)
                 );
-                let threaded = cfg!(target_arch = "x86_64") && d != Dispatch::Match;
+                let threaded = cfg!(any(
+                    target_arch = "x86_64",
+                    all(target_arch = "aarch64", not(no_tail_calls))
+                )) && d != Dispatch::Match;
                 let want = u32::from(threaded && op.looks_at_the_star() && one_byte);
                 assert_eq!(runs, want, "{} {op:?} {then:?}", d.name());
             }

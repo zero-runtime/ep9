@@ -162,14 +162,21 @@ impl FunctionInfo {
         unit: *const LoadedUnit,
         name: FnName,
     ) -> FunctionInfo {
+        let flags = bytecode_flags(f);
+        let slot = DispatchSlot::new(
+            DispatchKind::Interp,
+            f.bytecode.as_ptr().expose_provenance(),
+        );
+        slot.set_bytecode_call(
+            f.parameter_count,
+            flags & fi_flags::STRICT != 0,
+            flags & fi_flags::CLASS_CONSTRUCTOR != 0,
+        );
         FunctionInfo {
-            slot: DispatchSlot::new(
-                DispatchKind::Interp,
-                f.bytecode.as_ptr().expose_provenance(),
-            ),
+            slot,
             register_count: f.register_count,
             parameter_count: f.parameter_count,
-            flags: bytecode_flags(f),
+            flags,
             function_id,
             code: f.bytecode.as_ptr(),
             code_len: f.bytecode.len() as u32,

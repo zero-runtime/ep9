@@ -920,7 +920,7 @@ macro_rules! expand_threaded {
                 // SAFETY: as above; a verified function never falls off its end.
                 let mut st = unsafe { St::new(cx, pc, fp, acc, pc.add(len)) };
                 let next: *const u8 = $crate::interp::ops::if_cold!($name {
-                    match $crate::interp::dsl::fast_body!($mode, $name, st; $($oname),*) {
+                    match $crate::interp::dsl::fast_body!($tail, $mode, $name, st; $($oname),*) {
                         Flow::Next => st.next,
                         Flow::Jump(t) => t,
                         Flow::Cold => {
@@ -1634,6 +1634,13 @@ pub(crate) fn dispatch_pc(next: *const u8) -> *const u8 {
     }
 }
 
+/// `p`, through an empty `asm!` block on x86-64: LLVM keeps the sum in one register and does not fold
+/// its parts into each address that comes from it. Other targets: `p`.
+#[inline(always)]
+pub(crate) fn one_register(p: *mut u64) -> *mut u64 {
+    dispatch_pc(p.cast_const().cast()).cast_mut().cast()
+}
+
 /// [`dispatch_pc`] of the threaded handler `$name`. `GetNamedProperty` and `TestTypeOf` take
 /// `next` as it is: with the `asm!` block LLVM merged their dispatch tails (3 into 1), so the
 /// hit paths of their jump tables ran one more `jmp` (x86-64 asm, X86SHAPE try 3).
@@ -1665,15 +1672,149 @@ pub(crate) use dispatch_pc_of;
 /// (a `Relaxed` atomic load of the header's shape id) stays, and with it the test. The handler
 /// type, its arguments, the pinned registers, the expansion count and the handler count do not
 /// change; the `full` tables run the same code as before.
+///
+/// Three more groups have a first step here (`$tail`: `return` in a sibling expansion): the four
+/// relational tests ([`int_branch`]), the `Call*` opcodes ([`short_call`]) and, in the body of
+/// `GetKeyedProperty` with `RECORDS` false, an element of an Array (`interp::load_short`). A build
+/// with no optimization leaves them out (`no_tail_calls`, build.rs).
 macro_rules! fast_body {
-    (ics_only, GetKeyedProperty, $st:ident; $object:ident, $s:ident) => {
+    ($tail:tt, ics_only, GetKeyedProperty, $st:ident; $object:ident, $s:ident) => {
         $crate::interp::ops::get_keyed::<false>(&mut $st, $object, $s)
     };
-    ($mode:ident, $name:ident, $st:ident; $($a:ident),*) => {
+    ($tail:tt, $mode:ident, TestLessThan, $st:ident; $lhs:ident, $s:ident) => {{
+        $crate::interp::dsl::int_branch!($tail, $st, $lhs, Lt);
+        $crate::interp::ops::TestLessThan::fast(&mut $st, $lhs, $s)
+    }};
+    ($tail:tt, $mode:ident, TestGreaterThan, $st:ident; $lhs:ident, $s:ident) => {{
+        $crate::interp::dsl::int_branch!($tail, $st, $lhs, Gt);
+        $crate::interp::ops::TestGreaterThan::fast(&mut $st, $lhs, $s)
+    }};
+    ($tail:tt, $mode:ident, TestLessThanOrEqual, $st:ident; $lhs:ident, $s:ident) => {{
+        $crate::interp::dsl::int_branch!($tail, $st, $lhs, Le);
+        $crate::interp::ops::TestLessThanOrEqual::fast(&mut $st, $lhs, $s)
+    }};
+    ($tail:tt, $mode:ident, TestGreaterThanOrEqual, $st:ident; $lhs:ident, $s:ident) => {{
+        $crate::interp::dsl::int_branch!($tail, $st, $lhs, Ge);
+        $crate::interp::ops::TestGreaterThanOrEqual::fast(&mut $st, $lhs, $s)
+    }};
+    (return, $mode:ident, CallAnyReceiver, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallAnyReceiver, $st; $($a),*)
+    };
+    (return, $mode:ident, CallProperty, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallProperty, $st; $($a),*)
+    };
+    (return, $mode:ident, CallProperty0, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallProperty0, $st; $($a),*)
+    };
+    (return, $mode:ident, CallProperty1, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallProperty1, $st; $($a),*)
+    };
+    (return, $mode:ident, CallProperty2, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallProperty2, $st; $($a),*)
+    };
+    (return, $mode:ident, CallUndefinedReceiver, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallUndefinedReceiver, $st; $($a),*)
+    };
+    (return, $mode:ident, CallUndefinedReceiver0, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallUndefinedReceiver0, $st; $($a),*)
+    };
+    (return, $mode:ident, CallUndefinedReceiver1, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallUndefinedReceiver1, $st; $($a),*)
+    };
+    (return, $mode:ident, CallUndefinedReceiver2, $st:ident; $($a:ident),*) => {
+        $crate::interp::dsl::short_call!($mode, CallUndefinedReceiver2, $st; $($a),*)
+    };
+    ($tail:tt, $mode:ident, $name:ident, $st:ident; $($a:ident),*) => {
         $crate::interp::ops::$name::fast(&mut $st, $($a),*)
     };
 }
 pub(crate) use fast_body;
+
+/// The first step of the four relational tests: two int32s, and a one-byte `JumpIfFalse` next (an
+/// `if` or a loop). The compare of the processor is the branch, so no boolean is made for it: the
+/// accumulator is the boolean of each arm. All else goes on to the fast body and [`branch_ahead`].
+macro_rules! int_branch {
+    ($tail:tt, $st:ident, $lhs:ident, $rel:ident) => {
+        let (l, r) = ($st.reg($lhs), $st.acc);
+        if !cfg!(no_tail_calls)
+            && $crate::interp::ops::int32s(l, r)
+            // SAFETY: the instruction after a test in verified code.
+            && unsafe { *$st.next } == ep9_bytecode::Opcode::JumpIfFalse as u8
+        {
+            use $crate::interp::dsl::ahead;
+            let St { cx, fp, next, .. } = $st;
+            $crate::interp::dsl::count_t0(cx);
+            #[cfg(test)]
+            $crate::interp::dsl::star_count::INT_BRANCH.with(|n| n.set(n.get() + 1));
+            if $crate::interp::ops::Rel::$rel.int(l as i32, r as i32) {
+                let (to, acc) = (ahead::apart(next.wrapping_add(ahead::LEN)), $crate::frame::TRUE);
+                $crate::interp::dsl::branch_ahead!(@go $tail, cx, to, fp, acc);
+            }
+            // SAFETY: a verified one-byte branch at `next`.
+            let to = ahead::apart(unsafe { ahead::target::<$crate::interp::dsl::S1>(next) });
+            let acc = $crate::frame::FALSE;
+            $crate::interp::dsl::branch_ahead!(@go $tail, cx, to, fp, acc);
+        }
+    };
+}
+pub(crate) use int_branch;
+
+/// The fast body of a `Call*` opcode in a sibling expansion: the short path
+/// (`interp::call_short`), and a tail jump to the general path for what it leaves out. The `become`
+/// expansion runs the general path (`become` needs the signature of the handlers).
+macro_rules! short_call {
+    (@records ics_only) => { false };
+    (@records full) => { true };
+    ($mode:ident, $name:ident, $st:ident; $($a:ident),*) => {{
+        const RECORDS: bool = $crate::interp::dsl::short_call!(@records $mode);
+        if cfg!(no_tail_calls) {
+            $crate::interp::ops::$name::fast(&mut $st, $($a),*)
+        } else {
+            // The path reads its operands on its own, each where it uses it.
+            use $crate::interp::call_short::{self, Short};
+            match call_short::short::<call_short::$name, RECORDS>(&mut $st) {
+                Short::Flow(flow) => flow,
+                Short::More(callee, this) => {
+                    let St { cx, pc, fp, .. } = $st;
+                    // SAFETY: the state of this handler and the values of its short path.
+                    unsafe {
+                        return call_short::more::<call_short::$name, RECORDS>(
+                            cx, pc, fp, callee, this,
+                        );
+                    }
+                }
+                Short::Threaded(callee, this) => {
+                    let St { cx, pc, fp, .. } = $st;
+                    // SAFETY: as above.
+                    unsafe {
+                        return call_short::threaded::<call_short::$name, RECORDS>(
+                            cx, pc, fp, callee, this,
+                        );
+                    }
+                }
+                Short::Forward(callee, this) => {
+                    let St { cx, pc, fp, .. } = $st;
+                    // SAFETY: as above.
+                    unsafe {
+                        return call_short::forward::<call_short::$name, RECORDS>(
+                            cx, pc, fp, callee, this,
+                        );
+                    }
+                }
+                Short::Rest(callee, this) => {
+                    let St { cx, pc, fp, .. } = $st;
+                    // SAFETY: as above.
+                    unsafe {
+                        return call_short::rest::<call_short::$name, RECORDS>(
+                            cx, pc, fp, callee, this,
+                        );
+                    }
+                }
+            }
+        }
+    }};
+}
+pub(crate) use short_call;
 
 // ---- the late `dst` read of the fused Star opcodes (the STAR-DST probe, SC b2) --------------
 
@@ -2677,7 +2818,10 @@ pub(crate) mod ahead {
     ///
     /// # Safety
     /// `pc` is a one-byte `Star` of verified code.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", not(no_tail_calls))
+    ))]
     #[inline(always)]
     pub(crate) unsafe fn star(pc: *const u8) -> (super::R, *const u8) {
         // SAFETY: caller contract: the operand byte follows the opcode.
@@ -2710,19 +2854,20 @@ pub(crate) mod ahead {
     }
 }
 
-// ---- the `Star` after a value (x86-64) --------------------------------------------------------
+// ---- the `Star` after a value (x86-64, aarch64) -----------------------------------------------
 //
 // BytecodeGen puts a `Star` after most of the opcodes that `star_ahead_of` names. Their threaded
-// handlers on x86-64 have the next opcode in a register for the dispatch, so they run such a
-// `Star` themselves:
+// handlers have the next opcode in a register for the dispatch, so they run such a `Star`
+// themselves:
 //
 // ```text
 // before   Add ──dispatch──> Star ──dispatch──> next
 // now      Add (stores the accumulator too) ──dispatch──> next
 // ```
 //
-// Only x86-64: there a dispatch jump costs more than the compare and the store. On aarch64 the
-// compare is one more instruction in each run with no `Star` after it.
+// A dispatch jump that is guessed wrong costs far more than the compare, which is one more
+// instruction in each run with no `Star` after it (aarch64, 8 JetStream programs: instructions
+// +0.3%, cycles -2.8%; crypto +0.7% and -16%).
 //
 // The `Star` cannot throw, polls nothing and records nothing, so the state after it is the one
 // that its own handler gives. A break byte in its place is another opcode: its handler runs.
@@ -2767,13 +2912,14 @@ macro_rules! star_ahead_of {
 }
 pub(crate) use star_ahead_of;
 
-/// x86-64: the whole dispatch of `$next`. If it is a one-byte `Star`, stores the accumulator to
-/// its register and dispatches the instruction after it. A `Star` behind a prefix runs in its own
-/// handler. Other targets: nothing (the caller dispatches `$next`). LLVM lets both arms end in
-/// one dispatch jump; a copy with a jump for each arm was not faster.
+/// x86-64 and aarch64: the whole dispatch of `$next`. If it is a one-byte `Star`, stores the
+/// accumulator to its register and dispatches the instruction after it. A `Star` behind a prefix
+/// runs in its own handler. Other targets, and aarch64 with no optimization (`no_tail_calls`,
+/// build.rs): nothing (the caller dispatches `$next`). LLVM lets both arms end in one dispatch jump;
+/// on x86-64 a copy with a jump for each arm was not faster.
 macro_rules! star_ahead {
     ($tail:tt, $cx:ident, $next:ident, $fp:ident, $acc:ident) => {{
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", all(target_arch = "aarch64", not(no_tail_calls))))]
         {
             let to = $crate::interp::dsl::dispatch_pc($next);
             // SAFETY: `to` is an instruction start of verified code or a VM stub.
@@ -2845,12 +2991,17 @@ macro_rules! return_ahead {
 }
 pub(crate) use return_ahead;
 
-/// Test builds only: the `Star`s that the dispatch before them ran on this thread.
+/// Test builds only: the runs of some steps on this thread, first the `Star`s that the dispatch
+/// before them ran.
 #[cfg(test)]
 pub(crate) mod star_count {
     thread_local! {
         pub(crate) static STAR_AHEAD: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
         /// The `Return`s that [`return_ahead`] ran.
         pub(crate) static RETURN_AHEAD: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+        /// The compares that [`int_branch`] ran, each with the branch after it.
+        pub(crate) static INT_BRANCH: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+        /// The elements that `interp::load_short` found for `GetKeyedProperty`.
+        pub(crate) static ELEMENT: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
     }
 }

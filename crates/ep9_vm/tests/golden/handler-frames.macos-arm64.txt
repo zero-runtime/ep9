@@ -7,11 +7,6 @@
 # updates this file in the same PR: run that command with `--bless`, or copy the CI `frame` rows.
 target aarch64-apple-darwin
 ics BadOpcode 2
-ics CallAnyReceiver 4
-ics CallProperty 4
-ics CallProperty2 2
-ics CallUndefinedReceiver 2
-ics CallUndefinedReceiver2 2
 ics CloneObject 12
 ics Construct 12
 ics CreateArrayLiteral 12
@@ -22,11 +17,6 @@ ics CreateFunctionContext 8
 ics CreateObjectLiteral 12
 ics TestInstanceOf 2
 sib BadOpcode 2
-sib CallAnyReceiver 4
-sib CallProperty 4
-sib CallProperty2 2
-sib CallUndefinedReceiver 2
-sib CallUndefinedReceiver2 2
 sib CloneObject 12
 sib Construct 12
 sib CreateArrayLiteral 12
