@@ -29,7 +29,8 @@
 //!              ([`rejected`]), an async waiter ([`async_waiter`]), or closure data of the
 //!              builtins
 //! a reaction   an ELEMENTS list of [`reaction::COUNT`] (one cell; JS never sees one)
-//! an entry     what stands in a reaction list: a derived promise or a reaction ([`Entry`])
+//! an entry     what stands in a reaction list: a derived promise, a reaction, or an async function
+//!              or async generator object that waits in an `await` ([`Entry`])
 //! a job        4 words of the queue, no cell ([`Job`])
 //! ```
 //!
@@ -66,8 +67,8 @@ use crate::{object, shape};
 /// ```
 pub(crate) mod promise {
     /// An int32: the `[[PromiseState]]` in [`STATE_MASK`] ([`PENDING`], [`FULFILLED`] or
-    /// [`REJECTED`]), `[[PromiseIsHandled]]` ([`HANDLED`]), and the role of a derived promise
-    /// ([`ROLE_MASK`]).
+    /// [`REJECTED`]), `[[PromiseIsHandled]]` ([`HANDLED`]), `[[AlreadyResolved]]` of its first
+    /// resolving functions ([`RESOLVED`]), and the role of a derived promise ([`ROLE_MASK`]).
     pub const FLAGS: usize = 0;
     /// `[[PromiseResult]]`.
     pub const RESULT: usize = 1;
@@ -97,6 +98,10 @@ pub(crate) mod promise {
     pub const STATE_MASK: i32 = 3;
     /// `[[PromiseIsHandled]]` in [`FLAGS`].
     pub const HANDLED: i32 = 1 << 2;
+    /// `[[AlreadyResolved]]` of the first pair of resolving functions, in [`FLAGS`]
+    /// (`Cx::resolving_function`): the promise itself is what the two functions share. Any later pair
+    /// of the same promise has a record ([`super::resolving`]).
+    pub const RESOLVED: i32 = 1 << 3;
     /// What a derived promise is for a list now, in [`FLAGS`].
     pub const ROLE_MASK: i32 = 1 << 4;
     /// In no list.
@@ -161,13 +166,32 @@ impl PromiseFields {
     #[inline(always)]
     pub fn fulfilled_and_handled(self) -> Option<u64> {
         let (c, f) = (self.slots?, self.get(promise::FLAGS));
-        if f & !flag_bits(promise::HANDLED | promise::ROLE_MASK) != int32_bits(promise::FULFILLED) {
+        let any = promise::HANDLED | promise::RESOLVED | promise::ROLE_MASK;
+        if f & !flag_bits(any) != int32_bits(promise::FULFILLED) {
             return None;
         }
         if f & flag_bits(promise::HANDLED) == 0 {
             put_plain(c, promise::FLAGS, f | flag_bits(promise::HANDLED));
         }
         Some(self.get(promise::RESULT))
+    }
+
+    /// Fulfills the pending promise with `v` and gives its reactions ([`promise::REACTIONS`]). Not a
+    /// GC point.
+    #[inline(always)]
+    pub fn fulfill(self, rt: &Runtime, v: u64) -> u64 {
+        debug_assert!(self.known_state() == Some(promise::PENDING));
+        let reactions = self.get(promise::REACTIONS);
+        self.set(rt, promise::RESULT, v);
+        let Some(c) = self.slots else {
+            self.set_checked(rt, promise::REACTIONS, UNDEFINED);
+            self.set_state(rt, promise::FULFILLED);
+            return reactions;
+        };
+        put_plain(c, promise::REACTIONS, UNDEFINED);
+        let f = self.get(promise::FLAGS) | flag_bits(promise::FULFILLED);
+        put_plain(c, promise::FLAGS, f);
+        reactions
     }
 
     /// Field `i`, a constant of [`promise`] below [`promise::COUNT`].
@@ -226,6 +250,24 @@ impl PromiseFields {
     pub fn known_state(self) -> Option<i32> {
         let s = crate::runtime::val(self.get(promise::FLAGS)).as_int32()? & promise::STATE_MASK;
         (s != promise::STATE_MASK).then_some(s)
+    }
+
+    /// True if [`promise::RESOLVED`] is not set: no first resolving function was called.
+    #[inline]
+    pub fn is_unresolved(self) -> bool {
+        self.flags() & promise::RESOLVED == 0
+    }
+
+    /// The steps 4 and 5 of the first resolving functions (§27.2.1.3.1, §27.2.1.3.2): sets
+    /// `[[AlreadyResolved]]`; false if it was set. Not a GC point.
+    #[inline]
+    pub fn take_resolve(self, rt: &Runtime) -> bool {
+        let f = self.flags();
+        if f & promise::RESOLVED != 0 {
+            return false;
+        }
+        self.set(rt, promise::FLAGS, int32_bits(f | promise::RESOLVED));
+        true
     }
 
     /// Makes the state of a pending promise `state`; the other flags stay.
@@ -364,12 +406,6 @@ impl Derived {
         Some(reactions)
     }
 
-    /// True if no entry of the list stands behind it.
-    #[inline(always)]
-    pub fn is_last(self) -> bool {
-        self.get(promise::NEXT) == UNDEFINED
-    }
-
     /// A new pending promise of the shape `s` (`PromiseCache::shape_for`) in the role `role`, with
     /// its NEXT, HANDLER and ARGUMENT: its bits. The caller links it. GC point.
     #[inline(always)]
@@ -450,21 +486,87 @@ impl Derived {
     }
 }
 
-/// An entry of the reaction list of a promise: 2 forms, each with a NEXT.
+/// An entry of the reaction list of a promise: 3 forms, each with a NEXT.
+///
+/// AWAIT-SELF. The object of an async function or an async generator waits for one promise at a time,
+/// so it stands in the list itself, with no reaction cell. Its NEXT is the place of the sent value
+/// (`genf::REGS_INPUT`), which nothing uses between the `await` and the resume: the job writes the
+/// value there. An object that a program can hold stands there only as the oldest entry: with an entry
+/// behind it, it would keep that waiter alive (`Cx::await_pending`).
+///
+/// ```text
+///   await p, p pending      REGS[0] = the entry before it, or null    (undefined: it does not wait)
+///   p settles               REGS[0] = undefined, an AWAIT job
+///   the job                 REGS[0] = the value; the frame runs; ResumeGenerator makes it undefined
+/// ```
 #[derive(Clone, Copy)]
 pub(crate) enum Entry {
     /// A reaction cell.
     Cell(Reaction),
     /// A derived promise.
     Derived(Derived),
+    /// An async function object or an async generator object.
+    Await(Waiting),
+}
+
+/// An async function or async generator object that stands in a reaction list ([`Entry::Await`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Waiting {
+    object: u64,
+    /// Its REGS cell.
+    regs: CellPtr,
+}
+
+impl Waiting {
+    const NEXT: usize = object::elems::DATA + 8 * object::genf::REGS_INPUT;
+
+    /// The REGS cell of `g`, if `g` is an object that an `await` suspends and has one. Any Value.
+    #[inline(always)]
+    fn regs(g: u64) -> Option<CellPtr> {
+        crate::generator::await_object(g)?;
+        let regs = object::gen_get(g, object::genf::REGS);
+        // Undefined once the body ended. A REGS cell has the place of the sent value always.
+        (cell_kind(regs) == kind::ELEMENTS.get()).then(|| object::cell(regs))
+    }
+
+    /// `g` as an entry that waits. Any Value. Not a GC point.
+    #[inline(always)]
+    fn of(g: u64) -> Option<Waiting> {
+        let regs = Waiting::regs(g)?;
+        (object::rd(regs, Waiting::NEXT) != UNDEFINED).then_some(Waiting { object: g, regs })
+    }
+
+    /// Makes `g` an entry before the entry `next` (undefined: none); the caller links it. False, and
+    /// nothing done, if it has no saved values or waits already (only bytecode that the front end
+    /// does not make can do that). Not a GC point.
+    #[inline(always)]
+    pub fn start(rt: &Runtime, g: u64, next: u64) -> bool {
+        let Some(regs) = Waiting::regs(g) else {
+            return false;
+        };
+        if object::rd(regs, Waiting::NEXT) != UNDEFINED {
+            return false;
+        }
+        let next = if next == UNDEFINED { NULL } else { next };
+        object::wr(&rt.heap, regs, Waiting::NEXT, next);
+        true
+    }
+
+    #[inline(always)]
+    fn next(self) -> u64 {
+        match object::rd(self.regs, Waiting::NEXT) {
+            NULL => UNDEFINED,
+            next => next,
+        }
+    }
 }
 
 impl Entry {
     /// The entry that a field of a reaction list holds (a promise's REACTIONS, or the NEXT of an
     /// entry), or `None` for undefined. An embedder can write the slots of a promise
-    /// (`Cx::set_slot`), so every value that is no pending reaction ([`reaction::PENDING`]) and no
-    /// derived promise in the role WAIT panics in every build: a field of an entry is then always
-    /// inside its cell. Not a GC point.
+    /// (`Cx::set_slot`), so every value that is no pending reaction ([`reaction::PENDING`]), no
+    /// object that waits ([`Waiting`]) and no derived promise in the role WAIT panics in every build:
+    /// a field of an entry is then always inside its cell. Not a GC point.
     #[inline]
     pub fn from_field(v: u64) -> Option<Entry> {
         if v == UNDEFINED {
@@ -480,7 +582,11 @@ impl Entry {
         }
         match Derived::of(v) {
             Some(d) if d.role() == promise::WAIT => Some(Entry::Derived(d)),
-            _ => forged_reaction(),
+            Some(_) => forged_reaction(),
+            None => match Waiting::of(v) {
+                Some(g) => Some(Entry::Await(g)),
+                None => forged_reaction(),
+            },
         }
     }
 
@@ -489,6 +595,7 @@ impl Entry {
         match self {
             Entry::Cell(c) => c.0,
             Entry::Derived(d) => d.promise,
+            Entry::Await(g) => g.object,
         }
     }
 
@@ -497,6 +604,7 @@ impl Entry {
         match self {
             Entry::Cell(c) => c.get(reaction::NEXT),
             Entry::Derived(d) => d.get(promise::NEXT),
+            Entry::Await(g) => g.next(),
         }
     }
 
@@ -510,6 +618,14 @@ impl Entry {
             Entry::Derived(d) => {
                 let handler = d.leave(reject);
                 Job::of_derived(rt, d.promise, handler, reject, v)
+            }
+            Entry::Await(g) => {
+                // Undefined is no cell: no barrier (E1).
+                object::init(g.regs, Waiting::NEXT, UNDEFINED);
+                Job {
+                    reject,
+                    ..Job::new(JobKind::Await, g.object, v, UNDEFINED)
+                }
             }
             Entry::Cell(r) => {
                 r.set_plain(reaction::NEXT, UNDEFINED);
@@ -536,10 +652,16 @@ impl Entry {
 /// `finally` (`Cx::promise_finally_fast`, PROMISE-FINALLY-FAST) has the promise of the call in
 /// PROMISE, the realm record in RESOLVE, the int32 [`reaction::FINALLY`] in REJECT, and
 /// onFinally in both handler slots: its job runs `Cx::finally_reaction_job`. The reaction of an
-/// element of a fast `Promise.all` (`Cx::promise_then_element`, PROMISE-ALL-FAST) has no
-/// promise: the index of the element (an int32) in RESOLVE, the int32 [`reaction::ELEMENT`]
-/// in REJECT, and in the Fulfill handler's slot the record of the call ([`AllRecord`]), which is no
-/// function: the job stores the value itself (`Cx::element_job`).
+/// element of `Promise.all`, `allSettled`, `any` or `race` (`Cx::promise_combinator`,
+/// COMBINATOR-DIRECT; `Cx::promise_then_element`) has no promise: the index of the element (an int32)
+/// in RESOLVE, the int32 [`reaction::ELEMENT`] in REJECT, and in each handler slot a target. The job
+/// does the steps itself (`Cx::element_job`):
+///
+/// ```text
+///   the record of the call ([`AllRecord`])   stores what the element gives at its index
+///   the promise of the call                  resolves or rejects it: its first resolving functions
+///   a function                               calls it: a resolving function of the call
+/// ```
 ///
 /// The fields are the entries of an ELEMENTS list (one cell, as a job; REACTION-ONE-CELL, R35
 /// B4). [`Reaction`] makes and reads it.
@@ -560,8 +682,13 @@ pub(crate) mod reaction {
     /// The value of [`REJECT`] in the reaction of a fast `finally` (a reject function is an
     /// object, and the realm record of PROMISE-SPECIES-FAST is no int32).
     pub const FINALLY: i32 = 1;
-    /// The value of [`REJECT`] in the reaction of an element of a fast `Promise.all`.
+    /// The value of [`REJECT`] in the reaction of an element of `Promise.all`, `allSettled`, `any` or
+    /// `race`.
     pub const ELEMENT: i32 = 2;
+    /// The value of [`REJECT`] in the reaction of a step of an async-from-sync iterator
+    /// (`Cx::sync_step`): PROMISE is the promise of the step, RESOLVE its `done` (a boolean), and both
+    /// handler slots hold the sync iterator that a rejection closes, or undefined.
+    pub const SYNC_STEP: i32 = 3;
     /// The next entry of the list of the promise (undefined: last).
     pub const NEXT: usize = 4;
     /// `[[Handler]]` of the Fulfill reaction (undefined: empty).
@@ -630,9 +757,19 @@ pub(crate) mod all_record {
     pub const REMAINING: usize = 0;
     /// `[[Values]]` or `[[Errors]]`: the internal list array.
     pub const LIST: usize = 1;
-    /// `[[Capability]].[[Resolve]]` of `Promise.all`.
+    /// `[[Capability]].[[Resolve]]`, or the promise of the capability itself, whose first resolving
+    /// functions stand for it (COMBINATOR-DIRECT, `Cx::promise_combinator`).
     pub const RESOLVE: usize = 2;
-    pub const COUNT: usize = 3;
+    /// What an element stores: the int32 [`VALUES`], [`RESULTS`] or [`ERRORS`].
+    pub const KIND: usize = 3;
+    pub const COUNT: usize = 4;
+
+    /// `Promise.all`: the values.
+    pub const VALUES: i32 = 0;
+    /// `Promise.allSettled`: a result object for each value and each reason.
+    pub const RESULTS: i32 = 1;
+    /// `Promise.any`: the reasons. The last one rejects with an AggregateError of them.
+    pub const ERRORS: i32 = 2;
 }
 
 /// The slots of a record ([`all_record`]) behind one check of its cells, as [`PromiseFields`].
@@ -665,17 +802,18 @@ impl AllRecord {
         object::rd(self.0, object::elems::DATA + 8 * i)
     }
 
-    /// `[[RemainingElements]]` + `by`, stored; gives the new value.
+    /// `[[RemainingElements]]` + `by`, stored; true if it is 0 now.
     #[inline]
-    pub fn count(self, by: f64) -> f64 {
-        let n = crate::runtime::val(self.get(all_record::REMAINING))
-            .as_number()
-            .unwrap_or(0.0)
-            + by;
+    pub fn count(self, by: i32) -> bool {
+        let old = crate::runtime::val(self.get(all_record::REMAINING));
+        let new = match old.as_int32().and_then(|n| n.checked_add(by)) {
+            Some(n) => int32_bits(n),
+            None => crate::conv::num(old.as_number().unwrap_or(0.0) + f64::from(by)),
+        };
         // A Number is no cell: no barrier (E1).
         let at = object::elems::DATA + 8 * all_record::REMAINING;
-        object::init(self.0, at, crate::conv::num(n));
-        n
+        object::init(self.0, at, new);
+        new == int32_bits(0)
     }
 }
 
@@ -695,8 +833,10 @@ fn forged_reaction() -> ! {
 ///                                                              or rejects the promise in the realm
 ///   Thenable         a promise, the thenable, its `then`       NewPromiseResolveThenableJob
 ///   Await            an async function or generator object, v  an `await` (ASYNC-AWAIT-FAST)
-///   Element          the record of a `Promise.all`, v, index   its element (PROMISE-ALL-FAST)
-///     with `reject`  the reject function, v
+///   Element          a target, v, index                        an element of `Promise.all`,
+///                                                              `allSettled`, `any` or `race`
+///   SyncStep         a promise, v, `done`                      a step of `for await` over a sync
+///     with `reject`  a promise, v, the iterator or undefined   iterator (SYNC-STEP)
 ///   Finally          a promise, v, a realm record              jobs 2 and 3 of a fast `finally`
 ///   Callback         the callback, its argument                an embedder's job (`Cx::enqueue_job`)
 /// ```
@@ -709,6 +849,7 @@ pub(crate) enum JobKind {
     Thenable,
     Await,
     Element,
+    SyncStep,
     /// The second and third job of a fast `finally` in one (`Cx::finally_value_job`,
     /// PROMISE-FINALLY-FAST). The 2 jobs of the spec steps are always next to each other in the
     /// queue, so no job can run between them. One interrupt budget unit fewer per `finally` (not
@@ -796,6 +937,14 @@ impl Job {
         let job = if promise == UNDEFINED && last == int32_bits(reaction::ELEMENT) {
             // `resolve` is the index.
             Job::new(JobKind::Element, handler, v, resolve)
+        } else if last == int32_bits(reaction::SYNC_STEP) {
+            // `resolve` is `done`; `handler` is no function, but the iterator.
+            Job::new(
+                JobKind::SyncStep,
+                promise,
+                v,
+                if reject { handler } else { resolve },
+            )
         } else if promise == UNDEFINED && crate::generator::await_object(handler).is_some() {
             Job::new(JobKind::Await, handler, v, UNDEFINED)
         } else if handler == UNDEFINED && crate::realm::is_realm(resolve) {
@@ -936,7 +1085,8 @@ impl JobQueue {
 /// ```text
 ///   a promise x          shape == plain       ──> no own property, and its prototype is
 ///   %Promise.prototype%  shape == proto_shape ──> field `constructor`, field `then`
-///   %Promise%            shape == ctor_shape  ──> field `@@species` (an accessor pair)
+///   %Promise%            shape == ctor_shape  ──> field `@@species` (an accessor pair),
+///                                                 field `resolve`
 /// ```
 ///
 /// Why a hit gives what the lookup gives: a fast shape names the keys of its objects, their
@@ -968,6 +1118,7 @@ pub(crate) struct PromiseCache {
     ctor: Cell<u64>,
     ctor_shape: Cell<u64>,
     species: Cell<Place>,
+    resolve: Cell<Place>,
     /// The accessor pair that `species` wants (undefined: no place).
     species_pair: Cell<u64>,
     /// The builtin that `species` was filled for: the getter of that pair.
@@ -1016,6 +1167,7 @@ impl PromiseCache {
             ctor: Cell::new(UNDEFINED),
             ctor_shape: Cell::new(UNDEFINED),
             species: Cell::new(Place::NONE),
+            resolve: Cell::new(Place::NONE),
             species_pair: Cell::new(UNDEFINED),
             species_id: Cell::new(None),
         }
@@ -1039,12 +1191,12 @@ impl PromiseCache {
         for c in self.roots() {
             c.set(UNDEFINED);
         }
-        for p in [&self.constructor, &self.then, &self.species] {
+        for p in [&self.constructor, &self.then, &self.species, &self.resolve] {
             p.set(Place::NONE);
         }
     }
 
-    /// Finds the 3 places in the current realm. The guards call it when their lookups held. It
+    /// Finds the 4 places in the current realm. The guards call it when their lookups held. It
     /// looks nothing up if it did so for the same 2 shapes before (a key with no place then has
     /// none now), but for an `@@species` with another pair since. Not a GC point.
     #[cold]
@@ -1104,6 +1256,9 @@ impl PromiseCache {
             .set(place(proto, ps, rt.jobs.then_key(), false, then));
         self.ctor.set(ctor);
         self.ctor_shape.set(cs);
+        let resolve = function(builtins::promise_resolve_id(rt));
+        let key = rt.jobs.resolve_key();
+        self.resolve.set(place(ctor, cs, key, false, resolve));
         let getter = function(ids.map(|i| i.0));
         let species = place(ctor, cs, species, true, getter);
         self.species.set(species);
@@ -1188,6 +1343,13 @@ impl PromiseCache {
         Self::holds(&self.proto, &self.proto_shape, &self.then)
     }
 
+    /// True if %Promise% has the data property `resolve` with the function that the tables install
+    /// there.
+    #[inline(always)]
+    pub fn resolve_holds(&self) -> bool {
+        Self::holds(&self.ctor, &self.ctor_shape, &self.resolve)
+    }
+
     /// True if the places are those of the getter `id` (the tables install one).
     #[inline(always)]
     pub fn is_for_species(&self, id: BuiltinId) -> bool {
@@ -1205,6 +1367,13 @@ impl PromiseCache {
     #[inline]
     pub fn builtin_then(&self) -> Option<u64> {
         self.then_holds().then(|| self.then.get().want)
+    }
+
+    /// True if `v` is the accessor pair of the last fill, whose getter is the function that the tables
+    /// install as `Promise[@@species]`. A pair never changes.
+    #[inline]
+    pub fn is_species_pair(&self, v: u64) -> bool {
+        self.species.get().want == v
     }
 
     /// True if `v` is the function that the tables install as `Promise.prototype.then` (whatever
@@ -1325,7 +1494,8 @@ impl PromiseObject {
 }
 
 /// The state that a pair of resolving functions shares (CreateResolvingFunctions,
-/// §27.2.1.3): the promise and `[[AlreadyResolved]]`.
+/// §27.2.1.3): the promise and `[[AlreadyResolved]]`. The first pair of a promise needs none
+/// ([`promise::RESOLVED`]).
 pub(crate) mod resolving {
     pub const PROMISE: usize = 0;
     /// A boolean.
@@ -1333,12 +1503,9 @@ pub(crate) mod resolving {
     pub const COUNT: usize = 2;
 }
 
-/// The state of a GetCapabilitiesExecutor function (NewPromiseCapability, §27.2.1.5).
-pub(crate) mod executor {
-    pub const RESOLVE: usize = 0;
-    pub const REJECT: usize = 1;
-    pub const COUNT: usize = 2;
-}
+/// The number of slots of the record of a GetCapabilitiesExecutor function (NewPromiseCapability,
+/// §27.2.1.5): `[[Resolve]]` and `[[Reject]]`.
+pub(crate) const EXECUTOR_SLOTS: usize = 2;
 
 /// An entry of the rejected list: a promise that was rejected while it had no handler
 /// (HostPromiseRejectionTracker "reject"), and its neighbours. The list is doubly linked and
@@ -1382,6 +1549,8 @@ struct JobRoots {
     async_waiters: Cell<u64>,
     /// The atom `then`, or undefined before its first use.
     then_key: Cell<u64>,
+    /// The atom `resolve`, or undefined before its first use ([`JobState::resolve_key`]).
+    resolve_key: Cell<u64>,
     /// [`JobState::home_realm`].
     home_realm: Cell<u64>,
     promise_cache: PromiseCache,
@@ -1412,6 +1581,9 @@ struct JobRoots {
     /// The closure slots: the FunctionInfo of a built-in closure by its behaviour's address
     /// and its length, in a slot that a hash of the two picks ([`JobState::closure_info`]).
     closure_slots: [Cell<ClosureSlot>; CLOSURE_SLOTS],
+    /// The FunctionInfos of the functions of a capability by [`Resolver`]
+    /// ([`JobState::resolver_info`]); null before their first use. No root.
+    resolvers: [Cell<*const FunctionInfo>; 3],
 }
 
 /// The number of closure slots (a power of 2). Each one is 24 bytes.
@@ -1447,6 +1619,7 @@ impl JobRoots {
         t.visit_bits(self.async_modules.get());
         t.visit_bits(self.async_waiters.get());
         t.visit_bits(self.then_key.get());
+        t.visit_bits(self.resolve_key.get());
         t.visit_bits(self.home_realm.get());
         for c in self.promise_cache.roots() {
             t.visit_bits(c.get());
@@ -1528,6 +1701,7 @@ impl JobState {
             async_modules: Cell::new(UNDEFINED),
             async_waiters: Cell::new(UNDEFINED),
             then_key: Cell::new(UNDEFINED),
+            resolve_key: Cell::new(UNDEFINED),
             home_realm: Cell::new(UNDEFINED),
             promise_cache: PromiseCache::new(),
             no_then: NoThen::new(),
@@ -1538,6 +1712,7 @@ impl JobState {
             settling_derived: Cell::new(false),
             resuming_await: Cell::new(false),
             closure_slots: [const { Cell::new(ClosureSlot::EMPTY) }; CLOSURE_SLOTS],
+            resolvers: [const { Cell::new(core::ptr::null()) }; 3],
         });
         let source = Rc::clone(&roots);
         heap.add_root_source(move |t| source.trace(t));
@@ -1618,6 +1793,17 @@ impl JobState {
     /// Sets the atom `then`. The cache has no place for a key that was not there.
     pub fn set_then_key(&self, v: u64) {
         self.roots.then_key.set(v);
+        self.roots.promise_cache.clear();
+    }
+
+    /// The atom `resolve` (a root), or undefined before `Cx::resolve_key` filled it.
+    pub fn resolve_key(&self) -> u64 {
+        self.roots.resolve_key.get()
+    }
+
+    /// Sets the atom `resolve`, as [`JobState::set_then_key`].
+    pub fn set_resolve_key(&self, v: u64) {
+        self.roots.resolve_key.set(v);
         self.roots.promise_cache.clear();
     }
 
@@ -1819,6 +2005,24 @@ impl JobState {
         info
     }
 
+    /// The FunctionInfo of `which`: [`JobState::closure_info`] of its `behaviour`, looked up once.
+    #[inline(always)]
+    pub fn resolver_info(&self, which: Resolver, behaviour: HostFn) -> *const FunctionInfo {
+        let kept = self.roots.resolvers[which as usize].get();
+        if kept.is_null() {
+            return self.first_resolver_info(which, behaviour);
+        }
+        kept
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn first_resolver_info(&self, which: Resolver, behaviour: HostFn) -> *const FunctionInfo {
+        let info = self.closure_info(behaviour, "", which.length() as u32);
+        self.roots.resolvers[which as usize].set(info);
+        info
+    }
+
     /// The string `fulfilled` or `rejected`. GC point at its first use.
     pub fn status(&self, rt: &Runtime, fulfilled: bool) -> u64 {
         let (s, text) = if fulfilled {
@@ -1864,6 +2068,68 @@ pub(crate) fn record_shape(rt: &Runtime) -> u64 {
         cached.set(shape::initial_shape(rt, NULL, kind::SLOT_OBJECT, 0));
     }
     cached.get()
+}
+
+/// The functions of a promise capability that have a kept FunctionInfo and the empty name.
+#[derive(Clone, Copy)]
+pub(crate) enum Resolver {
+    /// The first resolve function of a promise (`Cx::resolving_function`).
+    Resolve = 0,
+    /// Its first reject function.
+    Reject = 1,
+    /// A GetCapabilitiesExecutor function (NewPromiseCapability, §27.2.1.5).
+    Executor = 2,
+}
+
+impl Resolver {
+    /// Its `length`.
+    const fn length(self) -> i32 {
+        match self {
+            Resolver::Resolve | Resolver::Reject => 1,
+            Resolver::Executor => 2,
+        }
+    }
+}
+
+/// The shape of [`resolver_closure`]. GC point.
+#[inline(always)]
+pub(crate) fn resolver_shape(rt: &Runtime) -> u64 {
+    match shape::made_function_shape(rt) {
+        Some(s) => s,
+        None => shape::function_shape(rt),
+    }
+}
+
+/// A new built-in closure `which` of the shape `s` ([`resolver_shape`]) for its FunctionInfo `info`,
+/// with `data` as what it captures: `object::new_function` inside its caller. GC point.
+#[inline(always)]
+pub(crate) fn resolver_closure(
+    rt: &Runtime,
+    s: u64,
+    (which, info): (Resolver, *const FunctionInfo),
+    data: u64,
+) -> u64 {
+    use crate::external_ref::ExternalRef;
+    use object::{fun, obj};
+    // GC point: `s` and `data` live in Rust locals (CSS).
+    let slots = obj::FIXED + 8 * fun::FIXED;
+    let c = rt.alloc(kind::FUNCTION, slots + 8 * usize::from(fun::CAPACITY));
+    // The size function reads the in-object count: set it before the next GC point.
+    // SAFETY: `c` is the new live cell.
+    let header = unsafe { c.header() };
+    header.set_flags(u16::from(fun::CAPACITY));
+    ep9_heap::set_shape(
+        header,
+        rt.heap.shape_id_of(object::cell(s)),
+        rt.heap.barrier(),
+    );
+    let put = crate::arguments::InitStores::new();
+    put.init(c, fun::INFO, ExternalRef::new(info).to_word());
+    put.init(c, fun::CONTEXT, data);
+    put.init(c, fun::REALM, rt.root(crate::runtime::Root::Realm));
+    put.init(c, slots, int32_bits(which.length()));
+    put.init(c, slots + 8, rt.atom(Atom::Empty));
+    c.to_value().to_bits()
 }
 
 /// The shape of the objects `o` of the current realm: OBJECT, %Object.prototype%, one in-object

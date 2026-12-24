@@ -41,7 +41,6 @@
 //! The object, its record, its requests and the saved registers are heap cells (plan rule 8);
 //! the closures hold the object in their context word (`Cx::new_builtin_closure`).
 
-use ep9_bytecode::FunctionFlags;
 use ep9_value::JsResult;
 
 use crate::abi::{self, Args, JsObject, JsValue, Local};
@@ -65,10 +64,16 @@ fn internal(cx: &mut Cx, msg: &str) -> ep9_value::Throw {
     throw_error(cx, ErrorKind::Error, &format!("ep9 internal error: {msg}"))
 }
 
+/// True if `g` is an async generator whose body runs.
+#[inline(always)]
+fn is_running(g: u64) -> bool {
+    is_async_generator(g) && generator::ag_state(g) == agf::STATE_EXECUTING
+}
+
 /// The object `g` of ids 37-40, which must be an async generator whose body runs, or the
 /// internal error.
 fn running_generator(cx: &mut Cx, g: u64, id: &str) -> Res<u64> {
-    if is_async_generator(g) && generator::ag_state(g) == agf::STATE_EXECUTING {
+    if is_running(g) {
         Ok(g)
     } else {
         Err(internal(
@@ -91,11 +96,7 @@ pub(crate) fn async_generator_enter(
     receiver: u64,
 ) -> Res<u64> {
     let fi = info(fp);
-    let is_async_gen = fi.loaded_unit().is_some_and(|u| {
-        let flags = u.unit.functions[fi.function_id as usize].flags;
-        flags.contains(FunctionFlags::ASYNC) && flags.contains(FunctionFlags::GENERATOR)
-    });
-    if !is_async_gen
+    if !fi.is_async_generator()
         || !kinds::is_function(closure)
         || !core::ptr::eq(object::function_info(closure), fi)
     {
@@ -107,27 +108,56 @@ pub(crate) fn async_generator_enter(
     let rt = cx.rt();
     // §10.1.14 GetPrototypeFromConstructor: `prototype` of an async generator function is a
     // data property ({w}), so this runs no JS.
-    let p = property::get(cx, closure, rt.atom(Atom::Prototype))?;
+    let p = generator::function_prototype(cx, closure)?;
     let proto = if kinds::is_object(p) {
         p
     } else {
         intrinsic(rt, IntrinsicId::AsyncGeneratorPrototype)
     };
     let proto = if kinds::is_object(proto) { proto } else { NULL };
-    // GC points: the record, then the object; the values live in Rust locals (CSS).
-    let record = generator::new_async_generator_record(rt);
     let n = 1 + fi.parameter_count as usize + fi.register_count as usize;
-    let g = object::new_generator(
+    // GC point: the values live in Rust locals (CSS).
+    Ok(generator::new_async_generator(
         rt,
         proto,
         closure,
         receiver,
         context(fp),
-        genf::MODE_ASYNC_GENERATOR,
         n,
-    );
-    object::gen_set(rt, g, genf::ASYNC, record);
-    Ok(g)
+    ))
+}
+
+// ASYNC-DIRECT: ids 36 to 38 as `slow::call_runtime` calls them, with their 2 arguments at
+// `fp + first` (`async_fn::await_at`). 0: an exception is pending. GC points.
+
+/// Id 37 ([`async_generator_await`]): `abi::Cx::await_in_place`, else the function.
+#[inline(never)]
+pub(crate) fn await_at(cx: &mut Cx, fp: *mut u64, pc: *const u8, first: isize) -> u64 {
+    super::enter(cx, fp, pc);
+    let (g, v) = super::async_fn::two(fp, first);
+    if is_running(g) && abi::Cx::new(cx).await_in_place(g, v) {
+        return UNDEFINED;
+    }
+    super::ret(async_generator_await(cx, g, v))
+}
+
+/// Id 38 ([`async_generator_yield`]).
+#[inline(never)]
+pub(crate) fn yield_at(cx: &mut Cx, fp: *mut u64, pc: *const u8, first: isize) -> u64 {
+    super::enter(cx, fp, pc);
+    let (g, v) = super::async_fn::two(fp, first);
+    if is_running(g) {
+        return super::ret(generator::async_generator_yield(cx, g, v).map(|()| UNDEFINED));
+    }
+    super::ret(async_generator_yield(cx, g, v))
+}
+
+/// Id 36 ([`async_generator_enter`]).
+#[inline(never)]
+pub(crate) fn enter_at(cx: &mut Cx, fp: *mut u64, pc: *const u8, first: isize) -> u64 {
+    super::enter(cx, fp, pc);
+    let (closure, receiver) = super::async_fn::two(fp, first);
+    super::ret(async_generator_enter(cx, fp, closure, receiver))
 }
 
 /// %Promise% of the current realm; not implemented without it.
@@ -235,7 +265,7 @@ pub(crate) fn async_generator_resolve(cx: &mut Cx, g: u64, value: u64, done: u64
         generator::async_generator_body_done(cx.rt(), g, false, value);
     } else {
         generator::async_generator_yield(cx, g, value)?;
-        generator::set_ag_state(cx.rt(), g, agf::STATE_EXECUTING);
+        generator::set_ag_state(g, agf::STATE_EXECUTING);
     }
     Ok(UNDEFINED)
 }

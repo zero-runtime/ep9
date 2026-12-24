@@ -448,6 +448,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn local_tz_offset_ms(&mut self, f64, bool) -> 
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn math_random(&mut self) -> f64
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn memo_get(&self, Local<'s, JsArray>, Local<'s, JsKey>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn memo_put(&mut self, Local<'s, JsArray>, Local<'s, JsKey>, impl core::convert::Into<Local<'s>>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_aggregate_error(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_array(&mut self) -> Local<'s, JsArray>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_array_of_length(&mut self, u32) -> Local<'s, JsArray>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_bound_function(&mut self, impl core::convert::Into<Local<'s, JsFunction>>, impl core::convert::Into<Local<'s>>, Rest<'s>) -> ep9_value::JsResult<Local<'s, JsFunction>>
@@ -467,6 +468,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_private_object(&mut self, impl core::con
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_promise(&mut self, impl core::convert::Into<Local<'s>>) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_promise_capability(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<PromiseCapability<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_promise_list(&mut self, &IteratorRecord<'s>, impl core::convert::Into<Local<'s>>) -> (Local<'s, JsObject>, u32, Local<'s, JsObject>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_promise_record<const N: usize>(&mut self, [Local<'s>; N]) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_record(&mut self, &[Local<'s>]) -> Local<'s, JsArray>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_shared_array_buffer_on_block(&mut self, impl core::convert::Into<Local<'s>>, &SharedBlockRef) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_string(&mut self, &str) -> ep9_value::JsResult<Local<'s, JsString>>
@@ -497,14 +499,20 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn prevent_extensions(&mut self, impl core::con
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn primitive_data(&self, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn private_get(&self, impl core::convert::Into<Local<'s>>, Local<'s, JsKey>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn private_name(&self, impl core::convert::Into<Local<'s, JsObject>>) -> core::option::Option<Local<'s, JsKey>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_combinator(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, PromiseCombinator) -> ep9_value::JsResult<PromiseCombination<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_finally_fast(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_get_resolve(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_invoke_then<const N: usize>(&mut self, impl core::convert::Into<Local<'s>>, [Local<'s>; N]) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_is_handled(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_record<const N: usize>(&self, Local<'s, JsObject>) -> [Local<'s>; N]
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_reject(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_resolve(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_result(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_species_constructor(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_species_is_intrinsic(&self, impl core::convert::Into<Local<'s, JsObject>>, BuiltinId) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_state(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<PromiseState>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_then_element(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, i32, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_then_steps(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn promise_with_resolvers(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn prototype_of_new(&mut self, Local<'s, JsObject>, IntrinsicId, IntrinsicId) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn prototype_walk_step(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &mut u32) -> ep9_value::JsResult<Local<'s>>
@@ -1429,6 +1437,37 @@ ep9_vm::PromiseCapability :: impl<'s> core::clone::TrivialClone for PromiseCapab
 ep9_vm::PromiseCapability :: impl<'s> core::fmt::Debug for PromiseCapability<'s>
 ep9_vm::PromiseCapability :: impl<'s> core::marker::Copy for PromiseCapability<'s>
 ep9_vm::PromiseCapability :: struct PromiseCapability<'s> {}
+ep9_vm::PromiseCombination :: enum PromiseCombination<'s>
+ep9_vm::PromiseCombination :: impl<'s> !core::marker::Send for PromiseCombination<'s> (auto)
+ep9_vm::PromiseCombination :: impl<'s> !core::marker::Sync for PromiseCombination<'s> (auto)
+ep9_vm::PromiseCombination :: impl<'s> core::fmt::Debug for PromiseCombination<'s>
+ep9_vm::PromiseCombination :: variant Done(Local<'s, JsObject>)
+ep9_vm::PromiseCombination :: variant NotStarted
+ep9_vm::PromiseCombination :: variant Partial(PromiseListState<'s>)
+ep9_vm::PromiseCombinator :: enum PromiseCombinator
+ep9_vm::PromiseCombinator :: impl core::clone::Clone for PromiseCombinator
+ep9_vm::PromiseCombinator :: impl core::clone::TrivialClone for PromiseCombinator
+ep9_vm::PromiseCombinator :: impl core::cmp::Eq for PromiseCombinator
+ep9_vm::PromiseCombinator :: impl core::cmp::PartialEq for PromiseCombinator
+ep9_vm::PromiseCombinator :: impl core::fmt::Debug for PromiseCombinator
+ep9_vm::PromiseCombinator :: impl core::marker::Copy for PromiseCombinator
+ep9_vm::PromiseCombinator :: impl core::marker::Send for PromiseCombinator (auto)
+ep9_vm::PromiseCombinator :: impl core::marker::StructuralPartialEq for PromiseCombinator
+ep9_vm::PromiseCombinator :: impl core::marker::Sync for PromiseCombinator (auto)
+ep9_vm::PromiseCombinator :: variant All
+ep9_vm::PromiseCombinator :: variant AllSettled
+ep9_vm::PromiseCombinator :: variant Any
+ep9_vm::PromiseCombinator :: variant Race
+ep9_vm::PromiseListState :: field capability: PromiseCapability<'s>
+ep9_vm::PromiseListState :: field index: u32
+ep9_vm::PromiseListState :: field iterator: IteratorRecord<'s>
+ep9_vm::PromiseListState :: field list: core::option::Option<(Local<'s, JsObject>, u32, Local<'s, JsObject>)>
+ep9_vm::PromiseListState :: field next_promise: Local<'s>
+ep9_vm::PromiseListState :: field promise_resolve: Local<'s>
+ep9_vm::PromiseListState :: impl<'s> !core::marker::Send for PromiseListState<'s> (auto)
+ep9_vm::PromiseListState :: impl<'s> !core::marker::Sync for PromiseListState<'s> (auto)
+ep9_vm::PromiseListState :: impl<'s> core::fmt::Debug for PromiseListState<'s>
+ep9_vm::PromiseListState :: struct PromiseListState<'s> {}
 ep9_vm::PromiseRejectionOperation :: enum PromiseRejectionOperation
 ep9_vm::PromiseRejectionOperation :: impl core::clone::Clone for PromiseRejectionOperation
 ep9_vm::PromiseRejectionOperation :: impl core::clone::TrivialClone for PromiseRejectionOperation
@@ -1738,6 +1777,9 @@ ep9_vm::abi::ObjectClass :: #[repr(u16)] #[non_exhaustive] enum ObjectClass
 ep9_vm::abi::OwnKind :: enum OwnKind
 ep9_vm::abi::PrimitiveType :: enum PrimitiveType
 ep9_vm::abi::PromiseCapability :: struct PromiseCapability<'s> {}
+ep9_vm::abi::PromiseCombination :: enum PromiseCombination<'s>
+ep9_vm::abi::PromiseCombinator :: enum PromiseCombinator
+ep9_vm::abi::PromiseListState :: struct PromiseListState<'s> {}
 ep9_vm::abi::PromiseRejectionOperation :: enum PromiseRejectionOperation
 ep9_vm::abi::PromiseRejectionTracker :: type PromiseRejectionTracker = for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, PromiseRejectionOperation)
 ep9_vm::abi::PromiseState :: enum PromiseState

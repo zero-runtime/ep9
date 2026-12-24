@@ -63,7 +63,7 @@ use crate::builtins::{IntrinsicId, intrinsic};
 use crate::conv::Res;
 use crate::error::{not_implemented, throw_error};
 use crate::exotic::probe;
-use crate::frame::{NULL, UNDEFINED};
+use crate::frame::UNDEFINED;
 use crate::function_info::FunctionInfo;
 use crate::generator::is_generator;
 use crate::interp::Cx;
@@ -149,12 +149,7 @@ pub(crate) fn async_function_enter(
 ) -> Res<u64> {
     probe::note("async_fn AsyncFunctionEnter");
     let fi = info(fp);
-    let is_async = fi.loaded_unit().is_some_and(|u| {
-        let flags = u.unit.functions[fi.function_id as usize].flags;
-        flags.contains(ep9_bytecode::FunctionFlags::ASYNC)
-            && !flags.contains(ep9_bytecode::FunctionFlags::GENERATOR)
-    });
-    if !is_async
+    if !fi.is_async_function()
         || !kinds::is_function(closure)
         || !core::ptr::eq(object::function_info(closure), fi)
     {
@@ -163,26 +158,81 @@ pub(crate) fn async_function_enter(
             "AsyncFunctionEnter outside its async function",
         ));
     }
-    promise_constructor(cx)?;
-    let rt = cx.rt();
-    let proto = intrinsic(rt, IntrinsicId::PromisePrototype);
     // GC points: the promise, then the object; the values live in Rust locals (CSS).
-    let p = abi::Cx::new(cx).new_promise(Local::<JsValue>::from_bits(proto));
+    let p = match abi::Cx::new(cx).pending_in_place() {
+        Some(p) => p,
+        // The first promise of the realm, or a realm with no %Promise%.
+        None => {
+            promise_constructor(cx)?;
+            let proto = intrinsic(cx.rt(), IntrinsicId::PromisePrototype);
+            abi::Cx::new(cx)
+                .new_promise(Local::<JsValue>::from_bits(proto))
+                .bits()
+        }
+    };
     if never_suspends(fi) {
-        return Ok(p.bits());
+        return Ok(p);
     }
     let n = 1 + fi.parameter_count as usize + fi.register_count as usize;
-    let g = object::new_generator(
-        rt,
-        NULL,
+    Ok(crate::generator::new_async_function_object(
+        cx.rt(),
         closure,
         receiver,
         context(fp),
-        genf::MODE_ASYNC_FUNCTION,
         n,
-    );
-    object::gen_set(rt, g, genf::ASYNC, p.bits());
-    Ok(g)
+        p,
+    ))
+}
+
+// ASYNC-DIRECT: ids 32 to 34 as `slow::call_runtime` calls them, with their 2 arguments at
+// `fp + first`. Each one publishes the frame, tries the short form of its steps and else runs the
+// function of the id. 0: an exception is pending. GC points.
+
+/// The 2 arguments of ids 32 to 34.
+#[inline(always)]
+pub(super) fn two(fp: *mut u64, first: isize) -> (u64, u64) {
+    // SAFETY: the verifier checked that the 2 argument registers lie in the frame `fp`.
+    unsafe { (*fp.offset(first), *fp.offset(first + 1)) }
+}
+
+/// Id 32 ([`async_function_enter`]).
+#[inline(never)]
+pub(crate) fn enter_at(cx: &mut Cx, fp: *mut u64, pc: *const u8, first: isize) -> u64 {
+    super::enter(cx, fp, pc);
+    let (closure, receiver) = two(fp, first);
+    super::ret(async_function_enter(cx, fp, closure, receiver))
+}
+
+/// Id 33 ([`async_function_await`]): `abi::Cx::await_in_place`, else the function.
+#[inline(never)]
+pub(crate) fn await_at(cx: &mut Cx, fp: *mut u64, pc: *const u8, first: isize) -> u64 {
+    super::enter(cx, fp, pc);
+    let (g, v) = two(fp, first);
+    if is_async_object(g) && abi::Cx::new(cx).await_in_place(g, v) {
+        return UNDEFINED;
+    }
+    super::ret(async_function_await(cx, g, v))
+}
+
+/// Id 34 ([`async_function_resolve`]): `abi::Cx::fulfill_in_place`, else the function.
+#[inline(never)]
+pub(crate) fn resolve_at(cx: &mut Cx, fp: *mut u64, pc: *const u8, first: isize) -> u64 {
+    super::enter(cx, fp, pc);
+    let (o, v) = two(fp, first);
+    let suspends = is_async_object(o);
+    let p = if suspends {
+        object::gen_get(o, genf::ASYNC)
+    } else {
+        o
+    };
+    if abi::Cx::new(cx).fulfill_in_place(p, v) {
+        if suspends {
+            // No JS ran since the body ended, so nothing saw the object between the two steps.
+            crate::generator::close(cx.rt(), o);
+        }
+        return p;
+    }
+    super::ret(async_function_resolve(cx, o, v))
 }
 
 /// Id 33: AsyncFunctionAwait(object, value): Await(value) (§27.7.5.3) steps 2-7. A throw of
@@ -291,11 +341,28 @@ pub(crate) fn resume_after_await(cx: &mut abi::Cx<'_>, g: u64, mode: i32, v: u64
             "an await closure without its async function",
         ));
     }
-    if let Err(t) = crate::generator::resume_async_function(cx.inner(), g, mode, v) {
+    let r = crate::generator::resume_async_function(cx.inner(), g, mode, v);
+    resumed(cx, g, r)
+}
+
+/// The steps of [`resume_after_await`] after the resume gave `r`.
+fn resumed(cx: &mut abi::Cx<'_>, g: u64, r: Res<()>) -> JsResult<()> {
+    if let Err(t) = r {
         let e = cx.catch_exception(t)?;
         let p = object::gen_get(g, genf::ASYNC);
         crate::generator::close(cx.inner().rt(), g);
         reject_once(cx, p, e.bits());
     }
     Ok(())
+}
+
+/// [`resume_after_await`] after `generator::run_async_function` gave `r`, which
+/// `generator::async_function_ran` refused: a throw left the frame (0), or the frame did not settle
+/// the promise.
+#[cold]
+#[inline(never)]
+pub(crate) fn resume_failed(cx: &mut abi::Cx<'_>, g: u64, r: u64) -> JsResult<()> {
+    let r =
+        crate::generator::async_function_left(cx.inner(), g, genf::RESUME_NEXT, UNDEFINED, Some(r));
+    resumed(cx, g, r)
 }

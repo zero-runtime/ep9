@@ -285,16 +285,16 @@ fn long_chains_run_and_the_heap_verifies() {
 /// The bytes of the cells of one step of each kind. A promise is 80 bytes (2 cells), one that `then`
 /// made 104 (2 cells): it is its own reaction, and its own reaction on a promise that its handler
 /// gives. Any other reaction is 72 (1 cell). A job is no cell (`jobs::Job` of `ep9_vm`). A new
-/// promise also has its 2 functions and their record (216). An async call also makes its generator
-/// (88) and the list of its registers (56): so an `await` of a settled promise makes no cell, and
-/// one of a pending promise 72.
+/// promise also has its 2 functions (144). An async call also makes its generator (88) and the list
+/// of its registers (56): so an `await` of a settled promise makes no cell, and one of a pending
+/// promise neither (the generator is its reaction, `jobs::Entry::Await` of `ep9_vm`).
 #[test]
 fn the_bytes_of_each_step() {
     let pending = "var res, p = new Promise(function (r) { res = r; });";
     for (name, most, src) in [
         (
             "a new promise",
-            296,
+            224,
             "var f = function () {}; for (var i = 0; i < N; i++) new Promise(f);",
         ),
         (
@@ -321,7 +321,7 @@ fn the_bytes_of_each_step() {
         ),
         (
             "an async call that awaits a pending promise",
-            296,
+            224,
             &format!(
                 "{pending} async function f() {{ await p; }} for (var i = 0; i < N; i++) f(); res(1);"
             ),

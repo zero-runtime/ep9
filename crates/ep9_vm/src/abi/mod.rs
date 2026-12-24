@@ -43,7 +43,7 @@
 mod bigint;
 mod collections;
 mod index;
-mod iter;
+pub(crate) mod iter;
 mod jobs;
 mod local;
 mod realm;
@@ -59,7 +59,8 @@ use ep9_heap::ScratchRoots;
 use ep9_value::{JsResult, Throw};
 
 pub use self::jobs::{
-    PromiseCapability, PromiseRejectionOperation, PromiseRejectionTracker, PromiseState,
+    PromiseCapability, PromiseCombination, PromiseCombinator, PromiseListState,
+    PromiseRejectionOperation, PromiseRejectionTracker, PromiseState,
 };
 pub use self::local::{
     Downcast, FlatStr, JsArray, JsFunction, JsKey, JsObject, JsString, JsSymbol, JsValue, Local,

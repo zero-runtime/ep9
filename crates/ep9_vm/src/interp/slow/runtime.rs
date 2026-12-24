@@ -59,9 +59,43 @@ use super::{enter, info, ret, strict};
 // ---- CallRuntime ---------------------------------------------------------------------------
 
 /// `CallRuntime(id, args)`. `first` is the slot offset of the first argument register.
+///
+/// ASYNC-ROUTE: each call of an async function runs ids 32 and 34 once, and id 33 for each `await`; an
+/// async generator runs id 36 once, and ids 37 and 38 for each `yield`. They take 2 arguments and go to their own
+/// functions from here, with no frame for the arms of [`call_runtime_by_id`].
 #[cold]
 #[inline(never)]
 pub(crate) fn call_runtime(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    id: u16,
+    first: isize,
+    argc: u32,
+) -> u64 {
+    const ENTER: u16 = RuntimeId::AsyncFunctionEnter as u16;
+    const AWAIT: u16 = RuntimeId::AsyncFunctionAwait as u16;
+    const RESOLVE: u16 = RuntimeId::AsyncFunctionResolve as u16;
+    const GENERATOR_ENTER: u16 = RuntimeId::AsyncGeneratorEnter as u16;
+    const GENERATOR_AWAIT: u16 = RuntimeId::AsyncGeneratorAwait as u16;
+    const GENERATOR_YIELD: u16 = RuntimeId::AsyncGeneratorYield as u16;
+    if argc == 2 {
+        match id {
+            ENTER => return super::async_fn::enter_at(cx, fp, pc, first),
+            AWAIT => return super::async_fn::await_at(cx, fp, pc, first),
+            RESOLVE => return super::async_fn::resolve_at(cx, fp, pc, first),
+            GENERATOR_ENTER => return super::async_gen::enter_at(cx, fp, pc, first),
+            GENERATOR_AWAIT => return super::async_gen::await_at(cx, fp, pc, first),
+            GENERATOR_YIELD => return super::async_gen::yield_at(cx, fp, pc, first),
+            _ => {}
+        }
+    }
+    call_runtime_by_id(cx, fp, pc, id, first, argc)
+}
+
+/// [`call_runtime`] for every id.
+#[inline(never)]
+fn call_runtime_by_id(
     cx: &mut Cx,
     fp: *mut u64,
     pc: *const u8,

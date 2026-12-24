@@ -295,7 +295,7 @@ fn the_thenable_job_takes_the_shortcut_only_when_each_guard_holds() {
             r#"var other = createRealm(); var res; var p1 = new Promise(function (r) { res = r; }); var d = new other.Promise(function (r) { r(p1); }); d.then = undefined; res(d); delete d.then; d.then(null, function (e) { log(e.name, e instanceof TypeError, e instanceof other.TypeError); });"#,
             &["TypeError true false"],
             1,
-            0,
+            1,
         ),
         (
             "a chain of 50 handlers that return promises",
@@ -330,14 +330,14 @@ fn the_thenable_job_takes_the_shortcut_only_when_each_guard_holds() {
             r#"var gets = 0, p = Promise.resolve('k'); new Promise(function (r) { r(p); }).then(function (v) { log('k', v, gets); }); Object.defineProperty(Promise.prototype, 'constructor', { get: function () { gets++; return Promise; }, configurable: true });"#,
             &["k k 1"],
             0,
-            1,
+            2,
         ),
         (
             "Promise[Symbol.species] made a getter before the job",
             r#"var sp = 0, p = Promise.resolve('l'); new Promise(function (r) { r(p); }).then(function (v) { log('l', v, sp); }); Object.defineProperty(Promise, Symbol.species, { get: function () { sp++; return Promise; }, configurable: true });"#,
             &["l l 1"],
             0,
-            1,
+            2,
         ),
         (
             "a plain object thenable",
@@ -364,7 +364,7 @@ fn a_cross_realm_thenable_takes_the_spec_steps() {
             r#"var other = createRealm(); var op = other.Promise.resolve('r1'); Promise.resolve().then(function () { return op; }).then(function (v) { log('r1', v); }); Promise.resolve().then(function () { log('t1'); }).then(function () { log('t2'); }).then(function () { log('t3'); }).then(function () { log('t4'); });"#,
             &["t1", "t2", "t3", "r1 r1", "t4"],
             0,
-            6,
+            7,
         ),
         (
             "a promise with an own then of another realm",
@@ -385,7 +385,7 @@ fn a_cross_realm_thenable_takes_the_spec_steps() {
             r#"var other = createRealm(); var res; var op = new other.Promise(function (r) { res = r; }); var d = Promise.resolve().then(function () { return op; }); d.then = undefined; res(d); delete d.then; d.then(null, function (e) { log(e.name, e instanceof TypeError, e instanceof other.TypeError); });"#,
             &["TypeError false true"],
             0,
-            2,
+            3,
         ),
     ];
     check(cases);

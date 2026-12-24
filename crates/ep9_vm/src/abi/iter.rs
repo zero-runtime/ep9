@@ -348,6 +348,18 @@ impl<'s> Cx<'s> {
     }
 }
 
+/// One step of the sync iterator `it` with the method `next`, if they are an array iterator and the
+/// built-in `next` of the current realm and no JS can run in it (`direct_step`): (value, done). `None`:
+/// nothing changed, and the caller calls `next`. For the async-from-sync iterators (`generator.rs`).
+/// Not a GC point.
+#[inline]
+pub(crate) fn step_builtin(rt: &Runtime, it: u64, next: u64) -> Option<(u64, bool)> {
+    if !is_array_iterator(it) || !is_vm_function(rt, next, natives::vm::ITERATOR_NEXT) {
+        return None;
+    }
+    direct_step(it).map(|v| (v.unwrap_or(UNDEFINED), v.is_none()))
+}
+
 /// True if `f` is the function object of VM builtin `index` in this realm and the human fast paths
 /// are on. Not a GC point.
 fn is_vm_function(rt: &Runtime, f: u64, index: u16) -> bool {

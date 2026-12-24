@@ -37,6 +37,8 @@ mod promise;
 mod promise_all_fast;
 #[path = "promise_cells.rs"]
 mod promise_cells;
+#[path = "promise_direct.rs"]
+mod promise_direct;
 #[path = "promise_finally_fast.rs"]
 mod promise_finally_fast;
 #[path = "promise_jobs.rs"]

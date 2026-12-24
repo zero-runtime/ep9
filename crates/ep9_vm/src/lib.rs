@@ -151,8 +151,9 @@ pub use abi::{
     Args, ArgsBuilder, ArrayIterKind, CollectionCursor, Cx, DenseFind, DenseShift, Downcast,
     FlatStr, HostFn, IntoKey, IteratorRecord, JsArray, JsFunction, JsKey, JsObject, JsString,
     JsSymbol, JsValue, Local, MatchRecord, ObjectClass, PrimitiveType, PromiseCapability,
-    PromiseRejectionOperation, PromiseRejectionTracker, PromiseState, PropertyDescriptor, Rest,
-    ScratchList, SharedBlockRef, ToPrimitiveHint,
+    PromiseCombination, PromiseCombinator, PromiseListState, PromiseRejectionOperation,
+    PromiseRejectionTracker, PromiseState, PropertyDescriptor, Rest, ScratchList, SharedBlockRef,
+    ToPrimitiveHint,
 };
 pub use atoms::Atom;
 pub use builtins::{
