@@ -145,7 +145,7 @@ impl Skip {
     }
 
     /// The sets, if they are made and of use.
-    #[cfg(test)]
+    #[inline(always)]
     pub(crate) fn made(&self) -> Option<&Sets> {
         self.sets.get()?.as_deref()
     }

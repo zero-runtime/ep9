@@ -39,9 +39,10 @@
 //! generator fact; a slice read out of range panics (V8 `SBXCHECK`), it never reads memory
 //! outside the subject.
 //!
-//! Later levers, not here: threaded dispatch and unchecked reads.
+//! A program that runs often gets another form, with threaded dispatch: `fused`.
 
 pub(crate) mod decode;
+pub(crate) mod fused;
 pub mod native;
 pub(crate) mod skip;
 pub(crate) mod stack;
@@ -53,7 +54,7 @@ pub use verify::{Bad, verify};
 use crate::bytecode::{BIT_TABLE_BYTES, Code, StandardCharacterSet};
 use crate::simd::scan::UnitSet;
 use crate::special_case::{self, Mode};
-use decode::{Case, Op, Ops, Until};
+use decode::{Case, Masked, Masked3, Op, Ops, Scan, Until};
 use skip::Sets;
 
 /// The ticks (backtracks and jumps to a lower offset) between two polls: the value of
@@ -723,6 +724,186 @@ fn back_ref_matches_no_case<C: Char>(
     true
 }
 
+/// The registers of a new run: `count` words with no value.
+#[inline(always)]
+fn unset(registers: &mut Vec<i32>, count: usize) {
+    registers.clear();
+    // Most patterns have few registers: a store of a fixed size, with no call.
+    const FEW: usize = 16;
+    if count <= FEW {
+        registers.extend_from_slice(&[-1; FEW]);
+        registers.truncate(count);
+    } else {
+        registers.resize(count, -1);
+    }
+}
+
+/// One unit read by a `SkipUntil*` scan; true: a poll says stop. A poll every [`SCAN_POLL_UNITS`].
+#[inline(always)]
+fn scan_tick(scanned: &mut u32, poll: &mut dyn FnMut() -> bool) -> bool {
+    *scanned += 1;
+    if *scanned < SCAN_POLL_UNITS {
+        return false;
+    }
+    *scanned = 0;
+    poll()
+}
+
+/// The scan [`Op::Scan`] from the position `current` with the loaded units `unit`: whether it ends at
+/// a unit that passes the test, the new position and the loaded unit. `None`: `poll` ends the run.
+#[inline(always)]
+fn scan_step<C: Char>(
+    scan: &Scan,
+    subject: &[C],
+    mut current: i32,
+    mut unit: u32,
+    poll: &mut dyn FnMut() -> bool,
+) -> Option<(bool, i32, u32)> {
+    let length = subject.len() as i32;
+    let mut scanned = 0u32;
+    let range = fast_scan_range(current, scan.cp, scan.by, scan.bounds, length);
+    let outcome = if let Some((read_start, steps)) = range {
+        scan_chunked(subject, read_start, steps, poll, |c| find(&scan.until, c))
+    } else if let Until::InTable(table) = &scan.until
+        && let Some((first_read, last_read, steps)) =
+            fast_scan_strided_range(current, scan.cp, scan.by, scan.bounds, length)
+    {
+        scan_strided_bit_table(
+            subject,
+            first_read,
+            last_read,
+            steps,
+            scan.by,
+            table,
+            &mut scanned,
+            poll,
+        )
+    } else {
+        while in_bounds(current, scan.bounds, length) {
+            unit = at(subject, current.wrapping_add(scan.cp));
+            if passes(&scan.until, unit) {
+                return Some((true, current, unit));
+            }
+            current = current.wrapping_add(scan.by);
+            if scan_tick(&mut scanned, poll) {
+                return None;
+            }
+        }
+        return Some((false, current, unit));
+    };
+    match outcome {
+        ScanOutcome::Match(by, unit) => Some((true, current + by, unit)),
+        ScanOutcome::NoMatch(by, unit) => Some((false, current + by, unit)),
+        ScanOutcome::Interrupted => None,
+    }
+}
+
+/// The scan [`Op::Masked`], as [`scan_step`]; a hit is the number of the alternative.
+#[inline(never)]
+fn masked_step<C: Char>(
+    m: &Masked,
+    subject: &[C],
+    mut current: i32,
+    mut unit: u32,
+    poll: &mut dyn FnMut() -> bool,
+) -> Option<(Option<usize>, i32, u32)> {
+    let length = subject.len() as i32;
+    let mut scanned = 0u32;
+    while in_bounds(current, m.bounds, length) {
+        unit = load4(subject, current.wrapping_add(m.cp));
+        if m.both.0 == unit & m.both.1
+            && let Some(hit) = m.hits.iter().position(|h| h.0 == unit & h.1)
+        {
+            return Some((Some(hit), current, unit));
+        }
+        current = current.wrapping_add(m.by);
+        if scan_tick(&mut scanned, poll) {
+            return None;
+        }
+    }
+    Some((None, current, unit))
+}
+
+/// The scan [`Op::Masked3`], as [`masked_step`].
+#[inline(never)]
+fn masked3_step<C: Char>(
+    m: &Masked3,
+    subject: &[C],
+    mut current: i32,
+    mut unit: u32,
+    poll: &mut dyn FnMut() -> bool,
+) -> Option<(Option<usize>, i32, u32)> {
+    let length = subject.len() as i32;
+    let mut scanned = 0u32;
+    loop {
+        // bc0: SkipUntilBitInTable (V8 checks the bounds with its cp_offset);
+        // on_match and on_no_match both go to bc1.
+        let (cp, by) = (m.table_cp, m.table_by);
+        let outcome =
+            if let Some((read_start, steps)) = fast_scan_range(current, cp, by, cp, length) {
+                Some(scan_chunked_with_scanned(
+                    subject,
+                    read_start,
+                    steps,
+                    &mut scanned,
+                    poll,
+                    |chunk| C::find_bit_in_table(chunk, &m.table),
+                ))
+            } else if let Some((first_read, last_read, steps)) =
+                fast_scan_strided_range(current, cp, by, cp, length)
+            {
+                Some(scan_strided_bit_table(
+                    subject,
+                    first_read,
+                    last_read,
+                    steps,
+                    by,
+                    &m.table,
+                    &mut scanned,
+                    poll,
+                ))
+            } else {
+                while in_bounds(current, cp, length) {
+                    unit = at(subject, current.wrapping_add(cp));
+                    if check_bit_in_table(unit, &m.table) {
+                        break;
+                    }
+                    current = current.wrapping_add(by);
+                    if scan_tick(&mut scanned, poll) {
+                        return None;
+                    }
+                }
+                None
+            };
+        match outcome {
+            Some(ScanOutcome::Match(by, last) | ScanOutcome::NoMatch(by, last)) => {
+                current += by;
+                unit = last;
+            }
+            Some(ScanOutcome::Interrupted) => return None,
+            None => {}
+        }
+        // bc1: Load4CurrentChars.
+        if !in_bounds(current, m.first_bounds, length) {
+            return Some((None, current, unit));
+        }
+        unit = load4(subject, current.wrapping_add(m.first_cp));
+        // bc2: AndCheck4Chars, on_equal to bc4; bc4: Load4CurrentChars, on_failure to bc3.
+        if m.first.0 == unit & m.first.1 && in_bounds(current, m.then_bounds, length) {
+            unit = load4(subject, current.wrapping_add(m.then_cp));
+            // bc5, bc6: AndCheck4Chars. bc7: AndCheckNot4Chars; on_not_equal goes to bc3.
+            if let Some(hit) = m.hits.iter().position(|h| h.0 == unit & h.1) {
+                return Some((Some(hit), current, unit));
+            }
+        }
+        // bc3: AdvanceCpAndGoto back to bc0.
+        current = current.wrapping_add(m.by);
+        if scan_tick(&mut scanned, poll) {
+            return None;
+        }
+    }
+}
+
 /// Runs `code` on `subject` from `start` (V8 `MatchInternal` then `RawMatch`): it decodes the
 /// code, then runs it once. [`crate::Regex`] keeps the decoded form.
 ///
@@ -770,15 +951,7 @@ pub(crate) fn run_ops<C: Char>(
         .ok()
         .filter(|&l| l < i32::MAX)
         .expect("a subject shorter than i32::MAX units");
-    registers.clear();
-    // Most patterns have few registers: a store of a fixed size, with no call.
-    const FEW: usize = 16;
-    if code.registers as usize <= FEW {
-        registers.extend_from_slice(&[-1; FEW]);
-        registers.truncate(code.registers as usize);
-    } else {
-        registers.resize(code.registers as usize, -1);
-    }
+    unset(registers, code.registers as usize);
     let registers = &mut registers[..];
     stack.clear();
     let steps = &code.steps[..];
@@ -823,19 +996,6 @@ pub(crate) fn run_ops<C: Char>(
             }
         }};
     }
-    // One unit read by a SkipUntil* scan; a poll every SCAN_POLL_UNITS of them.
-    macro_rules! scan_tick {
-        ($scanned:ident) => {{
-            $scanned += 1;
-            if $scanned >= SCAN_POLL_UNITS {
-                $scanned = 0;
-                if poll() {
-                    return Outcome::Interrupted;
-                }
-            }
-        }};
-    }
-
     'run: loop {
         // The macros that leave the handler (`continue 'run`) live in the loop: labels in
         // a macro resolve where the macro is defined.
@@ -1026,127 +1186,33 @@ pub(crate) fn run_ops<C: Char>(
             }
             Op::Scan(i) => {
                 let scan = &code.scans[i as usize];
-                let mut scanned = 0u32;
-                let range = fast_scan_range(current, scan.cp, scan.by, scan.bounds, length);
-                let outcome = if let Some((read_start, steps)) = range {
-                    scan_chunked(subject, read_start, steps, poll, |c| find(&scan.until, c))
-                } else if let Until::InTable(table) = &scan.until
-                    && let Some((first_read, last_read, steps)) =
-                        fast_scan_strided_range(current, scan.cp, scan.by, scan.bounds, length)
-                {
-                    let by = scan.by;
-                    scan_strided_bit_table(
-                        subject,
-                        first_read,
-                        last_read,
-                        steps,
-                        by,
-                        table,
-                        &mut scanned,
-                        poll,
-                    )
-                } else {
-                    while in_bounds(current, scan.bounds, length) {
-                        current_char = at(subject, current.wrapping_add(scan.cp));
-                        jump_if!(passes(&scan.until, current_char), scan.hit);
-                        set_current!(current.wrapping_add(scan.by));
-                        scan_tick!(scanned);
-                    }
-                    jump!(scan.miss)
+                let Some((hit, to, unit)) = scan_step(scan, subject, current, current_char, poll)
+                else {
+                    return Outcome::Interrupted;
                 };
-                let (by, unit, to) = match outcome {
-                    ScanOutcome::Match(by, unit) => (by, unit, scan.hit),
-                    ScanOutcome::NoMatch(by, unit) => (by, unit, scan.miss),
-                    ScanOutcome::Interrupted => return Outcome::Interrupted,
-                };
-                set_current!(current + by);
+                set_current!(to);
                 current_char = unit;
-                jump!(to)
+                jump!(if hit { scan.hit } else { scan.miss })
             }
             Op::Masked(i) => {
                 let m = &code.masked[i as usize];
-                let mut scanned = 0u32;
-                while in_bounds(current, m.bounds, length) {
-                    current_char = load4(subject, current.wrapping_add(m.cp));
-                    if m.both.0 == current_char & m.both.1 {
-                        for (chars, mask, to) in m.hits {
-                            jump_if!(chars == current_char & mask, to);
-                        }
-                    }
-                    set_current!(current.wrapping_add(m.by));
-                    scan_tick!(scanned);
-                }
-                jump!(m.miss)
+                let Some((hit, to, unit)) = masked_step(m, subject, current, current_char, poll)
+                else {
+                    return Outcome::Interrupted;
+                };
+                set_current!(to);
+                current_char = unit;
+                jump!(hit.map_or(m.miss, |hit| m.hits[hit].2))
             }
             Op::Masked3(i) => {
                 let m = &code.masked3[i as usize];
-                let mut scanned = 0u32;
-                loop {
-                    // bc0: SkipUntilBitInTable (V8 checks the bounds with its cp_offset);
-                    // on_match and on_no_match both go to bc1.
-                    let (cp, by) = (m.table_cp, m.table_by);
-                    let outcome = if let Some((read_start, steps)) =
-                        fast_scan_range(current, cp, by, cp, length)
-                    {
-                        Some(scan_chunked_with_scanned(
-                            subject,
-                            read_start,
-                            steps,
-                            &mut scanned,
-                            poll,
-                            |chunk| C::find_bit_in_table(chunk, &m.table),
-                        ))
-                    } else if let Some((first_read, last_read, steps)) =
-                        fast_scan_strided_range(current, cp, by, cp, length)
-                    {
-                        Some(scan_strided_bit_table(
-                            subject,
-                            first_read,
-                            last_read,
-                            steps,
-                            by,
-                            &m.table,
-                            &mut scanned,
-                            poll,
-                        ))
-                    } else {
-                        while in_bounds(current, cp, length) {
-                            current_char = at(subject, current.wrapping_add(cp));
-                            if check_bit_in_table(current_char, &m.table) {
-                                break;
-                            }
-                            set_current!(current.wrapping_add(by));
-                            scan_tick!(scanned);
-                        }
-                        None
-                    };
-                    match outcome {
-                        Some(ScanOutcome::Match(by, unit) | ScanOutcome::NoMatch(by, unit)) => {
-                            set_current!(current + by);
-                            current_char = unit;
-                        }
-                        Some(ScanOutcome::Interrupted) => return Outcome::Interrupted,
-                        None => {}
-                    }
-                    // bc1: Load4CurrentChars.
-                    jump_if!(!in_bounds(current, m.first_bounds, length), m.miss);
-                    current_char = load4(subject, current.wrapping_add(m.first_cp));
-                    // bc2: AndCheck4Chars, on_equal to bc4; bc4: Load4CurrentChars, on_failure
-                    // to bc3.
-                    if m.first.0 == current_char & m.first.1
-                        && in_bounds(current, m.then_bounds, length)
-                    {
-                        current_char = load4(subject, current.wrapping_add(m.then_cp));
-                        // bc5, bc6: AndCheck4Chars. bc7: AndCheckNot4Chars; on_not_equal goes
-                        // to bc3.
-                        for (chars, mask, to) in m.hits {
-                            jump_if!(chars == current_char & mask, to);
-                        }
-                    }
-                    // bc3: AdvanceCpAndGoto back to bc0.
-                    set_current!(current.wrapping_add(m.by));
-                    scan_tick!(scanned);
-                }
+                let Some((hit, to, unit)) = masked3_step(m, subject, current, current_char, poll)
+                else {
+                    return Outcome::Interrupted;
+                };
+                set_current!(to);
+                current_char = unit;
+                jump!(hit.map_or(m.miss, |hit| m.hits[hit].2))
             }
         }
         // V8 ADVANCE then DISPATCH.

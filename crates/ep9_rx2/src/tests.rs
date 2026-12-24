@@ -1,5 +1,6 @@
 //! The machine code against the interpreter, on the same steps: the same outcome, the same
-//! registers.
+//! registers. And the fused form of the interpreter ([`Hot`]) against both: these tests run in a
+//! release build too, where its steps are tail calls.
 //!
 //! ```text
 //! fixture patterns of ep9_rx1 x their subjects and fixed ones x every start x both forms
@@ -7,11 +8,12 @@
 //! 200 random patterns, long subjects (scans, skips, polls), the stack, the memory, the unwinder
 //! ```
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
 use ep9_rx1::bytecode::StandardCharacterSet;
-use ep9_rx1::interpreter::native::{Op, Ops, Seat, Step};
-use ep9_rx1::interpreter::{Outcome, POLL_INTERVAL};
+use ep9_rx1::interpreter::native::{Hot, Op, Ops, Seat, Step, interpret};
+use ep9_rx1::interpreter::{BacktrackStack, Outcome, POLL_INTERVAL};
 use ep9_rx1::{Flags, Limits, Regex, Scratch, Subject};
 
 use crate::lower::lower;
@@ -82,9 +84,51 @@ fn fixtures() -> BTreeMap<(String, Vec<u16>), Vec<Vec<u16>>> {
     out
 }
 
-/// One pattern with both ways to run it.
+/// The interpreter on the steps, or their fused form, for each exec.
+#[derive(Default)]
+struct Steps {
+    /// One for each form of subjects.
+    hot: [OnceCell<Option<Hot>>; 2],
+    fused: std::cell::Cell<bool>,
+}
+
+impl Seat for Steps {
+    fn exec(
+        &self,
+        ops: &Ops,
+        subject: Subject<'_>,
+        start: usize,
+        registers: &mut Vec<i32>,
+        stack: &mut Vec<i32>,
+        poll: &mut dyn FnMut() -> bool,
+        each: &mut impl FnMut(&mut Vec<i32>) -> Option<usize>,
+    ) -> Option<Outcome> {
+        let limits = Limits::default();
+        let hot = self.hot[usize::from(ops.one_byte)].get_or_init(|| Hot::of(ops));
+        let mut start = start;
+        loop {
+            let end = if self.fused.get() {
+                let hot = hot.as_ref().expect("a fused form");
+                hot.run(ops, subject, start, registers, stack, limits, poll)
+            } else {
+                let mut stack = BacktrackStack::new();
+                interpret(ops, subject, start, registers, &mut stack, limits, poll)
+            };
+            if end != Outcome::Match {
+                return Some(end);
+            }
+            let Some(next) = each(registers) else {
+                return Some(end);
+            };
+            start = next;
+        }
+    }
+}
+
+/// One pattern with each way to run it.
 struct Both {
     regex: Regex,
+    steps: Steps,
     native: Native,
     scratch: Scratch,
     name: String,
@@ -98,13 +142,15 @@ impl Both {
     fn with(regex: Regex, pattern: &[u16], flags: &str) -> Both {
         Both {
             regex,
+            steps: Steps::default(),
             native: Native::default(),
             scratch: Scratch::default(),
             name: format!("/{}/{flags}", String::from_utf16_lossy(pattern)),
         }
     }
 
-    /// The outcome, the capture registers of a match, and the polls. `native`: with the seat.
+    /// The outcome, the capture registers of a match, and the polls. With an isolate the machine
+    /// code runs, else the steps ([`Steps`]).
     fn exec(
         &mut self,
         isolate: Option<&Isolate>,
@@ -122,7 +168,10 @@ impl Both {
         // The poll at the entry is the caller's.
         let outcome = match isolate {
             _ if poll() => Outcome::Interrupted,
-            None => regex.exec_registers(subject, start, &mut registers, scratch, &mut poll),
+            None => {
+                let (steps, r) = (Some(&self.steps), &mut registers);
+                regex.exec_registers_with(subject, start, r, scratch, steps, &mut poll)
+            }
             Some(isolate) => {
                 let seat = Exec {
                     isolate,
@@ -155,6 +204,16 @@ impl Both {
             (a.0, &a.1),
             (b.0, &b.1),
             "{} on {:?} from {start}: the interpreter, the machine code",
+            self.name,
+            short(subject)
+        );
+        self.steps.fused.set(true);
+        let c = self.exec(None, subject, start, 100 * POLLS);
+        self.steps.fused.set(false);
+        assert_eq!(
+            (a.0, &a.1),
+            (c.0, &c.1),
+            "{} on {:?} from {start}: the interpreter, the fused form",
             self.name,
             short(subject)
         );
@@ -451,6 +510,84 @@ fn long_subjects_run_the_same() {
     assert_eq!((stats.refused, stats.retries), (0, 0), "{stats:?}");
 }
 
+/// The steps of the fused form are tail calls in a release build: loops of some million steps run on
+/// a stack that has room for less than one byte a step.
+#[test]
+fn the_fused_form_needs_no_native_stack() {
+    /// Takes the steps of a program.
+    struct Take(std::cell::RefCell<Vec<Ops>>);
+    impl Seat for Take {
+        fn exec(
+            &self,
+            ops: &Ops,
+            _: Subject<'_>,
+            _: usize,
+            _: &mut Vec<i32>,
+            _: &mut Vec<i32>,
+            _: &mut dyn FnMut() -> bool,
+            _: &mut impl FnMut(&mut Vec<i32>) -> Option<usize>,
+        ) -> Option<Outcome> {
+            self.0.borrow_mut().push(ops.clone());
+            Some(Outcome::NoMatch)
+        }
+    }
+    let text = b"aabcaa1 ".repeat(100_000);
+    let wide: Vec<u16> = text.iter().map(|&c| u16::from(c)).collect();
+    let mut runs = Vec::new();
+    for pattern in [
+        // A choice, a class, a group with its registers.
+        "^(?:[a-c]|\\d|\\s)*$",
+        "^(?:(a)|(b)|(c)|(1)|( ))*$",
+        // A back reference, looks to both sides, counted and lazy loops.
+        "^(?:(a)\\1|[^a])*$",
+        "^(?:(?=a)a|(?!a)[^])*$",
+        "^(?:a(?<=a)|(?<!x)[^a])*$",
+        "^(?:[a-c]{1,3}|[1 ]{2})*$",
+        "^(?:[^]{2}?)*?$",
+        // Many tries: each one fails after some steps.
+        "a(?:a|b)c1",
+        "(?:aa|bc|ca)x",
+        "\\w+x",
+    ] {
+        let pattern = units(pattern);
+        let regex = regex(&pattern, "").expect("a pattern");
+        for subject in [Subject::Latin1(&text), Subject::Utf16(&wide)] {
+            let take = Take(Vec::new().into());
+            let (r, scratch) = (&mut Vec::new(), &mut Scratch::default());
+            regex.exec_registers_with(subject, 0, r, scratch, Some(&take), &mut || false);
+            runs.extend(take.0.into_inner());
+        }
+    }
+    assert_eq!(runs.len(), 20);
+    let small = std::thread::Builder::new().stack_size(96 << 10);
+    let ends = small.spawn(move || {
+        let mut ends = Vec::new();
+        for ops in &runs {
+            let hot = Hot::of(ops).expect("a fused form");
+            let subject = if ops.one_byte {
+                Subject::Latin1(&text)
+            } else {
+                Subject::Utf16(&wide)
+            };
+            let (r, stack) = (&mut Vec::new(), &mut Vec::new());
+            let end = hot.run(ops, subject, 0, r, stack, Limits::default(), &mut || false);
+            ends.push((end, r[1]));
+        }
+        ends
+    });
+    let ends = ends.expect("a thread").join().expect("no panic");
+    for (i, end) in ends.iter().enumerate() {
+        let matches = i < 14;
+        let expected = if matches {
+            Outcome::Match
+        } else {
+            Outcome::NoMatch
+        };
+        assert_eq!(end.0, expected, "run {i}");
+        assert!(!matches || end.1 == 800_000, "run {i}: {end:?}");
+    }
+}
+
 /// The poll: at the entry, and in each kind of loop.
 #[test]
 fn a_poll_ends_each_loop() {
@@ -477,6 +614,15 @@ fn a_poll_ends_each_loop() {
                 "{pattern}: poll {max} said true"
             );
         }
+    }
+
+    // A poll can be due when the code asks for a scan (first pattern) or a skip. These runs are
+    // short: if such a poll is lost, they end with no more polls.
+    let stops = b"zzz;zzz".repeat(8_000);
+    for (pattern, text) in [("^(?:[^;]*;)*?x", &stops[..]), ("(?:a*)*b", &text[..16])] {
+        let mut both = Both::new(&units(pattern), "");
+        let (outcome, _, polls) = both.exec(Some(&isolate), Subject::Latin1(text), 0, 50);
+        assert_eq!((outcome, polls), (Outcome::Interrupted, 51), "{pattern}");
     }
     assert_eq!(isolate.stats().refused, 0);
 

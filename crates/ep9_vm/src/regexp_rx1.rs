@@ -125,6 +125,13 @@ pub(crate) struct Rx1Scratch {
     _pad: [usize; PAD_WORDS - NATIVE_WORDS],
 }
 
+impl Rx1Scratch {
+    /// Each program gets the fused form of the interpreter at its first exec from now on.
+    pub(crate) fn fuse_at_once(&mut self) {
+        self.memory.get_or_insert_with(Box::default).fuse_at_once();
+    }
+}
+
 #[cfg(feature = "rx2")]
 impl Rx1Scratch {
     /// Hot programs get machine code from now on; `forced`: each one at its first exec.

@@ -2992,6 +2992,16 @@ pub(crate) fn replace_direct(
 pub(crate) mod ready;
 pub(crate) mod results;
 
+/// Lets each program get the fused form of the interpreter at its first exec, not when it is hot. An
+/// isolate with the feedback threshold 0 asks for it: most patterns of a test run once, so with it (the
+/// test262 run with eager feedback) they test that form. No result changes.
+pub(crate) fn fuse_at_once(rt: &Runtime) {
+    #[cfg(all(feature = "rx1", not(feature = "rx0")))]
+    rt.regexp_programs.scratch.borrow_mut().fuse_at_once();
+    #[cfg(any(not(feature = "rx1"), feature = "rx0"))]
+    let _ = rt;
+}
+
 #[cfg(test)]
 mod group_name_tests {
     use super::{Flags, group_names};

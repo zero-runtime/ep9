@@ -304,7 +304,7 @@ impl Isolate {
             config.compiler,
         );
         builtins::prepare(&rt, config.builtins);
-        crate::exec::install(&rt, exec).map_err(IsolateError::Config)?;
+        crate::exec::install(&rt, exec, config.feedback_threshold).map_err(IsolateError::Config)?;
         realm::init(&rt);
         let mut cx = Box::new(Cx {
             table: *config.dispatch.table(crate::exec::feedback_mode(&rt)),
