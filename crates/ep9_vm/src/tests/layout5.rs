@@ -781,6 +781,27 @@ fn the_generator_exports_read_a_live_generator() {
             int32_bits(layout::GEN_STATE_EXECUTING)
         );
     }
+    // The other fields that the generator steps of T1 text read and write.
+    let regs = object::new_list(rt, 2, UNDEFINED);
+    object::gen_set(rt, g, object::genf::FUNCTION, crate::frame::NULL);
+    object::gen_set(rt, g, object::genf::REGS, regs);
+    object::gen_set(rt, g, object::genf::ASYNC, regs);
+    object::gen_set(rt, g, object::genf::RESUME_MODE, int32_bits(2));
+    // SAFETY: as above.
+    unsafe {
+        assert_eq!(
+            word_at(g, layout::GEN_MODE as usize),
+            int32_bits(layout::GEN_MODE_ASYNC_FUNCTION)
+        );
+        assert_eq!(
+            word_at(g, layout::GEN_FUNCTION as usize),
+            crate::frame::NULL
+        );
+        assert_eq!(word_at(g, layout::GEN_CONTEXT as usize), UNDEFINED);
+        assert_eq!(word_at(g, layout::GEN_REGS as usize), regs);
+        assert_eq!(word_at(g, layout::GEN_ASYNC as usize), regs);
+        assert_eq!(int32_of(word_at(g, layout::GEN_RESUME_MODE as usize)), 2);
+    }
     object::gen_set(rt, g, object::genf::STATE, int32_bits(3));
     // SAFETY: as above.
     unsafe {

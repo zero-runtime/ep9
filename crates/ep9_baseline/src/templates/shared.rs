@@ -380,7 +380,7 @@ impl Emitter<'_, '_> {
     }
 
     /// The 2 returns of a routine.
-    fn returns(&mut self, done: Label, miss: Label) -> Result<(), Refusal> {
+    pub(super) fn returns(&mut self, done: Label, miss: Label) -> Result<(), Refusal> {
         self.ops.bind(done)?;
         self.ops.near_ret(true)?;
         self.ops.bind(miss)?;
