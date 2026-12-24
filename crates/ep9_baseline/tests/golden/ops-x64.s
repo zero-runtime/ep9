@@ -809,3 +809,39 @@ mov rax, 0x7ffa0000
 shl rax, 32
 {disp32} jmp .Lbox_num
 .Lbox_num:
+# op rem32
+mov r11d, eax
+mov eax, r10d
+xor edx, edx
+idiv r11d
+mov r11d, edx
+mov rax, -131072
+shl rax, 32
+or rax, r11
+# op rem32_acc
+mov r11d, r8d
+xor edx, edx
+idiv r11d
+mov r11d, edx
+mov rax, -131072
+shl rax, 32
+or rax, r11
+# op div32
+cvtsi2sd xmm0, r10d
+cvtsi2sd xmm1, eax
+divsd xmm0, xmm1
+cvttsd2si r11d, xmm0
+cvtsi2sd xmm2, r11d
+ucomisd xmm0, xmm2
+{disp32} jp .Ldiv32
+{disp32} jne .Ldiv32
+test r11d, r11d
+{disp32} jne .Ldiv32_int
+movq rcx, xmm0
+test rcx, rcx
+{disp32} jne .Ldiv32
+.Ldiv32_int:
+mov rax, -131072
+shl rax, 32
+or rax, r11
+.Ldiv32:
