@@ -207,14 +207,20 @@ impl Emitter<'_, '_> {
         insn: &Instruction<'_>,
         miss: Miss,
     ) -> Result<(), Refusal> {
-        let v = self.req.layout.values;
         let entry = self.miss_entry(miss, insn)?;
         let miss = self.miss(entry, insn)?;
-        if !self.global_place(insn, miss)? {
+        let (key, value) = Self::ic_words(insn)?.ok_or(Refusal::Bytecode(insn.offset))?;
+        self.ops.ld_ic(R::T1, key)?;
+        self.global_value(Some(value), miss)
+    }
+
+    /// acc = the global of a site ([`Emitter::global_place`]), or `miss`.
+    pub(super) fn global_value(&mut self, value: Option<u32>, miss: Label) -> Result<(), Refusal> {
+        if !self.global_place(value, miss)? {
             return Ok(());
         }
         self.field(R::T0, self.req.tests.slot_bias, miss)?;
-        self.ops.cmp_imm(R::T0, v.hole)?;
+        self.ops.cmp_imm(R::T0, self.req.layout.values.hole)?;
         self.ops.jcc(Cc::Eq, miss)?;
         Ok(self.ops.mov(R::Acc, R::T0)?)
     }
@@ -231,7 +237,9 @@ impl Emitter<'_, '_> {
         let (v, bias) = (l.values, self.req.tests.slot_bias);
         let entry = self.miss_entry(miss, insn)?;
         let miss = self.miss(entry, insn)?;
-        if !self.global_place(insn, miss)? {
+        let (key, value) = Self::ic_words(insn)?.ok_or(Refusal::Bytecode(insn.offset))?;
+        self.ops.ld_ic(R::T1, key)?;
+        if !self.global_place(Some(value), miss)? {
             return Ok(());
         }
         let (cell, store) = (self.new_label(), self.new_label());
@@ -258,36 +266,38 @@ impl Emitter<'_, '_> {
     }
 
     /// T0 = the global object or the lexical record, T1 = the smi field handler of its field that the
-    /// site `insn` names ([`Emitter::global_load`] has the cases). False: no facts, and the text goes
-    /// to `miss`. Changes T2.
-    fn global_place(&mut self, insn: &Instruction<'_>, miss: Label) -> Result<bool, Refusal> {
+    /// site names ([`Emitter::global_load`] has the cases). T1 is the key half of the site; its value
+    /// half is the IC word `value`, or with none in T3. False: no facts, and the text goes to `miss`.
+    /// Changes T2 and T3.
+    fn global_place(&mut self, value: Option<u32>, miss: Label) -> Result<bool, Refusal> {
         let l = self.req.layout;
         let (v, ic, h) = (l.values, l.ic, l.heap);
-        let (key, value) = Self::ic_words(insn)?.ok_or(Refusal::Bytecode(insn.offset))?;
         let Some(p) = ic.proto else {
             self.ops.jmp(miss)?;
             return Ok(false);
         };
         let at = |off: u32| i64::from(off);
+        let value_half = |e: &mut Self| match value {
+            Some(cell) => e.ops.ld_ic(R::T1, cell),
+            None => e.ops.mov(R::T1, R::T3),
+        };
         let (lexical, field) = (self.new_label(), self.new_label());
-        self.ops.ld_ic(R::T1, key)?;
         self.ops.ld(R::T0, Base::Cx, at(h.cx_global))?;
         self.ops.ld(R::T2, Base::R(R::T0), at(ic.shape_id_off))?;
         self.ops.cmp32(R::T1, R::T2)?;
         self.ops.jcc(Cc::Ne, lexical)?;
-        self.ops.ld_ic(R::T1, value)?;
+        value_half(self)?;
         self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
         self.ops.ld(R::T2, Base::R(R::T1), at(p.kind))?;
         self.ops.cmp32_imm(R::T2, h.global_handler)?;
         self.ops.jcc(Cc::Ne, miss)?;
         self.ops.ld(R::T2, Base::R(R::T1), at(p.holder))?;
-        self.ops.ld(R::T0, Base::Cx, at(h.cx_realm))?;
-        self.ops.ld(R::T0, Base::R(R::T0), at(h.realm_lexical))?;
-        self.ops.ld(R::T0, Base::R(R::T0), at(ic.shape_id_off))?;
-        self.ops.cmp32(R::T2, R::T0)?;
+        self.ops.ld(R::T3, Base::Cx, at(h.cx_realm))?;
+        self.ops.ld(R::T3, Base::R(R::T3), at(h.realm_lexical))?;
+        self.ops.ld(R::T3, Base::R(R::T3), at(ic.shape_id_off))?;
+        self.ops.cmp32(R::T2, R::T3)?;
         self.ops.jcc(Cc::Ne, miss)?;
         self.ops.ld(R::T1, Base::R(R::T1), at(p.location))?;
-        self.ops.ld(R::T0, Base::Cx, at(h.cx_global))?;
         self.ops.jmp(field)?;
         self.ops.bind(lexical)?;
         self.ops.ld(R::T0, Base::Cx, at(h.cx_realm))?;
@@ -295,7 +305,7 @@ impl Emitter<'_, '_> {
         self.ops.ld(R::T2, Base::R(R::T0), at(ic.shape_id_off))?;
         self.ops.cmp32(R::T1, R::T2)?;
         self.ops.jcc(Cc::Ne, miss)?;
-        self.ops.ld_ic(R::T1, value)?;
+        value_half(self)?;
         self.ops.is_int32(R::T1, v.int32_tag, miss)?;
         self.ops.bind(field)?;
         Ok(true)
@@ -303,7 +313,7 @@ impl Emitter<'_, '_> {
 
     /// `dst = ` the field that the smi field handler in T1 names in the object cell in T0 (the
     /// global object, or the lexical record), `bias` bytes on (a test control). T0 = the cell with the
-    /// field: the object, or its SLOTS cell. Changes T2.
+    /// field: the object, or its SLOTS cell, which is there when the handler names it. Changes T2.
     fn field(&mut self, dst: R, bias: u32, miss: Label) -> Result<(), Refusal> {
         let l = self.req.layout;
         let in_object = self.new_label();
@@ -311,7 +321,6 @@ impl Emitter<'_, '_> {
             .smi_field(R::T2, R::T1, l.ic.field, in_object, miss)?;
         self.ops
             .ld(R::T0, Base::R(R::T0), i64::from(l.ic.object_slots))?;
-        self.ops.is_cell(R::T0, l.values.not_cell_mask, miss)?;
         self.ops.bind(in_object)?;
         if bias != 0 {
             self.ops.add_imm(R::T2, bias)?;
