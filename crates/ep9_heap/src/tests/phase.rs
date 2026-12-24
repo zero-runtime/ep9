@@ -36,9 +36,9 @@ const MEDIUM_SLOTS: usize = 100;
 
 /// Allocates `n` unrooted medium nodes in a frame of its own (no stack scan reads them here).
 #[inline(never)]
-fn medium_garbage(heap: &Heap, n: u32) {
+fn medium_garbage(heap: &Heap, n: u32, slots: usize) {
     for i in 0..n {
-        black_box(new_node(heap, 5000 + i, MEDIUM_SLOTS));
+        black_box(new_node(heap, 5000 + i, slots));
     }
 }
 
@@ -51,7 +51,7 @@ fn small_garbage(heap: &Heap, n: u32) {
 }
 
 /// A fixed program: 2 minor GCs and 1 major GC, each after some allocation (kept and dead
-/// cells, a store into an old host), then dead medium nodes (an overflow page), a major GC and
+/// cells, a store into an old host), then dead medium nodes (an overflow page more), a major GC and
 /// one small allocation (a lazy sweep). Returns the stats at its end and the GC policy state
 /// after each GC and at the end. Small, so that Miri runs it 3 times in a few seconds.
 fn program(heap: &Heap) -> (GcStats, Vec<PolicyState>) {
@@ -70,7 +70,8 @@ fn program(heap: &Heap) -> (GcStats, Vec<PolicyState>) {
     small_garbage(heap, 50);
     heap.collect_with_words(&[]);
     policy.push(heap.policy_state());
-    medium_garbage(heap, 40);
+    // 312 KB: more than the free run of the page with the small cells.
+    medium_garbage(heap, 39, 1000);
     heap.collect_with_words(&[]);
     policy.push(heap.policy_state());
     assert!(heap.unswept_pages() >= 2, "{:?}", heap.stats());
@@ -223,7 +224,7 @@ fn phase_stats_promoted_bytes() {
 /// its lazy sweep), and allocates one small cell. Returns the lazy pages of the record and the
 /// pages that waited.
 fn lazy_steps(heap: &Heap) -> (u64, usize) {
-    medium_garbage(heap, 700);
+    medium_garbage(heap, 700, MEDIUM_SLOTS);
     assert!(heap.stats().small_pages >= 3, "{:?}", heap.stats());
     heap.collect_with_words(&[]);
     let queued = heap.unswept_pages();
@@ -287,7 +288,7 @@ fn phase_stats_lazy_sweep_from_a_job() {
     set_gc_phase_stats(true);
     let heap = test_heap(|_| {});
     let per_page = (PAGE_CELL_BYTES / (NODE_HEADER + 8 * MEDIUM_SLOTS)) as u32;
-    medium_garbage(&heap, 16 * per_page);
+    medium_garbage(&heap, 16 * per_page, MEDIUM_SLOTS);
     test_controls::with_helpers(2, || {
         test_controls::with_sweeper(1, false, || heap.collect_with_words(&[]))
     });

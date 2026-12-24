@@ -127,6 +127,12 @@ impl Timers {
         self.live.get(&id).is_some_and(|t| t.repeat.is_some())
     }
 
+    /// True if the timer `id` is a live interval that does not keep the loop alive.
+    pub(crate) fn in_background(&self, id: u32) -> bool {
+        let t = self.live.get(&id);
+        t.is_some_and(|t| t.repeat.is_some() && !t.refed)
+    }
+
     /// After the callback of the interval `id`: if it is still live (no clear in the callback),
     /// its next run is `repeat` ms after `start` (the clock read just before its callback),
     /// after the timers that the callback set for the same time.

@@ -15,6 +15,7 @@
 //!               reactor.wait ─► IO events (net/; a byte handler may push Task::Io), then
 //!               completions ─► one turn each; a drain turn if waiters wait
 //!               (no limit while only ops or open sockets keep the loop alive)
+//!               no work for IDLE_TRIM_MS: the host may give free memory back, once
 //!    4 CHECK    the immediates queued when the phase began ─► one turn each
 //!    5 CLOSE    close callbacks                                       (stage 4; none yet)
 //!  alive() = ref'd timers + immediates + pending ops + open sockets > 0
@@ -149,7 +150,26 @@ pub(crate) trait TurnHost {
     /// lazy-eval parse state immediately so an idle loop holds 0 bytes of parse state. Must not
     /// re-enter the `Loop`.
     fn on_idle(&mut self) {}
+    /// True if the host holds memory that [`TurnHost::trim`] would give back. The loop asks before
+    /// each POLL.
+    fn trim_due(&mut self) -> bool {
+        false
+    }
+    /// No task ran for [`IDLE_TRIM_MS`]: gives free memory back to the system. False: not now, as a request
+    /// waits for its answer. The loop asks again after another second without work.
+    fn trim(&mut self) -> bool {
+        true
+    }
 }
+
+/// How long the loop has no work before [`TurnHost::trim`]. A loop under load never waits that long, so
+/// it keeps its pages.
+pub(crate) const IDLE_TRIM_MS: u64 = 1_000;
+
+/// No trim if a timer is due less than this after it: the timer would wait for its end. A trim takes 15 to
+/// 20 ms with 25 MB alive on a server core, and it marks no more than 32 MiB of old cells (`ep9_heap`
+/// `Heap::idle_trim_due`).
+pub(crate) const TRIM_ROOM_MS: u64 = 50;
 
 /// The longest POLL wait while an `Atomics.waitAsync` waiter is pending (and something else
 /// keeps the loop alive).
@@ -171,6 +191,10 @@ struct Core {
     now: u64,
     /// The time after the last POLL that looked for new OS events ([`Reactor::saw_io`]).
     io_seen: u64,
+    /// The time of the first POLL since the loop had work (`None`: it had some since the last POLL): a
+    /// task, bytes of a connection, a wake, an `Atomics.waitAsync` waiter. An interval that does not keep
+    /// the loop alive, as the sweep of the servers, is no work here.
+    idle_from: Option<u64>,
     /// The last id given out (timers and immediates share the ids: the keep table key).
     last_id: u32,
     timers: Timers,
@@ -201,6 +225,7 @@ impl Loop {
             core: RefCell::new(Core {
                 now,
                 io_seen: now,
+                idle_from: None,
                 last_id: 0,
                 timers: Timers::default(),
                 immediates: VecDeque::new(),
@@ -394,6 +419,9 @@ impl Loop {
             let (id, interval) = {
                 let mut c = self.core.borrow_mut();
                 let id = c.timers.pop_due(now)?;
+                if !c.timers.in_background(id) {
+                    c.idle_from = None;
+                }
                 (id, c.timers.repeats(id))
             };
             let start = if interval { self.update_now() } else { now };
@@ -427,35 +455,42 @@ impl Loop {
         } else {
             timeout
         };
+        // The wait ends at the time of the trim, if there is one.
+        let trim_at = self.trim_time(host, mode);
+        let timeout = trim_at.map_or(timeout, |at| {
+            let left = Duration::from_millis(at.saturating_sub(self.core.borrow().now));
+            Some(timeout.map_or(left, |t| t.min(left)))
+        });
         // The kept list: a turn never polls, so nobody else needs it until it is back. An end of
         // the run drops it.
         let mut out = self.polled.take();
-        let saw_io = {
+        let (ready, saw_io) = {
             let mut r = self.reactor.borrow_mut();
             let mut net = self.net.borrow_mut();
             let mut on_idle = || host.on_idle();
-            match timeout {
+            let ready = match timeout {
                 Some(t) if !t.is_zero() => {
                     if self.clock.advance(0) {
                         // Virtual clock (TestClock): drain ready work first so `on_idle` does not
                         // fire when work is already queued, then always advance virtual time so
                         // sustained ready work cannot starve virtual timers.
                         let mut noop = || {};
-                        if !r.wait_with_idle(Some(Duration::ZERO), &mut *net, &mut out, &mut noop) {
+                        let ready =
+                            r.wait_with_idle(Some(Duration::ZERO), &mut *net, &mut out, &mut noop);
+                        if !ready {
                             on_idle();
                         }
                         let _ = self
                             .clock
                             .advance(u64::try_from(t.as_millis()).unwrap_or(u64::MAX));
+                        ready
                     } else {
-                        r.wait_with_idle(Some(t), &mut *net, &mut out, &mut on_idle);
+                        r.wait_with_idle(Some(t), &mut *net, &mut out, &mut on_idle)
                     }
                 }
-                _ => {
-                    r.wait_with_idle(timeout, &mut *net, &mut out, &mut on_idle);
-                }
-            }
-            r.saw_io()
+                _ => r.wait_with_idle(timeout, &mut *net, &mut out, &mut on_idle),
+            };
+            (ready, r.saw_io())
         };
         let now = self.update_now();
         if saw_io {
@@ -464,6 +499,9 @@ impl Loop {
         // A termination wakes the wait (`Waker::wake`): stop before anything else runs.
         if host.terminated() {
             return Some(Stop::Terminated);
+        }
+        if ready || waiters > 0 || (trim_at.is_some_and(|at| now >= at) && !host.trim()) {
+            self.core.borrow_mut().idle_from = None;
         }
         let mut i = 0;
         while i < out.len() {
@@ -501,6 +539,23 @@ impl Loop {
         None
     }
 
+    /// The time at which this POLL would trim ([`TurnHost::trim`]). None while something waits for the
+    /// loop or soon will: an immediate, a timer due less than [`TRIM_ROOM_MS`] after it, or an op that
+    /// another thread can end at any moment. And none if the host has nothing to give back. An
+    /// `Atomics.waitAsync` waiter puts it off in another way: it sets `idle_from` back at each POLL. (A
+    /// request can also wait for another request: the host looks at that in [`TurnHost::trim`].)
+    fn trim_time(&self, host: &mut dyn TurnHost, mode: RunMode) -> Option<u64> {
+        let at = {
+            let mut c = self.core.borrow_mut();
+            let now = c.now;
+            let at = (*c.idle_from.get_or_insert(now) + IDLE_TRIM_MS).max(now);
+            let free = c.live_immediates.is_empty() && c.pending_ops == 0;
+            let room = |due| due >= at + TRIM_ROOM_MS;
+            (free && c.timers.next_due().is_none_or(room)).then_some(at)?
+        };
+        (mode == RunMode::Default && host.trim_due()).then_some(at)
+    }
+
     /// CHECK: the immediates that were queued when the phase began, in order. One that a
     /// callback queues runs in the next iteration.
     fn run_immediates(&self, host: &mut dyn TurnHost) -> Option<Stop> {
@@ -515,6 +570,7 @@ impl Loop {
                 if !c.live_immediates.remove(&id) {
                     continue;
                 }
+                c.idle_from = None;
                 id
             };
             if let Some(s) = self.task(host, Task::Immediate(id)) {

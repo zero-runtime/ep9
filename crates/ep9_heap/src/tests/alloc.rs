@@ -457,11 +457,18 @@ fn leaf_garbage(heap: &Heap) -> Vec<usize> {
     vec![heap.alloc(LEAF, 24).expect("leaf").addr()]
 }
 
-/// As [`leaf_garbage`], with the leaf rooted by a global handle.
+/// Rooted leaves in one page, one after each 8 KB of dead ones.
 #[inline(never)]
-fn rooted_leaf(heap: &Heap) -> (crate::GlobalHandle, Vec<usize>) {
-    let c = heap.alloc(LEAF, 24).expect("leaf");
-    (heap.new_global(c.to_value()), vec![c.addr()])
+fn leaves_in_a_page(heap: &Heap) -> (Vec<crate::GlobalHandle>, Vec<usize>) {
+    let (mut roots, mut addrs) = (Vec::new(), Vec::new());
+    for i in 0..crate::layout::PAGE_CELL_BYTES / 24 - 8 {
+        let c = heap.alloc(LEAF, 24).expect("leaf");
+        if i % 340 == 0 {
+            roots.push(heap.new_global(c.to_value()));
+            addrs.push(c.addr());
+        }
+    }
+    (roots, addrs)
 }
 
 /// A large cell needs the commit room of a small page that dies in the large allocation's own
@@ -490,15 +497,18 @@ fn a_large_cell_sweeps_dead_pages_before_out_of_memory() {
     heap.verify().expect("verifier");
 }
 
-/// As above for a medium cell (> 256 B), which takes only fresh pages (the overflow TLAB).
-/// A first GC retires the TLAB while the leaf is still rooted.
+/// As above for a medium cell (> 256 B). The overflow TLAB takes a fresh page, or a long run of a
+/// swept page: a leaf in every 8 KB leaves none before the GC of the allocation.
+/// A first GC retires the TLAB while the leaves are still rooted.
 #[test]
 fn a_medium_cell_sweeps_dead_pages_before_out_of_memory() {
     let heap = test_heap(|c| c.max_heap_bytes = PAGE_SIZE);
-    let (g, dead) = rooted_leaf(&heap);
+    let (roots, dead) = leaves_in_a_page(&heap);
     paint_stack(&dead);
     heap.collect_with_words(&[]);
-    heap.drop_global(g);
+    for g in roots {
+        heap.drop_global(g);
+    }
     clear_stack();
     let before = heap.stats().collections;
     let m = heap.alloc(NODE, NODE_HEADER + 8 * 128);
