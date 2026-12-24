@@ -25,7 +25,7 @@
 use ep9_bytecode::{Instruction, Opcode, TypeOfLiteral, decode_at};
 use ep9_masm::Label;
 
-use super::Emitter;
+use super::{Cold, Emitter};
 use crate::classes::Miss;
 use crate::ops::{Base, Cc, R};
 use crate::request::Refusal;
@@ -382,6 +382,9 @@ impl Emitter<'_, '_> {
     /// (`16..=63`, ep9 has no undetectable object kind), and any non-empty string (`1..=7`,
     /// `length != 0`); `no` for false, undefined, null, int32 0, and empty string (`length == 0`);
     /// else `miss` (doubles, symbols, BigInts). Preserves `R::Acc`.
+    ///
+    /// The body has the 4 constants and an object, which most sites see; an int32 and a string are
+    /// in a cold block ([`Emitter::truth_block`]), so a site has fewer bytes between its neighbours.
     pub(super) fn truthy(
         &mut self,
         insn: &Instruction<'_>,
@@ -390,12 +393,17 @@ impl Emitter<'_, '_> {
         no: Label,
     ) -> Result<(), Refusal> {
         let l = self.req.layout;
-        let (v, h, n) = (l.values, l.heap, l.length);
+        let (v, h) = (l.values, l.heap);
         let entry = self.miss_entry(miss, insn)?;
         let miss = self.miss(entry, insn)?;
+        let (no_cell, no_object) = (self.new_label(), self.new_label());
         self.ops.cmp_imm(R::Acc, v.true_)?;
         self.ops.jcc(Cc::Eq, yes)?;
-        let (no_cell, no_object) = (self.new_label(), self.new_label());
+        // false, undefined and null are small numbers, and no other Value of JS code is below them: a
+        // cell is an address, a number has high bits. So 1 compare finds the 3.
+        let falsy = v.false_.max(v.undefined).max(v.null);
+        self.ops.cmp_imm(R::Acc, falsy + 1)?;
+        self.ops.jcc(Cc::Lo, no)?;
         self.ops.is_cell(R::Acc, v.not_cell_mask, no_cell)?;
         self.ops.kind_outside(
             R::Acc,
@@ -404,12 +412,33 @@ impl Emitter<'_, '_> {
             h.kind_object_last,
             no_object,
         )?;
-        self.ops.jmp(yes)?;
-        self.ops.bind(no_cell)?;
-        for falsy in [v.false_, v.undefined, v.null] {
-            self.ops.cmp_imm(R::Acc, falsy)?;
-            self.ops.jcc(Cc::Eq, no)?;
+        self.cold.push(Cold::Truth {
+            no_cell,
+            no_object,
+            off: insn.offset,
+            yes,
+            no,
+            miss,
+        });
+        // The 2 opcodes that write a boolean go on with the way `yes`, a jump with the next instruction.
+        let falls = matches!(insn.opcode, Opcode::ToBooleanLogicalNot | Opcode::ToBoolean);
+        if !falls && self.label(insn.next_offset())? != yes {
+            self.ops.jmp(yes)?;
         }
+        Ok(())
+    }
+
+    /// The block of [`Cold::Truth`]: an int32, a string, or the miss.
+    pub(super) fn truth_block(
+        &mut self,
+        [no_cell, no_object]: [Label; 2],
+        yes: Label,
+        no: Label,
+        miss: Label,
+    ) -> Result<(), Refusal> {
+        let l = self.req.layout;
+        let (v, h, n) = (l.values, l.heap, l.length);
+        self.ops.bind(no_cell)?;
         self.ops.is_int32(R::Acc, v.int32_tag, miss)?;
         self.ops.jz32(R::Acc, no)?;
         self.ops.jmp(yes)?;
@@ -418,12 +447,7 @@ impl Emitter<'_, '_> {
         self.ops
             .ld_len(R::T0, R::Acc, n.string_length, v.int32_tag)?;
         self.ops.jz32(R::T0, no)?;
-        // The 2 opcodes that write a boolean go on with the way `yes`, a jump with the next instruction.
-        let falls = matches!(insn.opcode, Opcode::ToBooleanLogicalNot | Opcode::ToBoolean);
-        if !falls && self.label(insn.next_offset())? != yes {
-            self.ops.jmp(yes)?;
-        }
-        Ok(())
+        Ok(self.ops.jmp(yes)?)
     }
 
     /// `TestTypeOf literal`: matches T0 `ops::TestTypeOf` for all 9 `TypeOfLiteral` values

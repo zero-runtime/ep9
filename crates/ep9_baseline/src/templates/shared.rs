@@ -153,6 +153,10 @@ pub(super) enum Near {
     KeyLoad { name: bool },
     /// A store with a private name, or with `define` the add of one.
     SymbolStore { define: bool },
+    /// A whole global load.
+    Global,
+    /// A whole load of a present element of an Array.
+    Element,
 }
 
 /// The entries of the routine of the named loads or of the named stores ([`Near`]), each one only
@@ -360,6 +364,9 @@ impl Emitter<'_, '_> {
                 Near::InstanceOf => self.routine(l, Self::instance_of_body)?,
                 Near::KeyLoad { name: false } => self.routine(l, Self::symbol_load_body)?,
                 Near::KeyLoad { name: true } => self.routine(l, Self::name_load_body)?,
+                // T1 = the key half of the site, T3 = its value half. The hit falls into the return.
+                Near::Global => self.routine(l, |e, _, miss| e.global_value(None, miss))?,
+                Near::Element => self.routine(l, Self::element_body)?,
                 _ => {}
             }
         }
@@ -806,7 +813,7 @@ impl Emitter<'_, '_> {
         self.wide_pair(go, miss)?;
         self.two_doubles(self.req.layout.number.binary_hint, miss)?;
         self.ops.bind(go)?;
-        self.arith(op, done)
+        self.arith(op, None, done)
     }
 
     /// acc = whether T0 `cc` acc.
@@ -1002,13 +1009,27 @@ impl Emitter<'_, '_> {
         Ok(self.ops.jcc(Cc::Ne, miss)?)
     }
 
-    /// The form of a named access past the site cap (`IcFacts::sites_max`): the call of the whole
-    /// routine, with the entry of the family as its miss. It is smaller than a site with an
-    /// inline path by more than half. False (and no code) for an instruction with no such form.
+    /// The body of [`Near::Element`]: T0 = the object, the accumulator is the key.
+    fn element_body(&mut self, done: Label, miss: Label) -> Result<(), Refusal> {
+        let doubles = self.new_label();
+        self.ops
+            .is_int32(R::Acc, self.req.layout.values.int32_tag, miss)?;
+        self.element(None, doubles, miss)?;
+        self.ops.jmp(done)?;
+        self.ops.bind(doubles)?;
+        self.doubles_block(None, done, miss)
+    }
+
+    /// The form of a named access, a global load or a keyed load past the site cap
+    /// (`IcFacts::sites_max`): the call of the whole routine, with `entry` as its miss. It is smaller
+    /// than a site with an inline path by more than half. False (and no code) for an instruction with
+    /// no such form.
     pub(super) fn compact(&mut self, insn: &Instruction<'_>, entry: u32) -> Result<bool, Refusal> {
         let to = match insn.opcode {
             Opcode::GetNamedProperty | Opcode::GetNamedPropertyStar => Near::Load,
             Opcode::SetNamedProperty | Opcode::DefineNamedOwnProperty => Near::Store,
+            Opcode::LdaGlobal | Opcode::LdaGlobalInsideTypeof => Near::Global,
+            Opcode::GetKeyedProperty => Near::Element,
             _ => return Ok(false),
         };
         let Some(value) = self.hint_word(insn)? else {
@@ -1016,9 +1037,18 @@ impl Emitter<'_, '_> {
         };
         let miss = self.miss(entry, insn)?;
         let object = self.slot(insn.operand(0));
-        self.ops.ld_slot(R::T0, object)?;
-        self.ops.ld_ic(R::T3, value - 1)?;
-        self.ops.ld_ic(R::T1, value)?;
+        match to {
+            Near::Global => {
+                self.ops.ld_ic(R::T1, value - 1)?;
+                self.ops.ld_ic(R::T3, value)?;
+            }
+            Near::Element => self.ops.ld_slot(R::T0, object)?,
+            _ => {
+                self.ops.ld_slot(R::T0, object)?;
+                self.ops.ld_ic(R::T3, value - 1)?;
+                self.ops.ld_ic(R::T1, value)?;
+            }
+        }
         let to = self.near(to);
         self.ops.near_call(to)?;
         self.ops.jcc(Cc::Ne, miss)?;
