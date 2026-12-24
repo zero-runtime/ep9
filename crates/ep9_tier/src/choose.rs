@@ -66,6 +66,30 @@
 //! A construct counts as a step although form T pushes its frames as for a call. A `new` is often in a
 //! path that seldom runs (the object for a miss of a cache). As a call it gave code to more small
 //! functions, and one program then took 4% to 7% more time on x86-64 machines of AMD.
+//!
+//! # In a server
+//!
+//! A function that pays also has to run [`RUNS`] times in 1 request. A handler runs each function a few
+//! times, and then the kernel, the parser and the runtime work for as long. On a processor whose front
+//! end is full by then (Neoverse N2) the text comes back from memory in each request, and that costs more
+//! than some runs win. The host says where a request ends (`Isolate::request_ended`), and
+//! `TierCx::runs_on` counts the runs. A host that serves nothing never says it, and then nothing here
+//! differs.
+//!
+//! ```text
+//! pays -> no end of a request seen in this isolate                         -> code
+//!      -> no request ended for more than a period of the budget (a timer,
+//!         a computation, a large request)                                   -> code
+//!      -> else the function waits; a look counts its runs from 1 poll on:
+//!           RUNS runs before the end of the request                         -> code
+//!           the request goes on for 1,000 units                             -> code at its next run
+//!           the request ends first                                          -> T0; the next look comes
+//!                                                                              some periods later
+//! ```
+//!
+//! The rule is for handlers that answer in their own task. One that waits (a timer, a socket) gives the
+//! thread to other requests, and nothing ends there: a look adds up the parts of requests until the next
+//! answer. So more functions get code there, up to the choice of a host with no requests.
 
 use ep9_baseline::{Class, Control, Miss, Seam, class_of};
 use ep9_bytecode::{Constant, Instruction, Opcode, OpcodeFlags as F, RuntimeId};
@@ -114,8 +138,8 @@ const CALL_N: i64 = 280;
 /// call from T0 is often not in the instruction cache. On x86-64 the jumps also leave the return stack
 /// of the processor out of step: with 700 there a program lost 12% more time than with 1000, and with
 /// 1500 an HTTP server answered 4% to 7% fewer requests on 2 of 3 routes. On aarch64 a program won 4%
-/// with 500 and nothing with 2000. (On a Neoverse N2 the same server, where each function runs about
-/// once in a request, loses 25% of its requests with 500 and 15% with 2000. A Neoverse V3 loses none.)
+/// with 500 and nothing with 2000. (No number here helps a server whose functions run about once in a
+/// request on a Neoverse N2: it lost 25% of its requests with 500 and 15% with 2000. See [`RUNS`].)
 const DISPATCH: i64 = if X64 { 1000 } else { 500 };
 /// The same for a sample in a loop of the function: 1 entry pays for the passes of the loop. (With 2000
 /// here, a program of small loops lost 13% of its time on x86-64.)
@@ -144,6 +168,11 @@ const DIRECT_MAX: u32 = 64;
 /// The flow is wrong for a block that ran and left no record (a property of a number), and then a hot
 /// function has no gain at all. So its loss ends here, after about 10 million calls or passes.
 const FLOW_MAX: u32 = 1024;
+/// In a server: the runs of a function (its calls and the passes of its loops) in 1 request from which
+/// on its code pays (`TierCx::runs_on`). By the requests per second of 25 handlers on a Neoverse N2, a
+/// Neoverse V3 and 5 models of x86-64: with 8 the N2 lost 4% to 8% in 4 of them, and with 32 a handler
+/// with a loop of 30 passes lost 22% on the V3 and 12% on x86-64.
+pub(crate) const RUNS: u32 = 16;
 /// The most bytecode of a function with code.
 const SIZE_MAX: usize = 16 << 10;
 /// The flags operand of a `DefineKeyedOwnProperty` that adds a private name.
@@ -507,11 +536,11 @@ mod tests {
 
     use ep9_baseline::Control;
     use ep9_vm::tier::{FunctionRef, HotReason, TierCx, TierHooks, TierStart, TierState, TierWord};
-    use ep9_vm::{Dispatch, ExecOptions, Isolate, IsolateConfig};
+    use ep9_vm::{Dispatch, ExecOptions, Isolate, IsolateConfig, Local};
 
     use super::{
-        Ask, Block, CHAR, DISPATCH, DISPATCH_N, EARLY, FIRST_CALLS, HOST, LEAN, LEAN_COLD, STEP,
-        asks, gain, never_run,
+        Ask, Block, CHAR, DISPATCH, DISPATCH_N, EARLY, FIRST_CALLS, HOST, LEAN, LEAN_COLD, RUNS,
+        STEP, asks, gain, never_run,
     };
 
     /// One sample: the name of the function, the reason, its gain, its state after the hook, and its tier
@@ -523,6 +552,8 @@ mod tests {
         /// each function in a debug build.
         pub(super) static FIRST: Cell<u32> = const { Cell::new(2) };
         static SAMPLES: RefCell<Vec<Sample>> = const { RefCell::new(Vec::new()) };
+        /// The samples of the script and of each part of `Turns` that ended.
+        static PARTS: RefCell<Vec<Vec<Sample>>> = const { RefCell::new(Vec::new()) };
     }
 
     /// The library hook of the sampled tier, then the record of the sample.
@@ -548,8 +579,13 @@ mod tests {
         on_invalidate: |_, _| {},
     };
 
-    /// The completion value of `src` as an int32 with `exec` under `dispatch`.
-    fn run(dispatch: Dispatch, exec: ExecOptions, src: &str) -> i32 {
+    /// What the host does after the script: so many calls of the global `turn` with this argument, each
+    /// with a microtask checkpoint, and with the end of a request after it if the last part is true.
+    type Turns = &'static [(usize, i32, bool)];
+
+    /// The completion value of `src` as an int32 with `exec` under `dispatch`, plus the results of
+    /// `turns`. The samples of the script and of each part of `turns` go to `PARTS`.
+    fn run(dispatch: Dispatch, exec: ExecOptions, src: &str, turns: Turns) -> i32 {
         let config = IsolateConfig {
             dispatch,
             ..IsolateConfig::default()
@@ -563,12 +599,54 @@ mod tests {
         iso.register_host_function("symbol", 0, |cx, _, _, undefined| {
             Ok(cx.new_symbol(undefined)?.into())
         });
+        iso.register_host_function("library", 1, |cx, _, args, _| {
+            let n = args.get(0).as_int32().expect("an int32");
+            (0..n).try_for_each(|_| cx.poll_interrupt())?;
+            Ok(args.get(0))
+        });
+        iso.register_host_function("each", 2, |cx, _, args, _| {
+            let n = args.get(0).as_int32().expect("an int32");
+            let mut s = Local::int32(0);
+            for i in 0..n {
+                cx.poll_interrupt()?;
+                s = cx.call(args.get(1), Local::undefined(), &[s, Local::int32(i)])?;
+            }
+            Ok(s)
+        });
+        iso.register_host_function("later", 2, |cx, _, args, _| {
+            cx.enqueue_job(args.get(0), args.get(1))?;
+            Ok(Local::undefined())
+        });
         let unit =
             ep9_frontend::compile_script_with_completion(src, ep9_frontend::Strictness::Sloppy)
                 .expect("the script compiles");
-        iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|v| v.as_int32()))
+        let mut sum = iso
+            .with_cx(|cx| cx.run_script(unit, "t.js").map(|v| v.as_int32()))
             .expect("no throw")
-            .expect("an int32")
+            .expect("an int32");
+        for &(n, arg, request) in turns {
+            end_part();
+            for _ in 0..n {
+                let r = iso.with_cx_checkpoint(|cx| {
+                    let f = cx.global_binding("turn")?.expect("the script has it");
+                    Ok(cx
+                        .call(f, Local::undefined(), &[Local::int32(arg)])?
+                        .as_int32())
+                });
+                sum = sum.wrapping_add(r.expect("no throw").expect("an int32"));
+                if request {
+                    iso.request_ended();
+                }
+            }
+        }
+        end_part();
+        sum
+    }
+
+    fn end_part() {
+        let mut part = SAMPLES.with(RefCell::take);
+        part.retain(|s| s.1 != HotReason::VectorMade);
+        PARTS.with(|p| p.borrow_mut().push(part));
     }
 
     const FORMS: [Control; 2] = [Control::Threaded, Control::Nested];
@@ -580,6 +658,11 @@ mod tests {
     /// The samples of `src` under the sampled tier with code of the form `control`, but the
     /// vector samples. Its result is the one of T0. `None`: this host has no form T.
     fn samples(control: Control, src: &str) -> Option<Vec<Sample>> {
+        samples_of_turns(control, src, &[])?.pop()
+    }
+
+    /// [`samples`] of `src`, and then of each part of `turns`.
+    fn samples_of_turns(control: Control, src: &str, turns: Turns) -> Option<Vec<Vec<Sample>>> {
         // The default of a debug build is the match loop too. Form T code never runs under it
         // (`the_library_form_follows_the_dispatch`), but the choice is the same; a release build
         // also runs the code.
@@ -596,13 +679,12 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(64 << 20)
             .spawn(move || {
-                let want = run(dispatch, ExecOptions::jit(), &src);
+                let want = run(dispatch, ExecOptions::jit(), &src, turns);
+                PARTS.with(RefCell::take);
                 let exec = ExecOptions::jit().tier_hooks(table, TierStart::Sampled);
-                let got = run(dispatch, exec, &src);
+                let got = run(dispatch, exec, &src, turns);
                 assert_eq!(got, want, "the sampled tier against T0");
-                let mut s = SAMPLES.with(RefCell::take);
-                s.retain(|s| s.1 != HotReason::VectorMade);
-                let _ = tx.send(s);
+                let _ = tx.send(PARTS.with(RefCell::take));
             })
             .unwrap();
         let s = rx.recv_timeout(std::time::Duration::from_secs(60));
@@ -1270,6 +1352,170 @@ mod tests {
             assert_eq!(reads[at].3, TierState::Installed, "{reads:?}");
             assert!(reads[..at].iter().all(|s| s.3 == TierState::Idle));
         }
+    }
+
+    /// Runs `turns` in both forms and gives the samples of each part of them to `test`.
+    fn parts(src: &str, turns: Turns, test: impl Fn(&[Vec<Sample>])) {
+        for control in FORMS {
+            if let Some(s) = samples_of_turns(control, src, turns) {
+                assert_eq!(s.len(), turns.len() + 1);
+                test(&s[1..]);
+            }
+        }
+    }
+
+    /// A function with a gain, whose loop runs `n` times.
+    const WORK: &str = "function work(n) {
+             let s = 0;
+             for (let i = 0; i < n; i++) s = (((s ^ i) + (s >> 1)) ^ (i << 2)) & 1023;
+             return s;
+         }";
+    const FEW: i32 = RUNS as i32 / 2;
+    const MANY_RUNS: i32 = RUNS as i32 * 4;
+
+    /// A function that pays gets no code while it runs a few times in each request of a server. It gets
+    /// its code when it runs often in a request. A host that names no end of a request gives it the
+    /// code in both parts, and no function ever waits.
+    #[test]
+    fn a_function_that_runs_seldom_in_a_request_waits() {
+        let src = format!("{WORK} function turn(n) {{ return work(n); }} 0;");
+        parts(&src, &[(6_000, FEW, true), (3_000, MANY_RUNS, true)], |p| {
+            let paid = of(&p[0], "work");
+            assert!(paid.iter().filter(|s| s.2 >= DISPATCH_N).count() > 3);
+            assert_eq!(paid.last().map(|s| s.3), Some(TierState::Waiting));
+            assert!(!has_code(&p[0], "work") && has_code(&p[1], "work"), "{p:?}");
+        });
+        parts(&src, &[(6_000, FEW, false)], |p| {
+            assert!(has_code(&p[0], "work"), "{p:?}");
+            assert!(p[0].iter().all(|s| s.3 != TierState::Waiting), "{p:?}");
+        });
+    }
+
+    /// The number of samples of `work` up to its code.
+    fn samples_to_code(s: &[Sample]) -> Option<usize> {
+        let mut of = s.iter().filter(|s| s.0 == "work");
+        of.position(|s| s.3 == TierState::Installed)
+    }
+
+    /// The past of the server does not count. After much other work a loop in the requests gets its code
+    /// after some samples, and after many short requests so does long work with no request.
+    #[test]
+    fn a_change_of_the_load_changes_the_choice_soon() {
+        let src = format!(
+            "{WORK}
+             function other(n) {{ let s = 0; for (let i = 0; i < n; i++) s = (s ^ i) & 1023; return s; }}
+             function turn(n) {{ return n > 100000 ? other(n) : work(n); }} 0;"
+        );
+        parts(
+            &src,
+            &[
+                (1, FEW, true),
+                (2, 1_000_000, false),
+                (6_000, MANY_RUNS, true),
+            ],
+            |p| {
+                assert!(has_code(&p[1], "other"), "{p:?}");
+                let n = samples_to_code(&p[2]).expect("code");
+                assert!(n < 40, "{n}: {p:?}");
+            },
+        );
+        parts(&src, &[(8_000, FEW, true), (1, 100_000, false)], |p| {
+            assert!(!has_code(&p[0], "work"), "{p:?}");
+            let n = samples_to_code(&p[1]).expect("code");
+            assert!(n < 15, "{n}: {p:?}");
+        });
+    }
+
+    /// 1 large request and 60 small ones in turn: the units count, not the requests.
+    #[test]
+    fn a_large_request_between_small_ones_gets_code() {
+        let src = format!(
+            "{WORK} let k = 0; function small(n) {{ return n & 1; }}
+             function turn(n) {{ return k++ % 61 === 0 ? work(n) : small(n); }} 0;"
+        );
+        parts(&src, &[(12_200, 1_000, true)], |p| {
+            assert!(has_code(&p[0], "work"), "{p:?}");
+            assert!(
+                !has_code(&p[0], "small") && !has_code(&p[0], "turn"),
+                "{p:?}"
+            );
+        });
+    }
+
+    /// The passes of a loop with code are units of a look too, so a function that it calls in 1 of 60
+    /// passes gets its code.
+    #[test]
+    fn a_rare_call_in_long_work_gets_code() {
+        let src = format!(
+            "{WORK}
+             function long(n) {{
+                 let s = 0, k = 0;
+                 for (let i = 0; i < n; i++) {{
+                     s = (((s ^ i) + (s >> 1)) ^ (i << 2)) & 1023;
+                     if (++k === 60) {{ k = 0; s = s ^ work(1); }}
+                 }}
+                 return s;
+             }}
+             function turn(n) {{ return n > 1000 ? long(n) : work(n); }} 0;"
+        );
+        parts(&src, &[(50, FEW, true), (1, 3_000_000, false)], |p| {
+            assert!(has_code(&p[1], "long") && has_code(&p[1], "work"), "{p:?}");
+        });
+    }
+
+    /// The library polls some tens of times for 1 run of a function (`includes`, a callback for each element).
+    /// Long work, large requests and requests with 100 runs give the function its code all the same,
+    /// requests with 3 runs do not.
+    #[test]
+    fn long_work_with_library_calls_gets_code() {
+        // After short requests: a timer job, large requests, requests of a middle size.
+        const JOB: Turns = &[(50, 3, true), (1, 30_000, false)];
+        const LARGE: Turns = &[(1_000, 3, true), (20, 3_000, true)];
+        const MIDDLE: Turns = &[(1_000, 3, true), (1_500, 100, true)];
+        let body = "s = (((s ^ i) + (s >> 1)) ^ (i << 2)) & 1023; ".repeat(24);
+        for lib in ["library(40)", "each(20, cb)"] {
+            let src = format!(
+                "function hot(s, i) {{ {body} return s; }}
+                 function cb(s, i) {{ return (s + i) & 1023; }}
+                 function turn(n) {{
+                     let s = 0;
+                     for (let i = 0; i < n; i++) s = (hot(s, i) + {lib}) & 1023;
+                     return s;
+                 }} 0;"
+            );
+            for turns in [JOB, LARGE, MIDDLE] {
+                parts(&src, turns, |p| {
+                    let mut small = p[0].iter().filter(|s| s.0 == "hot");
+                    assert!(small.all(|s| s.3 != TierState::Installed), "{lib}: {p:?}");
+                    assert!(has_code(&p[1], "hot"), "{lib}: {:?}", of(&p[1], "hot"));
+                });
+            }
+        }
+    }
+
+    /// The jobs of a request belong to it: a microtask checkpoint ends nothing.
+    #[test]
+    fn a_request_goes_on_after_a_checkpoint() {
+        let src = format!(
+            "{WORK} function turn(n) {{ later(work, n); later(work, n); return work(n); }} 0;"
+        );
+        const HALF: i32 = RUNS as i32 * 3 / 4;
+        const THIRD: i32 = RUNS as i32 / 4;
+        parts(&src, &[(3_000, THIRD, true), (3_000, HALF, true)], |p| {
+            assert!(!has_code(&p[0], "work") && has_code(&p[1], "work"), "{p:?}");
+        });
+    }
+
+    /// Work of the library makes no request long: its polls give no sample.
+    #[test]
+    fn library_work_makes_no_function_warm() {
+        let src = format!(
+            "{WORK} function turn(n) {{ let s = work(n); library(200); return s + work(n - 4); }} 0;"
+        );
+        parts(&src, &[(20_000, FEW, true)], |p| {
+            assert!(of(&p[0], "work").len() > 20, "{p:?}");
+            assert!(!has_code(&p[0], "work"), "{p:?}");
+        });
     }
 
     /// The gain of a very large function says nothing: it gets no code, also from a loop poll.

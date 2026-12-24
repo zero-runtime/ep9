@@ -12,7 +12,7 @@
 //!   slow::interrupt_at   after feedback::ensure     HotReason::LoopPoll
 //!   slow::call           the call poll, after ensure HotReason::CallPoll or DispatchCall
 //!   slow::call           the last budget unit        the same, for the callee (sample_callee)
-//!   slow::call forward   the last budget unit        DispatchCall: the target of f.call, f.apply
+//!   slow::call forward   the last budget unit        callee_reason: the target of f.call, f.apply
 //!   call::call_bytecode  the poll or the last unit   HotReason::DispatchCall
 //!   feedback::make       the vector is linked        HotReason::VectorMade
 //!   slow::count_entry    TierStart::FirstEntry only  HotReason::Forced
@@ -21,7 +21,9 @@
 //!   on_hot(&mut TierCx, FunctionRef, reason) ── TierCx::register ──> native::register_code
 //!                                            │  then Registered::commit (the slot, last)
 //!                                            │  (TierCx::install = the 2 steps)
-//!                                            └─ TierCx::refuse, TierCx::state (the isolate slot)
+//!                                            ├─ TierCx::refuse, TierCx::state (the isolate slot)
+//!                                            └─ TierCx::runs_on: in a server, does the function run
+//!                                               often in 1 request? (`Look`, at the end of this file)
 //! ```
 //!
 //! | Rule (S4 design §3) | Where |
@@ -198,6 +200,9 @@ pub enum TierState {
     Installed,
     /// The tier manager refused it ([`TierCx::refuse`]); the cause is in the word.
     Refused,
+    /// The tier manager wants code for it, but the function did not run often enough in 1 request of
+    /// the host yet ([`TierCx::runs_on`]).
+    Waiting,
 }
 
 impl TierWord {
@@ -233,6 +238,7 @@ impl TierWord {
         match (self.0 >> STATE_SHIFT) & 3 {
             1 => TierState::Installed,
             2 => TierState::Refused,
+            3 => TierState::Waiting,
             _ => TierState::Idle,
         }
     }
@@ -247,6 +253,7 @@ impl TierWord {
             TierState::Idle => 0,
             TierState::Installed => 1,
             TierState::Refused => 2,
+            TierState::Waiting => 3,
         };
         TierWord((self.0 & !(3 << STATE_SHIFT)) | (bits << STATE_SHIFT))
     }
@@ -353,6 +360,8 @@ pub struct TierCx<'t> {
     /// [`Registered`] is not committed or dropped yet, 0 if none. [`TierCx::register`] refuses
     /// while it is set; [`TierCx::refuse`] does not clear it.
     pending: &'t Cell<usize>,
+    /// The look of this function just ended with yes ([`TierCx::runs_on`]).
+    yes: bool,
 }
 
 impl TierCx<'_> {
@@ -541,9 +550,9 @@ fn breakpoint(fi: &FunctionInfo) -> bool {
 /// a frame, a root or a Rust local (a hook allocates no JS cell, so this is no GC point).
 #[inline(always)]
 pub(crate) fn sample(rt: &Runtime, fi: &FunctionInfo, reason: HotReason) {
-    if let Some(table) = rt.exec.get().tier_table() {
-        sample_slow(rt, table, fi, reason);
-    }
+    // `sample_callee` comes next at a call poll. A new vector is no part of a poll.
+    rt.look.caller.set(reason != HotReason::VectorMade);
+    sample_as(rt, fi, reason, Role::Caller);
 }
 
 /// The sample of a budget poll whose result is `r` (0: the isolate terminates, no sample),
@@ -551,7 +560,7 @@ pub(crate) fn sample(rt: &Runtime, fi: &FunctionInfo, reason: HotReason) {
 #[inline(always)]
 pub(crate) fn poll(rt: &Runtime, fi: &FunctionInfo, r: u64, reason: HotReason) -> u64 {
     if r != 0 {
-        sample(rt, fi, reason);
+        sample_as(rt, fi, reason, Role::Loop);
     }
     r
 }
@@ -564,25 +573,36 @@ pub(crate) fn entry(rt: &Runtime, fi: &FunctionInfo) {
     if let Some(table) = exec.tier_table()
         && exec.tier_start() == TierStart::FirstEntry
     {
-        sample_slow(rt, table, fi, HotReason::Forced);
+        sample_slow(rt, table, fi, HotReason::Forced, Use::Count);
     }
 }
 
 #[cold]
 #[inline(never)]
-fn sample_slow(rt: &Runtime, table: &'static TierHooks, fi: &FunctionInfo, reason: HotReason) {
+fn sample_slow(
+    rt: &Runtime,
+    table: &'static TierHooks,
+    fi: &FunctionInfo,
+    reason: HotReason,
+    used: Use,
+) {
     if !fi.is_bytecode() || fi.host.is_some() || fi.code.is_null() {
         return;
     }
     let mut word = TierWord(fi.tier.get());
-    if matches!(
-        reason,
-        HotReason::LoopPoll | HotReason::CallPoll | HotReason::DispatchCall
-    ) {
+    if used == Use::Count
+        && matches!(
+            reason,
+            HotReason::LoopPoll | HotReason::CallPoll | HotReason::DispatchCall
+        )
+    {
         word = word.sampled(reason);
         fi.tier.set(word.0);
     }
     if word.state() == TierState::Installed || fi.feedback.get().is_null() || breakpoint(fi) {
+        return;
+    }
+    if used == Use::Ask && word.state() != TierState::Waiting {
         return;
     }
     let fp = rt.stack().fp();
@@ -601,6 +621,7 @@ fn sample_slow(rt: &Runtime, table: &'static TierHooks, fi: &FunctionInfo, reaso
         offset,
         state: &mut state,
         pending: &pending,
+        yes: used == Use::Yes,
     };
     (table.on_hot)(&mut cx, FunctionRef::of(fi), reason);
     rt.tier_state.set(state);
@@ -924,6 +945,11 @@ impl<'t> FunctionRef<'t> {
 #[cold]
 #[inline(never)]
 pub(crate) fn sample_callee(rt: &Runtime, fp: *mut u64, pc: *const u8) {
+    let role = if rt.look.caller.replace(false) {
+        Role::Callee
+    } else {
+        Role::Last
+    };
     if rt.exec.get().tier_table().is_none() || rt.heap.gc_asked() {
         return;
     }
@@ -937,15 +963,25 @@ pub(crate) fn sample_callee(rt: &Runtime, fp: *mut u64, pc: *const u8) {
         } else {
             callee_reason(fp, callee)
         };
-        sample_with_vector(rt, callee, reason);
+        sample_called(rt, callee, reason, role);
     }
 }
 
-/// [`sample`] of a function that has a vector; no sample of another one.
+/// The sample of `fi`, called with the last budget unit, if it has a vector; no sample of another one.
 pub(crate) fn sample_with_vector(rt: &Runtime, fi: &FunctionInfo, reason: HotReason) {
+    sample_called(rt, fi, reason, Role::Last);
+}
+
+/// The sample of `fi`, called from Rust: the call `polled`, or it takes the last budget unit.
+pub(crate) fn sample_from_rust(rt: &Runtime, fi: &FunctionInfo, polled: bool) {
+    let role = if polled { Role::Callee } else { Role::Last };
+    sample_called(rt, fi, HotReason::DispatchCall, role);
+}
+
+fn sample_called(rt: &Runtime, fi: &FunctionInfo, reason: HotReason, role: Role) {
     // As `slow::call::sample_call_poll`: no sample while a GC waits for a loop poll.
     if !fi.feedback.get().is_null() && !rt.heap.gc_asked() {
-        sample(rt, fi, reason);
+        sample_as(rt, fi, reason, role);
     }
 }
 
@@ -1299,3 +1335,284 @@ macro_rules! lean_steps {
     };
 }
 ep9_bytecode::for_each_opcode!(lean_steps[]);
+
+// ---- the requests of a server, for the choice of the sampled tier (T1, H38 D8) ------------------
+//
+// A server runs a little JS for each request, then the kernel, the parser and the runtime. On some
+// processors these fill the caches and the branch predictor, so the T1 text of a function has to come
+// back from memory for each request. It pays only if the function runs often in 1 request. The host says
+// where a request ends (`Isolate::request_ended`). In an isolate whose host never says so, nothing here
+// does anything.
+//
+// A sample comes about each 10,000 units, that is once in some hundred requests, so the samples do not
+// say how often a function runs in 1 request. A *look* counts it:
+//
+// ```text
+// units      1111111111111111111111111111111111111       a call or a pass of a loop
+// requests   |-----|--|---|------------|--|----|--|      (some hundred in a period)
+// polls      ^period              ^^^^^^          ^
+//                                 a look: from 1 poll to the end of the request each unit polls, and
+//                                 each sample of the function is 1 run of it
+//   it ran often enough before the end   -> the tier manager is asked again, and `runs_on` says yes
+//   the request ends first               -> no; the next look comes some periods later
+//   no request ended for QUIET units     -> the work is long: `runs_on` says yes, with no look
+// ```
+//
+// A poll lands in a long request more often than in a short one, by their units, and a look says
+// something about the request that runs now, not about the past. Only samples count as runs: units of
+// the library (`Cx::poll_interrupt`) give none (H23, "Budget units and polls"). So a look cannot see a
+// function whose runs are far apart, with very much work of the library between them. In long work the
+// clock does: it counts each unit.
+
+/// The units of 1 look after which the work counts as long: no request ended, so the next run of the
+/// function is enough. The look ends after twice as many.
+const LONG: u32 = 1000;
+/// The polls of 1 look with no sample after which it ends: work of the library runs. It is enough for 16
+/// runs with 64 units of the library in each. (With 512 a function that searches 2 short lists got no code
+/// in a request with 100 calls of it: 14% fewer requests on a Neoverse N2. 4,096 won nothing more.)
+const SILENT: u32 = 1024;
+/// The units of the periods that began since the last end of a request, above which the work is long:
+/// each function that the tier manager wants gets its code, with no look. The period of the poll itself
+/// is one of them, so at least 1 whole period had no end of a request. (With 15,000 and with 40,000 the
+/// same 8 handlers answered as many requests.)
+const QUIET: i64 = 20_000;
+/// The units after a look that said no before the next one, about 8 periods: a unit of a look costs some
+/// times as much as another one.
+const PAUSE: i64 = 80_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// No look.
+    Off,
+    /// The poll of a period came. If it samples a waiting function, or the call after it calls one,
+    /// the look is for this function.
+    Open,
+    /// The look counts.
+    On,
+    /// The look is over. The next poll gives a full period, and it is no sample.
+    Over,
+}
+
+/// The part of a sampled function at its sample. All but the last one come right after a poll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// It polls at a call that it makes.
+    Caller,
+    /// It is called, and the call polled: 1 unit.
+    Callee,
+    /// It polls at the end of a pass of a loop: 1 unit.
+    Loop,
+    /// It is called with the last unit of a period: 1 unit. In a look a call that polled has 1 unit left,
+    /// so it samples its callee a second time in this role (`slow::call`).
+    Last,
+}
+
+/// What a sample does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    /// It adds to the hotness, and the tier manager sees it.
+    Count,
+    /// The tier manager sees it if the function waits.
+    Ask,
+    /// The function that the look is for ran often enough.
+    Yes,
+}
+
+/// The state of the looks of an isolate.
+#[derive(Debug)]
+pub(crate) struct Look {
+    /// The host names the ends of its requests.
+    served: Cell<bool>,
+    /// A function waits ([`TierState::Waiting`]).
+    waits: Cell<bool>,
+    phase: Cell<Phase>,
+    /// The call that polls now sampled its caller, so the callee that comes next is its callee.
+    caller: Cell<bool>,
+    /// The poll that came last sampled a callee.
+    callee: Cell<bool>,
+    /// The poll that came last ended a look, so it is no sample.
+    skip: Cell<bool>,
+    /// The function of the look: the address of its FunctionInfo, 0 for none.
+    function: Cell<usize>,
+    /// The runs that it needs.
+    runs: Cell<u32>,
+    /// The units of the look, and its polls with no sample.
+    units: Cell<u32>,
+    silent: Cell<u32>,
+    /// A clock: the units of all periods that began. (Periods are shorter when a GC is near, so their
+    /// number says little.) The units of looks are not in it.
+    clock: Cell<i64>,
+    /// The clock at the last end of a request.
+    ended: Cell<i64>,
+    /// No look comes before this time.
+    next: Cell<i64>,
+}
+
+impl Look {
+    pub(crate) const fn new() -> Look {
+        Look {
+            served: Cell::new(false),
+            waits: Cell::new(false),
+            phase: Cell::new(Phase::Off),
+            caller: Cell::new(false),
+            callee: Cell::new(false),
+            skip: Cell::new(false),
+            function: Cell::new(0),
+            runs: Cell::new(0),
+            units: Cell::new(0),
+            silent: Cell::new(0),
+            clock: Cell::new(0),
+            ended: Cell::new(0),
+            next: Cell::new(0),
+        }
+    }
+
+    /// The host ends a request.
+    pub(crate) fn request_ended(&self) {
+        self.served.set(true);
+        self.ended.set(self.clock.get());
+        if matches!(self.phase.get(), Phase::Open | Phase::On) {
+            self.end();
+        }
+    }
+
+    /// The look ends, and the function did not run often enough.
+    fn end(&self) {
+        if self.phase.replace(Phase::Over) == Phase::On {
+            self.next.set(self.clock.get() + PAUSE);
+        }
+    }
+
+    /// No request ended for so long that the work is not a short request.
+    fn long(&self) -> bool {
+        self.clock.get() - self.ended.get() > QUIET
+    }
+
+    /// A period of `units` begins: gives `units`.
+    #[inline(always)]
+    pub(crate) fn period(&self, units: i64) -> i64 {
+        self.clock.set(self.clock.get() + units);
+        units
+    }
+
+    /// A poll: the units until the next one, or `None` for a period.
+    #[inline(always)]
+    pub(crate) fn poll(&self) -> Option<i64> {
+        if self.served.get() {
+            self.poll_served()
+        } else {
+            None
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn poll_served(&self) -> Option<i64> {
+        self.callee.set(false);
+        self.skip.set(false);
+        match self.phase.get() {
+            Phase::Off => {
+                if !self.waits.get() || self.clock.get() < self.next.get() {
+                    return None;
+                }
+                self.function.set(0);
+                self.phase.set(Phase::Open);
+                return Some(1);
+            }
+            Phase::Open if self.function.get() != 0 => {
+                self.units.set(0);
+                self.silent.set(0);
+                self.phase.set(Phase::On);
+                return Some(1);
+            }
+            Phase::On => {
+                // A sample of this poll takes it back (`unit`).
+                let silent = self.silent.get() + 1;
+                self.silent.set(silent);
+                if silent <= SILENT {
+                    return Some(1);
+                }
+                self.end();
+            }
+            Phase::Open | Phase::Over => {}
+        }
+        self.phase.set(Phase::Off);
+        self.skip.set(true);
+        None
+    }
+
+    /// What the sample of `fi` in the part `role` does.
+    fn sampled(&self, fi: &FunctionInfo, role: Role) -> Option<Use> {
+        if !self.served.get() {
+            return Some(Use::Count);
+        }
+        if role == Role::Callee {
+            self.callee.set(true);
+        }
+        let last = role == Role::Last;
+        match self.phase.get() {
+            Phase::Off if self.skip.get() && !last => None,
+            Phase::Off => Some(Use::Count),
+            // The second sample of the callee of 1 call.
+            Phase::Open | Phase::On if last && self.callee.get() => None,
+            Phase::Open if last => Some(Use::Ask),
+            Phase::Open => Some(Use::Count),
+            Phase::On if role != Role::Caller => self.unit(fi),
+            Phase::On | Phase::Over => None,
+        }
+    }
+
+    /// 1 unit of the look: a call of `fi`, or a pass of a loop of it.
+    fn unit(&self, fi: &FunctionInfo) -> Option<Use> {
+        self.silent.set(self.silent.get().saturating_sub(1));
+        let units = self.units.get() + 1;
+        self.units.set(units);
+        if core::ptr::from_ref(fi).addr() == self.function.get() {
+            let runs = self.runs.get().saturating_sub(1);
+            self.runs.set(runs);
+            if runs == 0 || units > LONG {
+                self.phase.set(Phase::Over);
+                return Some(Use::Yes);
+            }
+        }
+        if units >= 2 * LONG {
+            self.end();
+        }
+        None
+    }
+}
+
+/// The sample of `fi` in the part `role`: nothing but 1 test with no tier table.
+#[inline(always)]
+fn sample_as(rt: &Runtime, fi: &FunctionInfo, reason: HotReason, role: Role) {
+    if let Some(table) = rt.exec.get().tier_table()
+        && let Some(used) = rt.look.sampled(fi, role)
+    {
+        sample_slow(rt, table, fi, reason, used);
+    }
+}
+
+impl TierCx<'_> {
+    /// Asks if `f` runs `runs` more times before the request of the host ends (a call of it is 1 run,
+    /// and a pass of a loop in it).
+    ///
+    /// Always yes in an isolate whose host never named the end of a request
+    /// ([`Isolate::request_ended`](crate::Isolate::request_ended)). In a server the answer needs a
+    /// look, so the first one is no: the state of `f` is [`TierState::Waiting`] from then on, and when a
+    /// look finds the runs, the hook is called for `f` again and the answer is yes. In long work (no
+    /// request ended for some time: a timer, a computation, a large request) the answer is yes too.
+    pub fn runs_on(&self, f: FunctionRef<'_>, runs: u32) -> bool {
+        let look = &self.rt.look;
+        if self.yes || !look.served.get() || look.long() {
+            return true;
+        }
+        let word = TierWord(f.fi.tier.get());
+        f.fi.tier.set(word.with_state(TierState::Waiting).0);
+        look.waits.set(true);
+        if look.phase.get() == Phase::Open {
+            look.function.set(f.id());
+            look.runs.set(runs);
+        }
+        false
+    }
+}

@@ -350,6 +350,8 @@ pub(crate) struct Runtime {
     pub(crate) first_shapes: crate::construct_ic::FirstShapes,
     /// The texts for the messages of TypeErrors (`site_text.rs`). Rust memory, no Value.
     pub(crate) site_texts: crate::site_text::SiteTexts,
+    /// How often a function runs in 1 request of a server (`tier.rs`, `TierCx::runs_on`).
+    pub(crate) look: crate::tier::Look,
 }
 
 /// The next [`Runtime::id`].
@@ -414,6 +416,7 @@ impl Runtime {
             tier_state: Cell::new(None),
             first_shapes: crate::construct_ic::FirstShapes::new(&heap),
             site_texts: crate::site_text::SiteTexts::default(),
+            look: crate::tier::Look::new(),
             heap,
             shared,
             units: RefCell::new(Vec::new()),

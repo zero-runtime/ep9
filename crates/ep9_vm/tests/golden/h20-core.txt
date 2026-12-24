@@ -893,7 +893,7 @@ embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallR
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct TierWord(_)
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum HotReason { LoopPoll, CallPoll, VectorMade, Forced, DispatchCall }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum SiteUse { Plain, Inline, Step, Megamorphic, Unused, Name, Char }
-embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum TierState { Idle, Installed, Refused }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum TierState { Idle, Installed, Refused, Waiting }
 embed (not core): #[derive(Debug)] pub struct TierHooks { one line per pub field }
 embed (not core): TierHooks field 00: pub on_hot: fn(&mut TierCx<'_>, FunctionRef<'_>, HotReason)
 embed (not core): TierHooks field 01: pub on_osr: fn(&mut TierCx<'_>, FunctionRef<'_>, u32) -> usize
@@ -1289,3 +1289,5 @@ abi: impl<'s> Cx<'s> :: pub fn regexp_next_direct(&mut self, impl Into<Local<'s>
 abi: impl<'s> Cx<'s> :: pub fn regexp_split_direct(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, u32, &'static RegExpIds) -> Option<Local<'s>>
 embed (not core): iterator: no item in the source text (a macro makes it: M3-P3-H20-GOLDEN-LIMIT)
 path: ep9_vm::internals::regexp_iterator = regexp::match_all::iterator as regexp_iterator
+embed (not core): impl Isolate :: pub fn request_ended(&mut self)
+embed (not core): impl TierCx<'_> :: pub fn runs_on(&self, FunctionRef<'_>, u32) -> bool
