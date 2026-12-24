@@ -16,6 +16,7 @@
 //! | `each_site_form_gives_the_t0_results_and_facts` | the e2e programs of the loads, the stores, the numbers, the equality tests, and the elements, in both control forms: the T0 result, and the T0 facts of every function (H38 R11) |
 //! | `the_shared_routine_is_what_runs` | the negative controls: code with a changed fact (the next field, a changed int32 tag, `true` and `false` changed) gives a changed result where a routine answers |
 //! | `a_global_store_needs_the_barrier` | the store of a new cell to a global name: the miss; with the barrier left out, the text |
+//! | `a_global_and_an_element_past_the_cap_take_the_routine` | the same for the global loads and the keyed loads past the site cap, and each way out of the 2 routines |
 //! | `an_added_field_needs_the_barrier` | the add of a field that holds a new cell: the miss for an old object, the routine for a new one; with the barrier left out, the routine for both |
 //! | `each_site_form_under_gc_stress` | a small program of all routines with a collection before each allocation and the heap check after it |
 //!
@@ -227,6 +228,8 @@ fn programs() -> Vec<(&'static str, String)> {
     let all = program![
         "arith/int32-edges.js",
         "arith/number-edges.js",
+        "arith/int32-divide.js",
+        "conv/truth-values.js",
         "arrays/keyed-elements.js",
         "objects/ic-states.js",
         "objects/ic-stores.js",
@@ -563,6 +566,49 @@ fn text(iso: &mut Isolate, src: &str, p: Plan) -> String {
     run(iso, src, Some(p))
         .0
         .unwrap_or_else(|e| panic!("throws {e}"))
+}
+
+/// The sites past the cap (`sites_max`): the first site of `f` takes the one in-line path, and the
+/// global load and the keyed loads after it call the routine of the function. The changed code reads
+/// the next field of the global object and the next element.
+#[test]
+fn a_global_and_an_element_past_the_cap_take_the_routine() {
+    let rows = [
+        ("return g1", "[1], 0", "10", "20"),
+        ("return a[k]", "[1, 2, 3, 4], 1", "2", "3"),
+        ("return a[k]", "['p', 'q', 'r', 's'], 1", "q", "r"),
+        ("return a[k]", "[0.5, 1.5, 2.5, 3.5], 1", "1.5", "2.5"),
+        // The miss of the routine: past the end, a hole, a name, a negative key, no Array.
+        ("return a[k]", "[1, 2, 3, 4], 4", "undefined", "undefined"),
+        ("return a[k]", "[1, , 3], 1", "undefined", "3"),
+        ("return a[k]", "[1, 2], 'length'", "2", "2"),
+        ("return a[k]", "[1, 2], -1", "undefined", "undefined"),
+        ("return a[k]", "'xyz', 1", "y", "y"),
+    ];
+    guarded(120, move || {
+        for (body, args, real, changed) in rows {
+            let first: String = (1..20).map(|i| format!("function q{i}() {{}} ")).collect();
+            let src = format!(
+                "{first} function f(o, a, k) {{ o.z; {body}; }}
+                 var g0 = 5, g1 = 10, g2 = 20, g3 = 30; const r = [];
+                 for (let k = 0; k < 500; k++); // past the record window: a keyed load misses there
+                 for (let k = 0; k < 4; k++) r.push(f({{z: 0, y: 0}}, {args}));
+                 r[2] + ',' + r[3];"
+            );
+            for (control, dispatch) in ARMS {
+                for (slot_bias, want) in [(0, real), (8, changed)] {
+                    let p = Plan {
+                        slot_bias,
+                        only: Some(20),
+                        ..site_form(control, FORMS[2])
+                    };
+                    let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                    let what = format!("{body} {args} {:?} {slot_bias}", control_here(control));
+                    assert_eq!(text(&mut iso, &src, p), format!("{want},{want}"), "{what}");
+                }
+            }
+        }
+    });
 }
 
 /// The add of a field that holds a new cell: the barrier test of the routine sends an old object to

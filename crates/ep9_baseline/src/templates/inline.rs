@@ -14,6 +14,7 @@
 //! | `ShiftLeftSmi`, `ShiftRightSmi`, `ShiftRightLogicalSmi` | int32 shift by the count modulo 32 (`<<` and `>>`: the ToInt32 of a double first); a `>>> 0` of a negative value misses (the result is no int32) | `family_number` |
 //! | `ShiftLeft`, `ShiftRight`, `ShiftRightLogical` | the same for 2 int32; a `>>>` whose result is no int32 misses | `family_number` |
 //! | `MulSmi`, `Negate` | the product with the constant, with -1 (`templates/number.rs`) | `family_number` |
+//! | `Div`, `DivSmi` on 2 int32, `Mod`, `ModSmi` on an int32 that is not negative | an int32 result (`templates/number.rs`) | `family_number` |
 //! | `TestInstanceOf` | the cached hit (`templates/shared.rs`) | `step1` |
 //! | `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`, `TestEqual`, `TestEqualStrict` | int32 compare | `family_number` |
 //! | `LdaConstant`, the context loads, `LogicalNot`, `TestNull`, .. , `ToNumeric` | `templates/value.rs` | by opcode |
@@ -184,6 +185,8 @@ impl Emitter<'_, '_> {
             O::Sub => self.number_arith(insn, miss, FOp::Sub)?,
             O::Mul => self.number_arith(insn, miss, FOp::Mul)?,
             O::Div => self.number_arith(insn, miss, FOp::Div)?,
+            O::DivSmi => self.quotient(insn, miss)?,
+            O::Mod | O::ModSmi => self.remainder(insn, miss)?,
             O::Negate => self.product(insn, miss, -1)?,
             O::MulSmi => self.product(insn, miss, insn.operand(0) as i32)?,
             O::AddSmi | O::Inc | O::SubSmi | O::Dec => {
@@ -466,6 +469,7 @@ pub(crate) const TEMPLATED: &[Opcode] = &[
     Opcode::DefineKeyedOwnProperty,
     Opcode::Mul,
     Opcode::Div,
+    Opcode::DivSmi,
     Opcode::LdaGlobal,
     Opcode::LdaGlobalInsideTypeof,
     Opcode::SetNamedProperty,

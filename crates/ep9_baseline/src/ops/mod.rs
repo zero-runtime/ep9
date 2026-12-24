@@ -451,6 +451,13 @@ pub trait Ops {
     /// `dst` = the int32 product of `a` and `b` as a Value; jumps to `miss` when it is no int32
     /// (an overflow, or the -0 of a 0 and a negative factor).
     fn mul32(&mut self, dst: R, a: R, b: R, tag: u64, miss: Label) -> OpResult;
+    /// `dst` = the int32 remainder `a % b` as a Value, for 2 int32 with `a >= 0` and `b != 0`: it is
+    /// never -0 and never overflows. `dst` is the accumulator.
+    fn rem32(&mut self, dst: R, a: R, b: R, tag: u64) -> OpResult;
+    /// F0 = the quotient `a / b` of 2 int32 as a double, and `dst` = its Value when that is an int32.
+    /// Another quotient (a fraction, -0, an overflow, a zero `b`) goes to `over` with `dst`, `a` and
+    /// `b` unchanged. Changes F1.
+    fn div32(&mut self, dst: R, a: R, b: R, tag: u64, over: Label) -> OpResult;
     /// `dst` = the int32 in `r` as a double; with `unsigned` its 32 bits as a u32.
     fn int_to_f(&mut self, dst: F, r: R, unsigned: bool) -> OpResult;
     /// Takes 1 unit of the i64 budget at `[cx + budget]`: jumps to `head`, or to `poll` at 0 or below
