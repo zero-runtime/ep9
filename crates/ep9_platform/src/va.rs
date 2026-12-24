@@ -24,6 +24,8 @@
 //!   skipped. The VA limit can be below 2^47: x64 Windows user space ends 64 KiB below it, so
 //!   a slot that ends at 2^47 (the top slot of the default cage) is never free there.
 //! - Everything starts inaccessible. `commit` makes pages read-write; `decommit` drops them.
+//! - Windows: the heap of a cage asks for 64 KiB units (`sys::reserve_heap_at`), so the first touch
+//!   of a unit takes one fault instead of 16. `commit` and `decommit` still take page multiples.
 //! - Exception (`jit` feature, macOS arm64): the code range is mapped with `MAP_JIT` and
 //!   read-write-execute protection, because macOS forbids `MAP_JIT` with `MAP_FIXED` (so the
 //!   slot address is a hint, and the result is checked) and forbids any `mprotect` of a
@@ -123,6 +125,22 @@ impl Reservation {
             size,
             kind: Kind::Plain,
         }))
+    }
+
+    /// [`Reservation::reserve_at`] for the heap of a cage: Windows gets 64 KiB units for the first
+    /// touch (`sys::reserve_heap_at` there); other systems make a plain range.
+    fn reserve_heap_at(addr: usize, size: usize) -> io::Result<Option<Self>> {
+        #[cfg(not(windows))]
+        return Self::reserve_at(addr, size);
+        #[cfg(windows)]
+        {
+            check_at(addr, size)?;
+            Ok(sys::reserve_heap_at(addr, size)?.then(|| Self {
+                base: addr,
+                size,
+                kind: Kind::Plain,
+            }))
+        }
     }
 
     /// Reserves exactly `[addr, addr + size)` for generated code (`jit`). Returns `Ok(None)` if
@@ -475,7 +493,7 @@ impl Cage {
             &config.avoid,
             config.seed,
             |base, tried| {
-                let Some(heap) = Reservation::reserve_at(base, config.cage_size)? else {
+                let Some(heap) = Reservation::reserve_heap_at(base, config.cage_size)? else {
                     return Ok(None);
                 };
                 let code = if config.code_range_size == 0 {
