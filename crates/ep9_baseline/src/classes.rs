@@ -18,7 +18,7 @@
 //! | Row of the design (S4b, S6) | Here |
 //! |---|---|
 //! | constants and moves | I |
-//! | jumps, `JumpLoop` (budget + poll) | I; `JumpIfToBooleanTrue`/`False` are I with a step miss (the tag tests of TO-BOOL-2) |
+//! | jumps, `JumpLoop` (budget + poll) | I; `JumpIfToBooleanTrue`/`False` have no miss (`templates/value.rs`) |
 //! | `SwitchOnSmi`, `SwitchOnGeneratorState` | I with a `step1` miss (decision tree up to 256 entries; larger tables keep S) |
 //! | `Return`, `Throw`, `ReThrow` | seams (`ReThrow`: the step form of the throw seam) |
 //! | the Spike B set `Add`, `AddSmi`, `Inc`, `TestLessThan` on int32; since S6 also `Sub`, `SubSmi`, `Dec`, the logic operators, the shifts by a constant, and the other compares | I, the miss is the number family entry |
@@ -185,7 +185,7 @@ pub const fn class_of(op: Opcode) -> Class {
         O::DivSmi | O::Mod | O::ModSmi => F(N),
         O::Exp | O::ExpSmi => F(N),
         O::LogicalNot => I(NONE),
-        O::ToBooleanLogicalNot => I(Miss::Step),
+        O::ToBooleanLogicalNot => I(NONE),
         O::TypeOf => S,
         O::DeletePropertyStrict | O::DeletePropertySloppy => S,
         // ---- compares ----
@@ -204,7 +204,7 @@ pub const fn class_of(op: Opcode) -> Class {
         O::ToObject => I(Miss::Step),
         O::ToName | O::ToString => S,
         // ---- `!!x` and `x === undefined` (KNOWN-TRUTH, rule X7 of the front end) ----
-        O::ToBoolean => I(Miss::Step),
+        O::ToBoolean => I(NONE),
         O::TestUndefined => I(NONE),
         // ---- calls: the opcodes of call_any take the call seam ----
         O::CallAnyReceiver
@@ -246,7 +246,7 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::JumpIfUndefined
         | O::JumpIfNotUndefined
         | O::JumpIfUndefinedOrNull => I(NONE),
-        O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse => I(Miss::Step),
+        O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse => I(NONE),
         O::SwitchOnSmi => I(Miss::Step),
         O::JumpIfJSReceiver => I(NONE),
         O::JumpIfForInDone => S,

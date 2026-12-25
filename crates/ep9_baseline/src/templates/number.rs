@@ -141,9 +141,12 @@ impl Emitter<'_, '_> {
         };
         let equality = matches!(near, Near::Compare { cc: Cc::Eq, .. });
         let own = !equality && self.own_site(Own::Number);
+        let constant = self.constant_here(insn);
+        let start;
         let other = match self.hint_word(insn)? {
             Some(cell) if own && self.take_site(Some(cell)) => {
                 self.miss_at(miss, entry, insn)?;
+                start = self.constant_block(insn, constant);
                 let label = self.new_label();
                 self.cold.push(Cold::Number {
                     label,
@@ -166,6 +169,7 @@ impl Emitter<'_, '_> {
                 label
             }
             Some(cell) => {
+                start = self.constant_block(insn, constant);
                 let label =
                     self.near_stub(insn.offset, None, Some((R::T1, cell)), near, next, None);
                 self.miss_at(miss, entry, insn)?;
@@ -191,11 +195,16 @@ impl Emitter<'_, '_> {
                 }
             }
             None => {
+                start = self.constant_block(insn, constant);
                 self.miss_at(miss, entry, insn)?;
                 miss
             }
         };
         match lhs {
+            // The load of the constant loaded T0 in its place.
+            Lhs::Slot(_) if constant.is_some() => {
+                self.ops.is_int32(R::T0, tag, start.unwrap_or(other))?;
+            }
             Lhs::Slot(s) => {
                 self.ops.ld_slot(R::T0, s)?;
                 if self.facts.int32 {
@@ -210,6 +219,56 @@ impl Emitter<'_, '_> {
             }
         }
         Ok(over)
+    }
+
+    /// `LdaSmi n` or `LdaZero` right before a compare that jumps, where nothing else reads the constant:
+    /// the text of this instruction is then the load of the left operand of the compare, which has the
+    /// constant as an immediate. Another left operand gets the constant first
+    /// ([`Emitter::constant_block`]). False, and no code, for another place.
+    pub(super) fn constant_operand(&mut self, insn: &Instruction<'_>) -> Result<bool, Refusal> {
+        use Opcode as O;
+        let at = insn.next_offset();
+        let test = decode_at(self.req.bytecode, at).map_err(|_| Refusal::Bytecode(at))?;
+        let compare = matches!(
+            test.opcode,
+            O::TestLessThan
+                | O::TestGreaterThan
+                | O::TestLessThanOrEqual
+                | O::TestGreaterThanOrEqual
+                | O::TestEqual
+                | O::TestEqualStrict
+        );
+        let leave = self.req.tests.leave_at == Some(at);
+        if !compare || leave || self.is_join(at) || !self.unread_jump(&test)? {
+            return Ok(false);
+        }
+        let n = match insn.opcode {
+            O::LdaZero => 0,
+            _ => insn.operand(0) as i32,
+        };
+        self.constant = Some((at, n));
+        let s = self.slot(test.operand(0));
+        self.ops.ld_slot(R::T0, s)?;
+        Ok(true)
+    }
+
+    /// The constant that [`Emitter::constant_operand`] left for the compare `insn`.
+    pub(super) fn constant_here(&self, insn: &Instruction<'_>) -> Option<i32> {
+        let (at, n) = self.constant?;
+        (at == insn.offset).then_some(n)
+    }
+
+    /// With a constant that is not in the accumulator: the block that loads it, and falls into the cold
+    /// block that the caller pushes next ([`Cold::Constant`]).
+    fn constant_block(&mut self, insn: &Instruction<'_>, n: Option<i32>) -> Option<Label> {
+        let value = self.req.layout.values.int32_tag | u64::from(n? as u32);
+        let label = self.new_label();
+        self.cold.push(Cold::Constant {
+            label,
+            off: insn.offset,
+            value,
+        });
+        Some(label)
     }
 
     /// `MulSmi n, slot`, and `Negate slot` with `n` = -1: the product of the int32 `n` and the

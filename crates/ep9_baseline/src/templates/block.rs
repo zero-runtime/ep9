@@ -4,7 +4,8 @@
 //! ```text
 //!  a fact                         comes from                          ends at
 //!  the accumulator = register r   `Star r`, `Ldar r`, a `Star` form   a write of r or of the accumulator
-//!  the accumulator is an int32    `LdaSmi`, `LdaZero`                 a write of the accumulator
+//!  the accumulator is an int32    `LdaSmi`, `LdaZero`, a bit operator a write of the accumulator
+//!                                 or a shift with a constant
 //!  the receiver is a cell         a named access of the receiver      never (no write of it in the function)
 //!  a context chain is there       a context load or store through it  a write of its register, `PushContext`,
 //!                                                                     `PopContext`
@@ -15,8 +16,10 @@
 //! have. So the text needs no second entry of an instruction.
 //!
 //! - The context chain: a context access that comes to its end has found each context and the slot
-//!   (T0 throws for a bad one). The kind, the slot count and the outer context of a CONTEXT cell
-//!   never change, and only `PushContext` and `PopContext` write the current context of a frame.
+//!   (for a bad one the frame goes on in T0). The kind, the slot count and the outer context of a
+//!   CONTEXT cell never change, and only `PushContext` and `PopContext` write the current context of a
+//!   frame. The first access tests for the highest slot that the function uses ([`needs`]), so a later
+//!   one with a higher slot needs no test.
 //! - The receiver: the first named access of it goes to T0 for a receiver that is no cell
 //!   ([`Emitter::prove_receiver`]), and T0 runs the rest of that frame. This is a guard that no frame
 //!   takes: the facts are for sloppy code and class constructors only, which get an object
@@ -51,6 +54,9 @@ const CURRENT: i32 = i32::MIN;
 
 /// The most rounds over the bytecode; a function that needs more gets no facts.
 const ROUNDS: usize = 8;
+
+/// The most registers with a context that [`needs`] looks at.
+const REGISTERS: usize = 8;
 
 /// The most instructions that [`Emitter::acc_dead`] reads on 1 way.
 const LOOK: usize = 4;
@@ -135,6 +141,12 @@ impl Facts {
         self.chains[at] = Chain { from, depth, slots };
     }
 
+    /// The contexts from `from` on that are there for sure: `Some(d)` for those up to `d` hops out.
+    fn hops(&self, from: i32) -> Option<i32> {
+        let known = self.chains.iter().filter(|c| c.slots > 0);
+        known.filter(|c| c.from == from).map(|c| c.depth).max()
+    }
+
     /// Ends the chains that start at `from`.
     fn drop_chains(&mut self, from: impl Fn(i32) -> bool) {
         for c in &mut self.chains {
@@ -145,7 +157,7 @@ impl Facts {
     }
 
     /// What holds after `insn`; `proves`: it proves that the receiver is a cell.
-    fn after(mut self, insn: &Instruction<'_>, proves: bool) -> Facts {
+    fn after(mut self, insn: &Instruction<'_>, proves: bool, need: Option<i32>) -> Facts {
         use Opcode as O;
         if insn.opcode.info().acc.writes() {
             (self.acc, self.int32) = (None, false);
@@ -159,7 +171,11 @@ impl Facts {
         if let Some((from, i, depth, _)) = Emitter::context_operands(insn) {
             // The operands of the bytecode have 32 bits at most.
             if let (Ok(depth), Ok(slots)) = (depth.try_into(), i.saturating_add(1).try_into()) {
-                self.chain(from.map_or(CURRENT, |r| r as i32), depth, slots);
+                let from = from.map_or(CURRENT, |r| r as i32);
+                // An access that finds its slot known does no test, and so it proves no other slot.
+                if self.slots(from, depth) < slots {
+                    self.chain(from, depth, need.unwrap_or(slots).max(slots));
+                }
             }
             // The `Star` form can write the register of its context.
             if register {
@@ -172,7 +188,15 @@ impl Facts {
             O::GetNamedPropertyStar | O::LdaContextSlotStar => {
                 self.acc = Some(insn.operand(3) as i32);
             }
-            O::LdaSmi | O::LdaZero => self.int32 = true,
+            // The result of a bit operator with a Number constant: a BigInt on the other side throws. (A
+            // `>>>` can give a double.)
+            O::LdaSmi
+            | O::LdaZero
+            | O::BitwiseAndSmi
+            | O::BitwiseOrSmi
+            | O::BitwiseXorSmi
+            | O::ShiftLeftSmi
+            | O::ShiftRightSmi => self.int32 = true,
             O::PushContext | O::PopContext => self.drop_chains(|r| r == CURRENT),
             _ => {}
         }
@@ -224,9 +248,118 @@ struct Join {
     head: bool,
 }
 
+/// The tests that a context access has to do ([`Emitter::context_proof`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Proof {
+    /// The contexts up to this many hops out are there (-1: none).
+    pub(super) hops: i64,
+    /// The slots that the last context has to have.
+    pub(super) slots: i64,
+}
+
+/// The slots that the first access of a context has to prove, so that the later ones need no test: for
+/// each context access of `insns`, in bytecode order, the highest slot (+ 1) of all accesses of the same
+/// context. "The same" is a guess that only the tests of the text make sure of: a register that is
+/// written 1 time at most, or the current context at 2 places with a way between them that has no
+/// `PushContext` and no `PopContext`. In code of the front end each place has the context of 1 scope,
+/// whatever way comes to it (`ctx_check.rs` of `ep9_frontend` tests this), so the guess holds. A wrong
+/// guess gives right results, but each call of the function then ends in T0
+/// (`TestControls::context_trap`).
+fn needs(req: &CompileRequest<'_>, insns: &[Instruction<'_>]) -> Vec<(u32, i32)> {
+    let access = |i: &Instruction<'_>| {
+        let (from, slot, depth, _) = Emitter::context_operands(i)?;
+        let slots = i32::try_from(slot).ok()?.checked_add(1)?;
+        Some((from.map(|r| r as i32), i32::try_from(depth).ok()?, slots))
+    };
+    // The registers that hold a context, and whether each one is written 2 times.
+    let mut registers: Vec<(i32, u32)> = Vec::new();
+    for r in insns.iter().filter_map(|i| access(i)?.0) {
+        if registers.len() < REGISTERS && !registers.iter().any(|x| x.0 == r) {
+            registers.push((r, 0));
+        }
+    }
+    for i in insns.iter().filter(|i| WRITES[i.opcode as usize]) {
+        for r in &mut registers {
+            r.1 += u32::from(writes(i, r.0));
+        }
+    }
+    // Each access: its context (the register or the current one, the area, the depth), its slots, and
+    // its place in `needs`.
+    let mut needs: Vec<(u32, i32)> = Vec::new();
+    let mut all: Vec<((i32, u32, i32), i32, usize)> = Vec::new();
+    let mut areas = None;
+    for (k, i) in insns.iter().enumerate() {
+        let Some((from, depth, slots)) = access(i) else {
+            continue;
+        };
+        let context = match from {
+            // Each access of another register has an area of its own.
+            Some(r) if registers.contains(&(r, 0)) || registers.contains(&(r, 1)) => (r, 0, depth),
+            Some(r) => (r, k as u32 + 1, depth),
+            None => {
+                let areas = areas.get_or_insert_with(|| self::areas(req, insns));
+                (CURRENT, area(areas, k as u32), depth)
+            }
+        };
+        all.push((context, slots, needs.len()));
+        needs.push((i.offset, slots));
+    }
+    all.sort_unstable();
+    for same in all.chunk_by(|a, b| a.0 == b.0) {
+        // In a group the slots rise.
+        let most = same.last().map_or(0, |a| a.1);
+        for a in same {
+            needs[a.2].1 = most;
+        }
+    }
+    needs
+}
+
+/// The areas of the instructions between which the current context stays the same: `[k]` is another
+/// instruction of the area of instruction `k`, or `k` ([`area`]). The switch to the resume points of an
+/// async function or a generator is no such way: each point gets the context of its suspend back.
+fn areas(req: &CompileRequest<'_>, insns: &[Instruction<'_>]) -> Vec<u32> {
+    let mut all: Vec<u32> = (0..insns.len() as u32).collect();
+    for (k, i) in insns.iter().enumerate() {
+        if matches!(i.opcode, Opcode::PushContext | Opcode::PopContext) {
+            continue;
+        }
+        let mut join = |to: usize| {
+            if to < insns.len() {
+                let (a, b) = (area(&mut all, k as u32), area(&mut all, to as u32));
+                all[a.max(b) as usize] = a.min(b);
+            }
+        };
+        if !i.opcode.info().flags.contains(OpcodeFlags::TERMINATOR) {
+            join(k + 1);
+        }
+        if i.opcode == Opcode::SwitchOnGeneratorState {
+            continue;
+        }
+        targets(req, i, |at| {
+            if let Ok(to) = insns.binary_search_by_key(&at, |i| i.offset) {
+                join(to);
+            }
+        });
+    }
+    all
+}
+
+/// The first instruction of the area of `k`.
+fn area(all: &mut [u32], mut k: u32) -> u32 {
+    while all[k as usize] != k {
+        let up = all[all[k as usize] as usize];
+        all[k as usize] = up;
+        k = up;
+    }
+    k
+}
+
 /// The facts of a function.
 #[derive(Debug, Default)]
 pub(super) struct Block {
+    /// The slots that each context access proves ([`needs`]), in bytecode order.
+    needs: Vec<(u32, i32)>,
     /// In bytecode order: the start of each instruction, and what holds there.
     facts: Vec<(u32, Facts)>,
     /// In bytecode order, each offset 1 time.
@@ -260,6 +393,7 @@ impl Block {
             same
         });
         let mut b = Block {
+            needs: needs(req, &insns),
             joins,
             prove: object_receiver(req, &insns),
             ..Block::default()
@@ -275,6 +409,15 @@ impl Block {
     /// True if `insn` proves that the receiver is a cell.
     fn proves(&self, insn: &Instruction<'_>) -> bool {
         self.prove && receiver_access(insn)
+    }
+
+    /// The slots that the context access `insn` proves when it does its tests.
+    fn need(&self, insn: &Instruction<'_>) -> Option<i32> {
+        if self.needs.is_empty() || !Emitter::context_inline(insn) {
+            return None;
+        }
+        let at = self.needs.binary_search_by_key(&insn.offset, |n| n.0);
+        Some(self.needs[at.ok()?].1)
     }
 
     /// The place in `joins` of the offset `at`.
@@ -320,7 +463,7 @@ impl Block {
                     (f.acc, f.int32) = (None, false);
                 }
                 self.facts.push((at, f));
-                let out = f.after(insn, self.proves(insn));
+                let out = f.after(insn, self.proves(insn), self.need(insn));
                 targets(req, insn, |to| {
                     let Some(k) = self.join(to) else {
                         return;
@@ -393,11 +536,7 @@ impl Emitter<'_, '_> {
     /// The first named access of the receiver on some way: T0 = the receiver, a cell. For another
     /// receiver the frame goes on in T0 from here.
     fn prove_receiver(&mut self, insn: &Instruction<'_>, slot: i64) -> Result<(), Refusal> {
-        let label = self.new_label();
-        self.cold.push(Cold::Leave {
-            label,
-            off: insn.offset,
-        });
+        let label = self.leave_block(insn, false);
         self.ops.ld_slot(R::T0, slot)?;
         self.ops
             .is_cell(R::T0, self.req.layout.values.not_cell_mask, label)?;
@@ -405,12 +544,26 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    /// The slots that the context `depth` hops out from the register `from` (`None`: the current
-    /// context) has for sure at this instruction.
-    pub(super) fn known_slots(&self, from: Option<i64>, depth: i64) -> i64 {
-        let depth = i32::try_from(depth).unwrap_or(-1);
+    /// The tests of the context access `insn` of slot `i`, `depth` hops out from the register `from`
+    /// (`None`: the current context). `None`: no test, for an access before it did them on every way.
+    pub(super) fn context_proof(
+        &self,
+        insn: &Instruction<'_>,
+        from: Option<i64>,
+        i: i64,
+        depth: i64,
+    ) -> Option<Proof> {
         let from = from.map_or(CURRENT, |r| r as i32);
-        i64::from(self.facts.slots(from, depth))
+        let bias = i64::from(self.req.tests.slot_bias / 8);
+        // (`Emitter::context_inline`: the depth and the index are small.)
+        if i64::from(self.facts.slots(from, depth as i32)) > i + bias {
+            return None;
+        }
+        let need = self.block.need(insn).map_or(0, i64::from);
+        Some(Proof {
+            hops: self.facts.hops(from).map_or(-1, i64::from),
+            slots: need.max(i + 1) + bias,
+        })
     }
 
     /// True if no instruction reads the accumulator that the way to `off` brings.
@@ -468,6 +621,11 @@ impl Emitter<'_, '_> {
     /// The block of [`Cold::Jump`]: the plain template, then the jump to the next instruction.
     pub(super) fn jump_block(&mut self, off: u32) -> Result<(), Refusal> {
         let insn = decode_at(self.req.bytecode, off).map_err(|_| Refusal::Bytecode(off))?;
+        // A ToBoolean jump comes here from the miss of `x & imm` only ([`Emitter::mask_test`]).
+        self.facts.int32 = matches!(
+            insn.opcode,
+            Opcode::JumpIfToBooleanTrue | Opcode::JumpIfToBooleanFalse
+        );
         self.inline(&insn, crate::classes::Miss::None)?;
         let next: Label = self.label(insn.next_offset())?;
         Ok(self.ops.jmp(next)?)

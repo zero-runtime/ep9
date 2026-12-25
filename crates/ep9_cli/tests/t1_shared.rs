@@ -15,7 +15,9 @@
 //! `classes/field-ways.js`, `objects/accessor-ways.js`, `objects/megamorphic-ways.js`),
 //! `arith/wide-results.js` (a result that is no int32), `functions/known-state.js` and
 //! `known-ways.js` (what a template leaves out, `templates/block.rs`, and the ways on which it must
-//! not), `misc/known-truth.js` (`!0`, `!!x`, a compare as a value), `equality/order-kinds.js` and
+//! not), `misc/known-truth.js` (`!0`, `!!x`, a compare as a value), `conv/masks-and-constants.js`,
+//! `scope/context-areas.js` (contexts of other sizes in 1 function: a debug build stops at an access that
+//! asks for too many slots, `TestControls::context_trap`), `equality/order-kinds.js` and
 //! `arrays/literal-elements.js` (the steps of T0 behind them).
 #![cfg(all(
     feature = "jit",
@@ -28,7 +30,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PROGRAMS: [&str; 22] = [
+const PROGRAMS: [&str; 24] = [
     "arith/bit-operands",
     "arrays/element-sites",
     "arrays/literal-elements",
@@ -51,6 +53,8 @@ const PROGRAMS: [&str; 22] = [
     "functions/known-state",
     "functions/known-ways",
     "misc/known-truth",
+    "conv/masks-and-constants",
+    "scope/context-areas",
 ];
 
 fn program(name: &str) -> PathBuf {

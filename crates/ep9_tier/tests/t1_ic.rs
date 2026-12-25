@@ -1093,11 +1093,22 @@ fn the_head_2_path_is_what_runs() {
             (
                 "a slot 1 context up",
                 "const f = (function () { let a = 1, b = 2; const g = () => a + b;
-                   return function f() { let c = 5; const h = () => c; return a; }; })();",
+                   return (function () { let c = 5; const h = () => c;
+                     return function f() { return a; }; })(); })();",
                 "go();",
                 "go(); go();",
                 "1,1",
                 "2,2",
+                SLOT,
+            ),
+            (
+                "the last slot of a context: the count of the slots leaves for T0",
+                "const f = (function () { let a = 1; const g = () => a;
+                   return function f() { return a; }; })();",
+                "go();",
+                "go(); go();",
+                "1,1",
+                "1,1",
                 SLOT,
             ),
             (
@@ -1178,12 +1189,12 @@ fn the_head_2_path_is_what_runs() {
                 FLIP,
             ),
             (
-                "a not of a value: strings and objects are inline; doubles and BigInts miss",
+                "a not of a value has no miss",
                 "function f(a) { return !a; }",
                 "go(1);",
                 "go(1); go(0); go(null); go(''); go('s'); go({}); go([]); go(0.5); go(0n); go(1n);",
                 "false,true,true,true,false,false,false,false,true,false",
-                "true,false,false,false,true,true,true,false,true,false",
+                "true,false,false,false,true,true,true,true,false,true",
                 FLIP,
             ),
             (
@@ -1201,7 +1212,8 @@ fn the_head_2_path_is_what_runs() {
                 "a store of a context slot 1 context up",
                 "var read;
                  const f = (function () { let a = 1, b = 2; read = () => a + '/' + b;
-                   return function f(v, r) { let c = 5, d = 6; const h = () => c + d; if (v) a = v; h(); return r(); }; })();",
+                   return (function () { let c = 5, d = 6; const h = () => c + d;
+                     return function f(v, r) { if (v) a = v; return r(); }; })(); })();",
                 "go(0, read);",
                 "go(3, read); go(4, read);",
                 "3/2,4/2",
@@ -1399,6 +1411,16 @@ fn the_head_2_path_is_what_runs() {
                 "go(1, 2); go(0.5, 1); go(0.5, 1); go(NaN, 1); go('a', 'b');",
                 "true,true,true,false,true",
                 "false,true,false,true,true",
+                FLIP,
+            ),
+            (
+                // The text writes no boolean here, but it reads the one of a miss with the wrong sense.
+                "a double and a constant before a jump: the first one and a string miss",
+                "function f(a) { if (a < 5) return 1; return 2; }",
+                "go(1);",
+                "go(1); go(0.5); go(0.5); go(9.5); go('1');",
+                "1,1,1,2,1",
+                "1,2,1,2,2",
                 FLIP,
             ),
             (

@@ -16,6 +16,8 @@
 //! translation lists each jump to the tail with the offset that it sets
 //! (`Translation::tail_jumps`).
 //!
+//! **A frame that goes on in T0** leaves through a shared tail too ([`Emitter::leave_tail`]).
+//!
 //! **The frame of a getter, a setter or a class field initializer** (form T, `access_push`). The site
 //! jumps to a second shared tail, with the place where it goes on:
 //!
@@ -34,22 +36,52 @@
 //! So 1 way back serves every site, and a site has a few instructions of its own.
 
 use ep9_bytecode::{Instruction, Opcode};
+use ep9_masm::Label;
 
 use super::{After, Cold, Emitter};
-use crate::ops::{Arg, Base, Cc, R};
+use crate::ops::{Arg, Base, Cc, Ops, R};
 use crate::request::{Refusal, flags};
 use crate::translate::{CallSite, OFF_IN_REGISTER};
 
 impl Emitter<'_, '_> {
     /// Goes to the tail for the instruction at `off`.
     pub(super) fn jump_to_tail(&mut self, off: u32) -> Result<(), Refusal> {
-        let tail = match self.tail {
-            Some(l) => l,
-            None => *self.tail.insert(self.ops.asm().new_label()),
-        };
+        let tail = Self::shared_label(&mut self.tail, &mut *self.ops);
+        self.jump_with_off(off, tail)
+    }
+
+    /// The label of a shared tail, made at the first use.
+    pub(super) fn shared_label(label: &mut Option<Label>, ops: &mut dyn Ops) -> Label {
+        *label.get_or_insert_with(|| ops.asm().new_label())
+    }
+
+    /// Goes to the shared tail `to` with `off` in the offset register.
+    pub(super) fn jump_with_off(&mut self, off: u32, to: Label) -> Result<(), Refusal> {
         self.ops.set_off(off)?;
         self.tail_jumps.push((self.ops.asm().offset(), off));
-        Ok(self.ops.jmp(tail)?)
+        Ok(self.ops.jmp(to)?)
+    }
+
+    /// The shared leave, if a site jumps to it ([`Cold::Leave`]): the frame goes on in T0 at the
+    /// instruction whose offset is in the register, with the accumulator.
+    pub(super) fn leave_tail(&mut self) -> Result<(), Refusal> {
+        let Some(label) = self.leave_tail else {
+            return Ok(());
+        };
+        let l = self.req.layout;
+        self.ops.bind(label)?;
+        self.site(0)?;
+        self.ops.mov_fp(R::T1)?;
+        self.ops.st(R::T1, Base::Cx, i64::from(l.cx_out_fp))?;
+        self.code_of(R::T0)?;
+        self.ops.add_off(R::T0)?;
+        self.ops.st(R::T0, Base::Cx, i64::from(l.cx_out_pc))?;
+        if !self.threaded() {
+            self.call_off(l.rt.run_t0, Arg::R(R::Acc))?;
+        }
+        // T0 and T1 are the state of form T.
+        let epilogue = self.epilogue;
+        Ok(self.ops.jmp(epilogue)?)
     }
 
     /// The tail, if a site jumps to it.

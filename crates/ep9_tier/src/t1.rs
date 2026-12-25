@@ -161,7 +161,11 @@ fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
     if !matches!(f.tier().state(), TierState::Idle | TierState::Waiting) || !f.has_vector() {
         return;
     }
-    match compile(cx, f, layout(), control, false, TestControls::default()) {
+    let tests = TestControls {
+        context_trap: cfg!(debug_assertions),
+        ..TestControls::default()
+    };
+    match compile(cx, f, layout(), control, false, tests) {
         Ok(()) => {
             COMPILED.fetch_add(1, Ordering::Relaxed);
         }
@@ -176,8 +180,9 @@ fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
 
 /// Translates `f` with the VM facts `layout` to code of the form `control` and publishes it:
 /// `Ok` when calls of `f` enter the code, else the refusal cause. The one place that builds the
-/// `CompileRequest`; `tests` is the default but in the tests of this module. With no T1 in the
-/// process permit it refuses first: no translate, no tier state.
+/// `CompileRequest`; `tests` is the default but in the tests of this module, and
+/// `TestControls::context_trap` in a build with debug assertions. With no T1 in the process permit it
+/// refuses first: no translate, no tier state.
 pub(crate) fn compile(
     cx: &mut TierCx<'_>,
     f: FunctionRef<'_>,
@@ -423,6 +428,7 @@ pub(crate) fn layout() -> VmLayout {
             string: layout::SMI_STRING_LENGTH as u32,
             string_length: layout::STRING_CELL_LENGTH,
             kind_last: layout::KIND_STRING_LAST,
+            bigint_length: layout::BIGINT_CELL_LENGTH,
         },
         store: StoreFacts {
             int32: layout::SMI_FIELD_INT32_IN_OBJECT as u32,

@@ -24,6 +24,7 @@
 //! | [`Near::ArrayStore`] | T0 = an Array, T1 = the key, T3 = the key word, acc = the value | the store is done |
 //! | [`Near::KeyLoad`] | T1 = the receiver, acc = the key (a symbol, or with `name` an atom), T3 = the value word | acc = the value |
 //! | [`Near::SymbolStore`] | T0 = the receiver, T1 = the key, T3 = the value word, acc = the value | the store is done |
+//! | [`Near::Truth`] | acc = a double, a BigInt or a symbol | its ToBoolean is true (a miss: false) |
 //!
 //! The second most common case of a site (a method of a prototype, a field out of line, the length
 //! of an Array, a store of a value that is no int32, an operator on 2 doubles) has a cold block of
@@ -160,6 +161,8 @@ pub(super) enum Near {
     Global,
     /// A whole load of a present element of an Array.
     Element,
+    /// ToBoolean of the accumulator, a double, a BigInt or a symbol: a hit is true, a miss is false.
+    Truth,
 }
 
 /// The entries of the routine of the named loads or of the named stores ([`Near`]), each one only
@@ -314,6 +317,7 @@ impl Emitter<'_, '_> {
             let to: &[Near] = match c {
                 Cold::Near { to, .. } => std::slice::from_ref(to),
                 Cold::NearCases { to, .. } => to,
+                Cold::Truth { .. } => &[Near::Truth],
                 _ => &[],
             };
             for &n in to {
@@ -373,6 +377,7 @@ impl Emitter<'_, '_> {
                 // T1 = the key half of the site, T3 = its value half. The hit falls into the return.
                 Near::Global => self.routine(l, |e, _, miss| e.global_value(None, miss))?,
                 Near::Element => self.routine(l, Self::element_body)?,
+                Near::Truth => self.routine(l, Self::truth_body)?,
                 _ => {}
             }
         }

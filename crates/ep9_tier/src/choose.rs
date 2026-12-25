@@ -15,6 +15,7 @@
 //!
 //! gain = sum over the instructions, x 8 per loop around them     form T      form N
 //!          inline with no miss path (a move, a constant, a jump)  + MOVE      + MOVE
+//!            a ToBoolean ([`no_miss`])                            + INLINE    + INLINE
 //!          inline, no miss in the feedback                        + INLINE    + INLINE
 //!          table call (step, family, miss)                        - STEP      - STEP
 //!          table call that runs the T0 body and nothing more      - LEAN      - LEAN
@@ -380,7 +381,7 @@ impl<'t> Code<'t> {
     /// The most that the gain can be: each instruction with the best weight of its opcode in [`blocks`].
     fn most(&self) -> i64 {
         let best = |s: &Step| match class_of(s.opcode) {
-            Class::Inline(Miss::None) => MOVE,
+            Class::Inline(Miss::None) => no_miss(s.opcode),
             Class::Inline(_) => INLINE,
             Class::Step if s.opcode == Opcode::CallRuntime => FIELDS,
             _ => 0,
@@ -408,6 +409,18 @@ impl<'t> Code<'t> {
 impl Step {
     fn loops(&self) -> u32 {
         self.loops.unsigned_abs()
+    }
+}
+
+/// The weight of an instruction whose text has no table call.
+const fn no_miss(op: Opcode) -> i64 {
+    match op {
+        // Up to 4 tests of the value, as an operator has.
+        Opcode::JumpIfToBooleanTrue
+        | Opcode::JumpIfToBooleanFalse
+        | Opcode::ToBoolean
+        | Opcode::ToBooleanLogicalNot => INLINE,
+        _ => MOVE,
     }
 }
 
@@ -447,7 +460,7 @@ fn blocks(f: FunctionRef<'_>, control: Control, code: &Code<'_>) -> Vec<Block> {
             (Class::Inline(_), SiteUse::Step) if f.accessor_site(&insn) => accessor,
             (Class::Inline(_), SiteUse::Step) if f.private_site(&insn) => INLINE,
             (Class::Inline(_), SiteUse::Step | SiteUse::Unused) => -STEP,
-            (Class::Inline(Miss::None), _) => MOVE,
+            (Class::Inline(Miss::None), _) => no_miss(insn.opcode),
             (Class::Inline(_), _) => INLINE,
             (Class::Step, _) if runs_initializer(&insn) => fields,
             (Class::Family(_) | Class::Step, _) => -step(insn.opcode),
@@ -829,8 +842,9 @@ mod tests {
     use ep9_vm::{Dispatch, ExecOptions, Isolate, IsolateConfig, Local};
 
     use super::{
-        Ask, Block, CHAR, Code, DISPATCH, DISPATCH_N, EARLY, FIRST_CALLS, HOST, LEAN, LEAN_COLD,
-        RUNS, STEP, Targets, Ways, asks, gain, gain_from, leave_loops, loops_run, never_run,
+        Ask, Block, CHAR, Code, DISPATCH, DISPATCH_N, EARLY, FIRST_CALLS, HOST, INLINE, LEAN,
+        LEAN_COLD, MOVE, RUNS, STEP, Targets, Ways, asks, gain, gain_from, leave_loops, loops_run,
+        never_run,
     };
 
     /// One sample: the name of the function, the reason, its gain, its state after the hook, and its tier
@@ -1042,6 +1056,29 @@ mod tests {
             return;
         };
         assert!(has_code(&s, "leaf") && has_code(&s, "loop"), "{s:?}");
+    }
+
+    /// A ToBoolean has no table call in its text, as a move, but it does the work of an operator.
+    #[test]
+    fn a_truth_test_counts_as_an_operator() {
+        for control in FORMS {
+            let Some(s) = samples(
+                control,
+                "function pick(x) { return x ? 1 : 2; }
+                 function not(x) { return !x; }
+                 function loop(n) { let s = 0; for (let i = 0; i < n; i++) { s += pick(i & 1); if (not(i & 3)) s++; } return s | 0; }
+                 let r = 0; for (let k = 0; k < 20; k++) r = (r + loop(5000)) | 0; r;",
+            ) else {
+                continue;
+            };
+            for (name, moves) in [("pick", 3), ("not", 1)] {
+                let of = of(&s, name);
+                assert!(
+                    of.iter().all(|s| s.2 == INLINE + moves * MOVE),
+                    "{control:?}: {of:?}"
+                );
+            }
+        }
     }
 
     /// Each call of form N goes through Rust: a function that does little but call gets code in

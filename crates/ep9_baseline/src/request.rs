@@ -138,6 +138,8 @@ pub struct LengthFacts {
     pub string_length: u32,
     /// The last kind id of a string; the first is 1.
     pub kind_last: u8,
+    /// BigInt cell: a u32 that is 0 for `0n` only (the count of its digits, and the sign).
+    pub bigint_length: u32,
 }
 
 /// The facts of a prototype load: the handler cell (`IC_HANDLER_*`) and the validity cell that
@@ -299,6 +301,10 @@ pub struct TestControls {
     /// A negative control of the barrier of the inline named store (the T1 x S2b contract, C-9
     /// item 2): the barrier test is left out, so the heap verifier must find the store.
     pub drop_barrier: bool,
+    /// A context access whose test fails stops the process (it reads the address 0) and does not leave
+    /// for T0. The results would be right without it, but the function would end in T0 at each call
+    /// (`templates/block.rs`, the guess of the slots). On in the builds with debug assertions.
+    pub context_trap: bool,
 }
 
 /// What the translator compiles (the S4 design, section 12). Plain data; the caller fills it.

@@ -19,7 +19,7 @@
 //! | inline miss (`Miss`) | the family entry or `step1` with the accumulator; not 0: resume at the next instruction; 0: as `Zero` |
 //! | an operand or a result that is no int32 (`Wide`), 2 equal cells (`Same`) | the work, then the next instruction (`templates/number.rs`) |
 //! | the jump after a compare (`Jump`) | its plain template (`templates/block.rs`) |
-//! | a receiver that is no cell (`Leave`) | the leave seam (`templates/block.rs`) |
+//! | a frame that goes on in T0 (`Leave`) | the shared leave (`templates/tail.rs`) |
 //! | poll (`Poll`) | `poll_loop(slot)`; not 0: jump to the loop head; 0: the throw seam |
 //! | throw seam (`Throw`) | `acc = unwind_frame(off)` (the walk stops at this frame), then the leave seam |
 //! | the leave seam | `acc = run_t0(off, acc)`, then the return seam |
@@ -90,7 +90,6 @@ enum Cold {
         off: u32,
         entry: u32,
         next: u32,
-        jump: Option<u32>,
         after: Option<After>,
     },
     /// The call of the shared routine `to` (`templates/shared.rs`), with the frame slot `slot` in
@@ -210,9 +209,10 @@ enum Cold {
         pad: Label,
         next: u32,
     },
-    /// The first named access of a receiver that is no cell (`templates/block.rs`): the frame goes on
-    /// in T0 at `off`.
-    Leave { label: Label, off: u32 },
+    /// The frame goes on in T0 at `off`, through the shared leave (`templates/tail.rs`): a test that
+    /// fails for no function of the front end (the receiver and the contexts, `templates/block.rs`), and
+    /// the throw for a hole. `trap`: the process stops there (`TestControls::context_trap`).
+    Leave { label: Label, off: u32, trap: bool },
     /// The plain template of the jump at `off`, which the compare before it does in its text
     /// (`templates/block.rs`).
     Jump { label: Label, off: u32 },
@@ -235,15 +235,17 @@ enum Cold {
         next: Label,
         miss: Label,
     },
+    /// The left operand of a compare with a constant is no int32 (`Emitter::constant_operand`): the
+    /// accumulator gets the constant, and the block falls into the next one.
+    Constant { label: Label, off: u32, value: u64 },
     /// The ToBoolean of an accumulator that is no boolean, no undefined, no null and no object
-    /// (`templates/value.rs`): `no_cell` for an int32, `no_object` for a string.
+    /// (`templates/value.rs`): `no_cell` for a number, `no_object` for a string, a symbol or a BigInt.
     Truth {
         no_cell: Label,
         no_object: Label,
         off: u32,
         yes: Label,
         no: Label,
-        miss: Label,
     },
 }
 
@@ -282,6 +284,8 @@ pub(crate) struct Emitter<'r, 'a> {
     tail: Option<Label>,
     /// The same for a result 0 of `access_push` (`Emitter::push_tail`).
     push_tail: Option<Label>,
+    /// The same for a frame that goes on in T0 (`Emitter::leave_tail`).
+    leave_tail: Option<Label>,
     pub(crate) tail_jumps: Vec<(u32, u32)>,
     /// The sites that [`Emitter::take_site`] gave an inline path, of each kind (the limit
     /// `IcFacts::sites_max`).
@@ -301,6 +305,9 @@ pub(crate) struct Emitter<'r, 'a> {
     same_sites: u32,
     /// The jump that the compare before it took out of the body.
     moved: Option<u32>,
+    /// The offset of a compare whose right operand is this constant, and not in the accumulator
+    /// (`Emitter::constant_operand`).
+    constant: Option<(u32, i32)>,
 }
 
 /// The emit error of an op, as a refusal.
@@ -332,6 +339,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             share: Share::default(),
             tail: None,
             push_tail: None,
+            leave_tail: None,
             tail_jumps: Vec::new(),
             ic_sites: 0,
             own_sites: [0; 4],
@@ -342,6 +350,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             known,
             same_sites: 0,
             moved: None,
+            constant: None,
         }
     }
 
@@ -556,6 +565,18 @@ impl<'r, 'a> Emitter<'r, 'a> {
         Ok(label)
     }
 
+    /// A block that leaves for T0 at the start of `insn`, with the frame and the accumulator as they are
+    /// there, or with `trap` stops the process.
+    fn leave_block(&mut self, insn: &Instruction<'_>, trap: bool) -> Label {
+        let label = self.new_label();
+        self.cold.push(Cold::Leave {
+            label,
+            off: insn.offset,
+            trap,
+        });
+        label
+    }
+
     /// [`Emitter::miss`] with its label: right after a `Near` or `NearCases` block, which falls
     /// into it.
     fn miss_at(&mut self, label: Label, entry: u32, insn: &Instruction<'_>) -> Result<(), Refusal> {
@@ -566,7 +587,6 @@ impl<'r, 'a> Emitter<'r, 'a> {
             off: insn.offset,
             entry,
             next,
-            jump: insn.jump_target(),
             after: None,
         });
         Ok(())
@@ -646,6 +666,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             from = self.text_since(from, class, column);
         }
         self.push_tail()?;
+        self.leave_tail()?;
         self.tail()?;
         self.text_since(from, TextClass::Other, 2);
         Ok(())
@@ -871,7 +892,6 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 off,
                 entry,
                 next,
-                jump,
                 after,
             } => {
                 self.ops.bind(label)?;
@@ -881,7 +901,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops.jnz(R::Acc, resume)?;
                 match after {
                     Some(after) => self.after_push(off, after)?,
-                    None => self.zero(off, jump)?,
+                    None => self.jump_to_tail(off)?,
                 }
             }
             Cold::Pushed { label, off, after } => {
@@ -1046,10 +1066,15 @@ impl<'r, 'a> Emitter<'r, 'a> {
                     .ld(R::Acc, Base::Cx, i64::from(self.req.layout.cx_out_acc))?;
                 self.leave_or_enter()?;
             }
-            Cold::Leave { label, off } => {
+            Cold::Leave { label, off, trap } => {
                 self.ops.bind(label)?;
                 self.site(off)?;
-                self.leave_here(off)?;
+                if trap {
+                    self.ops.mov_imm(R::T0, 0)?;
+                    self.ops.ld(R::T0, Base::R(R::T0), 0)?;
+                }
+                let to = Self::shared_label(&mut self.leave_tail, &mut *self.ops);
+                self.jump_with_off(off, to)?;
             }
             Cold::Jump { label, off } => {
                 self.ops.bind(label)?;
@@ -1079,16 +1104,20 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.site(off)?;
                 self.wide_block(cell, op, next, miss)?;
             }
+            Cold::Constant { label, off, value } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.ops.mov_imm(R::Acc, value)?;
+            }
             Cold::Truth {
                 no_cell,
                 no_object,
                 off,
                 yes,
                 no,
-                miss,
             } => {
                 self.site(off)?;
-                self.truth_block([no_cell, no_object], yes, no, miss)?;
+                self.truth_block([no_cell, no_object], yes, no)?;
             }
         }
         Ok(())

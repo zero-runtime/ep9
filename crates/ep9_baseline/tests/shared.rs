@@ -7,6 +7,7 @@
 //! | `the_sizes_of_the_site_forms` | the text bytes of a site with a block of its own, of one that calls the routine, and of a named access past the site cap |
 //! | `a_function_of_more_than_1_mib_finalizes` | text of more than 1 MiB, with a routine call in the body, in the cold blocks, and in both: each call reaches its routine (aarch64: `adr` reaches 1 MiB) |
 //! | `the_text_depends_on_the_bytecode_only` | 2 translations are the same |
+//! | `a_context_leave_can_stop_the_process` | `TestControls::context_trap`: the leave of a context test has the stop, the one of a hole has none |
 
 mod common;
 
@@ -92,6 +93,7 @@ fn each_routine_is_there_one_time() {
         "o instanceof v;",
         "o[1] = v;",
         "o | v;",
+        "o ? 1 : v;",
     ] {
         for arch in [Arch::A64, Arch::X64] {
             let len = |n| routines(&text(&sites(site, n), arch, OWN_SITES, 256)).len();
@@ -110,7 +112,7 @@ fn the_sizes_of_the_site_forms() {
         ("o.a();", [368, 240, 176], [494, 298, 202]),
         ("o.a = v;", [212, 156, 64], [286, 197, 76]),
         ("o - v;", [216, 88, 88], [334, 114, 114]),
-        ("o / 3;", [224, 64, 64], [379, 85, 85]),
+        ("o / 3;", [224, 64, 64], [369, 75, 75]),
         ("o < v;", [164, 92, 92], [219, 111, 111]),
         ("o === v;", [316, 92, 92], [421, 111, 111]),
         ("ga;", [196, 196, 56], [246, 246, 68]),
@@ -168,5 +170,28 @@ fn the_text_depends_on_the_bytecode_only() {
         let src = sites("o.a = v.b - 1; v[o.c] = o === v;", 30);
         let [a, b] = [0; 2].map(|_| text(&src, arch, OWN_SITES, 256));
         assert!(a.desc.text == b.desc.text && a.sites == b.sites, "{arch:?}");
+    }
+}
+
+/// The only sign of a wrong guess of the context slots (`templates/block.rs`, `needs`) is this stop, so a
+/// text without it would hide one: each program gives the right results in T0 too.
+#[test]
+fn a_context_leave_can_stop_the_process() {
+    let size = |src: &str, arch, context_trap| {
+        let u = unit(src);
+        let mut r = request(&u.functions[1], arch, DataReg::Vector);
+        r.tests.context_trap = context_trap;
+        translate(&r).expect("translates").desc.text.len()
+    };
+    let context = "function f() { let c = 1; const g = () => c; return c; }";
+    let hole = "function f(a) { if (a) return l; let l = 1; return l; }";
+    // The address 0, and the load from it.
+    for (arch, stop) in [(Arch::A64, 4 + 4), (Arch::X64, 7 + 3)] {
+        assert_eq!(
+            size(context, arch, true) - size(context, arch, false),
+            stop,
+            "{arch:?}"
+        );
+        assert_eq!(size(hole, arch, true), size(hole, arch, false), "{arch:?}");
     }
 }
