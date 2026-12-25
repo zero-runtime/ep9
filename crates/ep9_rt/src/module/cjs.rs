@@ -13,14 +13,17 @@
 //!                                                                 unit cache keys the compile
 //!                                                                 by name and text, units.rs)
 //!                 f.call(exports, exports, require, module, name, dirname); loaded = true
+//!          an ES module   it runs now, with its whole graph (HH-4); module.exports is its namespace
+//!                     (`exports_of`)
 //!          a throw ─► delete K.cjs[name], then the throw goes on
-//!  K.req(id)          the same load for the facade module of `import` (mod.rs)
+//!  K.req(id)          the same load for the facade module of `import` (facade.rs)
+//!  K.names("id")      the same, then an array: module.exports and the value of each name of the file
 //! ```
 //!
 //! The wrapper is one line of text before the source, so the line numbers of the source stay;
-//! the columns of line 1 move by [`WRAP_HEAD`] (HH-5 gives a true `compileFunction`). A
-//! `require` of an ES module throws `ERR_REQUIRE_ESM` until HH-4 (`require(esm)`; node 24 loads
-//! it). A `require` of a built-in module gives its exports from `node/mod.rs` (stage 3). A file
+//! the VM takes [`WRAP_HEAD`] off the columns of line 1 (HH-5). A `require` of an ES module works if
+//! no module of its graph has a top-level `await` and none of them runs now, as in node 24. A
+//! `require` of a built-in module gives its exports from `node/mod.rs` (stage 3). A file
 //! of `Format::Detect` (a `.js` file with no `type`) is CommonJS unless node's syntax
 //! detection finds ES module syntax (`detect.rs`). A `.ts` or `.cts` file loses its types in the
 //! compile (`typescript.rs`).
@@ -36,21 +39,29 @@
     clippy::unreachable
 )]
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
 use ep9_bytecode::VerifiedUnit;
 use ep9_frontend::{CodegenError, Strictness};
-use ep9_vm::{Args, Cx, ErrorKind, JsObject, JsResult, Local, PropertyDescriptor, Throw};
+use ep9_vm::{
+    Args, Cx, ErrorKind, JsObject, JsResult, Local, PropertyDescriptor, RequiredModule, Throw,
+};
 
+use super::error::{BadText, Prop};
+use super::facade::{self, Kept};
 use super::units::{self, UnitKey, UnitKind};
-use super::{Format, ModuleId, ResolveError, builtin, detect, typescript};
+use super::{Detected, Format, Loader, ModuleId, ResolveError, builtin, typescript};
 use crate::keep;
 use crate::load::{self, Compile};
 use crate::state::{self, Shared};
 
 /// The text before the source of a CommonJS module (one line).
 pub(crate) const WRAP_HEAD: &str = "(function (exports, require, module, __filename, __dirname) { ";
+
+/// The columns that [`WRAP_HEAD`] takes on line 1.
+pub(crate) const HEAD: u32 = WRAP_HEAD.len() as u32;
 
 /// The text after the source: a new line first, so a line comment at the end stays closed.
 const WRAP_TAIL: &str = "\n})";
@@ -83,11 +94,15 @@ pub(crate) fn compile(source: &str) -> Result<VerifiedUnit, CodegenError> {
 
 /// [`compile`] through the unit cache of the runtime: a module that `require` runs again (its
 /// entry left `require.cache`) is compiled at most twice while its file has the same text.
-fn compile_cached(rt: &Shared, name: &str, source: &str) -> Result<VerifiedUnit, CodegenError> {
+pub(super) fn compile_cached(
+    loader: &Rc<RefCell<Loader>>,
+    name: &str,
+    source: &str,
+) -> Result<VerifiedUnit, CodegenError> {
     let key = UnitKey::file(UnitKind::CommonJs, name, source);
-    units::compile_cached(&rt.loader, &key, || {
+    units::compile_cached(loader, &key, || {
         if typescript::is(name) {
-            let flags = rt.loader.borrow_mut().typescript.flags(name);
+            let flags = loader.borrow_mut().typescript.flags(name);
             typescript::compile_commonjs(source, flags)
         } else {
             compile(source)
@@ -98,8 +113,7 @@ fn compile_cached(rt: &Shared, name: &str, source: &str) -> Result<VerifiedUnit,
 /// The column in the source of a column of line 1 of the wrapper text.
 pub(crate) fn source_column(line: u32, column: u32) -> u32 {
     if line == 1 {
-        let head = u32::try_from(WRAP_HEAD.len()).unwrap_or(0);
-        column.saturating_sub(head)
+        column.saturating_sub(HEAD)
     } else {
         column
     }
@@ -110,27 +124,6 @@ fn shared(cx: &mut Cx<'_>) -> JsResult<Rc<Shared>> {
         Some(s) => Ok(s),
         None => Err(cx.throw_error(ErrorKind::Error, "ep9_rt: no runtime on this thread")),
     }
-}
-
-/// Throws an error of `kind` with `message` and a `code` property (node's form of R11).
-fn throw_code(cx: &mut Cx<'_>, kind: ErrorKind, message: &str, code: &str) -> Throw {
-    let t = cx.throw_error(kind, message);
-    let e = match cx.catch_exception(t) {
-        Ok(e) => e,
-        // A termination: it cannot be caught; it goes on.
-        Err(t) => return t,
-    };
-    if let Some(o) = e.as_object()
-        && let Ok(c) = cx.new_string(code)
-    {
-        let _ = cx.set(o, "code", c, false);
-    }
-    cx.throw(e)
-}
-
-/// The error of a resolution failure under `require`.
-fn throw_resolve(cx: &mut Cx<'_>, e: &ResolveError) -> Throw {
-    throw_code(cx, ErrorKind::Error, &e.message, e.code)
 }
 
 /// The module id of a `require` function (its closure data).
@@ -173,10 +166,12 @@ fn dir_text(name: &str) -> String {
         .map_or_else(|| ".".to_string(), |d| d.display().to_string())
 }
 
-/// Defines `K.req` (the loader of the `import` facade) at the bootstrap.
+/// Defines `K.req` and `K.names` (the loaders of the `import` facades) at the bootstrap.
 pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
     let f = cx.new_builtin_closure(load_by_id, "req", 1, k);
     cx.create_data_property_or_throw(k, "req", f)?;
+    let f = cx.new_builtin_closure(load_names, "names", 1, k);
+    cx.create_data_property_or_throw(k, "names", f)?;
     Ok(())
 }
 
@@ -219,80 +214,38 @@ pub(crate) fn make_require<'s>(
     Ok(req.into())
 }
 
-/// The source text of a module file (UTF-8 only).
-fn read_source(cx: &mut Cx<'_>, name: &str, path: &Path) -> JsResult<String> {
-    match std::fs::read(path).map(String::from_utf8) {
-        Ok(Ok(s)) => Ok(s),
-        Ok(Err(_)) => Err(cx.throw_error(
-            ErrorKind::SyntaxError,
-            &format!("{name}: the file is not valid UTF-8"),
-        )),
-        Err(e) => Err(throw_code(
-            cx,
-            ErrorKind::Error,
-            &format!("cannot read {}: {e}", path.display()),
-            "ENOENT",
-        )),
-    }
+/// The error of a CommonJS text that does not compile: the message of node, and a stack that starts with
+/// the place in the file.
+fn throw_compile(cx: &mut Cx<'_>, name: &str, source: &str, e: &CodegenError) -> Throw {
+    BadText::new(name, source, e, HEAD).throw(cx)
 }
 
-/// The `SyntaxError` (or `RangeError`) of a module that does not compile: `file:line:col: `
-/// and the message, with the column of line 1 in the source.
-fn throw_compile(cx: &mut Cx<'_>, name: &str, e: &CodegenError) -> Throw {
-    use ep9_frontend::CompileError;
-    let at = |p: Option<ep9_frontend::Position>| match p {
-        Some(p) => format!("{name}:{}:{}: ", p.line, source_column(p.line, p.column)),
-        None => format!("{name}: "),
-    };
-    match e {
-        CodegenError::Compile(CompileError::Syntax(errors)) => {
-            let first = errors.first();
-            let msg = format!("{}{}", at(first.position), first.message);
-            cx.throw_error(ErrorKind::SyntaxError, &msg)
-        }
-        CodegenError::Compile(CompileError::Range(r)) => {
-            let msg = format!("{}{}", at(r.position), r.message);
-            cx.throw_error(ErrorKind::RangeError, &msg)
-        }
-        CodegenError::Unsupported(u) => {
-            let msg = format!(
-                "{}ep9 BytecodeGen v0 does not support {} yet",
-                at(Some(u.position)),
-                u.feature
-            );
-            cx.throw_error(ErrorKind::SyntaxError, &msg)
-        }
-        CodegenError::Limit(m) => cx.throw_error(ErrorKind::RangeError, &format!("{name}: {m}")),
-        CodegenError::Internal(m) => cx.throw_error(
-            ErrorKind::Error,
-            &format!("{name}: internal BytecodeGen error: {m}"),
-        ),
-    }
+/// The code of a CommonJS file before it runs.
+enum Code {
+    Unit(Box<VerifiedUnit>),
+    Text(String),
 }
 
-/// Runs the CommonJS module body of `name` with its `module` object. `unit` is the compiled
-/// wrapper if the caller has it (the entry), else the file is read and compiled here.
+/// Runs the CommonJS module body of `name` with its `module` object.
 fn run_body<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     id: ModuleId,
     module: Local<'s, JsObject>,
     name: &str,
-    path: &Path,
-    unit: Option<VerifiedUnit>,
+    code: Code,
 ) -> JsResult<()> {
-    let unit = match unit {
-        Some(u) => u,
-        None => {
-            let source = read_source(cx, name, path)?;
+    let unit = match code {
+        Code::Unit(u) => *u,
+        Code::Text(source) => {
             let rt = shared(cx)?;
-            match compile_cached(&rt, name, &source) {
+            match compile_cached(&rt.loader, name, &source) {
                 Ok(u) => u,
-                Err(e) => return Err(throw_compile(cx, name, &e)),
+                Err(e) => return Err(throw_compile(cx, name, &source, &e)),
             }
         }
     };
-    let f = cx.run_script(unit, name)?;
+    let f = cx.run_script_in_wrapper(unit, name, HEAD)?;
     if !f.is_callable() {
         return Err(
             cx.throw_type_error(&format!("ep9_rt: the wrapper of {name} is not a function"))
@@ -324,10 +277,9 @@ fn load_json<'s>(
     k: Local<'s, JsObject>,
     module: Local<'s, JsObject>,
     name: &str,
-    path: &Path,
+    text: &str,
 ) -> JsResult<()> {
-    let text = read_source(cx, name, path)?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let parse = keep::json_parse(cx, k)?;
     let s = cx.new_string(text)?;
     let v = match cx.call(parse, Local::undefined(), &[s.into()]) {
@@ -335,10 +287,17 @@ fn load_json<'s>(
         Err(t) => {
             let e = cx.catch_exception(t)?;
             if let Some(o) = e.as_object() {
-                let m = cx.get(o, "message")?;
-                let m = cx.to_rust_string(m)?;
-                let m = cx.new_string(&format!("{name}: {m}"))?;
-                cx.set(o, "message", m, false)?;
+                let old = cx.get(o, "message")?;
+                let old = cx.to_rust_string(old)?;
+                let new = format!("{name}: {old}");
+                let stack = cx.get(o, "stack")?;
+                if let Some(stack) = stack.as_string() {
+                    let stack = cx.to_rust_string(stack)?;
+                    let stack = cx.new_string(&stack.replacen(&old, &new, 1))?;
+                    cx.set(o, "stack", stack, false)?;
+                }
+                let new = cx.new_string(&new)?;
+                cx.set(o, "message", new, false)?;
             }
             return Err(cx.throw(e));
         }
@@ -348,67 +307,82 @@ fn load_json<'s>(
     Ok(())
 }
 
-/// `require` of the module `id`: its `module.exports` from the cache, or a load now.
+/// `require` of the module `id`: its `module.exports` from the cache, or a load now. `from`: the module
+/// that asks (`None`: an `import`).
 fn load<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     rt: &Shared,
     id: ModuleId,
+    from: Option<ModuleId>,
 ) -> JsResult<Local<'s>> {
     cx.check_native_stack()?;
     let node = rt.loader.borrow().module(id);
-    let Some((name, path, format)) = node else {
+    let Some((name, path, mut format)) = node else {
         return Err(cx.throw_type_error(&format!("ep9_rt: no module with id {}", id.raw())));
     };
     if format == Format::Builtin {
         return crate::node::get(cx, k, &name);
     }
     if let Some(m) = keep::cjs_get(cx, k, &name)? {
+        // An ES module has no exports before it ran.
+        if format == Format::Esm && rt.loader.borrow().running.contains(&id) {
+            let first = rt.loader.borrow().parents.get(&id).copied();
+            return Err(throw_cycle(cx, rt, &name, first, ""));
+        }
         return cx.get(m, "exports");
     }
-    let path = match (format, path) {
-        (Format::Esm, _) => return Err(require_esm(cx, &name)),
-        (_, Some(path)) => path,
-        (_, None) => {
-            return Err(cx.throw_type_error(&format!("ep9_rt: {name} has no file")));
-        }
+    let Some(path) = path else {
+        return Err(cx.throw_type_error(&format!("ep9_rt: {name} has no file")));
     };
-    // node's syntax detection: compile as CommonJS; a SyntaxError of a text that compiles as a
-    // module makes it an ES module.
-    let mut unit = None;
+    let mut code = match rt.loader.borrow_mut().facades.take(id) {
+        Some(Kept::CommonJs(unit)) => Some(Code::Unit(unit)),
+        Some(Kept::Text(text)) => Some(Code::Text(text)),
+        Some(Kept::Module(_)) | None => None,
+    };
     if format == Format::Detect {
-        let source = read_source(cx, &name, &path)?;
-        match compile_cached(rt, &name, &source) {
-            Ok(u) => {
-                rt.loader.borrow_mut().set_format(id, Format::Cjs);
-                unit = Some(u);
+        let source = read_source(cx, &path)?;
+        let asked = load::ask(&path, &source);
+        match super::detect_unit(&rt.loader, &name, &source, asked) {
+            Detected::CommonJs(unit) => {
+                format = Format::Cjs;
+                code = Some(Code::Unit(Box::new(unit)));
             }
-            Err(e) => {
-                if matches!(
-                    e,
-                    CodegenError::Compile(ep9_frontend::CompileError::Syntax(_))
-                ) && if typescript::is(&name) {
-                    typescript::module_ok(&source)
-                } else {
-                    detect::module_ok(&source, Compile::File)
-                } {
-                    rt.loader.borrow_mut().set_format(id, Format::Esm);
-                    return Err(require_esm(cx, &name));
-                }
-                load::refuse(&path);
-                return Err(throw_compile(cx, &name, &e));
+            Detected::Module(Ok(unit)) => {
+                format = Format::Esm;
+                let unit = Kept::Module(Box::new(unit));
+                rt.loader.borrow_mut().facades.keep(id, unit);
             }
+            Detected::Module(Err(e)) => {
+                let url = rt.loader.borrow().url_of(&name);
+                return Err(BadText::new(&url, &source, &e, 0).throw(cx));
+            }
+            Detected::Bad(e) => return Err(throw_compile(cx, &name, &source, &e)),
         }
+        rt.loader.borrow_mut().set_format(id, format);
     }
-    // A file of the unit folder takes no unit here: its line and its warning (`load.rs`).
-    load::refuse(&path);
+    if format != Format::Esm {
+        // A file of the unit folder takes no unit here: its line and its warning (`load.rs`).
+        load::refuse(&path);
+    }
     let module = new_module(cx, &name, &dir_text(&name), &name)?;
     keep::cjs_set(cx, k, &name, module)?;
-    let r = if format == Format::Json {
-        load_json(cx, k, module, &name, &path)
-    } else {
-        run_body(cx, k, id, module, &name, &path, unit)
-    };
+    rt.loader.borrow_mut().starts(id, from);
+    let r = (|| match format {
+        Format::Esm => load_esm(cx, rt, module, &name, from),
+        Format::Json => {
+            let text = read_source(cx, &path)?;
+            load_json(cx, k, module, &name, &text)
+        }
+        _ => {
+            let code = match code {
+                Some(code) => code,
+                None => Code::Text(read_source(cx, &path)?),
+            };
+            run_body(cx, k, id, module, &name, code)
+        }
+    })();
+    rt.loader.borrow_mut().ends(id);
     if let Err(t) = r {
         // node drops a module that threw from the cache, so a later require runs it again.
         let e = cx.catch_exception(t)?;
@@ -418,12 +392,92 @@ fn load<'s>(
     cx.get(module, "exports")
 }
 
-/// `ERR_REQUIRE_ESM` for the ES module `name` (until HH-4).
-fn require_esm(cx: &mut Cx<'_>, name: &str) -> Throw {
-    let msg = format!(
-        "require() of ES Module {name} not supported (ep9_rt has require(esm) from hook HH-4; use import())"
+/// The text of a module file, or the thrown error.
+fn read_source(cx: &mut Cx<'_>, path: &Path) -> JsResult<String> {
+    super::read_text(path).map_err(|e| e.throw(cx))
+}
+
+// ---- require() of an ES module (HH-4) ----------------------------------------------------------
+
+/// Runs the ES module `name` and its graph now and sets `module.exports`. The errors of node:
+/// `ERR_REQUIRE_ASYNC_MODULE` if a module of the graph has a top-level `await`,
+/// `ERR_REQUIRE_CYCLE_MODULE` if one of them runs now.
+fn load_esm<'s>(
+    cx: &mut Cx<'s>,
+    rt: &Shared,
+    module: Local<'s, JsObject>,
+    name: &str,
+    from: Option<ModuleId>,
+) -> JsResult<()> {
+    let mut runs = |module: &str| rt.loader.borrow().runs(module);
+    let ns = match cx.require_module(name, &mut runs)? {
+        RequiredModule::Done(ns) => ns,
+        RequiredModule::Async => return Err(throw_async(cx, rt, name, from)),
+        RequiredModule::Running {
+            module,
+            importer: Some((importer, specifier)),
+        } => {
+            let esm = rt.loader.borrow().format_of(&module) == Some(Format::Esm);
+            let what = if esm { "Module" } else { "CommonJS Module" };
+            let message = format!("Cannot import {what} {specifier} in a cycle. (from {importer})");
+            return Err(ResolveError::new("ERR_REQUIRE_CYCLE_MODULE", message).throw(cx));
+        }
+        RequiredModule::Running { .. } => {
+            let why = " A cycle involving require(esm) is not allowed to maintain invariants mandated \
+                       by the ECMAScript specification. Try making at least part of the dependency in \
+                       the graph lazily loaded.";
+            return Err(throw_cycle(cx, rt, name, from, why));
+        }
+    };
+    let exports = exports_of(cx, name, ns)?;
+    cx.set(module, "exports", exports, true)?;
+    cx.set(module, "loaded", Local::boolean(true), true)?;
+    Ok(())
+}
+
+/// What `require` gives for the ES module `name` with the namespace `ns` (node's
+/// `populateCJSExportsFromESM`): the export `module.exports` if there is one; the namespace; with a
+/// default export and no `__esModule`, a namespace with the same exports and `__esModule`.
+fn exports_of<'s>(cx: &mut Cx<'s>, name: &str, ns: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    if cx.has_own_property(ns, "module.exports")? {
+        return cx.get(ns, "module.exports");
+    }
+    if !cx.has_own_property(ns, "default")? || cx.has_own_property(ns, "__esModule")? {
+        return Ok(ns.into());
+    }
+    match cx.require_module(&facade::required(name), &mut |_| false)? {
+        RequiredModule::Done(ns) => Ok(ns.into()),
+        other => Err(cx.throw_type_error(&format!("ep9_rt: require of {name}: {other:?}"))),
+    }
+}
+
+/// `require` of the ES module `name`, which runs now. `from`: the file that node names.
+fn throw_cycle(
+    cx: &mut Cx<'_>,
+    rt: &Shared,
+    name: &str,
+    from: Option<ModuleId>,
+    why: &str,
+) -> Throw {
+    let from = from.and_then(|from| rt.loader.borrow().file_name(from));
+    let from = from.map_or_else(String::new, |from| format!(" (from {from})"));
+    let message = format!("Cannot require() ES Module {name} in a cycle.{from}{why}");
+    ResolveError::new("ERR_REQUIRE_CYCLE_MODULE", message).throw(cx)
+}
+
+fn throw_async(cx: &mut Cx<'_>, rt: &Shared, name: &str, from: Option<ModuleId>) -> Throw {
+    let mut message = format!(
+        "require() cannot be used on an ESM graph with top-level await. Use import() instead.\n\
+         Required module: {name}"
     );
-    throw_code(cx, ErrorKind::Error, &msg, "ERR_REQUIRE_ESM")
+    let stack = from.map(|from| rt.loader.borrow().require_stack(from));
+    if let Some(stack) = &stack {
+        message.push_str(&format!("\nRequire stack:\n- {}", stack.join("\n- ")));
+    }
+    let mut e = ResolveError::new("ERR_REQUIRE_ASYNC_MODULE", message);
+    e.props
+        .extend(stack.map(|stack| ("requireStack", Prop::Hidden(stack))));
+    e.throw(cx)
 }
 
 /// `require(specifier)`.
@@ -440,10 +494,10 @@ fn require<'s>(
     let to = rt.loader.borrow_mut().require(from, &spec);
     let to = match to {
         Ok(to) => to,
-        Err(e) => return Err(throw_resolve(cx, &e)),
+        Err(e) => return Err(e.throw(cx)),
     };
     let k = keep::of_global(cx)?;
-    load(cx, k, &rt, to)
+    load(cx, k, &rt, to, Some(from))
 }
 
 /// `require.resolve(specifier)`: the file name, or the id of a built-in module as given.
@@ -463,33 +517,79 @@ fn require_resolve<'s>(
     let name = match to.map(|id| rt.loader.borrow().module(id)) {
         Ok(Some((name, _, _))) => name,
         Ok(None) => return Err(cx.throw_type_error("ep9_rt: a resolved id has no module")),
-        Err(e) => return Err(throw_resolve(cx, &e)),
+        Err(e) => return Err(e.throw(cx)),
     };
     Ok(cx.new_string(&name)?.into())
 }
 
-/// `K.req(id)`: the `module.exports` of the CommonJS or JSON module `id`, or the exports of the
-/// built-in module `id` (the facade modules of `import`; mod.rs). Any other id is a
-/// `TypeError`.
+/// `K.req(id)`: the exports of the built-in module `id` (the facade modules of `import`; mod.rs), or
+/// the `module.exports` of the CommonJS module `id`. Any other id is a `TypeError`.
 fn load_by_id<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let k = keep::of_callee(cx, &args)?;
+    Ok(load_imported(cx, &args, id_of(args.get(0)))?.0)
+}
+
+/// The exports of the module of a facade function, and its id.
+fn load_imported<'s>(
+    cx: &mut Cx<'s>,
+    args: &Args<'s>,
+    id: Option<ModuleId>,
+) -> JsResult<(Local<'s>, ModuleId)> {
+    let k = keep::of_callee(cx, args)?;
     let rt = shared(cx)?;
-    let id = id_of(args.get(0));
     let format = id.and_then(|id| rt.loader.borrow().module(id).map(|m| m.2));
     match (id, format) {
-        (
-            Some(id),
-            Some(Format::Cjs | Format::Script | Format::Json | Format::Detect | Format::Builtin),
-        ) => load(cx, k, &rt, id),
+        (Some(id), Some(format)) if format != Format::Esm => Ok((load(cx, k, &rt, id, None)?, id)),
         _ => {
             Err(cx.throw_type_error("ep9_rt: K.req needs the id of a CommonJS or built-in module"))
         }
     }
+}
+
+/// `K.names("id")`: `[module.exports, the value of each name]` of the CommonJS module `id`, in the order
+/// of [`Facades::exported`](facade::Facades::exported). A name that is no own property, or whose getter
+/// throws, is undefined (node's `createCJSModuleWrap`).
+fn load_names<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let id = match args.get(0).as_string() {
+        Some(id) => cx.to_rust_string(id)?.parse().ok().map(ModuleId::from_raw),
+        None => None,
+    };
+    let (exports, id) = load_imported(cx, &args, id)?;
+    let names = {
+        let rt = shared(cx)?;
+        let loader = rt.loader.borrow();
+        loader.facades.exported(id).collect::<Vec<Rc<str>>>()
+    };
+    let values = cx.new_array();
+    cx.create_data_property_index_or_throw(values, 0, exports)?;
+    if names.is_empty() {
+        return Ok(values.into());
+    }
+    let from = cx.to_object(exports)?;
+    for (i, name) in names.iter().enumerate() {
+        let mut value = Local::undefined();
+        let name: &str = name;
+        if cx.has_own_property(from, name)? {
+            value = match cx.get(from, name) {
+                Ok(v) => v,
+                Err(t) => {
+                    cx.catch_exception(t)?;
+                    Local::undefined()
+                }
+            };
+        }
+        cx.create_data_property_index_or_throw(values, i as u64 + 1, value)?;
+    }
+    Ok(values.into())
 }
 
 /// Turn 0 of a CommonJS or JSON entry `id`: its module is `require.main` (id `"."`), then its
@@ -509,10 +609,17 @@ pub(crate) fn run_main<'s>(
     keep::set_main_module(cx, k, module)?;
     keep::cjs_set(cx, k, &name, module)?;
     if format == Format::Json {
-        load_json(cx, k, module, &name, &path)
-    } else {
-        run_body(cx, k, id, module, &name, &path, unit)
+        let text = read_source(cx, &path)?;
+        return load_json(cx, k, module, &name, &text);
     }
+    let code = match unit {
+        Some(unit) => Code::Unit(Box::new(unit)),
+        None => Code::Text(read_source(cx, &path)?),
+    };
+    rt.loader.borrow_mut().starts(id, None);
+    let r = run_body(cx, k, id, module, &name, code);
+    rt.loader.borrow_mut().ends(id);
+    r
 }
 
 /// node's names of `-e` code (`EntryKind::Auto`): `require` (from the cwd), `module`, `exports`,

@@ -287,7 +287,7 @@ fn a_folder_that_does_not_open_gives_one_warning() {
 }
 
 /// A `.js` file with no package type (node's syntax detection). A unit with an import or export
-/// entry needs no check; one with no such entry is used after the check, which counts.
+/// entry needs no check; one with no such entry is used after the CommonJS form, which counts.
 #[test]
 fn a_detect_file_with_an_import_or_export_needs_no_check() {
     let d = Dir::new(
@@ -305,12 +305,12 @@ fn a_detect_file_with_an_import_or_export_needs_no_check() {
     let want = "dep\ntla\nmain";
     let (status, plain) = run(&d, file("main.js"), false, true);
     assert_eq!((status, program(&plain).as_str()), (0, want));
-    // Each file: the CommonJS form, the module check, the compile.
-    assert_eq!(last(&plain, "compiles"), 9);
+    // Each file: the CommonJS form, then the module; the entry has a module check between them.
+    assert_eq!(last(&plain, "compiles"), 7);
     let (status, out) = run(&d, file("main.js"), true, true);
     assert_eq!((status, program(&out).as_str()), (0, want));
-    // Only the 2 checks of tla.js.
-    assert_eq!((last(&out, "compiles"), last(&out, "units")), (2, 3));
+    // Only the CommonJS form of tla.js.
+    assert_eq!((last(&out, "compiles"), last(&out, "units")), (1, 3));
     assert_eq!(units(&out), ["load dep.js", "load main.js", "load tla.js"]);
     // The same as the entry.
     let (status, out) = run(&d, file("tla.js"), true, true);

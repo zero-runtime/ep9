@@ -102,6 +102,7 @@ pub(crate) fn module_ok(source: &str) -> bool {
 }
 
 /// `detect::esm_syntax` of a TypeScript text.
+#[cfg(test)]
 pub(crate) fn esm_syntax(source: &str) -> bool {
     load::count(Compile::File);
     let commonjs = ep9_frontend::check_typescript(&cjs::wrap(source), Goal::Script);

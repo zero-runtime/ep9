@@ -504,9 +504,9 @@ fn t2_require_inside_import_inside_require() {
     assert_eq!((status, out.as_str()), (0, "main true\nm c d true\n"));
 }
 
-/// `require` of an ES module is ERR_REQUIRE_ESM until HH-4; of a built-in module with a stage 3
+/// `require` of an ES module runs it; of a built-in module with a stage 3
 /// body its exports, of one with no body yet `ERR_UNKNOWN_BUILTIN_MODULE`; `require.cache` is
-/// the cache, so a deleted entry loads again.
+/// the cache, so a deleted entry loads again (an ES module in it counts too).
 #[test]
 fn t2_require_esm_builtins_and_the_cache() {
     let d = Dir::new("cjs-esm");
@@ -529,7 +529,7 @@ fn t2_require_esm_builtins_and_the_cache() {
         (status, out.as_str()),
         (
             0,
-            "esm ERR_REQUIRE_ESM\nbuiltin ok ERR_UNKNOWN_BUILTIN_MODULE\nonce 1\nagain 2 2\n"
+            "esm ok\nbuiltin ok ERR_UNKNOWN_BUILTIN_MODULE\nonce 1\nagain 2 3\n"
         )
     );
 }
@@ -578,7 +578,7 @@ fn t2_a_compile_error_of_a_commonjs_entry_has_the_source_column() {
 }
 
 /// Rule G-9 for the stage 2 slots of `K`: a bad `K.cjs`, a bad cache entry or a bad `K.json`
-/// is a `TypeError` with status 1, never a panic (status 70); a bad `K.req` is a TypeError of
+/// is a `TypeError` with status 1, never a panic (status 70); a bad `K.req` or `K.names` is one of
 /// the facade's call.
 #[test]
 fn t2_bad_commonjs_slots_of_the_keep_table_are_type_errors() {
@@ -586,7 +586,6 @@ fn t2_bad_commonjs_slots_of_the_keep_table_are_type_errors() {
     d.file("c.js", b"module.exports = 1;\n");
     d.file("j.json", b"{}\n");
     d.file("i.cjs", b"module.exports = 2;\n");
-    d.file("m.mjs", b"import i from './i.cjs';\nprint(i);\n");
     for (i, (code, want)) in [
         ("K.cjs = 1; require('./c.js');", "K.cjs is not an object"),
         (
@@ -598,7 +597,11 @@ fn t2_bad_commonjs_slots_of_the_keep_table_are_type_errors() {
             "K.json is not a function",
         ),
         (
-            "K.req = null; import('./m.mjs').catch((e) => { throw e; });",
+            "K.req = null; import('node:os').catch((e) => { throw e; });",
+            "TypeError",
+        ),
+        (
+            "K.names = null; import('./i.cjs').catch((e) => { throw e; });",
             "TypeError",
         ),
     ]
@@ -672,9 +675,8 @@ fn t3_built_in_modules_under_require_and_import() {
     assert_eq!(rest, ["import http true", "import os true"], "{out}");
 }
 
-/// Stage 3, rule R4: a `.js` file with no type that has ES module syntax is an ES module, so
-/// `require` of it is `ERR_REQUIRE_ESM` until HH-4 (node 24 loads it: `require(esm)`, so this
-/// is no e2e twin); `import()` of it works.
+/// Stage 3, rule R4: a `.js` file with no type that has ES module syntax is an ES module under
+/// `require` and `import()`, and both give the one module.
 #[test]
 fn t3_a_detected_es_module_under_require_and_import() {
     let d = Dir::new("detect-require");
@@ -683,12 +685,12 @@ fn t3_a_detected_es_module_under_require_and_import() {
     d.file("plain.js", b"module.exports = 'plain';\n");
     let main = d.file(
         "main.js",
-        b"try { require('./esm.js'); } catch (e) { print(e.code); }\n\
-          print(require('./plain.js'));\n\
-          import('./esm.js').then((m) => print('a', m.a));\n",
+        b"const esm = require('./esm.js');\n\
+          print(esm.a, require('./plain.js'));\n\
+          import('./esm.js').then((m) => print('a', m.a, m === esm));\n",
     );
     let (status, out) = run_file(&main);
-    assert_eq!((status, out.as_str()), (0, "ERR_REQUIRE_ESM\nplain\na 1\n"));
+    assert_eq!((status, out.as_str()), (0, "1 plain\na 1 true\n"));
 }
 
 /// Rule G-9 for the stage 3 slots of `K`: a bad `K.mods`, `K.ticks` under `process.nextTick` or

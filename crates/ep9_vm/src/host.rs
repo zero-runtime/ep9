@@ -340,3 +340,101 @@ impl Isolate {
 pub(crate) fn lazy_eval_hooks(rt: &Runtime) -> Option<&'static LazyEvalHooks> {
     LAZY_HOOKS.with_borrow(|t| t.iter().find(|e| e.id == rt.id).map(|e| e.hooks))
 }
+
+// ---- the module error hook (HH-9) ----------------------------------------------------------
+
+/// Why a load of modules fails, for the hook of [`Isolate::set_module_error_hook`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ModuleFailure<'a> {
+    /// The resolve, load or text hook of the module host gave an error in this moment. The host
+    /// knows more about it than the text that the hook gave.
+    Host,
+    /// An import attribute that the VM does not know: another key than `type`, or another type. It
+    /// stands at an import of `specifier` in `referrer`, which is not resolved yet.
+    Attribute {
+        key: &'a str,
+        value: &'a str,
+        referrer: &'a str,
+        specifier: &'a str,
+    },
+    /// `import { name } from "specifier"` in the module `importer`: the module `module` has no export
+    /// `name`. Both are names of the module host.
+    Export {
+        module: &'a str,
+        importer: &'a str,
+        specifier: &'a str,
+        name: &'a str,
+    },
+    /// The text of the JSON module `module` is no JSON; `message` is that of the SyntaxError of
+    /// `JSON.parse`.
+    Json { module: &'a str, message: &'a str },
+}
+
+/// The type of a module error hook (the parameter of [`Isolate::set_module_error_hook`]).
+pub(crate) type ModuleErrorHook = for<'s> fn(&mut Cx<'s>, ModuleFailure<'_>) -> JsResult<()>;
+
+/// One isolate's module error hook: the [`Entry`] form.
+struct ModuleErrorEntry {
+    id: u64,
+    alive: Weak<Shared>,
+    hook: ModuleErrorHook,
+}
+
+std::thread_local! {
+    /// The module error hooks of the isolates of this thread, with the keys and the cleanup of
+    /// [`HOOKS`]. Holds no Value (rule 8).
+    static MODULE_ERROR_HOOKS: RefCell<Vec<ModuleErrorEntry>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Isolate {
+    /// Sets the module error hook of this isolate (HH-9; `None`: no hook). It replaces the hook set
+    /// before.
+    ///
+    /// The VM calls `hook(cx, failure)` when a load, a link or an attribute check of modules fails,
+    /// before it throws its own error. An `Err` of the hook is the error of the load: the hook threw
+    /// it, with the kind, the `code` and the text that the host wants. `Ok(())`: the VM throws the
+    /// error that it throws with no hook. An error that the code of a module throws does not come here.
+    /// The hook may run ABI code and collect garbage.
+    ///
+    /// ```
+    /// use ep9_vm::{Cx, ErrorKind, Isolate, IsolateConfig, JsResult, ModuleFailure};
+    /// fn failed(cx: &mut Cx<'_>, failure: ModuleFailure<'_>) -> JsResult<()> {
+    ///     match failure {
+    ///         ModuleFailure::Export { name, .. } => {
+    ///             Err(cx.throw_error(ErrorKind::SyntaxError, &format!("no export {name}")))
+    ///         }
+    ///         _ => Ok(()),
+    ///     }
+    /// }
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.set_module_error_hook(Some(failed));
+    /// iso.set_module_error_hook(None);
+    /// ```
+    // The type is spelled out, as in `set_compile_strings_hook`.
+    #[allow(clippy::type_complexity)]
+    pub fn set_module_error_hook(
+        &mut self,
+        hook: Option<for<'s> fn(&mut Cx<'s>, ModuleFailure<'_>) -> JsResult<()>>,
+    ) {
+        let id = self.rt.id;
+        let alive = Rc::downgrade(&self.rt.shared);
+        MODULE_ERROR_HOOKS.with_borrow_mut(|t| {
+            t.retain(|e| e.id != id && e.alive.strong_count() > 0);
+            if let Some(hook) = hook {
+                t.push(ModuleErrorEntry { id, alive, hook });
+            }
+        });
+    }
+}
+
+/// The module error hook of `rt`'s isolate, if it has one.
+pub(crate) fn module_error_hook_of(rt: &Runtime) -> Option<ModuleErrorHook> {
+    MODULE_ERROR_HOOKS.with_borrow(|t| t.iter().find(|e| e.id == rt.id).map(|e| e.hook))
+}
+
+/// The number of entries in this thread's module error hook table (tests).
+#[cfg(test)]
+pub(crate) fn module_error_hook_count() -> usize {
+    MODULE_ERROR_HOOKS.with_borrow(Vec::len)
+}

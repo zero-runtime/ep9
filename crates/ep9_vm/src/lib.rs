@@ -167,7 +167,7 @@ pub use dispatch::{
 };
 pub use ep9_value::{JsResult, Throw, Value};
 pub use exec::{BuildInfo, ExecOptions, Feedback, Preset, build_info};
-pub use host::HostCx;
+pub use host::{HostCx, ModuleFailure};
 pub use interp::Dispatch;
 pub use isolate::{
     Exception, InterruptHandle, Isolate, IsolateConfig, IsolateError, SourceLocation,
@@ -265,6 +265,9 @@ pub use abi::NO_SPAN;
 pub use abi::{COLLECTION_IDS, Callback, LateArray, OwnKind, Walk, WalkIds};
 // The process state of the first isolate, for an embedder that hashes before it (`set_arm_init.rs`).
 pub use set_arm_init::prepare_process;
+
+// `require()` of an ES module (HH-4, `module.rs`).
+pub use module::RequiredModule;
 
 // The answers of the local time zone lookup, per thread: `tz_offsets.rs`, for `abi/time.rs`.
 // Here, after the cited lines above, so their line numbers stay.

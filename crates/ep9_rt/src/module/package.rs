@@ -10,17 +10,18 @@
 //! | a bad subpath specifier | `ERR_INVALID_MODULE_SPECIFIER` | the same |
 //! | a bad `package.json` | `ERR_INVALID_PACKAGE_CONFIG` | the same |
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use oxc_resolver::ModuleType;
 
-use super::{Format, Kind, resolve::ResolveError};
+use super::error::ResolveError;
+use super::{Format, Kind};
 
 /// The format of a resolved file from its module type (node's ESM_FILE_FORMAT: `.mjs`, `.cjs`,
 /// `.json`, then the `type` of the nearest `package.json` for `.js`). A `.js` file with no
 /// `type`, and a file with no extension, is [`Format::Detect`] (node's syntax detection, stage
-/// 3); a file with another extension is CommonJS. `.mts`, `.cts` and `.ts` go as `.mjs`, `.cjs` and
-/// `.js` (`typescript.rs`). A `.wasm` file or a `.node` addon is an
+/// 3); a file with another extension is [`Format::Other`]. `.mts`, `.cts` and `.ts` go as `.mjs`,
+/// `.cjs` and `.js` (`typescript.rs`). A `.wasm` file or a `.node` addon is an
 /// error.
 pub(crate) fn format_of(
     t: Option<ModuleType>,
@@ -36,7 +37,7 @@ pub(crate) fn format_of(
         Some(ModuleType::Module) => Ok(Format::Esm),
         Some(ModuleType::CommonJs) => Ok(Format::Cjs),
         None if path.extension().is_none_or(|e| e == "js" || e == "ts") => Ok(Format::Detect),
-        None => Ok(Format::Cjs),
+        None => Ok(Format::Other),
         Some(ModuleType::Json) => Ok(Format::Json),
         Some(ModuleType::Wasm | ModuleType::Addon) => {
             let what = match kind {
@@ -82,90 +83,366 @@ fn typescript_file(path: &Path, jsx: bool) -> Result<(), ResolveError> {
     Ok(())
 }
 
-/// A package name: not a path and not a `#` import.
-fn is_bare(specifier: &str) -> bool {
-    !super::resolve::is_path(specifier) && !specifier.starts_with('#')
+/// What a module asks for.
+#[derive(Clone, Copy)]
+pub(crate) struct Request<'a> {
+    pub(crate) specifier: &'a str,
+    /// The file that asks.
+    pub(crate) from: &'a str,
+    /// Its folder.
+    pub(crate) base: &'a Path,
+    pub(crate) kind: Kind,
 }
 
-/// The error of a specifier that names no file. `tried` is the path that a relative or absolute
-/// specifier names.
-pub(crate) fn not_found(
-    specifier: &str,
-    from: &str,
-    kind: Kind,
-    tried: Option<&Path>,
-) -> ResolveError {
-    match kind {
-        Kind::Import => {
-            let message = if is_bare(specifier) {
-                let name = package_name(specifier);
-                format!("Cannot find package '{name}' imported from {from}")
-            } else {
-                let shown =
-                    tried.map_or_else(|| specifier.to_string(), |p| p.display().to_string());
-                format!("Cannot find module '{shown}' imported from {from}")
-            };
-            ResolveError::new("ERR_MODULE_NOT_FOUND", message)
+impl Request<'_> {
+    /// ` imported from <file>`, for the errors that say it under `import` only.
+    fn imported(&self) -> String {
+        match self.kind {
+            Kind::Import => format!(" imported from {}", self.from),
+            Kind::Require => String::new(),
         }
-        Kind::Require => ResolveError::new(
-            "MODULE_NOT_FOUND",
-            format!("Cannot find module '{specifier}'\nRequire stack:\n- {from}"),
-        ),
+    }
+
+    /// The package name and the rest (`a` and `b/c` of `a/b/c`, `@s/a` and nothing of `@s/a`);
+    /// `None` for a path and a `#` import.
+    fn package(&self) -> Option<(&str, &str)> {
+        let s = self.specifier;
+        if super::resolve::is_path(s) || s.starts_with('#') || s.starts_with("file:") {
+            return None;
+        }
+        let mut ends = s.match_indices('/').map(|(i, _)| i);
+        let end = ends.nth(usize::from(s.starts_with('@')));
+        Some(end.map_or((s, ""), |i| (&s[..i], &s[i + 1..])))
     }
 }
 
-/// The package name of a bare specifier: `a` of `a/b`, `@s/a` of `@s/a/b`.
-fn package_name(specifier: &str) -> &str {
-    let mut ends = specifier.match_indices('/').map(|(i, _)| i);
-    let end = if specifier.starts_with('@') {
-        ends.nth(1)
+/// The nearest folder of the package that `request` names.
+pub(crate) fn folder(request: &Request<'_>) -> Option<PathBuf> {
+    let (name, _) = request.package()?;
+    let up = request.base.ancestors();
+    up.filter(|dir| !dir.ends_with("node_modules"))
+        .map(|dir| dir.join("node_modules").join(name))
+        .find(|dir| dir.is_dir())
+}
+
+/// The file that `main` in the `package.json` of `folder` names, there or not.
+pub(crate) fn main_file(folder: &Path) -> Option<PathBuf> {
+    let json = std::fs::read_to_string(folder.join("package.json")).ok()?;
+    let main = main_of(&json).filter(|main| !main.is_empty())?;
+    // As a path: `./lib/../a` is `a`.
+    let mut file = PathBuf::new();
+    for part in folder.join(main).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                file.pop();
+            }
+            part => file.push(part),
+        }
+    }
+    Some(file)
+}
+
+/// The value of `main` in `json`, the text of a `package.json` that the search read before (so it is
+/// JSON); `None` if it is no string. The search does not give it.
+fn main_of(json: &str) -> Option<String> {
+    let mut depth = 0;
+    let mut key = None;
+    let mut rest = json;
+    loop {
+        let at = rest.find(['"', '{', '}', '[', ']', ':', ','])?;
+        let (from, c) = (rest.get(at..)?, rest.as_bytes().get(at)?);
+        rest = from.get(1..)?;
+        match c {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            b'"' => {
+                let mut escaped = false;
+                let end = rest.find(|c| {
+                    let end = c == '"' && !escaped;
+                    escaped = c == '\\' && !escaped;
+                    end
+                })?;
+                let text = super::names::text_of(from.get(..end + 2)?)?;
+                rest = rest.get(end + 1..)?;
+                let is_key = depth == 1 && rest.trim_start().starts_with(':');
+                match key.as_deref() {
+                    _ if is_key => key = Some(text),
+                    Some("main") if depth == 1 => return Some(text),
+                    _ => {}
+                }
+            }
+            b',' if depth == 1 => key = None,
+            _ => {}
+        }
+    }
+}
+
+/// The URL text of a path, or the path.
+fn url_of(path: &Path) -> String {
+    let path = path.display().to_string();
+    super::file_url(&path, cfg!(windows)).unwrap_or(path)
+}
+
+/// `import` of a directory, by its URL.
+pub(crate) fn directory(request: &Request<'_>, url: &ep9_url::Url) -> ResolveError {
+    let path = super::resolve::url_path(url).unwrap_or_else(|_| url.pathname().into());
+    is_directory(request, &path, url.href())
+}
+
+fn is_directory(request: &Request<'_>, path: &Path, url: &str) -> ResolveError {
+    let message = format!(
+        "Directory import '{}' is not supported resolving ES modules imported from {}",
+        path.display(),
+        request.from
+    );
+    ResolveError::new("ERR_UNSUPPORTED_DIR_IMPORT", message).with("url", url.to_string())
+}
+
+/// `import` of a path that names no file, by its URL.
+pub(crate) fn no_file(request: &Request<'_>, url: &ep9_url::Url) -> ResolveError {
+    let path = super::resolve::url_path(url).unwrap_or_else(|_| url.pathname().into());
+    no_module(request, &path, url.href())
+}
+
+fn no_module(request: &Request<'_>, path: &Path, url: &str) -> ResolveError {
+    let message = format!(
+        "Cannot find module '{}' imported from {}",
+        path.display(),
+        request.from
+    );
+    ResolveError::new("ERR_MODULE_NOT_FOUND", message).with("url", url.to_string())
+}
+
+/// `exports` or `imports` of the package in `folder` give `target`, and no file is there.
+pub(crate) fn no_target(request: &Request<'_>, target: &Path, folder: &Path) -> ResolveError {
+    if request.kind == Kind::Import {
+        return if target.is_dir() {
+            is_directory(request, target, &url_of(target))
+        } else {
+            no_module(request, target, &url_of(target))
+        };
+    }
+    let message = format!("Cannot find module '{}'", target.display());
+    // node gives the folder of a package, and the file for `#` imports.
+    let path = if request.specifier.starts_with('#') {
+        folder.join("package.json")
     } else {
-        ends.next()
+        folder.to_path_buf()
     };
-    end.map_or(specifier, |i| &specifier[..i])
+    ResolveError::new("MODULE_NOT_FOUND", message)
+        .plain()
+        .with("path", path.display().to_string())
+}
+
+/// `import "a/b"` in a package with no `exports` takes the exact file `b`, as for a path; the search
+/// goes on to `b.js` and `b/index.js`. The error if it did.
+pub(crate) fn not_exact(
+    r: &oxc_resolver::Resolution,
+    request: &Request<'_>,
+    has_exports: impl Fn(&Path) -> bool,
+) -> Option<ResolveError> {
+    if request.kind == Kind::Require {
+        return None;
+    }
+    let (_, rest) = request.package()?;
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let mapped = r.package_json().is_some_and(|p| p.exports().is_some());
+    if rest.is_empty() || mapped || r.path().ends_with(rest) {
+        return None;
+    }
+    // The package.json next to the file can be another one than that of the package.
+    let folder = folder(request)?;
+    let target = folder.join(rest);
+    if has_exports(&folder) || target.is_file() {
+        return None;
+    }
+    Some(if target.is_dir() {
+        is_directory(request, &target, &url_of(&target))
+    } else {
+        no_module(request, &target, &url_of(&target))
+    })
+}
+
+/// How node writes the file `found` in its hint for `request` (`resolveAsCommonJS`).
+pub(crate) fn suggestion(request: &Request<'_>, found: &Path) -> Option<String> {
+    let s = request.specifier;
+    if s == "." || s == ".." || s.starts_with("./") || s.starts_with("../") {
+        // The path from the folder of the importer, in the form of a URL.
+        let (from, to) = (url_of(request.base), url_of(found));
+        let from = from.strip_prefix("file://")?.trim_end_matches('/');
+        let to = to.strip_prefix("file://")?;
+        let mut from = from.split('/').peekable();
+        let mut to = to.split('/').peekable();
+        while from.peek().is_some() && from.peek() == to.peek() {
+            from.next();
+            to.next();
+        }
+        let up = "../".repeat(from.count());
+        let down = to.collect::<Vec<_>>().join("/");
+        return Some(if up.is_empty() {
+            format!("./{down}")
+        } else {
+            up + &down
+        });
+    }
+    if request.package().is_none() {
+        return Some(found.display().to_string());
+    }
+    let name = s.split('/').next()?;
+    let needle: PathBuf = ["node_modules", name].iter().collect();
+    let shown = found.to_str()?;
+    let needle = format!(
+        "{sep}{}{sep}",
+        needle.to_str()?,
+        sep = std::path::MAIN_SEPARATOR
+    );
+    let Some(at) = shown.rfind(&needle) else {
+        return Some(url_of(found));
+    };
+    let mut text = name.to_string();
+    for part in shown[at + needle.len()..].split(std::path::MAIN_SEPARATOR) {
+        text.push('/');
+        for b in part.bytes() {
+            if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+                text.push(char::from(b));
+            } else {
+                text.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    Some(text)
+}
+
+/// The error of a specifier that names no file: a package, a `#` name, and each `require`. (The loader
+/// adds the require stack.) `main`: the file that the package.json names.
+pub(crate) fn not_found(
+    request: &Request<'_>,
+    main: impl FnOnce() -> Option<PathBuf>,
+) -> ResolveError {
+    let (specifier, from) = (request.specifier, request.from);
+    let package = request.package();
+    let whole = package.is_some_and(|(_, rest)| rest.is_empty());
+    let dir = package.and_then(|_| folder(request));
+    if request.kind == Kind::Require {
+        if whole
+            && let Some(dir) = dir
+            && let Some(main) = main()
+        {
+            let message = format!(
+                "Cannot find module '{}'. Please verify that the package.json has a valid \"main\" \
+                 entry",
+                main.display()
+            );
+            let file = dir.join("package.json").display().to_string();
+            return ResolveError::new("MODULE_NOT_FOUND", message)
+                .plain()
+                .with("path", file)
+                .with("requestPath", specifier.to_string());
+        }
+        let message = format!("Cannot find module '{specifier}'");
+        return ResolveError::new("MODULE_NOT_FOUND", message).plain();
+    }
+    if let Some((name, _)) = package {
+        let scope_only = name.starts_with('@') && !name.contains('/');
+        if scope_only || name.starts_with('.') || name.contains(['%', '\\']) {
+            let message = format!(
+                "Invalid module \"{specifier}\" is not a valid package name imported from {from}"
+            );
+            return ResolveError::new("ERR_INVALID_MODULE_SPECIFIER", message);
+        }
+    }
+    match (package, dir) {
+        (Some((name, _)), None) => {
+            let message = format!("Cannot find package '{name}' imported from {from}");
+            ResolveError::new("ERR_MODULE_NOT_FOUND", message)
+        }
+        (Some(_), Some(dir)) if whole => {
+            let file = main().unwrap_or_else(|| dir.join("index.js"));
+            let message = format!(
+                "Cannot find package '{}' imported from {from}",
+                file.display()
+            );
+            ResolveError::new("ERR_MODULE_NOT_FOUND", message).plain()
+        }
+        (Some((_, rest)), Some(dir)) => {
+            // The rest is a URL against the folder.
+            let folder = ep9_url::parse(format!("{}/", url_of(&dir)).as_bytes(), None);
+            let url = folder
+                .and_then(|folder| ep9_url::parse(format!("./{rest}").as_bytes(), Some(&folder)));
+            match url {
+                Ok(url) => no_file(request, &url),
+                Err(_) => no_module(request, &dir.join(rest), &url_of(&dir.join(rest))),
+            }
+        }
+        (None, _) => {
+            let target = request.base.join(specifier);
+            no_module(request, &target, &url_of(&target))
+        }
+    }
 }
 
 /// The error of an URL scheme that is not `file:` (`https:`, `data:`).
-pub(crate) fn scheme_error(specifier: &str, from: &str, kind: Kind) -> ResolveError {
-    match kind {
-        Kind::Import => ResolveError::new(
-            "ERR_UNSUPPORTED_ESM_URL_SCHEME",
-            format!(
-                "Only file: URLs and paths are supported; cannot import '{specifier}' from {from}"
-            ),
-        ),
-        Kind::Require => not_found(specifier, from, kind, None),
+pub(crate) fn scheme_error(request: &Request<'_>) -> ResolveError {
+    let specifier = request.specifier;
+    if request.kind == Kind::Require {
+        return not_found(request, || None);
     }
+    let scheme = specifier
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    // node loads a `data:` URL; ep9 does not yet.
+    let message = match scheme.as_str() {
+        "data" => "ep9_rt does not load data: URLs yet. Received protocol 'data:'".to_string(),
+        _ => {
+            let known = match scheme.as_str() {
+                "http" | "https" => "file and data",
+                _ => "file, data, and node",
+            };
+            // On Windows `c:x` is a URL too.
+            let drive = if cfg!(windows) && scheme.len() == 1 {
+                ". On Windows, absolute paths must be valid file:// URLs"
+            } else {
+                ""
+            };
+            format!(
+                "Only URLs with a scheme in: {known} are supported by the default ESM loader{drive}. \
+                 Received protocol '{scheme}:'"
+            )
+        }
+    };
+    ResolveError::new("ERR_UNSUPPORTED_ESM_URL_SCHEME", message)
 }
 
-/// node's code and text for an error of `oxc_resolver`.
+/// node's error for an error of `oxc_resolver`. `main`: as for [`not_found`].
 pub(crate) fn node_error(
     e: &oxc_resolver::ResolveError,
-    specifier: &str,
-    from: &str,
-    kind: Kind,
-    tried: Option<&Path>,
+    request: &Request<'_>,
+    main: impl FnOnce() -> Option<PathBuf>,
 ) -> ResolveError {
     use oxc_resolver::ResolveError as E;
-    let imported = match kind {
-        Kind::Import => format!(" imported from {from}"),
-        Kind::Require => String::new(),
-    };
+    let (specifier, from) = (request.specifier, request.from);
+    let imported = request.imported();
+    let own = specifier.starts_with('#');
+    if own && (specifier == "#" || specifier.ends_with('/')) {
+        let message = format!(
+            "Invalid module \"{specifier}\" is not a valid internal imports specifier name imported \
+             from {from}"
+        );
+        return ResolveError::new("ERR_INVALID_MODULE_SPECIFIER", message);
+    }
     match e {
         E::PackagePathNotExported {
             subpath,
             package_json_path,
             ..
         } => {
-            let subpath = if subpath.is_empty() || subpath == "." {
-                ".".to_string()
-            } else {
-                format!("'{subpath}'")
-            };
-            let what = if subpath == "." {
+            let what = if subpath.is_empty() || subpath == "." {
                 "No \"exports\" main defined".to_string()
             } else {
-                format!("Package subpath {subpath} is not defined by \"exports\"")
+                format!("Package subpath '{subpath}' is not defined by \"exports\"")
             };
             ResolveError::new(
                 "ERR_PACKAGE_PATH_NOT_EXPORTED",
@@ -175,20 +452,112 @@ pub(crate) fn node_error(
         E::PackageImportNotDefined(name, package_json) => ResolveError::new(
             "ERR_PACKAGE_IMPORT_NOT_DEFINED",
             format!(
-                "Package import specifier \"{name}\" is not defined in package {}{imported}",
+                "Package import specifier \"{name}\" is not defined in package {} imported from {from}",
                 package_json.display()
             ),
         ),
-        E::InvalidPackageTarget(..) => {
-            ResolveError::new("ERR_INVALID_PACKAGE_TARGET", format!("{e}{imported}"))
+        // The part for the `*` has a `..`: node blames the specifier.
+        E::InvalidPackageTarget(_, key, package_json)
+            if key.contains('*')
+                && specifier
+                    .split('/')
+                    .any(|part| matches!(part, "." | ".." | "node_modules")) =>
+        {
+            let field = if own { "imports" } else { "exports" };
+            let subpath = match request.package() {
+                Some((_, rest)) => format!("./{rest}"),
+                None => specifier.to_string(),
+            };
+            let message = format!(
+                "Invalid module \"{subpath}\" request is not a valid match in pattern \"{key}\" for the \
+                 \"{field}\" resolution of {}{imported}",
+                package_json.display()
+            );
+            ResolveError::new("ERR_INVALID_MODULE_SPECIFIER", message)
+        }
+        E::InvalidPackageTarget(target, key, package_json) => {
+            let field = if own { "imports" } else { "exports" };
+            let place = if key == "." {
+                format!("Invalid \"{field}\" main target \"{target}\" defined in")
+            } else {
+                format!("Invalid \"{field}\" target \"{target}\" defined for '{key}' in")
+            };
+            let imported = if own {
+                format!(" imported from {from}")
+            } else {
+                imported
+            };
+            let must = if own || target.is_empty() || target.starts_with("./") {
+                ""
+            } else {
+                "; targets must start with \"./\""
+            };
+            ResolveError::new(
+                "ERR_INVALID_PACKAGE_TARGET",
+                format!(
+                    "{place} the package config {}{imported}{must}",
+                    package_json.display()
+                ),
+            )
         }
         E::InvalidModuleSpecifier(..) => {
             ResolveError::new("ERR_INVALID_MODULE_SPECIFIER", format!("{e}{imported}"))
         }
-        E::InvalidPackageConfig(..)
-        | E::InvalidPackageConfigDefault(..)
-        | E::InvalidPackageConfigDirectory(..)
-        | E::Json(..) => ResolveError::new("ERR_INVALID_PACKAGE_CONFIG", format!("{e}{imported}")),
-        _ => not_found(specifier, from, kind, tried),
+        E::InvalidPackageConfig(file) => {
+            let while_importing = match request.kind {
+                Kind::Import => format!(" while importing {}", url_of(Path::new(from))),
+                Kind::Require => String::new(),
+            };
+            ResolveError::new(
+                "ERR_INVALID_PACKAGE_CONFIG",
+                format!(
+                    "Invalid package config {}{while_importing}. \"exports\" cannot contain some keys \
+                     starting with '.' and some not. The exports object must either be an object of \
+                     package subpath keys or an object of main entry condition name keys only.",
+                    file.display()
+                ),
+            )
+        }
+        E::Json(json) => {
+            let file = json.path.display();
+            let while_importing = match request.kind {
+                Kind::Import => format!(" while importing \"{specifier}\" from {from}"),
+                Kind::Require => String::new(),
+            };
+            ResolveError::new(
+                "ERR_INVALID_PACKAGE_CONFIG",
+                format!("Invalid package config {file}{while_importing}."),
+            )
+            .plain()
+        }
+        E::InvalidPackageConfigDefault(..) | E::InvalidPackageConfigDirectory(..) => {
+            ResolveError::new("ERR_INVALID_PACKAGE_CONFIG", format!("{e}{imported}"))
+        }
+        _ => not_found(request, main),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::main_of;
+
+    #[test]
+    fn the_main_field_of_a_package_json() {
+        for (json, main) in [
+            (r#"{"main":"a.js"}"#, Some("a.js")),
+            (
+                r#"{ "x": {"main": "b"}, "y": ["main", "c"], "z": "main", "main" : "d" }"#,
+                Some("d"),
+            ),
+            (r#"{ "a\"b": "\\", "main": "e\/\u0066\"" }"#, Some("e/f\"")),
+            (r#"{ "main": 1, "x": "y" }"#, None),
+            (r#"{ "main": {"a": "b"}, "x": "y" }"#, None),
+            (r#"{ "main": ["a"] }"#, None),
+            (r#"["main", "a"]"#, None),
+            (r#"{ "main": "a"#, None),
+            ("", None),
+        ] {
+            assert_eq!(main_of(json).as_deref(), main, "{json}");
+        }
     }
 }

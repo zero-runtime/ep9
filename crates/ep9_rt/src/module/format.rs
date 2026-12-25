@@ -10,9 +10,12 @@ pub(crate) enum Format {
     /// An ES module.
     Esm,
     /// A CommonJS module: the CommonJS loader (`cjs.rs`). Under `import` the loader gives a
-    /// small ES module whose default export is the `module.exports` (design 7.4, the default
-    /// only; named exports come with a scan in stage 4).
+    /// small ES module with the `module.exports` and the names that a scan of the text finds
+    /// (`facade.rs`).
     Cjs,
+    /// A file with an extension that means nothing to node: `require` runs it as CommonJS, `import`
+    /// is an error (`ERR_UNKNOWN_FILE_EXTENSION`) if it asks for no type of text.
+    Other,
     /// A `.json` file: a JSON module through `with { type: "json" }`, or `require`.
     Json,
     /// A built-in module (`node:*`): `node/mod.rs` has the bodies of stage 3.

@@ -39,6 +39,7 @@
 //! So after a change of a package.json in a running program it can see the new one through a second
 //! way, where the short way goes on with the format of the first.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 #[cfg(not(target_os = "linux"))]
 use std::collections::HashSet;
@@ -47,35 +48,8 @@ use std::path::{Path, PathBuf};
 
 use oxc_resolver::{ModuleType, ResolveOptions, Resolver};
 
+use super::error::ResolveError;
 use super::{Format, Kind, ModuleNode, package};
-
-/// Why a specifier names no file. The VM throws an `Error` with [`ResolveError::text`];
-/// `require` throws one with [`ResolveError::message`] and a `code` property.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ResolveError {
-    /// node's error code (rule R11; HH-9 makes it a `code` property under `import`).
-    pub(crate) code: &'static str,
-    pub(crate) message: String,
-    /// The canonical file that the search found, when the error is about its format (a `.wasm`
-    /// file, a `.node` addon). `import.meta.resolve` gives its URL: node's resolve has no
-    /// format step.
-    pub(crate) found: Option<PathBuf>,
-}
-
-impl ResolveError {
-    pub(crate) fn new(code: &'static str, message: String) -> ResolveError {
-        ResolveError {
-            code,
-            message,
-            found: None,
-        }
-    }
-
-    /// The text of the thrown `Error`: the message, then the code in brackets.
-    pub(crate) fn text(&self) -> String {
-        format!("{} [{}]", self.message, self.code)
-    }
-}
 
 /// A file that a specifier names, and how the loader runs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,6 +143,17 @@ fn is_real_file(path: &Path, _: &Path, kept: &mut Seen, kind: Kind) -> bool {
     real
 }
 
+/// `spec` for `oxc_resolver` with no fragment: it reads `#` as the start of one. (The `#` of an
+/// `imports` name is the first character.)
+fn literal(spec: &str) -> Cow<'_, str> {
+    match spec.char_indices().nth(1) {
+        Some((i, _)) if spec[i..].contains('#') => {
+            Cow::Owned(format!("{}{}", &spec[..i], spec[i..].replace('#', "\0#")))
+        }
+        _ => Cow::Borrowed(spec),
+    }
+}
+
 /// The path that the relative specifier `spec` names from the real folder `base`, by its text; `None`
 /// if a part of it is more than a plain name. `?`, `#` and `%` mean something in a specifier, and
 /// Windows reads some other characters.
@@ -205,15 +190,17 @@ impl NodeResolver {
             symlinks: true,
             ..ResolveOptions::default()
         };
+        // `module-sync`: an ES module for both, as `require` can run it. No `node-addons`: there are
+        // none.
         let import = Resolver::new(ResolveOptions {
-            condition_names: vec!["node".into(), "import".into()],
+            condition_names: vec!["node".into(), "import".into(), "module-sync".into()],
             // `import` takes the exact file; a package main still gets node's legacy search.
             fully_specified: true,
             ..common.clone()
         });
         // The same file cache for both.
         let require = import.clone_with_options(ResolveOptions {
-            condition_names: vec!["node".into(), "require".into()],
+            condition_names: vec!["node".into(), "require".into(), "module-sync".into()],
             ..common
         });
         NodeResolver {
@@ -283,11 +270,86 @@ impl NodeResolver {
         found: Option<ModuleType>,
     ) -> Result<Format, ResolveError> {
         let dir = real.parent().unwrap_or(&self.cwd);
-        let t = match real.to_str().map(|s| self.require.resolve(dir, s)) {
+        let t = match real
+            .to_str()
+            .map(|s| self.require.resolve(dir, &literal(s)))
+        {
             Some(Ok(r)) => r.module_type(),
             Some(Err(_)) | None => found,
         };
         package::format_of(t, real, kind)
+    }
+
+    /// The file that `exports` or `imports` of the package in `folder` give for `request`, when it is
+    /// not there: the shortest path that the search missed in the folder.
+    fn missed(&self, request: &package::Request<'_>, folder: &Path) -> Option<PathBuf> {
+        let mut asked = oxc_resolver::ResolveContext::default();
+        let spec = request.specifier;
+        let resolver = match request.kind {
+            Kind::Import => &self.import,
+            Kind::Require => &self.require,
+        };
+        let _ = resolver.resolve_with_context(request.base, spec, None, &mut asked);
+        let inside = |p: &PathBuf| {
+            let Ok(rest) = p.strip_prefix(folder) else {
+                return false;
+            };
+            let part = |name: &str| rest.components().any(|c| c.as_os_str() == name);
+            rest.parent().is_some() && !part("package.json") && !part("node_modules")
+        };
+        let missed = asked.missing_dependencies.into_iter().filter(inside);
+        missed.min_by_key(|p| p.as_os_str().len())
+    }
+
+    /// The error for a target of `exports` or `imports` that is not there; `None`: the package has no
+    /// such field.
+    fn no_target(&self, request: &package::Request<'_>) -> Option<ResolveError> {
+        let own = request.specifier.starts_with('#');
+        let folder = if own {
+            let mut up = request.base.ancestors();
+            up.find(|dir| dir.join("package.json").is_file())?.into()
+        } else {
+            package::folder(request).filter(|folder| self.has_exports(folder))?
+        };
+        let target = self.missed(request, &folder)?;
+        Some(package::no_target(request, &target, &folder))
+    }
+
+    /// Has the package in `folder` an `exports` field?
+    fn has_exports(&self, folder: &Path) -> bool {
+        let file = folder.join("package.json");
+        let found = file
+            .to_str()
+            .map(|f| self.require.resolve(folder, &literal(f)));
+        matches!(found, Some(Ok(r)) if r.package_json().is_some_and(|p| p.exports().is_some()))
+    }
+
+    /// Adds the hint of node to the error of an `import` whose specifier `require` finds: `Did you
+    /// mean to import "./a.js"?`.
+    fn hint(&self, mut e: ResolveError, request: &package::Request<'_>) -> ResolveError {
+        if request.kind == Kind::Require
+            || !matches!(
+                e.code,
+                "ERR_MODULE_NOT_FOUND" | "ERR_UNSUPPORTED_DIR_IMPORT"
+            )
+        {
+            return e;
+        }
+        let found = self.require.resolve(request.base, request.specifier);
+        let found = found
+            .ok()
+            .and_then(|r| std::fs::canonicalize(r.path()).ok());
+        let Some(found) = found.map(plain) else {
+            return e;
+        };
+        if let Some(text) = package::suggestion(request, &found)
+            && text != request.specifier
+        {
+            let text = text.replace('\\', "\\\\").replace('"', "\\\"");
+            e.message
+                .push_str(&format!("\nDid you mean to import \"{text}\"?"));
+        }
+        e
     }
 }
 
@@ -298,51 +360,71 @@ impl Resolve for NodeResolver {
         specifier: &str,
         kind: Kind,
     ) -> Result<Resolved, ResolveError> {
-        let from = referrer.name.as_str();
-        let owned;
-        let spec = if let Some(url) = specifier.strip_prefix("file:") {
-            owned = file_url_path(url)?;
-            match owned.to_str() {
-                Some(s) => s,
-                None => {
-                    return Err(ResolveError::new(
-                        "ERR_INVALID_FILE_URL_PATH",
-                        format!("File URL path is not UTF-8: {specifier}"),
-                    ));
-                }
+        let base = self.base(referrer);
+        if let Some(found) = self.near(&base, specifier, kind) {
+            return Ok(found);
+        }
+        // node names `-e` code by a file in the current directory.
+        let shown;
+        let from = match &referrer.path {
+            Some(_) => referrer.name.as_str(),
+            None => {
+                shown = self.cwd.join(&referrer.name).display().to_string();
+                &shown
             }
-        } else if let Some(p) = plain_text(specifier, cfg!(windows)) {
+        };
+        let request = package::Request {
+            specifier,
+            from,
+            base: &base,
+            kind,
+        };
+        // In a specifier of `require` the characters `?` and `#` are part of the name.
+        if kind == Kind::Require && specifier.contains('?') && !specifier.starts_with(r"\\?\") {
+            return Err(package::not_found(&request, || None));
+        }
+        let owned;
+        let mut url = None;
+        let mut spec = specifier;
+        if let Some(p) = plain_text(specifier, cfg!(windows)) {
             // A Windows verbatim path (`require.resolve` of a path that was not plain before):
             // `oxc_resolver` reads `?` as the start of a query.
             owned = PathBuf::from(p);
-            owned.to_str().unwrap_or(specifier)
+            spec = owned.to_str().unwrap_or(specifier);
+        } else if kind == Kind::Import && (is_path(specifier) || specifier.starts_with("file:")) {
+            // `import` reads a path as a URL against the URL of the referrer (rule R3).
+            let base = file_url(from, cfg!(windows))
+                .filter(|_| !specifier.starts_with("file:"))
+                .and_then(|base| ep9_url::parse(base.as_bytes(), None).ok());
+            if let Ok(target) = ep9_url::parse(specifier.as_bytes(), base.as_ref()) {
+                super::check_file_url(&target, from)?;
+                // A plain text is its own path: the search starts from the folder.
+                let odd = |b: u8| b <= b' ' || b >= 0x7f || b"%\\?#".contains(&b);
+                if specifier.starts_with("file:") || specifier.bytes().any(odd) {
+                    owned = url_path(&target)?;
+                    spec = owned.to_str().unwrap_or(specifier);
+                }
+                url = Some(target);
+            }
         } else if has_scheme(specifier) {
-            return Err(package::scheme_error(specifier, from, kind));
-        } else {
-            specifier
-        };
-        let base = self.base(referrer);
-        if let Some(found) = self.near(&base, spec, kind) {
-            return Ok(found);
+            return Err(package::scheme_error(&request));
         }
-        let tried = is_path(spec).then(|| base.join(spec));
         // `import` of a directory, before the search: a directory with a package.json `main`
         // is not a file either (node's ESM resolver).
-        if kind == Kind::Import
-            && let Some(dir) = tried.as_deref().filter(|p| p.is_dir())
+        if let Some(url) = &url
+            && base.join(spec).is_dir()
         {
-            let dir = std::fs::canonicalize(dir).map_or_else(|_| dir.to_path_buf(), plain);
-            return Err(ResolveError::new(
-                "ERR_UNSUPPORTED_DIR_IMPORT",
-                format!(
-                    "Directory import '{}' is not supported resolving ES modules imported from {from}",
-                    dir.display()
-                ),
-            ));
+            return Err(self.hint(package::directory(&request, url), &request));
         }
         let resolver = match kind {
             Kind::Import => &self.import,
             Kind::Require => &self.require,
+        };
+        // A bare name under `import` keeps its query and fragment, as before.
+        let spec = &*if kind == Kind::Require || url.is_some() {
+            literal(spec)
+        } else {
+            Cow::Borrowed(spec)
         };
         let r = match resolver.resolve(&base, spec) {
             // The file cache keeps a miss: clear it (both resolvers share it) and try once
@@ -356,34 +438,50 @@ impl Resolve for NodeResolver {
             }
             r => r,
         };
-        match r {
-            Ok(r) => {
-                let real = std::fs::canonicalize(r.path()).map_err(|_| {
-                    package::not_found(specifier, from, kind, Some(&base.join(spec)))
-                })?;
-                let real = plain(real);
-                // The module type of `r` comes from the path before the links; node takes the
-                // format of the real file.
-                let format = match self.format_at(&real, kind, r.module_type()) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        return Err(ResolveError {
-                            found: Some(real),
-                            ..e
-                        });
-                    }
-                };
-                self.found(&real, format);
-                Ok(Resolved { path: real, format })
+        let r = match r {
+            Ok(r) => r,
+            Err(e) => {
+                let missing = matches!(
+                    e,
+                    oxc_resolver::ResolveError::NotFound(_)
+                        | oxc_resolver::ResolveError::IOError(_)
+                );
+                if missing && let Some(url) = &url {
+                    return Err(self.hint(package::no_file(&request, url), &request));
+                }
+                if missing && let Some(e) = self.no_target(&request) {
+                    return Err(e);
+                }
+                let e = package::node_error(&e, &request, || {
+                    package::main_file(&package::folder(&request)?)
+                });
+                return Err(self.hint(e, &request));
             }
-            Err(e) => Err(package::node_error(
-                &e,
-                specifier,
-                from,
-                kind,
-                tried.as_deref(),
-            )),
+        };
+        if let Some(e) = package::not_exact(&r, &request, |folder| self.has_exports(folder)) {
+            return Err(self.hint(e, &request));
         }
+        // The file cache can name a file that is gone.
+        let Ok(real) = std::fs::canonicalize(r.path()) else {
+            return Err(match &url {
+                Some(url) => self.hint(package::no_file(&request, url), &request),
+                None => package::not_found(&request, || None),
+            });
+        };
+        let real = plain(real);
+        // The module type of `r` comes from the path before the links; node takes the
+        // format of the real file.
+        let format = match self.format_at(&real, kind, r.module_type()) {
+            Ok(f) => f,
+            Err(e) => {
+                return Err(ResolveError {
+                    found: Some(real),
+                    ..e
+                });
+            }
+        };
+        self.found(&real, format);
+        Ok(Resolved { path: real, format })
     }
 
     fn entry_format(&mut self, path: &Path) -> Result<Format, ResolveError> {
@@ -392,21 +490,30 @@ impl Resolve for NodeResolver {
         let path = real.as_deref().unwrap_or(path);
         let dir = path.parent().unwrap_or(&self.cwd);
         let shown = path.display().to_string();
-        match path.to_str().map(|s| self.require.resolve(dir, s)) {
+        match path
+            .to_str()
+            .map(|s| self.require.resolve(dir, &literal(s)))
+        {
             Some(Ok(r)) => {
                 let format = package::format_of(r.module_type(), path, Kind::Require)?;
                 if real.is_ok() {
                     self.found(path, format);
                 }
-                Ok(format)
+                // node runs an entry with any other extension as CommonJS.
+                Ok(match format {
+                    Format::Other => Format::Cjs,
+                    format => format,
+                })
             }
-            Some(Err(e)) => Err(package::node_error(
-                &e,
-                &shown,
-                &shown,
-                Kind::Require,
-                Some(path),
-            )),
+            Some(Err(e)) => {
+                let request = package::Request {
+                    specifier: &shown,
+                    from: &shown,
+                    base: dir,
+                    kind: Kind::Require,
+                };
+                Err(package::node_error(&e, &request, || None))
+            }
             None => Err(ResolveError::new(
                 "MODULE_NOT_FOUND",
                 format!("Cannot find module '{shown}' (the path is not UTF-8)"),
@@ -497,6 +604,27 @@ pub(crate) fn file_url_path(url: &str) -> Result<PathBuf, ResolveError> {
         decoded
     };
     Ok(PathBuf::from(decoded))
+}
+
+/// The path of a `file:` URL that passed [`super::check_file_url`]. On Windows `/C:/a/b` is
+/// `C:\a\b`, and with a host it is `\\host\a\b`.
+pub(crate) fn url_path(url: &ep9_url::Url) -> Result<PathBuf, ResolveError> {
+    let Some(path) = percent_decode(url.pathname()) else {
+        return Err(ResolveError::new(
+            "ERR_INVALID_FILE_URL_PATH",
+            format!("File URL path has a bad escape: {}", url.href()),
+        ));
+    };
+    if !cfg!(windows) {
+        return Ok(PathBuf::from(path));
+    }
+    let path = path.replace('/', "\\");
+    let host = url.hostname();
+    Ok(PathBuf::from(if host.is_empty() || host == "localhost" {
+        path.trim_start_matches('\\').to_string()
+    } else {
+        format!("\\\\{host}{path}")
+    }))
 }
 
 /// The `file:` URL of an absolute path, as node's `url.pathToFileURL` writes it (`windows`: the
