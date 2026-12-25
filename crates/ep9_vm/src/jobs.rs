@@ -43,6 +43,7 @@
 //! fulfill and a reject reaction together, so one list of pairs keeps both lists' order).
 
 use core::cell::{Cell, RefCell, UnsafeCell};
+use core::hash::{BuildHasherDefault, Hasher};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
@@ -1676,13 +1677,49 @@ thread_local! {
 /// its name (`None` for the empty one, so a lookup compares no empty text, `same_text`).
 type ClosureKey = (usize, u32, Option<String>);
 
+/// The hasher of `JobState::closures`: a multiply for each 8 bytes. The keys are the host functions of
+/// this program and their names, not data of a script, so it needs no secret. Each start of a runtime
+/// fills the table, and SipHash was half of that work.
+#[derive(Default)]
+struct ClosureHasher(u64);
+
+impl Hasher for ClosureHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for part in bytes.chunks(8) {
+            let mut word = [0; 8];
+            word[..part.len()].copy_from_slice(part);
+            self.write_u64(u64::from_le_bytes(word));
+        }
+    }
+
+    fn write_u64(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    fn write_usize(&mut self, word: usize) {
+        self.write_u64(word as u64);
+    }
+
+    fn write_u32(&mut self, word: u32) {
+        self.write_u64(u64::from(word));
+    }
+
+    fn write_u8(&mut self, word: u8) {
+        self.write_u64(u64::from(word));
+    }
+
+    fn finish(&self) -> u64 {
+        self.0 ^ self.0 >> 32
+    }
+}
+
 /// Per-isolate job and Promise state (`Runtime::jobs`).
 pub(crate) struct JobState {
     roots: Rc<JobRoots>,
     /// The FunctionInfos of built-in closures (`Cx::new_builtin_closure`): one per behaviour,
     /// name and length, boxed so function cells can point at them; never freed while the
     /// isolate lives (`realm::new_host_function` would leak one per call).
-    closures: RefCell<HashMap<ClosureKey, Box<FunctionInfo>>>,
+    closures: RefCell<HashMap<ClosureKey, Box<FunctionInfo>, BuildHasherDefault<ClosureHasher>>>,
     /// The embedder's HostPromiseRejectionTracker hook.
     tracker: Cell<Option<PromiseRejectionTracker>>,
     /// The isolate's agent of the process waiter list (TypedArray TA-4): its async waiters (ids
@@ -1718,7 +1755,7 @@ impl JobState {
         heap.add_root_source(move |t| source.trace(t));
         JobState {
             roots,
-            closures: RefCell::new(HashMap::new()),
+            closures: RefCell::default(),
             tracker: Cell::new(None),
             agent: ep9_platform::waiters::Agent::new(),
         }

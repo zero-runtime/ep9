@@ -479,7 +479,7 @@ fn record_brand_checks_and_the_clone_refusal() {
             ("[]", false),
         ] {
             let v = eval(cx, src)?.as_object().expect("an object");
-            assert_eq!(is_uncloneable(cx, k, v)?, want, "{src}");
+            assert_eq!(is_uncloneable(cx, k, &mut None, v)?, want, "{src}");
         }
         // A broken record is a TypeError, never a panic.
         eval(
@@ -487,7 +487,7 @@ fn record_brand_checks_and_the_clone_refusal() {
             "globalThis[Symbol.for('ep9.rt')].mods['ep9:url'] = { isURL: 1 }",
         )?;
         let v = eval(cx, "({})")?.as_object().expect("an object");
-        let r = is_uncloneable(cx, k, v).map(Local::boolean);
+        let r = is_uncloneable(cx, k, &mut None, v).map(Local::boolean);
         assert!(threw(cx, r)?);
         Ok(())
     });

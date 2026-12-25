@@ -8,32 +8,34 @@
 //! version gives V8's version error. Nothing here panics on any input.
 
 use ep9_vm::{
-    Cx, ErrorKind, IntrinsicId, JsObject, JsResult, JsString, Local, ObjectClass, SharedBlockRef,
-    Throw,
+    Cx, ErrorKind, IntrinsicId, JsArray, JsKey, JsObject, JsResult, JsString, Local, ObjectClass,
+    SharedBlockRef, Throw,
 };
 
 use super::write::{DATA_VIEW_TAG, ELEMENT_SIZES, VIEW_TAGS};
-use super::{BAD_DATA, BAD_VERSION, HOST_DOMEXCEPTION, MAX_DEPTH, MIN_VERSION, VERSION};
+use super::{BAD_DATA, BAD_VERSION, HOST_DOMEXCEPTION, HOST_PORT, MAX_DEPTH, MIN_VERSION, VERSION};
 
 /// Reads one value from `bytes` (with the header). `sabs`: the blocks that the `u` tag names;
-/// `moved`: a JS array of the transferred ArrayBuffers that the `t` tag names.
+/// `moved`: a JS array of the transferred ArrayBuffers that the `t` tag names; `ports`: one of the
+/// new ports of the transferred ends.
 pub(crate) fn read<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     bytes: &[u8],
     sabs: &[SharedBlockRef],
     moved: Option<Local<'s, JsObject>>,
+    ports: Option<Local<'s, JsObject>>,
 ) -> JsResult<Local<'s>> {
-    let ids = cx.new_collection(Local::null(), ObjectClass::Map);
     let mut r = Reader {
         k,
         data: bytes,
         pos: 0,
         version: 0,
-        ids,
+        ids: None,
         next_id: 0,
         sabs,
         moved,
+        ports,
         depth: 0,
         hosts: None,
         host_count: 0,
@@ -50,11 +52,12 @@ struct Reader<'s, 'b> {
     data: &'b [u8],
     pos: usize,
     version: u32,
-    /// Map: id (a Number) -> object.
-    ids: Local<'s, JsObject>,
+    /// A JS array: id -> object. Made at the first object.
+    ids: Option<Local<'s, JsArray>>,
     next_id: u32,
     sabs: &'b [SharedBlockRef],
     moved: Option<Local<'s, JsObject>>,
+    ports: Option<Local<'s, JsObject>>,
     depth: u32,
     /// A JS array of the DOMExceptions made (at the first one), and their count.
     hosts: Option<Local<'s, JsObject>>,
@@ -172,7 +175,9 @@ impl<'s, 'b> Reader<'s, 'b> {
     }
 
     fn add(&mut self, cx: &mut Cx<'s>, id: u32, o: Local<'s>) -> JsResult<()> {
-        cx.collection_set(self.ids, ObjectClass::Map, Local::number(f64::from(id)), o)
+        let ids = *self.ids.get_or_insert_with(|| cx.new_array());
+        // (an id that comes later than a bigger one was a hole)
+        cx.put_element(ids, u64::from(id), o, 4)
     }
 
     // ---- values ------------------------------------------------------------------------------
@@ -223,7 +228,10 @@ impl<'s, 'b> Reader<'s, 'b> {
             b'c' => self.two_byte(cx)?.into(),
             b'^' => {
                 let id = self.varint(cx)?;
-                match cx.collection_get(self.ids, ObjectClass::Map, Local::number(f64::from(id)))? {
+                let Some(ids) = self.ids else {
+                    return Err(self.bad(cx));
+                };
+                match cx.dense_element(ids, u64::from(id)) {
                     Some(o) => o,
                     None => return Err(self.bad(cx)),
                 }
@@ -248,12 +256,8 @@ impl<'s, 'b> Reader<'s, 'b> {
 
     fn one_byte(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s, JsString>> {
         let len = self.varint(cx)? as usize;
-        let units: Vec<u16> = self
-            .raw(cx, len)?
-            .iter()
-            .map(|&b| u16::from(b))
-            .collect::<Vec<u16>>();
-        cx.new_string_utf16(&units)
+        let bytes = self.raw(cx, len)?;
+        cx.new_string_latin1(bytes)
     }
 
     fn two_byte(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s, JsString>> {
@@ -356,35 +360,69 @@ impl<'s, 'b> Reader<'s, 'b> {
                 }
                 Some(_) => {}
             }
-            let key = self.object(cx)?;
-            if !key.is_string() && !key.is_number() {
-                return Err(self.bad(cx));
-            }
-            let key = cx.to_property_key(key)?;
+            let key = match self.name(cx) {
+                Some(key) => key,
+                None => self.other_key(cx)?,
+            };
             let value = self.object(cx)?;
-            if cx.has_own_property(o, key)? {
-                return Err(self.bad(cx));
-            }
-            if !cx.create_data_property(o, key, value)? {
-                return Err(self.bad(cx));
-            }
+            self.add_property(cx, o, key, value)?;
             n = n.wrapping_add(1);
         }
     }
 
-    fn new_array(&mut self, cx: &mut Cx<'s>, length: u32) -> JsResult<Local<'s, JsObject>> {
-        let a = cx.new_array();
-        cx.set(a, "length", Local::number(f64::from(length)), true)?;
-        Ok(a.into())
+    // The next 3 are functions of their own: what they keep is not on the native stack while the value of
+    // a property is read, so a deep value needs little stack for each level.
+
+    /// Adds the new property `key`.
+    #[inline(never)]
+    fn add_property(
+        &mut self,
+        cx: &mut Cx<'s>,
+        o: Local<'s, JsObject>,
+        key: Local<'s, JsKey>,
+        value: Local<'s>,
+    ) -> JsResult<()> {
+        // (true: the key is new, and the property is there now)
+        if cx.json_member(o, key, value)
+            || !cx.has_own_property(o, key)? && cx.create_data_property(o, key, value)?
+        {
+            return Ok(());
+        }
+        Err(self.bad(cx))
+    }
+
+    #[inline(never)]
+    fn other_key(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s, JsKey>> {
+        let key = self.object(cx)?;
+        if !key.is_string() && !key.is_number() {
+            return Err(self.bad(cx));
+        }
+        cx.to_property_key(key)
+    }
+
+    /// A key that is a short ASCII name: straight from its bytes, with no string. `None`: nothing is
+    /// read (a digit in front: it can be an array index).
+    #[inline(never)]
+    fn name(&mut self, cx: &mut Cx<'s>) -> Option<Local<'s, JsKey>> {
+        let [b'"', len @ 1..=127, rest @ ..] = self.data.get(self.pos..)? else {
+            return None;
+        };
+        let bytes = rest.get(..usize::from(*len))?;
+        if !bytes.is_ascii() || bytes.first()?.is_ascii_digit() {
+            return None;
+        }
+        let text = core::str::from_utf8(bytes).ok()?;
+        self.pos += 2 + bytes.len();
+        Some(cx.key(text))
     }
 
     /// `ReadSparseJSArray`.
     fn sparse_array(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
         let length = self.varint(cx)?;
         let id = self.new_id();
-        let a = self.new_array(cx, length)?;
+        let a = cx.new_array_of_length(length);
         self.add(cx, id, a.into())?;
-        let n = self.properties(cx, a, b'@')?;
+        let n = self.properties(cx, a.into(), b'@')?;
         let expected_n = self.varint(cx)?;
         let expected_length = self.varint(cx)?;
         if n != expected_n || length != expected_length {
@@ -401,7 +439,7 @@ impl<'s, 'b> Reader<'s, 'b> {
             return Err(self.bad(cx));
         }
         let id = self.new_id();
-        let a = self.new_array(cx, length)?;
+        let a = cx.new_array_of_length(length);
         self.add(cx, id, a.into())?;
         for i in 0..length {
             if self.peek() == Some(b'-') {
@@ -409,9 +447,9 @@ impl<'s, 'b> Reader<'s, 'b> {
                 continue;
             }
             let e = self.object(cx)?;
-            cx.create_data_property_index_or_throw(a, u64::from(i), e)?;
+            cx.put_element(a, u64::from(i), e, u64::from(length))?;
         }
-        let n = self.properties(cx, a, b'$')?;
+        let n = self.properties(cx, a.into(), b'$')?;
         let expected_n = self.varint(cx)?;
         let expected_length = self.varint(cx)?;
         if n != expected_n || length != expected_length {
@@ -538,24 +576,31 @@ impl<'s, 'b> Reader<'s, 'b> {
             None
         };
         let bytes = self.raw(cx, len as usize)?;
-        let proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
-        let b = cx.allocate_array_buffer(proto, u64::from(len), max)?;
-        cx.write_buffer_bytes(b, 0, bytes)?;
+        let b = super::buffer_with(cx, bytes, max)?;
         self.add(cx, id, b.into())?;
         Ok(b.into())
+    }
+
+    /// The entry of the JS array `list` at the index that comes next in the bytes.
+    fn listed(
+        &mut self,
+        cx: &mut Cx<'s>,
+        list: Option<Local<'s, JsObject>>,
+    ) -> JsResult<Local<'s>> {
+        let i = self.varint(cx)?;
+        let Some(list) = list else {
+            return Err(self.bad(cx));
+        };
+        if u64::from(i) >= super::array_len(cx, list)? {
+            return Err(self.bad(cx));
+        }
+        cx.get_index(list, u64::from(i))
     }
 
     /// `ReadTransferredJSArrayBuffer`: the buffer at an index of the transfer list.
     fn transferred(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
         let id = self.new_id();
-        let i = self.varint(cx)?;
-        let Some(moved) = self.moved else {
-            return Err(self.bad(cx));
-        };
-        if u64::from(i) >= super::array_len(cx, moved)? {
-            return Err(self.bad(cx));
-        }
-        let b = cx.get_index(moved, u64::from(i))?;
+        let b = self.listed(cx, self.moved)?;
         if !cx.is_array_buffer(b) {
             return Err(self.bad(cx));
         }
@@ -669,10 +714,16 @@ impl<'s, 'b> Reader<'s, 'b> {
 
     /// `ReadHostObject`: ep9's kinds; 1 is a DOMException with its index in the host list (the
     /// next one). As node's `messaging_deserialize_create_object`: a `new DOMException()` now
-    /// (it gets its id); its data comes after the value (`host_data`).
+    /// (it gets its id); its data comes after the value (`host_data`). 2 is a transferred port with its
+    /// index.
     fn host(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
         let id = self.new_id();
         let kind = self.varint(cx)?;
+        if kind == HOST_PORT {
+            let port = self.listed(cx, self.ports)?;
+            self.add(cx, id, port)?;
+            return Ok(port);
+        }
         if kind != HOST_DOMEXCEPTION {
             return Err(self.bad(cx));
         }

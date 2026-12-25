@@ -92,6 +92,22 @@ fn f_timers_with_closures_survive_gc_stress() {
     }
 }
 
+/// Deep values clone on a small stack, as the one of a Worker: the lists of the fields and the elements
+/// are not on the stack of each level. (A build with no optimization needs far more for each.)
+#[cfg(not(debug_assertions))]
+#[test]
+fn deep_values_clone_on_a_stack_of_1_mib() {
+    let src = "for (const step of [(o) => ({ a: o, b: 1 }), (o) => [o, 1], (o) => new Map([[1, o]])]) {\n\
+                 let v = 1, depth = 0;\n\
+                 for (let i = 0; i < 2000; i++) v = step(v);\n\
+                 v = structuredClone(v);\n\
+                 while (v !== 1) { v = v.a ?? v[0] ?? v.get(1); depth++; }\n\
+                 print(depth);\n\
+               }";
+    let out = ep9rt(&["--stack-size", "1", "-e", src], &[]);
+    assert_eq!(out.stdout, "2000\n2000\n2000\n", "{}", out.stderr);
+}
+
 #[test]
 fn g_a_bad_keep_table_is_a_type_error_not_a_crash() {
     const K: &str = "const K = globalThis[Symbol.for('ep9.rt')];\n";
@@ -101,14 +117,14 @@ fn g_a_bad_keep_table_is_a_type_error_not_a_crash() {
         "K.ticks = [[42]];",
         "require('node:fs').readFile('x', () => print('never'));\nK.cb = null;",
         // The record of the timers: gone, no table, a table with no object for the timer.
-        "setTimeout(() => print('never'), 1);\nK[2] = null;",
-        "setTimeout(() => print('never'), 1);\ndelete K[2];",
-        "setTimeout(() => print('never'), 1);\nK[2][3] = 1;",
-        "setTimeout(() => print('never'), 1);\nK[2][3][0] = 'x';",
-        "setTimeout(() => print('never'), 1);\nK[2][3].length = 0;",
-        "setImmediate(() => print('never'));\nK[2][3].length = 0;",
-        "setImmediate(() => print('never'));\nK[2].length = 3;",
-        "setTimeout(() => print('never'), 1);\nK[2][1] = {};\nsetTimeout(() => print('never'), 1);",
+        "setTimeout(() => print('never'), 1);\nK.timers = null;",
+        "setTimeout(() => print('never'), 1);\ndelete K.timers;",
+        "setTimeout(() => print('never'), 1);\nK.timers[3] = 1;",
+        "setTimeout(() => print('never'), 1);\nK.timers[3][0] = 'x';",
+        "setTimeout(() => print('never'), 1);\nK.timers[3].length = 0;",
+        "setImmediate(() => print('never'));\nK.timers[3].length = 0;",
+        "setImmediate(() => print('never'));\nK.timers.length = 3;",
+        "setTimeout(() => print('never'), 1);\nK.timers[1] = {};\nsetTimeout(() => print('never'), 1);",
         "K.ticks.push([print, 'never']);\nObject.freeze(K.ticks);",
         // A cheap sparse list: a copy of 2^32 - 1 entries would end in an abort or an OOM kill.
         "K.ticks.push([print, 'never']);\nK.ticks.length = 2 ** 32 - 1;",
@@ -146,7 +162,7 @@ fn a_forged_place_of_a_timer_is_none() {
     let src = "const K = globalThis[Symbol.for('ep9.rt')];
         const { refresh } = setTimeout(() => {}, 1);
         const f = 0;
-        K[2][1] = { f, f1: f, f2: f, f3: f, f4: f, f5: f, f6: f, f7: f, f8: f, f9: f, f10: f, f11: f, f12: f, f13: f };
+        K.timers[1] = { f, f1: f, f2: f, f3: f, f4: f, f5: f, f6: f, f7: f, f8: f, f9: f, f10: f, f11: f, f12: f, f13: f };
         for (const place of [2 ** 31 - 1, 2 ** 31 - 2, 2 ** 26, -5, 1.5, 'x', null]) {
             const t = setTimeout(() => print('own', place), 5);
             t.f13 = place;

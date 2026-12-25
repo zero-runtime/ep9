@@ -177,24 +177,40 @@ pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<(
     Ok(())
 }
 
+/// The brand checks of the record: `isURL`, `isURLSearchParams`, `isURLPattern`.
+pub(crate) type BrandChecks<'s> = [Local<'s>; 3];
+
 /// Whether `v` is a URL, a URLSearchParams or a URLPattern of this runtime (the brand checks of
 /// the record): node marks the first 2 as not cloneable (`markTransferMode(this, false,
 /// false)`), and its URLPattern is a C++ BaseObject with no clone step, so structuredClone
 /// refuses them. The record is read from `K` (user code can write it): a broken entry is a
-/// `TypeError`.
+/// `TypeError`. `kept`: the checks, read once for all objects of a clone.
 pub(crate) fn is_uncloneable<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
+    kept: &mut Option<BrandChecks<'s>>,
     v: Local<'s, JsObject>,
 ) -> JsResult<bool> {
-    let Some(record) = keep::mods_get(cx, k, RECORD)?.and_then(|r| r.as_object()) else {
-        return Err(broken_record(cx));
-    };
-    for check in ["isURL", "isURLSearchParams", "isURLPattern"] {
-        let f = cx.get(record, check)?;
-        if !cx.is_callable(f) {
-            return Err(broken_record(cx));
+    let checks = match *kept {
+        Some(checks) => checks,
+        None => {
+            let Some(record) = keep::mods_get(cx, k, RECORD)?.and_then(|r| r.as_object()) else {
+                return Err(broken_record(cx));
+            };
+            let mut checks = [Local::undefined(); 3];
+            for (f, name) in checks
+                .iter_mut()
+                .zip(["isURL", "isURLSearchParams", "isURLPattern"])
+            {
+                *f = cx.get(record, name)?;
+                if !cx.is_callable(*f) {
+                    return Err(broken_record(cx));
+                }
+            }
+            *kept.insert(checks)
         }
+    };
+    for f in checks {
         let r = cx.call(f, Local::undefined(), &[v.into()])?;
         if cx.to_boolean(r) {
             return Ok(true);

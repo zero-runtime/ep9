@@ -29,7 +29,7 @@
 //!                               ─► a Timeout with node's fields and the private field #place = p; T[p] = it
 //!  the loop: Task::Timer(SLOT | p) ─► run_timer: T[p]._onTimeout(...T[p]._timerArgs), this = the Timeout
 //!                               ─► _repeat ? the loop gets it again : _destroyed = true, p is free
-//!  R (the closure data of each function here, and K[2]) = [TimersList, a first Timeout, a first
+//!  R (the closure data of each function here, and K.timers) = [TimersList, a first Timeout, a first
 //!      Immediate, T, K]; the 3 objects are made at the first timer of the program
 //! ```
 //!
@@ -114,7 +114,7 @@ pub(crate) struct State {
     number: Cell<u64>,
     /// The timers whose number was read (node's `knownTimersById`): the number that was read, the place
     /// of the timer (`None`: it did not run at that time) and its number now, as `refresh()` can give
-    /// it another one.
+    /// it another one (0: `clearTimeout` got the number of a timer that did not run).
     known: RefCell<HashMap<u64, (Option<u32>, u64)>>,
     warned_negative: Cell<bool>,
     warned_nan: Cell<bool>,
@@ -599,10 +599,11 @@ pub(crate) fn not_a_function<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> Throw {
     arg_type_error(cx, "callback", "function", v)
 }
 
-/// A delay in whole ms for the loop, at least 1.
+/// A delay in whole ms for the loop, at least 1. A program can write any number into `_idleTimeout` and
+/// `_repeat`: one above the largest delay (also `Infinity`) waits that long, and does not run at once.
 fn whole_ms(ms: f64) -> u64 {
-    match (1.0..=TIMEOUT_MAX).contains(&ms) {
-        true => ms as u64,
+    match ms >= 1.0 {
+        true => ms.min(TIMEOUT_MAX) as u64,
         false => 1,
     }
 }
@@ -948,7 +949,12 @@ fn by_number<'s>(
     };
     let whole = n as u64;
     let known = rt.timers.known.borrow().get(&whole).copied();
-    let Some((Some(place), number)) = known.filter(|_| whole as f64 == n) else {
+    let Some((place, number)) = known.filter(|_| whole as f64 == n) else {
+        return Ok(None);
+    };
+    let Some(place) = place else {
+        // (its timer ended before the number was read: node clears it too, so `refresh` finds a 0 here)
+        rt.timers.known.borrow_mut().insert(whole, (None, 0));
         return Ok(None);
     };
     // (the place can have another timer by now)
@@ -1022,6 +1028,13 @@ fn refresh<'s>(
 ) -> JsResult<Local<'s>> {
     let rec = Rec::of_callee(cx, &args)?;
     let t = rec.as_timeout(receiver(cx, this)?);
+    if t.is(cx, tf::HAS_PRIMITIVE)?
+        && let Some(n) = t.get(cx, tf::ASYNC_ID)?.as_number()
+        && shared(cx)?.timers.known.borrow().get(&(n as u64)) == Some(&(None, 0))
+    {
+        // `clearTimeout(number)` came after the end of the timer: it waits again, but calls nothing.
+        clean(cx, &t)?;
+    }
     let ms = t.get(cx, tf::IDLE_TIMEOUT)?;
     if ms.is_undefined() {
         return Ok(this);

@@ -13,6 +13,9 @@
 //! Cx::new_private_name    a private name (`#x`) for the 3 below
 //! Cx::private_name        the private name of an object that a class of the host's own JS made
 //! Cx::private_get         o.#x, or None: then the caller has the step for a wrong receiver
+//! Cx::own_enumerable_fields  the enumerable own data fields of a plain object, in one step
+//! Cx::has_no_names        true: the own keys of an Array are its indices and `length`
+//! Cx::may_have_private    false: the object has no private element, so it is of no class with a brand
 //! Cx::new_private_object  the object that the constructor of a class with the field #x makes
 //! Cx::new_object_like     the same from another object of the class, for less
 //! Cx::new_record, Cx::set_dense_item   an Array as the state of such an object: made, written
@@ -150,6 +153,75 @@ impl<'s> Cx<'s> {
             n += 1;
         }
         Some(n)
+    }
+
+    /// [`Cx::own_data_fields`] without the keys that are not enumerable: what `Object.entries(o)` lists,
+    /// with no code run. The room of `out` counts for all keys. Not a GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local, PropertyDescriptor};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let o = cx.new_object();
+    ///     for (key, n) in [("a", 1.0), ("b", 2.0), ("c", 3.0)] {
+    ///         let d = PropertyDescriptor::data(Local::number(n), true, key != "b", true);
+    ///         cx.define_property_or_throw(o, key, d)?;
+    ///     }
+    ///     let mut out = [(cx.key("x"), Local::undefined()); 3];
+    ///     assert_eq!(cx.own_enumerable_fields(o, &mut out), Some(2));
+    ///     assert!(out[1].0.is_same_bits(&cx.key("c")) && out[1].1.as_int32() == Some(3));
+    ///     assert_eq!(cx.own_enumerable_fields(o, &mut out[..2]), None);
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn own_enumerable_fields(
+        &self,
+        o: impl Into<Local<'s, JsObject>>,
+        out: &mut [(Local<'s, JsKey>, Local<'s>)],
+    ) -> Option<usize> {
+        let o = o.into();
+        let all = self.own_data_fields(o, out)?;
+        // A fast shape, and its keys but the private names are those of `out`, in order.
+        let s = shape::shape_of(o.bits());
+        let (mut from, mut n) = (0, 0);
+        for i in 0..shape::count(s) {
+            if symbol::is_private_key(shape::key_at(s, i)) {
+                continue;
+            }
+            if shape::details_at(s, i).attrs() & attr::ENUMERABLE != 0 {
+                out[n] = out[from];
+                n += 1;
+            }
+            from += 1;
+        }
+        debug_assert_eq!(from, all);
+        Some(n)
+    }
+
+    /// True if the own keys of the Array `a` are its indices and `length`, so a walk over its names has
+    /// nothing to do. False says nothing, and for any other Value. Not a GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let (a, o) = (cx.create_array_from_list(&[Local::int32(1)])?, cx.new_object());
+    ///     assert!(cx.has_no_names(a) && !cx.has_no_names(o));
+    ///     cx.create_data_property(a, "name", Local::int32(1))?;
+    ///     assert!(!cx.has_no_names(a));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn has_no_names(&self, a: impl Into<Local<'s>>) -> bool {
+        let a = a.into().bits();
+        if !kinds::is_array(a) {
+            return false;
+        }
+        let s = shape::shape_of(a);
+        !shape::is_dictionary(s)
+            && (0..shape::count(s)).all(|i| symbol::is_private_key(shape::key_at(s, i)))
     }
 
     /// Copies the elements of the Array `a` from index `from` on to `out`, up to the first index
@@ -324,6 +396,33 @@ impl<'s> Cx<'s> {
             .filter(|&k| symbol::is_private_key(k));
         let name = names.next()?;
         names.next().is_none().then(|| Self::local(name))
+    }
+
+    /// False if `o` has no private element: then `#x in o` is false for each class, and the caller
+    /// needs no brand check. True if it has one, and for an object with a dictionary of properties.
+    /// (The identity hash of a key of a Map is not one, but it is kept in the same way.) Not a GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local, ObjectClass};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let o = cx.new_object();
+    ///     cx.create_data_property(o, "a", Local::number(1.0))?;
+    ///     let name = cx.new_private_name("#x");
+    ///     let branded = cx.new_private_object(o, name, Local::undefined());
+    ///     // (a key of a Map gets an identity hash)
+    ///     let map = cx.new_collection(Local::null(), ObjectClass::Map);
+    ///     cx.collection_set(map, ObjectClass::Map, o, o)?;
+    ///     assert!(!cx.may_have_private(o) && cx.may_have_private(branded));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn may_have_private(&self, o: impl Into<Local<'s, JsObject>>) -> bool {
+        let s = shape::shape_of(o.into().bits());
+        let hash = symbol::identity_hash_key(self.rt());
+        let private = |k: u64| symbol::is_private_key(k) && k != hash;
+        shape::is_dictionary(s) || (0..shape::count(s)).any(|i| private(shape::key_at(s, i)))
     }
 
     /// `o.#x` for the private name `name` of a field: the value, or `None` when `o` (any value) has

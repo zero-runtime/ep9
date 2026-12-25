@@ -10,6 +10,7 @@
 //! |---|---|
 //! | `a_fixed_buffer_is_a_bytes_cell` | zeroed bytes at cell + 16, no store at length 0, the length caps |
 //! | `a_buffer_the_heap_cannot_give_is_a_range_error` | a RangeError past `max_heap_bytes` and when the heap is full, no abort |
+//! | `a_buffer_with_bytes` | `allocate_with`: small and large stores, the zeros up to a whole word |
 //! | `the_external_bytes_go_up_and_down` | resizable and shared stores: the count after alloc, grow, shrink, detach and the death of the buffer (minor and major GC); the dead store is dropped after the GC |
 //! | `detach_zeroes_every_live_view` | 2 views, one dead before the GC: the list holds the live one; detach zeroes TypedArrays and DataViews (no byteLength on a fixed-length buffer is a fixed DataView of the rest); a TYPED_VARIABLE view and an auto DataView get a null data word and keep their auto length |
 //! | `transfer_moves_or_copies_the_store` | the BYTES cell moves with no copy; a resizable store moves; other lengths copy; the errors |
@@ -137,6 +138,27 @@ fn a_fixed_buffer_is_a_bytes_cell() {
     });
 }
 
+/// `ab::allocate_with`: the bytes, and the zeros behind them up to a whole word.
+#[test]
+fn a_buffer_with_bytes() {
+    each(|cx| {
+        for len in [0, 1, 7, 8, 9, 100, 5000, 70_001, 300_000] {
+            let data: Vec<u8> = (0..len).map(|i| (i % 251) as u8 + 1).collect();
+            let b = ab::allocate_with(cx.rt(), NULL, &data).unwrap();
+            assert_eq!(ab::byte_length(cx.rt(), b), len);
+            assert_eq!(bytes_of(cx.rt(), b), data);
+            let store = object::slot_get(b, slot::STORE);
+            assert_eq!(store == UNDEFINED, len == 0);
+            if len % 8 != 0 {
+                let last = layout::BYTES_DATA as usize + (len & !7);
+                let word = object::rd(object::cell(store), last);
+                assert_eq!(word >> (len % 8 * 8), 0, "zeros behind {len} bytes");
+            }
+            assert!(!ab::is_resizable(b));
+        }
+    });
+}
+
 /// CreateByteDataBlock that the heap cannot give (above `max_heap_bytes`, or after the
 /// collection and the near-limit callback): a RangeError, no abort; the heap still works.
 #[test]
@@ -155,6 +177,10 @@ fn a_buffer_the_heap_cannot_give_is_a_range_error() {
                     Err(Fail::Range("Array buffer allocation failed")),
                     "{len}"
                 );
+            }
+            for len in [65 << 20, 40 << 20] {
+                let r = ab::allocate_with(rt, NULL, &vec![1; len]);
+                assert_eq!(r, Err(Fail::Range("Array buffer allocation failed")));
             }
             let b = buffer(rt, 1 << 20, None);
             assert_eq!(ab::byte_length(rt, b), 1 << 20);

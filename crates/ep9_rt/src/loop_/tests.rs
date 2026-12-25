@@ -79,7 +79,7 @@ impl TurnHost for Rec {
         let immediate = matches!(task, Task::Immediate(_));
         self.owes = false;
         let id = match task {
-            Task::Timer(id) | Task::Immediate(id) | Task::Close(id) => id,
+            Task::Timer(id) | Task::Immediate(id) | Task::Wake(id) | Task::Close(id) => id,
             Task::Completion { op, result } => {
                 self.log.push(format!("completion {op} {result:?}"));
                 if let Some(f) = self.actions.get_mut(&op) {
@@ -105,6 +105,9 @@ impl TurnHost for Rec {
             return Turn::Exit(3);
         }
         self.owes = immediate && name.ends_with('!');
+        if self.owes {
+            self.lp.add_immediate(self.lp.next_id());
+        }
         Turn::Continue
     }
 

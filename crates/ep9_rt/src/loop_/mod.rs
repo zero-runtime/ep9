@@ -15,14 +15,16 @@
 //!    3 POLL     timeout 0 if immediates wait; else the next due time; else no limit
 //!               (at most WAITER_SLICE while an Atomics.waitAsync waiter is pending)
 //!               reactor.wait ─► IO events (net/; a byte handler may push Task::Io), then
-//!               completions (the operations of node:fs) ─► one turn each; a drain turn if
-//!               waiters wait
-//!               (no limit while only ops or open sockets keep the loop alive)
+//!               completions (the operations of node:fs) ─► one turn each; then the handles
+//!               that got a signal, one Task::Wake each (handles.rs: which ones, in which
+//!               order); a drain turn if waiters wait
+//!               (no limit while only ops, handles or open sockets keep the loop alive;
+//!               0 if a handle has a signal or closes)
 //!               no work for IDLE_TRIM_MS: the host may give free memory back, once
 //!    4 CHECK    the immediates queued when the phase began ─► one turn each
 //!               (one that threw leaves its drain to the next one: owes_drain)
-//!    5 CLOSE    close callbacks                                       (stage 4; none yet)
-//!  alive() = ref'd timers and immediates + pending ops + open sockets > 0
+//!    5 CLOSE    the handles that close, the last one closed first ─► one turn each
+//!  alive() = ref'd timers and immediates + pending ops + ref'd or closing handles + open sockets > 0
 //!            (an Atomics.waitAsync waiter does not keep the loop alive: node's rule, RT call R3)
 //!
 //!  add_timer: due = clock + delay      (a fresh read, as node's setTimeout: GetNow calls
@@ -30,6 +32,9 @@
 //! ```
 
 mod clock;
+mod handles;
+#[cfg(test)]
+mod handles_tests;
 mod immediates;
 mod reactor;
 mod slots;
@@ -40,6 +45,9 @@ mod timers;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::time::Duration;
+
+pub(crate) use handles::Signal;
+use handles::{Handles, Order, Sweep};
 
 pub(crate) use clock::{Clock, MonotonicClock, TestClock};
 use immediates::Immediates;
@@ -92,8 +100,9 @@ pub(crate) enum Task {
         )]
         result: OpResult,
     },
+    /// A handle got a [`Signal`] (a message port: its messages, each with its drain).
+    Wake(u32),
     /// A handle closed: its close callback.
-    #[expect(dead_code, reason = "stage 4: the first handle that closes")]
     Close(u32),
     /// A byte handler asks for one turn (`net::ConnCx::push`; W4-4: a request id): the
     /// connection `handle` and the handler's `token`.
@@ -219,6 +228,8 @@ struct Core {
     live_immediates: Immediates,
     /// Ops whose completion has not run yet.
     live_ops: HashSet<u32>,
+    /// The wake-up handles (message ports).
+    handles: Handles,
 }
 
 /// The loop of one runtime. Its methods take `&self` and borrow the state only inside the
@@ -247,6 +258,7 @@ impl Loop {
                 timers: Timers::default(),
                 live_immediates: Immediates::default(),
                 live_ops: HashSet::new(),
+                handles: Handles::new(Order::SYSTEM),
             }),
             clock,
             net: RefCell::new(Net::default()),
@@ -367,6 +379,31 @@ impl Loop {
         self.reactor.borrow().waker()
     }
 
+    /// A new handle: its id and its signal (`handles.rs`). It has a reference. `None`: no id is left.
+    pub(crate) fn open_handle(&self) -> Option<(u32, Signal)> {
+        self.core.borrow_mut().handles.open(|| self.waker())
+    }
+
+    /// Closes the handle `id`: its [`Task::Close`] runs in the next CLOSE phase.
+    pub(crate) fn close_handle(&self, id: u32) {
+        self.core.borrow_mut().handles.close(id);
+    }
+
+    /// The handle `id` is there and does not close.
+    pub(crate) fn handle_open(&self, id: u32) -> bool {
+        self.core.borrow().handles.is_open(id)
+    }
+
+    /// A handle with a reference keeps the loop alive.
+    pub(crate) fn set_handle_ref(&self, id: u32, refed: bool) {
+        self.core.borrow_mut().handles.set_ref(id, refed);
+    }
+
+    /// The handle `id` has a reference; `None` for a closed one.
+    pub(crate) fn handle_ref(&self, id: u32) -> Option<bool> {
+        self.core.borrow().handles.has_ref(id)
+    }
+
     /// True once the IO runtime is made (the first listen).
     #[cfg(test)]
     pub(crate) fn io_started(&self) -> bool {
@@ -391,13 +428,14 @@ impl Loop {
         f(&self.net.borrow())
     }
 
-    /// Ref'd timers and immediates, pending ops or open sockets. An `Atomics.waitAsync` waiter
+    /// Ref'd timers and immediates, pending ops, handles or open sockets. An `Atomics.waitAsync` waiter
     /// does not count (node's rule; RT call R3).
     pub(crate) fn alive(&self) -> bool {
         let c = self.core.borrow();
         c.timers.refed() > 0
             || !c.live_immediates.is_empty()
             || !c.live_ops.is_empty()
+            || c.handles.alive()
             || self.net.borrow().live() > 0
     }
 
@@ -453,6 +491,9 @@ impl Loop {
             if let Some(s) = self.run_immediates(host) {
                 return s;
             }
+            if let Some(s) = self.run_closes(host) {
+                return s;
+            }
             if mode == RunMode::Default {
                 continue;
             }
@@ -495,10 +536,11 @@ impl Loop {
         }
     }
 
-    /// POLL: waits for the next due time (0 if immediates wait, `mode` is NoWait or nothing keeps
-    /// the loop alive any more; no limit if
-    /// only ops or open sockets keep the loop alive), then runs the tasks of the IO pass and
-    /// the completions, then a drain turn if waiters are pending.
+    /// POLL: waits for the next due time (0 if immediates wait, a handle has a signal or closes, `mode`
+    /// is NoWait or nothing keeps the loop alive any more; no limit if
+    /// only ops, handles or open sockets keep the loop alive), then runs the tasks of the IO pass and
+    /// the completions, then the handles with a signal, then a drain turn if waiters
+    /// are pending.
     fn poll(&self, host: &mut dyn TurnHost, mode: RunMode) -> Option<Stop> {
         let waiters = host.waiters();
         self.update_now();
@@ -507,11 +549,15 @@ impl Loop {
         let alive = self.alive();
         let timeout = {
             let mut c = self.core.borrow_mut();
-            if mode == RunMode::NoWait || !alive || !c.live_immediates.is_empty() {
+            if mode == RunMode::NoWait
+                || !alive
+                || !c.live_immediates.is_empty()
+                || c.handles.ready()
+            {
                 Some(Duration::ZERO)
             } else if let Some(due) = c.timers.next_due() {
                 Some(Duration::from_millis(due.saturating_sub(c.now)))
-            } else if !c.live_ops.is_empty() || self.net.borrow().live() > 0 {
+            } else if !c.live_ops.is_empty() || c.handles.alive() || self.net.borrow().live() > 0 {
                 None
             } else {
                 Some(Duration::ZERO)
@@ -573,6 +619,17 @@ impl Loop {
         if ready || waiters > 0 || (trim_at.is_some_and(|at| now >= at) && !host.trim()) {
             self.core.borrow_mut().idle_from = None;
         }
+        let stop = self.run_polled(host, out);
+        self.core.borrow_mut().handles.end_sweep();
+        if stop.is_none() && waiters > 0 {
+            return self.task(host, Task::Drain);
+        }
+        stop
+    }
+
+    /// The tasks `out` of a POLL, then the handles with a signal (`handles.rs`).
+    fn run_polled(&self, host: &mut dyn TurnHost, mut out: Vec<Task>) -> Option<Stop> {
+        let mut sweep = self.core.borrow_mut().handles.start_sweep();
         let mut i = 0;
         while i < out.len() {
             if matches!(out.get(i), Some(Task::Io { .. })) {
@@ -593,7 +650,9 @@ impl Loop {
                 let task = std::mem::replace(slot, Task::Drain);
                 i += 1;
                 if let Task::Completion { op, .. } = &task {
-                    self.core.borrow_mut().live_ops.remove(op);
+                    let mut c = self.core.borrow_mut();
+                    c.live_ops.remove(op);
+                    c.handles.completion(&mut sweep);
                 }
                 if let Some(s) = self.task(host, task) {
                     return Some(s);
@@ -602,10 +661,44 @@ impl Loop {
         }
         out.clear();
         self.polled.replace(out);
-        if waiters > 0 {
-            return self.task(host, Task::Drain);
+        self.run_handles(host, sweep?)
+    }
+
+    /// The end of POLL: the marked handles of the pass `sweep`.
+    fn run_handles(&self, host: &mut dyn TurnHost, mut sweep: Sweep) -> Option<Stop> {
+        loop {
+            let id = {
+                let mut c = self.core.borrow_mut();
+                let id = c.handles.next(&mut sweep)?;
+                c.idle_from = None;
+                id
+            };
+            if let Some(s) = self.task(host, Task::Wake(id)) {
+                return Some(s);
+            }
         }
-        None
+    }
+
+    /// CLOSE: the handles that close (the order: `handles.rs`).
+    fn run_closes(&self, host: &mut dyn TurnHost) -> Option<Stop> {
+        let mut pass = {
+            let mut c = self.core.borrow_mut();
+            if !c.handles.closes() {
+                return None;
+            }
+            c.handles.start_closes()
+        };
+        loop {
+            let id = {
+                let mut c = self.core.borrow_mut();
+                let id = c.handles.next_close(&mut pass)?;
+                c.idle_from = None;
+                id
+            };
+            if let Some(s) = self.task(host, Task::Close(id)) {
+                return Some(s);
+            }
+        }
     }
 
     /// The time at which this POLL would trim ([`TurnHost::trim`]). None while something waits for the
@@ -628,7 +721,7 @@ impl Loop {
     /// CHECK: the immediates that were queued when the phase began, in order. One that a
     /// callback queues runs in the next iteration.
     ///
-    /// After a throw that a listener took, node queues an empty immediate (`onGlobalUncaughtException`) and
+    /// After a throw that a listener took, node queues an empty immediate (here the host does it) and
     /// calls `processImmediate` again: it runs the rest of the phase, or if that was the last one, those
     /// that wait by then (at least the empty one).
     fn run_immediates(&self, host: &mut dyn TurnHost) -> Option<Stop> {
@@ -647,9 +740,6 @@ impl Loop {
             };
             if let Some(s) = self.task(host, Task::Immediate(id)) {
                 return Some(s);
-            }
-            if host.owes_drain() {
-                self.add_immediate(self.next_id());
             }
         }
     }

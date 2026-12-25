@@ -730,7 +730,10 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           node's lib/assert.js); lib/stream.js (node:stream; its part
           end-of-stream is by Mathias Buus); lib/readline.js (node:readline);
           lib/crypto.js (the class Hash of node:crypto); and
-          lib/abort_controller.js (AbortController and AbortSignal).
+          lib/abort_controller.js (AbortController and AbortSignal);
+          lib/worker_io.js and lib/worker_threads.js (node:worker_threads:
+          from node's lib/internal/worker/io.js, lib/worker_threads.js,
+          lib/internal/worker.js and lib/internal/worker/messaging.js).
           The modules that the plugins of Rolldown load, read the same way:
           crates/ep9_rt/src/node/lib/querystring.js (node:querystring);
           lib/url_legacy.js (url.parse, url.format, url.resolve, Url,

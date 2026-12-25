@@ -8,8 +8,10 @@
 //!                                           no name is hashed. No JS code gets this object
 //!    K[0], K[1]                             the functions `dispatch` and `settle` of a request turn
 //!                                           (serve.rs; set when `Ep9` is made)
-//!    K[2]                                   the record of the timers and immediates, an Array: its
-//!                                           table holds each one that waits (`node/timers.rs`)
+//!    K.timers                               the record of the timers and immediates, an Array: its
+//!                                           table holds each one that waits (`node/timers.rs`). No
+//!                                           number key: with one, each read of a name of K (K.ticks in
+//!                                           each turn) looks for exotic keys first, 4% of a tick
 //!    K.cb     id ─► [callback, ...args]     steps of file operations
 //!    K.ticks  [[fn, ...args], ...]          the nextTick list (process.nextTick is stage 3)
 //!    K.main   the promise of a module entry
@@ -411,21 +413,18 @@ pub(crate) fn serve_fn<'s>(
     Ok(v)
 }
 
-/// The number key of the record of `node/timers.rs`: the next one after those of [`ServeFn`].
-const TIMERS: u64 = 2;
-
-/// `K[2] = r`: the record of the timers and immediates (the bootstrap).
+/// `K.timers = r`: the record of the timers and immediates (the bootstrap).
 pub(crate) fn set_timers<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     r: Local<'s, JsArray>,
 ) -> JsResult<()> {
-    cx.create_data_property_index_or_throw(k, TIMERS, r)
+    cx.create_data_property_or_throw(k, "timers", r)
 }
 
-/// `K[2]`: any value (`node/timers.rs` checks it).
+/// `K.timers`: any value (`node/timers.rs` checks it).
 pub(crate) fn timers<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    cx.get_index(k, TIMERS)
+    cx.get(k, "timers")
 }
 
 /// `K.json`, a function (`JSON.parse` of the bootstrap).

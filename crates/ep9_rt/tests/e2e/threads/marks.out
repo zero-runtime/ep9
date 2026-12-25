@@ -1,0 +1,50 @@
+nothing is marked -> false,false,false,false,false,false
+mark -> undefined
+mark no object -> ,,,,
+marked -> true,false,false,false,false
+postMessage -> throws DataCloneError 25 Cannot transfer object of unsupported type.
+structuredClone -> throws DataCloneError 25 Cannot transfer object of unsupported type.
+a copy -> 8
+another one -> 4
+transfer() -> TypeError 4
+transferToFixedLength() -> TypeError 4
+the pool of Buffer -> true
+a port -> throws DataCloneError 25 Cannot transfer object of unsupported type.
+a port not in the list -> throws DataCloneError 25 Object that needs transfer was found in message but not listed in transferList
+a frozen object -> true,1
+mark o -> undefined
+clone o -> throws DataCloneError 25 Cannot clone object of unsupported type.
+transfer o -> throws DataCloneError 25 Found invalid value in transferList.
+mark p -> undefined
+clone p -> throws DataCloneError 25 Cannot clone object of unsupported type.
+transfer p -> throws DataCloneError 25 Found invalid value in transferList.
+mark error -> undefined
+clone error -> throws DataCloneError 25 Cannot clone object of unsupported type.
+transfer error -> throws DataCloneError 25 Found invalid value in transferList.
+mark dom -> undefined
+clone dom -> throws DataCloneError 25 Cannot clone object of unsupported type.
+transfer dom -> throws DataCloneError 25 Found invalid value in transferList.
+mark array -> undefined
+clone array -> Array
+transfer array -> throws DataCloneError 25 Found invalid value in transferList.
+mark map -> undefined
+clone map -> Map
+transfer map -> throws DataCloneError 25 Found invalid value in transferList.
+mark date -> undefined
+clone date -> Date
+transfer date -> throws DataCloneError 25 Found invalid value in transferList.
+mark buffer -> undefined
+clone buffer -> ArrayBuffer
+transfer buffer -> ok
+mark fn -> undefined
+clone fn -> throws DataCloneError 25 () => {} could not be cloned.
+transfer fn -> throws DataCloneError 25 Found invalid value in transferList.
+mark port -> undefined
+clone port -> throws DataCloneError 25 Object that needs transfer was found in message but not listed in transferList
+transfer port -> ok
+inside -> throws DataCloneError 25 Cannot clone object of unsupported type.
+an heir -> undefined
+postMessage -> throws DataCloneError 25 Cannot clone object of unsupported type.
+no object -> ,,
+a URL -> throws DataCloneError 25 Cannot clone object of unsupported type.
+nothing was sent -> undefined

@@ -80,6 +80,22 @@ function fault(name) {
         return url.endsWith('/rolldown.mjs') ? { ...r, source: String(r.source).replace('banner(c) { return `', 'banner(c) { return `x') } : r;
       },
     });
+  // The last step fails at its import, so its calls of the library never come.
+  } else if (name === 'stops') {
+    registerHooks({
+      resolve(specifier, context, next) {
+        if (specifier === '@vitejs/plugin-vue') throw new Error('no such module');
+        return next(specifier, context);
+      },
+    });
+  // The hook `banner` never answers, so the library waits for ever.
+  } else if (name === 'waits') {
+    registerHooks({
+      load(url, context, next) {
+        const r = next(url, context);
+        return url.endsWith('/rolldown.mjs') ? { ...r, source: String(r.source).replace('banner(c) { return `', 'async banner(c) { await new Promise(() => {}); return `') } : r;
+      },
+    });
   } else throw new Error(`no fault ${name}`);
 }
 
@@ -124,6 +140,8 @@ const CASES = [
       `${STARTS}: ${UTILS}: *`, `${STARTS}: ${SMALL}: *`, `${STARTS}: builds: *`, `${EQUAL}: builds: (tape)`] },
   // (the limit holds for the run of node too, which takes above 3 s on a busy Windows machine)
   { name: 'no end is never known', faults: { [SMALL]: 'hang' }, status: 1, args: ['--minutes', '0.2'], known: [`${SMALL}: *`, `${SMALL}: (crash) [crash]`], lines: [`${DEAD} (T0) ${SMALL}: (crash)`, `${STARTS}: ${SMALL}: *`] },
+  { name: 'a program that stops early has an end', faults: { builds: 'stops' }, status: 1, lines: [`${NEW} (T0) builds: with plugin-vue [error]`, `${NEW} (T0) builds: (tape) [calls]`] },
+  { name: 'a wait for the library with no end is never known', faults: { builds: 'waits' }, status: 1, known: ['builds: *', 'builds: (crash) [crash]'], lines: [`${DEAD} (T0) builds: (crash)`, `${STARTS}: builds: *`] },
   { name: 'known in another way', faults: { [SMALL]: 'error' }, status: 1, known: [`${SMALL}: ${FIRST} [value]`], lines: [`${NEW} (T0) ${SMALL}: ${FIRST} [error], on the list as [value]`] },
   { name: 'in T1 only', faults: { [`T1 ${SMALL}`]: 'value' }, status: 1, args: ['--mode', 'T0,T1'], known: [], lines: [`${NEW} (T1) T1 ${SMALL}: ${FIRST} [value]`] },
   { name: 'in T1 in another way', faults: { [`T0 ${SMALL}`]: 'value', [`T1 ${SMALL}`]: 'error' }, status: 1, args: ['--mode', 'T0,T1'], known: [`${SMALL}: ${FIRST} [value]`],

@@ -18,6 +18,7 @@
 //! | `node:crypto` | Rust (`crypto.rs`: sha256, sha1, md5) + `lib/crypto.js` (a port of node's class `Hash`, MIT) | first use |
 //! | `node:perf_hooks`, `node:v8` | Rust (`perf_hooks.rs`): `performance`, `startupSnapshot.isBuildingSnapshot` | first use |
 //! | (the globals `AbortController`, `AbortSignal`) | `abort.rs` + `lib/abort_controller.js` (a port of node's, MIT), cached as `K.mods["ep9:abort_controller"]` | first use |
+//! | `node:worker_threads` (and the globals `MessageChannel`, `MessagePort`, `BroadcastChannel`) | `worker_threads.rs` on `crate::port` + `lib/worker_io.js`, `lib/worker_threads.js` (ports of node's, MIT), cached as `K.mods["ep9:worker_io"]`; no Worker | first use |
 //! | `node:events` | embedded JS (`lib/events.js`, a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
 //! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | `event_target.rs` + `lib/errors.js`, `lib/event_target.js` (ports of node's, MIT) and `lib/message_event.js` (a port of undici's, MIT), cached as `K.mods["ep9:errors" \| "ep9:event_target" \| "ep9:message_event"]` | first use |
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
@@ -68,9 +69,12 @@ mod stream;
 pub(crate) mod timers;
 mod util;
 pub(crate) mod vm;
+pub(crate) mod worker_threads;
 
 /// `performance.now()` of `web/performance.rs` (the clock of the Event time stamps).
 pub(crate) use event_target::host_now;
+/// The 3 names of a lazy global (`clone/mod.rs`).
+pub(crate) use event_target::lazy_names;
 /// The lazy-global steps of the EventTarget globals, for the fetch globals of `web/fetch/`.
 pub(crate) use event_target::{global_value, set_lazy};
 /// The open files (`Shared::files`).
@@ -389,6 +393,7 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:querystring" => QUERYSTRING,
         "node:timers/promises" => &["setTimeout", "setImmediate", "setInterval", "scheduler"],
         "node:stream/promises" => &["finished", "pipeline"],
+        "node:worker_threads" => worker_threads::EXPORTS,
         _ => return net_names::names(name),
     })
 }
@@ -664,6 +669,9 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:stream/promises" => more::stream_promises(cx, k)?,
         // Not a module id: the exports of node:querystring with the parts that node:url uses.
         more::QUERYSTRING => more::make_querystring(cx, k)?,
+        "node:worker_threads" => worker_threads::make(cx, k)?,
+        // Not a module id: the classes of the message ports.
+        worker_threads::RECORD => worker_threads::make_io(cx, k)?,
         // Not a module id: the record of the fetch classes (R40 W2-1), made at the first read
         // of one of their lazy globals.
         crate::web::FETCH_RECORD => crate::web::make_fetch(cx, k)?,
@@ -685,7 +693,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
                 return Ok(v);
             }
             let msg = format!(
-                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises; of node:http, node:https, node:http2, node:net, node:tls, node:dns and node:zlib only the names)"
+                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads; of node:http, node:https, node:http2, node:net, node:tls, node:dns and node:zlib only the names)"
             );
             return Err(throw_code(
                 cx,

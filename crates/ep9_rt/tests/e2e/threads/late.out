@@ -1,0 +1,6 @@
+nothing yet { a: {}, b: [ {} ] }
+an event throws DataCloneError Cannot clone object of unsupported type.
+a port throws DataCloneError Object that needs transfer was found in message but not listed in transferList
+a mark throws DataCloneError Cannot clone object of unsupported type.
+others { a: {}, b: 'e' }
+listed MessagePort
