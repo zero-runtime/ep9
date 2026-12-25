@@ -30,7 +30,12 @@ pub(crate) fn esm_syntax(source: &str, what: Compile) -> bool {
         &cjs::wrap(source),
         SourceOpts::script(Strictness::Sloppy),
     );
-    matches!(as_cjs, Err(CompileError::Syntax(_))) && module_ok(source, what)
+    match as_cjs {
+        Err(e @ CompileError::Syntax(_)) => {
+            module_ok(source, what) || is_module_syntax(&CodegenError::Compile(e))
+        }
+        _ => false,
+    }
 }
 
 /// Is `e`, the error of a compile as CommonJS, about `import`, `export` or `import.meta`? Then node takes
@@ -73,6 +78,7 @@ mod tests {
             "const x = await Promise.resolve(1);",
             "const require = 1;",
             "#!/usr/bin/env node\nexport {};",
+            "export const a = ;",
             "\u{feff}export default 1;",
             // node too: an ES module (its `require` is then a ReferenceError at run time).
             "const fs = require('fs');\nexport const a = 1;",

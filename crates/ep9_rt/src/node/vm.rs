@@ -204,8 +204,10 @@ fn make_context<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let refuse = args.get(0).as_bool() == Some(false);
+    let k = crate::keep::of_global(cx)?;
     let g = cx.create_realm()?;
     cx.with_realm(g, |cx| {
+        crate::keep::hide(cx, k)?;
         super::stack::install(cx, false)?;
         let console = cx.new_object();
         for name in CONSOLE {
@@ -446,7 +448,12 @@ fn with_import<'s, R>(
     };
     let mut load = |n: &str| hooks.load(n);
     let mut text = |n: &str, t: &str| hooks.text(n, t);
-    cx.with_module_text_host(&mut resolve, &mut load, &mut text, f)
+    // The hooks of the program do not run for an import that is refused (`custom::import_hook`).
+    let rt = shared(cx)?;
+    let before = rt.refused.replace(refuse.map(|_| file.to_string()));
+    let r = cx.with_module_text_host(&mut resolve, &mut load, &mut text, f);
+    rt.refused.replace(before);
+    r
 }
 
 /// Runs `unit` as the script `file` in the realm of `global`, in the import() host of

@@ -861,6 +861,68 @@ fn run_file_guarded(path: &Path) -> (u8, String) {
     run_guarded(opts, &buf)
 }
 
+/// A load with hooks that fails once, in a graph with a cycle: each module of the cycle goes through the
+/// hooks again at the next import, and no module comes from the disk without them. A module of the failed
+/// graph that is complete with all that it imports does not. (Not against node 24.22.1: the second import of
+/// a cycle whose load failed is an internal TypeError there.)
+#[test]
+fn a_cycle_that_failed_to_load_runs_its_hooks_again() {
+    let d = Dir::new("hooked-cycle");
+    d.file(
+        "one.mjs",
+        b"import './whole.mjs'; import { y } from './two.mjs'; import './late.mjs';\n\
+          export const x = 'disk'; export const getY = () => y;\n",
+    );
+    d.file(
+        "two.mjs",
+        b"import { x } from './three.mjs'; export const y = 'disk'; export const getX = () => x;\n",
+    );
+    d.file("three.mjs", b"export { x } from './one.mjs';\n");
+    d.file("whole.mjs", b"import './part.mjs';\n");
+    d.file("part.mjs", b"");
+    d.file("late.mjs", b"");
+    let main = d.file(
+        "main.mjs",
+        b"import { registerHooks } from 'node:module';\n\
+          const loads = []; let fails = true;\n\
+          registerHooks({ load(url, context, next) {\n\
+            const name = url.split('/').pop(); loads.push(name);\n\
+            if (name === 'late.mjs' && fails) throw new Error('once');\n\
+            const result = next(url, context);\n\
+            return { ...result, source: String(result.source).replace(\"'disk'\", \"'hooked'\") };\n\
+          } });\n\
+          await import('./one.mjs').catch((e) => print(e.message));\n\
+          print(loads.splice(0).join()); fails = false;\n\
+          const two = await import('./two.mjs');\n\
+          print(two.getX(), two.y, (await import('./one.mjs')).getY());\n\
+          print(loads.join());\n",
+    );
+    let want = "once\none.mjs,whole.mjs,part.mjs,two.mjs,three.mjs,late.mjs\nhooked hooked hooked\n\
+                two.mjs,three.mjs,one.mjs,late.mjs\n";
+    assert_eq!(run_file(&main), (0, want.to_string()));
+}
+
+/// Many files under one import, and one import of each: the loader finds an edge and the VM a module by name.
+#[test]
+fn a_module_with_many_imports_loads_each_once() {
+    let d = Dir::new("many-imports");
+    let mut all = String::new();
+    for i in 0..300 {
+        d.file(
+            &format!("m{i}.mjs"),
+            format!(
+                "import './m{}.mjs'; globalThis.n = (globalThis.n ?? 0) + 1;",
+                i * 7 % 300
+            )
+            .as_bytes(),
+        );
+        all.push_str(&format!("import './m{i}.mjs';\n"));
+    }
+    all.push_str("for (let i = 0; i < 300; i++) await import(`./m${i}.mjs`);\nprint(n);\n");
+    let main = d.file("main.mjs", all.as_bytes());
+    assert_eq!(run_file(&main), (0, "300\n".to_string()));
+}
+
 /// node's `import.meta` of a file module (node 24.22.1, `test-esm-import-meta.mjs`): the keys
 /// `dirname`, `filename`, `main`, `resolve`, `url` in that order, each a writable, enumerable,
 /// configurable data property, on an object with a null prototype; `url` is the file's URL,
@@ -1119,6 +1181,72 @@ fn hh9_an_error_of_the_loader_is_of_the_realm_that_asks() {
          type own undefined clean TypeError [ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE]: Module \
          \"<url>/ok.mjs\" is not of type \"json\"\n"
     );
+}
+
+/// While a hook of `registerHooks` is registered, `import()` from a `node:vm` context is an error of that
+/// context that says so: no hook runs, and nothing stays for a later import in the main context. With no hook,
+/// before the first one and after the last one, a context imports as in a program that has none. (node runs
+/// the hooks: its contexts share the modules of the main one.)
+#[test]
+fn import_in_a_context_is_refused_while_a_hook_is_registered() {
+    let d = Dir::new("hooked-context");
+    d.file(
+        "early.mjs",
+        b"export const v = 'disk'; export const more = () => import('./late.mjs');",
+    );
+    d.file(
+        "late.mjs",
+        b"import { t } from './dep.mjs'; export const v = 'disk ' + t;",
+    );
+    d.file("dep.mjs", b"export const t = 'disk';");
+    d.file("data.json", b"{ \"v\": \"disk\" }");
+    let main = d.file(
+        "main.js",
+        b"const vm = require('node:vm');\n\
+          const path = require('node:path');\n\
+          const { registerHooks } = require('node:module');\n\
+          const context = vm.createContext({});\n\
+          const options = { filename: path.join(__dirname, 'code.js'),\n\
+            importModuleDynamically: vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER };\n\
+          const own = vm.runInContext('TypeError', context);\n\
+          const attempt = async (what, f) => {\n\
+            try { print(what, (await f()).v); } catch (e) { print(what, e instanceof own, e.message); }\n\
+          };\n\
+          const inContext = (what, code) => attempt(what, () => vm.runInContext(code, context, options));\n\
+          (async () => {\n\
+            await inContext('no hook', \"import('./early.mjs').then((ns) => { globalThis.more = ns.more; return ns; })\");\n\
+            const asked = [];\n\
+            const load = (url, context, next) => {\n\
+              asked.push(url.split('/').pop());\n\
+              const result = next(url, context);\n\
+              return { ...result, source: String(result.source).replaceAll('disk', 'hooked') };\n\
+            };\n\
+            const hooks = [registerHooks({ load }), registerHooks({ resolve: (s, c, next) => next(s, c) })];\n\
+            for (const hook of hooks) {\n\
+              await inContext('import', \"import('./late.mjs')\");\n\
+              await inContext('json', \"import('./data.json', { with: { type: 'json' } })\");\n\
+              await inContext('a module of it', 'more()');\n\
+              await inContext('loaded', \"import('./early.mjs')\");\n\
+              print('asked', asked.length);\n\
+              hook.deregister();\n\
+            }\n\
+            await inContext('no hook again', \"import('./early.mjs')\");\n\
+            const again = registerHooks({ load });\n\
+            await attempt('main', () => vm.runInThisContext(\"import('./late.mjs')\", options));\n\
+            print('asked', asked.join());\n\
+            again.deregister();\n\
+          })();\n",
+    );
+    let (status, out) = run_file(&main);
+    let refused = "true import() from a node:vm context is not supported yet while a hook of \
+                   module.registerHooks() is registered";
+    let four =
+        ["import", "json", "a module of it", "loaded"].map(|what| format!("{what} {refused}\n"));
+    let four = four.concat() + "asked 0\n";
+    let want = format!(
+        "no hook disk\n{four}{four}no hook again disk\nmain hooked hooked\nasked late.mjs,dep.mjs\n"
+    );
+    assert_eq!((status, out), (0, want));
 }
 
 /// HH-4: `require` of an ES module that a `node:vm` context calls gives errors of the realm of that

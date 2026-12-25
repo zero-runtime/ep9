@@ -53,6 +53,15 @@ pub(crate) struct Shared {
     pub(crate) timers: crate::node::timers::State,
     /// The open files of `node:fs` by their numbers (`node/fs/files.rs`).
     pub(crate) files: crate::node::Files,
+    /// True once `node:module` is open: the program can have changed a step of `require`
+    /// (`module/class.rs`).
+    pub(crate) module_class: Cell<bool>,
+    /// True once the code of `module.registerHooks` is loaded: a hook can be there.
+    pub(crate) module_hooks: Cell<bool>,
+    /// The file name of the `node:vm` script that runs now, if node refuses its `import()` calls.
+    pub(crate) refused: RefCell<Option<String>>,
+    /// The entry, while no one has its module object (`module/cjs.rs`).
+    pub(crate) late_main: RefCell<Option<crate::module::cjs::LateMain>>,
     /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
     pub(crate) units: crate::load::Units,
     /// The debugger endpoint of `--inspect` (`inspect/`): empty with no such flag.

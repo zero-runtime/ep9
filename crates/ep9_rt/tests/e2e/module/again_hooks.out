@@ -1,0 +1,6 @@
+true 1
+true true true [ 'os', 'os' ]
+true true []
+true true true [ 'os', 'node:os' ]
+true 5
+true true true [] 1

@@ -1,0 +1,15 @@
+types.cts default,module.exports,name,port 80
+common/lib.ts default,module.exports,port,server 80
+syntax1.js SyntaxError Unexpected identifier 'bar'
+syntax3.js SyntaxError Unexpected token ';'
+named.mjs SyntaxError Named export 't' not found. The requested module './cjs.cjs' is a CommonJS module, which may not support all module.exports as named exports.
+gives.cjs default,module.exports undefined
+ERR_INVALID_PACKAGE_CONFIG [ 'code' ] Error: Invalid package config <top>/interop/errors/node_modules/badjson/package.json.
+compile types.cts false
+types.cts default,module.exports,name,port 80
+compile lib.ts false
+common/lib.ts default,module.exports,port,server 80
+syntax1.js SyntaxError Unexpected identifier 'bar'
+syntax3.js SyntaxError Unexpected token ';'
+named.mjs SyntaxError Named export 't' not found. The requested module './cjs.cjs' is a CommonJS module, which may not support all module.exports as named exports.
+ERR_INVALID_PACKAGE_CONFIG [ 'code' ] Error: Invalid package config <top>/interop/errors/node_modules/badjson/package.json.

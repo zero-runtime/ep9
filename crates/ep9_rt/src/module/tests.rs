@@ -200,13 +200,13 @@ fn r3_a_file_url_is_its_path() {
     let url = url_of(&spaced);
     assert!(url.contains("a%20b%25c.mjs"), "{url}");
     assert_eq!(l.resolved(&name(&main), &url), Ok(name(&spaced)));
-    // The host `localhost`, a query and a fragment.
+    // The host `localhost`; with a query or a fragment it is another module, named by its URL.
     if cfg!(unix) {
         let local = url.replacen("file://", "file://localhost", 1);
         assert_eq!(l.resolved(&name(&main), &local), Ok(name(&spaced)));
         assert_eq!(
             l.resolved(&name(&main), &format!("{url}?v=1#top")),
-            Ok(name(&spaced))
+            Ok(format!("{url}?v=1#top"))
         );
     }
     let mut err = |s: &str| l.resolve(EVAL_NAME, s).expect_err("a bad file URL").code;
@@ -808,7 +808,11 @@ fn a_file_next_door_is_the_one_that_a_search_finds() {
         name: name(path),
         path: Some(path.to_path_buf()),
         format: Format::Esm,
+        detected: false,
         edges: Vec::new(),
+        places: Default::default(),
+        loaded: false,
+        known: Default::default(),
     };
     let specs = [
         "./a.mjs",

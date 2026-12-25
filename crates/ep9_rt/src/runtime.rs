@@ -131,6 +131,10 @@ impl Runtime {
         // HH-2: `import.meta` gets node's keys (`module::meta`).
         isolate.set_import_meta_hook(Some(crate::module::meta::fill));
         isolate.set_module_error_hook(Some(crate::module::error::hook));
+        // HH-13: the hooks of `module.registerHooks` run before an `import()`.
+        isolate.set_import_hook(Some(crate::module::custom::import_hook));
+        // HH-14: the loader looks into `require.cache` before it takes what it knows of a file.
+        isolate.set_module_load_hook(Some(crate::module::load_hook));
         // `codeGeneration.strings: false` of a node:vm context.
         isolate.set_compile_strings_hook(Some(crate::node::vm::compile_strings));
         isolate
@@ -186,6 +190,10 @@ impl Runtime {
             ticks_maybe: Cell::new(false),
             tick_threw: Cell::new(false),
             threads: Default::default(),
+            module_class: Cell::new(false),
+            module_hooks: Cell::new(false),
+            refused: RefCell::default(),
+            late_main: RefCell::default(),
             vm: RefCell::default(),
             console: Default::default(),
             patterns: RefCell::default(),

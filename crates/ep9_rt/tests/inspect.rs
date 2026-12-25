@@ -788,6 +788,29 @@ fn breakpoints_in_files_of_each_format() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// With no client such an entry runs with no module object.
+#[test]
+fn an_entry_that_does_not_name_its_module() {
+    let file = std::env::temp_dir().join(format!("ep9rt-inspect-alone-{}.cjs", std::process::id()));
+    std::fs::write(&file, "const own = 7;\nprint(own);\n").unwrap();
+    let t = Target::start(&["--inspect-brk=0", file.to_str().unwrap()]);
+    let mut c = t.connect();
+    c.start();
+    let paused = c.event("Debugger.paused");
+    let id = at(&paused, "callFrames.0.callFrameId").as_str().unwrap();
+    let asked =
+        "[module.id, module.loaded, require.main === module, typeof require('node:fs').statSync]";
+    let params = format!(r#"{{"callFrameId":"{id}","expression":"{asked}","returnByValue":true}}"#);
+    let answer = c.send("Debugger.evaluateOnCallFrame", &params);
+    let value = string(at(&answer, "result.result.value"));
+    assert_eq!(value, r#"[".",false,true,"function"]"#);
+    c.post("Debugger.resume", "{}");
+    c.event("Runtime.executionContextDestroyed");
+    c.close();
+    assert_eq!(t.end(), (Some(0), "7\n".into()));
+    std::fs::remove_file(&file).unwrap();
+}
+
 #[test]
 fn console_calls_and_the_last_error() {
     let source = "const o = { a: 1 }; console.log('x', o, -0); console.warn('w'); \

@@ -1,0 +1,32 @@
+first default={"old":1} old=1
+in the cache default={"old":1} old=1
+deleted default={"fresh":2} fresh=2
+no query default={"fresh":2} fresh=2
+static import fresh=2
+given on default={"old":1} old=1
+in the cache default={"old":1} old=1
+deleted default,fresh,module.exports
+a new file d,default,last,module.exports
+the first again default,last,module.exports
+require old
+import default={"old":1} old=1
+require fresh
+import default={"fresh":2} fresh=2
+import default={"last":3} last=3
+CommonJS default={"old":1} old=1
+a module fresh=2
+require {"old":1}
+require {"fresh":2}
+a module fresh=2
+CommonJS default={"fresh":2} last=undefined
+require {"last":3}
+CommonJS default={"last":3} last=3
+no format SyntaxError Unexpected token '='
+CommonJS default={"g":1} g=1
+together both=1 default={"old":1,"both":1} old=1 | both=1 default={"old":1,"both":1} old=1
+hooked default={"hooked":1} hooked=1
+in the cache default={"hooked":1} hooked=1
+deleted default={"i":1} i=1
+no query default={"i":1} i=1
+first default={"j":1,"k":2} j=1 k=2
+another object default={"j":"other"} j="other" k=undefined

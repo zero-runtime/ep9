@@ -260,8 +260,8 @@ pub(crate) mod realmf {
     /// `[[TemplateMap]]`: an ELEMENTS list (entry 0 = the used count) that owns the template
     /// objects this realm made (`realm::add_template`); undefined until the first one.
     pub const TEMPLATES: usize = 32;
-    /// `[[HostDefined]]`: the realm's module map (`module.rs` `map_get`, `map_add`): an
-    /// ELEMENTS list, entry 0 the count n, then n pairs (name atom, MODULE record).
+    /// `[[HostDefined]]`: the realm's module map (`module.rs` `map_get`, `map_add`): an ELEMENTS list,
+    /// entry 0 the count n, then n pairs (name atom, MODULE record), then an index of the names.
     pub const HOST_DEFINED: usize = 40;
     /// OBJECT_LAYOUT 5 (V10-D11): the cached shape of this realm's mapped arguments objects,
     /// or undefined (M5-P2 VMIC builds the ARGS fast path).
