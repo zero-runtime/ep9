@@ -32,6 +32,7 @@
 
 pub mod currency;
 pub mod decimal;
+mod plain;
 pub mod range;
 pub mod scientific;
 pub mod unit;
@@ -757,6 +758,28 @@ pub fn to_locale_string<'s>(
     Ok(cx.new_string(&s)?.into())
 }
 
+/// Number.prototype.toLocaleString (20.2.1 in ECMA-402) of the Number `x`: [`to_locale_string`] of its
+/// mathematical value.
+pub fn number_to_locale_string<'s>(
+    cx: &mut Cx<'s>,
+    x: f64,
+    locales: Local<'s>,
+    options: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let r = locale_string_format(cx, locales, options)?;
+    format_number(cx, &r, x)
+}
+
+/// FormatNumeric ( numberFormat, x ) (16.5.5) of a Number.
+fn format_number<'s>(cx: &mut Cx<'s>, r: &Resolved, x: f64) -> JsResult<Local<'s>> {
+    if let Some(s) = plain::text(cx, r, x)? {
+        return Ok(s);
+    }
+    let x = decimal::mv_of_number(cx, x)?;
+    let s = format_numeric(cx, r, &x)?;
+    Ok(cx.new_string(&s)?.into())
+}
+
 // ---- the JS functions -------------------------------------------------------------------------
 
 /// Intl.NumberFormat ( [ locales [ , options ] ] ) (16.1.1). NewTarget undefined is allowed
@@ -840,6 +863,9 @@ fn number_format_function<'s>(
     let nf = cx.closure_data(args.callee());
     let r = read(cx, nf)?;
     // 3-4. Let x be ? ToIntlMathematicalValue(value).
+    if let Some(x) = args.get(0).as_number() {
+        return format_number(cx, &r, x);
+    }
     let x = decimal::to_intl_mv(cx, args.get(0))?;
     // 5. Return FormatNumeric(nf, x).
     let s = format_numeric(cx, &r, &x)?;

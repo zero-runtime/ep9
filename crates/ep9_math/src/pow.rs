@@ -158,8 +158,7 @@ fn special(x: f64, y: f64) -> Option<f64> {
 /// and zero exponents, exponent 1, and integer bases with small non-negative integer exponents
 /// whose result is an integer of at most 2^53. `None` for everything else (H36: no libm `pow`).
 ///
-/// Moved unchanged from ep9_vm `numconv::pow_exact` (M0 week 4). [`pow_js`] runs it before the
-/// correctly rounded core.
+/// From ep9_vm `numconv::pow_exact` (M0 week 4). [`pow_js`] runs it before the correctly rounded core.
 fn pow_exact(base: f64, exp: f64) -> Option<f64> {
     if exp.is_nan() {
         return Some(f64::NAN);
@@ -181,17 +180,19 @@ fn pow_exact(base: f64, exp: f64) -> Option<f64> {
             0.0
         });
     }
-    if base.fract() != 0.0 || !(0.0..=64.0).contains(&exp) || exp.fract() != 0.0 {
+    // (Both are integers if they come back from an integer type: no call of `trunc`.)
+    if !(0.0..=64.0).contains(&exp) || f64::from(exp as u32) != exp {
         return None;
     }
-    if base.abs() > 9_007_199_254_740_992.0 {
+    let b = base as i64;
+    if base.abs() > 9_007_199_254_740_992.0 || b as f64 != base {
         return None;
     }
-    let b = base as i128;
-    let mut r: i128 = 1;
+    let mut r: i64 = 1;
     for _ in 0..exp as u32 {
+        // (past an i64 is past 2^53)
         r = r.checked_mul(b)?;
-        if r.unsigned_abs() > 1u128 << 53 {
+        if r.unsigned_abs() > 1 << 53 {
             return None;
         }
     }
@@ -3460,6 +3461,37 @@ mod tests {
         assert_eq!(pow_exact(2.0, 54.0), None);
         assert_eq!(pow_exact(2.0, 0.5), None);
         assert_eq!(pow_exact(1.5, 2.0), None);
+    }
+
+    /// Each whole base up to 1,000 and some at the edge, with each exponent: the exact power if it is at most
+    /// 2^53 (counted in 128 bits here), else nothing.
+    #[test]
+    fn pow_exact_is_the_whole_power() {
+        let edge = [
+            1 << 26,
+            (1 << 26) + 1,
+            94_906_265,
+            94_906_266,
+            1 << 53,
+            (1 << 53) - 1,
+            1 << 40,
+        ];
+        for b in (0..=1000_i64).chain(edge) {
+            for base in [b, -b] {
+                for e in 2..=66_u32 {
+                    let mut power = Some(1_i128);
+                    for _ in 0..e {
+                        power = power
+                            .map(|p| p * i128::from(base))
+                            .filter(|p| p.unsigned_abs() <= 1 << 53);
+                    }
+                    let want = power.filter(|_| e <= 64 || b == 0).map(|p| p as f64);
+                    assert_eq!(pow_exact(base as f64, f64::from(e)), want, "{base} ** {e}");
+                }
+            }
+        }
+        assert_eq!(pow_exact(9_007_199_254_740_994.0, 2.0), None);
+        assert_eq!(pow_exact(3.0, -1.0), None);
     }
 
     /// The M0 `numconv::exponentiate` (pow_exact plus the infinite-exponent rules), kept as the

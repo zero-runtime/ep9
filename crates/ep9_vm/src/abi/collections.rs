@@ -26,7 +26,7 @@
 
 use ep9_value::{JsResult, Throw};
 
-use super::dense::new_array_of;
+use super::dense::{new_array_of, new_array_of_numbers};
 use super::{Cx, JsArray, JsObject, Local, ObjectClass, ready};
 use crate::builtins::IntrinsicId;
 use crate::frame::{HOLE, UNDEFINED, int32_bits, int32_of};
@@ -511,28 +511,56 @@ impl<'s> Cx<'s> {
     /// The keys (or the `values` of a Map) of the live entries of the table `t` from entry `from`
     /// on, as a new Array: two passes over the table (the elements kind and the count, then the
     /// copy), with no JS run between them. `None` (nothing done) for a table that is not the last
-    /// one of its collection, for an Array that would have a DOUBLE store, and when a poll is due:
-    /// the caller steps. One interrupt budget unit per entry and one for the end, as the steps.
-    /// GC point.
+    /// one of its collection, and when a poll is due: the caller steps. One interrupt budget unit per
+    /// entry and one for the end, as the steps. GC point.
     fn array_of_entries(
         &mut self,
         t: u64,
         from: usize,
         values: bool,
     ) -> Option<Local<'s, JsArray>> {
+        if let Some((n, words)) = table::whole_words(t, from, values) {
+            let mut kind = elements::kind::PACKED_INT32;
+            // (all of them have the tag of an int32 if their common bits have it)
+            const INT: u64 = ep9_value::encoding::NUMBER_TAG;
+            let ints = words.clone().fold(u64::MAX, |all, v| all & v) & INT == INT;
+            // (a kind that takes any value cannot change any more)
+            for v in words.clone().take(if ints { 0 } else { usize::MAX }) {
+                kind = elements::join(kind, elements::value_kind(v));
+                if kind == elements::kind::PACKED_ELEMENTS {
+                    break;
+                }
+            }
+            return self.array_of_words(n, kind, words);
+        }
         let words = table::live_words(t, from, values)?;
         let (mut n, mut kind) = (0u32, elements::kind::PACKED_INT32);
         for v in words.clone() {
             n += 1;
             kind = elements::join(kind, elements::value_kind(v));
         }
+        self.array_of_words(n, kind, words)
+    }
+
+    /// The end of [`Cx::array_of_entries`]: the interrupt units, then the Array.
+    #[inline(always)]
+    fn array_of_words(
+        &mut self,
+        n: u32,
+        kind: u8,
+        words: impl Iterator<Item = u64>,
+    ) -> Option<Local<'s, JsArray>> {
         let units = i64::from(n) + 1;
-        if elements::storage(kind) != Some(elements::Storage::Values) || self.cx.budget <= units {
+        if self.cx.budget <= units {
             return None;
         }
         self.cx.budget -= units;
-        // GC point: `t` lives in a Rust local (CSS).
-        Some(Self::local(new_array_of(self.rt(), kind, n, words)))
+        // GC point: the table lives in a Rust local of the caller (CSS).
+        Some(Self::local(match elements::storage(kind) {
+            Some(elements::Storage::Values) => new_array_of(self.rt(), kind, n, words),
+            Some(elements::Storage::Doubles) => new_array_of_numbers(self.rt(), kind, n, words),
+            _ => return None,
+        }))
     }
 
     /// CanBeHeldWeakly(v) (§9.13): an object, or a symbol that `Symbol.for` did not make

@@ -704,6 +704,10 @@ enum KeyType {
 fn get_own_property_keys<'s>(cx: &mut Cx<'s>, o: Local<'s>, ty: KeyType) -> JsResult<Local<'s>> {
     // 1. Let obj be ? ToObject(O).
     let obj = cx.to_object(o)?;
+    // (OWN-WALK: all steps for a plain object, in one pass)
+    if let Some(a) = cx.own_names(obj, matches!(ty, KeyType::Symbol))? {
+        return Ok(a.value());
+    }
     // 2. Let keys be ? obj.[[OwnPropertyKeys]]() (a new array).
     let (keys, len) = own_keys(cx, obj)?;
     // a. If nextKey is a Symbol and type is symbol, or if nextKey is a String and type is string.

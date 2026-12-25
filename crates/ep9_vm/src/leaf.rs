@@ -571,6 +571,14 @@ fn other_next(cx: &mut Cx, it: u64, target: u64, i: u32) -> u64 {
         };
     }
     let of = kinds::cell_kind(target);
+    // (an element of a view of a fixed length)
+    if kinds::is_view_kind(of)
+        && object::iterator_kind(it) == object::iter_kind::VALUES
+        && i != u32::MAX
+        && let Some(v) = crate::typed_array::plain_get(rt, target, u64::from(i))
+    {
+        return step(cx, it, i, object::iter_kind::VALUES, v);
+    }
     let len = if kinds::is_view_kind(of) {
         crate::typed_array::length(rt, target)
     } else if of == kinds::OBJECT.get() {
@@ -1032,6 +1040,7 @@ fn char_code_at(_: &mut Cx, s: u64, i: u64, _: u64) -> u64 {
 /// The forms, by name. The builtin table names them (`ep9_vm::internals::leaf`).
 pub mod forms {
     use super::Leaf;
+    pub use super::more::forms::*;
 
     pub const MATH_FLOOR: Leaf = Leaf::pure(1, super::floor);
     pub const MATH_CEIL: Leaf = Leaf::pure(1, super::ceil);
@@ -1117,9 +1126,18 @@ pub(crate) fn of_host_function(f: crate::host::HostFn) -> (Option<LeafFn>, u8) {
         Leaf::pure(1, push).parts()
     } else if is(crate::natives::iterator_next) {
         Leaf::gc(0, array_iterator_next).parts()
+    } else if is(crate::natives::object_to_string) {
+        Leaf::gc(0, more::object_to_string).parts()
+    } else if is(crate::natives::string_iterator_next) {
+        Leaf::gc(0, more::string_iterator_next).parts()
     } else {
         (None, 0)
     }
 }
+
+// The forms of the String, Number, Math, Date and other functions (lane builtin-map).
+mod more;
+pub(crate) use more::{ANY, LIST, with_list};
+pub use more::{DateField, Short, ShortList};
 
 const _: () = assert!(NULL != DECLINE && UNDEFINED != DECLINE && FALSE != DECLINE);

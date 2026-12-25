@@ -1,0 +1,125 @@
+keys empty A{length#:0} | small A{0:"a",1:"b",2:"c",length#:3} | index A{0:"1",1:"2",2:"z",length#:3} | symbols A{0:"a",length#:1} | hidden A{0:"b",length#:1} | ..1546:1077489113
+values empty A{length#:0} | small A{0:1,1:"x",2:null,length#:3} | index A{0:"a",1:"b",2:1,length#:3} | symbols A{0:1,length#:1} | hidden A{0:2,length#:1} | gett ..1286:-2086779872
+entries empty A{length#:0} | small A{0:A{0:"a",1:1,length#:2},1:A{0:"b",1:"x",length#:2},2:A{0:"c",1:null,length#:2},length#:3} | index A{0:A{0:"1",1:"a",length ..3626:1199577517
+names empty A{length#:0} | small A{0:"a",1:"b",2:"c",length#:3} | index A{0:"1",1:"2",2:"z",length#:3} | symbols A{0:"a",length#:1} | hidden A{0:"a",1:"b",lengt ..1641:-834419857
+syms empty A{length#:0} | small A{length#:0} | index A{length#:0} | symbols A{0:Symbol(s1),1:Symbol(s2),length#:2} | hidden A{length#:0} | getter A{length#:0} | ..787:-11394792
+frozen empty false | small false | index false | symbols false | hidden false | getter false | throws false | dict false | big false | inst false | nul false |  ..469:129118869
+sealed empty false | small false | index false | symbols false | hidden false | getter false | throws false | dict false | big false | inst false | nul false |  ..468:1600095598
+ext empty true | small true | index true | symbols true | hidden true | getter true | throws true | dict true | big true | inst true | nul true | frozen false | ..454:-1848990575
+desc empty undefined | small {value:1,writable:true,enumerable:true,configurable:true} | index undefined | symbols {value:1,writable:true,enumerable:true,config ..1095:1789934881
+desc0 empty undefined | small undefined | index undefined | symbols undefined | hidden undefined | getter undefined | throws undefined | dict undefined | big un ..960:716962467
+descLength empty undefined | small undefined | index undefined | symbols undefined | hidden undefined | getter undefined | throws undefined | dict undefined | b ..970:-281434343
+descNone empty undefined | small undefined | index undefined | symbols undefined | hidden undefined | getter undefined | throws undefined | dict undefined | big ..617:792843977
+descs empty {} | small {a:{value:1,writable:true,enumerable:true,configurable:true},b:{value:"x",writable:true,enumerable:true,configurable:true},c:{value:null, ..7988:-1451332380
+hasOwn empty false | small true | index false | symbols true | hidden true | getter true | throws true | dict false | big false | inst false | nul false | froze ..477:-1538033862
+own empty false | small true | index false | symbols true | hidden true | getter true | throws true | dict false | big false | inst false | nul false | frozen t ..474:-53834632
+own0 empty false | small false | index false | symbols false | hidden false | getter false | throws false | dict false | big false | inst false | nul false | fr ..478:-1569471618
+ownSym empty false | small false | index false | symbols true | hidden false | getter false | throws false | dict false | big false | inst false | nul false | f ..486:1657449197
+isEnum empty false | small true | index false | symbols true | hidden false | getter true | throws true | dict false | big false | inst false | nul false | froz ..478:566763765
+isEnum0 empty false | small false | index false | symbols false | hidden false | getter false | throws false | dict false | big false | inst false | nul false | ..481:857584490
+proto empty true | small true | index true | symbols true | hidden true | getter true | throws true | dict true | big true | inst false | nul false | frozen tru ..469:-534971872
+isProto empty true | small true | index true | symbols true | hidden true | getter true | throws true | dict true | big true | inst true | nul false | frozen tr ..454:-1345925309
+create empty {} | small {} | index {} | symbols {} | hidden {} | getter {} | throws {} | dict {} | big {} | inst {} | nul {} | frozen {} | sealed {} | fixed {}  ..419:1553250604
+create2 empty {n!#:1} | small {n!#:1} | index {n!#:1} | symbols {n!#:1} | hidden {n!#:1} | getter {n!#:1} | throws {n!#:1} | dict {n!#:1} | big {n!#:1} | inst { ..560:413557169
+create3 empty {} | small {} | index {} | symbols {} | hidden {} | getter {} | throws {} | dict {} | big {} | inst {} | nul {} | frozen {} | sealed {} | fixed {} ..420:1667712268
+assign empty {} | small {a:1,b:"x",c:null} | index {1:"a",2:"b",z:1} | symbols {a:1,Symbol(s1):2,Symbol(s2):3} | hidden {b:2} | getter {a:"got",b:2} | throws Ra ..1040:1829783110
+assign2 empty {b:0,c:1} | small {b:"x",a:1,c:1} | index {1:"a",2:"b",b:0,z:1,c:1} | symbols {b:0,a:1,c:1,Symbol(s1):2,Symbol(s2):3} | hidden {b:2,c:1} | getter  ..1270:-2066063895
+assignTo empty {a:"new",n:1} | small {a:"new",b:"x",c:null,n:1} | index {1:"a",2:"b",z:1,a:"new",n:1} | symbols {a:"new",n:1,Symbol(s1):2,Symbol(s2):3} | hidden ..1475:1215231682
+freeze empty {}X | small {a!:1,b!:"x",c!:null}X | index {1!:"a",2!:"b",z!:1}X | symbols {a!:1,Symbol(s1)!:2,Symbol(s2)!:3}X | hidden {a!#:1,b!:2}X | getter {a:g ..1331:-975850972
+seal empty {}X | small {a:1,b:"x",c:null}X | index {1:"a",2:"b",z:1}X | symbols {a:1,Symbol(s1):2,Symbol(s2):3}X | hidden {a#:1,b:2}X | getter {a:get,b:2}X | th ..1224:-1630253470
+object empty true | small true | index true | symbols true | hidden true | getter true | throws true | dict true | big true | inst true | nul true | frozen true ..452:-1178548045
+tag empty "[object Object]" | small "[object Object]" | index "[object Object]" | symbols "[object Object]" | hidden "[object Object]" | getter "[object Object] ..890:-240105113
+valueOf empty true | small true | index true | symbols true | hidden true | getter true | throws true | dict true | big true | inst true | nul true | frozen tru ..461:-833568766
+spread empty {} | small {a:1,b:"x",c:null} | index {1:"a",2:"b",z:1} | symbols {a:1,Symbol(s1):2,Symbol(s2):3} | hidden {b:2} | getter {a:"got",b:2} | throws Ra ..1040:1829783110
+rest empty {} | small {b:"x",c:null} | index {1:"a",2:"b",z:1} | symbols {Symbol(s1):2,Symbol(s2):3} | hidden {b:2} | getter {b:2} | throws RangeError: get | di ..1020:1048790285
+forIn empty A{length#:0} | small A{0:"a",1:"b",2:"c",length#:3} | index A{0:"1",1:"2",2:"z",length#:3} | symbols A{0:"a",length#:1} | hidden A{0:"b",length#:1}  ..1553:-2086970965
+inA empty false | small true | index false | symbols true | hidden true | getter true | throws true | dict false | big false | inst false | nul false | frozen t ..494:585837549
+in0 empty false | small false | index false | symbols false | hidden false | getter false | throws false | dict false | big false | inst false | nul false | fro ..498:-343537559
+is empty true | small true | index true | symbols true | hidden true | getter true | throws true | dict true | big true | inst true | nul true | frozen true | s ..441:-465266049
+rkeys empty A{length#:0} | small A{0:"a",1:"b",2:"c",length#:3} | index A{0:"1",1:"2",2:"z",length#:3} | symbols A{0:"a",1:Symbol(s1),2:Symbol(s2),length#:3} |  ..1733:381896303
+rhas empty false | small true | index false | symbols true | hidden true | getter true | throws true | dict false | big false | inst false | nul false | frozen  ..495:1608200545
+rget empty undefined | small 1 | index undefined | symbols 1 | hidden 1 | getter "got" | throws RangeError: get | dict undefined | big undefined | inst undefine ..551:-65934300
+rset empty true | small true | index true | symbols true | hidden true | getter false | throws false | dict true | big true | inst true | nul true | frozen fals ..483:-1372774707
+rdesc empty undefined | small {value:1,writable:true,enumerable:true,configurable:true} | index undefined | symbols {value:1,writable:true,enumerable:true,confi ..1096:-2109136868
+rdel empty true | small true | index true | symbols true | hidden true | getter true | throws true | dict true | big true | inst true | nul true | frozen false  ..480:1767718525
+toStr empty "[object Object]" | small "[object Object]" | index "[object Object]" | symbols "[object Object]" | hidden "[object Object]" | getter "[object Objec ..701:-788297875
+key empty undefined | small undefined | index undefined | symbols undefined | hidden undefined | getter undefined | throws undefined | dict undefined | big unde ..572:259275814
+for-in a,extra,0,extra
+[object PP] [object PP]
+[object Object]
+[object all] [object all] [object all] [object Null] [object all] [object all] [object all]
+[object Object] [object Object] [object Object] [object Object] [object Object]
+v v TypeError TypeError
+bound g 3 global/7/8//2 {value:"bound g",writable:false,enumerable:false,configurable:true} false {}
+bound g 3 global/7/8//2 {value:"bound g",writable:false,enumerable:false,configurable:true} false {}
+bound g 3 {t:1}/7/8//2 {value:"bound g",writable:false,enumerable:false,configurable:true} false {}
+bound g 3 {t:1}/7/8//2 {value:"bound g",writable:false,enumerable:false,configurable:true} false {}
+bound g 2 {t:1}/1/7/8/3 {value:"bound g",writable:false,enumerable:false,configurable:true} false {}
+bound g 2 {t:1}/1/7/8/3 {value:"bound g",writable:false,enumerable:false,configurable:true} false {}
+bound g 1 {t:1}/1/2/7/4 {value:"bound g",writable:false,enumerable:false,configurable:true} false {}
+bound g 1 {t:1}/1/2/7/4 {value:"bound g",writable:false,enumerable:false,configurable:true} false {}
+bound g 0 {t:1}/1/2/3/6 {value:"bound g",writable:false,enumerable:false,configurable:true} false {}
+bound g 0 {t:1}/1/2/3/6 {value:"bound g",writable:false,enumerable:false,configurable:true} false {}
+[bound ] [bound ]
+bound dyn 6
+0
+0
+{a:"k"} bound K TypeError
+TypeError bound g
+bound K null
+5,5,Number q,q,String true,true,Boolean Symbol(s1),Symbol(s1),Symbol 6,6,BigInt 0,0,Number NaN,NaN,Number
+5,5,Number q,q,String true,true,Boolean Symbol(s1),Symbol(s1),Symbol 6,6,BigInt 0,0,Number NaN,NaN,Number
+5,5,Number q,q,String true,true,Boolean Symbol(s1),Symbol(s1),Symbol 6,6,BigInt 0,0,Number NaN,NaN,Number
+Number 1/1 TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError 1/1 TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError
+String TypeError/TypeError "x"/x TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError "x"/x TypeError/TypeError TypeError/TypeError TypeError/TypeError
+Boolean TypeError/TypeError TypeError/TypeError false/false TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError false/false TypeError/TypeError TypeError/TypeError
+Symbol TypeError/TypeError TypeError/TypeError TypeError/TypeError Symbol(s2)/Symbol(s2) TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError Symbol(s2)/Symbol(s2) TypeError/TypeError
+BigInt TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError 3n/3 TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError TypeError/TypeError 3n/3
+number object number
+s1 undefined true s2 TypeError
+ReferenceError undefined undefined object symbol
+number
+string l
+in dense 11101010011101000001
+in holes 10101010010101000000
+in doubles 10101010010101000000
+in long 10001010010101000000
+in empty 00001000000101000000
+in frozen 11001010011101000001
+in plain 01001000001010000001
+in text 11001010011101000001
+in args 11001010011101000001
+in bytes 11100010011101000001
+in detached 00000000000101000000
+in fn 00001000000100000000
+in bare 00000000000000000000
+in sub 00001000000101000000
+in own 01001000001010000001
+in proxy 01000000001TypeError00000001
+in 7 TypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeErrorTypeError
+in TypeError,TypeError,TypeError,TypeError,TypeError,TypeError
+typeof undefined,undefined,undefined number,number,number undefined,undefined,undefined string,string,string undefined,undefined,undefined function,function,function undefined,undefined,undefined bigint,bigint,bigint object,object,object undefined,undefined,undefined
+dead ReferenceError ReferenceError ReferenceError
+dead number number
+for-in pop 01/01/ 01/01/ 01/01/ 02/02/ //
+for-in shift 01/01/ 01/01/ 01/01/ 02/02/ //
+for-in push 0123/0123/ 0123/0123/ 0123/0123/ 023/023/ //
+for-in next 02/02/ 02/02/ 02/02/ 02/02/ //
+for-in back 0123/0123/ 0123/0123/ 0123/0123/ 023/023/ //
+for-in cut 01/01/ 01/01/ 01/01/ 0/0/ //
+for-in none 0/0/ 0/0/ 0/0/ 0/0/ //
+for-in freeze 0123/0123/ 0123/0123/ 0123/0123/ 023/023/ //
+for-in named 0123/0123/ 0123/0123/ 0123/0123/ 023/023/ //
+for-in splice 01/01/ 01/01/ 01/01/ 02/02/ //
+for-in kind 0123/0123/ 0123/0123/ 0123/0123/ 023/023/ //
+for-in far 0123/0123/ 0123/0123/ 0123/0123/ 023/023/ //
+for-in above 0123/01234/ 0123/01234/ 0123/01234/ 023/01234/ //
+for-in proto 0123/0123/ 0123/0123/ 0123/0123/ 023/023/ //
+for-in copy 0123/0123/ 0123/0123/ 0123/0123/ 023/023/ //
+tags Object==,top==,mid==,low==,mid==,Object==,top==,Object==,got==,other==,Object==,new==,Object==,Map==
+tags Map==,Object==,Object==,Map==,Map==
+tags t0==,Object==,Object==,t3==,Object==,Object==,t6==,Object==,Object==,t9==,Object==,Object==,t12==,Object==,Object==,t15==,Object==,Object==,t18==,Object==
+tags t0==,Object==,Object==,t3==,Object==,Object==,t6==,Object==,Object==,t9==,Object==,Object==,t12==,Object==,Object==,t15==,Object==,Object==,t18==,Object==
+tags t0==,Object==,Object==,t3==,Object==,Object==,t6==,Object==,Object==,t9==,Object==,Object==,t12==,Object==,Object==,t15==,Object==,Object==,t18==,Object==
+tags Object==,u1==,Object==,u3==,Object==,u5==,Object==,u7==,Object==,u9==,Object==,u11==,Object==,u13==,Object==,u15==,Object==,u17==,Object==,u19==
+tags Object==,u1==,Object==,u3==,Object==,u5==,Object==,u7==,Object==,u9==,Object==,u11==,Object==,u13==,Object==,u15==,Object==,u17==,Object==,u19==

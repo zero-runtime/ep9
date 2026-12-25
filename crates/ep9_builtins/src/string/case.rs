@@ -74,18 +74,109 @@ pub fn to_lowercase(s: &str) -> String {
 
 /// The case mapping of the code units `s`.
 fn map_case(s: &[u16], case: Case) -> Vec<u16> {
-    if s.iter().all(|&u| u < 0x80) {
-        return s
-            .iter()
-            .map(|&u| {
-                let b = u as u8;
-                u16::from(match case {
-                    Case::Lower => b.to_ascii_lowercase(),
-                    Case::Upper => b.to_ascii_uppercase(),
-                })
+    map_alone(s, case).unwrap_or_else(|| map_runs(s, case))
+}
+
+/// The code units from here to [`TABLE_END`] have a table: Latin, Greek, Cyrillic and Armenian letters.
+const TABLE_START: u16 = 0x80;
+const TABLE_END: u16 = 0x590;
+
+/// The mapping of the units `TABLE_START..TABLE_END`, made at the first use: 0 for one that [`map_alone`] must
+/// look at (more than one unit, or its context counts).
+fn table(case: Case) -> &'static [u16] {
+    static TABLES: [std::sync::OnceLock<Vec<u16>>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    TABLES[usize::from(matches!(case, Case::Upper))].get_or_init(|| {
+        (TABLE_START..TABLE_END)
+            .map(|u| match (char::from_u32(u32::from(u)), map_one(u, case)) {
+                (Some('\u{3A3}'), _) | (_, None) => 0,
+                (_, Some(to)) => to,
             })
-            .collect();
+            .collect()
+    })
+}
+
+/// The mapping of the code point `u` if it is one code unit.
+fn map_one(u: u16, case: Case) -> Option<u16> {
+    let c = char::from_u32(u32::from(u))?;
+    if new_in_18(c, case) {
+        return Some(u);
     }
+    let one = |to: &mut dyn Iterator<Item = char>| {
+        let first = to.next().and_then(|c| u16::try_from(u32::from(c)).ok());
+        first.filter(|_| to.next().is_none())
+    };
+    match case {
+        Case::Lower => one(&mut c.to_lowercase()),
+        Case::Upper => one(&mut c.to_uppercase()),
+    }
+}
+
+/// [`map_case`] of a text whose code points map each on its own: all of them but U+03A3 in lower case,
+/// whose mapping needs its context (Final_Sigma). `None` for a text with one.
+fn map_alone(s: &[u16], case: Case) -> Option<Vec<u16>> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut at = 0;
+    let table = table(case);
+    while let Some(&u) = s.get(at) {
+        at += 1;
+        if let Some(&to) = table.get(usize::from(u.wrapping_sub(TABLE_START)))
+            && to != 0
+        {
+            out.push(to);
+            continue;
+        }
+        if u < 0x80 {
+            out.push(u16::from(match case {
+                Case::Lower => (u as u8).to_ascii_lowercase(),
+                Case::Upper => (u as u8).to_ascii_uppercase(),
+            }));
+            continue;
+        }
+        // Kana, CJK, Yi and Hangul syllables have no case (`tests::blocks_with_no_case`).
+        if matches!(u, 0x2E80..=0xA63F | 0xAC00..=0xD7FF) {
+            out.push(u);
+            continue;
+        }
+        let c = match (char::from_u32(u32::from(u)), s.get(at)) {
+            (Some(c), _) => c,
+            (None, Some(&low @ 0xDC00..=0xDFFF)) if u < 0xDC00 => {
+                at += 1;
+                let high = (u32::from(u) - 0xD800) << 10;
+                char::from_u32(0x10000 + high + (u32::from(low) - 0xDC00))
+                    .expect("a pair of surrogates")
+            }
+            // A lone surrogate has no case mapping.
+            (None, _) => {
+                out.push(u);
+                continue;
+            }
+        };
+        if matches!(case, Case::Lower) && c == '\u{3A3}' {
+            return None;
+        }
+        let mut units = [0; 2];
+        if new_in_18(c, case) {
+            out.extend_from_slice(c.encode_utf16(&mut units));
+            continue;
+        }
+        match case {
+            Case::Lower => {
+                for c in c.to_lowercase() {
+                    out.extend_from_slice(c.encode_utf16(&mut units));
+                }
+            }
+            Case::Upper => {
+                for c in c.to_uppercase() {
+                    out.extend_from_slice(c.encode_utf16(&mut units));
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// [`map_case`] by whole runs of valid code points, so the std applies Final_Sigma.
+fn map_runs(s: &[u16], case: Case) -> Vec<u16> {
     let mut out = Vec::with_capacity(s.len());
     let mut run = String::new();
     let flush = |run: &mut String, out: &mut Vec<u16>| {
@@ -149,6 +240,10 @@ fn convert_locale<'s>(
     // 1. Let O be ? RequireObjectCoercible(this value).
     // 2. Let S be ? ToString(O).
     let s = this_string(cx, this, name)?;
+    // (no locale is given and the default one has no rules of its own: the mapping of `convert`)
+    if locales.is_undefined() && casemap::default_locale_is_plain(cx) {
+        return convert(cx, s.value(), case, name);
+    }
     let s = units(cx, s)?;
     // 3. Return ? TransformCase(S, locales, lower / upper).
     let target = match case {
@@ -233,6 +328,54 @@ mod tests {
             add(&to_lowercase(&format!("ΑΣ{c}Α")));
         }
         assert_eq!(digest, 0x8081_a6ad_9e71_d473, "{digest:#x}");
+    }
+
+    /// The blocks that `map_alone` copies.
+    #[test]
+    fn blocks_with_no_case() {
+        for u in (0x2E80..=0xA63F_u32).chain(0xAC00..=0xD7FF) {
+            let Some(c) = char::from_u32(u) else {
+                continue;
+            };
+            assert!(
+                c.to_lowercase().eq([c]) && c.to_uppercase().eq([c]),
+                "{u:#x}"
+            );
+        }
+    }
+
+    /// The table says the same as the runs for each code unit alone.
+    #[test]
+    fn each_unit_alone() {
+        for u in 0..=u16::MAX {
+            for case in [Case::Lower, Case::Upper] {
+                match super::map_alone(&[u], case) {
+                    Some(alone) => assert_eq!(alone, super::map_runs(&[u], case), "{u:#x}"),
+                    None => assert_eq!(u, 0x3A3),
+                }
+            }
+        }
+    }
+
+    /// The two ways give the same text, also with lone surrogates.
+    #[test]
+    fn alone_and_in_runs() {
+        let texts: [&[u16]; 6] = [
+            &[0x41, 0xD800, 0xC4, 0xDC00, 0x42],
+            &[0xD83D, 0xDE00, 0x130, 0xDF],
+            &[0xD801, 0xDC00, 0xD801, 0xDC28],
+            &[0xFB01, 0x149, 0x1F0, 0x4E2D, 0xAC00],
+            &[0xD800],
+            &[0x3B1, 0x3A3],
+        ];
+        for t in texts {
+            for case in [Case::Lower, Case::Upper] {
+                if let Some(alone) = super::map_alone(t, case) {
+                    assert_eq!(alone, super::map_runs(t, case), "{t:x?}");
+                }
+            }
+        }
+        assert_eq!(super::map_alone(texts[5], Case::Lower), None);
     }
 
     #[test]

@@ -32,6 +32,7 @@
 //!   (tzdb::offset_at for a named zone) ─> the string and its UTS 35 pattern ─ pieces by the
 //!   pattern ─ `pattern::adjust` (the ICU4C form) ─> the parts; format: their string
 //! formatToParts(date) ─ the same parts
+//! a format of numbers and fixed texts only: `template` writes its strings, with no ICU4X run
 //! Date.prototype.toLocale{,Date,Time}String ─ to_locale_string (no globalThis.Intl read)
 //! Temporal <type>.prototype.toLocaleString ─ %IntlTemporalToLocaleString% (intl_internal.rs)
 //!   ─ temporal_to_locale_string
@@ -46,6 +47,7 @@
 //! Ids are append-only: definition `i` of [`DEFS`] is `BuiltinId::new(BLOCK, i)`, pinned by
 //! `crates/ep9_builtins/tests/golden/ids-date_time_format.txt`.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use ep9_temporal::intl_view::{self, Kind};
@@ -69,6 +71,7 @@ use icu_time::{DateTime, TimeZoneInfo, ZonedDateTime};
 
 mod pattern;
 mod range;
+mod template;
 
 use crate::available;
 use crate::cache::{self, Service};
@@ -1323,10 +1326,65 @@ pub fn to_locale_string<'s>(
     }
     // 3. Let dateFormat be ? CreateDateTimeFormat(%Intl.DateTimeFormat%, locales, options,
     //    required, defaults).
-    let r = initialize(cx, locales, options, required, defaults)?;
+    let r = match plain_format(cx, locales, options, required, defaults)? {
+        Some(r) => r,
+        None => Rc::new(initialize(cx, locales, options, required, defaults)?),
+    };
     // 4. Return ! FormatDateTime(dateFormat, x).
+    if let Some(s) = time_clip(tv).and_then(|ms| template::format(&r, ms)) {
+        return Ok(cx.new_string(&s)?.into());
+    }
     let s = format_date_time(cx, &r, tv)?;
     Ok(cx.new_string(&join(&s))?.into())
+}
+
+/// What the resolved format of a call with no options depends on: `required` and `defaults`, the locale if
+/// one is given, the host's locale, and the count that changes when the host's time zone is read again.
+type PlainKey = (Required, Defaults, Option<String>, Option<String>, u64);
+
+thread_local! {
+    /// The formats of [`plain_format`], the most recent first.
+    static PLAIN: RefCell<Vec<(PlainKey, Rc<Resolved>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The most formats that [`plain_format`] keeps.
+const MOST_PLAIN: usize = 8;
+
+/// [`initialize`] with no options, for no locale or one String: none of its steps runs JS then, so the same
+/// arguments give the same format again. `None` for other arguments.
+fn plain_format<'s>(
+    cx: &mut Cx<'s>,
+    locales: Local<'s>,
+    options: Local<'s>,
+    required: Required,
+    defaults: Defaults,
+) -> JsResult<Option<Rc<Resolved>>> {
+    if !options.is_undefined() || !(locales.is_undefined() || locales.is_string()) {
+        return Ok(None);
+    }
+    // (this call looks if the host's zone is to be read again)
+    cx.local_tz_offset_ms(0.0, true);
+    let epoch = cx.local_tz_epoch();
+    let host = cx.default_locale();
+    let given = match locales.as_string() {
+        Some(s) => Some(cx.to_rust_string(s)?),
+        None => None,
+    };
+    let key: PlainKey = (required, defaults, given, host, epoch);
+    let kept = PLAIN.with_borrow_mut(|all| {
+        let i = all.iter().position(|(k, _)| *k == key)?;
+        all[..=i].rotate_right(1);
+        Some(Rc::clone(&all[0].1))
+    });
+    if kept.is_some() {
+        return Ok(kept);
+    }
+    let r = Rc::new(initialize(cx, locales, options, required, defaults)?);
+    PLAIN.with_borrow_mut(|all| {
+        all.truncate(MOST_PLAIN - 1);
+        all.insert(0, (key, Rc::clone(&r)));
+    });
+    Ok(Some(r))
 }
 
 /// The string of `parts`.
@@ -1726,7 +1784,16 @@ fn date_time_format_function<'s>(
     let r = read(cx, dtf)?;
     // 3-4. x: Date.now() for undefined, else ? ToDateTimeFormattable(date).
     // 5. Return ? FormatDateTime(dtf, x).
-    let s = join(&format_value(cx, &r, args.get(0))?);
+    let date = args.get(0);
+    let s = if intl_view::kind(cx, date).is_none_or(|k| k == Kind::Duration) {
+        let x = date_value(cx, date)?;
+        match time_clip(x).and_then(|ms| template::format(&r, ms)) {
+            Some(s) => s,
+            None => join(&format_date_time(cx, &r, x)?),
+        }
+    } else {
+        join(&format_value(cx, &r, date)?)
+    };
     Ok(cx.new_string(&s)?.into())
 }
 

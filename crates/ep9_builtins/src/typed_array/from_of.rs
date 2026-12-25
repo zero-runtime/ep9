@@ -22,6 +22,9 @@
 use ep9_vm::abi::JsObject;
 use ep9_vm::{Args, Cx, JsResult, Local};
 
+use super::VIEWS;
+use super::ctor::{allocate, plain_array_length, store_numbers};
+
 /// The TypeError text of a `this` value that is not a constructor.
 const NOT_A_CONSTRUCTOR: &str = "this is not a constructor";
 
@@ -88,6 +91,18 @@ pub(super) fn from<'s>(
     if mapping && !cx.is_callable(mapper) {
         return Err(crate::messages::not_callable(cx, mapper));
     }
+    // (an Array of Numbers whose iteration runs no JS, no mapper, and the constructor of a type of this
+    // realm: steps 5 and 6 read no more than the elements)
+    if !mapping
+        && let Some(len) = plain_array_length(cx, source)
+        && let Some(r) = VIEWS.iter().position(|v| cx.is_intrinsic(c, v.0))
+    {
+        let proto = cx.intrinsic(VIEWS[r].1);
+        let target = allocate(cx, proto, r as u8, len)?;
+        if store_numbers(cx, target, source, len)? {
+            return Ok(target.value());
+        }
+    }
     // 5. Let usingIterator be ? GetMethod(source, %Symbol.iterator%). GetV throws for
     //    undefined and null (ToObject); a value that is not undefined, null or callable is a
     //    TypeError (GetMethod step 3).
@@ -115,6 +130,7 @@ pub(super) fn from<'s>(
         let len = values.len();
         // c. Let targetObj be ? TypedArrayCreateFromConstructor(C, « 𝔽(len) »).
         let target = typed_array_create_from_constructor(cx, c, len as u64)?;
+        let mapper = cx.callback(mapper, this_arg);
         // d-e. For each k < len: kValue is values[k]; mappedValue is ? Call(mapper, thisArg,
         //      « kValue, 𝔽(k) ») if mapping, else kValue; Perform ? Set(targetObj, Pk,
         //      mappedValue, true). (The spec removes the first element of values each time;
@@ -123,11 +139,11 @@ pub(super) fn from<'s>(
             cx.poll_interrupt()?;
             let k_value = values.get(k);
             let mapped_value = if mapping {
-                cx.call(mapper, this_arg, &[k_value, Local::number(k as f64)])?
+                cx.call_back(&mapper, [k_value, Local::number(k as f64)])?
             } else {
                 k_value
             };
-            cx.set_index(target, k as u64, mapped_value, true)?;
+            cx.typed_put(target, k as u64, mapped_value)?;
         }
         // f-g. Return targetObj.
         return Ok(target.value());
@@ -152,7 +168,7 @@ pub(super) fn from<'s>(
         } else {
             k_value
         };
-        cx.set_index(target, k, mapped_value, true)?;
+        cx.typed_put(target, k, mapped_value)?;
     }
     // 13. Return targetObj.
     Ok(target.value())
@@ -179,7 +195,7 @@ pub(super) fn of<'s>(
     //      A Number runs no JS, so the loop polls.
     for k in 0..len {
         cx.poll_interrupt()?;
-        cx.set_index(new_obj, k as u64, args.get(k), true)?;
+        cx.typed_put(new_obj, k as u64, args.get(k))?;
     }
     // 7. Return newObj.
     Ok(new_obj.value())

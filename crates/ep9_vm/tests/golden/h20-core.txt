@@ -1386,3 +1386,72 @@ path: ep9_vm::RequiredModule = module::RequiredModule
 abi: impl<'s> Cx<'s> :: pub fn is_undetachable(&self, impl Into<Local<'s>>) -> bool
 abi: impl<'s> Cx<'s> :: pub fn make_undetachable(&mut self, impl Into<Local<'s>>) -> JsResult<()>
 abi: impl<'s> Cx<'s> :: pub fn fill_buffer_bytes<R>(&mut self, impl Into<Local<'s>>, u64, u64, impl FnOnce(&mut [u8]) -> R) -> JsResult<R>
+abi: #[derive(Clone, Copy, Debug)] pub struct SetIds { pub has: BuiltinId, pub keys: BuiltinId, pub size: BuiltinId, pub next: BuiltinId }
+abi: #[derive(Clone, Copy, Debug, Default)] pub struct DenseRead { .. }
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum SetOp { Union, Intersection, Difference, SymmetricDifference, IsSubsetOf, IsSupersetOf, IsDisjointFrom }
+abi: #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum TypedFind { Found(u64), Absent, Steps }
+abi: impl<'s> Cx<'s> :: pub fn bind_plain_this(&mut self, impl Into<Local<'s, JsFunction>>, impl Into<Local<'s>>) -> Option<Local<'s, JsFunction>>
+abi: impl<'s> Cx<'s> :: pub fn dense_concat_list(&mut self, impl Into<Local<'s, JsObject>>, &[Local<'s>], BuiltinId) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn dense_concat_one(&mut self, impl Into<Local<'s, JsObject>>, Local<'s>, BuiltinId) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn dense_fill(&mut self, impl Into<Local<'s, JsObject>>, u64, u64, impl Into<Local<'s>>) -> JsResult<u64>
+abi: impl<'s> Cx<'s> :: pub fn dense_length(&self, impl Into<Local<'s>>) -> Option<u64>
+abi: impl<'s> Cx<'s> :: pub fn dense_read(&self, &mut DenseRead, impl Into<Local<'s, JsObject>>, u64) -> Option<Option<Local<'s>>>
+abi: impl<'s> Cx<'s> :: pub fn dense_rebuild(&mut self, impl Into<Local<'s, JsObject>>, u64, impl DoubleEndedIterator<Item = Local<'s>> + Clone, (u64, u64), bool) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn dense_replace_list(&mut self, impl Into<Local<'s, JsObject>>, u64, u64, &[Local<'s>]) -> JsResult<Option<u64>>
+abi: impl<'s> Cx<'s> :: pub fn dense_replace_one(&mut self, impl Into<Local<'s, JsObject>>, u64, u64, Option<Local<'s>>) -> JsResult<Option<u64>>
+abi: impl<'s> Cx<'s> :: pub fn dense_slot(&self, impl Into<Local<'s, JsObject>>, u64) -> Option<Option<Local<'s>>>
+abi: impl<'s> Cx<'s> :: pub fn flat_has_unit(&self, impl Into<Local<'s, JsString>>, impl Fn(u16) -> bool) -> Option<bool>
+abi: impl<'s> Cx<'s> :: pub fn has_units(&self, u64) -> bool
+abi: impl<'s> Cx<'s> :: pub fn integer_prefix(&self, Local<'s, FlatStr>, u32) -> Option<f64>
+abi: impl<'s> Cx<'s> :: pub fn is_quiet_object(&self, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn new_typed_array_of(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, u8, u64) -> JsResult<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn number_prefix(&self, Local<'s, FlatStr>) -> Option<f64>
+abi: impl<'s> Cx<'s> :: pub fn own_names(&mut self, impl Into<Local<'s, JsObject>>, bool) -> JsResult<Option<Local<'s, JsArray>>>
+abi: impl<'s> Cx<'s> :: pub fn put_own(&mut self, Local<'s, JsObject>, Local<'s, JsKey>, Local<'s>) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn regexp_source_text(&self, impl Into<Local<'s>>) -> Option<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn set_op(&mut self, SetOp, impl Into<Local<'s>>, impl Into<Local<'s>>, &SetIds) -> JsResult<Option<Local<'s>>>
+abi: impl<'s> Cx<'s> :: pub fn step_only(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn step_value(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> JsResult<Option<Local<'s>>>
+abi: impl<'s> Cx<'s> :: pub fn string_has_at(&mut self, impl Into<Local<'s, JsString>>, usize, impl Into<Local<'s, JsString>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn string_is_well_formed(&mut self, impl Into<Local<'s, JsString>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn string_order_key(&self, impl Into<Local<'s, super::FlatStr>>) -> u128
+abi: impl<'s> Cx<'s> :: pub fn string_pad(&mut self, impl Into<Local<'s, JsString>>, u64, Option<Local<'s, JsString>>, bool) -> JsResult<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn string_repeat(&mut self, impl Into<Local<'s, JsString>>, usize) -> JsResult<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn string_trim(&mut self, impl Into<Local<'s, JsString>>, bool, bool) -> Local<'s, JsString>
+abi: impl<'s> Cx<'s> :: pub fn typed_copy(&mut self, impl Into<Local<'s>>, u64, impl Into<Local<'s>>, u64, u64) -> u64
+abi: impl<'s> Cx<'s> :: pub fn typed_element(&self, impl Into<Local<'s>>, u64) -> Local<'s>
+abi: impl<'s> Cx<'s> :: pub fn typed_fill(&mut self, impl Into<Local<'s>>, u64, u64, impl Into<Local<'s>>) -> u64
+abi: impl<'s> Cx<'s> :: pub fn typed_find(&self, impl Into<Local<'s>>, impl Into<Local<'s>>, u64, u64, bool, bool) -> TypedFind
+abi: impl<'s> Cx<'s> :: pub fn typed_join(&mut self, impl Into<Local<'s>>, u64, &[u16]) -> Option<Local<'s, super::JsString>>
+abi: impl<'s> Cx<'s> :: pub fn typed_move(&self, impl Into<Local<'s>>, u64, impl Into<Local<'s>>, u64, u64) -> bool
+abi: impl<'s> Cx<'s> :: pub fn typed_numbers(&self, impl Into<Local<'s>>, u64, &mut [f64]) -> usize
+abi: impl<'s> Cx<'s> :: pub fn typed_part(&mut self, impl Into<Local<'s>>, u64, u64) -> Option<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn typed_poll(&mut self, u64) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn typed_put(&mut self, impl Into<Local<'s>>, u64, impl Into<Local<'s>>) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn typed_reverse(&mut self, impl Into<Local<'s>>, u64) -> bool
+abi: impl<'s> Cx<'s> :: pub fn typed_sort(&mut self, impl Into<Local<'s>>, u64) -> bool
+abi: impl<'s> Cx<'s> :: pub fn typed_species_is_intrinsic(&self, impl Into<Local<'s>>, IntrinsicId, IntrinsicId, BuiltinId) -> bool
+abi: impl<'s> Cx<'s> :: pub fn typed_store_numbers(&mut self, impl Into<Local<'s>>, u64, impl Into<Local<'s>>, u64, u64) -> u64
+abi: impl<'s> Cx<'s> :: pub fn typed_to_array(&mut self, impl Into<Local<'s>>) -> Option<Local<'s, JsArray>>
+abi: pub const DATE_IDS: [BuiltinId; 2] = [BuiltinId::new(12, 49), BuiltinId::new(12, 42)]
+embed (not core): impl Leaf :: pub const fn date<F: DateField>(PhantomData<F>) -> Leaf
+embed (not core): impl Leaf :: pub const fn short<F: Short>(u32, PhantomData<F>) -> Leaf
+embed (not core): impl Leaf :: pub const fn short_any<F: Short>(PhantomData<F>) -> Leaf
+embed (not core): impl Leaf :: pub const fn short_getter<F: Short>(PhantomData<F>) -> Leaf
+embed (not core): impl Leaf :: pub const fn short_list<F: ShortList>(PhantomData<F>) -> Leaf
+embed (not core): pub trait DateField { const LOCAL: bool; fn of(f64) -> f64 }
+embed (not core): pub trait Short { fn answer<'s>(&mut Cx<'s>, Local<'s>, Local<'s>, Local<'s>) -> Option<Local<'s>> }
+embed (not core): pub trait ShortList { fn answer<'s>(&mut Cx<'s>, Local<'s>, &[Local<'s>]) -> Option<Local<'s>> }
+path: ep9_vm::DATE_IDS = abi::DATE_IDS
+path: ep9_vm::DenseRead = abi::DenseRead
+path: ep9_vm::SetIds = abi::SetIds
+path: ep9_vm::SetOp = abi::SetOp
+path: ep9_vm::TypedFind = abi::TypedFind
+path: ep9_vm::abi::DATE_IDS
+path: ep9_vm::abi::DenseRead
+path: ep9_vm::abi::SetIds
+path: ep9_vm::abi::SetOp
+path: ep9_vm::abi::TypedFind
+path: ep9_vm::internals::DateField = leaf::DateField
+path: ep9_vm::internals::Short = leaf::Short
+path: ep9_vm::internals::ShortList = leaf::ShortList

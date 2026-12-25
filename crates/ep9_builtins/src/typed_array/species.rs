@@ -84,6 +84,34 @@ fn same_content_type<'s>(
     Ok(result)
 }
 
+/// True if the species of `o` is the constructor of its own type, with no step that can be seen
+/// (`Cx::typed_species_is_intrinsic`).
+fn is_plain<'s>(cx: &Cx<'s>, o: Local<'s, JsObject>) -> bool {
+    let (ctor, proto, ..) = VIEWS[usize::from(row(cx, o))];
+    cx.typed_species_is_intrinsic(o, ctor, proto, super::MODULE.id(super::def::SPECIES))
+}
+
+/// A new TypedArray of the type of `o` with `length` elements, if that is what `slice` makes with no step that
+/// can be seen ([`is_plain`]).
+pub(crate) fn same_type<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    length: u64,
+) -> Option<Local<'s, JsObject>> {
+    is_plain(cx, o).then(|| typed_array_create_same_type(cx, o, length).ok())?
+}
+
+/// The view of `subarray`: `length` elements from `start` on of `o`, on its buffer, under the condition of
+/// [`same_type`].
+pub(crate) fn part_of<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    start: u64,
+    length: u64,
+) -> Option<Local<'s, JsObject>> {
+    is_plain(cx, o).then(|| cx.typed_part(o, start, length))?
+}
+
 /// TypedArraySpeciesCreate ( exemplar, « 𝔽(length) » ) (`sec-typedarray-species-create`), the
 /// form of `filter`, `map` and `slice`.
 pub(super) fn typed_array_species_create<'s>(
@@ -91,6 +119,10 @@ pub(super) fn typed_array_species_create<'s>(
     exemplar: Local<'s, JsObject>,
     length: u64,
 ) -> JsResult<Local<'s, JsObject>> {
+    // (the constructor is the one of the type of `exemplar`: AllocateTypedArray of that type)
+    if is_plain(cx, exemplar) {
+        return typed_array_create_same_type(cx, exemplar, length);
+    }
     // 1-2. defaultConstructor, constructor.
     let constructor = species_of(cx, exemplar)?;
     // 3. Let result be ? TypedArrayCreateFromConstructor(constructor, argumentList): Construct,
@@ -110,6 +142,12 @@ pub(super) fn typed_array_species_create_view<'s>(
     byte_offset: u64,
     length: Option<u64>,
 ) -> JsResult<Local<'s, JsObject>> {
+    // (as above; the errors of `new_typed_array` are those of the constructor)
+    if is_plain(cx, exemplar) {
+        let r = row(cx, exemplar);
+        let proto = cx.intrinsic(VIEWS[usize::from(r)].1);
+        return cx.new_typed_array(proto, r, buffer, byte_offset, length);
+    }
     // 1-2. defaultConstructor, constructor.
     let constructor = species_of(cx, exemplar)?;
     // 3. Let result be ? TypedArrayCreateFromConstructor(constructor, argumentList):

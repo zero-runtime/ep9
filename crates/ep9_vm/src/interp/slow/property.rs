@@ -37,6 +37,7 @@
 //! (`get_named_first`, `set_named_first`, `stored_global`); what the storage does not tell takes
 //! the path as before.
 
+use crate::abi::ready;
 use crate::accessor;
 use crate::conv::{self, Res, describe};
 use crate::error::{not_implemented, throw_error};
@@ -84,10 +85,34 @@ pub(crate) fn load_global(
         storage_answers();
         return v;
     }
+    // `typeof` of a name that is nowhere: no case holds that answer.
+    if in_typeof && vector.is_some() && ready::nowhere(rt, name) {
+        return UNDEFINED;
+    }
+    let wanted = vector.is_some_and(|v| !ic::skip_global_miss(rt, v, slot));
+    let case = if wanted {
+        ic::global_case(rt, name, false)
+    } else {
+        if in_typeof
+            && vector.is_some()
+            && let Some(v) = stored_global(rt, name, true)
+        {
+            return v;
+        }
+        None
+    };
+    // `typeof` of a name that neither record has (no case): the chain of the global object tells it.
+    if in_typeof
+        && wanted
+        && case.is_none()
+        && let Some(v) = stored_above_global(rt, name)
+    {
+        if v == UNDEFINED {
+            ready::note_nowhere(rt, name);
+        }
+        return v;
+    }
     enter(cx, fp, pc);
-    let case = vector
-        .filter(|&v| !ic::skip_global_miss(rt, v, slot))
-        .and_then(|_| ic::global_case(rt, name, false));
     // A case gives no HOLE (`ic::global_case_value`), so a lazy namespace key that is not
     // installed (INTL-I1-D8) takes `global_value`, which installs it; the install moves no
     // shape, so the case stays valid for the record below.
@@ -117,11 +142,7 @@ fn stored_global(rt: &crate::runtime::Runtime, name: u64, in_typeof: bool) -> Op
     let (v, a) = match props::own_get_with(rt, rt.root(Root::Lexical), name, how) {
         Some(hit) => hit,
         None => {
-            let g = rt.global();
-            let k = crate::kinds::cell_kind(g);
-            if exotic::is_hooked(k) || property::may_be_exotic(rt, k, g, name) {
-                return None;
-            }
+            let g = plain_global(rt, name)?;
             match props::own_get_with(rt, g, name, how) {
                 Some(hit) => hit,
                 None if in_typeof => property::stored_get_above(rt, g, name)?,
@@ -129,6 +150,21 @@ fn stored_global(rt: &crate::runtime::Runtime, name: u64, in_typeof: bool) -> Op
             }
         }
     };
+    (a & attr::ACCESSOR == 0 && v != HOLE).then_some(v)
+}
+
+/// The global object, if its storage tells all about its own property `name`. Not a GC point.
+#[inline(always)]
+fn plain_global(rt: &crate::runtime::Runtime, name: u64) -> Option<u64> {
+    let g = rt.global();
+    let k = crate::kinds::cell_kind(g);
+    (!exotic::is_hooked(k) && !property::may_be_exotic(rt, k, g, name)).then_some(g)
+}
+
+/// [`stored_global`] in `typeof` for a name that is a binding of neither record.
+#[inline(always)]
+fn stored_above_global(rt: &crate::runtime::Runtime, name: u64) -> Option<u64> {
+    let (v, a) = property::stored_get_above(rt, plain_global(rt, name)?, name)?;
     (a & attr::ACCESSOR == 0 && v != HOLE).then_some(v)
 }
 
@@ -515,6 +551,16 @@ fn get_named_miss(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64, sl
     let vector = feedback::vector(info(fp));
     // The front has answered this (with no vector: [`get_named_first`]).
     debug_assert!(!dictionary_case_known(vector, slot, o));
+    // A number, a boolean, a symbol or a BigInt has no case: GetV (§7.3.3) walks from its prototype. (A
+    // name with no value there takes the way below.)
+    if !is_object(o)
+        && !object::is_string(o)
+        && let Some(p) = property::primitive_proto(rt, o)
+        && let Some(hit) = property::stored_get(rt, p, key)
+        && hit != (UNDEFINED, 0)
+    {
+        return stored_value(cx, fp, pc, o, hit);
+    }
     enter(cx, fp, pc);
     // The GETTER or PROTO_DICT_LOAD case of a string receiver (M6-P1 ACCIC; the front takes those of
     // an object): no lookup and no chain walk. A megamorphic slot has none, so the order of the two
@@ -963,6 +1009,16 @@ pub(crate) fn set_named_prefixed(
 pub(super) fn get_cached(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u64) -> u64 {
     if g == UNDEFINED {
         return UNDEFINED;
+    }
+    // A getter with a leaf form (`leaf.rs`: `size` of a Map, `global` of a RegExp): it runs no JS, throws
+    // nothing and allocates nothing, so nothing reads the published frame.
+    if is_function(g) {
+        let fi = object::function_info(g);
+        if fi.leaf_key == crate::leaf::GETTER
+            && let Some(v) = crate::call::getter_form(cx, fi, crate::runtime::frame_top(fp), o)
+        {
+            return v;
+        }
     }
     enter(cx, fp, pc);
     // A getter of the engine (`size` of a Map or a Set): the host call itself, past the tests of

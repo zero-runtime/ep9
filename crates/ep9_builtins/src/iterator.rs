@@ -374,42 +374,25 @@ fn get_iterator_direct<'s>(cx: &mut Cx<'s>, obj: Local<'s, JsObject>) -> JsResul
     cx.get(obj, "next")
 }
 
-/// IteratorNext and IteratorComplete (§7.4.6, §7.4.7): the result object of one `next` call,
-/// or `None` if it is done. Takes one interrupt budget unit (a host `next` never polls).
-fn step<'s>(
-    cx: &mut Cx<'s>,
-    iterator: Local<'s, JsObject>,
-    next: Local<'s>,
-) -> JsResult<Option<Local<'s, JsObject>>> {
-    cx.poll_interrupt()?;
-    // IteratorNext: 1. Let result be ? Call(nextMethod, iterator).
-    let result = cx.call(next, iterator, &[])?;
-    // 3. If result is not an Object, throw a TypeError exception.
-    let Some(result) = result.as_object() else {
-        let shown = cx.shown(result);
-        let msg = format!("Iterator result {shown} is not an object");
-        return Err(cx.throw_type_error(&msg));
-    };
-    // IteratorComplete: Return ToBoolean(? Get(iterResult, "done")).
-    let done = cx.get(result, "done")?;
-    if cx.to_boolean(done) {
-        return Ok(None);
-    }
-    Ok(Some(result))
-}
-
 /// IteratorStepValue ( iteratorRecord ) (§7.4.10): the next value, or `None` once done. A
-/// throw means the iterator is done: the caller must not close it.
+/// throw means the iterator is done: the caller must not close it. Takes one interrupt budget unit
+/// (a host `next` never polls).
 fn step_value<'s>(
     cx: &mut Cx<'s>,
     iterator: Local<'s, JsObject>,
     next: Local<'s>,
 ) -> JsResult<Option<Local<'s>>> {
-    match step(cx, iterator, next)? {
-        // IteratorValue: Return ? Get(iterResult, "value").
-        Some(result) => cx.get(result, "value").map(Some),
-        None => Ok(None),
-    }
+    cx.step_value(iterator, next)
+}
+
+/// Call(`f`, undefined, `args`): one call of the callback of a helper.
+fn call_one<'s, const N: usize>(
+    cx: &mut Cx<'s>,
+    f: Local<'s>,
+    args: [Local<'s>; N],
+) -> JsResult<Local<'s>> {
+    let f = cx.callback(f, Local::undefined());
+    cx.call_back(&f, args)
 }
 
 /// GetMethod(iterator, "return") and its call (IteratorClose steps 3-4): `None` if the
@@ -1027,7 +1010,7 @@ fn resume_map<'s>(
     // iii. Let mapped be Completion(Call(mapper, undefined, « value, 𝔽(counter) »)).
     let mapper = cx.slot(o, CLASS, slot::FUNC)?;
     let counter = count_of(cx, o)?;
-    let mapped = cx.call(mapper, Local::undefined(), &[value, Local::number(counter)]);
+    let mapped = call_one(cx, mapper, [value, Local::number(counter)]);
     // iv. IfAbruptCloseIterator(mapped, iterated).
     let mapped = close_if_abrupt(cx, iterator, mapped)?;
     // vii. Set counter to counter + 1 (after the Yield; no JS sees the order).
@@ -1053,11 +1036,7 @@ fn resume_filter<'s>(
         };
         // iii. Let selected be Completion(Call(predicate, undefined, « value, 𝔽(counter) »)).
         let counter = count_of(cx, o)?;
-        let selected = cx.call(
-            predicate,
-            Local::undefined(),
-            &[value, Local::number(counter)],
-        );
+        let selected = call_one(cx, predicate, [value, Local::number(counter)]);
         // iv. IfAbruptCloseIterator(selected, iterated).
         let selected = close_if_abrupt(cx, iterator, selected)?;
         // vi. Set counter to counter + 1.
@@ -1112,7 +1091,7 @@ fn resume_drop<'s>(
             }
             // ii. Let next be ? IteratorStep(iterated).
             // iii. If next is done, return ReturnCompletion(undefined).
-            if step(cx, iterator, next)?.is_none() {
+            if !cx.step_only(iterator, next)? {
                 return Ok(None);
             }
         }
@@ -1162,7 +1141,7 @@ fn resume_flat_map<'s>(
         // iii. Let mapped be Completion(Call(mapper, undefined, « value, 𝔽(counter) »)).
         let mapper = cx.slot(o, CLASS, slot::FUNC)?;
         let counter = count_of(cx, o)?;
-        let mapped = cx.call(mapper, Local::undefined(), &[value, Local::number(counter)]);
+        let mapped = call_one(cx, mapper, [value, Local::number(counter)]);
         // iv. IfAbruptCloseIterator(mapped, iterated).
         let mapped = close_if_abrupt(cx, iterator, mapped)?;
         // v. Let innerIterator be Completion(GetIteratorFlattenable(mapped,
@@ -1314,11 +1293,7 @@ fn reduce<'s>(
         };
         // c. Let result be Completion(Call(reducer, undefined, « accumulator, value,
         //    𝔽(counter) »)).
-        let result = cx.call(
-            reducer,
-            Local::undefined(),
-            &[accumulator, value, Local::number(counter)],
-        );
+        let result = call_one(cx, reducer, [accumulator, value, Local::number(counter)]);
         // d. IfAbruptCloseIterator(result, iterated).
         // e. Set accumulator to result.
         accumulator = close_if_abrupt(cx, o, result)?;
@@ -1369,11 +1344,7 @@ fn for_each<'s>(
     //    b. If value is done, return undefined.
     while let Some(value) = step_value(cx, o, next)? {
         // c. Let result be Completion(Call(procedure, undefined, « value, 𝔽(counter) »)).
-        let result = cx.call(
-            procedure,
-            Local::undefined(),
-            &[value, Local::number(counter)],
-        );
+        let result = call_one(cx, procedure, [value, Local::number(counter)]);
         // d. IfAbruptCloseIterator(result, iterated).
         close_if_abrupt(cx, o, result)?;
         // e. Set counter to counter + 1.
@@ -1412,11 +1383,7 @@ fn search<'s>(
     //    b. If value is done, return false (some), true (every) or undefined (find).
     while let Some(value) = step_value(cx, o, next)? {
         // c. Let result be Completion(Call(predicate, undefined, « value, 𝔽(counter) »)).
-        let result = cx.call(
-            predicate,
-            Local::undefined(),
-            &[value, Local::number(counter)],
-        );
+        let result = call_one(cx, predicate, [value, Local::number(counter)]);
         // d. IfAbruptCloseIterator(result, iterated).
         let result = close_if_abrupt(cx, o, result)?;
         let selected = cx.to_boolean(result);
@@ -2073,20 +2040,20 @@ fn zip_strict_end<'s>(
         let iter = iter.as_object().expect("strict mode: iters[k] is open");
         let next = cx.get_index(iters, 2 * k + 1)?;
         // a. Let open be Completion(IteratorStep(iters[k])).
-        match step(cx, iter, next) {
+        match cx.step_only(iter, next) {
             // b. If open is an abrupt completion, then
             //    i. Remove iters[k] from openIters.
             //    ii. Return ? IteratorCloseAll(openIters, open).
             Err(t) => return close_all(cx, iters, count, Some(k), Err(t)),
             // d. If open is done, then
             //    i. Remove iters[k] from openIters.
-            Ok(None) => {
+            Ok(false) => {
                 remove_iter(cx, iters, k)?;
             }
             // e. Else,
             //    i. Return ? IteratorCloseAll(openIters, ThrowCompletion(a newly created
             //       TypeError object)).
-            Ok(Some(_)) => {
+            Ok(true) => {
                 let error = Err(
                     cx.throw_type_error("Iterators passed to Iterator.zip have different lengths")
                 );

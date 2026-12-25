@@ -26,12 +26,14 @@
 
 use core::cmp::Ordering;
 
-use ep9_vm::abi::{ObjectClass, PromiseCapability, Walk};
+use ep9_vm::abi::{Callback, DenseRead, ObjectClass, PromiseCapability, Walk};
 use ep9_vm::{
     Args, BuiltinDef, BuiltinModule, Cx, DenseFind, DenseShift, HostFn, IntrinsicDef, IntrinsicId,
     JsKey, JsObject, JsResult, JsString, JsSymbol, Local, ObjectProps, PropDef, PropKey,
     ScratchList, Throw, WellKnownSymbol,
 };
+
+use crate::values::Values;
 
 /// This module's block of builtin ids.
 pub const BLOCK: u8 = 3;
@@ -236,6 +238,9 @@ pub(crate) fn length_of_array_like<'s>(cx: &mut Cx<'s>, obj: Local<'s, JsObject>
 
 // ---- helpers of this module ------------------------------------------------------------------
 
+/// The builtin `get Array [ @@species ]`.
+pub(crate) const SPECIES: ep9_vm::BuiltinId = MODULE.id(def::SPECIES);
+
 /// 2^53 - 1, the largest length (§7.1.20 ToLength).
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
@@ -249,8 +254,12 @@ const MAX_ARRAY_LENGTH: u64 = u32::MAX as u64;
 const MAX_FLATTEN_DEPTH: u32 = 10_000;
 
 /// 𝔽(n) for an index or a length (at most 2^53 - 1, so exact).
+#[inline(always)]
 fn number(n: u64) -> Local<'static> {
-    Local::number(n as f64)
+    match i32::try_from(n) {
+        Ok(i) => Local::int32(i),
+        Err(_) => Local::number(n as f64),
+    }
 }
 
 /// The well-known symbol `w`: the value of its property of `%Symbol%`, which is non-writable and
@@ -272,30 +281,37 @@ fn callback<'s>(cx: &mut Cx<'s>, f: Local<'s>, _method: &str) -> JsResult<Local<
 }
 
 /// HasProperty(O, ! ToString(𝔽(k))), then Get of it if it is there: `None` if it is not. An
-/// element of a dense Array takes one read (`Cx::dense_element`: an own data property, so
-/// neither step runs JS). `absent`: how many indices before this one of the loop, in a row, were
-/// not there. After 2 of them the loop does not try that read up to the next index that is there,
-/// so a long run of holes takes only the steps.
+/// element or a hole of a dense Array takes one read (`Cx::dense_read`: neither step runs JS).
+/// After 2 indices in a row that needed the steps and were not there the loop does not try that
+/// read up to the next index that is there, so a long run of them takes only the steps.
 #[inline(always)]
 fn present_index<'s>(
     cx: &mut Cx<'s>,
     o: Local<'s, JsObject>,
     k: u64,
-    absent: &mut u64,
+    reads: &mut Reads,
 ) -> JsResult<Option<Local<'s>>> {
-    if *absent < 2
-        && let Some(v) = cx.dense_element(o, k)
+    if reads.absent < 2
+        && let Some(slot) = cx.dense_read(&mut reads.seen, o, k)
     {
-        *absent = 0;
-        return Ok(Some(v));
+        reads.absent = 0;
+        return Ok(slot);
     }
     if cx.has_index(o, k)? {
-        *absent = 0;
+        reads.absent = 0;
         cx.get_index(o, k).map(Some)
     } else {
-        *absent += 1;
+        reads.absent += 1;
         Ok(None)
     }
+}
+
+/// What a loop with [`present_index`] keeps from one index to the next.
+#[derive(Default)]
+struct Reads {
+    /// How many indices before this one, in a row, needed the steps and were not there.
+    absent: u64,
+    seen: DenseRead,
 }
 
 /// CreateDataPropertyOrThrow(O, ! ToString(𝔽(k)), v) (§7.3.7).
@@ -473,7 +489,7 @@ fn each<'s>(
     }
     let f = cx.callback(f, args.get(1));
     // 4. Let k be 0.
-    let (mut k, mut absent) = (0, 0);
+    let (mut k, mut reads) = (0, Reads::default());
     // 5. Repeat, while k < len,
     while k < len {
         cx.poll_interrupt()?;
@@ -481,14 +497,13 @@ fn each<'s>(
         // b. Let kPresent be ? HasProperty(O, Pk).
         // c. If kPresent is true, then
         //    i. Let kValue be ? Get(O, Pk).
-        if let Some(k_value) = present_index(cx, o, k, &mut absent)? {
+        if let Some(k_value) = present_index(cx, o, k, &mut reads)? {
             // ii. Let testResult be ToBoolean(? Call(callbackfn, thisArg, « kValue, 𝔽(k), O »)).
             let r = cx.call_back(&f, [k_value, number(k), o.value()])?;
-            let test = cx.to_boolean(r);
             // iii. every: if testResult is false, return false. some: if true, return true.
             match kind {
-                Test::Every if !test => return Ok(Local::boolean(false)),
-                Test::Some if test => return Ok(Local::boolean(true)),
+                Test::Every if !cx.to_boolean(r) => return Ok(Local::boolean(false)),
+                Test::Some if cx.to_boolean(r) => return Ok(Local::boolean(true)),
                 _ => {}
             }
         }
@@ -523,6 +538,7 @@ fn find_via_predicate<'s>(
     let predicate = callback(cx, args.get(0), method)?;
     let predicate = cx.callback(predicate, args.get(1));
     // 2-3. The indices from 0 to len - 1, or from len - 1 to 0.
+    let mut seen = DenseRead::default();
     for i in 0..len {
         cx.poll_interrupt()?;
         let k = match direction {
@@ -532,8 +548,8 @@ fn find_via_predicate<'s>(
         // a. Let Pk be ! ToString(𝔽(k)).
         // b. NOTE: If O is a TypedArray, ... (no TypedArrays in v0).
         // c. Let kValue be ? Get(O, Pk).
-        let k_value = match cx.dense_element(o, k) {
-            Some(v) => v,
+        let k_value = match cx.dense_read(&mut seen, o, k) {
+            Some(v) => v.unwrap_or(Local::undefined()),
             None => cx.get_index(o, k)?,
         };
         // d. Let testResult be ? Call(predicate, thisArg, « kValue, 𝔽(k), O »).
@@ -570,25 +586,21 @@ fn flatten_into_array<'s>(
     // 2. Let targetIndex be start.
     let mut target_index = start;
     // 3. Let sourceIndex be +0𝔽.
-    let mut source_index = 0;
+    let (mut source_index, mut reads) = (0, Reads::default());
+    let mapper = mapper.map(|(f, this_arg)| cx.callback(f, this_arg));
     // 4. Repeat, while ℝ(sourceIndex) < sourceLen,
     while source_index < source_len {
         cx.poll_interrupt()?;
         // a. Let P be ! ToString(sourceIndex).
         // b. Let exists be ? HasProperty(source, P).
         // c. If exists is true, then
-        if cx.has_index(source, source_index)? {
-            // i. Let element be ? Get(source, P).
-            let mut element = cx.get_index(source, source_index)?;
+        //    i. Let element be ? Get(source, P).
+        if let Some(mut element) = present_index(cx, source, source_index, &mut reads)? {
             // ii. If mapperFunction is present, then
-            if let Some((f, this_arg)) = mapper {
+            if let Some(f) = &mapper {
                 // 1. Set element to ? Call(mapperFunction, thisArg, « element, sourceIndex,
                 //    source »).
-                element = cx.call(
-                    f,
-                    this_arg,
-                    &[element, number(source_index), source.value()],
-                )?;
+                element = cx.call_back(f, [element, number(source_index), source.value()])?;
             }
             // iii. Let shouldFlatten be false.
             // iv. If depth > 0, then set shouldFlatten to ? IsArray(element).
@@ -659,8 +671,11 @@ fn collect_items<'s>(
     for k in 0..len {
         cx.poll_interrupt()?;
         // An element of a dense Array: steps a-d with no key and no walk.
-        if let Some(k_value) = cx.dense_element(obj, k) {
-            items.push(k_value);
+        if let Some(slot) = cx.dense_slot(obj, k) {
+            let undefined = holes == Holes::ReadThroughHoles;
+            if let Some(k_value) = slot.or(undefined.then(Local::undefined)) {
+                items.push(k_value);
+            }
             continue;
         }
         // a. Let Pk be ! ToString(𝔽(k)).
@@ -792,14 +807,21 @@ fn sorted_order<'s>(
         // IsLessThan on the code units at each comparison. The strings are rooted in a
         // second list (pushed after `items`, dropped before it: LIFO).
         let strings = cx.scratch_list();
+        let mut keys = Vec::with_capacity(n);
         for i in 0..n {
             cx.poll_interrupt()?;
             let v = items.get(i);
             // (an undefined value takes no part: any string stands in its place)
             let s = cx.to_string(v)?;
-            strings.push(cx.flatten(s)?);
+            let s = cx.flatten(s)?;
+            strings.push(s);
+            keys.push(cx.string_order_key(s));
         }
         order.sort(cx, |cx, a, b| {
+            // (most texts differ in their first units)
+            if keys[a] != keys[b] {
+                return Ok(keys[a] < keys[b]);
+            }
             let (x, y) = (strings.get(a), strings.get(b));
             let x: Local<'s, JsString> = x.downcast().expect("a string");
             let y: Local<'s, JsString> = y.downcast().expect("a string");
@@ -868,7 +890,8 @@ fn insertion_sort<'s>(
     Ok(())
 }
 
-/// A stable bottom-up merge sort of `order`. `after(cx, a, b)` is true when `a` must come
+/// A stable bottom-up merge sort of `order`: a list that is sorted takes one comparison per value, and two
+/// parts of 8 or more that are in order take one. `after(cx, a, b)` is true when `a` must come
 /// after `b` (SortCompare(a, b) > 0); an `Err` from it ends the sort. Only indices are moved:
 /// the values stay in their `ScratchList` (rule R2).
 fn merge_sort<'s>(
@@ -877,6 +900,25 @@ fn merge_sort<'s>(
     after: &mut dyn FnMut(&mut Cx<'s>, usize, usize) -> JsResult<bool>,
 ) -> JsResult<()> {
     let n = order.len();
+    // The first run: up, or strictly down (then it is turned round), as in `insertion_sort`.
+    let (mut run, mut down) = (1, false);
+    while run < n {
+        cx.poll_interrupt()?;
+        let falls = after(cx, order[run - 1], order[run])?;
+        if run == 1 {
+            down = falls;
+        }
+        if falls != down {
+            break;
+        }
+        run += 1;
+    }
+    if down {
+        order[..run].reverse();
+    }
+    if run == n {
+        return Ok(());
+    }
     let mut buf = vec![0usize; n];
     let mut width = 1;
     while width < n {
@@ -885,6 +927,18 @@ fn merge_sort<'s>(
             let mid = (lo + width).min(n);
             let hi = (lo + 2 * width).min(n);
             let (mut l, mut r, mut out) = (lo, mid, lo);
+            // (sorted up to `run`: no comparison; else one tells if the parts are in order)
+            if mid == hi
+                || hi <= run
+                || (width >= 8 && {
+                    cx.poll_interrupt()?;
+                    !after(cx, order[mid - 1], order[mid])?
+                })
+            {
+                buf[lo..hi].copy_from_slice(&order[lo..hi]);
+                lo = hi;
+                continue;
+            }
             while l < mid && r < hi {
                 // A host comparator never polls: one budget unit per comparison.
                 cx.poll_interrupt()?;
@@ -1149,14 +1203,23 @@ fn object_from_entries<'s>(
     let obj = cx.new_object();
     // 3-5. Return ? AddEntriesFromIterable(obj, iterable, adder).
     //   1. Let iteratorRecord be ? GetIterator(iterable, sync).
-    let mut iterator_record = cx.get_iterator(iterable)?;
+    let mut values = Values::of(cx, iterable)?;
+    if values.are_entries(cx) {
+        // (the entries of a Map: steps c-g of a pair that only this loop would see)
+        while let Some((k, v)) = values.next_entry(cx)? {
+            if let Err(throw) = add_property(cx, obj, k, v) {
+                return values.close(cx, throw);
+            }
+        }
+        return Ok(obj.value());
+    }
     //   2. Repeat,
     //      a. Let next be ? IteratorStepValue(iteratorRecord).
     //      b. If next is done, return target.
-    while let Some(next) = cx.iterator_step_value(&mut iterator_record)? {
+    while let Some(next) = values.next(cx)? {
         //  c-i. Each abrupt completion: return ? IteratorClose(iteratorRecord, completion).
         if let Err(throw) = add_entry(cx, obj, next) {
-            return cx.iterator_close(&iterator_record, Err(throw));
+            return values.close(cx, throw);
         }
     }
     Ok(obj.value())
@@ -1169,13 +1232,28 @@ fn add_entry<'s>(cx: &mut Cx<'s>, obj: Local<'s, JsObject>, next: Local<'s>) -> 
         return Err(crate::messages::not_an_entry(cx, next));
     };
     // d. Let k be Completion(Get(next, "0")).
-    let k = cx.get_index(next, 0)?;
+    let k = match cx.dense_element(next, 0) {
+        Some(k) => k,
+        None => cx.get_index(next, 0)?,
+    };
     // f. Let v be Completion(Get(next, "1")).
-    let v = cx.get_index(next, 1)?;
-    // h. Let status be Completion(Call(adder, target, « k, v »)): CreateDataPropertyOnObject
-    //    is ToPropertyKey, then ! CreateDataPropertyOrThrow.
+    let v = match cx.dense_element(next, 1) {
+        Some(v) => v,
+        None => cx.get_index(next, 1)?,
+    };
+    add_property(cx, obj, k, v)
+}
+
+/// h. Let status be Completion(Call(adder, target, « k, v »)): CreateDataPropertyOnObject is
+/// ToPropertyKey, then ! CreateDataPropertyOrThrow.
+fn add_property<'s>(
+    cx: &mut Cx<'s>,
+    obj: Local<'s, JsObject>,
+    k: Local<'s>,
+    v: Local<'s>,
+) -> JsResult<()> {
     let key = cx.to_property_key(k)?;
-    cx.create_data_property_or_throw(obj, key, v)
+    cx.put_own(obj, key, v)
 }
 
 /// Object.groupBy ( items, callback ) (§20.1.2.12), with GroupBy (§7.3.35, property keys)
@@ -1201,7 +1279,8 @@ fn object_group_by<'s>(
     let obj = cx.new_object_with_proto(Local::null());
     // GroupBy 3. Let groups be a new empty List.
     // GroupBy 4. Let iteratorRecord be ? GetIterator(items, sync).
-    let mut iterator_record = cx.get_iterator(items)?;
+    let mut values = Values::of(cx, items)?;
+    let callback = cx.callback(callback, Local::undefined());
     // GroupBy 5. Let k be 0.
     let mut k: u64 = 0;
     // GroupBy 6. Repeat,
@@ -1209,12 +1288,12 @@ fn object_group_by<'s>(
         // a. If k ≥ 2^53 - 1, then let error be ThrowCompletion(a TypeError); return
         //    ? IteratorClose(iteratorRecord, error).
         if k >= MAX_SAFE_INTEGER {
-            let error = Err(cx.throw_type_error("Object.groupBy: too many items"));
-            return cx.iterator_close(&iterator_record, error);
+            let error = cx.throw_type_error("Object.groupBy: too many items");
+            return values.close(cx, error);
         }
         // b. Let next be ? IteratorStepValue(iteratorRecord).
         // c. If next is done, then return groups.
-        let Some(value) = cx.iterator_step_value(&mut iterator_record)? else {
+        let Some(value) = values.next(cx)? else {
             break;
         };
         // d. Let value be next.
@@ -1224,8 +1303,8 @@ fn object_group_by<'s>(
         //    i. Set key to Completion(ToPropertyKey(key)).
         //    ii. IfAbruptCloseIterator(key, iteratorRecord).
         // i. Perform AddValueToKeyedGroup(groups, key, value).
-        if let Err(e) = group_value(cx, obj, callback, value, k) {
-            return cx.iterator_close(&iterator_record, Err(e));
+        if let Err(throw) = group_value(cx, obj, &callback, value, k) {
+            return values.close(cx, throw);
         }
         // j. Set k to k + 1.
         k += 1;
@@ -1242,25 +1321,23 @@ fn object_group_by<'s>(
 fn group_value<'s>(
     cx: &mut Cx<'s>,
     obj: Local<'s, JsObject>,
-    callback: Local<'s>,
+    callback: &Callback<'s>,
     value: Local<'s>,
     k: u64,
 ) -> JsResult<()> {
-    let key = cx.call(callback, Local::undefined(), &[value, number(k)])?;
+    let key = cx.call_back(callback, [value, number(k)])?;
     let key = cx.to_property_key(key)?;
     // AddValueToKeyedGroup 1. For each Record g of groups: if SameValue(g.[[Key]], key),
     //    append value to g.[[Elements]] and return.
-    if let Some(d) = cx.get_own_property(obj, key)?
-        && let Some(group) = d.value.and_then(|v| v.as_object())
-    {
-        let len = length_of_array_like(cx, group)?;
-        create_index(cx, group, len, value)?;
-        return Ok(());
+    //    (`obj` has no prototype and only data properties, and no JS has seen it or its groups.)
+    if let Some(group) = cx.get(obj, key)?.as_array() {
+        let len = cx.array_length(group).unwrap_or(0);
+        return cx.put_element(group, len, value, 0);
     }
     // 2. Let group be the Record { [[Key]]: key, [[Elements]]: « value » }.
     // 3. Append group to groups.
     let group = cx.create_array_from_list(&[value])?;
-    cx.create_data_property_or_throw(obj, key, group)
+    cx.put_own(obj, key, group.value())
 }
 
 // ---- builtins: Array.prototype -----------------------------------------------------------------
@@ -1499,7 +1576,8 @@ fn fill<'s>(
     // 6-8. If end is undefined, let relativeEnd be len; final from it.
     let final_ = relative_index(cx, args.get(2), len, len)?;
     // 9. Repeat, while k < final,
-    for k in k..final_ {
+    // (`dense_fill`: a prefix that no JS can see)
+    for k in k + cx.dense_fill(o, k, final_, value)?..final_ {
         cx.poll_interrupt()?;
         // a. Let Pk be ! ToString(𝔽(k)).
         // b. Perform ? Set(O, Pk, value, true).
@@ -1526,14 +1604,14 @@ fn filter<'s>(
     let f = cx.callback(f, args.get(1));
     // 5. Let k be 0.
     // 6. Let to be 0.
-    let (mut to, mut absent) = (0, 0);
+    let (mut to, mut reads) = (0, Reads::default());
     // 4. Let A be ? ArraySpeciesCreate(O, 0).
     if species_is_plain(cx, o, 0) {
         // A is made at the end.
         let mut a = cx.late_array(len.min(4));
         for k in 0..len {
             cx.poll_interrupt()?;
-            if let Some(k_value) = present_index(cx, o, k, &mut absent)? {
+            if let Some(k_value) = present_index(cx, o, k, &mut reads)? {
                 let r = cx.call_back(&f, [k_value, number(k), o.value()])?;
                 if cx.to_boolean(r) {
                     cx.put_late(&mut a, to, k_value)?;
@@ -1551,7 +1629,7 @@ fn filter<'s>(
         // b. Let kPresent be ? HasProperty(O, Pk).
         // c. If kPresent is true, then
         //    i. Let kValue be ? Get(O, Pk).
-        if let Some(k_value) = present_index(cx, o, k, &mut absent)? {
+        if let Some(k_value) = present_index(cx, o, k, &mut reads)? {
             // ii. Let selected be ToBoolean(? Call(callbackfn, thisArg, « kValue, 𝔽(k), O »)).
             let r = cx.call_back(&f, [k_value, number(k), o.value()])?;
             // iii. If selected is true, then
@@ -1815,7 +1893,7 @@ fn map<'s>(
     let len = length_of_array_like(cx, o)?;
     // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
     let f = callback(cx, args.get(0), "map")?;
-    let mut absent = 0;
+    let mut reads = Reads::default();
     // 4. Let A be ? ArraySpeciesCreate(O, len).
     if species_is_plain(cx, o, len) {
         if len == 0 {
@@ -1826,7 +1904,7 @@ fn map<'s>(
         let f = cx.callback(f, args.get(1));
         for k in 0..len {
             cx.poll_interrupt()?;
-            if let Some(k_value) = present_index(cx, o, k, &mut absent)? {
+            if let Some(k_value) = present_index(cx, o, k, &mut reads)? {
                 let mapped_value = cx.call_back(&f, [k_value, number(k), o.value()])?;
                 cx.put_late(&mut a, k, mapped_value)?;
             }
@@ -1843,7 +1921,7 @@ fn map<'s>(
         // b. Let kPresent be ? HasProperty(O, Pk).
         // c. If kPresent is true, then
         //    i. Let kValue be ? Get(O, Pk).
-        if let Some(k_value) = present_index(cx, o, k, &mut absent)? {
+        if let Some(k_value) = present_index(cx, o, k, &mut reads)? {
             // ii. Let mappedValue be ? Call(callbackfn, thisArg, « kValue, 𝔽(k), O »).
             let mapped_value = cx.call_back(&f, [k_value, number(k), o.value()])?;
             // iii. Perform ? CreateDataPropertyOrThrow(A, Pk, mappedValue).
@@ -1871,7 +1949,7 @@ fn reduce_with<'s>(
     // 3. If IsCallable(callbackfn) is false, throw a TypeError exception.
     let f = callback(cx, args.get(0), method)?;
     let f = cx.callback(f, Local::undefined());
-    let mut absent = 0;
+    let mut reads = Reads::default();
     // 4. If len = 0 and initialValue is not present, throw a TypeError exception.
     let has_initial = args.len() >= 2;
     if len == 0 && !has_initial {
@@ -1902,7 +1980,7 @@ fn reduce_with<'s>(
             // ii. Set kPresent to ? HasProperty(O, Pk).
             // iii. If kPresent is true, then
             //      1. Set accumulator to ? Get(O, Pk).
-            found = present_index(cx, o, k, &mut absent)?;
+            found = present_index(cx, o, k, &mut reads)?;
             // iv. Set k to k + 1 (reduceRight: k - 1).
             i += 1;
         }
@@ -1922,7 +2000,7 @@ fn reduce_with<'s>(
         // b. Let kPresent be ? HasProperty(O, Pk).
         // c. If kPresent is true, then
         //    i. Let kValue be ? Get(O, Pk).
-        if let Some(k_value) = present_index(cx, o, k, &mut absent)? {
+        if let Some(k_value) = present_index(cx, o, k, &mut reads)? {
             // ii. Set accumulator to ? Call(callbackfn, undefined, « accumulator, kValue,
             //     𝔽(k), O »).
             accumulator = cx.call_back(&f, [accumulator, k_value, number(k), o.value()])?;
@@ -2483,6 +2561,10 @@ fn to_reversed<'s>(
     let o = cx.to_object(this)?;
     // 2. Let len be ? LengthOfArrayLike(O).
     let len = length_of_array_like(cx, o)?;
+    // (3-6 at once where no step can run JS)
+    if let Some(a) = cx.dense_rebuild(o, len, core::iter::empty(), (0, 0), true)? {
+        return Ok(a.value());
+    }
     // 3. Let A be ? ArrayCreate(len).
     let a = array_create(cx, len)?;
     // 4. Let k be 0.
@@ -2555,6 +2637,12 @@ fn to_spliced<'s>(
     // 12. If newLen > 2^53 - 1, throw a TypeError exception.
     if new_len > MAX_SAFE_INTEGER {
         return Err(cx.throw_type_error("Array.prototype.toSpliced: the result is too long"));
+    }
+    // (13-20 at once where no step can run JS)
+    let after = actual_start + actual_skip_count;
+    let all = (0..items.len()).map(move |i| items.get(i));
+    if let Some(a) = cx.dense_rebuild(o, actual_start, all, (after, len - after), false)? {
+        return Ok(a.value());
     }
     // 13. Let A be ? ArrayCreate(newLen).
     let a = array_create(cx, new_len)?;
@@ -2677,6 +2765,12 @@ fn with<'s>(
         return Err(cx.throw_range_error(&message));
     }
     let actual_index = actual_index as u64;
+    // (7-10 at once where no step can run JS)
+    let after = actual_index + 1;
+    let one = core::iter::once(value);
+    if let Some(a) = cx.dense_rebuild(o, actual_index, one, (after, len - after), false)? {
+        return Ok(a.value());
+    }
     // 7. Let A be ? ArrayCreate(len).
     let a = array_create(cx, len)?;
     // 8. Let k be 0.

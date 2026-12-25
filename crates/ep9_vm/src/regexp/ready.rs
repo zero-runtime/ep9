@@ -1036,7 +1036,34 @@ impl<'a> Splice<'a> {
                 self.write(text, new, spans, end, out);
             });
         }
+        if out.is_none() && self.has_wide(spans, end) {
+            return string::new_utf16_with(rt, length, |out| self.write_wide(spans, end, out));
+        }
         self.long_string(rt, out.unwrap_or_default(), last, spans, end)
+    }
+
+    /// True if a unit of the pieces is above U+00FF.
+    fn has_wide(self, spans: &[(u32, u32)], end: usize) -> bool {
+        let mut all = 0;
+        self.each_piece(spans, end, |p| {
+            if let Input::Utf16(u) = p {
+                all = u.iter().fold(all, |all, &c| all | c);
+            }
+        });
+        all > 0xFF
+    }
+
+    /// Writes the pieces, which have the length of `out`.
+    #[inline(always)]
+    fn write_wide(self, spans: &[(u32, u32)], end: usize, mut out: &mut [u16]) {
+        self.each_piece(spans, end, |p| {
+            let (to, rest) = core::mem::take(&mut out).split_at_mut(len_of(p));
+            match p {
+                Input::Latin1(b) => to.iter_mut().zip(b).for_each(|(t, &c)| *t = c.into()),
+                Input::Utf16(u) => to.copy_from_slice(u),
+            }
+            out = rest;
+        });
     }
 
     /// [`Splice::string`] with no GC ([`Cells`]), for a short result with no part in an `out`. `None`:
@@ -1072,14 +1099,8 @@ impl<'a> Splice<'a> {
         if length == 0 || length > cells::MAX_TEXT {
             return None;
         }
-        let mut all = 0;
-        self.each_piece(spans, end, |p| {
-            if let Input::Utf16(u) = p {
-                all = u.iter().fold(all, |all, &c| all | c);
-            }
-        });
         // A result that fits Latin-1 is stored so.
-        if all <= 0xFF {
+        if !self.has_wide(spans, end) {
             return cells::latin1(rt, length, |mut out| {
                 self.each_piece(spans, end, |p| {
                     let (to, rest) = core::mem::take(&mut out).split_at_mut(len_of(p));
@@ -1091,16 +1112,7 @@ impl<'a> Splice<'a> {
                 });
             });
         }
-        cells::utf16(rt, length, |mut out| {
-            self.each_piece(spans, end, |p| {
-                let (to, rest) = core::mem::take(&mut out).split_at_mut(len_of(p));
-                match p {
-                    Input::Latin1(b) => to.iter_mut().zip(b).for_each(|(t, &c)| *t = c.into()),
-                    Input::Utf16(u) => to.copy_from_slice(u),
-                }
-                out = rest;
-            });
-        })
+        cells::utf16(rt, length, |out| self.write_wide(spans, end, out))
     }
 
     /// Gives `put` the pieces of the result: those of `spans`, and the text from `end` on.

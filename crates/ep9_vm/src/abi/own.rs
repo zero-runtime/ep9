@@ -1,37 +1,46 @@
-//! The own properties of a plain object in one pass over its shape (OWN-WALK): `Object.keys`,
-//! `values`, `entries` and `assign`.
+//! The own properties of a plain object in one pass over its storage (OWN-WALK): `Object.keys`,
+//! `values`, `entries`, `getOwnPropertyNames`, `getOwnPropertySymbols` and `assign`.
 //!
 //! ```text
 //!  spec    ownKeys = o.[[OwnPropertyKeys]](); per key: [[GetOwnProperty]], Get
-//!  here    for i in 0..count(shape): key, attributes and field of property i
+//!  here    list    for i in 0..count: key, attributes and value of property i
+//!          keys    the list of the keys of a shape is kept from the second time on (`Ready::keys`)
+//!          assign  the fields that the keys of the source go to are kept for a pair of shapes
+//!                  (`Ready::assigns`): the next assign copies the values
 //! ```
 //!
-//! The guards ([`plain_shape`], read before the first step):
+//! The guards ([`source`], read before the first step):
 //!
 //! | Guard | Why |
 //! |---|---|
-//! | the kind OBJECT | no hook answers its keys (a proxy, an Array, a String wrapper, a function with a lazy `prototype`, a namespace) |
-//! | a fast shape | it lists the string and symbol keys in creation order; an index key makes a dictionary (OM-10) |
-//! | no element | an index key comes first in the order |
-//! | no accessor and no lazy value among the enumerable keys (not for `keys`) | Get of a data property runs no JS |
+//! | the kind OBJECT with no element, or an Array with a dense store and no other key | no hook answers its keys (a proxy, a String wrapper, a function with a lazy `prototype`, a namespace), and an index key comes first in the order |
+//! | in dictionary mode: no key that is an index | as above (a fast shape has none, OM-10) |
+//! | no accessor and no lazy value among the enumerable keys (`values`, `entries`) | Get of a data property runs no JS |
 //!
-//! `keys`, `values` and `entries` then run no JS, so the object cannot change in the loop.
+//! The storage lists the string and symbol keys in creation order. All but `assign` then run no JS, so
+//! the object cannot change in the loop.
 //! `assign` calls `[[Set]]` on the target, which can run JS that changes the source: the loop
 //! reads the shape again before each key, and goes on with the spec steps for the keys that are
 //! left when it is another one (the list of keys is that of the first shape: `[[OwnPropertyKeys]]`
 //! ran before the first Set).
 //!
-//! One interrupt budget unit per own key, as the spec loops. With the human fast paths off no
-//! guard holds.
+//! A kept pair of shapes ([`remember`]) says: each key of the source is an enumerable data property with a
+//! string key; the target has it as a writable data property, or it has no such key and no object of its
+//! prototype chain has one, up to the next structural change of a prototype. So no Set runs JS or fails.
+//!
+//! One interrupt budget unit per own key, as the spec loops. (The leaf forms take short lists only, and
+//! none if the units would need a poll.) With the human fast paths off no guard holds.
 
 use ep9_value::JsResult;
 
-use super::dense::new_array_of;
-use super::{Cx, JsArray, JsObject, Local};
-use crate::frame::HOLE;
-use crate::object::attr;
+use super::dense::{copy_of, new_array_of};
+use super::ready::{self, MOST_ASSIGNED};
+use super::{Cx, JsArray, JsKey, JsObject, Local};
+use crate::frame::{HOLE, NULL, UNDEFINED};
+use crate::key::{self, Probe};
+use crate::object::{attr, elems, obj};
 use crate::runtime::Runtime;
-use crate::{call, elements, kinds, object, property, props, shape, symbol};
+use crate::{call, elements, interp, kinds, object, property, props, shape, shape_cache, symbol};
 
 /// The kind of EnumerableOwnProperties (§7.3.23): what each own enumerable string key gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +51,432 @@ pub enum OwnKind {
     Values,
     /// key+value: a new Array `[key, value]` for each key.
     Entries,
+}
+
+/// What [`list`] gives: an [`OwnKind`], or the keys of one type.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    Keys,
+    Values,
+    Entries,
+    /// All string keys, not only the enumerable ones: GetOwnPropertyKeys(O, string) (§20.1.2.11.1).
+    Names,
+    /// All symbol keys: GetOwnPropertyKeys(O, symbol).
+    Symbols,
+}
+
+/// Where [`source`] finds the own keys of an object.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keys {
+    /// A fast shape.
+    Shape(u64),
+    /// The table of an object in dictionary mode.
+    Table,
+    /// The indices of a dense Array.
+    Indices,
+}
+
+/// Where the keys of `o` are and how many of them the list of `part` looks at, if the guards of the module docs
+/// hold but the last two. For an Array these are the places of its store below `length`: past the store there
+/// is no element, and a long `length` costs nothing. Not a GC point.
+#[inline(always)]
+fn source(rt: &Runtime, o: u64, part: Part) -> Option<(Keys, usize)> {
+    if !call::human_fast_paths(rt) {
+        return None;
+    }
+    let kind = kinds::cell_kind(o);
+    if kind == kinds::ARRAY.get() {
+        // (the names of an Array have `length` too: the spec steps)
+        if part == Part::Names
+            || elements::kind_of(o) >= elements::kind::DICTIONARY
+            || props::own_count(o) != 0
+        {
+            return None;
+        }
+        let n = match part {
+            // (a symbol is a named key)
+            Part::Symbols => 0,
+            _ => store_len(o),
+        };
+        return Some((Keys::Indices, n));
+    }
+    if kind != kinds::OBJECT.get() || object::may_have_elements(o) {
+        return None;
+    }
+    let s = shape::shape_of(o);
+    if shape::is_dictionary(s) {
+        return Some((Keys::Table, props::own_count(o)));
+    }
+    Some((Keys::Shape(s), shape::count(s)))
+}
+
+/// The places of the dense store of the Array `a` that are below its `length`. Not a GC point.
+#[inline(always)]
+fn store_len(a: u64) -> usize {
+    let e = object::rd(object::cell(a), obj::ELEMENTS);
+    if e == UNDEFINED {
+        return 0;
+    }
+    let capacity = object::rd_i32(object::cell(e), elems::CAPACITY) as usize;
+    capacity.min(object::array_len(a) as usize)
+}
+
+/// The list of `kind` for the object `o` with its `n` keys at `from` ([`source`]), as a new Array; `None` if a
+/// guard fails. GC point: `o` lives in a Rust local (CSS). Runs no JS.
+fn list(rt: &Runtime, o: u64, (from, n): (Keys, usize), kind: Part) -> Option<u64> {
+    let s = match (from, kind) {
+        (Keys::Indices, _) => return Some(list_of_array(rt, o, n as u32, kind)),
+        (Keys::Shape(s), Part::Keys) => return Some(keys_of_shape(rt, s, n)),
+        (Keys::Shape(s), _) => Some(s),
+        (Keys::Table, _) => None,
+    };
+    if let Some(s) = s
+        && let Some(keys) = plain_keys(rt, s, n)
+    {
+        return Some(match kind {
+            // (each key is an enumerable one with a text)
+            Part::Names => copy_of(rt, keys),
+            Part::Symbols => object::new_array(rt, 0),
+            _ => return list_of_fields(rt, o, s, keys, kind),
+        });
+    }
+    // (a loop of its own for the values: the kind is known in it)
+    match kind {
+        Part::Values => walk(rt, o, s, n, Part::Values),
+        _ => walk(rt, o, s, n, kind),
+    }
+}
+
+/// [`list`] of the enumerable string keys of the fast shape `s` with `n` properties. GC point.
+fn keys_of_shape(rt: &Runtime, s: u64, n: usize) -> u64 {
+    let ready = ready::of(rt);
+    if let Some(kept) = ready.keys(s) {
+        return copy_of(rt, kept);
+    }
+    let listed = |i: usize| {
+        let (k, d) = shape::entry_at(s, i);
+        (d.attrs() & attr::ENUMERABLE != 0 && !kinds::is_symbol(k)).then_some(k)
+    };
+    let count = (0..n).filter(|&i| listed(i).is_some()).count() as u32;
+    let need = if count == 0 {
+        elements::kind::PACKED_INT32
+    } else {
+        elements::kind::PACKED_ELEMENTS
+    };
+    // GC point: `s` lives in a Rust local (CSS).
+    let a = new_array_of(rt, need, count, (0..n).filter_map(listed));
+    if ready.keep_keys(s, a) {
+        // (`a` is kept: the caller gets another one)
+        return copy_of(rt, a);
+    }
+    a
+}
+
+/// [`list`] in one pass over the `n` properties of `o`, of the fast shape `s` or in dictionary mode. GC point.
+#[inline(always)]
+fn walk(rt: &Runtime, o: u64, s: Option<u64>, n: usize, kind: Part) -> Option<u64> {
+    let values = matches!(kind, Part::Values | Part::Entries);
+    // Property `i`: its key if it is in the list, its value (HOLE for one that Get makes, or an accessor).
+    let at = |i: usize| {
+        let (k, v, attrs) = match s {
+            Some(s) => {
+                let (k, d) = shape::entry_at(s, i);
+                let v = match kind {
+                    Part::Values | Part::Entries => props::field_get(o, s, usize::from(d.field())),
+                    _ => UNDEFINED,
+                };
+                (k, v, d.attrs())
+            }
+            None => props::own_entry(o, i),
+        };
+        let listed = match kind {
+            Part::Names => !kinds::is_symbol(k),
+            Part::Symbols => kinds::is_symbol(k) && !symbol::is_private(k),
+            _ => attrs & attr::ENUMERABLE != 0 && !kinds::is_symbol(k),
+        };
+        let v = if attrs & attr::ACCESSOR != 0 { HOLE } else { v };
+        (k, v, listed)
+    };
+    let (mut count, mut need) = (0, elements::kind::PACKED_INT32);
+    for i in 0..n {
+        let (k, v, listed) = at(i);
+        if s.is_none() && !kinds::is_symbol(k) && key::array_index_of(k).is_some() {
+            return None;
+        }
+        if listed {
+            if values && v == HOLE {
+                return None;
+            }
+            need = elements::join(need, elements::value_kind(if values { v } else { k }));
+            count += 1;
+        }
+    }
+    // GC points below: `o` and `s` live in Rust locals (CSS). No JS runs, so `o` keeps its keys and values.
+    let listed = (0..n).filter_map(|i| {
+        let (k, v, listed) = at(i);
+        listed.then_some((k, v))
+    });
+    if kind == Part::Entries {
+        return Some(pairs(rt, count, listed));
+    }
+    let words = listed.map(|(k, v)| if values { v } else { k });
+    Some(array_of(rt, need, count, words))
+}
+
+/// `Ready::plain_keys` of the shape `s` with `n` properties: made at the second list of the shape. GC point.
+#[inline]
+fn plain_keys(rt: &Runtime, s: u64, n: usize) -> Option<u64> {
+    let ready = ready::of(rt);
+    if let Some(keys) = ready.plain_keys(s) {
+        return Some(keys);
+    }
+    if ready.keys(s).is_some() || !ready.keys_came(s) {
+        return None;
+    }
+    keys_of_shape(rt, s, n);
+    ready.plain_keys(s)
+}
+
+/// The values (or the entries) of `o` with the shape `s` whose [`Ready::plain_keys`] are `keys`; `None` if a
+/// value is a lazy one. GC point: `o`, `s` and `keys` live in Rust locals (CSS).
+///
+/// [`Ready::plain_keys`]: ready::Ready::plain_keys
+fn list_of_fields(rt: &Runtime, o: u64, s: u64, keys: u64, kind: Part) -> Option<u64> {
+    let n = shape::count(s);
+    let c = object::cell(o);
+    let (inside, at) = match shape::field_layout(s) {
+        (cap, _) if cap > 0 => (cap.min(n), props::field_place(s, 0).1),
+        _ => (0, 0),
+    };
+    let field = |i: usize| {
+        if i < inside {
+            object::rd(c, at + 8 * i)
+        } else {
+            props::field_get(o, s, i)
+        }
+    };
+    let mut need = elements::kind::PACKED_INT32;
+    for i in 0..n {
+        let v = field(i);
+        if v == HOLE {
+            return None;
+        }
+        need = elements::join(need, elements::value_kind(v));
+    }
+    Some(if kind == Part::Entries {
+        let key = |i: usize| object::array_get(keys, i as u32).unwrap_or(UNDEFINED);
+        pairs(rt, n as u32, (0..n).map(|i| (key(i), field(i))))
+    } else {
+        array_of(rt, need, n as u32, (0..n).map(field))
+    })
+}
+
+/// A new Array of the `count` elements `words`, of the elements kind `need`. GC point, as [`new_array_of`].
+fn array_of(rt: &Runtime, need: u8, count: u32, words: impl Iterator<Item = u64>) -> u64 {
+    if elements::storage(need) == Some(elements::Storage::Values) {
+        return new_array_of(rt, need, count, words);
+    }
+    let a = object::new_array(rt, count as usize);
+    for (at, v) in (0..count).zip(words) {
+        object::array_set(rt, a, at, v);
+    }
+    a
+}
+
+/// A new Array of a new Array `[key, value]` for each of the `count` items of `listed`. GC point: what
+/// `listed` reads lives in the caller's frame.
+fn pairs(rt: &Runtime, count: u32, listed: impl Iterator<Item = (u64, u64)>) -> u64 {
+    if count == 0 {
+        return object::new_array(rt, 0);
+    }
+    let a = new_array_of(
+        rt,
+        elements::kind::PACKED_ELEMENTS,
+        count,
+        (0..count).map(|_| UNDEFINED),
+    );
+    // The store of a new Array with a dense kind.
+    let store = object::rd(object::cell(a), obj::ELEMENTS);
+    for (at, (k, v)) in (0..count as usize).zip(listed) {
+        // GC point: `a` lives in this frame.
+        let pair = new_array_of(rt, elements::kind::PACKED_ELEMENTS, 2, [k, v].into_iter());
+        object::wr(&rt.heap, object::cell(store), elems::DATA + 8 * at, pair);
+    }
+    core::hint::black_box(a)
+}
+
+/// [`list`] for the dense Array `o` with no named property, whose elements are below `n`. GC point.
+fn list_of_array(rt: &Runtime, o: u64, n: u32, kind: Part) -> u64 {
+    let there = || (0..n).filter_map(|i| object::array_get(o, i).map(|v| (i, v)));
+    let count = there().count() as u32;
+    let key = |i: u32| key::number_key(rt, f64::from(i));
+    match kind {
+        Part::Keys => {
+            if count == n
+                && let Some(kept) = ready::of(rt).index_list(rt, n)
+            {
+                return copy_of(rt, kept);
+            }
+            let a = object::new_array(rt, count as usize);
+            for (at, (i, _)) in (0..count).zip(there()) {
+                object::array_set(rt, a, at, key(i));
+            }
+            a
+        }
+        Part::Values => {
+            let need = elements::kind_of(o) & !elements::kind::HOLEY_BIT;
+            array_of(rt, need, count, there().map(|(_, v)| v))
+        }
+        Part::Entries => pairs(rt, count, there().map(|(i, v)| (key(i), v))),
+        // (`source` lists no name of an Array)
+        Part::Symbols | Part::Names => object::new_array(rt, 0),
+    }
+}
+
+/// The most own keys that a leaf form takes: it has no poll.
+const SHORT: usize = 64;
+
+/// [`Cx::own_enumerable`] for the leaf forms: `None` also for a long list, and if a poll is due. GC point.
+#[inline(always)]
+pub(crate) fn short_list(cx: &mut interp::Cx, o: u64, kind: Part) -> Option<u64> {
+    let from = source(cx.rt(), o, kind).filter(|&(_, n)| n <= SHORT && cx.budget > n as i64)?;
+    let r = list(cx.rt(), o, from, kind)?;
+    cx.budget -= from.1 as i64;
+    Some(r)
+}
+
+/// [`assign_kept`] with its interrupt units, one per key; true also for a plain source with no key. False also
+/// if a poll is due.
+#[inline(always)]
+pub(crate) fn assign_short(cx: &mut interp::Cx, to: u64, from: u64) -> bool {
+    let n = shape::count(shape::shape_of(from)) as i64;
+    if n == 0 {
+        // No key, so no step: no pair with this shape is ever kept.
+        return plain_shape(cx.rt(), from).is_some();
+    }
+    let done = cx.budget > n && assign_kept(cx.rt(), to, from);
+    if done {
+        cx.budget -= n;
+    }
+    done
+}
+
+/// Object.assign(`to`, `from`) for a kept pair of shapes (the module docs), with no JS run. False: nothing is
+/// done. GC point (the SLOTS cell of `to`): `to` and `from` live in Rust locals (CSS).
+#[inline(always)]
+pub(crate) fn assign_kept(rt: &Runtime, to: u64, from: u64) -> bool {
+    let object = kinds::OBJECT.get();
+    if kinds::cell_kind(to) != object || kinds::cell_kind(from) != object {
+        return false;
+    }
+    let (s, t) = (shape::shape_of(from), shape::shape_of(to));
+    match ready::of(rt).assigns(rt, s, t) {
+        Some((end, places)) => assign_places(rt, (to, t), (from, s), end, places),
+        None => false,
+    }
+}
+
+/// [`assign_kept`] from `from` with the shape `s` to `to` with the shape `t`, for the kept `end` and `places`.
+#[inline(never)]
+fn assign_places(
+    rt: &Runtime,
+    (to, t): (u64, u64),
+    (from, s): (u64, u64),
+    end: u64,
+    places: [u8; MOST_ASSIGNED],
+) -> bool {
+    if object::may_have_elements(from) || shape::is_prototype_object(to) {
+        return false;
+    }
+    let (n, have) = (shape::count(s), shape::count(t));
+    let mut values = [UNDEFINED; MOST_ASSIGNED];
+    for (i, v) in values[..n].iter_mut().enumerate() {
+        *v = props::field_get(from, s, i);
+        if *v == HOLE {
+            return false;
+        }
+    }
+    if end != t {
+        // GC point.
+        props::reserve_field(rt, to, end, shape::count(end) - 1);
+    }
+    for (&f, &v) in places.iter().zip(&values[..n]) {
+        let f = usize::from(f);
+        if f < have {
+            props::field_set(rt, to, t, f, v);
+        } else {
+            props::field_init(rt, to, end, f, v);
+        }
+    }
+    if end != t {
+        shape::install(rt, to, end);
+    }
+    true
+}
+
+/// The most objects of a prototype chain that [`remember`] looks at.
+const CHAIN: usize = 8;
+
+/// Keeps the pair of shapes `s` (the source) and `t` (the target) of an assign that gave the target the shape
+/// `end`, if the module docs allow it. Not a GC point.
+fn remember(rt: &Runtime, s: u64, t: u64, end: u64) {
+    let ready = ready::of(rt);
+    if !ready.assigned_before(rt, s, t) {
+        return;
+    }
+    let fast = |x: u64| shape::flags(x) & (shape::flag::DICTIONARY | shape::flag::UNIQUE) == 0;
+    let (n, have, all) = (shape::count(s), shape::count(t), shape::count(end));
+    if !(1..=MOST_ASSIGNED).contains(&n) || !fast(s) || !fast(t) || !fast(end) {
+        return;
+    }
+    // `end` is `t` with some properties added.
+    let mut below = end;
+    for _ in have..all {
+        below = shape::parent(below);
+        if below == UNDEFINED {
+            return;
+        }
+    }
+    if below != t || all > usize::from(u8::MAX) {
+        return;
+    }
+    let mut places = [0; MOST_ASSIGNED];
+    let mut new = 0;
+    for (i, place) in places[..n].iter_mut().enumerate() {
+        let (k, d) = shape::entry_at(s, i);
+        if kinds::is_symbol(k) || d.attrs() & attr::ENUMERABLE == 0 || d.is_accessor() {
+            return;
+        }
+        let Some(f) = shape_cache::lookup(rt, end, k, Probe::Bits) else {
+            return;
+        };
+        if f.details.is_accessor() || f.details.attrs() & attr::WRITABLE == 0 {
+            return;
+        }
+        *place = f.index as u8;
+        if f.index < have {
+            continue;
+        }
+        new += 1;
+        let mut p = shape::proto(t);
+        for _ in 0..CHAIN {
+            if p == NULL {
+                break;
+            }
+            if kinds::cell_kind(p) != kinds::OBJECT.get()
+                || props::own_get_with(rt, p, k, Probe::Bits).is_some()
+            {
+                return;
+            }
+            p = object::proto_of(p);
+        }
+        if p != NULL {
+            return;
+        }
+    }
+    if new == all - have {
+        ready.keep_assign(rt, (s, t), end, places);
+    }
 }
 
 /// The shape of `o` if the guards of the module docs hold but the last one. Not a GC point.
@@ -73,64 +508,41 @@ fn is_enumerable(s: u64, i: usize) -> bool {
 
 impl<'s> Cx<'s> {
     /// CreateArrayFromList(EnumerableOwnProperties(`o`, `kind`)) (§7.3.23): `Object.keys`,
-    /// `values` and `entries` for a plain object, or `None` if a guard fails (the module docs):
-    /// nothing ran. GC point; runs no JS. `Err` if the isolate must stop.
+    /// `values` and `entries`, for a plain object or Array; `None` if a guard fails
+    /// (the module docs): nothing ran. GC point; runs no JS. `Err` if the isolate must stop.
     pub fn own_enumerable(
         &mut self,
         o: impl Into<Local<'s, JsObject>>,
         kind: OwnKind,
     ) -> JsResult<Option<Local<'s, JsArray>>> {
-        let o = o.into().bits();
-        let Some(s) = plain_shape(self.rt(), o) else {
+        let kind = match kind {
+            OwnKind::Keys => Part::Keys,
+            OwnKind::Values => Part::Values,
+            OwnKind::Entries => Part::Entries,
+        };
+        self.own_part(o.into().bits(), kind)
+    }
+
+    /// CreateArrayFromList(GetOwnPropertyKeys(`o`, string or symbol)) (§20.1.2.11.1): all keys of the type, not
+    /// only the enumerable ones; else as [`Cx::own_enumerable`].
+    pub fn own_names(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        symbols: bool,
+    ) -> JsResult<Option<Local<'s, JsArray>>> {
+        let part = if symbols { Part::Symbols } else { Part::Names };
+        self.own_part(o.into().bits(), part)
+    }
+
+    fn own_part(&mut self, o: u64, kind: Part) -> JsResult<Option<Local<'s, JsArray>>> {
+        let Some(from) = source(self.rt(), o, kind) else {
             return Ok(None);
         };
-        let n = shape::count(s);
-        // The units first: a poll can change the object (H23), so its shape is read again.
-        if self.own_units(n)? && plain_shape(self.rt(), o) != Some(s) {
+        // The units first: a poll can change the object (H23), so its keys are looked at again.
+        if self.own_units(from.1)? && source(self.rt(), o, kind) != Some(from) {
             return Ok(None);
         }
-        // The key of property `i`, if it is in the list.
-        let listed = |i: usize| {
-            let (k, d) = shape::entry_at(s, i);
-            (d.attrs() & attr::ENUMERABLE != 0 && !kinds::is_symbol(k)).then_some(k)
-        };
-        let (mut count, mut need) = (0, elements::kind::PACKED_INT32);
-        for i in 0..n {
-            if let Some(k) = listed(i) {
-                let v = match kind {
-                    OwnKind::Keys => k,
-                    _ => match value_at(o, s, i) {
-                        Some(v) => v,
-                        None => return Ok(None),
-                    },
-                };
-                need = elements::join(need, elements::value_kind(v));
-                count += 1;
-            }
-        }
-        // GC points below: `o`, `s` and `a` live in Rust locals (CSS). No JS runs, so `o` keeps
-        // the shape `s` and its values.
-        let rt = self.rt();
-        let listed = (0..n).filter_map(|i| listed(i).map(|k| (i, k)));
-        if kind != OwnKind::Entries && elements::storage(need) == Some(elements::Storage::Values) {
-            let word = |(i, k)| match kind {
-                OwnKind::Keys => k,
-                _ => value_at(o, s, i).unwrap_or(HOLE),
-            };
-            let a = new_array_of(rt, need, count, listed.map(word));
-            return Ok(Some(Self::local(a)));
-        }
-        let a = object::new_array(rt, count as usize);
-        for (at, (i, k)) in (0..count).zip(listed) {
-            let mut v = value_at(o, s, i).unwrap_or(HOLE);
-            debug_assert!(v != HOLE, "checked above");
-            if kind == OwnKind::Entries {
-                let pair = [k, v];
-                v = new_array_of(rt, elements::kind::PACKED_ELEMENTS, 2, pair.into_iter());
-            }
-            object::array_set(rt, a, at, v);
-        }
-        Ok(Some(Self::local(a)))
+        Ok(list(self.rt(), o, from, kind).map(Self::local))
     }
 
     /// Steps 3.a.ii-3.a.iii of Object.assign (§20.1.2.1) for the source `from`: each own
@@ -147,6 +559,11 @@ impl<'s> Cx<'s> {
             return Ok(false);
         };
         let n = shape::count(s);
+        // (the values of a pair of shapes that came before: one unit per key)
+        if assign_short(self.cx, to, from) {
+            return Ok(true);
+        }
+        let t = shape::shape_of(to);
         // OrdinaryOwnPropertyKeys: the strings, then the symbols (a private name is no key).
         // GC points below: `to`, `from`, `s` and each key and value live in Rust locals (CSS).
         for symbols in [false, true] {
@@ -182,7 +599,37 @@ impl<'s> Cx<'s> {
                 break;
             }
         }
+        let rt = self.rt();
+        if n <= MOST_ASSIGNED
+            && kinds::cell_kind(to) == kinds::OBJECT.get()
+            && !shape::is_prototype_object(to)
+        {
+            remember(rt, s, t, shape::shape_of(to));
+        }
         Ok(true)
+    }
+
+    /// CreateDataPropertyOrThrow(`o`, `key`, `v`) (§7.3.7). For a plain object that has no such key it is an
+    /// add with no descriptor: a fast shape says that the object is extensible, and a `key` that is no index
+    /// goes to no hook. GC point; runs JS only for a proxy.
+    pub fn put_own(
+        &mut self,
+        o: Local<'s, JsObject>,
+        key: Local<'s, JsKey>,
+        v: Local<'s>,
+    ) -> JsResult<()> {
+        let (rt, b, k) = (self.rt(), o.bits(), key.bits());
+        if kinds::cell_kind(b) == kinds::OBJECT.get()
+            && !shape::is_dictionary(shape::shape_of(b))
+            && key::probe(k) == Probe::Bits
+            && key::array_index_of(k).is_none()
+            && props::own_get_with(rt, b, k, Probe::Bits).is_none()
+        {
+            // GC point: the three live in Rust locals (CSS).
+            props::own_add(rt, b, k, v.bits(), attr::DEFAULT);
+            return Ok(());
+        }
+        self.create_data_property_or_throw(o, key, v)
     }
 
     /// Takes the interrupt budget units of a loop over `n` keys that runs no JS. True if one of

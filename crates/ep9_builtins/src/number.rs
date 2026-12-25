@@ -40,6 +40,8 @@
 //! Owner of the templates: P3-BLTB (see `TEMPLATES.md`). Ids are append-only: definition `i`
 //! of [`DEFS`] is `BuiltinId::new(BLOCK, i)`, pinned by `tests/golden/ids-number.txt`.
 
+pub(crate) mod text;
+
 use ep9_vm::{
     Args, Atom, BuiltinDef, BuiltinModule, ConstValue, Cx, FlatStr, IntrinsicDef, IntrinsicId,
     IntrinsicValue, JsResult, Local, ObjectProps, PrimitiveType, PropAttrs, PropDef, PropKey,
@@ -239,6 +241,13 @@ fn to_string<'s>(
     if radix == 10.0 {
         return Ok(cx.to_string(Local::number(x))?.value());
     }
+    if let Some(text) = text::radix_integer(x, radix as u32) {
+        return Ok(cx.new_string_latin1(text.bytes())?.value());
+    }
+    let mut text = [0; 192];
+    if let Some(n) = radix_short(x, radix as u32, &mut text) {
+        return Ok(cx.new_string_latin1(&text[..n])?.value());
+    }
     let text = radix_string(x, radix as u32);
     Ok(cx.new_string(&text)?.value())
 }
@@ -255,8 +264,7 @@ fn to_locale_string<'s>(
     let x = this_number_value(cx, this)?;
     // 2-3. Let numberFormat be ? Construct(%Intl.NumberFormat%, « locales, options »);
     //      return FormatNumeric(numberFormat, ! ToIntlMathematicalValue(x)).
-    let mv = ep9_intl::number_format::decimal::mv_of_number(cx, x)?;
-    ep9_intl::number_format::to_locale_string(cx, &mv, args.get(0), args.get(1))
+    ep9_intl::number_format::number_to_locale_string(cx, x, args.get(0), args.get(1))
 }
 
 /// Number.prototype.valueOf ( ) (§21.1.3.7).
@@ -293,6 +301,11 @@ fn to_exponential<'s>(
     if !(0.0..=100.0).contains(&f) {
         return Err(cx.throw_range_error("toExponential() argument must be between 0 and 100"));
     }
+    // (the usual numbers: the same text with no big integer)
+    let places = (!fraction_digits.is_undefined()).then_some(f as u32);
+    if let Some(text) = text::exponential(x, places) {
+        return Ok(cx.new_string_latin1(text.bytes())?.value());
+    }
     // 10.b. If fractionDigits is undefined: the fewest digits that give back x (the digits
     //       of Number::toString).
     let shortest = if fraction_digits.is_undefined() && x != 0.0 {
@@ -327,6 +340,9 @@ fn to_fixed<'s>(
     if !x.is_finite() || x.abs() >= 1e21 {
         return Ok(cx.to_string(Local::number(x))?.value());
     }
+    if let Some(text) = text::fixed(x, f as u32) {
+        return Ok(cx.new_string_latin1(text.bytes())?.value());
+    }
     let text = fixed_string(x, f as u32);
     Ok(cx.new_string(&text)?.value())
 }
@@ -354,6 +370,9 @@ fn to_precision<'s>(
     // 5. If p < 1 or p > 100, throw a RangeError exception.
     if !(1.0..=100.0).contains(&p) {
         return Err(cx.throw_range_error("toPrecision() argument must be between 1 and 100"));
+    }
+    if let Some(text) = text::precision(x, p as u32) {
+        return Ok(cx.new_string_latin1(text.bytes())?.value());
     }
     let text = precision_string(x, p as u32);
     Ok(cx.new_string(&text)?.value())
@@ -753,6 +772,10 @@ fn parse_float<'s>(
 ) -> JsResult<Local<'s>> {
     // 1. Let inputString be ? ToString(string).
     let (flat, len) = flat_string(cx, args.get(0))?;
+    // (a one-byte text that starts with its number)
+    if let Some(x) = cx.number_prefix(flat) {
+        return Ok(Local::number(x));
+    }
     let s = Units { cx, flat, len };
     // 2. Let trimmedString be ! TrimString(inputString, start).
     let start = s.skip_white_space(0);
@@ -849,6 +872,11 @@ fn parse_int<'s>(
     // 6. Let R be ℝ(? ToInt32(radix)). (Before the scan: it may run JS, so the scan reads
     //    the flat string after it.)
     let r = cx.to_int32(args.get(1))?;
+    if matches!(r, 0 | 2..=36)
+        && let Some(x) = cx.integer_prefix(flat, r as u32)
+    {
+        return Ok(Local::number(x));
+    }
     let s = Units { cx, flat, len };
     Ok(Local::number(parse_int_units(&s, r)))
 }
@@ -1070,10 +1098,59 @@ fn radix_string(x: f64, radix: u32) -> String {
     if x.is_infinite() {
         return if x < 0.0 { "-Infinity" } else { "Infinity" }.into();
     }
+    // The digits of any double: 1,024 before the point and 1,075 behind it, in radix 2.
+    let (mut fraction, mut integer) = (vec![0; 1100], vec![0; 1100]);
+    let (f, n) = radix_digits(x.abs(), radix, &mut fraction, &mut integer);
+    let mut text = vec![0; f + n + 2];
+    let len = radix_text(x < 0.0, &fraction[..f], &integer[..n], &mut text);
+    text.truncate(len);
+    String::from_utf8(text).expect("the digits are ASCII")
+}
+
+/// [`radix_string`] of a finite number from 2^-60 up to 2^112, with no heap memory: at most 113 digits before the
+/// point, or 53 of them and 114 behind it. The length of the text in `text`.
+fn radix_short(x: f64, radix: u32, text: &mut [u8; 192]) -> Option<usize> {
+    const RANGE: core::ops::Range<f64> = 1.0 / (1u64 << 60) as f64..(1u128 << 112) as f64;
+    if !RANGE.contains(&x.abs()) {
+        return None;
+    }
+    let (mut fraction, mut integer) = ([0; 128], [0; 128]);
+    let (f, n) = radix_digits(x.abs(), radix, &mut fraction, &mut integer);
+    Some(radix_text(x < 0.0, &fraction[..f], &integer[..n], text))
+}
+
+/// The text of the digits, whose integer part has its last digit first; its length.
+fn radix_text(negative: bool, fraction: &[u8], integer: &[u8], text: &mut [u8]) -> usize {
     const CHARS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let mut at = 0;
+    let mut put = |b: u8| {
+        text[at] = b;
+        at += 1;
+    };
+    if negative {
+        put(b'-');
+    }
+    integer
+        .iter()
+        .rev()
+        .for_each(|&d| put(CHARS[usize::from(d)]));
+    if !fraction.is_empty() {
+        put(b'.');
+        fraction.iter().for_each(|&d| put(CHARS[usize::from(d)]));
+    }
+    at
+}
+
+/// The digits of [`radix_string`] for a finite `value` that is not negative: those of the fraction, then those of
+/// the integer part, the last one first. The two counts.
+#[inline(always)]
+fn radix_digits(
+    value: f64,
+    radix: u32,
+    fraction_digits: &mut [u8],
+    integer_digits: &mut [u8],
+) -> (usize, usize) {
     let r = f64::from(radix);
-    let negative = x < 0.0;
-    let value = x.abs();
     // Split the value into an integer part and a fractional part.
     let mut integer = value.floor();
     let mut fraction = value - integer;
@@ -1081,7 +1158,7 @@ fn radix_string(x: f64, radix: u32) -> String {
     // double, at least the smallest denormal.
     let next = f64::from_bits(value.to_bits() + 1);
     let mut delta = (0.5 * (next - value)).max(f64::from_bits(1));
-    let mut fraction_digits: Vec<u8> = Vec::new();
+    let mut behind = 0;
     if fraction >= delta {
         loop {
             // Shift up by one digit.
@@ -1089,7 +1166,8 @@ fn radix_string(x: f64, radix: u32) -> String {
             delta *= r;
             // Write the digit (fraction < radix, so the cast truncates in range).
             let digit = fraction as u32;
-            fraction_digits.push(digit as u8);
+            fraction_digits[behind] = digit as u8;
+            behind += 1;
             // The remainder.
             fraction -= f64::from(digit);
             // Round to even.
@@ -1097,16 +1175,16 @@ fn radix_string(x: f64, radix: u32) -> String {
                 // Carry into the digits already written; past the first one, into the
                 // integer part.
                 loop {
-                    match fraction_digits.pop() {
-                        None => {
-                            integer += 1.0;
-                            break;
-                        }
-                        Some(d) if u32::from(d) + 1 < radix => {
-                            fraction_digits.push(d + 1);
-                            break;
-                        }
-                        Some(_) => {}
+                    if behind == 0 {
+                        integer += 1.0;
+                        break;
+                    }
+                    behind -= 1;
+                    let d = fraction_digits[behind];
+                    if u32::from(d) + 1 < radix {
+                        fraction_digits[behind] = d + 1;
+                        behind += 1;
+                        break;
                     }
                 }
                 break;
@@ -1117,38 +1195,81 @@ fn radix_string(x: f64, radix: u32) -> String {
         }
     }
     // Integer digits, least significant first. Unrepresented digits are zeros.
-    let mut integer_digits: Vec<u8> = Vec::new();
+    let mut before = 0;
+    if integer < 9_007_199_254_740_992.0 {
+        // (below 2^53: whole steps)
+        let mut rest = integer as u64;
+        loop {
+            integer_digits[before] = (rest % u64::from(radix)) as u8;
+            before += 1;
+            rest /= u64::from(radix);
+            if rest == 0 {
+                return (behind, before);
+            }
+        }
+    }
     while exponent(integer / r) > 0 {
         integer /= r;
-        integer_digits.push(b'0');
+        integer_digits[before] = 0;
+        before += 1;
     }
     loop {
         let remainder = ep9_math::fmod(integer, r);
-        integer_digits.push(CHARS[remainder as usize]);
+        integer_digits[before] = remainder as u8;
+        before += 1;
         integer = (integer - remainder) / r;
         if integer <= 0.0 {
             break;
         }
     }
-    let mut s = String::with_capacity(integer_digits.len() + fraction_digits.len() + 2);
-    if negative {
-        s.push('-');
-    }
-    s.extend(integer_digits.iter().rev().map(|&c| char::from(c)));
-    if !fraction_digits.is_empty() {
-        s.push('.');
-        s.extend(
-            fraction_digits
-                .iter()
-                .map(|&d| char::from(CHARS[usize::from(d)])),
-        );
-    }
-    s
+    (behind, before)
 }
 
 #[cfg(test)]
 mod tests {
     use super::radix_string;
+
+    /// The two ways give the same text, at the edges of the short one too.
+    #[test]
+    fn a_short_radix_text_is_the_same() {
+        let (mut seed, mut taken) = (7u64, 0);
+        for i in 0..20_000u32 {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            // A random double around the range, and whole numbers.
+            let exponent = 1023 - 64 + seed % 180;
+            let x = f64::from_bits(exponent << 52 | (seed >> 12) | u64::from(i & 1) << 63);
+            let x = if i % 5 == 0 { x.floor() } else { x };
+            let radix = 2 + i % 35;
+            let mut text = [0; 192];
+            if radix != 10
+                && let Some(n) = super::radix_short(x, radix, &mut text)
+            {
+                taken += 1;
+                assert_eq!(
+                    &text[..n],
+                    radix_string(x, radix).as_bytes(),
+                    "({x:e}).toString({radix})"
+                );
+            }
+        }
+        assert!(taken > 15_000);
+        for x in [
+            1.0 / (1u64 << 60) as f64,
+            9_007_199_254_740_991.0,
+            9_007_199_254_740_992.0,
+            5e33,
+            0.999_999_999_999_999_9,
+            4_503_599_627_370_495.5,
+        ] {
+            for radix in [2, 3, 16, 35, 36] {
+                let mut text = [0; 192];
+                let n = super::radix_short(-x, radix, &mut text).expect("in the range");
+                assert_eq!(&text[..n], radix_string(-x, radix).as_bytes());
+            }
+        }
+    }
 
     /// Expected texts from node 24 (`x.toString(radix)`).
     #[test]
@@ -1196,6 +1317,10 @@ mod tests {
         ];
         for &(x, radix, want) in cases {
             assert_eq!(radix_string(x, radix), want, "({x:e}).toString({radix})");
+            let mut text = [0; 192];
+            if let Some(n) = super::radix_short(x, radix, &mut text) {
+                assert_eq!(&text[..n], want.as_bytes(), "({x:e}).toString({radix})");
+            }
         }
         // Long texts: MAX_VALUE in radix 36 is "1a1e4vngaiqo" and 187 zeros; 5e-324 in
         // radix 2 is "0." and 1073 zeros, then "1".

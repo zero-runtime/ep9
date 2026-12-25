@@ -9,11 +9,19 @@
 //! result itself, which no JS code can reach.
 
 use ep9_vm::abi::{JsObject, ObjectClass};
-use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local};
+use ep9_vm::{Args, BuiltinId, Cx, IntrinsicId, JsResult, Local, SetIds, SetOp};
 
-use super::{Adder, add_from_iterable, close_with, number, requires_new};
+use super::{Adder, BLOCK, add_from_iterable, close_with, def, number, requires_new};
 
 const SET: ObjectClass = ObjectClass::Set;
+
+/// The builtins that `Cx::set_op` stands for.
+const IDS: SetIds = SetIds {
+    has: BuiltinId::new(BLOCK, def::SET_HAS),
+    keys: BuiltinId::new(BLOCK, def::SET_VALUES),
+    size: BuiltinId::new(BLOCK, def::SET_SIZE),
+    next: BuiltinId::new(BLOCK, def::SET_ITERATOR_NEXT),
+};
 
 /// Set ( \[ iterable \] ) (§24.2.2.1).
 pub(super) fn set_ctor<'s>(
@@ -253,6 +261,10 @@ pub(super) fn union<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. RequireInternalSlot(O, [[SetData]]).
     cx.collection_size(this, SET)?;
+    // (3 to the end at once for two Sets where no step can run JS)
+    if let Some(r) = cx.set_op(SetOp::Union, this, args.get(0), &IDS)? {
+        return Ok(r);
+    }
     // 3. Let otherRec be ? GetSetRecord(other).
     let rec = get_set_record(cx, args.get(0))?;
     // 4. Let keysIter be ? GetIteratorFromMethod(otherRec.[[SetObject]], otherRec.[[Keys]]).
@@ -279,6 +291,10 @@ pub(super) fn intersection<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. RequireInternalSlot(O, [[SetData]]).
     cx.collection_size(this, SET)?;
+    // (3 to the end at once for two Sets where no step can run JS)
+    if let Some(r) = cx.set_op(SetOp::Intersection, this, args.get(0), &IDS)? {
+        return Ok(r);
+    }
     // 3. Let otherRec be ? GetSetRecord(other).
     let rec = get_set_record(cx, args.get(0))?;
     // 4. Let resultSetData be a new empty List. (The result Set holds it.)
@@ -327,6 +343,10 @@ pub(super) fn difference<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. RequireInternalSlot(O, [[SetData]]).
     cx.collection_size(this, SET)?;
+    // (3 to the end at once for two Sets where no step can run JS)
+    if let Some(r) = cx.set_op(SetOp::Difference, this, args.get(0), &IDS)? {
+        return Ok(r);
+    }
     // 3. Let otherRec be ? GetSetRecord(other).
     let rec = get_set_record(cx, args.get(0))?;
     // 4. Let resultSetData be a copy of O.[[SetData]].
@@ -367,6 +387,10 @@ pub(super) fn symmetric_difference<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. RequireInternalSlot(O, [[SetData]]).
     cx.collection_size(this, SET)?;
+    // (3 to the end at once for two Sets where no step can run JS)
+    if let Some(r) = cx.set_op(SetOp::SymmetricDifference, this, args.get(0), &IDS)? {
+        return Ok(r);
+    }
     // 3. Let otherRec be ? GetSetRecord(other).
     let rec = get_set_record(cx, args.get(0))?;
     // 4. Let keysIter be ? GetIteratorFromMethod(otherRec.[[SetObject]], otherRec.[[Keys]]).
@@ -415,6 +439,10 @@ pub(super) fn is_subset_of<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. RequireInternalSlot(O, [[SetData]]).
     cx.collection_size(this, SET)?;
+    // (3 to the end at once for two Sets where no step can run JS)
+    if let Some(r) = cx.set_op(SetOp::IsSubsetOf, this, args.get(0), &IDS)? {
+        return Ok(r);
+    }
     // 3. Let otherRec be ? GetSetRecord(other).
     let rec = get_set_record(cx, args.get(0))?;
     // 4. If SetDataSize(O.[[SetData]]) > otherRec.[[Size]], return false.
@@ -444,6 +472,10 @@ pub(super) fn is_superset_of<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. RequireInternalSlot(O, [[SetData]]).
     cx.collection_size(this, SET)?;
+    // (3 to the end at once for two Sets where no step can run JS)
+    if let Some(r) = cx.set_op(SetOp::IsSupersetOf, this, args.get(0), &IDS)? {
+        return Ok(r);
+    }
     // 3. Let otherRec be ? GetSetRecord(other).
     let rec = get_set_record(cx, args.get(0))?;
     // 4. If SetDataSize(O.[[SetData]]) < otherRec.[[Size]], return false.
@@ -474,6 +506,10 @@ pub(super) fn is_disjoint_from<'s>(
 ) -> JsResult<Local<'s>> {
     // 1-2. RequireInternalSlot(O, [[SetData]]).
     cx.collection_size(this, SET)?;
+    // (3 to the end at once for two Sets where no step can run JS)
+    if let Some(r) = cx.set_op(SetOp::IsDisjointFrom, this, args.get(0), &IDS)? {
+        return Ok(r);
+    }
     // 3. Let otherRec be ? GetSetRecord(other).
     let rec = get_set_record(cx, args.get(0))?;
     // 4. If SetDataSize(O.[[SetData]]) ≤ otherRec.[[Size]], then

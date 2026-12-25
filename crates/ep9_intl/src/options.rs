@@ -11,7 +11,7 @@
 //!
 //! Each reader does one `[[Get]]` of the property, in the spec order of its caller.
 
-use ep9_vm::{Cx, JsObject, JsResult, JsString, Local};
+use ep9_vm::{Cx, JsObject, JsResult, JsStr, JsString, Local};
 
 /// GetOptionsObject ( options ) (9.2.10): undefined gives a new empty object with a null
 /// prototype, an object gives itself, any other value is a TypeError.
@@ -190,13 +190,18 @@ pub fn units<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<Vec<u16>> 
     let len = cx.string_len(s);
     let flat = cx.flatten(s)?;
     let mut out = Vec::with_capacity(len);
-    for i in 0..len {
-        if i % POLL_UNITS == POLL_UNITS - 1 {
-            cx.poll_interrupt()?;
+    loop {
+        // (no JS runs in a poll that changes a string, and the view is read again after it)
+        let end = len.min(out.len() + POLL_UNITS);
+        match cx.json_units(flat) {
+            JsStr::Latin1(t) => out.extend(t[out.len()..end].iter().map(|&b| u16::from(b))),
+            JsStr::Utf16(t) => out.extend_from_slice(&t[out.len()..end]),
         }
-        out.push(cx.code_unit_at(flat, i).unwrap_or(0));
+        if end == len {
+            return Ok(out);
+        }
+        cx.poll_interrupt()?;
     }
-    Ok(out)
 }
 
 /// The index of `v` in `list` (0 if absent): the packed form of an option value.

@@ -16,7 +16,7 @@
 //! | Step | PROPS_INDEXED with an index (9 or more live entries) | without one (8 or fewer) |
 //! |---|---|---|
 //! | find | probe the buckets; a bucket whose entry is deleted (key undefined) does not match, so the probe goes on | scan [0, count) |
-//! | add | append at `used`, insert in the index; at `used == capacity`: compact in place if at most half the entries are live, else a new table of twice the capacity | append at `count`; the 9th entry builds the index |
+//! | add | append at `used`, insert in the index: the first bucket of the probe that is empty or whose entry is deleted (else a key that comes and goes makes its probe longer each time); at `used == capacity`: compact in place if at most half the entries are live, else a new table of twice the capacity | append at `count`; the 9th entry builds the index |
 //! | delete | the entry's three words become undefined (a hole; no tail shift); its bucket stays and matches nothing. At 8 live entries: compact, drop the index | tail shift (at most 8 entries) |
 //! | enumerate (`props::own_entry`) | compact first if there are holes, so entry `i` is the `i`-th live entry in insertion order, as in PROPS | as PROPS |
 //!
@@ -184,12 +184,18 @@ fn same_key(stored: u64, k: u64, how: Probe) -> bool {
     }
 }
 
-/// Stores entry number `i` in the first empty bucket from `hash` (linear probing). The index
-/// has twice as many buckets as the table has entries, so one is empty. Not a GC point.
-fn index_insert(ix: CellPtr, hash: u32, i: usize) {
+/// Stores entry number `i` of `p`, whose key is in no bucket, in the first bucket from `hash` (linear
+/// probing) that is empty or whose entry is deleted. The index has twice as many buckets as the table has
+/// entries, so one is empty. Not a GC point.
+fn index_insert(p: CellPtr, ix: CellPtr, hash: u32, i: usize) {
     let mask = buckets(ix) - 1;
     let mut b = hash as usize & mask;
-    while rd(ix, ixf::BUCKETS + 8 * b) != UNDEFINED {
+    loop {
+        let e = rd(ix, ixf::BUCKETS + 8 * b);
+        // (a bucket that a deleted entry leaves is not empty: the probe of another key goes over it)
+        if e == UNDEFINED || rd(p, entry(int32_of(e) as usize)) == UNDEFINED {
+            break;
+        }
         b = (b + 1) & mask;
     }
     // E1: an int32 store needs no barrier.
@@ -205,7 +211,7 @@ fn reindex(p: CellPtr) {
     }
     let n = count(p);
     for i in 0..n {
-        index_insert(ix, key::key_hash(rd(p, entry(i))), i);
+        index_insert(p, ix, key::key_hash(rd(p, entry(i))), i);
     }
     init(ix, ixf::USED, int32_bits(n as i32));
 }
@@ -338,7 +344,7 @@ pub(crate) fn add(rt: &Runtime, o: u64, p: CellPtr, key: u64, v: u64, attrs: i32
     put(rt, p, i, key, v, attrs);
     init(p, pif::COUNT, int32_bits(n as i32 + 1));
     if let Some(ix) = index_of(p) {
-        index_insert(ix, key::key_hash(key), i);
+        index_insert(p, ix, key::key_hash(key), i);
         init(ix, ixf::USED, int32_bits(i as i32 + 1));
     }
 }

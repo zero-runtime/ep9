@@ -7,9 +7,7 @@ use core::cmp::Ordering;
 
 use ep9_vm::{Args, Cx, JsResult, JsStr, JsString, Local};
 
-use super::{
-    MAX_LENGTH, clamp, new_str, pattern::is_reg_exp, this_string, to_units, units, units_range,
-};
+use super::{MAX_LENGTH, clamp, new_str, pattern::is_reg_exp, this_string, to_units, units};
 
 /// String.prototype.at ( index ) (§22.1.3.1).
 pub(super) fn at<'s>(
@@ -125,15 +123,9 @@ pub(super) fn concat<'s>(
     Ok(r.value())
 }
 
-/// Steps 3-4 of endsWith, includes and startsWith: ? IsRegExp(searchString), a TypeError if
+/// Steps 3-5 of endsWith, includes and startsWith: ? IsRegExp(searchString), a TypeError if
 /// it is a RegExp, then ? ToString(searchString).
-fn search_string<'s>(cx: &mut Cx<'s>, search: Local<'s>, name: &str) -> JsResult<Vec<u16>> {
-    let s = search_string_value(cx, search, name)?;
-    units(cx, s)
-}
-
-/// [`search_string`] as a string value (no copy of its code units).
-fn search_string_value<'s>(
+fn search_string<'s>(
     cx: &mut Cx<'s>,
     search: Local<'s>,
     name: &str,
@@ -174,7 +166,7 @@ pub(super) fn ends_with<'s>(
     // 8. Let end be the result of clamping pos between 0 and len.
     let end = clamp(pos, len);
     // 9. Let searchLength be the length of searchStr.
-    let search_length = search_str.len();
+    let search_length = cx.string_len(search_str);
     // 10. If searchLength = 0, return true.
     if search_length == 0 {
         return Ok(Local::boolean(true));
@@ -186,10 +178,8 @@ pub(super) fn ends_with<'s>(
     };
     // 13. Let substring be the substring of S from start to end.
     // 14. If substring is searchStr, return true.
-    // 15. Return false.
-    Ok(Local::boolean(
-        units_range(cx, s, start, end)? == search_str,
-    ))
+    // 15. Return false. (Compared in place.)
+    Ok(Local::boolean(cx.string_has_at(s, start, search_str)))
 }
 
 /// String.prototype.includes ( searchString [ , position ] ) (§22.1.3.8).
@@ -202,8 +192,8 @@ pub(super) fn includes<'s>(
     // 1. Let O be ? RequireObjectCoercible(this value).
     // 2. Let S be ? ToString(O).
     let s = this_string(cx, this, "includes")?;
-    // 3-5. (search_string_value)
-    let search_str = search_string_value(cx, args.get(0), "includes")?;
+    // 3-5. (search_string)
+    let search_str = search_string(cx, args.get(0), "includes")?;
     // 6. Let pos be ? ToIntegerOrInfinity(position).
     // 7. Assert: If position is undefined, then pos is 0.
     let pos = cx.to_integer_or_infinity(args.get(1))?;
@@ -260,10 +250,7 @@ pub(super) fn is_well_formed<'s>(
     // 2. Let S be ? ToString(O).
     let s = this_string(cx, this, "isWellFormed")?;
     // 3. Return IsStringWellFormedUnicode(S).
-    let s = units(cx, s)?;
-    Ok(Local::boolean(
-        char::decode_utf16(s.iter().copied()).all(|c| c.is_ok()),
-    ))
+    Ok(Local::boolean(cx.string_is_well_formed(s)))
 }
 
 /// String.prototype.lastIndexOf ( searchString [ , position ] ) (§22.1.3.11).
@@ -322,16 +309,24 @@ pub(super) fn locale_compare<'s>(
     let that_value = cx.to_string(args.get(0))?;
     let (s, that_value) = (cx.flatten(s)?, cx.flatten(that_value)?);
     let (locales, options) = (args.get(1), args.get(2));
+    let plain = locales.is_undefined() && options.is_undefined();
     // 4-5. CompareStrings(? Construct(%Intl.Collator%, « locales, options »), S, thatValue).
     //      With neither of the two, printable ASCII text has its order from a table when the
     //      default locale sorts by the root collation (no user code runs in these steps).
-    let ascii = if locales.is_undefined() && options.is_undefined() {
+    let ascii = if plain {
         ep9_intl::collator::locale_compare_ascii(cx, s, that_value)
     } else {
         None
     };
     let order = match ascii {
         Some(order) => order,
+        // (the same text is its own equal in each collation, and no step from here on can be seen)
+        None if plain
+            && cx.string_len(s) == cx.string_len(that_value)
+            && cx.string_has_at(s, 0, that_value) =>
+        {
+            Ordering::Equal
+        }
         None => {
             let s = units(cx, s.into())?;
             let that_value = units(cx, that_value.into())?;
@@ -380,37 +375,16 @@ fn string_padding<'s>(
     // 6. Else, set fillString to ? ToString(fillString).
     let fill_string = args.get(1);
     let fill_string = if fill_string.is_undefined() {
-        vec![0x20]
+        None
     } else {
-        to_units(cx, fill_string)?
+        Some(cx.to_string(fill_string)?)
     };
     // 7. Return StringPad(S, intMaxLength, fillString, placement).
-    // StringPad 1-2. Let stringLength be the length of S. If maxLength ≤ stringLength, return S.
-    // StringPad 3. If fillString is the empty String, return S.
-    if fill_string.is_empty() {
-        return Ok(s.value());
-    }
-    if int_max_length > MAX_LENGTH as u64 {
-        return Err(cx.throw_range_error("Invalid string length"));
-    }
-    // StringPad 4. Let fillLen be maxLength - stringLength.
-    let fill_len = int_max_length as usize - string_length;
-    // StringPad 5. Let truncatedStringFiller be the String value consisting of repeated
-    //    concatenations of fillString truncated to length fillLen.
-    let filler = fill_string.iter().copied().cycle().take(fill_len);
-    let s = units(cx, s)?;
-    let mut out = Vec::with_capacity(int_max_length as usize);
-    // StringPad 6. If placement is start, return the string-concatenation of
-    //    truncatedStringFiller and S.
-    // StringPad 7. Else, return the string-concatenation of S and truncatedStringFiller.
-    if placement == Placement::Start {
-        out.extend(filler);
-        out.extend_from_slice(&s);
-    } else {
-        out.extend_from_slice(&s);
-        out.extend(filler);
-    }
-    new_str(cx, &out)
+    //    (`Cx::string_pad`: the steps of StringPad, with no copy in Rust memory.)
+    let at_start = placement == Placement::Start;
+    Ok(cx
+        .string_pad(s, int_max_length, fill_string, at_start)?
+        .value())
 }
 
 /// String.prototype.padEnd ( maxLength [ , fillString ] ) (§22.1.3.16).
@@ -464,64 +438,7 @@ pub(super) fn repeat<'s>(
     if n > (MAX_LENGTH / len) as f64 {
         return Err(cx.throw_range_error("Invalid string length"));
     }
-    let n = n as usize;
-    if n <= REPEAT_UNITS / len {
-        return Ok(repeat_flat(cx, s, n)?.value());
-    }
-    // A long text is joined from parts (ropes), so its time grows with log n and not with its length:
-    // the first reader that needs one piece makes it, in one copy. The first part is always a new flat
-    // text: `s` can be a slice, which would keep its whole parent alive, or a rope of many small parts,
-    // which that reader would walk again for each copy.
-    let copies = (REPEAT_UNITS / len).max(1);
-    let mut part = repeat_flat(cx, s, copies)?;
-    let mut out = match n % copies {
-        0 => None,
-        rest => Some(repeat_flat(cx, s, rest)?),
-    };
-    let mut parts = n / copies;
-    loop {
-        if parts & 1 == 1 {
-            out = Some(match out {
-                Some(o) => cx.string_concat(part, o)?,
-                None => part,
-            });
-        }
-        parts >>= 1;
-        if parts == 0 {
-            break;
-        }
-        part = cx.string_concat(part, part)?;
-    }
-    Ok(out.unwrap_or(part).value())
-}
-
-/// `repeat` makes a text of at most this many code units in one piece: with two bytes for each unit, that is
-/// still a cell below 8 KiB. A larger cell gets pages of its own, and they cost more than the copy.
-const REPEAT_UNITS: usize = 4000;
-
-/// `n` copies of `s` in one new string. A one-byte text keeps one byte for each unit on the way.
-fn repeat_flat<'s>(
-    cx: &mut Cx<'s>,
-    s: Local<'s, JsString>,
-    n: usize,
-) -> JsResult<Local<'s, JsString>> {
-    let flat = cx.flatten(s)?;
-    let mut short = [0; 128];
-    let text = match cx.json_units(flat) {
-        JsStr::Latin1(one) if one.len() * n <= short.len() => {
-            for copy in short.chunks_exact_mut(one.len()).take(n) {
-                copy.copy_from_slice(one);
-            }
-            let len = one.len() * n;
-            return cx.new_string_latin1(&short[..len]);
-        }
-        JsStr::Latin1(one) => Ok(one.repeat(n)),
-        JsStr::Utf16(two) => Err(two.repeat(n)),
-    };
-    match text {
-        Ok(one) => cx.new_string_latin1(&one),
-        Err(two) => cx.new_string_utf16(&two),
-    }
+    Ok(cx.string_repeat(s, n as usize)?.value())
 }
 
 /// The start and end of a relative range as slice and substr read it: ±∞ and negative
@@ -595,7 +512,7 @@ pub(super) fn starts_with<'s>(
     // 8. Let start be the result of clamping pos between 0 and len.
     let start = clamp(pos, len);
     // 9. Let searchLength be the length of searchStr.
-    let search_length = search_str.len();
+    let search_length = cx.string_len(search_str);
     // 10. If searchLength = 0, return true.
     if search_length == 0 {
         return Ok(Local::boolean(true));
@@ -609,9 +526,7 @@ pub(super) fn starts_with<'s>(
     // 13. Let substring be the substring of S from start to end.
     // 14. If substring is searchStr, return true.
     // 15. Return false.
-    Ok(Local::boolean(
-        units_range(cx, s, start, end)? == search_str,
-    ))
+    Ok(Local::boolean(cx.string_has_at(s, start, search_str)))
 }
 
 /// String.prototype.substring ( start, end ) (§22.1.3.25).
@@ -668,6 +583,10 @@ pub(super) fn to_well_formed<'s>(
     //          UTF16EncodeCodePoint(cp.[[CodePoint]]).
     //    d. Set k to k + cp.[[CodeUnitCount]].
     // 7. Return result.
+    //    (a well-formed text is its own result)
+    if cx.string_is_well_formed(s) {
+        return Ok(s.value());
+    }
     let units = units(cx, s)?;
     let mut out = Vec::with_capacity(units.len());
     let mut buf = [0u16; 2];
@@ -675,26 +594,6 @@ pub(super) fn to_well_formed<'s>(
         out.extend_from_slice(c.unwrap_or('\u{FFFD}').encode_utf16(&mut buf));
     }
     new_str(cx, &out)
-}
-
-/// The WhiteSpace and LineTerminator code points (§12.2, §12.3): TAB, VT, FF, ZWNBSP, the
-/// Unicode "Space_Separator" (Zs) code points of Unicode 17 (all in the BMP), LF, CR, LS and
-/// PS. Rust's `char::is_whitespace` differs: it has U+0085 and lacks U+FEFF.
-pub(super) fn is_white_space_or_line_terminator(u: u16) -> bool {
-    matches!(
-        u,
-        0x09..=0x0D
-            | 0x20
-            | 0xA0
-            | 0x1680
-            | 0x2000..=0x200A
-            | 0x2028
-            | 0x2029
-            | 0x202F
-            | 0x205F
-            | 0x3000
-            | 0xFEFF
-    )
 }
 
 /// Which ends TrimString trims.
@@ -715,8 +614,6 @@ fn trim_string<'s>(
     // 1. Let str be ? RequireObjectCoercible(string).
     // 2. Let S be ? ToString(str).
     let s = this_string(cx, this, name)?;
-    let s = units(cx, s)?;
-    let ws = |u: &u16| is_white_space_or_line_terminator(*u);
     // 3. If where is start, then
     //    a. Let T be the String value that is a copy of S with leading white space removed.
     // 4. Else if where is end, then
@@ -725,16 +622,10 @@ fn trim_string<'s>(
     //    a. Assert: where is start+end.
     //    b. Let T be the String value that is a copy of S with both leading and trailing
     //       white space removed.
-    let start = match r#where {
-        Where::Start | Where::StartAndEnd => s.iter().position(|u| !ws(u)).unwrap_or(s.len()),
-        Where::End => 0,
-    };
-    let end = match r#where {
-        Where::End | Where::StartAndEnd => s.iter().rposition(|u| !ws(u)).map_or(start, |i| i + 1),
-        Where::Start => s.len(),
-    };
-    // 6. Return T.
-    new_str(cx, &s[start..end.max(start)])
+    // 6. Return T. (`Cx::string_trim`: a part of S in place, or S itself.)
+    let start = matches!(r#where, Where::Start | Where::StartAndEnd);
+    let end = matches!(r#where, Where::End | Where::StartAndEnd);
+    Ok(cx.string_trim(s, start, end).value())
 }
 
 /// String.prototype.trim ( ) (§22.1.3.32).
@@ -811,6 +702,14 @@ pub(super) fn normalize<'s>(
     // 7. Return ns.
     //    The result stops at MAX_LENGTH: past it, the RangeError of a too long string, with
     //    no buffer past the limit (W4 Codex r1 F2).
+    //    (No code point below U+00C0 has a canonical decomposition or composes with one below U+0300, so
+    //    a one-byte text is in NFC. ASCII text is in all four forms.)
+    let flat = cx.flatten(s)?;
+    if let JsStr::Latin1(text) = cx.json_units(flat)
+        && (matches!(f, Form::Nfc) || text.is_ascii())
+    {
+        return Ok(s.value());
+    }
     let units = units(cx, s)?;
     match normalize(&units, f, MAX_LENGTH) {
         Ok(Cow::Borrowed(_)) => Ok(s.value()),

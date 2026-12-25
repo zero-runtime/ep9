@@ -2348,6 +2348,13 @@ pub(crate) fn iter_result_shape(rt: &Runtime) -> Option<u64> {
     fill_iter_result_shape(rt)
 }
 
+/// [`iter_result_shape`] if it is there already. Not a GC point.
+#[inline(always)]
+pub(crate) fn made_iter_result_shape(rt: &Runtime) -> Option<u64> {
+    let s = rt.shapes.roots[ITER_RESULT_SHAPE].bits();
+    kind::is_cell_bits(s).then_some(s)
+}
+
 /// The cold part of [`iter_result_shape`]: finds or makes the shape and keeps it. With no free
 /// place it keeps the count [`ITER_RESULT_RETRY`], and each call counts it down to the next try.
 /// GC point.

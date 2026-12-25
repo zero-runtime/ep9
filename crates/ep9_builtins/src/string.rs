@@ -408,18 +408,40 @@ fn from_char_code<'s>(
         return Ok(cx.string_of_unit(unit).value());
     }
     // 1. Let result be the empty String.
-    // (code units are plain u16: no list of Locals is needed)
-    let mut result = Vec::with_capacity(args.len());
+    // (code units are plain u16: no list of Locals is needed, and a short one stays on the stack)
+    let mut short = [0; 32];
+    let mut long = Vec::new();
+    let result = match short.get_mut(..args.len()) {
+        Some(result) => result,
+        None => {
+            long.resize(args.len(), 0);
+            &mut long[..]
+        }
+    };
     // 2. For each element next of codeUnits, do
-    for next in args.iter() {
+    let mut all = 0;
+    for (next, unit) in args.iter().zip(&mut *result) {
         //    a. Let nextCU be the code unit whose numeric value is ℝ(? ToUint16(next)).
         //       (ToUint16 is ToUint32 modulo 2^16: 2^16 divides 2^32.)
-        let next_cu = cx.to_uint32(next)? as u16;
         //    b. Set result to the string-concatenation of result and nextCU.
-        result.push(next_cu);
+        *unit = match next.as_int32() {
+            Some(n) => n as u16,
+            None => cx.to_uint32(next)? as u16,
+        };
+        all |= *unit;
+    }
+    // (a short one-byte text needs no second look at its units)
+    let mut bytes = [0; 32];
+    if all < 0x100
+        && let Some(bytes) = bytes.get_mut(..result.len())
+    {
+        for (b, &unit) in bytes.iter_mut().zip(&*result) {
+            *b = unit as u8;
+        }
+        return Ok(cx.new_string_latin1(bytes)?.value());
     }
     // 3. Return result.
-    Ok(cx.new_string_utf16(&result)?.value())
+    Ok(cx.new_string_utf16(result)?.value())
 }
 
 /// String.fromCodePoint ( ...codePoints ) (§22.1.2.2).

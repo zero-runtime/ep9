@@ -30,7 +30,9 @@
 //! Elements are read and written only through `Cx` (`get_index`, `set_index`,
 //! `get_value_from_buffer`, `set_value_in_buffer`, `copy_buffer_bytes`): no buffer byte is
 //! touched here, so a SharedArrayBuffer view takes the `ep9_vm` shared-memory accessors
-//! (`ep9_platform::shared_mem`). Each loop over elements polls interrupts once per step.
+//! (`ep9_platform::shared_mem`). Each loop over elements polls interrupts once per step. The loops that
+//! run no JS first take the elements in one piece where they can (`Cx::typed_fill`, `typed_copy`,
+//! `typed_reverse`, `typed_sort`, `typed_store_numbers`: `ep9_vm` abi/typed_bulk.rs).
 
 use ep9_vm::abi::JsObject;
 use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local, ScratchList};
@@ -135,7 +137,8 @@ pub(super) fn copy_within<'s>(
         .saturating_sub(start_index)
         .min(len - target_index);
     // 17. If count > 0, then
-    if count > 0 {
+    // (`count` elements in one move, if they are all still there)
+    if count > 0 && !cx.typed_move(o, target_index, o, start_index, count) {
         // b. Let buffer be O.[[ViewedArrayBuffer]].
         let buffer = cx.typed_array_buffer(o)?;
         // c-d. Set taRecord to MakeTypedArrayWithBufferWitnessRecord(O, seq-cst); if
@@ -194,9 +197,17 @@ pub(super) fn fill<'s>(
     // 18. Let k be startIndex.
     // 19. Repeat, while k < endIndex: Perform ! Set(O, ! ToString(𝔽(k)), value, true). (The
     //     value is a Number or a BigInt: no user code runs.)
-    for k in start_index..end_index {
+    let mut k = start_index;
+    while k < end_index {
+        let n = cx.typed_fill(o, k, end_index, value);
+        if n > 0 {
+            k += n;
+            cx.typed_poll(n)?;
+            continue;
+        }
         cx.poll_interrupt()?;
         cx.set_index(o, k, value, true)?;
+        k += 1;
     }
     // 20. Return O.
     Ok(this)
@@ -212,6 +223,11 @@ pub(super) fn reverse<'s>(
     // 1-3. O, ValidateTypedArray, len.
     let (o, len) = validated(cx, this)?;
     // 4. Let middle be floor(len / 2).
+    //    (all of it at once: no step below runs JS)
+    if cx.typed_reverse(o, len) {
+        cx.typed_poll(len)?;
+        return Ok(this);
+    }
     let middle = len / 2;
     // 5. Let lower be 0.
     // 6. Repeat, while lower ≠ middle,
@@ -245,16 +261,16 @@ pub(super) fn filter<'s>(
     let (o, len) = validated(cx, this)?;
     // 4. If IsCallable(callback) is false, throw a TypeError exception.
     let f = callback(cx, args.get(0), "filter")?;
-    let this_arg = args.get(1);
+    let f = cx.callback(f, args.get(1));
     // 5. Let kept be a new empty List (precise roots).
     let kept = cx.scratch_list();
     // 6-8. k = 0, captured = 0; repeat, while k < len,
     for k in 0..len {
         cx.poll_interrupt()?;
         // a-b. Let kValue be ! Get(O, ! ToString(𝔽(k))).
-        let k_value = cx.get_index(o, k)?;
+        let k_value = cx.typed_element(o, k);
         // c. Let selected be ToBoolean(? Call(callback, thisArg, « kValue, 𝔽(k), O »)).
-        let selected = cx.call(f, this_arg, &[k_value, number(k), o.value()])?;
+        let selected = cx.call_back(&f, [k_value, number(k), o.value()])?;
         // d. If selected is true, append kValue to kept; captured + 1.
         if cx.to_boolean(selected) {
             kept.push(k_value);
@@ -265,7 +281,7 @@ pub(super) fn filter<'s>(
     // 10-11. For each element e of kept: Perform ! Set(A, ! ToString(𝔽(n)), e, true).
     for n in 0..kept.len() {
         cx.poll_interrupt()?;
-        cx.set_index(a, n as u64, kept.get(n), true)?;
+        cx.typed_put(a, n as u64, kept.get(n))?;
     }
     // 12. Return A.
     Ok(a.value())
@@ -282,18 +298,18 @@ pub(super) fn map<'s>(
     let (o, len) = validated(cx, this)?;
     // 4. If IsCallable(callback) is false, throw a TypeError exception.
     let f = callback(cx, args.get(0), "map")?;
-    let this_arg = args.get(1);
+    let f = cx.callback(f, args.get(1));
     // 5. Let A be ? TypedArraySpeciesCreate(O, « 𝔽(len) »).
     let a = typed_array_species_create(cx, o, len)?;
     // 6-7. Repeat, while k < len,
     for k in 0..len {
         cx.poll_interrupt()?;
         // a-b. Let kValue be ! Get(O, Pk).
-        let k_value = cx.get_index(o, k)?;
+        let k_value = cx.typed_element(o, k);
         // c. Let mappedValue be ? Call(callback, thisArg, « kValue, 𝔽(k), O »).
-        let mapped = cx.call(f, this_arg, &[k_value, number(k), o.value()])?;
-        // d. Perform ? Set(A, Pk, mappedValue, true).
-        cx.set_index(a, k, mapped, true)?;
+        let mapped = cx.call_back(&f, [k_value, number(k), o.value()])?;
+        // d. Perform ? Set(A, Pk, mappedValue, true). (A is a TypedArray too.)
+        cx.typed_put(a, k, mapped)?;
     }
     // 8. Return A.
     Ok(a.value())
@@ -356,6 +372,13 @@ fn set_from_typed_array<'s>(
     target_offset: f64,
     source: Local<'s, JsObject>,
 ) -> JsResult<()> {
+    // (two views of one type, and a source that fits: one move of the bytes)
+    if (0.0..9_007_199_254_740_992.0).contains(&target_offset)
+        && let Some(n) = cx.typed_array_length(source)?
+        && cx.typed_move(target, target_offset as u64, source, 0, n)
+    {
+        return Ok(());
+    }
     // 1. Let targetBuffer be target.[[ViewedArrayBuffer]].
     let target_buffer = cx.typed_array_buffer(target)?;
     // 2-4. targetRecord (seq-cst); a TypeError if out of bounds; targetLength.
@@ -421,7 +444,18 @@ fn set_from_typed_array<'s>(
     // 24. Else, repeat, while targetByteIndex < limit: GetValueFromBuffer(srcBuffer,
     //     srcByteIndex, srcType, true, unordered), then SetValueInBuffer(targetBuffer,
     //     targetByteIndex, targetType, value, true, unordered). No user code runs.
-    for _ in 0..src_length {
+    let mut done = 0;
+    while !same && done < src_length {
+        let n = cx.typed_copy(target, target_offset + done, source, done, src_length);
+        if n == 0 {
+            break;
+        }
+        done += n;
+        cx.typed_poll(n)?;
+    }
+    src_byte_index += done * src_size;
+    target_byte_index += done * target_size;
+    for _ in done..src_length {
         cx.poll_interrupt()?;
         let value =
             cx.get_value_from_buffer(src_buffer, src_byte_index, src_type, LITTLE_ENDIAN)?;
@@ -457,14 +491,25 @@ fn set_from_array_like<'s>(
     // 6-7. The RangeErrors of the offset.
     let target_offset = checked_offset(cx, target_offset, src_length, target_length)?;
     // 8-9. Repeat, while k < srcLength,
-    for k in 0..src_length {
+    //      (The Numbers at the start of a dense Array in one piece: no step of theirs runs JS.)
+    let mut k = 0;
+    let of_numbers = !is_bigint_row(row(cx, target));
+    while of_numbers && k < src_length {
+        let n = cx.typed_store_numbers(target, target_offset + k, src, k, src_length);
+        if n == 0 {
+            break;
+        }
+        k += n;
+        cx.typed_poll(n)?;
+    }
+    for k in k..src_length {
         cx.poll_interrupt()?;
         // a-b. Let value be ? Get(src, ! ToString(𝔽(k))).
         let value = cx.get_index(src, k)?;
         // c-d. Perform ? TypedArraySetElement(target, 𝔽(targetOffset + k), value): the
         //      element [[Set]] (ToNumber or ToBigInt, then a write only if the index is still
         //      valid).
-        cx.set_index(target, target_offset + k, value, true)?;
+        cx.typed_put(target, target_offset + k, value)?;
     }
     // 10. Return unused.
     Ok(())
@@ -490,7 +535,10 @@ pub(super) fn slice<'s>(
     // 13. Let A be ? TypedArraySpeciesCreate(O, « 𝔽(countBytes) »).
     let a = typed_array_species_create(cx, o, count)?;
     // 14. If countBytes > 0, then
-    if count > 0 {
+    // (at once for the same type and two buffers, if the elements are all still there)
+    let (from, to) = (cx.typed_array_buffer(o)?, cx.typed_array_buffer(a)?);
+    let moved = !cx.same_value(from, to) && cx.typed_move(a, 0, o, start_index, count);
+    if count > 0 && !moved {
         // a-b. Set taRecord to MakeTypedArrayWithBufferWitnessRecord(O, seq-cst); if
         //      IsTypedArrayOutOfBounds(taRecord), throw a TypeError exception.
         // c. Set endIndex to min(endIndex, TypedArrayLength(taRecord)).
@@ -625,6 +673,26 @@ fn comparator<'s>(cx: &mut Cx<'s>, f: Local<'s>, _method: &str) -> JsResult<Loca
     Err(crate::messages::bad_comparator(cx, f))
 }
 
+/// Copies the `len` elements of `o` to the new TypedArray `a` in pieces; false if a piece was not
+/// possible (then the caller runs its steps from the start).
+fn copy_all<'s>(
+    cx: &mut Cx<'s>,
+    a: Local<'s, JsObject>,
+    o: Local<'s, JsObject>,
+    len: u64,
+) -> JsResult<bool> {
+    let mut done = 0;
+    while done < len {
+        let n = cx.typed_copy(a, done, o, done, len);
+        if n == 0 {
+            return Ok(false);
+        }
+        done += n;
+        cx.typed_poll(n)?;
+    }
+    Ok(true)
+}
+
 /// SortIndexedProperties ( obj, len, SortCompare, read-through-holes )
 /// (`sec-sortindexedproperties`) with the SortCompare of CompareTypedArrayElements
 /// (`sec-comparetypedarrayelements`), then the writes: `Set(dest, j, sortedList[j], true)` for
@@ -642,6 +710,13 @@ fn sort_into<'s>(
     comparefn: Local<'s>,
     dest: Local<'s, JsObject>,
 ) -> JsResult<()> {
+    // (With no comparator no step runs JS: a copy, and a sort in place.)
+    if comparefn.is_undefined() {
+        let copied = cx.same_value(obj, dest) || copy_all(cx, dest, obj, len)?;
+        if copied && cx.typed_sort(dest, len) {
+            return cx.typed_poll(len);
+        }
+    }
     let bigint = is_bigint_row(row(cx, obj));
     if comparefn.is_undefined() {
         if bigint {
@@ -684,8 +759,7 @@ fn sort_into<'s>(
     let items = cx.scratch_list();
     for k in 0..len {
         cx.poll_interrupt()?;
-        let v = cx.get_index(obj, k)?;
-        items.push(v);
+        items.push(cx.typed_element(obj, k));
     }
     // 4. Sort items using an implementation-defined sequence of calls to SortCompare. If any
     //    such call returns an abrupt completion, stop before performing any further calls to
@@ -695,7 +769,7 @@ fn sort_into<'s>(
     // sortedList[j], true).
     for (j, &i) in order.iter().enumerate() {
         cx.poll_interrupt()?;
-        cx.set_index(dest, j as u64, items.get(i), true)?;
+        cx.typed_put(dest, j as u64, items.get(i))?;
     }
     Ok(())
 }
@@ -710,6 +784,7 @@ fn merge_sort<'s>(
     comparefn: Local<'s>,
 ) -> JsResult<Vec<usize>> {
     let n = items.len();
+    let compare = cx.callback(comparefn, Local::undefined());
     let mut order: Vec<usize> = (0..n).collect();
     let mut buf = vec![0usize; n];
     let mut width = 1;
@@ -721,11 +796,7 @@ fn merge_sort<'s>(
             let (mut l, mut r, mut out) = (lo, mid, lo);
             while l < mid && r < hi {
                 cx.poll_interrupt()?;
-                let v = cx.call(
-                    comparefn,
-                    Local::undefined(),
-                    &[items.get(order[l]), items.get(order[r])],
-                )?;
+                let v = cx.call_back(&compare, [items.get(order[l]), items.get(order[r])])?;
                 if cx.to_number(v)? > 0.0 {
                     buf[out] = order[r];
                     r += 1;
@@ -798,6 +869,10 @@ pub(super) fn to_reversed<'s>(
     let a = typed_array_create_same_type(cx, o, len)?;
     // 5-6. Repeat, while k < len: fromValue = ! Get(O, ! ToString(𝔽(len - k - 1)));
     //      ! Set(A, Pk, fromValue, true).
+    //      (A copy, and its reverse.)
+    if copy_all(cx, a, o, len)? && cx.typed_reverse(a, len) {
+        return Ok(a.value());
+    }
     for k in 0..len {
         cx.poll_interrupt()?;
         let from_value = cx.get_index(o, len - k - 1)?;
@@ -842,6 +917,11 @@ pub(super) fn with<'s>(
     let a = typed_array_create_same_type(cx, o, len)?;
     // 11-12. Repeat, while k < len: fromValue is numericValue at actualIndex, else ! Get(O,
     //        Pk); Perform ! Set(A, Pk, fromValue, true).
+    //        (A copy, then the one element.)
+    if copy_all(cx, a, o, len)? {
+        cx.typed_put(a, actual_index, numeric_value)?;
+        return Ok(a.value());
+    }
     for k in 0..len {
         cx.poll_interrupt()?;
         let from_value = if k == actual_index {

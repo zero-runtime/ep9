@@ -20,12 +20,15 @@
 //!   operator, asIntN or asUintN result above the limit throws, also one that does not grow (`x / 1n`, `-x`, `x >> 0n`); a result that shrinks (`x * 0n`, `asIntN(0, x)`) is a value.
 //! - GC rule: an operation reads its operands into an `ep9_bigint::Big` first, then allocates
 //!   the result once; no [`View`] is held across an allocation.
+//! - Operands of a few digits take the forms of `bigint/small.rs`, with no store but the result cell.
 //! - Interrupt poll (H23 "Interrupt poll", MC-SPEC-BIGPOLL): BigInt work takes one interrupt
 //!   budget unit per `ep9_bigint::POLL_WORDS` digits, through `Cx::poll_interrupt` ([`poller`]).
 //!   An operator takes the units of its operands before the work and of its result after it
 //!   ([`charge`], [`from_result`]); `**`, StringToBigInt and toString also poll inside the work
 //!   (`ep9_bigint` runs them in steps). A poll allocates nothing and runs no collection, so a
 //!   [`View`] may be held across it.
+
+mod small;
 
 use core::cmp::Ordering;
 
@@ -96,6 +99,26 @@ pub(crate) fn alloc_literal(rt: &Runtime, neg: bool, digits: &[u64]) -> u64 {
         c.field::<u32>(bf::LEN).write(word);
         c.field::<u32>(bf::HASH).write(0);
         core::ptr::copy_nonoverlapping(digits.as_ptr(), c.field::<u64>(bf::DATA), digits.len());
+    }
+    c.to_value().to_bits()
+}
+
+/// [`alloc_literal`] of the first `n` of the digits `low`, `high`. GC point.
+#[inline(always)]
+fn alloc_short(rt: &Runtime, neg: bool, n: u32, low: u64, high: u64) -> u64 {
+    debug_assert!(n <= 2 && !(neg && n == 0) && (n < 2 || high != 0) && (n != 1 || low != 0));
+    let c = rt.alloc(kinds::BIGINT, bf::DATA + 8 * n as usize);
+    // SAFETY: as in `alloc_literal`; the digit `i` is written for `i < n` only.
+    unsafe {
+        c.field::<u32>(bf::LEN)
+            .write(n | if neg { bf::SIGN } else { 0 });
+        c.field::<u32>(bf::HASH).write(0);
+        if n > 0 {
+            c.field::<u64>(bf::DATA).write(low);
+        }
+        if n > 1 {
+            c.field::<u64>(bf::DATA + 8).write(high);
+        }
     }
     c.to_value().to_bits()
 }
@@ -218,6 +241,9 @@ pub(crate) fn decimal(b: u64) -> String {
 /// text could pass `string::MAX_STRING_LENGTH` (checked from the bit length, before the
 /// work). Polls ([`poller`]). GC point.
 pub(crate) fn to_string(cx: &mut Cx, b: u64, radix: u32) -> Res<u64> {
+    if let Some(text) = small::to_string(cx.rt(), b, radix) {
+        return Ok(text);
+    }
     let bound = digits::string_len_bound(view(&b), radix);
     if bound > crate::string::MAX_STRING_LENGTH as u64 {
         return Err(throw_error(
@@ -275,6 +301,9 @@ pub(crate) fn string_to_big(cx: &mut Cx, s: u64) -> Res<Option<Big>> {
 /// It takes the budget units of the operands first, and `**` polls in its steps.
 pub(crate) fn binary(cx: &mut Cx, op: BinOp, a: u64, b: u64) -> Res<u64> {
     let (x, y) = (view(&a), view(&b));
+    if let Some(r) = small::binary(cx.rt(), op, x, y) {
+        return Ok(r);
+    }
     charge(cx, x.digits.len() + y.digits.len())?;
     let r = match op {
         BinOp::Add => digits::add(x, y),
@@ -312,6 +341,9 @@ pub(crate) enum UnaryOp {
 /// first. GC point (the result).
 pub(crate) fn unary(cx: &mut Cx, op: UnaryOp, a: u64) -> Res<u64> {
     let x = view(&a);
+    if let Some(r) = small::unary(cx.rt(), op, x) {
+        return Ok(r);
+    }
     charge(cx, x.digits.len())?;
     let one = Big {
         neg: false,
@@ -345,9 +377,12 @@ pub(crate) fn to_bigint(cx: &mut Cx, v: u64) -> Res<u64> {
         return Ok(p);
     }
     if p == TRUE || p == FALSE {
-        return Ok(alloc(cx.rt(), &digits::from_i64(i64::from(p == TRUE))));
+        return Ok(small::from_i128(cx.rt(), i128::from(p == TRUE)));
     }
     if crate::object::is_string(p) {
+        if let Some(b) = small::parse(cx.rt(), p) {
+            return Ok(b);
+        }
         return match string_to_big(cx, p)? {
             Some(b) => Ok(alloc(cx.rt(), &b)),
             None => {
@@ -365,6 +400,10 @@ pub(crate) fn to_bigint(cx: &mut Cx, v: u64) -> Res<u64> {
 
 /// NumberToBigInt (§21.2.1.1.1): RangeError if `n` is not an integral Number. GC point.
 pub(crate) fn number_to_bigint(cx: &mut Cx, n: f64) -> Res<u64> {
+    // (an i64 that gives `n` back: an integral Number below 2^63)
+    if n.abs() < 9e18 && (n as i64) as f64 == n {
+        return Ok(small::from_i128(cx.rt(), i128::from(n as i64)));
+    }
     match digits::from_f64_exact(n) {
         Some(b) => Ok(alloc(cx.rt(), &b)),
         None => {
@@ -386,6 +425,9 @@ pub(crate) fn to_f64(b: u64) -> f64 {
 /// BigInt.asIntN (`signed`) or BigInt.asUintN of the BigInt `b` with `bits` (already
 /// ToIndex). RangeError above the size limit. Takes the budget units of `b` first. GC point.
 pub(crate) fn as_n(cx: &mut Cx, b: u64, bits: u64, signed: bool) -> Res<u64> {
+    if let Some(r) = small::as_n(cx.rt(), view(&b), bits, signed) {
+        return Ok(r);
+    }
     charge(cx, view(&b).digits.len())?;
     let r = if signed {
         digits::as_int_n(view(&b), bits)
@@ -397,7 +439,7 @@ pub(crate) fn as_n(cx: &mut Cx, b: u64, bits: u64, signed: bool) -> Res<u64> {
 
 /// The BigInt of `n`. GC point.
 pub(crate) fn from_i128(rt: &Runtime, n: i128) -> u64 {
-    alloc(rt, &digits::from_i128(n))
+    small::from_i128(rt, n)
 }
 
 /// The BigInt `b` as an i128, if it fits. Not a GC point.

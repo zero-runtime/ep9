@@ -51,6 +51,56 @@ pub enum Parsed {
     Local(f64),
 }
 
+/// [`parse`] of a text in the form that `toISOString` and most programs write: `YYYY-MM-DD`, or that with
+/// `THH:mm`, `THH:mm:ss` or `THH:mm:ss.sss` and at most a `Z` behind it. `None`: another form, or a field that is
+/// out of its range (the day of a short month too, and hour 24): [`parse`] says what that is.
+pub fn parse_plain(s: &[u8]) -> Option<Parsed> {
+    let two = |at: usize| match s.get(at..at + 2)? {
+        &[a @ b'0'..=b'9', b @ b'0'..=b'9'] => Some(i32::from(a - b'0') * 10 + i32::from(b - b'0')),
+        _ => None,
+    };
+    let is = |at: usize, b: u8| s.get(at) == Some(&b);
+    let (year, month, day) = (two(0)? * 100 + two(2)?, two(5)?, two(8)?);
+    let days = match month {
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return None,
+    };
+    if !(is(4, b'-') && is(7, b'-') && (1..=days).contains(&day)) {
+        return None;
+    }
+    let date = make_day(f64::from(year), f64::from(month - 1), f64::from(day));
+    if s.len() == 10 {
+        return Some(Parsed::Utc(make_date(date, 0.0)));
+    }
+    let (hour, minute) = (two(11)?, two(14)?);
+    let (mut at, mut second, mut ms) = (16, 0, 0);
+    if is(at, b':') {
+        second = two(17)?;
+        at = 19;
+        if is(at, b'.') {
+            ms = two(20)? * 10 + i32::from(*s.get(22).filter(|b| b.is_ascii_digit())? - b'0');
+            at = 23;
+        }
+    }
+    if !(is(10, b'T') && is(13, b':') && hour < 24 && minute < 60 && second < 60) {
+        return None;
+    }
+    let time = make_time(
+        f64::from(hour),
+        f64::from(minute),
+        f64::from(second),
+        f64::from(ms),
+    );
+    let t = make_date(date, time);
+    match s.get(at..)? {
+        [] => Some(Parsed::Local(t)),
+        [b'Z'] => Some(Parsed::Utc(t)),
+        _ => None,
+    }
+}
+
 /// Parses `s`: `None` if neither V8's parser nor the legacy forms take it.
 pub fn parse(s: &str) -> Option<Parsed> {
     // §21.4.3.2: Date.parse(x.toString()) and Date.parse(x.toUTCString()) give x. For a year
@@ -994,6 +1044,66 @@ mod tests {
         // Not the ES5 form: V8's legacy loop reads them (node's values).
         assert_eq!(parse("2021-1-01"), Some(Parsed::Local(1_609_459_200_000.0)));
         assert_eq!(parse("202"), Some(Parsed::Local(-55_792_713_600_000.0)));
+    }
+
+    /// [`parse_plain`] gives what [`parse`] gives, or nothing.
+    #[test]
+    fn the_plain_form_is_the_same() {
+        let dates = [
+            "2024-03-05",
+            "0000-01-01",
+            "0099-12-31",
+            "9999-12-31",
+            "2023-02-28",
+            "2023-02-29",
+            "2024-02-29",
+            "2024-04-31",
+            "2024-13-01",
+            "2024-00-10",
+            "2024-01-00",
+            "2024-01-32",
+            "2024/01/02",
+            "20x4-01-01",
+            "2024-1-01",
+            "+02024-01-01",
+            " 2024-01-01",
+        ];
+        let times = [
+            "",
+            "T00:00",
+            "T23:59Z",
+            "T10:11:12",
+            "T10:11:12Z",
+            "T10:11:12.123",
+            "T10:11:12.123Z",
+            "T24:00:00Z",
+            "T24:00",
+            "T10:60",
+            "T10:11:60Z",
+            "T10:11:12.1Z",
+            "T10:11:12.1234Z",
+            "T10:11:12.123+01:00",
+            "T10",
+            "t10:11:12z",
+            " 10:11",
+            "T10:11z",
+            "T10:11:12,123Z",
+            "T10:11:12.12x",
+            "Z",
+            "T",
+            "T10:11:12.123ZZ",
+        ];
+        let mut taken = 0;
+        for d in dates {
+            for t in times {
+                let text = format!("{d}{t}");
+                if let Some(p) = parse_plain(text.as_bytes()) {
+                    taken += 1;
+                    assert_eq!(Some(p), parse(&text), "{text}");
+                }
+            }
+        }
+        assert_eq!(taken, 5 * 7);
     }
 
     #[test]

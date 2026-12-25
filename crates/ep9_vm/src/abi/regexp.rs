@@ -742,7 +742,7 @@ impl<'s> Cx<'s> {
     }
 
     /// A new Array of the first `n` code units of `s`, one string each, if `s` has at least `n`
-    /// units and is a Latin-1 string. No JS and no poll: the caller polls. A GC point.
+    /// units. No JS and no poll: the caller polls. A GC point.
     pub fn single_units(
         &mut self,
         s: impl Into<Local<'s, JsString>>,

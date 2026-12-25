@@ -34,9 +34,10 @@
 //! Ids are append-only: definition `i` of [`DEFS`] is `BuiltinId::new(BLOCK, i)`, pinned by
 //! `crates/ep9_builtins/tests/golden/ids-collator.txt`.
 
-use core::cell::Cell;
+use core::cell::{Cell, OnceCell};
 use core::cmp::Ordering;
 use std::borrow::Cow;
+use std::rc::Rc;
 
 use ep9_vm::{
     Args, Atom, BuiltinDef, BuiltinModule, ConstValue, Cx, FlatStr, IntrinsicDef, IntrinsicId,
@@ -504,12 +505,36 @@ fn make_collator(data_locale: &str, options: Packed) -> Option<Collator> {
         .map(CollatorBorrowed::static_to_owned)
 }
 
+/// A collator of the cache, with what the compare function knows of its order.
+struct Kept {
+    collator: Collator,
+    /// True after the first compare: a collator with one compare is not asked for its order.
+    compared: Cell<bool>,
+    /// [`has_root_ascii_order`] of the collator, once it was asked.
+    root_ascii: OnceCell<bool>,
+}
+
+impl Kept {
+    /// [`has_root_ascii_order`] of this collator of `locale` and `options`, from its second compare on.
+    fn is_root_ascii(&self, locale: &str, options: Packed) -> bool {
+        self.compared.replace(true)
+            && *self.root_ascii.get_or_init(|| {
+                has_root_ascii_order(&tag::remove_unicode_extension(locale), options)
+            })
+    }
+}
+
 /// The cached ICU4X collator of `locale` (a `[[Locale]]`) and `options` (crate::cache; the
 /// "und" data if the locale has none).
-fn collator_for(locale: &str, options: Packed) -> Option<std::rc::Rc<Collator>> {
+fn collator_for(locale: &str, options: Packed) -> Option<Rc<Kept>> {
     let data_locale = tag::remove_unicode_extension(locale);
     cache::get_or_make(Service::Collator, &data_locale, options.key(), || {
-        make_collator(&data_locale, options).or_else(|| make_collator("und", options))
+        let made = make_collator(&data_locale, options).or_else(|| make_collator("und", options));
+        made.map(|collator| Kept {
+            collator,
+            compared: Cell::new(false),
+            root_ascii: OnceCell::new(),
+        })
     })
 }
 
@@ -551,6 +576,22 @@ fn nfd_run(c: char, run: &mut usize) -> bool {
     }
 }
 
+/// False if the NFD of `s` has no run of more than [`MAX_NON_STARTERS`] non-starters: a quick test for most
+/// text. The code units of the ranges below (Latin, Greek and Cyrillic letters, the ideographs, the Hangul
+/// syllables) start with a starter and have at most 3 non-starters behind it, and any other code point has at
+/// most 4 of them (`tests::the_quick_test_of_a_run`), so 7 other units in a row are too few.
+fn may_have_a_long_run(s: &[u16]) -> bool {
+    let mut others = 0;
+    s.iter().any(|&u| {
+        others = if matches!(u, 0..0x300 | 0x370..0x483 | 0x3400..0xA000 | 0xAC00..0xD7A4) {
+            0
+        } else {
+            others + 1
+        };
+        others >= 7
+    })
+}
+
 /// The UAX #15 stream-safe form of `s` for the collator. The ICU4X 2.3 collator gathers a
 /// run of non-starters in a list that it shifts once per character (`upcoming.remove(0)`,
 /// icu_collator `elements.rs`), so a run of n costs O(n^2) ('a' + 320,000 U+0301 took
@@ -563,6 +604,9 @@ fn nfd_run(c: char, run: &mut usize) -> bool {
 /// stream-safe form. Code units below U+00C0 are starters with no decomposition (no
 /// lookup); a lone surrogate counts as U+FFFD, as in the collator.
 fn stream_safe(s: &[u16]) -> Cow<'_, [u16]> {
+    if !may_have_a_long_run(s) {
+        return Cow::Borrowed(s);
+    }
     let mut run = 0usize;
     let long = char::decode_utf16(s.iter().copied()).any(|c| match c {
         Ok(c) if u32::from(c) >= 0xC0 => nfd_run(c, &mut run),
@@ -767,8 +811,13 @@ pub fn locale_compare_ascii<'s>(
 /// whose NFD has a run of more than 30 non-starters is compared in its stream-safe form
 /// (`stream_safe`).
 pub fn compare_strings(locale: &str, options: Packed, x: &[u16], y: &[u16]) -> Ordering {
-    match collator_for(locale, options) {
-        Some(c) => icu_compare(&c.as_borrowed(), x, y),
+    compare_with(collator_for(locale, options).as_deref(), x, y)
+}
+
+/// [`compare_strings`] with the collator `c`.
+fn compare_with(c: Option<&Kept>, x: &[u16], y: &[u16]) -> Ordering {
+    match c {
+        Some(c) => icu_compare(&c.collator.as_borrowed(), x, y),
         // No data at all (not the case with the compiled data): the code-unit order.
         None => x.cmp(y),
     }
@@ -921,12 +970,25 @@ fn compare_function<'s>(
     // 3-6. Let X be ? ToString(x); let Y be ? ToString(y).
     let x = cx.to_string(args.get(0))?;
     let y = cx.to_string(args.get(1))?;
+    let (locale, options) = read(cx, collator)?;
+    let c = collator_for(&locale, options);
+    if c.as_ref()
+        .is_some_and(|c| c.is_root_ascii(&locale, options))
+    {
+        let (x, y): (Local<'s, FlatStr>, Local<'s, FlatStr>) = (cx.flatten(x)?, cx.flatten(y)?);
+        if let (JsStr::Latin1(x), JsStr::Latin1(y)) = (cx.json_units(x), cx.json_units(y))
+            && let Some(o) = root_ascii_order(x, y)
+        {
+            return Ok(Local::int32(ordering_value(o)));
+        }
+    }
     let x = units(cx, x)?;
     let y = units(cx, y)?;
     // 7. Return CompareStrings(collator, X, Y).
-    let (locale, options) = read(cx, collator)?;
-    Ok(Local::int32(ordering_value(compare_strings(
-        &locale, options, &x, &y,
+    Ok(Local::int32(ordering_value(compare_with(
+        c.as_deref(),
+        &x,
+        &y,
     ))))
 }
 
@@ -1289,7 +1351,7 @@ mod tests {
     /// order, S3 and S4) with the "en" collator of `p`.
     fn key_order(p: Packed, x: &[u16], y: &[u16]) -> Ordering {
         let c = collator_for("en", p).unwrap();
-        let c = c.as_borrowed();
+        let c = c.collator.as_borrowed();
         sort_key(&c, &stream_safe(x)).cmp(&sort_key(&c, &stream_safe(y)))
     }
 
@@ -1804,6 +1866,28 @@ mod tests {
         assert_eq!(root_ascii_order(b"ab", b"AC"), Some(Ordering::Less));
         assert_eq!(root_ascii_order(b"aB", b"Ab"), Some(Ordering::Less));
         assert_eq!(root_ascii_order(b"Ab", b"ab "), Some(Ordering::Less));
+    }
+
+    /// The facts that [`may_have_a_long_run`] counts with.
+    #[test]
+    fn the_quick_test_of_a_run() {
+        for c in (0..0x11_0000).filter_map(char::from_u32) {
+            // The decomposition after a starter: the run at its end, and the longest one.
+            let (mut run, nfd) = (0, NFD.normalize(c.encode_utf8(&mut [0; 4])).into_owned());
+            let first = CCC.get_u8(nfd.chars().next().expect("a character"));
+            for d in nfd.chars() {
+                run = if CCC.get_u8(d) == 0 { 0 } else { run + 1 };
+            }
+            let u = u32::from(c);
+            if matches!(u, 0..0x300 | 0x370..0x483 | 0x3400..0xA000 | 0xAC00..0xD7A4) {
+                assert!(first == 0 && run <= 3, "U+{u:04X}");
+            }
+            assert!(run <= 4, "U+{u:04X}");
+        }
+        let marks = |n: usize| [vec![0x61], vec![0x301; n], vec![0x62]].concat();
+        assert!(!may_have_a_long_run(&marks(6)) && may_have_a_long_run(&marks(7)));
+        assert!(may_have_a_long_run(&marks(31)) && stream_safe(&marks(31)).len() > 33);
+        assert_eq!(stream_safe(&marks(30)).len(), 32);
     }
 
     /// The ICU4X collator follows the options: sensitivity, ignorePunctuation, numeric,

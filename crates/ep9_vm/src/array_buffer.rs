@@ -68,11 +68,12 @@ use ep9_platform::va::{Reservation, allocation_granularity, page_size};
 use ep9_platform::waiters;
 
 use crate::abi::ObjectClass;
+use crate::abi::ready;
 use crate::external_ref::ExternalRef;
 use crate::frame::{UNDEFINED, int32_bits, int32_of};
 use crate::kinds;
 use crate::layout;
-use crate::object::{self, cell, init, rd};
+use crate::object::{self, cell, elems, init, rd, rd_i32, slot_obj};
 use crate::runtime::{Runtime, val};
 
 /// The internal slots of an ArrayBuffer or a SharedArrayBuffer (design §2.2).
@@ -252,7 +253,48 @@ struct Entry {
     external: usize,
     /// The live views (TypedArrays and DataViews) on the buffer, as of the last GC plus the
     /// ones made since. Not a cache: the list never refuses work (design §5.1).
-    views: Vec<u64>,
+    views: Views,
+}
+
+/// The views of a buffer: the first one in its place, so that a buffer with one view (each
+/// `new Uint8Array(n)`) has no list of its own.
+#[derive(Debug)]
+struct Views {
+    /// UNDEFINED: none, and then `more` is empty.
+    first: u64,
+    more: Vec<u64>,
+}
+
+impl Views {
+    const NONE: Views = Views {
+        first: UNDEFINED,
+        more: Vec::new(),
+    };
+
+    fn push(&mut self, v: u64) {
+        if self.first == UNDEFINED {
+            self.first = v;
+        } else {
+            self.more.push(v);
+        }
+    }
+
+    /// Keeps the views with `keep`, in their order.
+    fn retain(&mut self, keep: impl Fn(u64) -> bool) {
+        self.more.retain(|&v| keep(v));
+        if self.first != UNDEFINED && !keep(self.first) {
+            self.first = if self.more.is_empty() {
+                UNDEFINED
+            } else {
+                self.more.remove(0)
+            };
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = u64> + '_ {
+        let first = Some(self.first).filter(|&v| v != UNDEFINED);
+        first.into_iter().chain(self.more.iter().copied())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -289,7 +331,7 @@ impl BufferTable {
                     continue;
                 }
                 if w.is_live(val(e.owner)) {
-                    e.views.retain(|&v| w.is_live(val(v)));
+                    e.views.retain(|v| w.is_live(val(v)));
                     continue;
                 }
                 if e.external > 0 {
@@ -307,7 +349,7 @@ impl BufferTable {
                     owner: UNDEFINED,
                     store: None,
                     external: 0,
-                    views: Vec::new(),
+                    views: Views::NONE,
                 };
                 t.free.push(i as u32);
             }
@@ -316,7 +358,11 @@ impl BufferTable {
     }
 
     /// Drops the stores of buffers that died (outside a GC). Not a GC point.
+    #[inline]
     fn drain_dead(&self) {
+        if self.inner.borrow().dead.is_empty() {
+            return;
+        }
         let dead = core::mem::take(&mut self.inner.borrow_mut().dead);
         drop(dead);
     }
@@ -330,7 +376,7 @@ impl BufferTable {
             owner,
             store,
             external,
-            views: Vec::new(),
+            views: Views::NONE,
         };
         let i = match t.free.pop() {
             Some(i) => {
@@ -356,6 +402,7 @@ impl BufferTable {
     }
 
     /// True if entry `i` exists and `o` is its owner (the brand). Not a GC point.
+    #[inline(always)]
     pub(crate) fn owns(&self, i: usize, o: u64) -> bool {
         self.inner
             .borrow()
@@ -379,7 +426,7 @@ impl BufferTable {
     #[cfg(test)]
     pub(crate) fn views_of(&self, buffer: u64) -> Vec<u64> {
         match entry_index(buffer) {
-            Some(i) => self.inner.borrow().entries[i].views.clone(),
+            Some(i) => self.inner.borrow().entries[i].views.iter().collect(),
             None => Vec::new(),
         }
     }
@@ -453,6 +500,35 @@ pub(crate) fn refuse_engine_write(rt: &Runtime, o: u64, i: usize) {
             .map_or("?", ObjectClass::name);
         panic!("internal slot {i} of an engine {class} belongs to abi/typed.rs");
     }
+}
+
+/// The slots cell of `v` if it is an object of `class` (a buffer or a DataView) made here: the test of
+/// [`buffer_class`] or [`is_data_view`] with one read of each word. The slot `i` of it is at
+/// `elems::DATA + 8 * i`. Not a GC point.
+#[inline(always)]
+fn branded_slots(rt: &Runtime, v: u64, class: ObjectClass) -> Option<CellPtr> {
+    let c = CellPtr::from_value(val(v))?;
+    // SAFETY: a cell value the VM holds is live (crate invariant, object.rs).
+    if unsafe { c.header() }.kind() != kinds::SLOT_OBJECT.get()
+        || rd_i32(c, slot_obj::CLASS) != i32::from(class.id())
+    {
+        return None;
+    }
+    let (count, table) = if class.id() == ObjectClass::DataView.id() {
+        (dv_slot::COUNT, dv_slot::TABLE)
+    } else {
+        (slot::COUNT, slot::TABLE)
+    };
+    // The slots cell of a SLOT_OBJECT is an ELEMENTS cell, or undefined with no slot.
+    let s = CellPtr::from_value(val(rd(c, slot_obj::SLOTS)))?;
+    // (the count first: an object of this class that an embedder made can have fewer slots)
+    if rd_i32(s, elems::CAPACITY) != count as i32 {
+        return None;
+    }
+    val(rd(s, elems::DATA + 8 * table))
+        .as_int32()
+        .is_some_and(|i| i >= 0 && rt.buffers.owns(i as usize, v))
+        .then_some(s)
 }
 
 /// True if the SLOT_OBJECT `o` has `count` slots and its slot `table` is the int32 index of
@@ -586,15 +662,13 @@ pub(crate) fn allocate(rt: &Runtime, proto: u64, len: u64, max: Option<u64>) -> 
     if usize::try_from(len).is_err() {
         return Err(Fail::Range("Array buffer allocation failed"));
     }
+    if max.is_none() {
+        return allocate_fixed(rt, proto, len as usize).map(|made| made.0);
+    }
     // GC points: `b` lives in a Rust local (CSS).
     let b = new_buffer_object(rt, proto, ObjectClass::ArrayBuffer, len, max);
     match max {
-        None if len == 0 => {}
-        None => {
-            let bytes =
-                new_bytes(rt, len as usize).ok_or(Fail::Range("Array buffer allocation failed"))?;
-            object::engine_slot_set(rt, b, slot::STORE, bytes);
-        }
+        None => unreachable!("a buffer of a fixed length"),
         Some(m) => {
             let mem = Reservation::reserve(reservation_size(m))
                 .map_err(|_| Fail::Range("Array buffer allocation failed"))?;
@@ -613,6 +687,52 @@ pub(crate) fn allocate(rt: &Runtime, proto: u64, len: u64, max: Option<u64>) -> 
         }
     }
     Ok(b)
+}
+
+/// [`allocate`] of a fixed length for the TypedArray that the caller makes on it next: the buffer, the index
+/// of its entry ([`first_view`]) and the address of its byte 0 (null with no byte). GC point.
+#[inline]
+pub(crate) fn allocate_for_view(
+    rt: &Runtime,
+    proto: u64,
+    len: u64,
+) -> BufResult<(u64, usize, *const u8)> {
+    rt.buffers.drain_dead();
+    let len = usize::try_from(len).map_err(|_| Fail::Range("Array buffer allocation failed"))?;
+    allocate_fixed(rt, proto, len)
+}
+
+/// [`add_view`] of the first view `v` on the buffer whose entry `i` is new. Not a GC point.
+#[inline]
+pub(crate) fn first_view(rt: &Runtime, i: usize, v: u64) {
+    let views = &mut rt.buffers.inner.borrow_mut().entries[i].views;
+    debug_assert!(views.first == UNDEFINED);
+    views.first = v;
+}
+
+/// The bytes, then the buffer with all its slots. GC point.
+fn allocate_fixed(rt: &Runtime, proto: u64, len: usize) -> BufResult<(u64, usize, *const u8)> {
+    let class = ObjectClass::ArrayBuffer;
+    // GC points: `proto`, `s` and `bytes` live in Rust locals (CSS).
+    let s = ready::of(rt).slot_shape(rt, proto);
+    let bytes = match len {
+        0 => UNDEFINED,
+        n => new_bytes(rt, n).ok_or(Fail::Range("Array buffer allocation failed"))?,
+    };
+    let mut v = [UNDEFINED; slot::COUNT];
+    v[slot::STORE] = bytes;
+    v[slot::BYTE_LENGTH] = crate::conv::num(len as f64);
+    v[slot::FLAGS] = int32_bits(0);
+    let b = object::new_slot_object_from(rt, s, class.id(), v);
+    // The brand: `b` owns its entry from birth (no GC point since the allocation).
+    let i = rt.buffers.insert(b, None, 0);
+    object::engine_slot_set(rt, b, slot::TABLE, int32_bits(i));
+    let base = if len == 0 {
+        core::ptr::null()
+    } else {
+        bytes_data(bytes).cast_const()
+    };
+    Ok((b, i as usize, base))
 }
 
 /// AllocateSharedArrayBuffer (§25.2.2.1): a new SharedArrayBuffer with prototype `proto` and
@@ -657,6 +777,30 @@ pub(crate) fn allocate_shared(
         .set_store(i, Some(Store::Shared(block)), committed);
     object::engine_slot_set(rt, b, slot::STORE, int32_bits(i as i32));
     Ok(b)
+}
+
+/// The byte length, the address of byte 0 and the index of the entry of the ArrayBuffer `b` made here, if it
+/// has a fixed length and is not detached. `None` for any other value. Not a GC point.
+#[inline]
+pub(crate) fn fixed_facts(rt: &Runtime, b: u64) -> Option<(u64, *const u8, usize)> {
+    let s = branded_slots(rt, b, ObjectClass::ArrayBuffer)?;
+    let at = |i: usize| rd(s, elems::DATA + 8 * i);
+    if at(slot::FLAGS) != int32_bits(0) {
+        return None;
+    }
+    let bytes = at(slot::STORE);
+    let base = if bytes == UNDEFINED {
+        core::ptr::null()
+    } else {
+        bytes_data(bytes).cast_const()
+    };
+    let len = val(at(slot::BYTE_LENGTH)).as_number()? as u64;
+    Some((len, base, int32_of(at(slot::TABLE)) as usize))
+}
+
+/// [`add_view`] for the entry `i`. Not a GC point.
+pub(crate) fn add_view_at(rt: &Runtime, i: usize, v: u64) {
+    rt.buffers.inner.borrow_mut().entries[i].views.push(v);
 }
 
 /// Adds the view `v` (a TypedArray or a DataView) to the view list of the buffer `b` (its
@@ -722,10 +866,11 @@ fn detach_unchecked(rt: &Runtime, b: u64) {
     rt.buffers.drain_dead();
     let i = entry_index(b);
     if let Some(i) = i {
-        let views = core::mem::take(&mut rt.buffers.inner.borrow_mut().entries[i].views);
-        for v in views {
-            zero_view(rt, v);
-        }
+        let views = core::mem::replace(
+            &mut rt.buffers.inner.borrow_mut().entries[i].views,
+            Views::NONE,
+        );
+        views.iter().for_each(|v| zero_view(rt, v));
     }
     object::engine_slot_set(rt, b, slot::FLAGS, int32_bits(flags(b) | flag::DETACHED));
     object::engine_slot_set(rt, b, slot::BYTE_LENGTH, int32_bits(0));
@@ -1094,14 +1239,15 @@ pub(crate) fn bigint_to_raw(b: u64) -> u64 {
 
 /// RawBytesToNumeric (§25.1.3.15) of the little-endian bytes `x` of element type `t`: a
 /// Number, or a BigInt for rows 7 and 8 (a GC point then). NaN boxes as the one NaN.
+#[inline]
 pub(crate) fn raw_to_value(rt: &Runtime, t: u8, x: u64) -> u64 {
     let num = crate::conv::num;
     match t {
-        0 => num(f64::from(x as u8 as i8)),
-        1 | 2 => num(f64::from(x as u8)),
-        3 => num(f64::from(x as u16 as i16)),
-        4 => num(f64::from(x as u16)),
-        5 => num(f64::from(x as u32 as i32)),
+        0 => int32_bits(i32::from(x as u8 as i8)),
+        1 | 2 => int32_bits(i32::from(x as u8)),
+        3 => int32_bits(i32::from(x as u16 as i16)),
+        4 => int32_bits(i32::from(x as u16)),
+        5 => int32_bits(x as u32 as i32),
         6 => num(f64::from(x as u32)),
         7 => crate::bigint::from_i128(rt, i128::from(x as i64)),
         8 => crate::bigint::from_i128(rt, i128::from(x)),
@@ -1437,19 +1583,20 @@ pub(crate) fn new_data_view(
         None if !is_resizable(b) => Some(buf_len - offset),
         l => l,
     };
-    // GC point: `b` lives in a Rust local (CSS).
-    let v = object::new_slot_object(rt, proto, ObjectClass::DataView.id(), dv_slot::COUNT);
+    // GC points: `proto`, `b` and `s` live in Rust locals (CSS). The store of `b` does not move.
+    let s = ready::of(rt).slot_shape(rt, proto);
+    let mut slots = [UNDEFINED; dv_slot::COUNT];
+    slots[dv_slot::BUFFER] = b;
+    slots[dv_slot::BYTE_OFFSET] = crate::conv::num(offset as f64);
+    slots[dv_slot::BYTE_LENGTH] = len.map_or(int32_bits(layout::VIEW_LENGTH_AUTO), |n| {
+        crate::conv::num(n as f64)
+    });
+    slots[dv_slot::DATA] =
+        ExternalRef::to_word(ExternalRef::new(view_data(rt, b, offset as usize)));
+    let v = object::new_slot_object_from(rt, s, ObjectClass::DataView.id(), slots);
     // The brand: `v` owns its entry from birth (no GC point since the allocation).
     let j = rt.buffers.insert(v, None, 0);
     object::engine_slot_set(rt, v, dv_slot::TABLE, int32_bits(j));
-    object::engine_slot_set(rt, v, dv_slot::BUFFER, b);
-    object::engine_slot_set(rt, v, dv_slot::BYTE_OFFSET, crate::conv::num(offset as f64));
-    let bl = len.map_or(int32_bits(layout::VIEW_LENGTH_AUTO), |n| {
-        crate::conv::num(n as f64)
-    });
-    object::engine_slot_set(rt, v, dv_slot::BYTE_LENGTH, bl);
-    let data = ExternalRef::new(view_data(rt, b, offset as usize));
-    object::engine_slot_set(rt, v, dv_slot::DATA, ExternalRef::to_word(data));
     add_view(rt, b, v);
     Ok(v)
 }
@@ -1496,7 +1643,39 @@ pub(crate) fn data_view_byte_length(rt: &Runtime, v: u64) -> Option<u64> {
 /// comes from the buffer's store (`data_base`), not from the DataView's cached data word
 /// (slot 3; R2 of the TA-1 design study: the access trusts only the brand-checked buffer and
 /// its current byte length; a debug build checks that the cached word agrees). Not a GC point.
+#[inline(always)]
 fn data_view_range(rt: &Runtime, v: u64, index: u64, size: usize) -> BufResult<*mut u8> {
+    match plain_view_range(rt, v, index, size) {
+        Some(p) => Ok(p),
+        None => any_view_range(rt, v, index, size),
+    }
+}
+
+/// [`data_view_range`] of a view of a fixed length on an ArrayBuffer of a fixed length that is not detached:
+/// `None` for any other view, and for a range that is not inside. The view was inside its buffer when it
+/// was made, and such a buffer keeps its length up to its detach. Not a GC point.
+#[inline(always)]
+fn plain_view_range(rt: &Runtime, v: u64, index: u64, size: usize) -> Option<*mut u8> {
+    let s = branded_slots(rt, v, ObjectClass::DataView)?;
+    let own = |i: usize| val(rd(s, elems::DATA + 8 * i));
+    let b = CellPtr::from_value(own(dv_slot::BUFFER))?;
+    let slots = CellPtr::from_value(val(rd(b, slot_obj::SLOTS)))?;
+    let of_buffer = |i: usize| rd(slots, elems::DATA + 8 * i);
+    // Neither detached nor resizable; and a store on the heap, so it is not shared.
+    let store = of_buffer(slot::STORE);
+    if of_buffer(slot::FLAGS) != int32_bits(0) || kinds::cell_kind(store) != kinds::BYTES.get() {
+        return None;
+    }
+    // (an auto length, -1, is one of a resizable buffer)
+    let len = u64::try_from(own(dv_slot::BYTE_LENGTH).as_int32()?).ok()?;
+    let offset = own(dv_slot::BYTE_OFFSET).as_int32()? as usize;
+    let end = index.checked_add(size as u64)?;
+    (end <= len).then(|| bytes_data(store).wrapping_add(offset + index as usize))
+}
+
+/// [`data_view_range`] of any view.
+#[inline(never)]
+fn any_view_range(rt: &Runtime, v: u64, index: u64, size: usize) -> BufResult<*mut u8> {
     if !is_data_view(rt, v) {
         return Err(Fail::Type("Receiver is not a DataView"));
     }
@@ -1541,6 +1720,66 @@ pub(crate) fn data_view_get(
         x = x.swap_bytes() >> (64 - 8 * size);
     }
     Ok(raw_to_value(rt, t, x))
+}
+
+/// [`data_view_get`] with the usual view ([`plain_view_range`]) first; `None` where that is an error. GC point
+/// for a BigInt.
+#[inline(always)]
+pub(crate) fn leaf_view_get<const T: u8>(
+    rt: &Runtime,
+    v: u64,
+    index: u64,
+    little_endian: bool,
+) -> Option<u64> {
+    let size = elem_size(T);
+    let Some(p) = plain_view_range(rt, v, index, size) else {
+        return data_view_get(rt, v, index, T, little_endian).ok();
+    };
+    // SAFETY: `plain_view_range` checked the range against the live store, which is not shared.
+    let mut x = unsafe { read_raw(p, size, false, IsTypedArray::No) };
+    if !little_endian {
+        x = x.swap_bytes() >> (64 - 8 * size);
+    }
+    Some(raw_to_value(rt, T, x))
+}
+
+/// [`data_view_set`] with the usual view first; false where that is an error, and for a value of another type:
+/// nothing is done. Not a GC point.
+#[inline(always)]
+pub(crate) fn leaf_view_set<const T: u8>(
+    rt: &Runtime,
+    v: u64,
+    index: u64,
+    value: u64,
+    little: bool,
+) -> bool {
+    let size = elem_size(T);
+    let Some(p) = plain_view_range(rt, v, index, size) else {
+        return data_view_set(rt, v, index, T, value, little).is_ok();
+    };
+    let Some(x) = value_to_raw(T, value) else {
+        return false;
+    };
+    let x = if little {
+        x
+    } else {
+        x.swap_bytes() >> (64 - 8 * size)
+    };
+    // SAFETY: as `leaf_view_get`.
+    unsafe { write_raw(p, size, x, false, IsTypedArray::No) };
+    true
+}
+
+/// The byte length and the detached mark of an ArrayBuffer made here that is not shared; `None` for any other
+/// value. Not a GC point.
+#[inline(always)]
+pub(crate) fn plain_buffer(rt: &Runtime, b: u64) -> Option<(u64, bool)> {
+    let s = branded_slots(rt, b, ObjectClass::ArrayBuffer)?;
+    let flags = int32_of(rd(s, elems::DATA + 8 * slot::FLAGS));
+    Some((
+        rd(s, elems::DATA + 8 * slot::BYTE_LENGTH),
+        flags & flag::DETACHED != 0,
+    ))
 }
 
 /// SetViewValue (§25.3.1.6) after its ToIndex, ToNumber or ToBigInt, and ToBoolean steps:

@@ -29,7 +29,7 @@ use crate::dispatch::DispatchKind;
 use crate::frame::UNDEFINED;
 use crate::function_info::FunctionInfo;
 use crate::interp::{self, EXIT_STUB};
-use crate::{call, elements, kinds, native, object, string};
+use crate::{call, elements, kinds, leaf, native, object, shape, string};
 
 /// A function and its `this` value for many calls ([`Cx::callback`]). Stack-only (H20 R2): it
 /// holds `Local`s.
@@ -153,6 +153,32 @@ pub(super) fn call_in_place<const N: usize>(
     call::call_function(cx, f, this, &args)
 }
 
+/// The answer of the form of the host function `f` for a call with no argument (`next` of an iterator of the
+/// engine), for a host function that is about to call it; `None`, with nothing changed: the call. A form with
+/// this key publishes no frame, so the one of the caller stays the top one. GC point; runs no JS.
+pub(super) fn form_of_no_argument(cx: &mut interp::Cx, f: u64, this: u64) -> Option<u64> {
+    if !object::is_function(f) {
+        return None;
+    }
+    let fi = object::function_info(f);
+    let base = call::top_of(cx, cx.rt().stack().fp());
+    if fi.leaf_key != leaf::key(0) | leaf::GC_BIT
+        || !call::human_fast_paths(cx.rt())
+        || object::function_realm(f) != cx.realm
+        || !call::leaf_stack_fits(cx, base, 0)
+    {
+        return None;
+    }
+    let v = (fi.leaf?)(cx, this, UNDEFINED, UNDEFINED);
+    (v != leaf::DECLINE).then_some(v)
+}
+
+/// What [`Cx::dense_read`] keeps from one element to the next: the shape of a dense Array, or 0.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DenseRead {
+    shape: u64,
+}
+
 impl<'s> Cx<'s> {
     /// Prepares the calls Call(`f`, `this`, ...) of a loop (the module docs). `f` is any Value:
     /// a call of one that is not callable throws the TypeError of [`Cx::call`]. Not a GC point.
@@ -172,7 +198,7 @@ impl<'s> Cx<'s> {
     }
 
     /// Call(F, thisArg, args) (§7.3.14) with the F and thisArg of `cb`. GC point; runs JS.
-    #[inline]
+    #[inline(always)]
     pub fn call_back<const N: usize>(
         &mut self,
         cb: &Callback<'s>,
@@ -202,6 +228,73 @@ impl<'s> Cx<'s> {
         }
         let k = u32::try_from(k).ok()?;
         object::array_get(a, k).map(Self::local)
+    }
+
+    /// Index `k` of an Array with a dense store: `Some(Some(v))` for an element, as [`Cx::dense_element`];
+    /// `Some(None)` if HasProperty(`o`, `k`) is false and Get(`o`, `k`) undefined, with no JS run (no element
+    /// there, and no prototype has an index key). `None`: the caller takes the spec steps for the index. Not a
+    /// GC point.
+    #[inline]
+    pub fn dense_slot(
+        &self,
+        o: impl Into<Local<'s, JsObject>>,
+        k: u64,
+    ) -> Option<Option<Local<'s>>> {
+        let a = o.into().bits();
+        if !kinds::is_array(a) || elements::kind_of(a) >= elements::kind::DICTIONARY {
+            return None;
+        }
+        let k = u32::try_from(k).ok()?;
+        match object::array_get(a, k) {
+            Some(v) => Some(Some(Self::local(v))),
+            None if k < u32::MAX
+                && !shape::proto_index_keys(self.rt())
+                && crate::call::human_fast_paths(self.rt()) =>
+            {
+                Some(None)
+            }
+            None => None,
+        }
+    }
+
+    /// [`Cx::dense_slot`] for the indices of one object in a loop: with the shape of the last element, one
+    /// test of the shape stands for the tests of the kind.
+    #[inline(always)]
+    pub fn dense_read(
+        &self,
+        seen: &mut DenseRead,
+        o: impl Into<Local<'s, JsObject>>,
+        k: u64,
+    ) -> Option<Option<Local<'s>>> {
+        let a = o.into().bits();
+        if shape::shape_of(a) == seen.shape
+            && k <= u64::from(u32::MAX)
+            && let Some(v) = object::array_get(a, k as u32)
+        {
+            return Some(Some(Self::local(v)));
+        }
+        self.dense_read_rest(seen, Self::local(a), k)
+    }
+
+    /// [`Cx::dense_read`] at the first element, at a hole and after a change of the shape.
+    #[inline(never)]
+    fn dense_read_rest(
+        &self,
+        seen: &mut DenseRead,
+        o: Local<'s, JsObject>,
+        k: u64,
+    ) -> Option<Option<Local<'s>>> {
+        let slot = self.dense_slot(o, k)?;
+        // (the elements kind is in the shape, and an Array stays one)
+        seen.shape = shape::shape_of(o.bits());
+        Some(slot)
+    }
+
+    /// The first 8 code units of `x`, the first one in the highest bits, and 0 for each missing one: two
+    /// strings with other keys have the order of their keys ([`Cx::string_order`] tells the others). Not a
+    /// GC point.
+    pub fn string_order_key(&self, x: impl Into<Local<'s, super::FlatStr>>) -> u128 {
+        string::order_key(x.into().bits())
     }
 
     /// The order of the code units of `x` and `y` (IsLessThan on two Strings, §7.2.13 step 3). Not a

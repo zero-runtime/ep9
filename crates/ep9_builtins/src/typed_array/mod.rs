@@ -37,6 +37,7 @@ pub mod proto;
 mod proto_copy;
 mod proto_iter;
 mod species;
+pub(crate) use species::{part_of, same_type};
 
 /// This module's block of builtin ids.
 pub const BLOCK: u8 = 41;

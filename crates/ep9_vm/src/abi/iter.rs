@@ -41,6 +41,7 @@
 
 use ep9_value::{JsResult, Throw};
 
+use super::callback::form_of_no_argument;
 use super::{Args, Cx, JsObject, Local};
 use crate::builtins::{self, BuiltinId};
 use crate::conv::describe;
@@ -205,24 +206,79 @@ impl<'s> Cx<'s> {
     /// IteratorStepValue steps 1-6 (IteratorNext, IteratorComplete, IteratorValue); the
     /// caller sets `[[Done]]` on a throw or done.
     fn step(&mut self, rec: &IteratorRecord<'s>) -> JsResult<Option<Local<'s>>> {
-        // IteratorNext: Call(nextMethod, iterator); the result must be an object.
-        let result = self.call(rec.next_method, rec.iterator, &[])?;
-        let Some(result) = result.as_object() else {
-            let msg = format!(
-                "Iterator result {} is not an object",
-                describe(result.bits())
-            );
-            return Err(self.throw_type_error(&msg));
-        };
-        // IteratorComplete: ToBoolean(? Get(iterResult, "done")).
-        let done = self.atom(Atom::Done);
-        let done = self.get(result, done)?;
-        if self.to_boolean(done) {
+        self.step_result(rec.iterator, rec.next_method)
+    }
+
+    /// IteratorStepValue (§7.4.10) of the record { `iterator`, `next`, false } that the caller keeps as two
+    /// values (the iterator helpers): the next value, or `None` at the end. A throw means the iterator is
+    /// done: the caller must not close it. One interrupt budget unit. GC point; runs JS.
+    pub fn step_value(
+        &mut self,
+        iterator: impl Into<Local<'s, JsObject>>,
+        next: impl Into<Local<'s>>,
+    ) -> JsResult<Option<Local<'s>>> {
+        let (iterator, next) = (iterator.into(), next.into());
+        self.poll_interrupt()?;
+        if is_array_iterator(iterator.bits())
+            && is_vm_function(self.rt(), next.bits(), natives::vm::ITERATOR_NEXT)
+            && let Some(v) = direct_step(iterator.bits())
+        {
+            return Ok(v.map(Self::local));
+        }
+        self.step_result(iterator, next)
+    }
+
+    /// IteratorStep (§7.4.9) of the same record: false at the end. `value` of the result is not read.
+    pub fn step_only(
+        &mut self,
+        iterator: impl Into<Local<'s, JsObject>>,
+        next: impl Into<Local<'s>>,
+    ) -> JsResult<bool> {
+        self.poll_interrupt()?;
+        let result = self.next_result(iterator.into(), next.into())?;
+        self.is_a_step(result)
+    }
+
+    /// IteratorStepValue steps 1-6 (IteratorNext, IteratorComplete, IteratorValue).
+    fn step_result(
+        &mut self,
+        iterator: Local<'s, JsObject>,
+        next: Local<'s>,
+    ) -> JsResult<Option<Local<'s>>> {
+        let result = self.next_result(iterator, next)?;
+        // An object as the engine makes it: two data properties.
+        if let Some((value, done)) = object::iter_result_parts(self.rt(), result.bits()) {
+            return Ok((!done).then(|| Self::local(value)));
+        }
+        if !self.is_a_step(result)? {
             return Ok(None);
         }
         // IteratorValue: ? Get(iterResult, "value").
         let value = self.atom(Atom::ValueKey);
         self.get(result, value).map(Some)
+    }
+
+    /// IteratorNext (§7.4.6): Call(nextMethod, iterator); the result must be an object.
+    fn next_result(
+        &mut self,
+        iterator: Local<'s, JsObject>,
+        next: Local<'s>,
+    ) -> JsResult<Local<'s, JsObject>> {
+        let result = match form_of_no_argument(self.cx, next.bits(), iterator.bits()) {
+            Some(r) => Self::local(r),
+            None => self.call(next, iterator, &[])?,
+        };
+        result.as_object().ok_or_else(|| {
+            let shown = crate::site_text::shown(self.cx, result.bits());
+            self.throw_type_error(&format!("Iterator result {shown} is not an object"))
+        })
+    }
+
+    /// IteratorComplete (§7.4.7): false if ToBoolean(? Get(`result`, "done")).
+    fn is_a_step(&mut self, result: Local<'s, JsObject>) -> JsResult<bool> {
+        let done = self.atom(Atom::Done);
+        let done = self.get(result, done)?;
+        Ok(!self.to_boolean(done))
     }
 
     /// IteratorClose(iteratorRecord, completion) (§7.4.11): calls the iterator's `return`

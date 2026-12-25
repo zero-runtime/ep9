@@ -1063,10 +1063,18 @@ pub(crate) fn delete(rt: &Runtime, o: u64, k: u64) -> bool {
 /// [`delete`] from the table `t`.
 #[inline(always)]
 fn delete_in(rt: &Runtime, t: Entries, k: u64) -> bool {
-    let (c, e) = (t.c, t.lookup(rt, k));
+    let e = t.lookup(rt, k);
     if e == NONE {
         return false;
     }
+    delete_entry(t, e);
+    true
+}
+
+/// Deletes the live entry at `e` of the table `t`. Not a GC point.
+#[inline(always)]
+fn delete_entry(t: Entries, e: usize) {
+    let c = t.c;
     // E1: HOLE and undefined are not cells.
     init(c, e, HOLE);
     if t.stride == 8 * MAP_WIDTH {
@@ -1074,7 +1082,6 @@ fn delete_in(rt: &Runtime, t: Entries, k: u64) -> bool {
     }
     set_field(c, otf::LIVE, field(c, otf::LIVE) - 1);
     set_field(c, otf::DELETED, field(c, otf::DELETED) + 1);
-    true
 }
 
 /// Empties the collection object `o`: it gets a new empty table, and the old one forwards to it
@@ -1206,6 +1213,127 @@ pub(crate) fn copy_into(rt: &Runtime, to: u64, from: u64, of: Class) -> Option<u
     Some(live)
 }
 
+// ---- two Sets (abi/set_ops.rs) --------------------------------------------------------------
+
+/// The Set methods that make a new Set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Combine {
+    Union,
+    Intersection,
+    Difference,
+    SymmetricDifference,
+}
+
+impl Entries {
+    /// The live keys in order, each with its hash (that of its chain word: no key is read).
+    #[inline(always)]
+    fn keys(self) -> impl Iterator<Item = (u64, u32)> {
+        let first = self.at(0);
+        (0..used(self.c)).filter_map(move |i| {
+            let e = first + i * self.stride;
+            let k = rd(self.c, e);
+            (k != HOLE).then(|| (k, link::hash(self.link(e))))
+        })
+    }
+
+    #[inline(always)]
+    fn holds(self, (k, h): (u64, u32)) -> bool {
+        self.find_key(k, h) != NONE
+    }
+}
+
+/// Gives the new, empty Set `to` the elements that the Set method `how` finds for the Sets `a` (its receiver)
+/// and `b`, in the order of its steps when no JS runs in them. False, with nothing done, if one of the three
+/// has no live Set table. GC point: the three live in Rust locals (CSS).
+pub(crate) fn combine(rt: &Runtime, how: Combine, to: u64, a: u64, b: u64) -> bool {
+    let set = Class::SET;
+    let (Some(ta), Some(tb)) = (live_table(a, set), live_table(b, set)) else {
+        return false;
+    };
+    let (na, nb) = (field(ta.c, otf::LIVE), field(tb.c, otf::LIVE));
+    if live_table(to, set).is_none_or(|t| used(t.c) != 0) || na + nb >= MAX_CAPACITY {
+        return false;
+    }
+    // Adds a key that is not in `to`. GC point: a full table is made again; its keys and the tables of `a`
+    // and `b`, which stay as they are (no JS), live in cells that a Rust local of this frame holds.
+    let add = |t: &mut Entries, (k, h): (u64, u32)| {
+        if used(t.c) == field(t.c, otf::CAPACITY) {
+            t.c = cell(rehash(rt, to).expect("below the most entries of a table"));
+        }
+        append(rt, *t, k, UNDEFINED, h);
+    };
+    let table = || Entries::of(cell(table_of(to)));
+    match how {
+        Combine::Union => {
+            copy_into(rt, to, a, set);
+            let mut t = table();
+            for key in tb.keys() {
+                if !t.holds(key) {
+                    add(&mut t, key);
+                }
+            }
+        }
+        Combine::Intersection => {
+            let (few, other) = if na <= nb { (ta, tb) } else { (tb, ta) };
+            reserve(rt, to, na.min(nb));
+            let mut t = table();
+            for key in few.keys() {
+                if other.holds(key) {
+                    add(&mut t, key);
+                }
+            }
+            fit(rt, to);
+        }
+        // (a small `b`: a copy of the whole table without its few keys costs less than a lookup for each key)
+        Combine::Difference | Combine::SymmetricDifference if nb <= na / 4 => {
+            copy_into(rt, to, a, set);
+            let mut t = table();
+            let mut more = false;
+            for key in tb.keys() {
+                let e = t.find_key(key.0, key.1);
+                if e != NONE {
+                    delete_entry(t, e);
+                } else {
+                    more = true;
+                }
+            }
+            if more && how == Combine::SymmetricDifference {
+                for key in tb.keys() {
+                    // (a key of `a` is not in `to` any more)
+                    if !ta.holds(key) {
+                        add(&mut t, key);
+                    }
+                }
+            }
+        }
+        Combine::Difference | Combine::SymmetricDifference => {
+            reserve(rt, to, na);
+            let mut t = table();
+            for key in ta.keys() {
+                if !tb.holds(key) {
+                    add(&mut t, key);
+                }
+            }
+            if how == Combine::SymmetricDifference {
+                for key in tb.keys() {
+                    if !ta.holds(key) {
+                        add(&mut t, key);
+                    }
+                }
+            }
+            fit(rt, to);
+        }
+    }
+    true
+}
+
+/// True if the Set `b` has (`yes`), or has not, each element of the Set `a`; `None` if one of the two has no
+/// live Set table. Not a GC point.
+pub(crate) fn all_in(a: u64, b: u64, yes: bool) -> Option<bool> {
+    let (ta, tb) = (live_table(a, Class::SET)?, live_table(b, Class::SET)?);
+    Some(ta.keys().all(|key| tb.holds(key) == yes))
+}
+
 /// True if the key `k` of a table entry is live: not deleted (HOLE), and in a weak table
 /// not cleared by the GC (undefined; a weak key is never undefined otherwise).
 fn survives(k: u64, weak: bool) -> bool {
@@ -1242,6 +1370,31 @@ pub(crate) fn live_words(
         let e = first + i * stride;
         (rd(c, e) != HOLE).then(|| rd(c, e + word))
     }))
+}
+
+/// [`live_words`] and their count, for a table with no deleted entry: a plain run. `None` for another table.
+/// Not a GC point.
+#[inline(always)]
+pub(crate) fn whole_words(
+    t: u64,
+    from: usize,
+    values: bool,
+) -> Option<(u32, impl Iterator<Item = u64> + Clone)> {
+    let c = cell(t);
+    if rd_i32(c, otf::FLAGS) & FLAG_OBSOLETE != 0 || rd_i32(c, otf::DELETED) != 0 {
+        return None;
+    }
+    let (n, first, stride) = (used(c), entry(c, 0), 8 * field(c, otf::WIDTH));
+    let from = from.min(n);
+    let word = first
+        + from * stride
+        + if values && stride == 8 * MAP_WIDTH {
+            8
+        } else {
+            0
+        };
+    let words = (0..n - from).map(move |i| rd(c, word + i * stride));
+    Some(((n - from) as u32, words))
 }
 
 // ---- cursors -------------------------------------------------------------------------------
