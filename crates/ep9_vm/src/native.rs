@@ -65,13 +65,13 @@ pub use crate::layout::{NativeEntry, RtCompareFn, RtFn0, RtFn1, RtFn2, RtFn3};
 
 /// Defines functions with the native-code ABI (see `native_fn_types`).
 macro_rules! native_fns {
-    ($($(#[$m:meta])* unsafe fn $name:ident($($a:ident: $t:ty),* $(,)?) -> u64 $body:block)*) => {$(
+    ($($(#[$m:meta])* $v:vis unsafe fn $name:ident($($a:ident: $t:ty),* $(,)?) -> u64 $body:block)*) => {$(
         $(#[$m])*
         #[cfg(target_arch = "x86_64")]
-        unsafe extern "sysv64" fn $name($($a: $t),*) -> u64 $body
+        $v unsafe extern "sysv64" fn $name($($a: $t),*) -> u64 $body
         $(#[$m])*
         #[cfg(not(target_arch = "x86_64"))]
-        unsafe extern "C" fn $name($($a: $t),*) -> u64 $body
+        $v unsafe extern "C" fn $name($($a: $t),*) -> u64 $body
     )*};
 }
 
@@ -789,7 +789,7 @@ pub unsafe fn install_native(
         .borrow_mut()
         .register(entry)
         .map_err(InstallError::Registry)?;
-    fi.slot.install(kind, code.start);
+    fi.install(kind, code.start, crate::dispatch::FORM_NESTED);
     Ok(())
 }
 #[cfg(feature = "spike-native")]
@@ -804,8 +804,7 @@ pub fn uninstall_native(iso: &Isolate, f: Value) -> Result<CodeEntry, InstallErr
     }
     let rt: &Runtime = &iso.rt;
     let start = fi.slot.entry();
-    fi.slot
-        .install(DispatchKind::Interp, fi.code.expose_provenance());
+    fi.install_bytecode();
     rt.deopt.remove(start);
     rt.registry
         .borrow_mut()
@@ -1250,7 +1249,7 @@ unsafe fn install_b_info(
         .borrow_mut()
         .register(entry)
         .map_err(InstallError::Registry)?;
-    fi.slot.install(DispatchKind::Opt, code.start);
+    fi.install(DispatchKind::Opt, code.start, crate::dispatch::FORM_NESTED);
     Ok(())
 }
 
@@ -1666,7 +1665,7 @@ pub(crate) unsafe fn install_code(
     // one check list for both. The slot write stays the last step.
     // SAFETY: the caller's contract, which is the contract of `register_code`.
     let entry = unsafe { register_code(rt, fi, kind, code) }?;
-    fi.slot.install(kind, entry.start);
+    fi.install(kind, entry.start, crate::dispatch::FORM_NESTED);
     Ok(entry)
 }
 
@@ -1686,8 +1685,7 @@ pub(crate) fn uninstall_code(rt: &Runtime, fi: &FunctionInfo) -> Result<CodeEntr
         .borrow_mut()
         .unregister(start)
         .ok_or(InstallError::NotNative)?;
-    fi.slot
-        .install(DispatchKind::Interp, fi.code.expose_provenance());
+    fi.install_bytecode();
     rt.deopt.remove(start);
     Ok(entry)
 }
@@ -2045,11 +2043,13 @@ const RUNTIME_TABLE_TAIL: crate::layout::RuntimeTableTail = crate::layout::Runti
     call_frame: rt_call_frame,
     access_push: rt_access_push,
     construct_frame: rt_construct_frame,
+    call_site: crate::t1_call::call_site,
+    resume_site: crate::t1_call::resume_site,
 };
 
 /// The entries from 14 on in declaration order (the tail of `RuntimeTable::ENTRIES`).
 #[cfg(feature = "spike-native")]
-const TAIL_ENTRIES: [(&str, usize, &str); 12] = [
+const TAIL_ENTRIES: [(&str, usize, &str); 14] = [
     ("step1", layout::RT_STEP1, "RtFn1"),
     ("run_t0", layout::RT_RUN_T0, "RtFn1"),
     ("record_call", layout::RT_RECORD_CALL, "RtFn1"),
@@ -2062,6 +2062,8 @@ const TAIL_ENTRIES: [(&str, usize, &str); 12] = [
     ("call_frame", layout::RT_CALL_FRAME, "RtFn1"),
     ("access_push", layout::RT_ACCESS_PUSH, "RtFn1"),
     ("construct_frame", layout::RT_CONSTRUCT_FRAME, "RtFn1"),
+    ("call_site", layout::RT_CALL_SITE, "RtSite"),
+    ("resume_site", layout::RT_RESUME_SITE, "RtSite"),
 ];
 
 /// The length of `RuntimeTable::ENTRIES`: the 14 entries of its literal, then [`TAIL_ENTRIES`].
@@ -2586,7 +2588,7 @@ pub(crate) unsafe fn install_code_form(
     form_ok(kind, form)?;
     // SAFETY: the caller's contract, which is the contract of `register_code`.
     let entry = unsafe { register_code(rt, fi, kind, code) }?;
-    fi.slot.install_form(kind, entry.start, form.byte());
+    fi.install(kind, entry.start, form.byte());
     Ok(entry)
 }
 
@@ -2923,7 +2925,7 @@ unsafe fn step_return_pc(fp: *mut u64) -> u64 {
 /// # Safety
 /// `fp` is a live frame, and `marker` a resume marker in the text of form T code (the frame
 /// returns through the 0xFB stub to the pad right after it).
-unsafe fn resume_as_return_pc(fp: *mut u64, marker: *const u8) {
+pub(crate) unsafe fn resume_as_return_pc(fp: *mut u64, marker: *const u8) {
     // SAFETY: caller contract: the header slot of a live frame.
     unsafe { *fp.offset(slot::RETURN_PC) = crate::frame::native_of(marker) };
 }
@@ -3103,7 +3105,7 @@ native_fns! {
     ///
     /// # Safety
     /// As [`rt_call_push`].
-    unsafe fn rt_call_lean(cx: *mut NativeCx, fp: *mut u64, off: u32, resume: u64) -> u64 {
+    pub(crate) unsafe fn rt_call_lean(cx: *mut NativeCx, fp: *mut u64, off: u32, resume: u64) -> u64 {
         // Entry 23 ran the call of a host callee ([`rt_call_host`]): its step result is here.
         // SAFETY: caller contract, as below.
         let done = unsafe { (*cx.cast::<Cx>()).out_fp };
@@ -3313,6 +3315,9 @@ crate::interp::dsl::handler! {
 //
 // The frame is the one of `call::push_frame`, made by the parts that the x86-64 `call_fast`
 // uses (`call::write_call_header`, `fill_missing_args`), with its own fill of the registers.
+//
+// A `Call*` site calls entry 26 (`t1_call.rs`) in its place now, and no other text calls entry 23. It
+// stays: the list of entries is append-only, and entry 25 has its site word and its helpers.
 
 /// Why entry 23 gave 0, or what it gave (the `tier-stats` counts, `tier::call_frame_counts`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4071,7 +4076,7 @@ const FILL: usize = 4;
 /// # Safety
 /// `[fp, top + FILL)` is writable and above every live frame and scratch Value.
 #[inline(always)]
-unsafe fn fill_frame_registers(fp: *mut u64, top: *mut u64) {
+pub(crate) unsafe fn fill_frame_registers(fp: *mut u64, top: *mut u64) {
     let mut p = fp;
     loop {
         // SAFETY: the block has no instruction and gives `p` back. LLVM does not see the next
@@ -4099,7 +4104,7 @@ unsafe fn fill_frame_registers(fp: *mut u64, top: *mut u64) {
 
 /// The `tier-stats` count of one run of entry 23. Nothing without the feature.
 #[inline(always)]
-fn count_call_frame(what: CallFrame) {
+pub(crate) fn count_call_frame(what: CallFrame) {
     #[cfg(feature = "tier-stats")]
     CALL_FRAMES[what as usize].fetch_add(1, core::sync::atomic::Ordering::Relaxed);
     #[cfg(not(feature = "tier-stats"))]

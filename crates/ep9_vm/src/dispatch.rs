@@ -116,7 +116,8 @@ impl DispatchSlot {
         self.entry.get()
     }
 
-    /// Installs new code: one slot write, no call-site patch (H14). The code form is N.
+    /// Installs new code: one slot write, no call-site patch (H14). The code form is N. (For the slot of a
+    /// FunctionInfo: `FunctionInfo::install`.)
     pub fn install(&self, kind: DispatchKind, entry: usize) {
         self.entry.set(entry);
         self.set_kind_form(kind as u8, FORM_NESTED);

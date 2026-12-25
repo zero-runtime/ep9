@@ -5,9 +5,9 @@
 
 use ep9_baseline::ops::{PolyFacts, SmiField};
 use ep9_baseline::{
-    Arch, CallFrameFacts, CompileRequest, Control, DataReg, GeneratorFacts, HeapFacts, IcFacts,
-    LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls,
-    ValueBits, VmLayout,
+    Arch, CallFrameFacts, CallSiteFacts, CompileRequest, Control, DataReg, GeneratorFacts,
+    HeapFacts, IcFacts, LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts,
+    TestControls, ValueBits, VmLayout,
 };
 use ep9_bytecode::{Function, VerifiedUnit};
 use ep9_masm::{JitEnv, UnitEnv};
@@ -34,6 +34,7 @@ pub fn layout() -> VmLayout {
         cx_out_acc: l::CX_OUT_ACC as u32,
         cx_unit_data: l::CX_UNIT_DATA as u32,
         cx_table: l::CX_TABLE as u32,
+        cx_rt_inline: l::CX_RT_INLINE as u32,
         cx_tier_ops: l::CX_TIER_OPS as u32,
         fp_function_info: l::FP_FUNCTION_INFO as i32,
         fp_callee: l::FP_CALLEE as i32,
@@ -63,9 +64,10 @@ pub fn layout() -> VmLayout {
             construct: rt(l::RT_CONSTRUCT),
             unwind_frame: rt(l::RT_UNWIND_FRAME),
             call_push: rt(l::RT_CALL_PUSH),
-            call_frame: rt(l::RT_CALL_FRAME),
             access_push: rt(l::RT_ACCESS_PUSH),
             construct_frame: rt(l::RT_CONSTRUCT_FRAME),
+            call_site: rt(l::RT_CALL_SITE),
+            resume_site: rt(l::RT_RESUME_SITE),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
@@ -172,11 +174,13 @@ pub fn layout() -> VmLayout {
         },
         call_frame: CallFrameFacts {
             callee: l::CALL_FRAME_CALLEE,
-            receiver: l::CALL_FRAME_RECEIVER,
             argc: l::CALL_FRAME_ARGC,
             registers: l::CALL_FRAME_REGISTERS,
-            receiver_bias: l::CALL_FRAME_RECEIVER_BIAS,
             t0: l::CALL_FRAME_T0,
+        },
+        call_site: CallSiteFacts {
+            argc_shift: l::CALL_SITE_ARGC_SHIFT,
+            low_bits: l::CALL_SITE_LOW_BITS,
         },
         generator: GeneratorFacts {
             kind: l::KIND_GENERATOR,

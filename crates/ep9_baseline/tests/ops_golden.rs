@@ -337,6 +337,28 @@ fn cases() -> Vec<Case> {
         ("rem32", |o, _| o.rem32(R::Acc, R::T0, R::Acc, TAG)),
         ("rem32_acc", |o, _| o.rem32(R::Acc, R::Acc, R::T1, TAG)),
         ("div32", |o, l| o.div32(R::Acc, R::T0, R::Acc, TAG, l)),
+        // The call of a site (entry 26) and the pad P (entry 27).
+        ("lea_slot", |o, _| o.lea_slot(R::T1, 14)),
+        ("lea_slot_far", |o, _| o.lea_slot(R::T1, 600)),
+        ("ld_pair", |o, _| o.ld_pair(R::T1, R::T0, Base::Fp, -64)),
+        ("ld_pair_base", |o, _| {
+            o.ld_pair(R::T1, R::T0, Base::R(R::T1), -64)
+        }),
+        ("ld_pair_far", |o, _| {
+            o.ld_pair(R::T0, R::T2, Base::Fp, 1024)
+        }),
+        ("ld_pair_far_base", |o, _| {
+            o.ld_pair(R::T1, R::T0, Base::R(R::T1), 1024)
+        }),
+        ("st_pair", |o, _| {
+            o.st_pair(R::T2, R::T0, Base::R(R::T1), -88)
+        }),
+        ("st_pair_far", |o, _| {
+            o.st_pair(R::T2, R::T0, Base::R(R::T1), -520)
+        }),
+        ("call_site", |o, _| o.call_site(2400, 11).map(drop)),
+        ("jmp_site", |o, _| o.jmp_site()),
+        ("pad_resume", |o, _| o.pad_resume(2408).map(drop)),
     ]
 }
 
@@ -472,13 +494,15 @@ fn the_direct_offsets_are_the_lengths_of_the_seams() {
             o.pad_jc().expect("pad");
             o.enter_record_t(false).expect("record");
             o.native_stack_check(limit, l).expect("check");
+            o.ld(R::T2, Base::Fp, -32).expect("the info");
+            o.untag_native(R::T2, 1 << 49).expect("the info");
+            o.mov_imm(R::Acc, 10).expect("undefined");
             let k = o.asm().offset();
             assert_eq!(o.direct_entry_off(limit), k, "{arch:?}: DE, limit {limit}");
         }
         let mut o = ops::new(arch);
         o.marker().expect("marker");
-        o.pad_jc().expect("pad");
-        o.enter_record_t(true).expect("record");
+        o.pad_resume(2408).expect("pad");
         let c = o.asm().offset();
         assert_eq!(o.resume_direct_off(), c, "{arch:?}: DP");
         let mut o = ops::new(arch);

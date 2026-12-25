@@ -300,6 +300,7 @@ fn link(fi: &FunctionInfo, slot: &Slot, v: u64) {
     fi.feedback.set(slot);
     fi.vector.set(v);
     fi.slot.vector_made();
+    fi.push_changed();
 }
 
 // ---- T1 stage S4a: the VectorMade sample (at the file end, so no line above moves) ----

@@ -93,6 +93,10 @@ pub fn native_of<T>(p: *const T) -> u64 {
     native(p.expose_provenance())
 }
 
+/// The bit that is set in each native word and in no address: 1 xor makes a word of an address and
+/// an address of a word. For the assembly that reads and writes frame slots (`t1_call.rs`).
+pub(crate) const NATIVE_BIT: u64 = DOUBLE_ENCODE_OFFSET;
+
 /// Decodes a native word to an address.
 #[inline(always)]
 pub fn native_addr(bits: u64) -> usize {

@@ -115,8 +115,12 @@ pub(crate) struct FunctionInfo {
     pub tier: Cell<u32>,
     /// The body of the leaf form of a host function (`leaf.rs`), which the call instructions run
     /// when `leaf_key` fits the call. The builtin tables set both
-    /// (`builtins::function_infos`). The last field.
+    /// (`builtins::function_infos`).
     pub leaf: Option<crate::leaf::LeafFn>,
+    /// The push word ([`push_word`]): what a push of a frame by T1 code asks of this function, in 1
+    /// load. Each write of the dispatch slot ([`FunctionInfo::install`]) and of the vector writes it
+    /// again. The last field.
+    pub push: Cell<u64>,
 }
 
 /// The FunctionInfo flags of a unit function.
@@ -209,6 +213,7 @@ impl FunctionInfo {
             vector: Cell::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
             leaf: None,
+            push: Cell::new(push_word::NEVER),
         }
     }
 
@@ -243,6 +248,7 @@ impl FunctionInfo {
             vector: Cell::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
             leaf,
+            push: Cell::new(push_word::NEVER),
         }
     }
 
@@ -271,6 +277,7 @@ impl FunctionInfo {
             vector: Cell::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
             leaf: None,
+            push: Cell::new(push_word::NEVER),
         }
     }
 
@@ -501,5 +508,84 @@ mod tests {
         let lone = UnitString::Utf16([0x61, 0xd800].into());
         // SAFETY: as above.
         assert_eq!(unsafe { FnName::in_unit(&lone) }.as_str(), "a\u{fffd}");
+    }
+}
+
+/// The push word of a FunctionInfo ([`FunctionInfo::push`]): the 1 load and the 1 compare of a call from
+/// T1 code (`t1_call::call_site`).
+///
+/// ```text
+/// bit  63 ........ 34        33   32       31 ............. 0
+///      parameter count       T0   SLOPPY   8 * register count
+///
+/// (word >> 32) <= limit(argc)   <=>   T1 code can push a frame of this function, and argc covers
+///                                     its parameters
+/// ```
+///
+/// | Bits | Meaning |
+/// |---|---|
+/// | `T0` | the function runs in T0 and has a vector (a call has nothing to count); clear: it has form T code |
+/// | `SLOPPY` | not strict: a receiver that is no object is bound |
+/// | all 64 set ([`push_word::NEVER`]) | another path makes the call: a host function, a VM stub, a class constructor, form N or other native code, a function with no vector, a lazy stub |
+///
+/// It repeats what the dispatch slot, the flags, the counts and `feedback` say. So a tier change
+/// still writes the slot, which has the code address: this word has none.
+pub(crate) mod push_word {
+    pub(crate) const NEVER: u64 = u64::MAX;
+    /// Bit 32: the callee is sloppy.
+    pub(crate) const SLOPPY: u32 = 1;
+    /// Bit 33: the callee runs in T0.
+    pub(crate) const T0: u32 = 2;
+    /// Parameter and register counts from here on have no room.
+    pub(crate) const COUNT_END: u32 = 1 << 28;
+
+    /// The largest upper half of a push word that a call with `argc` arguments covers.
+    #[inline(always)]
+    pub(crate) const fn limit(argc: u32) -> u32 {
+        debug_assert!(argc < COUNT_END);
+        argc * 4 + 3
+    }
+}
+
+impl FunctionInfo {
+    /// Installs code of the form `form` in the dispatch slot, with the push word. Every write of the slot
+    /// of a function with bytecode goes through it: a stale push word calls code that is gone.
+    pub(crate) fn install(&self, kind: DispatchKind, entry: usize, form: u8) {
+        self.slot.install_form(kind, entry, form);
+        self.push_changed();
+    }
+
+    /// Puts the function back on T0.
+    pub(crate) fn install_bytecode(&self) {
+        let form = crate::dispatch::FORM_NESTED;
+        self.install(DispatchKind::Interp, self.code.expose_provenance(), form);
+    }
+
+    /// Writes [`FunctionInfo::push`] again, right after a write of the dispatch slot or of `feedback`.
+    pub(crate) fn push_changed(&self) {
+        self.push.set(self.push_now());
+    }
+
+    /// The push word that the other fields say.
+    pub(crate) fn push_now(&self) -> u64 {
+        let t0 = match self.slot.kind() {
+            Some(DispatchKind::Interp) if !self.feedback.get().is_null() => push_word::T0,
+            Some(DispatchKind::Baseline) if self.slot.form() == crate::dispatch::FORM_THREADED => 0,
+            _ => return push_word::NEVER,
+        };
+        if !self.is_bytecode()
+            || self.is_class_constructor()
+            || self.parameter_count >= push_word::COUNT_END
+            || self.register_count >= push_word::COUNT_END
+        {
+            return push_word::NEVER;
+        }
+        let sloppy = if self.is_strict() {
+            0
+        } else {
+            push_word::SLOPPY
+        };
+        let call = self.parameter_count << 2 | t0 | sloppy;
+        u64::from(call) << 32 | u64::from(8 * self.register_count)
     }
 }

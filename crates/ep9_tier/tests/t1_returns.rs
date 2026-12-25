@@ -194,8 +194,8 @@ const ROUNDS: usize = 900;
 /// the host function, so each has a native depth of its own (in a release build on x86-64 linux the
 /// second is 32 bytes less deep than the first):
 ///
-/// 1. entry 23 runs the call (`native::rt_call_host`): the usual way;
-/// 2. entry 23 refuses, because a call record is due (the first budget units after a poll: 4
+/// 1. entry 26 runs the call (`t1_call::host_placed`): the usual way;
+/// 2. it leaves the call to entry 22, because a call record is due (the first budget units after a poll: 4
 ///    or 5 rounds), and entry 22 runs the call;
 /// 3. the same with the poll itself due, which takes `slow::call`.
 const WAYS_IN: usize = 3;

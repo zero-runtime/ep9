@@ -83,7 +83,7 @@ const SAMPLED: TierFlags = TierFlags {
     force: false,
 };
 
-/// Takes the budget past the initial 64-unit call record window so entry 23 (`call_frame`) takes
+/// Takes the budget past the initial 64-unit call record window so entry 26 (`call_site`) takes
 /// direct calls immediately in Form T.
 const PAST_THE_WINDOW: &str = "for (let _w = 0; _w < 100; _w++);";
 
