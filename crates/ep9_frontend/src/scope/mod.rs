@@ -413,6 +413,9 @@ pub struct ClassInfo {
     pub instance_initializer: Option<FunctionId>,
     /// Synthetic static members initializer, when the class has static fields or static blocks.
     pub static_initializer: Option<FunctionId>,
+    /// `#.late-fields`, the context slot of the instance initializer, when the fields are late
+    /// (`bytecodegen/class_fields.rs`): a class from TypeScript with the mark `abstract`.
+    pub late_fields: Option<BindingId>,
     /// (M3-P4, CX2-E9-1) The heritage scope: a `Block` scope, child of the class scope, around
     /// the `extends` expression of a class whose heritage holds a direct eval (only then). Its
     /// one binding is the marker `#.heritage` (`collect.rs` `HERITAGE_MARKER`), so it has a

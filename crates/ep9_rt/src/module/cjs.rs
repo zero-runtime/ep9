@@ -22,7 +22,8 @@
 //! `require` of an ES module throws `ERR_REQUIRE_ESM` until HH-4 (`require(esm)`; node 24 loads
 //! it). A `require` of a built-in module gives its exports from `node/mod.rs` (stage 3). A file
 //! of `Format::Detect` (a `.js` file with no `type`) is CommonJS unless node's syntax
-//! detection finds ES module syntax (`detect.rs`).
+//! detection finds ES module syntax (`detect.rs`). A `.ts` or `.cts` file loses its types in the
+//! compile (`typescript.rs`).
 //!
 //! Every value that this file reads back from a module object or from `K` is checked: a wrong
 //! type throws a `TypeError`, never a panic (H40 rule 9; the lints below hold that). Only
@@ -43,7 +44,7 @@ use ep9_frontend::{CodegenError, Strictness};
 use ep9_vm::{Args, Cx, ErrorKind, JsObject, JsResult, Local, PropertyDescriptor, Throw};
 
 use super::units::{self, UnitKey, UnitKind};
-use super::{Format, ModuleId, ResolveError, builtin, detect};
+use super::{Format, ModuleId, ResolveError, builtin, detect, typescript};
 use crate::keep;
 use crate::load::{self, Compile};
 use crate::state::{self, Shared};
@@ -84,7 +85,14 @@ pub(crate) fn compile(source: &str) -> Result<VerifiedUnit, CodegenError> {
 /// entry left `require.cache`) is compiled at most twice while its file has the same text.
 fn compile_cached(rt: &Shared, name: &str, source: &str) -> Result<VerifiedUnit, CodegenError> {
     let key = UnitKey::file(UnitKind::CommonJs, name, source);
-    units::compile_cached(&rt.loader, &key, || compile(source))
+    units::compile_cached(&rt.loader, &key, || {
+        if typescript::is(name) {
+            let flags = rt.loader.borrow_mut().typescript.flags(name);
+            typescript::compile_commonjs(source, flags)
+        } else {
+            compile(source)
+        }
+    })
 }
 
 /// The column in the source of a column of line 1 of the wrapper text.
@@ -379,8 +387,11 @@ fn load<'s>(
                 if matches!(
                     e,
                     CodegenError::Compile(ep9_frontend::CompileError::Syntax(_))
-                ) && detect::module_ok(&source, Compile::File)
-                {
+                ) && if typescript::is(&name) {
+                    typescript::module_ok(&source)
+                } else {
+                    detect::module_ok(&source, Compile::File)
+                } {
                     rt.loader.borrow_mut().set_format(id, Format::Esm);
                     return Err(require_esm(cx, &name));
                 }

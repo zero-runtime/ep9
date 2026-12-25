@@ -1,0 +1,56 @@
+//--- basic.ts
+namespace N { export const x = 1; export let y = x + 1; let hidden = y * 10; export function f() { return y++ + hidden; } export class K { m() { return x; } } export enum E { A, B = 5 } } console.log(N, N.f(), N.y, new N.K().m(), N.E.B, N.E[0], (N as any).hidden);
+//--- live_properties.ts
+namespace N { export let n = 0; export function inc() { n++; return n; } export function read() { return n; } export let o = { n }; export const arrow = () => n; } N.inc(); N.inc(); console.log(N.n, N.read(), N.o); N.n = 10; console.log(N.inc(), N.arrow(), N.arrow.name, N.inc.name);
+//--- destructured_exports.ts
+const o = { a: 1, b: [2, 3], d: { e: 4 }, g: 5, h: 6 }; namespace N { export const { a, b: [c, z = 9], d: { e: f }, ...rest } = o; export var u: number; export let [, p = 7, ...q] = [1, undefined, 2, 3], s = "s", t; console.log(a, c, z, f, rest, u, p, q, s, t); } console.log(N, "u" in N);
+//--- writes.ts
+namespace N { export let a: any = 1, b: any = a, c: any; [a, b] = [b, a]; ({ a, q: b = 3 } = { a: 5 } as any); ({ a = 8 } = {} as any); for (c of [1, 2]); for (a in { k: 1 }); a += "!"; b **= 2; c ??= 4; c--; (a as any) = a + "?"; const short = { a, b, c }; console.log(short, `${a}`, typeof a, typeof c, [a, ...[b]]); { let a = "inner"; console.log(a); } ((a: any) => console.log(a))("param"); try { throw 0; } catch (b) { console.log(b); } } console.log(N);
+//--- dotted.ts
+// node: no (it reads the name of another block as a global)
+namespace A.B.C { export const x = 1; export const all = [typeof A, typeof B, typeof C]; } namespace A.B { export const y = C.x + 1; } namespace A { export const z = B.y + B.C.x; } console.log(A, A.B.C.all, A.z);
+//--- nested_exports.ts
+namespace A { export namespace B { export const x = 1; export function up() { return top + x; } } namespace Hidden { export const h = 5; } export const top = Hidden.h; console.log(B.x, B.up(), typeof Hidden); export namespace B { export const y = 2; } console.log(B); } console.log(A, Object.keys(A));
+//--- merged_with_function.ts
+function F(this: any) { return F.count++; } namespace F { export let count = 5; export const name1 = F.name; } console.log(F(), F.count, F.name1, Object.keys(F));
+//--- merged_with_class.ts
+class C { static s = 1; constructor(public v = C.dflt) {} } namespace C { export const dflt = 42; export class Inner { v = new C(1).v; } export type Opts = { a: number }; } console.log(new C().v, new C.Inner().v, C.s, Object.keys(C)); const o: C.Opts = { a: 1 }; console.log(o);
+//--- merged_with_enum.ts
+enum Color { Red, Green } namespace Color { export function parse(s: string): Color { return s === "red" ? Color.Red : Color.Green; } export const all = [Color.Red, Color.Green]; } console.log(Color.parse("red"), Color.parse("x"), Color.all, Object.keys(Color)); namespace Late { export const a = 1; } enum Late { X = 3 } console.log(Late);
+//--- names_of_other_blocks.ts
+// node: no (it reads the name of another block as a global)
+namespace N { export const x = 1; export function f() { return "f"; } export namespace I { export const deep = "d"; } } namespace N { console.log(x, f(), I.deep); export const y = x + 1; { const x = "local"; console.log(x); } export const g = (x: string) => x + y; } enum E { A = 4, B = "b" } namespace E { export const sum = A + 1; export const text = B; } console.log(N.y, N.g("p"), E.sum, E.text);
+//--- only_types.ts
+namespace T { export interface A { x: number } export type B = A | null; } namespace Empty { } namespace Deep.Down { type Q = 1; } let v: T.B = { x: 1 }; console.log(v, typeof (globalThis as any).T, (() => { try { return typeof eval("T"); } catch (e) { return (e as Error).name; } })(), (() => { try { return typeof eval("Empty"); } catch (e) { return (e as Error).name; } })());
+//--- declared_only.ts
+namespace T { export declare const x: number; } declare namespace D { const y: number; } console.log(typeof T, Object.keys(T), typeof D);
+//--- own_name_inside.ts
+namespace N { export class N { n = 1; } export function g(N: string) { return N + x; } export let x = 1; } console.log(new N.N().n, N.g("p"), N.x); namespace M { export const M = 5; export const twice = M * 2; } console.log(M, M.M); namespace P { const P = 3; export const q = P; } console.log(P);
+//--- import_alias.ts
+namespace A.B { export const v = 1; export class C { c = 2; } export type T = number; export enum E { X = 9 } } import B = A.B; import C = A.B.C; import E = B.E; namespace U { import V = A.B; export import W = A.B.C; export const s = V.v + new W().c; } let t: B.T = B.v; console.log(t, new C(), E.X, U.s, Object.keys(U));
+//--- in_functions.ts
+function f(n: number) { namespace L { export const x = n; export function g() { return x * 2; } } return L.g(); } console.log(f(1), f(4)); { namespace Block { export const b = 1; } console.log(Block); } const h = () => { namespace Q { export let z = 0; for (let i = 0; i < 3; i++) z += i; } return Q; }; console.log(h());
+//--- strict_and_this.ts
+namespace S { "use strict"; export const strict = (function (this: any) { return this === undefined; })(); } namespace W { export const strict = (function (this: any) { return this === undefined; })(); export function self(this: any) { return this === W; } export const viaCall = self(); let v = function (this: any) { return this; }; export const isF = v; } console.log(S.strict, W.strict, W.self(), W.viaCall);
+//--- calls_of_exports.ts
+class K { k = 3; } namespace N { export const f = function (this: any) { return this === N; }; export const tag = (s: TemplateStringsArray) => s[0]; export const o = { m: () => 1 }; console.log(f(), f?.(), tag`x`, o.m(), o?.m(), new K().k, delete (o as any).m, o); }
+//--- async_and_generators.ts
+namespace N { export async function a() { await null; return n; } export function* g() { yield n; n = 5; yield n; } export let n = 1; export async function* ag() { yield* g(); } export const later = async () => { n++; await 0; return n; }; } console.log([...N.g()], N.n); N.a().then((v) => console.log("a", v)); N.later().then((v) => console.log("later", v)); (async () => { for await (const x of N.ag()) console.log("ag", x); })();
+//--- classes_inside.ts
+namespace Shapes { export abstract class Shape { constructor(protected readonly name: string) {} abstract area(): number; toString() { return `${this.name} ${this.area().toFixed(1)} ${unit}`; } } export class Sq extends Shape { constructor(private a: number) { super("sq"); } area() { return this.a ** 2; } static of = (a: number) => new Sq(a); } export let unit = "m2"; const reg: Record<string, new (a: number) => Shape> = { Sq }; export function make(k: string, a: number): Shape { return new reg[k](a); } } console.log(String(Shapes.make("Sq", 2)), `${Shapes.Sq.of(3)}`); Shapes.unit = "cm2"; console.log(`${Shapes.make("Sq", 1)}`, Object.keys(Shapes));
+//--- exported.mts
+export namespace N { export const a = 1; } export namespace N { export const b = N.a + 1; } namespace Q { export const q = 1; } export { Q }; export default N; export class C {} export namespace C { export const z = 1; } console.log(C.z); import(import.meta.url).then((me) => { console.log(Object.keys(me).join(), me.N, me.Q.q, me.default === N); });
+//--- with_eval.ts
+namespace N { export const x = 1; let y = 2; export const e = eval("y + N.x"); export const nf = new Function("n", "return n.x")(N); { const N = { x: "hid" }; console.log(eval("N.x"), N.x); } } console.log(N);
+//--- vars_and_labels.ts
+namespace N { var v = 1; if (v) { var w = 2; } function hoisted() { return typeof v + typeof w; } export const h = hoisted(); outer: for (const a of [1, 2]) { for (const b of [1, 2]) { if (b === 2) continue outer; console.log(a, b); } } switch (h) { case "numbernumber": export1(); } function export1() { console.log("x", h); } } console.log(N, typeof (globalThis as any).v);
+//--- enum_in_namespace.ts
+namespace N { export enum E { A = 1, B = A + 1 } enum H { Z = "z" } export const k = [E.B, H.Z, E[1]]; export enum E { C = 7 } export const enum CE { Q = 3 } export const f = (e: E) => e === E.C; } console.log(N, N.f(7), N.E.C, N.CE.Q);
+//--- using_the_object_early.ts
+console.log(typeof Early); try { console.log(peek()); } catch (e) { console.log((e as Error).name); } function peek() { return Early.a; } namespace Early { export const a = 1; } console.log(peek());
+//--- declared_exports.ts
+// `export declare` has no value, but the name is one of the namespace.
+namespace N { export declare let a: number, b: { c: number }; export function read() { return [a, b]; } export function set(v: number) { a = v; b = { c: v }; a++; } export const early = typeof a; { let a = "inner"; console.log(a); } }
+console.log(N.read(), N.early, Object.keys(N)); N.set(3); console.log(N.read(), N.a, Object.keys(N)); (N as any).b = null; console.log(N.read());
+namespace M { export declare enum E { A } export declare namespace P { let q: number; } export const names = () => [typeof E, typeof P]; } console.log(M.names()); (M as any).E = {}; (M as any).P = 1; console.log(M.names());
+namespace L { export declare function f(): number; export declare class C {} export const names = () => [typeof f, typeof C]; } (L as any).f = 1; console.log(L.names());

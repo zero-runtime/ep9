@@ -1025,7 +1025,7 @@ impl<'a> Visit<'a> for PostWalk<'_> {
 /// Returns false when the layer-1 backstop stopped the walk (l1.rs; only on a thread smaller than
 /// the budget). The program is then only partly rewritten and must not be used.
 #[must_use]
-fn rewrite_completion<'a>(ast: &AstBuilder<'a>, program: &mut Program<'a>) -> bool {
+pub(crate) fn rewrite_completion<'a>(ast: &AstBuilder<'a>, program: &mut Program<'a>) -> bool {
     let mut r = Rewriter {
         ast,
         is_set: false,

@@ -16,8 +16,8 @@ use oxc_ast::ast::{
     FormalParameters, Function, FunctionType, IdentifierReference, IfStatement, ImportDeclaration,
     ImportDeclarationSpecifier, MethodDefinitionKind, ModuleExportName, NewTarget,
     ObjectMethodKind, ObjectMethodProperty, PrivateFieldExpression, PrivateInExpression, Program,
-    PropertyKey, Statement, Super, SwitchStatement, ThisExpression, VariableDeclaration,
-    VariableDeclarationKind, WithStatement,
+    PropertyKey, Statement, Super, SwitchStatement, TSInstantiationExpression, ThisExpression,
+    VariableDeclaration, VariableDeclarationKind, WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{ReferenceId, ScopeFlags, Scoping};
@@ -1842,6 +1842,20 @@ impl<'a> Visit<'a> for Builder<'a> {
             ClassElement::StaticBlock(_) => true,
             _ => false,
         });
+        // One more hidden name, `#.late-fields`: the instance initializer of a class with the mark
+        // `abstract` of the TypeScript lowering (`ts/class.rs` C5). No JavaScript class has it.
+        let late_fields = it.r#abstract.then(|| {
+            let name = self.private_name(LATE_FIELDS);
+            self.declare(
+                class_scope,
+                name,
+                BindingKind::PrivateName {
+                    kind: PrivateKind::Method,
+                    is_static: false,
+                },
+                None,
+            )
+        });
         let body_span = it.body.span;
         let default_constructor = (!has_constructor).then(|| {
             let kind = if derived {
@@ -1948,6 +1962,7 @@ impl<'a> Visit<'a> for Builder<'a> {
             default_constructor,
             instance_initializer: instance,
             static_initializer: statics,
+            late_fields,
             heritage_scope,
         });
         self.cur_scope = outer;
@@ -2103,12 +2118,26 @@ impl<'a> Visit<'a> for Builder<'a> {
         self.private_ref(it.field.span, name);
     }
 
+    /// The markers of late fields (`ts/class.rs` C5) read a slot of the class. (The third marker is a
+    /// read of an enum.)
+    fn visit_ts_instantiation_expression(&mut self, it: &TSInstantiationExpression<'a>) {
+        self.visit_expression(&it.expression);
+        if let Expression::ThisExpression(_) | Expression::UnaryExpression(_) = &it.expression {
+            let name = self.private_name(LATE_FIELDS);
+            self.private_ref(it.span, name);
+        }
+    }
+
     fn visit_private_in_expression(&mut self, it: &PrivateInExpression<'a>) {
         let name = self.private_name(it.left.name.as_str());
         self.private_ref(it.left.span, name);
         self.visit_expression(&it.right);
     }
 }
+
+/// The slot of the instance initializer of a class with late fields, without the `#`
+/// (`ClassInfo::late_fields`).
+const LATE_FIELDS: &str = ".late-fields";
 
 /// Clears the binding of each parameter whose name a later parameter binds again.
 fn unbind_repeats(list: &mut [Param]) {

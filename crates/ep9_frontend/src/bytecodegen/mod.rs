@@ -451,7 +451,7 @@ pub(crate) fn generate_unit(
     let unit_options = UnitOptions {
         code_kind: code,
         strict,
-        typescript: None,
+        typescript: parsed.opts.typescript(),
         engine_build_id: options.engine_build_id,
         embed_source: options.embed_source,
     };
@@ -1069,6 +1069,9 @@ pub(crate) mod regopt;
 // A1 EVAL-LAZY: the lazy unit of eval code (function 0 and stubs). Declared here for
 // the reason above.
 pub(crate) mod lazy_unit;
+
+// TypeScript (H03): the lowering before the scope pass. Declared here for the reason above.
+pub(crate) mod ts;
 pub(crate) use lazy_unit::{Lazy, LazyEval, LazyMode};
 
 /// A fresh function builder with the named locals reserved, through the register optimizer

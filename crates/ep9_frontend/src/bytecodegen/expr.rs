@@ -612,7 +612,7 @@ impl<'a, 's> FnGen<'a, 's> {
             Expression::TSSatisfiesExpression(t) => self.expr(&t.expression),
             Expression::TSTypeAssertion(t) => self.expr(&t.expression),
             Expression::TSNonNullExpression(t) => self.expr(&t.expression),
-            Expression::TSInstantiationExpression(t) => self.expr(&t.expression),
+            Expression::TSInstantiationExpression(t) => self.marker(t),
             Expression::V8IntrinsicExpression(v) => self.unsupported("V8 intrinsics", v.span),
             Expression::StaticMemberExpression(m) => self.static_member(m),
             Expression::ComputedMemberExpression(m) => self.computed_member(m),

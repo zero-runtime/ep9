@@ -32,6 +32,7 @@ mod package;
 mod resolve;
 #[cfg(test)]
 mod tests;
+pub(crate) mod typescript;
 pub(crate) mod units;
 
 use std::cell::RefCell;
@@ -91,6 +92,8 @@ pub(crate) enum Kind {
 pub(crate) struct Loader {
     graph: ModuleGraph,
     resolver: Box<dyn Resolve>,
+    /// The flags of the TypeScript files.
+    pub(crate) typescript: typescript::Configs,
     /// The base of `[eval]` code.
     cwd: PathBuf,
     /// The name of the module entry, if the entry is a module.
@@ -109,6 +112,7 @@ impl Loader {
         Loader {
             graph: ModuleGraph::default(),
             resolver: Box::new(NodeResolver::new(cwd.clone())),
+            typescript: typescript::Configs::default(),
             cwd,
             entry: None,
             entry_unit: None,
@@ -551,7 +555,11 @@ impl Hooks {
                 let asked = load::ask(&path, &source);
                 // A unit that fits and has an import or export entry needs no syntax check.
                 let esm = asked.as_ref().is_some_and(Asked::proves_module)
-                    || detect::esm_syntax(&source, Compile::File);
+                    || if typescript::is(name) {
+                        typescript::esm_syntax(&source)
+                    } else {
+                        detect::esm_syntax(&source, Compile::File)
+                    };
                 let format = if esm { Format::Esm } else { Format::Cjs };
                 self.loader.borrow_mut().set_format(id, format);
                 return if esm {
@@ -581,6 +589,10 @@ impl Hooks {
         let key = units::UnitKey::file(units::UnitKind::Module, name, source);
         units::compile_cached(&self.loader, &key, || match ask().and_then(Asked::take) {
             Some(unit) => Ok(unit),
+            None if typescript::is(name) => {
+                let flags = self.loader.borrow_mut().typescript.flags(name);
+                typescript::compile_module(source, flags).map_err(crate::hooks::hook_failure)
+            }
             None => compile_module(source, Compile::File),
         })
     }

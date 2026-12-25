@@ -1,0 +1,51 @@
+//--- position_of_a_throw.ts
+//--- stack_positions.ts
+[ 'm:3:113', 'undefined:5:33' ]
+[ 'g:6:32', 'undefined:6:63' ]
+undefined:7:32 [ 'f:7:106', 'undefined:7:156' ]
+//--- positions_after_wide_characters.ts
+:2:59
+:3:52
+//--- not_a_function.ts
+TypeError: o.a.b is not a function
+TypeError: o.a.c is not a function
+TypeError: o.x is not a function
+TypeError: o.a is not a constructor
+TypeError: o is not iterable
+TypeError: Cannot read properties of undefined (reading 'foo')
+TypeError: Cannot read properties of null (reading 'bar')
+//--- not_a_function_in_namespace.ts
+TypeError
+TypeError this.q is not a function
+//--- type_errors_are_not_reported.ts
+text 5 a A { p: 3, r: 4 } 1
+//--- decorator.ts
+//--- syntax_error.ts
+//--- export_in_commonjs.cts
+//--- import_in_commonjs.cts
+//--- redeclared.ts
+//--- parameter_property_pattern.ts
+//--- tsx.tsx
+//--- in_node_modules.ts
+ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING
+//--- in_node_modules_required.cts
+ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING
+ERR_UNKNOWN_FILE_EXTENSION
+ERR_MODULE_NOT_FOUND
+//--- missing_value_import.mts
+//--- assertion_function_and_catch.ts
+404 missing HttpError HttpError: missing
+//--- reference_errors.ts
+ReferenceError: OnlyType is not defined
+ReferenceError: OnlyInterface is not defined
+ReferenceError: missing is not defined
+//--- messages_in_functions_with_an_enum.ts
+TypeError: o is not iterable
+TypeError: o.a is not a constructor
+TypeError: this.p is not iterable
+TypeError: (intermediate value).toString.nothing is not a function
+TypeError: undefined is not iterable (cannot read property Symbol(Symbol.iterator))
+//--- return_in_a_namespace.ts
+//--- return_in_a_namespace_of_a_function.ts
+1
+5 6

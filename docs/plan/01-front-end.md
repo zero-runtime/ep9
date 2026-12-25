@@ -198,7 +198,7 @@ Option D costs 6-12 PM. The team ports `tsrs_scanner` into `crates/ep9_parser` a
 | Class fields, `[[Set]]` or `[[Define]]` per module flag | BytecodeGen | Yes |
 | Legacy decorators (`experimentalDecorators`, `emitDecoratorMetadata`) | oxc_transformer legacy decorator pass, only in files that use them (D4) | **No**: these files get no hints in v1 |
 
-Any other TS-only runtime form found at M4 also goes into BytecodeGen. The M4 ADR lists them and fixes the pass order for decorator files. Positions stay exact, so no source maps are needed.
+Any other TS-only runtime form found at M4 also goes into BytecodeGen. The M4 ADR lists them and fixes the pass order for decorator files. Positions stay exact, so no source maps are needed. [2026-12-25: built, without decorators; the table is in [H03](../adr/H03-ts-runtime-semantics.md#lowering-table). The lowering is a pass over the AST in front of oxc_semantic]
 
 **Per-module TS flags (H3, D20).**
 

@@ -1,0 +1,64 @@
+//--- numeric.ts
+enum A { X, Y = 5, Z, W = -1, V, U = 1.5, T } console.log(A, A.X, A[0], A[5], A.Z, A["V"], A[A.W], A.T, Object.keys(A));
+//--- string.ts
+enum S { A = "a", B = "b" + "c", C = `d${1}`, D = 'q' as string } console.log(S, S.B, (S as any)["bc"], Object.entries(S));
+//--- mixed.ts
+enum M { A, B = "b", C = 3, D } console.log(M, M[3], M[4]);
+//--- computed.ts
+const f = () => 7; enum C { A = f(), B = "xyz".length, C = A * 2, D = A + "s", E = `${B}`, F = B | 8 } console.log(C, C.A, C[7]);
+//--- constant_expressions.ts
+enum E { A = 1 << 3, B = A | 1, C = ~B, D = (A + B) * 2, E = 7 % 4, F = 2 ** 10, G = 10 / 4, H = -A, I = +B, J = A ^ 3, K = A & 9, L = -16 >> 2, M = -16 >>> 28, N = 1 / 0, O = -1 / 0, P = 0 / 0, Q = 0x10, R = 1e3, S = 0b101, T = 1_000 } console.log(E); console.log(E.Q, E.N, E.P);
+//--- late_constants.ts
+enum E { A = 2 ** 0.5, B, C = 5.5 % 2, D = -5 % 3, E = `${A > 1}` as any, F = 0.1 + 0.2, G, H = `${1.5}x`, I = 3 % 0, J = 2 ** -1, K, L = -4 % 2, M = 1 / L } console.log(E); console.log(E.B === Math.SQRT2 + 1, E.K);
+//--- after_a_computed_member.ts
+enum E { A = "s".length, B, C } console.log(E, E[undefined as any], E.B);
+//--- merged.ts
+enum M { A = 1, B } enum M { C = B + 1, D = M.A + 10, E = C } console.log(M, M.D); { enum L { A } enum L { B = 4, C = A } console.log(L); }
+//--- const_enum.ts
+const enum C { A = 1, B = "b", C = A << 4 } console.log(C.A, C.B, C["C"], C, typeof C); const pick = { [C.A]: C.B }; console.log(pick, C.A.toString(), C.B.length, C.B?.length, -C.A, C.A as number, (C as any)[1]);
+//--- before_the_declaration.ts
+console.log(E.A, late(), typeof E, typeof C, C.X); function late() { return E.B + 1; } enum E { A = 3, B } const enum C { X = "x" } console.log(late(), E.A);
+//--- hidden_name.ts
+enum E { A = 1 } const read = (E: any) => E.A; console.log(read({ A: 9 }), E.A); { let E = { A: "inner" }; console.log(E.A, E["A"]); } function g() { var E = { A: "var" }; return E.A; } console.log(g()); class K { static E = { A: 5 }; m(E = { A: 6 }) { return E.A; } } console.log(K.E.A, new K().m()); try { throw { A: 7 }; } catch (E) { console.log(E.A); } for (const E of [{ A: 8 }]) console.log(E.A);
+//--- reads_that_are_no_constants.ts
+enum E { A = 1, B = 2 } const k = "A"; console.log(E[k], E?.A, (E).A, E!.B, E[E.A], E.hasOwnProperty("A")); (E as any).A = 5; console.log(E["A" + ""], Object.values(E)); (E as any).Z = 3; console.log((E as any).Z, "Z" in E); console.log(delete (E as any).Z, E);
+//--- in_functions.ts
+function f(n: number) { enum L { A = n, B = A + 1, C = 4 } return [L.A, L.B, L.C, L[n]]; } console.log(f(1), f(2)); const g = () => { const enum Q { Z = 9 } return Q.Z; }; console.log(g()); class A { m() { enum In { P, Q } return In; } } console.log(new A().m()); try { (() => { console.log(typeof (T as any)); enum T { A } })(); } catch (e) { console.log((e as Error).name); }
+//--- member_names.ts
+enum N { "a-b" = 1, 'c d', "é" = 3, ["x"] = 4, [`y`] = 5, constructor = 6, __proto__ = 7, class = 8, "with space" = N["a-b"] + 10, "" = 11 } console.log(N["a-b"], N["c d"], N.é, N.x, N.y, N.class, N[""], Object.keys(N).length, N["with space"], N.constructor);
+//--- member_named_as_the_enum.ts
+enum E { E = 1, F = E + 1 } console.log(E, E.E, E.F); enum G { A = 1, B = ((G: number) => A + G)(2) } console.log(G);
+//--- functions_in_initializers.ts
+enum E { A = 2, B = (() => { const A = 30; return A; })(), C = [1, 2, 3].map((x) => x * A).length, D = ((x: number) => x + A)(5), F = new (class { v = A })().v } console.log(E);
+//--- other_enums.ts
+enum X { A = "s", B = 3, C = 1 << 4 } enum Y { B = X.A, C = X.B, D, E = `${X.A}-${X.B}`, F = X["C"] | 1 } console.log(Y); function f(X: any) { enum Z { A = X.A, B = 2 } return Z; } console.log(f({ A: 40 })); { enum X { A = 100 } enum W { A = X.A, B } console.log(W); }
+//--- forward_reference.ts
+enum Y { B = X.A, C = 7 } enum X { A = 1 } console.log(Y, X);
+//--- flags.ts
+enum Flags { None = 0, Read = 1 << 0, Write = 1 << 1, Exec = 1 << 2, RW = Read | Write, All = ~(~0 << 3) } function show(f: Flags): string { return Object.entries(Flags).filter(([k, v]) => typeof v === "number" && v && (f & v) === v).map(([k]) => k).join("|") || "None"; } console.log(show(Flags.RW), show(Flags.All), show(0), (Flags.All & ~Flags.Read) === (Flags.Write | Flags.Exec)); let f: Flags = Flags.None; f |= Flags.Exec; console.log(f, Flags[f]);
+//--- switch.ts
+enum Color { Red, Green = "g", Blue = 7 } const name = (c: Color): string => { switch (c) { case Color.Red: return "red"; case Color.Green: return "green"; case Color.Blue: return "blue"; default: return "?"; } }; console.log(name(0), name("g" as any), name(7), name(9 as any)); switch (1) { case 1: enum In { A = 4 } console.log(In.A, In); }
+//--- exported.mts
+export enum E { A = 1, B } export enum E { C = A + 5 } export const enum K { Z = "z" } enum L { Q } export { L as M }; console.log(E, E.C, K.Z, K, L.Q); import(import.meta.url).then((me) => { console.log(Object.keys(me), me.E === E, me.K.Z); });
+//--- imported.mts
+import { E, type T, K } from "./e.mts"; import * as all from "./e.mts"; const t: T = E.B; console.log(E.A, t, K.X, all.E.B, E[1]);
+//+++ e.mts
+export enum E { A, B } export type T = E; export const enum K { X = "x" }
+//--- with_eval.ts
+enum E { A = 1, B = 2 } console.log(eval("E.A + E.B"), eval("(E) => E.A")({ A: 5 }), eval("var E = { A: 'e' }; E.A"), new Function("E", "return E.A")(E));
+//--- enum_values_in_places.ts
+enum E { A = 1, B = "b" } const o = { [E.A]: E.B, k: E.A, ...{ [E.B]: 1 } }; let { [E.B]: q = E.A } = o as any; const g = function* () { yield E.A; yield* [E.B]; }; console.log(o, q, [...g()], `${E.A}${E.B}`, E.A + 1, E.A === 1, [E.A, E.B].includes(E.B), E.A ? "t" : "f", !E.A, typeof E.B, E.A.toFixed(2), E.B[0], Math.max(E.A, 0), new Array(E.A).length, (() => E.A)(), (E.A, E.B)); class C { static x = E.A; y = E.B; } console.log(C.x, new C().y);
+//--- large.ts
+enum Big { A0, A1, A2, A3, A4, A5, A6, A7, A8, A9, B0 = 100, B1, B2, B3, B4, B5, B6, B7, B8, B9, S1 = "s1", S2 = "s2" } let n = 0; for (const k in Big) if (isNaN(+k)) n += k.length; console.log(n, Object.keys(Big).length, Big.B9, Big[105], Big.S2);
+//--- numbers_of_the_vm.ts
+// `**`, `%`, ToInt32 and the text of a number: the constant is the value that the program computes.
+enum E { A = (-0) ** 3, B = 1 / A, C = 2 ** 0.5, D = 5.5 % 2, F = -4 % 2, G = 1 / F, H = 1e20 | 0, I = ~1e19, J = -1e30 >>> 0, K = 2 ** 53 + 1, L = 7 % 0, M = 0 ** 0, N = (-8) ** (1 / 3), O = 1.1 ** 100 }
+console.log(E, E.B, E.G, Object.is(E.A, -0)); const o: any = E; console.log(E.C === o.C, E.D === o.D, E.H === o.H, E.J === o.J, E.O === o.O);
+enum T { A = "v" + 1.5, B = `${1e21}|${1e-7}|${-1.25e-5}|${123456789012345680000}|${0.1 + 0.2}|${1 / 3}|${-0}|${0.000001}|${5e-324}|${1.7976931348623157e308}`, C = "" + 1 / 0 + -1 / 0 + 0 / 0 } console.log(T.A, T.B, T.C, T);
+//--- read_before_it_runs.ts
+console.log(E.A, E.B, E.C, E.D); enum E { A = 2 ** 0.5, B = "v" + 1.5, C = 5.5 % 2, D = -5 % 3 } class K { static v = E.A; } console.log(K.v);
+//--- hidden_infinity.ts
+function f(Infinity: any) { enum E { A = Infinity, B } return [E.A, E.B, E]; } console.log(f(3)); function g(NaN: any) { enum E { A = 1, B = NaN } return [E.A, E.B]; } console.log(g("x"));
+enum E { A = Infinity, B = -Infinity, C = NaN, D = 1 } console.log(E.A, E.B, E.C, E); { let Infinity = 4; enum F { A = Infinity } console.log(F.A); }
+//--- long_strings.ts
+enum L { A = "0123456789abcdef", B = A + A, C = B + B, D = C + C, E = D + D, F = E + E, G = F + F, H = G + G, I = `${H}${H}`, J = I + 1 } console.log(L.C, L.J.length, L["I"].length, Object.keys(L).length); const long = () => L.J; console.log(long().slice(-3));

@@ -1,0 +1,23 @@
+//--- fields_are_assignments.ts
+setter 1
+setter 1
+[ 'z' ] false
+//--- by_the_target.mts
+[ 'p', 'y' ] [ 'b' ] [ 'a', 'b' ]
+//--- a_broken_file.ts
+[ 'x' ]
+//--- fields_after_the_parameter_properties.ts
+key k
+1 [ 1, [ 'undefined', 'outer1' ], 1 ]
+1 [ 3, [ 'undefined', 'outer3' ], 1 ]
+A { x: 1, a: 'outer1', k: [Function (anonymous)] } A { x: 3, a: 'outer3', k: [Function (anonymous)] }
+1 [ 0, [ 'undefined', 'outer0' ], 1 ]
+1 [ 7, [ 'undefined', 'outer7' ], 1 ]
+1 [ 9, [ 'undefined', 'outer9' ], 1 ]
+[object B5] [object B6] outer9
+1 2 C {
+  name: 'b',
+  id: 3,
+  map: Map(1) { 'a' => 3 },
+  on: [Function (anonymous)]
+}

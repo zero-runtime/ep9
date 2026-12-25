@@ -1,0 +1,73 @@
+//--- parameter_properties.ts
+1 2 undefined 4 3 1
+A { a: 1, b: 2, c: undefined, e: 3 } 3 [ 'a', 'b', 'c', 'e' ] 1 { value: 1, writable: true, enumerable: true, configurable: true }
+//--- parameter_properties_order.ts
+[
+  'field undefined',
+  'param x',
+  'param y',
+  'body param xparam yfield undefined'
+]
+//--- parameter_properties_derived.ts
+10 k 5 11 20
+20 z 6 21 40
+A { n: 10, k: 'k', n2: 5, own: 11 } [ 'n', 'k', 'n2', 'own' ]
+//--- super_in_expressions.ts
+true 7 1
+5 7
+true 8 2
+5 8
+9 100
+ReferenceError
+10 3
+8
+1 2
+2 1
+//--- super_twice.ts
+Super constructor may only be called once
+3
+//--- parameter_property_shadow.ts
+5 1 1
+1
+B { arguments1: 1, of: 2, async: 3, get: undefined }
+//--- modifiers.ts
+B
+x! 5 o B [ 1 ] B 0
+5
+//--- overloads.ts
+ctor 1
+x 2 1 A {
+  '42': 'n',
+  get: undefined,
+  set: 'set',
+  static: 1,
+  async: undefined,
+  quoted: undefined
+}
+//--- fields_without_semicolons.ts
+[ 'a', 'c', 'd', 'abstract1', 'in', 'h', 'i', 'j' ] [ 1 ] method foo 1 4 true
+//--- private_names.ts
+[ 4, undefined, 3, 4, 8, 5 ] false true
+//--- private_and_parameter_properties.ts
+[ 'o-b1', A { base: 'o-b', open: 'o' } ]
+//--- accessors_and_static_blocks.ts
+2 3
+9 4
+[ 'x', 'y', 'z' ]
+//--- class_expressions.ts
+A { v: 1 } 5 A Named 5
+Named { v: 4, w: 4, m: 4 }
+//--- implements_only.ts
+1 2 undefined 3 E { a: 1, b: 11 }
+//--- computed_members.ts
+[ 'key', 'key2', 't0', 'q' ] 4 3 7 1
+//--- this_types.ts
+a-b 1
+//--- mixins.ts
+T:p Timed { name: 'p', x: 3, stamp: 1, tag: 'T' } 0 true
+//--- getter_field_and_ctor.ts
+A { name: 'b', tags: [ 'a', 'b' ], id: 2 } 2 true
+//--- nested_classes.ts
+[ 12, 11, 10 ] 10
+//--- return_override_and_generics.ts
+true { id: 1 }
