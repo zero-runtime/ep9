@@ -31,7 +31,7 @@
 //! | `==`, `<` | by value; with a Number exactly; with a String by StringToBigInt |
 //! | `describe`, `key::key_text` | the digits and `n` |
 
-use ep9_value::{Throw, Value, to_int32, to_uint32};
+use ep9_value::{Throw, to_int32, to_uint32};
 
 use crate::bigint;
 use crate::error::{not_implemented, throw_error};
@@ -51,7 +51,7 @@ pub(crate) type Res<T = u64> = Result<T, Throw>;
 /// Value bits of the number `d` (int32 form when it fits, H6).
 #[inline]
 pub(crate) fn num(d: f64) -> u64 {
-    Value::number(d).to_bits()
+    ep9_value::number_bits(d)
 }
 
 #[inline]

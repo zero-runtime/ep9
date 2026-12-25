@@ -645,7 +645,7 @@ mod view {
             3 => int32_bits(i32::from(x as u16 as i16)),
             4 => int32_bits(i32::from(x as u16)),
             5 => int32_bits(x as u32 as i32),
-            6 => conv::num(f64::from(x as u32)),
+            6 => conv::num(ep9_value::uint32_to_double(x as u32)),
             10 => conv::num(f64::from(f32::from_bits(x as u32))),
             _ => conv::num(f64::from_bits(x)),
         }
@@ -1097,7 +1097,7 @@ fn is_number(v: u64) -> bool {
 #[inline(always)]
 fn double_word(v: u64) -> u64 {
     let d = if fits_int32(v) {
-        f64::from(int32_of(v))
+        ep9_value::int32_to_double(int32_of(v))
     } else {
         crate::runtime::val(v).as_double().unwrap_or(f64::NAN)
     };

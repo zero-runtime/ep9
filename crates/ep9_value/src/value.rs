@@ -243,9 +243,9 @@ impl Value {
 
     /// The JS number, from either form.
     #[inline(always)]
-    pub const fn as_number(self) -> Option<f64> {
+    pub fn as_number(self) -> Option<f64> {
         match self.as_int32() {
-            Some(i) => Some(i as f64),
+            Some(i) => Some(crate::int32_to_double(i)),
             None => self.as_double(),
         }
     }

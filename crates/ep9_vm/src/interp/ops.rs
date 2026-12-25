@@ -27,7 +27,9 @@
 #![allow(clippy::needless_return)]
 
 use ep9_bytecode::{RuntimeId, TypeOfLiteral};
-use ep9_value::Value;
+use ep9_value::int32_to_double;
+#[cfg(any(not(target_arch = "x86_64"), test))]
+use ep9_value::number_bits;
 
 use crate::call;
 use crate::conv::BinOp;
@@ -36,6 +38,10 @@ use crate::dispatch::DispatchKind;
 use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED, int32_bits, native_ptr, slot};
 use crate::interp::dsl::{
     self, Back, CSlot, Count, Depth, FSlot, Fwd, K, R, RList, RtId, S2, S4, TyLit,
+};
+#[cfg(target_arch = "x86_64")]
+use crate::interp::num::{
+    binop_fast, binop_smi_fast, bitwise_not_fast, dec_fast, inc_fast, negate_fast, relational_fast,
 };
 use crate::interp::slow::{self, CmpOp, CtxKind, Lit, NameMsg, PropOp, UnOp};
 use crate::interp::{Done, Flow, St, load_short};
@@ -91,6 +97,7 @@ fn int(i: i32) -> u64 {
     int32_bits(i)
 }
 
+#[cfg(any(not(target_arch = "x86_64"), test))]
 #[inline(always)]
 fn num(d: f64) -> u64 {
     number_bits(d)
@@ -112,7 +119,7 @@ fn boolean(b: bool) -> u64 {
 #[inline(always)]
 fn number(b: u64) -> Option<f64> {
     if is_i32(b) {
-        Some(f64::from(i32_of(b)))
+        Some(int32_to_double(i32_of(b)))
     } else if b & INT32_TAG != 0 {
         Some(f64::from_bits(
             b.wrapping_sub(ep9_value::encoding::DOUBLE_ENCODE_OFFSET),
@@ -152,6 +159,7 @@ pub(crate) fn fast_truthy(v: u64) -> Option<bool> {
 /// ToInt32 (§7.1.6) of a number below 2^63 in magnitude: the low 32 bits of its integer part,
 /// with one conversion instruction. `None` (the cold path) for a larger one, an infinity and
 /// NaN. The bit operators of T0 read a double operand with it.
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn low32(x: f64) -> Option<i32> {
     const LIMIT: f64 = 9_223_372_036_854_775_808.0; // 2^63
@@ -166,6 +174,7 @@ fn low32(x: f64) -> Option<i32> {
 
 /// `l OP r` for numbers, or `None` for the cold path (other types, `**`, `%` on doubles, and a
 /// bit operator with an operand that [`low32`] does not take).
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn fast_binop(op: BinOp, l: u64, r: u64) -> Option<u64> {
     if is_i32(l) && is_i32(r) {
@@ -221,6 +230,7 @@ fn fast_binop(op: BinOp, l: u64, r: u64) -> Option<u64> {
 /// difference that fits is the hit path, with no record and no test of the result; the
 /// overflow arm (the checked operation failed) makes the double and records
 /// [`profile::INT32_OVERFLOW`] (MODES-D16, M5-P1 PROFILE5).
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn binop_fast(st: &mut St<'_>, s: FSlot, op: BinOp, l: u64, r: u64) -> Flow {
     if matches!(op, BinOp::Mul | BinOp::Div) {
@@ -257,8 +267,16 @@ fn binop_fast(st: &mut St<'_>, s: FSlot, op: BinOp, l: u64, r: u64) -> Flow {
     }
 }
 
+/// [`binop_fast`] with the constant of a `*Smi` opcode on the right.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn binop_smi_fast(st: &mut St<'_>, s: FSlot, op: BinOp, l: u64, r: i32) -> Flow {
+    binop_fast(st, s, op, l, int(r))
+}
+
 /// The fast body of `*` and `/` (see [`binop_fast`]): the int32 arm and the double arm each
 /// end in their own constant record.
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn binop_fast_boxed(st: &mut St<'_>, s: FSlot, op: BinOp, l: u64, r: u64) -> Flow {
     if is_i32(l) && is_i32(r) {
@@ -338,6 +356,7 @@ fn compare_cold(st: &mut St<'_>, op: CmpOp, l: u64) -> Done {
 }
 
 /// `l < r` style comparisons on two numbers (`None`: cold path).
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn fast_relational(l: u64, r: u64, op: Rel) -> Option<u64> {
     if is_i32(l) && is_i32(r) {
@@ -355,6 +374,7 @@ fn fast_relational(l: u64, r: u64, op: Rel) -> Option<u64> {
 /// where the closure gave two conversions, a double compare and a select (`scvtf`, `scvtf`,
 /// `fcmp`, `csel`): LLVM does not turn a compare of two exact int32 conversions back into an
 /// integer compare. Other number pairs take [`Rel::num`], as before.
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 fn relational_fast(st: &mut St<'_>, s: FSlot, l: u64, r: u64, op: Rel) -> Flow {
     let bits = if is_i32(l) && is_i32(r) {
@@ -1386,7 +1406,7 @@ macro_rules! smi_ops {
     ($($Name:ident => $op:ident,)*) => {$(
         op!($Name(st, value: i32, s: FSlot) {
             let l = st.acc;
-            binop_fast(st, s, BinOp::$op, l, int(value))
+            binop_smi_fast(st, s, BinOp::$op, l, value)
         } cold {
             let l = st.acc;
             binop_cold(st, s, BinOp::$op, l, int(value))
@@ -1411,7 +1431,10 @@ smi_ops! {
 
 // ---- unary operators -----------------------------------------------------------------------
 
-op!(Inc(st, s: FSlot) {
+/// The fast body of `++`.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn inc_fast(st: &mut St<'_>, s: FSlot) -> Flow {
     let v = st.acc;
     if is_i32(v) {
         // An int32 operand whose result fits is implicit (H16-Q2); the overflow arm records
@@ -1431,11 +1454,12 @@ op!(Inc(st, s: FSlot) {
         }
         None => Flow::Cold,
     }
-} cold {
-    profile::record_unary(st, s, st.acc);
-    unary_cold(st, UnOp::Inc)
-});
-op!(Dec(st, s: FSlot) {
+}
+
+/// The fast body of `--`.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn dec_fast(st: &mut St<'_>, s: FSlot) -> Flow {
     let v = st.acc;
     if is_i32(v) {
         // An int32 operand whose result fits is implicit (H16-Q2); the overflow arm records
@@ -1455,11 +1479,12 @@ op!(Dec(st, s: FSlot) {
         }
         None => Flow::Cold,
     }
-} cold {
-    profile::record_unary(st, s, st.acc);
-    unary_cold(st, UnOp::Dec)
-});
-op!(Negate(st, s: FSlot) {
+}
+
+/// The fast body of Unary `-`.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn negate_fast(st: &mut St<'_>, s: FSlot) -> Flow {
     let v = st.acc;
     if is_i32(v) {
         st.acc = num(-f64::from(i32_of(v)));
@@ -1472,11 +1497,12 @@ op!(Negate(st, s: FSlot) {
         }
         None => Flow::Cold,
     }
-} cold {
-    profile::record_unary(st, s, st.acc);
-    unary_cold(st, UnOp::Negate)
-});
-op!(BitwiseNot(st, s: FSlot) {
+}
+
+/// The fast body of `~`.
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn bitwise_not_fast(st: &mut St<'_>, s: FSlot) -> Flow {
     let v = st.acc;
     if is_i32(v) {
         st.acc = int(!i32_of(v));
@@ -1489,6 +1515,28 @@ op!(BitwiseNot(st, s: FSlot) {
         }
         None => Flow::Cold,
     }
+}
+
+op!(Inc(st, s: FSlot) {
+    inc_fast(st, s)
+} cold {
+    profile::record_unary(st, s, st.acc);
+    unary_cold(st, UnOp::Inc)
+});
+op!(Dec(st, s: FSlot) {
+    dec_fast(st, s)
+} cold {
+    profile::record_unary(st, s, st.acc);
+    unary_cold(st, UnOp::Dec)
+});
+op!(Negate(st, s: FSlot) {
+    negate_fast(st, s)
+} cold {
+    profile::record_unary(st, s, st.acc);
+    unary_cold(st, UnOp::Negate)
+});
+op!(BitwiseNot(st, s: FSlot) {
+    bitwise_not_fast(st, s)
 } cold {
     profile::record_unary(st, s, st.acc);
     unary_cold(st, UnOp::BitNot)
@@ -2883,41 +2931,6 @@ unsafe fn forward_or_call(cx: &mut crate::interp::Cx, pc: *const u8, fp: *mut u6
     UNDEFINED
 }
 
-/// The bits of `Value::number(d)` (the [`num`] box of the handlers). x86-64: the int32 test
-/// takes the `cvttsd2si` result as it is (`i32::MIN` for NaN and for a `d` out of the int32
-/// range) and compares bits (`number_bits_from_trunc`). Rust's saturating `d as i32` of
-/// `Value::number` adds the clamp (`maxsd`, `minsd`) and a NaN select there, and its -0 test
-/// 6 more instructions. Other targets: `Value::number` (their code does not change).
-#[inline(always)]
-fn number_bits(d: f64) -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        use core::arch::x86_64::{_mm_cvttsd_si32, _mm_set_sd};
-        // SAFETY: `cvttsd2si` and `movsd` are SSE2, which every x86-64 CPU has (the target
-        // baseline enables it).
-        let i = unsafe { _mm_cvttsd_si32(_mm_set_sd(d)) };
-        number_bits_from_trunc(d, i)
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        Value::number(d).to_bits()
-    }
-}
-
-/// [`number_bits`] from `i`, the `cvttsd2si` result for `d`: `d` truncated when that fits
-/// in int32, else `i32::MIN` (also for NaN). `f64::from(i)` has the bits of `d` exactly when
-/// `d` is the int32 `i` and not -0 (`f64::from(0)` is +0; a NaN never matches), which is the
-/// int32 case of `Value::number`. It builds on every target for the test.
-#[cfg(any(target_arch = "x86_64", test))]
-#[inline(always)]
-fn number_bits_from_trunc(d: f64, i: i32) -> u64 {
-    if f64::from(i).to_bits() == d.to_bits() {
-        int32_bits(i)
-    } else {
-        Value::double(d).to_bits()
-    }
-}
-
 // ---- int32 arms (M7-P5 Q6 DISPATCH) -------------------------------------------------------
 
 /// A relational operator of the `Test*` compares (`<`, `>`, `<=`, `>=`).
@@ -2945,7 +2958,7 @@ impl Rel {
 
     /// The operator on two numbers (false if one is NaN, IsLessThan §7.2.13).
     #[inline(always)]
-    fn num(self, x: f64, y: f64) -> bool {
+    pub(super) fn num(self, x: f64, y: f64) -> bool {
         match self {
             Rel::Lt => x < y,
             Rel::Gt => x > y,
@@ -2962,7 +2975,7 @@ impl Rel {
 /// `int32_fast_paths`): one integer multiply in place of two conversions, a double multiply
 /// and the int32 test of the boxing.
 #[inline(always)]
-fn int32_mul(a: i32, b: i32) -> Option<i32> {
+pub(super) fn int32_mul(a: i32, b: i32) -> Option<i32> {
     let i = a.checked_mul(b)?;
     if i == 0 {
         // Rare: a 0 product. Its sign test stays off the path of the other products.
@@ -3074,85 +3087,6 @@ pub(crate) fn get_keyed<const RECORDS: bool>(st: &mut St<'_>, object: R, s: FSlo
         return next_or_record(s, profile::keyed_hit_kind(st, o));
     }
     keyed_ic::fast_get(st, o, k, s)
-}
-
-/// `number_bits` against `Value::number`: the int32 edges, -0, NaN payloads, infinities,
-/// fractions and 200,000 random bit patterns.
-#[cfg(test)]
-mod number_box {
-    use super::*;
-
-    /// `cvttsd2si` (SSE2) as a model, for the targets without it.
-    fn cvttsd2si(d: f64) -> i32 {
-        if d > -2_147_483_649.0 && d < 2_147_483_648.0 {
-            d as i32
-        } else {
-            i32::MIN
-        }
-    }
-
-    fn check(d: f64) {
-        let want = Value::number(d).to_bits();
-        let bits = d.to_bits();
-        assert_eq!(
-            number_bits_from_trunc(d, cvttsd2si(d)),
-            want,
-            "{d} ({bits:#x})"
-        );
-        assert_eq!(number_bits(d), want, "{d} ({bits:#x})");
-    }
-
-    #[test]
-    fn number_bits_is_value_number() {
-        let edges = [
-            0.0,
-            -0.0,
-            1.0,
-            -1.0,
-            0.5,
-            -0.5,
-            2_147_483_647.0,
-            2_147_483_647.5,
-            2_147_483_648.0,
-            -2_147_483_648.0,
-            -2_147_483_648.5,
-            -2_147_483_648.9,
-            -2_147_483_649.0,
-            4_294_967_296.0,
-            -4_294_967_296.0,
-            f64::MIN_POSITIVE,
-            -f64::MIN_POSITIVE,
-            f64::from_bits(1),
-            f64::from_bits(1 | 1 << 63),
-            f64::MAX,
-            f64::MIN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-            f64::NAN,
-            -f64::NAN,
-            f64::from_bits(0x7ff0_0000_0000_0001),
-            f64::from_bits(0xfff8_0000_0000_0001),
-            f64::from_bits(0xfffe_0000_0000_0000),
-        ];
-        for d in edges {
-            check(d);
-        }
-        for i in -1_000..=1_000 {
-            let d = f64::from(i);
-            for x in [d, d + 0.25, d - 0.25, d * 65_536.0, d * 1e9] {
-                check(x);
-            }
-        }
-        // A fixed xorshift sequence: random doubles, and random int32 values as doubles.
-        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
-        for _ in 0..100_000 {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            check(f64::from_bits(x));
-            check(f64::from(x as i32));
-        }
-    }
 }
 
 // ---- the fused Star forms (ABI 7, the STAR-DST probe; DL M11-P3-PICK) ----------------------
