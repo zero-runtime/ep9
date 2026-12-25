@@ -451,6 +451,17 @@ fn transfer_moves_or_copies_the_store() {
         assert!(matches!(ab::detach(rt, k, UNDEFINED), Err(Fail::Type(_))));
         ab::detach(rt, k, int32_bits(7)).unwrap();
         assert!(ab::is_detached(k));
+        // The key that no caller has.
+        let k = buffer(rt, 2, None);
+        assert!(!ab::has_detach_key(rt, k) && !ab::has_detach_key(rt, o));
+        ab::make_undetachable(rt, k).unwrap();
+        assert!(ab::has_detach_key(rt, k));
+        assert!(matches!(
+            ab::copy_and_detach(rt, k, NULL, 2, true),
+            Err(Fail::Type(_))
+        ));
+        assert!(matches!(ab::detach(rt, k, UNDEFINED), Err(Fail::Type(_))));
+        assert!(!ab::is_detached(k) && ab::make_undetachable(rt, o).is_err());
     });
 }
 

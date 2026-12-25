@@ -8,7 +8,7 @@
 //!                                           no name is hashed. No JS code gets this object
 //!    K[0], K[1]                             the functions `dispatch` and `settle` of a request turn
 //!                                           (serve.rs; set when `Ep9` is made)
-//!    K.cb     id ─► [callback, ...args]     timers and immediates
+//!    K.cb     id ─► [callback, ...args]     timers, immediates, steps of file operations
 //!    K.ticks  [[fn, ...args], ...]          the nextTick list (process.nextTick is stage 3)
 //!    K.main   the promise of a module entry
 //!    K.cjs    file name ─► module object    the require cache (node's `require.cache`; stage 2)

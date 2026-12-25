@@ -1,0 +1,32 @@
+3190 2074
+"c" 0 4 true
+"c" 5 4 true
+"abd" 0 6 true
+"€" 0 12 true
+"abc" 2 14 true
+"abc" 1000 -1 false
+"x" 0 -1 false
+"bc" -8 16 true
+0 6 true
+6 0 true
+6 6 true
+0 -1 true
+-1 6 false
+3 3 true
+11 11 true
+4 10 true
+4 -1 true
+4 10 true
+4 10 true
+4 10 true
+4 10 true
+4 10 true
+0 11 true
+2 8 true
+TypeError ERR_INVALID_ARG_TYPE The "value" argument must be one of type number or string or an instance of Buffer or Uint8Array. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "value" argument must be one of type number or string or an instance of Buffer or Uint8Array. Received null
+TypeError ERR_INVALID_ARG_TYPE The "value" argument must be one of type number or string or an instance of Buffer or Uint8Array. Received an instance of Object
+TypeError ERR_INVALID_ARG_TYPE The "value" argument must be one of type number or string or an instance of Buffer or Uint8Array. Received an instance of Array
+TypeError ERR_INVALID_ARG_TYPE The "value" argument must be one of type number or string or an instance of Buffer or Uint8Array. Received type boolean (true)
+TypeError ERR_INVALID_ARG_TYPE The "value" argument must be one of type number or string or an instance of Buffer or Uint8Array. Received type symbol (Symbol(s))
+TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope

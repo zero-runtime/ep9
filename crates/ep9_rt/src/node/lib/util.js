@@ -39,7 +39,7 @@
 // process.stdout of ep9_rt (not a node Stream yet) as the default stream; the
 // util.promisify.custom getters of setTimeout and setImmediate are defined when node:util is
 // made (node: at its start), their promise forms ignore `ref: false` (an ep9_rt timer has no
-// unref) and take an AbortSignal only if one exists (ep9_rt has none yet); the
+// unref) and take an AbortSignal; the
 // --no-deprecation, --throw-deprecation and --pending-deprecation flags do not exist in ep9rt
 // (process.noDeprecation set by the program works); the file is one function expression.
 //
