@@ -103,8 +103,10 @@ error, 7 = an uncaughtException listener threw, 13 = a top-level await that neve
 2 = usage or I/O error, 70 = an ep9 bug.
 globals (stage 3): setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
 clearImmediate, queueMicrotask, process, console, Ep9.serve({{ fetch, port, hostname }}),
-print(...args), gc(); require in CommonJS modules. Built-in modules: node:process, node:events, node:path, node:os, node:fs (sync),
-node:module, node:timers, node:console.
+print(...args), gc(); require in CommonJS modules. Built-in modules: node:assert, node:buffer, node:console,
+node:crypto (createHash), node:events, node:fs, node:fs/promises, node:module, node:os, node:path,
+node:perf_hooks, node:process, node:readline (the cursor functions), node:stream, node:timers,
+node:url, node:util, node:v8 (startupSnapshot), node:vm.
 {extra}"
     )
 }

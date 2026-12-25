@@ -1,0 +1,218 @@
+write at number 2 2
+write at number 2 2
+write at bigint 2 2
+write at bigint 2 2
+write at number 1.5 2
+write at number 1.5 2
+write at number 9007199254740992 2
+write at number 9007199254740992 2
+write at string 3 2
+write at string 3 2
+write at number -1 2
+write at number -1 2
+write at object null 2
+write at object null 2
+write at undefined undefined 2
+write at undefined undefined 2
+write at boolean true 2
+write at boolean true 2
+write at number NaN 2
+write at number NaN 2
+write at number 0 2
+write at number 0 2
+"cdcd456789abcdabcdabcdabcdabcdabcdabcdabcdabcd"
+read at number 2 4cd45
+read at bigint 2 4cd45
+read at number 1.5 RangeError | ERR_OUT_OF_RANGE |  | - | The value of "position" is out of range. It must be an integer. Received 1.5
+read at number 9007199254740992 RangeError | ERR_OUT_OF_RANGE |  | - | The value of "position" is out of range. It must be >= -1 && <= 9007199254740991. Received 9_007_199_254_740_992
+read at string 3 TypeError | ERR_INVALID_ARG_TYPE |  | - | The "position" argument must be of type bigint or integer. Received type string ('3')
+read at number -1 0cd45
+read at number -2 RangeError | ERR_OUT_OF_RANGE |  | - | The value of "position" is out of range. It must be >= -1 && <= 9007199254740991. Received -2
+read at object null 0cd45
+read at number NaN RangeError | ERR_OUT_OF_RANGE |  | - | The value of "position" is out of range. It must be an integer. Received NaN
+read buffer TypeError | ERR_UNKNOWN_ENCODING |  | - | Unknown encoding: buffer
+read UTF8 hé﻿t
+read utf-8 hé﻿t
+read  <Buffer 68 c3 a9 ef bb bf 74>
+read latin1 hÃ©ï»¿t
+read {"encoding":"buffer"} TypeError | ERR_UNKNOWN_ENCODING |  | - | Unknown encoding: buffer
+read {"encoding":"Hex"} 68c3a9efbbbf74
+read {"encoding":5} TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'encoding' is invalid encoding. Received 5
+read {"flag":"a+"} <Buffer 68 c3 a9 ef bb bf 74>
+read {"flag":"r","encoding":"ascii"} hC)o;?t
+read {"encoding":"utf8","flag":"r"} hé﻿t
+read {"encoding":"latin1","flag":"r"} hÃ©ï»¿t
+read {} 68c3a9efbbbf74
+read [] <Buffer 68 c3 a9 ef bb bf 74>
+read "1970-01-01T00:00:00.000Z" <Buffer 68 c3 a9 ef bb bf 74>
+read () => {} <Buffer 68 c3 a9 ef bb bf 74>
+read 5 TypeError | ERR_INVALID_ARG_TYPE |  | - | The "options" argument must be one of type string or object. Received type number (5)
+read true TypeError | ERR_INVALID_ARG_TYPE |  | - | The "options" argument must be one of type string or object. Received type boolean (true)
+read Symbol(s) TypeError | ERR_INVALID_ARG_TYPE |  | - | The "options" argument must be one of type string or object. Received type symbol (Symbol(s))
+write "latin1" undefined
+  append undefined
+  = abcd0
+write "hex" undefined
+  append undefined
+  = «Í0
+write {"mode":384} undefined
+  append undefined
+  = abcd0
+write {"mode":"600"} undefined
+  append undefined
+  = abcd0
+write {"mode":-1} RangeError | ERR_OUT_OF_RANGE |  | - | The value of "mode" is out of range. It must be >= 0 && <= 4294967295. Received -1
+  append RangeError | ERR_OUT_OF_RANGE |  | - | The value of "mode" is out of range. It must be >= 0 && <= 4294967295. Received -1
+  = abcd0
+write {"flag":"wx"} Error | EEXIST | open | <dir>/o | EEXIST: file already exists, open '<dir>/o'
+  append Error | EEXIST | open | <dir>/o | EEXIST: file already exists, open '<dir>/o'
+  = abcd0
+write {"flag":"r"} Error | EBADF | write | - | EBADF: bad file descriptor, write
+  append Error | EBADF | write | - | EBADF: bad file descriptor, write
+  = abcd0
+write {"flush":true} undefined
+  append undefined
+  = abcd0
+write {"flush":5} TypeError | ERR_INVALID_ARG_TYPE |  | - | The "options.flush" property must be of type boolean. Received type number (5)
+  append TypeError | ERR_INVALID_ARG_TYPE |  | - | The "options.flush" property must be of type boolean. Received type number (5)
+  = abcd0
+write {"mode":384,"flag":"a"} undefined
+  append undefined
+  = abcd0abcd0
+write {} undefined
+  append undefined
+  = abcd0abcd0abcd0
+write {"encoding":"utf8"} undefined
+  append undefined
+  = abcd0
+stat TypeError |  |  | - | Cannot read properties of null (reading 'bigint')
+stat Error | ENOENT | stat | <dir>/zz | ENOENT: no such file or directory, stat '<dir>/zz'
+stat undefined
+stat undefined
+stat Error | ENOENT | stat | <dir>/zz | ENOENT: no such file or directory, stat '<dir>/zz'
+stat Error | ENOENT | stat | <dir>/zz | ENOENT: no such file or directory, stat '<dir>/zz'
+encoding,flag,encoding,encoding,encoding,flag,encoding,flag,encoding,encoding,encoding,encoding,flag,encoding,encoding,mode,flag,flag,mode,mode,flag,throwIfNoEntry
+write TypeError | ERR_INVALID_ARG_TYPE |  | - | The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5)
+write TypeError | ERR_INVALID_ARG_TYPE |  | - | The "buffer" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5)
+write TypeError | ERR_INVALID_ARG_TYPE |  | - | The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received null
+write TypeError | ERR_INVALID_ARG_TYPE |  | - | The "buffer" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received null
+write TypeError | ERR_INVALID_ARG_TYPE |  | - | The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+write TypeError | ERR_INVALID_ARG_TYPE |  | - | The "buffer" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+write TypeError | ERR_INVALID_ARG_TYPE |  | - | The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array
+write TypeError | ERR_INVALID_ARG_TYPE |  | - | The "buffer" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array
+existsSync "" false
+existsSync "a\u0000b" false
+existsSync 5 false
+existsSync "http://x/y" false
+readdirSync "" Error | ENOENT | scandir |  | ENOENT: no such file or directory, scandir ''
+readdirSync "a\u0000b" TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+readdirSync 5 TypeError | ERR_INVALID_ARG_TYPE |  | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5)
+readdirSync "http://x/y" TypeError | ERR_INVALID_URL_SCHEME |  | - | The URL must be of scheme file
+mkdirSync "" Error | ENOENT | mkdir |  | ENOENT: no such file or directory, mkdir ''
+mkdirSync "a\u0000b" TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+mkdirSync 5 TypeError | ERR_INVALID_ARG_TYPE |  | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5)
+mkdirSync "http://x/y" TypeError | ERR_INVALID_URL_SCHEME |  | - | The URL must be of scheme file
+unlinkSync "" Error | ENOENT | unlink |  | ENOENT: no such file or directory, unlink ''
+unlinkSync "a\u0000b" TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+unlinkSync 5 TypeError | ERR_INVALID_ARG_TYPE |  | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5)
+unlinkSync "http://x/y" TypeError | ERR_INVALID_URL_SCHEME |  | - | The URL must be of scheme file
+realpathSync "" <cwd>
+realpathSync "a\u0000b" TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+realpathSync 5 Error | ENOENT | lstat | <cwd>/5 | ENOENT: no such file or directory, lstat '<cwd>/5'
+realpathSync "http://x/y" TypeError | ERR_INVALID_URL_SCHEME |  | - | The URL must be of scheme file
+statSync "" Error | ENOENT | stat |  | ENOENT: no such file or directory, stat ''
+statSync "a\u0000b" TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+statSync 5 TypeError | ERR_INVALID_ARG_TYPE |  | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5)
+statSync "http://x/y" TypeError | ERR_INVALID_URL_SCHEME |  | - | The URL must be of scheme file
+readFileSync "" Error | ENOENT | open |  | ENOENT: no such file or directory, open ''
+readFileSync "a\u0000b" TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+readFileSync {} TypeError | ERR_INVALID_ARG_TYPE |  | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+readFileSync "http://x/y" TypeError | ERR_INVALID_URL_SCHEME |  | - | The URL must be of scheme file
+close RangeError | ERR_OUT_OF_RANGE |  | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1
+write RangeError | ERR_OUT_OF_RANGE |  | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1
+close RangeError | ERR_OUT_OF_RANGE |  | - | The value of "fd" is out of range. It must be an integer. Received 1.5
+write RangeError | ERR_OUT_OF_RANGE |  | - | The value of "fd" is out of range. It must be an integer. Received 1.5
+close RangeError | ERR_OUT_OF_RANGE |  | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1.5
+write RangeError | ERR_OUT_OF_RANGE |  | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1.5
+close RangeError | ERR_OUT_OF_RANGE |  | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received 2147483648
+write RangeError | ERR_OUT_OF_RANGE |  | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received 2147483648
+close RangeError | ERR_OUT_OF_RANGE |  | - | The value of "fd" is out of range. It must be an integer. Received Infinity
+write RangeError | ERR_OUT_OF_RANGE |  | - | The value of "fd" is out of range. It must be an integer. Received Infinity
+close RangeError | ERR_OUT_OF_RANGE |  | - | The value of "fd" is out of range. It must be an integer. Received NaN
+write RangeError | ERR_OUT_OF_RANGE |  | - | The value of "fd" is out of range. It must be an integer. Received NaN
+close TypeError | ERR_INVALID_ARG_TYPE |  | - | The "fd" argument must be of type number. Received type bigint (3)
+write TypeError | ERR_INVALID_ARG_TYPE |  | - | The "fd" argument must be of type number. Received type bigint (3)
+close TypeError | ERR_INVALID_ARG_TYPE |  | - | The "fd" argument must be of type number. Received type string ('3')
+write TypeError | ERR_INVALID_ARG_TYPE |  | - | The "fd" argument must be of type number. Received type string ('3')
+read Error | EBADF | read | - | EBADF: bad file descriptor, read
+read RangeError | ERR_OUT_OF_RANGE |  | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1
+write Error | EBADF | write | - | EBADF: bad file descriptor, write
+write RangeError | ERR_OUT_OF_RANGE |  | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1
+NUL TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received <Buffer 61 00>
+NUL false
+NUL TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received Uint8Array(2) [ 97, 0 ]
+NUL false
+Buffer path hÃ©ï»¿t
+URL path true
+fd, flag TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'flags' is invalid. Received 'q'
+fd Ã©ï»¿t0
+mkdir <dir>/m
+mkdir undefined
+mkdir <dir>/m/n/q
+mkdir undefined
+mkdir true
+mkdir true
+file Error | EEXIST | mkdir | <dir>/f | EEXIST: file already exists, mkdir '<dir>/f'
+below a file Error | ENOTDIR | mkdir | <dir>/f/x/y | ENOTDIR: not a directory, mkdir '<dir>/f/x/y'
+no parent Error | ENOENT | mkdir | <dir>/no/x | ENOENT: no such file or directory, mkdir '<dir>/no/x'
+mkdir {"recursive":1} TypeError | ERR_INVALID_ARG_TYPE |  | - | The "options.recursive" property must be of type boolean. Received type number (1)
+mkdir {"mode":"x"} TypeError | ERR_INVALID_ARG_VALUE |  | - | The property 'options.mode' must be a 32-bit unsigned integer or an octal string. Received 'x'
+mkdir {"recursive":null} TypeError | ERR_INVALID_ARG_TYPE |  | - | The "options.recursive" property must be of type boolean. Received null
+mkdir "x" TypeError | ERR_INVALID_ARG_VALUE |  | - | The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received 'x'
+mkdir 493 undefined
+rm SystemError | ERR_FS_EISDIR | rm | <dir>/m | Path is a directory: rm returned EISDIR (is a directory) <dir>/m
+rm Error | ENOENT | lstat | <dir>/no | ENOENT: no such file or directory, lstat '<dir>/no'
+rm undefined
+rm undefined
+false
+rm below a file true
+rm below a file true
+exists false
+unlink Error | ENOENT | unlink | <dir>/n. | ENOENT: no such file or directory, unlink '<dir>/n.'
+rm Error | ENOENT | lstat | <dir>/n. | ENOENT: no such file or directory, lstat '<dir>/n.'
+write undefined
+exists false
+unlink Error | ENOENT | unlink | <dir>/n  | ENOENT: no such file or directory, unlink '<dir>/n '
+rm Error | ENOENT | lstat | <dir>/n  | ENOENT: no such file or directory, lstat '<dir>/n '
+write undefined
+exists false
+unlink Error | ENOENT | unlink | <dir>/n. . | ENOENT: no such file or directory, unlink '<dir>/n. .'
+rm Error | ENOENT | lstat | <dir>/n. . | ENOENT: no such file or directory, lstat '<dir>/n. .'
+write undefined
+names [["n","n"],["n ","n "],["n.","n."],["n. .","n. ."]]
+unlink undefined
+unlink undefined
+rm undefined
+mkdir <dir>/n.
+names ["n",["m "]]
+readdir "buffer" 6b
+readdir "hex" 6b
+readdir {"encoding":"latin1","recursive":true} k
+readdir {"encoding":"buffer","withFileTypes":true} k,true
+realpath true
+realpath <dir>/é
+realpath <dir>/é
+realpath <dir>/é
+realpath <dir>/é
+realpath <dir>/é
+realpath <dir>/é
+realpath <dir>/é
+realpath <dir>/é
+one
+two
+three
+four
+five
+six
+seven
+performance true,number,5

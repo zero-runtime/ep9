@@ -424,3 +424,190 @@ fn debuglog_with_node_debug_set() {
         );
     }
 }
+
+/// Runs `src` with the standard streams of the call.
+#[cfg(unix)]
+fn with_streams(
+    src: &str,
+    stdin: impl Into<std::process::Stdio>,
+    stdout: impl Into<std::process::Stdio>,
+) -> (Option<i32>, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_ep9rt"))
+        .args(["-e", src])
+        .stdin(stdin)
+        .stdout(stdout)
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .expect("run ep9rt");
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (out.status.code(), text(&out.stdout), text(&out.stderr))
+}
+
+/// A write to the standard output that the system refuses is an error of the call, also if the text
+/// before it came from `console.log`; what `console.log` itself writes is not.
+#[cfg(unix)]
+#[test]
+fn a_write_to_a_closed_pipe_is_epipe() {
+    let calls = [
+        "fs.writeSync(1, 'x')",
+        "fs.writeSync(1, new Uint8Array(3))",
+        "fs.writeFileSync(1, 'x')",
+        "fs.appendFileSync(1, 'x')",
+    ];
+    for before in ["", "console.log('text');"] {
+        for call in calls {
+            let (reader, writer) = std::io::pipe().expect("a pipe");
+            drop(reader);
+            let src = format!(
+                "const fs = require('fs'); {before} \
+                 try {{ {call}; console.error('no error'); }} \
+                 catch (e) {{ console.error(e.code, e.syscall, e.message); }} \
+                 console.log('more'); process.exitCode = 5;"
+            );
+            let (code, _, err) = with_streams(&src, std::process::Stdio::null(), writer);
+            assert_eq!(
+                (code, err.as_str()),
+                (Some(5), "EPIPE write EPIPE: broken pipe, write\n"),
+                "{before} {call}"
+            );
+        }
+    }
+}
+
+/// `fs.readSync(0, ..)` with a place reads there; a pipe has no places. `closeSync` of a standard
+/// stream makes its number EBADF.
+#[cfg(unix)]
+#[test]
+fn the_standard_streams_are_files() {
+    use std::io::Write as _;
+    let read = "const fs = require('fs'); const b = Buffer.alloc(3); const out = [];\
+                const t = (f) => { try { out.push(f()); } catch (e) { out.push(e.code + ' ' + e.syscall); } };\
+                t(() => fs.readSync(0, b, 0, 3, 2) + b.toString()); t(() => fs.readSync(0, b, 0, 3) + b.toString());\
+                t(() => fs.readFileSync(0, 'utf8')); t(() => fs.closeSync(0)); t(() => fs.readSync(0, b, 0, 1)); t(() => fs.closeSync(0));\
+                fs.writeSync(1, out.join('|'));";
+    let path = std::env::temp_dir().join(format!("ep9_rt_stdin_{}", std::process::id()));
+    std::fs::write(&path, "0123456789").expect("write the input");
+    let file = std::fs::File::open(&path).expect("open the input");
+    let got = with_streams(read, file, std::process::Stdio::piped());
+    std::fs::remove_file(&path).expect("remove the input");
+    let want = "3234|3012|3456789||EBADF read|EBADF close";
+    assert_eq!((got.0, got.1.as_str()), (Some(0), want), "{}", got.2);
+
+    let (reader, mut writer) = std::io::pipe().expect("a pipe");
+    writer.write_all(b"0123456789").expect("fill the pipe");
+    drop(writer);
+    let got = with_streams(read, reader, std::process::Stdio::piped());
+    let want = "ESPIPE read|3012|3456789||EBADF read|EBADF close";
+    assert_eq!((got.0, got.1.as_str()), (Some(0), want), "{}", got.2);
+}
+
+/// The bytes of a path that are no UTF-8 name another file than their text (`a\u{fffd}b`): each call
+/// takes the bytes. (macOS has no such names.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_path_that_is_not_utf8_is_its_bytes() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = std::env::temp_dir().join(format!("ep9_rt_bytes_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).expect("make the folder");
+    let bad = dir.join(std::ffi::OsStr::from_bytes(b"a\xffb"));
+    let other = dir.join("a\u{fffd}b");
+    std::fs::write(&other, "the other file").expect("write the other file");
+    // Runs `src` with `bad`, the path in bytes, and `t`, which keeps a result or the code of an error.
+    let run = |src: &str| {
+        let src = format!(
+            "const fs = require('fs'), dir = {dir:?}; const out = [];\
+             const at = (...a) => Buffer.concat([Buffer.from(dir + '/'), ...a.map((v) => Buffer.from(v, 'latin1'))]); const bad = at('a\\xffb');\
+             const t = (f) => {{ try {{ out.push(f()); }} catch (e) {{ out.push(e.code); }} }};\
+             (async () => {{ {src}; console.log(out.join('|')); }})();"
+        );
+        let out = ep9rt(&["-e", &src], &[]);
+        assert_eq!(out.code, Some(0), "{}", out.stderr);
+        out.stdout.trim_end().to_string()
+    };
+    // There is no such file: no call may take the other one.
+    let calls = "t(() => fs.existsSync(bad)); t(() => fs.readFileSync(bad)); t(() => fs.unlinkSync(bad)); t(() => fs.rmSync(bad)); t(() => fs.rmSync(bad, { force: true }));\
+                 t(() => fs.statSync(bad)); t(() => fs.openSync(bad, 'r')); t(() => fs.realpathSync(bad)); t(() => fs.readdirSync(bad)); await fs.promises.readFile(bad).catch((e) => out.push(e.code))";
+    assert_eq!(
+        run(calls),
+        "false|ENOENT|ENOENT|ENOENT||ENOENT|ENOENT|ENOENT|ENOENT|ENOENT"
+    );
+    // The write makes a second file, and each way to write takes it.
+    let calls = "fs.writeFileSync(bad, 'mine'); fs.appendFileSync(bad, new Uint8Array([43])); await fs.promises.writeFile(at('p\\xff'), 'p');\
+                 t(() => fs.readFileSync(bad, 'utf8')); t(() => fs.statSync(bad).size); t(() => fs.realpathSync(bad, 'buffer').equals(fs.realpathSync.native(bad, 'buffer')));\
+                 t(() => fs.realpathSync(bad, 'latin1').endsWith('/a\\xffb')); out.push(await fs.promises.readFile(at('p\\xff'), 'latin1'))";
+    assert_eq!(run(calls), "mine+|5|true|true|p");
+    assert_eq!(std::fs::read(&bad).expect("the new file"), b"mine+");
+    assert_eq!(
+        std::fs::read(&other).expect("the other file"),
+        b"the other file"
+    );
+    // Names in a folder: a walk goes into the folder of the bytes, also below the other name.
+    let calls = "fs.mkdirSync(at('d\\xff/e\\xff'), { recursive: true }); fs.writeFileSync(at('d\\xff/e\\xff/f\\xff'), '1'); fs.mkdirSync(dir + '/d\\ufffd');\
+                 const hex = (l) => l.map((v) => v.toString('latin1')).sort().join(); const o = { encoding: 'buffer', recursive: true };\
+                 t(() => hex(fs.readdirSync(dir, 'buffer'))); t(() => hex(fs.readdirSync(at('d\\xff'), o))); out.push(hex(await fs.promises.readdir(at('d\\xff'), o)));\
+                 t(() => fs.readdirSync(at('d\\xff'), { recursive: true }).join()); t(() => fs.readdirSync(at('d\\xff'), { withFileTypes: true })[0].parentPath.equals(at('d\\xff')));\
+                 t(() => fs.rmSync(at('d\\xff'), { recursive: true })); t(() => fs.existsSync(at('d\\xff'))); t(() => fs.existsSync(dir + '/d\\ufffd'));\
+                 t(() => fs.unlinkSync(at('p\\xff'))); t(() => fs.rmSync(bad)); t(() => fs.readdirSync(dir).join())";
+    let text = |s: &str| s.replace('~', "\u{fffd}");
+    let latin1 = |s: &str| s.replace('^', "\u{ff}").replace('*', "\u{ef}\u{bf}\u{bd}");
+    let want = [
+        latin1("a*b,a^b,d*,d^,p^"),
+        latin1("e^,e^/f^"),
+        latin1("e^,e^/f^"),
+        text("e~,e~/f~"),
+        text("true||false|true|||a~b,d~"),
+    ];
+    assert_eq!(run(calls), want.join("|"));
+    std::fs::remove_dir_all(&dir).expect("remove the folder");
+}
+
+/// On Windows no file has such a name.
+#[cfg(windows)]
+#[test]
+fn a_path_that_is_not_utf8_is_an_error() {
+    let src = "const fs = require('fs'); const p = Buffer.from([0x66, 0xff]);\
+               for (const k of ['statSync', 'readFileSync', 'mkdirSync', 'unlinkSync', 'rmSync', 'openSync'])\
+                 try { console.log(k, fs[k](p)); } catch (e) { console.log(k, e.message); }\
+               console.log(fs.existsSync(p));";
+    let out = ep9rt(&["-e", src], &[]);
+    let text = "ep9_rt: the bytes of a path on Windows must be UTF-8";
+    let calls = [
+        "statSync",
+        "readFileSync",
+        "mkdirSync",
+        "unlinkSync",
+        "rmSync",
+        "openSync",
+    ];
+    let want: String = calls.iter().map(|k| format!("{k} {text}\n")).collect();
+    assert_eq!(
+        (out.code, out.stdout),
+        (Some(0), want + "false\n"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// The usual calls of `node:fs` run no JS file, and what they make has node's form.
+#[test]
+fn the_shape_of_node_fs() {
+    let src = "const fs = require('fs');\
+               console.log(Object.keys(fs).join(), fs.promises === require('fs/promises'));\
+               console.log(Object.values(fs).map((f) => typeof f === 'function' ? `${f.name} ${f.length}` : typeof f).join());\
+               console.log(Object.values(fs.promises).map((f) => `${f.name} ${f.length}`).join(), fs.realpathSync.native.length);\
+               console.log(fs.Stats === fs.Stats, fs.statSync('.') instanceof fs.Stats, fs.Dirent.name);\
+               fs.Stats = 5; console.log(fs.Stats, delete fs.Dirent, fs.Dirent, typeof fs.statSync('.').isFile);";
+    let out = ep9rt(&["-e", src], &[]);
+    let want = "appendFileSync,closeSync,existsSync,fstatSync,lstat,lstatSync,mkdirSync,openSync,readdir,readdirSync,readFile,readFileSync,readSync,realpathSync,rmSync,stat,statSync,unlinkSync,writeFileSync,writeSync,Dirent,Stats,promises true\n\
+                appendFileSync 3,closeSync 1,existsSync 1,fstatSync 1,lstat 1,lstatSync 1,mkdirSync 2,openSync 3,readdir 3,readdirSync 2,readFile 3,readFileSync 2,readSync 5,realpathSync 2,rmSync 2,stat 1,statSync 1,unlinkSync 1,writeFileSync 3,writeSync 5,Dirent 3,Stats 14,object\n\
+                lstat 1,mkdir 2,readdir 2,readFile 2,stat 1,writeFile 3 2\n\
+                true true Dirent\n\
+                5 true undefined function\n";
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), want),
+        "{}",
+        out.stderr
+    );
+}

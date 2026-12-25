@@ -708,6 +708,22 @@ pub(crate) fn detach(rt: &Runtime, b: u64, key: u64) -> BufResult<()> {
     Ok(())
 }
 
+/// Gives the ArrayBuffer `b` a `[[ArrayBufferDetachKey]]` that no caller has: `transfer` and
+/// a structured clone cannot take its bytes away from now on. Not a GC point.
+pub(crate) fn make_undetachable(rt: &Runtime, b: u64) -> BufResult<()> {
+    if buffer_class(rt, b) != Some(ObjectClass::ArrayBuffer) {
+        return Err(Fail::Type("Receiver is not an ArrayBuffer"));
+    }
+    object::engine_slot_set(rt, b, slot::DETACH_KEY, int32_bits(1));
+    Ok(())
+}
+
+/// True if `b` is an ArrayBuffer with a detach key.
+pub(crate) fn has_detach_key(rt: &Runtime, b: u64) -> bool {
+    buffer_class(rt, b) == Some(ObjectClass::ArrayBuffer)
+        && object::slot_get(b, slot::DETACH_KEY) != UNDEFINED
+}
+
 /// The steps 2-4 of design §5.2 on a non-shared buffer `b` that is not detached: zero every
 /// view, flag the buffer, drop its store. Not a GC point.
 fn detach_unchecked(rt: &Runtime, b: u64) {
