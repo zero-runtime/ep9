@@ -520,8 +520,8 @@ fn form_t_gc_stress() {
     });
 }
 
-/// Windows keeps form N (the VM refuses form T there: one prolog per range in the Win64 unwind
-/// info): the hook makes form N for a form T plan, and the results are the T0 results.
+/// Windows keeps form N (the VM refuses form T there, `native::form_ok`): the hook makes form N
+/// for a form T plan, and the results are the T0 results.
 #[cfg(windows)]
 #[test]
 fn form_t_on_windows_is_nested() {

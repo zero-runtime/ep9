@@ -434,8 +434,14 @@ fn check(arch: Arch, s: &str, txt: &str) {
     );
     let mut at = 0;
     for ((name, lines), (_, case)) in groups.iter().zip(&cases) {
-        let want: Vec<u8> = enc[at..at + lines.len()].concat();
+        let mut want: Vec<u8> = enc[at..at + lines.len()].concat();
         at += lines.len();
+        if cfg!(windows) && arch == Arch::X64 && name == "leave_t" {
+            // The jump of the leave has REX.W there (`ops/x64.rs`): 49 for 41, and nothing else.
+            let rex = want.len() - 3;
+            assert_eq!(want[rex..], [0x41, 0xff, 0xe3]);
+            want[rex] |= 8;
+        }
         let mut o = ops::new(arch);
         let l = o.asm().new_label();
         case(o.as_mut(), l).unwrap_or_else(|e| panic!("{arch:?} {name}: {e:?}"));
