@@ -36,7 +36,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | 2 RT-PKG | `oxc_resolver` 11.25.0 (`node_modules`, `exports`, `imports`, conditions); the `package.json` `type`; the CommonJS loader (`require`, `module.exports`, the require cache, JSON); the entry format of node; `-e` with the CommonJS names | no |
 | 3 RT-NODE-A | node's syntax detection; `process`, `console`, `node:events`, `node:path`, `node:os`, `node:fs` (sync), `node:module`, `node:timers`; the exit events and node's exit codes | no |
 | 4 RT-NODE-B | `node:util`, `node:buffer` (built with M4 exit 3, below), async `fs` (built: the callback and promise forms on the sync calls), the tokio reactor [W4-2: the tokio reactor (made at the first listen) and src/net/ (TCP) are built; DL RT-NET-DEPS] | no |
-| 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each [2026-12-16, RT S5: HH-2 built (`Isolate::set_import_meta_hook`); `import.meta` has `dirname`, `filename`, `main`, `resolve`, `url` (node's order; `src/module/meta.rs`)] | yes |
+| 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each [2026-12-16, RT S5: HH-2 built (`Isolate::set_import_meta_hook`); 2026-12-25: HH-4 (`Cx::require_module`), HH-5 (`Cx::run_script_in_wrapper`) and HH-9 (`Isolate::set_module_error_hook`) built; `import.meta` has `dirname`, `filename`, `main`, `resolve`, `url` (node's order; `src/module/meta.rs`)] | yes |
 | 6 RT-JOIN | a root member; `ep9 run` (built; DL RT-JOIN) [MVP W3-3 AOT-RUN, not on the list: `src/load.rs`, the host hook for the bytecode units of ES module files (the binary gives the unit loader: `ep9 run --unit-dir`, `crates/ep9_cli/src/units.rs`; `ep9rt` has none), the compile counts, `--load-stats`] | yes |
 | M4 W6 P1 CLONE | `structuredClone` and `DOMException` (`src/clone/`, below) | no |
 | M4 W6 P2 EVT | EventTarget, Event, CustomEvent, MessageEvent (src/node/event_target.rs) | no |
@@ -357,16 +357,26 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   `type` of the nearest `package.json` (`"module"`: an ES module, else CommonJS), `.json` a JSON
   module. `--module` and `--script` force a form. `-e` code is a classic script with node's
   CommonJS names (`require`, `module`, `exports`, `__filename`, `__dirname`).
-- Resolution is `oxc_resolver` with node's conditions (`node`, `import` or `require`,
+- Resolution is `oxc_resolver` with node's conditions (`node`, `import` or `require`, `module-sync`,
   `default`). `import` takes the exact file; `require` searches `.js`, `.json`, `.node` and
-  directories. No `NODE_PATH`. Errors carry node's codes (as text under `import` until HH-9; as
-  `code` under `require`).
+  directories. No `NODE_PATH`. In a `package.json`, `exports` that is null is no `exports`, and a null
+  under a condition that fits ends the search. Under `import` a Windows path with a drive is a URL with
+  an unknown scheme, as in node. The errors of `import`, `import()` and `require` have node's class,
+  `code`, text and own properties (`url`, `requireStack`, `path`; `src/module/error.rs`,
+  `package.rs`). A text that does not compile has the file, the line and the marks in front of its
+  `stack`.
 - `require` runs a CommonJS file in the wrapper `(function (exports, require, module,
-  __filename, __dirname) { ... })` (HH-5 gives true columns on line 1). The require cache is
-  `K.cjs`, keyed by file name (`require.cache`); a module that throws leaves it. A `require` of
-  an ES module throws `ERR_REQUIRE_ESM` until HH-4; of a built-in module until stage 3.
-- An `import` of a CommonJS module gets one default export, `module.exports` (named exports:
-  stage 4; live bindings: HH-3).
+  __filename, __dirname) { ... })`; the columns of line 1 are those of the file. The require cache is
+  `K.cjs`, keyed by file name (`require.cache`); a module that throws leaves it.
+- A `require` of an ES module runs it with its graph and gives its namespace, with `__esModule` if it
+  has a default export, as in node 24. A top-level `await` in the graph is
+  `ERR_REQUIRE_ASYNC_MODULE`, a module of it that runs now `ERR_REQUIRE_CYCLE_MODULE`.
+- An `import` of a CommonJS module gets the default export and `"module.exports"`, both
+  `module.exports`, and one export for each name that a scan of the text finds, before any code runs
+  (`src/module/names.rs`: the rules of the scanner of node 24.22.1; `src/module/facade.rs`). The values
+  are copies from the moment when the file ran, as in node. The names of a TypeScript file are those of
+  its text without the types.
+- `import defer` and `import source`, in both forms, are a `SyntaxError`, as in node 24.
 - The root `Cargo.lock` has the `oxc_resolver` graph (the crate has no lock of its own:
   `rt-guards.mjs` MEMBER).
 
@@ -398,8 +408,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 
 - Syntax detection (rule R4): a `.js` file with no `type` in its `package.json` (or no
   `package.json`), a file with no extension, and `-e` code run as CommonJS unless the text does
-  not compile as CommonJS and compiles as a module; then they run as an ES module. A `require`
-  of such an ES module throws `ERR_REQUIRE_ESM` until HH-4.
+  not compile as CommonJS and compiles as a module; then they run as an ES module. A text that
+  compiles as neither gives the error of the module if its first fault is an `import` or an `export`.
 - Built-in modules are made at their first use and kept in `K.mods`: `node:process`,
   `node:events` and the `process` object are embedded JS (`src/node/lib/`) on Rust host
   functions (`lib/events.js` is a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`); `node:path` (posix; win32 on Windows, and `path.win32` everywhere), `node:os`, `node:module` and
@@ -661,7 +671,9 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
   node rejects it: `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` with no option,
   `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG` for a function (node 24 without
   `--experimental-vm-modules`); with `constants.USE_MAIN_CONTEXT_DEFAULT_LOADER` it uses the
-  ep9_rt loader. The code is at the end of the message (HH-9). Gap (G): an `import()` that runs
+  ep9_rt loader, and the modules run in the context of the script (node: in the main one). So a CommonJS
+  or built-in module is refused there with a `TypeError` (G: `require` lives in the main context). Gap
+  (G): an `import()` that runs
   after the script returns (a function of the script called later, a job, a timer, the
   function of `compileFunction`) uses the ep9_rt loader, as the VM keeps no host data per
   script (route RT-VM-IMPORT, ep9_vm). The check is by the referrer's file name: while the

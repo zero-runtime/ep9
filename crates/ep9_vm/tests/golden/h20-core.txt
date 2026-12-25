@@ -1295,3 +1295,9 @@ embed (not core): impl TierCx<'_> :: pub fn runs_on(&self, FunctionRef<'_>, u32)
 embed (not core): impl FunctionRef<'_> :: pub fn loop_polls(self, &ep9_bytecode::Instruction<'_>) -> u32
 abi: impl<'s> Cx<'s> :: pub fn is_undetachable(&self, impl Into<Local<'s>>) -> bool
 abi: impl<'s> Cx<'s> :: pub fn make_undetachable(&mut self, impl Into<Local<'s>>) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn run_script_in_wrapper(&mut self, VerifiedUnit, &str, u32) -> JsResult<Local<'s>>
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] #[non_exhaustive] pub enum ModuleFailure<'a> { Host, Attribute { key: &'a str, value: &'a str, referrer: &'a str, specifier: &'a str }, Export { module: &'a str, importer: &'a str, specifier: &'a str, name: &'a str }, Ambiguous { importer: &'a str, specifier: &'a str, name: &'a str }, Json { module: &'a str, message: &'a str } }
+embed (not core): #[derive(Debug)] pub enum RequiredModule<'s> { Done(Local<'s, JsObject>), Async, Running { module: String, importer: Option<(String, String)> } }
+embed (not core): impl Isolate :: pub fn set_module_error_hook(&mut self, Option<for<'s> fn(&mut Cx<'s>, ModuleFailure<'_>) -> JsResult<()>>)
+path: ep9_vm::ModuleFailure = host::ModuleFailure
+path: ep9_vm::RequiredModule = module::RequiredModule

@@ -1,0 +1,10 @@
+{
+  "name": "errors",
+  "imports": {
+    "#ok": "./lib/ok.js",
+    "#bad": "./lib/none.js",
+    "#ext": "dep",
+    "#a/*": "./lib/*.js",
+    "#t": "../x.js"
+  }
+}

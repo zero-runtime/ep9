@@ -1,0 +1,11 @@
+defer.mjs SyntaxError true
+source.mjs SyntaxError true
+defer-call.mjs SyntaxError true
+defer-call.cjs SyntaxError true
+require SyntaxError true
+require cjs SyntaxError true
+eval SyntaxError true
+indirect eval SyntaxError true
+Function SyntaxError true
+vm SyntaxError true
+a default,1,2,3

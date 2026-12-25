@@ -1,0 +1,23 @@
+p first Error ERR_REQUIRE_CYCLE_MODULE Cannot import CommonJS Module ./p.cjs in a cycle. (from <dir>/again/q.mjs)
+p second Error ERR_REQUIRE_CYCLE_MODULE Cannot import CommonJS Module ./p.cjs in a cycle. (from <dir>/again/q.mjs)
+q before 80
+q runs config
+q after 80
+q 80
+m2 first Error ERR_REQUIRE_CYCLE_MODULE Cannot import Module ./m1.mjs in a cycle. (from <dir>/again/m3.mjs)
+m2 second Error ERR_REQUIRE_CYCLE_MODULE Cannot import Module ./m1.mjs in a cycle. (from <dir>/again/m3.mjs)
+m1.mjs late undefined
+m3.mjs got m3 has m1
+c __esModule,b,default
+c again b
+d d b
+a.mjs a a b
+b.mjs b,default undefined
+y 1,,
+x 2
+xy.mjs  undefined
+z.mjs z 1,,
+n first Error ERR_REQUIRE_CYCLE_MODULE Cannot import CommonJS Module ./n.cjs in a cycle. (from <dir>/again/o.mjs)
+n second Error ERR_REQUIRE_CYCLE_MODULE Cannot import CommonJS Module ./n.cjs in a cycle. (from <dir>/again/o.mjs)
+n 2
+n later 1,2

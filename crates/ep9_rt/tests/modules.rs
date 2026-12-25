@@ -504,9 +504,9 @@ fn t2_require_inside_import_inside_require() {
     assert_eq!((status, out.as_str()), (0, "main true\nm c d true\n"));
 }
 
-/// `require` of an ES module is ERR_REQUIRE_ESM until HH-4; of a built-in module with a stage 3
+/// `require` of an ES module runs it; of a built-in module with a stage 3
 /// body its exports, of one with no body yet `ERR_UNKNOWN_BUILTIN_MODULE`; `require.cache` is
-/// the cache, so a deleted entry loads again.
+/// the cache, so a deleted entry loads again (an ES module in it counts too).
 #[test]
 fn t2_require_esm_builtins_and_the_cache() {
     let d = Dir::new("cjs-esm");
@@ -529,7 +529,7 @@ fn t2_require_esm_builtins_and_the_cache() {
         (status, out.as_str()),
         (
             0,
-            "esm ERR_REQUIRE_ESM\nbuiltin ok ERR_UNKNOWN_BUILTIN_MODULE\nonce 1\nagain 2 2\n"
+            "esm ok\nbuiltin ok ERR_UNKNOWN_BUILTIN_MODULE\nonce 1\nagain 2 3\n"
         )
     );
 }
@@ -578,7 +578,7 @@ fn t2_a_compile_error_of_a_commonjs_entry_has_the_source_column() {
 }
 
 /// Rule G-9 for the stage 2 slots of `K`: a bad `K.cjs`, a bad cache entry or a bad `K.json`
-/// is a `TypeError` with status 1, never a panic (status 70); a bad `K.req` is a TypeError of
+/// is a `TypeError` with status 1, never a panic (status 70); a bad `K.req` or `K.names` is one of
 /// the facade's call.
 #[test]
 fn t2_bad_commonjs_slots_of_the_keep_table_are_type_errors() {
@@ -586,7 +586,6 @@ fn t2_bad_commonjs_slots_of_the_keep_table_are_type_errors() {
     d.file("c.js", b"module.exports = 1;\n");
     d.file("j.json", b"{}\n");
     d.file("i.cjs", b"module.exports = 2;\n");
-    d.file("m.mjs", b"import i from './i.cjs';\nprint(i);\n");
     for (i, (code, want)) in [
         ("K.cjs = 1; require('./c.js');", "K.cjs is not an object"),
         (
@@ -598,7 +597,11 @@ fn t2_bad_commonjs_slots_of_the_keep_table_are_type_errors() {
             "K.json is not a function",
         ),
         (
-            "K.req = null; import('./m.mjs').catch((e) => { throw e; });",
+            "K.req = null; import('node:os').catch((e) => { throw e; });",
+            "TypeError",
+        ),
+        (
+            "K.names = null; import('./i.cjs').catch((e) => { throw e; });",
             "TypeError",
         ),
     ]
@@ -672,9 +675,8 @@ fn t3_built_in_modules_under_require_and_import() {
     assert_eq!(rest, ["import http true", "import os true"], "{out}");
 }
 
-/// Stage 3, rule R4: a `.js` file with no type that has ES module syntax is an ES module, so
-/// `require` of it is `ERR_REQUIRE_ESM` until HH-4 (node 24 loads it: `require(esm)`, so this
-/// is no e2e twin); `import()` of it works.
+/// Stage 3, rule R4: a `.js` file with no type that has ES module syntax is an ES module under
+/// `require` and `import()`, and both give the one module.
 #[test]
 fn t3_a_detected_es_module_under_require_and_import() {
     let d = Dir::new("detect-require");
@@ -683,12 +685,12 @@ fn t3_a_detected_es_module_under_require_and_import() {
     d.file("plain.js", b"module.exports = 'plain';\n");
     let main = d.file(
         "main.js",
-        b"try { require('./esm.js'); } catch (e) { print(e.code); }\n\
-          print(require('./plain.js'));\n\
-          import('./esm.js').then((m) => print('a', m.a));\n",
+        b"const esm = require('./esm.js');\n\
+          print(esm.a, require('./plain.js'));\n\
+          import('./esm.js').then((m) => print('a', m.a, m === esm));\n",
     );
     let (status, out) = run_file(&main);
-    assert_eq!((status, out.as_str()), (0, "ERR_REQUIRE_ESM\nplain\na 1\n"));
+    assert_eq!((status, out.as_str()), (0, "1 plain\na 1 true\n"));
 }
 
 /// Rule G-9 for the stage 3 slots of `K`: a bad `K.mods`, `K.ticks` under `process.nextTick` or
@@ -968,4 +970,178 @@ fn import_meta_of_eval_module_code() {
         d.0.display()
     );
     assert_eq!((status, out.as_str()), (0, want.as_str()));
+}
+
+// ---- the hooks of the loader and node:vm -----------------------------------------------------
+
+/// The start of the programs below: `show(e, realm)` prints an error with its realm (that of the function
+/// `realm`, or another one), and with a word if its stack has a text of the engine in it.
+const SHOW: &[u8] = b"const vm = require('node:vm');\n\
+    const path = require('node:path');\n\
+    const url = require('node:url').pathToFileURL(__dirname).href;\n\
+    const here = (s) => String(s).replaceAll(url, '<url>').replaceAll(__dirname, '<dir>').replaceAll('\\\\', '/');\n\
+    const show = (name, e, realm) => {\n\
+      const F = realm.constructor, made = e.constructor.constructor;\n\
+      const first = here(e.stack).split('\\n    at ')[0].split('\\n').pop();\n\
+      const engine = /ep9|crates|[.]rs\\b|[.]names|Symbol[.]for/.test(here(e.stack)) ? 'ENGINE ' + e.stack : 'clean';\n\
+      print(name, made === F ? 'own' : 'OTHER', made('return typeof process')(), engine, first);\n\
+    };\n";
+
+/// A folder with modules that fail, and the output of `program` in it.
+fn failing_modules(name: &str, program: &str) -> String {
+    let d = Dir::new(name);
+    for (file, text) in [
+        ("tla.mjs", "await 1; export default 1;"),
+        ("syntax.mjs", "export const a = ;"),
+        ("syntax.cjs", "let x = ;"),
+        ("noname.mjs", "import { b } from './ok.mjs';"),
+        ("ok.mjs", "export const a = 1;"),
+        ("throws.cjs", "null.x;"),
+        ("cycle.mjs", "import './cycle.cjs';"),
+        ("cycle.cjs", "require('./cycle.mjs');"),
+    ] {
+        d.file(file, text.as_bytes());
+    }
+    let main = d.file("main.js", &[SHOW, program.as_bytes()].concat());
+    let (status, out) = run_file(&main);
+    assert_eq!(status, 0, "{out}");
+    out
+}
+
+/// HH-9: an error of `import()` in a `node:vm` context is one of that context. (node gives one of the
+/// main context, with its `Function`.)
+#[test]
+fn hh9_an_error_of_the_loader_is_of_the_realm_that_asks() {
+    let out = failing_modules(
+        "hh9-vm",
+        "const files = ['none.mjs', 'syntax.mjs', 'noname.mjs', 'ok.mjs?', 'throws.cjs', 'none'];\n\
+         const context = vm.createContext({ files });\n\
+         const importModuleDynamically = vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER;\n\
+         const filename = path.join(__dirname, 'code.js');\n\
+         const code = `(async () => { const all = [];\n\
+           for (const f of files) try { await import(f.includes('.') ? './' + f : f); all.push([f]); }\n\
+           catch (e) { all.push([f, e]); }\n\
+           try { await import('./ok.mjs', { with: { type: 'json' } }); } catch (e) { all.push(['type', e]); }\n\
+           return all; })()`;\n\
+         (async () => {\n\
+           const own = vm.runInContext('(function () {})', context);\n\
+           for (const [f, e] of await vm.runInContext(code, context, { importModuleDynamically, filename }))\n\
+             if (e) show(f, e, own); else print(f, 'loads');\n\
+         })();",
+    );
+    assert_eq!(
+        out,
+        "none.mjs own undefined clean Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/none.mjs' \
+         imported from <dir>/code.js\n\
+         syntax.mjs own undefined clean SyntaxError: Unexpected token ';'\n\
+         noname.mjs own undefined clean SyntaxError: The requested module './ok.mjs' does not provide an \
+         export named 'b'\n\
+         ok.mjs? loads\n\
+         throws.cjs own undefined clean TypeError: import() of a CommonJS or built-in module from a \
+         node:vm context is not supported yet\n\
+         none own undefined clean Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'none' imported from \
+         <dir>/code.js\n\
+         type own undefined clean TypeError [ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE]: Module \
+         \"<url>/ok.mjs\" is not of type \"json\"\n"
+    );
+}
+
+/// HH-4: `require` of an ES module that a `node:vm` context calls gives errors of the realm of that
+/// `require`, as in node, and of no third one.
+#[test]
+fn hh4_an_error_of_require_is_of_the_realm_of_require() {
+    let out = failing_modules(
+        "hh4-vm",
+        "const get = vm.runInNewContext('(f) => { try { require(f); } catch (e) { return e; } }', { require });\n\
+         for (const f of ['tla.mjs', 'syntax.mjs', 'noname.mjs', 'cycle.mjs']) show(f, get('./' + f), require);",
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 4, "{out}");
+    for (line, file) in lines
+        .iter()
+        .zip(["tla.mjs", "syntax.mjs", "noname.mjs", "cycle.mjs"])
+    {
+        let head = format!("{file} own object clean ");
+        assert!(line.starts_with(&head), "{out}");
+    }
+}
+
+/// HH-5: the same for a CommonJS file, whose code runs in a wrapper that no error shows.
+#[test]
+fn hh5_an_error_of_a_commonjs_file_shows_no_wrapper() {
+    let out = failing_modules(
+        "hh5-vm",
+        "const get = vm.runInNewContext('(f) => { try { require(f); } catch (e) { return e; } }', { require });\n\
+         for (const f of ['syntax.cjs', 'throws.cjs']) {\n\
+           const e = get('./' + f);\n\
+           show(f, e, require);\n\
+           print(/function|exports|__dirname/.test(e.stack), here(e.stack).includes('<dir>/' + f + ':1'));\n\
+         }",
+    );
+    assert_eq!(
+        out,
+        "syntax.cjs own object clean SyntaxError: Unexpected token ';'\nfalse true\n\
+         throws.cjs own object clean TypeError: Cannot read properties of null (reading 'x')\n\
+         false true\n"
+    );
+}
+
+/// The forms of a path on Windows, with the answers of node 24.22.1: a drive is a scheme under `import`,
+/// a backslash at the start is no path there, and `require` takes each form.
+#[cfg(windows)]
+#[test]
+fn windows_paths_are_urls_under_import() {
+    let d = Dir::new("win-forms");
+    d.file("w d/x y.mjs", b"export default 'loads';");
+    d.file("w.cjs", b"module.exports = 'loads';");
+    let main = d.file(
+        "main.mjs",
+        b"import { createRequire } from 'node:module';\n\
+          import * as path from 'node:path';\n\
+          const dir = import.meta.dirname, slashes = dir.replaceAll('\\\\', '/');\n\
+          const require = createRequire(import.meta.url);\n\
+          const show = (s) => s.replaceAll(dir, '<dir>').replaceAll(slashes, '<dir>').replaceAll(dir[0] + ':', '<c>:')\n\
+            .replaceAll(dir[0].toLowerCase() + ':', '<c>:').replaceAll(dir.slice(2), '<rest>').replaceAll(slashes.slice(2), '<rest>');\n\
+          for (const s of [dir + '\\\\w.cjs', slashes + '/w.cjs', slashes + '/w d/x y.mjs', dir[0].toLowerCase() + dir.slice(1) + '\\\\w.cjs',\n\
+            '.\\\\w.cjs', dir.slice(2) + '\\\\w.cjs', '\\\\\\\\localhost\\\\none\\\\w.cjs', '//localhost/none/w.cjs', './w d\\\\x y.mjs',\n\
+            slashes.slice(2) + '/w.cjs', 'file:///' + slashes + '/w%20d/x%20y.mjs']) {\n\
+            try { print(show(s), (await import(s)).default); } catch (e) { print(show(s), e.name, e.code, show(e.message)); }\n\
+          }\n\
+          for (const s of [dir + '\\\\w.cjs', slashes + '/w.cjs', slashes + '/w d/x y.mjs', '.\\\\w.cjs', dir.slice(2) + '\\\\w.cjs']) {\n\
+            const v = require(s); print(show(s), v.default ?? v);\n\
+          }\n\
+          try { require('./none.js'); } catch (e) { print(show(e.message)); }\n",
+    );
+    let (status, out) = run_file(&main);
+    assert_eq!(status, 0, "{out}");
+    let scheme = "Error ERR_UNSUPPORTED_ESM_URL_SCHEME Only URLs with a scheme in: file, data, and node are \
+                  supported by the default ESM loader. On Windows, absolute paths must be valid file:// URLs. \
+                  Received protocol '<c>:'";
+    let name = |s: &str| {
+        format!(
+            "{s} TypeError ERR_INVALID_MODULE_SPECIFIER Invalid module \"{s}\" is not a valid package name \
+             imported from <dir>\\main.mjs"
+        )
+    };
+    let want = [
+        format!("<dir>\\w.cjs {scheme}"),
+        format!("<dir>/w.cjs {scheme}"),
+        format!("<dir>/w d/x y.mjs {scheme}"),
+        format!("<c>:<rest>\\w.cjs {scheme}"),
+        name(".\\w.cjs"),
+        name("<rest>\\w.cjs"),
+        name("\\\\localhost\\none\\w.cjs"),
+        "//localhost/none/w.cjs TypeError ERR_INVALID_FILE_URL_PATH File URL path must be absolute"
+            .into(),
+        "./w d\\x y.mjs loads".into(),
+        "<rest>/w.cjs loads".into(),
+        "file:///<dir>/w%20d/x%20y.mjs loads".into(),
+        "<dir>\\w.cjs loads".into(),
+        "<dir>/w.cjs loads".into(),
+        "<dir>/w d/x y.mjs loads".into(),
+        ".\\w.cjs loads".into(),
+        "<rest>\\w.cjs loads".into(),
+        "Cannot find module './none.js'\nRequire stack:\n- <dir>\\main.mjs".into(),
+    ];
+    assert_eq!(out, want.join("\n") + "\n");
 }

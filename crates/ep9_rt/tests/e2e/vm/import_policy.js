@@ -1,16 +1,14 @@
 // node:vm import() in vm code (Codex rt-vm finding 3): node rejects it unless the script gives
 // importModuleDynamically: constants.USE_MAIN_CONTEXT_DEFAULT_LOADER (a function needs
 // --experimental-vm-modules, so node 24 rejects that too). ep9rt rejects each import() that runs
-// while the script runs; an import() of the program's own code that the script calls loads. Until
-// HH-9 gives an import error a code property, ep9rt has the code at the end of the message.
+// while the script runs; an import() of the program's own code that the script calls loads.
 const vm = require('node:vm');
-const code = (e) => e.code ?? e.message.slice(e.message.lastIndexOf('[') + 1, -1);
 const show = async (label, p) => {
   try {
     const m = await p;
     print(label, 'loaded', typeof m.join);
   } catch (e) {
-    print(label, code(e));
+    print(label, e.name, e.code, e.message);
   }
 };
 const loader = vm.constants.USE_MAIN_CONTEXT_DEFAULT_LOADER;

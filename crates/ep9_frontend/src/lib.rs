@@ -52,7 +52,7 @@ mod worker;
 
 pub use bytecodegen::{
     CodegenError, CompileOptions, Determinism, Unsupported, check_determinism, compile,
-    compile_module, compile_script, compile_script_with_completion,
+    compile_module, compile_script, compile_script_with_completion, compile_with_phases,
 };
 pub use depth::{AST_CAP, DepthLayer, PRESCAN_CAP};
 pub use eval::{compile_eval, compile_shim_script_with_completion};

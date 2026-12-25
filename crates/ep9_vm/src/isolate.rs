@@ -842,11 +842,12 @@ impl Isolate {
 /// `this` is the global object for a script and undefined for module code. The body of
 /// [`abi::Cx::run_script`] and of the test helper `run_raw`. Works from Rust with no frame and from
 /// a host call (a nested run on top of the caller's frames).
-fn run_unit(cx: &mut Cx, unit: VerifiedUnit, file: &str) -> Res<u64> {
+fn run_unit(cx: &mut Cx, unit: VerifiedUnit, file: &str, head: u32) -> Res<u64> {
     let rt = cx.rt();
     let module = unit.header.code_kind == ep9_bytecode::CodeKind::Module;
     let index = u32::try_from(rt.units.borrow().len()).expect("fewer than 2^32 units");
     let lu = LoadedUnit::load(rt, unit, file.to_string(), index);
+    lu.head.set(head);
     let entry: *const FunctionInfo = &lu.infos[0];
     rt.units.borrow_mut().push(lu);
     let f = object::new_function(rt, entry, UNDEFINED);
@@ -983,7 +984,20 @@ impl<'s> abi::Cx<'s> {
     /// }
     /// ```
     pub fn run_script(&mut self, unit: VerifiedUnit, file: &str) -> JsResult<Local<'s>> {
-        let b = run_unit(self.inner(), unit, file)?;
+        self.run_script_in_wrapper(unit, file, 0)
+    }
+
+    /// [`run_script`](Self::run_script) of a text that the host made from the text of `file` (HH-5): the
+    /// first `head` characters of line 1 (ASCII) are not in the file, so a stack text and the position
+    /// of an error count the columns of line 1 behind them. The text of a CommonJS module is such a
+    /// text: a function head, the text of the file on the same line, and the end of the function.
+    pub fn run_script_in_wrapper(
+        &mut self,
+        unit: VerifiedUnit,
+        file: &str,
+        head: u32,
+    ) -> JsResult<Local<'s>> {
+        let b = run_unit(self.inner(), unit, file, head)?;
         // The hole never leaves the VM.
         Ok(Local::from_bits(if b == HOLE { UNDEFINED } else { b }))
     }

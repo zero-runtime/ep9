@@ -1,0 +1,138 @@
+./lib/ok: a,__esModule,default
+./lib/none: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module './lib/none'
+Require stack:
+- <dir>/load.cjs
+- <top>/require_errors.cjs
+./lib/none.js: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module './lib/none.js'
+Require stack:
+- <dir>/load.cjs
+- <top>/require_errors.cjs
+./lib/dir: dir
+./lib/withmain: s
+./lib/a.foo: foo
+./lib/missing.mjs: false Error {"code":"ERR_MODULE_NOT_FOUND","url":"<url>/lib/nope.mjs"}
+    Error [ERR_MODULE_NOT_FOUND]: Cannot find module '<dir>/lib/nope.mjs' imported from <dir>/lib/missing.mjs
+./lib/syntax.cjs: false SyntaxError {}
+    <dir>/lib/syntax.cjs:1
+const a = 1; let b = ;
+                     ^
+
+SyntaxError: Unexpected token ';'
+./lib/req_missing.cjs: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/lib/req_missing.cjs","<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module './nope.cjs'
+Require stack:
+- <dir>/lib/req_missing.cjs
+- <dir>/load.cjs
+- <top>/require_errors.cjs
+./lib/req2.cjs: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/lib/req_missing.cjs","<dir>/lib/req2.cjs","<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module './nope.cjs'
+Require stack:
+- <dir>/lib/req_missing.cjs
+- <dir>/lib/req2.cjs
+- <dir>/load.cjs
+- <top>/require_errors.cjs
+./lib/ok.js?x: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module './lib/ok.js?x'
+Require stack:
+- <dir>/load.cjs
+- <top>/require_errors.cjs
+./lib/ok.js#x: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module './lib/ok.js#x'
+Require stack:
+- <dir>/load.cjs
+- <top>/require_errors.cjs
+#ok: a,__esModule,default
+#bad: false Error {"code":"MODULE_NOT_FOUND","path":"<dir>/package.json"}
+    Error: Cannot find module '<dir>/lib/none.js'
+#ext: dep
+#a/none: false Error {"code":"MODULE_NOT_FOUND","path":"<dir>/package.json"}
+    Error: Cannot find module '<dir>/lib/none.js'
+#none: true TypeError {"code":"ERR_PACKAGE_IMPORT_NOT_DEFINED"}
+    TypeError [ERR_PACKAGE_IMPORT_NOT_DEFINED]: Package import specifier "#none" is not defined in package <dir>/package.json imported from <dir>/load.cjs
+#: true TypeError {"code":"ERR_INVALID_MODULE_SPECIFIER"}
+    TypeError [ERR_INVALID_MODULE_SPECIFIER]: Invalid module "#" is not a valid internal imports specifier name imported from <dir>/load.cjs
+#t: false Error {"code":"ERR_INVALID_PACKAGE_TARGET"}
+    Error [ERR_INVALID_PACKAGE_TARGET]: Invalid "imports" target "../x.js" defined for '#t' in the package config <dir>/package.json imported from <dir>/load.cjs
+dep: dep
+dep/sub: sub
+dep/none.js: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module 'dep/none.js'
+Require stack:
+- <dir>/load.cjs
+- <top>/require_errors.cjs
+none: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module 'none'
+Require stack:
+- <dir>/load.cjs
+- <top>/require_errors.cjs
+none/sub: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module 'none/sub'
+Require stack:
+- <dir>/load.cjs
+- <top>/require_errors.cjs
+@s/p: sp
+@s: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module '@s'
+Require stack:
+- <dir>/load.cjs
+- <top>/require_errors.cjs
+nomain: false Error {"code":"MODULE_NOT_FOUND","path":"<dir>/node_modules/nomain/package.json","requestPath":"nomain"}
+    Error: Cannot find module '<dir>/node_modules/nomain/none.js'. Please verify that the package.json has a valid "main" entry
+nopkg: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module 'nopkg'
+Require stack:
+- <dir>/load.cjs
+- <top>/require_errors.cjs
+nopkg/file: f
+exp: i
+exp/gone: false Error {"code":"MODULE_NOT_FOUND","path":"<dir>/node_modules/exp"}
+    Error: Cannot find module '<dir>/node_modules/exp/gone.js'
+exp/null: false Error {"code":"ERR_PACKAGE_PATH_NOT_EXPORTED"}
+    Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: Package subpath './null' is not defined by "exports" in <dir>/node_modules/exp/package.json
+exp/bad: false Error {"code":"ERR_INVALID_PACKAGE_TARGET"}
+    Error [ERR_INVALID_PACKAGE_TARGET]: Invalid "exports" target "bad.js" defined for './bad' in the package config <dir>/node_modules/exp/package.json; targets must start with "./"
+exp/up: false Error {"code":"ERR_INVALID_PACKAGE_TARGET"}
+    Error [ERR_INVALID_PACKAGE_TARGET]: Invalid "exports" target "./../dep/main.js" defined for './up' in the package config <dir>/node_modules/exp/package.json
+exp/p/none: false Error {"code":"MODULE_NOT_FOUND","path":"<dir>/node_modules/exp"}
+    Error: Cannot find module '<dir>/node_modules/exp/p/none.js'
+exp/none: false Error {"code":"ERR_PACKAGE_PATH_NOT_EXPORTED"}
+    Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: Package subpath './none' is not defined by "exports" in <dir>/node_modules/exp/package.json
+exp/onlyreq: i
+exp/onlyimp: false Error {"code":"ERR_PACKAGE_PATH_NOT_EXPORTED"}
+    Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: Package subpath './onlyimp' is not defined by "exports" in <dir>/node_modules/exp/package.json
+exp/p/../i: true TypeError {"code":"ERR_INVALID_MODULE_SPECIFIER"}
+    TypeError [ERR_INVALID_MODULE_SPECIFIER]: Invalid module "./p/../i" request is not a valid match in pattern "./p/*" for the "exports" resolution of <dir>/node_modules/exp/package.json
+nodot: false Error {"code":"ERR_PACKAGE_PATH_NOT_EXPORTED"}
+    Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: No "exports" main defined in <dir>/node_modules/nodot/package.json
+mixed: false Error {"code":"ERR_INVALID_PACKAGE_CONFIG"}
+    Error [ERR_INVALID_PACKAGE_CONFIG]: Invalid package config <dir>/node_modules/mixed/package.json. "exports" cannot contain some keys starting with '.' and some not. The exports object must either be an object of package subpath keys or an object of main entry condition name keys only.
+badjson: false Error {"code":"ERR_INVALID_PACKAGE_CONFIG"}
+    Error: Invalid package config <dir>/node_modules/badjson/package.json.
+gonemain: false Error {"code":"MODULE_NOT_FOUND","path":"<dir>/node_modules/gonemain/package.json","requestPath":"gonemain"}
+    Error: Cannot find module '<dir>/node_modules/gonemain/index.js'. Please verify that the package.json has a valid "main" entry
+gonex: false Error {"code":"MODULE_NOT_FOUND","path":"<dir>/node_modules/gonex"}
+    Error: Cannot find module '<dir>/node_modules/gonex/index.cjs'
+node:nope: false Error {"code":"ERR_UNKNOWN_BUILTIN_MODULE"}
+    Error [ERR_UNKNOWN_BUILTIN_MODULE]: No such built-in module: node:nope
+https://example.com/x.js: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module 'https://example.com/x.js'
+Require stack:
+- <dir>/load.cjs
+- <top>/require_errors.cjs
+file:///x.js: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module 'file:///x.js'
+Require stack:
+- <dir>/load.cjs
+- <top>/require_errors.cjs
+..: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module '..'
+Require stack:
+- <dir>/load.cjs
+- <top>/require_errors.cjs
+resolve: false Error {"code":"MODULE_NOT_FOUND","requireStack":["<dir>/load.cjs","<top>/require_errors.cjs"]}
+    Error: Cannot find module './none'
+Require stack:
+- <dir>/load.cjs
+- <top>/require_errors.cjs

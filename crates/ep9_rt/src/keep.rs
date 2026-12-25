@@ -18,6 +18,7 @@
 //!    K.json   JSON.parse at the bootstrap   the JSON loader of `require` (user code may change
 //!                                           the global JSON later)
 //!    K.req    a host function               the CommonJS loader of the `import` facade (cjs.rs)
+//!    K.names  a host function               the same, with the values of the names of the file
 //!    K.mods   name ─► module exports        the built-in modules made so far (stage 3; made at
 //!                                           first use: `node/mod.rs`)
 //!    K.hooks  { fatal, exit, beforeExit }   the process event hooks of `node/lib/process.js`
