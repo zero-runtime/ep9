@@ -63,11 +63,26 @@ pub struct Options {
     pub stack_mib: usize,
     /// `--lazy-eval`: the lazy compiler hooks of the isolate (`lazy.rs`).
     pub lazy_eval: LazyEval,
+    /// `--lazy-files`: `ep9_frontend::set_lazy_files`.
+    pub lazy_files: LazyEval,
     /// `--eval-recognizer`: `ep9_frontend::set_eval_recognizer`.
     pub eval_recognizer: bool,
     pub unit: units::Flags, // `--unit`, `--unit-strict`, `--load-stats`
     /// `--debug-stress` (a test mode, not in the usage text): `Isolate::debug_stress`.
     pub debug_stress: bool,
+}
+
+impl Options {
+    /// What `--lazy-files` comes to with the other flags: the listing and the facts are of whole
+    /// units.
+    pub fn files_mode(&self) -> LazyEval {
+        let whole = self.print_bytecode || self.facts_out.is_some();
+        if whole || self.lazy_eval == LazyEval::Off {
+            LazyEval::Off
+        } else {
+            self.lazy_files
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -121,6 +136,7 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
         gc_stats: GcStatsMode::Off,
         stack_mib: 64,
         lazy_eval: LazyEval::DEFAULT,
+        lazy_files: LazyEval::FILES,
         eval_recognizer: true,
         unit: units::Flags::default(),
         debug_stress: false,
@@ -171,6 +187,10 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             "--lazy-eval" => {
                 opts.lazy_eval = lazy_eval(it.next().ok_or("--lazy-eval needs a value")?)?;
             }
+            "--lazy-files" => {
+                let v = it.next().ok_or("--lazy-files needs a value")?;
+                opts.lazy_files = lazy_switch("--lazy-files", v)?;
+            }
             "--eval-recognizer" => {
                 let v = it.next().ok_or("--eval-recognizer needs a value")?;
                 opts.eval_recognizer = eval_recognizer(v)?;
@@ -206,6 +226,9 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             }
             a if a.starts_with("--lazy-eval=") => {
                 opts.lazy_eval = lazy_eval(&a["--lazy-eval=".len()..])?;
+            }
+            a if a.starts_with("--lazy-files=") => {
+                opts.lazy_files = lazy_switch("--lazy-files", &a["--lazy-files=".len()..])?;
             }
             a if a.starts_with("--eval-recognizer=") => {
                 opts.eval_recognizer = eval_recognizer(&a["--eval-recognizer=".len()..])?;
@@ -260,8 +283,12 @@ pub fn parse(argv: &[String]) -> Result<Command, String> {
 }
 
 fn lazy_eval(v: &str) -> Result<LazyEval, String> {
-    LazyEval::from_name(v)
-        .ok_or_else(|| format!("bad --lazy-eval value {v:?} (one of: off, on, force)"))
+    lazy_switch("--lazy-eval", v)
+}
+
+/// The value of the switch `flag`.
+fn lazy_switch(flag: &str, v: &str) -> Result<LazyEval, String> {
+    LazyEval::from_name(v).ok_or_else(|| format!("bad {flag} value {v:?} (one of: off, on, force)"))
 }
 
 fn eval_recognizer(v: &str) -> Result<bool, String> {
@@ -281,11 +308,16 @@ pub fn usage_text() -> String {
         "  --lazy-eval <mode>   eval code compiles its inner functions at their first call: off, on
                        (eval code of {} KiB or more) or force (all eval code and
                        Function() bodies); default: {}
+  --lazy-files <mode>  the same for a sloppy script and for modules: off, on (a file of {} KiB or
+                       more) or force (all); off with --lazy-eval off, --print-bytecode and
+                       --facts-out; default: {}
   --eval-recognizer <on|off>  a lazy eval text whose functions one fast pass proves valid is
                        parsed without their bodies; default: on
 ",
         LazyEval::MIN_TEXT / 1024,
-        LazyEval::DEFAULT.name()
+        LazyEval::DEFAULT.name(),
+        ep9_frontend::MIN_FILE / 1024,
+        LazyEval::FILES.name()
     );
     USAGE.replacen("  --reprl ", &format!("{lazy}  --reprl "), 1)
 }
@@ -472,6 +504,15 @@ mod tests {
             assert_eq!(run(&[&joined, "-e", "1"]).unwrap().lazy_eval, l);
             let o = run(&["--lazy-eval", l.name(), "x.js"]).unwrap();
             assert_eq!(o.lazy_eval, l);
+            let joined = format!("--lazy-files={}", l.name());
+            assert_eq!(run(&[&joined, "-e", "1"]).unwrap().files_mode(), l);
+            let o = run(&["--lazy-files", l.name(), "x.js"]).unwrap();
+            assert_eq!(o.lazy_files, l);
+        }
+        assert_eq!(run(&["x.js"]).unwrap().files_mode(), LazyEval::FILES);
+        for whole in ["--print-bytecode", "--facts-out=f.bin", "--lazy-eval=off"] {
+            let o = run(&["--lazy-files=force", whole, "x.js"]).unwrap();
+            assert_eq!(o.files_mode(), LazyEval::Off, "{whole}");
         }
         assert!(run(&["x.js"]).unwrap().eval_recognizer);
         for (v, on) in [("on", true), ("off", false)] {
@@ -499,6 +540,9 @@ mod tests {
         assert!(run(&["--lazy-eval", "yes", "a.js"]).is_err());
         assert!(run(&["--lazy-eval=", "a.js"]).is_err());
         assert!(run(&["a.js", "--lazy-eval"]).is_err());
+        assert!(run(&["--lazy-files", "yes", "a.js"]).is_err());
+        assert!(run(&["--lazy-files=", "a.js"]).is_err());
+        assert!(run(&["a.js", "--lazy-files"]).is_err());
         assert!(run(&["--eval-recognizer=yes", "a.js"]).is_err());
         assert!(run(&["a.js", "--eval-recognizer"]).is_err());
         for bad in [
@@ -588,9 +632,14 @@ mod tests {
         let t = usage_text();
         assert_eq!(t.matches("  --lazy-eval <mode>").count(), 1, "{t}");
         let default = format!(
-            "bodies); default: {}\n  --eval-recognizer ",
+            "bodies); default: {}\n  --lazy-files ",
             LazyEval::DEFAULT.name()
         );
+        let files = format!(
+            "--facts-out; default: {}\n  --eval-recognizer ",
+            LazyEval::FILES.name()
+        );
+        assert!(t.contains(&files), "{t}");
         assert!(t.contains("default: on\n  --reprl "), "{t}");
         assert!(t.contains(&default), "{t}");
     }

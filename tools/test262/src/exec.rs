@@ -32,7 +32,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind};
-use ep9_frontend::{CodegenError, CompileError, CompileOptions, LazyEval, SourceOpts, Strictness};
+use ep9_frontend::{
+    CodegenError, CompileError, CompileOptions, FileKind, LazyEval, SourceOpts, Strictness,
+};
 use ep9_heap::HeapConfig;
 use ep9_vm::{
     Args, CompileFailure, CompileResult, CompilerHooks, Cx, Exception, ExecOptions, Feedback,
@@ -91,6 +93,8 @@ pub struct Options {
     pub triple: &'static str,
     /// `--lazy-eval`: the lazy compiler hooks of every isolate (`lazy.rs`).
     pub lazy_eval: LazyEval,
+    /// `--lazy-files`: the tests and the harness files compile only the functions that run.
+    pub lazy_files: LazyEval,
 }
 
 pub struct WorkerOptions {
@@ -101,6 +105,8 @@ pub struct WorkerOptions {
     pub exec: ExecOptions,
     /// `--lazy-eval`.
     pub lazy_eval: LazyEval,
+    /// `--lazy-files`; off with `--lazy-eval off`.
+    pub lazy_files: LazyEval,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -515,6 +521,16 @@ pub(crate) fn compile(
 ) -> Result<ep9_bytecode::VerifiedUnit, CodegenError> {
     if fault_for("internal", name) {
         return Err(CodegenError::Internal(format!("injected for {name}")));
+    }
+    // `--lazy-files` ([`ep9_frontend::set_lazy_files`]). An error can be an import phase, which only
+    // the last entry takes.
+    let kind = if opts == SourceOpts::module() {
+        Some(FileKind::Module)
+    } else {
+        (opts == SourceOpts::script(Strictness::Sloppy)).then_some(FileKind::Script)
+    };
+    if let Some(Ok(unit)) = kind.map(|kind| ep9_frontend::compile_file(src, kind)) {
+        return Ok(unit);
     }
     ep9_frontend::compile_with_phases(src, opts, CompileOptions::default())
 }
@@ -1095,6 +1111,7 @@ pub fn worker(opts: WorkerOptions) -> ExitCode {
         .name("ep9-test262-run".into())
         .stack_size(RUN_STACK_BYTES)
         .spawn(move || {
+            ep9_frontend::set_lazy_files(opts.lazy_files);
             let watchdog = Watchdog::start();
             let mut harness = Harness::default();
             let stdin = io::stdin();
@@ -1656,6 +1673,8 @@ pub fn run(opts: &Options, tier: ep9_tier::TierFlags) -> ExitCode {
         opts.feedback.name().into(),
         "--lazy-eval".into(),
         opts.lazy_eval.name().into(),
+        "--lazy-files".into(),
+        opts.lazy_files.name().into(),
     ];
     if tier.force {
         worker_args.extend(["--force-tier".into(), "baseline".into()]);
@@ -1763,6 +1782,9 @@ pub fn run(opts: &Options, tier: ep9_tier::TierFlags) -> ExitCode {
             format!(", lazy-eval {}", opts.lazy_eval.name())
         }
     );
+    if opts.lazy_files != LazyEval::FILES {
+        println!("  lazy files: {}", opts.lazy_files.name());
+    }
     println!("  test262: {}", root.display());
     if let Some(path) = &opts.skip_list {
         println!(
@@ -2000,11 +2022,12 @@ fn summary_json(
     );
     let _ = write!(
         out,
-        ",\"workers\":{},\"timeout_ms\":{},\"gc_stress\":{},\"feedback_threshold\":{},\"lazy_eval\":\"{}\",\"lazy_eval_default\":\"{}\",\"skipped\":{}",
+        ",\"workers\":{},\"timeout_ms\":{},\"gc_stress\":{},\"feedback_threshold\":{},\"lazy_files\":\"{}\",\"lazy_eval\":\"{}\",\"lazy_eval_default\":\"{}\",\"skipped\":{}",
         opts.threads,
         opts.timeout.as_millis(),
         opts.gc_stress,
         opts.feedback_threshold,
+        opts.lazy_files.name(),
         // The mode of this run and the engine's default: the m3-exit gate reads a run only
         // when they are equal. Before "skipped": tests read it and "skipped_paths" side by side.
         opts.lazy_eval.name(),

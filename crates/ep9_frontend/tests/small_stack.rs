@@ -20,7 +20,7 @@
 
 use std::thread;
 
-use ep9_bytecode::{EvalContext, FunctionId, FunctionRequest};
+use ep9_bytecode::{EvalContext, FunctionId, FunctionRequest, SlotNames};
 use ep9_frontend::{
     CodegenError, CompileError, CompileOptions, LazyMode, compile_eval_lazy, compile_one,
 };
@@ -95,6 +95,7 @@ fn answer(text: &str) -> Answer {
             unit: &made.unit,
             function: FunctionId(1),
             context: &context,
+            names: &SlotNames::default(),
         })
     });
     Answer::Unit(Box::new((made, one.flatten())))

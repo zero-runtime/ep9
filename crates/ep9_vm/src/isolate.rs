@@ -849,6 +849,7 @@ fn run_unit(cx: &mut Cx, unit: VerifiedUnit, file: &str, head: u32) -> Res<u64> 
     let index = u32::try_from(rt.units.borrow().len()).expect("fewer than 2^32 units");
     let lu = LoadedUnit::load(rt, unit, file.to_string(), index);
     lu.head.set(head);
+    crate::lazy_eval::begin_file(&lu);
     let entry: *const FunctionInfo = &lu.infos[0];
     rt.units.borrow_mut().push(lu);
     crate::debug::unit_loaded(rt);

@@ -52,6 +52,7 @@ pub fn usage_text(front: &Front) -> String {
     let program = front.program;
     let extra = front.extra_usage;
     let (lazy_kib, lazy_default) = (LazyEval::MIN_TEXT / 1024, LazyEval::DEFAULT.name());
+    let (file_kib, files_default) = (ep9_frontend::MIN_FILE / 1024, LazyEval::FILES.name());
     let default = match front.default_port {
         Some(port) => format!(
             "; default {port}; the
@@ -94,6 +95,9 @@ options:
   --lazy-eval <mode>   eval code compiles its inner functions at their first call: off, on
                        (eval code of {lazy_kib} KiB or more) or force (all eval code and
                        Function() bodies); default: {lazy_default}
+  --lazy-files <mode>  the same for the files of the program (no TypeScript): off, on (a file of
+                       {file_kib} KiB or more) or force (all); off with --lazy-eval off;
+                       default: {files_default}
   -h, --help           print this text
 
 A file runs in node's format: .mjs an ES module, .cjs CommonJS, .js by the type field of the
@@ -117,10 +121,15 @@ node:url, node:util, node:v8 (startupSnapshot), node:vm.
 }
 
 fn lazy_eval(v: &str) -> Result<LazyEval, String> {
+    lazy_switch("--lazy-eval", v)
+}
+
+/// The value of the switch `flag`.
+fn lazy_switch(flag: &str, v: &str) -> Result<LazyEval, String> {
     LazyEval::ALL
         .into_iter()
         .find(|l| l.name() == v)
-        .ok_or_else(|| format!("bad --lazy-eval value {v:?} (one of: off, on, force)"))
+        .ok_or_else(|| format!("bad {flag} value {v:?} (one of: off, on, force)"))
 }
 
 /// The value of `--port`: decimal digits, 0 to 65535.
@@ -178,6 +187,10 @@ pub fn parse_with(
             "--module" => module = true,
             "--script" => script = true,
             "--gc-stress" => opts.heap.gc_stress = 1,
+            "--lazy-files" => {
+                let v = it.next().ok_or("--lazy-files needs a value")?;
+                opts.lazy_files = lazy_switch("--lazy-files", v)?;
+            }
             "--lazy-eval" => {
                 opts.lazy_eval = lazy_eval(it.next().ok_or("--lazy-eval needs a value")?)?;
             }
@@ -188,6 +201,9 @@ pub fn parse_with(
                     .ok()
                     .filter(|n| (1..=4096).contains(n))
                     .ok_or_else(|| format!("bad --stack-size value {v:?} (1..=4096)"))?;
+            }
+            a if a.starts_with("--lazy-files=") => {
+                opts.lazy_files = lazy_switch("--lazy-files", &a["--lazy-files=".len()..])?;
             }
             a if a.starts_with("--lazy-eval=") => {
                 opts.lazy_eval = lazy_eval(&a["--lazy-eval=".len()..])?;

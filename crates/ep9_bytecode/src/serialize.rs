@@ -250,6 +250,7 @@ fn write_strings(unit: &CompiledUnit) -> Vec<u8> {
 }
 
 fn write_scopes(unit: &CompiledUnit) -> Vec<u8> {
+    debug_assert!(unit.places.is_empty(), "a fragment unit has no file form");
     let mut out = Vec::new();
     put_len(&mut out, unit.scopes.len());
     for s in &unit.scopes {
@@ -1227,6 +1228,7 @@ fn read_sections(
         source,
         hints,
         module_records,
+        places: Vec::new(),
     })
 }
 

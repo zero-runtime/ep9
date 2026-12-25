@@ -229,7 +229,20 @@ fn verify_tables(unit: &CompiledUnit, scan: &mut Scan) -> Result<(), VerifyError
             }
         }
     }
+    // Scopes in ascending order, with one place for each slot, in ascending order.
+    if !unit.places.is_sorted_by(|(a, _), (b, _)| a.0 < b.0) {
+        return unit_err(VerifyErrorKind::ScopeId(unit.places[0].0.0));
+    }
+    let mut places_end = 0;
+    for (s, places) in &unit.places {
+        let slots = unit.scopes.get(s.index()).map(|s| s.slots.len());
+        if slots != Some(places.len()) || !places.is_sorted_by(|a, b| a < b) {
+            return unit_err(VerifyErrorKind::ScopeId(s.0));
+        }
+        places_end = places_end.max(places.last().map_or(0, |&last| u64::from(last) + 1));
+    }
     let max_ctx_slots = unit.scopes.iter().map(|s| s.slots.len()).max().unwrap_or(0) as u64;
+    let max_ctx_slots = max_ctx_slots.max(places_end);
     // Function tree: preorder of the parent links. `chain` is the ancestor chain of the
     // previous function, root first.
     let chain = &mut scan.chain;
@@ -993,8 +1006,9 @@ impl Operands<'_> {
                 let Constant::Scope(s) = cx.func.constants[insn.operand(0) as usize] else {
                     unreachable!("checked above")
                 };
+                // The context of a scope with places is never made here.
                 let slots = cx.unit.scopes[s.index()].slots.len() as i64;
-                if insn.operand(1) != slots {
+                if insn.operand(1) != slots || cx.unit.places_of(s).is_some() {
                     return Err(VerifyErrorKind::Context(1));
                 }
                 if opcode == Opcode::CreateFunctionContext && self.mapped_scope == Some(s) {

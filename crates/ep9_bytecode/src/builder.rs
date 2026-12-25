@@ -1404,6 +1404,8 @@ pub struct UnitBuilder {
     functions: Vec<Option<FunctionCode>>,
     hints: Option<Vec<u8>>,
     module_records: Option<ModuleRecords<UnitString>>,
+    /// [`CompiledUnit::places`].
+    places: Vec<(ScopeId, Box<[u32]>)>,
     /// Of [`UnitBuilder::fragment_of`]: the names of the outer scopes are the last strings.
     fragment: bool,
     error: Option<BuildError>,
@@ -1451,6 +1453,7 @@ impl UnitBuilder {
             scratch: Some(scratch),
             hints: None,
             module_records: None,
+            places: Vec::new(),
             fragment: false,
             error: None,
         };
@@ -1484,6 +1487,7 @@ impl UnitBuilder {
             scratch: Some(scratch),
             hints: None,
             module_records: None,
+            places: Vec::new(),
             fragment: true,
             error: None,
         }
@@ -1567,6 +1571,37 @@ impl UnitBuilder {
             flags: scope.flags,
         });
         ScopeId(self.scopes.len() as u32 - 1)
+    }
+
+    /// Adds `scope`, a scope around the function of a fragment unit of a file, below `outer`, with
+    /// only the `slots` that the function can use: the context slot of each one in ascending order,
+    /// and its name.
+    ///
+    /// # Panics
+    ///
+    /// As [`UnitBuilder::add_scope`].
+    pub fn add_part_of_scope<'t>(
+        &mut self,
+        scope: &Scope,
+        outer: Option<ScopeId>,
+        slots: impl IntoIterator<Item = (u32, &'t str, VariableMode)>,
+    ) -> ScopeId {
+        let scratch = self.scratch.as_mut().expect("the unit has its buffers");
+        let pool = &mut scratch.pool;
+        let slot = |(place, name, mode)| {
+            let name = StringId(pool.intern_text(name));
+            (ScopeSlot { name, mode }, place)
+        };
+        let (slots, places): (Vec<_>, Vec<_>) = slots.into_iter().map(slot).unzip();
+        self.scopes.push(Scope {
+            outer,
+            slots,
+            kind: scope.kind,
+            flags: scope.flags,
+        });
+        let id = ScopeId(self.scopes.len() as u32 - 1);
+        self.places.push((id, places.into()));
+        id
     }
 
     fn push_scope<N>(
@@ -1778,6 +1813,7 @@ impl UnitBuilder {
             source: self.source,
             hints: self.hints,
             module_records,
+            places: self.places,
         };
         verify(unit).map_err(BuildError::Verify)
     }

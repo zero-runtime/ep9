@@ -40,6 +40,7 @@ use super::eval_lazy::{objects_only_rust_memory_holds, shown};
 use super::{Asm, config, isolate, meta, on_big_stack, opts, unit};
 use crate::abi::{JsFunction, Local};
 use crate::frame::UNDEFINED;
+use crate::interp::slow::CLOSURES_DIRECT;
 use crate::lazy_eval::{MAX_FUNCTIONS, SCOPES_COMPARED, answers};
 use crate::unit::{FunctionInfo, LoadedUnit};
 use crate::{
@@ -528,18 +529,26 @@ fn nested_functions_compile_alone() {
 }
 
 /// Two closures of one stub run one compiled function, and a closure made after the compile is
-/// no stub: also in a function of a fragment that runs again.
+/// no stub: also in a function of a fragment that runs again. The handler itself makes each of the
+/// three (`closure_site.rs`), with the name and the length of the function.
 #[test]
 fn closures_of_a_stub_share_the_compiled_function() {
     let out = run(|cx| {
         let top = eval(cx, "a{b{}}");
         let a = fun(cx, top, "a");
+        CLOSURES_DIRECT.set(0);
         let (one, two) = (call(cx, a, 1), call(cx, a, 2));
         let (b1, b2) = (fun(cx, one, "b"), fun(cx, two, "b"));
         let (r1, r2) = (call(cx, b1, 10), call(cx, b2, 10));
         let mut lines = vec![format!("{} {}", cx.display(r1), cx.display(r2))];
         let three = call(cx, a, 3);
+        lines.push(CLOSURES_DIRECT.get().to_string());
         let b3 = fun(cx, three, "b");
+        for f in [b1, b3] {
+            let f: Local<'_> = f.into();
+            let (name, length) = (cx.get_v(f, "name"), cx.get_v(f, "length"));
+            lines.push(format!("{} {}", shown(cx, name), shown(cx, length)));
+        }
         lines.push(is_stub(b3).to_string());
         let r3 = call(cx, b3, 10);
         lines.push(cx.display(r3));
@@ -547,7 +556,10 @@ fn closures_of_a_stub_share_the_compiled_function() {
         lines.push(one.to_string());
         lines
     });
-    assert_eq!(out.lines, ["4011 4012", "false", "4013", "true"]);
+    assert_eq!(
+        out.lines,
+        ["4011 4012", "3", "b 1", "b 1", "false", "4013", "true"]
+    );
     assert_eq!(out.one, ["a[]", "b[a]"]);
 }
 

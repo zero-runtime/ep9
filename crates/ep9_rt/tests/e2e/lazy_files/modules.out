@@ -1,0 +1,7 @@
+1,11,function,1,true () => a 2,22,function,2,true TypeError: Assignment to constant variable. TypeError 2
+ReferenceError: Cannot access 'soon' before initialization ReferenceError: Cannot access 'Soon' before initialization function () => soon
+1 1,Soon 1
+lazy_files/modules.mjs 22 default lib/names.mjs
+Module K,a,bump,default,getA,late,make,ns2,shared
+4,function,2 5,function,2 true undefined
+inner 2inner

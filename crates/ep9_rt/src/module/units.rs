@@ -206,6 +206,12 @@ impl UnitCache {
         }
     }
 
+    /// Whether the next compile of `key` is the one that the cache keeps, and its eager unit is not too
+    /// big for it (about 17 bytes per byte of text).
+    fn keeps_next(&self, key: &UnitKey<'_>) -> bool {
+        key.text.len() <= self.max_unit_bytes / 17 && self.seen.contains(&self.hash(key))
+    }
+
     /// After a compile of `key`: at the first sight of `key`, keeps its hash only; else keeps a
     /// copy of `unit` as the unit of `key` (an entry of the same hash goes), then removes the
     /// entries used longest ago while the cache is over a bound.
@@ -289,7 +295,9 @@ pub(crate) fn compile_cached<E>(
     if let Some(unit) = cached(loader, key) {
         return Ok(unit);
     }
-    let unit = compile()?;
+    // The kept unit is an eager one: with stubs each hit would compile its functions again.
+    let again = || loader.borrow().units.keeps_next(key);
+    let unit = ep9_frontend::compile_whole_if(again, compile)?;
     keep(loader, key, &unit);
     Ok(unit)
 }

@@ -8,6 +8,11 @@
 //!                          is left is free in it
 //! ```
 //!
+//! A function in a block of sloppy code is a name of the block and also a `var` name of the function
+//! around it, if no scope between the two has a lexical declaration of that name (Annex B.3.2). It
+//! goes on `hoists`: each scope that closes takes out the names that it declares, and what is left at
+//! the end of the function is declared there.
+//!
 //! A serial grows with each scope, and the scopes inside a closed one are undone, so `bind[x] >=
 //! serial of s` means: `s` (or a scope of the same function that opened with it) declares `x`. A
 //! reference is resolved at the end of the scope only: a `var` or `let` can come after it.
@@ -55,6 +60,7 @@ pub(super) struct Scope {
     refs: u32,
     undo: u32,
     vars: u32,
+    hoists: u32,
 }
 
 /// What [`Names::open_function`] gives to [`Names::close_function`].
@@ -84,6 +90,7 @@ struct Tables {
     refs: Vec<NameId>,
     undo: Vec<(NameId, u32)>,
     vars: Vec<NameId>,
+    hoists: Vec<(NameId, u32)>,
 }
 
 /// Room for the names of a text of some 300 KB.
@@ -101,6 +108,7 @@ impl Tables {
             + self.refs.capacity() * size_of::<NameId>()
             + self.undo.capacity() * size_of::<(NameId, u32)>()
             + self.vars.capacity() * size_of::<NameId>()
+            + self.hoists.capacity() * size_of::<(NameId, u32)>()
     }
 
     fn keep(mut self) {
@@ -110,6 +118,7 @@ impl Tables {
             self.refs.clear();
             self.undo.clear();
             self.vars.clear();
+            self.hoists.clear();
             KEPT.set(Some(self));
         }
     }
@@ -133,6 +142,7 @@ impl Drop for Names<'_> {
             refs: take(&mut self.refs),
             undo: std::mem::take(&mut self.undo),
             vars: take(&mut self.vars),
+            hoists: std::mem::take(&mut self.hoists),
         }
         .keep();
     }
@@ -147,6 +157,8 @@ pub(super) struct Names<'s> {
     undo: Vec<(NameId, u32)>,
     /// The names of [`Names::declare_var`], in the order of the text.
     vars: Vec<NameId>,
+    /// The names of [`Names::declare_block_function`], each with the serial of its block.
+    hoists: Vec<(NameId, u32)>,
     scope: Scope,
     /// The next serial.
     next: u32,
@@ -169,12 +181,14 @@ impl<'s> Names<'s> {
             refs: t.refs,
             undo: t.undo,
             vars: t.vars,
+            hoists: t.hoists,
             scope: Scope {
                 serial: 1,
                 forbid: 0,
                 refs: 0,
                 undo: 0,
                 vars: 0,
+                hoists: 0,
             },
             next: 3,
             visits: 0,
@@ -327,6 +341,7 @@ impl<'s> Names<'s> {
             refs: self.refs.len() as u32,
             undo: self.undo.len() as u32,
             vars: self.vars.len() as u32,
+            hoists: self.hoists.len() as u32,
         };
         self.next += 1;
         around
@@ -356,7 +371,28 @@ impl<'s> Names<'s> {
             }
         }
         self.resolve(s.refs, s.serial, around.refs)?;
+        if self.hoists.len() as u32 != s.hoists {
+            self.stop_hoists(s)?;
+        }
         self.undo_to(s.undo);
+        Ok(())
+    }
+
+    /// Takes out of [`Names::hoists`] the names that the scope `s` declares, but not its own
+    /// functions.
+    #[cold]
+    fn stop_hoists(&mut self, s: Scope) -> Result<(), Reason> {
+        let from = s.hoists as usize;
+        self.count(self.hoists.len() - from)?;
+        let mut to = from;
+        for i in from..self.hoists.len() {
+            let (name, block) = self.hoists[i];
+            if block == s.serial || self.records[name as usize].bind != s.serial {
+                self.hoists[to] = (name, block);
+                to += 1;
+            }
+        }
+        self.hoists.truncate(to);
         Ok(())
     }
 
@@ -414,6 +450,21 @@ impl<'s> Names<'s> {
         }
         self.bind(name, self.scope.serial);
         Ok(())
+    }
+
+    /// After [`Names::declare`]: `name` is a function of a block of sloppy code.
+    pub(super) fn declare_block_function(&mut self, name: NameId) {
+        self.hoists.push((name, self.scope.serial));
+    }
+
+    /// Whether the open scope declares the name of a function in a block inside it.
+    pub(super) fn stops_a_hoist(&self) -> bool {
+        let hoists = self.hoists.get(self.scope.hoists as usize..);
+        let serial = self.scope.serial;
+        hoists.is_some_and(|h| {
+            h.iter()
+                .any(|&(name, _)| self.records[name as usize].bind == serial)
+        })
     }
 
     /// `var`, or a function declaration at the top of a function body or of the program.
@@ -554,7 +605,33 @@ impl<'s> Names<'s> {
             }
         }
         self.vars.truncate(from);
+        if self.hoists.len() as u32 != s.hoists {
+            self.declare_hoists(s)?;
+        }
         Ok(())
+    }
+
+    /// The names left on [`Names::hoists`], but for those that the top of the body `s` declares.
+    #[cold]
+    fn declare_hoists(&mut self, s: Scope) -> Result<(), Reason> {
+        let from = s.hoists as usize;
+        self.count(self.hoists.len() - from)?;
+        for i in from..self.hoists.len() {
+            let name = self.hoists[i].0;
+            let bind = self.records[name as usize].bind;
+            // A parameter keeps its name (`forbid` is the scope of the parameters).
+            if bind < s.serial && (bind != s.forbid || bind == 0) {
+                self.bind(name, s.serial + 1);
+            }
+        }
+        self.hoists.truncate(from);
+        Ok(())
+    }
+
+    /// After [`Names::close_program`]: the program declares `name`.
+    pub(super) fn is_declared(&self, name: NameId) -> bool {
+        let bind = self.records[name as usize].bind;
+        bind == self.scope.serial || bind == self.scope.serial + 1
     }
 
     /// The end of the program: its `var` names against its lexical ones.

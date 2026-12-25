@@ -46,7 +46,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use ep9_bytecode::{Instructions, Opcode, VerifiedUnit};
-use ep9_frontend::{CodegenError, Strictness};
+use ep9_frontend::{CodegenError, FileKind};
 use ep9_vm::{
     Args, Cx, ErrorKind, JsArray, JsObject, JsResult, Local, PropertyDescriptor, RequiredModule,
     Throw,
@@ -98,7 +98,7 @@ pub(crate) fn unwrap(text: &str) -> Option<&str> {
 /// Compiles a CommonJS source: a sloppy script whose completion value is the wrapper function.
 pub(crate) fn compile(source: &str) -> Result<VerifiedUnit, CodegenError> {
     load::count(Compile::File);
-    ep9_frontend::compile_script_with_completion(&wrap(source), Strictness::Sloppy)
+    ep9_frontend::compile_file(&wrap(source), FileKind::CompletionScript)
 }
 
 /// [`compile`] through the unit cache of the runtime: a module that `require` runs again (its

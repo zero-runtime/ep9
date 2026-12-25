@@ -393,6 +393,7 @@ fn parse_exec_args(args: &[String]) -> Result<(exec::Options, ep9_tier::TierFlag
         filters: Vec::new(),
         triple: TRIPLE,
         lazy_eval: LazyEval::DEFAULT,
+        lazy_files: LazyEval::FILES,
     };
     let mut it = args.iter();
     let mut feedback_given = None;
@@ -413,7 +414,8 @@ fn parse_exec_args(args: &[String]) -> Result<(exec::Options, ep9_tier::TierFlag
             "--causes" => opts.causes = count(arg, value(arg, &mut it)?)? as usize,
             "--force-tier" => tier.force = baseline(arg, value(arg, &mut it)?)?,
             "--tier" => tier.t1 = baseline(arg, value(arg, &mut it)?)?,
-            "--lazy-eval" => opts.lazy_eval = lazy_eval(value(arg, &mut it)?)?,
+            "--lazy-eval" => opts.lazy_eval = lazy_mode(arg, value(arg, &mut it)?)?,
+            "--lazy-files" => opts.lazy_files = lazy_mode(arg, value(arg, &mut it)?)?,
             "--verbose" => opts.verbose = true,
             "--progress" => opts.progress = true,
             other if other.starts_with("--") => return Err(format!("unknown flag {other:?}")),
@@ -451,17 +453,18 @@ fn usage_text() -> String {
         "          --lazy-eval <mode>  eval code compiles its inner functions at their first call:
                             off, on (eval code of {} KiB or more whose top level makes no
                             call) or force (all eval code and Function() bodies); default: {}
+          --lazy-files <mode> the same for the tests and the harness files; default: {}
 ",
         LazyEval::MIN_TEXT / 1024,
-        LazyEval::DEFAULT.name()
+        LazyEval::DEFAULT.name(),
+        LazyEval::FILES.name()
     );
     let before = "          --causes ";
     USAGE.replacen(before, &format!("{lazy}{before}"), 1)
 }
 
-fn lazy_eval(v: &str) -> Result<LazyEval, String> {
-    LazyEval::from_name(v)
-        .ok_or_else(|| format!("bad --lazy-eval value {v:?} (one of: off, on, force)"))
+fn lazy_mode(flag: &str, v: &str) -> Result<LazyEval, String> {
+    LazyEval::from_name(v).ok_or_else(|| format!("bad {flag} value {v:?} (one of: off, on, force)"))
 }
 
 fn parse_worker_args(
@@ -474,6 +477,7 @@ fn parse_worker_args(
         feedback_threshold: ep9_vm::IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD,
         exec: ep9_vm::ExecOptions::default(),
         lazy_eval: LazyEval::DEFAULT,
+        lazy_files: LazyEval::FILES,
     };
     let mut it = args.iter();
     let mut preset_given = opts.exec.preset();
@@ -497,7 +501,8 @@ fn parse_worker_args(
             "--feedback" => feedback_given = Some(feedback(value(arg, &mut it)?)?),
             "--force-tier" => tier.force = baseline(arg, value(arg, &mut it)?)?,
             "--tier" => tier.t1 = baseline(arg, value(arg, &mut it)?)?,
-            "--lazy-eval" => opts.lazy_eval = lazy_eval(value(arg, &mut it)?)?,
+            "--lazy-eval" => opts.lazy_eval = lazy_mode(arg, value(arg, &mut it)?)?,
+            "--lazy-files" => opts.lazy_files = lazy_mode(arg, value(arg, &mut it)?)?,
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
@@ -507,6 +512,10 @@ fn parse_worker_args(
     } else {
         exec::preset_options(preset_given).feedback(feedback)
     };
+    // Only the lazy hooks compile the functions that a file leaves out.
+    if opts.lazy_eval == LazyEval::Off {
+        opts.lazy_files = LazyEval::Off;
+    }
     Ok((opts, tier))
 }
 
@@ -728,7 +737,13 @@ mod tests {
             let args = strings(&["--lazy-eval", l.name()]);
             assert_eq!(parse_exec_args(&args).unwrap().lazy_eval, l);
             assert_eq!(parse_worker_args(&args).unwrap().lazy_eval, l);
+            let args = strings(&["--lazy-files", l.name()]);
+            assert_eq!(parse_exec_args(&args).unwrap().lazy_files, l);
+            assert_eq!(parse_worker_args(&args).unwrap().lazy_files, l);
         }
+        let args = strings(&["--lazy-files", "force", "--lazy-eval", "off"]);
+        assert_eq!(parse_worker_args(&args).unwrap().lazy_files, LazyEval::Off);
+        assert!(parse_exec_args(&strings(&["--lazy-files", "yes"])).is_err());
         assert!(parse_exec_args(&strings(&["--lazy-eval", "yes"])).is_err());
         assert!(parse_worker_args(&strings(&["--lazy-eval"])).is_err());
     }

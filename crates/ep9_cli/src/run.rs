@@ -511,6 +511,7 @@ fn run_on_a_thread(opts: Options, report: Option<fn()>) -> u8 {
 /// One program on the isolate thread, then the `--load-stats` block if the flag is set.
 fn run_on_this_thread(opts: &Options, file: &str, source: &str) -> u8 {
     ep9_frontend::set_eval_recognizer(opts.eval_recognizer);
+    ep9_frontend::set_lazy_files(opts.files_mode()); // `--lazy-files`
     with_stats(&opts.unit, || run_program(opts, file, source))
 }
 

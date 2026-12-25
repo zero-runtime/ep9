@@ -17,7 +17,7 @@
 
 use super::Reason;
 
-/// A token kind. From [`T::Ident`] on: words, which are names after `.` and as property keys.
+/// A token kind. From [`T::Delete`] on: words, which are names after `.` and as property keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(super) enum T {
@@ -29,30 +29,21 @@ pub(super) enum T {
     Str,
     /// "`": the parser reads the parts.
     Template,
-    LBrace,
     RBrace,
-    LParen,
     RParen,
-    LBracket,
     RBracket,
     Semi,
     Comma,
+    /// `#x`.
+    Private,
     Dot,
+    /// `?.` with no digit after it.
+    OptionalDot,
     Ellipsis,
-    Question,
     Colon,
-    /// `=>`.
-    Arrow,
-    Assign,
-    /// Every compound assignment but `/=` and the logical ones (refused).
-    OpAssign,
-    /// `/=`, or the start of a regex literal.
-    SlashAssign,
-    Not,
-    Tilde,
-    PlusPlus,
-    MinusMinus,
-    // Binary operators ([`PREC`]).
+    // Binary operators ([`PREC`]); the others are below.
+    /// `??`.
+    Nullish,
     OrOr,
     AndAnd,
     BitOr,
@@ -64,13 +55,43 @@ pub(super) enum T {
     Relational,
     /// `<<`, `>>`, `>>>`.
     Shift,
-    Plus,
-    Minus,
     Star,
     /// `/`, or the start of a regex literal.
     Slash,
     Percent,
+    // The tokens that count in `units.rs`, up to `Yield`.
+    LBrace,
+    LParen,
+    LBracket,
+    Question,
+    /// `=>`.
+    Arrow,
+    Assign,
+    /// Every compound assignment but `/=`, also the logical ones: all of them take a plain target.
+    OpAssign,
+    /// `/=`, or the start of a regex literal.
+    SlashAssign,
+    Not,
+    Tilde,
+    PlusPlus,
+    MinusMinus,
+    Plus,
+    Minus,
     Power,
+    // The words. `await` and `yield` are names in some sloppy code; as names the recognizer refuses
+    // them.
+    Delete,
+    Do,
+    Extends,
+    For,
+    If,
+    New,
+    Typeof,
+    Void,
+    While,
+    With,
+    Await,
+    Yield,
     /// A name that is no keyword (also `eval`, `arguments`, `of`, `get`, `set`, `target`).
     Ident,
     Break,
@@ -81,20 +102,14 @@ pub(super) enum T {
     Continue,
     Debugger,
     Default,
-    Delete,
-    Do,
     Else,
     Export,
-    Extends,
     False,
     Finally,
-    For,
     Function,
-    If,
     Import,
     In,
     Instanceof,
-    New,
     Null,
     Return,
     Super,
@@ -103,17 +118,14 @@ pub(super) enum T {
     Throw,
     True,
     Try,
-    Typeof,
     Var,
-    Void,
-    While,
-    With,
-    // Words that are names in some sloppy code. The recognizer refuses them as names.
+    // Words that are names in some sloppy code. The recognizer refuses them as names, but for
+    // `async`.
+    /// `async` before a word, a `(` or what starts the name of a method, in its line. In every other
+    /// place it is a name ([`T::Ident`]).
     Async,
-    Await,
     Let,
     Static,
-    Yield,
     /// `enum`, `implements`, `interface`, `package`, `private`, `protected`, `public`.
     Reserved,
 }
@@ -121,13 +133,14 @@ pub(super) enum T {
 impl T {
     /// A name after `.` or as a property key.
     pub(super) fn is_word(self) -> bool {
-        self as u8 >= T::Ident as u8
+        self as u8 >= T::Delete as u8
     }
 }
 
 /// The binary precedence of each token kind; 0: not a binary operator.
 pub(super) static PREC: [u8; 256] = {
     let mut p = [0; 256];
+    p[T::Nullish as usize] = 1;
     p[T::OrOr as usize] = 1;
     p[T::AndAnd as usize] = 2;
     p[T::BitOr as usize] = 3;
@@ -151,6 +164,7 @@ macro_rules! keywords {
     ($($($word:literal)|+ => $kind:ident,)*) => {
         const KEYWORDS: &[&[u8]] = &[$($($word),+),*];
 
+        #[inline(always)]
         fn keyword_of(word: &[u8]) -> T {
             match word {
                 $($($word)|+ => T::$kind,)*
@@ -227,6 +241,8 @@ const STRING_STOP: u8 = 1 << 4;
 const TEMPLATE_STOP: u8 = 1 << 5;
 /// The same in a comment: a line end, `*` and the first byte of U+2028 and U+2029.
 const COMMENT_STOP: u8 = 1 << 6;
+/// After a word: the word goes on in a way that this lexer refuses.
+const WORD_REST: u8 = 1 << 7;
 
 static CLASS: [u8; 256] = {
     let mut class = [0; 256];
@@ -252,6 +268,9 @@ static CLASS: [u8; 256] = {
         if matches!(b, b'\n' | b'\r' | b'*' | 0xE2) {
             c |= COMMENT_STOP;
         }
+        if b == b'\\' || b >= 0x80 {
+            c |= WORD_REST;
+        }
         class[i] = c;
         i += 1;
     }
@@ -273,7 +292,7 @@ pub(super) enum TemplatePart {
     Bad,
 }
 
-pub(super) struct Lexer<'s> {
+pub(super) struct Lexer<'s, const FILE: bool> {
     src: &'s [u8],
     /// The end of the current token: nothing after it is read.
     pos: usize,
@@ -286,9 +305,23 @@ pub(super) struct Lexer<'s> {
     pub(super) prev_end: u32,
     /// The first error.
     pub(super) bad: Option<(Reason, u32)>,
+    /// With `FILE`: the units of `units.rs` up to the current token, and the most before it went
+    /// back. Else both stay 0, and eval code pays nothing for them.
+    pub(super) units: u32,
+    pub(super) most_units: u32,
 }
 
-impl<'s> Lexer<'s> {
+/// What [`Lexer::mark`] gives.
+pub(super) struct Mark {
+    pos: usize,
+    kind: T,
+    start: u32,
+    nl: bool,
+    prev_end: u32,
+    units: u32,
+}
+
+impl<'s, const FILE: bool> Lexer<'s, FILE> {
     /// The lexer at the start of `text` (shorter than 2^31 bytes): call [`Lexer::next`] first.
     pub(super) fn new(text: &'s str) -> Self {
         Self {
@@ -299,6 +332,8 @@ impl<'s> Lexer<'s> {
             nl: false,
             prev_end: 0,
             bad: None,
+            units: 0,
+            most_units: 0,
         }
     }
 
@@ -306,6 +341,30 @@ impl<'s> Lexer<'s> {
     #[inline(always)]
     fn at(&self, i: usize) -> u8 {
         self.src.get(i).copied().unwrap_or(0)
+    }
+
+    /// The current token, to come back to it ([`Lexer::reset`]).
+    pub(super) fn mark(&self) -> Mark {
+        Mark {
+            pos: self.pos,
+            kind: self.kind,
+            start: self.start,
+            nl: self.nl,
+            prev_end: self.prev_end,
+            units: self.units,
+        }
+    }
+
+    /// Back to the token of `mark`, with no error since then.
+    pub(super) fn reset(&mut self, mark: Mark) {
+        (self.pos, self.kind, self.start) = (mark.pos, mark.kind, mark.start);
+        (self.nl, self.prev_end, self.units) = (mark.nl, mark.prev_end, mark.units);
+    }
+
+    /// The last byte of the token before the current one; 0: there is none.
+    pub(super) fn last_byte(&self) -> u8 {
+        let end = self.prev_end as usize;
+        end.checked_sub(1).map_or(0, |i| self.at(i))
     }
 
     /// The end of the current token.
@@ -337,7 +396,7 @@ impl<'s> Lexer<'s> {
         loop {
             let b = self.at(p);
             let (kind, len) = match b {
-                b'a'..=b'z' | b'A'..=b'Z' | b'$' | b'_' => return self.word(p),
+                b'a'..=b'z' | b'A'..=b'Z' | b'$' | b'_' => return self.word(p, b),
                 b' ' | b'\t' | 0x0B | 0x0C => {
                     p += 1;
                     continue;
@@ -399,13 +458,13 @@ impl<'s> Lexer<'s> {
                 b'%' => self.or_assign(p + 1, T::Percent, 1),
                 b'^' => self.or_assign(p + 1, T::BitXor, 1),
                 b'&' => match (self.at(p + 1), self.at(p + 2)) {
-                    (b'&', b'=') => return self.fail(Reason::LogicalAssign, p),
+                    (b'&', b'=') => (T::OpAssign, 3),
                     (b'&', _) => (T::AndAnd, 2),
                     (b'=', _) => (T::OpAssign, 2),
                     _ => (T::BitAnd, 1),
                 },
                 b'|' => match (self.at(p + 1), self.at(p + 2)) {
-                    (b'|', b'=') => return self.fail(Reason::LogicalAssign, p),
+                    (b'|', b'=') => (T::OpAssign, 3),
                     (b'|', _) => (T::OrOr, 2),
                     (b'=', _) => (T::OpAssign, 2),
                     _ => (T::BitOr, 1),
@@ -425,11 +484,9 @@ impl<'s> Lexer<'s> {
                     _ => (T::Relational, 1),
                 },
                 b'?' => match self.at(p + 1) {
-                    b'.' if !is(self.at(p + 2), DIGIT) => {
-                        return self.fail(Reason::OptionalChain, p);
-                    }
-                    b'?' if self.at(p + 2) == b'=' => return self.fail(Reason::LogicalAssign, p),
-                    b'?' => return self.fail(Reason::Nullish, p),
+                    b'.' if !is(self.at(p + 2), DIGIT) => (T::OptionalDot, 2),
+                    b'?' if self.at(p + 2) == b'=' => (T::OpAssign, 3),
+                    b'?' => (T::Nullish, 2),
                     _ => (T::Question, 1),
                 },
                 b'/' => match self.at(p + 1) {
@@ -448,13 +505,29 @@ impl<'s> Lexer<'s> {
                     p = self.src.len();
                     (T::End, 0)
                 }
+                // A file can start with a line for the shell.
+                b'#' if FILE && p == 0 && self.at(1) == b'!' => match self.comment(p) {
+                    Some(end) => {
+                        p = end;
+                        continue;
+                    }
+                    None => return,
+                },
                 b'#' if p == 0 => return self.fail(Reason::Hashbang, p),
-                b'#' => return self.fail(Reason::PrivateName, p),
+                b'#' => match self.word_end(p + 1) {
+                    Some(end) if is(self.at(p + 1), ID_START) => (T::Private, end - p),
+                    Some(_) => return self.fail(Reason::PrivateName, p),
+                    // The error of the word.
+                    None => return,
+                },
                 b'\\' => return self.fail(Reason::IdentifierEscape, p),
                 0x80.. => return self.fail(Reason::NonAscii, p),
                 _ => return self.fail(Reason::Lex, p),
             };
             self.kind = kind;
+            if FILE {
+                self.units += kind.units();
+            }
             self.start = p as u32;
             self.pos = p + len;
             return;
@@ -476,36 +549,63 @@ impl<'s> Lexer<'s> {
     #[inline(always)]
     fn word_end(&mut self, p: usize) -> Option<usize> {
         let mut e = p + 1;
-        while is(self.at(e), ID_PART) {
+        let mut class = CLASS[usize::from(self.at(e))];
+        while class & ID_PART != 0 {
             e += 1;
+            class = CLASS[usize::from(self.at(e))];
         }
-        let after = self.at(e);
-        if after == b'\\' || after >= 0x80 {
-            let why = if after == b'\\' {
-                Reason::IdentifierEscape
-            } else {
-                Reason::NonAscii
-            };
-            self.fail(why, e);
+        if class & WORD_REST != 0 {
+            self.word_goes_on(e);
             return None;
         }
         Some(e)
     }
 
+    #[cold]
+    fn word_goes_on(&mut self, at: usize) {
+        let why = if self.at(at) == b'\\' {
+            Reason::IdentifierEscape
+        } else {
+            Reason::NonAscii
+        };
+        self.fail(why, at);
+    }
+
+    /// The word at `p`, which starts with `first`.
     #[inline(always)]
-    fn word(&mut self, p: usize) {
+    fn word(&mut self, p: usize, first: u8) {
         let Some(e) = self.word_end(p) else {
             return;
         };
         self.start = p as u32;
         self.pos = e;
-        let word = &self.src[p..e];
-        let lengths = KEYWORD_LENGTHS[usize::from(word[0])];
-        self.kind = if word.len() < 16 && lengths >> word.len() & 1 != 0 {
-            keyword_of(word)
+        // A word of 16 bytes or more can pass too: `keyword_of` compares all of it.
+        let lengths = KEYWORD_LENGTHS[usize::from(first)];
+        self.kind = if lengths >> ((e - p) & 15) & 1 != 0 {
+            match keyword_of(&self.src[p..e]) {
+                T::Async if !self.async_starts() => T::Ident,
+                kind => {
+                    if FILE {
+                        self.units += kind.units();
+                    }
+                    kind
+                }
+            }
         } else {
             T::Ident
         };
+    }
+
+    /// What follows the word `async` in its line can make it more than a name ([`T::Async`]). With
+    /// a comment there it is a name: then the parser finds a token that no rule takes.
+    #[cold]
+    fn async_starts(&self) -> bool {
+        let mut i = self.pos;
+        while matches!(self.at(i), b' ' | b'\t') {
+            i += 1;
+        }
+        let b = self.at(i);
+        is(b, ID_START | DIGIT) || matches!(b, b'(' | b'[' | b'*' | b'"' | b'\'' | b'#')
     }
 
     /// The token after a `.`: a word is [`T::Ident`], keyword or not. Anything else is an error
@@ -688,12 +788,6 @@ impl<'s> Lexer<'s> {
     }
 
     fn number(&mut self, p: usize) {
-        let digits = |l: &Self, mut i: usize, class: u8| {
-            while is(l.at(i), class) {
-                i += 1;
-            }
-            i
-        };
         let mut i = p;
         let radix = match self.at(p + 1) {
             b'x' | b'X' => 16,
@@ -701,11 +795,10 @@ impl<'s> Lexer<'s> {
             b'b' | b'B' => 2,
             _ => 10,
         };
+        // A `n` at the end is a BigInt after an integer only.
+        let mut integer = true;
         if self.at(p) == b'0' && radix != 10 {
-            i += 2;
-            while char::from(self.at(i)).is_digit(radix) {
-                i += 1;
-            }
+            i = self.digits(p + 2, radix);
             if i == p + 2 {
                 return self.fail(Reason::Lex, p);
             }
@@ -713,18 +806,27 @@ impl<'s> Lexer<'s> {
             if self.at(p) == b'0' && is(self.at(p + 1), DIGIT) {
                 return self.fail(Reason::LegacyOctal, p);
             }
-            i = digits(self, i, DIGIT);
+            i = self.digits(i, 10);
+            if self.at(p) == b'0' && i > p + 1 {
+                // `0_1`.
+                return self.fail(Reason::Separator, p);
+            }
             if self.at(i) == b'.' {
-                i = digits(self, i + 1, DIGIT);
+                integer = false;
+                i = self.digits(i + 1, 10);
             }
             if matches!(self.at(i), b'e' | b'E') {
+                integer = false;
                 let sign = usize::from(matches!(self.at(i + 1), b'+' | b'-'));
                 let from = i + 1 + sign;
-                i = digits(self, from, DIGIT);
+                i = self.digits(from, 10);
                 if i == from {
                     return self.fail(Reason::Lex, p);
                 }
             }
+        }
+        if integer && self.at(i) == b'n' {
+            i += 1;
         }
         let after = self.at(i);
         if is(after, ID_PART) || after == b'\\' || after >= 0x80 {
@@ -739,6 +841,23 @@ impl<'s> Lexer<'s> {
         self.kind = T::Number;
         self.start = p as u32;
         self.pos = i;
+    }
+
+    /// The end of the digits from `i` on, with single `_` between two of them.
+    #[inline(always)]
+    fn digits(&self, mut i: usize, radix: u32) -> usize {
+        let digit = |i: usize| {
+            if radix == 10 {
+                is(self.at(i), DIGIT)
+            } else {
+                char::from(self.at(i)).is_digit(radix)
+            }
+        };
+        let from = i;
+        while digit(i) || (self.at(i) == b'_' && i > from && digit(i + 1)) {
+            i += 1;
+        }
+        i
     }
 
     /// The byte offset of the first byte from `i` on that is no space, tab or line end.
@@ -793,7 +912,7 @@ impl ArrowScan {
     }
 
     /// The current token of `l`, a `(`, starts arrow parameters (a guess, see above).
-    pub(super) fn is_head(&mut self, l: &Lexer<'_>) -> bool {
+    pub(super) fn is_head<const FILE: bool>(&mut self, l: &Lexer<'_, FILE>) -> bool {
         let open = l.start as usize;
         if open < self.to {
             return self.heads.binary_search(&l.start).is_ok();
@@ -825,7 +944,7 @@ impl ArrowScan {
     }
 
     /// Reads from the `(` at `from` to its `)`.
-    fn scan(&mut self, l: &Lexer<'_>, from: usize) {
+    fn scan<const FILE: bool>(&mut self, l: &Lexer<'_, FILE>, from: usize) {
         let first = self.heads.len();
         self.open.clear();
         let mut i = from;
@@ -912,7 +1031,7 @@ impl ArrowScan {
     /// Reads the characters of a template from `i` on, to after its "`" (then its entry leaves
     /// `open`) or to after a `${` (then a `{` entry is on top). With what a `/` there comes
     /// after: an operand or an open bracket.
-    fn template(&mut self, l: &Lexer<'_>, mut i: usize) -> (usize, u8) {
+    fn template<const FILE: bool>(&mut self, l: &Lexer<'_, FILE>, mut i: usize) -> (usize, u8) {
         while i < l.src.len() {
             match l.src[i] {
                 b'\\' => i += 1,
@@ -933,7 +1052,7 @@ impl ArrowScan {
 }
 
 /// A `/` after the byte `last` at `at` starts a regex literal (a guess: [`ArrowScan`]).
-fn starts_regex(l: &Lexer<'_>, last: u8, at: usize) -> bool {
+fn starts_regex<const FILE: bool>(l: &Lexer<'_, FILE>, last: u8, at: usize) -> bool {
     if is(last, ID_PART) {
         const BEFORE: [&[u8]; 8] = [
             b"return", b"typeof", b"case", b"in", b"of", b"void", b"delete", b"else",
@@ -947,7 +1066,7 @@ fn starts_regex(l: &Lexer<'_>, last: u8, at: usize) -> bool {
 }
 
 /// `=>` comes at `i`, after white space and comments.
-fn follows_arrow(l: &Lexer<'_>, mut i: usize) -> bool {
+fn follows_arrow<const FILE: bool>(l: &Lexer<'_, FILE>, mut i: usize) -> bool {
     loop {
         i = l.skip_blank(i);
         if l.at(i) == b'/' && l.at(i + 1) == b'*' {
@@ -960,4 +1079,61 @@ fn follows_arrow(l: &Lexer<'_>, mut i: usize) -> bool {
         }
         return l.at(i) == b'=' && l.at(i + 1) == b'>';
     }
+}
+
+/// The string literal with the characters `raw`, which the lexer took, has the value `name` (ASCII).
+pub(super) fn string_is(raw: &[u8], name: &[u8]) -> bool {
+    if !raw.contains(&b'\\') {
+        return raw == name;
+    }
+    let (mut i, mut rest) = (0, name);
+    while i < raw.len() {
+        let mut unit = u32::from(raw[i]);
+        i += 1;
+        if unit == u32::from(b'\\') {
+            let e = raw[i];
+            i += 1;
+            let hex = |from: usize, to: usize| {
+                let digits = raw[from..to].iter();
+                digits.fold(0, |v, &b| v << 4 | char::from(b).to_digit(16).unwrap_or(0))
+            };
+            unit = match e {
+                b'x' => {
+                    i += 2;
+                    hex(i - 2, i)
+                }
+                b'u' if raw[i] == b'{' => {
+                    let from = i + 1;
+                    i = from + raw[from..].iter().take_while(|&&b| b != b'}').count() + 1;
+                    // Zeros can stand in front of a small value.
+                    let zeros = raw[from..i - 1].iter().take_while(|&&b| b == b'0').count();
+                    match i - 1 - from - zeros {
+                        0..=6 => hex(from + zeros, i - 1),
+                        _ => return false,
+                    }
+                }
+                b'u' => {
+                    i += 4;
+                    hex(i - 4, i)
+                }
+                b'\r' if raw.get(i) == Some(&b'\n') => {
+                    i += 1;
+                    continue;
+                }
+                b'\n' | b'\r' => continue,
+                b'b' | b'f' | b'n' | b'r' | b't' | b'v' | b'0' => return false,
+                // U+2028 and U+2029 after a `\` are no characters of the value.
+                0xE2 if raw[i] == 0x80 && matches!(raw[i + 1], 0xA8 | 0xA9) => {
+                    i += 2;
+                    continue;
+                }
+                other => u32::from(other),
+            };
+        }
+        match rest {
+            [first, after @ ..] if u32::from(*first) == unit => rest = after,
+            _ => return false,
+        }
+    }
+    rest.is_empty()
 }
