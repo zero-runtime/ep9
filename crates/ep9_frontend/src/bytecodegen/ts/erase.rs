@@ -15,15 +15,14 @@ use oxc_allocator::{ArenaBox, ArenaVec, TakeIn};
 use oxc_ast::ast::{
     AccessorProperty, ArrowFunctionExpression, AssignmentTarget, BindingIdentifier, BindingPattern,
     CallExpression, CatchParameter, ChainElement, Class, Declaration, Decorator, Directive,
-    ExportDefaultDeclarationKind, ExportSpecifier, Expression, ExpressionStatement,
-    FormalParameter, FormalParameterRest, Function, FunctionBody, ImportDeclarationSpecifier,
-    ImportOrExportKind, MethodDefinition, NewExpression, Program, PropertyDefinition,
-    ReturnStatement, SimpleAssignmentTarget, Statement, StringLiteral, TSEnumDeclaration,
-    TSEnumMember, TSImportEqualsDeclaration, TSModuleBlock, TSModuleReference,
-    TSNamespaceDeclarationBody, TSTypeName, TSTypeParameterDeclaration,
-    TSTypeParameterInstantiation, TaggedTemplateExpression, ThrowStatement, UnaryExpression,
-    UnaryOperator, VariableDeclaration, VariableDeclarationKind, VariableDeclarator,
-    YieldExpression,
+    ExportDefaultDeclarationKind, ExportSpecifier, Expression, FormalParameter,
+    FormalParameterRest, Function, FunctionBody, ImportDeclarationSpecifier, ImportOrExportKind,
+    MethodDefinition, NewExpression, Program, PropertyDefinition, ReturnStatement,
+    SimpleAssignmentTarget, Statement, StringLiteral, TSEnumDeclaration, TSEnumMember,
+    TSImportEqualsDeclaration, TSModuleBlock, TSModuleReference, TSNamespaceDeclarationBody,
+    TSTypeName, TSTypeParameterDeclaration, TSTypeParameterInstantiation, TaggedTemplateExpression,
+    ThrowStatement, UnaryExpression, UnaryOperator, VariableDeclaration, VariableDeclarationKind,
+    VariableDeclarator, YieldExpression,
 };
 use oxc_ast::ast_kind::AstType;
 use oxc_ast_visit::{VisitJsMut, walk_js_mut};
@@ -33,7 +32,7 @@ use oxc_span::{GetSpan, GetSpanMut, Span};
 use super::build::{Build, before};
 use super::class::ClassPlan;
 use super::enums::Enums;
-use super::text::{Cuts, after_char, has_line, next_token, starts_with_word, word_end};
+use super::text::{Cuts, has_line, next_token, word_end};
 use crate::l1;
 
 /// An early error of the lowering.
@@ -65,17 +64,6 @@ pub(super) struct How {
     pub(super) cap: u32,
 }
 
-/// What can stand in front of an expression that has lost a type ([`Eraser::hold`]).
-#[derive(Clone, Copy)]
-enum Hold {
-    /// `0,` before a whole statement or an operand of `return` and `throw`.
-    Comma,
-    /// `0?0:` or `0||` before an expression with no comma in it.
-    Operand,
-    /// `0?0:` before an arrow function: no other operator can stand there.
-    Arrow,
-}
-
 /// The depth of the body of the wrapper function: program, statement, parenthesis, function, body.
 const WRAPPED_TOP: u32 = 5;
 
@@ -98,6 +86,8 @@ pub(super) struct Eraser<'a> {
     pub(super) class: ClassPlan,
     /// The `super()` calls so far.
     pub(super) supers: u32,
+    /// The walk was in a function or a class.
+    pub(super) saw_function: bool,
     /// The walk is in the body of a namespace or in an initializer of an enum, and in no function
     /// in it.
     no_yield: bool,
@@ -164,6 +154,7 @@ impl<'a> Eraser<'a> {
             define,
             class: ClassPlan::default(),
             supers: 0,
+            saw_function: false,
             no_yield: false,
             wrapper: wrapped,
             in_function: false,
@@ -194,12 +185,6 @@ impl<'a> Eraser<'a> {
         }
     }
 
-    /// T6. The rest of the program has no meaning after it.
-    #[cold]
-    pub(super) fn refuse_decorator(&mut self, span: Span) {
-        self.fail(span, DECORATORS);
-    }
-
     #[cold]
     #[inline(never)]
     fn too_deep(&mut self, stack: bool) {
@@ -209,30 +194,27 @@ impl<'a> Eraser<'a> {
 
     // ---- The text ----
 
-    /// The strings that stand first in a body after the walk are directives, as in the text without
-    /// types: what stood in front of them went (`type A = 1; "use strict"`), or their own type did
-    /// (`"use strict" as string`). The parser leaves no such string in the list.
-    #[inline]
-    fn directives(
-        &mut self,
-        directives: &mut ArenaVec<'a, Directive<'a>>,
-        list: &mut ArenaVec<'a, Statement<'a>>,
-    ) {
-        if list.first().and_then(bare_text).is_some() {
-            self.make_directives(directives, list);
-        }
-    }
-
+    /// The first statements of a body went. The strings that come first now are directives, as in the
+    /// text without types.
     #[cold]
     #[inline(never)]
-    fn make_directives(
+    fn directives(
         &mut self,
         directives: &mut ArenaVec<'a, Directive<'a>>,
         list: &mut ArenaVec<'a, Statement<'a>>,
     ) {
         let ast = self.b.ast();
         let mut count = 0;
-        for (it, text) in list.iter().map_while(bare_text) {
+        for statement in list.iter() {
+            let Statement::ExpressionStatement(it) = statement else {
+                break;
+            };
+            let Expression::StringLiteral(text) = &it.expression else {
+                break;
+            };
+            if it.span.start != text.span.start {
+                break;
+            }
             let raw = self
                 .source
                 .get(text.span.start as usize + 1..text.span.end as usize - 1);
@@ -280,7 +262,6 @@ impl<'a> Eraser<'a> {
         let mut at = next_token(self.source, start);
         let mut first = at;
         while at < end {
-            // `*` and `[` are no words. (A decorator is not here: the class refused it.)
             let word = word_end(self.source, at);
             if matches!(
                 &self.source[at as usize..word as usize],
@@ -297,7 +278,7 @@ impl<'a> Eraser<'a> {
                     first = next_token(self.source, word);
                 }
             }
-            at = next_token(self.source, word.max(after_char(self.source, at)));
+            at = next_token(self.source, word.max(at + 1));
         }
         first
     }
@@ -329,39 +310,23 @@ impl<'a> Eraser<'a> {
     }
 
     /// `return`, `throw` or `yield` in front of an operand that started at `from`, with a type that
-    /// went: a line terminator in the type would end the statement now. So `return <T>` + a line + `x`
-    /// is `return 0,` + a line + `x`.
-    #[inline]
-    fn hold_line(&mut self, from: u32, to: u32, hold: Hold) {
-        if from < to && has_line(self.source, from, to) {
-            self.hold(from, to, hold);
-        }
-    }
-
-    /// The type from `from` to `to` was the start of an expression, and white space in its place would
-    /// be another program. So an operator that gives the expression stands there, in the first form of
-    /// `hold` that has room. (None has room in `=><T>{}`, if `T` is one letter that is not ASCII or each
-    /// byte of the type has a line of its own. Such a text stays white space.)
-    #[cold]
+    /// went: a line terminator in the type would end the statement now. So `words` stand in the place
+    /// of the type: `return <T>` + a line + `x` is `return 0,` + a line + `x`.
     #[inline(never)]
-    fn hold(&mut self, from: u32, to: u32, hold: Hold) {
-        let forms: &[&[&str]] = match hold {
-            Hold::Comma => &[&["0", ","]],
-            Hold::Operand => &[&["0", "?", "0", ":"], &["0", "||"]],
-            Hold::Arrow => &[&["0", "?", "0", ":"]],
-        };
-        let before = &self.source[..from as usize];
-        // The spaces in front of the type have room too.
-        for before in [before, before.trim_end_matches([' ', '\t'])] {
-            // `return0` is another word than `return`.
-            let word = before.ends_with(|c: char| c.is_ascii_alphanumeric());
-            let space: &[&str] = if word { &[" "] } else { &[] };
-            for form in forms {
-                let tokens = [space, form].concat();
-                let start = before.len() as u32;
-                if self.cuts.write(self.source, start, to, &tokens) {
-                    return;
-                }
+    fn hold_line(&mut self, from: u32, to: u32, words: &[u8]) {
+        if from >= to || !has_line(self.source, from, to) {
+            return;
+        }
+        // `0` stands on `<`, the operator on the next bytes that are white space of one byte now.
+        let bytes = &self.source.as_bytes()[from as usize + 1..to as usize];
+        let free = |b: &u8| b.is_ascii() && !matches!(b, b'\n' | b'\r');
+        let place = bytes
+            .windows(words.len())
+            .position(|bytes| bytes.iter().all(free));
+        if let Some(place) = place {
+            self.cuts.mark(from, b'0');
+            for (at, &byte) in (from + 1 + place as u32..).zip(words) {
+                self.cuts.mark(at, byte);
             }
         }
     }
@@ -373,8 +338,7 @@ impl<'a> Eraser<'a> {
         let bytes = self.source.as_bytes();
         if last.is_some_and(|end| bytes[end as usize - 1] != b';') {
             let next = next_token(self.source, span.end) as usize;
-            // `<`: the type in front of `<T>(b)` goes too.
-            if let Some(b'(' | b'[' | b'`' | b'+' | b'-' | b'/' | b'<') = bytes.get(next) {
+            if let Some(b'(' | b'[' | b'`' | b'+' | b'-' | b'/') = bytes.get(next) {
                 self.cuts.mark(span.start, b';');
             }
         }
@@ -398,7 +362,7 @@ impl<'a> Eraser<'a> {
             self.erase_statement(span, last);
             place == Place::Namespace && self.keep_names(statement)
         });
-        enums && self.read_enums(list)
+        enums && self.read_enums(list, place == Place::Namespace)
     }
 
     /// False: `statement` has no meaning at run time.
@@ -622,10 +586,7 @@ impl<'a> Eraser<'a> {
                             left = &it.left;
                         }
                         TSTypeName::IdentifierReference(it) => {
-                            // In parentheses it is no read of an enum (E8).
-                            let id = self.b.ident(it.span, it.name.as_str());
-                            let ast = self.b.ast();
-                            break Expression::new_parenthesized_expression(it.span, id, &ast);
+                            break self.b.ident(it.span, it.name.as_str());
                         }
                         TSTypeName::ThisExpression(it) => {
                             break Expression::new_this_expression(it.span, &self.b.ast());
@@ -830,9 +791,9 @@ impl<'a> Eraser<'a> {
 
     /// The tables of the enums of `list` (enums.rs). True: this step lowers one of them.
     #[inline(never)]
-    fn read_enums(&mut self, list: &ArenaVec<'a, Statement<'a>>) -> bool {
+    fn read_enums(&mut self, list: &ArenaVec<'a, Statement<'a>>, namespace: bool) -> bool {
         let top = self.depth == self.top;
-        let later = self.enums.enter(list, self.in_namespace, top, self.b);
+        let later = self.enums.enter(list, namespace, top, self.b);
         self.names |= later;
         true
     }
@@ -845,19 +806,6 @@ impl<'a> Eraser<'a> {
             }
         }
         self.enums.leave();
-    }
-}
-
-/// `statement`, if it is a string and nothing else: a directive where it stands first.
-fn bare_text<'s, 'a>(
-    statement: &'s Statement<'a>,
-) -> Option<(&'s ExpressionStatement<'a>, &'s StringLiteral<'a>)> {
-    match statement {
-        Statement::ExpressionStatement(it) => match &it.expression {
-            Expression::StringLiteral(text) => Some((it, text)),
-            _ => None,
-        },
-        _ => None,
     }
 }
 
@@ -913,13 +861,6 @@ fn block_value(block: &TSModuleBlock<'_>) -> bool {
             Statement::ImportDeclaration(it) => it.import_kind == ImportOrExportKind::Value,
             _ => statement.as_declaration().is_none_or(&declaration),
         })
-}
-
-/// Would the expression statement `text` be a block or a declaration, now that a type in front of it
-/// is gone? (`async` and `let` can be more: the operator does no harm.)
-fn starts_declaration(text: &str) -> bool {
-    let words = ["function", "class", "async", "let"];
-    text.starts_with('{') || words.iter().any(|word| starts_with_word(text, word))
 }
 
 /// Does this step have work at `statement`?
@@ -1017,15 +958,7 @@ impl<'a> VisitJsMut<'a> for Eraser<'a> {
         } else if self.depth <= self.cap {
             walk_js_mut::walk_statement(self, it);
             if !self.moved.is_empty() {
-                let start = it.span().start;
                 self.move_start(it.span_mut());
-                let to = it.span().start;
-                if start < to
-                    && matches!(it, Statement::ExpressionStatement(_))
-                    && starts_declaration(&self.source[to as usize..])
-                {
-                    self.hold(start, to, Hold::Comma);
-                }
             }
         }
     }
@@ -1064,15 +997,21 @@ impl<'a> VisitJsMut<'a> for Eraser<'a> {
     }
 
     fn visit_function_body(&mut self, it: &mut FunctionBody<'a>) {
+        let first = it.statements.first().map(|s| s.span().start);
         self.directives_end = it.directives.last().map(|it| it.span.end);
         walk_js_mut::walk_function_body(self, it);
-        self.directives(&mut it.directives, &mut it.statements);
+        if first != it.statements.first().map(|s| s.span().start) {
+            self.directives(&mut it.directives, &mut it.statements);
+        }
     }
 
     fn visit_program(&mut self, it: &mut Program<'a>) {
+        let first = it.body.first().map(|s| s.span().start);
         self.directives_end = it.directives.last().map(|it| it.span.end);
         walk_js_mut::walk_program(self, it);
-        self.directives(&mut it.directives, &mut it.body);
+        if first != it.body.first().map(|s| s.span().start) {
+            self.directives(&mut it.directives, &mut it.body);
+        }
     }
 
     fn visit_ts_module_block(&mut self, it: &mut TSModuleBlock<'a>) {
@@ -1081,7 +1020,6 @@ impl<'a> VisitJsMut<'a> for Eraser<'a> {
         let outer = std::mem::replace(&mut self.no_yield, true);
         let in_namespace = std::mem::replace(&mut self.in_namespace, true);
         walk_js_mut::walk_ts_module_block(self, it);
-        self.directives(&mut it.directives, &mut it.body);
         self.no_yield = outer;
         self.in_namespace = in_namespace;
     }
@@ -1095,20 +1033,26 @@ impl<'a> VisitJsMut<'a> for Eraser<'a> {
         let start = it.argument.as_ref().map(|it| it.span().start);
         walk_js_mut::walk_return_statement(self, it);
         if let (Some(start), Some(argument)) = (start, &it.argument) {
-            self.hold_line(start, argument.span().start, Hold::Comma);
+            self.hold_line(start, argument.span().start, b",");
         }
     }
 
     fn visit_throw_statement(&mut self, it: &mut ThrowStatement<'a>) {
         let start = it.argument.span().start;
         walk_js_mut::walk_throw_statement(self, it);
-        self.hold_line(start, it.argument.span().start, Hold::Comma);
+        self.hold_line(start, it.argument.span().start, b",");
     }
 
     fn visit_ts_enum_member(&mut self, it: &mut TSEnumMember<'a>) {
+        let outer = std::mem::replace(&mut self.saw_function, false);
         let no_yield = std::mem::replace(&mut self.no_yield, true);
         walk_js_mut::walk_ts_enum_member(self, it);
         self.no_yield = no_yield;
+        if self.saw_function {
+            self.enums.need_scopes();
+            self.names = true;
+        }
+        self.saw_function |= outer;
     }
 
     fn visit_ts_enum_declaration(&mut self, it: &mut TSEnumDeclaration<'a>) {
@@ -1148,6 +1092,7 @@ impl<'a> VisitJsMut<'a> for Eraser<'a> {
         self.no_yield = no_yield;
         self.in_function = in_function;
         self.enums.close(outer);
+        self.saw_function = true;
     }
 
     fn visit_arrow_function_expression(&mut self, it: &mut ArrowFunctionExpression<'a>) {
@@ -1156,15 +1101,10 @@ impl<'a> VisitJsMut<'a> for Eraser<'a> {
         }
         let outer = self.enums.enter_function();
         let in_function = std::mem::replace(&mut self.in_function, true);
-        let start = it.body.span().start;
         walk_js_mut::walk_arrow_function_expression(self, it);
-        let to = it.body.span().start;
-        if start < to && self.source.as_bytes().get(to as usize) == Some(&b'{') {
-            // `() => <T>{ a: 1 }`.
-            self.hold(start, to, Hold::Operand);
-        }
         self.in_function = in_function;
         self.enums.close(outer);
+        self.saw_function = true;
     }
 
     fn visit_formal_parameter(&mut self, it: &mut FormalParameter<'a>) {
@@ -1185,6 +1125,7 @@ impl<'a> VisitJsMut<'a> for Eraser<'a> {
         let outer = self.enums.enter_function();
         self.lower_class(it);
         self.enums.close(outer);
+        self.saw_function = true;
     }
 
     fn visit_method_definition(&mut self, it: &mut MethodDefinition<'a>) {
@@ -1211,7 +1152,7 @@ impl<'a> VisitJsMut<'a> for Eraser<'a> {
     }
 
     fn visit_decorator(&mut self, it: &mut Decorator<'a>) {
-        self.refuse_decorator(it.span);
+        self.fail(it.span, DECORATORS);
     }
 
     // ---- Expressions ----
@@ -1279,13 +1220,11 @@ impl<'a> VisitJsMut<'a> for Eraser<'a> {
         }
         let start = it.argument.as_ref().map(|it| it.span().start);
         walk_js_mut::walk_yield_expression(self, it);
-        if let (Some(start), Some(argument), false) = (start, &it.argument, it.delegate) {
-            // `yield a, b` is `(yield a), b`.
-            let hold = match argument {
-                Expression::ArrowFunctionExpression(_) => Hold::Arrow,
-                _ => Hold::Operand,
-            };
-            self.hold_line(start, argument.span().start, hold);
+        if let (Some(start), Some(argument), false) = (start, &it.argument, it.delegate)
+            && !matches!(argument, Expression::ArrowFunctionExpression(_))
+        {
+            // `yield a, b` is `(yield a), b`, and no operator can stand in front of an arrow function.
+            self.hold_line(start, argument.span().start, b"||");
         }
     }
 

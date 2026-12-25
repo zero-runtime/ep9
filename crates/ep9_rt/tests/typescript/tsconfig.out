@@ -21,17 +21,3 @@ A { x: 1, a: 'outer1', k: [Function (anonymous)] } A { x: 3, a: 'outer3', k: [Fu
   map: Map(1) { 'a' => 3 },
   on: [Function (anonymous)]
 }
-//--- no_constructor.ts
-A { '3': 'three', a: 1, 'b-c': 2, f: [Function (anonymous)] } 1 [ 1, 1 ] 0 5 false class A { a = 1; " [ 'constructor', 'p' ]
-[ 'x' ] D { x: 2, y: 2 } 0 never
-m,s
-m,s,value,k,value,k
-7 undefined
-//--- the_entry_is_in_no_project.ts
-[ 'x' ] [] []
-//--- the_entry_is_in_no_project.cts
-[ 'x' ] []
-//--- the_entry_is_in_no_project.mts
-[ 'x' ] []
-//--- c#/deep/ma#in.ts
-[] [ 'x' ]

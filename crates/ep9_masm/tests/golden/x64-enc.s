@@ -233,5 +233,3 @@ cvtsi2sd xmm0, r11
 cvtsi2sd xmm2, rax
 sub qword ptr [r15 + 64], 1
 sub qword ptr [rbx + 0x80], -128
-rex64 jmp rax
-rex64 jmp rdi

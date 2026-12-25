@@ -189,24 +189,6 @@ pub fn compile(
     })?
 }
 
-/// [`compile`], with `import defer * as x` and `import source x` as plain imports; [`compile`] refuses
-/// them, so that no program runs in another way than it says. For the test262 runner and the corpus:
-/// some files of test262 need no more than the syntax.
-///
-/// # Errors
-///
-/// See [`CodegenError`].
-pub fn compile_with_phases(
-    source: &str,
-    opts: SourceOpts,
-    options: CompileOptions,
-) -> Result<VerifiedUnit, CodegenError> {
-    with_front_end(source, opts, move |fe| {
-        let analysis = crate::scope::analyze(fe)?;
-        Ok(generate_with(fe, &analysis, options, regopt::DEFAULT))
-    })?
-}
-
 /// Test only: compile `source` twice from one scope analysis, with the register optimizer off
 /// and in the merged mode, and give the named-local count of each function (G1; the H24 R4
 /// guard test).
@@ -251,10 +233,9 @@ pub enum Determinism {
 ///
 /// The first compile error.
 pub fn check_determinism(source: &str, opts: SourceOpts) -> Result<Determinism, CodegenError> {
-    let first = compile_with_phases(source, opts, CompileOptions::default())?;
+    let first = compile(source, opts, CompileOptions::default())?;
     let owned = source.to_owned();
-    let again = move || compile_with_phases(&owned, opts, CompileOptions::default());
-    let second = std::thread::spawn(again)
+    let second = std::thread::spawn(move || compile(&owned, opts, CompileOptions::default()))
         .join()
         .map_err(|_| CodegenError::Internal("second build panicked".into()))??;
     let (a, b) = (first.to_bytes(), second.to_bytes());
@@ -416,14 +397,6 @@ pub(crate) fn generate(
     sa: &ScopeAnalysis,
     options: CompileOptions,
 ) -> Result<VerifiedUnit, CodegenError> {
-    if let Some((feature, span)) = module::phase_import(fe.program) {
-        let position = LineMap::new(fe.source.as_bytes()).position(span.start);
-        return Err(CodegenError::Unsupported(Unsupported {
-            feature,
-            span: ByteSpan::of(span),
-            position,
-        }));
-    }
     generate_with(fe, sa, options, regopt::DEFAULT)
 }
 

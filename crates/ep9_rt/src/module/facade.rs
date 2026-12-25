@@ -4,11 +4,10 @@
 //! ```text
 //!  import of a CommonJS file      the names of its text (names.rs) and of the files that it gives on
 //!                                 (`module.exports = require("./x")`), found before any code runs
-//!       ─► var v = k.names("<id>")  the file runs here, once; then one value for each name
+//!       ─► var v = K.names("<id>")  the file runs here, once; then one value for each name
 //!          export { default, "module.exports", <each name> }
-//!          One text is compiled for some numbers of names ([`Template`]); a file gets a copy of the
-//!          next larger one with its own strings, which takes a tenth of a compile. A place with no
-//!          name exports undefined as a second `default`; the first one counts.
+//!          One text is compiled for each number of names ([`Template`]); a file gets a copy of that
+//!          unit with its own strings, which takes a tenth of a compile.
 //!  import of a built-in module    export default and a const for each of its names
 //!  require() of an ES module      with a default export and no __esModule: its exports and
 //!                                 `__esModule = true`, so that the output of a compiler takes the
@@ -56,7 +55,7 @@ impl NameSet {
 pub(crate) struct Facades {
     names: HashMap<ModuleId, NameSet>,
     kept: HashMap<ModuleId, Kept>,
-    /// The template for each number of places.
+    /// The template for each number of names.
     templates: HashMap<usize, Template>,
 }
 
@@ -80,9 +79,8 @@ impl Facades {
 }
 
 impl Loader {
-    /// Finds the export names of the CommonJS file `id` with the text `source` (a TypeScript file: the
-    /// text without the types): its own, then those of each file that it gives on, in the order of the
-    /// text (node's `cjsPreparseModuleExports`; that one too reads a TypeScript file here as it is). Each
+    /// Finds the export names of the CommonJS file `id` with the text `source`: its own, then those of
+    /// each file that it gives on, in the order of the text (node's `cjsPreparseModuleExports`). Each
     /// file is read once; a file of a cycle has the names found so far. A file that is not there gives
     /// none, and no error: the code of the program can catch the one of `require`.
     pub(crate) fn find_names(&mut self, id: ModuleId, source: &str) {
@@ -149,11 +147,6 @@ impl Loader {
 
 // ---- the module of a CommonJS file --------------------------------------------------------------
 
-/// The start of the modules that need the functions of the loader. Only the main context has them.
-const HOST: &str = "const k = globalThis[Symbol.for(\"ep9.rt\")]; \
-     if (!k) throw new TypeError(\"import() of a CommonJS or built-in module from a node:vm context is \
-     not supported yet\"); ";
-
 /// The unit of [`Template::text`], and the places of the strings in it that each file has its own of.
 pub(crate) struct Template {
     unit: VerifiedUnit,
@@ -170,9 +163,12 @@ fn mark(i: Option<usize>) -> String {
 }
 
 impl Template {
-    /// The source of the ES module that stands for a CommonJS file with up to `names` names.
+    /// The source of the ES module that stands for a CommonJS file with `names` names.
     pub(crate) fn text(names: usize) -> String {
-        let mut values = format!("{HOST}var v = k.names(\"{}\"), d = v[0]", mark(None));
+        let mut values = format!(
+            "var v = globalThis[Symbol.for(\"ep9.rt\")].names(\"{}\"), d = v[0]",
+            mark(None)
+        );
         let mut exports = "export { d as default, d as \"module.exports\"".to_string();
         for i in 0..names {
             values.push_str(&format!(", e{i} = v[{}]", i + 1));
@@ -203,12 +199,9 @@ impl Template {
 }
 
 impl Facades {
-    /// The size of the template for the CommonJS file `id`: the number of its names, or the next one of 4
-    /// steps between two powers of 2. So files with all numbers of names need few templates, and less
-    /// than a quarter of the places is empty.
-    pub(crate) fn places(&self, id: ModuleId) -> usize {
-        let names = self.exported(id).count();
-        names.next_multiple_of((names.next_power_of_two() / 8).max(1))
+    /// How many names the module of the CommonJS file `id` exports next to the default export.
+    pub(crate) fn count(&self, id: ModuleId) -> usize {
+        self.exported(id).count()
     }
 
     /// The names of the exports of the module of `id`; node leaves the values of the two others to the
@@ -225,16 +218,13 @@ impl Facades {
     }
 
     /// The unit of the module that stands for the CommonJS file `id` under `import`; `None`: there is no
-    /// template of its size yet.
+    /// template for its number of names yet.
     pub(crate) fn unit(&self, id: ModuleId) -> Option<VerifiedUnit> {
-        let template = self.templates.get(&self.places(id))?;
+        let template = self.templates.get(&self.count(id))?;
         let mut unit = template.unit.clone().into_inner();
         *unit.strings.get_mut(template.id.index())? = UnitString::new(&id.raw().to_string());
-        let mut exported = self.exported(id);
-        for at in &template.names {
-            let name = exported.next();
-            *unit.strings.get_mut(at.index())? =
-                UnitString::new(name.as_deref().unwrap_or("default"));
+        for (at, name) in template.names.iter().zip(self.exported(id)) {
+            *unit.strings.get_mut(at.index())? = UnitString::new(&name);
         }
         ep9_bytecode::verify(unit).ok()
     }
@@ -244,7 +234,10 @@ impl Facades {
 /// export is the module's exports (`K.req` makes them at first use), and each of `names` is a named
 /// export, a copy of the property at the first import (HH-3 makes the bindings live).
 pub(crate) fn builtin(id: ModuleId, names: &[&str]) -> String {
-    let mut s = format!("{HOST}const m = k.req({});\nexport default m;\n", id.raw());
+    let mut s = format!(
+        "const m = globalThis[Symbol.for(\"ep9.rt\")].req({});\nexport default m;\n",
+        id.raw()
+    );
     if !names.is_empty() {
         let list = names
             .iter()
@@ -288,11 +281,9 @@ mod tests {
     fn the_module_of_a_commonjs_file() {
         assert_eq!(
             Template::text(2),
-            format!(
-                "{HOST}var v = k.names(\"\u{1}id\"), d = v[0], e0 = v[1], e1 = v[2];\n\
-                 export {{ d as default, d as \"module.exports\", e0 as \"\u{1}0\", \
-                 e1 as \"\u{1}1\" }};"
-            )
+            "var v = globalThis[Symbol.for(\"ep9.rt\")].names(\"\u{1}id\"), d = v[0], e0 = v[1], \
+             e1 = v[2];\n\
+             export { d as default, d as \"module.exports\", e0 as \"\u{1}0\", e1 as \"\u{1}1\" };"
         );
         let id = ModuleId::from_raw(7);
         let mut facades = Facades::default();
@@ -312,82 +303,29 @@ mod tests {
             names.add(name.into());
         }
         facades.names.insert(id, names);
-        assert_eq!(facades.places(id), 5);
+        assert_eq!(facades.count(id), 5);
         assert!(facades.unit(id).is_none(), "no template yet");
-        learn(&mut facades, 5);
+        let unit = super::super::compile_module(&Template::text(5), crate::load::Compile::Host);
+        facades.learn(
+            5,
+            Template::new(5, unit.expect("compiles")).expect("its strings"),
+        );
         let unit = facades.unit(id).expect("a unit");
-        let exports = exports_of(&unit);
+        let records = unit.module_records.as_ref().expect("a module");
+        let mut exports: Vec<_> = records.local_export_entries.iter().collect();
+        exports.sort_by_key(|e| e.cell);
+        let exports: Vec<_> = exports
+            .iter()
+            .map(|e| unit.string(e.export_name).clone())
+            .collect();
         for name in ["default", "module.exports", "names", "id", list[4], "7", ""] {
-            assert!(exports.contains(&UnitString::new(name)), "{name:?}");
+            assert!(
+                exports.contains(&UnitString::new(name)),
+                "{name:?} in {exports:?}"
+            );
         }
         assert_eq!(exports.len(), 7);
         let marks = [None, Some(0), Some(4)].map(|i| UnitString::new(&mark(i)));
         assert!(unit.strings.iter().all(|s| !marks.contains(s)));
-    }
-
-    fn learn(facades: &mut Facades, places: usize) {
-        let text = Template::text(places);
-        let unit = super::super::compile_module(&text, crate::load::Compile::Host);
-        let template = Template::new(places, unit.expect("compiles"));
-        facades.learn(places, template.expect("its strings"));
-    }
-
-    /// The names of the exports in the order of their cells.
-    fn exports_of(unit: &VerifiedUnit) -> Vec<UnitString> {
-        let records = unit.module_records.as_ref().expect("a module");
-        let mut exports: Vec<_> = records.local_export_entries.iter().collect();
-        exports.sort_by_key(|e| e.cell);
-        let name = |e: &&_| -> UnitString {
-            let e: &ep9_bytecode::LocalExportEntry = e;
-            unit.string(e.export_name).clone()
-        };
-        exports.iter().map(name).collect()
-    }
-
-    /// Files with every number of names take few templates, and an empty place is a second `default`.
-    #[test]
-    fn a_template_serves_the_numbers_below_it() {
-        let mut facades = Facades::default();
-        let mut sizes = Vec::new();
-        for n in 0..=2000 {
-            let id = ModuleId::from_raw(n);
-            let mut names = NameSet::default();
-            for i in 0..n {
-                names.add(format!("n{i}").into());
-            }
-            facades.names.insert(id, names);
-            let (n, places) = (n as usize, facades.places(id));
-            assert!(places >= n && places - n < n / 4 + 1, "{n} names: {places}");
-            if sizes.last() != Some(&places) {
-                sizes.push(places);
-            }
-        }
-        assert_eq!(
-            sizes[..18],
-            [
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40
-            ]
-        );
-        assert_eq!(sizes.len(), 41);
-        learn(&mut facades, 20);
-        for n in [17, 18, 20] {
-            let unit = facades.unit(ModuleId::from_raw(n)).expect("a unit");
-            let exports = exports_of(&unit);
-            let named = |i: u32| {
-                if i < n {
-                    format!("n{i}")
-                } else {
-                    "default".into()
-                }
-            };
-            let want = (0..20).map(|i| UnitString::new(&named(i)));
-            assert_eq!(exports[0], UnitString::new("default"));
-            assert_eq!(exports[1], UnitString::new("module.exports"));
-            assert!(
-                exports[2..].iter().cloned().eq(want),
-                "{n} names: {exports:?}"
-            );
-        }
-        assert!(facades.unit(ModuleId::from_raw(21)).is_none());
     }
 }

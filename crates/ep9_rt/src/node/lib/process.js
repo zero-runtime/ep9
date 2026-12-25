@@ -55,34 +55,6 @@
   process.argv0 = 'node';
   process.pid = n.pid;
   process.env = n.env();
-  // The keys and their kinds are those of node 24; the values say what ep9 has. A program that finds
-  // `inspector` or `tls` true asks for node:inspector or node:tls next.
-  Object.defineProperty(process, 'features', {
-    enumerable: true,
-    value: {
-      inspector: false,
-      debug: false,
-      uv: true,
-      ipv6: true,
-      tls_alpn: false,
-      tls_sni: false,
-      tls_ocsp: false,
-      tls: false,
-      openssl_is_boringssl: false,
-      get cached_builtins() {
-        return true;
-      },
-      get require_module() {
-        return true;
-      },
-      get quic() {
-        return false;
-      },
-      get typescript() {
-        return 'transform';
-      },
-    },
-  });
 
   Object.defineProperty(process, 'exitCode', {
     enumerable: true,

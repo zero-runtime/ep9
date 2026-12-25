@@ -1,6 +1,6 @@
 // node:crypto createHash: md5, sha1 and sha256 in parts, above 1 MiB, copies and errors.
 // node: 24.22.1
-// stress-every: 20
+// stress-every: 9
 'use strict';
 const crypto = require('crypto'); 
 const t = (l, f) => { try { console.log(l, f()); } catch (e) { console.log(l, e.name, e.code, JSON.stringify(e.message), Object.keys(e).join(), String(e.stack).split('\n')[0]); } };
@@ -11,6 +11,3 @@ const H = (a, o) => crypto.createHash(a, o);
 t(1, () => H('sha256', { outputLength: 5 }).digest('hex')); t(2, () => H('sha256', { outputLength: 32 }).digest('hex')); t(3, () => H('sha256', { outputLength: 'a' })); t(4, () => H(5)); t(5, () => H()); t(6, () => H('md5').update()); t(7, () => H('md5').update(5)); t(8, () => H('md5').update('abc', 'hex')); t(9, () => H('md5').update('abcd', 'hex').digest('hex')); t(10, () => H('md5').update('abcd', 'foo').digest('foo')); t(11, () => H('md5').digest('buffer')); t(12, () => H('md5').digest({ toString() { return 'hex'; } })); t(13, () => H('md5').digest(0)); t(14, () => { const h = H('md5'); h.digest(); h.digest(); }); t(15, () => { const h = H('md5'); h.digest(); h.update(''); }); t(16, () => { const h = H('md5'); h.digest(); h.copy(); }); t(17, () => { const h = H('md5').update('a'); const g = h.copy(); g.update('b'); return [h.digest('hex'), g.digest('hex')].join(); });
 t(18, () => H('md5').update(new Uint16Array([1, 2])).update(new DataView(new ArrayBuffer(3))).digest('base64')); t(19, () => H('md5').update(new ArrayBuffer(3))); t(20, () => H('md5').update('abc', null).digest('hex')); t(21, () => H('md5').update('\ud800é€').digest('hex')); t(22, () => H('sha256', { outputLength: -1 })); t(23, () => H('sha256', { outputLength: 1.5 })); t(24, () => H('xyz')); t(25, () => H('')); t(26, () => H('SHA-256').digest('hex')); t(27, () => H('RSA-MD5').digest('HEX')); t(28, () => H('md5').update('a').digest() instanceof Buffer); t(29, () => H('md5') instanceof crypto.Hash); t(30, () => { const b = Buffer.from('abc'); const h = H('md5').update(b); b[0] = 0; return h.digest('hex'); }); t(31, () => H('md5', { functionName: 'a' })); t(32, () => H('md5').update('ab', 'ucs2').digest('ucs2').length); t(33, () => { const h = H('md5'); return h.update('') === h; }); t(34, () => [crypto.createHash.name, crypto.createHash.length, crypto.Hash.length].join());
 t(35, () => { const a = new Uint8Array(new ArrayBuffer(8)); a.buffer.transfer(); return H('md5').update(a).digest('hex'); });
-{ // Many small pieces, and pieces with no bytes.
-  const b = Buffer.alloc(1100, 'xyz'); for (const a of ['md5', 'sha1', 'sha256']) { const h = crypto.createHash(a); for (let i = 0; i < b.length; i++) { h.update(b.subarray(i, i + 1)); if (i % 3 === 0) h.update(''); } const c = h.copy(); console.log(h.digest('hex') === crypto.createHash(a).update(b).digest('hex'), c.update('!').digest('hex')); }
-}

@@ -6,9 +6,7 @@
 //! ```text
 //!  source ─► the CommonJS wrapper text compiles? ─► CommonJS
 //!        └─ a SyntaxError ─► the module form compiles? ─► an ES module
-//!                         └─ it is about `import` or `export` ─► an ES module (the SyntaxError of
-//!                         │                                      the module form)
-//!                         └─ else CommonJS (its SyntaxError)
+//!                                                    └─► CommonJS (its SyntaxError)
 //! ```
 //!
 //! So `import`, `export`, `import.meta`, a top-level `await` and a top-level `const require`
@@ -17,7 +15,7 @@
 //! `ep9` binary does not change (design S3 row named `ep9_frontend::detect`; this form needs no
 //! file there).
 
-use ep9_frontend::{CodegenError, CompileError, SourceOpts, Strictness};
+use ep9_frontend::{CompileError, SourceOpts, Strictness};
 
 use super::cjs;
 use crate::load::{self, Compile};
@@ -33,23 +31,6 @@ pub(crate) fn esm_syntax(source: &str, what: Compile) -> bool {
     matches!(as_cjs, Err(CompileError::Syntax(_))) && module_ok(source, what)
 }
 
-/// Is `e`, the error of a compile as CommonJS, about `import`, `export` or `import.meta`? Then node takes
-/// the file for an ES module, whatever else is wrong in it. The texts are those of the parser and of the
-/// front end for TypeScript.
-pub(crate) fn is_module_syntax(e: &CodegenError) -> bool {
-    let CodegenError::Compile(CompileError::Syntax(errors)) = e else {
-        return false;
-    };
-    let text = &*errors.first().message;
-    text.ends_with("declaration can only be used at the top level of a module")
-        || matches!(
-            text,
-            "Cannot use 'import.meta' outside a module"
-                | "Cannot use import statement outside a module"
-                | "Unexpected token 'export'"
-        )
-}
-
 /// True if `source` compiles as a module (a CommonJS compile failed already).
 pub(crate) fn module_ok(source: &str, what: Compile) -> bool {
     load::count(what);
@@ -59,9 +40,6 @@ pub(crate) fn module_ok(source: &str, what: Compile) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use ep9_bytecode::TsFlags;
-
-    use super::super::typescript;
     use super::*;
 
     #[test]
@@ -91,32 +69,6 @@ mod tests {
             "",
         ] {
             assert!(!esm_syntax(cjs, Compile::File), "{cjs:?} is CommonJS");
-        }
-    }
-
-    #[test]
-    fn the_error_that_names_the_format() {
-        for (text, module) in [
-            ("import a from 'x'; foo bar", true),
-            ("export const a = ;", true),
-            ("export default 1; with (a) {}", true),
-            ("import.meta; foo bar", true),
-            ("foo bar; import a from 'x'", false),
-            ("await 1; foo bar", false),
-            ("let a = ;", false),
-        ] {
-            let e = cjs::compile(text).expect_err(text);
-            assert_eq!(is_module_syntax(&e), module, "{text}: {e}");
-        }
-        // The parser reads a TypeScript text as a module first and gives its error in both forms.
-        for (text, module) in [
-            ("import a from 'x'; a; let b: number; let b;", true),
-            ("export let b: number; let b;", true),
-            ("import a from 'x'; foo bar", false),
-        ] {
-            let typed = typescript::compile_commonjs(text, TsFlags::DEFAULT);
-            let e = typed.expect_err(text);
-            assert_eq!(is_module_syntax(&e), module, "typed {text}: {e}");
         }
     }
 }

@@ -730,14 +730,8 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           the 3 lines of the module that stands for an ES module under require,
           from lib/internal/errors.js and lib/internal/modules/ at v24.22.1. The
           code is ep9's own.
-          node:module, read from the sources in the node v24.22.1 binary (each
-          file comment names its source files and the parts that differ):
-          crates/ep9_rt/src/node/lib/module.js, lib/module_hooks.js,
-          lib/module_resolve.js and lib/source_map.js (the last one is V8's
-          SourceMap.js with node's changes; it keeps V8's header). The programs
-          of crates/ep9_rt/tests/e2e/module are ep9's own.
 Copyright: the header of lib/events.js, lib/path.js, lib/vm.js, lib/buffer.js,
-          lib/fs.js, lib/crypto.js, lib/module*.js, the lib/internal/streams files and
+          lib/fs.js, lib/crypto.js, the lib/internal/streams files and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
           ported file); domexception.js has no header of its own; node's LICENSE:

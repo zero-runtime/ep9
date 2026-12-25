@@ -516,7 +516,7 @@ pub(crate) fn compile(
     if fault_for("internal", name) {
         return Err(CodegenError::Internal(format!("injected for {name}")));
     }
-    ep9_frontend::compile_with_phases(src, opts, CompileOptions::default())
+    ep9_frontend::compile(src, opts, CompileOptions::default())
 }
 
 /// Does an uncaught exception match the negative `error_type`? INTERPRETING.md: the name of

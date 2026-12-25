@@ -368,27 +368,3 @@ _export(exports, {
 });
 0 && (module.exports = { a: null, b: null });
 --> __esModule a b from
-=== a BOM
-﻿exports.a = 1;
-module.exports.b = 2;
---> b from
-=== a BOM and a hashbang
-﻿#!/usr/bin/env node 'x
-exports.a = 1;
--->  from
-=== a hashbang with a line end of another kind
-#!/usr/bin/env node 'x exports.a = 1;
-exports.b = 2;
---> b from
-=== line ends in a comment
-// a exports.b = 1;
-// c exports.d = 1;
-/* e  */ exports.f = 1;
---> f from
-=== halves of a pair
-exports['\uD800'] = 1; exports['a\uDC00b'] = 2; exports['\uDC00\uD800'] = 3; exports['c'] = 4;
-module.exports = { 'd\uD800': e, f };
---> c f from
-=== halves of a pair in braces
-exports['\u{D83D}\u{DE00}'] = 1; exports['\u{D800}'] = 2; exports['z'] = 3;
---> 😀 z from

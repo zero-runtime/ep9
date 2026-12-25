@@ -249,65 +249,6 @@ fn hh4_a_module_of_the_running_graph() {
     check(FILES, false, &want);
 }
 
-/// Each try looks for the running file again: the first one leaves nothing linked.
-#[test]
-fn hh4_a_second_try_is_refused_too() {
-    const FILES: Files = &[
-        (
-            "main.js",
-            "for (let i = 0; i < 3; i++) print(require('user.mjs')); print(require('deep.mjs'));",
-        ),
-        (
-            "user.mjs",
-            "import { late } from 'file.cjs'; print('never', late);",
-        ),
-        ("deep.mjs", "import 'user.mjs'; print('never');"),
-        ("file.cjs", "print('never'); export const late = 1;"),
-    ];
-    let user = "running file.cjs Some((\"user.mjs\", \"file.cjs\"))";
-    check(FILES, false, &[user; 4]);
-}
-
-/// A module that an earlier graph linked can run, whatever runs below it: node looks only at the modules
-/// that this `require` links.
-#[test]
-fn hh4_a_linked_module_runs() {
-    const FILES: Files = &[
-        (
-            "main.js",
-            "import('top.mjs').then((ns) => print('top', ns.t));",
-        ),
-        (
-            "top.mjs",
-            "import 'first.mjs'; import { v } from 'linked.mjs'; export const t = v;",
-        ),
-        (
-            "first.mjs",
-            "print('linked', require('linked.mjs').v); print('over', require('over.mjs').w);
-             print(require('back.mjs'));",
-        ),
-        (
-            "linked.mjs",
-            "import * as top from 'top.mjs'; import { x } from 'file.cjs';
-             export const v = x + 1; export default () => top;",
-        ),
-        ("file.cjs", "print('file'); export const x = 1;"),
-        (
-            "over.mjs",
-            "import { v } from 'linked.mjs'; export const w = v + 1;",
-        ),
-        ("back.mjs", "import 'over.mjs'; import 'top.mjs';"),
-    ];
-    let want = [
-        "file",
-        "linked 2",
-        "over 3",
-        "running top.mjs Some((\"back.mjs\", \"top.mjs\"))",
-        "top 2",
-    ];
-    check(FILES, false, &want);
-}
-
 /// A termination in a module that `require` runs is not caught.
 #[test]
 fn hh4_a_termination_ends_the_run() {
@@ -382,7 +323,7 @@ const FAILURES: Files = &[
         "main.js",
         "const say = (e) => print(e.name + ': ' + e.message);
          const all = ['gone.mjs', 'export.mjs', 'syntax.mjs', 'deep.mjs', 'throws.mjs',
-           'export-keep.mjs', 'keep-gone.mjs', 'export-silent.mjs', 'renames.mjs', 'both.mjs'];
+           'export-keep.mjs', 'keep-gone.mjs', 'export-silent.mjs'];
          (async () => {
            for (const name of all) await import(name).catch(say);
            await import('ok.mjs', { with: { more: 'yes' } }).catch(say);
@@ -394,13 +335,6 @@ const FAILURES: Files = &[
     ("export.mjs", "import { b } from 'ok.mjs';"),
     ("export-keep.mjs", "import { b } from 'ok.mjs';"),
     ("export-silent.mjs", "import { b } from 'ok.mjs';"),
-    ("renames.mjs", "export { b as c } from 'ok.mjs';"),
-    ("both.mjs", "import { a } from 'stars.mjs';"),
-    (
-        "stars.mjs",
-        "export * from 'ok.mjs'; export * from 'ok-2.mjs';",
-    ),
-    ("ok-2.mjs", "export const a = 2;"),
     ("syntax.mjs", "let = ;"),
     ("deep.mjs", "import 'gone.mjs';"),
     ("throws.mjs", "throw new TypeError('its own');"),
@@ -426,10 +360,6 @@ fn hh9_the_hook_gives_the_error() {
         "RangeError: from the hook",
         "Export { module: \"ok.mjs\", importer: \"export-silent.mjs\", specifier: \"ok.mjs\", name: \"b\" }",
         "Error: the module error host hook failed with no exception",
-        "Export { module: \"ok.mjs\", importer: \"renames.mjs\", specifier: \"ok.mjs\", name: \"b\" }",
-        "RangeError: from the hook",
-        "Ambiguous { importer: \"both.mjs\", specifier: \"stars.mjs\", name: \"a\" }",
-        "RangeError: from the hook",
         "Attribute { key: \"more\", value: \"yes\", referrer: \"main.js\", specifier: \"ok.mjs\" }",
         "RangeError: from the hook",
         "Attribute { key: \"type\", value: \"keep\", referrer: \"main.js\", specifier: \"ok.mjs\" }",
@@ -452,8 +382,6 @@ fn hh9_no_hook_changes_nothing() {
         "SyntaxError: The requested module 'ok.mjs' does not provide an export named 'b'",
         "Error: no keep-gone.mjs for main.js",
         "SyntaxError: The requested module 'ok.mjs' does not provide an export named 'b'",
-        "SyntaxError: The requested module 'ok.mjs' does not provide an export named 'b'",
-        "SyntaxError: The requested module 'stars.mjs' contains conflicting star exports for name 'a'",
         "TypeError: Import attribute \"more\" with value \"yes\" is not supported",
         "TypeError: Import attribute type \"keep\" is not supported",
         "SyntaxError: The requested module 'ok.mjs' does not provide an export named 'b'",

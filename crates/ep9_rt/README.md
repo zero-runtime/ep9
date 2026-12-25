@@ -359,9 +359,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   CommonJS names (`require`, `module`, `exports`, `__filename`, `__dirname`).
 - Resolution is `oxc_resolver` with node's conditions (`node`, `import` or `require`, `module-sync`,
   `default`). `import` takes the exact file; `require` searches `.js`, `.json`, `.node` and
-  directories. No `NODE_PATH`. In a `package.json`, `exports` that is null is no `exports`, and a null
-  under a condition that fits ends the search. Under `import` a Windows path with a drive is a URL with
-  an unknown scheme, as in node. The errors of `import`, `import()` and `require` have node's class,
+  directories. No `NODE_PATH`. The errors of `import`, `import()` and `require` have node's class,
   `code`, text and own properties (`url`, `requireStack`, `path`; `src/module/error.rs`,
   `package.rs`). A text that does not compile has the file, the line and the marks in front of its
   `stack`.
@@ -374,9 +372,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - An `import` of a CommonJS module gets the default export and `"module.exports"`, both
   `module.exports`, and one export for each name that a scan of the text finds, before any code runs
   (`src/module/names.rs`: the rules of the scanner of node 24.22.1; `src/module/facade.rs`). The values
-  are copies from the moment when the file ran, as in node. The names of a TypeScript file are those of
-  its text without the types.
-- `import defer` and `import source`, in both forms, are a `SyntaxError`, as in node 24.
+  are copies from the moment when the file ran, as in node.
 - The root `Cargo.lock` has the `oxc_resolver` graph (the crate has no lock of its own:
   `rt-guards.mjs` MEMBER).
 - A `file:` URL with a query or a fragment is a module of its own (`src/module/custom.rs` `name_of`:
@@ -438,8 +434,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 
 - Syntax detection (rule R4): a `.js` file with no `type` in its `package.json` (or no
   `package.json`), a file with no extension, and `-e` code run as CommonJS unless the text does
-  not compile as CommonJS and compiles as a module; then they run as an ES module. A text that
-  compiles as neither gives the error of the module if its first fault is an `import` or an `export`.
+  not compile as CommonJS and compiles as a module; then they run as an ES module.
 - Built-in modules are made at their first use and kept in `K.mods`: `node:process`,
   `node:events` and the `process` object are embedded JS (`src/node/lib/`) on Rust host
   functions (`lib/events.js` is a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`); `node:path` (posix; win32 on Windows, and `path.win32` everywhere), `node:os` and
@@ -498,7 +493,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | Module | Files | What is here |
 |---|---|---|
 | `node:buffer`, the global `Buffer` | `src/node/buffer/`, `lib/buffer.js` | `from`, `alloc`, `allocUnsafe`, `concat`, `byteLength`, `isBuffer`, `isEncoding`, `compare`, `equals`, `toString`, `write`, `copy`, `fill`, `slice`, `subarray`, `indexOf`, `lastIndexOf`, `includes`, `toJSON`; utf8, utf16le, latin1, ascii, hex, base64, base64url; node's pool |
-| `node:fs`, `node:fs/promises` | `fs.rs`, `fs/`, `lib/fs.js`, `lib/fs_async.js`, `lib/fs_stats.js` | the sync functions of files, folders and descriptors; `lstat`, `stat`, `readFile`, `readdir` with a callback; `lstat`, `mkdir`, `readdir`, `readFile`, `stat`, `writeFile` with a promise |
+| `node:fs`, `node:fs/promises` | `fs.rs`, `fs/`, `lib/fs.js` | the sync functions of files, folders and descriptors; `lstat`, `stat`, `readFile`, `readdir` with a callback; `lstat`, `mkdir`, `readdir`, `readFile`, `stat`, `writeFile` with a promise |
 | `node:assert`, `node:assert/strict` | `assert.rs`, `lib/assert.js` | all but `CallTracker` |
 | `node:stream`, `node:stream/consumers` | `stream.rs`, `lib/stream.js` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `addAbortSignal`; `text` |
 | `node:crypto` | `crypto.rs`, `lib/crypto.js` | `createHash` with sha256, sha1, md5 |
@@ -510,22 +505,14 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - Memory of `Buffer`: a number from the script becomes a place only after it is cut to the length
   that the view has at that moment, and the engine checks the range again. A view on a detached or
   shrunk buffer has 0 bytes (`tests/e2e/buffer/memory.js`).
-- `node:fs`: the usual calls of the sync functions (a string path, no option but the usual ones) run
-  in Rust (`fs/front.rs`); every other call opens one of the 3 JS files. So a program that reads and
-  writes files does not pay for them at its start.
-- The async forms check the arguments at the call. Then each step that node gives to a thread (open,
-  read, close) runs in the calling thread, in the next POLL phase of the loop. There is no thread
-  pool. The phase of a callback and the places where an `AbortSignal` is asked are node's. Two
-  operations that a program starts together end in the order of the calls; in node that is a race.
-- Errors have node's `code`, `errno`, `syscall`, `path` and text on each system (`fs/error.rs`).
+- `node:fs`: the async forms do the work at once, in the calling thread, and give the result in a
+  later turn (as `setImmediate`). There is no thread pool. Errors have node's `code`, `errno`,
+  `syscall`, `path` and text on each system (`fs/error.rs`).
 - A failed `assert.ok(x)` shows the expression, as node does. ep9 reads the source line from the
   file again; for code with no file (`eval`) the message is `0 == true`.
-- A `Hash` is no stream. It keeps up to 1 MiB of the bytes, in at most 1,024 pieces, and gives them to
-  the hash in one call.
-- The pool of the small Buffers cannot be transferred away (it has a detach key).
+- A `Hash` is no stream. It keeps up to 1 MiB of the bytes and gives them to the hash in one call.
 - Gaps: `readable.setEncoding` (it needs `node:string_decoder`), `process.stdin`, `{ bigint: true }`
-  of the stat functions, a path of bytes that are no UTF-8 on Windows (each throws); `console.log` of
-  a Buffer above 1 MiB does not show keys that a program added.
+  of the stat functions; `console.log` of a Buffer above 1 MiB does not show keys that a program added.
 
 ## node:util (map M4 S4 RT-NODE-B, the util part)
 
@@ -701,9 +688,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
   node rejects it: `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING` with no option,
   `ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG` for a function (node 24 without
   `--experimental-vm-modules`); with `constants.USE_MAIN_CONTEXT_DEFAULT_LOADER` it uses the
-  ep9_rt loader, and the modules run in the context of the script (node: in the main one). So a CommonJS
-  or built-in module is refused there with a `TypeError` (G: `require` lives in the main context). Gap
-  (G): an `import()` that runs
+  ep9_rt loader. Gap (G): an `import()` that runs
   after the script returns (a function of the script called later, a job, a timer, the
   function of `compileFunction`) uses the ep9_rt loader, as the VM keeps no host data per
   script (route RT-VM-IMPORT, ep9_vm). The check is by the referrer's file name: while the

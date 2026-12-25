@@ -77,9 +77,6 @@ impl TurnHost for Rec {
             Task::Timer(id) | Task::Immediate(id) | Task::Close(id) => id,
             Task::Completion { op, result } => {
                 self.log.push(format!("completion {op} {result:?}"));
-                if let Some(f) = self.actions.get_mut(&op) {
-                    f(&self.lp);
-                }
                 return Turn::Continue;
             }
             Task::Drain => {
@@ -320,34 +317,10 @@ fn h_once_and_nowait_run_one_iteration() {
     assert_eq!(log(&r), "exit@1");
 }
 
-/// A step of a file operation runs in POLL, in the order of the calls. What it sets with
-/// `setImmediate` runs before what it sets with `setTimeout`, and the next step in the next POLL.
-#[test]
-fn h2_an_op_runs_in_poll_and_the_op_that_it_starts_in_the_next_one() {
-    let mut r = Rec::new();
-    let [a, b, c, j, t] = [(); 5].map(|()| r.lp.next_id());
-    r.names.insert(j, "j".into());
-    r.names.insert(t, "t".into());
-    r.lp.start_op(a);
-    r.lp.start_op(b);
-    r.immediate("i");
-    r.on(a, move |lp| {
-        lp.start_op(c);
-        lp.add_timer(t, 1, false);
-        lp.add_immediate(j);
-        lp.core.borrow_mut().last_id = c - 1;
-        assert!(lp.next_id() > t, "no id of an op that waits");
-    });
-    assert_eq!(r.run(RunMode::Default), Stop::Done);
-    let steps = [a, b].map(|n| format!("completion {n} Ok(0)")).join(" ");
-    assert_eq!(log(&r), format!("{steps} i@0 j@0 completion {c} Ok(0) t@1"));
-    assert!(!r.lp.alive());
-}
-
 #[test]
 fn i_a_completion_posted_from_another_thread_wakes_poll() {
     let mut r = Rec::new();
-    r.lp.begin_op(7);
+    r.lp.begin_op();
     let waker = r.lp.waker();
     let poster = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(20));
@@ -645,7 +618,7 @@ fn no_io_runtime_before_the_first_io_handle() {
     let mut r = Rec::new();
     r.timer("t", 5);
     r.immediate("i");
-    r.lp.begin_op(3);
+    r.lp.begin_op();
     r.lp.waker().post(Task::Completion {
         op: 3,
         result: Ok(0),
@@ -702,120 +675,6 @@ fn io_wait_lasts_its_timeout_as_the_condvar_wait() {
     );
 }
 
-/// K8: with no IO runtime, a post or a wake from another thread ends a wait with a limit, each time, and a
-/// post that comes as the wait ends does not make the next one end before its limit.
-#[test]
-fn timed_wait_ends_on_a_post_and_never_early() {
-    const N: u32 = 100;
-    let _guard = abort_guard("timed_wait_ends_on_a_post_and_never_early", 60);
-    let mut reactor = ParkReactor::new();
-    let mut out = Vec::new();
-    // Each round: the other thread posts at about the end of a wait of 1 ms. Then a wait of 1 ms with
-    // no post, and a wait of 30 s that the next post ends.
-    let (go, went) = std::sync::mpsc::channel::<u32>();
-    let w = reactor.waker();
-    let poster = std::thread::spawn(move || {
-        for i in went {
-            std::thread::sleep(Duration::from_micros(u64::from(i * 14 % 1_400)));
-            if i % 3 == 0 {
-                w.wake();
-            } else {
-                w.post(Task::Completion {
-                    op: i,
-                    result: Ok(1),
-                });
-            }
-        }
-    });
-    let start = std::time::Instant::now();
-    for i in 0..N {
-        go.send(i).unwrap();
-        let ended = reactor.wait_with_idle(
-            Some(Duration::from_millis(1)),
-            &mut (),
-            &mut out,
-            &mut || {},
-        );
-        if !ended {
-            // The post is still to come: it ends this wait.
-            assert!(reactor.wait_with_idle(
-                Some(Duration::from_secs(30)),
-                &mut (),
-                &mut out,
-                &mut || {},
-            ));
-        }
-        let s = std::time::Instant::now();
-        let t = Duration::from_micros(500);
-        assert!(!reactor.wait_with_idle(Some(t), &mut (), &mut out, &mut || {}));
-        assert!(s.elapsed() >= t, "round {i}: {:?}", s.elapsed());
-    }
-    drop(go);
-    poster.join().unwrap();
-    assert_eq!(out.len(), (N - N.div_ceil(3)) as usize);
-    assert!(
-        start.elapsed() < Duration::from_secs(25),
-        "{:?}",
-        start.elapsed()
-    );
-}
-
-/// K9: macOS ends a condition variable up to 150 ms late, so a timed wait is on a kqueue there, and it
-/// does not end early. (How late it ends is no test: a busy host decides it. DL RT-TIMED-WAIT has times.)
-#[test]
-#[cfg(target_os = "macos")]
-fn timed_wait_is_on_a_kqueue() {
-    let _guard = abort_guard("timed_wait_is_on_a_kqueue", 30);
-    let mut reactor = ParkReactor::new();
-    let mut out = Vec::new();
-    assert!(
-        !reactor.waits_on_kqueue(),
-        "no kqueue before the first wait"
-    );
-    for t in [Duration::from_micros(200), Duration::from_millis(20)] {
-        let s = std::time::Instant::now();
-        reactor.wait(Some(t), &mut (), &mut out);
-        assert!(s.elapsed() >= t, "{:?}", s.elapsed());
-        assert!(reactor.waits_on_kqueue());
-    }
-}
-
-/// K10: a thread that took the bell of a timed wait can ring it after the reactor is gone.
-#[test]
-#[cfg(target_os = "macos")]
-fn a_late_ring_after_the_reactor_is_harmless() {
-    let _guard = abort_guard("a_late_ring_after_the_reactor_is_harmless", 60);
-    let mut reactor = ParkReactor::new();
-    let w = reactor.waker();
-    // Takes the bell out of the slot while the wait lasts, as a post does. Its first ring ends the wait.
-    let taker = std::thread::spawn(move || {
-        loop {
-            if let Some(bell) = w.take_bell() {
-                bell.wake_by_ref();
-                break bell;
-            }
-            std::thread::sleep(Duration::from_micros(100));
-        }
-    });
-    let mut out = Vec::new();
-    // A ring with no task and no wake ends no wait of the loop, so the reactor is in its second wait on
-    // the kqueue (with a new bell) until the wake.
-    let waker = reactor.waker();
-    let bell = std::thread::scope(|s| {
-        let ender = s.spawn(move || {
-            let bell = taker.join().unwrap();
-            waker.wake();
-            bell
-        });
-        // Longer than the guard: a ring that got lost does not pass.
-        reactor.wait(Some(Duration::from_secs(120)), &mut (), &mut out);
-        ender.join().unwrap()
-    });
-    assert!(out.is_empty());
-    drop(reactor);
-    bell.wake();
-}
-
 /// K7 (W4-4, review R2-1): `io_age` counts from the last POLL that looked for OS events. A POLL that
 /// ends on a posted task before that is no look: here each turn posts the next one and takes 20 ms, so
 /// every second POLL is none, and the turn behind it sees an age of 20 ms or more. The turn behind a
@@ -843,7 +702,7 @@ fn io_age_counts_from_the_last_look_for_events() {
         Box::new(MonotonicClock::new()),
         Box::new(io_reactor()),
     ));
-    lp.begin_op(1);
+    lp.begin_op();
     lp.waker().post(Task::Drain);
     let mut h = Posts {
         lp: Rc::clone(&lp),
@@ -916,7 +775,7 @@ fn on_idle_runs_before_blocking_poll_only() {
         rec: Rec::new(),
         idle_calls: 0,
     };
-    h.rec.lp.begin_op(1);
+    h.rec.lp.begin_op();
     let waker = h.rec.lp.waker();
     let poster = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(10));
@@ -1073,7 +932,7 @@ fn io_tasks_from_one_poll_are_grouped_into_contiguous_batches() {
 
     // 1. Two contiguous Io batches split by a Completion.
     let lp = Loop::new(Box::new(TestClock::new()), Box::new(ParkReactor::new()));
-    lp.begin_op(7);
+    lp.begin_op();
     let w = lp.waker();
     w.post(Task::Io {
         handle: 1,
@@ -1118,7 +977,7 @@ fn io_tasks_from_one_poll_are_grouped_into_contiguous_batches() {
 
     // 2. Exit from the first Io batch stops before the completion and second batch.
     let lp = Loop::new(Box::new(TestClock::new()), Box::new(ParkReactor::new()));
-    lp.begin_op(8);
+    lp.begin_op();
     let w = lp.waker();
     w.post(Task::Io {
         handle: 1,
@@ -1144,7 +1003,7 @@ fn io_tasks_from_one_poll_are_grouped_into_contiguous_batches() {
 
     // 3. Termination set during the completion prevents the trailing Io batch from running.
     let lp = Loop::new(Box::new(TestClock::new()), Box::new(ParkReactor::new()));
-    lp.begin_op(9);
+    lp.begin_op();
     let w = lp.waker();
     w.post(Task::Io {
         handle: 1,
@@ -1248,7 +1107,7 @@ fn a_long_wait_trims_once() {
 #[test]
 fn an_event_in_the_wait_puts_the_trim_off() {
     let mut rec = Rec::new();
-    rec.lp.begin_op(1);
+    rec.lp.begin_op();
     rec.lp.waker().post(Task::Completion {
         op: 1,
         result: Ok(0),
@@ -1353,7 +1212,7 @@ fn a_trim_makes_no_timer_and_no_immediate_late() {
 #[test]
 fn no_trim_while_an_op_or_a_waiter_waits() {
     let mut h = trims_with_end(4000);
-    h.rec.lp.begin_op(7);
+    h.rec.lp.begin_op();
     let lp = Rc::clone(&h.rec.lp);
     let done = h.rec.timer("done", 1500);
     h.rec.timer("next", 1600);

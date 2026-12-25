@@ -366,12 +366,6 @@ pub enum ModuleFailure<'a> {
         specifier: &'a str,
         name: &'a str,
     },
-    /// The same import, of a module that has `name` from two of its `export *`.
-    Ambiguous {
-        importer: &'a str,
-        specifier: &'a str,
-        name: &'a str,
-    },
     /// The text of the JSON module `module` is no JSON; `message` is that of the SyntaxError of
     /// `JSON.parse`.
     Json { module: &'a str, message: &'a str },

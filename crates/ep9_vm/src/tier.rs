@@ -792,7 +792,8 @@ pub const fn family_of(op: ep9_bytecode::Opcode) -> Option<Family> {
 /// Form T needs the threaded dispatch of T0 (`Dispatch::Sibling` or `Become`): under the
 /// match loop the ENTER stub runs the bytecode instead (a correct fallback, no native code).
 /// Refused (`InstallError::Form`): form T with an AOT kind (unit code is form N, open item
-/// O-2), and form T on Windows (its unwind info is built and tested, the VM does not take it yet).
+/// O-2), and form T on Windows (no form T there: the Win64 unwind of a jump-only frame is not
+/// built).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CodeForm {
     /// Form N: the `NativeEntry` ABI.

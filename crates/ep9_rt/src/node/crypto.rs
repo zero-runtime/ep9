@@ -3,8 +3,7 @@
 //!
 //! ```text
 //!  hash.update(data) ─► lib/crypto.js keeps a copy of the bytes
-//!     above 1 MiB of kept bytes, or at 1,024 pieces
-//!                    ─► n.fold(id, state, chunks): the state after them (104 bytes)
+//!     above 1 MiB of kept bytes ─► n.fold(id, state, chunks): the state after them (104 bytes)
 //!  hash.digest()     ─► n.digest(id, state, chunks) ─► the digest, a Buffer
 //! ```
 //!

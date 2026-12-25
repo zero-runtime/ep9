@@ -25,8 +25,7 @@
 //
 // ep9 changes: no primordials and no internal modules. Only sha256, sha1 and md5: another
 // algorithm throws. A Hash is no stream (node's is a Transform). It keeps the bytes of update()
-// and gives them to the hash function in one call; above 1 MiB, and at 1,024 pieces, it folds them into
-// a state (many small pieces hold much more memory than their bytes).
+// and gives them to the hash function in one call; above 1 MiB it folds them into a state.
 //
 // The completion value is a function (n) -> the exports of node:crypto.
 (function (n) {
@@ -54,7 +53,6 @@
   const others = /^(rsa-)?(sha|blake2|keccak|shake|ripemd|rmd160|sm3|md5-sha1)/;
 
   const kFold = 1024 * 1024;
-  const kFoldCount = 1024;
   const kAlgorithm = Symbol('kAlgorithm');
   const kChunks = Symbol('kChunks');
   const kSize = Symbol('kSize');
@@ -132,10 +130,9 @@
     } else {
       throw new ERR_INVALID_ARG_TYPE('data', ['string', 'Buffer', 'TypedArray', 'DataView'], data);
     }
-    if (bytes.length === 0) return this;
-    const count = this[kChunks].push(bytes);
+    this[kChunks].push(bytes);
     this[kSize] += bytes.length;
-    if (this[kSize] > kFold || count === kFoldCount) {
+    if (this[kSize] > kFold) {
       this[kSum] = n.fold(this[kAlgorithm].id, this[kSum], this[kChunks]);
       this[kChunks] = [];
       this[kSize] = 0;

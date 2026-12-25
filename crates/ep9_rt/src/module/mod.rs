@@ -811,8 +811,7 @@ fn unknown_extension(path: &Path) -> ResolveError {
 /// node's checks of a `file:` URL that a relative, absolute or `file:` specifier names, in the
 /// module whose file is `from` (node 24.22.1 `finalizeResolution`, then `fileURLToPath`): an
 /// encoded `/` or `\` in the pathname is `ERR_INVALID_MODULE_SPECIFIER`; off Windows a host
-/// other than `localhost` is `ERR_INVALID_FILE_URL_HOST` (on Windows it is a UNC path). On Windows a URL
-/// with no such host and no drive is `ERR_INVALID_FILE_URL_PATH`.
+/// other than `localhost` is `ERR_INVALID_FILE_URL_HOST` (on Windows it is a UNC path).
 fn check_file_url(url: &ep9_url::Url, from: &str) -> Result<(), ResolveError> {
     let path = url.pathname();
     let lower = path.to_ascii_lowercase();
@@ -825,13 +824,7 @@ fn check_file_url(url: &ep9_url::Url, from: &str) -> Result<(), ResolveError> {
         ));
     }
     let host = url.hostname();
-    let local = host.is_empty() || host == "localhost";
-    if cfg!(windows) && local && !resolve::has_drive(path) {
-        let message = "File URL path must be absolute".to_string();
-        return Err(ResolveError::new("ERR_INVALID_FILE_URL_PATH", message)
-            .with("input", url.href().to_string()));
-    }
-    if !cfg!(windows) && !local {
+    if !cfg!(windows) && !host.is_empty() && host != "localhost" {
         return Err(ResolveError::new(
             "ERR_INVALID_FILE_URL_HOST",
             format!(
@@ -917,8 +910,6 @@ fn module_unit(
 /// What a file of [`Format::Detect`] is.
 enum Detected {
     CommonJs(VerifiedUnit),
-    /// An ES module; also a text that is neither, if `import` or `export` is what stops the compile as
-    /// CommonJS (node then reports the error of the module).
     Module(Result<VerifiedUnit, CodegenError>),
     /// Neither: the error of the compile as CommonJS.
     Bad(CodegenError),
@@ -956,11 +947,7 @@ fn detect_unit(
             if let Some(a) = rest {
                 a.refuse();
             }
-            if detect::is_module_syntax(&bad) {
-                Detected::Module(Err(e))
-            } else {
-                Detected::Bad(bad)
-            }
+            Detected::Bad(bad)
         }
         module => {
             if let Some(a) = rest {
@@ -1029,12 +1016,6 @@ impl Hooks {
             LoadPlan::CommonJs(id, path) => {
                 load::refuse(&path);
                 let source = read_text(&path).map_err(failed)?;
-                // The names of a TypeScript file come from its text without the types: compile it now.
-                if typescript::is(name)
-                    && let Ok(unit) = cjs::compile_cached(&self.loader, name, &source)
-                {
-                    return self.compiled_commonjs(id, name, &source, unit);
-                }
                 return self.commonjs(id, name, &source, |source| Kept::Text(source.to_string()));
             }
             LoadPlan::Builtin(id, names) => {
@@ -1051,7 +1032,9 @@ impl Hooks {
                 self.loader.borrow_mut().set_format(id, format);
                 return match found {
                     Detected::Module(unit) => unit.map_err(|e| self.bad_text(name, &source, e)),
-                    Detected::CommonJs(unit) => self.compiled_commonjs(id, name, &source, unit),
+                    Detected::CommonJs(unit) => {
+                        self.commonjs(id, name, &source, |_| Kept::CommonJs(Box::new(unit)))
+                    }
                     // The error comes when the file runs, as in node.
                     Detected::Bad(_) => {
                         self.commonjs(id, name, &source, |source| Kept::Text(source.to_string()))
@@ -1067,23 +1050,6 @@ impl Hooks {
         let source = read_text(&path).map_err(failed)?;
         module_unit(&self.loader, name, &source, || load::ask(&path, &source))
             .map_err(|e| self.bad_text(name, &source, e))
-    }
-
-    /// [`Hooks::commonjs`] of the file `id` with its compiled wrapper.
-    fn compiled_commonjs(
-        &self,
-        id: ModuleId,
-        name: &str,
-        source: &str,
-        unit: VerifiedUnit,
-    ) -> CompileResult {
-        // A TypeScript file: the text without the types.
-        let typed = unit
-            .source
-            .clone()
-            .filter(|_| unit.header.typescript.is_some());
-        let text = typed.as_deref().and_then(cjs::unwrap).unwrap_or(source);
-        self.commonjs(id, name, text, |_| Kept::CommonJs(Box::new(unit)))
     }
 
     /// The module that stands for the CommonJS file `id` with the text `source`. The file runs when that
@@ -1108,18 +1074,18 @@ impl Hooks {
 
     /// The module that stands for the CommonJS file `id`, whose export names are known.
     fn template(&self, id: ModuleId, name: &str) -> CompileResult {
-        let places = {
+        let count = {
             let loader = self.loader.borrow();
             if let Some(unit) = loader.facades.unit(id) {
                 return Ok(unit);
             }
-            loader.facades.places(id)
+            loader.facades.count(id)
         };
-        let unit = compile_module(&Template::text(places), Compile::Host);
-        let template = Template::new(places, unit.map_err(crate::hooks::hook_failure)?);
+        let unit = compile_module(&Template::text(count), Compile::Host);
+        let template = Template::new(count, unit.map_err(crate::hooks::hook_failure)?);
         let mut loader = self.loader.borrow_mut();
         if let Some(template) = template {
-            loader.facades.learn(places, template);
+            loader.facades.learn(count, template);
         }
         let bad = || CompileFailure::Internal(format!("ep9_rt: no module for {name}"));
         loader.facades.unit(id).ok_or_else(bad)

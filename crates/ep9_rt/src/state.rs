@@ -186,14 +186,4 @@ impl Out {
             let _ = std::io::stdout().flush();
         }
     }
-
-    /// The buffer of a captured output. For the streams of the process: `None`, after the text that
-    /// waits in std's buffer went out, so that a write to the file itself comes behind it (`Err`: the
-    /// write of that text failed).
-    pub(crate) fn captured(&self) -> std::io::Result<Option<&Mutex<Vec<u8>>>> {
-        match self {
-            Out::Inherit => std::io::stdout().flush().map(|()| None),
-            Out::Capture(buf) => Ok(Some(buf)),
-        }
-    }
 }

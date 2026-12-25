@@ -570,10 +570,8 @@ impl TurnHost for VmHost<'_> {
                     _ => Turn::Continue,
                 }
             }
-            // A step of an operation of `node:fs` (`lib/fs_async.js`).
-            Task::Completion { op, .. } => self.turn(|cx, k| keep::call(cx, k, op, true)),
-            // Stage 4: no handle posts it yet.
-            Task::Close(_) => Turn::Continue,
+            // Stage 4: no op and no handle posts these yet.
+            Task::Completion { .. } | Task::Close(_) => Turn::Continue,
         }
     }
 

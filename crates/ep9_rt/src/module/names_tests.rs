@@ -31,24 +31,19 @@ fn the_forms_give_the_names_of_node() {
     assert!(n >= 60, "{n} forms");
 }
 
-/// Names that no list of the file can show. node's scanner takes U+2028 for a character of a name.
+/// A name that no list of the file can show.
 #[test]
 fn a_name_with_a_line_end() {
     assert_eq!(scan("exports['a\\n\\t'] = 1;").exports, ["a\n\t"]);
-    let text = "exports\u{2028}.a = 1; exports.\u{2029}b = 2; exports['c\u{2028}d'] = 3;\n\
-                module.exports = {\u{2028} x, y\u{2029} };";
-    let want = ["\u{2029}b", "c\u{2028}d", "\u{2028}"];
-    assert_eq!(scan(text).exports, want);
 }
 
-/// A text that is cut at any byte, also in the middle of a form or of a character, is no panic.
+/// A text that ends anywhere, also in the middle of a form, is no panic.
 #[test]
 fn a_cut_text_is_no_panic() {
     for part in FORMS.split("\n=== ").skip(1) {
-        for i in 0..=part.len() {
-            let (front, back) = part.as_bytes().split_at(i);
-            scan(&String::from_utf8_lossy(front));
-            scan(&String::from_utf8_lossy(back));
+        for (i, _) in part.char_indices() {
+            scan(&part[..i]);
+            scan(&part[i..]);
         }
     }
 }

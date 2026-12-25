@@ -9,11 +9,6 @@
 //!
 //! The epilogue needs no data: the unwinder recognizes `add rsp, n` / `lea rsp, ..`, pops and
 //! `ret` by their bytes.
-//!
-//! The codes hold for 1 prologue, at `begin`. A text that a jump can enter at more places, each with
-//! the same prologue, needs more entries ([`function_table`]).
-
-use std::ops::Range;
 
 /// Register numbers in unwind codes and in the frame-register field.
 pub mod reg {
@@ -36,10 +31,6 @@ const UWOP_ALLOC_LARGE: u8 = 1;
 const UWOP_ALLOC_SMALL: u8 = 2;
 const UWOP_SET_FPREG: u8 = 3;
 const UWOP_SAVE_NONVOL: u8 = 4;
-
-const UNW_FLAG_CHAININFO: u8 = 4;
-/// The length of an UNWIND_INFO that has no code and names its parent.
-const CHAINED_LEN: usize = 4 + size_of::<RuntimeFunction>();
 
 /// `IMAGE_RUNTIME_FUNCTION_ENTRY` (x64): one function. Addresses are offsets from the base of
 /// the registered range.
@@ -144,62 +135,4 @@ impl UnwindInfoBuilder {
         }
         out
     }
-}
-
-/// The length of the unwind data that [`function_table`] gives.
-pub fn data_len(info: &[u8], pads: &[Range<u32>]) -> usize {
-    info.len() + if pads.is_empty() { 0 } else { CHAINED_LEN }
-}
-
-/// The function table of 1 text of `text_len` bytes, and the unwind data for the place behind it, at the
-/// next multiple of 4. `info` is the UNWIND_INFO of the prologue at offset 0. Each of `pads` is the
-/// same prologue once more: a jump from outside enters there with the state of the entry.
-///
-/// ```text
-///  0 .. P1           info        the prologue, then text with the whole frame
-///  P1 .. Q1          info        the prologue again: exact between its instructions too
-///  Q1 .. P2          chained     text with the whole frame: all codes of the first entry
-///  P2 .. Q2          info
-///  Q2 .. text_len    chained
-/// ```
-///
-/// A chained entry is a part of the first one, so a jump between them is no end of a function for the
-/// unwinder. A jump into a pad would be one: no return address may stand in front of it.
-/// `None` if the pads are not in text order, overlap, leave the text or do not have the length of the
-/// prologue, or if an offset has no 32 bits.
-pub fn function_table(
-    text_len: usize,
-    info: &[u8],
-    pads: &[Range<u32>],
-) -> Option<(Vec<RuntimeFunction>, Vec<u8>)> {
-    let end = u32::try_from(text_len).ok()?;
-    let own = end.checked_next_multiple_of(4)?;
-    let chained = own.checked_add(u32::try_from(info.len()).ok()?)?;
-    let part = |begin, end, unwind_info| RuntimeFunction {
-        begin,
-        end,
-        unwind_info,
-    };
-    let first = part(0, pads.first().map_or(end, |p| p.start), own);
-    let mut entries = vec![first];
-    for (i, pad) in pads.iter().enumerate() {
-        let next = pads.get(i + 1).map_or(end, |p| p.start);
-        let prologue = u32::from(*info.get(1)?);
-        if pad.start == 0 || pad.end > next || pad.end.checked_sub(pad.start) != Some(prologue) {
-            return None;
-        }
-        entries.push(part(pad.start, pad.end, own));
-        if pad.end < next {
-            entries.push(part(pad.end, next, chained));
-        }
-    }
-    let mut data = info.to_vec();
-    if !pads.is_empty() {
-        // Version 1, no prologue and no code; the frame register as in the parent.
-        data.extend_from_slice(&[1 | UNW_FLAG_CHAININFO << 3, 0, 0, *info.get(3)?]);
-        for word in [first.begin, first.end, first.unwind_info] {
-            data.extend_from_slice(&word.to_le_bytes());
-        }
-    }
-    Some((entries, data))
 }

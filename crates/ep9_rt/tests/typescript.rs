@@ -138,14 +138,13 @@ impl Program {
 }
 
 /// A new directory. Its package.json has no `type` and its tsconfig.json no option, so none above it
-/// counts. One program is in no project at all: its test needs an entry that no tsconfig.json lists.
+/// counts.
 fn directory(test: &str) -> PathBuf {
     let top = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("typescript-{test}"));
     let _ = std::fs::remove_dir_all(&top);
     std::fs::create_dir_all(&top).expect("a directory");
     std::fs::write(top.join("package.json"), "{}\n").expect("package.json");
-    let project = r#"{ "exclude": ["*/the_entry_is_in_no_project*"] }"#;
-    std::fs::write(top.join("tsconfig.json"), project).expect("tsconfig.json");
+    std::fs::write(top.join("tsconfig.json"), "{}\n").expect("tsconfig.json");
     top
 }
 
