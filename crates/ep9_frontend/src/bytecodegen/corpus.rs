@@ -468,6 +468,7 @@ fn corpus_verifier_clean_and_deterministic() {
         let paths: Vec<PathBuf> = files.iter().map(|(p, _, _)| p.clone()).collect();
         crate::recognize::tests::check_corpus(&paths);
         crate::one::tests::check_corpus(&paths);
+        crate::file::tests::check_corpus(&paths, |file, form| file % 3 == form);
     }
 }
 

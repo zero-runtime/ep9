@@ -1,0 +1,21 @@
+undefined one/0 function function1 1
+undefined one/2 undefined else 0
+undefined one/0 function function2 2
+f/0 f/0
+1
+function
+1
+function
+2
+h/1
+h/0
+ReferenceError: f is not defined ReferenceError: g is not defined ReferenceError: h is not defined
+block
+5 undefined true
+undefined object object object object object k undefined
+1
+gen/0 later/0
+undefined undefined undefined
+function top/0
+1
+undefined

@@ -228,8 +228,19 @@ fn verify_tables(unit: &CompiledUnit, scan: &mut Scan) -> Result<(), VerifyError
                 return unit_err(VerifyErrorKind::StringId(slot.name.0));
             }
         }
+        // One place for each slot, in ascending order.
+        if let Some(places) = &s.places
+            && (places.len() != s.slots.len() || !places.is_sorted_by(|a, b| a < b))
+        {
+            return unit_err(VerifyErrorKind::ScopeFlags(i as u32));
+        }
     }
-    let max_ctx_slots = unit.scopes.iter().map(|s| s.slots.len()).max().unwrap_or(0) as u64;
+    let max_ctx_slots = unit
+        .scopes
+        .iter()
+        .map(crate::unit::Scope::slots_end)
+        .max()
+        .unwrap_or(0) as u64;
     // Function tree: preorder of the parent links. `chain` is the ancestor chain of the
     // previous function, root first.
     let chain = &mut scan.chain;
@@ -993,8 +1004,9 @@ impl Operands<'_> {
                 let Constant::Scope(s) = cx.func.constants[insn.operand(0) as usize] else {
                     unreachable!("checked above")
                 };
-                let slots = cx.unit.scopes[s.index()].slots.len() as i64;
-                if insn.operand(1) != slots {
+                // The context of a scope with places is never made here.
+                let scope = &cx.unit.scopes[s.index()];
+                if insn.operand(1) != scope.slots.len() as i64 || scope.places.is_some() {
                     return Err(VerifyErrorKind::Context(1));
                 }
                 if opcode == Opcode::CreateFunctionContext && self.mapped_scope == Some(s) {

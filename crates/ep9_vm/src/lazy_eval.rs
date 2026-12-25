@@ -59,7 +59,7 @@ use std::sync::Arc;
 
 use ep9_bytecode::{
     CompiledUnit, EvalContext, FragmentUnit, Function, FunctionCtorKind, FunctionId, FunctionKind,
-    FunctionRequest, ScopeId, StringId, UnitString, VerifiedUnit, is_stub,
+    FunctionRequest, Scope, ScopeId, SlotNames, StringId, UnitString, VerifiedUnit, is_stub,
 };
 
 use crate::compiler::CompileFailure;
@@ -88,6 +88,10 @@ pub(crate) enum LazyInput {
         params: Box<str>,
         body: Box<str>,
     },
+    /// A file (a script or a module; `ep9_frontend` `file.rs`): the unit came from the host. E comes
+    /// from [`compile_one`](crate::LazyEvalHooks::compile_one) for function 0 (Q7 of
+    /// `ep9_bytecode::function_request`).
+    File,
 }
 
 /// One lazy eval code: what U, its fragments and E share.
@@ -120,6 +124,8 @@ pub(crate) struct LazyRecord {
     /// The pairs of this unit and E (Z7); `None` inside when the tables of U and E are the same,
     /// so the ids too. Set at the first resolve from E.
     fit: OnceCell<Option<Fit>>,
+    /// For the requests into this unit.
+    names: SlotNames,
 }
 
 /// Where a fragment comes from.
@@ -253,6 +259,7 @@ impl LazyRecord {
             fragment: None,
             kept: reuse.map_or_else(|| nothing_kept(functions), |r| r.kept),
             fit: OnceCell::new(),
+            names: SlotNames::default(),
         }
     }
 
@@ -278,6 +285,20 @@ impl LazyRecord {
 
 fn nothing_kept(functions: usize) -> Kept {
     (0..functions).map(|_| Cell::new(0)).collect()
+}
+
+/// A unit of a file that has stubs gets its record, before its function 0 runs. The host gives such
+/// a unit only to an isolate with the lazy hooks. (Every other unit has no stub: the walk looks at 2
+/// bytes of each function.)
+pub(crate) fn begin_file(u: &LoadedUnit) {
+    if !u.unit.functions.iter().skip(1).any(is_stub) {
+        return;
+    }
+    mark_stubs(u, 1);
+    let functions = u.unit.functions.len();
+    let context = EvalContext::default();
+    let record = LazyRecord::new(LazyInput::File, context, (0, 0), functions, None);
+    let _ = u.lazy.set(Box::new(record));
 }
 
 /// Gives the stubs of `u` from function `first` on the slot kind of a stub (Z1), before any
@@ -368,7 +389,14 @@ fn compile(cx: &mut Cx, stub: &FunctionInfo) -> Res<*const FunctionInfo> {
 fn load_fragment(rt: &Runtime, u: &LoadedUnit, rec: &LazyRecord, id: u32) -> Option<u32> {
     let code = &rec.code;
     let text = u.unit.source.as_deref()?;
-    if matches!(code.input, LazyInput::Function { .. }) || !code.spent.allows(text.len()) {
+    let allowed = match code.input {
+        // A file runs functions as long as the program runs: the bound of an eval text would take
+        // the whole of a large file for a few of them. So nothing counts them (`Spent`).
+        LazyInput::File => true,
+        LazyInput::Function { .. } => false,
+        LazyInput::Direct { .. } | LazyInput::Indirect => code.spent.allows(text.len()),
+    };
+    if !allowed {
         return None;
     }
     let compile_one = crate::host::lazy_eval_hooks(rt)?.compile_one?;
@@ -379,6 +407,7 @@ fn load_fragment(rt: &Runtime, u: &LoadedUnit, rec: &LazyRecord, id: u32) -> Opt
                 unit: &u.unit,
                 function: FunctionId(id),
                 context: rec.context(),
+                names: &rec.names,
             })?;
             let fits = answers(&u.unit, id, &one.unit);
             debug_assert!(fits, "the fragment of function {id} is of another function");
@@ -390,7 +419,9 @@ fn load_fragment(rt: &Runtime, u: &LoadedUnit, rec: &LazyRecord, id: u32) -> Opt
         }
         index => copy_of(rt, index)?,
     };
-    code.spent.add(&u.unit, id, &unit);
+    if !matches!(code.input, LazyInput::File) {
+        code.spent.add(&u.unit, id, &unit);
+    }
     let record = LazyRecord {
         code: Rc::clone(code),
         fragment: Some(Fragment {
@@ -400,6 +431,7 @@ fn load_fragment(rt: &Runtime, u: &LoadedUnit, rec: &LazyRecord, id: u32) -> Opt
         }),
         kept,
         fit: OnceCell::new(),
+        names: SlotNames::default(),
     };
     let index = load(rt, unit, u, Some(record));
     if place.get() == 0 {
@@ -463,6 +495,12 @@ fn find_in_whole(
 
 /// Compiles and loads E (Z3) for the eval code of `u`; its index. GC point.
 fn load_whole(rt: &Runtime, u: &LoadedUnit, code: &LazyCode) -> Result<u32, CompileFailure> {
+    if matches!(code.input, LazyInput::File) {
+        let unit = compile_file(rt, u, code)?;
+        let index = load(rt, unit, u, None);
+        code.whole.set(Some(index));
+        return Ok(index);
+    }
     let Some(hooks) = rt.compiler else {
         return Err(internal("a lazy unit with no compiler hooks"));
     };
@@ -486,6 +524,7 @@ fn load_whole(rt: &Runtime, u: &LoadedUnit, code: &LazyCode) -> Result<u32, Comp
             Some(&**body),
             hooks.compile_function as usize,
         ),
+        LazyInput::File => return Err(internal("a file has another way")),
     };
     let Some(text) = text else {
         return Err(internal("a lazy eval unit with no source"));
@@ -493,6 +532,7 @@ fn load_whole(rt: &Runtime, u: &LoadedUnit, code: &LazyCode) -> Result<u32, Comp
     let compile = || match &code.input {
         LazyInput::Direct { .. } | LazyInput::Indirect => (hooks.compile_eval)(text, &code.context),
         LazyInput::Function { kind, params, body } => (hooks.compile_function)(*kind, params, body),
+        LazyInput::File => Err(internal("a file has another way")),
     };
     let (unit, key) = if crate::call::human_fast_paths(rt) {
         let key = Key::new(form, text, code.realm, code.script, hook);
@@ -512,6 +552,29 @@ fn load_whole(rt: &Runtime, u: &LoadedUnit, code: &LazyCode) -> Result<u32, Comp
     }
     code.whole.set(Some(index));
     Ok(index)
+}
+
+/// E of a file. The load checked the text, so only a limit of the compiler can stop this: then the
+/// call throws a RangeError, as a text that is too large or too deep does.
+fn compile_file(
+    rt: &Runtime,
+    u: &LoadedUnit,
+    code: &LazyCode,
+) -> Result<VerifiedUnit, CompileFailure> {
+    let hooks = crate::host::lazy_eval_hooks(rt);
+    let Some(compile_one) = hooks.and_then(|h| h.compile_one) else {
+        return Err(internal("a file with stubs and no hook"));
+    };
+    let units = rt.units.borrow();
+    let whole = compile_one(&FunctionRequest {
+        unit: &units[u.code as usize].unit,
+        function: FunctionId(0),
+        context: &code.context,
+        names: &SlotNames::default(),
+    });
+    whole.map(|one| one.unit).ok_or_else(|| {
+        CompileFailure::Range(format!("{}: the file is too large to compile", u.file))
+    })
 }
 
 fn internal(m: &str) -> CompileFailure {
@@ -555,6 +618,20 @@ fn same_slot_name(u: &CompiledUnit, a: StringId, e: &CompiledUnit, b: StringId) 
 
 fn is_blank(s: Option<&UnitString>) -> bool {
     matches!(s, Some(UnitString::Latin1(name)) if name.is_empty())
+}
+
+/// A fragment of a file has only some of the slots around its function
+/// (`ep9_bytecode::function_request` Q8): those are the same in the scope `a` of `u` and in `b` of
+/// `e`. One of the two is of such a fragment.
+fn same_places(u: &CompiledUnit, a: &Scope, e: &CompiledUnit, b: &Scope) -> bool {
+    let (few, all, us, es) = match b.places {
+        None => (a, b, u, e),
+        Some(_) => (b, a, e, u),
+    };
+    few.slots.iter().enumerate().all(|(i, x)| {
+        let y = all.at_place(few.place(i));
+        y.is_some_and(|y| x.mode == y.mode && same_name(us, x.name, es, y.name))
+    })
 }
 
 /// The pairs of `u`, U or a fragment, and E (Z7); `None`: the same ids. A fragment needs the id of
@@ -733,15 +810,21 @@ fn same_chain(
         }
         #[cfg(test)]
         SCOPES_COMPARED.set(SCOPES_COMPARED.get() + 1);
+        let part = a.places.is_some() || b.places.is_some();
         let same = a.kind == b.kind
             && a.flags == b.flags
-            && a.slots.len() == b.slots.len()
-            && a.slots.iter().zip(&b.slots).all(|(x, y)| {
-                if blank != Some(y.name) && is_blank(e.strings.get(y.name.index())) {
-                    blank = Some(y.name);
-                }
-                x.mode == y.mode && (blank == Some(y.name) || same_slot_name(u, x.name, e, y.name))
-            });
+            && if part {
+                same_places(u, a, e, b)
+            } else {
+                a.slots.len() == b.slots.len()
+                    && a.slots.iter().zip(&b.slots).all(|(x, y)| {
+                        if blank != Some(y.name) && is_blank(e.strings.get(y.name.index())) {
+                            blank = Some(y.name);
+                        }
+                        x.mode == y.mode
+                            && (blank == Some(y.name) || same_slot_name(u, x.name, e, y.name))
+                    })
+            };
         if !same {
             return false;
         }

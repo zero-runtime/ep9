@@ -377,11 +377,30 @@ impl<'a> Builder<'a> {
                 binding.tdz = slot.tdz;
                 binding.captured = true;
                 binding.referenced = true;
-                binding.location = BindingLocation::Context {
-                    scope,
-                    slot: slot.index,
+                let lexical = binding.kind.has_tdz();
+                binding.location = match s.kind {
+                    ScopeKind::Script if lexical => BindingLocation::GlobalLexical,
+                    ScopeKind::Script => BindingLocation::Global,
+                    _ => BindingLocation::Context {
+                        scope,
+                        slot: slot.index,
+                    },
                 };
-                binding.context_reason = Some(ContextReason::Captured);
+                binding.context_reason = match binding.location {
+                    BindingLocation::Context { .. } => Some(ContextReason::Captured),
+                    _ => None,
+                };
+            }
+            if s.kind == ScopeKind::Module {
+                for (name, kind, tdz) in outer.cell_names() {
+                    let name = self.name(name);
+                    let b = self.declare(scope, name, kind, None);
+                    let binding = &mut self.bindings[b.index()];
+                    binding.tdz = tdz;
+                    binding.captured = true;
+                    binding.referenced = true;
+                    binding.location = BindingLocation::Module;
+                }
             }
         }
         let kind = if outer.this_has_tdz {
@@ -417,12 +436,6 @@ impl<'a> Builder<'a> {
         match one {
             One::Function(it, kind) => self.function(it, kind, false),
             One::Arrow(it) => self.visit_arrow_function_expression(it),
-            One::DefaultConstructor(class, kind) => {
-                // The class scope is one of the unit: it gets the span of the class, which is
-                // the source range of a default constructor (`bytecodegen::function_meta`).
-                self.scopes[self.cur_scope.index()].span = ByteSpan::of(class.span);
-                self.synthetic(kind, self.cur_scope, class.body.span, false);
-            }
         }
         self.end_nested_vars();
     }
@@ -821,12 +834,15 @@ impl<'a> Builder<'a> {
     fn identifier(&mut self, it: &IdentifierReference<'a>, export: bool) {
         let name = self.name(it.name.as_str());
         let Some(ids) = self.ids else {
-            debug_assert!(!export, "an export of one function");
-            let read = RefKind::Identifier {
-                read: true,
-                write: false,
+            let kind = if export {
+                RefKind::Export
+            } else {
+                RefKind::Identifier {
+                    read: true,
+                    write: false,
+                }
             };
-            let r = self.push_reference(name, read, it.span);
+            let r = self.push_reference(name, kind, it.span);
             it.reference_id
                 .set(Some(ReferenceId::from_usize(r.index())));
             return;

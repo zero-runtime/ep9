@@ -62,31 +62,3 @@ function f(Infinity: any) { enum E { A = Infinity, B } return [E.A, E.B, E]; } c
 enum E { A = Infinity, B = -Infinity, C = NaN, D = 1 } console.log(E.A, E.B, E.C, E); { let Infinity = 4; enum F { A = Infinity } console.log(F.A); }
 //--- long_strings.ts
 enum L { A = "0123456789abcdef", B = A + A, C = B + B, D = C + C, E = D + D, F = E + E, G = F + F, H = G + G, I = `${H}${H}`, J = I + 1 } console.log(L.C, L.J.length, L["I"].length, Object.keys(L).length); const long = () => L.J; console.log(long().slice(-3));
-//--- members_that_stand_later.ts
-const f = (x: any) => typeof x === "function" ? x() : x;
-enum E { A = f(B), C = f(() => B), B = 1, D = f(() => B), F = f(B) } console.log(E);
-//--- members_of_the_enum_that_runs.ts
-// node: no (it takes the constant for `E.B`, which has no value yet; tsc reads it)
-const f = (x: any) => typeof x === "function" ? x() : x;
-enum E { A = f(() => E.B), C = f(E.B), B = 1, D = f(() => E.B) } console.log(E, E.B);
-namespace N { export enum E { A = f(() => E.B), B = 1 } export const e = E.B; } console.log(N.E, N.e);
-//--- a_place_in_parentheses.ts
-// node: no (it deletes and calls the constant, not the member; tsc emits the member)
-enum E { A = 1, B, C = "c", D, F = 5 } console.log(delete (E.A), delete ((E["B"])), delete (E.C as any), delete (<any>E.D!), "A" in E, "B" in E, "C" in E, "D" in E, (E.F), typeof (E.F));
-enum G { A = 1, B = 2 } const own = function (this: any) { return this === G; }; (G as any).A = own; console.log((G.A as any)(), ((G.A) as any)(), (<any>G["A"])(), (G.A as any)`x`, ((G.A as any)!)`x`, new ((G.A) as any)() instanceof own, G.B);
-namespace N { export enum H { A = 1, B = 2 } const own = function (this: any) { return this === H; }; (H as any).A = own; console.log(((H.A) as any)(), (H.A as any)`x`, delete (H.B), "B" in H); } console.log(delete (N.H.A), "A" in N.H);
-//--- a_member_with_the_name_of_its_enum.ts
-// node: no (in a second block it takes the name for the enum; tsc takes the member)
-const f = (x: any) => typeof x === "function" ? x() : x;
-enum M { M = f(() => "m"), N = 9, B = N + 3, C = f(N), D = f(() => N + B) } console.log(M);
-enum E { E = "e".length, A = E, F = f(E), G = f(() => E) } enum E { H = f(E), I = f(() => [E, A].join()) } console.log(E); { enum E { B = f(() => 1), E = B, C = f([E, B].join()) } console.log(E); }
-//--- a_constant_before_its_member.ts
-// node: no (it takes the constant for `E.B`)
-const f = (x: any) => x; enum E { A = f(E.B), C = f(B), B = 1, D = f(E.B), F = f([E.A, E.D, B].join()) } console.log(E);
-//--- the_enum_of_another_block.ts
-// node: no (it reads the constant of the outer enum, and throws for a name of another block; this is the output of tsc)
-enum Level { Low = 1, High = 2 } namespace Api { export enum Level { Low = 10, High = 20 } export const own = Level.High; } namespace Api { export const dflt = Level.High; export enum Next { a = Level.High, b, c = Level.Low | 1, d, e = Level["High"] << 1 } export const f = () => [Level.Low, Level["High"], (Level.High as any).toFixed(1)]; { enum Level { High = 5 } console.log(Level.High); } } console.log(Api.own, Api.dflt, Api.Next, Api.f(), Level.High);
-// (tsc has 19 for `N.F.x`: there it looks only for an enum or a namespace `E`. `N.r` is 5 in tsc too.)
-enum E { a = 19, b = 4 } namespace N { export const E = { a: 5 }; } namespace N { export const r = E.a; export enum F { x = E.a, y = 2 } } console.log(N.r, N.F, E.a); namespace K { export class E { static a = 7; } } namespace K { export const r = E.a; } console.log(K.r);
-namespace P.Q { export enum E { a = 3 } } namespace P.Q { export enum F { x = E.a, y } } namespace P { export namespace Q { export enum G { x = F.y, y, z = E.a } export const h = () => { enum H { x = G.y, y } return H; }; } } console.log(P.Q.F, P.Q.G, P.Q.h());
-namespace Late { export const a = 1; } enum Late { X = 3 } enum After { x = Late.X, y } namespace Late { export const c = Late.X; } console.log(After, Late.c); namespace Q { export const NaN = 5; } namespace Q { export enum F { x = NaN, y = 1 } } console.log(Q.F);

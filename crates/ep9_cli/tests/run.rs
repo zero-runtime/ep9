@@ -212,6 +212,29 @@ fn the_programs_of_ep9rt_give_the_same_results() {
     println!("{} programs passed", files.len());
 }
 
+/// Each function compiles at its first call (`--lazy-files=force`) and runs in T1 from the start:
+/// the feedback, the positions and the frames of a function that compiled alone are those of a
+/// whole unit.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[test]
+fn lazy_files_give_the_same_results_in_t1() {
+    let e2e = rt_tests().join("e2e");
+    let mut files = Vec::new();
+    for group in ["lazy_files", "cjs", "node", "stack", "timers", "turn"] {
+        files.extend(programs(&e2e.join(group)));
+    }
+    assert!(files.len() >= 20, "{} programs", files.len());
+    let args = ["run", "--force-tier=baseline", "--lazy-files=force"];
+    let failures = par_check(&files, |f| check(f, &run(ep9_bin(), &args, f)));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 fn hono_programs() -> Vec<PathBuf> {
     let files = programs(&rt_tests().join("hono"));
     assert!(files.len() >= MIN_HONO, "{} programs", files.len());

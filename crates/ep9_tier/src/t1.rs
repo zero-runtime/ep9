@@ -26,7 +26,7 @@
 //! |---|---|---|---|
 //! | unix | Sibling or Become | T | a JS call from T1 code to T1 code is a frame push and a jump: no native level per JS call |
 //! | unix | Match | N | form T code never runs under the match loop (`ep9_vm` `tier.rs`) |
-//! | Windows x64 | any | N | the VM refuses form T there (`native::form_ok`); its unwind info is built and tested |
+//! | Windows x64 | any | N | the VM refuses form T there (one prolog per range in the Win64 unwind info) |
 //!
 //! A wrong pair is safe: a form T table under the match loop runs the bytecode in T0; form N
 //! code runs under every dispatch.
@@ -233,8 +233,7 @@ fn place(
     control: Control,
 ) -> Result<(), u8> {
     count_text(t);
-    // SAFETY: the rows and the text are of 1 translation, and the reserved object gets this text.
-    let spec = unsafe { unwind_spec(&t.unwind) }.ok_or(CAUSE_WRITE)?;
+    let spec = unwind_spec(&t.unwind).ok_or(CAUSE_WRITE)?;
     let len = t.desc.text.len();
     let reserved = held.reserve_pending(len, spec).map_err(|_| {
         REFUSED_TEXT.fetch_add(len as u64, Ordering::Relaxed);
@@ -575,13 +574,7 @@ impl JitEnv for Env {
 }
 
 /// The unwind info of the T1 record rows, in the host form; `None` if a row has no host form.
-/// Public for the tests in `tests/` only, so that they ask the unwinder about the info of the
-/// product.
-///
-/// # Safety
-/// The object that gets this info holds the text of the translation (`ep9_baseline::translate`)
-/// that made `rows`.
-pub unsafe fn unwind_spec(rows: &[UnwindRow]) -> Option<UnwindSpec> {
+fn unwind_spec(rows: &[UnwindRow]) -> Option<UnwindSpec> {
     #[cfg(unix)]
     {
         use ep9_platform::unwind::cfi::CfiProgram;
@@ -610,10 +603,7 @@ pub unsafe fn unwind_spec(rows: &[UnwindRow]) -> Option<UnwindSpec> {
                 | UnwindRow::Restored { at, .. }
                 | UnwindRow::Remember { at }
                 | UnwindRow::RestoreState { at } => at,
-                UnwindRow::Push { .. }
-                | UnwindRow::Alloc { .. }
-                | UnwindRow::Frame { .. }
-                | UnwindRow::Pad { .. } => continue,
+                UnwindRow::Push { .. } | UnwindRow::Alloc { .. } => continue,
             };
             if at > pc {
                 p.advance_loc((at - pc) / unit);
@@ -635,10 +625,7 @@ pub unsafe fn unwind_spec(rows: &[UnwindRow]) -> Option<UnwindSpec> {
                 UnwindRow::RestoreState { .. } => {
                     p.restore_state();
                 }
-                UnwindRow::Push { .. }
-                | UnwindRow::Alloc { .. }
-                | UnwindRow::Frame { .. }
-                | UnwindRow::Pad { .. } => {}
+                UnwindRow::Push { .. } | UnwindRow::Alloc { .. } => {}
             }
         }
         // SAFETY: the rows follow the enter seam's record and the return seam's epilogue at
@@ -649,39 +636,28 @@ pub unsafe fn unwind_spec(rows: &[UnwindRow]) -> Option<UnwindSpec> {
     #[cfg(windows)]
     {
         use ep9_platform::unwind::win64::{UnwindInfoBuilder, reg};
-        let number = |r| match r {
-            UnwindReg::Rbp => Some(reg::RBP),
-            UnwindReg::R13 => Some(reg::R13),
-            UnwindReg::R14 => Some(reg::R14),
-            UnwindReg::R15 => Some(reg::R15),
-            _ => None,
-        };
-        let byte = |n: u32| u8::try_from(n).ok();
         let mut b = UnwindInfoBuilder::new();
-        let mut pads = Vec::new();
         for row in rows {
             match *row {
-                UnwindRow::Push { at, reg } => {
-                    b.push_nonvol(byte(at)?, number(reg)?);
+                UnwindRow::Push { at, reg: r } => {
+                    let n = match r {
+                        UnwindReg::Rbp => reg::RBP,
+                        UnwindReg::R13 => reg::R13,
+                        UnwindReg::R14 => reg::R14,
+                        UnwindReg::R15 => reg::R15,
+                        _ => return None,
+                    };
+                    b.push_nonvol(u8::try_from(at).ok()?, n);
                 }
                 UnwindRow::Alloc { at, size } => {
-                    b.alloc(byte(at)?, size);
+                    b.alloc(u8::try_from(at).ok()?, size);
                 }
-                UnwindRow::Frame { at, reg, off } => {
-                    b.set_fpreg(byte(at)?, number(reg)?, byte(off)?);
-                }
-                UnwindRow::Pad { at, end } => pads.push(at..end),
                 _ => {}
             }
         }
         // SAFETY: the codes follow the prolog of the enter seam (push rbp, mov rbp rsp, 3
-        // pushes, sub rsp 8). A pad P of form T is the same prolog, and the whole record holds behind
-        // it and at each call. The epilogue has the form the Win64 unwinder reads from the bytes, and
-        // no return address looks like one or stands before a jump to a pad (`ep9_baseline`,
-        // `tests/win64_shape.rs`). `tests/t1_win_unwind.rs` asks the unwinder about form T texts with
-        // this info: in the entry and in each pad P, at each table call, in each leave, and at 2 places
-        // of the shared routines.
-        Some(unsafe { UnwindSpec::win64_with_pads(b.encode(), pads) })
+        // pushes, sub rsp 8); the epilogue has the form the Win64 unwinder reads from the bytes.
+        Some(unsafe { UnwindSpec::win64(b.encode()) })
     }
 }
 
@@ -1473,8 +1449,7 @@ mod tests {
                 tests: TestControls::default(),
             };
             let t = translate(&req).expect("translates");
-            // SAFETY: the rows and the text are of 1 translation.
-            let spec = unsafe { unwind_spec(&t.unwind) }.expect("unwind spec");
+            let spec = unwind_spec(&t.unwind).expect("unwind spec");
             let reserved = tier
                 .space()
                 .reserve(t.desc.text.len(), spec)
@@ -2176,8 +2151,7 @@ mod tests {
             CHECKED.set(true);
             let mut held = Held::take(cx).expect("tier state");
             // Take one baseline object in chunk 0 first so `used > 0`.
-            // SAFETY: the object gets no text, and nothing registers its info.
-            let unwind = unsafe { unwind_spec(&[]) }.expect("empty unwind");
+            let unwind = unwind_spec(&[]).expect("empty unwind");
             let r = held.reserve(64, unwind).expect("base reserve");
             drop(r);
             let chunks_before = held.spaces().len();

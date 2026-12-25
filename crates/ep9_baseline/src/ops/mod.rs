@@ -292,26 +292,6 @@ pub enum UnwindRow {
         /// The bytes.
         size: u32,
     },
-    /// Win64 only: `reg` is the frame register from `at` on, and `reg - off` is the stack pointer
-    /// of this place (a prologue code). So the codes before this row hold wherever the stack
-    /// pointer is later, also in a shared routine. Form T only ([`Ops::enter_record_t`]).
-    Frame {
-        /// The end offset of the instruction that sets the register.
-        at: u32,
-        /// The frame register.
-        reg: UnwindReg,
-        /// The distance: a multiple of 16, at most 240.
-        off: u32,
-    },
-    /// Win64 only: a pad P. The text from `at` to `end` is the prologue of the entry again, with its
-    /// pad, and it starts with the state of the entry. The codes above hold for it from `at` on, and
-    /// behind `end` the whole record holds. Form T only ([`Ops::enter_record_t`]).
-    Pad {
-        /// The offset of P.
-        at: u32,
-        /// The end offset of the record.
-        end: u32,
-    },
 }
 
 /// The portable op set. One implementation per arch ([`a64::A64`], [`x64::X64`]).
@@ -436,9 +416,8 @@ pub trait Ops {
     fn pad_jc(&mut self) -> OpResult;
     /// Form T: the record with the handler arguments `(cx, pc, fp, acc)`: saves the native
     /// frame record and the 3 fixed registers (as [`Ops::enter_record`]), then takes cx, fp and
-    /// the accumulator. The pad ([`Ops::pad_jc`]) is right before it. With `resume` (a pad P), the
-    /// rows first give the entry state again (the text before P runs with the record). Gives the
-    /// unwind rows.
+    /// the accumulator. With `resume` (a pad P), the rows first give the entry state again (the
+    /// text before P runs with the record). Gives the unwind rows.
     fn enter_record_t(&mut self, resume: bool) -> OpResult<Vec<UnwindRow>>;
     /// Form T: leaves by a jump. The handler arguments are (cx, `pc`, `fp`, the accumulator);
     /// the target is the handler address at `[cx + table + 8 * byte at pc]`; then the record

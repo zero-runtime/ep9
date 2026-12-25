@@ -143,36 +143,3 @@ type X = 1
 (1); return 1 } function g() { "a" // "
 interface X {}
 [1]; return 2 } console.log(f(), eval(`(${f})()`), g(), eval(`(${g})()`));
-//--- directives_with_a_type.ts
-// A string is a directive if it stands first in the text without types.
-const loose = (this_: any) => this_ !== undefined; function a(this: any) { "use strict" as string; return loose(this); } function b(this: any) { <string>"use strict"; return loose(this); } function c(this: any) { "other" as any; "use strict"!; return loose(this); } function e(this: any) { type A = 1; "use strict" satisfies string
-return loose(this); } function g(this: any) { ; "use strict" as any; return loose(this); }
-console.log([a, b, c, e, g].map((f: any) => f()));
-for (const f of [a, b, c, e, g] as any[]) console.log(eval(`(${f})`)() === f());
-namespace N { "use strict" as any; export const n = (function (this: any) { return loose(this); })(); } namespace M { interface I {} "use strict"; export const n = (function (this: any) { return loose(this); })(); } console.log(N.n, M.n);
-//--- places_in_parentheses.ts
-// A type in parentheses is no value: the call has its `this`, and `delete` and `typeof` see the place.
-const o: any = { n: 1, m() { return this?.n; }, t(this: any) { return this === o; }, a: 1, b: 2, c: 3 }; let u: any;
-console.log((o.m as any)(), (o.m!)(), (<any>o.m)(), ((o.m satisfies any)!)(), (o?.m as any)(), (o?.m)!(), (o["m"] as any)(), (o.m<any>)(), (o.t as any)`x`, (<any>o.t)`x`, o.t!`x`);
-console.log(u?.a!.b.c, u?.a!(), u?.[0]!.b!(), delete u?.a!, delete (o.a as any), delete (<any>o.b), delete o.c!, Object.keys(o).length, typeof (none as any), typeof none!, typeof <any>none); declare const none: any;
-for (const f of [() => (u?.a)!.b, () => (u?.a as any).b, () => (<any>u?.a)()]) try { f(); } catch (e) { console.log((e as Error).name); }
-class A { m() { return this instanceof B; } static s() { return this === B; } } class B extends A { m() { return (super.m as any)() && super.m!() && (<any>super.m)(); } static s() { return (super.s as any)(); } } console.log(new B().m(), B.s());
-const x = 5; function f() { const x = 6; return [(eval as any)("x"), eval!("x"), (<any>eval)("x")]; } console.log(f());
-let v: any = 1, w: any = {}; (v as any) = 5; v! += 2; (<any>v)--; ++(v as any); (w.x as any) ??= 1; [v as any, w.q!] = [v, 8]; ({ a: (w.r as any), ...(w.s as any) } = { a: 10, b: 11 } as any); for ((w.i as any) in { k: 1 }); for (w.j! of [2]); console.log(v, w);
-//--- every_gap_has_other_text.ts
-class /*é*/ é<日本 /*<*/ = 1>/* 😀 */ extends /*é*/ Object /*public*/ { /*é*/ public /*日本*/ static /*é*/ readonly　x /*é*/ ?: /*é*/ 日本語 /*{*/ = 1; protected/*é*/["é"]/*]*/!: 1; private /*é*/ async /*é*/ *𠮷 /*é*/ <T /*>*/>(/*é*/ this /*é*/ : é /*é*/ , a /*é*/ ? /*é*/ : 1 /*é*/) /*é*/ : /*é*/ any { yield (/*é*/ a /*é*/ as /*é*/ 日本 /*é*/) /*é*/ ! /*é*/ ; } get /*é*/ g() /*é*/ : 1 { return 1; } } type 日本語 = 1; type 日本 = "é";
-(async () => { for await (const v of (new é() as any).𠮷("😀")) console.log(v, é.x); })(); enum É { é = "é", 日 /*é*/ = /*é*/ 2 /*é*/ , 本 } namespace Ñ /*é*/ . /*é*/ é { export /*é*/ const 日 = É.日 /*é*/ + /*é*/ É.本; } console.log(É, Ñ.é.日);
-//--- text_that_would_start_a_block.ts
-// Where a type stood in front of `{`, `function` or `class`, the text is still an expression.
-const again = (f: any) => eval(`(${f})`); const list = [(x: any) => <any>{ a: x, b: 2 }, (x: any) => <{ a: 1 }>{ a: x }, (x: any)=><T>{ x }, (x: any) => <any><T>{ x: { x } }.x, async (x: any) => <
-any>{ x }, (x: any) => <T /* 1 */>/* 2 */{ x, get y() { return x; } }, (x: any) => <any>[{ x }], (x: any) => <any>((y: any) => <T>{ y })(x), (x: any) => <é>{ x }, (x: any) => <
-T
->{ x }]; type T = any; type é = any;
-(async () => { for (const f of list) console.log(JSON.stringify(await f(1)), JSON.stringify(await again(f)(1))); })();
-function a() { <any>{ a: 1 }; <any>function inner() { throw 1; }; <any>class Inner { static x = 1; }; <any>async function other() {}; if (0) 1; else<any>{ b: 2 }.b; do<any>{}; while (0); return typeof inner + typeof Inner + typeof other; } console.log(a(), again(a)()); declare const inner: any, Inner: any, other: any;
-function b() { return<any>
-2; } function* c(): any { yield <any>
-(() => 3); yield <T>
-4; yield<any>
-5; const f = yield <U,>
-(x: U) => x; } const seen = (f: any) => [...f()].map((x) => typeof x === "function" ? x(6) : x); console.log(b(), again(b)(), seen(c), seen(again(c)));

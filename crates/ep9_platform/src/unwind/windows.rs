@@ -122,90 +122,35 @@ pub(super) fn walk(mut f: impl FnMut(usize) -> bool) {
         if ip == 0 || !f(ip as usize) {
             return;
         }
-        // SAFETY: `ctx` holds the registers of a frame on the live stack of this thread: the
-        // captured ones, then those that each step gave.
-        if !unsafe { step(&mut ctx) } {
-            return;
+        let mut image_base = 0u64;
+        // SAFETY: a lookup only reads the loaded images and registered function tables.
+        let entry = unsafe { RtlLookupFunctionEntry(ip, &mut image_base, std::ptr::null_mut()) };
+        if entry.is_null() {
+            // A leaf function: the return address is at RSP.
+            if ctx.0.Rsp == 0 {
+                return;
+            }
+            // SAFETY: RSP of a frame on this thread's live stack points at its return
+            // address (x64 leaf-function rule).
+            ctx.0.Rip = unsafe { *(ctx.0.Rsp as *const u64) };
+            ctx.0.Rsp += 8;
+        } else {
+            let mut handler_data: *mut c_void = std::ptr::null_mut();
+            let mut establisher = 0u64;
+            // SAFETY: `entry` and `image_base` come from the lookup for `ip`; `ctx` holds
+            // the registers of that frame; the out pointers are valid locals.
+            unsafe {
+                RtlVirtualUnwind(
+                    UNW_FLAG_NHANDLER,
+                    image_base,
+                    ip,
+                    entry,
+                    &mut ctx.0,
+                    &mut handler_data,
+                    &mut establisher,
+                    std::ptr::null_mut(),
+                )
+            };
         }
     }
-}
-
-/// The registers of a frame that [`unwind_step`] reads and gives back: the native frame record of
-/// generated code.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct FrameRegisters {
-    pub rip: usize,
-    pub rsp: usize,
-    pub rbp: usize,
-    pub r13: usize,
-    pub r14: usize,
-    pub r15: usize,
-}
-
-/// One step of the system unwinder from the frame `at`: the registers of its caller. The tests of
-/// generated code ask it at each place of a text, with a stack that they wrote themselves
-/// ([`walk_native_stack`](super::walk_native_stack) starts at its own caller, so it sees the text
-/// only at the calls that a run makes).
-///
-/// # Safety
-/// The unwind info of `at.rip` (or, with none, the leaf rule) reads only stack memory that is
-/// readable from `at.rsp` and `at.rbp`.
-pub unsafe fn unwind_step(at: FrameRegisters) -> FrameRegisters {
-    // SAFETY: CONTEXT is plain data; all-zero is a valid value.
-    let mut ctx: AlignedContext = unsafe { std::mem::zeroed() };
-    ctx.0.Rip = at.rip as u64;
-    ctx.0.Rsp = at.rsp as u64;
-    ctx.0.Rbp = at.rbp as u64;
-    ctx.0.R13 = at.r13 as u64;
-    ctx.0.R14 = at.r14 as u64;
-    ctx.0.R15 = at.r15 as u64;
-    // SAFETY: the contract of this function.
-    unsafe { step(&mut ctx) };
-    FrameRegisters {
-        rip: ctx.0.Rip as usize,
-        rsp: ctx.0.Rsp as usize,
-        rbp: ctx.0.Rbp as usize,
-        r13: ctx.0.R13 as usize,
-        r14: ctx.0.R14 as usize,
-        r15: ctx.0.R15 as usize,
-    }
-}
-
-/// Unwinds one frame: `ctx` gets the registers of the caller. False at the end of the stack.
-///
-/// # Safety
-/// `ctx` holds the registers of a frame, and the stack that its unwind info reads is readable.
-unsafe fn step(ctx: &mut AlignedContext) -> bool {
-    let ip = ctx.0.Rip;
-    let mut image_base = 0u64;
-    // SAFETY: a lookup only reads the loaded images and registered function tables.
-    let entry = unsafe { RtlLookupFunctionEntry(ip, &mut image_base, std::ptr::null_mut()) };
-    if entry.is_null() {
-        // A leaf function: the return address is at RSP.
-        if ctx.0.Rsp == 0 {
-            return false;
-        }
-        // SAFETY: RSP of a leaf frame points at its return address (x64 leaf-function rule), in
-        // the stack that the caller vouches for.
-        ctx.0.Rip = unsafe { *(ctx.0.Rsp as *const u64) };
-        ctx.0.Rsp += 8;
-    } else {
-        let mut handler_data: *mut c_void = std::ptr::null_mut();
-        let mut establisher = 0u64;
-        // SAFETY: `entry` and `image_base` come from the lookup for `ip`; `ctx` holds the
-        // registers of that frame (the caller's contract); the out pointers are valid locals.
-        unsafe {
-            RtlVirtualUnwind(
-                UNW_FLAG_NHANDLER,
-                image_base,
-                ip,
-                entry,
-                &mut ctx.0,
-                &mut handler_data,
-                &mut establisher,
-                std::ptr::null_mut(),
-            )
-        };
-    }
-    true
 }

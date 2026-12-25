@@ -40,6 +40,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use ep9_bytecode::VerifiedUnit;
+#[cfg(test)]
 use ep9_frontend::{CompileOptions, SourceOpts};
 use ep9_vm::{CompileFailure, CompileResult};
 
@@ -501,7 +502,7 @@ pub(crate) fn builtin_facade_source(id: ModuleId, names: &[&str]) -> String {
 /// Compiles `source` as an ES module; `what`: how it counts (`load.rs`).
 fn compile_module(source: &str, what: Compile) -> CompileResult {
     load::count(what);
-    ep9_frontend::compile(source, SourceOpts::module(), CompileOptions::default())
+    ep9_frontend::compile_file(source, ep9_frontend::FileKind::Module)
         .map_err(crate::hooks::hook_failure)
 }
 

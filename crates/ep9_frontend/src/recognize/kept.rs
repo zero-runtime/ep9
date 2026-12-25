@@ -13,8 +13,10 @@
 //! | N1 | The key is the source object and the range of the function. The source object: [`SourceId`], which each unit has in its header. The range: both ends must be those of a function that the recognizer saw | The unit of the eval, its fragments and its copies in the eval cache share one source object. The facts do not keep it alive, and no later object has its id |
 //! | N2 | At most [`TEXTS`] texts of a thread, the newest ones, with at most [`BYTES`] in all. Facts with a function that has no list of names are not kept ([`Facts::whole`]): the text has deep functions with many names | The bound of the memory. The facts have offsets only: no text, no unit and no JS value stays alive for them |
 //! | N3 | A function has the same unit with the facts and without them | Without them, `one.rs` runs the same pass on the text of the function, for the names that this compile needs, and the same walk over its notes. Debug builds compare the two |
+//! | N4 | The facts of files (`file.rs`) are apart: any number of texts, with at most [`FILE_BYTES`] in all, and the oldest leave first | A program loads hundreds of files, and their functions run at any time after that. Each one would push the facts of the others out |
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use ep9_bytecode::{CompiledUnit, SourceId};
@@ -27,6 +29,9 @@ const TEXTS: usize = 4;
 /// is room for some 5 MB of it.
 pub(super) const BYTES: usize = 2 << 20;
 
+/// N4. Room for the notes of some 60 MB of text with common names.
+const FILE_BYTES: usize = 16 << 20;
+
 struct Kept {
     /// N1.
     text: SourceId,
@@ -36,6 +41,7 @@ struct Kept {
 thread_local! {
     /// The newest first.
     static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
+    static FILES: RefCell<Files> = RefCell::default();
 }
 
 /// N1. `None`: a unit with no source, or with another one than the front end gave it.
@@ -69,10 +75,50 @@ fn insert(kept: &mut Vec<Kept>, new: Kept) {
     kept.insert(0, new);
 }
 
+/// N4: keeps the facts of the source of `unit`, the unit of a file.
+pub(crate) fn keep_file(unit: &CompiledUnit, mut facts: Arc<Facts>) {
+    // The buffers of the pass have room for more: a file is kept for a long time.
+    if let Some(facts) = Arc::get_mut(&mut facts) {
+        facts.shrink();
+    }
+    if !facts.whole || facts.size() > FILE_BYTES {
+        return;
+    }
+    if let Some(text) = id_of(unit) {
+        FILES.with_borrow_mut(|files| files.insert(Kept { text, facts }));
+    }
+}
+
+/// N4. The oldest first. The ids are in ascending order: each one is new.
+#[derive(Default)]
+struct Files {
+    kept: VecDeque<Kept>,
+    bytes: usize,
+}
+
+impl Files {
+    fn insert(&mut self, new: Kept) {
+        self.kept.retain(|k| k.text != new.text);
+        self.kept.push_back(new);
+        self.bytes = self.kept.iter().map(|k| k.facts.size()).sum();
+        while self.bytes > FILE_BYTES
+            && let Some(old) = self.kept.pop_front()
+        {
+            self.bytes -= old.facts.size();
+        }
+    }
+
+    fn find(&self, text: &SourceId) -> Option<Arc<Facts>> {
+        let found = self.kept.iter().rev().find(|k| k.text == *text)?;
+        Some(Arc::clone(&found.facts))
+    }
+}
+
 /// The facts of the source of `unit`, if this thread has them.
 pub(crate) fn find(unit: &CompiledUnit) -> Option<Arc<Facts>> {
     let text = id_of(unit)?;
-    KEPT.with_borrow_mut(|kept| look_up(kept, &text))
+    let of_eval = KEPT.with_borrow_mut(|kept| look_up(kept, &text));
+    of_eval.or_else(|| FILES.with_borrow(|files| files.find(&text)))
 }
 
 fn look_up(kept: &mut [Kept], text: &SourceId) -> Option<Arc<Facts>> {
@@ -92,12 +138,14 @@ pub(crate) fn newest_bytes() -> usize {
 #[cfg(test)]
 pub(crate) fn forget() {
     KEPT.with_borrow_mut(Vec::clear);
+    FILES.take();
 }
 
 #[cfg(test)]
 mod tests {
     use ep9_bytecode::SourceHash;
 
+    use super::super::Code;
     use super::*;
     use crate::regex_check::Literals;
 
@@ -122,7 +170,8 @@ mod tests {
         /// Facts of `bytes` bytes or a little more, of text `n`.
         fn kept(&self, n: usize, bytes: usize) -> Kept {
             let mut facts =
-                super::super::scan("function f() {}", Literals::Unknown, 0, false).expect("valid");
+                super::super::scan("function f() {}", Code::Script, Literals::Unknown, 0, false)
+                    .expect("valid");
             facts.free.reserve_exact(bytes / 4);
             Kept {
                 text: self.id(n),

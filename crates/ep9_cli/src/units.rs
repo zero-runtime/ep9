@@ -27,7 +27,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
 use ep9_bytecode::{CodeKind, EvalContext, FunctionCtorKind, VerifiedUnit, unit_flags};
-use ep9_frontend::{CodegenError, CompileOptions, SourceOpts};
+use ep9_frontend::{CodegenError, CompileOptions, FileKind, SourceOpts};
 use ep9_rt::load::{self, Asked, Compile, Outcome, UnitSource};
 use ep9_unit::bunit::{self, Opened};
 use ep9_unit::{HostInfo, UnitHeader, Verdict};
@@ -120,7 +120,14 @@ pub fn entry(
         Source::File(_) => Compile::File,
         Source::Eval(_) => Compile::Text,
     });
-    ep9_frontend::compile(source, source_opts, CompileOptions::default()).map_err(|e| {
+    let compiled = if opts.module {
+        ep9_frontend::compile_file(source, FileKind::Module)
+    } else if opts.strict {
+        ep9_frontend::compile(source, source_opts, CompileOptions::default())
+    } else {
+        ep9_frontend::compile_file(source, FileKind::Script)
+    };
+    compiled.map_err(|e| {
         eprintln!("{}", run::compile_error_text(file, &e));
         if matches!(e, CodegenError::Internal(_)) {
             run::EXIT_INTERNAL
@@ -133,7 +140,7 @@ pub fn entry(
 /// The compile of an imported module file of the bare engine.
 pub fn compile_module(source: &str) -> Result<VerifiedUnit, CodegenError> {
     load::count(Compile::File);
-    ep9_frontend::compile(source, SourceOpts::module(), CompileOptions::default())
+    ep9_frontend::compile_file(source, FileKind::Module)
 }
 
 /// Runs `run`, then prints the `--load-stats` block of this thread if the flag is set.

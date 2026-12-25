@@ -410,6 +410,38 @@ pub struct Scope {
     pub outer: Option<ScopeId>,
     /// Variables.
     pub slots: Vec<ScopeSlot>,
+    /// Only in a fragment unit of a file, for a scope around its function
+    /// (`function_request.rs` Q8): the context slot of each one of `slots`, in ascending order. The
+    /// other slots of that context are not named. `None` in every other scope: there `slots[i]` is
+    /// context slot `i`.
+    pub places: Option<Box<[u32]>>,
+}
+
+impl Scope {
+    /// The context slot of `slots[i]`.
+    #[must_use]
+    pub fn place(&self, i: usize) -> u32 {
+        self.places.as_ref().map_or(i as u32, |places| places[i])
+    }
+
+    /// The variable of context slot `place`, if this scope names it.
+    #[must_use]
+    pub fn at_place(&self, place: u32) -> Option<&ScopeSlot> {
+        let i = match &self.places {
+            None => place as usize,
+            Some(places) => places.binary_search(&place).ok()?,
+        };
+        self.slots.get(i)
+    }
+
+    /// One more than the last context slot that this scope names.
+    #[must_use]
+    pub fn slots_end(&self) -> usize {
+        match &self.places {
+            None => self.slots.len(),
+            Some(places) => places.last().map_or(0, |&last| last as usize + 1),
+        }
+    }
 }
 
 /// (ABI 5.) The mapped-parameter list of a function that makes a mapped arguments object
