@@ -42,7 +42,7 @@
 //! - **Unwind info.** On unix one `.eh_frame` section per object (CIE of the host and one FDE
 //!   for the text), so the spans of 2 registrations never overlap. On Windows x64 the
 //!   UNWIND_INFO bytes lie inside the object, after the text at a 4-byte boundary, and one
-//!   function table covers the object.
+//!   function table covers the object: 1 entry, and in form T up to 2 more for each pad P.
 //! - **Targets.** aarch64 and x86-64 on unix, x86-64 on Windows. On any other target
 //!   [`CodeSpace::new`] gives `ErrorKind::Unsupported`.
 
@@ -79,9 +79,12 @@ pub struct UnwindSpec {
     /// The CFI of the text after the CIE rules of the host.
     #[cfg(unix)]
     cfi: ep9_platform::unwind::cfi::CfiProgram,
-    /// The UNWIND_INFO of the text.
+    /// The UNWIND_INFO of the prolog.
     #[cfg(windows)]
     info: Vec<u8>,
+    /// The other places of the text with this prolog, in text order.
+    #[cfg(windows)]
+    pads: Vec<Range<u32>>,
 }
 
 impl UnwindSpec {
@@ -104,7 +107,37 @@ impl UnwindSpec {
     /// trusts it when it walks or unwinds through the code).
     #[cfg(windows)]
     pub unsafe fn win64(info: Vec<u8>) -> UnwindSpec {
-        UnwindSpec { info }
+        UnwindSpec {
+            info,
+            pads: Vec::new(),
+        }
+    }
+
+    /// [`UnwindSpec::win64`] for a text that a jump enters at more places, each with the prolog of
+    /// `info`: `pads`, in text order (`ep9_platform::unwind::win64::function_table`).
+    ///
+    /// # Safety
+    /// As [`UnwindSpec::win64`], and each of `pads` holds the instructions of that prolog. Behind each
+    /// one the whole frame holds. No return address of the text stands in front of a jump to a pad.
+    #[cfg(windows)]
+    pub unsafe fn win64_with_pads(info: Vec<u8>, pads: Vec<Range<u32>>) -> UnwindSpec {
+        UnwindSpec { info, pads }
+    }
+
+    /// The function table of a text of `text_len` bytes, and the bytes for the place after it.
+    #[cfg(windows)]
+    fn table(
+        &self,
+        text_len: usize,
+    ) -> io::Result<(Vec<ep9_platform::unwind::win64::RuntimeFunction>, Vec<u8>)> {
+        ep9_platform::unwind::win64::function_table(text_len, &self.info, &self.pads).ok_or_else(
+            || {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the text is too large, or its pads are not in it",
+                )
+            },
+        )
     }
 
     /// The bytes the object holds after its text: none on unix; on Windows the UNWIND_INFO,
@@ -112,9 +145,9 @@ impl UnwindSpec {
     fn object_len(&self, text_len: usize) -> Option<usize> {
         #[cfg(windows)]
         {
-            text_len
-                .checked_next_multiple_of(4)?
-                .checked_add(self.info.len())
+            text_len.checked_next_multiple_of(4)?.checked_add(
+                ep9_platform::unwind::win64::data_len(&self.info, &self.pads),
+            )
         }
         #[cfg(not(windows))]
         {
@@ -280,13 +313,15 @@ impl<'s> Reserved<'s> {
                 "the text length differs from the reserved length",
             ));
         }
+        #[cfg(windows)]
+        let (_, data) = self.unwind.table(self.text_len)?;
         let mut w = self.space.mem.open_write(self.offset, self.obj_len)?;
         let b = w.bytes();
         b[..text.len()].copy_from_slice(text);
         #[cfg(windows)]
         {
             let at = self.text_len.next_multiple_of(4);
-            b[at..].copy_from_slice(&self.unwind.info);
+            b[at..].copy_from_slice(&data);
         }
         w.close()?;
         Ok(Closed {
@@ -475,6 +510,8 @@ impl CodeSpace {
                 ),
             ));
         }
+        #[cfg(windows)]
+        let (_, data) = unwind.table(text_len).map_err(|e| (false, e))?;
         let mut w = self
             .mem
             .open_write(offset, obj_len)
@@ -486,7 +523,7 @@ impl CodeSpace {
         #[cfg(windows)]
         {
             let at = text_len.next_multiple_of(4);
-            b[at..].copy_from_slice(&unwind.info);
+            b[at..].copy_from_slice(&data);
         }
         w.close().map_err(|e| (true, e))
     }
@@ -536,23 +573,18 @@ fn register(
     start: usize,
     text_len: usize,
     obj_len: usize,
-    _unwind: &UnwindSpec,
+    unwind: &UnwindSpec,
 ) -> io::Result<Registration> {
-    use ep9_platform::unwind::win64::RuntimeFunction;
-    let big = |_| io::Error::new(io::ErrorKind::InvalidInput, "the object is too large");
-    let entry = RuntimeFunction {
-        begin: 0,
-        end: u32::try_from(text_len).map_err(big)?,
-        unwind_info: u32::try_from(text_len.next_multiple_of(4)).map_err(big)?,
-    };
-    // SAFETY: the UNWIND_INFO that `Reserved::write` put after the text describes its prolog
-    // (the contract of `UnwindSpec::win64`). Text and UNWIND_INFO are never written again and
+    let (entries, _) = unwind.table(text_len)?;
+    // SAFETY: the UNWIND_INFO that `Reserved::write` put after the text describes its prolog and its
+    // pads (the contract of `UnwindSpec::win64_with_pads`), and it is of the same table as `entries`.
+    // Text and UNWIND_INFO are never written again and
     // stay mapped while the space lives; the space drops the registration before its code
     // memory. The objects of one space are disjoint, so no other table covers this range.
     unsafe {
         ep9_platform::unwind::FunctionTableRegistration::register(
             start..start + obj_len,
-            Box::new([entry]),
+            entries.into_boxed_slice(),
         )
     }
 }

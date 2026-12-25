@@ -1,8 +1,8 @@
 //! The T1 hook of the translator run tests (`tests/t1_run.rs`; the T1 S4 design section 18 row
 //! 4): at each offer under `TierStart::FirstEntry` it fills a `CompileRequest` from the
 //! `FunctionRef` and `ep9_vm::layout`, translates it with `ep9_baseline`, finalizes the text
-//! with `finalize_jit` at the address that the code space reserved, maps the unwind rows to the
-//! host unwind form, and publishes it through `ep9_tier::publish` (the D6 order). A refusal
+//! with `finalize_jit` at the address that the code space reserved, takes the unwind info that the
+//! library makes of the rows, and publishes it through `ep9_tier::publish` (the D6 order). A refusal
 //! goes to `TierCx::refuse` with its cause. The hook is test code; the library hook is
 //! `ep9_tier::exec_options` (`src/t1.rs`), which `ep9 --force-tier=baseline` installs.
 //!
@@ -13,11 +13,11 @@
 
 use std::cell::RefCell;
 
-use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
+use ep9_baseline::ops::{PolyFacts, SmiField};
 use ep9_baseline::{
     Arch, CallFrameFacts, CompileRequest, Control, DataReg, GeneratorFacts, HeapFacts, IcFacts,
     LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls,
-    ValueBits, VmLayout, translate,
+    Translation, ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_tier::{Held, UnwindSpec};
@@ -94,7 +94,7 @@ impl Default for Plan {
 }
 
 /// The control form that the hook makes for `asked`: form N on Windows (the VM refuses form T
-/// there: one prolog per range in the Win64 unwind info), else `asked`.
+/// there, `native::form_ok`), else `asked`.
 pub fn control_here(asked: Control) -> Control {
     if cfg!(windows) {
         Control::Nested
@@ -375,8 +375,9 @@ pub fn layout() -> VmLayout {
 }
 
 /// The JIT env of T1 code: the table slot of entry i is `CX_RT_INLINE + 8i` (K4).
-struct Env {
-    at: u64,
+pub struct Env {
+    /// The address of text byte 0.
+    pub at: u64,
 }
 
 impl JitEnv for Env {
@@ -412,92 +413,13 @@ impl JitEnv for Env {
     }
 }
 
-/// The unwind info of the T1 record rows, in the host form.
-pub fn unwind_spec(rows: &[UnwindRow]) -> UnwindSpec {
-    #[cfg(unix)]
-    {
-        use ep9_platform::unwind::cfi::CfiProgram;
-        let dwarf = |r: UnwindReg| -> u16 {
-            match r {
-                UnwindReg::X26 => 26,
-                UnwindReg::X27 => 27,
-                UnwindReg::X28 => 28,
-                UnwindReg::X29 => 29,
-                UnwindReg::X30 => 30,
-                UnwindReg::Sp => 31,
-                UnwindReg::Rbp => 6,
-                UnwindReg::R13 => 13,
-                UnwindReg::R14 => 14,
-                UnwindReg::R15 => 15,
-                UnwindReg::Rsp => 7,
-            }
-        };
-        let unit: u32 = if HOST == Arch::A64 { 4 } else { 1 };
-        let mut p = CfiProgram::new();
-        let mut pc = 0u32;
-        for row in rows {
-            let at = match *row {
-                UnwindRow::Cfa { at, .. }
-                | UnwindRow::Saved { at, .. }
-                | UnwindRow::Restored { at, .. }
-                | UnwindRow::Remember { at }
-                | UnwindRow::RestoreState { at } => at,
-                UnwindRow::Push { .. } | UnwindRow::Alloc { .. } => continue,
-            };
-            if at > pc {
-                p.advance_loc((at - pc) / unit);
-                pc = at;
-            }
-            match *row {
-                UnwindRow::Cfa { reg, off, .. } => {
-                    p.def_cfa(dwarf(reg), u64::from(off));
-                }
-                UnwindRow::Saved { reg, off, .. } => {
-                    p.offset(dwarf(reg), u64::from(off / 8));
-                }
-                UnwindRow::Restored { reg, .. } => {
-                    p.restore(dwarf(reg));
-                }
-                UnwindRow::Remember { .. } => {
-                    p.remember_state();
-                }
-                UnwindRow::RestoreState { .. } => {
-                    p.restore_state();
-                }
-                UnwindRow::Push { .. } | UnwindRow::Alloc { .. } => {}
-            }
-        }
-        // SAFETY: the rows follow the enter seam's record and the return seam's epilogue at
-        // each instruction boundary (`ep9_baseline::ops`, `enter_record`, `leave_record`); the
-        // body and the cold blocks run with the whole record (after the restore of the state).
-        unsafe { UnwindSpec::cfi(p) }
-    }
-    #[cfg(windows)]
-    {
-        use ep9_platform::unwind::win64::{UnwindInfoBuilder, reg};
-        let mut b = UnwindInfoBuilder::new();
-        for row in rows {
-            match *row {
-                UnwindRow::Push { at, reg: r } => {
-                    let n = match r {
-                        UnwindReg::Rbp => reg::RBP,
-                        UnwindReg::R13 => reg::R13,
-                        UnwindReg::R14 => reg::R14,
-                        UnwindReg::R15 => reg::R15,
-                        other => panic!("no Win64 push of {other:?}"),
-                    };
-                    b.push_nonvol(u8::try_from(at).expect("a short prolog"), n);
-                }
-                UnwindRow::Alloc { at, size } => {
-                    b.alloc(u8::try_from(at).expect("a short prolog"), size);
-                }
-                _ => {}
-            }
-        }
-        // SAFETY: the codes follow the prolog of the enter seam (push rbp, mov rbp rsp, 3
-        // pushes, sub rsp 8); the epilogue has the form the Win64 unwinder reads from the bytes.
-        unsafe { UnwindSpec::win64(b.encode()) }
-    }
+/// The unwind info that the library makes of the rows of `t` (`src/t1.rs`).
+///
+/// # Safety
+/// The object that gets this info holds the text of `t`.
+pub unsafe fn unwind_spec(t: &Translation) -> UnwindSpec {
+    // SAFETY: the rows are those of `t`, and the caller gives the object its text.
+    unsafe { ep9_tier::unwind_spec(&t.unwind) }.expect("each row has a host form")
 }
 
 fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
@@ -555,10 +477,12 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
         }
         Ok(t) => {
             let mut held = Held::take(cx).expect("the tier state");
+            // SAFETY: the object gets the text of `t` below.
+            let info = unsafe { unwind_spec(&t) };
             let unwound = {
                 let r = held
                     .space()
-                    .reserve(t.desc.text.len(), unwind_spec(&t.unwind))
+                    .reserve(t.desc.text.len(), info)
                     .expect("reserve");
                 let code = finalize_jit(
                     &t.desc,

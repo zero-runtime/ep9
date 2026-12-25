@@ -29,7 +29,9 @@ fn row_at(r: &UnwindRow) -> u32 {
         | UnwindRow::Remember { at }
         | UnwindRow::RestoreState { at }
         | UnwindRow::Push { at, .. }
-        | UnwindRow::Alloc { at, .. } => at,
+        | UnwindRow::Alloc { at, .. }
+        | UnwindRow::Frame { at, .. }
+        | UnwindRow::Pad { at, .. } => at,
     }
 }
 
@@ -352,14 +354,15 @@ fn form_t_call_sequence_checks() {
 }
 
 /// Form T text leaves by jumps only (the S4 design :166): each epilogue (a remember row to a
-/// restore row) ends in the exit jump (`br x16` / `jmp r11`), and no aarch64 word outside the shared
-/// routines, whose caller is the text itself, is a `ret`.
+/// restore row) ends in the exit jump (`br x16` / `jmp r11`, on Windows with REX.W), and no aarch64
+/// word outside the shared routines, whose caller is the text itself, is a `ret`.
 #[test]
 fn form_t_never_returns_by_ret() {
     for arch in [Arch::A64, Arch::X64] {
         let (t, text) = form_t_text(arch);
         let jump: &[u8] = match arch {
             Arch::A64 => &[0x00, 0x02, 0x1f, 0xd6],
+            Arch::X64 if cfg!(windows) => &[0x49, 0xff, 0xe3],
             Arch::X64 => &[0x41, 0xff, 0xe3],
         };
         let ends: Vec<u32> = t
