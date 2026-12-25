@@ -557,8 +557,21 @@ impl TurnHost for VmHost<'_> {
             }
             // A step of an operation of `node:fs` (`lib/fs_async.js`).
             Task::Completion { op, .. } => self.turn(|cx, k| keep::call(cx, k, op, true)),
-            // Stage 4: no handle posts it yet.
-            Task::Close(_) => Turn::Continue,
+            // The events of a child process, each in a turn of its own.
+            Task::Wake(id) => {
+                let shared = Rc::clone(&self.shared);
+                for _ in 0..shared.children.events(id) {
+                    match self.turn(|cx, k| crate::node::child::turn(cx, k, &shared, id)) {
+                        Turn::Continue => {}
+                        end => return end,
+                    }
+                }
+                Turn::Continue
+            }
+            Task::Close(id) => {
+                let shared = Rc::clone(&self.shared);
+                self.turn(|cx, k| crate::node::child::close_turn(cx, k, &shared, id))
+            }
         }
     }
 

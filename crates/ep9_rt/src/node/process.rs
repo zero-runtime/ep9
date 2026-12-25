@@ -53,7 +53,8 @@ pub(crate) fn arch() -> &'static str {
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let events = get(cx, k, "node:events")?;
     let rt = shared(cx)?;
-    let table: [(&str, u32, HostFn); 12] = [
+    let table: [(&str, u32, HostFn); 13] = [
+        ("loadEnvFile", 0, super::dotenv::load_env_file),
         ("env", 0, env),
         ("getExitCode", 0, get_exit_code),
         ("setExitCode", 1, set_exit_code),

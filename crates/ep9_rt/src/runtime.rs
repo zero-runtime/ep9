@@ -185,6 +185,7 @@ impl Runtime {
             patterns: RefCell::default(),
             serve: crate::serve::State::default(),
             files: crate::node::Files::default(),
+            children: crate::node::Children::default(),
             units: load::Units::new(opts.load_stats),
         });
         state::install(Rc::clone(&shared))?;

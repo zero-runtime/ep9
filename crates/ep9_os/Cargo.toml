@@ -1,0 +1,22 @@
+[package]
+name = "ep9_os"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The system calls of the runtime that std does not have (H40): ep9_rt has no unsafe code"
+
+# The versions and the reasons for them: crates/ep9_platform/Cargo.toml.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Threading",
+] }
+
+[lints]
+workspace = true
