@@ -357,20 +357,23 @@ pub(crate) fn substrings(rt: &Runtime, s: u64, spans: &[(u32, u32)]) -> Option<u
     Some(new_array(rt, shape, list, spans.len()))
 }
 
-/// A new Array of the first `n` code units of `s`, each a string, for a Latin-1 string: the strings
-/// are in the table of the isolate, so this is one load and one store per unit. `None`, with nothing
-/// done, for the other strings, and as [`substrings`] says. GC point: `s` lives in this frame.
+/// A new Array of the first `n` code units of `s`, each a string. The strings of Latin-1 units are in the
+/// table of the isolate, so for a Latin-1 string this is one load and one store per unit. `None`, with nothing
+/// done, as [`substrings`] says. GC point: `s` lives in this frame.
 pub(crate) fn single_units(rt: &Runtime, s: u64, n: usize) -> Option<u64> {
     if n > string::str_len(s) || !crate::call::human_fast_paths(rt) {
         return None;
     }
     let s = string::flatten_rt(rt, s);
     // The first use of a unit makes its string (GC point); after this loop each one is there.
-    let latin1 = string::with_text(s, |t| matches!(t, JsStr::Latin1(_)));
-    if !latin1 {
-        return None;
-    }
-    for i in 0..n {
+    let made = string::with_text(s, |t| match t {
+        JsStr::Latin1(t) => Some(t[..n].iter().all(|&c| rt.single_char(c) != UNDEFINED)),
+        JsStr::Utf16(_) => None,
+    });
+    let Some(made) = made else {
+        return two_byte_units(rt, s, n);
+    };
+    for i in 0..if made { 0 } else { n } {
         let c = string::unit_at(s, i) as u8;
         if rt.single_char(c) == UNDEFINED {
             string::single_char(rt, c);
@@ -385,6 +388,24 @@ pub(crate) fn single_units(rt: &Runtime, s: u64, n: usize) -> Option<u64> {
     let a = new_array(rt, shape, list, n);
     core::hint::black_box(&s);
     Some(a)
+}
+
+/// [`single_units`] of the flat two-byte string `s`: a unit above U+00FF gets a new string. GC point: `s`, the
+/// list and the shape live in this frame.
+fn two_byte_units(rt: &Runtime, s: u64, n: usize) -> Option<u64> {
+    let shape = array_shape(rt)?;
+    let list = object::new_list(rt, n, UNDEFINED);
+    for i in 0..n {
+        let u = string::unit_at(s, i);
+        let v = match u8::try_from(u) {
+            Ok(c) => string::single_char(rt, c),
+            Err(_) => string::new_seq_utf16(rt, &[u]),
+        };
+        let at = object::elems::DATA + 8 * i;
+        object::wr(&rt.heap, object::cell(list), at, v);
+    }
+    crate::call::fast_hit!(34);
+    Some(new_array(rt, shape, list, n))
 }
 
 /// Makes the short ones of the `n` strings of the hidden Array `list` atoms: such a string is often a
@@ -547,7 +568,7 @@ fn pieces(rt: &Runtime, key: Key, re: Option<u64>) -> Option<u64> {
     // GC points: `list` and the shape live in this frame.
     let shape = array_shape(rt)?;
     let from = elements_of(list);
-    let e = new_elements(rt, n, |i| object::list_get(from, i));
+    let e = crate::abi::dense::elements_copy(rt, from, n);
     let a = new_array(rt, shape, e, n);
     core::hint::black_box(&list);
     Some(a)

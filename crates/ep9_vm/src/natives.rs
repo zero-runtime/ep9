@@ -1301,12 +1301,17 @@ pub(crate) fn string_iterator_next<'s>(
 ) -> JsResult<Local<'s>> {
     let cx = cx.inner();
     let it = this.bits();
-    let state = object::is_iterator(it)
+    match string_iterator_step(cx, it) {
+        Some(r) => Ok(local(r)),
+        None => Err(incompatible_receiver(cx, "String Iterator", it)),
+    }
+}
+
+/// The step of [`string_iterator_next`], or `None` if `it` is no String Iterator. GC point.
+pub(crate) fn string_iterator_step(cx: &mut Cx, it: u64) -> Option<u64> {
+    let (s, i) = object::is_iterator(it)
         .then(|| object::iterator_state(it))
-        .filter(|&(s, _)| is_string(s));
-    let Some((s, i)) = state else {
-        return Err(incompatible_receiver(cx, "String Iterator", it));
-    };
+        .filter(|&(s, _)| is_string(s))?;
     let rt = cx.rt();
     let (value, done) = match code_point_string(cx, s, i as usize) {
         Some((cp, len)) => {
@@ -1318,7 +1323,7 @@ pub(crate) fn string_iterator_next<'s>(
             (UNDEFINED, true)
         }
     };
-    Ok(local(iter_result(rt, value, done)))
+    Some(iter_result(rt, value, done))
 }
 
 /// The code point of the string `s` at code unit `i` (CodePointAt, §11.1.4) as a string,
@@ -1491,6 +1496,7 @@ pub(crate) fn object_to_string<'s>(
     _: Args<'s>,
     _: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    // (the common kinds with no `@@toStringTag`: the leaf form, `abi/tag.rs`)
     // 1-2.
     if this.is_undefined() {
         return Ok(cx.new_string("[object Undefined]")?.value());

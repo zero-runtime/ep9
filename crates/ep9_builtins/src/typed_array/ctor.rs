@@ -22,7 +22,7 @@
 //! (`copy_buffer_bytes`, `get_value_from_buffer`, `set_value_in_buffer`, the element
 //! `[[Set]]`), which check the range again and use atomic access on shared bytes.
 
-use ep9_vm::abi::JsObject;
+use ep9_vm::abi::{COLLECTION_IDS, JsObject};
 use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local};
 
 use super::VIEWS;
@@ -171,14 +171,12 @@ pub(super) fn allocate<'s>(
     length: u64,
 ) -> JsResult<Local<'s, JsObject>> {
     // 3. Let byteLength be elementSize × length (at most 8 × (2^53 - 1): no overflow).
-    let byte_length = length * element_size(row);
     // 4. Let data be ? AllocateArrayBuffer(%ArrayBuffer%, byteLength): %ArrayBuffer%.prototype
     //    is non-writable and non-configurable, so the prototype is the intrinsic.
     let ab_proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
-    let data = cx.allocate_array_buffer(ab_proto, byte_length, None)?;
     // 5-8. [[ViewedArrayBuffer]] data, [[ByteLength]] byteLength, [[ByteOffset]] 0,
     //      [[ArrayLength]] length.
-    cx.new_typed_array(proto, row, data, 0, Some(length))
+    cx.new_typed_array_of(ab_proto, proto, row, length)
 }
 
 /// TypedArray ( ...args ) (§23.2.5.1) of row `row` of [`VIEWS`].
@@ -283,7 +281,21 @@ fn from_typed_array<'s>(
         // 12.c-g. For each element: GetValueFromBuffer(srcData, srcByteIndex, srcType, true,
         //         unordered), then SetValueInBuffer(data, targetByteIndex, elementType, value,
         //         true, unordered). No JS runs in the loop.
-        for k in 0..length {
+        // (in pieces through the new TypedArray, whose elements nothing else can see yet)
+        let o = cx.new_typed_array(proto, row, data, 0, Some(length))?;
+        let mut done = 0;
+        while done < length {
+            let n = cx.typed_copy(o, done, src, done, length);
+            if n == 0 {
+                break;
+            }
+            done += n;
+            cx.typed_poll(n)?;
+        }
+        if done == length {
+            return Ok(o);
+        }
+        for k in done..length {
             cx.poll_interrupt()?;
             let value = cx.get_value_from_buffer(
                 src_data,
@@ -372,6 +384,32 @@ fn from_array_buffer<'s>(
     cx.new_typed_array(proto, row, buffer, offset, new_length)
 }
 
+/// Stores the `len` elements of the Array `a` to `o` if all of them are Numbers of a dense Array; else
+/// false, and the caller sets each element (again).
+pub(super) fn store_numbers<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    a: Local<'s>,
+    len: u64,
+) -> JsResult<bool> {
+    let mut done = 0;
+    while done < len {
+        let n = cx.typed_store_numbers(o, done, a, done, len);
+        if n == 0 {
+            return Ok(false);
+        }
+        done += n;
+        cx.typed_poll(n)?;
+    }
+    Ok(true)
+}
+
+/// The length of the Array `items` if its iteration runs no JS and gives its elements (`Cx::walk`).
+pub(super) fn plain_array_length<'s>(cx: &Cx<'s>, items: Local<'s>) -> Option<u64> {
+    let len = cx.array_length(items)?;
+    cx.walk(items, &COLLECTION_IDS).map(|_| len)
+}
+
 /// IteratorToList(GetIteratorFromMethod(`items`, `method`)) (§7.4.13), then
 /// InitializeTypedArrayFromList ( O, values ) (§23.2.5.1.4) for a TypedArray of row `row` and
 /// prototype `proto`. The values live in a [`ep9_vm::ScratchList`] (precise roots).
@@ -382,6 +420,13 @@ fn from_iterable<'s>(
     items: Local<'s>,
     method: Local<'s>,
 ) -> JsResult<Local<'s, JsObject>> {
+    // (an Array of Numbers whose iteration runs no JS: no list)
+    if let Some(len) = plain_array_length(cx, items) {
+        let o = allocate(cx, proto, row, len)?;
+        if store_numbers(cx, o, items, len)? {
+            return Ok(o);
+        }
+    }
     // IteratorToList: 1. Let values be a new empty List. 2. Repeat: a. Let next be ?
     // IteratorStepValue(iteratorRecord); b. if next is done, return values; c. append next.
     let mut record = cx.get_iterator_from_method(items, method)?;
@@ -398,7 +443,7 @@ fn from_iterable<'s>(
     //      Number runs no JS, so the loop polls.
     for k in 0..values.len() {
         cx.poll_interrupt()?;
-        cx.set_index(o, k as u64, values.get(k), true)?;
+        cx.typed_put(o, k as u64, values.get(k))?;
     }
     Ok(o)
 }
@@ -421,7 +466,7 @@ fn from_array_like<'s>(
     for k in 0..len {
         cx.poll_interrupt()?;
         let value = cx.get_index(array_like, k)?;
-        cx.set_index(o, k, value, true)?;
+        cx.typed_put(o, k, value)?;
     }
     Ok(o)
 }

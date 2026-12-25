@@ -38,7 +38,7 @@ use icu_decimal::options::{
     CompactDecimalFormatterOptions, DecimalFormatterOptions, GroupingStrategy,
 };
 use icu_decimal::preferences::CompactDecimalFormatterPreferences;
-use icu_decimal::provider::{Baked, DecimalSymbolsV1};
+use icu_decimal::provider::{Baked, DecimalSymbols, DecimalSymbolsV1};
 use icu_decimal::{CompactDecimalFormatter, DecimalFormatter, DecimalFormatterPreferences};
 use icu_locale_core::extensions::unicode::Value;
 use icu_locale_core::preferences::extensions::unicode::keywords::NumberingSystem;
@@ -340,6 +340,8 @@ struct Icu {
     /// The CLDR T1 row (NaN, infinity) of the locale and numbering system ([`t1_symbols`]:
     /// a walk of the locale fallback chain, made once here, not at each format).
     t1: Option<&'static cldr::NumberSymbols>,
+    /// The symbols of the one-pass format ([`super::plain`]), if they fit there.
+    one_pass: Option<super::plain::Symbols>,
 }
 
 /// The preferences of `data_locale` with the numbering system `nu` (if ICU4X reads it).
@@ -419,6 +421,7 @@ fn icu_for(f: &Format<'_>) -> Option<Rc<Icu>> {
             }
         };
         Some(Icu {
+            one_pass: plain_symbols(symbols.get()),
             symbols,
             plain,
             compact,
@@ -495,7 +498,7 @@ fn t1_symbols(data_locale: &str, nu: &str) -> Option<&'static cldr::NumberSymbol
 /// Whether a group separator follows the digit at `magnitude` of a number whose highest
 /// integer digit is at `upper` (the ICU4X grouping rule with the ECMA-402 strategies:
 /// "always" ignores the locale's minimum grouping digits).
-fn group_after(
+pub(super) fn group_after(
     upper: i64,
     magnitude: i64,
     grouping: Grouping,
@@ -1021,6 +1024,29 @@ pub(crate) fn drop_parts(parts: &mut Parts, work: &mut Work) {
         parts.truncate(parts.len().saturating_sub(POLL_DIGITS));
         let _ = work.add(POLL_DIGITS);
     }
+}
+
+/// The symbols of `f` for [`super::plain`]; `None` if one of them does not fit there. (They are kept with the
+/// ICU4X data of `f`, which each format looks up.)
+pub(super) fn one_pass_symbols(f: &Format<'_>) -> Option<super::plain::Symbols> {
+    icu_for(f)?.one_pass
+}
+
+fn plain_symbols(s: &DecimalSymbols<'_>) -> Option<super::plain::Symbols> {
+    let one = |t: &str| {
+        let mut chars = t.chars();
+        let c = chars.next().and_then(|c| u8::try_from(u32::from(c)).ok())?;
+        chars.next().is_none().then_some(c)
+    };
+    if s.minus_sign_prefix() != "-" || !s.minus_sign_suffix().is_empty() {
+        return None;
+    }
+    let sizes = s.grouping_sizes;
+    Some(super::plain::Symbols {
+        group: one(s.grouping_separator())?,
+        decimal: one(s.decimal_separator())?,
+        sizes: [sizes.primary, sizes.secondary, sizes.min_grouping],
+    })
 }
 
 #[cfg(test)]

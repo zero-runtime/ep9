@@ -488,7 +488,7 @@ fn array_of(rt: &Runtime, shape: u64, n: u32, value: impl Fn(u32) -> u64) -> u64
 /// in one block (`abi::dense::copy_plain`, or `abi::dense::copy_elements`: up to a hole; no JS
 /// runs in it). GC point.
 fn copy_array(cx: &mut Cx, v: u64) -> Res<u64> {
-    if let Some(a) = copy_plain(cx, v) {
+    if let Some(a) = copy_plain::<true>(cx, v) {
         return Ok(a);
     }
     let rt = cx.rt();
@@ -635,6 +635,9 @@ pub(crate) fn arguments(cx: &mut Cx, fp: *mut u64, pc: *const u8, rest: bool) ->
 #[inline(never)]
 pub(crate) fn for_in_enumerate(cx: &mut Cx, fp: *mut u64, pc: *const u8, receiver: u64) -> u64 {
     enter(cx, fp, pc);
+    if let Some(keys) = ready::for_in_indices(cx.rt(), receiver) {
+        return keys;
+    }
     ret(property::for_in_enumerate(cx, receiver))
 }
 
@@ -662,6 +665,13 @@ pub(crate) fn for_in_next(
         return UNDEFINED;
     };
     if !is_object(receiver) || crate::shape::shape_of(receiver) == ty {
+        return k;
+    }
+    // An element of an Array is an own property, and the store tells it with no lookup.
+    if is_array(receiver)
+        && let Some(i) = crate::key::array_index_of(k)
+        && object::array_get(receiver, i).is_some()
+    {
         return k;
     }
     enter(cx, fp, pc);

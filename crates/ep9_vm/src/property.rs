@@ -259,7 +259,7 @@ fn get_primitive(cx: &mut Cx, base: u64, key: u64) -> Res<u64> {
 /// access on a string, number, boolean, symbol or BigInt goes after the primitive's own
 /// properties. `None` for undefined and null, and for a BigInt when no builtin table made
 /// `%BigInt.prototype%` (the callers throw "not implemented" then). Not a GC point.
-fn primitive_proto(rt: &Runtime, b: u64) -> Option<u64> {
+pub(crate) fn primitive_proto(rt: &Runtime, b: u64) -> Option<u64> {
     if is_string(b) {
         Some(rt.root(Root::StringPrototype))
     } else if val(b).is_number() {

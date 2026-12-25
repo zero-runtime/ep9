@@ -67,7 +67,7 @@ pub(crate) fn buffer_of(o: u64) -> u64 {
 /// The data address of the view `o` (+32): its buffer's store + its byte offset; null once
 /// detached or for an empty store.
 #[inline(always)]
-fn data_of(o: u64) -> *mut u8 {
+pub(crate) fn data_of(o: u64) -> *mut u8 {
     ExternalRef::<u8>::from_word(rd(cell(o), layout::VIEW_DATA as usize))
         .get()
         .cast_mut()
@@ -142,6 +142,9 @@ pub(crate) fn new_view(
         usize::from(t) < usize::from(kinds::VIEW_KINDS),
         "element type {t}"
     );
+    if let Some(o) = view_of_fixed(rt, proto, t, b, offset, length) {
+        return Ok(o);
+    }
     if ab::buffer_class(rt, b).is_none() {
         return Err(Fail::Type(
             "The buffer is not an ArrayBuffer or a SharedArrayBuffer",
@@ -186,15 +189,130 @@ pub(crate) fn new_view(
         _ => {}
     }
     let fixed = length.is_some() && (ab::is_shared(b) || !ab::is_resizable(b));
-    let ekind = if fixed {
-        ek::TYPED_FIXED
-    } else {
-        ek::TYPED_VARIABLE
-    };
-    let k = KindId::new(kinds::INT8_VIEW.get() + t).expect("a view kind");
     // GC points: the shapes, then the cell; `proto` and `b` live in Rust locals (CSS).
-    let s = shape::initial_shape(rt, proto, k, VIEW_CAPACITY);
-    let s = shape::with_elements_kind(rt, s, ekind).expect("a root shape has no property");
+    let s = if fixed {
+        fixed_shape(rt, proto, t)
+    } else {
+        first_shape(rt, proto, t, ek::TYPED_VARIABLE)
+    };
+    let len = length.map_or(int32_bits(layout::VIEW_LENGTH_AUTO), length_value);
+    let o = view_cell(rt, s, t, b, len, length_value(offset), |_| {
+        ab::view_data(rt, b, offset as usize)
+    });
+    ab::add_view(rt, b, o);
+    Ok(o)
+}
+
+/// [`new_view`] on an ArrayBuffer with a fixed length, with each fact of it read once. `None`: another buffer, or
+/// a range that throws. GC point.
+#[inline]
+fn view_of_fixed(
+    rt: &Runtime,
+    proto: u64,
+    t: u8,
+    b: u64,
+    offset: u64,
+    length: Option<u64>,
+) -> Option<u64> {
+    let (bytes, base, entry) = ab::fixed_facts(rt, b)?;
+    let size = elem_size(t) as u64;
+    let rest = bytes.checked_sub(offset)?;
+    if !offset.is_multiple_of(size) || (length.is_none() && !bytes.is_multiple_of(size)) {
+        return None;
+    }
+    let n = length.unwrap_or(rest / size);
+    if n.checked_mul(size)? > rest {
+        return None;
+    }
+    // GC points: `proto`, `b` and `s` live in Rust locals (CSS). No JS runs, so the buffer stays as it is, and
+    // its bytes do not move.
+    let s = fixed_shape(rt, proto, t);
+    let o = view_cell(rt, s, t, b, length_value(n), length_value(offset), |_| {
+        if base.is_null() {
+            base
+        } else {
+            base.wrapping_add(offset as usize)
+        }
+    });
+    ab::add_view_at(rt, entry, o);
+    Some(o)
+}
+
+/// The shape of a new view of the element type `t` under `proto`. GC point.
+fn first_shape(rt: &Runtime, proto: u64, t: u8, ekind: u8) -> u64 {
+    let s = shape::initial_shape(rt, proto, view_kind(t), VIEW_CAPACITY);
+    shape::with_elements_kind(rt, s, ekind).expect("a root shape has no property")
+}
+
+/// [`first_shape`] of a view with a fixed length. GC point.
+#[inline]
+fn fixed_shape(rt: &Runtime, proto: u64, t: u8) -> u64 {
+    crate::abi::ready::of(rt).view_shape(t, proto, || first_shape(rt, proto, t, ek::TYPED_FIXED))
+}
+
+fn view_kind(t: u8) -> KindId {
+    KindId::new(kinds::INT8_VIEW.get() + t).expect("a view kind")
+}
+
+/// AllocateTypedArrayBuffer and TypedArrayCreate for `n` elements of the type `t`: a new ArrayBuffer under
+/// `buffer_proto` and the view under `proto` on all of it. What [`new_view`] asks of a buffer is known of this
+/// one. GC point.
+pub(crate) fn new_of_length(
+    rt: &Runtime,
+    buffer_proto: u64,
+    proto: u64,
+    t: u8,
+    n: u64,
+) -> BufResult<u64> {
+    assert!(t < kinds::VIEW_KINDS, "element type {t}");
+    let Some(bytes) = n.checked_mul(elem_size(t) as u64) else {
+        return Err(Fail::Range("Array buffer allocation failed"));
+    };
+    // GC points: `proto`, `b` and `s` live in Rust locals (CSS).
+    let (b, entry, data) = ab::allocate_for_view(rt, buffer_proto, bytes)?;
+    let s = fixed_shape(rt, proto, t);
+    let o = view_cell(rt, s, t, b, length_value(n), int32_bits(0), |_| data);
+    ab::first_view(rt, entry, o);
+    Ok(o)
+}
+
+/// A new view of the `n` elements from `from` on of the view `o`, on its buffer and with its type and
+/// prototype. `None`: `o` has no fixed length (a detached one has the length 0), a shape that is not the first
+/// one of its type (a property of its own, not extensible), or fewer elements. GC point.
+pub(crate) fn new_part(rt: &Runtime, o: u64, from: u64, n: u64) -> Option<u64> {
+    let s = shape::shape_of(o);
+    let len = fixed_length(o).filter(|_| is_fixed_length(o))?;
+    let plain = !shape::is_dictionary(s)
+        && shape::count(s) == 0
+        && shape::is_extensible(s)
+        && !shape::is_prototype_object(o);
+    if !plain || len == 0 || from.checked_add(n)? > len {
+        return None;
+    }
+    let (t, b) = (element_type(o), buffer_of(o));
+    let skip = from * elem_size(t) as u64;
+    let at = length_value(byte_offset(o) + skip);
+    // (the first shape of a view under this prototype is the one of `o`; the bytes of a buffer do not move)
+    let v = view_cell(rt, s, t, b, length_value(n), at, |_| {
+        data_of(o).wrapping_add(skip as usize)
+    });
+    ab::add_view(rt, b, v);
+    Some(v)
+}
+
+/// The cell of a view of the shape `s` with its fields; `data` gives the address of its first element, with no
+/// GC point after it. GC point: `s` and `b` live in Rust locals (CSS).
+#[inline(always)]
+fn view_cell(
+    rt: &Runtime,
+    s: u64,
+    t: u8,
+    b: u64,
+    len: u64,
+    byte_offset: u64,
+    data: impl FnOnce(()) -> *const u8,
+) -> u64 {
+    let k = view_kind(t);
     let c = rt.alloc(
         k,
         obj::FIXED + 8 * (VIEW_FIXED + usize::from(VIEW_CAPACITY)),
@@ -204,19 +322,17 @@ pub(crate) fn new_view(
     unsafe { c.header() }.set_flags(u16::from(VIEW_CAPACITY));
     let o = c.to_value().to_bits();
     shape::install(rt, o, s);
-    // Not GC points: the stores below and `add_view`.
-    let data = ab::view_data(rt, b, offset as usize);
+    // Not GC points: the stores below, and what the caller does with the entry of `b`.
+    let data = data(());
     init(c, layout::VIEW_BUFFER as usize, b);
     init(
         c,
         layout::VIEW_DATA as usize,
         ExternalRef::new(data).to_word(),
     );
-    let len = length.map_or(int32_bits(layout::VIEW_LENGTH_AUTO), length_value);
     init(c, layout::VIEW_LENGTH as usize, len);
-    init(c, layout::VIEW_BYTE_OFFSET as usize, length_value(offset));
-    ab::add_view(rt, b, o);
-    Ok(o)
+    init(c, layout::VIEW_BYTE_OFFSET as usize, byte_offset);
+    o
 }
 
 /// Step 2 of design §5.2 for the view `v`: a null data word, and length 0 for a TYPED_FIXED
@@ -239,12 +355,17 @@ pub(crate) fn detach_view(rt: &Runtime, v: u64) {
 /// TypedArrayLength (§10.4.5.12) of MakeTypedArrayWithBufferWitnessRecord(`o`, seq-cst), or
 /// `None` when IsTypedArrayOutOfBounds (§10.4.5.11; a detached buffer included). Not a GC
 /// point.
+#[inline]
 pub(crate) fn length(rt: &Runtime, o: u64) -> Option<u64> {
+    let n = fixed_length(o);
+    // (0 once detached)
+    if is_fixed_length(o) && n != Some(0) {
+        return n;
+    }
     let b = buffer_of(o);
     if ab::is_detached(b) {
         return None;
     }
-    let n = fixed_length(o);
     if is_fixed_length(o) {
         // A fixed length on a fixed-length ArrayBuffer (out of bounds only when detached) or on
         // a SharedArrayBuffer (it only grows).
@@ -275,6 +396,49 @@ pub(crate) fn valid_index(rt: &Runtime, o: u64, index: f64) -> Option<usize> {
     }
     let len = length(rt, o)?;
     (index < len as f64).then_some(index as usize)
+}
+
+/// The address of the element `k` of a view with a fixed length on a buffer that is not shared; `None` for
+/// another view, and past the end (each index of a detached view is). Not a GC point.
+#[inline(always)]
+fn plain_place(o: u64, k: u64) -> Option<*mut u8> {
+    if !is_fixed_length(o) || fixed_length(o).is_none_or(|n| k >= n) || ab::is_shared(buffer_of(o))
+    {
+        return None;
+    }
+    Some(data_of(o).wrapping_add(k as usize * elem_size(element_type(o))))
+}
+
+/// The element `k` ([`plain_place`]). GC point (a BigInt).
+#[inline(always)]
+pub(crate) fn plain_get(rt: &Runtime, o: u64, k: u64) -> Option<u64> {
+    let p = plain_place(o, k)?;
+    let t = element_type(o);
+    // SAFETY: `k` is below the length of the view, so the element is inside the live store (the view holds
+    // its buffer, the buffer its store).
+    let x = unsafe { ab::read_raw(p, elem_size(t), false, IsTypedArray::Yes) };
+    Some(ab::raw_to_value(rt, t, x))
+}
+
+/// Stores the Number `v` as the element `k` ([`plain_place`]); false: nothing is done. Not a GC point.
+#[inline(always)]
+pub(crate) fn plain_set(o: u64, k: u64, v: u64) -> bool {
+    let t = element_type(o);
+    let Some(p) = plain_place(o, k).filter(|_| !is_bigint_elem(t)) else {
+        return false;
+    };
+    let v = val(v);
+    let x = match v.as_int32() {
+        // (the low bits of an int32 are its conversion to each integer type but the clamped one)
+        Some(i) if t < 9 && t != 2 => i as u32 as u64,
+        _ => match v.as_number() {
+            Some(x) => ab::number_to_raw(t, x),
+            None => return false,
+        },
+    };
+    // SAFETY: as `plain_get`.
+    unsafe { ab::write_raw(p, elem_size(t), x, false, IsTypedArray::Yes) };
+    true
 }
 
 /// TypedArrayGetElement (§10.4.5.15): the element at `index`, or undefined. GC point (a

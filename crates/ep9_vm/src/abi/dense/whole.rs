@@ -3,7 +3,9 @@
 //!
 //! ```text
 //!  Cx::dense_concat(o, items)       concat steps 2-7
-//!  Cx::dense_slice(o, from, count)  slice steps 10-14, splice steps 12-15
+//!  Cx::dense_slice(o, from, count)  slice steps 10-14, splice steps 12-15 (also of an arguments object)
+//!  Cx::dense_rebuild(o, head, items, tail, turn)
+//!                                   the new Array of toReversed, toSpliced, with and Array.from
 //!    Plan      one walk over the sources: the guards, the `length`, the kind, the room
 //!    planned   the interrupt units of the loop come off first, with their polls; after a poll
 //!              the plan is made again
@@ -16,6 +18,7 @@
 //! | an item that is an Object is a plain Array, or no Array and no exotic object (nor is a prototype of it), and no `Symbol.isConcatSpreadable` is on it or above it | IsConcatSpreadable runs no JS; it is true for the Array and false for the other |
 //! | each source has a dense store | each of its elements is an own data property: HasProperty and Get run no JS |
 //! | a hole is copied as a hole only while no prototype of an Array has an index key | HasProperty of a hole is false, so the spec loop makes no property there either |
+//! | `dense_rebuild` writes undefined for a hole, under the same condition | these builtins make a property for each index, and the Get of a hole gives undefined |
 //! | the kind is the join of the kinds of the sources, not of the values | nothing can see the kind: a more general one holds the same values |
 //! | the units come off before anything is made | nothing is visible before the last poll: a poll that stops the isolate leaves no trace, and a change at a poll is a change before the first read |
 //!
@@ -190,11 +193,12 @@ impl Fill {
                 // elements (asserted). Both cells hold the same form of words. The stores are init
                 // stores into the newest cell (E2): no barrier.
                 unsafe {
-                    copy_block(
-                        (store.cell, elems::DATA + 8 * from as usize),
-                        (self.cell, to),
-                        there as usize,
-                    );
+                    let source = (store.cell, elems::DATA + 8 * from as usize);
+                    if self.doubles {
+                        copy_doubles(source, (self.cell, to), there as usize);
+                    } else {
+                        copy_block(source, (self.cell, to), there as usize);
+                    }
                 }
                 self.at += there;
             } else {
@@ -258,13 +262,43 @@ impl<'s> Cx<'s> {
         items: Args<'s>,
         species: BuiltinId,
     ) -> JsResult<Option<Local<'s, JsArray>>> {
-        let o = o.into();
+        self.concat_items(o.into(), items.len(), |i| items.get(i), species)
+    }
+
+    /// [`Cx::dense_concat`] with the one argument `item`.
+    pub fn dense_concat_one(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        item: Local<'s>,
+        species: BuiltinId,
+    ) -> JsResult<Option<Local<'s, JsArray>>> {
+        self.concat_items(o.into(), 1, |_| item, species)
+    }
+
+    /// [`Cx::dense_concat`] with the arguments `items`, for a form of [`crate::leaf::ShortList`].
+    pub fn dense_concat_list(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        items: &[Local<'s>],
+        species: BuiltinId,
+    ) -> JsResult<Option<Local<'s, JsArray>>> {
+        self.concat_items(o.into(), items.len(), |i| items[i], species)
+    }
+
+    #[inline(always)]
+    fn concat_items(
+        &mut self,
+        o: Local<'s, JsObject>,
+        count: usize,
+        items: impl Fn(usize) -> Local<'s> + Copy,
+        species: BuiltinId,
+    ) -> JsResult<Option<Local<'s, JsArray>>> {
         let all = move || {
-            (0..=items.len()).map(move |i| {
+            (0..=count).map(move |i| {
                 if i == 0 {
                     o.bits()
                 } else {
-                    items.get(i - 1).bits()
+                    items(i - 1).bits()
                 }
             })
         };
@@ -312,6 +346,9 @@ impl<'s> Cx<'s> {
         species: BuiltinId,
     ) -> JsResult<Option<Local<'s, JsArray>>> {
         let o = o.into();
+        if kinds::cell_kind(o.bits()) == kinds::ARGUMENTS.get() {
+            return self.slice_of_arguments(o.bits(), from, count);
+        }
         let plan = |cx: &Cx<'s>| {
             let mut p = Plan::EMPTY;
             if from.checked_add(count)? > u64::from(u32::MAX)
@@ -327,6 +364,121 @@ impl<'s> Cx<'s> {
         };
         let a = build(self.rt(), p, |f, room| {
             f.indices(o.bits(), from as u32, count as u32, room);
+        });
+        call::fast_hit!(32);
+        Ok(Some(Self::local(a)))
+    }
+
+    /// [`Cx::dense_slice`] of the arguments object `o`, which is no Array: ArraySpeciesCreate asks nothing.
+    /// `None` also if `o` is not as the call made it (`arguments::forward_source`).
+    #[inline(never)]
+    fn slice_of_arguments(
+        &mut self,
+        o: u64,
+        from: u64,
+        count: u64,
+    ) -> JsResult<Option<Local<'s, JsArray>>> {
+        let source = |cx: &Cx<'s>| {
+            let (source, n) = crate::arguments::forward_source(cx.rt(), o)?;
+            (from.checked_add(count)? <= u64::from(n)).then_some(source)
+        };
+        // (both are inside a u32 then)
+        if source(self).is_none() {
+            return Ok(None);
+        }
+        let all = from as u32..(from + count) as u32;
+        let plan = |cx: &Cx<'s>| {
+            if !call::human_fast_paths(cx.rt()) {
+                return None;
+            }
+            let source = source(cx)?;
+            let mut p = Plan::EMPTY;
+            for i in all.clone() {
+                p.value(source.get(i))?;
+            }
+            p.units = count;
+            (p.len == count).then_some(p)
+        };
+        let Some(p) = self.planned(plan)? else {
+            return Ok(None);
+        };
+        // (no JS since the plan)
+        let Some(source) = source(self) else {
+            return Ok(None);
+        };
+        let a = build(self.rt(), p, |f, _| {
+            all.clone().for_each(|i| f.put(source.get(i)))
+        });
+        call::fast_hit!(32);
+        Ok(Some(Self::local(a)))
+    }
+
+    /// A new Array of Get(`o`, i) for each i below `head`, then `items`, then Get(`o`, i) for the `tail.1`
+    /// indices from `tail.0` on; all in the opposite order if `turn`. These are the loops of
+    /// Array.prototype.toReversed (§23.1.3.33), toSpliced (§23.1.3.35) and with (§23.1.3.39), and of Array.from
+    /// (§23.1.2.1) over an Array that iterates as it was made. `None` if a guard fails (the module table):
+    /// nothing changed. The interrupt units: as [`Cx::dense_concat`]. Runs no JS. GC point.
+    pub fn dense_rebuild(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        head: u64,
+        items: impl DoubleEndedIterator<Item = Local<'s>> + Clone,
+        tail: (u64, u64),
+        turn: bool,
+    ) -> JsResult<Option<Local<'s, JsArray>>> {
+        let o = o.into();
+        if !turn
+            && tail.1 == 0
+            && kinds::is_array(o.bits())
+            && head == u64::from(object::array_len(o.bits()))
+            && call::human_fast_paths(self.rt())
+            && items.clone().next().is_none()
+            && let Some(a) = copy_plain::<false>(self.cx, o.bits())
+        {
+            call::fast_hit!(32);
+            return Ok(Some(Self::local(a)));
+        }
+        let plan = |cx: &Cx<'s>| {
+            let (rt, o) = (cx.rt(), o.bits());
+            if !call::human_fast_paths(rt)
+                || !kinds::is_array(o)
+                || object::proto_of(o) != rt.root(Root::ArrayPrototype)
+                || tail.0.checked_add(tail.1)? > u64::from(u32::MAX)
+            {
+                return None;
+            }
+            // (also with no element to copy)
+            Store::of(o)?;
+            let mut p = Plan::EMPTY;
+            p.indices(rt, o, 0, head)?;
+            for v in items.clone() {
+                p.value(v.bits())?;
+            }
+            p.indices(rt, o, tail.0, tail.1)?;
+            if elements::is_holey(p.kind) {
+                (p.kind, p.room) = (ek::PACKED_ELEMENTS, p.len);
+            }
+            Some(p)
+        };
+        let Some(p) = self.planned(plan)? else {
+            return Ok(None);
+        };
+        let a = build(self.rt(), p, |f, room| {
+            let store = Store::of(o.bits()).expect("a dense Array");
+            let get = |i: u64| store.at(i as u32).unwrap_or(UNDEFINED);
+            if turn {
+                (tail.0..tail.0 + tail.1).rev().for_each(|i| f.put(get(i)));
+                items.clone().rev().for_each(|v| f.put(v.bits()));
+                (0..head).rev().for_each(|i| f.put(get(i)));
+            } else if store.packed && u64::from(store.end) >= head.max(tail.0 + tail.1) {
+                f.indices(o.bits(), 0, head as u32, room);
+                items.clone().for_each(|v| f.put(v.bits()));
+                f.indices(o.bits(), tail.0 as u32, tail.1 as u32, room);
+            } else {
+                (0..head).for_each(|i| f.put(get(i)));
+                items.clone().for_each(|v| f.put(v.bits()));
+                (tail.0..tail.0 + tail.1).for_each(|i| f.put(get(i)));
+            }
         });
         call::fast_hit!(32);
         Ok(Some(Self::local(a)))
@@ -363,13 +515,28 @@ impl<'s> Cx<'s> {
     }
 }
 
+/// A new Array with the elements of the Array `v`, which has a dense store and no hole (a list that the VM
+/// keeps, `own.rs`). GC point: `v` lives in a Rust local (CSS).
+#[inline]
+pub(crate) fn copy_of(rt: &Runtime, v: u64) -> u64 {
+    let n = object::array_len(v);
+    let p = Plan {
+        len: u64::from(n),
+        room: u64::from(n),
+        units: 0,
+        kind: elements::kind_of(v),
+    };
+    build(rt, p, |f, room| f.indices(v, 0, n, room))
+}
+
 /// A new Array of the values of the Array `v` with `%Array.prototype.values%` as its iterator:
 /// `[...v]`. A hole gives undefined, as its `[[Get]]` does. `None` (nothing done), and the caller
 /// goes step by step: a store that is not dense, a hole that may show a value of a prototype, a
 /// holey DOUBLE store (undefined does not fit in it), or an interrupt poll that is due. One
-/// interrupt unit per element. Runs no JS. GC point: `v` lives in a Rust local (CSS).
+/// interrupt unit per element. Runs no JS. GC point: `v` lives in a Rust local (CSS). `SPREAD`: the caller is
+/// `[...v]`, which gets a copy of this code of its own.
 #[inline(always)]
-pub(crate) fn copy_plain(cx: &mut interp::Cx, v: u64) -> Option<u64> {
+pub(crate) fn copy_plain<const SPREAD: bool>(cx: &mut interp::Cx, v: u64) -> Option<u64> {
     let rt = cx.rt();
     let (have, n) = (elements::kind_of(v), object::array_len(v));
     let holey = have & ek::HOLEY_BIT != 0;
@@ -394,6 +561,9 @@ pub(crate) fn copy_plain(cx: &mut interp::Cx, v: u64) -> Option<u64> {
         units: u64::from(n),
         kind,
     };
+    if holey && n > 16 {
+        return Some(copy_holey(rt, v, p));
+    }
     Some(build(rt, p, |f, room| {
         if holey {
             let store = Store::of(v).expect("a dense Array");
@@ -404,4 +574,20 @@ pub(crate) fn copy_plain(cx: &mut interp::Cx, v: u64) -> Option<u64> {
             f.indices(v, 0, n, room);
         }
     }))
+}
+
+/// The build of [`copy_plain`] for a long store that can have holes: most have none. GC point: `v` lives in a Rust
+/// local (CSS).
+#[inline(never)]
+fn copy_holey(rt: &Runtime, v: u64, p: Plan) -> u64 {
+    let n = p.len as u32;
+    build(rt, p, |f, room| {
+        let store = Store::of(v).expect("a dense Array");
+        if store.end >= n && scan::first_of(store.words(0, n), [HOLE]).is_none() {
+            return f.indices(v, 0, n, room);
+        }
+        for i in 0..n {
+            f.put(store.at(i).unwrap_or(UNDEFINED));
+        }
+    })
 }

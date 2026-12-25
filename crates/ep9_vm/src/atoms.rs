@@ -336,10 +336,18 @@ fn intern_slow(rt: &Runtime, s: u64) -> u64 {
         forward(rt, s, a);
         return a;
     }
+    // A flat string cannot forward to its atom: for a long one, whose text costs a compare, the atom is kept.
+    let ready = (string::str_len(s) >= 32).then(|| crate::abi::ready::of(rt));
+    if let Some(a) = ready.and_then(|r| r.atom_of(s)) {
+        return a;
+    }
     let hash = string::hash(s);
     let found = rt.atoms.borrow().find(hash, |a| string::equals(a, s));
     if let Some(a) = found {
         forward(rt, s, a);
+        if let Some(r) = ready {
+            r.keep_atom_of(s, a);
+        }
         return a;
     }
     string::set_atom(s);

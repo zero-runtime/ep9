@@ -199,7 +199,7 @@ fn a_split_gives_a_new_array_each_time() {
         let slow = cx.new_substrings(s, &spans).unwrap();
         assert_eq!(pieces(cx, slow), want);
         cx.set_human_fast_paths(true);
-        // One string per code unit: only for Latin-1, and only inside the string.
+        // One string per code unit, only inside the string.
         let units = cx.single_units(s, 4).unwrap();
         assert_eq!(pieces(cx, units), ["a", "b", ",", "c"]);
         assert!(cx.single_units(s, 51).is_none());
@@ -213,7 +213,8 @@ fn a_split_gives_a_new_array_each_time() {
             assert!(cx.split_kept(few, sep).is_none());
         }
         let two = cx.new_string("a\u{3b1}").unwrap();
-        assert!(cx.single_units(two, 2).is_none());
+        let units = cx.single_units(two, 2).unwrap();
+        assert_eq!(pieces(cx, units), ["a", "\u{3b1}"]);
         let none = cx.single_units(s, 0).unwrap();
         assert_eq!(cx.array_length(none), Some(0));
     });

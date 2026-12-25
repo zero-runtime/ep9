@@ -981,6 +981,20 @@ unsafe fn host_entry(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> Opti
     };
     // SAFETY: as above.
     let arg = move |i: u32| unsafe { f.arg(fp, i) };
+    // (more than two arguments, which are a list in the frame, for a form that takes one)
+    if fi.leaf_key == leaf::LIST
+        && let Some(first) = f.list
+    {
+        // SAFETY: `call` published the live frame `fp`; the list and its count are operands of this
+        // verified instruction.
+        let v = unsafe {
+            let args = (fp.offset(first).cast_const(), f.argc);
+            list_answer(cx, (fp, f.next), callee, fi, f.this, args)
+        };
+        if let Some(v) = v {
+            return Some(Ok(v));
+        }
+    }
     #[cfg(test)]
     call::HOST_ENTRY_HITS.with(|h| h.set(h.get() + 1));
     call::fast_hit!(0);
@@ -1741,6 +1755,14 @@ unsafe fn call_fixed<const N: u32, const RECEIVER: bool, S: crate::interp::dsl::
         {
             return short_reflect::<N, RECEIVER, S>(cx, fp, pc, this, callee, fi);
         }
+        // (a form for each argument count of these instructions)
+        if fi.leaf_key == leaf::ANY {
+            return answer::<N, RECEIVER, true, S>(cx, fp, pc, this, callee, fi);
+        }
+        // (a form that reads its arguments as a list; a call with more of them asks it in `host_entry`)
+        if fi.leaf_key == leaf::LIST {
+            return answer_list::<N, RECEIVER, S>(cx, fp, pc, this, callee, fi);
+        }
         host_call::<N, RECEIVER, S>(cx, fp, pc, this, callee, fi)
     }
 }
@@ -1774,6 +1796,67 @@ unsafe fn short_reflect<const N: u32, const RECEIVER: bool, S: crate::interp::ds
         // SAFETY: caller contract.
         None => unsafe { host_call::<N, RECEIVER, S>(cx, fp, pc, this, callee, fi) },
     }
+}
+
+/// [`answer`] of a form with the key `leaf::LIST`: the arguments go into a list first.
+///
+/// # Safety
+/// As [`answer`].
+#[inline(never)]
+unsafe fn answer_list<const N: u32, const RECEIVER: bool, S: crate::interp::dsl::Scale>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    this: u64,
+    callee: u64,
+    fi: &FunctionInfo,
+) -> u64 {
+    // SAFETY: argument `i` is a register operand (`i` < N) after the callee and the receiver, a slot of
+    // the live frame `fp`, which keeps the values of `args` alive.
+    unsafe {
+        let arg = |i: u32| *fp.offset(call_reg::<S>(pc, 1 + RECEIVER as usize + i as usize));
+        let args = [
+            if N > 0 { arg(0) } else { UNDEFINED },
+            if N > 1 { arg(1) } else { UNDEFINED },
+        ];
+        enter(cx, fp, pc);
+        let next = pc.wrapping_add(const { short_size::<S>(N, RECEIVER) });
+        match list_answer(cx, (fp, next), callee, fi, this, (args.as_ptr(), N)) {
+            Some(v) => v,
+            None => host_call::<N, RECEIVER, S>(cx, fp, pc, this, callee, fi),
+        }
+    }
+}
+
+/// The answer of the form of `callee`, whose key is `leaf::LIST`, under the conditions of [`answer`]; `None`:
+/// nothing is done. `args`: the address of the first argument and their count.
+///
+/// # Safety
+/// `at` is the live top frame, published with its call instruction (`enter`), and the instruction after the
+/// call; `args` are valid Values in ascending order, which the frame keeps alive.
+#[inline(always)]
+unsafe fn list_answer(
+    cx: &mut Cx,
+    at: (*mut u64, *const u8),
+    callee: u64,
+    fi: &FunctionInfo,
+    this: u64,
+    args: (*const u64, u32),
+) -> Option<u64> {
+    let form = fi.leaf?;
+    if !call::human_fast_paths(cx.rt())
+        || object::function_realm(callee) != cx.realm
+        || !call::leaf_call_fits(cx, at.0, args.1)
+    {
+        return None;
+    }
+    (cx.out_fp, cx.out_pc) = at;
+    // SAFETY: caller contract; the form runs no JS.
+    let v = unsafe { leaf::with_list(cx, form, this, args.0, args.1) }?;
+    #[cfg(test)]
+    call::LEAF_HITS.with(|h| h.set(h.get() + 1));
+    call::fast_hit!(39);
+    Some(v)
 }
 
 /// [`call_fixed`] of the bound function `callee`: [`call_bound`] with the operands at their places. What

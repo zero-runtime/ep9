@@ -65,6 +65,7 @@ pub mod abi;
 mod accessor;
 mod arguments;
 mod atoms;
+mod block;
 mod bound;
 mod builtins;
 mod call;
@@ -229,7 +230,7 @@ pub mod internals {
     /// (`BuiltinTable::with_leaves`): a call instruction answers such a builtin with no host
     /// frame when nothing can see the difference.
     #[doc(hidden)]
-    pub use crate::leaf::{Leaf, forms as leaf};
+    pub use crate::leaf::{DateField, Leaf, Short, ShortList, forms as leaf};
     /// The internal slots of a RegExp String Iterator: the builtin and its leaf forms share them.
     #[doc(hidden)]
     pub use crate::regexp::match_all::iterator as regexp_iterator;
@@ -263,7 +264,10 @@ pub use abi::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, RegExpUse}
 pub use abi::NO_SPAN;
 // The calls, the walks and the own keys of the builtin loops (H20 part 2, `abi/callback.rs`,
 // `abi/walk.rs`, `abi/own.rs`).
-pub use abi::{COLLECTION_IDS, Callback, LateArray, OwnKind, Walk, WalkIds};
+pub use abi::{
+    COLLECTION_IDS, Callback, DATE_IDS, DenseRead, LateArray, OwnKind, SetIds, SetOp, TypedFind,
+    Walk, WalkIds,
+};
 // The process state of the first isolate, for an embedder that hashes before it (`set_arm_init.rs`).
 pub use set_arm_init::prepare_process;
 

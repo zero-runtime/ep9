@@ -5,6 +5,7 @@ use ep9_vm::{Args, Cx, IntrinsicId, JsObject, JsResult, Local, ObjectClass, RegE
 
 use super::exec::{self, flag, is_regexp_object, slot};
 use super::fast;
+use super::symbols::{FLAG_GETTERS, FlagText};
 
 /// The this value as an Object, else a TypeError naming the method `what` (V8's text).
 fn this_object<'s>(cx: &mut Cx<'s>, this: Local<'s>, what: &str) -> JsResult<Local<'s, JsObject>> {
@@ -121,6 +122,11 @@ pub(super) fn flags<'s>(
     // 1. Let R be the this value.
     // 2. If R is not an Object, throw a TypeError exception.
     let r = this_object(cx, this, "RegExp.prototype.flags getter")?;
+    // (an unmodified RegExp: each Get below would run the getter of this realm for the flag)
+    if cx.regexp_has_initial_flags(r, &FLAG_GETTERS) {
+        let text = FlagText::of_bits(exec::flag_bits(cx, r)?);
+        return Ok(cx.new_string_utf16(&text)?.value());
+    }
     // 3. Let codeUnits be a new empty List.
     let mut code_units = String::new();
     // 4-11. For each of hasIndices (d), global (g), ignoreCase (i), multiline (m), dotAll
@@ -402,6 +408,14 @@ pub(super) fn source<'s>(
     let nested = exec::flag_bits(cx, r)? & flag::UNICODE_SETS != 0;
     // 7. Return EscapeRegExpPattern(src, flags).
     Ok(cx.new_string_utf16(&escape_pattern(&src, nested))?.value())
+}
+
+/// The `source` of the RegExp `r` if it is the text of the pattern itself: no code unit that
+/// [`escape_pattern`] changes. Allocates nothing.
+pub(crate) fn plain_source<'s>(cx: &Cx<'s>, r: Local<'s>) -> Option<Local<'s>> {
+    let src = cx.regexp_source_text(r)?;
+    let escaped = |c: u16| matches!(c, 0x2F | 0x0A | 0x0D | 0x2028 | 0x2029);
+    (cx.string_len(src) > 0 && !cx.flat_has_unit(src, escaped)?).then(|| src.value())
 }
 
 /// EscapeRegExpPattern ( P, F ) (§22.2.6.13.1), as V8 writes it: `/` outside a class becomes

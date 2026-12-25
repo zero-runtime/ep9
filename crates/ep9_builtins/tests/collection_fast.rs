@@ -2,7 +2,8 @@
 //! descriptors: the block moves and scans of a dense Array (`ep9_vm` `abi/dense.rs`), the calls of
 //! a callback loop (`abi/callback.rs`), a walk with no iterator object (`abi/walk.rs`), the
 //! ready-made shapes (`abi/ready.rs`), the own keys of a plain object (`abi/own.rs`) and the
-//! one-pass lookups of a table (`ordered_table.rs`). A short path may only be faster: every
+//! one-pass lookups of a table (`ordered_table.rs`); and of the forms that a call instruction asks before it
+//! makes a frame (`forms_*.js`). A short path may only be faster: every
 //! script gives the lines that node gives, for each way out of it.
 //!
 //! The scripts and their expected lines are in `collection_fast/`. A `.txt` file is the output of
@@ -286,6 +287,98 @@ fn the_texts_of_an_array() {
 #[test]
 fn the_traps_of_a_proxy() {
     check("traps", file!("traps.js"), file!("traps.txt"));
+}
+
+/// The Array methods as a program calls them (`leaf.rs` and `ep9_builtins` `short.rs`): 0 to 4 arguments, each
+/// kind of store and of receiver, an index key on the prototype, arguments that change the Array.
+#[test]
+fn the_calls_of_the_array_methods() {
+    // Its many texts are many allocations: a collection at every 61st of them takes minutes.
+    check_with(
+        "forms_array",
+        file!("forms_array.js"),
+        file!("forms_array.txt"),
+        1999,
+    );
+}
+
+/// The functions of Object, Reflect and Function on each kind of value, `bind`, the methods of the primitives.
+#[test]
+fn the_calls_of_the_object_functions() {
+    check_with(
+        "forms_object",
+        file!("forms_object.js"),
+        file!("forms_object.txt"),
+        997,
+    );
+}
+
+/// The String methods on one-byte and two-byte texts, ropes and other receivers, the URI functions, the case
+/// mappings, texts to numbers and numbers to texts of a language.
+#[test]
+fn the_calls_of_the_string_methods() {
+    check_with(
+        "forms_text",
+        file!("forms_text.js"),
+        file!("forms_text.txt"),
+        997,
+    );
+}
+
+/// The methods of Number, Math and BigInt, and the conversions, at the edges of their short forms.
+#[test]
+fn the_calls_of_the_number_methods() {
+    check_with(
+        "forms_number",
+        file!("forms_number.js"),
+        file!("forms_number.txt"),
+        997,
+    );
+}
+
+/// The methods of Date, `Date.parse`, and a Date as a primitive.
+#[test]
+fn the_calls_of_the_date_methods() {
+    check_with(
+        "forms_date",
+        file!("forms_date.js"),
+        file!("forms_date.txt"),
+        997,
+    );
+}
+
+/// The typed arrays and DataView: each type, each kind of buffer, arguments that change the buffer.
+#[test]
+fn the_calls_of_the_typed_array_methods() {
+    check_with(
+        "forms_typed",
+        file!("forms_typed.js"),
+        file!("forms_typed.txt"),
+        1999,
+    );
+}
+
+/// The iterator helpers over each kind of iterator, the Set methods, and the copies of a Map and a Set.
+#[test]
+fn the_calls_of_the_iterator_helpers() {
+    check_with(
+        "forms_iterator",
+        file!("forms_iterator.js"),
+        file!("forms_iterator.txt"),
+        199,
+    );
+}
+
+/// More shapes and Arrays in turn than a kept list has places, a Set without a small one, texts that are no plain
+/// number, the search of a text among objects, a typed array from BigInts: what leaves a short way early.
+#[test]
+fn the_ways_out_of_the_kept_lists() {
+    check_with(
+        "forms_many",
+        file!("forms_many.js"),
+        file!("forms_many.txt"),
+        997,
+    );
 }
 
 /// Nested array and object literals: new objects for each run of the site, in each realm.

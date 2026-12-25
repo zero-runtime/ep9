@@ -1604,12 +1604,21 @@ impl BuiltinTable {
     }
 
     /// The table with the leaf forms `leaves` (`ep9_vm::internals::leaf`): a call instruction
-    /// answers the builtin of an entry with that form when it can, with the same result.
+    /// answers the builtin of an entry with that form when it can, with the same result. The entries
+    /// stand in the order of their ids ([`function_infos`] looks for the ones of one module).
     #[doc(hidden)]
     pub const fn with_leaves(
         mut self,
         leaves: &'static [(BuiltinId, crate::leaf::Leaf)],
     ) -> BuiltinTable {
+        let mut i = 1;
+        while i < leaves.len() {
+            assert!(
+                leaves[i - 1].0.bits() < leaves[i].0.bits(),
+                "the leaf forms are in the order of their ids"
+            );
+            i += 1;
+        }
         self.leaves = leaves;
         self
     }
@@ -2060,7 +2069,12 @@ fn function_infos(
         })
         .collect();
     let marks = embedder.map_or(&[][..], |t| t.leaves);
-    for (id, leaf) in marks.iter().filter(|(id, _)| id.block() == module.block) {
+    // (each start runs this for each module: no walk over the forms of the others)
+    let from = marks.partition_point(|(id, _)| id.block() < module.block);
+    for (id, leaf) in marks[from..]
+        .iter()
+        .take_while(|(id, _)| id.block() == module.block)
+    {
         let fi = &mut infos[usize::from(id.index())];
         (fi.leaf, fi.leaf_key) = leaf.parts();
     }

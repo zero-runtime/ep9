@@ -1843,7 +1843,9 @@ pub(crate) fn new_slot_object(rt: &Runtime, proto: u64, class: u16, n: usize) ->
         }
         c.to_value().to_bits()
     };
-    let o = new_js_object(rt, kind::SLOT_OBJECT, proto, 0);
+    // `new_js_object` with a kept shape. GC points: `proto` and `slots` live in Rust locals (CSS).
+    let s = crate::abi::ready::of(rt).slot_shape(rt, proto);
+    let o = alloc_with_shape(rt, kind::SLOT_OBJECT, s, 0);
     init(o, slot_obj::CLASS, int32_bits(i32::from(class)));
     init(o, slot_obj::SLOTS, slots);
     o.to_value().to_bits()
@@ -2180,6 +2182,18 @@ pub(crate) fn new_iter_result(rt: &Runtime, value: u64, done: bool) -> u64 {
         return o.to_value().to_bits();
     }
     new_iter_result_slow(rt, value, done)
+}
+
+/// The `value` and the `done` of an object with the shape of [`new_iter_result`] and a boolean `done`: two own
+/// data properties. Not a GC point.
+#[inline(always)]
+pub(crate) fn iter_result_parts(rt: &Runtime, o: u64) -> Option<(u64, bool)> {
+    if !kind::is_object(o) || shape::made_iter_result_shape(rt) != Some(shape::shape_of(o)) {
+        return None;
+    }
+    let done = rd(cell(o), obj::FIXED + 8);
+    let is = |b: bool| done == crate::conv::boolean(b);
+    (is(true) || is(false)).then(|| (rd(cell(o), obj::FIXED), is(true)))
 }
 
 /// The spec steps of [`new_iter_result`]: OrdinaryObjectCreate(%Object.prototype%), then

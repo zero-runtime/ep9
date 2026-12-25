@@ -21,7 +21,7 @@
 //! [`DEFS`] is `BuiltinId::new(BLOCK, i)`, pinned by `tests/golden/ids-date.txt`.
 
 mod format;
-mod math;
+pub(crate) mod math;
 mod parse;
 
 use std::cell::RefCell;
@@ -31,7 +31,8 @@ use ep9_intl::zone_name::ZoneNames;
 use ep9_vm::abi::ObjectClass;
 use ep9_vm::{
     Args, Atom, BuiltinDef, BuiltinModule, Cx, IntrinsicDef, IntrinsicId, IntrinsicValue, JsResult,
-    Local, ObjectProps, PropAttrs, PropDef, PropKey, PropValue, ToPrimitiveHint, WellKnownSymbol,
+    JsStr, JsString, Local, ObjectProps, PropAttrs, PropDef, PropKey, PropValue, ToPrimitiveHint,
+    WellKnownSymbol,
 };
 
 use self::math::{
@@ -46,6 +47,15 @@ pub const BLOCK: u8 = 12;
 /// The internal slots of a Date object: « \[\[DateValue\]\] ».
 const DATE_VALUE: usize = 0;
 const DATE_SLOTS: usize = 1;
+
+// The VM's own conversion of a Date names the same builtins.
+const _: () = {
+    use ep9_vm::{BuiltinId, DATE_IDS};
+    assert!(
+        DATE_IDS[0].bits() == BuiltinId::new(BLOCK, 49).bits()
+            && DATE_IDS[1].bits() == BuiltinId::new(BLOCK, 42).bits()
+    );
+};
 
 /// The builtin functions, in id order (append-only).
 pub const DEFS: &[BuiltinDef] = &[
@@ -247,17 +257,26 @@ fn utc(cx: &mut Cx<'_>, t: f64) -> f64 {
 }
 
 /// The time value (UTC) of the current time (§21.4.2.1 step 1.a, §21.4.3.1): whole ms.
-fn now_ms(cx: &mut Cx<'_>) -> f64 {
+pub(crate) fn now_ms(cx: &mut Cx<'_>) -> f64 {
     cx.now_epoch_ns().div_euclid(1_000_000) as f64
 }
 
 /// The time value of a parsed string: TimeClip of the UTC time, NaN if it does not parse.
-fn parse_time(cx: &mut Cx<'_>, s: &str) -> f64 {
-    match parse::parse(s) {
+fn parse_time<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<f64> {
+    let flat = cx.flatten(s)?;
+    let plain = match cx.json_units(flat) {
+        JsStr::Latin1(t) => parse::parse_plain(t),
+        JsStr::Utf16(_) => None,
+    };
+    let parsed = match plain {
+        Some(p) => Some(p),
+        None => parse::parse(&cx.to_rust_string(s)?),
+    };
+    Ok(match parsed {
         Some(Parsed::Utc(t)) => time_clip(t),
         Some(Parsed::Local(t)) => time_clip(utc(cx, t)),
         None => f64::NAN,
-    }
+    })
 }
 
 /// The zone of the system and its names, as `Cx::local_tz_epoch` had them last.
@@ -372,8 +391,8 @@ fn date<'s>(
                 let v = cx.to_primitive(value, ToPrimitiveHint::Default)?;
                 if v.is_string() {
                     // c.ii. Parse a String as Date.parse does.
-                    let s = cx.to_rust_string(v)?;
-                    parse_time(cx, &s)
+                    let s = cx.to_string(v)?;
+                    parse_time(cx, s)?
                 } else {
                     // c.iii. Let tv be ? ToNumber(v).
                     cx.to_number(v)?
@@ -436,8 +455,7 @@ fn parse_fn<'s>(
 ) -> JsResult<Local<'s>> {
     // 1. Let string be ? ToString(string).
     let s = cx.to_string(args.get(0))?;
-    let s = cx.to_rust_string(s)?;
-    Ok(Local::number(parse_time(cx, &s)))
+    parse_time(cx, s).map(Local::number)
 }
 
 /// Date.UTC ( year [ , month [ , date [ , hours [ , minutes [ , seconds [ , ms ] ] ] ] ] ] )
@@ -587,7 +605,7 @@ fn get_timezone_offset<'s>(
 
 /// The field group a setter writes.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Set {
+pub(crate) enum Set {
     /// setMilliseconds ( ms ).
     Ms,
     /// setSeconds ( sec [ , ms ] ).
@@ -645,25 +663,90 @@ fn set_fields<'s>(
     } else if local {
         t = local_time(cx, t);
     }
+    let u = changed(cx, t, which, local, arg);
+    cx.set_slot(this, ObjectClass::Date, DATE_VALUE, Local::number(u))?;
+    Ok(Local::number(u))
+}
+
+/// The new time value of [`set_fields`]: the local or UTC time `t`, which is no NaN, with the fields of `which`
+/// from `arg` (argument i, or the field of `t` if it is missing), then TimeClip.
+fn changed(
+    cx: &mut Cx<'_>,
+    t: f64,
+    which: Set,
+    local: bool,
+    arg: impl Fn(usize, f64) -> f64,
+) -> f64 {
     let f = Fields::of(t);
     let new_date = match which {
-        Set::Ms => make_date(day(t), make_time(f.hour, f.min, f.sec, v[0])),
-        Set::Seconds => make_date(day(t), make_time(f.hour, f.min, v[0], arg(1, f.ms))),
-        Set::Minutes => make_date(day(t), make_time(f.hour, v[0], arg(1, f.sec), arg(2, f.ms))),
+        Set::Ms => make_date(day(t), make_time(f.hour, f.min, f.sec, arg(0, 0.0))),
+        Set::Seconds => make_date(day(t), make_time(f.hour, f.min, arg(0, 0.0), arg(1, f.ms))),
+        Set::Minutes => make_date(
+            day(t),
+            make_time(f.hour, arg(0, 0.0), arg(1, f.sec), arg(2, f.ms)),
+        ),
         Set::Hours => make_date(
             day(t),
-            make_time(v[0], arg(1, f.min), arg(2, f.sec), arg(3, f.ms)),
+            make_time(arg(0, 0.0), arg(1, f.min), arg(2, f.sec), arg(3, f.ms)),
         ),
-        Set::Date => make_date(make_day(f.year, f.month, v[0]), time_within_day(t)),
-        Set::Month => make_date(make_day(f.year, v[0], arg(1, f.date)), time_within_day(t)),
+        Set::Date => make_date(make_day(f.year, f.month, arg(0, 0.0)), time_within_day(t)),
+        Set::Month => make_date(
+            make_day(f.year, arg(0, 0.0), arg(1, f.date)),
+            time_within_day(t),
+        ),
         Set::FullYear => make_date(
-            make_day(v[0], arg(1, f.month), arg(2, f.date)),
+            make_day(arg(0, 0.0), arg(1, f.month), arg(2, f.date)),
             time_within_day(t),
         ),
     };
-    let u = time_clip(if local { utc(cx, new_date) } else { new_date });
-    cx.set_slot(this, ObjectClass::Date, DATE_VALUE, Local::number(u))?;
-    Ok(Local::number(u))
+    time_clip(if local { utc(cx, new_date) } else { new_date })
+}
+
+/// [`set_fields`] with one Number or more and nothing to convert, for `short.rs`. `None`: nothing is done.
+pub(crate) fn set_short<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: &[Local<'s>],
+    which: Set,
+    local: bool,
+) -> Option<Local<'s>> {
+    if cx.object_class(this) != Some(ObjectClass::Date) || args.is_empty() {
+        return None;
+    }
+    let t = this_time_value(cx, this).ok()?;
+    let mut v = [0.0; 4];
+    let n = args.len().min(which.arity());
+    for (slot, a) in v.iter_mut().zip(&args[..n]) {
+        *slot = a.as_number()?;
+    }
+    if t.is_nan() {
+        return None;
+    }
+    let t = if local { local_time(cx, t) } else { t };
+    let u = changed(
+        cx,
+        t,
+        which,
+        local,
+        |i, default| if i < n { v[i] } else { default },
+    );
+    cx.set_slot(this, ObjectClass::Date, DATE_VALUE, Local::number(u))
+        .ok()?;
+    Some(Local::number(u))
+}
+
+/// Date.UTC of 1 to 7 Numbers, for `short.rs`.
+pub(crate) fn utc_short<'s>(args: &[Local<'s>]) -> Option<Local<'s>> {
+    let mut f = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    if args.is_empty() {
+        return None;
+    }
+    for (slot, a) in f.iter_mut().zip(args) {
+        *slot = a.as_number()?;
+    }
+    let day = make_day(math::make_full_year(f[0]), f[1], f[2]);
+    let tv = make_date(day, make_time(f[3], f[4], f[5], f[6]));
+    Some(Local::number(time_clip(tv)))
 }
 
 /// Defines a setter over [`set_fields`].

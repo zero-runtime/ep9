@@ -102,6 +102,11 @@ pub(crate) fn to_primitive(cx: &mut Cx, b: u64, hint: Hint) -> Res<u64> {
         return Ok(b);
     }
     let rt = cx.rt();
+    if hint == Hint::Number
+        && let Some(t) = crate::abi::date_value::of_plain_date(rt, b)
+    {
+        return Ok(t);
+    }
     // Step 1.a: GetMethod(input, @@toPrimitive) (§7.3.10). The symbol is undefined only
     // while the realm is being built (`symbol::install`), when no conversion runs.
     let key = symbol::well_known(rt, WellKnownSymbol::ToPrimitive);
@@ -143,6 +148,22 @@ fn ordinary_to_primitive(cx: &mut Cx, b: u64, hint: Hint) -> Res<u64> {
     };
     for name in order {
         let f = property::get(cx, b, rt.atom(name))?;
+        // Object.prototype.toString and valueOf in place: `valueOf` gives the object back.
+        if is_function(f)
+            && let Some(host) = object::function_info(f).host
+            && crate::call::human_fast_paths(rt)
+        {
+            if core::ptr::fn_addr_eq(host, crate::natives::object_value_of as crate::host::HostFn) {
+                continue;
+            }
+            if core::ptr::fn_addr_eq(
+                host,
+                crate::natives::object_to_string as crate::host::HostFn,
+            ) && let Some(text) = crate::abi::tag::of(rt, b)
+            {
+                return Ok(text);
+            }
+        }
         if is_callable(f) {
             let r = crate::call::call_function(cx, f, b, &[])?;
             if !is_object(r) {
@@ -506,7 +527,22 @@ pub(crate) fn number_op(_cx: &mut Cx, op: BinOp, x: f64, y: f64) -> Res<u64> {
 
 /// ApplyStringOrNumericBinaryOperator (§13.15.3) for `lhs OP rhs`.
 pub(crate) fn binary(cx: &mut Cx, op: BinOp, lhs: u64, rhs: u64) -> Res<u64> {
+    let (x, y) = (as_number(lhs), as_number(rhs));
+    if let (Some(x), Some(y)) = (x, y) {
+        return number_op(cx, op, x, y);
+    }
     if op == BinOp::Add {
+        // A text and a number: both are primitives.
+        let texts = match (x, y) {
+            (None, Some(y)) if is_string(lhs) => Some((lhs, number_string(cx, y))),
+            (Some(x), None) if is_string(rhs) => Some((number_string(cx, x), rhs)),
+            _ => None,
+        };
+        if let Some((ls, rs)) = texts
+            && let Some(s) = object::concat(cx.rt(), ls, rs)
+        {
+            return Ok(s);
+        }
         let lp = to_primitive(cx, lhs, Hint::Default)?;
         let rp = to_primitive(cx, rhs, Hint::Default)?;
         if is_string(lp) || is_string(rp) {

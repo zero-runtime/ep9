@@ -220,6 +220,11 @@ impl<'s> Rest<'s> {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = Local<'s>> + use<'s> {
+        self.items()
+    }
+
+    /// [`Rest::iter`] with its count.
+    fn items(&self) -> impl ExactSizeIterator<Item = Local<'s>> + Clone + use<'s> {
         let r = *self;
         (0..r.len()).map(move |k| r.get(k))
     }
@@ -964,6 +969,16 @@ impl<'s> Cx<'s> {
         bound::bind_plain(self.rt(), target, this, args.len, |i| args.bits(i)).map(Self::local)
     }
 
+    /// [`Cx::bind_plain`] with no bound argument.
+    pub fn bind_plain_this(
+        &mut self,
+        target: impl Into<Local<'s, JsFunction>>,
+        bound_this: impl Into<Local<'s>>,
+    ) -> Option<Local<'s, JsFunction>> {
+        let (target, this) = (target.into().bits(), bound_this.into().bits());
+        bound::bind_plain(self.rt(), target, this, 0, |_| UNDEFINED).map(Self::local)
+    }
+
     /// `[[InitialName]]` of the built-in function object `f` (§10.3): the name it was made
     /// with (CreateBuiltinFunction §10.3.4, then SetFunctionName §10.2.9 steps 4-5, with the
     /// optional step 5.b: "get x" / "set x" for an accessor's functions, as V8). It stays the
@@ -1234,6 +1249,15 @@ impl<'s> Cx<'s> {
     /// O.`[[IsExtensible]]`() (§10.1.3).
     pub fn is_extensible(&mut self, o: impl Into<Local<'s, JsObject>>) -> JsResult<bool> {
         property::try_is_extensible(self.cx, o.into().bits())
+    }
+
+    /// Whether `o` is an object whose internal methods for a key that is a String or a Symbol run no JS and
+    /// throw nothing, but for the calls of accessors: no Proxy, no module namespace, no arguments object.
+    /// Not a GC point.
+    #[inline]
+    pub fn is_quiet_object(&self, o: impl Into<Local<'s>>) -> bool {
+        let o = o.into().bits();
+        kinds::is_object(o) && !crate::exotic::is_routed(kinds::cell_kind(o))
     }
 
     /// O.`[[PreventExtensions]]`() (§10.1.4).
@@ -1555,6 +1579,9 @@ impl<'s> Cx<'s> {
         default: IntrinsicId,
     ) -> JsResult<Local<'s, JsObject>> {
         let constructor = constructor.into();
+        if let Some(p) = ready::of(self.rt()).prototype_of(self.rt(), constructor.bits()) {
+            return Ok(Self::local(p));
+        }
         let key = self.atom(Atom::Prototype);
         let p = self.get(constructor, key)?;
         Ok(match p.as_object() {
@@ -1845,15 +1872,25 @@ pub use self::dense::{DenseFind, DenseShift, LateArray};
 // CALLBACK-READY, WALK and READY (H20 part 2): the calls, the iteration and the ready-made shapes
 // of the builtins on arrays, maps, sets, bound functions and descriptors.
 mod callback;
-pub use self::callback::Callback;
 pub(crate) use self::callback::call_with_args;
-mod own;
+pub use self::callback::{Callback, DenseRead};
+pub(crate) mod own;
 pub use self::own::OwnKind;
 pub(crate) mod ready;
 mod walk;
+// The steps of the String builtins in place, and the element loops of the TypedArray builtins (lane
+// builtin-map).
+mod text;
+mod typed_bulk;
+pub use typed_bulk::TypedFind;
+mod set_ops;
+pub use set_ops::{SetIds, SetOp};
+pub(crate) mod date_value;
+pub(crate) mod tag;
 pub(crate) use self::dense::{copy_elements, copy_plain, room_for};
 pub(crate) use self::walk::collection_to_array;
 pub use self::walk::{COLLECTION_IDS, Walk, WalkIds};
+pub use date_value::DATE_IDS;
 // JSON-PARSE-FAST (H20 part 2): the JSON.parse text, keys and strings on the string payload,
 // and the member add through the shape tree.
 mod json_parse;

@@ -6,9 +6,10 @@ use crate::bigint;
 use crate::conv::{self, BinOp, CompareOp, Numeric, Res};
 use crate::frame::{FALSE, NULL, TRUE, UNDEFINED};
 use crate::interp::Cx;
-use crate::kinds::{is_cell_bits, is_string};
-use crate::runtime::val;
-use crate::{property, string};
+use crate::key::{self, Probe};
+use crate::kinds::{cell_kind, is_array, is_bigint, is_cell_bits, is_object, is_string, is_symbol};
+use crate::runtime::{Runtime, val};
+use crate::{exotic, object, property, props, string};
 
 use super::{enter, info, ret};
 
@@ -18,6 +19,10 @@ use super::{enter, info, ret};
 #[inline(never)]
 pub(crate) fn binary(cx: &mut Cx, fp: *mut u64, pc: *const u8, op: BinOp, l: u64, r: u64) -> u64 {
     enter(cx, fp, pc);
+    if is_bigint(l) && is_bigint(r) {
+        // ToPrimitive and ToNumeric give a BigInt as it is.
+        return ret(bigint::binary(cx, op, l, r));
+    }
     ret(conv::binary(cx, op, l, r))
 }
 
@@ -86,7 +91,9 @@ pub(crate) enum CmpOp {
 #[cold]
 #[inline(never)]
 pub(crate) fn compare(cx: &mut Cx, fp: *mut u64, pc: *const u8, op: CmpOp, l: u64, r: u64) -> u64 {
-    let known = if is_cell_bits(l) || is_cell_bits(r) {
+    let known = if matches!(op, CmpOp::In) {
+        stored_has(cx.rt(), r, l)
+    } else if is_cell_bits(l) || is_cell_bits(r) {
         strings(op, l, r)
     } else {
         order_of_plain(op, l, r)
@@ -109,8 +116,45 @@ pub(crate) fn compare(cx: &mut Cx, fp: *mut u64, pc: *const u8, op: CmpOp, l: u6
     ret(b.map(conv::boolean))
 }
 
-/// `l OP r` for two strings: `==` (IsLooselyEqual step 1, §7.2.14) of any two, and the
-/// relational operators of two flat ones by their code-unit order (IsLessThan steps 1-3,
+/// `k in o` (§13.10.1) from the property storage, as `property::stored_get` reads a value, or for the index of
+/// an element of a dense Array. `None` if the storage does not tell, and for a key that is neither an atom nor a
+/// symbol (or is a private name). Not a GC point.
+#[inline(always)]
+fn stored_has(rt: &Runtime, o: u64, k: u64) -> Option<bool> {
+    if !is_object(o) {
+        return None;
+    }
+    // (a negative index is above each length)
+    let there = |i: u32| (is_array(o) && object::array_get(o, i).is_some()).then_some(true);
+    if let Some(i) = val(k).as_int32() {
+        return there(i as u32);
+    }
+    if !(is_string(k) && string::is_atom(k) || is_symbol(k) && !crate::symbol::is_private_key(k)) {
+        return None;
+    }
+    // ("1" in the Array itself; the storage of the names has no index)
+    if is_array(o)
+        && let Some(i) = key::array_index_of(k)
+    {
+        return there(i);
+    }
+    let mut at = o;
+    loop {
+        let kind = cell_kind(at);
+        if exotic::is_hooked(kind) {
+            return None;
+        }
+        match props::own_value_or_proto(rt, at, k, Probe::Bits) {
+            Ok(_) => return Some(true),
+            Err(_) if property::may_be_exotic(rt, kind, at, k) => return None,
+            Err(NULL) => return Some(false),
+            Err(p) => at = p,
+        }
+    }
+}
+
+/// `l OP r` for two BigInts and a relational operator, and for two strings: `==` (IsLooselyEqual step 1,
+/// §7.2.14) of any two, and the relational operators of two flat ones by their code-unit order (IsLessThan steps 1-3,
 /// §7.2.13: ToPrimitive of a string is the string itself). So no user code runs, and nothing
 /// throws or allocates. `None` for the other operators, for `<` and the like with a rope, and
 /// for operands that are not both strings: the general path takes them.
@@ -118,6 +162,10 @@ pub(crate) fn compare(cx: &mut Cx, fp: *mut u64, pc: *const u8, op: CmpOp, l: u6
 fn strings(op: CmpOp, l: u64, r: u64) -> Option<bool> {
     let order = match op {
         CmpOp::Eq => return (is_string(l) && is_string(r)).then(|| string::equals(l, r)),
+        // Two BigInts (step 3 of IsLessThan: BigInt::lessThan).
+        CmpOp::Lt | CmpOp::Gt | CmpOp::Le | CmpOp::Ge if is_bigint(l) && is_bigint(r) => {
+            bigint::compare(l, r)
+        }
         CmpOp::Lt | CmpOp::Gt | CmpOp::Le | CmpOp::Ge => string::compare_flat(l, r)?,
         CmpOp::InstanceOf | CmpOp::In => return None,
     };

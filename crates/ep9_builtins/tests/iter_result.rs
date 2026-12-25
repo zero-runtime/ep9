@@ -216,7 +216,8 @@ type Case = (&'static str, &'static str, &'static [&'static str], u64);
 /// Runs each case on, off and under GC stress, and checks the lines (node's) and the exact
 /// hits of each run (0 with the fast paths off): one for each result that §7.4.14 makes, the ones
 /// that a helper or a constructor reads from an inner iterator too. A built-in that reads the values
-/// of an Array makes none (ITER-DIRECT, `ep9_vm` abi/iter.rs), as `new Float64Array([1.5, 2])` of
+/// of an Array makes none (ITER-DIRECT, `ep9_vm` abi/iter.rs), as an iterator helper over an Array
+/// Iterator and `new Float64Array([1.5, 2])` of
 /// `typed`; nor does a step of `for await` in the first realm. It reports every wrong case, then fails.
 fn check(cases: &[Case]) {
     let mut bad = Vec::new();
@@ -338,7 +339,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
-            6,
+            4,
         ),
         (
             "helperFilter",
@@ -349,7 +350,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
-            7,
+            4,
         ),
         (
             "helperTake",
@@ -360,7 +361,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
-            5,
+            4,
         ),
         (
             "helperDrop",
@@ -371,7 +372,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
-            7,
+            5,
         ),
         (
             "helperFlatMap",
@@ -382,7 +383,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
-            9,
+            4,
         ),
         (
             "generator",
@@ -487,7 +488,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
-            6,
+            5,
         ),
         (
             "return of Iterator.from with no inner return",
@@ -591,7 +592,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
             ],
             // Array.from and the spread make none for the Map Iterator and the Set Iterator
             // (`Cx::walk`).
-            171,
+            121,
         ),
     ];
     check(cases);
@@ -619,7 +620,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
-            15,
+            12,
         ),
         (
             "a third key and an index key",
@@ -638,7 +639,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
-            15,
+            12,
         ),
         (
             "70 more keys",
@@ -657,7 +658,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
-            15,
+            12,
         ),
         (
             "done becomes an accessor",
@@ -676,7 +677,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
-            15,
+            12,
         ),
         (
             "freeze",
@@ -695,7 +696,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
-            15,
+            12,
         ),
         (
             "value becomes read-only",
@@ -714,7 +715,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
-            15,
+            12,
         ),
         (
             "the prototype becomes null",
@@ -733,7 +734,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
-            15,
+            12,
         ),
         (
             "the result becomes a prototype",
@@ -760,7 +761,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
-            15,
+            12,
         ),
         (
             "other types of values",
@@ -779,7 +780,7 @@ fn a_change_of_one_result_does_not_change_the_next_ones() {
                 "value=\"y\" wec, done=false wec",
                 "value=\"r\" wec, done=true wec",
             ],
-            15,
+            12,
         ),
     ];
     check(cases);
@@ -836,7 +837,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "helperFlatMap value=1 wec, done=false wec | value=\"f\" wec, done=false wec",
                 "generator value=\"y\" wec, done=false wec | value=\"r\" wec, done=true wec",
             ],
-            40,
+            29,
         ),
         (
             "read-only data properties on Object.prototype",
@@ -857,7 +858,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "helperFlatMap value=1 wec, done=false wec | value=\"f\" wec, done=false wec",
                 "generator value=\"y\" wec, done=false wec | value=\"r\" wec, done=true wec",
             ],
-            40,
+            29,
         ),
         (
             "Object.prototype is frozen",
@@ -878,7 +879,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "helperFlatMap value=1 wec, done=false wec | value=\"f\" wec, done=false wec",
                 "generator value=\"y\" wec, done=false wec | value=\"r\" wec, done=true wec",
             ],
-            40,
+            29,
         ),
         (
             "Object.prototype changes between 2 results",
@@ -958,7 +959,7 @@ fn a_result_belongs_to_the_realm_of_its_maker() {
                 "helperFlatMap ABABAB ABABAB ABABAB",
                 "generator ABABAB ABABAB ABABAB",
             ],
-            210,
+            171,
         ),
         (
             "async generators of 2 realms",
@@ -1037,7 +1038,7 @@ fn a_result_belongs_to_the_realm_of_its_maker() {
                 "matchAll B A A B",
                 "helperMap B A A B",
             ],
-            35,
+            34,
         ),
         (
             "yield of a generator of the other realm",

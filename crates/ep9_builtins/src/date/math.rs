@@ -89,9 +89,22 @@ fn civil(day: i64) -> Civil {
     }
 }
 
+thread_local! {
+    /// The day that [`civil_of`] took last and its date: a program reads several fields of one time.
+    static LAST: core::cell::Cell<(i64, Civil)> =
+        const { core::cell::Cell::new((0, Civil { year: 1970, month: 0, date: 1 })) };
+}
+
 /// The date of the time value `t`.
 fn civil_of(t: f64) -> Civil {
-    civil(ms_of(t).div_euclid(DAY))
+    let day = ms_of(t).div_euclid(DAY);
+    let (last, c) = LAST.get();
+    if last == day {
+        return c;
+    }
+    let c = civil(day);
+    LAST.set((day, c));
+    c
 }
 
 /// YearFromTime(t) (§21.4.1.7): the largest integral y with TimeFromYear(y) ≤ t.
@@ -172,6 +185,10 @@ pub fn make_day(year: f64, month: f64, date: f64) -> f64 {
     }
     // 2-4. y, m, dt = ToIntegerOrInfinity of each.
     let (y, m, dt) = (to_integer(year), to_integer(month), to_integer(date));
+    // (a month of the year itself: `ym` is `y`, and `mn` is `m`)
+    if (0.0..12.0).contains(&m) && y.abs() <= MAX_YEAR {
+        return first_of_month(y as i64, m as usize) as f64 + dt - 1.0;
+    }
     // 5. Let ym be y + floor(m / 12).
     let ym = y + (m / 12.0).floor();
     // 6. If ym is not finite, return NaN. (Also NaN where no time value can be in range.)
@@ -183,10 +200,13 @@ pub fn make_day(year: f64, month: f64, date: f64) -> f64 {
     let mn = modulo(m, 12.0) as usize;
     // 8. Find t with YearFromTime(t) = ym, MonthFromTime(t) = mn, DateFromTime(t) = 1.
     //    (|ym| is at most MAX_YEAR, so the integer math is exact.)
-    let ym = ym as i64;
-    let first = day_from_year(ym) + MONTH_START[mn] + if mn >= 2 { leap(ym) } else { 0 };
     // 9. Return Day(t) + dt - 1𝔽.
-    first as f64 + dt - 1.0
+    first_of_month(ym as i64, mn) as f64 + dt - 1.0
+}
+
+/// The day number of the first day of the month `mn` (0-11) of the year `ym`.
+fn first_of_month(ym: i64, mn: usize) -> i64 {
+    day_from_year(ym) + MONTH_START[mn] + if mn >= 2 { leap(ym) } else { 0 }
 }
 
 /// MakeDate(day, time) (§21.4.1.29).

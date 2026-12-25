@@ -7,6 +7,9 @@
 //! | [`fmod`] | Number::remainder (§6.1.6.1.6) | `ep9_math::fmod`: exact, bit-level (musl `fmod.c`, MIT). H36: never the platform libm |
 //! | [`exponentiate`] | Number::exponentiate (§6.1.6.1.3) | `ep9_math::pow_js`: every special case and exact result, else the correctly rounded pow (CORE-MATH `cr_pow` port, M4-P1, H36) |
 
+mod prefix;
+pub(crate) use prefix::{float_prefix, int_prefix, parse_float};
+
 /// Number::toString(x) in radix 10, as a new `String`. One allocation of the exact length;
 /// the text comes from [`number_to_ascii`].
 pub fn number_to_string(x: f64) -> String {
@@ -91,13 +94,19 @@ fn digits_before(mut v: u64, buf: &mut [u8; 20]) -> usize {
 /// Number::toString(x) in radix 10, written into `buf` with no heap allocation. Returns the
 /// ASCII text (a part of `buf`). The same text as [`number_to_string`].
 pub fn number_to_ascii(x: f64, buf: &mut [u8; NUMBER_TEXT_CAP]) -> &str {
+    core::str::from_utf8(number_text(x, buf)).expect("Number::toString text is ASCII")
+}
+
+/// [`number_to_ascii`] as bytes, all of them ASCII.
+fn number_text(x: f64, buf: &mut [u8; NUMBER_TEXT_CAP]) -> &[u8] {
     let len = {
         let mut out = AsciiBuf { buf, len: 0 };
         write_number(x, &mut out);
         out.len
     };
     debug_assert!(len <= 25, "Number::toString text of {len} bytes");
-    core::str::from_utf8(&buf[..len]).expect("Number::toString text is ASCII")
+    debug_assert!(buf[..len].is_ascii());
+    &buf[..len]
 }
 
 /// A new heap string of Number::toString(d) (one Latin-1 cell). The text goes through a
@@ -105,14 +114,14 @@ pub fn number_to_ascii(x: f64, buf: &mut [u8; NUMBER_TEXT_CAP]) -> &str {
 /// `conv::number_string` (the ToString cache miss).
 pub(crate) fn number_cell(rt: &crate::runtime::Runtime, d: f64) -> u64 {
     let mut buf = [0u8; NUMBER_TEXT_CAP];
-    crate::string::new_string_latin1(rt, number_to_ascii(d, &mut buf).as_bytes())
+    crate::string::new_string_latin1(rt, number_text(d, &mut buf))
 }
 
 /// The atom of Number::toString(d), interned from a stack buffer ([`number_to_ascii`]), so
 /// no temporary Rust `String`. GC point. For `key::number_key` (a non-index number key).
 pub(crate) fn intern_number(rt: &crate::runtime::Runtime, d: f64) -> u64 {
     let mut buf = [0u8; NUMBER_TEXT_CAP];
-    crate::atoms::intern_latin1(rt, number_to_ascii(d, &mut buf).as_bytes())
+    crate::atoms::intern_latin1(rt, number_text(d, &mut buf))
 }
 
 fn write_number(mut x: f64, out: &mut AsciiBuf<'_, NUMBER_TEXT_CAP>) {
@@ -212,6 +221,17 @@ pub(crate) fn string_to_number_text(text: crate::string::JsStr<'_>) -> f64 {
         crate::string::JsStr::Latin1(b) => b,
         crate::string::JsStr::Utf16(u) => return string_to_number(u),
     };
+    // One decimal literal and nothing else. (It ends in a digit or a point.)
+    if matches!(s.last(), Some(b'0'..=b'9' | b'.'))
+        && let Some((x, used)) = float_prefix(s)
+    {
+        match s.get(used) {
+            None => return x,
+            // (white space, or `0x`, `0b` and `0o`: the steps)
+            Some(&b) if is_js_whitespace(b.into()) || matches!(b | 0x20, b'x' | b'b' | b'o') => {}
+            Some(_) => return f64::NAN,
+        }
+    }
     while let [first, rest @ ..] = s
         && is_js_whitespace(u16::from(*first))
     {

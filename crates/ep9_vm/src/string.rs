@@ -865,11 +865,33 @@ fn alloc_string(rt: &Runtime, len: usize, utf16: bool) -> CellPtr {
 
 pub(crate) fn new_string_latin1(rt: &Runtime, bytes: &[u8]) -> u64 {
     let c = alloc_string(rt, bytes.len(), false);
-    // SAFETY: the new cell has room for `len` bytes at +16 (alloc_string), and no other reference to it
-    // exists yet.
-    let text = unsafe { core::slice::from_raw_parts_mut(c.field::<u8>(strf::DATA), bytes.len()) };
-    ep9_platform::copy::copy_bytes(text, bytes);
+    // SAFETY: the new cell has room for `len` bytes at +16 (alloc_string).
+    unsafe { copy_text(bytes, c.field::<u8>(strf::DATA)) };
     c.to_value().to_bits()
+}
+
+/// Copies `bytes` to `to`. A short text takes two copies of a fixed size that can overlap, and no call.
+///
+/// # Safety
+/// `to` has room for the bytes, in a cell that is not the one of `bytes`.
+#[inline(always)]
+unsafe fn copy_text(bytes: &[u8], to: *mut u8) {
+    let (n, from) = (bytes.len(), bytes.as_ptr());
+    // SAFETY: each copy is inside the `n` bytes of both ranges.
+    unsafe {
+        let ends = |k: usize| {
+            core::ptr::copy_nonoverlapping(from, to, k);
+            core::ptr::copy_nonoverlapping(from.add(n - k), to.add(n - k), k);
+        };
+        match n {
+            0 => {}
+            1 => *to = *from,
+            2..4 => ends(2),
+            4..8 => ends(4),
+            8..=16 => ends(8),
+            _ => ep9_platform::copy::copy_bytes(core::slice::from_raw_parts_mut(to, n), bytes),
+        }
+    }
 }
 
 /// A string from UTF-16 code units. Latin-1 storage when every unit fits.
@@ -1200,6 +1222,49 @@ pub(crate) fn array_index(b: u64) -> Option<u32> {
     }
 }
 
+/// A string that a loop compares with many others ([`equals`]).
+pub(crate) struct Wanted<'a> {
+    bits: u64,
+    len: usize,
+    /// Two atoms with other bits are other texts.
+    atom: bool,
+    /// The bytes, and the last one of them, of a flat one-byte text that is not empty.
+    flat: Option<(&'a [u8], u8)>,
+}
+
+impl Wanted<'_> {
+    /// The string `b` stays alive while the answer lives.
+    #[inline]
+    pub(crate) fn new(b: u64) -> Self {
+        let flat = match flat_units(b) {
+            Some(JsStr::Latin1(t)) => t.last().map(|&l| (t, l)),
+            _ => None,
+        };
+        Wanted {
+            bits: b,
+            len: str_len(b),
+            atom: is_atom(b),
+            flat,
+        }
+    }
+
+    /// Equal code units with the string `v`. Not a GC point.
+    #[inline(always)]
+    pub(crate) fn equals(&self, v: u64) -> bool {
+        if v == self.bits {
+            return true;
+        }
+        if str_len(v) != self.len || self.atom && is_atom(v) {
+            return false;
+        }
+        if let (Some((t, last)), Some(JsStr::Latin1(x))) = (self.flat, flat_units(v)) {
+            // (the last units differ most of the time: k1, k2, ...)
+            return x.last() == Some(&last) && x == t;
+        }
+        equals(self.bits, v)
+    }
+}
+
 /// Equal code units (any string kinds; not a GC point).
 pub(crate) fn equals(a: u64, b: u64) -> bool {
     if a == b {
@@ -1252,6 +1317,16 @@ pub(crate) fn equals_text(a: u64, text: JsStr<'_>) -> bool {
         Some(v) => v.eq(&text),
         None => str_len(a) == text.len() && Units::new(a).eq((0..text.len()).map(|i| text.at(i))),
     }
+}
+
+/// The first 8 code units of the flat string `b` as one number (`Cx::string_order_key`). Not a GC point.
+pub(crate) fn order_key(b: u64) -> u128 {
+    let mut key = [0u16; 8];
+    match flat_units(b).expect("a flat string") {
+        JsStr::Latin1(t) => key.iter_mut().zip(t).for_each(|(k, &u)| *k = u16::from(u)),
+        JsStr::Utf16(t) => key.iter_mut().zip(t).for_each(|(k, &u)| *k = u),
+    }
+    key.iter().fold(0, |all, &u| all << 16 | u128::from(u))
 }
 
 /// Code-unit order of two strings (IsLessThan, §7.2.13; any kinds; not a GC point).
@@ -1451,6 +1526,7 @@ pub(crate) enum Dir {
 /// their own code units (no copy). Not a GC point: it takes the views itself, and they end
 /// when it returns, so the caller may poll (a GC point) between two steps. The cursor must
 /// hold a valid start ([`search::index_of_step`], [`search::last_index_of_step`]).
+#[inline(always)]
 pub(crate) fn search_step(
     k: search::Kernel,
     dir: Dir,
@@ -1458,6 +1534,7 @@ pub(crate) fn search_step(
     search: u64,
     c: &mut search::Cursor,
 ) -> search::Step {
+    #[inline(always)]
     fn step<H: search::Unit, N: search::Unit>(
         k: search::Kernel,
         dir: Dir,
@@ -1760,6 +1837,17 @@ pub(crate) fn new_latin1_with(rt: &Runtime, len: usize, fill: impl FnOnce(&mut [
     c.to_value().to_bits()
 }
 
+/// [`new_latin1_with`] for a SEQ_UTF16 string of `len` units: one of them is above U+00FF.
+pub(crate) fn new_utf16_with(rt: &Runtime, len: usize, fill: impl FnOnce(&mut [u16])) -> u64 {
+    let c = alloc_string(rt, len, true);
+    // SAFETY: the new cell has room for `len` units at +16, which is aligned for them (alloc_string), they
+    // are mapped memory (old units, or 0) that `fill` only writes, and no other reference to the cell exists yet.
+    let units = unsafe { core::slice::from_raw_parts_mut(c.field::<u16>(strf::DATA), len) };
+    fill(units);
+    debug_assert!(units.iter().any(|&u| u > 0xFF));
+    c.to_value().to_bits()
+}
+
 /// Copies `src` to `dst` (the same length): a short one, such as the parts of a short [`concat()`]
 /// and the leaves of a rope, inline and not by a call of `memcpy`.
 #[inline(always)]
@@ -1852,3 +1940,5 @@ pub(crate) fn compare_flat(a: u64, b: u64) -> Option<core::cmp::Ordering> {
     }
     Some(flat_units(a)?.cmp(&flat_units(b)?))
 }
+
+pub(crate) mod steps;

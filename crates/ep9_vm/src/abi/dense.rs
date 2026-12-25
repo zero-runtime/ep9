@@ -88,7 +88,7 @@ mod scan;
 mod whole;
 pub use late::LateArray;
 
-pub(crate) use self::whole::copy_plain;
+pub(crate) use self::whole::{copy_of, copy_plain};
 
 /// The answer of a dense element loop ([`Cx::dense_index_of`], [`Cx::dense_last_index_of`],
 /// [`Cx::dense_includes`]).
@@ -253,6 +253,8 @@ impl<'s> Cx<'s> {
         // The indices below `hi` are left, read from `hi - 1` down.
         let mut hi = from + 1;
         loop {
+            // (up to the next poll: a hole is no stop, `holes_of` said so)
+            let mut past = false;
             let lo = hi - self.free_units().min(hi);
             // The indices `at..hi` are done.
             let mut at = hi;
@@ -260,12 +262,13 @@ impl<'s> Cx<'s> {
                 if at == lo {
                     break None;
                 }
-                match store.find_down(want, lo, at) {
+                match store.find_down(want, lo, at, past) {
                     // A hole, or the first index of a run at or past the end of the store.
                     Some(DenseFind::Stop(i))
                         if holes_of(self.rt(), a, want, false, from) == Holes::Absent =>
                     {
                         at = i.min(u64::from(store.end)).max(lo);
+                        past = true;
                     }
                     hit => break hit,
                 }
@@ -308,15 +311,17 @@ impl<'s> Cx<'s> {
             let end = to.min(k.saturating_add(self.free_units()));
             // The indices `k..at` are done.
             let mut at = k;
+            // (up to the next poll: a hole is no stop, `holes_of` said so)
+            let mut past = false;
             let hit = loop {
                 if at == end {
                     break None;
                 }
-                match store.find_up(want, at, end) {
+                match store.find_up(want, at, end, past) {
                     // A hole, or the first index of a run at or past the end of the store.
                     Some(DenseFind::Stop(i)) => {
                         match holes_of(self.rt(), a, want, includes, to - 1) {
-                            Holes::Absent if i < u64::from(store.end) => at = i + 1,
+                            Holes::Absent if i < u64::from(store.end) => (at, past) = (i + 1, true),
                             Holes::Absent => at = end,
                             Holes::Match => break Some(DenseFind::Found(i)),
                             Holes::Stop => break Some(DenseFind::Stop(i)),
@@ -350,6 +355,25 @@ impl<'s> Cx<'s> {
     #[inline(always)]
     fn free_units(&self) -> u64 {
         free_units(self.cx)
+    }
+
+    /// Whether a function that takes `n` interrupt units polls nowhere now: then it gives no `Err`.
+    #[inline(always)]
+    pub fn has_units(&self, n: u64) -> bool {
+        n <= self.free_units()
+    }
+
+    /// The `length` of the Array `o` if it has a dense store with an element at each index below it. Not a GC
+    /// point.
+    #[inline(always)]
+    pub fn dense_length(&self, o: impl Into<Local<'s>>) -> Option<u64> {
+        let a = o.into().bits();
+        if !kinds::is_array(a) || !call::human_fast_paths(self.rt()) {
+            return None;
+        }
+        let n = object::array_len(a);
+        let store = Store::of(a)?;
+        (store.packed && store.end >= n).then_some(u64::from(n))
     }
 
     /// The poll for the next index of a dense loop, whose unit uses the budget up (the budget
@@ -391,6 +415,90 @@ fn search_store(rt: &Runtime, a: u64) -> Option<Store> {
         return None;
     }
     Store::of(a)
+}
+
+/// The most elements that [`find_in_short`] looks at: it has no poll.
+const SHORT: u64 = 256;
+
+/// The longest text that [`find_in_short`] looks for.
+const SHORT_TEXT: usize = 64;
+
+/// The index of the first element of the Array `a` that is equal to `v` (`includes`: by SameValueZero,
+/// else by IsStrictlyEqual), `Some(None)` if there is none. `None`: the builtin runs its steps (`a` is
+/// no dense Array of at most [`SHORT`] elements, a prototype may have the index of a hole, `v` is a long
+/// string, or a poll is due). One interrupt budget unit per index, as
+/// [`Cx::dense_index_of`]. For the leaf forms. Not a GC point, no JS.
+#[inline(always)]
+pub(crate) fn find_in_short(
+    cx: &mut interp::Cx,
+    a: u64,
+    v: u64,
+    includes: bool,
+) -> Option<Option<u64>> {
+    if cx.budget <= SHORT as i64 {
+        return None;
+    }
+    let hit = short_hit(cx.rt(), a, v, includes)?;
+    cx.budget -= match hit {
+        Some(at) => at + 1,
+        None => u64::from(object::array_len_dense(a)),
+    } as i64;
+    Some(hit)
+}
+
+/// The search of [`find_in_short`].
+#[inline(never)]
+fn short_hit(rt: &Runtime, a: u64, v: u64, includes: bool) -> Option<Option<u64>> {
+    let store = search_store(rt, a)?;
+    let len = u64::from(object::array_len_dense(a));
+    // (the compares of a long text can take long)
+    if len > SHORT || kinds::is_string(v) && string::str_len(v) > SHORT_TEXT {
+        return None;
+    }
+    let want = Want::of(v, includes);
+    let mut hit = store.find_up(want, 0, len, false);
+    if let Some(DenseFind::Stop(at)) = hit {
+        match holes_of(rt, a, want, includes, len - 1) {
+            Holes::Stop => return None,
+            Holes::Match => return Some(Some(at)),
+            Holes::Absent => hit = store.find_up(want, at, len, true),
+        }
+    }
+    match hit {
+        None => Some(None),
+        Some(DenseFind::Found(at)) => Some(Some(at)),
+        Some(_) => None,
+    }
+}
+
+/// The Numbers of the dense Array `a` from the index `from` on into the front of `out`: the count up to the
+/// first element that is no Number, a hole or the end. For `Cx::typed_store_numbers`. Not a GC point, no JS.
+pub(crate) fn numbers(rt: &Runtime, a: u64, from: u64, out: &mut [f64]) -> usize {
+    let Some(store) = search_store(rt, a) else {
+        return 0;
+    };
+    let to = u64::from(store.end).min(from.saturating_add(out.len() as u64));
+    if from >= to {
+        return 0;
+    }
+    let words = store.words(from as u32, (to - from) as u32);
+    let mut n = 0;
+    for (o, w) in out.iter_mut().zip(words) {
+        let w = w.bits();
+        if store.doubles {
+            if w == delems::HOLE {
+                break;
+            }
+            *o = f64::from_bits(w);
+        } else {
+            let Some(x) = crate::conv::as_number(w) else {
+                break;
+            };
+            *o = x;
+        }
+        n += 1;
+    }
+    n
 }
 
 /// What an index with no element is for a search loop ([`holes_of`]).
@@ -460,6 +568,8 @@ struct Store {
     doubles: bool,
     /// The kind is packed (H18): each index below `end` holds an element.
     packed: bool,
+    /// The kind is one of int32 Values (and holes): no word is a cell.
+    ints: bool,
     /// min(`length`, capacity): an index at or past it has no element.
     end: u32,
 }
@@ -475,6 +585,7 @@ impl Store {
             _ => return None,
         }
         let packed = kind & elements::kind::HOLEY_BIT == 0;
+        let ints = kind & !elements::kind::HOLEY_BIT == elements::kind::PACKED_INT32;
         let e = object::rd(object::cell(a), obj::ELEMENTS);
         if e == UNDEFINED {
             // No cell: every index is a hole (or the Array is empty). The cell field of a
@@ -483,6 +594,7 @@ impl Store {
                 cell: object::cell(a),
                 doubles: false,
                 packed,
+                ints,
                 end: 0,
             });
         }
@@ -495,6 +607,7 @@ impl Store {
             cell,
             doubles,
             packed,
+            ints,
             end: object::array_len(a).min(cap),
         })
     }
@@ -529,25 +642,34 @@ impl Store {
 
     /// The first index of `from..to`, ascending, whose element matches `want`
     /// ([`DenseFind::Found`]) or that holds no element ([`DenseFind::Stop`]); `None` if each
-    /// one holds an element that does not match.
-    fn find_up(&self, want: Want, from: u64, to: u64) -> Option<DenseFind> {
+    /// one holds an element that does not match. `past`: an index with no element is no stop.
+    #[inline(always)]
+    fn find_up(&self, want: Want, from: u64, to: u64, past: bool) -> Option<DenseFind> {
         let stop = to.min(u64::from(self.end));
         if from < stop {
             let words = self.words(from as u32, (stop - from) as u32);
+            if past {
+                let at = self.first_past(want, words)?;
+                return Some(DenseFind::Found(from + at as u64));
+            }
             if let Some(i) = self.first(want, words) {
                 return Some(self.answer(words, i, from + i as u64));
             }
         }
         // An index at or past the end of the store has no element.
-        (stop < to).then_some(DenseFind::Stop(from.max(stop)))
+        (stop < to && !past).then_some(DenseFind::Stop(from.max(stop)))
     }
 
     /// [`Store::find_up`] over `lo..hi`, descending (from `hi - 1` down to `lo`).
-    fn find_down(&self, want: Want, lo: u64, hi: u64) -> Option<DenseFind> {
+    fn find_down(&self, want: Want, lo: u64, hi: u64, past: bool) -> Option<DenseFind> {
         if hi > u64::from(self.end) {
             return Some(DenseFind::Stop(hi - 1));
         }
         let words = self.words(lo as u32, (hi - lo) as u32);
+        if past {
+            let at = self.last_past(want, words)?;
+            return Some(DenseFind::Found(lo + at as u64));
+        }
         let i = self.last(want, words)?;
         Some(self.answer(words, i, lo + i as u64))
     }
@@ -574,14 +696,35 @@ impl Store {
     fn first(&self, want: Want, words: &[Slot]) -> Option<usize> {
         let hole = self.hole();
         match self.look(want) {
+            Look::None if self.packed => None,
+            Look::One(a) if self.packed => scan::first_of(words, [a]),
             Look::None => scan::first_of(words, [hole]),
             Look::One(a) => scan::first_of(words, [a, hole]),
             Look::Two(a, b) => scan::first_of(words, [a, b, hole]),
             Look::Three(a, b, c) => scan::first_of(words, [a, b, c, hole]),
-            Look::Text(t) => {
-                let hit = is_text_or_hole(t);
-                words.iter().position(|w| hit(w.bits()))
-            }
+            Look::Text(t) => text_place(words, t, true, false),
+        }
+    }
+
+    /// The first of `words` (words of this store) that matches `want`; a hole is no match.
+    fn first_past(&self, want: Want, words: &[Slot]) -> Option<usize> {
+        match self.look(want) {
+            Look::None => None,
+            Look::One(a) => scan::first_of(words, [a]),
+            Look::Two(a, b) => scan::first_of(words, [a, b]),
+            Look::Three(a, b, c) => scan::first_of(words, [a, b, c]),
+            Look::Text(t) => text_place(words, t, false, false),
+        }
+    }
+
+    /// [`Store::first_past`] from the end.
+    fn last_past(&self, want: Want, words: &[Slot]) -> Option<usize> {
+        match self.look(want) {
+            Look::None => None,
+            Look::One(a) => scan::last_of(words, [a]),
+            Look::Two(a, b) => scan::last_of(words, [a, b]),
+            Look::Three(a, b, c) => scan::last_of(words, [a, b, c]),
+            Look::Text(t) => text_place(words, t, false, true),
         }
     }
 
@@ -593,10 +736,7 @@ impl Store {
             Look::One(a) => scan::last_of(words, [a, hole]),
             Look::Two(a, b) => scan::last_of(words, [a, b, hole]),
             Look::Three(a, b, c) => scan::last_of(words, [a, b, c, hole]),
-            Look::Text(t) => {
-                let hit = is_text_or_hole(t);
-                words.iter().rposition(|w| hit(w.bits()))
-            }
+            Look::Text(t) => text_place(words, t, true, true),
         }
     }
 
@@ -607,7 +747,15 @@ impl Store {
     #[inline(always)]
     fn look(&self, want: Want) -> Look {
         match want {
-            Want::Bits(_) | Want::Other(_) if self.doubles => Look::None,
+            Want::Bits(_) | Want::Other(_) if self.doubles || self.ints => Look::None,
+            Want::Number { x, .. } if self.ints => {
+                let v = Value::number(if x == 0.0 { 0.0 } else { x });
+                if v.is_int32() {
+                    Look::One(v.to_bits())
+                } else {
+                    Look::None
+                }
+            }
             Want::Bits(b) => Look::One(b),
             Want::Other(t) => Look::Text(t),
             Want::Number { x, nan } if x.is_nan() => match (nan, self.doubles) {
@@ -683,8 +831,8 @@ impl Store {
     /// a cell Value in a host whose GC state is at or below the threshold. The state of the
     /// host changes at a store that fires (a host on a page becomes GREY, a large one keeps its
     /// state and marks a card per slot) or in a GC, and there is no GC point here. So the words
-    /// go through `wr` for as long as the host would fire, and the others need no barrier. Not
-    /// a GC point.
+    /// go through `wr` for as long as the host would fire, and the others need no barrier (none
+    /// of a store of int32 Values does). Not a GC point.
     fn move_words(&self, rt: &Runtime, from: u32, to: u32, n: u32) {
         let at = |i: usize| elems::DATA + 8 * i;
         let (from, to, n) = (from as usize, to as usize, n as usize);
@@ -697,7 +845,7 @@ impl Store {
         }
         // SAFETY: `cell` is live (crate invariant).
         let header = unsafe { self.cell.header() };
-        let fires = || header.gc_state() <= rt.heap.barrier().threshold();
+        let fires = || !self.ints && header.gc_state() <= rt.heap.barrier().threshold();
         let word = |i: usize| {
             let v = object::rd(self.cell, at(from + i));
             object::wr(&rt.heap, self.cell, at(to + i), v);
@@ -793,6 +941,37 @@ unsafe fn copy_block(src: (CellPtr, usize), dst: (CellPtr, usize), n: usize) {
     }
 }
 
+/// [`copy_block`] of raw doubles, which the GC never reads, from one ELEMENTS_DOUBLE cell into another one,
+/// with one copy of the bytes for a long run. (Values go word by word: H11, a field that the GC can see.)
+///
+/// # Safety
+/// As [`copy_block`]; the cells are not the same.
+#[inline(always)]
+unsafe fn copy_doubles(src: (CellPtr, usize), dst: (CellPtr, usize), n: usize) {
+    if n <= 16 {
+        // SAFETY: caller contract.
+        return unsafe { copy_block(src, dst, n) };
+    }
+    // SAFETY: caller contract: `n` words inside each of two live cells that are not the same.
+    unsafe {
+        crate::block::copy(src.0.field::<u8>(src.1), dst.0.field::<u8>(dst.1), 8 * n);
+    }
+}
+
+/// A new ELEMENTS cell with the first `n` Values of the ELEMENTS cell `from`. GC point: `from` lives in a Rust
+/// local (CSS).
+#[inline]
+pub(crate) fn elements_copy(rt: &Runtime, from: u64, n: usize) -> u64 {
+    let src = object::cell(from);
+    assert!(n <= object::rd_i32(src, elems::CAPACITY) as usize);
+    let c = rt.alloc(kinds::ELEMENTS, elems::DATA + 8 * n);
+    object::init(c, elems::CAPACITY, int32_bits(n as i32));
+    // SAFETY: `n` words are inside `src` (the assert) and inside the new cell `c`, the newest one: no GC point
+    // since its allocation, and it takes no barrier (E2).
+    unsafe { copy_block((src, elems::DATA), (c, elems::DATA), n) };
+    c.to_value().to_bits()
+}
+
 /// Copies `n` words of the cell `c` from byte `from` to byte `to`, with the result of a copy
 /// through a buffer: ascending if `to` is below `from` ([`copy_block`]), else descending. Not a GC
 /// point.
@@ -833,21 +1012,28 @@ unsafe fn move_block(c: CellPtr, from: usize, to: usize, n: usize) {
     }
 }
 
-/// True for an element word that is a hole or is equal (IsStrictlyEqual) to the string or BigInt
-/// `t`: the test of a loop, which asks once what `t` is. Two atoms with other bits are other
-/// texts.
+/// The first (`from_end`: the last) of `words` that is equal (IsStrictlyEqual) to the string or BigInt `t`, or a
+/// hole if `hole_stops`. A loop for each of the two types: an element of another type goes after one test.
 #[inline(always)]
-fn is_text_or_hole(t: u64) -> impl Fn(u64) -> bool {
-    let text = object::is_string(t);
-    let atom = text && string::is_atom(t);
-    move |v| {
-        v == t
-            || v == HOLE
-            || if text {
-                object::is_string(v) && !(atom && string::is_atom(v)) && string::equals(t, v)
-            } else {
-                kinds::is_bigint(v) && crate::bigint::equals(t, v)
-            }
+fn text_place(words: &[Slot], t: u64, hole_stops: bool, from_end: bool) -> Option<usize> {
+    #[inline(always)]
+    fn place(words: &[Slot], from_end: bool, hit: impl Fn(u64) -> bool) -> Option<usize> {
+        if from_end {
+            words.iter().rposition(|w| hit(w.bits()))
+        } else {
+            words.iter().position(|w| hit(w.bits()))
+        }
+    }
+    let hole = |v: u64| v == HOLE && hole_stops;
+    if object::is_string(t) {
+        let wanted = string::Wanted::new(t);
+        place(words, from_end, |v| {
+            hole(v) || object::is_string(v) && wanted.equals(v)
+        })
+    } else {
+        place(words, from_end, |v| {
+            hole(v) || kinds::is_bigint(v) && (v == t || crate::bigint::equals(t, v))
+        })
     }
 }
 
@@ -873,7 +1059,7 @@ enum Want {
     /// A number: an equal number (+0 equals -0); `nan`: NaN matches NaN (SameValueZero; with
     /// IsStrictlyEqual a NaN matches nothing).
     Number { x: f64, nan: bool },
-    /// A string or a BigInt: equal text or value ([`is_text_or_hole`]; allocates nothing).
+    /// A string or a BigInt: equal text or value ([`text_place`]; allocates nothing).
     /// SameValueZero is IsStrictlyEqual for these.
     Other(u64),
 }
@@ -1272,10 +1458,42 @@ impl<'s> Cx<'s> {
         search_store(self.rt(), v.into().bits()).map_or(0, |s| u64::from(s.end))
     }
 
+    /// A prefix of the loop of Array.prototype.fill (§23.1.3.7 step 7): Set(`o`, k, `v`, true) for each k of
+    /// `from..to`; the number of indices that it did, 0 if a guard fails. The guards are those of
+    /// [`Cx::dense_shift`], `to` is at most `o`'s `length`, and an index with no element needs a prototype
+    /// chain with no index key (its Set then makes an own data property). One interrupt budget unit per
+    /// index that it did: `Err` if the isolate must stop. Runs no JS. GC point.
+    pub fn dense_fill(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        from: u64,
+        to: u64,
+        v: impl Into<Local<'s>>,
+    ) -> JsResult<u64> {
+        let (a, v) = (o.into().bits(), v.into().bits());
+        let mut at = from;
+        while at < to {
+            let stop = to.min(at + self.free_units());
+            if at < stop {
+                if !fill_run(self.rt(), a, (at, stop), to, v) {
+                    break;
+                }
+                call::fast_hit!(32);
+                self.cx.budget -= (stop - at) as i64;
+                at = stop;
+            }
+            if at < to {
+                self.poll_before_unit()?;
+            }
+        }
+        Ok(at - from)
+    }
+
     /// A prefix of the loop of Array.prototype.reverse (§23.1.3.26 step 5) on `o` with the
     /// length `len`: the number of passes it did (the `lower` to go on from), 0 if a guard
     /// fails (those of [`Cx::dense_shift`], and `len` is `o`'s `length`). A pass whose two
-    /// indices hold elements swaps them; the loop stops before the first other pass. One
+    /// indices hold elements swaps them; one with a hole moves the other element, if no prototype has an
+    /// index key; the loop stops before the first other pass. One
     /// interrupt budget unit per pass: `Err` if the isolate must stop. Runs no JS; allocates
     /// nothing.
     pub fn dense_reverse(&mut self, o: impl Into<Local<'s, JsObject>>, len: u64) -> JsResult<u64> {
@@ -1288,9 +1506,13 @@ impl<'s> Cx<'s> {
             };
             let stop = middle.min(lower + self.free_units());
             let first = lower;
+            // A pass with a hole makes one element and deletes the other one (or does nothing): the swap of
+            // the two words, if no prototype has an index.
+            let holes = store.packed
+                || holes_of(self.rt(), a, Want::Bits(NULL), false, len - 1) == Holes::Absent;
             while lower < stop {
                 let (i, j) = (lower as u32, (len - 1 - lower) as u32);
-                if store.at(i).is_none() || store.at(j).is_none() {
+                if !holes && (store.at(i).is_none() || store.at(j).is_none()) {
                     break;
                 }
                 store.swap(self.rt(), i, j);
@@ -1382,8 +1604,81 @@ impl<'s> Cx<'s> {
     }
 }
 
+/// The Sets of [`Cx::dense_fill`] for the indices `run`, below `last` (where its caller ends): false, with
+/// nothing changed, if a guard fails. GC point: `a` and `v` live in Rust locals (CSS).
+fn fill_run(rt: &Runtime, a: u64, run: (u64, u64), last: u64, v: u64) -> bool {
+    let Some(store) = shift_store(rt, a) else {
+        return false;
+    };
+    if last > u64::from(object::array_len(a)) {
+        return false;
+    }
+    let (from, to) = (run.0 as u32, run.1 as u32);
+    if (!store.packed || to > store.end)
+        && holes_of(rt, a, Want::Bits(NULL), false, last - 1) != Holes::Absent
+    {
+        return false;
+    }
+    let have = elements::kind_of(a);
+    let need = elements::join(have, elements::value_kind(v));
+    let grows = to > store.capacity();
+    if grows && (from > store.capacity() || object::is_past_dense_limit(a, last, true)) {
+        return false;
+    }
+    if need != have {
+        elements::transition(rt, a, need);
+    }
+    // (after the GC point of the transition)
+    let mut store = Store::of(a).expect("a dense Array");
+    let doubles = elements::storage(need) == Some(elements::Storage::Doubles);
+    if grows {
+        // GC point: `a` and `v` live in this frame. The new cell has room up to the last index.
+        let c = if doubles {
+            elements::new_double_cell(rt, last as usize)
+        } else {
+            let at = |i: u32| elems::DATA + 8 * i as usize;
+            let c = rt.alloc(kinds::ELEMENTS, at(last as u32));
+            let put = InitStores::new();
+            put.init(c, elems::CAPACITY, int32_bits(last as i32));
+            for i in 0..last as u32 {
+                put.init(c, at(i), HOLE);
+            }
+            c
+        };
+        let new = Store {
+            cell: c,
+            doubles,
+            packed: false,
+            ints: false,
+            end: last as u32,
+        };
+        for i in 0..from.min(store.end) {
+            if let Some(x) = store.at(i) {
+                new.put(rt, i, x);
+            }
+        }
+        object::wr(
+            &rt.heap,
+            object::cell(a),
+            obj::ELEMENTS,
+            c.to_value().to_bits(),
+        );
+        store = new;
+    }
+    // (the word is checked once: it is the same for each index)
+    assert!(to <= store.capacity());
+    let off = |i: u32| elems::DATA + 8 * i as usize;
+    if store.doubles {
+        let bits = object::double_bits(v);
+        (from..to).for_each(|i| object::raw_set(store.cell, off(i), bits));
+    } else {
+        (from..to).for_each(|i| object::wr(&rt.heap, store.cell, off(i), v));
+    }
+    true
+}
+
 impl Store {
-    /// Swaps the elements `i` and `j`, which both hold one.
+    /// Swaps the words of the elements `i` and `j` (a hole too).
     #[inline(always)]
     fn swap(&self, rt: &Runtime, i: u32, j: u32) {
         let at = |i: u32| elems::DATA + 8 * i as usize;
@@ -1473,7 +1768,39 @@ impl<'s> Cx<'s> {
         delete: u64,
         items: Rest<'s>,
     ) -> JsResult<Option<u64>> {
-        let a = o.into().bits();
+        self.replace_items(o.into().bits(), start, delete, items.items())
+    }
+
+    /// [`Cx::dense_replace`] with the one item `item`, or with none.
+    pub fn dense_replace_one(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        start: u64,
+        delete: u64,
+        item: Option<Local<'s>>,
+    ) -> JsResult<Option<u64>> {
+        self.replace_items(o.into().bits(), start, delete, item.into_iter())
+    }
+
+    /// [`Cx::dense_replace`] with the items `items`, for a form of [`crate::leaf::ShortList`].
+    pub fn dense_replace_list(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        start: u64,
+        delete: u64,
+        items: &[Local<'s>],
+    ) -> JsResult<Option<u64>> {
+        self.replace_items(o.into().bits(), start, delete, items.iter().copied())
+    }
+
+    #[inline(always)]
+    fn replace_items(
+        &mut self,
+        a: u64,
+        start: u64,
+        delete: u64,
+        items: impl ExactSizeIterator<Item = Local<'s>> + Clone,
+    ) -> JsResult<Option<u64>> {
         let Some(mut p) = Replace::of(self.rt(), a, start, delete, items.len()) else {
             return Ok(None);
         };
@@ -1610,10 +1937,15 @@ impl Replace {
 
     /// The move, the items and `length`. The guards hold. GC point: `a` lives in a Rust local
     /// (CSS), the items in the argument list.
-    fn run(&self, rt: &Runtime, a: u64, items: Rest<'_>) {
+    fn run<'s>(
+        &self,
+        rt: &Runtime,
+        a: u64,
+        items: impl ExactSizeIterator<Item = Local<'s>> + Clone,
+    ) {
         let have = elements::kind_of(a);
         let mut need = have;
-        for v in items.iter() {
+        for v in items.clone() {
             need = elements::join(need, elements::value_kind(v.bits()));
         }
         if need != have {
@@ -1631,7 +1963,7 @@ impl Replace {
                 store.clear(rt, self.new_len, self.len);
             }
         }
-        for (i, v) in (self.start..).zip(items.iter()) {
+        for (i, v) in (self.start..).zip(items) {
             store.put(rt, i, v.bits());
         }
         if self.new_len != self.len {
@@ -1689,6 +2021,7 @@ impl Replace {
             cell: c,
             doubles,
             packed: false,
+            ints: false,
             end: cap,
         }
     }
@@ -1765,6 +2098,29 @@ pub(crate) fn new_array_of(rt: &Runtime, ek: u8, n: u32, words: impl Iterator<It
     a.to_value().to_bits()
 }
 
+/// [`new_array_of`] for a kind `ek` with a DOUBLE store: each of the `n` words is a Number. GC point.
+#[inline(always)]
+pub(crate) fn new_array_of_numbers(
+    rt: &Runtime,
+    ek: u8,
+    n: u32,
+    words: impl Iterator<Item = u64>,
+) -> u64 {
+    debug_assert!(elements::storage(ek) == Some(elements::Storage::Doubles));
+    let s = ready::of(rt).array_shape(rt, ek);
+    // GC points: `s` and `c` live in Rust locals (CSS).
+    let c = elements::new_double_cell(rt, n as usize);
+    for (i, v) in words.take(n as usize).enumerate() {
+        object::raw_set(c, delems::DATA + 8 * i, object::double_bits(v));
+    }
+    let e = c.to_value().to_bits();
+    let a = object::alloc_from_shape(rt, kinds::ARRAY, s);
+    // E2: `a` is new, and no GC point follows.
+    object::init(a, obj::ELEMENTS, e);
+    object::init(a, object::arr::LENGTH, int32_bits(n as i32));
+    a.to_value().to_bits()
+}
+
 /// One item `v` of Array.prototype.push (§23.1.3.23 step 5) on the Array `a`, in place: the new
 /// `length`, or `None` (nothing changed) if the store needs more than one word written. The
 /// guards: an extensible Array that is no prototype, with a dense kind that takes `v` with no
@@ -1799,6 +2155,7 @@ pub(crate) fn push_in_place(rt: &Runtime, a: u64, v: u64) -> Option<u32> {
         cell,
         doubles,
         packed: false,
+        ints: false,
         end: len,
     };
     store.put(rt, len, v);

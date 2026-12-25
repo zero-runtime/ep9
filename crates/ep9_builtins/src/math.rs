@@ -432,7 +432,10 @@ fn max<'s>(
     let mut nan = false;
     let mut highest = f64::NEG_INFINITY;
     for arg in args.iter() {
-        let number = cx.to_number(arg)?;
+        let number = match arg.as_number() {
+            Some(number) => number,
+            None => cx.to_number(arg)?,
+        };
         if number.is_nan() {
             nan = true;
         } else if (is_plus_zero(number) && is_minus_zero(highest)) || number > highest {
@@ -463,7 +466,10 @@ fn min<'s>(
     let mut nan = false;
     let mut lowest = f64::INFINITY;
     for arg in args.iter() {
-        let number = cx.to_number(arg)?;
+        let number = match arg.as_number() {
+            Some(number) => number,
+            None => cx.to_number(arg)?,
+        };
         if number.is_nan() {
             nan = true;
         } else if (is_minus_zero(number) && is_plus_zero(lowest)) || number < lowest {

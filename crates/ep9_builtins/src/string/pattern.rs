@@ -608,7 +608,7 @@ fn split_string<'s>(
         //       elements of head.
         //    c. Return CreateArrayFromList(codeUnits).
         let n = size.min(lim as usize);
-        // (Latin-1: no string is made; one budget unit per 64 code units)
+        // (a string is made only for a unit above U+00FF; one budget unit per 64 code units)
         if n <= MAX_SINGLE_UNITS
             && let Some(a) = cx.single_units(s, n)
         {

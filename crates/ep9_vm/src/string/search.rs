@@ -574,6 +574,7 @@ fn compare<H: Unit, N: Unit>(hay: &[H], needle: &[N], c: &mut Cursor) -> Option<
 /// One step of StringIndexOf: the first position `i >= c.pos` with
 /// `hay[i..i + needle.len()] == needle`. Needs `1 <= needle.len() <= hay.len()` and
 /// `c.pos <= hay.len() - needle.len()`.
+#[inline(always)]
 pub(crate) fn index_of_step<H: Unit, N: Unit>(
     k: Kernel,
     hay: &[H],

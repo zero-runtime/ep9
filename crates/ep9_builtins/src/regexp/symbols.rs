@@ -1928,7 +1928,7 @@ pub(super) struct FlagText {
 
 impl FlagText {
     /// The letters of the flag bits `bits` (`[[RegExpRecord]]`), in the order `dgimsuvy`.
-    fn of_bits(bits: u8) -> FlagText {
+    pub(super) fn of_bits(bits: u8) -> FlagText {
         let mut f = FlagText {
             buf: [0; 8],
             len: 0,

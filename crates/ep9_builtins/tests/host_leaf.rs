@@ -375,6 +375,7 @@ fn each_form_takes_its_calls() {
         ("", "'a,b'.split(',')"),
         ("", "'a,b'.split('q')"),
         ("", "'a,b'.split('')"),
+        ("", "'ab\\u0100'.split('')"),
         ("", "'\\u0100,b'.split(',')"),
         ("var x = /(?<n>b)|(?<k>c)/;", "x.exec('abc').groups.n"),
         // Another method of the prototype than the ones that `exec` reads.
@@ -485,7 +486,7 @@ fn each_way_out_takes_no_form() {
         ("var it = Object.create([1].values());", "typeof it"),
         (
             "var g = createRealm(), it = g.Array.of(1).values();",
-            "Object.getPrototypeOf(it.next()) === g.Object.prototype",
+            "g.Object.prototype.isPrototypeOf(it.next())",
         ),
         // Another new.target, a subclass, a function of another realm.
         ("", "Reflect.construct(Map, [], Array) instanceof Array"),
@@ -649,7 +650,6 @@ fn each_way_out_takes_no_form() {
         ("var o = new String('abc');", "o.split('b')"),
         ("", "'a1b'.split(1)"),
         ("", "'abc'.split(undefined)"),
-        ("", "'ab\\u0100'.split('')"),
         ("", "'abc'.search('b')"),
         ("", "'abc'.match('b')"),
         (
@@ -674,6 +674,302 @@ fn each_way_out_takes_no_form() {
     ] {
         assert_eq!(hits_of(setup, call), 0, "{setup} {call}");
     }
+}
+
+/// The forms of `ep9_vm` `leaf/more.rs` and of `short.rs`: one answer for each call.
+#[test]
+fn each_form_of_the_other_functions_takes_its_calls() {
+    let objects = "var o = { a: 1, b: 'x' }, t = { c: 1 };";
+    let arrays =
+        "var a = [1, 2, 3], b = [i0(), 2.5], u = ['x', 'y']; function i0() { return 0.5; }";
+    let views = "var y = new Uint8Array([1, 2, 3, 4]), f = new Float64Array([0.5, 1.5]), \
+                 v = new DataView(new ArrayBuffer(16)), g = new DataView(new ArrayBuffer(8, { maxByteLength: 16 }));";
+    let date = "var d = new Date(2024, 1, 29, 12, 30, 15, 250);";
+    let rows: [(&str, &[&str]); 6] = [
+        (
+            "var s = 'abcabc', w = 'a\\u0100c', q = ' ab ';",
+            &[
+                "q.trim()",
+                "q.trimStart()",
+                "q.trimEnd()",
+                "s.isWellFormed()",
+                "s.toString()",
+                "s.valueOf()",
+                "s.at(-1)",
+                "w.at(1)",
+                "s.concat('d')",
+                "w.concat(s)",
+                "s.repeat(3)",
+                "s.startsWith('ab')",
+                "s.startsWith('b', 1)",
+                "s.endsWith('c')",
+                "w.endsWith('c')",
+                "s.includes('ca')",
+                "s.indexOf('c')",
+                "s.indexOf('c', 3)",
+                "w.indexOf('c')",
+                "s.lastIndexOf('a')",
+                "s.slice()",
+                "s.slice(1)",
+                "w.slice(1, -1)",
+                "s.slice(1.5, NaN)",
+                "s.substring(2, 1)",
+                "s.substr(-2, 1)",
+                "s.padStart(9)",
+                "s.padEnd(9, '-')",
+            ],
+        ),
+        (
+            "var n = 12.5, k = 255;",
+            &[
+                "n.toString()",
+                "k.toString(16)",
+                "k.toString(10)",
+                "n.valueOf()",
+                "true.toString()",
+                "false.valueOf()",
+                "Number.isInteger(n)",
+                "Number.isSafeInteger(k)",
+                "Number.isFinite(n)",
+                "Number.isNaN(n)",
+                "isFinite(n)",
+                "isNaN(n)",
+                "parseInt('12px')",
+                "parseInt('12', 10)",
+                "parseInt(k)",
+                "parseInt(n)",
+                "parseInt(-n, 10)",
+                "parseInt('0x1f')",
+                "parseInt('0x1f', 16)",
+                "parseInt('ff', 16)",
+                "parseInt(' -1012', 2)",
+                "parseFloat('1.5e3x')",
+                "parseFloat('abc')",
+                "parseFloat('0.1234567890123456789012')",
+                "parseFloat(' 7')",
+                "parseFloat('')",
+                "parseFloat('Infinity')",
+                "Math.sin(n)",
+                "Math.log(n)",
+                "Math.pow(n, 2)",
+                "Math.atan2(n, 2)",
+                "Math.hypot(n, 2)",
+                "Math.fround(n)",
+                "Math.clz32(k)",
+                "Math.cbrt(n)",
+            ],
+        ),
+        (
+            objects,
+            &[
+                "Object.assign(t, o) === t",
+                "Object.assign(t, {}) === t",
+                "Object.assign(t, null) === t",
+                "Object.assign(t, undefined) === t",
+                "Object.keys(o)",
+                "Object.values(o)",
+                "Object.entries(o)",
+                "Object.getOwnPropertyNames(o)",
+                "Object.getOwnPropertySymbols(o)",
+                "Object.getPrototypeOf(o) === null",
+                "Object.hasOwn(o, 'a')",
+                "Object.is(o, o)",
+                "Object.create(o) === o",
+                "Object.create(null) === o",
+                "Object.getOwnPropertyDescriptor(o, 'a')",
+                "Object.isFrozen(o)",
+                "Object.isSealed(o)",
+                "Object.isFrozen('x')",
+                "o.propertyIsEnumerable('a')",
+                "o.toString()",
+                "({}).toString.call(o)",
+                "({}).toString.call(null)",
+            ],
+        ),
+        (
+            arrays,
+            &[
+                "a.at(-1)",
+                "a.includes(2)",
+                "a.indexOf(3)",
+                "u.includes('y')",
+                "u.indexOf('no')",
+                "a.concat(b)",
+                "a.concat(b, u)",
+                "a.concat(1, 2, 3)",
+                "a.slice()",
+                "b.slice(1)",
+                "u.slice(0, 1)",
+                "a.splice(1, 1, 7)",
+                "a.splice(1, 1, 7).length",
+                "a.toReversed()",
+                "a.toSpliced(1, 1)",
+                "a.with(0, 5)",
+                "Array.from(a)",
+            ],
+        ),
+        (
+            date,
+            &[
+                "d.getTime()",
+                "d.valueOf()",
+                "d.getFullYear()",
+                "d.getMonth()",
+                "d.getDate()",
+                "d.getDay()",
+                "d.getHours()",
+                "d.getUTCMinutes()",
+                "d.setHours(1, 2, 3, 4)",
+                "d.setMonth(3)",
+                "d.setUTCDate(5)",
+                "d.setFullYear(2020, 1, 29)",
+                "Date.UTC(2020, 1, 29, 12)",
+                "Date.now() > 5",
+            ],
+        ),
+        (
+            views,
+            &[
+                "v.getUint8(0)",
+                "v.getInt32(4, true)",
+                "g.getInt32(4)",
+                "g.setInt16(6, 5, true)",
+                "v.getFloat64(8)",
+                "v.setUint8(0, 5)",
+                "v.setInt32(4, 70000, true)",
+                "v.setFloat64(8, 1.5)",
+                "v.setFloat64(8, 1.5, true)",
+                "y.fill(3)",
+                "f.fill(0.5)",
+                "y.includes(3)",
+                "f.indexOf(0.5)",
+                "y.set(y)",
+                "y.set(y, 0)",
+                "y.slice(1)",
+                "f.slice(0, 1)",
+                "y.subarray(1, 3)",
+                "ArrayBuffer.isView(y)",
+            ],
+        ),
+    ];
+    let mut bad = Vec::new();
+    for (setup, calls) in rows {
+        for call in calls {
+            let hits = hits_of(setup, call);
+            if !(190..=210).contains(&hits) {
+                bad.push(format!("{call}: {hits} hits"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The ways out of these forms: another type of the receiver or of an argument, a method that the program
+/// changed, an object with more than the form reads, an answer that is an error.
+#[test]
+fn each_way_out_of_the_other_functions_takes_no_form() {
+    let throws = "function no(f) { try { return f(); } catch (e) { return e.name; } }";
+    let mut bad = Vec::new();
+    for (setup, call) in [
+        (
+            "var o = { toString() { return 'ab'; } };",
+            "'xab'.indexOf(o)",
+        ),
+        ("var o = { valueOf() { return 1; } };", "'xab'.slice(o)"),
+        ("var o = { valueOf() { return 1; } };", "'xab'.at(o)"),
+        (
+            "var o = { trim: ''.trim, toString() { return ' a '; } };",
+            "o.trim()",
+        ),
+        (throws, "no(() => 'a'.repeat(-1))"),
+        (throws, "no(() => 'a'.startsWith(/a/))"),
+        ("", "parseInt('0x', 16)"),
+        ("", "parseInt('12', 37)"),
+        ("", "parseInt('x')"),
+        ("", "parseInt(12, 16)"),
+        ("", "parseFloat('-Infinity')"),
+        ("", "parseInt(1e21)"),
+        ("", "parseInt(1e-7)"),
+        ("", "parseInt(null)"),
+        ("", "parseInt('\\u0661')"),
+        ("var o = { valueOf() { return 4; } };", "Math.sin(o)"),
+        ("var o = { valueOf() { return 4; } };", "Math.hypot(3, o)"),
+        ("", "Math.hypot(1, 2, 3)"),
+        (throws, "no(() => (5).toString(1))"),
+        (throws, "no(() => Object.keys(null))"),
+        ("var p = new Proxy({ a: 1 }, {});", "Object.keys(p)"),
+        (
+            "var p = new Proxy({ a: 1 }, {});",
+            "Object.getPrototypeOf(p) === null",
+        ),
+        (
+            "var p = new Proxy([1], {});",
+            "Array.prototype.slice.length + p.length",
+        ),
+        ("var o = Object.freeze({ a: 1 });", "Object.isFrozen(o)"),
+        ("var o = Object.seal({ a: 1 });", "Object.isSealed(o)"),
+        ("var y = new Uint8Array(4);", "y.set([1, 2], 1)"),
+        ("var o = { get a() { return 1; } };", "Object.values(o)"),
+        ("var o = { get a() { return 1; } };", "Object.entries(o)"),
+        ("var o = { get a() { return 1; } };", "Object.assign({}, o)"),
+        (
+            "var p = new Proxy({}, { ownKeys() { return ['a']; } });",
+            "Object.assign({}, p)",
+        ),
+        ("var o = { 0: 1 };", "Object.assign({}, o)[0]"),
+        ("var m = new Map();", "Object.prototype.toString.call(m)"),
+        (
+            "class A { get [Symbol.toStringTag]() { return 'A'; } } var o = new A();",
+            "o.toString()",
+        ),
+        ("", "Object.assign({}, 'ab')[1]"),
+        (throws, "no(() => Object.assign(null, {}))"),
+        (
+            "class A extends Array {} var a = A.from([1, 2]);",
+            "a.slice(1) instanceof A",
+        ),
+        (
+            "var a = [1, 2]; a.constructor = { [Symbol.species]: function () { return { s: 1 }; } };",
+            "a.slice(1).s",
+        ),
+        (
+            "var a = [1, 2]; a[Symbol.isConcatSpreadable] = false;",
+            "a.concat(3).length",
+        ),
+        ("var a = [1, , 3]; Array.prototype[1] = 'p';", "a.slice()"),
+        ("var a = ['a'], t = 'x'.repeat(65);", "a.includes(t)"),
+        ("var o = { length: 2, 0: 1, at: [].at };", "o.at(0)"),
+        (
+            "var d = new Date(NaN), s = { getTime: d.getTime };",
+            "typeof s.getTime",
+        ),
+        (
+            "var d = new Date(0), o = { valueOf() { return 5; } };",
+            "d.setUTCHours(o)",
+        ),
+        (
+            "var y = new Uint8Array(2); y.buffer.transfer(); function no(f) { try { return f(); } catch (e) { return e.name; } }",
+            "no(() => y.indexOf(0))",
+        ),
+        (
+            "var y = new Uint8Array(2), o = { valueOf() { return 7; } };",
+            "y.fill(o)[1]",
+        ),
+        (
+            "class U extends Uint8Array {} var y = new U(2);",
+            "y.slice(1) instanceof U",
+        ),
+        (
+            throws,
+            "no(() => new DataView(new ArrayBuffer(1)).getInt32(0))",
+        ),
+    ] {
+        let hits = hits_of(setup, call);
+        if hits != 0 {
+            bad.push(format!("{setup} {call}: {hits} hits"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }
 
 /// A form that can allocate publishes the frame of its caller first: after the call, that function

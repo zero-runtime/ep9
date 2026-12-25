@@ -3935,6 +3935,11 @@ native_fns! {
                 // SAFETY: caller contract, and the tests above.
                 return unsafe { leaf_form_gc(cx, fp, pc, w, form) };
             }
+            // (a form for each argument count of these instructions)
+            if key == u32::from(crate::leaf::ANY) {
+                // SAFETY: caller contract, and the tests above.
+                return unsafe { leaf_form_gc(cx, fp, pc, w, form) };
+            }
         }
         // SAFETY: caller contract, and the tests above.
         unsafe { host_ran(cx, fp, pc, w) }

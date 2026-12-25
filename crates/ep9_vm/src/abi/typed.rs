@@ -325,6 +325,39 @@ impl<'s> Cx<'s> {
         self.buffer_result(r).map(Self::local)
     }
 
+    /// AllocateTypedArrayBuffer (§23.2.5.1.6) and TypedArrayCreate: a TypedArray with prototype `proto` of
+    /// `length` zero elements of the type `element` (a Table 71 row), on a new ArrayBuffer with prototype
+    /// `buffer_proto`. The object that [`Cx::allocate_array_buffer`] and [`Cx::new_typed_array`] make, and
+    /// their RangeError.
+    pub fn new_typed_array_of(
+        &mut self,
+        buffer_proto: impl Into<Local<'s>>,
+        proto: impl Into<Local<'s>>,
+        element: u8,
+        length: u64,
+    ) -> JsResult<Local<'s, JsObject>> {
+        let t = Self::element_row(element);
+        let (b, p) = (proto_bits(buffer_proto.into()), proto_bits(proto.into()));
+        let r = ta::new_of_length(self.rt(), b, p, t, length);
+        self.buffer_result(r).map(Self::local)
+    }
+
+    /// The `length` elements from `start` on of the TypedArray `ta` as a new TypedArray on its buffer, with
+    /// its type and prototype (the last step of %TypedArray%.prototype.subarray with the species of the type).
+    /// `None`: `ta` has a property of its own, no fixed length or fewer elements, or its buffer is detached.
+    pub fn typed_part(
+        &mut self,
+        ta: impl Into<Local<'s>>,
+        start: u64,
+        length: u64,
+    ) -> Option<Local<'s, JsObject>> {
+        let o = ta.into().bits();
+        if !kinds::is_view(o) {
+            return None;
+        }
+        ta::new_part(self.rt(), o, start, length).map(Self::local)
+    }
+
     /// The element type (a Table 71 row) of `v` if it is a TypedArray (its
     /// `[[TypedArrayName]]`; rows 7 and 8 have `[[ContentType]]` bigint), else `None`. Never
     /// throws.

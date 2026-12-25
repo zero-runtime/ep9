@@ -11,12 +11,23 @@
 //!  Ready::own(rt, At::X, o, key)       the own property `key` of a well-known object `o`, by the
 //!                                      field where it was the last time
 //!  Ready::iterator_above(rt, o)        Get(o, @@iterator) that a prototype of `o` answers
+//!  Ready::keys(s)                      the list of the enumerable string keys of the shape `s`
+//!  Ready::assigns(rt, s, t)            where Object.assign puts the fields of an object of the shape `s`
+//!                                      in one of the shape `t` (`own.rs`)
 //!  Ready::open_join, close_join        the arrays that a `join` on the stack runs on (kept over a
 //!                                      GC: no cache)
 //!  Ready::builtin(rt, b, id)           the function object of a builtin of the first realm
 //!  Ready::in_later_realm(rt)           true: `builtin` knows none in the current realm
+//!  Ready::index_list(rt, n)            the Array ["0", "1", ...] of the first n index keys
+//!  Ready::atom_of(s)                   the atom of the long flat string `s` that is none (`atoms.rs`)
+//!  Ready::prototype_of(f)              the constant `prototype` of the constructor `f`
+//!  Ready::slot_shape(rt, p)            the shape of a new SLOT_OBJECT under the prototype `p`
+//!  Ready::view_shape(t, p, make)       the shape of a new TypedArray of the type `t` with a fixed length
 //!  Ready::own_is_proved, prove         the function that a caller tested as the value of such a
 //!                                      property, in any realm
+//!  quiet_above(rt, p)                  true: a for-in gets no key from the prototype p and above
+//!  untagged(rt, p)                     true: no `@@toStringTag` on the prototype p and above
+//!  nowhere(rt, name)                   true: `typeof name` found no global of that name the last time
 //!  descriptor_fields(rt, o)            the 6 fields of a descriptor object with no JS run
 //!  new_descriptor(rt, data, v)         FromPropertyDescriptor (§6.2.6.4) of a full descriptor
 //! ```
@@ -56,10 +67,26 @@ pub(crate) enum Name {
     Add,
     /// The text before the name of a bound function (§20.2.3.2 step 9).
     BoundSpace,
+    /// `Set.prototype.has`, `keys` and `size` (`set_ops.rs`).
+    Has,
+    Keys,
+    Size,
+    /// The texts of Object.prototype.toString (`tag.rs`).
+    TagUndefined,
+    TagNull,
+    TagObject,
+    TagError,
+    TagArray,
+    TagFunction,
+    TagDate,
+    TagRegExp,
+    TagNumber,
+    TagString,
+    TagBoolean,
 }
 
 impl Name {
-    const COUNT: usize = 8;
+    const COUNT: usize = 22;
     /// The fields of a property descriptor.
     const FIELDS: [Name; 6] = [
         Name::Value,
@@ -80,7 +107,21 @@ impl Name {
             Name::Enumerable => "enumerable",
             Name::Configurable => "configurable",
             Name::Add => "add",
+            Name::Has => "has",
+            Name::Keys => "keys",
+            Name::Size => "size",
             Name::BoundSpace => "bound ",
+            Name::TagUndefined => "[object Undefined]",
+            Name::TagNull => "[object Null]",
+            Name::TagObject => "[object Object]",
+            Name::TagError => "[object Error]",
+            Name::TagArray => "[object Array]",
+            Name::TagFunction => "[object Function]",
+            Name::TagDate => "[object Date]",
+            Name::TagRegExp => "[object RegExp]",
+            Name::TagNumber => "[object Number]",
+            Name::TagString => "[object String]",
+            Name::TagBoolean => "[object Boolean]",
         }
     }
 }
@@ -123,10 +164,21 @@ pub(crate) enum Builtin {
     MapSet,
     /// `get Array [ @@species ]`.
     ArraySpecies,
+    /// `get %TypedArray% [ @@species ]`.
+    TypedSpecies,
+    /// `String.prototype[@@iterator]`, and `next` of its iterators.
+    StringIterator,
+    StringNext,
+    /// `Set.prototype.has` and `get Set.prototype.size`.
+    SetHas,
+    SetSize,
+    /// `Date.prototype[@@toPrimitive]` and `Date.prototype.valueOf` (`date_value.rs`).
+    DateToPrimitive,
+    DateValueOf,
 }
 
 impl Builtin {
-    const COUNT: usize = 10;
+    const COUNT: usize = 17;
 }
 
 /// The own properties of well-known objects whose field [`Ready::own`] keeps: what a builtin
@@ -151,10 +203,27 @@ pub(crate) enum At {
     MapNext,
     /// `%IteratorPrototype%[@@iterator]`.
     IteratorIterator,
+    /// `constructor` of the prototype of a TypedArray type (the last type that was asked for).
+    TypedConstructor,
+    /// `%TypedArray%[@@species]`.
+    TypedSpecies,
+    /// `%TypedArray.prototype%[@@iterator]`.
+    TypedIterator,
+    /// `%String.prototype%[@@iterator]`.
+    StringIterator,
+    /// `%StringIteratorPrototype%.next`.
+    StringNext,
+    /// `%Set.prototype%.has`, `.keys` and `.size`.
+    SetHas,
+    SetKeys,
+    SetSize,
+    /// `%Date.prototype%[@@toPrimitive]` and `.valueOf`.
+    DateToPrimitive,
+    DateValueOf,
 }
 
 impl At {
-    const COUNT: usize = 9;
+    const COUNT: usize = 19;
 }
 
 /// The field of an own property in the object of one fast shape (0: empty). The shape says
@@ -182,6 +251,19 @@ struct Above {
     place: Cell<u32>,
 }
 
+/// The places of [`Ready::slot_shape`] (a power of 2).
+const SLOT_SHAPES: usize = 16;
+
+/// The places of [`Ready::index_list`] (a power of 2), and the most keys of a list.
+const INDEX_LISTS: usize = 8;
+const MOST_INDICES: u32 = 1024;
+
+/// The places of [`Ready::atom_of`] (a power of 2).
+const ATOMS: usize = 32;
+
+/// The constructors of [`Ready::prototype_of`] (a power of 2).
+const CONSTRUCTORS: usize = 16;
+
 /// The collection classes of [`Ready::collection_shape`].
 const COLLECTIONS: usize = 4;
 
@@ -202,6 +284,32 @@ struct Kept {
     proto: Cell<u64>,
     shape: Cell<u64>,
     refused: Cell<bool>,
+}
+
+/// The places of [`Ready::keys`] and of [`Ready::assigns`] (each a power of 2).
+const KEY_LISTS: usize = 64;
+const ASSIGNS: usize = 8;
+
+/// The most properties of the source of a kept assign.
+pub(crate) const MOST_ASSIGNED: usize = 24;
+
+/// The keys of the shape with the ShapeId `shape` (0: none) in a private Array (0: the shape came once). `plain`:
+/// they are all its keys, and key `i` is a data property in field `i`.
+struct KeyList {
+    shape: Cell<u32>,
+    plain: Cell<bool>,
+    array: Cell<u64>,
+}
+
+/// The assign from an object of the shape `from` (0: none) to one of the shape `to`, which then has the shape
+/// `end` (0: the pair came once, or it cannot be kept): property `i` of the source goes to field `places[i]`.
+#[derive(Default)]
+struct Assign {
+    from: Cell<u64>,
+    to: Cell<u64>,
+    end: Cell<u64>,
+    epoch: Cell<u32>,
+    places: Cell<[u8; MOST_ASSIGNED]>,
 }
 
 /// The cache (the module docs). One per isolate, inside the shape lookup cache.
@@ -235,8 +343,26 @@ pub(crate) struct Ready {
     /// The last prototype that [`no_field_above`] found clear, and the count of
     /// `ShapeState::proto_epoch` then.
     clear: (Cell<u64>, Cell<u32>),
-    /// The same for [`no_spreadable_above`].
+    /// The same for [`no_spreadable_above`], and for [`quiet_above`].
     unspread: (Cell<u64>, Cell<u32>),
+    quiet: (Cell<u64>, Cell<u32>),
+    /// The same for [`untagged`], for some prototypes.
+    untagged: [(Cell<u64>, Cell<u32>); UNTAGGED],
+    /// So many of the next questions to [`find_untagged`] get no answer ([`TAG_WAIT`]).
+    tag_wait: Cell<u8>,
+    /// The name of [`nowhere`], with the shapes of the lexical record and of the global object then.
+    nowhere: ([Cell<u64>; 3], Cell<u32>),
+    /// The lists of [`Ready::index_list`] (0: none).
+    indices: [Cell<u64>; INDEX_LISTS],
+    keys: [KeyList; KEY_LISTS],
+    assigns: [Assign; ASSIGNS],
+    /// The shapes of [`Ready::view_shape`] and [`Ready::slot_shape`].
+    views: [Kept; kinds::VIEW_KINDS as usize],
+    slots: [Kept; SLOT_SHAPES],
+    /// The strings (0: none) of [`Ready::atom_of`], each with its atom.
+    atoms: [(Cell<u64>, Cell<u64>); ATOMS],
+    /// The constructors (0: none) of [`Ready::prototype_of`], each with its `prototype`.
+    constructors: [(Cell<u64>, Cell<u64>); CONSTRUCTORS],
 }
 
 impl Default for Ready {
@@ -264,6 +390,23 @@ impl Default for Ready {
             proved_realm: Cell::new(0),
             clear: Default::default(),
             unspread: Default::default(),
+            quiet: Default::default(),
+            untagged: Default::default(),
+            tag_wait: Cell::new(0),
+            nowhere: Default::default(),
+            indices: Default::default(),
+            keys: [const {
+                KeyList {
+                    shape: Cell::new(0),
+                    plain: Cell::new(false),
+                    array: Cell::new(0),
+                }
+            }; KEY_LISTS],
+            assigns: Default::default(),
+            views: Default::default(),
+            slots: Default::default(),
+            constructors: Default::default(),
+            atoms: Default::default(),
         }
     }
 }
@@ -281,7 +424,11 @@ impl Ready {
             n.set(0);
         }
         let kept = self.shapes.iter().chain(&self.collections);
-        for k in kept.chain(&self.arrays) {
+        for k in kept
+            .chain(&self.arrays)
+            .chain(&self.views)
+            .chain(&self.slots)
+        {
             k.shape.set(0);
             k.refused.set(false);
         }
@@ -297,6 +444,236 @@ impl Ready {
         self.later_realm.set(0);
         self.clear.0.set(0);
         self.unspread.0.set(0);
+        self.quiet.0.set(0);
+        self.untagged.iter().for_each(|u| u.0.set(0));
+        self.nowhere.0[0].set(0);
+        self.indices.iter().for_each(|a| a.set(0));
+        self.keys.iter().for_each(|k| k.shape.set(0));
+        self.assigns.iter().for_each(|a| a.from.set(0));
+        self.constructors.iter().for_each(|c| c.0.set(0));
+        self.atoms.iter().for_each(|a| a.0.set(0));
+    }
+
+    /// The atom of the string `s` if [`Ready::keep_atom_of`] kept it. Not a GC point.
+    #[inline(always)]
+    pub(crate) fn atom_of(&self, s: u64) -> Option<u64> {
+        let a = &self.atoms[Self::place(s, ATOMS)];
+        (a.0.get() == s).then(|| a.1.get())
+    }
+
+    /// Keeps the atom `a` of the string `s`, whose text never changes. Not a GC point.
+    pub(crate) fn keep_atom_of(&self, s: u64, a: u64) {
+        let kept = &self.atoms[Self::place(s, ATOMS)];
+        kept.1.set(a);
+        kept.0.set(s);
+        self.used.set(true);
+    }
+
+    /// The value of the own property `prototype` of the FUNCTION `f` if it is a constant (a data property with
+    /// an object, neither writable nor configurable: a builtin constructor or a class): no step can change it
+    /// while `f` lives, and its Get is no step that can be seen. `None`: the caller does the Get. Not a GC
+    /// point.
+    #[inline(always)]
+    pub(crate) fn prototype_of(&self, rt: &Runtime, f: u64) -> Option<u64> {
+        let c = &self.constructors[Self::place(f, CONSTRUCTORS)];
+        if c.0.get() == f {
+            return Some(c.1.get());
+        }
+        self.find_prototype_of(rt, f)
+    }
+
+    #[inline(never)]
+    fn find_prototype_of(&self, rt: &Runtime, f: u64) -> Option<u64> {
+        if !kinds::is_function(f) {
+            return None;
+        }
+        let key = rt.atom(crate::runtime::Atom::Prototype);
+        let (p, a) = props::own_get_with(rt, f, key, Probe::Bits)?;
+        if a & (attr::ACCESSOR | attr::WRITABLE | attr::CONFIGURABLE) != 0 || !kinds::is_object(p) {
+            return None;
+        }
+        let c = &self.constructors[Self::place(f, CONSTRUCTORS)];
+        c.1.set(p);
+        c.0.set(f);
+        self.used.set(true);
+        Some(p)
+    }
+
+    /// An Array of the first `n` index keys, as atoms; `None` for a long one. No script has it: a caller that
+    /// gives it to one makes a copy. GC point only when it is not kept.
+    #[inline]
+    pub(crate) fn index_list(&self, rt: &Runtime, n: u32) -> Option<u64> {
+        let kept = &self.indices[n as usize & (INDEX_LISTS - 1)];
+        let a = kept.get();
+        if a != 0 && object::array_len(a) == n {
+            return Some(a);
+        }
+        self.find_index_list(rt, n)
+    }
+
+    #[inline(never)]
+    fn find_index_list(&self, rt: &Runtime, n: u32) -> Option<u64> {
+        if n > MOST_INDICES {
+            return None;
+        }
+        // GC points first (a GC empties the cache): the Array lives in a Rust local (CSS).
+        let a = object::new_array(rt, n as usize);
+        for i in 0..n {
+            object::array_set(rt, a, i, crate::key::index_key(rt, i));
+        }
+        self.indices[n as usize & (INDEX_LISTS - 1)].set(a);
+        self.used.set(true);
+        Some(a)
+    }
+
+    /// `kept` if it is of the prototype `proto` (an object or null), else the shape that `make` gives (a GC
+    /// point), which it then keeps.
+    #[inline(always)]
+    fn kept_shape(&self, kept: &Kept, proto: u64, make: impl FnOnce() -> u64) -> u64 {
+        if kept.shape.get() != 0 && kept.proto.get() == proto {
+            return kept.shape.get();
+        }
+        // GC point first: `proto` lives in a Rust local (CSS), and the GC empties the cache.
+        let s = make();
+        kept.proto.set(proto);
+        kept.shape.set(s);
+        self.used.set(true);
+        s
+    }
+
+    /// The shape of a new view of a fixed length of the element type `t` (a Table 71 row).
+    #[inline(always)]
+    pub(crate) fn view_shape(&self, t: u8, proto: u64, make: impl FnOnce() -> u64) -> u64 {
+        self.kept_shape(&self.views[usize::from(t)], proto, make)
+    }
+
+    /// The first shape of a SLOT_OBJECT with no property under the prototype `proto` (an object or null).
+    #[inline(always)]
+    pub(crate) fn slot_shape(&self, rt: &Runtime, proto: u64) -> u64 {
+        let kept = &self.slots[Self::place(proto, SLOT_SHAPES)];
+        self.kept_shape(kept, proto, || {
+            shape::initial_shape(rt, proto, kinds::SLOT_OBJECT, 0)
+        })
+    }
+
+    /// The place of a cell, or of a pair of cells, among `n`: a mix of the bits below 2^32, the place of the cell
+    /// in the heap. The bits above it are another number in each process: with them two processes would lose
+    /// other entries, so they would allocate, collect and count the calls of a site at other times (the facts
+    /// of two runs are the same, `profile::budget_after_poll`).
+    #[inline(always)]
+    fn place(x: u64, n: usize) -> usize {
+        ((x as u32).wrapping_mul(0x9E37_79B9) >> 16) as usize & (n - 1)
+    }
+
+    /// The place of the shape `s`, whose low half is its ShapeId (`shape::shape_of`).
+    #[inline(always)]
+    fn key_list(&self, s: u64) -> &KeyList {
+        &self.keys[Self::place(s, KEY_LISTS)]
+    }
+
+    /// The Array of the enumerable string keys of the shape `s`, if it is kept: no script has it, and the
+    /// caller gives out a copy. Not a GC point.
+    #[inline(always)]
+    pub(crate) fn keys(&self, s: u64) -> Option<u64> {
+        let k = self.key_list(s);
+        (k.shape.get() == s as u32 && k.array.get() != 0).then(|| k.array.get())
+    }
+
+    /// [`Ready::keys`] if the value of key `i` is the one of field `i` of an object of the shape `s`, for each
+    /// key, and there is no other property. Not a GC point.
+    #[inline(always)]
+    pub(crate) fn plain_keys(&self, s: u64) -> Option<u64> {
+        let k = self.key_list(s);
+        (k.shape.get() == s as u32 && k.plain.get()).then(|| k.array.get())
+    }
+
+    /// Keeps `a`, the new Array of the keys of the shape `s`, if `s` came before: true, and the caller gives
+    /// out a copy. Not a GC point.
+    pub(crate) fn keep_keys(&self, s: u64, a: u64) -> bool {
+        let k = self.key_list(s);
+        self.used.set(true);
+        let again = k.shape.replace(s as u32) == s as u32;
+        k.array.set(if again { a } else { 0 });
+        let n = shape::count(s);
+        let plain = |i: usize| {
+            let d = shape::details_at(s, i);
+            usize::from(d.field()) == i && !d.is_accessor()
+        };
+        k.plain
+            .set(again && object::array_len(a) as usize == n && (0..n).all(plain));
+        again
+    }
+
+    /// True if the shape `s` came last at its place of [`Ready::keys`]: its keys are worth a list. Not a GC
+    /// point.
+    pub(crate) fn keys_came(&self, s: u64) -> bool {
+        let k = self.key_list(s);
+        self.used.set(true);
+        let again = k.shape.replace(s as u32) == s as u32;
+        if !again {
+            k.array.set(0);
+            k.plain.set(false);
+        }
+        again
+    }
+
+    #[inline(always)]
+    fn assign(&self, s: u64, t: u64) -> &Assign {
+        &self.assigns[Self::place(s ^ t.rotate_left(13), ASSIGNS)]
+    }
+
+    /// The end shape and the fields of the kept assign from the shape `s` to the shape `t`; `None` also after
+    /// a structural change of a prototype. Not a GC point.
+    #[inline(always)]
+    pub(crate) fn assigns(
+        &self,
+        rt: &Runtime,
+        s: u64,
+        t: u64,
+    ) -> Option<(u64, [u8; MOST_ASSIGNED])> {
+        let a = self.assign(s, t);
+        let now = rt.shapes.proto_epoch.get();
+        (a.from.get() == s
+            && a.to.get() == t
+            && a.end.get() != 0
+            && a.epoch.get() == now
+            && now != shape::EPOCH_SATURATED)
+            .then(|| (a.end.get(), a.places.get()))
+    }
+
+    /// Notes the pair of shapes: true if it is the one that came last at its place, and it is not known that it
+    /// cannot be kept. Not a GC point.
+    pub(crate) fn assigned_before(&self, rt: &Runtime, s: u64, t: u64) -> bool {
+        let a = self.assign(s, t);
+        let now = rt.shapes.proto_epoch.get();
+        let again = a.from.get() == s && a.to.get() == t && a.epoch.get() == now;
+        // (tried once for an epoch: `end` stays 0 when the pair cannot be kept)
+        if again && a.places.get()[0] == u8::MAX && a.end.get() == 0 {
+            return false;
+        }
+        self.used.set(true);
+        a.from.set(s);
+        a.to.set(t);
+        a.end.set(0);
+        a.epoch.set(now);
+        a.places
+            .set([if again { u8::MAX } else { 0 }; MOST_ASSIGNED]);
+        again
+    }
+
+    /// Keeps the assign from the shape `s` to the shape `t` of `pair`. Not a GC point.
+    pub(crate) fn keep_assign(
+        &self,
+        rt: &Runtime,
+        (s, t): (u64, u64),
+        end: u64,
+        places: [u8; MOST_ASSIGNED],
+    ) {
+        let a = self.assign(s, t);
+        debug_assert!(a.from.get() == s && a.to.get() == t);
+        a.epoch.set(rt.shapes.proto_epoch.get());
+        a.places.set(places);
+        a.end.set(end);
     }
 
     /// Forgets the builtins, for the realm `realm` from now on.
@@ -778,6 +1155,160 @@ pub(crate) fn no_spreadable_above(rt: &Runtime, proto: u64, key: u64) -> bool {
     true
 }
 
+/// True if a for-in over an object with the prototype `proto` and no index key on its chain gets no key from
+/// `proto` and above: plain objects and Arrays with no enumerable string key (asked again after each
+/// structural change of a prototype, as [`no_field_above`]). Not a GC point.
+#[inline(always)]
+fn quiet_above(rt: &Runtime, proto: u64) -> bool {
+    let (clear, epoch) = &of(rt).quiet;
+    let now = rt.shapes.proto_epoch.get();
+    (clear.get() == proto && epoch.get() == now && now != shape::EPOCH_SATURATED)
+        || find_quiet(rt, proto, now)
+}
+
+#[inline(never)]
+fn find_quiet(rt: &Runtime, proto: u64, now: u32) -> bool {
+    let mut p = proto;
+    while p != NULL {
+        let kind = kinds::cell_kind(p);
+        if kind != kinds::OBJECT.get() && kind != kinds::ARRAY.get() {
+            return false;
+        }
+        let heard = (0..object::own_count(p)).any(|i| {
+            let (k, _, a) = object::own_entry(p, i);
+            a & attr::ENUMERABLE != 0 && !kinds::is_symbol(k)
+        });
+        if heard {
+            return false;
+        }
+        p = object::proto_of(p);
+    }
+    let (clear, epoch) = &of(rt).quiet;
+    clear.set(proto);
+    epoch.set(now);
+    of(rt).used.set(true);
+    true
+}
+
+/// The prototypes that [`untagged`] keeps.
+const UNTAGGED: usize = 8;
+
+/// The bit of a kept prototype of [`untagged`] that says: there is a `@@toStringTag`. No cell address has it.
+const TAGGED: u64 = 1;
+
+/// The questions about prototypes that are not kept that get no answer after a tag was found: a look that finds
+/// one is paid on top of the spec steps, and tagged prototypes in turn, more than places, would each pay it.
+const TAG_WAIT: u8 = 63;
+
+/// True if neither `proto` (an object or null) nor an object above it has the property `@@toStringTag` (asked
+/// again after each structural change of a prototype, as [`no_field_above`]). False can also mean: not known.
+/// Not a GC point.
+#[inline(always)]
+pub(crate) fn untagged(rt: &Runtime, proto: u64) -> bool {
+    let (kept, epoch) = &of(rt).untagged[Ready::place(proto, UNTAGGED)];
+    let now = rt.shapes.proto_epoch.get();
+    if proto == NULL {
+        return true;
+    }
+    if epoch.get() == now && now != shape::EPOCH_SATURATED && kept.get() & !TAGGED == proto {
+        return kept.get() == proto;
+    }
+    find_untagged(rt, proto, now)
+}
+
+/// [`untagged`] for a prototype that is not kept. False also while [`TAG_WAIT`] runs.
+#[inline(never)]
+fn find_untagged(rt: &Runtime, proto: u64, now: u32) -> bool {
+    let wait = &of(rt).tag_wait;
+    if let Some(left) = wait.get().checked_sub(1) {
+        wait.set(left);
+        return false;
+    }
+    let key = symbol::well_known(rt, WellKnownSymbol::ToStringTag);
+    let mut p = proto;
+    let mut tag = 0;
+    while p != NULL {
+        if crate::exotic::is_routed(kinds::cell_kind(p))
+            || props::own_get_with(rt, p, key, Probe::Bits).is_some()
+        {
+            // (an old answer of this kind costs time only: the steps read the tag)
+            tag = TAGGED;
+            wait.set(TAG_WAIT);
+            break;
+        }
+        p = object::proto_of(p);
+    }
+    let (kept, epoch) = &of(rt).untagged[Ready::place(proto, UNTAGGED)];
+    kept.set(proto | tag);
+    epoch.set(now);
+    of(rt).used.set(true);
+    tag == 0
+}
+
+/// What the answer that a global `name` is in neither record depends on, but for the prototypes.
+#[inline(always)]
+fn records(rt: &Runtime, name: u64) -> [u64; 3] {
+    let shape = |r: Root| shape::shape_of(rt.root(r));
+    [name, shape(Root::Lexical), shape::shape_of(rt.global())]
+}
+
+/// True if [`note_nowhere`] kept `name` and nothing changed since: no binding of either record came or went, and
+/// no prototype had a structural change. Not a GC point.
+#[inline(always)]
+pub(crate) fn nowhere(rt: &Runtime, name: u64) -> bool {
+    let (kept, epoch) = &of(rt).nowhere;
+    let now = rt.shapes.proto_epoch.get();
+    kept[0].get() == name
+        && epoch.get() == now
+        && now != shape::EPOCH_SATURATED
+        && records(rt, name) == [name, kept[1].get(), kept[2].get()]
+}
+
+/// Keeps the atom `name`, a binding of neither global record, for [`nowhere`], if no object above the global one
+/// has the property. (A dictionary keeps its shape when a property comes.) Not a GC point.
+#[inline(never)]
+pub(crate) fn note_nowhere(rt: &Runtime, name: u64) {
+    let now = records(rt, name);
+    if shape::is_dictionary(now[1]) || shape::is_dictionary(now[2]) {
+        return;
+    }
+    let mut p = object::proto_of(rt.global());
+    while p != NULL {
+        if crate::exotic::is_routed(kinds::cell_kind(p))
+            || props::own_get_with(rt, p, name, Probe::Bits).is_some()
+        {
+            return;
+        }
+        p = object::proto_of(p);
+    }
+    let (kept, epoch) = &of(rt).nowhere;
+    kept.iter().zip(now).for_each(|(k, v)| k.set(v));
+    epoch.set(rt.shapes.proto_epoch.get());
+    of(rt).used.set(true);
+}
+
+/// The keys of a for-in over `o` (§14.7.5.9 EnumerateObjectProperties) if it is an Array with a packed store
+/// and no other key, and no prototype adds one: its indices, in a list that other loops read too. `None`: the
+/// caller walks the chain. GC point: `o` lives in the caller's frame.
+#[inline]
+pub(crate) fn for_in_indices(rt: &Runtime, o: u64) -> Option<u64> {
+    if !kinds::is_array(o) || !call::human_fast_paths(rt) {
+        return None;
+    }
+    let s = shape::shape_of(o);
+    let ek = elements::kind_of(o);
+    if ek >= elements::kind::DICTIONARY
+        || ek & elements::kind::HOLEY_BIT != 0
+        || shape::is_dictionary(s)
+        || shape::count(s) != 0
+        || shape::proto_index_keys(rt)
+        || !quiet_above(rt, shape::proto(s))
+    {
+        return None;
+    }
+    of(rt).index_list(rt, object::array_len(o))
+}
+
 /// FromPropertyDescriptor (§6.2.6.4) of a full descriptor: the object { value: `v[0]`, writable,
 /// enumerable, configurable } for `data`, else { get: `v[0]`, set: `v[1]`, enumerable,
 /// configurable }, with the 4 Values `v`. `None` with the human fast paths off, or if there is
@@ -868,5 +1399,31 @@ mod tests {
         let key = cx.key("writable");
         assert!(cx.delete(top, key).unwrap());
         assert!(descriptor_fields(rt, o.bits()).is_some());
+    }
+
+    /// After a look that found a tag, the next [`TAG_WAIT`] questions about prototypes that are not kept look at
+    /// nothing; the kept answers stay, and the question after them looks again.
+    #[test]
+    fn a_found_tag_lets_the_next_looks_wait() {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        let iso: &mut Isolate = &mut iso;
+        let mut cx = Cx::new(&mut iso.cx);
+        let rt: &Runtime = &iso.rt;
+        let (tagged, plain) = (cx.new_object(), cx.new_object());
+        let key = cx.well_known_symbol(crate::WellKnownSymbol::TO_STRING_TAG);
+        cx.set(tagged, key, Local::int32(1), true).unwrap();
+        for round in 0..2 {
+            assert!(untagged(rt, NULL));
+            for _ in 0..3 {
+                assert!(!untagged(rt, tagged.bits()));
+                assert_eq!(of(rt).tag_wait.get(), TAG_WAIT, "{round}");
+            }
+            for _ in 0..TAG_WAIT {
+                assert!(!untagged(rt, plain.bits()));
+            }
+            assert!(untagged(rt, plain.bits()), "{round}");
+            assert!(untagged(rt, plain.bits()), "{round}");
+            cx.collect_garbage();
+        }
     }
 }
