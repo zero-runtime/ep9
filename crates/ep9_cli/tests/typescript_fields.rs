@@ -104,6 +104,38 @@ const PROGRAMS: &[(&str, &str, &str)] = &[
         "[{\"q\":4,\"a\":4,\"k\":4},{\"q\":5,\"a\":5,\"k\":5}]|k|4|5",
         "[{\"q\":4},{\"q\":5}]|k||",
     ),
+    // `[[Set]]` keeps the value of the key as it is, and each store makes a property key of it, after
+    // the value. A native field, and each method, does that one time, at the class.
+    (
+        "var log = []; var k = (n: string): any => ({ toString() { log.push(n); return n } });
+         class A { [k('a')] = log.push('v'); [k('b')]: 1; static [k('c')] = 1; [k('m')]() {} }
+         class B extends A { [k('d')] = 1; constructor(public x: any) { super() } }
+         new A; log.push('|'); new B(1); var r = log.join()",
+        "m,c,v,a,|,v,a,d",
+        "a,b,c,m,d,v,|,v",
+    ),
+    (
+        "var k: any = { toString() { throw new Error('no key') } }; class A { [k] = 1 }
+         var r; try { new A; r = 'made' } catch (e) { r = (e as Error).message }",
+        "no key",
+        "Error: no key",
+    ),
+    // A class with no constructor: the stores stand in one, unless they would mean something else there.
+    (
+        "class A { a = 1; b = this.a + 1; #p = this.b; c = () => this.#p; 'd-e' = [this.#p] }
+         class B extends A { a = 5; e = this.c() } class C { a = new.target; b = this.a }
+         class D { a = (() => { class D { a = 2 } return new D().a })(); b = class { a = this } }
+         var r = JSON.stringify([new A, new A().c(), new B, new C, new D, new (new D().b)().a !== null,
+           A.length, B.length, new B().constructor === B, Object.getOwnPropertyNames(A.prototype)])",
+        "[{\"a\":1,\"b\":2,\"d-e\":[2]},2,{\"a\":5,\"b\":2,\"d-e\":[2],\"e\":2},{},{\"a\":2},true,0,0,true,[\"constructor\"]]",
+        "[{\"a\":1,\"b\":2,\"d-e\":[2]},2,{\"a\":5,\"b\":2,\"d-e\":[2],\"e\":2},{},{\"a\":2},true,0,0,true,[\"constructor\"]]",
+    ),
+    // The text of the class and the error of a call stay.
+    (
+        "class A { a = 1 /* no constructor */ } var r = String(A); try { (A as any)() } catch (e) { r += (e as Error).name }",
+        "class A { a = 1 /* no constructor */ }TypeError",
+        "class A { a = 1 /* no constructor */ }TypeError",
+    ),
     // tsc reads no name in the key of a field with no value.
     (
         "declare const brand: unique symbol; class A { readonly [brand]: true; constructor(public v: string) {} }
@@ -182,6 +214,15 @@ const PROGRAMS: &[(&str, &str, &str)] = &[
          var r = JSON.stringify(new A(4))",
         "{\"b\":1,\"x\":4,\"y\":[1,4,1]}",
         "{\"b\":1,\"x\":4,\"y\":[1,null,1]}",
+    ),
+    // `super()` in the parameters, or only in a class in the body (tsc reports an error for both).
+    (
+        "class B { b = 1 } class A extends B { y = [this.b]; constructor(public x: any = (super(), 5)) { this.y.push(this.x) } }
+         class C extends B { constructor(public x: any = (super(), 5)) { if (!x) super() } }
+         class D extends B { constructor(public x: any) { return new (class extends B { constructor() { super() } })() as any } }
+         var r = JSON.stringify([new A, new C]); try { new D(1) } catch (e) { r += (e as Error).name }",
+        "[{\"b\":1,\"x\":5,\"y\":[1,5]},{\"b\":1,\"x\":5}]ReferenceError",
+        "[{\"b\":1,\"x\":5,\"y\":[1,5]},{\"b\":1,\"x\":5}]ReferenceError",
     ),
     // Private fields are defined in both modes.
     (

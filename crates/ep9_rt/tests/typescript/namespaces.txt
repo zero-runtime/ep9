@@ -19,7 +19,7 @@ class C { static s = 1; constructor(public v = C.dflt) {} } namespace C { export
 enum Color { Red, Green } namespace Color { export function parse(s: string): Color { return s === "red" ? Color.Red : Color.Green; } export const all = [Color.Red, Color.Green]; } console.log(Color.parse("red"), Color.parse("x"), Color.all, Object.keys(Color)); namespace Late { export const a = 1; } enum Late { X = 3 } console.log(Late);
 //--- names_of_other_blocks.ts
 // node: no (it reads the name of another block as a global)
-namespace N { export const x = 1; export function f() { return "f"; } export namespace I { export const deep = "d"; } } namespace N { console.log(x, f(), I.deep); export const y = x + 1; { const x = "local"; console.log(x); } export const g = (x: string) => x + y; } enum E { A = 4, B = "b" } namespace E { export const sum = A + 1; export const text = B; } console.log(N.y, N.g("p"), E.sum, E.text);
+namespace N { export const x = 1; export function f() { return "f"; } export namespace I { export const deep = "d"; } } namespace N { console.log(x, f(), I.deep); export const y = x + 1; { const x = "local"; console.log(x); } export const g = (x: string) => x + y; } enum E { A = 4, B = "b" } namespace E { export const sum = E.A + 1; export const text = E.B; } console.log(N.y, N.g("p"), E.sum, E.text);
 //--- only_types.ts
 namespace T { export interface A { x: number } export type B = A | null; } namespace Empty { } namespace Deep.Down { type Q = 1; } let v: T.B = { x: 1 }; console.log(v, typeof (globalThis as any).T, (() => { try { return typeof eval("T"); } catch (e) { return (e as Error).name; } })(), (() => { try { return typeof eval("Empty"); } catch (e) { return (e as Error).name; } })());
 //--- declared_only.ts
@@ -54,3 +54,32 @@ namespace N { export declare let a: number, b: { c: number }; export function re
 console.log(N.read(), N.early, Object.keys(N)); N.set(3); console.log(N.read(), N.a, Object.keys(N)); (N as any).b = null; console.log(N.read());
 namespace M { export declare enum E { A } export declare namespace P { let q: number; } export const names = () => [typeof E, typeof P]; } console.log(M.names()); (M as any).E = {}; (M as any).P = 1; console.log(M.names());
 namespace L { export declare function f(): number; export declare class C {} export const names = () => [typeof f, typeof C]; } (L as any).f = 1; console.log(L.names());
+//--- one_name_at_many_depths.ts
+// Each block has its own object, also when all of them have one name.
+namespace N { export const x = 1; export namespace N { export const y = x, z = 2; export namespace N { const N = 3; export const w = [x, y, z, N]; } export const back = () => [x, y, N.w]; } export const own = typeof N; } console.log((N as any).N.y, JSON.stringify(N), N.N.back());
+namespace O { export const x = 1; export namespace O { const O = 2; export const y = x + O; } export namespace P { export const x = 5; const y = 6; export namespace O { export const O = [x, y]; } } } console.log(JSON.stringify(O));
+namespace M { export let n = 0; export enum M { M = 5, B = M + 1, C = up() } function up() { return ++n; } export namespace P { export enum M { D = up() } export const both = [n, M.D]; } export function f(M: number) { n += M; return () => { const M = n; return M; }; } } console.log(M.M, M.P, M.f(4)(), M.n);
+namespace F { export function F() { return typeof F; } export class G { static F = F(); } export namespace G { export const F = 1, g = [typeof F, G.F]; } } console.log(F.F(), F.G.F, (F.G as any).g);
+//--- one_name_in_merged_blocks.ts
+// node: no (it reads the name of another block as a global)
+namespace N { export let x = 1; export namespace N { export let y = x; } } namespace N { x++; export namespace N { const N = 7; y += N + x; export const z = () => [x, y, N]; } } console.log(N.x, (N as any).N.y, (N as any).N.z());
+namespace A.A.A { const A = "in"; export const a = A; } console.log(JSON.stringify(A));
+namespace P { export namespace P { export namespace P { export let deep = 1; } } } namespace P { export namespace P { export namespace P { const P = 10; deep += P; { const deep = "inner"; console.log(deep, P); } } } export const all = JSON.stringify(P); } console.log(P.all);
+//--- names_of_a_merged_enum.ts
+// node: no (in its second block an enum has no names of the first one)
+// The members of an enum are no names in a namespace, and the exports of a namespace none in an enum.
+const Red = "outer red", y = "outer y"; enum Color { Red, Green } namespace Color { export const y = 5, red = Red, f = () => [Red, Color.Red, y]; try { console.log((Green as any)); } catch (e: any) { console.log(e.name); } } console.log(Color.red, Color.f());
+enum Color { Blue = (() => y.length)(), Also = Red + 2 } console.log(Color.Blue, Color.Also);
+//--- an_alias_reads_the_object.ts
+try { (() => { namespace b { export import x = N.a; } })(); console.log("no error"); } catch (e: any) { console.log(e.name); }
+enum N { a = 1, b = "b" } namespace P.Q { export enum E { Z = 5 } } namespace c { export import x = N.a; import y = N.b; export import Z = P.Q.E.Z; import E = P.Q.E; export const all = [x, y, Z, E.Z]; } console.log(c, c.x);
+//--- a_store_to_the_name_of_a_block.ts
+// node: no (it stores to the object around `O.N`; in tsc each block has its own name)
+namespace M { const g = () => { ({ M } = { M: 6 } as any); [M] = [(M as any) + 1] as any; return M; }; export const after = () => [g(), typeof M]; const h = (M: any) => M; h(1); } const m = M; console.log(m.after());
+namespace O { export namespace N { export const f = () => { (N as any) = 7; return N; }; } export const g = () => [typeof N, N.f(), typeof N]; } console.log(O.g());
+//--- a_class_with_a_namespace_of_its_name.ts
+// node: no (it reads `G.Reg` in the class, which has no value yet; this is the output of tsc)
+namespace G { export class Reg { static items: string[] = []; static readonly D = new Reg("d"); constructor(n: string) { Reg.items.push(n); } } export namespace Reg { export const k = 1; export const own = () => [Reg.k, Reg.items.length]; } } console.log(G.Reg.items, G.Reg.k, G.Reg.own());
+namespace A { export const early = f(); export function f() { return typeof f; } export namespace f { export const z = 1; } export const late = () => [f.z, f === A.f]; } console.log(A.early, A.f.z, A.late());
+namespace B { export class C { static me = C; static n = C.name; m() { return C; } } export declare namespace C { let q: number; type T = 1; } export function g() { return g; } export declare namespace g { let q: number; } } console.log(B.C.me === B.C, new B.C().m() === B.C, B.g() === B.g, B.C.n);
+namespace B { export namespace C { export const more = [C.n, typeof g]; } export const kept = new C().m() === C; } console.log(B.C.more, B.kept);

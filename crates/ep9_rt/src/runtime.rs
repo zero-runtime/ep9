@@ -419,7 +419,7 @@ impl Runtime {
             if let Some(a) = asked.take() {
                 a.refuse();
             }
-            let flags = self.shared.loader.borrow_mut().typescript.flags(&name);
+            let flags = self.shared.loader.borrow_mut().typescript.for_entry(&name);
             match typescript::commonjs_entry(&source, flags, goal == Goal::Detect) {
                 Ok(Some(unit)) => {
                     return Ok(self.cjs_entry(&name, real, Format::Cjs, Some(unit)));
@@ -499,7 +499,7 @@ impl Runtime {
                 let unit = match asked.and_then(Asked::take) {
                     Some(unit) => unit,
                     None if typescript::is(&name) => {
-                        let flags = self.shared.loader.borrow_mut().typescript.flags(&name);
+                        let flags = self.shared.loader.borrow_mut().typescript.for_entry(&name);
                         typescript::compile_module(&source, flags)
                             .map_err(|e| self.entry_compile_error(&file, &e, false))?
                     }

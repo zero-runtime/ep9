@@ -224,7 +224,8 @@ impl<'a, 's> FnGen<'a, 's> {
     }
 
     /// The computed key of field `p`: ToPropertyKey once, at class definition, into its
-    /// `#.class-field-N` slot `b`.
+    /// `#.class-field-N` slot `b`. A field with `[[Set]]` (`set_field`) keeps the value of the key as
+    /// it is, as the output of tsc does: each store makes a property key of it.
     pub(crate) fn computed_field_key(
         &mut self,
         p: &'a PropertyDefinition<'a>,
@@ -235,6 +236,10 @@ impl<'a, 's> FnGen<'a, 's> {
                 let k = self.b.id_constant(name);
                 self.b.lda_constant(k);
             }
+            None if p.definite => match p.key.as_expression() {
+                Some(key) => self.expr(key)?,
+                None => self.key_to_name(&p.key)?,
+            },
             None => self.key_to_name(&p.key)?,
         }
         self.store_binding_init(b);
