@@ -1911,3 +1911,6 @@ pub use self::strings::NO_SPAN;
 pub(crate) mod host_forms;
 // (`debug/`) The name that tells the text of a `Function()` call from other eval code.
 pub(crate) use self::script::{EVAL_FILE, FUNCTION_FILE};
+// HOST-OBJECTS (H20 part 2; H40 HH-10): objects of one form (a `Timeout`, an `Immediate`): a copy of
+// the first one with other values, and its fields behind one test of the shape.
+mod host_objects;

@@ -15,7 +15,7 @@
 use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local};
 
 use super::event_target::{LazyGlobal, lazy_names};
-use super::{event_target, get, global_value, host_load, object_of, run_lib, shared, util};
+use super::{event_target, get, global_value, host_load, k_of, object_of, run_lib, timers, util};
 
 /// The `K.mods` key of the record of the 2 classes. Not a module id.
 pub(crate) const RECORD: &str = "ep9:abort_controller";
@@ -48,7 +48,7 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     cx.call(f, Local::undefined(), &[n.into()])
 }
 
-/// `n.unref(id)`: the timer `id` does not keep the event loop alive (`AbortSignal.timeout`, and the
+/// `n.unref(timeout)`: the timer does not keep the event loop alive (`AbortSignal.timeout`, and the
 /// option `ref: false` of `lib/timers_promises.js`).
 pub(super) fn host_unref<'s>(
     cx: &mut Cx<'s>,
@@ -56,9 +56,8 @@ pub(super) fn host_unref<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    if let Some(id) = args.get(0).as_int32().and_then(|id| u32::try_from(id).ok()) {
-        shared(cx)?.lp.set_timer_ref(id, false);
-    }
+    let k = k_of(cx, &args)?;
+    timers::unref_from(cx, k, args.get(0))?;
     Ok(Local::undefined())
 }
 

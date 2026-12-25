@@ -394,13 +394,14 @@
     }
     return new PromiseCtor((resolve, reject) => {
       let onAbort;
-      const id = schedule(() => {
+      const timer = schedule(() => {
         if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
         resolve(value);
       });
+      if (options.ref === false) timer.unref();
       if (signal !== undefined && typeof signal.addEventListener === 'function') {
         onAbort = () => {
-          clear(id);
+          clear(timer);
           reject(abortError(signal));
         };
         signal.addEventListener('abort', onAbort, { __proto__: null, once: true });

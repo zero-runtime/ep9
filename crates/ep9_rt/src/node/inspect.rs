@@ -227,6 +227,12 @@ impl<'s> Options<'s> {
         Ok(())
     }
 
+    /// `{ ...options, depth: 0, customInspect: false }` (the custom inspection of a Timeout).
+    pub(super) fn one_level(&mut self) {
+        self.set(DEPTH, Local::int32(0));
+        self.set(CUSTOM_INSPECT, Local::boolean(false));
+    }
+
     /// node: `maxArrayLength` and `maxStringLength` of null are `Infinity`.
     pub(crate) fn finish(&mut self) {
         for i in [MAX_ARRAY, MAX_STRING] {
@@ -770,7 +776,7 @@ pub(super) fn sym_well_known<'s>(
 }
 
 /// `Symbol.for("nodejs.util.inspect.custom")` as a key.
-fn custom_key<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, ep9_vm::JsKey>> {
+pub(super) fn custom_key<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, ep9_vm::JsKey>> {
     let s = cx.new_string("nodejs.util.inspect.custom")?;
     let sym = cx.symbol_for(s)?;
     cx.to_property_key(sym)

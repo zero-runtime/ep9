@@ -8,7 +8,9 @@
 //!                                           no name is hashed. No JS code gets this object
 //!    K[0], K[1]                             the functions `dispatch` and `settle` of a request turn
 //!                                           (serve.rs; set when `Ep9` is made)
-//!    K.cb     id ─► [callback, ...args]     timers, immediates, steps of file operations
+//!    K[2]                                   the record of the timers and immediates, an Array: its
+//!                                           table holds each one that waits (`node/timers.rs`)
+//!    K.cb     id ─► [callback, ...args]     steps of file operations
 //!    K.ticks  [[fn, ...args], ...]          the nextTick list (process.nextTick is stage 3)
 //!    K.main   the promise of a module entry
 //!    K.cjs    file name ─► module object    the require cache (node's `require.cache`; stage 2)
@@ -152,7 +154,7 @@ fn length<'s>(cx: &mut Cx<'s>, a: Local<'s, JsArray>) -> JsResult<u64> {
     }
 }
 
-/// `K.cb[id] = entry` (a new timer or immediate).
+/// `K.cb[id] = entry` (a new step of a file operation).
 pub(crate) fn store<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -164,15 +166,7 @@ pub(crate) fn store<'s>(
     Ok(())
 }
 
-/// `delete K.cb[id]` (a clear; the loop dropped the id first).
-pub(crate) fn release<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: u32) -> JsResult<()> {
-    let cb = cb_table(cx, k)?;
-    cx.delete_index(cb, u64::from(id), false)?;
-    Ok(())
-}
-
-/// Calls `K.cb[id]`. With `release` (a timer that runs once, an immediate) the entry is deleted
-/// before the call.
+/// Calls `K.cb[id]`. With `release` (an operation that ends) the entry is deleted before the call.
 pub(crate) fn call<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -415,6 +409,23 @@ pub(crate) fn serve_fn<'s>(
         return type_error(cx, &format!("K[{}] ({f:?}) is not a function", f as u64));
     }
     Ok(v)
+}
+
+/// The number key of the record of `node/timers.rs`: the next one after those of [`ServeFn`].
+const TIMERS: u64 = 2;
+
+/// `K[2] = r`: the record of the timers and immediates (the bootstrap).
+pub(crate) fn set_timers<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    r: Local<'s, JsArray>,
+) -> JsResult<()> {
+    cx.create_data_property_index_or_throw(k, TIMERS, r)
+}
+
+/// `K[2]`: any value (`node/timers.rs` checks it).
+pub(crate) fn timers<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    cx.get_index(k, TIMERS)
 }
 
 /// `K.json`, a function (`JSON.parse` of the bootstrap).

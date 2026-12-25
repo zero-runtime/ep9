@@ -11,6 +11,8 @@
 //!         then: unhandled rejections ─► the `unhandledRejection` listeners, else guard, and a
 //!               drain, until none is left; with no `process`: one more drain (its error
 //!               dropped), report the first
+//!  Task::Immediate: after a throw that a listener took, the drain comes after the next immediate
+//!           (node; `VmHost::immediate_turn`)
 //!  Task::Io (an HTTP request: serve.rs) = the fetch handler, then the drain; a promise of the
 //!           handler ─► after the drain its answer, then one more drain (both: Ticks::Pushed)
 //!  after a Task::Io or a turn that gave an answer: Isolate::request_ended, once for all its answers
@@ -25,7 +27,7 @@
 //!
 //! | Event | Result |
 //! |---|---|
-//! | a callback, a tick or a job throws, with an `uncaughtException` listener | the listener runs (origin `uncaughtException`); the ticks and jobs behind it run |
+//! | a callback, a tick or a job throws, with an `uncaughtException` listener | the listener runs (origin `uncaughtException`); the ticks and jobs behind it run (behind an immediate: after the next one, which can be the empty one that node queues then) |
 //! | the same with no listener | the `exit` event (code 1), the report, at once: nothing behind it runs. Status: the low 8 bits of `process.exitCode` (1 if it is not set), so an `exit` listener can change it (node's rule) |
 //! | the CommonJS entry or `[eval]` code throws | as a callback (node: no drain; RT call R5) |
 //! | the entry script of `--script` (the ep9 CLI form) throws | one drain in the same host form (the jobs it queued run; an error there is dropped), then status 1 |
@@ -50,10 +52,10 @@ use ep9_vm::{Cx, Exception, Isolate, JsObject, JsResult, Local};
 
 use crate::error::EXIT_JS_ERROR;
 use crate::keep;
-use crate::loop_::{Stop, Task, Turn, TurnHost};
+use crate::loop_::{SLOT, Stop, Task, Turn, TurnHost};
 use crate::module::{BOOT_NAME, EVAL_NAME, Hooks, ModuleId, WRAP_NAME, cjs};
 use crate::net::http::Next;
-use crate::node::process;
+use crate::node::{process, timers};
 use crate::serve;
 use crate::state::ExitState;
 use crate::state::Shared;
@@ -91,6 +93,8 @@ pub(crate) enum EntryJob {
 pub(crate) struct VmHost<'a> {
     iso: &'a mut Isolate,
     shared: Rc<Shared>,
+    /// The last turn left its drain to the next one ([`TurnHost::owes_drain`]).
+    owes_drain: bool,
 }
 
 /// A throw of a callback, a tick or a job: `K.hooks.fatal` decides (`Ok` if an
@@ -177,7 +181,11 @@ pub(crate) fn uncaught_text(e: &Exception) -> String {
 
 impl<'a> VmHost<'a> {
     pub(crate) fn new(iso: &'a mut Isolate, shared: Rc<Shared>) -> VmHost<'a> {
-        VmHost { iso, shared }
+        VmHost {
+            iso,
+            shared,
+            owes_drain: false,
+        }
     }
 
     /// Runs `f` inside `with_cx` and the 3-hook module host; with `guarded`, a throw of `f` goes
@@ -266,12 +274,39 @@ impl<'a> VmHost<'a> {
             .map_or(EXIT_JS_ERROR, ExitState::status)
     }
 
+    /// The turn of an immediate: as [`VmHost::turn`], but after a throw that a listener took, the drain
+    /// waits for the next immediate, as in node.
+    fn immediate_turn(
+        &mut self,
+        f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
+    ) -> Turn {
+        let shared = Rc::clone(&self.shared);
+        let (threw, owes) = (Cell::new(false), Cell::new(false));
+        let ran = self.host_with(false, None, &threw, |cx, k| match f(cx, k) {
+            Ok(()) => drain(cx, k, Ticks::All, &shared.ticks_maybe, &threw),
+            Err(t) => {
+                guard(cx, k, t, &threw)?;
+                owes.set(true);
+                Ok(())
+            }
+        });
+        self.owes_drain = owes.get();
+        let turn = match ran {
+            Ok(()) if self.owes_drain => Turn::Continue,
+            Ok(()) => self.after_drain(true),
+            Err(e) => self.failed(&e, threw.get(), true),
+        };
+        self.end_turn();
+        turn
+    }
+
     /// A turn: `f` (guarded), the drain, then the unhandled rejections.
     pub(crate) fn turn(
         &mut self,
         f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
     ) -> Turn {
         let threw = Cell::new(false);
+        self.owes_drain = false;
         let turn = match self.host(true, &threw, f) {
             Ok(()) => self.after_drain(true),
             Err(e) => self.failed(&e, threw.get(), true),
@@ -563,12 +598,9 @@ impl TurnHost for VmHost<'_> {
                 }
                 self.turn(|cx, k| serve::forget(cx, k, &gone))
             }
-            Task::Timer(id) => {
-                // A timer that runs once left the loop's table: its entry goes before the call.
-                let release = !self.shared.lp.timer_live(id);
-                self.turn(|cx, k| keep::call(cx, k, id, release))
-            }
-            Task::Immediate(id) => self.turn(|cx, k| keep::call(cx, k, id, true)),
+            Task::Timer(id) => self.turn(|cx, k| timers::run_timer(cx, k, id)),
+            Task::Immediate(id) if id & SLOT == 0 => self.turn(|_, _| Ok(())),
+            Task::Immediate(id) => self.immediate_turn(|cx, k| timers::run_immediate(cx, k, id)),
             Task::Drain => self.turn(|_, _| Ok(())),
             Task::Io { handle, token } => {
                 match self.requests_batch(&[Task::Io { handle, token }]) {
@@ -585,6 +617,10 @@ impl TurnHost for VmHost<'_> {
 
     fn run_io_batch(&mut self, tasks: &[Task]) -> Option<Stop> {
         self.requests_batch(tasks)
+    }
+
+    fn owes_drain(&self) -> bool {
+        self.owes_drain
     }
 
     fn waiters(&mut self) -> usize {

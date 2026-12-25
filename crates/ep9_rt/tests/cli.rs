@@ -99,9 +99,16 @@ fn g_a_bad_keep_table_is_a_type_error_not_a_crash() {
         "K.ticks = 1;",
         "K.ticks = [42];",
         "K.ticks = [[42]];",
-        "setTimeout(() => print('never'), 1);\nK.cb = null;",
-        "const id = setTimeout(() => print('never'), 1);\nK.cb[id] = 'x';",
-        "const id = setTimeout(() => print('never'), 1);\ndelete K.cb[id];",
+        "require('node:fs').readFile('x', () => print('never'));\nK.cb = null;",
+        // The record of the timers: gone, no table, a table with no object for the timer.
+        "setTimeout(() => print('never'), 1);\nK[2] = null;",
+        "setTimeout(() => print('never'), 1);\ndelete K[2];",
+        "setTimeout(() => print('never'), 1);\nK[2][3] = 1;",
+        "setTimeout(() => print('never'), 1);\nK[2][3][0] = 'x';",
+        "setTimeout(() => print('never'), 1);\nK[2][3].length = 0;",
+        "setImmediate(() => print('never'));\nK[2][3].length = 0;",
+        "setImmediate(() => print('never'));\nK[2].length = 3;",
+        "setTimeout(() => print('never'), 1);\nK[2][1] = {};\nsetTimeout(() => print('never'), 1);",
         "K.ticks.push([print, 'never']);\nObject.freeze(K.ticks);",
         // A cheap sparse list: a copy of 2^32 - 1 entries would end in an abort or an OOM kill.
         "K.ticks.push([print, 'never']);\nK.ticks.length = 2 ** 32 - 1;",
@@ -129,6 +136,28 @@ fn g_a_bad_keep_table_is_a_type_error_not_a_crash() {
             );
         }
     }
+}
+
+/// A program that puts its own object in the place of the first Timeout can write what the loop takes for
+/// a place. One that was not given out is none: no list grows to it (2^31 places are 64 GB), and the next
+/// timer runs.
+#[test]
+fn a_forged_place_of_a_timer_is_none() {
+    let src = "const K = globalThis[Symbol.for('ep9.rt')];
+        const { refresh } = setTimeout(() => {}, 1);
+        const f = 0;
+        K[2][1] = { f, f1: f, f2: f, f3: f, f4: f, f5: f, f6: f, f7: f, f8: f, f9: f, f10: f, f11: f, f12: f, f13: f };
+        for (const place of [2 ** 31 - 1, 2 ** 31 - 2, 2 ** 26, -5, 1.5, 'x', null]) {
+            const t = setTimeout(() => print('own', place), 5);
+            t.f13 = place;
+            refresh.call(t);
+            t.f13 = place;
+            clearTimeout(t);
+        }
+        setTimeout(() => print('last'), 10);";
+    let out = ep9rt(&["-e", src], &[]);
+    let got = (out.code, out.stdout.as_str());
+    assert_eq!(got, (Some(0), "last\n"), "{}", out.stderr);
 }
 
 #[test]

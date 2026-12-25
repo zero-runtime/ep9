@@ -35,8 +35,6 @@ hooks @vitejs/plugin-vue: *  # node:worker_threads (lane node-threads), node:tty
 utils: *  # node:worker_threads (lane node-threads)
 builds: *  # node:worker_threads (lane node-threads), node:tty (lane node-process), crypto.hash (lane node-child), the first line of error.stack in this.error() (lane error-stack)
 watch: *  # node:worker_threads (lane node-threads)
-cli: --version [late]  # a timer is a number, with no unref() (lane node-timers)
-cli: -v [late]  # a timer is a number, with no unref() (lane node-timers)
 cli: --help [status 1]  # process.stderr as a Stream (lane node-process)
 cli: --help in colors [status 1]  # process.stderr as a Stream (lane node-process)
 cli: no argument [status 1]  # process.stderr as a Stream (lane node-process), node:worker_threads (lane node-threads), crypto.randomBytes (lane node-child)

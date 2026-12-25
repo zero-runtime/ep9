@@ -154,8 +154,9 @@ fn c_an_unhandled_rejection_gives_status_1() {
     assert_eq!((status, out.as_str()), (0, "handled late\n"));
 }
 
-/// The keys of `K.cb` and the length of `K.ticks` after the run.
-fn keep_table_size(rt: &mut Runtime) -> (usize, f64) {
+/// The keys of `K.cb`, the length of `K.ticks` and the objects in the table of the timers (`K[2][3]`)
+/// after the run.
+fn keep_table_size(rt: &mut Runtime) -> (usize, f64, usize) {
     rt.isolate()
         .with_cx(|cx| {
             let key = cx.new_string("ep9.rt")?;
@@ -167,7 +168,14 @@ fn keep_table_size(rt: &mut Runtime) -> (usize, f64) {
             let n = cx.get(keys, "length")?.as_number().expect("a length");
             let ticks = cx.get(k, "ticks")?.as_object().expect("K.ticks");
             let t = cx.get(ticks, "length")?.as_number().expect("a length");
-            Ok((n as usize, t))
+            let record = cx.get(k, "2")?.as_object().expect("K[2]");
+            let table = cx.get(record, "3")?.as_object().expect("K[2][3]");
+            let places = cx.get(table, "length")?.as_number().expect("a length") as u32;
+            let mut held = 0;
+            for i in 0..places {
+                held += usize::from(cx.get(table, i.to_string().as_str())?.is_object());
+            }
+            Ok((n as usize, t, held))
         })
         .expect("the keep table reads")
 }
@@ -179,6 +187,7 @@ fn d_the_keep_table_is_empty_after_the_run() {
         "const a = setTimeout((x) => print('a', x), 1, 'arg');\n\
          const b = setTimeout(() => print('never'), 2);\n\
          clearTimeout(b);\n\
+         setTimeout(() => { setTimeout(() => print('never'), 60000).unref(); }, 1);\n\
          let n = 0;\n\
          const i = setInterval(() => { n += 1; print('i', n); if (n === 3) clearInterval(i); }, 1);\n\
          setImmediate((x, y) => print('imm', x, y), 1, 2);\n\
@@ -202,7 +211,8 @@ fn d_the_keep_table_is_empty_after_the_run() {
         (status, out.as_str()),
         (0, "tick\nimm 1 2\na arg\ni 1\ni 2\ni 3\n")
     );
-    assert_eq!(sizes, (0, 0.0));
+    // (the one timer that waits and does not keep the loop alive)
+    assert_eq!(sizes, (0, 0.0, 1));
 }
 
 #[test]
@@ -231,6 +241,7 @@ fn e_an_esm_entry_runs_its_promise_jobs_before_the_ticks() {
 fn timers_coerce_the_delay_and_pass_their_arguments() {
     let (status, out) = script(
         "setTimeout(() => print('2 as a string'), '2');\n\
+         process.removeAllListeners('warning').on('warning', (w) => print(w.name));\n\
          setTimeout(() => print('-5 is 1'), -5);\n\
          setTimeout(() => print('NaN is 1'), NaN);\n\
          setTimeout(() => print('2**31 is 1'), 2 ** 31);\n\
@@ -242,8 +253,53 @@ fn timers_coerce_the_delay_and_pass_their_arguments() {
         (status, out.as_str()),
         (
             0,
-            "number 5 4\n-5 is 1\nNaN is 1\n2**31 is 1\n1.9 is 1\n2 as a string\nargs x y undefined\n"
+            "object 2 1\nTimeoutNegativeWarning\nTimeoutNaNWarning\nTimeoutOverflowWarning\n-5 is 1\nNaN is 1\n2**31 is 1\n1.9 is 1\n2 as a string\nargs x y undefined\n"
         )
+    );
+}
+
+/// An Immediate that a program gives to `clearTimeout` as a timer, and the other way round: it ends, and
+/// what waits behind it runs. (node's own lists break there: nothing behind it runs, and node does not
+/// end.)
+#[test]
+fn an_object_of_one_timer_class_used_as_one_of_the_other() {
+    let (status, out) = script(
+        "const mixed = setImmediate(() => print('never'));\n\
+         mixed._onTimeout = () => print('never');\n\
+         clearTimeout(mixed);\n\
+         setImmediate(() => print('next', mixed._destroyed));\n\
+         const other = setTimeout(() => print('never'), 1);\n\
+         other._onImmediate = () => print('never');\n\
+         clearImmediate(other);\n\
+         setTimeout(() => print('last', other._destroyed), 5);\n\
+         const both = setImmediate(() => print('once'));\n\
+         both._idleTimeout = 2 ** 31 - 1;\n\
+         other.refresh.call(both);\n",
+    );
+    assert_eq!((status, out.as_str()), (0, "next true\nonce\nlast true\n"));
+}
+
+/// The table of the timers holds them as own elements: setters for indices on the prototypes of Array do
+/// not get them. (node's own queue of the lists breaks there.)
+#[test]
+fn setters_for_indices_do_not_get_the_timers() {
+    let (status, out) = script(
+        "for (const proto of [Array.prototype, Object.prototype]) {\n\
+           for (let i = 0; i < 4; i++) {\n\
+             Object.defineProperty(proto, i, { get() {}, set() { print('a setter ran'); } });\n\
+           }\n\
+         }\n\
+         const cleared = setTimeout(print, 1, 'never');\n\
+         setTimeout(print, 1, 'timeout');\n\
+         setImmediate(print, 'immediate');\n\
+         clearTimeout(cleared);\n\
+         const again = setInterval(() => { print('interval'); clearInterval(again); }, 20);\n",
+    );
+    let mut lines: Vec<&str> = out.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(
+        (status, lines),
+        (0, vec!["immediate", "interval", "timeout"])
     );
 }
 

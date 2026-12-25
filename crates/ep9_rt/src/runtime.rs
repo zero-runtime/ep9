@@ -188,6 +188,7 @@ impl Runtime {
             console: Default::default(),
             patterns: RefCell::default(),
             serve: crate::serve::State::default(),
+            timers: crate::node::timers::State::default(),
             files: crate::node::Files::default(),
             units: load::Units::new(opts.load_stats),
             inspect: Default::default(),
@@ -1014,10 +1015,10 @@ mod tests {
     }
 
     /// Runs `code` to its end with the test clock; gives its output and the isolate's GC counts.
-    fn gcs_of(code: &'static str) -> (String, ep9_heap::GcStats) {
+    fn gcs_of(code: String) -> (String, ep9_heap::GcStats) {
         on_thread(move || {
             let buf = Arc::new(Mutex::new(Vec::new()));
-            let mut o = opts(code, &buf);
+            let mut o = opts(&code, &buf);
             o.clock = ClockKind::Test;
             let mut rt = Runtime::new(o).expect("a runtime");
             let _g = guard(&mut rt);
@@ -1026,20 +1027,35 @@ mod tests {
         })
     }
 
-    /// TURN-GC: 400 turns of about 100 KB. Each budget GC runs between two of them (a quiet GC), and
-    /// so do the GCs of a loop of immediates.
+    /// TURN-GC: 400 turns of about 100 KB. The budget GCs run between two of them (a quiet GC), and so do
+    /// the GCs of a loop of immediates. A GC that an allocation asked for runs at the next poll, and that
+    /// can come before the end of the turn: it depends on the bytes of a turn. So this takes 6 sizes and
+    /// allows 1 of 8 GCs (measured with 48 sizes: 1 of 230).
     #[test]
     fn the_budget_gcs_of_a_loop_run_between_its_turns() {
-        for code in [
-            "let n = 0; const t = setInterval(() => { for (let i = 0; i < 60; i++) \
-             'x'.repeat(1600 + i); if (++n === 400) { clearInterval(t); print(n); } }, 5);",
-            "let n = 0; const f = () => { for (let i = 0; i < 60; i++) 'x'.repeat(1600 + i); \
-             if (++n < 400) setImmediate(f); else print(n); }; f();",
+        for (head, tail) in [
+            (
+                "let n = 0; const t = setInterval(() => {",
+                "if (++n === 400) { clearInterval(t); print(n); } }, 5);",
+            ),
+            (
+                "let n = 0; const f = () => {",
+                "if (++n < 400) setImmediate(f); else print(n); }; f();",
+            ),
         ] {
-            let (out, s) = gcs_of(code);
-            assert_eq!(out, "400\n");
-            assert!(s.collections >= 3, "{s:?}");
-            assert_eq!(s.quiet_collections, s.collections, "{s:?}");
+            let (mut all, mut quiet) = (0, 0);
+            for size in (1600..1900).step_by(50) {
+                let work = format!("for (let i = 0; i < 60; i++) 'x'.repeat({size} + i);");
+                let (out, s) = gcs_of(format!("{head} {work} {tail}"));
+                assert_eq!(out, "400\n");
+                assert!(s.collections >= 3, "{s:?}");
+                all += s.collections;
+                quiet += s.quiet_collections;
+            }
+            assert!(
+                (all - quiet) * 8 <= all,
+                "{quiet} of {all} between two turns"
+            );
         }
     }
 

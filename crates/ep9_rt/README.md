@@ -459,7 +459,18 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   those of `uncaughtException` with the origin `unhandledRejection` (`turn.rs`).
 - `console` (`console.rs`, `console_state.rs`): the output functions, `assert`, `count`, `group`,
   `table`, `time`, `trace`.
-- Not yet: the `Timeout` object (a timer is an int32 id), the event `rejectionHandled` (the VM tells no late
+- Timers (`src/node/timers.rs`): `setTimeout` and `setInterval` give node's `Timeout`, `setImmediate` its
+  `Immediate`, with node's fields, methods, number and `util.inspect` text; `clearTimeout` and
+  `clearInterval` take the object, its number (once a program has read it: `+t`) or the text of the number.
+  A delay above 2^31-1, below 0 or NaN is 1, with node's warning. A timer or an immediate with `unref()`
+  does not keep the process alive. A Proxy of a timer, or an object that inherits from one, works as the
+  timer. Timers with the same delay are one list, and a due list runs before the next one starts. After an
+  immediate whose throw an `uncaughtException` listener took, the next immediate runs before the ticks and
+  jobs, as in node (`turn.rs`). Not as in node: after such a timer the ticks and jobs run first, and a
+  `refresh()` in them counts for the next timer; a Timeout shows one `TimersList` for all lists, an
+  Immediate does not show the next one, `Symbol(triggerId)` is 1 (no async hooks), and a setter for a
+  field on a prototype does not run when a timer is made.
+- Not yet: the event `rejectionHandled` (the VM tells no late
   handler), the `Console` class, the `MODULE_TYPELESS_PACKAGE_JSON` warning.
 
 ## The modules that tsc and prettier use (M4 exit 3)
@@ -513,7 +524,7 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 |---|---|---|
 | `node:querystring` | `more.rs`, `lib/querystring.js` | all |
 | `node:url` | `more.rs` (the older functions and `Url`, as host functions), `lib/url_legacy.js` (their code: it opens at the first call of one), `web/lib/url.js` | all: `parse`, `format`, `resolve`, `resolveObject`, `Url`, `fileURLToPathBuffer` beside the WHATWG part |
-| `node:timers/promises` | `more.rs`, `lib/timers_promises.js` | all but `setImmediate(value, { ref: false })`, which throws. `timers.promises` has accessors until the first read or write of one of its 4 properties, because `import 'node:timers'` reads it |
+| `node:timers/promises` | `more.rs`, `lib/timers_promises.js` | all. `timers.promises` has accessors until the first read or write of one of its 4 properties, because `import 'node:timers'` reads it |
 | `node:stream/promises`, `stream.pipeline`, `Readable.from` | `more.rs`, `lib/stream_more.js` | all but the parts of a pipeline that need `Duplex.from`, which throw |
 | `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | `net_names.rs`, `lib/net_names.js` | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data and `net.isIP` are real |
 

@@ -27,7 +27,7 @@
 //! | `node:module` | Rust (`module.rs`) | first use |
 //! | (`Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`: the V8 stack API shim, map M4 W16 S1) | `stack.rs` + `lib/stack.js` (node's default prepare, MIT), one per realm | the bootstrap (the 3 properties); `lib/stack.js` at the first call |
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
-//! | `node:timers` | the timer globals (`globals.rs`) | the bootstrap: the 6 functions exist then (`timers.promises`: an object at its first read, its functions at the first read of one) |
+//! | `node:timers` | the timer globals (`globals.rs`): Rust (`timers.rs`: the functions, the classes `Timeout` and `Immediate`; a port of node's, MIT) | the bootstrap: the 6 functions exist then; the classes at the first timer (`timers.promises`: an object at its first read, its functions at the first read of one) |
 //! | `node:vm` | Rust (`vm.rs`: realms, compile, run) + `lib/vm.js` (the API, node's checks, the sandbox sync; the checks are a port of node's, MIT: `THIRD-PARTY-LICENSE`) | first use |
 //! | (the globals `DOMException`, `structuredClone`) | `crate::clone` (Rust) + `lib/domexception.js` (a port of node's, MIT), cached as `K.mods["ep9:domexception"]` | first use |
 //! | `node:url` | the WHATWG part (research 38 phase U4b): functions and classes of the record `K.mods["ep9:url"]` (`web/url.rs`, `web/lib/url.js`, which the bootstrap runs for the globals `URL` and `URLSearchParams`); the older half (`url.parse`): `more.rs` + `lib/url_legacy.js` (a port of node's, MIT) | first use; `lib/url_legacy.js` at the first call of an older function |
@@ -65,6 +65,7 @@ mod perf_hooks;
 pub(crate) mod process;
 mod stack;
 mod stream;
+pub(crate) mod timers;
 mod util;
 pub(crate) mod vm;
 
@@ -258,10 +259,10 @@ const MODULE: &[&str] = &["builtinModules", "isBuiltin", "createRequire"];
 const TIMERS: &[&str] = &[
     "setTimeout",
     "clearTimeout",
-    "setInterval",
-    "clearInterval",
     "setImmediate",
     "clearImmediate",
+    "setInterval",
+    "clearInterval",
     "promises",
 ];
 
