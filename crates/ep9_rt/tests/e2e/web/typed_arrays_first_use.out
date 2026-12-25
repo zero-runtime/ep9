@@ -1,0 +1,15 @@
+Int8Array: none
+Uint8Array: string true false true
+Uint16Array: number true true true
+a+b=%C3%A9%7E*&%F0%9F%98%80=%27%28%29
+x=%C3%A9
+[object Uint8Array] 2 Uint8Array false
+Int8Array: none
+Uint8Array: string true false true
+Uint16Array: number true true true
+Float64Array: function true false true
+ArrayBuffer: function true false true
+Atomics: object true false true
+TypedArray true
+true
+false undefined 16

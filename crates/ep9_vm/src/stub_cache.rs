@@ -102,7 +102,7 @@ pub(crate) struct StubCache {
     /// of it misses; it never answers wrong (rule S-5 of the car 3 design). One pointer, as the
     /// flag `Rc` of the base was:
     /// `StubCache`, and so the `Runtime` field offsets that the handlers read, keep their size.
-    lean: Rc<Lean>,
+    lean: LeanRef,
 }
 
 impl StubCache {
@@ -119,9 +119,9 @@ impl StubCache {
         let Ok(entries): Result<Rc<[Entry; ENTRIES]>, _> = all.try_into() else {
             unreachable!("ENTRIES entries")
         };
-        let lean = Lean::new();
+        let lean = Lean::empty();
         // One weak source empties both tables (each only if its flag is set; no arm test).
-        let (e, l) = (Rc::clone(&entries), Rc::clone(&lean));
+        let (e, l) = (Rc::clone(&entries), lean.clone());
         heap.add_weak_source(move |_| {
             #[cfg(feature = "ic-stats")]
             lean_stats::gc();
@@ -322,11 +322,11 @@ struct Lean {
 
 impl Lean {
     /// The empty tables: zeroed memory (every word of an empty entry and the flag are 0).
-    fn new() -> Rc<Lean> {
-        let all: Rc<MaybeUninit<Lean>> = Rc::new_zeroed();
-        // SAFETY: a `Lean` is `Cell<u64>` words, 2 `Cell<bool>` and a `Cell<u32>`; the all-zero bit
-        // pattern is a valid value of each (0, false), so the zeroed memory is an initialized `Lean`.
-        unsafe { all.assume_init() }
+    fn empty() -> LeanRef {
+        // The memory comes from the allocator zeroed, so no page is written here. (`Rc::new_zeroed`
+        // writes all of it itself on Unix: 48 pages at each start, because the tables stand at a
+        // 32-byte boundary.)
+        LeanRef::new_zeroed()
     }
 
     /// Empties every entry of both regions (primary and victim) if one was inserted since the
@@ -582,12 +582,12 @@ pub(crate) fn victim_index_of(id: u32, name: u64) -> usize {
 /// Tests: a lean table of its own (no isolate, no flush source), for the unit tests of the
 /// lean form: (insert, find, get, flush, len).
 #[cfg(test)]
-pub(crate) struct LeanForTest(Rc<Lean>);
+pub(crate) struct LeanForTest(LeanRef);
 
 #[cfg(test)]
 impl LeanForTest {
     pub(crate) fn new() -> LeanForTest {
-        LeanForTest(Lean::new())
+        LeanForTest(Lean::empty())
     }
     pub(crate) fn insert(&self, op: Op, id: u32, name: u64, handler: u64) {
         self.0.insert(op, id, name, handler);
@@ -935,4 +935,142 @@ pub(crate) fn takes_chain_name(rt: &Runtime) -> bool {
 thread_local! {
     /// Tests: the answer of each [`turn`] on this thread, if there is one.
     pub(crate) static TURNS: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+// ---- the memory of the lean tables --------------------------------------------------------------
+// At the file end: no line above moves.
+//
+// The tables stand at a boundary of 128 bytes, the longest cache line of the targets, more than the
+// allocator gives by itself. For such a layout `std::alloc::alloc_zeroed` of Unix takes an aligned
+// block and writes the zeros itself: 48 pages written at each start, most of them never used after
+// that. So the block here has room for the boundary, and the allocator gives it zeroed: large blocks
+// are new pages of the OS, which are zero with no write.
+
+use core::ptr::NonNull;
+use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
+
+/// A block of [`LeanRef`]: the head of an `Rc`, then the tables.
+#[repr(C)]
+struct LeanBlock {
+    /// The number of [`LeanRef`]s to the block; it is freed with the last one.
+    owners: Cell<usize>,
+    /// What the allocator gave: less than [`LeanRef::LINE`] bytes before this block.
+    start: Cell<*mut u8>,
+    lean: Lean,
+}
+
+/// A shared reference to the lean tables, as an `Rc<Lean>`: one pointer, one thread.
+struct LeanRef(NonNull<LeanBlock>);
+
+impl LeanRef {
+    /// The boundary of the tables.
+    const LINE: usize = 128;
+
+    /// The memory of a block at any boundary of the allocator.
+    const LAYOUT: Layout = {
+        match Layout::from_size_align(size_of::<LeanBlock>() + Self::LINE, align_of::<usize>()) {
+            Ok(layout) => layout,
+            Err(_) => panic!("a small layout"),
+        }
+    };
+
+    /// Zeroed tables with one owner.
+    fn new_zeroed() -> LeanRef {
+        // SAFETY: the size is not 0.
+        let start = unsafe { alloc_zeroed(Self::LAYOUT) };
+        if start.is_null() {
+            handle_alloc_error(Self::LAYOUT);
+        }
+        let lean = start.addr() + core::mem::offset_of!(LeanBlock, lean);
+        let skip = lean.wrapping_neg() % Self::LINE;
+        // SAFETY: `skip` is less than `LINE`, and the layout has that much room.
+        let block = unsafe { start.add(skip) }.cast::<LeanBlock>();
+        // SAFETY: `block` is aligned (the tables are at `LINE`, and the offset of the tables is a
+        // multiple of the alignment) and inside the allocation, which nothing else uses. A
+        // `LeanBlock` is `Cell`s of integers, bools and a raw pointer; the all-zero bit pattern is a
+        // valid value of each, so the zeroed memory is an initialized `LeanBlock`.
+        let head = unsafe { &*block };
+        head.owners.set(1);
+        head.start.set(start);
+        LeanRef(NonNull::from(head))
+    }
+
+    #[inline(always)]
+    fn block(&self) -> &LeanBlock {
+        // SAFETY: the block lives as long as an owner does, and it is only changed through `Cell`s.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl Clone for LeanRef {
+    fn clone(&self) -> LeanRef {
+        let owners = &self.block().owners;
+        owners.set(owners.get() + 1);
+        LeanRef(self.0)
+    }
+}
+
+impl Drop for LeanRef {
+    fn drop(&mut self) {
+        let block = self.block();
+        let left = block.owners.get() - 1;
+        block.owners.set(left);
+        if left == 0 {
+            let start = block.start.get();
+            // SAFETY: this was the last owner; `start` came from `alloc_zeroed` with this layout, and
+            // the block has no field with a drop.
+            unsafe { dealloc(start, Self::LAYOUT) }
+        }
+    }
+}
+
+impl core::ops::Deref for LeanRef {
+    type Target = Lean;
+
+    #[inline(always)]
+    fn deref(&self) -> &Lean {
+        &self.block().lean
+    }
+}
+
+const _: () = {
+    assert!(size_of::<LeanRef>() == size_of::<usize>());
+    // The tables stand where an `Rc` had them: the handlers read them at this offset.
+    assert!(core::mem::offset_of!(LeanBlock, lean) == 32);
+    assert!(LeanRef::LINE.is_multiple_of(align_of::<LeanBlock>()));
+    assert!(!core::mem::needs_drop::<LeanBlock>());
+};
+
+#[cfg(test)]
+mod memory_tests {
+    use super::*;
+
+    /// New tables are empty and stand at their boundary; each owner sees the same ones, and they
+    /// live until the last owner goes.
+    #[test]
+    fn the_lean_tables_live_as_long_as_an_owner() {
+        let made: Vec<LeanRef> = (0..8).map(|_| Lean::empty()).collect();
+        for t in &made {
+            let at = core::ptr::from_ref::<Lean>(t).addr();
+            assert_eq!(at % LeanRef::LINE, 0);
+            assert_eq!(t.len(), 0);
+            assert!(!t.used.get() && !t.base_used.get() && t.turn.get() == 0);
+            let last = &t.victim[1][VICTIM_ENTRIES - 1];
+            assert_eq!((last.name.get(), last.handler.get()), (0, 0));
+            assert_eq!(t.block().owners.get(), 1);
+        }
+        let a = Lean::empty();
+        let b = a.clone();
+        assert_eq!(a.block().owners.get(), 2);
+        // An entry by its place, not by `insert`: the index of a name is `asm!`, and Miri runs this.
+        a.primary[0][3].set(8, 64, 7);
+        a.used.set(true);
+        assert!(core::ptr::eq::<Lean>(&*a, &*b));
+        drop(a);
+        assert_eq!(b.block().owners.get(), 1);
+        let e = &b.primary[0][3];
+        assert!(e.holds(8, 64) && e.handler.get() == 7 && b.len() == 1);
+        b.flush();
+        assert_eq!(b.len(), 0);
+    }
 }

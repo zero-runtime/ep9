@@ -1281,3 +1281,28 @@ fn href_strings_are_ascii_text_equal_to_ep9_url() {
         Ok(())
     });
 }
+
+/// No file that runs at each start reads a global of a lazy group (`ep9_vm` `LAZY_GROUPS`): one such
+/// read makes the whole group (the typed arrays have 16 globals) for every program.
+#[test]
+fn the_start_files_make_no_lazy_group() {
+    use ep9_frontend::Strictness;
+    let lazy = "Temporal Intl ArrayBuffer SharedArrayBuffer DataView Int8Array Uint8Array \
+                Uint8ClampedArray Int16Array Uint16Array Int32Array Uint32Array BigInt64Array \
+                BigUint64Array Float16Array Float32Array Float64Array Atomics";
+    let mut reads = 0;
+    for source in crate::web::START_SOURCES {
+        let unit = ep9_frontend::compile_script_with_completion(source, Strictness::Strict)
+            .expect("an embedded file compiles");
+        let text = ep9_bytecode::disassemble(&unit);
+        for line in text.lines().filter(|l| l.contains(" LdaGlobal")) {
+            let name = line.split('"').nth(1).expect("the name of a global");
+            assert!(!lazy.split_whitespace().any(|l| l == name), "{line}");
+            reads += 1;
+        }
+    }
+    assert!(
+        reads > 50,
+        "the text form of a global read changed: {reads}"
+    );
+}

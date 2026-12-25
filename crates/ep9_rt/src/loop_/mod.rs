@@ -637,6 +637,11 @@ impl Loop {
         self.net.borrow_mut().unwatch(id);
     }
 
+    /// Closes every listener and connection now. The system still sends what they wrote.
+    pub(crate) fn close_sockets(&self) {
+        drop(self.net.take());
+    }
+
     /// Ends the write side of the connection `id` after its out buffer; reads go on.
     pub(crate) fn net_finish(&self, id: u32) {
         self.net.borrow_mut().finish(id);

@@ -18,6 +18,7 @@
 //! | Each definition has one function object per realm, made in table order | identity: `Builtin(i)` twice is one object; a fixed heap layout |
 //! | Realm init walks the tables in a fixed order: VM table, then the embedder's; inside, module order, then entry order | two isolates have the same property order |
 //! | A table is checked before use: blocks, indices, kinds, intrinsics, aliases and duplicate keys | a table error is an `IsolateError`, never a half-built realm |
+//! | The table code runs at each process start: it keeps ids as bit sets, hashes nothing and compares few names | the start of a small program |
 //! | A constructor a table makes gets `prototype` {} as its first table key; `%Proxy%` gets none | §20 (`Number.prototype` and the others); a key before it would make the lazy `prototype` (`props::own_add`); §28.2.2 (`exotic::is_lazy_prototype` makes none for `%Proxy%`) |
 //!
 //! Core intrinsics (the prototypes, `%Iterator.prototype%`, `%ArrayIteratorPrototype%` and the
@@ -29,7 +30,6 @@
 use core::cell::{Cell, RefCell};
 use core::fmt::Write as _;
 use core::ptr::NonNull;
-use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use ep9_heap::{RootStrength, Slot};
@@ -39,11 +39,11 @@ use crate::abi::HostFn;
 use crate::atoms::{self, Atom};
 use crate::conv::num;
 use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED};
+use crate::function_info::{FnName, FunctionInfo};
 use crate::kinds::{is_object, is_symbol};
 use crate::object::{self, attr, own_define, own_get};
 use crate::runtime::{Root, Runtime, val};
 use crate::symbol;
-use crate::unit::FunctionInfo;
 
 // ---- ids --------------------------------------------------------------------------------------
 
@@ -1242,12 +1242,12 @@ impl BuiltinDef {
         }
     }
 
-    /// The function's `name` property: "get x" / "set x" for accessors.
-    fn function_name(&self) -> String {
+    /// The function's `name` property: "get x" / "set x" for accessors; else the text of the table.
+    fn function_name(&self) -> FnName {
         match self.kind {
-            BuiltinKind::Getter => format!("get {}", self.name),
-            BuiltinKind::Setter => format!("set {}", self.name),
-            _ => self.name.to_string(),
+            BuiltinKind::Getter => FnName::Own(["get ", self.name].concat()),
+            BuiltinKind::Setter => FnName::Own(["set ", self.name].concat()),
+            _ => FnName::InUnit(self.name),
         }
     }
 }
@@ -1636,6 +1636,113 @@ pub(crate) fn check(embedder: Option<&'static BuiltinTable>) -> Result<(), Strin
     }
 }
 
+/// A set of intrinsic ids: one bit per id. The table code runs at each process start, so it hashes
+/// nothing and compares few names.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct IdSet([u64; IntrinsicId::ALL.len().div_ceil(64)]);
+
+impl IdSet {
+    /// Adds `id`; false if the set has it already.
+    fn insert(&mut self, id: IntrinsicId) -> bool {
+        let new = !self.contains(id);
+        self.0[id as usize / 64] |= 1 << (id as usize % 64);
+        new
+    }
+
+    fn contains(&self, id: IntrinsicId) -> bool {
+        self.0[id as usize / 64] >> (id as usize % 64) & 1 != 0
+    }
+
+    /// True if an id is in both sets.
+    fn meets(&self, other: &IdSet) -> bool {
+        self.0.iter().zip(&other.0).any(|(a, b)| a & b != 0)
+    }
+
+    /// True if each id of the set is in `other` too.
+    fn within(&self, other: &IdSet) -> bool {
+        self.0.iter().zip(&other.0).all(|(a, b)| a & !b == 0)
+    }
+
+    fn add_all(&mut self, other: &IdSet) {
+        for (a, b) in self.0.iter_mut().zip(&other.0) {
+            *a |= b;
+        }
+    }
+}
+
+impl FromIterator<IntrinsicId> for IdSet {
+    fn from_iter<I: IntoIterator<Item = IntrinsicId>>(ids: I) -> IdSet {
+        let mut set = IdSet::default();
+        for id in ids {
+            set.insert(id);
+        }
+        set
+    }
+}
+
+/// The keys that [`check_tables`] saw so far: one list per target, newest first.
+struct SeenKeys {
+    /// Per key: a mark that equal keys share ([`SeenKeys::mark`]), and the key before it on the same
+    /// target ([`SeenKeys::END`]: none). A walk reads only this list until two marks are equal.
+    marks: Vec<(u64, u32)>,
+    keys: Vec<&'static PropDef>,
+    /// The newest key of each target (index `IntrinsicId as usize`).
+    last: [u32; IntrinsicId::ALL.len()],
+}
+
+impl SeenKeys {
+    const END: u32 = u32::MAX;
+
+    fn with_capacity(n: usize) -> SeenKeys {
+        SeenKeys {
+            marks: Vec::with_capacity(n),
+            keys: Vec::with_capacity(n),
+            last: [Self::END; IntrinsicId::ALL.len()],
+        }
+    }
+
+    /// The first 7 bytes of a name and its length (cut to a byte, never 0), or the number of a symbol:
+    /// two equal keys have one mark; two keys with one mark need not be equal.
+    fn mark(k: &PropKey) -> u64 {
+        match k.string_text() {
+            Some(t) => {
+                let mut b = [0; 8];
+                let n = t.len().min(7);
+                b[..n].copy_from_slice(&t.as_bytes()[..n]);
+                b[7] = t.len().clamp(1, 255) as u8;
+                u64::from_le_bytes(b)
+            }
+            None => match k {
+                PropKey::Symbol(w) => w.0 as u64,
+                PropKey::Atom(_) | PropKey::Str(_) => unreachable!("a string key has a text"),
+            },
+        }
+    }
+
+    /// The property `key` of `target`, if it was seen.
+    fn find(&self, target: IntrinsicId, key: &PropKey) -> Option<&'static PropDef> {
+        let mark = Self::mark(key);
+        let mut at = self.last[target as usize];
+        while let Some(&(m, before)) = self.marks.get(at as usize) {
+            if m == mark {
+                let p = self.keys[at as usize];
+                if p.key.same(key) {
+                    return Some(p);
+                }
+            }
+            at = before;
+        }
+        None
+    }
+
+    fn push(&mut self, target: IntrinsicId, p: &'static PropDef) {
+        let last = &mut self.last[target as usize];
+        self.marks.push((Self::mark(&p.key), *last));
+        self.keys.push(p);
+        *last = self.keys.len() as u32 - 1;
+    }
+}
+
 /// The table rules: blocks below 128 and unique; at most 512 definitions per block; each
 /// intrinsic made once (never the VM-internal `IntrinsicId::RealmFuses`), and a core one only
 /// named (by the VM table, as the builtin realm init makes it from); the prototype of a new
@@ -1648,16 +1755,18 @@ pub(crate) fn check(embedder: Option<&'static BuiltinTable>) -> Result<(), Strin
 /// (`check_links`).
 pub fn check_tables(tables: &[&BuiltinTable]) -> Result<(), String> {
     let modules = || tables.iter().flat_map(|t| t.modules.iter());
-    let mut blocks = HashSet::new();
-    let mut made: HashSet<IntrinsicId> = IntrinsicId::ALL
+    let mut blocks = [false; BuiltinId::BLOCKS];
+    let mut made: IdSet = IntrinsicId::ALL
         .into_iter()
         .filter(|id| id.is_core())
         .collect();
     // The constructors the modules make, in walk order, with the module that makes each.
     let mut constructors: Vec<(IntrinsicId, &'static str)> = Vec::new();
+    let mut is_constructor = IdSet::default();
     for m in modules() {
         let at = |what: String| format!("builtin table module `{}`: {what}", m.name);
-        if usize::from(m.block) >= BuiltinId::BLOCKS || !blocks.insert(m.block) {
+        let used = blocks.get_mut(usize::from(m.block));
+        if used.is_none_or(|used| core::mem::replace(used, true)) {
             return Err(at(format!(
                 "block {} is out of range or used twice",
                 m.block
@@ -1669,7 +1778,7 @@ pub fn check_tables(tables: &[&BuiltinTable]) -> Result<(), String> {
         for d in m.intrinsics {
             // Pass 2 makes intrinsics in walk order: a prototype must exist by then.
             if let IntrinsicValue::Object { proto: Some(p) } = d.value
-                && !made.contains(&p)
+                && !made.contains(p)
             {
                 return Err(at(format!(
                     "{} has the prototype {}, which is not made before it",
@@ -1698,62 +1807,55 @@ pub fn check_tables(tables: &[&BuiltinTable]) -> Result<(), String> {
                     let ctor = m.defs[usize::from(i)].kind == BuiltinKind::Constructor;
                     if ctor && d.id != IntrinsicId::Proxy {
                         constructors.push((d.id, m.name));
+                        is_constructor.insert(d.id);
                     }
                 }
                 IntrinsicValue::Object { .. } => {}
             }
         }
     }
-    // Defined keys with their values, one list per target (index `IntrinsicId as usize`) in
-    // walk order, for aliases and duplicates. A check scans its own target's list only, so
-    // this stays linear in the number of keys (it runs at each process start).
-    // Each key keeps its string text (`None`: a symbol), so a compare reads no atom table.
-    let mut defined: Vec<Vec<(Option<&'static str>, PropKey, PropValue)>> =
-        vec![Vec::new(); IntrinsicId::ALL.len()];
-    let same = |t: Option<&'static str>, k: &PropKey, p: &PropKey, pt: Option<&'static str>| {
-        t == pt && (t.is_some() || k == p)
-    };
+    // The keys so far, for aliases and duplicates. A check walks its own target's keys only.
+    let keys = modules().flat_map(|m| m.props).map(|op| op.props.len());
+    let mut seen = SeenKeys::with_capacity(keys.sum());
     for m in modules() {
         let at = |what: String| format!("builtin table module `{}`: {what}", m.name);
         for op in m.props {
-            if !made.contains(&op.target) {
+            if !made.contains(op.target) {
                 return Err(at(format!("target {} is not made", op.target.name())));
             }
-            let on_target = &mut defined[op.target as usize];
-            let ctor = constructors.iter().any(|(c, _)| *c == op.target);
+            let mut needs_prototype = is_constructor.contains(op.target)
+                && seen.find(op.target, &PROTOTYPE_KEY).is_none();
             for p in op.props {
-                let text = p.key.string_text();
                 let here =
                     |what: &str| at(format!("{}.{}: {what}", op.target.name(), p.key.text()));
-                if on_target.iter().any(|(t, k, _)| same(*t, k, &p.key, text)) {
+                if seen.find(op.target, &p.key).is_some() {
                     return Err(here("defined twice"));
                 }
                 // Keys go in in walk order; a new key on a function first makes its lazy `prototype`
                 // (`props::own_add`): a constructor but %Proxy% (§28.2.2) has `prototype` {} first.
-                let is_prototype = text == Some("prototype")
-                    && p.attrs == PropAttrs::NONE
-                    && !matches!(p.value, PropValue::Accessor { .. });
-                if !is_prototype
-                    && ctor
-                    && !on_target.iter().any(|(t, _, _)| *t == Some("prototype"))
-                {
-                    return Err(here(
-                        "the first key of a constructor is `prototype`, a data property with \
-                         attributes {}",
-                    ));
+                if needs_prototype {
+                    let is_prototype = p.key.same(&PROTOTYPE_KEY)
+                        && p.attrs == PropAttrs::NONE
+                        && !matches!(p.value, PropValue::Accessor { .. });
+                    if !is_prototype {
+                        return Err(here(
+                            "the first key of a constructor is `prototype`, a data property with \
+                             attributes {}",
+                        ));
+                    }
+                    needs_prototype = false;
                 }
                 match p.value {
                     PropValue::Builtin(i) => {
                         data_def(m, i).map_err(|e| here(&e))?;
                     }
                     PropValue::Intrinsic(id) => {
-                        if !made.contains(&id) {
+                        if !made.contains(id) {
                             return Err(here(&format!("{} is not made", id.name())));
                         }
                     }
                     PropValue::Alias(k) => {
-                        let of = on_target.iter().find(|(_, d, _)| d.same(&k));
-                        match of {
+                        match seen.find(op.target, &k).map(|of| of.value) {
                             None => {
                                 return Err(here(&format!(
                                     "alias of {}, not defined before",
@@ -1763,7 +1865,7 @@ pub fn check_tables(tables: &[&BuiltinTable]) -> Result<(), String> {
                             // An alias copies a data value (one function object under two
                             // names, as `Array.prototype[@@iterator]`); no spec alias is an
                             // accessor, and install would copy the internal pair.
-                            Some((_, _, PropValue::Accessor { .. })) => {
+                            Some(PropValue::Accessor { .. }) => {
                                 return Err(here(&format!(
                                     "alias of {}, an accessor (an alias needs a data property)",
                                     k.text()
@@ -1786,15 +1888,12 @@ pub fn check_tables(tables: &[&BuiltinTable]) -> Result<(), String> {
                     }
                     PropValue::Const(_) | PropValue::Symbol(_) => {}
                 }
-                on_target.push((text, p.key, p.value));
+                seen.push(op.target, p);
             }
         }
     }
     for (c, module) in &constructors {
-        if !defined[*c as usize]
-            .iter()
-            .any(|(t, _, _)| *t == Some("prototype"))
-        {
+        if seen.find(*c, &PROTOTYPE_KEY).is_none() {
             return Err(format!(
                 "builtin table module `{module}`: the constructor {} has no `prototype`",
                 c.name()
@@ -1804,6 +1903,8 @@ pub fn check_tables(tables: &[&BuiltinTable]) -> Result<(), String> {
     let all: Vec<&'static BuiltinModule> = modules().collect();
     check_links(&all, &PROTO_LINKS, &made)
 }
+
+const PROTOTYPE_KEY: PropKey = PropKey::Atom(Atom::Prototype);
 
 /// Definition `i` of `m` is a function value (a `Method` or a `Constructor`).
 fn data_def(m: &BuiltinModule, i: u16) -> Result<(), String> {
@@ -1953,7 +2054,9 @@ fn function_infos(
         .iter()
         .map(|d| {
             let constructor = d.kind == BuiltinKind::Constructor;
-            FunctionInfo::host(d.f, &d.function_name(), d.length, constructor)
+            let mut fi = FunctionInfo::host(d.f, "", d.length, constructor);
+            fi.name = d.function_name();
+            fi
         })
         .collect();
     let marks = embedder.map_or(&[][..], |t| t.leaves);
@@ -2438,7 +2541,7 @@ const PROTO_LINKS: [(IntrinsicId, IntrinsicId); 12] = [
 fn check_links(
     modules: &[&'static BuiltinModule],
     links: &[(IntrinsicId, IntrinsicId)],
-    made: &HashSet<IntrinsicId>,
+    made: &IdSet,
 ) -> Result<(), String> {
     let makes = |id: IntrinsicId| {
         modules
@@ -2450,7 +2553,7 @@ fn check_links(
     }
     let lazy = LazyGroups::compute(modules);
     for &(child, parent) in links.iter().filter(|&&(child, _)| makes(child)) {
-        if !made.contains(&parent) {
+        if !made.contains(parent) {
             return Err(format!(
                 "builtin table: the [[Prototype]] link of {} names {}, which is not made",
                 child.name(),
@@ -2530,42 +2633,37 @@ impl LazyGroups {
     };
 
     fn compute(modules: &[&'static BuiltinModule]) -> LazyGroups {
-        // A set of intrinsic ids: one flag per id (index `IntrinsicId as usize`). It runs at
-        // each process start, so no hashing.
-        type Ids = [bool; IntrinsicId::ALL.len()];
         let mut out = LazyGroups::NONE;
         out.module = vec![None; modules.len()];
-        let names = |m: &BuiltinModule, ids: &Ids| {
-            m.intrinsics.iter().any(
-                |d| matches!(d.value, IntrinsicValue::Object { proto: Some(p) } if ids[p as usize]),
-            ) || m.props.iter().any(|op| {
-                ids[op.target as usize]
-                    || op
-                        .props
-                        .iter()
-                        .any(|p| matches!(p.value, PropValue::Intrinsic(i) if ids[i as usize]))
-            })
-        };
-        let makes = |m: &BuiltinModule, id: IntrinsicId| m.intrinsics.iter().any(|d| d.id == id);
-        for keys in LAZY_GROUPS {
-            let is_key = |p: &PropDef| p.key.string_text().is_some_and(|t| keys.contains(&t));
-            // A key property of module `m`: a key of the entry whose value `m` makes.
-            let own_key = |m: &BuiltinModule, p: &PropDef| {
-                is_key(p) && matches!(p.value, PropValue::Intrinsic(id) if makes(m, id))
-            };
-            let mut key_module = vec![false; modules.len()];
-            for key in keys.iter() {
-                let found = modules.iter().position(|m| {
-                    m.props
-                        .iter()
-                        .filter(|op| op.target == IntrinsicId::GlobalObject)
-                        .flat_map(|op| op.props)
-                        .find(|p| p.key.string_text() == Some(*key))
-                        .is_some_and(|p| own_key(m, p))
+        let all: Vec<ModuleIds> = modules.iter().map(|m| ModuleIds::of(m)).collect();
+        // The properties of %GlobalObject% in walk order.
+        let mut globals: Vec<GlobalKey> = Vec::new();
+        for (module, (m, ids)) in modules.iter().zip(&all).enumerate() {
+            let on_global = |op: &&ObjectProps| op.target == IntrinsicId::GlobalObject;
+            for p in m.props.iter().filter(on_global).flat_map(|op| op.props) {
+                let text = p.key.string_text();
+                let value = match p.value {
+                    PropValue::Intrinsic(id) if ids.makes.contains(id) => Some(id),
+                    _ => None,
+                };
+                globals.push(GlobalKey {
+                    module,
+                    entry: text.and_then(|t| LAZY_GROUPS.iter().position(|k| k.contains(&t))),
+                    value,
                 });
-                if let Some(km) = found {
-                    key_module[km] = true;
-                }
+            }
+        }
+        let never: IdSet = IntrinsicId::ALL
+            .into_iter()
+            .filter(|id| id.is_core())
+            .chain(FIXED_PROTOTYPES)
+            .collect();
+        for (entry, keys) in LAZY_GROUPS.into_iter().enumerate() {
+            // A key property of a module: a key of the entry whose value the module makes.
+            let own_key = |g: &GlobalKey| g.entry == Some(entry) && g.value.is_some();
+            let mut key_module = vec![false; modules.len()];
+            for g in globals.iter().filter(|g| own_key(g)) {
+                key_module[g.module] = true;
             }
             // The first key module in walk order; its first intrinsic is the group's mark.
             let Some(km) = key_module.iter().position(|&b| b) else {
@@ -2582,92 +2680,62 @@ impl LazyGroups {
             {
                 continue;
             }
-            let mut ids: Ids = [false; IntrinsicId::ALL.len()];
-            for (i, m) in modules.iter().enumerate() {
-                if key_module[i] {
-                    for d in m.intrinsics {
-                        ids[d.id as usize] = true;
-                    }
-                }
+            let mut ids = IdSet::default();
+            for (m, _) in all.iter().zip(&key_module).filter(|(_, k)| **k) {
+                ids.add_all(&m.makes);
             }
             // The key modules: their %GlobalObject% properties are keys of the entry (each the
             // module's own intrinsic); their other properties target the key modules'
             // intrinsics. The mark is the value of a key of the first one.
-            let key_modules_ok = modules.iter().enumerate().all(|(i, m)| {
-                !key_module[i]
-                    || m.props.iter().all(|op| {
-                        if op.target == IntrinsicId::GlobalObject {
-                            !op.props.is_empty() && op.props.iter().all(|p| own_key(m, p))
-                        } else {
-                            ids[op.target as usize]
-                        }
-                    })
-            });
-            let first_is_a_key_value = modules[km]
-                .props
+            let key_modules_ok = globals.iter().all(|g| !key_module[g.module] || own_key(g))
+                && all
+                    .iter()
+                    .zip(&key_module)
+                    .all(|(m, &k)| !k || (!m.empty_global && m.targets.within(&ids)));
+            let first_is_a_key_value = globals
                 .iter()
-                .filter(|op| op.target == IntrinsicId::GlobalObject)
-                .flat_map(|op| op.props)
-                .any(|p| matches!(p.value, PropValue::Intrinsic(id) if id == first));
+                .any(|g| g.module == km && g.value == Some(first));
             if !key_modules_ok || !first_is_a_key_value {
                 continue;
             }
             let mut member = key_module;
             loop {
                 let mut grew = false;
-                for (i, m) in modules.iter().enumerate() {
-                    if member[i] || out.module[i].is_some() || m.props.is_empty() {
+                for (i, m) in all.iter().enumerate() {
+                    if member[i] || out.module[i].is_some() || m.on_global {
                         continue;
                     }
-                    if m.props.iter().any(|op| ids[op.target as usize])
-                        && m.props
-                            .iter()
-                            .all(|op| ids[op.target as usize] || makes(m, op.target))
-                    {
+                    let mut reach = ids;
+                    reach.add_all(&m.makes);
+                    if m.targets.meets(&ids) && m.targets.within(&reach) {
                         member[i] = true;
                         grew = true;
-                        for d in m.intrinsics {
-                            ids[d.id as usize] = true;
-                        }
+                        ids = reach;
                     }
                 }
                 if !grew {
                     break;
                 }
             }
-            let leaks = modules
+            let members = || all.iter().zip(&member).filter(|(_, b)| **b);
+            let leaks = all
                 .iter()
-                .enumerate()
-                .any(|(i, m)| !member[i] && names(m, &ids));
+                .zip(&member)
+                .any(|(m, &b)| !b && m.names.meets(&ids));
             let pinned = modules
                 .iter()
                 .enumerate()
                 .any(|(i, m)| member[i] && m.block == crate::natives::VM_BLOCK)
-                || IntrinsicId::ALL
-                    .into_iter()
-                    .any(|id| ids[id as usize] && (id.is_core() || FIXED_PROTOTYPES.contains(&id)));
+                || ids.meets(&never);
             // A table key that a group function object makes itself (`length` and `name`,
             // `object::new_function`): `check_tables` does not see such a key, only the
             // install finds it. Such a group stays eager, so `Isolate::new` still reports the
             // table error, not the first use (Codex r1 LAZYNS 3).
-            let mut function: Ids = [false; IntrinsicId::ALL.len()];
-            for (i, m) in modules.iter().enumerate() {
-                for d in m.intrinsics {
-                    if member[i] && matches!(d.value, IntrinsicValue::Builtin(_)) {
-                        function[d.id as usize] = true;
-                    }
-                }
+            let mut function = IdSet::default();
+            for (m, _) in members() {
+                function.add_all(&m.functions);
             }
-            let implicit = modules.iter().enumerate().any(|(i, m)| {
-                member[i]
-                    && m.props.iter().any(|op| {
-                        function[op.target as usize]
-                            && op
-                                .props
-                                .iter()
-                                .any(|p| matches!(p.key.string_text(), Some("length" | "name")))
-                    })
-            });
+            let implicit = members().any(|(m, _)| m.implicit.meets(&function));
             // The first intrinsic in walk order is a key's value (the installed mark).
             if leaks || pinned || implicit || member.iter().position(|&b| b) != Some(km) {
                 continue;
@@ -2684,6 +2752,71 @@ impl LazyGroups {
             }
         }
         out
+    }
+}
+
+/// A property of %GlobalObject%, for [`LazyGroups::compute`].
+struct GlobalKey {
+    module: usize,
+    /// The entry of [`LAZY_GROUPS`] that has the key.
+    entry: Option<usize>,
+    /// The intrinsic that is the value, if the module of the property makes it.
+    value: Option<IntrinsicId>,
+}
+
+/// The intrinsics that a module names, for [`LazyGroups::compute`]: one walk of the module, then only
+/// steps on sets (it runs at each process start).
+#[derive(Default)]
+struct ModuleIds {
+    /// The intrinsics that the module makes.
+    makes: IdSet,
+    /// Those whose value is a function of the module.
+    functions: IdSet,
+    /// The targets of the properties, but %GlobalObject%.
+    targets: IdSet,
+    /// Every intrinsic that the module needs: a target, a value or a prototype.
+    names: IdSet,
+    /// The targets with a key `length` or `name`.
+    implicit: IdSet,
+    /// The module has properties of %GlobalObject%, or an empty list of them.
+    on_global: bool,
+    empty_global: bool,
+}
+
+impl ModuleIds {
+    fn of(m: &BuiltinModule) -> ModuleIds {
+        let mut ids = ModuleIds::default();
+        for d in m.intrinsics {
+            ids.makes.insert(d.id);
+            match d.value {
+                IntrinsicValue::Builtin(_) => {
+                    ids.functions.insert(d.id);
+                }
+                IntrinsicValue::Object { proto } => {
+                    if let Some(p) = proto {
+                        ids.names.insert(p);
+                    }
+                }
+            }
+        }
+        for op in m.props {
+            ids.names.insert(op.target);
+            if op.target == IntrinsicId::GlobalObject {
+                ids.on_global = true;
+                ids.empty_global |= op.props.is_empty();
+            } else {
+                ids.targets.insert(op.target);
+            }
+            for p in op.props {
+                if let PropValue::Intrinsic(i) = p.value {
+                    ids.names.insert(i);
+                }
+                if matches!(p.key.string_text(), Some("length" | "name")) {
+                    ids.implicit.insert(op.target);
+                }
+            }
+        }
+        ids
     }
 }
 
@@ -2715,23 +2848,32 @@ fn lazy_of(rt: &Runtime) -> &'static LazyGroups {
 /// has one answer.
 fn find_promise_ids(modules: &[&'static BuiltinModule]) -> Option<(BuiltinId, BuiltinId)> {
     let (mut species, mut then) = (None, None);
-    for m in modules {
-        for op in m.props {
-            for p in op.props {
-                match (op.target, p.value) {
-                    (IntrinsicId::Promise, PropValue::Accessor { get, .. })
-                        if p.key == PropKey::Symbol(WellKnownSymbol::SPECIES) =>
-                    {
+    let props = modules
+        .iter()
+        .flat_map(|m| m.props.iter().map(move |op| (m, op)));
+    for (m, op) in props {
+        match op.target {
+            IntrinsicId::Promise => {
+                let of_species = |p: &&PropDef| {
+                    matches!(p.value, PropValue::Accessor { .. })
+                        && p.key == PropKey::Symbol(WellKnownSymbol::SPECIES)
+                };
+                for p in op.props.iter().filter(of_species) {
+                    if let PropValue::Accessor { get, .. } = p.value {
                         species = get.map(|i| m.id(i));
                     }
-                    (IntrinsicId::PromisePrototype, PropValue::Builtin(i))
-                        if p.key.string_text() == Some("then") =>
+                }
+            }
+            IntrinsicId::PromisePrototype => {
+                for p in op.props {
+                    if let PropValue::Builtin(i) = p.value
+                        && p.key.string_text() == Some("then")
                     {
                         then = Some(m.id(i));
                     }
-                    _ => {}
                 }
             }
+            _ => {}
         }
     }
     species.zip(then)
@@ -2963,6 +3105,62 @@ mod tests {
         assert_eq!(PropAttrs::METHOD.text(), "w-c");
         assert_eq!(PropAttrs::METHOD.bits(), attr::HIDDEN);
         assert_eq!(PropAttrs::ALL.bits(), attr::DEFAULT);
+    }
+
+    #[test]
+    fn an_id_set_holds_each_id_alone() {
+        let mut set = IdSet::default();
+        for (n, id) in IntrinsicId::ALL.into_iter().enumerate() {
+            assert!(!set.contains(id) && set.insert(id) && set.contains(id));
+            assert!(!set.insert(id), "{} is in the set already", id.name());
+            assert_eq!(set, IntrinsicId::ALL.into_iter().take(n + 1).collect());
+        }
+        let few: IdSet = [IntrinsicId::Math, IntrinsicId::Int8Array]
+            .into_iter()
+            .collect();
+        let one: IdSet = [IntrinsicId::Int8Array].into_iter().collect();
+        let other: IdSet = [IntrinsicId::Reflect].into_iter().collect();
+        assert!(one.within(&few) && !few.within(&one) && few.within(&set));
+        assert!(one.meets(&few) && !other.meets(&few) && other.meets(&set));
+        assert!(IdSet::default().within(&one) && !IdSet::default().meets(&set));
+    }
+
+    /// The marks of 2 keys may be equal (the same length and first 7 bytes); the texts then decide.
+    #[test]
+    fn seen_keys_are_found_by_target_and_text() {
+        const fn key(k: PropKey) -> PropDef {
+            PropDef::intrinsic(k, IntrinsicId::Math, PropAttrs::METHOD)
+        }
+        static KEYS: [PropDef; 7] = [
+            key(PropKey::Str("getUTCMouth")),
+            key(PropKey::Str("getUTCMonth")),
+            key(PropKey::Str("")),
+            key(PropKey::Atom(Atom::Length)),
+            key(PropKey::Symbol(WellKnownSymbol::ASYNC_ITERATOR)),
+            key(PropKey::Symbol(WellKnownSymbol::ITERATOR)),
+            key(PropKey::Str("getUTC")),
+        ];
+        let (math, reflect) = (IntrinsicId::Math, IntrinsicId::Reflect);
+        assert_eq!(SeenKeys::mark(&KEYS[0].key), SeenKeys::mark(&KEYS[1].key));
+        let mut seen = SeenKeys::with_capacity(0);
+        for (i, k) in KEYS.iter().enumerate() {
+            assert!(seen.find(math, &k.key).is_none(), "{i}");
+            seen.push(math, k);
+            for (j, k) in KEYS.iter().enumerate() {
+                let found = seen.find(math, &k.key);
+                assert_eq!(found.is_some(), j <= i, "{i} {j}");
+                assert!(found.is_none_or(|f| core::ptr::eq(f, k)));
+                assert!(seen.find(reflect, &k.key).is_none());
+            }
+        }
+        let length = seen.find(math, &PropKey::Str("length"));
+        assert!(length.is_some_and(|f| f.key == PropKey::Atom(Atom::Length)));
+        assert!(seen.find(math, &PropKey::Str("getUTCMinut")).is_none());
+        assert!(seen.find(math, &PropKey::Str("iterator")).is_none());
+        // The same key on another target is another key; the newest one of a target comes first.
+        seen.push(reflect, &KEYS[3]);
+        assert!(seen.find(reflect, &KEYS[3].key).is_some());
+        assert!(seen.find(reflect, &KEYS[0].key).is_none());
     }
 
     // ---- the lazy groups of several keys (TypedArray TA-2 TA-BUFFERS; TA-D14) ----
@@ -3327,7 +3525,7 @@ mod tests {
         // The same split with another link list: one lazy group passes, a core parent of a
         // lazy child does not.
         let modules = [&TWO_KEYS, &THIRD_KEY];
-        let made: HashSet<IntrinsicId> = IntrinsicId::ALL
+        let made: IdSet = IntrinsicId::ALL
             .into_iter()
             .filter(|id| id.is_core())
             .chain(

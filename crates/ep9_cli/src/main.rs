@@ -70,21 +70,22 @@ fn main() -> ExitCode {
             return ExitCode::from(run::EXIT_USAGE);
         }
     }
-    let status = run::main(opts);
-    if tier.report {
-        // A `tier-stats` build of `ep9_vm` only; the T1 counts stay the last line.
-        for line in [ep9_tier::steps_line(), ep9_tier::calls_line()]
-            .into_iter()
-            .flatten()
-        {
-            eprintln!("ep9: {line}");
-        }
-        for line in ep9_tier::detail_lines() {
-            eprintln!("ep9: {line}");
-        }
-        eprintln!("ep9: {}", ep9_tier::report());
+    ExitCode::from(run::main(opts, tier.report.then_some(tier_report)))
+}
+
+/// `--tier-report`: the T1 counts of the process, after its one run.
+fn tier_report() {
+    // A `tier-stats` build of `ep9_vm` only; the T1 counts stay the last line.
+    for line in [ep9_tier::steps_line(), ep9_tier::calls_line()]
+        .into_iter()
+        .flatten()
+    {
+        eprintln!("ep9: {line}");
     }
-    ExitCode::from(status)
+    for line in ep9_tier::detail_lines() {
+        eprintln!("ep9: {line}");
+    }
+    eprintln!("ep9: {}", ep9_tier::report());
 }
 
 /// The execution options of a run with the T1 flags `tier` (W1-7): no flag gives the preset's

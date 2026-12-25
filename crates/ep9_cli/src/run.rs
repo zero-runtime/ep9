@@ -448,8 +448,18 @@ fn internal_error(info: &std::panic::PanicHookInfo<'_>) {
     std::process::exit(i32::from(EXIT_INTERNAL));
 }
 
-/// Runs the script of `opts` on a new thread with a `stack_mib` MiB stack. Returns the exit status.
-pub fn main(opts: Options) -> u8 {
+/// Runs the script of `opts` on a new thread with a `stack_mib` MiB stack, then `report`, and ends the
+/// process with the exit status. It returns the status only if no script ran, or in a build that
+/// prints counts when the thread ends.
+pub fn main(opts: Options, report: Option<fn()>) -> u8 {
+    let status = run_on_a_thread(opts, report);
+    if let Some(report) = report {
+        report();
+    }
+    status
+}
+
+fn run_on_a_thread(opts: Options, report: Option<fn()>) -> u8 {
     let (file, source) = match &opts.source {
         Source::Eval(code) => (EVAL_NAME.to_string(), code.clone()),
         Source::File(path) => match std::fs::read(path) {
@@ -471,7 +481,19 @@ pub fn main(opts: Options) -> u8 {
     let worker = std::thread::Builder::new()
         .name("ep9-isolate".into())
         .stack_size(stack)
-        .spawn(move || run_on_this_thread(&opts, &file, &source));
+        .spawn(move || {
+            let status = run_on_this_thread(&opts, &file, &source);
+            // This build prints its counts when the thread ends.
+            if ep9_vm::build_info().features.contains(&"ic-stats") {
+                return status;
+            }
+            if let Some(report) = report {
+                report();
+            }
+            // As `ep9 run`: nobody waits for the end of this thread and the unmap of its stack.
+            // Flushes stdout.
+            std::process::exit(i32::from(status))
+        });
     match worker.map(std::thread::JoinHandle::join) {
         Ok(Ok(status)) => status,
         // Not reached while the hook exits first; kept in case a panic skips the hook.

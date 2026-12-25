@@ -407,7 +407,7 @@ history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/realm.rs:266	4 Data (M7
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1424	crates/ep9_vm/src/builtins.rs	^pub struct PropDef \{	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1504	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinModule \{	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1583	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinTable \{	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1649	crates/ep9_vm/src/builtins.rs	^pub fn check_tables\(	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1756	crates/ep9_vm/src/builtins.rs	^pub fn check_tables\(	0
 # M7-P3 A2-ENTRY (C-10): `mod native` and `Cx::runtime_table` are no longer behind `spike-native`;
 # these rows say where 18492a40 (tag m7-p2) put the lines they name.
 history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/lib.rs:102-103	| Failed deopt (2026-10-29) |	18492a40	^#\[cfg\(feature \= \"spike\-native\"\)\]$
