@@ -681,3 +681,153 @@ fn property_to_int32_matches_fmod_reference() {
         assert_eq!(crate::to_int32(d), want as i32, "{d:e}");
     }
 }
+
+/// The number box (`Value::number`, `number_bits` and the x86-64 parts of it) against its rule: the
+/// int32 form exactly when `d` is an int32 and not -0. The int32 edges, -0, NaN payloads,
+/// infinities, fractions, each count of fraction bits and 200,000 random bit patterns.
+mod number_box {
+    use crate::conv::int32_from_trunc;
+    use crate::{Value, double_to_int32, int32_to_double, number_bits, uint32_to_double};
+
+    /// `cvttsd2si` (SSE2) as a model, for the targets without it.
+    fn cvttsd2si(d: f64) -> i32 {
+        if d > -2_147_483_649.0 && d < 2_147_483_648.0 {
+            d as i32
+        } else {
+            i32::MIN
+        }
+    }
+
+    /// The rule, with no code of the crate.
+    fn rule(d: f64) -> u64 {
+        let int = (-2_147_483_648..=2_147_483_647).contains(&(d as i64)) && d as i64 as f64 == d;
+        if int && !(d == 0.0 && d.is_sign_negative()) {
+            0xFFFE_0000_0000_0000 | u64::from(d as i64 as i32 as u32)
+        } else if d.is_nan() {
+            0x7FFA_0000_0000_0000
+        } else {
+            d.to_bits() + (1 << 49)
+        }
+    }
+
+    fn check(d: f64) {
+        let (want, bits) = (rule(d), d.to_bits());
+        let int = want >= 0xFFFE_0000_0000_0000;
+        assert_eq!(Value::number(d).to_bits(), want, "{d} ({bits:#x})");
+        assert_eq!(number_bits(d), want, "{d} ({bits:#x})");
+        let int = int.then_some(want as u32 as i32);
+        assert_eq!(double_to_int32(d), int, "{d} ({bits:#x})");
+        assert_eq!(int32_from_trunc(d, cvttsd2si(d)), int, "{d} ({bits:#x})");
+    }
+
+    /// The borders of the int32 form, 2^53, and doubles that are no number.
+    const EDGES: [f64; 30] = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        0.5,
+        -0.5,
+        2_147_483_647.0,
+        2_147_483_647.5,
+        2_147_483_648.0,
+        -2_147_483_648.0,
+        -2_147_483_648.5,
+        -2_147_483_648.9,
+        -2_147_483_649.0,
+        4_294_967_296.0,
+        -4_294_967_296.0,
+        f64::MIN_POSITIVE,
+        -f64::MIN_POSITIVE,
+        f64::from_bits(1),
+        f64::from_bits(1 | 1 << 63),
+        f64::MAX,
+        f64::MIN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+        -f64::NAN,
+        f64::from_bits(0x7ff0_0000_0000_0001),
+        f64::from_bits(0xfff8_0000_0000_0001),
+        f64::from_bits(0xfffe_0000_0000_0000),
+        9_007_199_254_740_992.0,
+        -9_007_199_254_740_991.0,
+    ];
+
+    #[test]
+    fn the_number_box_follows_its_rule() {
+        for d in EDGES {
+            check(d);
+        }
+        for i in -1_000..=1_000 {
+            let d = f64::from(i);
+            for x in [d, d + 0.25, d - 0.25, d * 65_536.0, d * 1e9] {
+                check(x);
+            }
+        }
+        // Each place of the lowest set bit: at 22 and above only is it an int32.
+        for low in 0..52 {
+            for e in -2..40 {
+                let bits = ((1023 + e) as u64) << 52 | 1 << low;
+                for b in [bits, bits | 1 << 51, bits | 1 << 63] {
+                    check(f64::from_bits(b));
+                }
+            }
+        }
+        // A fixed xorshift sequence: random doubles, and random int32 values as doubles.
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..100_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            check(f64::from_bits(x));
+            check(f64::from(x as i32));
+            assert_eq!(int32_to_double(x as i32), f64::from(x as i32));
+            assert_eq!(uint32_to_double(x as u32), f64::from(x as u32));
+        }
+    }
+
+    /// `double_to_int32` converts the upper half of its register too, and there stands what an older
+    /// operation left. The same two instructions, with a known upper half, against the portable
+    /// form: each border with each border above it, and 10,000,000 random pairs.
+    #[cfg(all(target_arch = "x86_64", not(target_feature = "avx"), not(miri)))]
+    #[test]
+    fn the_upper_half_of_the_register_changes_no_int32() {
+        use core::arch::x86_64::{_mm_cvtsi128_si32, _mm_set_pd};
+        let check = |d: f64, upper: f64| {
+            // SAFETY: SSE2, which every x86-64 CPU has; the block of the macro as in
+            // `double_to_int32`.
+            let (int, back) = unsafe {
+                let (int, back) = crate::conv::int32_and_back!(_mm_set_pd(upper, d));
+                (_mm_cvtsi128_si32(int), back)
+            };
+            let got = (back.to_bits() == d.to_bits()).then_some(int);
+            let want = int32_from_trunc(d, d as i32);
+            let (low, high) = (d.to_bits(), upper.to_bits());
+            assert_eq!(got, want, "{low:#x} under {high:#x}");
+            assert_eq!(double_to_int32(d), want, "{low:#x}");
+        };
+        for d in EDGES {
+            for upper in EDGES {
+                check(d, upper);
+            }
+        }
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for i in 0..10_000_000 {
+            // Few random words are an int32, so every second value is one.
+            let (a, upper) = (next(), f64::from_bits(next()));
+            let d = if i % 2 == 0 {
+                f64::from_bits(a)
+            } else {
+                f64::from(a as i32)
+            };
+            check(d, upper);
+        }
+    }
+}

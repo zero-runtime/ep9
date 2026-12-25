@@ -55,7 +55,7 @@
 //!
 //! | Hook | Called from | Arguments |
 //! |---|---|---|
-//! | [`binary_pair_bits`], [`int32_result_bits`], [`int32_pair_bits`], [`NUMBER_PAIR`], [`INT32_OVERFLOW`] | the fast body of the 12 binary and 12 `*Smi` operators (`binop_fast`, `binop_fast_boxed` for `*` and `/`): the pair's record is chosen from the tags before the operation, the int32 overflow record of `*`, `/` and `>>>` from the result; an int32 `+` or `-` records [`INT32_OVERFLOW`] on its overflow arm only | operator, operand tags, result |
+//! | `binary_pair_bits`, `int32_result_bits`, [`int32_pair_bits`], [`NUMBER_PAIR`], [`INT32_OVERFLOW`] | the fast body of the 12 binary and 12 `*Smi` operators (`binop_fast`, `binop_fast_boxed` for `*` and `/`; x86-64: `interp/num.rs`, where each path names its constant, with the same records and without the first two functions): the pair's record is chosen from the tags before the operation, the int32 overflow record of `*`, `/` and `>>>` from the result; an int32 `+` or `-` records [`INT32_OVERFLOW`] on its overflow arm only | operator, operand tags, result |
 //! | [`record_binary_cold`] | their cold body (`binop_cold`): an int32 `%` with a negative dividend or a 0 divisor, an int32 `**`, `%` and `**` on a double, a bit operator with an operand past 2^63, or other types | slot, operator, left, right |
 //! | [`NUMBER_OPERAND`], [`INT32_OVERFLOW`], [`record_unary`] | `Inc`, `Dec`, `Negate`, `BitwiseNot`, `ToNumber`, `ToNumeric` (BinaryOp slots): a double in the fast body; an int32 `Inc` or `Dec` that overflows on its overflow arm ([`INT32_OVERFLOW`]); other operands (and a `BitwiseNot` past 2^63) in the cold body | slot, operand |
 //! | [`NUMBER_COMPARE`], [`Pair`], [`record_compare`] | `TestEqual`, `TestEqualStrict`, `TestLessThan`, `TestGreaterThan`, `TestLessThanOrEqual`, `TestGreaterThanOrEqual`: fast body as above, cold body otherwise | slot, left, right |
@@ -532,6 +532,7 @@ pub(crate) fn int32_pair_bits(op: BinOp, v: u64) -> u32 {
 /// The record a binary operator site chooses from its operand tags before the fast path: 0 for
 /// an int32 pair (implicit; see [`int32_result_bits`]), [`NUMBER_PAIR`] otherwise (used only
 /// when the fast path finishes, so the pair is two numbers).
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 pub(crate) fn binary_pair_bits(l: u64, r: u64) -> u32 {
     if is_i32(l) && is_i32(r) {
@@ -543,6 +544,7 @@ pub(crate) fn binary_pair_bits(l: u64, r: u64) -> u32 {
 
 /// The record of a fast binary operation on top of `pair` ([`binary_pair_bits`]) with result
 /// `v`: [`int32_pair_bits`] for an int32 pair, else 0.
+#[cfg(not(target_arch = "x86_64"))]
 #[inline(always)]
 pub(crate) fn int32_result_bits(op: BinOp, pair: u32, v: u64) -> u32 {
     if pair == 0 { int32_pair_bits(op, v) } else { 0 }

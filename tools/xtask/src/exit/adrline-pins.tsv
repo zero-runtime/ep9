@@ -6,7 +6,7 @@
 # A pattern is a literal with optional ^ and $ anchors; write \ before a punctuation character.
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/layout.rs:67	crates/ep9_heap/src/layout.rs	^pub const PAGE_REMEMBERED_OFFSET: usize = 16;$	0
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:637	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
-pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:178	crates/ep9_vm/src/interp/mod.rs	pub const TERMINATE: u32 = 1;	0
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:180	crates/ep9_vm/src/interp/mod.rs	pub const TERMINATE: u32 = 1;	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:381	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:412	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:418	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn prototype\(	0
@@ -478,7 +478,7 @@ history	H17-object-layout.md	crates/ep9_vm/src/shape.rs:1721-1726	| 4 Data (M7-P
 # TA-1 fixer: H18:54 and 55 name object.rs 1069 (`element_at`) and 1037 (`double_bits`) at HEAD, and each
 # number was an older H18 token of the other line (0ec3c00d, ad9cc525), so the diff map would read
 # it from there: each is pinned to its line at HEAD.
-pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1081	crates/ep9_vm/src/object.rs	^fn element_at\(e\: CellPtr\, i\: u32\)	0
+pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1086	crates/ep9_vm/src/object.rs	^fn element_at\(e\: CellPtr\, i\: u32\)	0
 pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1049	crates/ep9_vm/src/object.rs	^pub\(crate\) fn double_bits\(v\: u64\)	0
 # TypedArray TA-4 R1: the H31 TA-3 fill row (2026-11-12) records link_prototypes at builtins.rs:2030
 # of 3e3182c8; TA-4 R1 moved the line to 2036 (the body line 71 cites 2036).
@@ -643,7 +643,7 @@ history	H15-interpreter-dispatch.md	crates/ep9_vm/src/tests/interp.rs:27-30	| 20
 # through call::t0_pushes (ops.rs:441 changes in place: that test in place of the Interp kind test). H04 cites the
 # line as the slot test of the T0 call, which it still is (pin). Doc 13 cites it for the state of its time ("Today ... sends any non-Interp kind cold"), so it keeps
 # the line of that time (history).
-pin	H04-lazy-compile-contract.md	crates/ep9_vm/src/interp/ops.rs:485	crates/ep9_vm/src/interp/ops.rs	^    if !call::t0_pushes\(fi\) \|\| fi\.is_class_constructor\(\) \{$	0
+pin	H04-lazy-compile-contract.md	crates/ep9_vm/src/interp/ops.rs:505	crates/ep9_vm/src/interp/ops.rs	^    if !call::t0_pushes\(fi\) \|\| fi\.is_class_constructor\(\) \{$	0
 history	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:441	Today the shipped call path cannot enter native code	4338b4f3	^    if fi\.slot\.kind_byte\(\) != DispatchKind::Interp as u8 \|\| fi\.is_class_constructor\(\) \{$
 # T1 CALL car (round-2 fix, H14-2): a dated note at the end of H14:69 (the dispatch slot form byte) changes that line in
 # place. H32 cites it as the H14 dispatch slots paragraph, which it still is (pin).
@@ -669,7 +669,7 @@ history	H27-compiler-features.md	tools/xtask/src/exit/adrline-pins.tsv:659	| 1 R
 pin	13-execution-modes.md	crates/ep9_vm/src/profile.rs:47-70	crates/ep9_vm/src/profile.rs	^//! \| Flow \| Fast bodies \| Record 	0	^//! \| \[`record_for_in_next`\] \| the `ForInNext` cold body 	0
 # The same change: H23 names the unit that `call_fast` takes by a line number that it had at 37b341278 too, for another
 # line (the pin names the line by the one 3 lines after it).
-pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:524	crates/ep9_vm/src/interp/ops.rs	^        uncount_call\(fi\);$	-3
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/ops.rs:544	crates/ep9_vm/src/interp/ops.rs	^        uncount_call\(fi\);$	-3
 # CODE-LOAD stage 2: H03 names the ABI 4 row of `ABI_VERSION` by a line number that it had at 5d6faa3 too, for
 # another line.
 pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:40	crates/ep9_bytecode/src/unit.rs	^/// \| 4 \| Runtime ids 	0
@@ -697,3 +697,5 @@ history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:232	`carg
 pin	H25-sandbox-readiness.md	crates/ep9_vm/src/construct_ic.rs:482-483	crates/ep9_vm/src/construct_ic.rs	^/// `call\:\:push_construct_stub\(cx, caller_fp, this, called, next_pc\)` and then$	0	^/// `call\:\:push_frame\(stub, 	0
 pin	13-execution-modes.md	crates/ep9_vm/src/construct_ic.rs:27-28	crates/ep9_vm/src/construct_ic.rs	^//! \- The count of a handler counts the constructs of the cold path \(saturating\); a hit writes nothing$	0	^//!   \(V9\-D6\)\. The count of a site with no handler counts every construct, 	0
 pin	13-execution-modes.md	crates/ep9_vm/src/construct_ic.rs:29-31	crates/ep9_vm/src/construct_ic.rs	^//!   body or T1 text makes, so it does not depend on the way\. The key and the initial shape are weak$	0	^//!   construct records again\.$	0
+# X64-DEP: H15:217 names `rustc_cmd` by a line number that it had at an older commit too, for another line.
+pin	H15-interpreter-dispatch.md	tools/xtask/src/disasm.rs:199	tools/xtask/src/disasm.rs	^fn rustc_cmd\(toolchain	0

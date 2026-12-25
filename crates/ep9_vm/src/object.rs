@@ -1063,11 +1063,16 @@ pub(crate) fn double_value(bits: u64) -> u64 {
     debug_assert!(bits != delems::HOLE);
     debug_assert!(!f64::from_bits(bits).is_nan() || bits == delems::CANONICAL_NAN);
     let d = f64::from_bits(bits);
-    let i = d as i32; // saturates; NaN gives 0
-    if i as f64 == d && (i != 0 || bits == 0) {
-        int32_bits(i)
-    } else {
-        bits.wrapping_add(ep9_value::encoding::DOUBLE_ENCODE_OFFSET)
+    #[cfg(target_arch = "x86_64")]
+    let int = ep9_value::double_to_int32(d);
+    #[cfg(not(target_arch = "x86_64"))]
+    let int = {
+        let i = d as i32; // saturates; NaN gives 0
+        (i as f64 == d && (i != 0 || bits == 0)).then_some(i)
+    };
+    match int {
+        Some(i) => int32_bits(i),
+        None => bits.wrapping_add(ep9_value::encoding::DOUBLE_ENCODE_OFFSET),
     }
 }
 

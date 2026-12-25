@@ -295,7 +295,7 @@ impl<'s> Local<'s> {
 
     /// A number (int32 form when it fits, H6).
     pub fn number(d: f64) -> Local<'s> {
-        Local::from_bits(Value::number(d).to_bits())
+        Local::from_bits(ep9_value::number_bits(d))
     }
 
     pub fn int32(i: i32) -> Local<'s> {

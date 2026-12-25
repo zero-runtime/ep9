@@ -23,6 +23,8 @@
 pub(crate) mod call_short;
 pub(crate) mod dsl;
 pub(crate) mod load_short;
+#[cfg(target_arch = "x86_64")]
+mod num;
 pub(crate) mod ops;
 pub(crate) mod slow;
 pub(crate) mod tag;

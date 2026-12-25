@@ -11,6 +11,7 @@
 //! | handler args | Every handler in the LLVM IR has at most 4 parameters (`--max-args`), and none is passed in memory (sret, byval, inalloca, preallocated). |
 //! | match loop (`--match-loop`) | For SP-Dispatch, whose 20-opcode x86-64 match loop LLVM threads (`ep9loop__<expansion>__<fn>`). On x86-64 it has an indirect (dispatch) jump for at least half of the fast `tail` handlers, so LLVM copied the dispatch into the arms (threaded code), and it touches the stack only next to a call, in the entry block or in an exit sequence. On aarch64 the shape is printed only. T0 (`ep9_vm`) releases sibling calls on every target (H15 ADR, 2026-10-21), so for T0 the loop line is a report, not a gate. |
 //! | frames (`--frames GOLDEN`) | Plan rule 81 (no new entry save on a hot x86 handler; docs/plan/10-quality.md, 2026-11-16 note). Its own check and CI step: it builds like the default mode and runs only this check. Every hot handler (every handler whose name does not end in `_cold`, and on x86-64 also the `HOT_COLD` list: `Wide_cold` and `ExtraWide_cold`, which run the `ops::prefix_set` fast bodies there through `interp::tails::wide`, M9-P1 X86-WIDE-FAST; MC-w43-2; and `CallProperty0_cold`..`CallProperty2_cold`, which run the host call of `slow::call_property` there, M9 OXC-W2-HOSTCALL; MC-w44-4) is scanned. The ones that build a frame on entry (the first instruction saves a register or grows the stack) or save a callee-saved register on entry (a red-zone `mov` save too; M9-P1-WPRE-3), with the callee-saved registers each one saves on entry (the leading prologue, where a push of another register, a stack alignment push, counts 0, then each callee-saved register that the entry code saves before its first conditional branch, call, return or tail jump, with an unconditional jump inside the handler followed; a store of a callee-saved register in a form that the check does not know fails it; `entry_saves`), must equal the golden file: one `<expansion> <handler> <saves>` row per handler and a `target` line. A new row, a lost row or a changed count fails; a change that is meant updates the golden in the same PR (`--bless` writes it). Report only: an `any-path` line per hot handler that stores a callee-saved register on any path of its block (a shrink-wrapped save too; `any_path_saves`). x86-64 alignment column (H15 x64 function alignment, M10-P1 X86-ALIGN; M10-PRE-ALIGN-FORM; the 2 triples of `ALIGN_TARGETS`, x86-64 macOS is frame-only): one `align64 <expansion> <aligned>/<total>` line per expansion in the golden; each hot handler must start on a 64-byte line: the alignment of its section is 64 or more and its offset in that section is a multiple of 64 (`llvm-readobj --sections --symbols`: ELF `sh_addralign`, COFF `IMAGE_SCN_ALIGN_*`; the staticlib holds relocatable objects, so the symbol value alone is 0 with and without the flag; `align_rows`). A handler that does not fails, and so does a line that differs from the golden. The root `.cargo/config.toml` x86-64 `[target]` rustflags set the alignment. The column reads the built archive, not the flag text: it fails when a checked hot handler does not start on a 64-byte line, whatever the source of the flags (cargo joins and replaces flag sources by its own precedence rules: `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` in the environment replaces the config rustflags, and other sources, such as `--rustc-arg`, can add flags). aarch64 goldens have no `align64` line. |
+//! | conversions (x86-64) | No hot handler (`is_hot`) has a conversion that may wait for a value it does not use: `cvtsi2sd`, `sqrtsd` and the others of `PART_WRITES` write the low part of their register and keep the rest, so they wait for its last writer, which can be a division in the handler before. LLVM compiles each handler alone and does not see that writer. In front of each such instruction, with no jump target and no call between, the handler clears the register or loads all of it, or the register is the source too (`open_conversions`). |
 //! | Mach-O data in code | x86-64 Mach-O keeps jump tables in `__text` (LC_DATA_IN_CODE). The check drops what `llvm-objdump -d` decodes from those bytes, so table data never counts as jumps, calls, returns or stack accesses, and decodes the code after each table again from the table end, so a decode that ran across the table end cannot hide an instruction there. |
 //!
 //! Build mode (default) runs `cargo rustc --lib --release --crate-type staticlib --target T`.
@@ -1134,7 +1135,7 @@ fn check_file(
     for (exp, hs) in &exps {
         let mut non_tail = 0;
         let (mut tails, mut exits, mut tail_ok, mut runtime, mut exit_rets) = (0, 0, 0, 0, 0);
-        let mut aliases = 0;
+        let (mut aliases, mut conversions) = (0, 0);
         let mut framed: Vec<String> = Vec::new();
         for h in hs {
             let Some(b) = block_of(&handlers, &blocks, h) else {
@@ -1146,7 +1147,19 @@ fn check_file(
                 aliases += 1;
             }
             let s = analyze(arch, b, h.class, &blocks, &handler_raws);
-            let p = verdict(h.class, &s);
+            let mut p = verdict(h.class, &s);
+            if arch == Arch::X64 && is_hot(arch, h.name.rsplit("__").next().unwrap_or(&h.name)) {
+                // The code that a handler jumps to is a part of it, as in `analyze`.
+                let helpers = s
+                    .helpers
+                    .iter()
+                    .filter_map(|t| blocks.iter().find(|x| x.raw == *t && x.member == b.member));
+                for x in std::iter::once(b).chain(helpers) {
+                    let (all, open) = open_conversions(x);
+                    conversions += all;
+                    p.extend(open.iter().map(|i| format!("no clear before `{i}`")));
+                }
+            }
             non_tail += s.ind_calls
                 + s.handler_calls
                 + s.unknown.len()
@@ -1209,6 +1222,9 @@ fn check_file(
             framed.len(),
             framed
         );
+        if arch == Arch::X64 {
+            println!("   expansion {exp}: conversions in hot handlers: {conversions}");
+        }
         if let Some(n) = o.expect
             && hs.len() != n
         {
@@ -2587,6 +2603,79 @@ fn align_rows(
     Ok((rows, fails))
 }
 
+/// The x86-64 instructions that write the low part of an xmm register and keep the rest of it.
+/// llvm-objdump can add the size of the source (`cvtsi2sdl`, `cvtsi2sdq`).
+const PART_WRITES: [&str; 10] = [
+    "cvtsi2sd", "cvtsi2ss", "cvtss2sd", "cvtsd2ss", "sqrtsd", "sqrtss", "roundsd", "roundss",
+    "rcpss", "rsqrtss",
+];
+
+/// The number of [`PART_WRITES`] instructions in x86-64 handler `b`, and the open ones: those that
+/// may wait for another value than their source. An instruction is not open if the register is its
+/// source too, or if the last writer of the register is a clear (`xorps %xmm0, %xmm0`), a load
+/// of the whole register, or a copy of such a register, on a straight line: after a jump target,
+/// a call or a jump nothing is known about the registers.
+fn open_conversions(b: &Block) -> (usize, Vec<String>) {
+    let kind = |i| classify(Arch::X64, i, b);
+    let joins: BTreeSet<u64> = b
+        .insns
+        .iter()
+        .filter(|i| matches!(kind(i), Kind::Jump(None) | Kind::CondJump(None)))
+        .filter_map(branch_addr)
+        .collect();
+    let (mut all, mut open) = (0, Vec::new());
+    let mut whole = BTreeSet::new();
+    for i in &b.insns {
+        if joins.contains(&i.addr) {
+            whole.clear();
+        }
+        match kind(i) {
+            Kind::Other => {}
+            Kind::CondJump(_) => continue,
+            _ => {
+                whole.clear();
+                continue;
+            }
+        }
+        let (m, ops) = mnemonic_ops(&i.text);
+        let ops = ops.split(['<', '#']).next().unwrap_or("").trim_end();
+        let mut words = ops.rsplit(", ");
+        let dst = words.next().unwrap_or("").to_string();
+        let src = words.next().unwrap_or("");
+        // A compare writes no register.
+        if !dst.starts_with("%xmm") || m.starts_with("ucomis") || m.starts_with("comis") {
+            continue;
+        }
+        let clear = matches!(m.as_str(), "xorps" | "xorpd" | "pxor") && src == dst;
+        let load = match m.as_str() {
+            // From another register these two keep the rest of the destination.
+            "movsd" | "movss" => !src.starts_with("%xmm"),
+            // A copy of another xmm register is as old as that register.
+            "movq" | "movd" | "movaps" | "movapd" | "movups" | "movupd" | "movdqa" | "movdqu" => {
+                !src.starts_with("%xmm") || whole.contains(src)
+            }
+            _ => false,
+        };
+        let name = m.trim_end_matches(['l', 'q']);
+        // The rule does not know the registers of a VEX form (3 operands), so each one is open.
+        let vex = name
+            .strip_prefix('v')
+            .is_some_and(|n| PART_WRITES.contains(&n));
+        if vex || PART_WRITES.contains(&name) {
+            all += 1;
+            if vex || src != dst && !whole.contains(&dst) {
+                open.push(format!("{:#x}: {m} {ops}", i.addr));
+            }
+        }
+        if clear || load {
+            whole.insert(dst);
+        } else {
+            whole.remove(&dst);
+        }
+    }
+    (all, open)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3900,5 +3989,42 @@ Section
         assert_eq!(none, (Vec::new(), Vec::new()));
         // A padded spelling skips the column: the reason why frames_target rejects it.
         assert_eq!(run("x86_64-unknown-linux-gnu ", "align-x64-elf.txt").0, []);
+    }
+
+    /// Each row: instructions (`C` is `cvtsi2sd %eax, %xmm0`), the conversions, the open ones.
+    #[test]
+    fn x64_conversions_need_a_clear() {
+        for (code, want) in [
+            ("xorps %xmm0, %xmm0; C", (1, 0)),
+            ("pxor %xmm0, %xmm0; movl %ecx, %eax; C", (1, 0)),
+            ("movsd (%rdx), %xmm0; cvtsi2sdq %rax, %xmm0", (1, 0)),
+            ("movq %rax, %xmm0; sqrtsd %xmm0, %xmm0", (1, 0)),
+            // The register comes from the handler before, or from a computation.
+            ("C", (1, 1)),
+            ("cvtsi2sdl (%rsi,%rax,4), %xmm0", (1, 1)),
+            ("divsd %xmm1, %xmm0; sqrtsd %xmm1, %xmm0", (1, 1)),
+            // A clear of another register, a clear that is used up, a move that keeps the rest.
+            ("xorps %xmm1, %xmm1; C", (1, 1)),
+            ("xorps %xmm1, %xmm0; C", (1, 1)),
+            ("xorps %xmm0, %xmm0; C; C", (2, 1)),
+            ("movsd %xmm1, %xmm0; C", (1, 1)),
+            // A copy is as old as its source.
+            ("movaps %xmm1, %xmm0; C", (1, 1)),
+            ("xorps %xmm1, %xmm1; movaps %xmm1, %xmm0; C", (1, 0)),
+            // A VEX form fails: the rule does not know its registers.
+            ("vcvtsi2sd %eax, %xmm0, %xmm0", (1, 1)),
+            // A jump over the clear, a call after it; a jump out changes nothing.
+            ("jne 0x2 <x+0x2>; xorps %xmm0, %xmm0; C", (1, 1)),
+            ("xorps %xmm0, %xmm0; callq 0x9 <f>; C", (1, 1)),
+            ("xorps %xmm0, %xmm0; je 0x9 <x+0x9>; C", (1, 0)),
+            // No xmm register is written, or all of it.
+            ("ucomisd %xmm0, %xmm1; cvttsd2si %xmm0, %eax", (0, 0)),
+            ("cvttpd2dq %xmm0, %xmm1; cvtdq2pd %xmm1, %xmm1", (0, 0)),
+        ] {
+            let code = code.replace('C', "cvtsi2sd %eax, %xmm0");
+            let lines: Vec<&str> = code.split("; ").collect();
+            let (all, open) = open_conversions(&block("ep9h__sib__tail__Add", &lines));
+            assert_eq!((all, open.len()), want, "{code}: {open:?}");
+        }
     }
 }
