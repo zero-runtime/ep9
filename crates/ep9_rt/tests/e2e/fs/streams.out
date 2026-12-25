@@ -1,0 +1,49 @@
+true true null r 438 0 undefined Infinity
+  event open number
+  event ready
+  event end
+  event close
+4 20 true
+  event error Error | ENOENT | open | <dir>/zz | - | ENOENT: no such file or directory, open '<dir>/zz'
+  event close
+true 0
+  event open number
+  event ready
+  event finish
+  event close
+10 10
+  event finish
+  event close
+"é0__é2é3é4"
+  event error Error | EEXIST | open | <dir>/w | - | EEXIST: file already exists, open '<dir>/w'
+  event close
+the callback of write Error | ENOENT | open | <dir>/zz/x | - | ENOENT: no such file or directory, open '<dir>/zz/x'
+  event error Error | ENOENT | open | <dir>/zz/x | - | ENOENT: no such file or directory, open '<dir>/zz/x'
+  event close
+start threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "start" argument must be of type number. Received type string ('1')
+end before start threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "start" is out of range. It must be <= "end" (here: 2). Received 5
+end threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "end" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+no path threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+write start threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "start" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+fs threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options.fs.open" property must be of type function. Received undefined
+options 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be one of type string or object. Received type number (7)
+encoding threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid encoding. Received 'zz'
+closed Error | ERR_STREAM_PREMATURE_CLOSE | - | - | - | Premature close
+  event close
+  event error AbortError | ABORT_ERR | - | - | - | The operation was aborted
+  event close
+[65536, 65536, 65536, 65536, 37856]
+true
+"two/r" true
+true true true ReadStream 2 2
+  event close
+true true
+  event close
+windowsHandle threw TypeError | ERR_INCOMPATIBLE_OPTION_PAIR | - | - | - | Option "windowsHandle" cannot be used in combination with option "fd"
+true true true function Dir 3 true true []
+Dir() => TypeError
+  event close
+20 true true
+true ReadStream
+  event close
+[open, read, read, close]

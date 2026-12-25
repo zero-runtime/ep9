@@ -1,0 +1,521 @@
+access 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+access 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1)
+access 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+access 3 threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+access 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+access 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+access 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+access 7 => undefined
+access 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+access 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+access 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type symbol (Symbol(s))
+access 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (1)
+access 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type string ('z')
+access 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (4294967296)
+access 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (-1)
+chmod 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+chmod 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1)
+chmod 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+chmod 3 threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+chmod 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received undefined
+chmod 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received an instance of Object
+chmod 6 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "mode" is out of range. It must be an integer. Received 1.5
+chmod 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received function none
+chmod 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received undefined
+chmod 9 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "mode" is out of range. It must be >= 0 && <= 4294967295. Received -1
+chmod 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type symbol (Symbol(s))
+chmod 11 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "mode" is out of range. It must be an integer. Received NaN
+chmod 12 threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received 'y'
+chmod 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (4294967296)
+chmod 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (-1)
+chown 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+chown 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+chown 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+chown 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+chown 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+chown 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+chown 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+chown 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+chown 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+chown 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+chown 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+chown 11 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "uid" is out of range. It must be an integer. Received NaN
+chown 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received type string ('y')
+chown 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+chown 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+copyFile 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "src" argument must be of type string or an instance of Buffer or URL. Received undefined
+copyFile 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "src" argument must be of type string or an instance of Buffer or URL. Received type number (1)
+copyFile 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "src" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+copyFile 3 threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'src' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+copyFile 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "dest" argument must be of type string or an instance of Buffer or URL. Received undefined
+copyFile 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "dest" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+copyFile 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "dest" argument must be of type string or an instance of Buffer or URL. Received type number (1.5)
+copyFile 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "dest" argument must be of type string or an instance of Buffer or URL. Received function none
+copyFile 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "dest" argument must be of type string or an instance of Buffer or URL. Received null
+copyFile 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "dest" argument must be of type string or an instance of Buffer or URL. Received type number (-1)
+copyFile 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "src" argument must be of type string or an instance of Buffer or URL. Received type symbol (Symbol(s))
+copyFile 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "dest" argument must be of type string or an instance of Buffer or URL. Received type number (NaN)
+copyFile 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | mode must be int32 or null/undefined
+copyFile 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "src" argument must be of type string or an instance of Buffer or URL. Received type number (4294967296)
+copyFile 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "src" argument must be of type string or an instance of Buffer or URL. Received type number (-1)
+fchmod 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received undefined
+fchmod 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received undefined
+fchmod 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received undefined
+fchmod 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received undefined
+fchmod 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received undefined
+fchmod 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received an instance of Object
+fchmod 6 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "mode" is out of range. It must be an integer. Received 1.5
+fchmod 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received function none
+fchmod 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received undefined
+fchmod 9 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "mode" is out of range. It must be >= 0 && <= 4294967295. Received -1
+fchmod 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received undefined
+fchmod 11 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "mode" is out of range. It must be an integer. Received NaN
+fchmod 12 threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received 'y'
+fchmod 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received undefined
+fchmod 14 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1
+fchown 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received undefined
+fchown 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received undefined
+fchown 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received undefined
+fchown 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received undefined
+fchown 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received undefined
+fchown 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received an instance of Object
+fchown 6 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "uid" is out of range. It must be an integer. Received 1.5
+fchown 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received function none
+fchown 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received null
+fchown 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "gid" argument must be of type number. Received undefined
+fchown 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received undefined
+fchown 11 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "uid" is out of range. It must be an integer. Received NaN
+fchown 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received type string ('y')
+fchown 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received undefined
+fchown 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "gid" argument must be of type number. Received function none
+ftruncate 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+ftruncate 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+ftruncate 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+ftruncate 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+ftruncate 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+ftruncate 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "len" argument must be of type number. Received an instance of Object
+ftruncate 6 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "len" is out of range. It must be an integer. Received 1.5
+ftruncate 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('zz/x')
+ftruncate 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "len" argument must be of type number. Received null
+ftruncate 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+ftruncate 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+ftruncate 11 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "len" is out of range. It must be an integer. Received NaN
+ftruncate 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "len" argument must be of type number. Received type string ('y')
+ftruncate 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+ftruncate 14 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1
+futimes 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received undefined
+futimes 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received undefined
+futimes 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received undefined
+futimes 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received undefined
+futimes 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received undefined
+futimes 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received an instance of Object
+futimes 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mtime" argument must be an instance of Date or an Time in seconds. Received undefined
+futimes 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received function none
+futimes 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received null
+futimes 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mtime" argument must be an instance of Date or an Time in seconds. Received undefined
+futimes 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received undefined
+futimes 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received type number (NaN)
+futimes 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received type string ('y')
+futimes 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received undefined
+futimes 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mtime" argument must be an instance of Date or an Time in seconds. Received function none
+lchown 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lchown 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lchown 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lchown 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lchown 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lchown 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lchown 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lchown 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lchown 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lchown 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lchown 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lchown 11 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "uid" is out of range. It must be an integer. Received NaN
+lchown 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received type string ('y')
+lchown 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lchown 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+link 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+link 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+link 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+link 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+link 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+link 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+link 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+link 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+link 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+link 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+link 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+link 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (1)
+link 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type string ('z')
+link 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+link 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "existingPath" argument must be of type string or an instance of Buffer or URL. Received type number (-1)
+lutimes 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lutimes 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lutimes 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lutimes 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lutimes 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lutimes 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lutimes 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lutimes 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lutimes 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lutimes 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lutimes 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lutimes 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "time" argument must be an instance of Date or an Time in seconds. Received type number (NaN)
+lutimes 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "time" argument must be an instance of Date or an Time in seconds. Received type string ('y')
+lutimes 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+lutimes 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+mkdtemp 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+mkdtemp 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+mkdtemp 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+mkdtemp 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+mkdtemp 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+mkdtemp 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+mkdtemp 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+mkdtemp 7 => undefined
+mkdtemp 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+mkdtemp 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+mkdtemp 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+mkdtemp 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (1)
+mkdtemp 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type string ('z')
+mkdtemp 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+mkdtemp 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be one of type string or object. Received type number (1)
+open 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+open 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1)
+open 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+open 3 threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+open 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+open 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received an instance of Object
+open 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (1.5)
+open 7 => undefined
+open 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received null
+open 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (-1)
+open 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type symbol (Symbol(s))
+open 11 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "flags" is out of range. It must be an integer. Received NaN
+open 12 threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received 'z'
+open 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (4294967296)
+open 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (-1)
+opendir 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "callback" argument must be of type function. Received undefined
+opendir 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "callback" argument must be of type function. Received undefined
+opendir 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "callback" argument must be of type function. Received undefined
+opendir 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "callback" argument must be of type function. Received undefined
+opendir 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "callback" argument must be of type function. Received undefined
+opendir 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "callback" argument must be of type function. Received undefined
+opendir 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "callback" argument must be of type function. Received undefined
+opendir 7 => undefined
+opendir 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "callback" argument must be of type function. Received undefined
+opendir 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "callback" argument must be of type function. Received undefined
+opendir 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "callback" argument must be of type function. Received undefined
+opendir 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "callback" argument must be of type function. Received type number (1)
+opendir 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "callback" argument must be of type function. Received type string ('z')
+opendir 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "callback" argument must be of type function. Received undefined
+opendir 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (-1)
+readlink 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+readlink 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+readlink 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+readlink 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+readlink 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+readlink 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+readlink 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+readlink 7 => undefined
+readlink 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+readlink 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+readlink 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+readlink 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (1)
+readlink 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type string ('z')
+readlink 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+readlink 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be one of type string or object. Received type number (1)
+readv 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received undefined
+readv 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "buffers" argument must be an ArrayBufferView[]. Received undefined
+readv 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received an instance of Object
+readv 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('a b')
+readv 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('x')
+readv 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('x')
+readv 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('x')
+readv 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('zz/x')
+readv 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('x')
+readv 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('x')
+readv 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type symbol (Symbol(s))
+readv 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('zz/x')
+readv 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('zz/x')
+readv 13 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received 4294967296
+readv 14 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1
+rename 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rename 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rename 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rename 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rename 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rename 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rename 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rename 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rename 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rename 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rename 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rename 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (1)
+rename 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type string ('z')
+rename 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rename 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "oldPath" argument must be of type string or an instance of Buffer or URL. Received type number (-1)
+rmdir 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rmdir 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rmdir 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rmdir 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rmdir 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rmdir 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rmdir 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rmdir 7 => undefined
+rmdir 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rmdir 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rmdir 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rmdir 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (1)
+rmdir 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type string ('z')
+rmdir 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+rmdir 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (-1)
+statfs 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+statfs 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+statfs 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+statfs 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+statfs 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+statfs 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+statfs 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+statfs 7 => undefined
+statfs 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+statfs 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+statfs 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+statfs 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (1)
+statfs 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type string ('z')
+statfs 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+statfs 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (-1)
+symlink 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+symlink 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+symlink 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+symlink 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+symlink 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+symlink 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+symlink 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+symlink 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+symlink 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+symlink 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+symlink 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+symlink 11 threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'type' must be one of: 'dir', 'file', 'junction', null, undefined. Received 1
+symlink 12 threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'type' must be one of: 'dir', 'file', 'junction', null, undefined. Received 'z'
+symlink 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+symlink 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "target" argument must be of type string or an instance of Buffer or URL. Received type number (-1)
+truncate 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+truncate 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+truncate 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+truncate 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+truncate 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+truncate 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "len" argument must be of type number. Received an instance of Object
+truncate 6 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "len" is out of range. It must be an integer. Received 1.5
+truncate 7 => undefined
+truncate 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "len" argument must be of type number. Received null
+truncate 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+truncate 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+truncate 11 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "len" is out of range. It must be an integer. Received NaN
+truncate 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "len" argument must be of type number. Received type string ('y')
+truncate 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+truncate 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (-1)
+unlink 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+unlink 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+unlink 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+unlink 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+unlink 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+unlink 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received an instance of Object
+unlink 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (1.5)
+unlink 7 => undefined
+unlink 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received null
+unlink 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (-1)
+unlink 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+unlink 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (NaN)
+unlink 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type string ('y')
+unlink 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+unlink 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (1)
+utimes 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+utimes 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+utimes 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+utimes 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+utimes 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+utimes 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+utimes 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+utimes 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+utimes 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+utimes 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+utimes 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+utimes 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "time" argument must be an instance of Date or an Time in seconds. Received type number (NaN)
+utimes 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "time" argument must be an instance of Date or an Time in seconds. Received type string ('y')
+utimes 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+utimes 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+writev 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received undefined
+writev 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "buffers" argument must be an ArrayBufferView[]. Received undefined
+writev 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received an instance of Object
+writev 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('a b')
+writev 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('x')
+writev 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('x')
+writev 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('x')
+writev 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('zz/x')
+writev 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('x')
+writev 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('x')
+writev 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type symbol (Symbol(s))
+writev 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('zz/x')
+writev 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('zz/x')
+writev 13 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received 4294967296
+writev 14 threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received -1
+cp 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+cp 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+cp 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+cp 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+cp 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+cp 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+cp 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+cp 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+cp 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+cp 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+cp 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+cp 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be of type object. Received type number (1)
+cp 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be of type object. Received type string ('z')
+cp 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+cp 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "src" argument must be of type string or an instance of Buffer or URL. Received type number (-1)
+fsync 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+fsync 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+fsync 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+fsync 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+fsync 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+fsync 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received an instance of Object
+fsync 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (1.5)
+fsync 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('zz/x')
+fsync 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received null
+fsync 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (-1)
+fsync 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+fsync 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (NaN)
+fsync 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type string ('y')
+fsync 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+fsync 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (1)
+fdatasync 0 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+fdatasync 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+fdatasync 2 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+fdatasync 3 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+fdatasync 4 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+fdatasync 5 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received an instance of Object
+fdatasync 6 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (1.5)
+fdatasync 7 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('zz/x')
+fdatasync 8 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received null
+fdatasync 9 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (-1)
+fdatasync 10 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+fdatasync 11 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (NaN)
+fdatasync 12 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type string ('y')
+fdatasync 13 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+fdatasync 14 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (1)
+accessSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+accessSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+accessSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+accessSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | mode must be int32 or null/undefined
+accessSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | mode must be int32 or null/undefined
+chmodSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+chmodSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+chmodSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+chmodSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received 'zz/x'
+chmodSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received 'zz/x'
+copyFileSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "src" argument must be of type string or an instance of Buffer or URL. Received undefined
+copyFileSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "src" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+copyFileSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'src' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+copyFileSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | mode must be int32 or null/undefined
+copyFileSync threw Error | ENOENT | copyfile | zz | zz/x | ENOENT: no such file or directory, copyfile 'zz' -> 'zz/x'
+fchmodSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received undefined
+fchmodSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received undefined
+fchmodSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received 'c'
+fchmodSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received 'zz/x'
+fchmodSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received 'zz/x'
+fchownSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received undefined
+fchownSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received undefined
+fchownSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received type string ('c')
+fchownSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received type string ('zz/x')
+fchownSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received type string ('zz/x')
+fsyncSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received undefined
+fsyncSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received an instance of Object
+fsyncSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('a
+fsyncSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('zz')
+fsyncSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "fd" argument must be of type number. Received type string ('zz')
+futimesSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received undefined
+futimesSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received undefined
+futimesSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received type string ('c')
+futimesSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received type string ('zz/x')
+futimesSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "atime" argument must be an instance of Date or an Time in seconds. Received type string ('zz/x')
+linkSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "existingPath" argument must be of type string or an instance of Buffer or URL. Received undefined
+linkSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "existingPath" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+linkSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'existingPath' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+linkSync threw Error | ENOENT | link | zz | zz/x | ENOENT: no such file or directory, link 'zz' -> 'zz/x'
+linkSync threw Error | ENOENT | link | zz | zz/x | ENOENT: no such file or directory, link 'zz' -> 'zz/x'
+mkdtempSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "prefix" argument must be of type string or an instance of Buffer or URL. Received undefined
+mkdtempSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "prefix" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+mkdtempSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid encoding. Received 'c'
+mkdtempSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid encoding. Received 'zz/x'
+mkdtempSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid encoding. Received 'zz/x'
+opendirSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+opendirSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+opendirSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+opendirSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid encoding. Received 'zz/x'
+opendirSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid encoding. Received 'zz/x'
+readlinkSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+readlinkSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+readlinkSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid encoding. Received 'c'
+readlinkSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid encoding. Received 'zz/x'
+readlinkSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid encoding. Received 'zz/x'
+renameSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "oldPath" argument must be of type string or an instance of Buffer or URL. Received undefined
+renameSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "oldPath" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+renameSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'oldPath' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+renameSync threw Error | ENOENT | rename | zz | zz/x | ENOENT: no such file or directory, rename 'zz' -> 'zz/x'
+renameSync threw Error | ENOENT | rename | zz | zz/x | ENOENT: no such file or directory, rename 'zz' -> 'zz/x'
+rmSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+rmSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+rmSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be of type object. Received type string ('c')
+rmSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be of type object. Received type string ('zz/x')
+rmSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be of type object. Received type string ('zz/x')
+rmdirSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+rmdirSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+rmdirSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+rmdirSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be of type object. Received type string ('zz/x')
+rmdirSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be of type object. Received type string ('zz/x')
+truncateSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+truncateSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+truncateSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+truncateSync threw Error | ENOENT | open | zz | - | ENOENT: no such file or directory, open 'zz'
+truncateSync threw Error | ENOENT | open | zz | - | ENOENT: no such file or directory, open 'zz'
+unlinkSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+unlinkSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+unlinkSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+unlinkSync threw Error | ENOENT | unlink | zz | - | ENOENT: no such file or directory, unlink 'zz'
+unlinkSync threw Error | ENOENT | unlink | zz | - | ENOENT: no such file or directory, unlink 'zz'
+utimesSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+utimesSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+utimesSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+utimesSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "time" argument must be an instance of Date or an Time in seconds. Received type string ('zz/x')
+utimesSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "time" argument must be an instance of Date or an Time in seconds. Received type string ('zz/x')
+cpSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "src" argument must be of type string or an instance of Buffer or URL. Received undefined
+cpSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "src" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+cpSync threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'src' must be a string, Uint8Array, or URL without null bytes. Received 'a/x00b'
+cpSync threw Error | ENOENT | lstat | zz | - | ENOENT: no such file or directory, lstat 'zz'
+cpSync threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be of type object. Received type number (1.5)
+lengths => access:3 accessSync:2 appendFile:4 appendFileSync:3 chmod:3 chmodSync:2 chown:4 chownSync:3 close:1 closeSync:1 copyFile:4 copyFileSync:3 cp:4 cpSync:3 createReadStream:2 createWriteStream:2 exists:2 existsSync:1 fchmod:3 fchmodSync:2 fchown:4 fchownSync:3 fdatasync:2 fdatasyncSync:1 fstat:1 fstatSync:1 fsync:2 fsyncSync:1 ftruncate:1 ftruncateSync:1 futimes:4 futimesSync:3 glob:3 globSync:2 lchown:4 lchownSync:3 link:3 linkSync:2 lstat:1 lstatSync:1 lutimes:4 lutimesSync:3 mkdir:3 mkdirSync:2 mkdtemp:3 mkdtempDisposableSync:2 mkdtempSync:2 open:4 openAsBlob:1 openSync:3 opendir:3 opendirSync:2 read:6 readFile:3 readFileSync:2 readSync:5 readdir:3 readdirSync:2 readlink:3 readlinkSync:2 readv:4 readvSync:3 realpath:3 realpathSync:2 rename:3 renameSync:2 rm:3 rmSync:2 rmdir:3 rmdirSync:2 stat:1 statSync:1 statfs:1 statfsSync:1 symlink:4 symlinkSync:3 truncate:3 truncateSync:2 unlink:2 unlinkSync:1 unwatchFile:2 utimes:4 utimesSync:3 watch:3 watchFile:3 write:6 writeFile:4 writeFileSync:3 writeSync:5 writev:4 writevSync:3
+promises => access:1 appendFile:3 chmod:2 chown:3 constants copyFile:3 cp:3 glob:2 lchmod:2 lchown:3 link:2 lstat:1 lutimes:3 mkdir:2 mkdtemp:2 mkdtempDisposable:2 open:3 opendir:3 readFile:2 readdir:2 readlink:2 realpath:2 rename:2 rm:2 rmdir:2 stat:1 statfs:1 symlink:3 truncate:1 unlink:1 utimes:3 writeFile:3
+forms => [constants true false, promises true true, F_OK false false, Dir true true, ReadStream true true]
+constants => [true, null, false, 1, 4, 2, 61440, true]
+promises.access rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+promises.access rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | mode must be int32 or null/undefined
+promises.appendFile rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5)
+promises.chmod rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "mode" argument must be of type number. Received undefined
+promises.chown rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "uid" argument must be of type number. Received type string ('y')
+promises.copyFile rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "dest" argument must be of type string or an instance of Buffer or URL. Received undefined
+promises.copyFile rejected RangeError | ERR_OUT_OF_RANGE | - | - | - | mode is out of range: >= 0 && <= 7
+promises.cp rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "dest" argument must be of type string or an instance of Buffer or URL. Received undefined
+promises.link rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "newPath" argument must be of type string or an instance of Buffer or URL. Received undefined
+promises.mkdtemp rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "prefix" argument must be of type string or an instance of Buffer or URL. Received undefined
+promises.open rejected TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'flags' is invalid. Received 'nope'
+promises.opendir rejected Error | ENOENT | opendir | x | - | ENOENT: no such file or directory, opendir 'x'
+promises.readlink rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "oldPath" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+promises.realpath rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+promises.rename rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "newPath" argument must be of type string or an instance of Buffer or URL. Received undefined
+promises.rm rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options.force" property must be of type boolean. Received type number (1)
+promises.rmdir rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1)
+promises.symlink rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+promises.truncate rejected Error | ENOENT | open | x | - | ENOENT: no such file or directory, open 'x'
+promises.unlink rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+promises.utimes rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "time" argument must be an instance of Date or an Time in seconds. Received type string ('y')
+promises.utimes rejected TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "time" argument must be an instance of Date or an Time in seconds. Received undefined

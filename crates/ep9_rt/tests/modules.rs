@@ -424,6 +424,92 @@ print(fs.existsSync('sub'));
     assert_eq!((status, out), (0, want));
 }
 
+/// The functions of `node:fs` that open a file of their own (`fs/more.rs`) take a relative path from
+/// `process.cwd()` too.
+#[test]
+fn fs_the_other_functions_use_the_runtime_cwd() {
+    let d = Dir::new("fs-cwd-more");
+    let main = d.file(
+        "main.cjs",
+        br#"const fs = require('fs'), P = fs.promises, path = require('path');
+fs.mkdirSync('a/b', { recursive: true });
+fs.writeFileSync('a/b/f', 'text');
+fs.copyFileSync('a/b/f', 'c');
+fs.renameSync('c', 'e');
+fs.cpSync('a', 'a2', { recursive: true });
+(async () => {
+  await P.cp('a', 'a3', { recursive: true });
+  await P.appendFile('e', '+');
+  const h = await P.open('e');
+  print(await h.readFile('utf8'));
+  await h.close();
+  const t = await P.mkdtemp('t-');
+  print(path.isAbsolute(t), fs.existsSync(t));
+  await P.rmdir(t);
+  const dir = fs.opendirSync('a2/b');
+  print(dir.path, dir.readSync().name);
+  dir.closeSync();
+  print(await P.realpath('a3/b/f') === path.join(fs.realpathSync('.'), 'a3', 'b', 'f'));
+  fs.createReadStream('a3/b/f').pipe(fs.createWriteStream('out')).on('close', () => {
+    print(fs.readdirSync('.').join(), fs.readFileSync('out', 'utf8'));
+  });
+})();
+"#,
+    );
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let status = ep9_rt::run(RuntimeOptions {
+        entry: Entry::File(main),
+        cwd: Some(d.0.clone()),
+        stdio: Stdio::Capture(Arc::clone(&buf)),
+        ..RuntimeOptions::default()
+    });
+    let out = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+    let want = "text+\nfalse true\na2/b f\ntrue\na,a2,a3,e,main.cjs,out text\n";
+    assert_eq!((status, out.as_str()), (0, want));
+}
+
+/// A function of `node:fs` that is not built is there, and a call throws (or rejects) with its name.
+#[test]
+fn fs_a_function_that_is_not_built_names_itself() {
+    let d = Dir::new("fs-not-built");
+    let main = d.file(
+        "main.mjs",
+        br#"import fs, { watch, glob, Utf8Stream } from 'node:fs';
+const t = (f) => { try { f(); print('no error'); } catch (e) { print(e.message); } };
+t(() => watch('.'));
+t(() => glob('*', () => {}));
+t(() => fs.globSync('*'));
+t(() => fs.openAsBlob('x'));
+t(() => new Utf8Stream());
+for (const k of ['glob', 'watch']) t(() => fs.promises[k]('.'));
+const h = await fs.promises.open(import.meta.filename);
+t(() => h.readableWebStream());
+await h.close();
+t(() => fs.createReadStream('x', { windowsHandle: true, fd: 1 }));
+"#,
+    );
+    let (status, out) = run_file(&main);
+    let names: Vec<&str> = out.lines().collect();
+    assert_eq!(status, 0, "{out}");
+    let want = [
+        "watch",
+        "glob",
+        "globSync",
+        "openAsBlob",
+        "Utf8Stream",
+        "promises.glob",
+        "promises.watch",
+        "FileHandle.readableWebStream",
+    ];
+    for (line, name) in names.iter().zip(want) {
+        assert!(
+            line.contains(name) && line.contains("ep9_rt has no"),
+            "{name}: {out}"
+        );
+    }
+    assert_eq!(names.len(), want.len() + 1, "{out}");
+}
+
 /// A write in `hex`, `base64` and `utf16le` writes the decoded bytes (the encodings of
 /// `node:buffer`); an unknown encoding throws `ERR_INVALID_ARG_VALUE` before the open: no file.
 #[test]

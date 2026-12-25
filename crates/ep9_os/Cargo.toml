@@ -1,0 +1,25 @@
+[package]
+name = "ep9_os"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The system calls that ep9_rt needs and std does not have"
+
+# ep9_rt is #![forbid(unsafe_code)], so its system calls are here, behind safe functions. No engine crate
+# in the graph, and only ep9_rt depends on this crate. libc and windows-sys are the versions that
+# ep9_platform has.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
+
+[lints]
+workspace = true

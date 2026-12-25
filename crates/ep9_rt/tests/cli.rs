@@ -589,19 +589,16 @@ fn a_path_that_is_not_utf8_is_an_error() {
     );
 }
 
-/// The usual calls of `node:fs` run no JS file, and what they make has node's form.
+/// The usual calls of `node:fs` run no JS file, and what they make has node's form. (The names and lengths
+/// of all functions: `tests/e2e/fs/args.js`, `import_all.mjs`.)
 #[test]
 fn the_shape_of_node_fs() {
     let src = "const fs = require('fs');\
-               console.log(Object.keys(fs).join(), fs.promises === require('fs/promises'));\
-               console.log(Object.values(fs).map((f) => typeof f === 'function' ? `${f.name} ${f.length}` : typeof f).join());\
-               console.log(Object.values(fs.promises).map((f) => `${f.name} ${f.length}`).join(), fs.realpathSync.native.length);\
+               console.log(fs.promises === require('fs/promises'), fs.realpathSync.native.length, fs.realpath.native.length);\
                console.log(fs.Stats === fs.Stats, fs.statSync('.') instanceof fs.Stats, fs.Dirent.name);\
                fs.Stats = 5; console.log(fs.Stats, delete fs.Dirent, fs.Dirent, typeof fs.statSync('.').isFile);";
     let out = ep9rt(&["-e", src], &[]);
-    let want = "appendFileSync,closeSync,existsSync,fstatSync,lstat,lstatSync,mkdirSync,openSync,readdir,readdirSync,readFile,readFileSync,readSync,realpathSync,rmSync,stat,statSync,unlinkSync,writeFileSync,writeSync,Dirent,Stats,promises true\n\
-                appendFileSync 3,closeSync 1,existsSync 1,fstatSync 1,lstat 1,lstatSync 1,mkdirSync 2,openSync 3,readdir 3,readdirSync 2,readFile 3,readFileSync 2,readSync 5,realpathSync 2,rmSync 2,stat 1,statSync 1,unlinkSync 1,writeFileSync 3,writeSync 5,Dirent 3,Stats 14,object\n\
-                lstat 1,mkdir 2,readdir 2,readFile 2,stat 1,writeFile 3 2\n\
+    let want = "true 2 3\n\
                 true true Dirent\n\
                 5 true undefined function\n";
     assert_eq!(

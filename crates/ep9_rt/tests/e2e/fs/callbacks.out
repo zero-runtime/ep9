@@ -1,0 +1,116 @@
+access later 1 null
+access mode later 1 null
+access none later 1 Error | ENOENT | access | <dir>/zz | - | ENOENT: no such file or directory, access '<dir>/zz'
+exists later 1 true
+exists none later 1 false
+exists {} sync! 1 false
+promisify true undefined
+open null number
+read null 20 16384 hello world
+
+read options null 5 16384 hello0000000
+read Buffer, options null 4 4 worl
+read all null 4 9 0llo 0000
+read bigint null 4 9 0llo 0000
+read 0 null 0 9 000000000
+read null null 0 3 000
+read offset threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "length" is out of range. It must be <= -1. Received 1
+read length threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "length" is out of range. It must be <= 9. Received 11
+read {} threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "buffer" argument must be an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+read null buffer null 0 16384 000000000000
+read 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be of type object. Received type number (1)
+read empty threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'buffer' is empty and cannot be written. Received <Buffer >
+promisify read Object {bytesRead,buffer}
+promisify readv Object {bytesRead,buffers}
+readv later 3 null 5 [Buffer he, Buffer llo]
+readv 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "buffers" argument must be an ArrayBufferView[]. Received an instance of Array
+readv none sync! 3 Error | EINVAL | read | - | - | EINVAL: invalid argument, read 0 []
+fstat later 2 null Stats {dev,mode,nlink,uid,gid,rdev,blksize,ino,size,blocks,atimeMs,mtimeMs,ctimeMs,birthtimeMs}
+fstat bigint later 2 null BigIntStats {dev,mode,nlink,uid,gid,rdev,blksize,ino,size,blocks,atimeMs,mtimeMs,ctimeMs,birthtimeMs,atimeNs,mtimeNs,ctimeNs,birthtimeNs}
+close later 1 null
+close again later 1 Error | EBADF | close | - | - | EBADF: bad file descriptor, close
+fstat closed later 1 Error | EBADF | fstat | - | - | EBADF: bad file descriptor, fstat
+write later 3 null 5 abcé
+write at later 3 null 2 XY
+write hex later 3 null 2 4142
+write Buffer later 3 null 3 Buffer 0123456
+write options later 3 null 2 Buffer 0123456
+write at 0 later 3 null 1 Buffer Q
+write {} threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "buffer" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+write bad hex threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid for data of length 3. Received 'hex'
+write offset threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "offset" is out of range. It must be <= 3. Received 4
+write length threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "length" is out of range. It must be <= 3. Received 9
+promisify write Object {bytesWritten,buffer}
+writev later 3 null 4 [Buffer ab, Buffer cd]
+writev none later 3 null 0 []
+ftruncate later 1 null
+fsync later 1 null
+fdatasync later 1 null
+futimes later 1 null
+fchmod later 1 null
+fchown later 1 null
+"QXYÃ©AB23456" 20000
+writeFile later 1 null
+writeFile options later 1 null
+writeFile {} threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+writeFile flush threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options.flush" property must be of type boolean. Received type number (1)
+writeFile none later 1 Error | ENOENT | open | <dir>/zz/x | - | ENOENT: no such file or directory, open '<dir>/zz/x'
+appendFile later 1 null
+appendFile hex later 1 null
+datamore+1+2
+writeFile aborted sync! 1 AbortError | ABORT_ERR | - | - | - | The operation was aborted
+false
+truncate later 1 null
+truncate 0 later 1 null
+truncate none later 1 Error | ENOENT | open | <dir>/zz | - | ENOENT: no such file or directory, open '<dir>/zz'
+truncate bad threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "len" argument must be of type number. Received type string ('x')
+0
+mkdir later 1 null
+mkdir again later 1 Error | EEXIST | mkdir | <dir>/m | - | EEXIST: file already exists, mkdir '<dir>/m'
+mkdir recursive later 2 null <dir>/m/x
+mkdir recursive again later 1 null
+mkdir recursive 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options.recursive" property must be of type boolean. Received type number (1)
+mkdtemp null 8 true
+mkdtemp null true
+symlink later 1 null
+symlink type later 1 null
+symlink bad threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'type' must be one of: 'dir', 'file', 'junction', null, undefined. Received 'xx'
+symlink again later 1 Error | EEXIST | symlink | a | <dir>/s | EEXIST: file already exists, symlink 'a' -> '<dir>/s'
+readlink later 2 null a
+readlink hex later 2 null 61
+readlink bad threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid encoding. Received 'nope'
+readlink none later 1 Error | ENOENT | readlink | <dir>/zz | - | ENOENT: no such file or directory, readlink '<dir>/zz'
+realpath later 2 null <dir>/a
+realpath Buffer later 2 null Buffer <dir>/a
+realpath native later 2 null <dir>/a
+link later 1 null
+rename later 1 null
+rename none later 1 Error | ENOENT | rename | <dir>/zz | <dir>/s4 | ENOENT: no such file or directory, rename '<dir>/zz' -> '<dir>/s4'
+copyFile later 1 null
+copyFile excl later 1 Error | EEXIST | copyfile | <dir>/a | <dir>/c | EEXIST: file already exists, copyfile '<dir>/a' -> '<dir>/c'
+utimes later 1 null
+100000 200500
+lutimes later 1 null
+utimes x threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "time" argument must be an instance of Date or an Time in seconds. Received type string ('x')
+chmod later 1 null
+chmod 9 threw TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received '9'
+chown later 1 null
+lchown later 1 null
+statfs later 2 null StatFs {type,bsize,frsize,blocks,bfree,bavail,files,ffree}
+statfs none later 1 Error | ENOENT | statfs | <dir>/zz | - | ENOENT: no such file or directory, statfs '<dir>/zz'
+unlink later 1 null
+unlink none later 1 Error | ENOENT | unlink | <dir>/zz | - | ENOENT: no such file or directory, unlink '<dir>/zz'
+rmdir later 1 null
+rmdir none later 1 Error | ENOENT | rmdir | <dir>/zz | - | ENOENT: no such file or directory, rmdir '<dir>/zz'
+rmdir retries threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "options.maxRetries" is out of range. It must be >= 0 && <= 4294967295. Received -1
+rm later 1 null
+rm none later 1 Error | ENOENT | lstat | <dir>/zz | - | ENOENT: no such file or directory, lstat '<dir>/zz'
+rm force later 1 null
+rm file later 1 null
+rm folder later 1 SystemError | ERR_FS_EISDIR | rm | <dir>/d | - | Path is a directory: rm returned EISDIR (is a directory) <dir>/d
+rm 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options.recursive" property must be of type boolean. Received type number (1)
+[sync, job, tick, access]
+no callback threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+no callback threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received type number (5)
+no callback threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "cb" argument must be of type function. Received undefined
+a,b,c,d,l,s4 function

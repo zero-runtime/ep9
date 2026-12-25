@@ -117,7 +117,7 @@ fn add_timer<'s>(cx: &mut Cx<'s>, args: Args<'s>, repeat: bool) -> JsResult<Loca
 }
 
 /// `setTimeout(callback, delay, ...args)`.
-fn set_timeout<'s>(
+pub(crate) fn set_timeout<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
@@ -127,7 +127,7 @@ fn set_timeout<'s>(
 }
 
 /// `setInterval(callback, delay, ...args)`.
-fn set_interval<'s>(
+pub(crate) fn set_interval<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
@@ -138,7 +138,7 @@ fn set_interval<'s>(
 
 /// `clearTimeout(id)` and `clearInterval(id)` (node: the same function). Any other value is
 /// no timer: nothing happens.
-fn clear_timer<'s>(
+pub(crate) fn clear_timer<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,

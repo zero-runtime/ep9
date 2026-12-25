@@ -7,6 +7,7 @@
 //!                                    in the next POLL phase of the loop (n.later): no thread pool
 //!  error of the system ─► error.rs: node's code, number and text
 //!  numbers of open files ─► files.rs (`Shared::files`)
+//!  each other function ─► more.rs (the exports) ─► lib/fs_more.js ... ─► ops.rs, dir.rs, cp.rs
 //! ```
 //!
 //! The JS files are ports of the parts of node's files that ep9_rt has (MIT). A read with no encoding
@@ -17,10 +18,8 @@
 //! file. A relative path is relative to `process.cwd()` (`RuntimeOptions::cwd`), not to the current
 //! directory of the host.
 //!
-//! Not here: `fs.constants`, `access`, `copyFile`, `rename`, links, `watch`, streams of files, BigInt
-//! stats (`{ bigint: true }` throws), and on Windows a path of bytes that are no UTF-8 (throws).
-//! On Windows `Stats` has `dev`, `ino` 0 and `nlink` 1 (std has no stable form of them), and `ctime` is
-//! the time of the last write.
+//! Not here: `fs.watch`, `fs.glob`, `fs.openAsBlob`, `fs.Utf8Stream` (a call throws an error that names
+//! it), and on Windows a path of bytes that are no UTF-8 (throws).
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -29,9 +28,14 @@
     clippy::unreachable
 )]
 
+mod constants;
+mod cp;
+mod dir;
 mod error;
 mod files;
 mod front;
+mod more;
+mod ops;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
@@ -40,6 +44,7 @@ use std::path::{Path, PathBuf};
 
 use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, Throw};
 
+pub(crate) use self::dir::Dirs;
 use self::error::{throw_uv, uv, uv_of};
 pub(crate) use self::files::Files;
 use super::{buffer, event_target, get, k_of, object_of, process, shared, throw_code};
@@ -72,9 +77,9 @@ fn host_object<'s>(cx: &mut Cx<'s>, k: Local<'s>) -> JsResult<Local<'s, JsObject
         ("later", 1, host_later),
         ("open", 3, host_open),
         ("close", 1, host_close),
-        ("fstat", 1, host_fstat),
+        ("fstat", 2, host_fstat),
         ("checkSize", 1, host_check_size),
-        ("stat", 3, host_stat),
+        ("stat", 4, host_stat),
         ("read", 5, host_read),
         ("write", 5, host_write),
         ("readFile", 2, host_read_file),
@@ -83,10 +88,10 @@ fn host_object<'s>(cx: &mut Cx<'s>, k: Local<'s>) -> JsResult<Local<'s, JsObject
         ("sync", 1, host_sync),
         ("exists", 1, host_exists),
         ("readdir", 3, host_readdir),
-        ("readlink", 1, host_readlink),
+        ("readlink", 1, ops::host_readlink),
         ("mkdir", 3, host_mkdir),
         ("realpath", 3, host_realpath),
-        ("rm", 1, host_rm),
+        ("rm", 4, host_rm),
         ("unlink", 1, host_unlink),
         ("isWindows", 0, host_is_windows),
         ("isArrayBufferView", 1, host_is_view),
@@ -286,6 +291,14 @@ fn fd_of<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<i32> {
         if cx.is_bigint(v) {
             got = got.replace("n)", ")");
         }
+        // (the binding writes a symbol as it is, and its text ends at a NUL)
+        if let Some(symbol) = got
+            .strip_prefix("type symbol (")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            got = symbol.to_owned();
+        }
+        let got = got.split('\0').next().unwrap_or_default().trim_end();
         let msg = format!("The \"fd\" argument must be of type number. Received {got}");
         return Err(throw_code(
             cx,
@@ -598,54 +611,52 @@ fn host_exists<'s>(
 // ---- stats ---------------------------------------------------------------------------------------
 
 /// The seconds and nanoseconds of a file time (0 if the system has none).
-#[cfg(windows)]
-fn time(t: std::io::Result<std::time::SystemTime>) -> (f64, f64) {
-    let since = t
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-    since.map_or((0.0, 0.0), |d| {
-        (d.as_secs() as f64, f64::from(d.subsec_nanos()))
-    })
+fn time(t: std::io::Result<std::time::SystemTime>) -> (i128, i128) {
+    const SECOND: i128 = 1_000_000_000;
+    let nanos = match t.map(|t| t.duration_since(std::time::UNIX_EPOCH)) {
+        Ok(Ok(after)) => after.as_nanos().cast_signed(),
+        Ok(Err(before)) => -before.duration().as_nanos().cast_signed(),
+        Err(_) => 0,
+    };
+    (nanos.div_euclid(SECOND), nanos.rem_euclid(SECOND))
 }
 
 /// The 18 numbers of a `Stats` in the order of node's binding: dev, mode, nlink, uid, gid, rdev,
 /// blksize, ino, size, blocks, then the seconds and nanoseconds of atime, mtime, ctime, birthtime.
+type Numbers = [i128; 18];
+
 #[cfg(unix)]
-fn numbers(m: &Metadata) -> [f64; 18] {
+fn numbers(m: &Metadata) -> Numbers {
     use std::os::unix::fs::MetadataExt as _;
-    let born = m
-        .created()
-        .ok()
-        .map(|t| match t.duration_since(std::time::UNIX_EPOCH) {
-            Ok(d) => (d.as_secs() as f64, f64::from(d.subsec_nanos())),
-            Err(e) => (-(e.duration().as_secs_f64()), 0.0),
-        })
-        .unwrap_or((0.0, 0.0));
+    let born = time(m.created());
     [
-        m.dev() as f64,
-        f64::from(m.mode()),
-        m.nlink() as f64,
-        f64::from(m.uid()),
-        f64::from(m.gid()),
-        m.rdev() as f64,
-        m.blksize() as f64,
-        m.ino() as f64,
-        m.size() as f64,
-        m.blocks() as f64,
-        m.atime() as f64,
-        m.atime_nsec() as f64,
-        m.mtime() as f64,
-        m.mtime_nsec() as f64,
-        m.ctime() as f64,
-        m.ctime_nsec() as f64,
+        m.dev().into(),
+        m.mode().into(),
+        m.nlink().into(),
+        m.uid().into(),
+        m.gid().into(),
+        m.rdev().into(),
+        m.blksize().into(),
+        m.ino().into(),
+        m.size().into(),
+        m.blocks().into(),
+        m.atime().into(),
+        m.atime_nsec().into(),
+        m.mtime().into(),
+        m.mtime_nsec().into(),
+        m.ctime().into(),
+        m.ctime_nsec().into(),
         born.0,
         born.1,
     ]
 }
 
-/// (see the unix form) The mode is libuv's: the kind, and read and write for all.
+/// (see the unix form) The mode is libuv's: the kind, and read and write for all. `id`: what std has no
+/// stable form of (None: the system did not say it).
 #[cfg(windows)]
-fn numbers(m: &Metadata) -> [f64; 18] {
+fn numbers(m: &Metadata, id: Option<ep9_os::files::FileId>) -> Numbers {
+    /// The steps of 100 ns between 1601 and 1970.
+    const EPOCH: i128 = 116_444_736_000_000_000;
     let t = m.file_type();
     let kind = if t.is_symlink() {
         0o120_000
@@ -660,34 +671,79 @@ fn numbers(m: &Metadata) -> [f64; 18] {
         0o666
     };
     let (a, w, c) = (time(m.accessed()), time(m.modified()), time(m.created()));
+    let changed = id.map_or(w, |id| {
+        let steps = i128::from(id.changed) - EPOCH;
+        (
+            steps.div_euclid(10_000_000),
+            steps.rem_euclid(10_000_000) * 100,
+        )
+    });
     let size = if t.is_dir() { 0 } else { m.len() };
     [
-        0.0,
-        f64::from(kind | rights),
-        1.0,
-        0.0,
-        0.0,
-        0.0,
-        4096.0,
-        0.0,
-        size as f64,
-        size.div_ceil(512) as f64,
+        id.map_or(0, |id| id.device.into()),
+        kind | rights,
+        id.map_or(1, |id| id.links.into()),
+        0,
+        0,
+        0,
+        4096,
+        id.map_or(0, |id| id.index.into()),
+        size.into(),
+        size.div_ceil(512).into(),
         a.0,
         a.1,
         w.0,
         w.1,
-        w.0,
-        w.1,
+        changed.0,
+        changed.1,
         c.0,
         c.1,
     ]
 }
 
-fn stat_record<'s>(cx: &mut Cx<'s>, m: &Metadata) -> Local<'s> {
-    cx.new_record(&numbers(m).map(Local::number)).into()
+/// The numbers of the file `at`; of a link itself with `link`.
+fn numbers_at(at: &Path, link: bool) -> std::io::Result<Numbers> {
+    #[cfg(windows)]
+    {
+        // One open file for all: std's `metadata` of a path opens it too.
+        if let Ok(file) = ep9_os::files::open_for_attributes(at, !link)
+            && let Ok(m) = file.metadata()
+        {
+            return Ok(numbers(&m, ep9_os::files::id(&file).ok()));
+        }
+    }
+    let m = if link {
+        std::fs::symlink_metadata(at)
+    } else {
+        std::fs::metadata(at)
+    };
+    #[cfg(windows)]
+    return m.map(|m| numbers(&m, None));
+    #[cfg(unix)]
+    m.map(|m| numbers(&m))
 }
 
-/// `n.stat(path, link, noThrow)`: the numbers of the file (of the link itself with `link`);
+/// The numbers of an open file.
+fn numbers_of(file: &std::fs::File) -> std::io::Result<Numbers> {
+    let m = file.metadata()?;
+    #[cfg(windows)]
+    return Ok(numbers(&m, ep9_os::files::id(file).ok()));
+    #[cfg(unix)]
+    Ok(numbers(&m))
+}
+
+/// The record of the numbers for `n.statsOf`; BigInts (64 bits with a sign, as in node) with `bigint`.
+fn stat_record<'s>(cx: &mut Cx<'s>, numbers: &Numbers, bigint: bool) -> JsResult<Local<'s>> {
+    let mut items = numbers.map(|n| Local::number(n as f64));
+    if bigint {
+        for (item, n) in items.iter_mut().zip(numbers) {
+            *item = cx.bigint_from_i128(i128::from(*n as i64))?;
+        }
+    }
+    Ok(cx.new_record(&items).into())
+}
+
+/// `n.stat(path, link, noThrow, bigint)`: the numbers of the file (of the link itself with `link`);
 /// undefined with `noThrow` if there is no such file.
 fn host_stat<'s>(
     cx: &mut Cx<'s>,
@@ -698,7 +754,8 @@ fn host_stat<'s>(
     let path = path_of(cx, args.get(0))?;
     let link = args.get(1).as_bool() == Some(true);
     let no_throw = args.get(2).as_bool() == Some(true);
-    let numbers = stat_numbers(cx, &path, link, no_throw)?;
+    let bigint = args.get(3).as_bool() == Some(true);
+    let numbers = stat_numbers(cx, &path, link, no_throw, bigint)?;
     Ok(numbers.unwrap_or(Local::undefined()))
 }
 
@@ -708,14 +765,10 @@ fn stat_numbers<'s>(
     path: &FsPath,
     link: bool,
     no_throw: bool,
+    bigint: bool,
 ) -> JsResult<Option<Local<'s>>> {
-    let r = if link {
-        std::fs::symlink_metadata(&path.at)
-    } else {
-        std::fs::metadata(&path.at)
-    };
-    match r {
-        Ok(m) => Ok(Some(stat_record(cx, &m))),
+    match numbers_at(&path.at, link) {
+        Ok(numbers) => stat_record(cx, &numbers, bigint).map(Some),
         Err(e) => {
             let uv = uv_of(&e);
             let none = uv.0 == "ENOENT" || (!link && uv.0 == "ENOTDIR");
@@ -727,7 +780,7 @@ fn stat_numbers<'s>(
     }
 }
 
-/// `n.fstat(fd)`.
+/// `n.fstat(fd, bigint)`.
 fn host_fstat<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -735,8 +788,8 @@ fn host_fstat<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let fd = fd_of(cx, args.get(0))?;
-    match shared(cx)?.files.get(fd).and_then(|f| f.metadata()) {
-        Ok(m) => Ok(stat_record(cx, &m)),
+    match shared(cx)?.files.get(fd).and_then(|f| numbers_of(&f)) {
+        Ok(numbers) => stat_record(cx, &numbers, args.get(1).as_bool() == Some(true)),
         Err(e) => Err(throw_uv(cx, uv_of(&e), "fstat", None)),
     }
 }
@@ -835,9 +888,20 @@ fn readdir_list<'s>(
     if cfg!(unix) {
         entries.sort_unstable();
     }
+    names_and_kinds(cx, k, &entries, kinds, form)
+}
+
+/// The Array of the names of `entries`; with `kinds`, of the names and the kinds in turn.
+fn names_and_kinds<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s>,
+    entries: &[Entry],
+    kinds: bool,
+    form: NameForm,
+) -> JsResult<Local<'s>> {
     let mut list = cx.late_array(entries.len() as u64 * if kinds { 2 } else { 1 });
     let mut i = 0;
-    for (name, kind) in &entries {
+    for (name, kind) in entries {
         let name = match (form, name.to_str()) {
             (NameForm::Text | NameForm::Exact, Some(name)) => cx.new_string(name)?.into(),
             (NameForm::Text, None) => cx.new_string(&name.to_string_lossy())?.into(),
@@ -976,23 +1040,6 @@ fn parent_of(path: &OsStr) -> Option<OsString> {
     }
 }
 
-/// `n.readlink(path)`: the text of the link.
-fn host_readlink<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let path = path_of(cx, args.get(0))?;
-    match std::fs::read_link(&path.at) {
-        Ok(p) => {
-            let p = crate::module::plain(p);
-            Ok(cx.new_string(&p.display().to_string())?.into())
-        }
-        Err(e) => Err(path.fail(cx, &e, "readlink")),
-    }
-}
-
 /// `n.realpath(path, raw, resolve)`: libuv's `uv_fs_realpath`; with `raw` a Buffer of the bytes. With
 /// `resolve` it is `fs.realpathSync` on unix: `..` goes away in the text, before a link is looked at.
 /// Undefined: node's walk in `lib/fs.js` must find the result. (macOS gives each name as it is on the
@@ -1023,8 +1070,10 @@ fn host_realpath<'s>(
     }
 }
 
-/// `n.rm(path, isDirectory)`: takes away a file, a link or a directory with all that is in it
-/// (`lib/fs.js` checked the options; if the path must be there, it looked for it and gives its kind).
+/// `n.rm(path, isDirectory, maxRetries, retryDelay)`: takes away a file, a link or a directory with all
+/// that is in it (`lib/fs.js` checked the options; if the path must be there, it looked for it and gives
+/// its kind). After an error of a busy file it tries again, `maxRetries` times; before the try i it waits
+/// for i * `retryDelay` ms, on unix for whole seconds of them (node calls `sleep` there).
 fn host_rm<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -1036,17 +1085,38 @@ fn host_rm<'s>(
         Some(dir) => Ok(dir),
         None => std::fs::symlink_metadata(&path.at).map(|m| m.is_dir()),
     };
-    let r = match kind {
-        Ok(true) => std::fs::remove_dir_all(&path.at),
-        Ok(false) => remove_file(&path.at),
-        Err(e) if uv_of(&e).0 == "ENOTDIR" => Ok(()),
-        Err(e) => Err(e),
+    let mut left = int(args.get(2));
+    let delay = u64::try_from(int(args.get(3))).unwrap_or(0);
+    let mut turn = 1;
+    let r = loop {
+        let r = match &kind {
+            Ok(true) => std::fs::remove_dir_all(&path.at),
+            Ok(false) => remove_file(&path.at),
+            Err(e) if uv_of(e).0 == "ENOTDIR" => Ok(()),
+            Err(_) => break kind.map(|_| ()),
+        };
+        match r {
+            Err(e) if left > 0 && can_try_again(&e) => {
+                let wait = delay * turn;
+                let wait = if cfg!(unix) { wait / 1000 * 1000 } else { wait };
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+                (left, turn) = (left - 1, turn + 1);
+            }
+            r => break r,
+        }
     };
     match r {
         Ok(()) => Ok(Local::undefined()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Local::undefined()),
         Err(e) => Err(error::throw_rm(cx, uv_of(&e), &path.shown())),
     }
+}
+
+/// The errors after which `rmSync` tries again.
+fn can_try_again(e: &std::io::Error) -> bool {
+    let code = uv_of(e).0;
+    matches!(code, "EBUSY" | "EMFILE" | "ENFILE" | "ENOTEMPTY" | "EPERM")
+        || (cfg!(windows) && code == "EACCES")
 }
 
 /// Takes away a file or a link. On Windows a link to a directory is a directory for the system.

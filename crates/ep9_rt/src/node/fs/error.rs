@@ -159,6 +159,36 @@ pub(super) fn throw_uv(cx: &mut Cx<'_>, uv: Uv, syscall: &str, path: Option<&str
     throw_with(cx, uv, syscall, path, rest)
 }
 
+/// The error of a call with two paths (`rename`, `link`): `CODE: text, syscall 'path' -> 'dest'`.
+pub(super) fn throw_uv_pair(
+    cx: &mut Cx<'_>,
+    uv: Uv,
+    syscall: &str,
+    path: &str,
+    dest: &str,
+) -> Throw {
+    let rest = [
+        ("code", Some(uv.0)),
+        ("syscall", Some(syscall)),
+        ("path", Some(path)),
+        ("dest", Some(dest)),
+    ];
+    let msg = format!("{}: {}, {syscall} '{path}' -> '{dest}'", uv.0, uv.2);
+    throw_text(cx, &msg, uv.1, rest)
+}
+
+/// The error of a step of `fs.cpSync` that node's binding does with the C++ library
+/// (`ThrowStdErrException`): `CODE, text 'path'`, and a number with no minus.
+pub(super) fn throw_cp(cx: &mut Cx<'_>, uv: Uv, syscall: &str, path: &str) -> Throw {
+    let (code, errno, text) = library(uv);
+    let rest = [
+        ("code", Some(code)),
+        ("path", Some(path)),
+        ("syscall", Some(syscall)),
+    ];
+    throw_text(cx, &format!("{code}, {text} '{path}'"), errno.abs(), rest)
+}
+
 /// The same error as the JS part of node makes it (`fs.writeSync`): the code is the last property.
 pub(super) fn throw_uv_of_js(cx: &mut Cx<'_>, uv: Uv, syscall: &str) -> Throw {
     let rest = [
@@ -171,9 +201,21 @@ pub(super) fn throw_uv_of_js(cx: &mut Cx<'_>, uv: Uv, syscall: &str) -> Throw {
 
 /// The error of `fs.rmSync`, which is not one of libuv: node's binding removes with the C++ library.
 /// Its number has no minus, and its text has another form.
-pub(super) fn throw_rm(cx: &mut Cx<'_>, (code, errno, text): Uv, path: &str) -> Throw {
+pub(super) fn throw_rm(cx: &mut Cx<'_>, uv: Uv, path: &str) -> Throw {
+    let (code, errno, text) = library(uv);
+    let rest = [
+        ("code", Some(code)),
+        ("path", Some(path)),
+        ("syscall", Some("rm")),
+    ];
+    let msg = format!("{code}, {text}: '{path}'");
+    throw_text(cx, &msg, errno.abs(), rest)
+}
+
+/// The code, the number and the text that the C++ library has for an error.
+fn library((code, errno, text): Uv) -> Uv {
     // (the C numbers of Windows, where a file that is in use is "Permission denied" too)
-    let (code, errno, text) = match code {
+    match code {
         "EPERM" | "EACCES" | "EBUSY" if cfg!(windows) => ("EPERM", 1, "Permission denied"),
         "EACCES" => (code, errno, "Permission denied"),
         "EPERM" => (code, errno, "Operation not permitted"),
@@ -183,15 +225,10 @@ pub(super) fn throw_rm(cx: &mut Cx<'_>, (code, errno, text): Uv, path: &str) -> 
             "Directory not empty",
         ),
         "ENOTDIR" => (code, errno, "Not a directory"),
+        "EEXIST" => (code, errno, "File exists"),
+        "ENOENT" => (code, errno, "No such file or directory"),
         _ => (code, errno, text),
-    };
-    let rest = [
-        ("code", Some(code)),
-        ("path", Some(path)),
-        ("syscall", Some("rm")),
-    ];
-    let msg = format!("{code}, {text}: '{path}'");
-    throw_text(cx, &msg, errno.abs(), rest)
+    }
 }
 
 fn throw_with(
@@ -209,7 +246,12 @@ fn throw_with(
 }
 
 /// Throws an `Error` with the text `msg`, the property `errno` and then those of `rest`.
-fn throw_text(cx: &mut Cx<'_>, msg: &str, errno: i32, rest: [(&str, Option<&str>); 3]) -> Throw {
+fn throw_text<const N: usize>(
+    cx: &mut Cx<'_>,
+    msg: &str,
+    errno: i32,
+    rest: [(&str, Option<&str>); N],
+) -> Throw {
     let t = cx.throw_error(ErrorKind::Error, msg);
     let err = match cx.catch_exception(t) {
         Ok(v) => v,

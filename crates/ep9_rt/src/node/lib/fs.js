@@ -25,13 +25,13 @@
 // USE OR OTHER DEALINGS IN THE SOFTWARE.
 //
 // ep9 changes: no primordials and no internal modules; the bindings are the host functions of
-// node/fs.rs; a BigInt stat throws an error of its own (no wrong number). A path of bytes that are no
-// UTF-8 stays bytes: their text is the name of another file.
+// node/fs.rs. A path of bytes that are no UTF-8 stays bytes: their text is the name of another file.
 //
 // The usual call of a function (a path that is a string, no option but the usual ones) runs in
 // node/fs/front.rs and never comes here: a program that reads a file does not open this file. Each other
 // call comes to the function of the same name here, with node's checks, steps and errors.
-// fs_async.js has the callback forms and the promises, fs_stats.js the classes Stats and Dirent.
+// fs_async.js has the callback forms and the promises, fs_stats.js the classes Stats and Dirent,
+// fs_more.js the other functions.
 //
 // The completion value is a function (n) -> the functions by their names, and the checks for
 // fs_async.js.
@@ -226,11 +226,6 @@
     }
   }
 
-  function refuseBigInt(options) {
-    if (options.bigint)
-      throw new Error('ep9_rt has no BigInt stats of node:fs yet');
-  }
-
   // ---- open files ----
 
   function openSync(path, flags, mode) {
@@ -348,8 +343,7 @@
   }
 
   function fstatSync(fd, options = kEmptyObject) {
-    refuseBigInt(options);
-    return n.statsOf(n.fstat(fd));
+    return n.statsOf(n.fstat(fd, !!options.bigint));
   }
 
   // ---- whole files ----
@@ -450,8 +444,8 @@
 
   function statOf(path, options, link) {
     path = getValidatedPath(path);
-    refuseBigInt(options);
-    const stats = n.stat(path, link, options.throwIfNoEntry === false);
+    const bigint = !!options.bigint;
+    const stats = n.stat(path, link, options.throwIfNoEntry === false, bigint);
     return stats === undefined ? undefined : n.statsOf(stats);
   }
 
@@ -566,56 +560,61 @@
     n.unlink(getValidatedPath(path));
   }
 
-  // node's SystemError with the code ERR_FS_EISDIR.
-  function isDirectoryError(path) {
-    const context = {
-      code: 'EISDIR',
-      message: 'is a directory',
-      path,
-      syscall: 'rm',
-      errno: 21,
-    };
-    const message = `Path is a directory: rm returned EISDIR (is a directory) ${path}`;
-    const err = new Error(message);
-    const head = 'Error: ';
-    if (typeof err.stack === 'string' && err.stack.startsWith(head)) {
-      err.stack = `SystemError [ERR_FS_EISDIR]: ${err.stack.slice(head.length)}`;
-    }
-    err.code = 'ERR_FS_EISDIR';
-    const shared = (key) => ({
-      __proto__: null,
-      get() { return key === 'path' ? context.path?.toString() : context[key]; },
-      set(value) { context[key] = value; },
-      enumerable: true,
-      configurable: true,
-    });
-    return Object.defineProperties(err, {
-      name: {
+  // node's SystemError (lib/internal/errors.js): the code `key`, the text `prefix`, the facts of the call.
+  class SystemError extends Error {
+    constructor(key, prefix, context) {
+      super();
+      const message = `${prefix}: ${context.syscall} returned ` +
+                      `${context.code} (${context.message}) ${context.path}`;
+      const { stack } = this;
+      if (typeof stack === 'string' && stack.startsWith('Error')) {
+        this.stack = `SystemError [${key}]: ${message}${stack.slice('Error'.length)}`;
+      }
+      const hidden = (value) => ({
         __proto__: null,
-        value: 'SystemError',
+        value,
         enumerable: false,
         writable: true,
         configurable: true,
-      },
-      info: {
+      });
+      const shared = (name) => ({
         __proto__: null,
-        value: context,
+        get() { return name === 'path' ? context.path?.toString() : context[name]; },
+        set(value) { context[name] = value; },
         enumerable: true,
         configurable: true,
-        writable: false,
-      },
-      errno: shared('errno'),
-      syscall: shared('syscall'),
-      path: shared('path'),
-      toString: {
-        __proto__: null,
-        value() { return `${this.name} [${this.code}]: ${this.message}`; },
-        enumerable: false,
-        writable: true,
-        configurable: true,
-      },
-    });
+      });
+
+      this.code = key;
+      Object.defineProperties(this, {
+        name: hidden('SystemError'),
+        message: hidden(message),
+        info: {
+          __proto__: null,
+          value: context,
+          enumerable: true,
+          configurable: true,
+          writable: false,
+        },
+        errno: shared('errno'),
+        syscall: shared('syscall'),
+        path: shared('path'),
+      });
+    }
+
+    toString() {
+      return `${this.name} [${this.code}]: ${this.message}`;
+    }
   }
+
+  const systemError = (key, prefix, context) => new SystemError(key, prefix, context);
+  const isDirectoryError = (path) => systemError('ERR_FS_EISDIR', 'Path is a directory', {
+    code: 'EISDIR',
+    message: 'is a directory',
+    path,
+    syscall: 'rm',
+    errno: 21,
+  });
 
   const defaultRmOptions = {
     recursive: false,
@@ -643,14 +642,15 @@
         throw isDirectoryError(path);
       }
     }
-    // (maxRetries and retryDelay: a removal is not tried again)
-    n.rm(valid, isDirectory);
+    n.rm(valid, isDirectory, opts.maxRetries, opts.retryDelay);
   }
 
   // Regex to find the device root on Windows (e.g. 'c:\\'), including trailing
   // slash.
   const splitRootRe = isWindows ? /^(?:[a-zA-Z]:|[\\/]{2}[^\\/]+[\\/][^\\/]+)?[\\/]*/ : /^\/*/;
   const separatorRe = isWindows ? /[\\/]/g : /\//g;
+  // The path to ask for the root of a namespaced drive: `\\?\C:\` would lose its last separator.
+  const rootOf = (base) => (/^\\\\\?\\([a-zA-Z]:\\)$/.exec(base)?.[1] ?? base);
 
   // Finds the next portion of a (partial) path, up to the next path delimiter
   function nextPart(p, i) {
@@ -681,7 +681,7 @@
 
     // On windows, check that the root exists. On unix there is no need.
     if (isWindows) {
-      n.stat(base, true, false);
+      n.stat(rootOf(base), true, false);
       knownHard.add(base);
     }
 
@@ -741,9 +741,13 @@
     return p;
   }
 
+  // (node: a value of another kind is its text)
+  const realpathArgument = (p) =>
+    getValidatedPath(typeof p === 'string' || isURL(p) || isUint8Array(p) ? p : `${p}`);
+
   function realpathSync(p, options) {
     const { encoding } = getOptions(options);
-    const path = getValidatedPath(typeof p === 'string' || isURL(p) || isUint8Array(p) ? p : `${p}`);
+    const path = realpathArgument(p);
     let error;
     if (!isWindows) {
       try {
@@ -793,19 +797,28 @@
       getOptions,
       getValidatedPath,
       isArrayBufferView,
+      isDirectoryError,
       isFd,
       isFolder,
+      isText,
       kEmptyObject,
       kExact,
       lazyBuffer,
+      lazyPath,
       nameIn,
+      openSync,
       parseFileMode,
       readdirRecursive,
       readEntries,
-      refuseBigInt,
+      realpathArgument,
+      realpathSync,
       stringToFlags,
+      systemError,
       validateBoolean,
+      validateInt32,
+      validatePosition,
       validateStringAfterArrayBufferView,
+      validateUint32,
     },
   };
 })

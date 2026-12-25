@@ -23,7 +23,8 @@
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
 //! | `node:os` | Rust (`os.rs`) | first use |
 //! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`: `util.types`, `format`; `inspect.rs`: `util.inspect`) + `lib/util.js`, `lib/inspect.js` (the options tables, cached as `K.mods["ep9:inspect"]`) and `lib/comparisons.js` (`isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
-//! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations) + `lib/fs.js` (a port of parts of node's, MIT) | first use |
+//! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations) + `lib/fs*.js` (ports of parts of node's, MIT), each at its first use | first use |
+//! | `node:string_decoder` | `lib/string_decoder.js` (a port of node's, MIT) | first use |
 //! | `node:module` | Rust (`module.rs`) | first use |
 //! | (`Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`: the V8 stack API shim, map M4 W16 S1) | `stack.rs` + `lib/stack.js` (node's default prepare, MIT), one per realm | the bootstrap (the 3 properties); `lib/stack.js` at the first call |
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
@@ -69,7 +70,7 @@ pub(crate) use event_target::host_now;
 /// The lazy-global steps of the EventTarget globals, for the fetch globals of `web/fetch/`.
 pub(crate) use event_target::{global_value, set_lazy};
 /// The open files (`Shared::files`).
-pub(crate) use fs::Files;
+pub(crate) use fs::{Dirs, Files};
 /// The define of a lazy global as a data property (also for `crate::clone`).
 pub(crate) use lazy_global::settle;
 /// The builtins of `path.posix.resolve` and `path.win32.resolve` for `web/lib/url.js` (its
@@ -80,6 +81,7 @@ pub(crate) use path::resolve as path_resolve;
 pub(crate) use util::util_inspect;
 
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use ep9_frontend::Strictness;
 use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor, Throw};
@@ -217,33 +219,33 @@ const OS: &[&str] = &[
     "availableParallelism",
 ];
 
-const FS: &[&str] = &[
-    "appendFileSync",
-    "closeSync",
-    "existsSync",
-    "fstatSync",
-    "lstat",
-    "lstatSync",
-    "mkdirSync",
-    "openSync",
-    "readdir",
-    "readdirSync",
-    "readFile",
-    "readFileSync",
-    "readSync",
-    "realpathSync",
-    "rmSync",
-    "stat",
-    "statSync",
-    "unlinkSync",
-    "writeFileSync",
-    "writeSync",
-    "Dirent",
-    "Stats",
-    "promises",
-];
+/// The named exports of `node:fs`, in one text: a table of pointers costs time at each start of the program.
+static FS: LazyLock<Vec<&str>> = LazyLock::new(|| {
+    "\
+    Dir Dirent FileReadStream FileWriteStream ReadStream Stats Utf8Stream WriteStream \
+    _toUnixTimestamp access accessSync appendFile appendFileSync chmod chmodSync chown chownSync \
+    close closeSync constants copyFile copyFileSync cp cpSync createReadStream createWriteStream \
+    exists existsSync fchmod fchmodSync fchown fchownSync fdatasync fdatasyncSync fstat fstatSync \
+    fsync fsyncSync ftruncate ftruncateSync futimes futimesSync glob globSync lchmod lchmodSync \
+    lchown lchownSync link linkSync lstat lstatSync lutimes lutimesSync mkdir mkdirSync mkdtemp \
+    mkdtempDisposableSync mkdtempSync open openAsBlob openSync opendir opendirSync promises read \
+    readFile readFileSync readSync readdir readdirSync readlink readlinkSync readv readvSync \
+    realpath realpathSync rename renameSync rm rmSync rmdir rmdirSync stat statSync statfs \
+    statfsSync symlink symlinkSync truncate truncateSync unlink unlinkSync unwatchFile utimes \
+    utimesSync watch watchFile write writeFile writeFileSync writeSync writev writevSync"
+        .split(' ')
+        .collect::<Vec<&str>>()
+});
 
-const FS_PROMISES: &[&str] = &["lstat", "mkdir", "readdir", "readFile", "stat", "writeFile"];
+/// The named exports of `node:fs/promises`.
+static FS_PROMISES: LazyLock<Vec<&str>> = LazyLock::new(|| {
+    "\
+    access appendFile chmod chown constants copyFile cp glob lchmod lchown link lstat lutimes \
+    mkdir mkdtemp mkdtempDisposable open opendir readFile readdir readlink realpath rename rm \
+    rmdir stat statfs symlink truncate unlink utimes watch writeFile"
+        .split(' ')
+        .collect::<Vec<&str>>()
+});
 
 const MODULE: &[&str] = &["builtinModules", "isBuiltin", "createRequire"];
 
@@ -349,13 +351,14 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:stream/consumers" => &["text"],
         "node:readline" => &["clearLine", "clearScreenDown", "cursorTo", "moveCursor"],
         "node:crypto" => &["createHash", "Hash"],
+        "node:string_decoder" => &["StringDecoder"],
         "node:perf_hooks" => &["performance"],
         "node:v8" => &["startupSnapshot"],
         "node:path" | "node:path/posix" | "node:path/win32" => PATH,
         "node:events" => EVENTS,
         "node:os" => OS,
-        "node:fs" => FS,
-        "node:fs/promises" => FS_PROMISES,
+        "node:fs" => &FS,
+        "node:fs/promises" => &FS_PROMISES,
         "node:module" => MODULE,
         "node:timers" => TIMERS,
         "node:console" => CONSOLE,
@@ -601,6 +604,15 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:stream" | "node:stream/consumers" => stream::make(cx, k, name)?,
         "node:readline" => stream::make_readline(cx, k)?,
         "node:crypto" => crypto::make(cx, k)?,
+        "node:string_decoder" => {
+            let f = run_lib(cx, name, include_str!("lib/string_decoder.js"))?;
+            let table: [(&str, u32, HostFn); 2] = [
+                ("errors", 0, event_target::host_errors),
+                ("load", 1, host_load),
+            ];
+            let n = object_of(cx, &table, k.into())?;
+            cx.call(f, Local::undefined(), &[n.into()])?
+        }
         "node:perf_hooks" => perf_hooks::make(cx, k)?,
         "node:v8" => perf_hooks::make_v8(cx)?,
         // Not a module id: the classes AbortController and AbortSignal.
@@ -646,7 +658,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         }
         _ => {
             let msg = format!(
-                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:perf_hooks, node:v8)"
+                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:string_decoder, node:perf_hooks, node:v8)"
             );
             return Err(throw_code(
                 cx,

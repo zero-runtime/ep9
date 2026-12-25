@@ -28,7 +28,7 @@
 // programs of the M4 gate use are here. Not here: pipeline, compose, Readable.from, the iterator
 // helpers (map, filter, ...), duplexPair, the web stream adapters (fromWeb, toWeb), stream/promises
 // and stream/iter; of stream/consumers only text(). An encoding other than null (setEncoding, the
-// option `encoding`) loads node:string_decoder: it throws while ep9 has none. The callback of
+// option `encoding`) loads node:string_decoder. The callback of
 // finished() has no async resource (ep9 has no async_hooks).
 //
 // The completion value is a function (n) -> { Stream, text }: the exports of node:stream and

@@ -56,7 +56,6 @@
     parseFileMode,
     readdirRecursive,
     readEntries,
-    refuseBigInt,
     stringToFlags,
     validateBoolean,
     validateStringAfterArrayBufferView,
@@ -175,8 +174,8 @@
     });
   }
 
-  function statAfter(path, link, noThrow, callback) {
-    op(() => n.stat(path, link, noThrow), (err, stats) => {
+  function statAfter(path, link, noThrow, bigint, callback) {
+    op(() => n.stat(path, link, noThrow, !!bigint), (err, stats) => {
       if (err) callback(err);
       else callback(null, stats === undefined ? undefined : n.statsOf(stats));
     });
@@ -194,11 +193,10 @@
 
     callback = makeCallback(callback);
     path = getValidatedPath(path);
-    refuseBigInt(options);
 
     if (checkAborted(options.signal, callback)) return;
 
-    statAfter(path, false, options.throwIfNoEntry === false, callback);
+    statAfter(path, false, options.throwIfNoEntry === false, options.bigint, callback);
   }
 
   function lstat(path, options = kEmptyObject, callback) {
@@ -208,9 +206,8 @@
     }
     callback = makeCallback(callback);
     path = getValidatedPath(path);
-    refuseBigInt(options);
     // (node: throwIfNoEntry is an option of lstatSync only)
-    statAfter(path, true, false, callback);
+    statAfter(path, true, false, options.bigint, callback);
   }
 
   function readdir(given, options, callback) {
@@ -312,8 +309,8 @@
   const promises = {
     async lstat(path, options = kEmptyObject) {
       path = getValidatedPath(path);
-      refuseBigInt(options);
-      return n.statsOf(await opPromise(() => n.stat(path, true, false)));
+      const bigint = !!options.bigint;
+      return n.statsOf(await opPromise(() => n.stat(path, true, false, bigint)));
     },
 
     async mkdir(path, options) {
@@ -349,9 +346,9 @@
 
     async stat(path, options = kEmptyObject) {
       path = getValidatedPath(path);
-      refuseBigInt(options);
       const noThrow = options.throwIfNoEntry === false;
-      const stats = await opPromise(() => n.stat(path, false, noThrow));
+      const bigint = !!options.bigint;
+      const stats = await opPromise(() => n.stat(path, false, noThrow, bigint));
       return stats === undefined ? undefined : n.statsOf(stats);
     },
 
@@ -379,5 +376,9 @@
     },
   };
 
+  // For fs_handle.js and fs_cp.js: the promises, and the parts of readFile and writeFile that a
+  // FileHandle needs.
+  n.promises = promises;
+  n.whole = { isCustomIterable, readFileHandle, refuseUserBuffer, writeFileHandle };
   return { lstat, readdir, readFile, stat, promises };
 })

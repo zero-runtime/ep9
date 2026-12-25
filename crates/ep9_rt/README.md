@@ -458,7 +458,8 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | Module | Files | What is here |
 |---|---|---|
 | `node:buffer`, the global `Buffer` | `src/node/buffer/`, `lib/buffer.js` | `from`, `alloc`, `allocUnsafe`, `concat`, `byteLength`, `isBuffer`, `isEncoding`, `compare`, `equals`, `toString`, `write`, `copy`, `fill`, `slice`, `subarray`, `indexOf`, `lastIndexOf`, `includes`, `toJSON`; utf8, utf16le, latin1, ascii, hex, base64, base64url; node's pool |
-| `node:fs`, `node:fs/promises` | `fs.rs`, `fs/`, `lib/fs.js`, `lib/fs_async.js`, `lib/fs_stats.js` | the sync functions of files, folders and descriptors; `lstat`, `stat`, `readFile`, `readdir` with a callback; `lstat`, `mkdir`, `readdir`, `readFile`, `stat`, `writeFile` with a promise |
+| `node:fs`, `node:fs/promises` | `fs.rs`, `fs/`, `lib/fs.js`, `lib/fs_async.js`, `lib/fs_stats.js`; the section below | all but the functions named below |
+| `node:string_decoder` | `lib/string_decoder.js` | all |
 | `node:assert`, `node:assert/strict` | `assert.rs`, `lib/assert.js` | all but `CallTracker` |
 | `node:stream`, `node:stream/consumers` | `stream.rs`, `lib/stream.js` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `addAbortSignal`; `text` |
 | `node:crypto` | `crypto.rs`, `lib/crypto.js` | `createHash` with sha256, sha1, md5 |
@@ -483,9 +484,32 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - A `Hash` is no stream. It keeps up to 1 MiB of the bytes, in at most 1,024 pieces, and gives them to
   the hash in one call.
 - The pool of the small Buffers cannot be transferred away (it has a detach key).
-- Gaps: `readable.setEncoding` (it needs `node:string_decoder`), `process.stdin`, `{ bigint: true }`
-  of the stat functions, a path of bytes that are no UTF-8 on Windows (each throws); `console.log` of
+- Gaps: `process.stdin`, a path of bytes that are no UTF-8 on Windows (each throws); `console.log` of
   a Buffer above 1 MiB does not show keys that a program added.
+
+## The rest of node:fs
+
+```text
+fs.rename, fs.promises.cp, .. ─► fs/more.rs: a function object; its JS file runs at the first call
+  lib/fs_more.js     the checks and the three forms of one call of the system   ─► fs/ops.rs
+  lib/fs_handle.js   FileHandle, promises.open      lib/fs_dir.js   fs.Dir, opendir ─► fs/dir.rs
+  lib/fs_cp.js       cp                                                         ─► fs/cp.rs
+  lib/fs_streams.js  ReadStream, WriteStream        lib/fs_watch.js watchFile (a poll)
+fs/ops.rs, fs/cp.rs ─► std, and crates/ep9_os for what std does not have (access, statfs, a clone of a file,
+                       junctions and file ids of Windows): this crate has no unsafe code
+```
+
+- Each function has its three forms (sync, callback, promise) from one body, with the names, checks,
+  errors and order of events of node 24.22.1 (`tests/e2e/fs/`).
+- Not built; each throws an error with its name: `watch`, `promises.watch`, `glob` (3 forms),
+  `openAsBlob`, `Utf8Stream`, `FileHandle.readableWebStream`, the stream option `windowsHandle`.
+- There is no thread pool: one call of the system blocks the loop while it runs. A copy with
+  `promises.cp` and a removal of a folder are the long ones: `cp` with a folder is one step per file, `rm`
+  is one step for the whole folder.
+- ep9 differs from node on purpose in three places. A copy of a folder into itself through a link is an
+  error at the start (node copies until a path is too long). A copy with `COPYFILE_FICLONE_FORCE` on a
+  system with no clone leaves the target as it is (node deletes it). A `FileHandle` or a `Dir` that a
+  program forgets stays open until the end of the process (node closes it at some garbage collection).
 
 ## node:util (map M4 S4 RT-NODE-B, the util part)
 

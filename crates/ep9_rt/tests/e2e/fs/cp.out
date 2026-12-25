@@ -1,0 +1,115 @@
+file sync => undefined
+   F
+file callback => 1
+   F
+file promise => undefined
+   F
+no recursive sync Error ERR_FS_EISDIR Recursive option not enabled, cannot copy a directory: <dir>/a/
+   ENOENT
+no recursive callback SystemError ERR_FS_EISDIR Path is a directory: cp returned EISDIR (<dir>/a is a directory (not copied)) <dir>/a
+   ENOENT
+no recursive promise SystemError ERR_FS_EISDIR Path is a directory: cp returned EISDIR (<dir>/a is a directory (not copied)) <dir>/a
+   ENOENT
+folder sync => undefined
+   f=F s/ s/g=G s/t/ s/t/h=H
+folder callback => 1
+   f=F s/ s/g=G s/t/ s/t/h=H
+folder promise => undefined
+   f=F s/ s/g=G s/t/ s/t/h=H
+links sync => undefined
+   f=F lf->f s/ s/g=G s/t/ s/t/h=H
+links callback => 1
+   f=F lf->f s/ s/g=G s/t/ s/t/h=H
+links promise => undefined
+   f=F lf->f s/ s/g=G s/t/ s/t/h=H
+none sync Error ENOENT ENOENT: no such file or directory, lstat '<dir>/zz'
+   ENOENT
+none callback Error ENOENT ENOENT: no such file or directory, lstat '<dir>/zz'
+   ENOENT
+none promise Error ENOENT ENOENT: no such file or directory, lstat '<dir>/zz'
+   ENOENT
+filter sync => undefined
+   f=F s/ s/t/ s/t/h=H
+filter callback => 1
+   f=F s/ s/t/ s/t/h=H
+filter promise => undefined
+   f=F s/ s/t/ s/t/h=H
+filter none sync => undefined
+   ENOENT
+filter none callback => 1
+   ENOENT
+filter none promise => undefined
+   ENOENT
+filter 1 sync TypeError ERR_INVALID_ARG_TYPE The "options.filter" property must be of type function. Received type number (1)
+   ENOENT
+filter 1 callback TypeError ERR_INVALID_ARG_TYPE The "options.filter" property must be of type function. Received type number (1)
+   ENOENT
+filter 1 promise TypeError ERR_INVALID_ARG_TYPE The "options.filter" property must be of type function. Received type number (1)
+   ENOENT
+[a/f>x/f, a/s/g>x/s/g, a/s/t/h>x/s/t/h, a/s/t>x/s/t, a/s>x/s, a>x]
+[f=F, s/, s/g=G, s/t/]
+async filter threw TypeError | ERR_INVALID_RETURN_VALUE | - | - | - | Expected boolean to be returned from the "filter" function but got an instance of Promise.
+over sync => undefined
+   f=F keep=K s/ s/g=G s/t/ s/t/h=H
+over callback => 1
+   f=F keep=K s/ s/g=G s/t/ s/t/h=H
+over promise => undefined
+   f=F keep=K s/ s/g=G s/t/ s/t/h=H
+no force sync => undefined
+   f=old keep=K s/ s/g=G s/t/ s/t/h=H
+no force callback => 1
+   f=old keep=K s/ s/g=G s/t/ s/t/h=H
+no force promise => undefined
+   f=old keep=K s/ s/g=G s/t/ s/t/h=H
+file over sync => undefined
+   F
+file over callback => 1
+   F
+file over promise => undefined
+   F
+file no force sync => undefined
+   x
+file no force callback => 1
+   x
+file no force promise => undefined
+   x
+file errorOnExist sync SystemError ERR_FS_CP_EEXIST Target already exists: cp returned EEXIST (<dir>/O already exists) <dir>/O
+   x
+file errorOnExist callback SystemError ERR_FS_CP_EEXIST Target already exists: cp returned EEXIST (<dir>/O already exists) <dir>/O
+   x
+file errorOnExist promise SystemError ERR_FS_CP_EEXIST Target already exists: cp returned EEXIST (<dir>/O already exists) <dir>/O
+   x
+mode excl sync => undefined
+   F
+mode excl callback => 1
+   F
+mode excl promise => undefined
+   F
+mode 99 sync RangeError ERR_OUT_OF_RANGE The value of "mode" is out of range. It must be >= 0 && <= 7. Received 99
+   ENOENT
+mode 99 callback RangeError ERR_OUT_OF_RANGE The value of "mode" is out of range. It must be >= 0 && <= 7. Received 99
+   ENOENT
+mode 99 promise RangeError ERR_OUT_OF_RANGE The value of "mode" is out of range. It must be >= 0 && <= 7. Received 99
+   ENOENT
+folder on file sync Error ERR_FS_CP_DIR_TO_NON_DIR Cannot overwrite non-directory <dir>/O with directory <dir>/a
+   x
+folder on file callback SystemError ERR_FS_CP_DIR_TO_NON_DIR Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory <dir>/O with directory <dir>/a) <dir>/O
+   x
+folder on file promise SystemError ERR_FS_CP_DIR_TO_NON_DIR Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory <dir>/O with directory <dir>/a) <dir>/O
+   x
+file on folder sync Error ERR_FS_CP_NON_DIR_TO_DIR Cannot overwrite directory <dir>/O with non-directory <dir>/a/f
+   
+file on folder callback SystemError ERR_FS_CP_NON_DIR_TO_DIR Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory <dir>/O with non-directory <dir>/a/f) <dir>/O
+   
+file on folder promise SystemError ERR_FS_CP_NON_DIR_TO_DIR Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory <dir>/O with non-directory <dir>/a/f) <dir>/O
+   
+true true true
+options 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options" argument must be of type object. Received type number (1)
+both threw TypeError | ERR_INCOMPATIBLE_OPTION_PAIR | - | - | - | Option "dereference" cannot be used in combination with option "verbatimSymlinks"
+recursive 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "options.recursive" property must be of type boolean. Received type number (1)
+both rejected TypeError | ERR_INCOMPATIBLE_OPTION_PAIR | - | - | - | Option "dereference" cannot be used in combination with option "verbatimSymlinks"
+itself rejected SystemError | ERR_FS_CP_EINVAL | cp | <dir>/a | - | Invalid src or dest: cp returned EINVAL (src and dest cannot be the same) <dir>/a
+below itself rejected SystemError | ERR_FS_CP_EINVAL | cp | <dir>/a/s/x | - | Invalid src or dest: cp returned EINVAL (cannot copy <dir>/a to a subdirectory of self <dir>/a/s/x) <dir>/a/s/x
+itself => ERR_FS_CP_EINVAL
+below itself => ERR_FS_CP_EINVAL
+[f=F, s/, s/g=G, s/t/, s/t/h=H]

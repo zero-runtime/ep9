@@ -331,9 +331,9 @@
     }
 
     // Names to create an object from in case the callback receives multiple
-    // arguments, e.g. ['bytesRead', 'buffer'] for fs.read. (ep9: no function of ep9_rt has
-    // node's customPromisifyArgs yet.)
-    const argumentNames = undefined;
+    // arguments, e.g. ['bytesRead', 'buffer'] for fs.read. (ep9: node/fs/more.rs defines them, on a
+    // key of the global registry; node's kCustomPromisifyArgsSymbol is not registered.)
+    const argumentNames = original[SymbolFor('nodejs.util.promisify.args')];
 
     function fn(...args) {
       return new PromiseCtor((resolve, reject) => {
