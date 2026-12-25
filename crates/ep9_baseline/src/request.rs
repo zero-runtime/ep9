@@ -177,9 +177,10 @@ pub struct IcFacts {
     pub cell_max: u32,
     /// The most sites of one function that get the inline form, in bytecode order: the named and
     /// global loads, the keyed accesses and the double paths of a site's own, 1 count for all of
-    /// them (a limit of the text size). A named access past it is a call of the shared routine
-    /// (`templates/shared.rs`), a number site past it has the shared double path; the others keep
-    /// the call form. 0: no site has an inline path or a shared one (a test control).
+    /// them (a limit of the text size). A named access, a global load, a keyed load and a division
+    /// past it are a call of the shared routine (`templates/shared.rs`), another number site past it has
+    /// the shared double path; the others keep the call form. 0: no site has an inline path or a shared
+    /// one (a test control).
     pub sites_max: u32,
     /// The case cell of a site with 2 to 4 shapes.
     pub poly: PolyFacts,

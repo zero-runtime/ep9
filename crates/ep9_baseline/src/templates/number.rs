@@ -8,7 +8,8 @@
 //!  T0 = the left operand
 //!  2 int32?                       Add, Sub: the int32 operation of `templates/inline.rs`
 //!                                 Mul: the int32 product
-//!                                 an overflow, -0, and each Div: OVERFLOW
+//!                                 Div: the quotient of the 2 doubles, when it is an int32
+//!                                 an overflow, -0, a fraction: OVERFLOW
 //!  OVERFLOW (a cold block of the site, or the shared routine of the operator, `Emitter::wide_pair`):
 //!  T1 = IC word 2s+1 (the hints)  the INT32_OVERFLOW bit is set, else miss (T0 records it)
 //!  acc = the Value of the result  2 int32 are exact as doubles, and the result is rounded 1 time
@@ -46,9 +47,10 @@
 //!
 //! **Its own block or the shared one** (T1-SHARE). The first arithmetic and relational sites
 //! of a function have their own block (`templates/shared.rs`, `own_sites`), so a small hot loop of
-//! doubles pays no call; the sites after them call the routine of the operator. An equality test has
-//! a block of its own for the pairs that need no more than the compare of the 2 cells, and calls the
-//! routine for each other pair (its tests are the largest).
+//! doubles pays no call; the sites after them call the routine of the operator. A division there has
+//! no int32 path in line either (`Emitter::quotient`): the routine has the whole of it. An equality
+//! test has a block of its own for the pairs that need no more than the compare of the 2 cells, and
+//! calls the routine for each other pair (its tests are the largest).
 //!
 //! GC: no cell, no call. The doubles are in FP registers only inside this template (H38 R2).
 
@@ -58,14 +60,14 @@ use ep9_masm::Label;
 use super::shared::{Near, Own};
 use super::{Cold, Emitter};
 use crate::classes::Miss;
-use crate::ops::{Base, Cc, F, FOp, NumberBits, R, ShiftOp};
+use crate::ops::{Base, Bit, Cc, F, FOp, NumberBits, R, ShiftOp};
 use crate::request::Refusal;
 
 /// What a number block does with its 2 doubles.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum NumberOp {
     /// `acc = F0 op F1`, then the next instruction. A block of the site is entered at `go` with the 2
-    /// doubles.
+    /// doubles, or for `Div` with the quotient in F0.
     Arith { op: FOp, next: Label, go: Label },
     /// `acc = F0 cc F1`, then the next instruction, or where the jump after it goes.
     Compare { cc: Cc },
@@ -85,6 +87,10 @@ pub(super) enum Wide {
     /// 2 int32 whose result is no int32, at a site with a number block of its own: the 2 doubles, then
     /// the label in that block.
     Pair(Label),
+    /// 2 int32 whose quotient, in F0, is no int32: the label that has its Value made.
+    Quotient(Label),
+    /// `acc = acc / n` for a double; the label is bound after the division.
+    Divide(i32, Label),
 }
 
 /// The left operand of a number operator.
@@ -228,7 +234,7 @@ impl Emitter<'_, '_> {
         Ok(self.ops.mul32(R::Acc, R::T0, R::Acc, tag, over)?)
     }
 
-    /// `Add`, `Sub`, `Mul`, `Div`.
+    /// `Add`, `Sub`, `Mul`.
     pub(super) fn number_arith(
         &mut self,
         insn: &Instruction<'_>,
@@ -244,9 +250,114 @@ impl Emitter<'_, '_> {
             FOp::Add => self.ops.add32_ovf(R::Acc, R::T0, R::Acc, tag, over)?,
             FOp::Sub => self.ops.sub32_ovf(R::Acc, R::T0, R::Acc, tag, over)?,
             FOp::Mul => self.ops.mul32(R::Acc, R::T0, R::Acc, tag, over)?,
-            FOp::Div => self.ops.jmp(over)?,
+            // It comes from [`Emitter::quotient`].
+            FOp::Div => return Err(Refusal::Bytecode(insn.offset)),
         }
         Ok(())
+    }
+
+    /// `Div object, slot` and `DivSmi n, slot`: T0 / acc, and acc / n. The first number sites of a
+    /// function ([`Emitter::own_site`]) have the int32 path in line and a block for each other pair; the
+    /// others call the routine of the operator, which has all of it: a division takes longer than the
+    /// call, and the site is about 4 times smaller.
+    pub(super) fn quotient(&mut self, insn: &Instruction<'_>, miss: Miss) -> Result<(), Refusal> {
+        let tag = self.req.layout.values.int32_tag;
+        let by = (insn.opcode == Opcode::DivSmi).then(|| insn.operand(0) as i32);
+        let next = self.label(insn.next_offset())?;
+        let entry = self.miss_entry(miss, insn)?;
+        let miss = self.miss(entry, insn)?;
+        let own = self.own_site(Own::Number);
+        let cell = self.hint_word(insn)?;
+        let own = own && self.take_site(cell);
+        match by {
+            Some(n) => self.ops.mov_imm(R::T0, tag | u64::from(n as u32))?,
+            None => {
+                let s = self.slot(insn.operand(0));
+                self.ops.ld_slot(R::T0, s)?;
+            }
+        }
+        if let (Some(cell), false) = (cell, own) {
+            self.ops.ld_ic(R::T1, cell)?;
+            let to = self.near(Near::Divide { by: by.is_some() });
+            self.ops.near_call(to)?;
+            return Ok(self.ops.jcc(Cc::Ne, miss)?);
+        }
+        let (mut other, mut over) = (miss, miss);
+        if let Some(cell) = cell {
+            let go = self.new_label();
+            (other, over) = (self.new_label(), self.new_label());
+            let off = insn.offset;
+            self.cold.push(match by {
+                Some(n) => Cold::Wide {
+                    label: other,
+                    off,
+                    cell,
+                    op: Wide::Divide(n, go),
+                    next,
+                    miss,
+                },
+                None => Cold::Number {
+                    label: other,
+                    off,
+                    cell,
+                    op: NumberOp::Arith {
+                        op: FOp::Div,
+                        next,
+                        go,
+                    },
+                    miss,
+                },
+            });
+            self.cold.push(Cold::Wide {
+                label: over,
+                off,
+                cell,
+                op: Wide::Quotient(go),
+                next,
+                miss,
+            });
+        }
+        let (a, b) = if by.is_some() {
+            self.ops.is_int32(R::Acc, tag, other)?;
+            (R::Acc, R::T0)
+        } else {
+            if self.facts.int32 {
+                self.ops.is_int32(R::T0, tag, other)?;
+            } else {
+                self.ops.is_int32_pair(R::T0, R::Acc, tag, other)?;
+            }
+            (R::T0, R::Acc)
+        };
+        Ok(self.ops.div32(R::Acc, a, b, tag, over)?)
+    }
+
+    /// `Mod` and `ModSmi` on 2 int32: the remainder has the sign of the left operand, so for one that
+    /// is not negative it is an int32 (no -0), and T0 records nothing (`ops::fast_binop`). A negative
+    /// left operand, a zero on the right and a double go to the miss.
+    pub(super) fn remainder(&mut self, insn: &Instruction<'_>, miss: Miss) -> Result<(), Refusal> {
+        let tag = self.req.layout.values.int32_tag;
+        let entry = self.miss_entry(miss, insn)?;
+        let miss = self.miss(entry, insn)?;
+        if insn.opcode == Opcode::Mod {
+            let s = self.slot(insn.operand(0));
+            self.ops.ld_slot(R::T0, s)?;
+            self.ops.is_int32_pair(R::T0, R::Acc, tag, miss)?;
+            self.ops.cmp32_imm(R::T0, 0)?;
+            self.ops.jcc(Cc::Lt, miss)?;
+            self.ops.jz32(R::Acc, miss)?;
+            return Ok(self.ops.rem32(R::Acc, R::T0, R::Acc, tag)?);
+        }
+        // The sign of the right operand has no effect. `Emitter::class_here`: it is not 0.
+        let by = (insn.operand(0) as i32).unsigned_abs();
+        self.ops.is_int32(R::Acc, tag, miss)?;
+        self.ops.cmp32_imm(R::Acc, 0)?;
+        self.ops.jcc(Cc::Lt, miss)?;
+        if by.is_power_of_two() {
+            let mask = (by - 1) as i32;
+            return Ok(self.ops.bit32_imm(Bit::And, R::Acc, R::Acc, mask, tag)?);
+        }
+        self.ops.mov_imm(R::T1, tag | u64::from(by))?;
+        Ok(self.ops.rem32(R::Acc, R::Acc, R::T1, tag)?)
     }
 
     /// `x == null`, `x === undefined` and so on: an equality test right after the load of null or
@@ -382,8 +493,7 @@ impl Emitter<'_, '_> {
         match op {
             NumberOp::Arith { op, next, go } => {
                 self.two_doubles(n.binary_hint, miss)?;
-                self.ops.bind(go)?;
-                self.arith(op, next)?;
+                self.arith(op, Some(go), next)?;
             }
             NumberOp::Compare { cc } => {
                 let insn = decode_at(self.req.bytecode, off).map_err(|_| Refusal::Bytecode(off))?;
@@ -396,9 +506,17 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
-    /// acc = the Value of F0 `op` F1, then the jump to `next`.
-    pub(super) fn arith(&mut self, op: FOp, next: Label) -> Result<(), Refusal> {
+    /// acc = the Value of F0 `op` F1, then the jump to `next`. `go` is bound where a block with the 2
+    /// doubles comes in, or for `Div` one with the quotient in F0.
+    pub(super) fn arith(&mut self, op: FOp, go: Option<Label>, next: Label) -> Result<(), Refusal> {
+        let quotient = op == FOp::Div;
+        if let Some(go) = go.filter(|_| !quotient) {
+            self.ops.bind(go)?;
+        }
         self.ops.f_op(op, F::F0, F::F1)?;
+        if let Some(go) = go.filter(|_| quotient) {
+            self.ops.bind(go)?;
+        }
         if self.req.tests.slot_bias != 0 {
             self.ops.f_op(FOp::Add, F::F0, F::F0)?;
         }
@@ -406,9 +524,9 @@ impl Emitter<'_, '_> {
         Ok(self.ops.box_num(R::Acc, F::F0, bits, next)?)
     }
 
-    /// The first part of the shared routine of `op`: 2 int32 whose result is no int32, or for `Div`
-    /// can be none. T1 has the hints, and the hint of such a pair is another one than that of 2
-    /// numbers. Goes to `go` with the 2 doubles, and goes on after it for another pair.
+    /// The first part of the shared routine of `op`: 2 int32 whose result is no int32. T1 has the
+    /// hints, and the hint of such a pair is another one than that of 2 numbers. Goes to `go` with the
+    /// 2 doubles, and goes on after it for another pair.
     pub(super) fn wide_pair(&mut self, go: Label, miss: Label) -> Result<(), Refusal> {
         let tag = self.req.layout.values.int32_tag;
         let other = self.new_label();
@@ -517,8 +635,10 @@ impl Emitter<'_, '_> {
                 let other = block(self, op);
                 self.ops.is_int32(R::Acc, tag, other)?;
             }
-            // No operator with 1 operand.
-            Wide::Pair(_) => return Err(Refusal::Bytecode(insn.offset)),
+            // They come from another template.
+            Wide::Pair(_) | Wide::Quotient(_) | Wide::Divide(..) => {
+                return Err(Refusal::Bytecode(insn.offset));
+            }
         }
         Ok(true)
     }
@@ -567,6 +687,20 @@ impl Emitter<'_, '_> {
                 self.ops.jmp(miss)?;
             }
             Wide::Pair(go) => self.wide_doubles(go, miss)?,
+            Wide::Quotient(go) => {
+                self.ops
+                    .jz_bit(R::T1, n.overflow_hint.trailing_zeros(), miss)?;
+                self.ops.jmp(go)?;
+            }
+            // A division by a constant: the double of `n` needs no conversion.
+            Wide::Divide(by, go) => {
+                self.ops
+                    .jz_bit(R::T1, n.binary_hint.trailing_zeros(), miss)?;
+                self.ops.num_to_f(F::F0, R::Acc, n.double_offset, miss)?;
+                self.ops.mov_imm(R::T0, f64::from(by).to_bits())?;
+                self.ops.raw_to_f(F::F1, R::T0)?;
+                self.arith(FOp::Div, Some(go), next)?;
+            }
         }
         Ok(())
     }

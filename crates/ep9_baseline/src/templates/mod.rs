@@ -63,7 +63,7 @@ use ep9_bytecode::{Instruction, Opcode, OperandKind};
 use ep9_masm::Label;
 use ep9_unit::sites::SiteTableBuilder;
 
-use crate::classes::{Class, Family, class_of};
+use crate::classes::{Class, Family, Miss, class_of};
 use crate::ops::known::Known;
 use crate::ops::{
     Arg, Base, Cc, OpError, OpResult, Ops, R, STUB_CONSTRUCT, STUB_ENTER, STUB_RESUME, UnwindRow,
@@ -233,6 +233,16 @@ enum Cold {
         cell: u32,
         op: Wide,
         next: Label,
+        miss: Label,
+    },
+    /// The ToBoolean of an accumulator that is no boolean, no undefined, no null and no object
+    /// (`templates/value.rs`): `no_cell` for an int32, `no_object` for a string.
+    Truth {
+        no_cell: Label,
+        no_object: Label,
+        off: u32,
+        yes: Label,
+        no: Label,
         miss: Label,
     },
 }
@@ -736,7 +746,12 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 }
             }
             Class::Step if self.is_initializer_call(insn) => self.initializer_call(insn)?,
-            Class::Step => self.step_call(self.req.layout.rt.step1, insn)?,
+            Class::Step => {
+                let entry = self.req.layout.rt.step1;
+                if !self.compact(insn, entry)? {
+                    self.step_call(entry, insn)?;
+                }
+            }
             Class::Seam(s) => self.seam(insn, s)?,
             // `Instructions` decodes a prefix with its instruction.
             Class::Prefix => return Err(Refusal::Bytecode(off)),
@@ -747,13 +762,17 @@ impl<'r, 'a> Emitter<'r, 'a> {
     /// The class of `insn` at its place: the table row of its opcode, but a site whose operand
     /// the inline path has no form for, or a named access, a global load or a keyed access past
     /// the limits of the request ([`Emitter::take_site`]), keeps the call form that the opcode
-    /// had. Called 1 time per instruction (it counts those sites).
+    /// had. And `%` and `x / n` have an inline path here and not in the table. Called 1 time per
+    /// instruction (it counts those sites).
     fn class_here(&mut self, insn: &Instruction<'_>) -> Result<Class, Refusal> {
         Ok(match insn.opcode {
             // The inline path adds the negated value, which is no int32 for this one.
             Opcode::SubSmi if insn.operand(0) == i64::from(i32::MIN) => {
                 Class::Family(Family::Number)
             }
+            // 2 int32 with an int32 result (`x % 0` has none).
+            Opcode::Mod | Opcode::DivSmi => Class::Inline(Miss::Family(Family::Number)),
+            Opcode::ModSmi if insn.operand(0) != 0 => Class::Inline(Miss::Family(Family::Number)),
             Opcode::GetNamedProperty
             | Opcode::GetNamedPropertyStar
             | Opcode::SetNamedProperty
@@ -1059,6 +1078,17 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.ops.bind(label)?;
                 self.site(off)?;
                 self.wide_block(cell, op, next, miss)?;
+            }
+            Cold::Truth {
+                no_cell,
+                no_object,
+                off,
+                yes,
+                no,
+                miss,
+            } => {
+                self.site(off)?;
+                self.truth_block([no_cell, no_object], yes, no, miss)?;
             }
         }
         Ok(())

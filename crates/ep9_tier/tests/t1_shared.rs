@@ -16,6 +16,8 @@
 //! | `each_site_form_gives_the_t0_results_and_facts` | the e2e programs of the loads, the stores, the numbers, the equality tests, and the elements, in both control forms: the T0 result, and the T0 facts of every function (H38 R11) |
 //! | `the_shared_routine_is_what_runs` | the negative controls: code with a changed fact (the next field, a changed int32 tag, `true` and `false` changed) gives a changed result where a routine answers |
 //! | `a_global_store_needs_the_barrier` | the store of a new cell to a global name: the miss; with the barrier left out, the text |
+//! | `a_global_and_an_element_past_the_cap_take_the_routine` | the same for the global loads and the keyed loads past the site cap, and each way out of the routine of the keyed loads |
+//! | `a_later_binding_ends_the_hits_of_the_global_routine` | the way out of the routine of the global loads: a later `let` hides a property of the global object; and `typeof` of a global takes the routine |
 //! | `an_added_field_needs_the_barrier` | the add of a field that holds a new cell: the miss for an old object, the routine for a new one; with the barrier left out, the routine for both |
 //! | `each_site_form_under_gc_stress` | a small program of all routines with a collection before each allocation and the heap check after it |
 //!
@@ -227,6 +229,8 @@ fn programs() -> Vec<(&'static str, String)> {
     let all = program![
         "arith/int32-edges.js",
         "arith/number-edges.js",
+        "arith/int32-divide.js",
+        "conv/truth-values.js",
         "arrays/keyed-elements.js",
         "objects/ic-states.js",
         "objects/ic-stores.js",
@@ -322,7 +326,7 @@ fn the_shared_routine_is_what_runs() {
     // `f(...ARGS)` 4 times: the first call fills the slot in T0 or in the miss, the last 2 give the
     // result `real`, or `changed` with the changed code. Each in-line path misses on the operands.
     // `warm` makes the case of a name of a prototype, which comes only after some loads.
-    let rows: [(&str, &str, &str, Change, &str, &str); 34] = [
+    let rows: [(&str, &str, &str, Change, &str, &str); 40] = [
         ("a name key", "return a[b]", "P, 'x'", Next, "1", "2"),
         (
             "a name key out of line",
@@ -416,6 +420,26 @@ fn the_shared_routine_is_what_runs() {
         ("a product by 3", "return a * 3", "1.5", Next, "4.5", "9"),
         ("a minus", "return -a", "1.5", Next, "-1.5", "-3"),
         ("a sum", "return a + b", "1.5, 2", Next, "3.5", "7"),
+        ("an exact a / b", "return a / b", "20, 4", Tag, "5", "7"),
+        ("a fraction a / b", "return a / b", "7, 2", Next, "3.5", "7"),
+        (
+            "a double a / b",
+            "return a / b",
+            "1.5, 2",
+            Next,
+            "0.75",
+            "1.5",
+        ),
+        ("an exact a / 6", "return a / 6", "30", Tag, "5", "7"),
+        ("a fraction a / 4", "return a / 4", "7", Next, "1.75", "3.5"),
+        (
+            "a double a / -3",
+            "return a / -3",
+            "4.5",
+            Next,
+            "-1.5",
+            "-3",
+        ),
         ("a double | 5", "return a | 5", "8.5", Tag, "13", "15"),
         ("2 doubles", "return a | b", "8.5, 5.5", Tag, "13", "15"),
         ("a double << 2", "return a << b", "1.5, 2", Tag, "4", "14"),
@@ -563,6 +587,94 @@ fn text(iso: &mut Isolate, src: &str, p: Plan) -> String {
     run(iso, src, Some(p))
         .0
         .unwrap_or_else(|e| panic!("throws {e}"))
+}
+
+/// The sites past the cap (`sites_max`): the first site of `f` takes the one in-line path, and the
+/// global load and the keyed loads after it call the routine of the function. The changed code reads
+/// the next field of the global object and the next element.
+#[test]
+fn a_global_and_an_element_past_the_cap_take_the_routine() {
+    let rows = [
+        ("return g1", "[1], 0", "10", "20"),
+        ("return a[k]", "[1, 2, 3, 4], 1", "2", "3"),
+        ("return a[k]", "['p', 'q', 'r', 's'], 1", "q", "r"),
+        ("return a[k]", "[0.5, 1.5, 2.5, 3.5], 1", "1.5", "2.5"),
+        // The miss of the routine: past the end, a hole, a name, a negative key, no Array.
+        ("return a[k]", "[1, 2, 3, 4], 4", "undefined", "undefined"),
+        ("return a[k]", "[1, , 3], 1", "undefined", "3"),
+        ("return a[k]", "[1, 2], 'length'", "2", "2"),
+        ("return a[k]", "[1, 2], -1", "undefined", "undefined"),
+        ("return a[k]", "'xyz', 1", "y", "y"),
+        // A site that has seen another object does not call the routine.
+        (
+            "return a[k]",
+            "k < 2 ? { 1: 2 } : [1, 2, 3, 4], 1",
+            "2",
+            "2",
+        ),
+    ];
+    guarded(120, move || {
+        for (body, args, real, changed) in rows {
+            let first: String = (1..20).map(|i| format!("function q{i}() {{}} ")).collect();
+            let src = format!(
+                "{first} function f(o, a, k) {{ o.z; {body}; }}
+                 var g0 = 5, g1 = 10, g2 = 20, g3 = 30; const r = [];
+                 for (let k = 0; k < 500; k++); // past the record window: a keyed load misses there
+                 for (let k = 0; k < 4; k++) r.push(f({{z: 0, y: 0}}, {args}));
+                 r[2] + ',' + r[3];"
+            );
+            for (control, dispatch) in ARMS {
+                for (slot_bias, want) in [(0, real), (8, changed)] {
+                    let p = Plan {
+                        slot_bias,
+                        only: Some(20),
+                        ..site_form(control, FORMS[2])
+                    };
+                    let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                    let what = format!("{body} {args} {:?} {slot_bias}", control_here(control));
+                    assert_eq!(text(&mut iso, &src, p), format!("{want},{want}"), "{what}");
+                }
+            }
+        }
+    });
+}
+
+/// A binding of a later script hides a property of the global object (`t1_ic.rs`,
+/// `a_later_binding_hides_the_global_property`), at a site past the cap: only the shape of the lexical
+/// record in the routine ends the hits. And the routine serves `typeof` of a global.
+#[test]
+fn a_later_binding_ends_the_hits_of_the_global_routine() {
+    guarded(60, || {
+        for (control, dispatch) in ARMS {
+            for (slot_bias, first, second) in
+                [(0, "1,1,1,number", "2,2,2,string"), (8, "7,7,7,string", "")]
+            {
+                let mut iso = isolate_of(dispatch, Feedback::FULL, false);
+                plan(Some(Plan {
+                    slot_bias,
+                    ..site_form(control, FORMS[2])
+                }));
+                let scripts = [
+                    (
+                        "this.g0 = 0; this.ga = 1; this.gb = 7; this.gt = 5; this.gu = 'u';
+                         function f(o) { o.z; return ga; } function t(o) { o.z; return typeof gt; }
+                         const o = { z: 0, y: 0 }; f(o); f(o); t(o); t(o); [f(o), f(o), f(o), t(o)] + ''",
+                        first,
+                    ),
+                    ("let ga = 2, gt = 's'; [f(o), f(o), f(o), t(o)] + ''", second),
+                ];
+                for (src, want) in scripts.into_iter().filter(|s| !s.1.is_empty()) {
+                    let sloppy = ep9_frontend::Strictness::Sloppy;
+                    let unit = ep9_frontend::compile_script_with_completion(src, sloppy)
+                        .expect("the script compiles");
+                    let got = iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|v| cx.display(v)));
+                    let what = format!("{:?} {slot_bias}", control_here(control));
+                    assert_eq!(got.map_err(|e| e.message), Ok(want.into()), "{what}");
+                }
+                plan(None);
+            }
+        }
+    });
 }
 
 /// The add of a field that holds a new cell: the barrier test of the routine sends an old object to

@@ -68,6 +68,13 @@ fn disp(d: i64) -> Result<i32, OpError> {
     i32::try_from(d).map_err(|_| OpError::Range)
 }
 
+/// `xor edx, edx`, `idiv r11d` ([`S0`]) and `xorps xmm, xmm` of [`F::F0`] and [`F::F1`]: `ep9_masm`
+/// has no encoder for them. `tests/ops_golden.rs` holds them against `llvm-mc`.
+const XOR_EDX_EDX: [u8; 2] = [0x31, 0xd2];
+const IDIV_R11D: [u8; 3] = [0x41, 0xf7, 0xfb];
+const CLEAR_F0: [u8; 3] = [0x0f, 0x57, 0xc0];
+const CLEAR_F1: [u8; 3] = [0x0f, 0x57, 0xc9];
+
 /// The x86-64 op set.
 #[derive(Debug)]
 pub struct X64 {
@@ -709,6 +716,44 @@ impl Ops for X64 {
         self.put_r(e::shl_ri(S1, 32))?;
         self.jcc_raw(Cond::S, miss)?;
         self.bind(ok)?;
+        self.box_int32(dst, tag)
+    }
+
+    fn rem32(&mut self, dst: R, a: R, b: R, tag: u64) -> OpResult {
+        // The dividend is in edx:eax, and eax is the accumulator.
+        debug_assert!(dst == R::Acc);
+        self.put(e::mov_r32(S0, reg(b)));
+        if a != R::Acc {
+            self.put(e::mov_r32(RAX, reg(a)));
+        }
+        self.asm.put(&XOR_EDX_EDX);
+        self.asm.put(&IDIV_R11D);
+        self.put(e::mov_r32(S0, RDX));
+        self.box_int32(dst, tag)
+    }
+
+    fn div32(&mut self, dst: R, a: R, b: R, tag: u64, over: Label) -> OpResult {
+        let int = self.asm.new_label();
+        // The conversion keeps the upper half of its register. Without the 2 clears it waits for the
+        // value that was there, the last quotient, so divisions would run one after the other.
+        for (f, r, clear) in [(F::F0, a, CLEAR_F0), (F::F1, b, CLEAR_F1)] {
+            self.asm.put(&clear);
+            self.int_to_f(f, r, false)?;
+        }
+        self.f_op(FOp::Div, F::F0, F::F1)?;
+        // `i32::MIN` for a quotient outside int32; unordered for a NaN.
+        self.put(e::cvttsd2si(S0, xmm(F::F0)));
+        self.put(e::cvtsi2sd(e::XMM2, S0));
+        self.put(e::ucomisd(xmm(F::F0), e::XMM2));
+        self.jcc_raw(Cond::P, over)?;
+        self.jcc_raw(Cond::Ne, over)?;
+        // 0 or -0: only 0 has the bits 0.
+        self.put(e::test_r32(S0, S0));
+        self.jcc_raw(Cond::Ne, int)?;
+        self.put(e::movq_rx(S1, xmm(F::F0)));
+        self.put(e::test(S1, S1));
+        self.jcc_raw(Cond::Ne, over)?;
+        self.bind(int)?;
         self.box_int32(dst, tag)
     }
 

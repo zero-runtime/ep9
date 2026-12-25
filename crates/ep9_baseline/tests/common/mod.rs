@@ -349,6 +349,10 @@ pub const T1_UNBLOCK: &str = include_str!("../../../ep9_cli/tests/e2e/scope/t1-c
 /// The programs of the shared routines (`templates/shared.rs`), of the e2e corpus and of
 /// `t1_shared.rs` of `ep9_cli`: ToInt32, shifts by a register and products with a constant.
 pub const BIT_OPERANDS: &str = include_str!("../../../ep9_cli/tests/e2e/arith/bit-operands.js");
+/// `/` and `%` on int32 operands at their edges.
+pub const INT32_DIVIDE: &str = include_str!("../../../ep9_cli/tests/e2e/arith/int32-divide.js");
+/// ToBoolean of each kind of value.
+pub const TRUTH_VALUES: &str = include_str!("../../../ep9_cli/tests/e2e/conv/truth-values.js");
 /// Equality tests with every kind of operand.
 pub const OPERAND_KINDS: &str =
     include_str!("../../../ep9_cli/tests/e2e/equality/operand-kinds.js");
