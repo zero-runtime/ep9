@@ -633,6 +633,30 @@ fn a_jitless_isolate_takes_no_tier_hooks() {
     }
 }
 
+/// The feedback mode `window` records near the first sample of a function, so it needs the sampled
+/// start.
+#[test]
+fn the_window_needs_a_sampled_tier() {
+    let of = |exec: ExecOptions| match Isolate::new_with(
+        IsolateConfig::default(),
+        exec.feedback(Feedback::WINDOW),
+    ) {
+        Ok(_) => None,
+        Err(IsolateError::Config(m)) => Some(m.contains("sampled start")),
+        Err(e) => panic!("another error: {e}"),
+    };
+    assert_eq!(of(ExecOptions::jitless()), Some(true));
+    if jit_runs() {
+        let jit = ExecOptions::jit();
+        assert_eq!(of(jit), Some(true));
+        assert_eq!(
+            of(jit.tier_hooks(&COUNT, TierStart::FirstEntry)),
+            Some(true)
+        );
+        assert_eq!(of(jit.tier_hooks(&COUNT, TierStart::Sampled)), None);
+    }
+}
+
 /// `TierStart::FirstEntry` gives the isolate's `Cx` threshold 0, whatever the config says;
 /// `Sampled` keeps the config's.
 #[test]
@@ -861,6 +885,286 @@ fn a_counting_table_changes_no_fact() {
         assert_eq!(n, 5, "{label}: the hooks ran");
         assert_eq!(none, counted, "{label}");
     }
+}
+
+// ---- the records of the feedback mode `window` ----------------------------------------------------
+
+/// The options of the sampled tier.
+fn window() -> ExecOptions {
+    ExecOptions::jit()
+        .tier_hooks(&COUNT, TierStart::Sampled)
+        .feedback(Feedback::WINDOW)
+}
+
+/// Which sites record: `each`, `code` (the ones of functions with T1 code) or `none`. The handler table
+/// says the same.
+fn recording(cx: &Cx) -> &'static str {
+    use crate::profile::Recording;
+    let at = |t: &[crate::interp::Handler; 256]| t.map(|h| h as usize);
+    let of = |f| at(cx.dispatch.table(f));
+    let now = at(&cx.table);
+    match cx.rt().recording.get() {
+        Recording::Each => {
+            assert_eq!(now, of(Feedback::FULL));
+            "each"
+        }
+        r => {
+            assert_eq!(now, of(Feedback::ICS_ONLY));
+            if r == Recording::Code { "code" } else { "none" }
+        }
+    }
+}
+
+/// Each site records for 1 budget after the first sample of a function, and only then. (The periods and
+/// the samples come from the test, so each step has its exact place.)
+#[test]
+fn the_records_run_for_a_budget_after_a_first_sample() {
+    if !jit_runs() {
+        return;
+    }
+    /// A period of so many units begins, or a sample of the function: after a poll, or with the last unit.
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Period(i64),
+        Poll(usize),
+        Last(usize),
+    }
+    use Step::{Last, Period, Poll};
+    const PLAN: [(Step, &str); 20] = [
+        (Period(10_000), "code"),
+        // At a poll: the rest of the period.
+        (Poll(1), "each"),
+        (Period(10_000), "code"),
+        // A later sample is no news.
+        (Poll(1), "code"),
+        (Last(1), "code"),
+        (Period(4_000), "code"),
+        // A short period is not the whole budget.
+        (Poll(2), "each"),
+        (Period(5_999), "each"),
+        (Period(1), "each"),
+        (Period(10_000), "code"),
+        // With the last unit: the next period.
+        (Last(3), "each"),
+        (Period(10_000), "each"),
+        (Period(10_000), "code"),
+        (Period(1_000_000), "code"),
+        // The entry code of a unit gets no T1 code.
+        (Poll(0), "code"),
+        (Last(0), "code"),
+        (Period(10_000), "code"),
+        (Poll(2), "code"),
+        (Last(3), "code"),
+        (Period(10_000), "code"),
+    ];
+    let sampled = |start| ExecOptions::jit().tier_hooks(&COUNT, start);
+    let ics = Feedback::ICS_ONLY;
+    for (exec, always) in [
+        (window(), None),
+        (sampled(TierStart::Sampled), Some("each")),
+        (sampled(TierStart::FirstEntry), Some("each")),
+        (ExecOptions::jit(), Some("each")),
+        (sampled(TierStart::Sampled).feedback(ics), Some("none")),
+        (ExecOptions::jit().feedback(ics), Some("none")),
+    ] {
+        let got = on_big_stack(move || {
+            reset(Mode::Count);
+            let c = IsolateConfig {
+                feedback_threshold: 1,
+                ..config(Dispatch::Sibling, false)
+            };
+            let mut iso = loaded(c, exec);
+            for name in ["f", "g", "h"] {
+                call(&mut iso, name, None);
+            }
+            let infos = [0, 1, 2, 3].map(|id| core::ptr::from_ref(info(&iso, id)));
+            // SAFETY: the unit of the isolate holds the functions.
+            let of = |k: usize| unsafe { &*infos[k] };
+            let cx: &mut Cx = &mut iso.cx;
+            PLAN.map(|(step, _)| {
+                match step {
+                    Period(units) => {
+                        cx.rt().look.period(units);
+                    }
+                    Poll(k) => crate::tier::sample(cx.rt(), of(k), HotReason::LoopPoll),
+                    Last(k) => {
+                        crate::tier::sample_with_vector(cx.rt(), of(k), HotReason::CallPoll);
+                    }
+                }
+                crate::tier::poll_records(cx);
+                recording(cx)
+            })
+        });
+        for ((step, want), got) in PLAN.iter().zip(got) {
+            assert_eq!(got, always.unwrap_or(want), "{step:?} of {exec:?}");
+        }
+    }
+}
+
+/// The places of the VM: a poll of a loop, a poll of a call and a call from Rust begin the records of a
+/// new function, and a later poll ends them. A refused function begins none.
+#[test]
+fn a_new_function_begins_the_records_at_each_poll() {
+    if !jit_runs() {
+        return;
+    }
+    let run = |mode, threshold, steps: &'static [(&'static str, i64)]| {
+        on_big_stack(move || {
+            reset(mode);
+            let c = IsolateConfig {
+                feedback_threshold: threshold,
+                ..config(Dispatch::Sibling, false)
+            };
+            let mut iso = loaded(c, window());
+            assert_eq!(recording(&iso.cx), "code");
+            let mut seen = Vec::new();
+            for &(name, budget) in steps {
+                call(&mut iso, name, Some(budget));
+                seen.push(recording(&iso.cx));
+            }
+            seen
+        })
+    };
+    // (With this threshold the first call gives no vector: the poll in the loop makes it.)
+    let late = IsolateConfig::default().feedback_threshold;
+    assert_eq!(
+        run(
+            Mode::Count,
+            late,
+            &[("h", 9), ("f", 1), ("h", 9), ("h", 0), ("f", 1)]
+        ),
+        ["code", "each", "each", "code", "code"],
+        "the loop of f"
+    );
+    // The entry of `g` takes 1 unit and its call of `h` polls.
+    assert_eq!(
+        run(
+            Mode::Count,
+            1,
+            &[("g", 90), ("g", 90), ("h", 0), ("h", 90), ("h", 0)]
+        ),
+        ["code", "code", "each", "each", "code"],
+        "a call from Rust that polls"
+    );
+    assert_eq!(
+        run(
+            Mode::Count,
+            1,
+            &[("g", 90), ("h", 1), ("h", 0), ("h", 0), ("g", 1), ("h", 0)]
+        ),
+        ["code", "each", "each", "code", "each", "code"],
+        "a call from Rust with the last unit, then the poll of the call in g"
+    );
+    assert_eq!(
+        run(
+            Mode::Refuse,
+            late,
+            &[("f", 1), ("h", 0), ("f", 1), ("h", 0)]
+        ),
+        ["each", "code", "code", "code"],
+        "a refused function"
+    );
+}
+
+/// The polls of a loop count with and without records, as the choice compares them with all samples. An
+/// `ics_only` isolate counts none.
+#[test]
+fn the_polls_of_a_loop_count_with_no_records() {
+    if !jit_runs() {
+        return;
+    }
+    for d in Dispatch::ALL {
+        for (exec, want) in [
+            (window(), [0, 1, 4]),
+            (window().feedback(Feedback::FULL), [0, 1, 4]),
+            (window().feedback(Feedback::ICS_ONLY), [0; 3]),
+        ] {
+            let got = on_big_stack(move || {
+                reset(Mode::Count);
+                let mut iso = loaded(config(*d, false), exec);
+                let polls = |iso: &Isolate| {
+                    let f = FunctionRef::of(info(iso, 1));
+                    f.instructions().map(|i| f.loop_polls(&i)).sum::<u32>()
+                };
+                // The first poll makes the vector and begins the records, the second one ends them.
+                [1, 1, 3].map(|n| {
+                    for _ in 0..n {
+                        call(&mut iso, "f", Some(1));
+                    }
+                    polls(&iso)
+                })
+            });
+            assert_eq!(got, want, "{} {exec:?}", d.name());
+        }
+    }
+}
+
+/// The same for a loop so long that its `JumpLoop` has a prefix: the count goes to the slot of the loop, and
+/// to no other one.
+#[test]
+fn the_polls_of_a_long_loop_count_with_no_records() {
+    if !jit_runs() {
+        return;
+    }
+    let program = || {
+        let mut f = Asm::new(meta("f", 0, 0, 0, 0));
+        let i = f.b.new_register();
+        f.b.lda_zero().star(i);
+        let head = f.b.bound_label();
+        let exit = f.b.new_label();
+        f.b.lda_smi(3).test_less_than(i, f.cmp).jump_if_false(exit);
+        (0..200).for_each(|_| {
+            f.b.ldar(i);
+        });
+        f.b.inc(f.bin).star(i).jump_loop(head, 0, f.loop_);
+        f.b.bind(exit);
+        f.b.ldar(i).return_();
+        let mut sc = Asm::script(0);
+        let c = sc.b.function_constant(FunctionId(1));
+        sc.b.create_closure(c, sc.closure, 0);
+        sc.sta_global("f");
+        sc.b.lda_undefined().return_();
+        unit("", vec![sc.finish(), f.finish()])
+    };
+    for d in Dispatch::ALL {
+        let run = |feedback| {
+            on_big_stack(move || {
+                reset(Mode::Count);
+                let exec = window().feedback(feedback);
+                let mut iso = Isolate::new_with(config(*d, false), exec).expect("an isolate");
+                iso.run_raw(program(), "long.js").expect("the script runs");
+                for _ in 0..5 {
+                    call(&mut iso, "f", Some(1));
+                }
+                let f = info(&iso, 1);
+                let wide = FunctionRef::of(f).instructions().any(|i| {
+                    i.opcode == Opcode::JumpLoop && i.scale != ep9_bytecode::OperandScale::Single
+                });
+                assert!(wide, "the loop jump has a prefix");
+                let v = crate::feedback::vector(f).expect("a vector");
+                (0..crate::feedback::slot_count(v))
+                    .map(|i| (crate::feedback::key(v, i), crate::feedback::value(v, i)))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let full = run(Feedback::FULL);
+        assert_eq!(run(Feedback::WINDOW), full, "{}", d.name());
+        assert_ne!(run(Feedback::ICS_ONLY), full, "{}", d.name());
+    }
+}
+
+/// A run under `window` has no profile, and the export says so.
+#[test]
+fn an_export_of_a_window_run_is_an_error() {
+    if !jit_runs() {
+        return;
+    }
+    let got = on_big_stack(|| {
+        reset(Mode::Count);
+        let iso = sampled_run(config(Dispatch::Sibling, false), window());
+        export_facts(&iso, &program().content_hash()).map(|_| ())
+    });
+    assert!(got.is_err_and(|e| e.contains("no profile")), "{got:?}");
 }
 
 /// The slot is empty until a hook fills it, keeps its value between samples, and drops 1

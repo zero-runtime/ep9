@@ -352,6 +352,9 @@ pub(crate) struct Runtime {
     pub(crate) site_texts: crate::site_text::SiteTexts,
     /// How often a function runs in 1 request of a server (`tier.rs`, `TierCx::runs_on`).
     pub(crate) look: crate::tier::Look,
+    /// Which sites record now: what `exec::install` made of the feedback mode, and under `window` what
+    /// `tier::poll_records` says.
+    pub(crate) recording: Cell<crate::profile::Recording>,
 }
 
 /// The next [`Runtime::id`].
@@ -417,6 +420,7 @@ impl Runtime {
             first_shapes: crate::construct_ic::FirstShapes::new(&heap),
             site_texts: crate::site_text::SiteTexts::default(),
             look: crate::tier::Look::new(),
+            recording: Cell::new(crate::profile::Recording::Each),
             heap,
             shared,
             units: RefCell::new(Vec::new()),

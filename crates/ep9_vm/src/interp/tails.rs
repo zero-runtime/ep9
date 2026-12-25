@@ -112,7 +112,7 @@ fn wide_body<S: crate::interp::dsl::Scale>(
         Flow::Jump(t) => Done::Jump(t),
         Flow::Cold => st.scaled_cold::<S>(),
         // No opcode of the set gives a record flow (`ops::prefix_set`); as `step`, if one did.
-        f => match crate::interp::dsl::settle(f, st, crate::profile::records(st.cx)) {
+        f => match crate::interp::dsl::settle(f, st) {
             Flow::Jump(t) => Done::Jump(t),
             _ => Done::Next,
         },

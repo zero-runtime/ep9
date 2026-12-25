@@ -942,10 +942,17 @@ pub(crate) fn keyed_bits(o: u64, k: u64) -> u32 {
 #[inline(always)]
 pub(crate) fn record_jump_loop(st: &mut St<'_>, s: FSlot) {
     if st.cx.budget <= 1
-        && let Some(v) = rec_vector(st)
+        && records(st.cx)
+        && let Some(v) = vector_of(st)
     {
         count_int32(v, s.0, i32::MAX as u32);
     }
+}
+
+/// The count of [`record_jump_loop`] in the slot `slot` of the vector `v`, from the poll itself, while
+/// the handlers record nothing (`tier::count_pass`).
+pub(crate) fn count_loop_poll(v: u64, slot: u32) {
+    count_int32(v, slot, i32::MAX as u32);
 }
 
 /// A closure that `CreateClosure` made (CreateClosure slot); `closure` is 0 if the creation
@@ -1008,33 +1015,55 @@ pub(crate) fn record_for_in_next(st: &mut St<'_>, s: FSlot, receiver: u64) {
 // The cold handlers are one copy that both tables share: `interp/ops.rs` calls these hooks
 // inside the cold bodies, and a hook cannot see which table runs it, so it reads the mode.
 
-/// True if the isolate of `cx` runs the record hooks of this module: its feedback mode is not
-/// `ics_only` (MODES-D11; `exec::records`). `Isolate::new_with` writes the mode once, before
-/// any JS runs (`exec::install`), and picks the handler table by it
-/// (`interp::Dispatch::table`). Two dependent loads (the `Runtime` pointer, the mode byte); the
-/// callers are cold paths, polls and the entry of the match loop.
-#[inline(always)]
-pub(crate) fn records(cx: &crate::interp::Cx) -> bool {
-    crate::exec::records(cx.rt())
+/// Which sites record now (`Runtime::recording`). `exec::install` makes it of the feedback mode of the
+/// isolate, before any JS runs; only under `window` it changes later (`tier::poll_records`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Recording {
+    /// No site: the mode `ics_only` (MODES-D11).
+    Never,
+    /// Each site: the mode `full`, and for a short time `window`.
+    Each,
+    /// The sites of the functions with T1 code, in the cold bodies and in the steps of that code: the mode
+    /// `window` at every other time. T1 text runs a case in line only when its site has the record of the
+    /// case. So the first run of a new case has to leave the record, or each later run is a step too.
+    Code,
 }
 
-/// [`vector_of`] for a hook that a cold body (or a polling back edge) runs: none when the
-/// isolate does not record ([`records`]), so the hook writes nothing. The records of the fast
-/// bodies (`interp::Flow`) need no test: only a `full` table, or a loop or step that read
-/// [`records`], runs them.
+/// True if each site of the isolate of `cx` records now. Two dependent loads (the `Runtime` pointer,
+/// the byte); the callers are cold paths and polls.
+#[inline(always)]
+pub(crate) fn records(cx: &crate::interp::Cx) -> bool {
+    cx.rt().recording.get() == Recording::Each
+}
+
+/// True if the sites of the function of the live frame `fp` record now ([`Recording`]).
+#[inline(always)]
+pub(crate) fn records_at(cx: &crate::interp::Cx, fp: *mut u64) -> bool {
+    match cx.rt().recording.get() {
+        Recording::Never => false,
+        Recording::Each => true,
+        Recording::Code => crate::tier::has_code(crate::error::FrameRef(fp).info()),
+    }
+}
+
+/// [`vector_of`] for a hook that a cold body runs: none when the site does not record
+/// ([`records_at`]), so the hook writes nothing. The records of the fast
+/// bodies (`interp::Flow`) need no test: only a `full` table, or a loop or step that asked
+/// [`records_at`], runs them.
 #[inline(always)]
 fn rec_vector(st: &St<'_>) -> Option<u64> {
-    if !records(st.cx) {
+    if !records_at(st.cx, st.fp) {
         return None;
     }
     vector_of(st)
 }
 
-/// [`add_bits`] for a hook of a cold body: nothing when the isolate does not record
-/// ([`records`]).
+/// [`add_bits`] for a hook of a cold body: nothing when the site does not record
+/// ([`records_at`]).
 #[inline(always)]
 fn add_bits_cold(st: &St<'_>, s: FSlot, bits: u32) {
-    if records(st.cx) {
+    if records_at(st.cx, st.fp) {
         add_bits(st, s, bits);
     }
 }

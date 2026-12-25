@@ -236,9 +236,11 @@ pub(crate) fn direct_read(rt: &Runtime, g: u64, o: u64) -> Option<u64> {
         CONTEXT
             if at(2) == KEYED && at(3) == THIS && at(5) == RETURN && !fi.is_class_constructor() =>
         {
-            // With type feedback the keyed load records its site (`profile::record_keyed_cold`),
-            // so the getter runs until the bits are there.
-            if crate::exec::records(rt) && !ic::private::recorded(fi, u32::from(at(4)), o) {
+            // While each site records, the keyed load does too (`profile::record_keyed_cold`), so the
+            // getter runs until the bits are there.
+            if rt.recording.get() == crate::profile::Recording::Each
+                && !ic::private::recorded(fi, u32::from(at(4)), o)
+            {
                 return None;
             }
             let c = rd(f, object::fun::CONTEXT);

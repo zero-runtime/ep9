@@ -37,6 +37,9 @@
 //!   isolate.rs)               (the cold hooks)   (what an export keeps)
 //! ```
 //!
+//! Under `window` the first 2 change while JS runs: the isolate starts with the `ics_only` table, and
+//! `tier::poll_records` takes the `full` one while a function is new. The mode itself stays.
+//!
 //! [`Isolate::new_with`]: crate::Isolate::new_with
 
 /// An execution preset (doc 13 §1.2). Opaque: a new preset (hybrid) is a new associated
@@ -87,13 +90,18 @@ impl Feedback {
     /// T0 keeps its ICs and every object-model input, and runs no `profile.rs` record hook.
     /// Stored from M5-P0; in effect since M5-P3 (PROFILE6: the second T0 handler table).
     pub const ICS_ONLY: Feedback = Feedback(1);
+    /// For a sampled tier: T0 runs the hooks for each site only in a short time after the first sample of
+    /// a function, and else only for the sites of functions that have T1 code (`tier::poll_records`). Such
+    /// a run gives no profile (`abi::export_facts`).
+    pub const WINDOW: Feedback = Feedback(2);
 
-    /// The mode name (`full`, `ics_only`), as result JSON files write it. A value this build
-    /// does not know is `unknown` (MC-w18-3).
+    /// The mode name (`full`, `ics_only`, `window`), as result JSON files write it. A value this
+    /// build does not know is `unknown` (MC-w18-3).
     pub const fn name(self) -> &'static str {
         match self.0 {
             0 => "full",
             1 => "ics_only",
+            2 => "window",
             _ => "unknown",
         }
     }
@@ -103,6 +111,7 @@ impl Feedback {
         match name {
             "full" => Some(Feedback::FULL),
             "ics_only" => Some(Feedback::ICS_ONLY),
+            "window" => Some(Feedback::WINDOW),
             _ => None,
         }
     }
@@ -249,7 +258,15 @@ pub(crate) fn install(
     if exec.tier_table().is_some() && exec.preset() != Preset::JIT {
         return Err("tier hooks need the jit preset: a jitless isolate installs none");
     }
+    if exec.feedback_mode() == Feedback::WINDOW && !crate::tier::samples(&exec) {
+        return Err("the feedback mode window needs tier hooks with a sampled start");
+    }
     rt.exec.set(exec);
+    rt.recording.set(match exec.feedback_mode() {
+        Feedback::ICS_ONLY => crate::profile::Recording::Never,
+        Feedback::WINDOW => crate::profile::Recording::Code,
+        _ => crate::profile::Recording::Each,
+    });
     crate::regexp::arm_native(rt, &exec);
     if exec.feedback_threshold(threshold) == 0 {
         crate::regexp::fuse_at_once(rt);
@@ -264,8 +281,8 @@ pub(crate) fn feedback_mode(rt: &crate::runtime::Runtime) -> Feedback {
 }
 
 /// True if the isolate of `rt` runs the `profile.rs` record hooks: its feedback mode is not
-/// `ics_only` (MODES-D11). The one test of the mode that `profile::records` (the cold hooks)
-/// and `facts_export::keep` (what an export keeps) share (MC-w22-13).
+/// `ics_only` (MODES-D11). The test of `facts_export::keep` (what an export keeps). The hooks read
+/// what [`install`] made of the mode (`Runtime::recording`; MC-w22-13).
 #[inline(always)]
 pub(crate) fn records(rt: &crate::runtime::Runtime) -> bool {
     feedback_mode(rt) != Feedback::ICS_ONLY

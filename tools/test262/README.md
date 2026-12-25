@@ -158,7 +158,7 @@ The result must not depend on it, so every threshold uses the same expectation f
 build's, `jit` with the `jit` feature, else `jitless`; a preset the build cannot run is a usage
 error, exit 2). `--feedback full|ics_only` picks the type-feedback mode (MODES-D11; default: the
 preset's, `full` for `jit`, `ics_only` for `jitless`; `ics_only` runs the second T0 handler
-table, which writes no record bit). The result must not depend on either (doc 13 M-R9), so every
+table, which writes no record bit; `--tier baseline` has its own mode, `window`, as `ep9 --tier=baseline`). The result must not depend on either (doc 13 M-R9), so every
 preset and mode uses the same expectation file. The workers get both flags from the parent.
 
 `--force-tier baseline` runs every isolate under the forced T1 tier (W1-7; `ep9_tier::exec_options`:

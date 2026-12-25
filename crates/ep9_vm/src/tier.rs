@@ -51,8 +51,11 @@ use core::ops::Range;
 use ep9_heap::Heap;
 
 use crate::dispatch::{CodeEntry, CodeRegistry, DispatchKind};
+use crate::exec::Feedback;
 use crate::frame::{UNDEFINED, int32_of, slot};
+use crate::interp::Cx;
 use crate::layout::RuntimeTable;
+use crate::profile::Recording;
 use crate::runtime::Runtime;
 use crate::unit::FunctionInfo;
 
@@ -573,7 +576,7 @@ pub(crate) fn entry(rt: &Runtime, fi: &FunctionInfo) {
     if let Some(table) = exec.tier_table()
         && exec.tier_start() == TierStart::FirstEntry
     {
-        sample_slow(rt, table, fi, HotReason::Forced, Use::Count);
+        sample_slow(rt, table, fi, HotReason::Forced, Role::Caller, Use::Count);
     }
 }
 
@@ -584,6 +587,7 @@ fn sample_slow(
     table: &'static TierHooks,
     fi: &FunctionInfo,
     reason: HotReason,
+    role: Role,
     used: Use,
 ) {
     if !fi.is_bytecode() || fi.host.is_some() || fi.code.is_null() {
@@ -596,6 +600,10 @@ fn sample_slow(
             HotReason::LoopPoll | HotReason::CallPoll | HotReason::DispatchCall
         )
     {
+        // The entry code of a unit gets no T1 code.
+        if word.hotness() == 0 && word.state() == TierState::Idle && fi.function_id != 0 {
+            rt.look.new_function(role);
+        }
         word = word.sampled(reason);
         fi.tier.set(word.0);
     }
@@ -1476,6 +1484,10 @@ pub(crate) struct Look {
     /// A clock: the units of all periods that began. (Periods are shorter when a GC is near, so their
     /// number says little.) The units of looks are not in it.
     clock: Cell<i64>,
+    /// The clock at the start of the period that runs.
+    start: Cell<i64>,
+    /// The time of the last first sample of a function ([`Look::new_function`]).
+    news: Cell<i64>,
     /// The clock at the last end of a request.
     ended: Cell<i64>,
     /// No look comes before this time.
@@ -1496,6 +1508,8 @@ impl Look {
             units: Cell::new(0),
             silent: Cell::new(0),
             clock: Cell::new(0),
+            start: Cell::new(0),
+            news: Cell::new(i64::MIN / 2),
             ended: Cell::new(0),
             next: Cell::new(0),
         }
@@ -1525,8 +1539,27 @@ impl Look {
     /// A period of `units` begins: gives `units`.
     #[inline(always)]
     pub(crate) fn period(&self, units: i64) -> i64 {
-        self.clock.set(self.clock.get() + units);
+        let start = self.clock.get();
+        self.start.set(start);
+        self.clock.set(start + units);
         units
+    }
+
+    /// The first sample of a function, in the part `role`. The one with the last unit of a period comes at
+    /// the end of it, and each other one right after the poll that began it.
+    fn new_function(&self, role: Role) {
+        let now = if role == Role::Last {
+            &self.clock
+        } else {
+            &self.start
+        };
+        self.news.set(now.get());
+    }
+
+    /// True if a function had its first sample less than [`NEW_FOR`] units before the start of the period.
+    #[inline(always)]
+    fn has_new_function(&self) -> bool {
+        self.start.get() - self.news.get() < NEW_FOR
     }
 
     /// A poll: the units until the next one, or `None` for a period.
@@ -1622,7 +1655,7 @@ fn sample_as(rt: &Runtime, fi: &FunctionInfo, reason: HotReason, role: Role) {
     if let Some(table) = rt.exec.get().tier_table()
         && let Some(used) = rt.look.sampled(fi, role)
     {
-        sample_slow(rt, table, fi, reason, used);
+        sample_slow(rt, table, fi, reason, role, used);
     }
 }
 
@@ -1648,5 +1681,88 @@ impl TierCx<'_> {
             look.runs.set(runs);
         }
         false
+    }
+}
+
+// ---- the records of T0 under the feedback mode `window` (H16, the part "recording policy") -------
+//
+// In a run with T1 two readers use the type records of a site: the choice of the functions with code
+// (`FunctionRef::site_use`), from the second sample of a function on, and T1 text, which runs a case in
+// line only when its site has the record of that case. Under `Feedback::FULL` T0 pays for all of them all
+// the time. Under `Feedback::WINDOW` it records what the two need:
+//
+// ```text
+//                                                   fast handlers     cold bodies, steps of T1 code
+//   for 1 budget after the first sample of a
+//   function (the choice comes after it)            `full`            each site
+//   at each other time                              `ics_only`        the sites of functions with T1 code
+// ```
+//
+// The last cell is for T1 text. A case that is new for a site leaves the text for a step, and the step
+// records the case. So a site takes 1 step for each case and then none, however late the case comes: a
+// record only adds a bit, and a site has less than 32 of them. Without it a case that came after the
+// window would take a step at every run.
+//
+// The first sample of a function comes at a poll, or with the last budget unit, right before one. So
+// each window begins at a poll and ends at one. The inline caches do not change (both tables fill them), and
+// the count of the loop polls goes on ([`count_pass`]). With no tier, with the forced one or with another
+// feedback mode nothing here changes anything.
+
+/// The budget units after the first sample of a function in which each site records.
+const NEW_FOR: i64 = crate::interp::BUDGET;
+
+/// True if the isolate samples for a tier.
+pub(crate) const fn samples(exec: &crate::exec::ExecOptions) -> bool {
+    exec.tier_table().is_some() && matches!(exec.tier_start(), TierStart::Sampled)
+}
+
+/// True if `fi` has code of the tier manager.
+#[inline(always)]
+pub(crate) fn has_code(fi: &FunctionInfo) -> bool {
+    TierWord(fi.tier.get()).state() == TierState::Installed
+}
+
+/// At a poll, once its period began and after its samples: which sites record until the next one.
+#[inline(always)]
+pub(crate) fn poll_records(cx: &mut Cx) {
+    let rt = cx.rt();
+    if crate::exec::feedback_mode(rt) == Feedback::WINDOW
+        && rt.look.has_new_function() != (rt.recording.get() == Recording::Each)
+    {
+        change_records(cx);
+    }
+}
+
+/// The other handlers of the 2 for T0, and what goes with them. The handlers take each next one from
+/// `Cx::table`, so the change holds from the end of the instruction that polls.
+#[cold]
+#[inline(never)]
+fn change_records(cx: &mut Cx) {
+    let (now, mode) = if crate::profile::records(cx) {
+        (Recording::Code, Feedback::ICS_ONLY)
+    } else {
+        (Recording::Each, Feedback::FULL)
+    };
+    cx.rt().recording.set(now);
+    cx.table = *cx.dispatch.table(mode);
+}
+
+/// The `JumpLoop` at `pc` of `fi` polls, and the handler did not count it, as it records nothing now. The
+/// choice compares the polls of the loops with all samples ([`FunctionRef::loop_polls`]), so under
+/// `window` the count goes on here.
+#[cold]
+#[inline(never)]
+pub(crate) fn count_pass(rt: &Runtime, fi: &FunctionInfo, pc: *const u8) {
+    if crate::exec::feedback_mode(rt) != Feedback::WINDOW {
+        return;
+    }
+    let f = FunctionRef { fi };
+    let at = pc.addr().wrapping_sub(fi.code.addr()) as u32;
+    if let Some(v) = crate::feedback::vector(fi)
+        && let Ok(insn) = ep9_bytecode::decode_at(f.bytecode(), at)
+        && let Some((operand, ep9_bytecode::FeedbackSlotKind::JumpLoop)) =
+            SLOT_OPERAND[insn.opcode as usize]
+    {
+        crate::profile::count_loop_poll(v, insn.operand(usize::from(operand)) as u32);
     }
 }

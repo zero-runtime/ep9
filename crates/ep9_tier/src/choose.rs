@@ -826,7 +826,7 @@ mod tests {
     use ep9_vm::tier::{
         FunctionRef, HOTNESS_MAX, HotReason, TierCx, TierHooks, TierStart, TierState, TierWord,
     };
-    use ep9_vm::{Dispatch, ExecOptions, Isolate, IsolateConfig, Local};
+    use ep9_vm::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, Local};
 
     use super::{
         Ask, Block, CHAR, Code, DISPATCH, DISPATCH_N, EARLY, FIRST_CALLS, HOST, LEAN, LEAN_COLD,
@@ -841,6 +841,8 @@ mod tests {
         /// `FIRST_CALLS`. The other tests ask from the hotness 2 on: a test cannot run 80,000 calls of
         /// each function in a debug build.
         pub(super) static FIRST: Cell<u32> = const { Cell::new(2) };
+        /// The feedback mode of the programs of this test: each record, or as the library (`window`).
+        static MODE: Cell<Feedback> = const { Cell::new(Feedback::FULL) };
         static SAMPLES: RefCell<Vec<Sample>> = const { RefCell::new(Vec::new()) };
         /// The samples of the script and of each part of `Turns` that ended.
         static PARTS: RefCell<Vec<Vec<Sample>>> = const { RefCell::new(Vec::new()) };
@@ -993,6 +995,7 @@ mod tests {
         }
         crate::permit::grant_for_tests();
         let src = src.to_owned();
+        let feedback = MODE.get();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .stack_size(64 << 20)
@@ -1000,6 +1003,7 @@ mod tests {
                 let want = run(dispatch, ExecOptions::jit(), &src, turns);
                 PARTS.with(RefCell::take);
                 let exec = ExecOptions::jit().tier_hooks(table, TierStart::Sampled);
+                let exec = exec.feedback(feedback);
                 let got = run(dispatch, exec, &src, turns);
                 assert_eq!(got, want, "the sampled tier against T0");
                 let _ = tx.send((PARTS.with(RefCell::take), ENDS.get()));
@@ -1893,6 +1897,47 @@ mod tests {
                 assert_eq!(has_code(&s, name), code, "{control:?}: {gains:?}");
             }
             assert!(loses(&s, "open"), "{control:?}: {s:?}");
+        }
+    }
+
+    /// The same choice with the feedback mode of the library, where T0 records types only while a function is
+    /// new: these tests again. (The match loop has to see that the records begin while it runs.)
+    #[test]
+    fn the_choice_is_the_same_with_the_records_of_a_window() {
+        MODE.set(Feedback::WINDOW);
+        a_leaf_of_a_loop_gets_code();
+        a_function_of_calls_stays_in_t0_in_form_n();
+        the_first_sample_decides_nothing();
+        a_call_from_rust_needs_a_larger_gain();
+        a_function_of_steps_stays_in_t0();
+    }
+
+    /// The window begins with the first sample, so that one can see no record yet (which decides nothing). Each
+    /// later one does. A private name leaves no step, and a symbol does.
+    #[test]
+    fn a_window_shows_the_steps_from_the_second_sample_on() {
+        MODE.set(Feedback::WINDOW);
+        for control in FORMS {
+            let Some(s) = samples(
+                control,
+                "const K = symbol();
+                 class P { #a = 1; #b = 2; static hidden(o) { return o.#a + o.#b + o.#a + o.#b; } }
+                 class Q { [K] = 1; static open(o) { return o[K] + o[K] + o[K] + o[K]; } }
+                 const p = new P, q = new Q;
+                 function loop(n) {
+                     let r = 0;
+                     for (let i = 0; i < n; i++) r = (r + P.hidden(p) + Q.open(q)) & 1023;
+                     return r;
+                 }
+                 let r = 0; for (let k = 0; k < 60; k++) r = (r + loop(2500)) | 0; r;",
+            ) else {
+                continue;
+            };
+            let (hidden, open) = (of(&s, "hidden"), of(&s, "open"));
+            assert!(hidden.iter().all(|s| s.2 > 0), "{control:?}: {hidden:?}");
+            assert!(open.len() > 2, "{open:?}");
+            assert!(open[1..].iter().all(|s| s.2 < 0), "{control:?}: {open:?}");
+            assert!(!has_code(&s, "open"), "{control:?}: {open:?}");
         }
     }
 

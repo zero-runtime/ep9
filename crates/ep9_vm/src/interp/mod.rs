@@ -598,22 +598,23 @@ pub(crate) mod tail_ics {
 
 /// The handler table of an expansion for the type-feedback mode `f` ([`Dispatch::table`];
 /// MODES-D11, D11 of M5-P3, orchestrator M5-P3-ORCH-4): `ics_only` gives the expansion's second
-/// table, `ics` (its fast handlers have no `profile.rs` record code, `dsl::record_exit`), every
-/// other mode the `full` one. The choice is made once per `Cx` (`Isolate::new_with` copies the
-/// table into `Cx::table`), so it costs no instruction in either table. The `ics_only` table
+/// table, `ics` (its fast handlers have no `profile.rs` record code, `dsl::record_exit`), and
+/// so does `window`, whose polls change the table for a time (`tier::poll_records`); `full` gives
+/// the `full` one. `Isolate::new_with` copies the
+/// table into `Cx::table`, so it costs no instruction in either table. The `ics_only` table
 /// shares the cold handlers of the `full` one, whose record hooks test the mode
-/// (`profile::records`, on cold paths only); the match loop (a) and the prefixed step read the
-/// mode at run time (once per loop entry; on the rare prefixed path), and a `Cx` of the match
+/// (`profile::records_at`, on cold paths only); the match loop (a) and the prefixed step read the
+/// mode at each record (`dsl::settle`), and a `Cx` of the match
 /// loop holds the sibling table of its mode (native code and stubs dispatch through it).
 fn pick(
     full: &'static [Handler; 256],
     ics: &'static [Handler; 256],
     f: crate::exec::Feedback,
 ) -> &'static [Handler; 256] {
-    if f == crate::exec::Feedback::ICS_ONLY {
-        ics
-    } else {
+    if f == crate::exec::Feedback::FULL {
         full
+    } else {
+        ics
     }
 }
 

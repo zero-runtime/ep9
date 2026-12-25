@@ -758,6 +758,7 @@ fn last_units(cx: &mut Cx, caller: *mut u64, fi: &FunctionInfo) -> Res<()> {
     let polled = cx.budget <= 0;
     poll(cx, caller)?;
     crate::tier::sample_from_rust(cx.rt(), fi, polled);
+    crate::tier::poll_records(cx);
     Ok(())
 }
 

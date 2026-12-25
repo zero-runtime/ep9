@@ -388,6 +388,7 @@ embed (not core): impl ExecOptions :: pub const fn jitless() -> ExecOptions
 embed (not core): impl ExecOptions :: pub const fn preset(&self) -> Preset
 embed (not core): impl Feedback :: pub const FULL: Feedback
 embed (not core): impl Feedback :: pub const ICS_ONLY: Feedback
+embed (not core): impl Feedback :: pub const WINDOW: Feedback
 embed (not core): impl Feedback :: pub const fn name(self) -> &'static str
 embed (not core): impl Feedback :: pub fn from_name(&str) -> Option<Feedback>
 embed (not core): impl FunctionRef<'_> :: pub fn accessor_site(self, &ep9_bytecode::Instruction<'_>) -> bool

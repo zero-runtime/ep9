@@ -67,6 +67,7 @@ pub(crate) fn call(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> u64 {
         // (the frame is recorded) and `acc` is a Rust local.
         feedback::ensure(cx.rt(), cx.feedback_threshold, super::info(fp));
         sample_call_poll(cx, fp, pc);
+        crate::tier::poll_records(cx);
     }
     // T1: the call that takes the last unit samples its callee; no poll of its own comes.
     if cx.budget == 1 {

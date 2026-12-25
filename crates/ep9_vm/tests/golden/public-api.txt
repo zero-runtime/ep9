@@ -780,6 +780,7 @@ ep9_vm::ExecOptions :: struct ExecOptions { .. }
 ep9_vm::Feedback :: impl Feedback
 ep9_vm::Feedback :: impl Feedback :: const FULL: Feedback
 ep9_vm::Feedback :: impl Feedback :: const ICS_ONLY: Feedback
+ep9_vm::Feedback :: impl Feedback :: const WINDOW: Feedback
 ep9_vm::Feedback :: impl Feedback :: const fn name(self) -> &'static str
 ep9_vm::Feedback :: impl Feedback :: fn from_name(&str) -> core::option::Option<Feedback>
 ep9_vm::Feedback :: impl core::clone::Clone for Feedback

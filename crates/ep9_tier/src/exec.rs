@@ -11,6 +11,8 @@
 //!   T1 flag, the permit has no T1   -> Err (doc 13 L-P; set_permit before the first isolate)
 //!   T1 flag, preset not jit         -> Err (M-R6: never a silent drop)
 //!   --tier=baseline   (t1)          -> .tier_hooks(SAMPLED or SAMPLED_T, TierStart::Sampled)
+//!                                      .feedback(WINDOW): T0 records types only while a function is new
+//!                                      (a host that wants the profile of the run sets FULL)
 //!   --force-tier=baseline (force)   -> .tier_hooks(FORCED or FORCED_T, TierStart::FirstEntry)
 //!                                      (the _T tables: form T code, for a threaded dispatch on unix)
 //! ```
@@ -112,7 +114,7 @@ fn with_hooks(
     dispatch: Dispatch,
     permit: crate::permit::Permit,
 ) -> Result<ExecOptions, &'static str> {
-    use ep9_vm::tier::TierStart;
+    use ep9_vm::{Feedback, tier::TierStart};
     if !permit.allows_t1() {
         return Err(
             "T1 is not in the process permit (ep9_tier::set_permit before the first isolate)",
@@ -122,12 +124,12 @@ fn with_hooks(
         return Err("T1 needs the jit preset");
     }
     let hooks = crate::t1::hooks(force, crate::t1::control_for(dispatch));
-    let start = if force {
-        TierStart::FirstEntry
+    Ok(if force {
+        base.tier_hooks(hooks, TierStart::FirstEntry)
     } else {
-        TierStart::Sampled
-    };
-    Ok(base.tier_hooks(hooks, start))
+        base.tier_hooks(hooks, TierStart::Sampled)
+            .feedback(Feedback::WINDOW)
+    })
 }
 
 /// No T1 in this build.
@@ -379,7 +381,7 @@ mod tests {
             )
         ))]
         {
-            use ep9_vm::tier::TierStart;
+            use ep9_vm::{Feedback, tier::TierStart};
             for flags in [t1, force] {
                 assert_eq!(
                     exec_options(Preset::JITLESS, flags),
@@ -405,7 +407,9 @@ mod tests {
                 );
                 assert_eq!(
                     exec_options_for(Preset::JIT, t1, dispatch),
-                    Ok(ExecOptions::jit().tier_hooks(s, TierStart::Sampled)),
+                    Ok(ExecOptions::jit()
+                        .tier_hooks(s, TierStart::Sampled)
+                        .feedback(Feedback::WINDOW)),
                     "{dispatch:?}"
                 );
             }

@@ -189,12 +189,20 @@ const POLY_CASE: usize = 16;
 ///
 /// # Errors
 ///
-/// "no loaded unit has this content hash" if the isolate has no such unit.
+/// "no loaded unit has this content hash" if the isolate has no such unit. An isolate with the feedback
+/// mode `window` gives no facts: it records only at times, so an empty slot there does not mean "int32 or
+/// never ran" (F-R9).
 pub fn export_facts(
     isolate: &Isolate,
     unit_hash: &ep9_facts::UnitHash,
 ) -> Result<ep9_facts::FactSnapshot, &'static str> {
     let rt: &Runtime = &isolate.rt;
+    if crate::exec::feedback_mode(rt) == crate::exec::Feedback::WINDOW {
+        return Err(
+            "this run kept type records only at times (the feedback mode window), \
+             so it has no profile: run with the feedback mode full",
+        );
+    }
     let mut ex = Exporter::new(rt);
     let units = rt.units.borrow();
     let mut target = None;
@@ -1067,8 +1075,8 @@ fn chain_depth(mut p: u64, holder: Option<u64>) -> Option<u8> {
 /// `Call*` site, keyed kind (its facts are the record bits and a key half that only StoreKeyed
 /// keeps live, MC-w15-1), BinaryOp, CompareOp, TypeOf, ForIn, JumpLoop or CreateClosure. A
 /// `full` export keeps every kind. The header and the format are the same. No wildcard: a new
-/// slot kind must say which it is. The mode test is `exec::records`, the one that
-/// `profile::records` makes too (MC-w22-13).
+/// slot kind must say which it is. The mode test is `exec::records` (MC-w22-13). ([`export_facts`]
+/// refuses an isolate with the mode `window`.)
 fn keep(rt: &Runtime, k: FeedbackSlotKind, u: &SlotUse) -> bool {
     use FeedbackSlotKind as K;
     let record_only = match k {

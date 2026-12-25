@@ -13,6 +13,7 @@
 //! | Tests | What they show |
 //! |---|---|
 //! | `t1_lean_steps_give_the_t0_results_and_facts` | for each hot opcode and each lean call, in form N and form T and in both feedback modes, in the record window, outside it and with a budget that runs out: the results, the exceptions and the feedback slots of T0; and, after each step, the kind of the result and the budget of the generic step |
+//! | `t1_lean_steps_record_for_a_function_with_code` | under the feedback mode `window`, outside its window: the records of `full` for a function with T1 code, and of `ics_only` for another one |
 //! | `t1_lean_tables_name_the_hot_opcodes` | each table has a lean function for exactly its opcodes (the step table: and the 2 prefixes); every other byte is generic |
 //! | `t1_lean_a_keyed_hit_records_above_the_window_floor` | `layout::PROFILE_WINDOW_FLOOR`, the fact that the inline keyed load of T1 reads: a hit at that budget records nothing and a hit 1 unit above it does, in T0 and in the lean step |
 //! | `t1_lean_calls_on_a_full_stack_throw` | a lean call whose frame does not fit: the RangeError of the generic call |
@@ -816,18 +817,34 @@ type Out = (Vec<String>, Vec<Step>);
 /// runs out at the first call of the function; gives each result and the feedback slots of each
 /// function.
 fn run(d: Dispatch, feedback: Feedback, who: Who) -> Out {
+    run_in(d, ExecOptions::default().feedback(feedback), 0, who)
+}
+
+/// The states of `tier::TierWord`: with code, and refused (which begins no window).
+const INSTALLED: u32 = 1 << 24;
+const REFUSED: u32 = 2 << 24;
+
+/// [`run`] with these options. With a word `tier`, each function under test has it, and each other
+/// function is refused.
+fn run_in(d: Dispatch, exec: ExecOptions, tier: u32, who: Who) -> Out {
     let c = IsolateConfig {
         feedback_threshold: 0,
         ..config(d, false)
     };
-    let mut iso = Isolate::new_with(c, ExecOptions::default().feedback(feedback)).unwrap();
+    let mut iso = Isolate::new_with(c, exec).unwrap();
     iso.register_host_function("print", 1, crate::tests::print);
     iso.with_cx_checkpoint(|cx| cx.run_script(program(), "lean.js").map(|_| ()))
         .unwrap();
     LOG.with(|l| l.borrow_mut().clear());
+    if tier != 0 {
+        let units = iso.rt.units.borrow();
+        let infos = &units.last().expect("the unit").infos;
+        infos.iter().for_each(|fi| fi.tier.set(REFUSED));
+    }
     let mut out = Vec::new();
     for (i, op) in all_ops().flat_map(|op| [op, op]).enumerate() {
         let name = format!("t{i}");
+        info(&iso, &name).tier.set(tier);
         if let Who::T1(form, steps) = who {
             STEPS.set(steps);
             let start = match form {
@@ -940,6 +957,62 @@ fn t1_lean_steps_give_the_t0_results_and_facts() {
                     ran(&steps, op, &[0]);
                 }
             }
+        }
+    }
+}
+
+/// Under the feedback mode `window` (outside its window) the steps of a function with T1 code leave the
+/// records of `full`, as T1 text runs a case in line only with its record. Those of a function with no code
+/// leave none. (A hot call leaves its sampled record only in the window: T1 text reads no call record.)
+#[test]
+fn t1_lean_steps_record_for_a_function_with_code() {
+    static NONE: tier::TierHooks = tier::TierHooks {
+        on_hot: |_, _, _| {},
+        on_osr: |_, _, _| 0,
+        on_invalidate: |_, _| {},
+    };
+    let exec = ExecOptions::jit().tier_hooks(&NONE, tier::TierStart::Sampled);
+    if !exec.preset().available() {
+        return;
+    }
+    let slots = |lines: &[String], op: Opcode| -> Vec<String> {
+        let start = format!("{op:?} ");
+        let of = lines.iter().filter(|l| l.starts_with(&start));
+        // (Slot 11 of an `Asm` function counts the polls of its loop, which `window` does at all times.)
+        of.filter(|l| l.contains(" slot ") && !l.contains(" slot 11: "))
+            .cloned()
+            .collect()
+    };
+    for &d in Dispatch::ALL {
+        let threaded =
+            d != Dispatch::Match && form_ok(DispatchKind::Baseline, CodeForm::Threaded).is_ok();
+        for (form, steps) in [
+            (CodeForm::Nested, Steps::Table),
+            (CodeForm::Nested, Steps::Generic),
+            (CodeForm::Threaded, Steps::Table),
+            (CodeForm::Threaded, Steps::Generic),
+        ] {
+            if form == CodeForm::Threaded && !threaded {
+                continue;
+            }
+            let run = |feedback, word| {
+                let exec = exec.feedback(feedback);
+                guarded_for(120, move || run_in(d, exec, word, Who::T1(form, steps))).0
+            };
+            let (full, ics) = (run(Feedback::FULL, 0), run(Feedback::ICS_ONLY, 0));
+            let code = run(Feedback::WINDOW, INSTALLED);
+            let none = run(Feedback::WINDOW, REFUSED);
+            let mut more = 0;
+            for op in all_ops() {
+                let what = format!("{} {form:?} {steps:?} {op:?}", d.name());
+                let (full, ics) = (slots(&full, op), slots(&ics, op));
+                more += u32::from(full != ics);
+                same(&format!("{what}, no code"), &slots(&none, op), &ics);
+                if !CALLS.contains(&op) {
+                    same(&format!("{what}, code"), &slots(&code, op), &full);
+                }
+            }
+            assert!(more > 15, "{more} opcodes with a record");
         }
     }
 }

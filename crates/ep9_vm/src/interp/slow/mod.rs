@@ -155,6 +155,7 @@ pub(crate) fn interrupt(cx: &mut Cx, _fp: *mut u64) -> u64 {
             rt.look.period(rt.heap.poll_units(full))
         }
     };
+    crate::tier::poll_records(cx);
     // SAFETY: `cx.interrupt` points at the runtime's interrupt word (`Runtime::terminate`, an
     // Arc the Runtime holds), and the Runtime outlives the Cx (Isolate drop order).
     let word = unsafe { &*cx.interrupt };
@@ -198,11 +199,16 @@ pub(crate) fn interrupt_at(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
 #[inline(never)]
 pub(crate) fn interrupt_at_now(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
     enter(cx, fp, pc);
+    if !crate::profile::records(cx) {
+        crate::tier::count_pass(cx.rt(), info(fp), pc);
+    }
     let r = interrupt(cx, fp);
     if r != 0 {
         feedback::ensure(cx.rt(), cx.feedback_threshold, info(fp));
     }
-    crate::tier::poll(cx.rt(), info(fp), r, crate::tier::HotReason::LoopPoll)
+    let r = crate::tier::poll(cx.rt(), info(fp), r, crate::tier::HotReason::LoopPoll);
+    crate::tier::poll_records(cx);
+    r
 }
 
 /// An entry from Rust (`interp::run`) at the first instruction of a function that has no

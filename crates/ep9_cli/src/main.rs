@@ -102,17 +102,21 @@ fn exec_of(
         tier.flags,
         dispatch,
     )?;
-    Ok(needed_feedback(exec, tier.flags.on() || facts))
+    Ok(needed_feedback(exec, tier.flags.on(), facts))
 }
 
 /// `exec` with no more type feedback than the run needs (MODES-D11): T0 runs its record hooks
-/// only if something reads the records, which is T1 or `--facts-out` (`read`). With no reader
-/// the run is as one of the jitless preset: `ics_only`.
-fn needed_feedback(exec: ep9_vm::ExecOptions, read: bool) -> ep9_vm::ExecOptions {
-    if read {
-        exec
+/// only if something reads the records, which is T1 (`tier`) or `--facts-out` (`facts`). With no reader
+/// the run is as one of the jitless preset: `ics_only`. T1 needs less than a profile
+/// (`Feedback::WINDOW`), so `--facts-out` asks for each record of the run.
+fn needed_feedback(exec: ep9_vm::ExecOptions, tier: bool, facts: bool) -> ep9_vm::ExecOptions {
+    use ep9_vm::Feedback;
+    if !tier && !facts {
+        exec.feedback(Feedback::ICS_ONLY)
+    } else if facts && exec.feedback_mode() == Feedback::WINDOW {
+        exec.feedback(Feedback::FULL)
     } else {
-        exec.feedback(ep9_vm::Feedback::ICS_ONLY)
+        exec
     }
 }
 
@@ -162,11 +166,21 @@ mod tests {
             &["--tier=baseline", "x.js"][..],
         ] {
             for dispatch in ep9_vm::Dispatch::ALL.iter().copied() {
-                let exec = exec_of(tier_of(a), false, dispatch);
-                assert_ne!(exec, default, "{a:?}, {dispatch:?}");
-                // T1 reads the records.
-                if let Ok(exec) = exec {
-                    assert_eq!(exec.feedback_mode(), ep9_vm::Feedback::FULL);
+                // T1 reads the records: the sampled one of new functions, the forced one all of them.
+                let sampled = a[0].starts_with("--tier");
+                let modes = [sampled, false].map(|s| {
+                    if s {
+                        ep9_vm::Feedback::WINDOW
+                    } else {
+                        ep9_vm::Feedback::FULL
+                    }
+                });
+                for (facts, mode) in [false, true].into_iter().zip(modes) {
+                    let exec = exec_of(tier_of(a), facts, dispatch);
+                    assert_ne!(exec, default, "{a:?}, {dispatch:?}");
+                    if let Ok(exec) = exec {
+                        assert_eq!(exec.feedback_mode(), mode, "{a:?}, facts {facts}");
+                    }
                 }
             }
         }
