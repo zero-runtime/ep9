@@ -89,7 +89,12 @@ impl Files {
             let mut out: Vec<u8> = Vec::new();
             return read_result(std::io::stdin().lock().read_to_end(&mut out)).map(|_| out);
         }
-        let size = size_of(&file);
+        // (Windows: a pipe says that it is a file, with the bytes that wait in it now as its size)
+        let size = if cfg!(windows) && (0..3).contains(&fd) {
+            0
+        } else {
+            size_of(&file)
+        };
         read_rest(&file, size)
     }
 

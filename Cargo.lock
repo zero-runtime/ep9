@@ -301,6 +301,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ep9_os"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "windows-sys",
+]
+
+[[package]]
 name = "ep9_platform"
 version = "0.0.0"
 dependencies = [
@@ -324,6 +332,7 @@ dependencies = [
  "ep9_frontend",
  "ep9_heap",
  "ep9_http",
+ "ep9_os",
  "ep9_url",
  "ep9_vm",
  "mio",

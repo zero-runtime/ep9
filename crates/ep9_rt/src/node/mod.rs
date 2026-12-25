@@ -15,7 +15,9 @@
 //! | `node:buffer` (and the global `Buffer`) | `buffer/` (Rust: the encodings, the pool, the hot functions) + `lib/buffer.js` (a port of node's, MIT) | first use |
 //! | `node:assert`, `node:assert/strict` | `lib/assert.js` (a port of node's, MIT) on `lib/comparisons.js`; `assert.rs` reads the source line of a failed `assert.ok` | first use |
 //! | `node:stream`, `node:stream/consumers`, `node:readline` | `lib/stream.js`, `lib/readline.js` (ports of parts of node's, MIT; `stream.rs`) | first use |
-//! | `node:crypto` | Rust (`crypto.rs`: sha256, sha1, md5) + `lib/crypto.js` (a port of node's class `Hash`, MIT) | first use |
+//! | `node:crypto` and the globals `crypto`, `Crypto`, `CryptoKey`, `SubtleCrypto` | Rust (`crypto.rs`, `crypto/`: hash functions, random values) + `lib/crypto.js` (a port of parts of node's, MIT); the record of the globals is `K.mods["ep9:webcrypto"]` | first use |
+//! | `node:child_process` | Rust (`child.rs`, `child/`: std::process, threads that wait, a handle of the loop) + `lib/child_process.js` (a port of node's, MIT) | first use |
+//! | `node:string_decoder` | `lib/string_decoder.js` (a port of node's, MIT) | first use |
 //! | `node:perf_hooks`, `node:v8` | Rust (`perf_hooks.rs`): `performance`, `startupSnapshot.isBuildingSnapshot` | first use |
 //! | (the globals `AbortController`, `AbortSignal`) | `abort.rs` + `lib/abort_controller.js` (a port of node's, MIT), cached as `K.mods["ep9:abort_controller"]` | first use |
 //! | `node:events` | embedded JS (`lib/events.js`, a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
@@ -26,6 +28,7 @@
 //! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations) + `lib/fs.js` (a port of parts of node's, MIT) | first use |
 //! | `node:module` | Rust (`module.rs`) | first use |
 //! | (`Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`: the V8 stack API shim, map M4 W16 S1) | `stack.rs` + `lib/stack.js` (node's default prepare, MIT), one per realm | the bootstrap (the 3 properties); `lib/stack.js` at the first call |
+//! | (`util.parseEnv`, `process.loadEnvFile`) | Rust (`dotenv.rs`: a port of node's parser, MIT) | with their modules |
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
 //! | `node:timers` | the timer globals (`globals.rs`) | the bootstrap: the 6 functions exist then |
 //! | `node:vm` | Rust (`vm.rs`: realms, compile, run) + `lib/vm.js` (the API, node's checks, the sandbox sync; the checks are a port of node's, MIT: `THIRD-PARTY-LICENSE`) | first use |
@@ -46,9 +49,11 @@
 mod abort;
 mod assert;
 pub(crate) mod buffer;
+pub(crate) mod child;
 mod console;
 pub(crate) mod console_state;
 mod crypto;
+mod dotenv;
 mod event_target;
 mod fs;
 mod inspect;
@@ -64,6 +69,8 @@ mod stream;
 mod util;
 pub(crate) mod vm;
 
+/// The children that run beside the program (`Shared::children`).
+pub(crate) use child::Children;
 /// `performance.now()` of `web/performance.rs` (the clock of the Event time stamps).
 pub(crate) use event_target::host_now;
 /// The lazy-global steps of the EventTarget globals, for the fetch globals of `web/fetch/`.
@@ -164,6 +171,96 @@ const STREAM: &[&str] = &[
     "_uint8ArrayToBuffer",
 ];
 
+/// The named exports of `node:child_process` (own keys that `lib/child_process.js` sets).
+const CHILD_PROCESS: &[&str] = &[
+    "_forkChild",
+    "ChildProcess",
+    "exec",
+    "execFile",
+    "execFileSync",
+    "execSync",
+    "fork",
+    "spawn",
+    "spawnSync",
+];
+
+/// The named exports of `node:crypto` (own keys that `lib/crypto.js` sets).
+const CRYPTO: &[&str] = &[
+    "argon2",
+    "argon2Sync",
+    "checkPrime",
+    "checkPrimeSync",
+    "createCipheriv",
+    "createDecipheriv",
+    "createDiffieHellman",
+    "createDiffieHellmanGroup",
+    "createECDH",
+    "createHash",
+    "createHmac",
+    "createMac",
+    "createPrivateKey",
+    "createPublicKey",
+    "createSecretKey",
+    "createSign",
+    "createVerify",
+    "diffieHellman",
+    "generatePrime",
+    "generatePrimeSync",
+    "getCiphers",
+    "getCipherInfo",
+    "getCurves",
+    "getDiffieHellman",
+    "getHashes",
+    "getMacs",
+    "hkdf",
+    "hkdfSync",
+    "parsePKCS12",
+    "pbkdf2",
+    "pbkdf2Sync",
+    "generateKeyPair",
+    "generateKeyPairSync",
+    "generateKey",
+    "generateKeySync",
+    "privateDecrypt",
+    "privateEncrypt",
+    "publicDecrypt",
+    "publicEncrypt",
+    "randomBytes",
+    "randomFill",
+    "randomFillSync",
+    "randomInt",
+    "randomUUID",
+    "randomUUIDv7",
+    "scrypt",
+    "scryptSync",
+    "sign",
+    "setEngine",
+    "timingSafeEqual",
+    "getFips",
+    "setFips",
+    "verify",
+    "hash",
+    "encapsulate",
+    "decapsulate",
+    "Certificate",
+    "Cipheriv",
+    "Decipheriv",
+    "DiffieHellman",
+    "DiffieHellmanGroup",
+    "ECDH",
+    "Hash",
+    "Hmac",
+    "KeyObject",
+    "Sign",
+    "Verify",
+    "X509Certificate",
+    "secureHeapUsed",
+    "constants",
+    "webcrypto",
+    "subtle",
+    "getRandomValues",
+];
+
 /// The named exports of `node:process` (the own keys that `lib/process.js` sets).
 const PROCESS: &[&str] = &[
     "title",
@@ -181,6 +278,7 @@ const PROCESS: &[&str] = &[
     "exitCode",
     "cwd",
     "nextTick",
+    "loadEnvFile",
     "hrtime",
     "uptime",
     "stdout",
@@ -285,6 +383,7 @@ const UTIL: &[&str] = &[
     "isArray",
     "isDeepStrictEqual",
     "markPromiseAsHandled",
+    "parseEnv",
     "promisify",
     "stripVTControlCharacters",
     "toUSVString",
@@ -348,7 +447,9 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:stream" => STREAM,
         "node:stream/consumers" => &["text"],
         "node:readline" => &["clearLine", "clearScreenDown", "cursorTo", "moveCursor"],
-        "node:crypto" => &["createHash", "Hash"],
+        "node:crypto" => CRYPTO,
+        "node:child_process" => CHILD_PROCESS,
+        "node:string_decoder" => &["StringDecoder"],
         "node:perf_hooks" => &["performance"],
         "node:v8" => &["startupSnapshot"],
         "node:path" | "node:path/posix" | "node:path/win32" => PATH,
@@ -600,7 +701,18 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:assert" | "node:assert/strict" => assert::make(cx, k, name)?,
         "node:stream" | "node:stream/consumers" => stream::make(cx, k, name)?,
         "node:readline" => stream::make_readline(cx, k)?,
-        "node:crypto" => crypto::make(cx, k)?,
+        // (the second one is no module id: the record of the global `crypto`)
+        "node:crypto" | crypto::WEB => crypto::make(cx, k, name)?,
+        "node:child_process" => child::make(cx, k)?,
+        "node:string_decoder" => {
+            let f = run_lib(cx, name, include_str!("lib/string_decoder.js"))?;
+            let table: [(&str, u32, HostFn); 2] = [
+                ("errors", 0, event_target::host_errors),
+                ("load", 1, host_load),
+            ];
+            let n = object_of(cx, &table, k.into())?;
+            cx.call(f, Local::undefined(), &[n.into()])?
+        }
         "node:perf_hooks" => perf_hooks::make(cx, k)?,
         "node:v8" => perf_hooks::make_v8(cx)?,
         // Not a module id: the classes AbortController and AbortSignal.
@@ -646,7 +758,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         }
         _ => {
             let msg = format!(
-                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:perf_hooks, node:v8)"
+                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:child_process, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:string_decoder, node:perf_hooks, node:v8)"
             );
             return Err(throw_code(
                 cx,
@@ -709,6 +821,7 @@ pub(crate) fn install<'s>(
         },
     )?;
     buffer::install(cx, k)?;
+    crypto::install(cx, k)?;
     // Error.captureStackTrace, Error.prepareStackTrace, Error.stackTraceLimit (map M4 W16 S1).
     stack::install(cx, true)?;
     let get_console = cx.new_builtin_closure(global_console, "get console", 0, k);

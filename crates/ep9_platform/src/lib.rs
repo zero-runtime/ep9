@@ -17,6 +17,7 @@
 //! | [`unit_text`] | [`unit_text::UnitText`]: unit text in a code-range chunk, written once, then RX (A2, M7-P4); with `jit` or a `MAP_JIT` range through a `jit` write window, else commit RW, copy, icache flush, protect RX; or a linked text in place ([`unit_text::UnitText::linked`]) | mprotect / VirtualProtect | always |
 //! | [`linked`] | static registration of a linked `.o` unit (H35 S1, H35-Q3; M8-P3): [`linked::LinkedUnit`], the record the `ep9_unit` writer emits; [`linked::register`]; [`linked::linked_text`] | the static linker | always |
 //! | [`perf`] | profiler records of generated code for Linux `perf` (H24-Q2, H38 I2b): the perf map (`perf-<pid>.map`) and the jitdump file (`jit-<pid>.dump`, with its marker map on Linux) writers, and a jitdump reader; the caller picks the switch and the names | `std::fs`; `clock_gettime`, `mmap` | always |
+//! | [`digest`] | the block functions of SHA-1 and SHA-512 for `node:crypto`: [`digest::sha1_blocks`], [`digest::sha512_blocks`] | SHA-NI, FEAT_SHA1, FEAT_SHA512; portable Rust | always |
 //! | [`prefetch`] | [`prefetch::prefetch_line`]: a hint to load a cache line soon | PREFETCHT0 / PRFM | always |
 //!
 //! Unit tests build `jit` and `unwind` without the features, so `cargo test --workspace` runs
@@ -24,6 +25,7 @@
 //!
 //! Not built yet: signals and SEH handlers.
 
+pub mod digest;
 #[cfg(any(feature = "jit", test))]
 pub mod jit;
 pub mod linked;

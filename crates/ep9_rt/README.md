@@ -461,7 +461,9 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:fs`, `node:fs/promises` | `fs.rs`, `fs/`, `lib/fs.js`, `lib/fs_async.js`, `lib/fs_stats.js` | the sync functions of files, folders and descriptors; `lstat`, `stat`, `readFile`, `readdir` with a callback; `lstat`, `mkdir`, `readdir`, `readFile`, `stat`, `writeFile` with a promise |
 | `node:assert`, `node:assert/strict` | `assert.rs`, `lib/assert.js` | all but `CallTracker` |
 | `node:stream`, `node:stream/consumers` | `stream.rs`, `lib/stream.js` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `addAbortSignal`; `text` |
-| `node:crypto` | `crypto.rs`, `lib/crypto.js` | `createHash` with sha256, sha1, md5 |
+| `node:crypto`, the globals `crypto`, `Crypto`, `CryptoKey`, `SubtleCrypto` | `crypto.rs`, `crypto/`, `lib/crypto.js` | `createHash`, `hash`, `getHashes` with md5, sha1, sha224, sha256, sha384, sha512; `randomBytes`, `randomFill`, `randomFillSync`, `randomInt`, `randomUUID`, `randomUUIDv7`, `getRandomValues`, `timingSafeEqual`, `constants`. Each other function throws an error with its name |
+| `node:child_process` | `child.rs`, `child/`, `lib/child_process.js` | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
+| `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` | all |
 | `node:readline` | `stream.rs`, `lib/readline.js` | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`; `startupSnapshot.isBuildingSnapshot` |
 | the globals `AbortController`, `AbortSignal` | `abort.rs`, `lib/abort_controller.js` | all but the transfer to another thread |
@@ -481,9 +483,20 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - A failed `assert.ok(x)` shows the expression, as node does. ep9 reads the source line from the
   file again; for code with no file (`eval`) the message is `0 == true`.
 - A `Hash` is no stream. It keeps up to 1 MiB of the bytes, in at most 1,024 pieces, and gives them to
-  the hash in one call.
+  the hash in one call; a view of 64 KiB or more goes there at once, with no copy.
+- Random bytes come from the system (`ep9_os`: getrandom, getentropy, BCryptGenRandom). The small ones
+  come from a store of 4 KiB per thread, and each byte leaves it once.
+- The hash functions run on the instructions of the processor where it has them: sha1 and sha256 on
+  x86-64 (SHA-NI) and aarch64, sha512 on aarch64 (`ep9_platform::digest`, `ep9_bytecode::sha256`).
+- `node:child_process`: a blocking call has a thread for each pipe and one for the end of the child. A
+  child beside the program has the same threads, which wake a handle of the loop (`child/watch.rs`);
+  the thread of the loop alone takes the status, so `kill` hits no other process. On Windows the search
+  for the program and the quotes of the command line are libuv's (`child/windows.rs`), and a `.bat` or
+  `.cmd` file with no shell is EINVAL.
+- Gaps of `node:child_process` to node: a script with no `#!` line runs on macOS too (node: ENOEXEC);
+  on Windows `argv0` is the path of the program, and a child does not end with this process.
 - The pool of the small Buffers cannot be transferred away (it has a detach key).
-- Gaps: `readable.setEncoding` (it needs `node:string_decoder`), `process.stdin`, `{ bigint: true }`
+- Gaps: `process.stdin`, `{ bigint: true }`
   of the stat functions, a path of bytes that are no UTF-8 on Windows (each throws); `console.log` of
   a Buffer above 1 MiB does not show keys that a program added.
 
@@ -538,7 +551,8 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
   enumerable, configurable). A write through another receiver (an object that inherits from
   the global, `Reflect.set`) lands on that receiver, as with node's data property.
   The change from accessor to data property is `settle` (`src/node/lazy_global.rs`, also for
-  `Headers`, `Request`, `Response`, `console`, `structuredClone`, `DOMException` and a write of
+  `Headers`, `Request`, `Response`, `console`, `structuredClone`, `DOMException`, `Crypto`, `CryptoKey`,
+  `SubtleCrypto` and a write of
   `process`): it keeps the global object in a fast shape, so the inline caches of global reads
   stay. Some cases still move the global to dictionary mode (correct, slower), for example: a
   key behind the lazy one is not configurable (`var` of a classic script) or a symbol; more

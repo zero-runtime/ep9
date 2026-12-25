@@ -34,6 +34,7 @@ ep9_bytecode = { path = "../ep9_bytecode" }
 ep9_frontend = { path = "../ep9_frontend" }
 ep9_heap = { path = "../ep9_heap" }
 ep9_http = { path = "../ep9_http" }
+ep9_os = { path = "../ep9_os" }
 ep9_url = { path = "../ep9_url" }
 ep9_vm = { path = "../ep9_vm" }
 mio = { version = "=1.2.6", default-features = false, features = ["os-poll"] }

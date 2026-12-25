@@ -178,11 +178,12 @@ pub(crate) fn make_util<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult
     cx.create_data_property_or_throw(n, "types", types)?;
     cx.create_data_property_or_throw(n, "process", process)?;
     cx.create_data_property_or_throw(n, "timers", timers)?;
-    let fns: [(&str, u32, ep9_vm::HostFn); 4] = [
+    let fns: [(&str, u32, ep9_vm::HostFn); 5] = [
         ("format", 0, util_format),
         ("formatWithOptions", 1, util_format_with_options),
         ("markPromiseAsHandled", 1, mark_promise_as_handled),
         ("comparisons", 0, comparisons),
+        ("parseEnv", 1, super::dotenv::parse_env),
     ];
     for (name, len, h) in fns {
         let func = cx.new_builtin_closure(h, name, len, k);

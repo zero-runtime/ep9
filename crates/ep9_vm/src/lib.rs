@@ -269,6 +269,8 @@ pub use set_arm_init::prepare_process;
 // The answers of the local time zone lookup, per thread: `tz_offsets.rs`, for `abi/time.rs`.
 // Here, after the cited lines above, so their line numbers stay.
 mod tz_offsets;
+// The block functions of SHA-1 and SHA-512 for a host. Here, after the cited lines above.
+pub mod digest;
 
 /// Tests (not a stable API): how many RegExp programs of `iso` got machine code (RX2; one with code
 /// for both text forms counts twice). `None`: the isolate makes none, as each one in a build with no

@@ -1,0 +1,108 @@
+number 4 null null false false _events,_eventsCount,_maxListeners,_closesNeeded,_closesGot,connected,signalCode,exitCode,killed,spawnfile,_handle,spawnargs,pid,stdin,stdout,stderr,stdio
+stdin Socket false true true false 0
+stdout Socket true true true false 1
+stderr Socket true true true false 2
+[ 'spawn' ] 5 [ [ 'exit', 3, null ], [ 'close', 3, null ] ] to out
+ to err
+ 3 null
+true false false true
+false false 3000001
+stdin is out 3000001
+[ 0, null ] 3000001
+
+1000000 1000000
+[ 0, null ]
+300000
+aéb 2
+true true true [ null, 'SIGTERM' ] null SIGTERM
+true
+[ null, 'SIGKILL' ]
+AbortError ABORT_ERR why true
+[ null, 'SIGTERM' ]
+AbortError before
+[ null, 'SIGTERM' ]
+undefined true false
+[
+  [
+    'spawn ep9-no-such-program ENOENT',
+    'ENOENT',
+    'spawn ep9-no-such-program',
+    'ep9-no-such-program',
+    'a',
+    'errno,code,syscall,path,spawnargs'
+  ],
+  'end of stdout',
+  [ 'close', 'number', null ]
+]
+ENOENT null [ null, null, null ]
+spawn EBADF EBADF errno,code,syscall
+hi [
+  [
+    'Error',
+    'Command failed: exit 5\n',
+    5,
+    false,
+    null,
+    'exit 5',
+    'code,killed,signal,cmd'
+  ],
+  '',
+  ''
+]
+[ null, 'to out\n', 'to err\n' ] [
+  [
+    'Error',
+    'Command failed: EXE HELPER both 6\nto err\n',
+    6,
+    false,
+    null,
+    'EXE HELPER both 6',
+    'code,killed,signal,cmd'
+  ],
+  'to out\n',
+  'to err\n'
+]
+[
+  [
+    'RangeError',
+    'stdout maxBuffer length exceeded',
+    'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+    undefined,
+    undefined,
+    'EXE HELPER bytes 1000000',
+    'code,cmd'
+  ],
+  [ 'String', 500 ],
+  ''
+] [
+  [
+    'RangeError',
+    'stderr maxBuffer length exceeded',
+    'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+    undefined,
+    undefined,
+    'EXE HELPER bytes 1000000 err',
+    'code,cmd'
+  ],
+  '',
+  'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'
+]
+[ null, [ 'Buffer', 2000 ], 0 ] [ null, [ 'String', 1000000 ], '' ]
+[
+  [
+    'Error',
+    'Command failed: EXE HELPER sleep 60000\n',
+    null,
+    true,
+    'SIGTERM',
+    'EXE HELPER sleep 60000',
+    'code,killed,signal,cmd'
+  ],
+  'ready\n',
+  ''
+]
+0,1,2,3,4,5,6,7,8,9,10,11
+true true to out
+3 ["",""]
+ENOENT ep9-no-such-program [ '', '' ]
+end null true true

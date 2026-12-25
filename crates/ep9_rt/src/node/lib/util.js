@@ -913,6 +913,7 @@
       return internalDeepEqual(a, b, skipPrototype);
     },
     markPromiseAsHandled: n.markPromiseAsHandled,
+    parseEnv: n.parseEnv,
     promisify,
     stripVTControlCharacters,
     toUSVString(input) {

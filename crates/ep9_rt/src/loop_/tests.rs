@@ -74,7 +74,7 @@ impl TurnHost for Rec {
     fn run_task(&mut self, task: Task) -> Turn {
         let now = self.clock.now_ms();
         let id = match task {
-            Task::Timer(id) | Task::Immediate(id) | Task::Close(id) => id,
+            Task::Timer(id) | Task::Immediate(id) | Task::Wake(id) | Task::Close(id) => id,
             Task::Completion { op, result } => {
                 self.log.push(format!("completion {op} {result:?}"));
                 if let Some(f) = self.actions.get_mut(&op) {

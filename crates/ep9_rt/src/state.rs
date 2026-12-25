@@ -46,6 +46,8 @@ pub(crate) struct Shared {
     pub(crate) serve: crate::serve::State,
     /// The open files of `node:fs` by their numbers (`node/fs/files.rs`).
     pub(crate) files: crate::node::Files,
+    /// The children of `node:child_process` that run beside the program (`node/child/watch.rs`).
+    pub(crate) children: crate::node::Children,
     /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
     pub(crate) units: crate::load::Units,
 }

@@ -71,6 +71,7 @@
     return n.cwd();
   };
   process.nextTick = n.nextTick;
+  process.loadEnvFile = n.loadEnvFile;
   process.hrtime = function hrtime(time) {
     const t = n.hrtimeNs();
     let sec = Math.floor(t / 1e9);
