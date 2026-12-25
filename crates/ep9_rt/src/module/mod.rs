@@ -8,14 +8,16 @@
 //!    resolve(R, "x") ──► Loader: graph[R] ─► builtin table (R1) | Resolve (R2-R11) ─► name N
 //!    load(N) ──────────► Loader: the entry unit, or read, then the bytecode unit of the file if
 //!                         the run has one (`load.rs`), else a compile (Esm; through the unit
-//!                         cache, `units.rs`); for Cjs the facade
-//!                         `export default K.req(<id>)` (design 7.4, the default only); for
-//!                         Detect read, then node's syntax detection (Esm or the Cjs facade);
+//!                         cache, `units.rs`); for Cjs a small ES module
+//!                         with the names that a scan of the text finds (`names.rs`,
+//!                         `facade.rs`); for Detect read, then node's syntax detection (Esm or Cjs);
 //!                         for Builtin the facade with the named exports (design 7.4); an error
 //!                         for Json with no attribute
 //!    text(N, type) ────► Loader: read, drop one BOM
 //!  require("x") in CommonJS module R (cjs.rs)
 //!    Loader::require(R, "x") ─► builtin table | Resolve (kind Require) ─► id ─► K.cjs[name] or load
+//!  a hook that fails          the text goes to the VM, the failure waits in Loader::failed until the
+//!                             VM asks for the error to throw (`error.rs`)
 //! ```
 //!
 //! The 3 VM hooks are thin closures over `Rc<RefCell<Loader>>` ([`Hooks`]): each call takes one
@@ -25,9 +27,12 @@
 pub(crate) mod builtin;
 pub(crate) mod cjs;
 pub(crate) mod detect;
+pub(crate) mod error;
+mod facade;
 mod format;
 mod graph;
 pub(crate) mod meta;
+mod names;
 mod package;
 mod resolve;
 #[cfg(test)]
@@ -36,21 +41,23 @@ pub(crate) mod typescript;
 pub(crate) mod units;
 
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use ep9_bytecode::VerifiedUnit;
-use ep9_frontend::{CompileOptions, SourceOpts};
+use ep9_frontend::{CodegenError, CompileError, CompileOptions, SourceOpts};
 use ep9_vm::{CompileFailure, CompileResult};
 
 use crate::load::{self, Asked, Compile};
 use crate::runtime::EVAL_MODULE_NAME;
 use builtin::Builtin;
+pub(crate) use error::ResolveError;
+use error::{BadText, Failure, Prop};
+use facade::{Kept, Template};
 pub(crate) use format::Format;
 pub(crate) use graph::{ModuleGraph, ModuleId, ModuleNode};
-pub(crate) use resolve::{
-    NodeResolver, Resolve, ResolveError, by_text, file_url, file_url_path, plain,
-};
+pub(crate) use resolve::{NodeResolver, Resolve, by_text, file_url, file_url_path, plain};
 
 /// The file name of `[eval]` code (as node and the ep9 CLI name it).
 pub(crate) const EVAL_NAME: &str = "[eval]";
@@ -105,6 +112,16 @@ pub(crate) struct Loader {
     /// The compiled units by their compile input (`units.rs`): the load hook, the CommonJS
     /// loader and `node:vm` use it.
     units: units::UnitCache,
+    /// The export names of CommonJS files, and the texts and units that wait for their turn.
+    facades: facade::Facades,
+    /// The CommonJS files and the ES modules under `require` whose code runs now.
+    running: HashSet<ModuleId>,
+    /// The CommonJS files that ran, or that run now.
+    ran: HashSet<ModuleId>,
+    /// Which module asked first for a CommonJS file with `require`: the require stack.
+    parents: HashMap<ModuleId, ModuleId>,
+    /// Why the last hook gave an error, until the VM asks (`error::hook`).
+    pub(crate) failed: Option<Failure>,
 }
 
 impl Loader {
@@ -118,6 +135,11 @@ impl Loader {
             entry_unit: None,
             wrap_unit: None,
             units: units::UnitCache::default(),
+            facades: facade::Facades::default(),
+            running: HashSet::new(),
+            ran: HashSet::new(),
+            parents: HashMap::new(),
+            failed: None,
         }
     }
 
@@ -236,7 +258,11 @@ impl Loader {
 
     /// The resolve hook (`import`): the name of the module that `specifier` names in
     /// `referrer`.
-    pub(crate) fn resolve(&mut self, referrer: &str, specifier: &str) -> Result<String, String> {
+    pub(crate) fn resolve(
+        &mut self,
+        referrer: &str,
+        specifier: &str,
+    ) -> Result<String, ResolveError> {
         // The boot script of a module entry imports the wrapper; the wrapper imports the entry.
         if let Some(entry) = &self.entry {
             if referrer == BOOT_NAME && specifier == WRAP_NAME {
@@ -246,14 +272,82 @@ impl Loader {
                 return Ok(entry.clone());
             }
         }
+        if specifier == facade::ORIGINAL
+            && let Some(name) = facade::original(referrer)
+        {
+            return Ok(name.to_string());
+        }
         let from = self.referrer(referrer);
-        let to = self
-            .resolve_from(from, specifier, Kind::Import)
-            .map_err(|e| e.text())?;
+        let to = self.resolve_from(from, specifier, Kind::Import)?;
         match self.graph.node(to) {
             Some(n) => Ok(n.name.clone()),
-            None => Err(format!("ep9_rt: no graph node for module id {}", to.raw())),
+            None => Err(ResolveError::new(
+                "ERR_MODULE_NOT_FOUND",
+                format!("ep9_rt: no graph node for module id {}", to.raw()),
+            )),
         }
+    }
+
+    /// The file of the module `name`, and its format.
+    pub(crate) fn path_of(&self, name: &str) -> Option<PathBuf> {
+        self.graph.node(self.graph.id_of(name)?)?.path.clone()
+    }
+
+    pub(crate) fn format_of(&self, name: &str) -> Option<Format> {
+        Some(self.graph.node(self.graph.id_of(name)?)?.format)
+    }
+
+    /// The URL of the module `name` as the errors of node show it; a name with no file is itself.
+    pub(crate) fn url_of(&self, name: &str) -> String {
+        let path = self.path_of(name).map(|p| p.display().to_string());
+        path.and_then(|p| file_url(&p, cfg!(windows)))
+            .unwrap_or_else(|| name.to_string())
+    }
+
+    /// The file name of the module `id` as node shows it: `-e` code is the file `[eval]` in the
+    /// current directory.
+    pub(crate) fn file_name(&self, id: ModuleId) -> Option<String> {
+        let node = self.graph.node(id)?;
+        Some(match node.path {
+            Some(_) => node.name.clone(),
+            None => self.cwd.join(&node.name).display().to_string(),
+        })
+    }
+
+    /// The modules from `from` up, each one asked for by the next with `require` (`requireStack`). A
+    /// file that left `require.cache` can come again under one that it asked for: each file once.
+    pub(crate) fn require_stack(&self, from: ModuleId) -> Vec<String> {
+        let mut ids = vec![from];
+        let mut seen = HashSet::from([from]);
+        while let Some(&up) = ids.last().and_then(|id| self.parents.get(id)) {
+            if !seen.insert(up) {
+                break;
+            }
+            ids.push(up);
+        }
+        ids.iter().filter_map(|id| self.file_name(*id)).collect()
+    }
+
+    /// Notes that the code of `id` starts, asked for by `from` with `require` (`None`: by `import`, or
+    /// it is the entry).
+    fn starts(&mut self, id: ModuleId, from: Option<ModuleId>) {
+        self.running.insert(id);
+        self.ran.insert(id);
+        match from {
+            Some(from) => self.parents.insert(id, from),
+            None => self.parents.remove(&id),
+        };
+    }
+
+    fn ends(&mut self, id: ModuleId) {
+        self.running.remove(&id);
+    }
+
+    /// Does the code of the CommonJS file `name` run now?
+    fn runs(&self, name: &str) -> bool {
+        self.graph
+            .id_of(name)
+            .is_some_and(|id| self.running.contains(&id))
     }
 
     /// The values of `import.meta` of the module `name` (`meta::fill`; node's rules): its file's
@@ -375,6 +469,16 @@ impl Loader {
         specifier: &str,
     ) -> Result<ModuleId, ResolveError> {
         self.resolve_from(from, specifier, Kind::Require)
+            .map_err(|mut e| {
+                // node gives the stack to the plain miss only.
+                if e.code == "MODULE_NOT_FOUND" && e.props.is_empty() {
+                    let stack = self.require_stack(from);
+                    e.message
+                        .push_str(&format!("\nRequire stack:\n- {}", stack.join("\n- ")));
+                    e.props.push(("requireStack", Prop::List(stack)));
+                }
+                e
+            })
     }
 
     /// What the load hook does for `name`, decided under one short borrow.
@@ -389,45 +493,80 @@ impl Loader {
         {
             return LoadPlan::Unit(Box::new(unit));
         }
+        if facade::original(name).is_some() {
+            return LoadPlan::Required;
+        }
         let Some(id) = self.graph.id_of(name) else {
             // A name this loader did not give out: read it as a path, as the ep9 CLI does.
             return LoadPlan::Read(PathBuf::from(name));
         };
         match self.graph.node(id).map(|n| (n.format, n.path.clone())) {
-            Some((Format::Esm, Some(path))) => LoadPlan::Read(path),
+            Some((Format::Esm, Some(path))) => match self.facades.take(id) {
+                Some(Kept::Module(unit)) => LoadPlan::Unit(unit),
+                _ => LoadPlan::Read(path),
+            },
             // A script named by a module's import is CommonJS by rule R4 (a `.js` file with no
             // `type`): the facade, as a CommonJS module.
-            Some((Format::Cjs | Format::Script, Some(path))) => LoadPlan::Facade(id, path),
-            Some((Format::Json, _)) => LoadPlan::Fail(CompileFailure::Syntax(format!(
-                "Module \"{name}\" needs an import attribute of \"type: json\" [ERR_IMPORT_ATTRIBUTE_MISSING]"
-            ))),
+            Some((Format::Cjs | Format::Script, Some(path))) => LoadPlan::CommonJs(id, path),
+            Some((Format::Json, _)) => LoadPlan::Fail(ResolveError::new(
+                "ERR_IMPORT_ATTRIBUTE_MISSING",
+                format!(
+                    "Module \"{}\" needs an import attribute of \"type: json\"",
+                    self.url_of(name)
+                ),
+            )),
+            Some((Format::Other, Some(path))) => LoadPlan::Fail(unknown_extension(&path)),
             Some((Format::Detect, Some(path))) => LoadPlan::Detect(id, path),
             Some((Format::Builtin, _)) => match crate::node::exports(name) {
                 Some(names) => LoadPlan::Builtin(id, names),
-                None => LoadPlan::Fail(CompileFailure::Unsupported(format!(
-                    "the built-in module {name} (ep9_rt has no body for it yet)"
-                ))),
+                None => LoadPlan::Fail(ResolveError::new(
+                    "ERR_UNKNOWN_BUILTIN_MODULE",
+                    format!("the built-in module {name} (ep9_rt has no body for it yet)"),
+                )),
             },
             _ => LoadPlan::Read(PathBuf::from(name)),
         }
     }
 
-    /// The file of the text hook.
-    fn text_path(&self, name: &str) -> Result<PathBuf, String> {
-        match self.graph.id_of(name).and_then(|id| self.graph.node(id)) {
-            Some(n) if n.format == Format::Builtin => Err(format!(
-                "the built-in module {name} has no source text [ERR_UNKNOWN_FILE_EXTENSION]"
-            )),
-            Some(n) => Ok(n.path.clone().unwrap_or_else(|| PathBuf::from(name))),
-            None => Ok(PathBuf::from(name)),
+    /// The file of the text hook, for a module of the type `ty` (`"json"` or `"text"`).
+    fn text_path(&self, name: &str, ty: &str) -> Result<PathBuf, ResolveError> {
+        let Some(node) = self.graph.id_of(name).and_then(|id| self.graph.node(id)) else {
+            return Ok(PathBuf::from(name));
+        };
+        match (node.format, &node.path) {
+            (Format::Other, Some(path)) if ty == "json" => Err(unknown_extension(path)),
+            (Format::Json, Some(path)) => Ok(path.clone()),
+            (Format::Builtin, _) => Err(self.not_of_type(name, ty)),
+            (_, path) if ty != "json" => Ok(path.clone().unwrap_or_else(|| PathBuf::from(name))),
+            _ => Err(self.not_of_type(name, ty)),
         }
     }
+
+    fn not_of_type(&self, name: &str, ty: &str) -> ResolveError {
+        ResolveError::new(
+            "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE",
+            format!("Module \"{}\" is not of type \"{ty}\"", self.url_of(name)),
+        )
+    }
+}
+
+/// `import` of a file whose extension names no format.
+fn unknown_extension(path: &Path) -> ResolveError {
+    let extension = path.extension().unwrap_or_default().display();
+    ResolveError::new(
+        "ERR_UNKNOWN_FILE_EXTENSION",
+        format!(
+            "Unknown file extension \".{extension}\" for {}",
+            path.display()
+        ),
+    )
 }
 
 /// node's checks of a `file:` URL that a relative, absolute or `file:` specifier names, in the
 /// module whose file is `from` (node 24.22.1 `finalizeResolution`, then `fileURLToPath`): an
 /// encoded `/` or `\` in the pathname is `ERR_INVALID_MODULE_SPECIFIER`; off Windows a host
-/// other than `localhost` is `ERR_INVALID_FILE_URL_HOST` (on Windows it is a UNC path).
+/// other than `localhost` is `ERR_INVALID_FILE_URL_HOST` (on Windows it is a UNC path). On Windows a URL
+/// with no such host and no drive is `ERR_INVALID_FILE_URL_PATH`.
 fn check_file_url(url: &ep9_url::Url, from: &str) -> Result<(), ResolveError> {
     let path = url.pathname();
     let lower = path.to_ascii_lowercase();
@@ -440,82 +579,147 @@ fn check_file_url(url: &ep9_url::Url, from: &str) -> Result<(), ResolveError> {
         ));
     }
     let host = url.hostname();
-    if !cfg!(windows) && !host.is_empty() && host != "localhost" {
+    let local = host.is_empty() || host == "localhost";
+    if cfg!(windows)
+        && local
+        && !resolve::has_drive(&path.replacen("%3A", ":", 1).replacen("%3a", ":", 1))
+    {
+        let message = "File URL path must be absolute".to_string();
+        return Err(ResolveError::new("ERR_INVALID_FILE_URL_PATH", message)
+            .with("input", url.href().to_string()));
+    }
+    if !cfg!(windows) && !local {
         return Err(ResolveError::new(
             "ERR_INVALID_FILE_URL_HOST",
             format!(
                 "File URL host must be \"localhost\" or empty on {}",
                 crate::node::process::platform()
             ),
+        )
+        .with("input", url.href().to_string())
+        .with(
+            "module",
+            file_url(from, cfg!(windows)).unwrap_or_else(|| from.to_string()),
         ));
     }
     Ok(())
 }
 
-/// What `load` does with a module name. The entry's unit is boxed (it is 10 times the size of
-/// the other variants: clippy large_enum_variant).
+/// What `load` does with a module name. A unit is boxed (it is 10 times the size of the other variants:
+/// clippy large_enum_variant).
 enum LoadPlan {
     Unit(Box<VerifiedUnit>),
     Read(PathBuf),
-    /// A CommonJS module (its file) under `import`: the facade module of [`facade_source`].
-    Facade(ModuleId, PathBuf),
+    /// A CommonJS module (its file) under `import`: the module of a [`Template`].
+    CommonJs(ModuleId, PathBuf),
     /// A file of [`Format::Detect`]: read it, then an ES module or the facade.
     Detect(ModuleId, PathBuf),
-    /// A built-in module under `import`: the facade of [`builtin_facade_source`].
+    /// A built-in module under `import`: the module of [`facade::builtin`].
     Builtin(ModuleId, &'static [&'static str]),
-    Fail(CompileFailure),
-}
-
-/// The source of the ES module that stands for the CommonJS module `id` under `import` (design
-/// 7.4, the stage 2 form): its default export is the `module.exports` that `K.req` gives (the
-/// CommonJS loader: the require cache, or a load now). The binding is a copy, not live (HH-3
-/// makes it live); named exports come with a scan (stage 4). The id is a number, so no path
-/// goes into JS source text.
-pub(crate) fn facade_source(id: ModuleId) -> String {
-    format!(
-        "export default globalThis[Symbol.for(\"ep9.rt\")].req({});",
-        id.raw()
-    )
-}
-
-/// The source of the ES module that stands for the built-in module `id` under `import` (design
-/// 7.4): the default export is the module's exports (`K.req` makes them at first use), and each
-/// of `names` is a named export, a copy of the property at the first import (HH-3 makes the
-/// bindings live).
-pub(crate) fn builtin_facade_source(id: ModuleId, names: &[&str]) -> String {
-    let mut s = format!(
-        "const m = globalThis[Symbol.for(\"ep9.rt\")].req({});\nexport default m;\n",
-        id.raw()
-    );
-    if !names.is_empty() {
-        let list = names
-            .iter()
-            .map(|n| format!("{n} = m.{n}"))
-            .collect::<Vec<String>>()
-            .join(", ");
-        s.push_str(&format!("export const {list};\n"));
-    }
-    s
+    /// The module that stands for an ES module under `require` ([`facade::required`]).
+    Required,
+    Fail(ResolveError),
 }
 
 /// Compiles `source` as an ES module; `what`: how it counts (`load.rs`).
-fn compile_module(source: &str, what: Compile) -> CompileResult {
+fn compile_module(source: &str, what: Compile) -> Result<VerifiedUnit, CodegenError> {
     load::count(what);
     ep9_frontend::compile(source, SourceOpts::module(), CompileOptions::default())
-        .map_err(crate::hooks::hook_failure)
 }
 
-/// The text of a module file (UTF-8 only).
-fn read_text(name: &str, path: &Path) -> Result<String, CompileFailure> {
-    match std::fs::read(path).map(String::from_utf8) {
-        Ok(Ok(s)) => Ok(s),
-        Ok(Err(_)) => Err(CompileFailure::Syntax(format!(
-            "{name}: the file is not valid UTF-8"
-        ))),
-        Err(e) => Err(CompileFailure::Internal(format!(
-            "cannot read {}: {e}",
-            path.display()
-        ))),
+/// The text of a module file. Bytes that are no UTF-8 are U+FFFD, as in node.
+fn read_text(path: &Path) -> Result<String, ResolveError> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        }),
+        Err(e) => {
+            let message = format!("cannot read {}: {e}", path.display());
+            Err(ResolveError::new("ENOENT", message).plain())
+        }
+    }
+}
+
+/// Is `e` a SyntaxError? node's detection tries the text as a module then.
+fn is_syntax(e: &CodegenError) -> bool {
+    matches!(e, CodegenError::Compile(CompileError::Syntax(_)))
+}
+
+/// The module unit of `source`, the text of the file of the module `name`: from the unit
+/// cache, else the bytecode unit of the answer `ask` (`load.rs`), else a compile. A second
+/// realm hits the cache as before; no loader borrow is held (rule G-5).
+fn module_unit(
+    loader: &Rc<RefCell<Loader>>,
+    name: &str,
+    source: &str,
+    ask: impl FnOnce() -> Option<Asked>,
+) -> Result<VerifiedUnit, CodegenError> {
+    let key = units::UnitKey::file(units::UnitKind::Module, name, source);
+    units::compile_cached(loader, &key, || match ask().and_then(Asked::take) {
+        Some(unit) => Ok(unit),
+        None if typescript::is(name) => {
+            let flags = loader.borrow_mut().typescript.flags(name);
+            typescript::compile_module(source, flags)
+        }
+        None => compile_module(source, Compile::File),
+    })
+}
+
+/// What a file of [`Format::Detect`] is.
+enum Detected {
+    CommonJs(VerifiedUnit),
+    /// An ES module; also a text that is neither, if `import` or `export` is what stops the compile as
+    /// CommonJS (node then reports the error of the module).
+    Module(Result<VerifiedUnit, CodegenError>),
+    /// Neither: the error of the compile as CommonJS.
+    Bad(CodegenError),
+}
+
+/// node's syntax detection (`detect.rs`) with the unit that it finds. `asked`: the bytecode unit of
+/// the file, if the run has one; one with an import or export entry needs no check, and one with none
+/// is a unit of a module too, if the text does not compile as CommonJS.
+fn detect_unit(
+    loader: &Rc<RefCell<Loader>>,
+    name: &str,
+    source: &str,
+    asked: Option<Asked>,
+) -> Detected {
+    if asked.as_ref().is_some_and(Asked::proves_module) {
+        return Detected::Module(module_unit(loader, name, source, || asked));
+    }
+    let bad = match cjs::compile_cached(loader, name, source) {
+        Ok(unit) => {
+            if let Some(a) = asked {
+                a.refuse();
+            }
+            return Detected::CommonJs(unit);
+        }
+        Err(e) if is_syntax(&e) => e,
+        Err(e) => return Detected::Bad(e),
+    };
+    // An answer with no unit is reported when it is known what the file is.
+    let (unit, rest) = match asked {
+        Some(a) if a.has_unit() => (Some(a), None),
+        a => (None, a),
+    };
+    match module_unit(loader, name, source, || unit) {
+        Err(e) if is_syntax(&e) => {
+            if let Some(a) = rest {
+                a.refuse();
+            }
+            if detect::is_module_syntax(&bad) {
+                Detected::Module(Err(e))
+            } else {
+                Detected::Bad(bad)
+            }
+        }
+        module => {
+            if let Some(a) = rest {
+                a.take();
+            }
+            Detected::Module(module)
+        }
     }
 }
 
@@ -529,9 +733,25 @@ impl Hooks {
         Hooks { loader }
     }
 
+    /// Keeps the error `e` for the VM (`error::hook`) and gives its text.
+    pub(crate) fn fail(&self, e: ResolveError) -> String {
+        let text = e.text();
+        self.loader.borrow_mut().failed = Some(Failure::Resolve(e));
+        text
+    }
+
+    /// Keeps the error of the module `name`, whose text `source` does not compile.
+    fn bad_text(&self, name: &str, source: &str, e: CodegenError) -> CompileFailure {
+        let mut loader = self.loader.borrow_mut();
+        let bad = BadText::new(&loader.url_of(name), source, &e, 0);
+        loader.failed = Some(Failure::Compile(bad));
+        crate::hooks::hook_failure(e)
+    }
+
     /// `resolve(referrer, specifier)`.
     pub(crate) fn resolve(&self, referrer: &str, specifier: &str) -> Result<String, String> {
-        self.loader.borrow_mut().resolve(referrer, specifier)
+        let found = self.loader.borrow_mut().resolve(referrer, specifier);
+        found.map_err(|e| self.fail(e))
     }
 
     /// `load(name)`: a module unit. The file is read and compiled after the borrow ends. A
@@ -539,82 +759,118 @@ impl Hooks {
     /// unit cache keys it by its name and text, so a changed file compiles again. A file with a
     /// bytecode unit that fits is not compiled (`load.rs`).
     pub(crate) fn load(&self, name: &str) -> CompileResult {
+        let failed = |e| CompileFailure::Internal(self.fail(e));
         let plan = self.loader.borrow_mut().load_plan(name);
         let path = match plan {
             LoadPlan::Unit(unit) => return Ok(*unit),
-            LoadPlan::Fail(f) => return Err(f),
-            LoadPlan::Facade(id, path) => {
+            LoadPlan::Fail(e) => return Err(failed(e)),
+            LoadPlan::Required => return self.facade(name, facade::REQUIRED_SOURCE),
+            LoadPlan::CommonJs(id, path) => {
                 load::refuse(&path);
-                return self.facade(name, &facade_source(id));
+                let source = read_text(&path).map_err(failed)?;
+                // The names of a TypeScript file come from its text without the types: compile it now.
+                if typescript::is(name)
+                    && let Ok(unit) = cjs::compile_cached(&self.loader, name, &source)
+                {
+                    return self.compiled_commonjs(id, name, &source, unit);
+                }
+                return self.commonjs(id, name, &source, |source| Kept::Text(source.to_string()));
             }
             LoadPlan::Builtin(id, names) => {
-                return self.facade(name, &builtin_facade_source(id, names));
+                return self.facade(name, &facade::builtin(id, names));
             }
             LoadPlan::Detect(id, path) => {
-                let source = read_text(name, &path)?;
+                let source = read_text(&path).map_err(failed)?;
                 let asked = load::ask(&path, &source);
-                // A unit that fits and has an import or export entry needs no syntax check.
-                let esm = asked.as_ref().is_some_and(Asked::proves_module)
-                    || if typescript::is(name) {
-                        typescript::esm_syntax(&source)
-                    } else {
-                        detect::esm_syntax(&source, Compile::File)
-                    };
-                let format = if esm { Format::Esm } else { Format::Cjs };
+                let found = detect_unit(&self.loader, name, &source, asked);
+                let format = match found {
+                    Detected::Module(_) => Format::Esm,
+                    Detected::CommonJs(_) | Detected::Bad(_) => Format::Cjs,
+                };
                 self.loader.borrow_mut().set_format(id, format);
-                return if esm {
-                    self.module(name, &source, || asked)
-                } else {
-                    if let Some(a) = asked {
-                        a.refuse();
+                return match found {
+                    Detected::Module(unit) => unit.map_err(|e| self.bad_text(name, &source, e)),
+                    Detected::CommonJs(unit) => self.compiled_commonjs(id, name, &source, unit),
+                    // The error comes when the file runs, as in node.
+                    Detected::Bad(_) => {
+                        self.commonjs(id, name, &source, |source| Kept::Text(source.to_string()))
                     }
-                    self.facade(name, &facade_source(id))
                 };
             }
             LoadPlan::Read(path) => path,
         };
-        let source = read_text(name, &path)?;
-        self.module(name, &source, || load::ask(&path, &source))
+        let source = read_text(&path).map_err(failed)?;
+        module_unit(&self.loader, name, &source, || load::ask(&path, &source))
+            .map_err(|e| self.bad_text(name, &source, e))
     }
 
-    /// The module unit of `source`, the text of the file of the module `name`: from the unit
-    /// cache, else the bytecode unit of the answer `ask` (`load.rs`), else a compile. A second
-    /// realm hits the cache as before; no loader borrow is held (rule G-5).
-    fn module(
+    /// [`Hooks::commonjs`] of the file `id` with its compiled wrapper.
+    fn compiled_commonjs(
         &self,
+        id: ModuleId,
         name: &str,
         source: &str,
-        ask: impl FnOnce() -> Option<Asked>,
+        unit: VerifiedUnit,
     ) -> CompileResult {
-        let key = units::UnitKey::file(units::UnitKind::Module, name, source);
-        units::compile_cached(&self.loader, &key, || match ask().and_then(Asked::take) {
-            Some(unit) => Ok(unit),
-            None if typescript::is(name) => {
-                let flags = self.loader.borrow_mut().typescript.flags(name);
-                typescript::compile_module(source, flags).map_err(crate::hooks::hook_failure)
+        // A TypeScript file: the text without the types.
+        let typed = unit
+            .source
+            .clone()
+            .filter(|_| unit.header.typescript.is_some());
+        let text = typed.as_deref().and_then(cjs::unwrap).unwrap_or(source);
+        self.commonjs(id, name, text, |_| Kept::CommonJs(Box::new(unit)))
+    }
+
+    /// The module that stands for the CommonJS file `id` with the text `source`. The file runs when that
+    /// module runs: `kept` is what it needs then.
+    fn commonjs(
+        &self,
+        id: ModuleId,
+        name: &str,
+        source: &str,
+        kept: impl FnOnce(&str) -> Kept,
+    ) -> CompileResult {
+        let places = {
+            let mut loader = self.loader.borrow_mut();
+            loader.find_names(id, source);
+            // A file that ran is in `require.cache`.
+            if !loader.ran.contains(&id) {
+                loader.facades.keep(id, kept(source));
             }
-            None => compile_module(source, Compile::File),
-        })
+            if let Some(unit) = loader.facades.unit(id) {
+                return Ok(unit);
+            }
+            loader.facades.places(id)
+        };
+        let unit = compile_module(&Template::text(places), Compile::Host);
+        let template = Template::new(places, unit.map_err(crate::hooks::hook_failure)?);
+        let mut loader = self.loader.borrow_mut();
+        if let Some(template) = template {
+            loader.facades.learn(places, template);
+        }
+        let bad = || CompileFailure::Internal(format!("ep9_rt: no module for {name}"));
+        loader.facades.unit(id).ok_or_else(bad)
     }
 
     /// The module unit of the facade text `source` (the module `name`), through the unit cache.
     fn facade(&self, name: &str, source: &str) -> CompileResult {
         let key = units::UnitKey::file(units::UnitKind::Module, name, source);
         units::compile_cached(&self.loader, &key, || compile_module(source, Compile::Host))
+            .map_err(crate::hooks::hook_failure)
     }
 
     /// `text(name, type)`: the text of a JSON or text module (`type` is `"json"` or `"text"`;
     /// the VM parses the JSON). One leading UTF-8 BOM is not part of the text (WHATWG "UTF-8
     /// decode", as node and the ep9 CLI).
-    pub(crate) fn text(&self, name: &str, _ty: &str) -> Result<String, String> {
-        let path = self.loader.borrow().text_path(name)?;
-        match std::fs::read(&path).map(String::from_utf8) {
-            Ok(Ok(s)) => Ok(match s.strip_prefix('\u{feff}') {
+    pub(crate) fn text(&self, name: &str, ty: &str) -> Result<String, String> {
+        let path = self.loader.borrow().text_path(name, ty);
+        let text = path.and_then(|path| read_text(&path));
+        match text {
+            Ok(s) => Ok(match s.strip_prefix('\u{feff}') {
                 Some(rest) => rest.to_string(),
                 None => s,
             }),
-            Ok(Err(_)) => Err(format!("{name}: the file is not valid UTF-8")),
-            Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+            Err(e) => Err(self.fail(e)),
         }
     }
 }

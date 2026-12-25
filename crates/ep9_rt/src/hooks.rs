@@ -104,7 +104,11 @@ pub(crate) fn hook_failure(e: CodegenError) -> CompileFailure {
             CompileFailure::Syntax(errors.first().message.clone())
         }
         CodegenError::Compile(CompileError::Range(r)) => CompileFailure::Range(r.message),
-        CodegenError::Unsupported(u) => CompileFailure::Unsupported(u.feature.to_string()),
+        // As for a file. node gives a SyntaxError for an `accessor` field and `import.defer()` too.
+        CodegenError::Unsupported(u) => CompileFailure::Syntax(format!(
+            "ep9 BytecodeGen v0 does not support {} yet",
+            u.feature
+        )),
         CodegenError::Limit(m) => CompileFailure::Range(m),
         CodegenError::Internal(m) => CompileFailure::Internal(m),
     }

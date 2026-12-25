@@ -1232,8 +1232,8 @@ fn files_with_no_package_type_and_other_texts() {
     let d = app("detect", &chunks, |_, u| Some(u.encode()));
     d.write("dist/package.json", "{}\n");
     let out = run_app(&d, &[], "app.js").ok("3\ntla\napp\n");
-    // Only the checks of tla.js, which has no import and no export.
-    assert_eq!((out.stat("compiles"), out.stat("units")), (2, 3), "{out:?}");
+    // Only the CommonJS form of tla.js, which has no import and no export.
+    assert_eq!((out.stat("compiles"), out.stat("units")), (1, 3), "{out:?}");
     assert!(out.warnings().is_empty(), "{out:?}");
     let out = run_app(&d, &[], "c.js").ok("object 1\n");
     assert_eq!(out.units(), ["not-a-module c.js"], "{out:?}");

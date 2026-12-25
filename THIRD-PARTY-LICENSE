@@ -713,6 +713,11 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           crates/ep9_http/src/write.rs (400, 408, 413, 431) are the bytes of
           the same file; the order of the head lines follows _storeHeader of
           lib/internal/http/outgoing.js. The writer itself is ep9's own code.
+          crates/ep9_rt/src/module/ (error.rs, package.rs, resolve.rs, cjs.rs and
+          facade.rs): the texts of the loader errors, the order of the checks and
+          the 3 lines of the module that stands for an ES module under require,
+          from lib/internal/errors.js and lib/internal/modules/ at v24.22.1. The
+          code is ep9's own.
 Copyright: the header of lib/events.js, lib/path.js, lib/vm.js and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
@@ -1236,6 +1241,39 @@ simdjson's LICENSE:
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+----------------------------------------------------------------------
+
+merve and cjs-module-lexer (MIT)
+--------------------------------
+
+Project:  merve, https://github.com/nodejs/merve (ep9 takes the MIT side of its
+          "MIT OR Apache-2.0"), the C++ form of cjs-module-lexer,
+          https://github.com/nodejs/cjs-module-lexer
+Ported:   crates/ep9_rt/src/module/names.rs: the names that a CommonJS file
+          exports. Its forms, and where each one ends, are those of merve 1.2.2,
+          the scanner of node 24.22.1, so that both give the same names. The code
+          is ep9's own.
+
+----------------------------------------------------------------------
+Copyright 2026 Yagiz Nizipli
+Copyright (C) 2018-2020 Guy Bedford
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ----------------------------------------------------------------------
 
 Planned entries (added by the PR that ports the code; not in the tree yet)

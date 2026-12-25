@@ -145,17 +145,32 @@ fn drain<'s>(
 }
 
 /// The report of an uncaught exception: `file:line:col: Uncaught Name: message`, then the `at`
-/// lines of the error's stack (the form of the ep9 CLI, `run.rs` `uncaught_text`).
+/// lines of the error's stack (the form of the ep9 CLI, `run.rs` `uncaught_text`). Two things of the
+/// stack stand in it too: the `[code]` behind the name, and the lines that show the place of a text that
+/// does not compile (`module/error.rs`), in front.
 pub(crate) fn uncaught_text(e: &Exception) -> String {
-    let mut s = match &e.location {
-        Some(l) => format!("{l}: Uncaught {}", e.message),
-        None => format!("Uncaught {}", e.message),
-    };
-    if let Some(stack) = &e.stack {
-        for line in stack.lines().filter(|l| l.trim_start().starts_with("at ")) {
-            s.push('\n');
-            s.push_str(line);
+    let stack = e.stack.as_deref().unwrap_or("");
+    let top = stack.find("\n    at ").map_or(stack, |i| &stack[..i]);
+    let (name, text) = e.message.split_once(": ").unwrap_or((&e.message, ""));
+    let mut place = "";
+    let mut head = e.message.as_str();
+    if let Some(before) = top.strip_suffix(text).filter(|_| !text.is_empty()) {
+        // `before` is `<the lines of the place>Name: ` or `Name [code]: `.
+        let start = before.rfind('\n').map_or(0, |i| i + 1);
+        let named = before[start..].strip_prefix(name);
+        if named
+            .is_some_and(|rest| rest == ": " || (rest.starts_with(" [") && rest.ends_with("]: ")))
+        {
+            (place, head) = top.split_at(start);
         }
+    }
+    let mut s = match &e.location {
+        Some(l) => format!("{place}{l}: Uncaught {head}"),
+        None => format!("{place}Uncaught {head}"),
+    };
+    for line in stack.lines().filter(|l| l.trim_start().starts_with("at ")) {
+        s.push('\n');
+        s.push_str(line);
     }
     s
 }

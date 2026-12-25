@@ -1,0 +1,18 @@
+query [ 'plugin' ]
+name Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/odd/plugin.mjs?extra' imported from <dir>/odd_paths.mjs
+name of require Error MODULE_NOT_FOUND Cannot find module './odd/plugin.cjs?extra'
+fragment [ 'plugin' ]
+# in a name Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/odd/plugin.mjs#a' imported from <dir>/odd_paths.mjs
+# of require Error MODULE_NOT_FOUND Cannot find module './odd/plugin.cjs#a'
+5000 MODULE_NOT_FOUND
+100000 MODULE_NOT_FOUND
+short true
+import Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/odd/none.mjs' imported from <dir>/odd_paths.mjs
+package Error ERR_MODULE_NOT_FOUND Cannot find package 'no-such-package' imported from <dir>/odd_paths.mjs
+scheme Error ERR_UNSUPPORTED_ESM_URL_SCHEME Only URLs with a scheme in: file, data, and node are supported by the default ESM loader. Received protocol 'odd:'
+require Error MODULE_NOT_FOUND Cannot find module './odd/none.cjs'
+setter []
+first [ 'count' ]
+fails Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/odd/none.mjs' imported from <dir>/odd/fails.mjs
+again [ 'count' ]
+runs 1

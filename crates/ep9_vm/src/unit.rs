@@ -16,7 +16,8 @@
 //! BIGINT cell (`bigint.rs`; made eagerly, as the atoms), Oddball → its value. The other kinds
 //! keep their index as an int32 marker, and handlers read the `Constant` from the unit.
 
-use core::{cell::OnceCell, ptr::NonNull};
+use core::cell::{Cell, OnceCell};
+use core::ptr::NonNull;
 
 use ep9_bytecode::{Constant, EvalContext, LineTable, Oddball, Scope, VerifiedUnit};
 use ep9_heap::{RootStrength, Slot};
@@ -124,6 +125,9 @@ pub(crate) struct LoadedUnit {
     /// ([`names_read`]).
     names: usize,
     lines: OnceCell<LineTable>,
+    /// The characters at the start of line 1 that the host put there: the file does not have them
+    /// (HH-5, `Cx::run_script_in_wrapper`).
+    pub head: Cell<u32>,
     /// (A1 EVAL-LAZY) The record of a lazy eval unit or of a fragment of one (they have stubs
     /// with the `LAZY` slot kind, `lazy_eval.rs`); set once, at the load.
     pub lazy: OnceCell<Box<crate::lazy_eval::LazyRecord>>,
@@ -181,6 +185,7 @@ impl LoadedUnit {
             script_or_module: None,
             lone: OnceCell::new(),
             lines: OnceCell::new(),
+            head: Cell::new(0),
             lazy: OnceCell::new(),
         });
         // SAFETY: the slice lives in a box that the LoadedUnit owns. LoadedUnit has no Drop and
@@ -297,6 +302,10 @@ impl LoadedUnit {
             .lines
             .get_or_init(|| LineTable::new(src))
             .line_column(src, offset);
+        if lc.line == 1 {
+            // A position in the text of the host is the start of the file.
+            return Some((1, lc.column.saturating_sub(self.head.get()).max(1)));
+        }
         Some((lc.line, lc.column))
     }
 

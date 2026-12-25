@@ -145,6 +145,11 @@ impl Asked {
         })
     }
 
+    /// True when the unit can be used.
+    pub(crate) fn has_unit(&self) -> bool {
+        self.unit.is_some()
+    }
+
     /// Reports the answer (a stats line, a warning); gives the unit if it can be used.
     pub(crate) fn take(self) -> Option<VerifiedUnit> {
         if let Some(rt) = state::current() {

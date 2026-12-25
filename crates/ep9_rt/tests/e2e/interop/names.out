@@ -1,0 +1,32 @@
+tsc.cjs __esModule=true a=1 b=2 default={"a":1,"b":2,"default":"d"} module.exports={"a":1,"b":2,"default":"d"} true
+babel.cjs __esModule=true default={"x":"dep x","y":"dep y"} module.exports={"x":"dep x","y":"dep y"} x="dep x" y="dep y" true
+dep.cjs default={"x":"dep x","y":"dep y","default":"dd"} module.exports={"x":"dep x","y":"dep y","default":"dd"} x="dep x" y="dep y" true
+esbuild.cjs default={"one":1,"two":2} module.exports={"one":1,"two":2} one=1 two=2 true
+rollup.cjs __esModule=true default={"own":3,"x":"dep x","y":"dep y"} module.exports={"own":3,"x":"dep x","y":"dep y"} own=3 x="dep x" y="dep y" true
+chain.cjs default={"x":"dep x","y":"dep y","default":"dd"} module.exports={"x":"dep x","y":"dep y","default":"dd"} x="dep x" y="dep y" true
+chain2.cjs default={"x":"dep x","y":"dep y","default":"dd"} module.exports={"x":"dep x","y":"dep y","default":"dd"} x="dep x" y="dep y" true
+spread.cjs default={"x":"dep x","y":"dep y","default":"dd","z":1,"str key":2} module.exports={"x":"dep x","y":"dep y","default":"dd","z":1,"str key":2} x="dep x" y="dep y" true
+ghost.cjs Error Error: boom
+fn.cjs default=function module.exports=function named=8 true
+prim.cjs a=undefined default="str" module.exports="str" true
+null_exports.cjs TypeError TypeError: Cannot convert undefined or null to object
+undefined_exports.cjs default=undefined module.exports=undefined true
+me.cjs default={"module.exports":4,"k":1} k=1 module.exports={"module.exports":4,"k":1} true
+cyca.cjs a1=1 b1=undefined default={"a1":1} module.exports={"a1":1} true
+cycb.cjs a1=1 b1=undefined default={"a1":1} module.exports={"a1":1} true
+missre.cjs default={"q":1} module.exports={"q":1} q=1 true
+order runs
+get zz
+get aa
+get zz
+get aa
+order.cjs default={"zz":1,"aa":2} module.exports={"zz":1,"aa":2} true
+plain.js default={"px":1} module.exports={"px":1} px=1 true
+bad.js SyntaxError /cjs/bad.js:1
+exports.px = 1; let = = ;
+                      ^
+
+SyntaxError: Unexpected token '='
+latin.cjs default={"l":"�","ok":1} l="�" module.exports={"l":"�","ok":1} ok=1 true
+bom.cjs bom=1 default={"bom":1} module.exports={"bom":1} true
+1 2 true true true d

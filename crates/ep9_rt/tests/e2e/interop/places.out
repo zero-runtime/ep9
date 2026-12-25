@@ -1,0 +1,5 @@
+default,module.exports,n0,n1,n2,n3,n4,n5,n6,n7 true 8 value,writable,enumerable,configurable
+default,module.exports,n0,n1,n2,n3,n4,n5,n6,n7,n8 true 9 value,writable,enumerable,configurable
+default,module.exports,n0,n1,n10,n11,n12,n13,n14,n15,n16,n2,n3,n4,n5,n6,n7,n8,n9 true 17 value,writable,enumerable,configurable true 16 16
+module.exports,n0,n1,n2,n3,n4,n5,n6,n7,n8,nine,zero 8
+a0,a1,a2,a3,a4,a5,a6,a7,a8,default,module.exports true 9 value,writable,enumerable,configurable 8 8

@@ -70,6 +70,8 @@ mod lookup_cache;
 mod math;
 #[path = "module.rs"]
 mod module;
+#[path = "module_hooks.rs"]
+mod module_hooks;
 #[path = "module_source.rs"]
 mod module_source;
 #[path = "number.rs"]
