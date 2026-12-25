@@ -596,10 +596,12 @@ pub struct RuntimeTableTail {
     /// Entry 20, the construct seam of form N (route T1-CONSTRUCT-RECORD): runs the
     /// `Construct` instruction at `off` to its end with its T0 code: the T0 arm (the construct
     /// IC fast body, else the cold path, which records the site through `construct_ic::miss`),
-    /// then, when the arm pushed the construct stub frame and the callee frame, the callee in
-    /// T0 with the `Exit` stub as the return pc of the stub frame and of `fp`. So the site holds
-    /// what T0 writes. Operand: the accumulator (new.target). The step result rule; never a
-    /// frame push. Another opcode at `off` is an internal error.
+    /// then, when the arm pushed frames, their code in T0 with the `Exit` stub as the return pc of
+    /// the lowest new frame and of `fp`. These are the construct stub frame and the callee frame;
+    /// a class with fields and no constructor of its own has the 2 frames of each parent that runs
+    /// above its own 2 (`slow::call`, `default_fields`). So the site holds what T0 writes.
+    /// Operand: the accumulator (new.target). The step result rule; never a frame push. Another
+    /// opcode at `off` is an internal error.
     pub construct: RtFn1,
     /// Entry 21, the throw seam of form N (route T1-UNWIND-AT-FP): `error::unwind` from the
     /// instruction at `off` of frame `fp`, with the `Exit` stub as the return pc of `fp`, so the

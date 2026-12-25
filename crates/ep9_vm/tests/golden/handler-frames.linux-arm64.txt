@@ -8,7 +8,7 @@
 target aarch64-unknown-linux-gnu
 ics BadOpcode 2
 ics CloneObject 12
-ics Construct 12
+ics Construct 8
 ics CreateArrayLiteral 12
 ics CreateBlockContext 10
 ics CreateClosure 11
@@ -18,7 +18,7 @@ ics CreateObjectLiteral 12
 ics TestInstanceOf 2
 sib BadOpcode 2
 sib CloneObject 12
-sib Construct 12
+sib Construct 8
 sib CreateArrayLiteral 12
 sib CreateBlockContext 10
 sib CreateClosure 11

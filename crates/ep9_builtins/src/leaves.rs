@@ -14,7 +14,7 @@
 use ep9_vm::internals::{Leaf, leaf};
 use ep9_vm::{BuiltinId, BuiltinModule, IntrinsicId, IntrinsicValue, PropKey, PropValue};
 
-use crate::{array, collections, function, math, object, promise, regexp, string};
+use crate::{array, collections, function, math, object, promise, reflect, regexp, string};
 
 /// The id of the method `name` that `module` installs on `target`. A name that is not there does
 /// not compile.
@@ -121,6 +121,7 @@ pub(crate) const LEAVES: &[(BuiltinId, Leaf)] = leaves! {
     [collections::MODULE, MapPrototype, "size" => MAP_SIZE;
      collections::MODULE, SetPrototype, "size" => SET_SIZE;]
     function::MODULE, FunctionPrototype: { "apply" => FUNCTION_FORWARD, "call" => FUNCTION_FORWARD }
+    reflect::MODULE, Reflect: { "construct" => REFLECT_CONSTRUCT }
     math::MODULE, Math: {
         "abs" => MATH_ABS,
         "ceil" => MATH_CEIL,

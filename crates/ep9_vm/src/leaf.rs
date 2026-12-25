@@ -79,6 +79,10 @@ pub(crate) const GC_BIT: u8 = 0x80;
 /// (`native::call_frame`). An embedder's own `apply` does not have it.
 pub(crate) const FORWARD: u8 = 0x7F;
 
+/// The key of `Reflect.construct`: as [`FORWARD`], a mark with no form, whose call entry 23 gives to
+/// entry 22 (`slow::call`, `reflect_construct`).
+pub(crate) const CONSTRUCT: u8 = 0x7C;
+
 /// The key of the form of a getter ([`Leaf::getter`]): the key of no argument count that a call
 /// instruction with a form has (they have 2 arguments at most), so only a read of the property takes
 /// the form (`call::call_accessor`).
@@ -1093,6 +1097,11 @@ pub mod forms {
     pub const FUNCTION_FORWARD: Leaf = Leaf {
         f: None,
         key: super::FORWARD,
+    };
+    /// The mark of `Reflect.construct`.
+    pub const REFLECT_CONSTRUCT: Leaf = Leaf {
+        f: None,
+        key: super::CONSTRUCT,
     };
 }
 

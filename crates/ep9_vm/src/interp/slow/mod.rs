@@ -63,7 +63,9 @@ pub(crate) use call::DIRECT_FRAMES;
 pub(crate) use call::call_forwarder;
 #[cfg(feature = "ic-stats")]
 pub(crate) use call::char_code_seam_count;
-pub(crate) use call::{call, call_property, call_spread, call_undefined, construct};
+pub(crate) use call::{
+    call, call_property, call_spread, call_undefined, construct, construct_rust, construct_usual,
+};
 #[cfg(test)]
 pub(crate) use eval::PROLOGUE_DECODES;
 pub(crate) use generator::{resume_generator, suspend_generator, switch_on_generator_state};

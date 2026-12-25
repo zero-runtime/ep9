@@ -33,10 +33,11 @@ use ep9_value::Throw;
 
 use crate::bound;
 use crate::call::{self, ArgBuf, CallSite, ForwardList};
+use crate::construct_ic;
 use crate::conv::Res;
 use crate::error::{self, not_implemented, stack_overflow};
 use crate::feedback;
-use crate::frame::{HOLE, UNDEFINED, int32_bits};
+use crate::frame::{HOLE, UNDEFINED};
 use crate::interp::{CONSTRUCT_RETURN_STUB, Cx};
 use crate::kinds::{is_bound, is_callable};
 use crate::leaf;
@@ -222,10 +223,10 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
         // The construct-site hook (M4-P0; filled by M4-P1 OBJ-ALLOC, `construct_ic.rs`): it
         // records the site's state (MCV-w36-1). GC point allowed: `this` is a Rust local, the
         // rest is in caller registers.
-        crate::construct_ic::miss(cx, fp, s, callee, new_target, this);
+        construct_ic::miss(cx, fp, s, callee, new_target, this);
         // SAFETY: `fp` is the live top frame; `this` is valid Value bits.
-        let Some(stub) = (unsafe { call::push_construct_stub(cx, fp, this, callee, s.next_pc) })
-        else {
+        let stub = unsafe { call::push_construct_stub(cx, fp, this, callee, s.next_pc) };
+        let Some(stub) = stub else {
             // The call takes its unit also when its frame does not fit (R3-2).
             cx.budget -= 1;
             return stack_overflow(cx);
@@ -873,7 +874,13 @@ unsafe fn host_entry(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> Opti
         // Off the path of the 9: the `Construct` arm reads its own operands.
         return match op {
             // SAFETY: caller contract, and `pc` is a `Construct`.
-            CONSTRUCT => unsafe { host_construct(cx, fp, pc, acc) },
+            CONSTRUCT => unsafe {
+                let callee = *fp.offset(R::from_operand(i32::from(*pc.add(1) as i8)).0);
+                if !object::is_function(callee) {
+                    return None;
+                }
+                host_construct(cx, fp, pc, acc, callee)
+            },
             // SAFETY: caller contract, and `pc` is a `CallWithSpread`.
             CALL_WITH_SPREAD => unsafe { spread_entry(cx, fp, pc) },
             _ => None,
@@ -965,6 +972,13 @@ unsafe fn host_entry(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> Opti
     #[cfg(test)]
     call::HOST_ENTRY_HITS.with(|h| h.set(h.get() + 1));
     call::fast_hit!(0);
+    if fi.leaf_key == leaf::CONSTRUCT
+        && f.argc >= 2
+        && reflects(cx, callee, arg(0))
+        && let Some(r) = reflect_construct(cx, fp, f.next, f.argc, arg)
+    {
+        return Some(r);
+    }
     if let Some(r) = forward(cx, fp, f.next, callee, f.this, f.argc, arg) {
         return Some(r);
     }
@@ -1330,26 +1344,26 @@ unsafe fn spread_entry(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> Option<Res<u
 /// instruction. No feedback count, no construct-site record and no budget unit, as in
 /// `do_call` (a host callee has none).
 ///
-/// Anything else returns `None` with no state changed: a callee that is not a host FUNCTION,
+/// Anything else returns `None` with no state changed: a callee that is not a host function,
 /// a host function that is not a constructor (`do_call` throws its TypeError), and every call
 /// while the human fast paths are off (the switch of [`host_entry`]).
 ///
 /// # Safety
-/// As [`host_entry`], and `pc` is a `Construct` instruction.
+/// As [`host_entry`], `pc` is a `Construct` instruction, and `callee` its callee, a FUNCTION.
 #[inline(always)]
-unsafe fn host_construct(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> Option<Res<u64>> {
-    use crate::interp::dsl::R;
+unsafe fn host_construct(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    acc: u64,
+    callee: u64,
+) -> Option<Res<u64>> {
     use ep9_bytecode::{Opcode as O, OperandScale};
 
     // SAFETY: operand `i` of the `Construct` at `pc` (caller contract; every operand is one
     // byte at single scale, checked at compile time above); the verifier checked that the
     // whole instruction lies in the code.
     let byte = |i: usize| unsafe { *pc.add(1 + i) };
-    // SAFETY: the callee register of this verified instruction, in the live frame `fp`.
-    let callee = unsafe { *fp.offset(R::from_operand(i32::from(byte(0) as i8)).0) };
-    if !object::is_function(callee) {
-        return None;
-    }
     let fi = object::function_info(callee);
     let h = fi.host?;
     if !fi.is_constructor() || !call::human_fast_paths(cx.rt()) {
@@ -1394,10 +1408,10 @@ unsafe fn host_construct(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> 
         cx.out_pc = next;
         return Some(Ok(r));
     }
-    let new_target = if object::is_constructor(acc) {
-        acc
-    } else {
+    let new_target = if acc == callee || !object::is_constructor(acc) {
         callee
+    } else {
+        acc
     };
     let r = call::call_host_from_bytecode(
         cx, callee, fi, h, UNDEFINED, argc, arg, new_target, fp, next,
@@ -1493,7 +1507,7 @@ fn construct_native_cold(
         call::construct_receiver(cx, callee, new_target)?
     };
     // The construct-site hook, as in `do_call` (it records the site's state). GC point.
-    crate::construct_ic::miss(cx, fp, s, callee, new_target, this);
+    construct_ic::miss(cx, fp, s, callee, new_target, this);
     // SAFETY: `frame_top(fp)` is the first free slot above the live top frame (bytecode runs
     // with no scratch area), `args` holds valid Value bits that the push copies before any GC
     // point, `native_construct_callee` checked the native slot, and `this` is the HOLE (a
@@ -1708,7 +1722,45 @@ unsafe fn call_fixed<const N: u32, const RECEIVER: bool, S: crate::interp::dsl::
         if fi.host.is_none() {
             return call(cx, fp, pc, UNDEFINED);
         }
+        if N == 2
+            && RECEIVER
+            && fi.leaf_key == leaf::CONSTRUCT
+            && reflects(cx, callee, *fp.offset(call_reg::<S>(pc, 2)))
+        {
+            return short_reflect::<N, RECEIVER, S>(cx, fp, pc, this, callee, fi);
+        }
         host_call::<N, RECEIVER, S>(cx, fp, pc, this, callee, fi)
+    }
+}
+
+/// [`call_fixed`] of a `Reflect.construct(target, list)` that [`reflects`] takes: [`reflect_construct`] with
+/// the operands at their places, else the host call. A call that polls, or that takes the last unit, takes
+/// [`call()`].
+///
+/// # Safety
+/// As [`call_fixed`]; `fi` is the info of the host function `callee`.
+#[inline(never)]
+unsafe fn short_reflect<const N: u32, const RECEIVER: bool, S: crate::interp::dsl::Scale>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    this: u64,
+    callee: u64,
+    fi: &FunctionInfo,
+) -> u64 {
+    // SAFETY: argument `i` is a register operand (`i` < N) after the callee and the receiver, a slot of
+    // the live frame `fp`.
+    let arg = |i: u32| unsafe { *fp.offset(call_reg::<S>(pc, 1 + RECEIVER as usize + i as usize)) };
+    if cx.budget <= 2 || !call::human_fast_paths(cx.rt()) {
+        return call(cx, fp, pc, UNDEFINED);
+    }
+    let next = pc.wrapping_add(const { short_size::<S>(N, RECEIVER) });
+    enter(cx, fp, pc);
+    match reflect_construct(cx, fp, next, N, arg) {
+        Some(Ok(v)) => v,
+        Some(Err(Throw)) => error::unwind(cx, fp, pc),
+        // SAFETY: caller contract.
+        None => unsafe { host_call::<N, RECEIVER, S>(cx, fp, pc, this, callee, fi) },
     }
 }
 
@@ -2174,11 +2226,16 @@ fn sample_call_poll(cx: &Cx, fp: *mut u64, pc: *const u8) {
 //   not ExtraWide, budget > 0, no feedback vector due, the frame fits
 //     --> the frame of `do_call`, one budget unit    (no GC point, nothing thrown: no `enter`)
 //   anything else --> call --> host_entry --> spread_entry (a host callee) | do_call
-// Construct_cold, ConstructWithSpread_cold ──> construct
+// Construct_cold ──> construct_rust (a constructor in Rust: host_construct, else call)
+//               ──> construct_usual (a usual kind that most often only lacks its object, else construct)
+//               ──> construct
+// ConstructWithSpread_cold ──> construct
 //   no prefix, budget > 0
 //     --> enter, the feedback count, OrdinaryCreateFromConstructor (or the hole of a derived
 //         constructor), the site record, the stub frame and the callee frame, one budget unit
-//     --> a host constructor (Construct only): host_construct
+//     --> a host constructor for a spread operand, or after default constructors: construct_host
+//     --> form N code after default constructors: past_native
+//     A default derived constructor is passed first (construct_ic.rs, PAST-DEFAULTS).
 //   anything else --> call --> do_call
 // ```
 //
@@ -2392,9 +2449,8 @@ pub(crate) unsafe fn construct<const SPREAD: bool>(
     } else {
         CONSTRUCT
     };
-    // The last unit: `call` samples the constructor for T1.
     // SAFETY: caller contract: `pc` is a byte of verified code.
-    if unsafe { *pc } == op && cx.budget > 1 && call::human_fast_paths(cx.rt()) {
+    if unsafe { *pc } == op && cx.budget > 0 && call::human_fast_paths(cx.rt()) {
         // SAFETY: caller contract, and the test above.
         let r = unsafe { construct_direct::<SPREAD>(cx, fp, pc, acc) };
         if let Some(r) = r {
@@ -2402,6 +2458,33 @@ pub(crate) unsafe fn construct<const SPREAD: bool>(
                 Ok(v) => v,
                 Err(Throw) => error::unwind(cx, fp, pc),
             };
+        }
+    }
+    call(cx, fp, pc, acc)
+}
+
+/// The `Construct` at `pc` of a constructor in Rust from its cold handler, with `acc` its new.target operand:
+/// [`host_construct`], else [`call()`] (which polls and samples). Gives the result and sets
+/// `cx.out_fp`/`cx.out_pc` as [`call()`] does.
+///
+/// # Safety
+/// As [`construct`]; `callee` is the constructor of this `Construct`, a FUNCTION.
+#[inline(never)]
+pub(crate) unsafe fn construct_rust(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    acc: u64,
+    callee: u64,
+) -> u64 {
+    // SAFETY: caller contract: `pc` is a byte of verified code.
+    if unsafe { *pc } == CONSTRUCT && cx.budget > 1 {
+        enter(cx, fp, pc);
+        // SAFETY: caller contract, and `pc` is a `Construct`.
+        match unsafe { host_construct(cx, fp, pc, acc, callee) } {
+            Some(Ok(v)) => return v,
+            Some(Err(Throw)) => return error::unwind(cx, fp, pc),
+            None => {}
         }
     }
     call(cx, fp, pc, acc)
@@ -2428,90 +2511,770 @@ unsafe fn construct_direct<const SPREAD: bool>(
     // SAFETY: the constructor register, or a list register below the count, of this verified
     // instruction, in the live frame `fp`.
     let rd = move |s: isize| unsafe { *fp.offset(s) };
-    let callee = rd(R::from_operand(i32::from(byte(0) as i8)).0);
-    if !object::is_function(callee) {
+    let called = rd(R::from_operand(i32::from(byte(0) as i8)).0);
+    if !object::is_function(called) {
+        if !SPREAD && bound_function(called) {
+            // SAFETY: caller contract, and `pc` is a `Construct` of a bound function.
+            return unsafe { construct_bound(cx, fp, pc, called, acc) };
+        }
         return None;
     }
-    let fi = object::function_info(callee);
-    if !SPREAD && fi.host.is_some() {
-        enter(cx, fp, pc);
-        // SAFETY: caller contract, and `pc` is a `Construct`.
-        return unsafe { host_construct(cx, fp, pc, acc) };
+    let mut fi = object::function_info(called);
+    let mut callee = called;
+    // PAST-DEFAULTS ([`construct`] tested the switch of the fast paths).
+    if fi.is_default_derived()
+        && let Some(past) = construct_ic::past_defaults(called, cx.realm)
+    {
+        (callee, fi) = past;
+        call::fast_hit!(42);
+    } else if cx.budget == 1 {
+        // The last unit: `call` samples the constructor for T1.
+        return None;
     }
-    if !fi.is_constructor() || !runs_bytecode(fi) || object::function_realm(callee) != cx.realm {
+    if !fi.is_constructor() {
         return None;
     }
     // new.target, as in `do_call`: the accumulator if it is a constructor, else the callee.
-    let new_target = if acc == callee || !object::is_constructor(acc) {
-        callee
+    let new_target = if acc == called || !object::is_constructor(acc) {
+        called
     } else {
         acc
     };
-    if !has_plain_prototype(new_target) {
-        return None;
-    }
     // A register list holds locals only, so the list operand is the slot offset itself.
     let first = isize::from(byte(1) as i8);
     let count = u32::from(byte(2));
-    let (fixed, list) = if SPREAD {
+    let from = fp.wrapping_offset(first);
+    let args = if SPREAD {
         let fixed = count.checked_sub(1)?;
-        (fixed, spread_store(rd(first + fixed as isize))?)
+        ConstructArgs {
+            from,
+            fixed,
+            list: spread_store(rd(first + fixed as isize))?,
+        }
     } else {
-        (count, SpreadStore::EMPTY)
+        ConstructArgs {
+            from,
+            fixed: count,
+            list: SpreadStore::EMPTY,
+        }
     };
-    let argc = list.n.checked_add(fixed)?;
+    args.list.n.checked_add(args.fixed)?; // the number of arguments
     let next = pc.wrapping_add(O::Construct.info().size(OperandScale::Single));
+    let slot = u32::from(byte(3));
+    let site = || feedback::vector(super::info(fp)).filter(|&v| slot < feedback::slot_count(v));
+    if fi.host.is_some() {
+        enter(cx, fp, pc);
+        // The site of a class counts, as with a frame for the class; that of a host constructor does not.
+        if called != callee
+            && let Some(v) = site()
+        {
+            construct_ic::count_site(cx.rt(), v, slot, called);
+        }
+        // SAFETY: caller contract; `args` are the operands of this instruction.
+        return Some(unsafe { construct_host(cx, fp, next, called, callee, new_target, args) });
+    }
+    if !enters(called, callee, fi)
+        || object::function_realm(callee) != cx.realm
+        || !has_plain_prototype(new_target)
+    {
+        return None;
+    }
+    if fi.is_default_fields() {
+        // SAFETY: caller contract; the rest is from this instruction.
+        let r = unsafe {
+            default_fields::<SPREAD>(cx, fp, pc, next, (called, callee), new_target, args)
+        };
+        if r.is_some() {
+            return r;
+        }
+    }
     enter(cx, fp, pc);
+    if cx.budget == 1 {
+        // The last unit: the sample of the constructor that starts after the default ones.
+        crate::tier::sample_with_vector(cx.rt(), fi, crate::tier::callee_reason(fp, fi));
+    }
     // GC points from here to the frame pushes, and no JS: the callee, the arguments and the spread
     // operand are in caller registers, new.target and `this` in Rust locals.
     feedback::count_call(cx.rt(), cx.feedback_threshold, fi);
     let this = if fi.is_derived() {
         HOLE
     } else {
-        match call::construct_receiver(cx, callee, new_target) {
+        // (A `Construct` comes here when the handler body found no first shape, or no room for the object.)
+        let r = if SPREAD {
+            new_receiver(cx, callee, new_target)
+        } else {
+            call::construct_receiver(cx, callee, new_target)
+        };
+        match r {
             Ok(t) => t,
             Err(Throw) => return Some(Err(Throw)),
         }
     };
-    record_construct::<SPREAD>(cx, fp, u32::from(byte(3)), callee, new_target, this, next);
+    // (After `count_call`, which can make the vector of the caller too: `new F` in F.)
+    if let Some(v) = site() {
+        record_construct::<SPREAD>(cx, fp, (v, slot), (called, callee), new_target, this, next);
+    }
+    Some(push_construct(
+        cx, fp, next, called, callee, fi, new_target, this, args,
+    ))
+}
+
+/// The `Construct` at `pc` of a usual kind ([`construct_ic::is_usual`]: `new F(...)` at a site with the
+/// handler of `F`, or `super(...)` of a base constructor) whose object the handler body could not make: there
+/// is no room in the TLAB, or the table FIRST-SHAPE has no entry for `F` and a place for one. It makes the
+/// object from the heap and pushes the 2 frames, as the handler body does; the site has its record already,
+/// and one with no handler counts. Anything else goes to [`construct`]: the last budget unit, a constructor
+/// that gets its vector now, a full VM stack, a changed `prototype`, a prefixed instruction. Gives what
+/// [`call()`] gives.
+///
+/// A function of its own, so that a GC of the allocation finds a small native stack: the scan of the stack
+/// takes each word for a possible cell, and the unused slots of a large frame (as that of [`construct`])
+/// have words of older calls. In a recursion that builds a tree, such a word kept a dead tree alive. GC point.
+///
+/// # Safety
+/// As [`construct`]; `f` is the constructor of this `Construct`, a FUNCTION, and `is_usual` is true for it.
+#[inline(never)]
+pub(crate) unsafe fn construct_usual(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    acc: u64,
+    f: u64,
+) -> u64 {
+    // SAFETY: caller contract.
+    if unsafe { usual_frames(cx, fp, pc, acc, f) } {
+        return UNDEFINED;
+    }
+    // SAFETY: caller contract.
+    unsafe { construct::<false>(cx, fp, pc, acc) }
+}
+
+/// The body of [`construct_usual`]. False: nothing changed.
+///
+/// # Safety
+/// As [`construct_usual`].
+#[inline(always)]
+unsafe fn usual_frames(cx: &mut Cx, fp: *mut u64, pc: *const u8, new_target: u64, f: u64) -> bool {
+    use crate::interp::dsl::R;
+    use ep9_bytecode::{Opcode as O, OperandScale};
+
+    // SAFETY: caller contract: `pc` is a byte of verified code.
+    if unsafe { *pc } != CONSTRUCT || cx.budget <= 1 {
+        return false;
+    }
+    // SAFETY: operand `i` of this verified instruction, one byte at single scale.
+    let byte = |i: usize| unsafe { *pc.add(1 + i) };
+    // SAFETY: the constructor register of this instruction, in the live frame `fp`.
+    debug_assert!(unsafe { *fp.offset(R::from_operand(i32::from(byte(0) as i8)).0) } == f);
+    let Some(v) = feedback::vector(super::info(fp)) else {
+        return false;
+    };
+    let slot = u32::from(byte(3));
+    let record = feedback::value(v, slot);
+    let Some(first) = construct_ic::usual_shape(cx.rt(), f, new_target, record) else {
+        return false;
+    };
+    let fi = object::function_info(f);
+    let no_vector = fi.feedback.get().is_null();
+    if object::function_realm(f) != cx.realm
+        || !fi.is_constructor()
+        || !runs_bytecode(fi)
+        || (no_vector && fi.invocations.get() + 1 >= cx.feedback_threshold)
+    {
+        return false;
+    }
+    let argc = u32::from(byte(2));
+    let stub = frame_top(fp).wrapping_add(construct_ic::STUB_SLOTS);
+    if call::call_frame_fp(stub, cx.stack_limit, fi, argc).is_none() {
+        return false;
+    }
+    enter(cx, fp, pc);
+    construct_ic::count_up(v, slot, record); // (nothing for a handler)
+    // GC point: `f` and the arguments are in registers of the frame, new.target and the shape in Rust locals.
+    let this = first.object(cx.rt(), new_target);
+    if no_vector {
+        fi.invocations.set(fi.invocations.get() + 1);
+    }
+    let from = fp.wrapping_offset(isize::from(byte(1) as i8));
+    let next = pc.wrapping_add(O::Construct.info().size(OperandScale::Single));
+    // SAFETY: a register of the list operand below its count, in the live frame `fp`.
+    let arg = |i: u32| unsafe { *from.add(i as usize) };
+    // (The frames fit, so there is no error.)
+    push_construct_at(cx, fp, next, (f, f, fi), new_target, this, argc, arg).is_ok()
+}
+
+/// True if `f` is a FUNCTION with code of its own: no host function, and no bound function or Proxy.
+#[inline(always)]
+fn has_bytecode(f: u64) -> bool {
+    object::is_function(f) && object::function_info(f).host.is_none()
+}
+
+/// True if [`push_construct_at`] can run the constructor `callee` (`fi`) for a construct of `called`: T0 has
+/// a start for it, or it comes after default constructors (PAST-DEFAULTS) and has form N code
+/// ([`past_native`]). (With no default constructor before it, form N code runs in [`construct_native_cold`].)
+#[inline(always)]
+fn enters(called: u64, callee: u64, fi: &FunctionInfo) -> bool {
+    runs_bytecode(fi)
+        || (called != callee && crate::native::native_construct_callee(callee).is_some())
+}
+
+/// The constructor that runs for Construct(`target`, .., `new_target`) from bytecode, with its info, if its
+/// frame can go right above the frame of the construct: `target`, a FUNCTION with code, or the one after
+/// its default constructors (PAST-DEFAULTS). `None`: no constructor, one of another realm or that does not
+/// run here ([`enters`]), a class with fields and a default constructor, or a `prototype` whose read can run
+/// JS. Not a GC point.
+#[inline(always)]
+fn constructor_of<'a>(cx: &Cx, target: u64, new_target: u64) -> Option<(u64, &'a FunctionInfo)> {
+    // A class can push its own frame if the one after it cannot: its code does the rest.
+    let pushes = |f: u64, fi: &FunctionInfo| {
+        fi.is_constructor()
+            && enters(target, f, fi)
+            && !fi.is_default_fields()
+            && object::function_realm(f) == cx.realm
+    };
+    let fi = object::function_info(target);
+    let run = if fi.is_default_derived() {
+        construct_ic::past_defaults(target, cx.realm).filter(|&(f, fi)| pushes(f, fi))
+    } else {
+        None
+    };
+    let (f, fi) = run.unwrap_or((target, fi));
+    (pushes(f, fi) && has_plain_prototype(new_target)).then_some((f, fi))
+}
+
+/// The receiver for the constructor `callee` ([`constructor_of`]), after its count and, for the last budget
+/// unit, its sample for T1. The caller has published `fp`. GC point.
+#[inline(always)]
+fn receiver_for(
+    cx: &mut Cx,
+    fp: *mut u64,
+    (callee, fi): (u64, &FunctionInfo),
+    new_target: u64,
+) -> Res<u64> {
+    // T1: the last unit samples the constructor (`call` sampled a host function).
+    if cx.budget == 1 {
+        crate::tier::sample_with_vector(cx.rt(), fi, crate::tier::callee_reason(fp, fi));
+    }
+    feedback::count_call(cx.rt(), cx.feedback_threshold, fi);
+    if fi.is_derived() {
+        return Ok(HOLE);
+    }
+    new_receiver(cx, callee, new_target)
+}
+
+/// `new B(...args)` for a bound function `B` (§10.4.1.2) whose target is a FUNCTION ([`bound_function`]): the
+/// frames of Construct(target, boundArgs ++ args, new.target), or the host call of a target in Rust, where a
+/// new.target `B` counts as its target. The site counts for a target with code, as in `do_call`. `None`, with
+/// no state changed: no constructor, [`constructor_of`] refuses the target, or the last budget units. GC
+/// point.
+///
+/// # Safety
+/// As [`construct_direct`]; `pc` is a `Construct` (one byte per operand) of the bound function `called`.
+#[inline(never)]
+unsafe fn construct_bound(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    called: u64,
+    acc: u64,
+) -> Option<Res<u64>> {
+    let target = bound::target(called);
+    // As in `do_call`, a new.target that is no constructor stands for the callee.
+    let new_target = if acc == called || !object::is_constructor(acc) {
+        target
+    } else {
+        acc
+    };
+    // The unit of `bound::unwrap`.
+    if cx.budget <= 2 {
+        return None;
+    }
+    let info = object::function_info(target);
+    let run = match info.host {
+        Some(h) if info.is_constructor() => Err(h),
+        Some(_) => return None,
+        None => Ok(constructor_of(cx, target, new_target)?),
+    };
+    // SAFETY: caller contract: operand `i` of this verified instruction.
+    let byte = |i: usize| unsafe { *pc.add(1 + i) };
+    let (from, argc, n) = (
+        fp.wrapping_offset(isize::from(byte(1) as i8)),
+        u32::from(byte(2)),
+        bound::bound_len(called),
+    );
+    let count = argc.checked_add(n)?;
+    // SAFETY: a list register below the count, in the live frame `fp`.
+    let arg = |i: u32| unsafe { *from.add(i as usize) };
+    let at = |i: u32| {
+        if i < n {
+            bound::bound_arg(called, i)
+        } else {
+            arg(i - n)
+        }
+    };
+    enter(cx, fp, pc);
+    call::fast_hit!(44);
+    cx.budget -= 1;
+    let next = pc.wrapping_add(
+        ep9_bytecode::Opcode::Construct
+            .info()
+            .size(ep9_bytecode::OperandScale::Single),
+    );
+    let (callee, fi) = match run {
+        Ok(run) => run,
+        Err(h) => {
+            let r = call::call_host_from_bytecode(
+                cx, target, info, h, UNDEFINED, count, at, new_target, fp, next,
+            );
+            if r.is_ok() {
+                (cx.out_fp, cx.out_pc) = (fp, next);
+            }
+            return Some(r);
+        }
+    };
+    let this = match receiver_for(cx, fp, (callee, fi), new_target) {
+        Ok(t) => t,
+        Err(Throw) => return Some(Err(Throw)),
+    };
+    let slot = u32::from(byte(3));
+    if let Some(v) = feedback::vector(super::info(fp)).filter(|&v| slot < feedback::slot_count(v)) {
+        construct_ic::count_site(cx.rt(), v, slot, called);
+    }
+    let run = (target, callee, fi);
+    Some(push_construct_at(
+        cx, fp, next, run, new_target, this, count, at,
+    ))
+}
+
+/// True if [`reflect_construct`] may take a call of `callee`, a function `Reflect.construct`, with the target
+/// `target`: the first tests of it, for the callers. A constructor in Rust, a bound function and a Proxy cost
+/// no more than this. The function is the one of the realm of the caller: §10.2.2 step 13 throws a
+/// TypeError of the realm of `Reflect.construct`, and with no frame of it the realm is the one of the caller.
+#[inline(always)]
+fn reflects(cx: &Cx, callee: u64, target: u64) -> bool {
+    has_bytecode(target) && object::function_realm(callee) == cx.realm
+}
+
+/// `Reflect.construct(target, list, newTarget)` (§28.1.2) from bytecode with the `argc` arguments that
+/// `arg` reads (2 or more; [`reflects`]): the frames of Construct(target, args, newTarget), with no host frame,
+/// no copy of the list and no nested run, as [`forward`] does for `apply`. The arguments go from the list
+/// into the frame: `call::forward_list` takes only a list whose reads run no JS. (An error stack has no host
+/// frame.)
+///
+/// `None`, with no state changed but the published frame: the builtin takes its steps: a target or a
+/// new.target that is no constructor (its TypeErrors), another list, what [`constructor_of`] refuses, and a
+/// budget that is used up. GC point.
+#[inline(never)]
+fn reflect_construct(
+    cx: &mut Cx,
+    fp: *mut u64,
+    next: *const u8,
+    argc: u32,
+    arg: impl Fn(u32) -> u64,
+) -> Option<Res<u64>> {
+    let (target, list) = (arg(0), arg(1));
+    let new_target = if argc > 2 { arg(2) } else { target };
+    if cx.budget <= 0 || !object::is_object(list) {
+        return None;
+    }
+    // (It tests that new.target is a bytecode function; that function may be no constructor.)
+    let (callee, fi) = constructor_of(cx, target, new_target)?;
+    if !object::is_constructor(new_target) {
+        return None;
+    }
+    let args = call::forward_list(cx, list)?;
+    call::fast_hit!(45);
+    let this = match receiver_for(cx, fp, (callee, fi), new_target) {
+        Ok(t) => t,
+        Err(Throw) => return Some(Err(Throw)),
+    };
+    let run = (target, callee, fi);
+    Some(match args {
+        ForwardList::Arguments(src, n) => {
+            push_construct_at(cx, fp, next, run, new_target, this, n, |i| src.get(i))
+        }
+        ForwardList::Array(n) => push_construct_at(cx, fp, next, run, new_target, this, n, |i| {
+            object::array_get(list, i).unwrap_or(UNDEFINED)
+        }),
+    })
+}
+
+/// `call::construct_receiver` of the bytecode constructor `callee`, with its usual case in line: the first
+/// shape of `new_target` is known and the TLAB has room. GC point.
+#[inline(always)]
+fn new_receiver(cx: &mut Cx, callee: u64, new_target: u64) -> Res<u64> {
+    let rt = cx.rt();
+    // (No closure: LLVM kept one out of line.)
+    if let Some(first) = rt.first_shapes.get(rt, new_target)
+        && let Some(this) = first.receiver(rt, callee)
+    {
+        return Ok(this);
+    }
+    call::construct_receiver(cx, callee, new_target)
+}
+
+/// The operands of a construct that its frame gets as arguments: `fixed` registers from `from` on, then
+/// the elements of a spread operand.
+#[derive(Clone, Copy)]
+struct ConstructArgs {
+    from: *const u64,
+    fixed: u32,
+    list: SpreadStore,
+}
+
+impl ConstructArgs {
+    /// Argument `i`.
+    ///
+    /// # Safety
+    /// The frame with the operands is live, and `i` is below the number of arguments.
+    #[inline(always)]
+    unsafe fn get(self, i: u32) -> u64 {
+        if i < self.fixed {
+            // SAFETY: caller contract: a register of the list operand.
+            unsafe { *self.from.add(i as usize) }
+        } else {
+            self.list.get(i - self.fixed)
+        }
+    }
+}
+
+/// The end of [`construct_direct`]: the stub frame and the frame of the constructor `callee` (`fi`),
+/// and one budget unit, also when the frames do not fit (R3-2). Not a GC point but for that RangeError.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn push_construct(
+    cx: &mut Cx,
+    fp: *mut u64,
+    next: *const u8,
+    called: u64,
+    callee: u64,
+    fi: &FunctionInfo,
+    new_target: u64,
+    this: u64,
+    args: ConstructArgs,
+) -> Res<u64> {
     #[cfg(test)]
     DIRECT_FRAMES.with(|h| h[1].set(h[1].get() + 1));
-    // SAFETY: `fp` is the live top frame; `this` is valid Value bits.
-    let stub = unsafe { call::push_construct_stub(cx, fp, this, callee, next) };
-    // One unit per call, also when a frame does not fit (R3-2).
+    let argc = args.fixed + args.list.n;
+    // SAFETY: a register of the caller, or an element of the list, which one of them roots.
+    let arg = |i| unsafe { args.get(i) };
+    push_construct_at(
+        cx,
+        fp,
+        next,
+        (called, callee, fi),
+        new_target,
+        this,
+        argc,
+        arg,
+    )
+}
+
+/// [`push_construct`] with `argc` arguments that `arg` reads. A constructor with form N code runs to its end
+/// ([`past_native`]).
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn push_construct_at(
+    cx: &mut Cx,
+    fp: *mut u64,
+    next: *const u8,
+    (called, callee, fi): (u64, u64, &FunctionInfo),
+    new_target: u64,
+    this: u64,
+    argc: u32,
+    arg: impl Fn(u32) -> u64,
+) -> Res<u64> {
+    if called != callee && !runs_bytecode(fi) {
+        let run = (called, callee, fi);
+        return past_native(cx, fp, next, run, new_target, this, argc, arg);
+    }
     cx.budget -= 1;
-    let Some(stub) = stub else {
-        return Some(stack_overflow(cx));
+    let stub = frame_top(fp).wrapping_add(construct_ic::STUB_SLOTS);
+    let Some(nfp) = call::call_frame_fp(stub, cx.stack_limit, fi, argc) else {
+        return stack_overflow(cx);
     };
-    // SAFETY: `stub` is the new top frame, and the callee frame goes right above it; the reader
-    // reads caller registers and the list, which one of them roots.
-    let nfp = unsafe {
-        call::push_frame(
-            frame_top(stub),
-            cx.stack_limit,
-            fi,
-            callee,
-            this,
-            argc,
-            |i| {
-                if i < fixed {
-                    rd(first + i as isize)
-                } else {
-                    list.get(i - fixed)
-                }
+    // SAFETY: the 2 frames lie right above the live top frame `fp` (bytecode runs with no scratch area)
+    // and below the stack limit (the size test); the reader reads Values that the caller keeps rooted;
+    // `this` is a new object or the hole.
+    unsafe {
+        construct_ic::write_construct_frames(
+            construct_ic::ConstructFrames {
+                caller_fp: fp,
+                next_pc: next,
+                stub_info: &cx.rt().construct_stub,
+                stub,
+                fp: nfp,
+                fi,
+                called,
+                ctor: callee,
+                new_target,
+                this,
+                context: object::function_context(callee),
             },
-            stub,
-            CONSTRUCT_RETURN_STUB.as_ptr(),
-            object::function_context(callee),
-            new_target,
-        )
-    };
-    let Some(nfp) = nfp else {
-        return Some(stack_overflow(cx));
-    };
+            argc,
+            arg,
+        );
+    }
     cx.out_fp = nfp;
     cx.out_pc = call::start_pc(fi).unwrap_or(fi.code);
-    Some(Ok(UNDEFINED))
+    Ok(UNDEFINED)
+}
+
+/// [`push_construct_at`] for the constructor `callee` (`fi`) with form N code after the default constructors of
+/// `called`: the stub frame, which has the line of `called` in a stack text, then the native entry above it, as in
+/// [`construct_native_cold`]. So a construct takes the units and makes the records of T0 in form N too. The
+/// receiver is made, and the construct counted. JS runs. GC point.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn past_native(
+    cx: &mut Cx,
+    fp: *mut u64,
+    next: *const u8,
+    (called, callee, fi): (u64, u64, &FunctionInfo),
+    new_target: u64,
+    this: u64,
+    argc: u32,
+    arg: impl Fn(u32) -> u64,
+) -> Res<u64> {
+    // SAFETY: `fp` is the live top frame; `this` is a new object or the hole.
+    let stub = unsafe { call::push_construct_stub(cx, fp, this, called, next) };
+    let Some(stub) = stub else {
+        cx.budget -= 1; // R3-2, as in `do_call`
+        return stack_overflow(cx);
+    };
+    // SAFETY: `stub` is the new top frame, the frame of the constructor goes right above it, and `arg` reads
+    // Values that the caller keeps rooted. [`enters`] tested the native code of `callee`.
+    let r = unsafe {
+        crate::native::enter_native_with(
+            cx,
+            frame_top(stub),
+            stub,
+            CONSTRUCT_RETURN_STUB.as_ptr(),
+            callee,
+            fi,
+            this,
+            argc,
+            arg,
+            new_target,
+            false,
+        )
+    };
+    // As in [`construct_native_cold`], also after a throw.
+    cx.out_fp = fp;
+    cx.out_pc = next;
+    let r = r.and_then(|r| {
+        if object::is_object(r) {
+            return Ok(r);
+        }
+        if this != HOLE {
+            return Ok(this);
+        }
+        // (The stub frame is on top while the error is made, as in `interp::derived_construct_error`.)
+        let (kind, msg) = crate::interp::derived_result_error(r);
+        Err(error::throw_error(cx, kind, msg))
+    });
+    cx.rt().stack().set_fp(fp);
+    r
+}
+
+/// The most classes with instance fields that [`default_fields`] takes at once.
+const FIELD_CLASSES: usize = 6;
+
+/// The construct at `pc` of a class with instance fields and a default constructor: the frames that the
+/// steps of that constructor make, with no rest array and no spread.
+///
+/// ```text
+/// class B extends A { x = f() }     new B(1, 2)
+///
+///   frame of the caller
+///   stub frame, frame of B          at the return of its `super(...)`: AFTER_SUPER
+///   stub frame, frame of A          at its start, with the arguments 1, 2 of the caller
+/// ```
+///
+/// The code of B up to its `super(...)` reads the `[[Prototype]]` of B, tests that it is a constructor
+/// and copies the arguments: no program sees that these steps have no bytecode here. The frame of B
+/// stays: its stack text and its initializer are those of the bytecode. The parent can be such a class
+/// too, and default constructors without fields are passed (PAST-DEFAULTS).
+///
+/// `None`: no frame pushed (a chain that ends at no constructor, a full VM stack, another realm, the last
+/// budget units, a `prototype` whose read can run JS), and the caller goes on with the usual steps.
+/// GC point.
+///
+/// # Safety
+/// As [`construct_direct`]; `next` is the pc after the construct, `called` its constructor, `callee` the
+/// one that runs, `args` its operands.
+#[inline(never)]
+unsafe fn default_fields<const SPREAD: bool>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+    (called, callee): (u64, u64),
+    new_target: u64,
+    args: ConstructArgs,
+) -> Option<Res<u64>> {
+    // The classes with fields: (the constructor of the construct, the one that runs).
+    let mut classes = [(0, 0); FIELD_CLASSES];
+    let mut n = 0;
+    let (mut c, mut f) = (called, callee);
+    let fi = loop {
+        let fi = object::function_info(f);
+        if !fi.is_default_fields() {
+            break fi;
+        }
+        if !runs_bytecode(fi) || object::function_realm(f) != cx.realm {
+            return None;
+        }
+        *classes.get_mut(n)? = (c, f);
+        n += 1;
+        c = crate::shape::proto(crate::shape::shape_of(f));
+        if !object::is_function(c) {
+            return None;
+        }
+        f = c;
+        if object::function_info(c).is_default_derived()
+            && let Some((run, _)) = construct_ic::past_defaults(c, cx.realm)
+        {
+            f = run;
+        }
+    };
+    let host = fi.host.is_some();
+    if !fi.is_constructor()
+        || !(host || (runs_bytecode(fi) && object::function_realm(f) == cx.realm))
+        || !has_plain_prototype(new_target)
+        || cx.budget <= n as i64 + 1
+    {
+        return None;
+    }
+    enter(cx, fp, pc);
+    // GC points up to the frames, and no JS: the first class and the arguments are in caller registers,
+    // each other class is the [[Prototype]] of one before it.
+    let this = if host || fi.is_derived() {
+        HOLE
+    } else {
+        match new_receiver(cx, f, new_target) {
+            Ok(t) => t,
+            Err(Throw) => return Some(Err(Throw)),
+        }
+    };
+    let rt = cx.rt();
+    if !host {
+        feedback::count_call(rt, cx.feedback_threshold, fi);
+    }
+    let classes = &classes[..n];
+    for &(_, f) in classes {
+        feedback::count_call(rt, cx.feedback_threshold, object::function_info(f));
+    }
+    // The frames. They do not count until one of them is the top frame.
+    let (mut top, mut ret) = (fp, next);
+    for (k, &(called, ctor)) in classes.iter().enumerate() {
+        let fi = object::function_info(ctor);
+        let stub = frame_top(top).wrapping_add(construct_ic::STUB_SLOTS);
+        let nfp = call::call_frame_fp(stub, cx.stack_limit, fi, 0)?;
+        // SAFETY: as in [`push_construct`]; no argument. (The code after `super(...)` reads none.)
+        // Register 0 of a frame of [`construct_ic::DEFAULT_FIELDS_CODE`] is the parent.
+        unsafe {
+            construct_ic::write_construct_frames(
+                construct_ic::ConstructFrames {
+                    caller_fp: top,
+                    next_pc: ret,
+                    stub_info: &rt.construct_stub,
+                    stub,
+                    fp: nfp,
+                    fi,
+                    called,
+                    ctor,
+                    new_target,
+                    this: HOLE,
+                    context: object::function_context(ctor),
+                },
+                0,
+                |_| UNDEFINED,
+            );
+            *nfp = classes.get(k + 1).map_or(c, |next| next.0);
+        }
+        (top, ret) = (nfp, fi.code.wrapping_add(construct_ic::AFTER_SUPER));
+    }
+    if !host {
+        let stub = frame_top(top).wrapping_add(construct_ic::STUB_SLOTS);
+        let argc = args.fixed + args.list.n;
+        call::call_frame_fp(stub, cx.stack_limit, fi, argc)?;
+    }
+    call::fast_hit!(43);
+    // Nothing fails to fit now. The records of the sites, as the usual steps make them.
+    // SAFETY: operand 3 of the construct at `pc`: a byte of verified code.
+    let slot = u32::from(unsafe { *pc.add(4) });
+    if let Some(v) = feedback::vector(super::info(fp)).filter(|&v| slot < feedback::slot_count(v)) {
+        record_construct::<SPREAD>(cx, fp, (v, slot), (called, callee), new_target, HOLE, next);
+    }
+    for (k, &(_, class)) in classes.iter().enumerate() {
+        let parent = classes.get(k + 1).map_or(c, |next| next.0);
+        // (The `super(...)` of a constructor in Rust does not count.)
+        if let Some(v) = feedback::vector(object::function_info(class))
+            && has_bytecode(parent)
+        {
+            construct_ic::count_site(cx.rt(), v, construct_ic::SUPER_SLOT, parent);
+        }
+    }
+    cx.budget -= n as i64;
+    if !host {
+        return Some(push_construct(
+            cx, top, ret, c, f, fi, new_target, this, args,
+        ));
+    }
+    let at = ret.wrapping_sub(construct_ic::AFTER_SUPER - construct_ic::SUPER_CALL);
+    enter(cx, top, at);
+    // SAFETY: `top` is the frame of the last class, at its `super(...)`; `f` is a host constructor.
+    let r = unsafe { construct_host(cx, top, ret, c, f, new_target, args) };
+    if r.is_err() {
+        // The frames of the classes have no handler: the error goes on at the construct.
+        cx.rt().stack().set_fp(fp);
+    }
+    Some(r)
+}
+
+/// The host constructor `callee` for a construct with a spread operand, or one that passed default
+/// constructors (PAST-DEFAULTS): the host call of `do_call`, with the arguments from the registers and
+/// the list. After default constructors a stub frame lies below the host frame, so the stack text can
+/// have the line of `called`.
+///
+/// # Safety
+/// As [`construct_direct`], for the live top frame `fp` that constructs; `next` is the pc after the
+/// construct, `args` are its operands, and `callee` is a host FUNCTION with `[[Construct]]`.
+#[inline(never)]
+unsafe fn construct_host(
+    cx: &mut Cx,
+    fp: *mut u64,
+    next: *const u8,
+    called: u64,
+    callee: u64,
+    new_target: u64,
+    args: ConstructArgs,
+) -> Res<u64> {
+    let fi = object::function_info(callee);
+    let h = fi.host.expect("a host function");
+    let (caller, ret) = if called == callee {
+        (fp, next)
+    } else {
+        // SAFETY: `fp` is the live top frame; the hole is valid Value bits.
+        let stub = unsafe { call::push_construct_stub(cx, fp, HOLE, called, next) };
+        let Some(stub) = stub else {
+            return stack_overflow(cx);
+        };
+        (stub, CONSTRUCT_RETURN_STUB.as_ptr())
+    };
+    let argc = args.fixed + args.list.n;
+    // SAFETY: caller contract. The host frame takes the arguments before anything else runs.
+    let arg = |i| unsafe { args.get(i) };
+    let r = call::call_host_from_bytecode(
+        cx, callee, fi, h, UNDEFINED, argc, arg, new_target, caller, ret,
+    );
+    cx.rt().stack().set_fp(fp);
+    if r.is_ok() {
+        cx.out_fp = fp;
+        cx.out_pc = next;
+    }
+    r
 }
 
 /// True if the read of `prototype` of the constructor `new_target` runs no JS: a bytecode
@@ -2536,36 +3299,30 @@ fn args_list(rt: &Runtime, args: &[u64]) -> u64 {
     list
 }
 
-/// The construct-site hook of `do_call` (`construct_ic::miss`) for site `slot` of the function of
-/// `fp`. A site that stays "monomorphic, not cached" (a spread, a derived constructor, or a
-/// new.target that is not the callee, with this callee in the key and an int32 count) only
-/// counts, as `miss` does for it. GC point (a new handler of `miss`).
+/// The construct-site hook of `do_call` (`construct_ic::miss`) for the Call slot `slot` of the vector `v`
+/// of the function of `fp`. `called` is the constructor of the instruction, `callee` the one that runs
+/// (PAST-DEFAULTS). A site that stays "monomorphic, not cached" (a spread, a derived constructor, or a
+/// new.target that is not the callee, with this callee in the key and an int32 count) or megamorphic
+/// only counts, as `miss` does for it. GC point (a new handler of `miss`).
 #[inline(always)]
 fn record_construct<const SPREAD: bool>(
     cx: &mut Cx,
     fp: *mut u64,
-    slot: u32,
-    callee: u64,
+    (v, slot): (u64, u32),
+    (called, callee): (u64, u64),
     new_target: u64,
     this: u64,
     next_pc: *const u8,
 ) {
-    let Some(v) = feedback::vector(super::info(fp)) else {
+    let key = feedback::key(v, slot);
+    let value = feedback::value(v, slot);
+    let counts = SPREAD || new_target != called || called != callee || this == HOLE;
+    if (key == HOLE || (counts && key == called)) && !crate::kinds::is_cell_bits(value) {
+        feedback::set_count(v, slot, construct_ic::next_count(value));
         return;
-    };
-    if (SPREAD || new_target != callee || this == HOLE)
-        && slot < feedback::slot_count(v)
-        && feedback::key(v, slot) == callee
-    {
-        let count = crate::runtime::val(feedback::value(v, slot)).as_int32();
-        if let Some(n) = count {
-            let n = int32_bits(n.saturating_add(1).max(1));
-            feedback::set_slot(cx.rt(), v, slot, callee, n);
-            return;
-        }
     }
     let site = CallSite {
-        callee,
+        callee: called,
         this: UNDEFINED,
         args: ArgBuf::new(),
         next_pc,
@@ -2573,7 +3330,7 @@ fn record_construct<const SPREAD: bool>(
         spread: SPREAD,
         slot,
     };
-    crate::construct_ic::miss(cx, fp, &site, callee, new_target, this);
+    construct_ic::miss(cx, fp, &site, callee, new_target, this);
 }
 
 #[cfg(test)]

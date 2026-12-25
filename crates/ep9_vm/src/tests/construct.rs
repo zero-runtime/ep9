@@ -242,7 +242,7 @@ fn a_second_target_makes_the_site_megamorphic() {
     run_checked(two_targets, &["6"], |iso, site| {
         let (key, value) = slot_of(iso, 0, site);
         assert_eq!(key, HOLE);
-        // Every construct took the cold path.
+        // Every construct counts: the site has no handler that could hit.
         assert_eq!(value, int32_bits(6));
     });
 }
@@ -670,6 +670,8 @@ fn the_hit_frames_equal_the_cold_push() {
     /// The caller frame's fp in each buffer: room for its header and receiver below.
     const CALLER: usize = 12;
     let (ctor, this, context) = (int32_bits(1), int32_bits(2), int32_bits(3));
+    // (Another constructor in the instruction than the one that runs: PAST-DEFAULTS.)
+    let (called, new_target) = (int32_bits(4), int32_bits(5));
     let next_pc = core::ptr::without_provenance::<u8>(0x2000);
     let arg = |i: u32| int32_bits(100 + i as i32);
     let mut iso = isolate(config(Dispatch::DEFAULT, false));
@@ -701,7 +703,7 @@ fn the_hit_frames_equal_the_cold_push() {
                             let limit = base.add(room);
                             fps[k] = if k == 0 {
                                 iso.cx.stack_limit = limit;
-                                push_construct_stub(&iso.cx, caller_fp, this, ctor, next_pc)
+                                push_construct_stub(&iso.cx, caller_fp, this, called, next_pc)
                                     .and_then(|stub| {
                                         push_frame(
                                             frame_top(stub),
@@ -714,7 +716,7 @@ fn the_hit_frames_equal_the_cold_push() {
                                             stub,
                                             CONSTRUCT_RETURN_STUB.as_ptr(),
                                             context,
-                                            ctor,
+                                            new_target,
                                         )
                                     })
                             } else {
@@ -728,7 +730,9 @@ fn the_hit_frames_equal_the_cold_push() {
                                             stub,
                                             fp,
                                             fi: &fi,
+                                            called,
                                             ctor,
+                                            new_target,
                                             this,
                                             context,
                                         },

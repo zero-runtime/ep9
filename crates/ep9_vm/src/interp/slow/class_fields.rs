@@ -61,6 +61,7 @@ pub(crate) fn set_class_fields_initializer(
     {
         object::set_home_object(rt, initializer, proto);
     }
+    rt.first_shapes.set_initializer(constructor, 0);
     let key = symbol::class_fields_key(rt);
     // GC point (a new shape or table): every value lives in a Rust local (CSS). A second call
     // for one constructor replaces the entry.
@@ -77,9 +78,16 @@ pub(crate) fn class_fields_initializer(cx: &Cx, constructor: u64) -> Option<u64>
     if !is_object(constructor) {
         return None;
     }
-    let key = symbol::class_fields_key(cx.rt());
+    let rt = cx.rt();
+    // The class has it since the last GC (`construct_ic.rs`, FIRST-SHAPE).
+    if let Some(f) = rt.first_shapes.initializer(constructor) {
+        return Some(f);
+    }
+    let key = symbol::class_fields_key(rt);
     // A private name is a symbol: it compares by bits, so the shape lookup cache keeps the answer.
-    props::own_get_with(cx.rt(), constructor, key, crate::key::Probe::Bits).map(|(f, _)| f)
+    let (f, _) = props::own_get_with(rt, constructor, key, crate::key::Probe::Bits)?;
+    rt.first_shapes.set_initializer(constructor, f);
+    Some(f)
 }
 
 /// `RunClassFieldsInitializer(constructor, receiver)` (runtime id 25): InitializeInstanceElements

@@ -1,0 +1,93 @@
+B a=0,n=1,t=B true C a=0,n=2,t=C true D a=0,n=3,t=D,d=1 true E a=0,n=3,t=E,d=1 true
+B a=1,n=1,t=B true C a=1,n=2,t=C true D a=1,n=3,t=D,d=1 true E a=1,n=3,t=E,d=1 true
+B a=2,n=1,t=B true C a=2,n=2,t=C true D a=2,n=3,t=D,d=1 true E a=2,n=3,t=E,d=1 true
+B a=3,n=1,t=B true C a=3,n=2,t=C true D a=3,n=3,t=D,d=1 true E a=3,n=3,t=E,d=1 true
+C a=7,n=3,t=C true B a=undefined,n=0,t=B true E a=1,n=1,t=E true
+A true k true
+A2 true k true
+A true k true
+undefined true  true
+undefined true  true
+F true k true
+G false k true
+TypeError true true
+TypeError true true
+TypeError true true
+TypeError true true
+TypeError true true
+TypeError true true
+A true k true
+A true k true
+A2 true k true
+x,1 x,2 x,3/w,5 x,4/w,5
+x,5
+z,6 z,7/w,5 z,8/w,5
+x,1 x,1 1,2,3,3
+2 4 true 2 3 1,2,3 4 TypeError msg 0 true true 1 1 undefined
+true true false 6 true
+2 4 true 2 3 1,2,3 4 TypeError msg 1 true true 1 1 undefined
+true true true 6 true
+2 4 true 2 3 1,2,3 4 TypeError msg 2 true true 1 1 undefined
+true true true 6 true
+TypeError
+TypeError
+RangeError
+TypeError
+RangeError
+76
+key;A 3 B;b0;a,b -;A 3 C;b0;a,b -;A 3 D;b0;db0;p;a,b,key p;A 3 E;b0;db0;p;e;a,b,key,e p;A 2 G;b0;db0;p;e;g;G;a,b,key,e,g p;A 3 B;b1;a,b -;A 3 C;b1;a,b -;A 3 D;b1;db1;p;a,b,key p;A 3 E;b1;db1;p;e;a,b,key,e p;A 2 G;b1;db1;p;e;g;G;a,b,key,e,g p;A 3 B;b2;a,b -;A 3 C;b2;a,b -;A 3 D;b2;db2;p;a,b,key p;A 3 E;b2;db2;p;e;a,b,key,e p;A 2 G;b2;db2;p;e;g;G;a,b,key,e,g p
+field
+field
+field
+true
+TypeError
+TypeError
+TypeError
+3 2 0,1,i,j,k 3
+a=1,g=1 - Q
+a=1,g=1,h=2 - Q2
+a=1,g=1,h=2,i=3 - Q3
+z=1 1 QM
+z=1,y=2 2 QM2
+TypeError
+TypeError
+a=1,g=1,h=2 - Q3
+a=1,g=1 - Q
+a=1,g=1,h=2 - Q2
+a=1,g=1,h=2,i=3 - Q3
+z=1 1 QM
+z=1,y=2 2 QM2
+TypeError
+TypeError
+a=1,g=1,h=2 - Q3
+a=1,g=1 - Q
+a=1,g=1,h=2 - Q2
+a=1,g=1,h=2,i=3 - Q3
+z=1 1 QM
+z=1,y=2 2 QM2
+TypeError
+TypeError
+a=1,g=1,h=2 - Q3
+x,y,0 A 2 z,0,5 B 2 0 C 3 1-0 true 2 z,w,0 B 2 1 9,0 A 2 x,y,0,0 A 2
+x,y,0 A 2 z,0 C 2 0,0 bound B 2 z,w B 2 1-0 true 2
+x,y,1 A 2 z,1,5 B 2 1 C 3 1-1 true 2 z,w,1 B 2 1 9,1 A 2 x,y,1,1 A 2
+x,y,1 A 2 z,1 C 2 1,1 bound B 2 z,w B 2 1-1 true 2
+x,y,2 A 2 z,2,5 B 2 2 C 3 1-2 true 2 z,w,2 B 2 1 9,2 A 2 x,y,2,2 A 2
+x,y,2 A 2 z,2 C 2 2,2 bound B 2 z,w B 2 1-2 true 2
+TypeError
+TypeError
+TypeError
+0,1 A false 0 C true 0,2,3 C true 0-23 function true undefined-02 function false ,0,,4 B true 3 false
+1,1 A false 1 C true 1,2,3 C true 1-23 function true undefined-12 function false ,1,,4 B true 3 false
+2,1 A false 2 C true 2,2,3 C true 2-23 function true undefined-22 function false ,2,,4 B true 3 false
+5 B true l length,l 0,nt prototype,nt name
+true
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+TypeError
+ReferenceError
+TypeError

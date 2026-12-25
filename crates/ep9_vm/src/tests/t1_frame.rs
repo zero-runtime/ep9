@@ -12,6 +12,7 @@
 //! | `t1_frame_a_made_frame_is_the_frame_of_the_t0_push` | a bound function with 1, 2 and 5 bound arguments on each call form: entry 23 makes the frame, and after entry 22 each word is the one that entry 22 alone leaves, and the accumulator is undefined; or it changes nothing: a wrapper object for `this`, 1 slot too few, a poll, a record |
 //! | `t1_frame_a_result_0_changes_nothing` | each reason of a 0 with no call: the budget, the counts, the stack words, `Cx::out_fp` and `Cx::out_pc` are as before |
 //! | `t1_frame_a_forwarder_with_no_mark_is_left_to_entry_22` | a host function that forwards and has no mark: entry 23 changes nothing when it gets a FUNCTION |
+//! | `t1_frame_reflect_construct_is_left_to_entry_22` | a host function with the mark of `Reflect.construct`: entry 23 changes nothing on each call form, so the construct takes the budget units of T0 |
 //! | `t1_frame_the_switch_leaves_these_calls_to_entry_22` | with the fast paths off, entry 23 changes nothing for a host function, one with a leaf form, and a bound function with arguments |
 //! | `t1_frame_the_unit_and_the_window_are_those_of_t0` | budgets at the edges: the direct call takes the unit of entry 22, and it never takes a call that entry 22 records or polls |
 //! | `t1_frame_the_count_of_a_callee_with_no_vector` | the calls of a T0 callee count as in entry 22, up to the threshold, where the vector is entry 22's |
@@ -775,6 +776,40 @@ fn t1_frame_a_forwarder_with_no_mark_is_left_to_entry_22() {
             assert!(!on || cx.out_fp.addr() % 8 == 1, "{s:?}: entry 23 runs it");
             let _ = cx.rt().take_pending();
             cx.out_fp = core::ptr::null_mut();
+        }
+    });
+}
+
+/// `hid` of [`super::t1_call::HOST`] with the mark of `Reflect.construct` (`leaf::CONSTRUCT`).
+static CONSTRUCT_MARK: crate::BuiltinTable =
+    crate::BuiltinTable::new("construct-mark", super::t1_call::HOST.modules).with_leaves(&[(
+        crate::BuiltinId::new(104, 3),
+        crate::leaf::forms::REFLECT_CONSTRUCT,
+    )]);
+
+/// Entry 22 pushes the frame of the constructor (`slow::call`, `reflect_construct`), as T0 does. In entry 23
+/// the builtin would run a default constructor that T0 passes, with 1 budget unit more.
+#[test]
+fn t1_frame_reflect_construct_is_left_to_entry_22() {
+    guarded_for(60, || {
+        let Some((mut iso, fp)) = setup_with(false, true, Some(&CONSTRUCT_MARK)) else {
+            return;
+        };
+        let [marked, plain, object] = ["hid", "mark", "O"].map(|n| global(&iso, n));
+        for s in sites(fp) {
+            let cx = &mut iso.cx;
+            for (callee, runs) in [(marked, false), (plain, true)] {
+                let mut kept = || {
+                    prepare(cx, fp, &s, callee, object, QUIET);
+                    let before = state(cx, fp);
+                    assert_eq!(call_frame(cx, fp, &s), 0, "{s:?}");
+                    let _ = cx.rt().take_pending();
+                    state(cx, fp) == before
+                };
+                let (kept, on) = crate::call::with_all_fast_paths_on(&mut kept);
+                assert!(kept != runs || (runs && !on), "{s:?}: {callee:x}");
+                cx.out_fp = core::ptr::null_mut();
+            }
         }
     });
 }

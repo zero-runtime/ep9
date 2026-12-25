@@ -1,0 +1,28 @@
+plain [{"a":1},{"a":2},{"a":3},{"a":4,"f":1},{"a":5,"f":1},{"a":6}]
+kinds [true,true,true,true]
+1 own own TypeError
+1 own, own own TypeError
+1 other other TypeError
+1 own, other other TypeError
+1 other fields other TypeError
+1 own, other fields other TypeError
+no super own own ReferenceError
+no super other other ReferenceError
+no super own, other other ReferenceError
+null other other TypeError
+null own, other other TypeError
+RC [{"a":1},{"a":2},{"a":3,"f":1}]
+RC 1 other TypeError
+RC 1 other other TypeError
+RC bad other TypeError
+Reflect [{"a":1},{"a":2},{"o":3}]
+Reflect 1 own TypeError
+Reflect 1 other other TypeError
+Reflect 1 by other own TypeError
+new.target [true,true]
+host [1,1,1,1,false,true]
+host bad own TypeError
+other host bad other TypeError
+other host bad, fields other TypeError
+bound [{"a":1},{"a":2},{"o":3}]
+bound 1 other TypeError

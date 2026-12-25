@@ -1848,6 +1848,7 @@ ep9_vm::internals::leaf::OBJECT_HAS_OWN_PROPERTY :: const OBJECT_HAS_OWN_PROPERT
 ep9_vm::internals::leaf::PROMISE_CATCH :: const PROMISE_CATCH: Leaf
 ep9_vm::internals::leaf::PROMISE_RESOLVE :: const PROMISE_RESOLVE: Leaf
 ep9_vm::internals::leaf::PROMISE_THEN :: const PROMISE_THEN: Leaf
+ep9_vm::internals::leaf::REFLECT_CONSTRUCT :: const REFLECT_CONSTRUCT: Leaf
 ep9_vm::internals::leaf::REGEXP_EXEC :: const REGEXP_EXEC: Leaf
 ep9_vm::internals::leaf::REGEXP_ITERATOR_NEXT :: const REGEXP_ITERATOR_NEXT: Leaf
 ep9_vm::internals::leaf::REGEXP_TEST :: const REGEXP_TEST: Leaf

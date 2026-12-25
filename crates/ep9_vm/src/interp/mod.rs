@@ -251,7 +251,7 @@ pub(crate) unsafe fn construct_return(
     } else if this != HOLE {
         (ret, caller, this)
     } else {
-        derived_construct_error(cx, caller, ret, acc)
+        derived_construct_error(cx, fp, caller, ret, acc)
     }
 }
 
@@ -295,17 +295,25 @@ pub(crate) unsafe fn construct_result(fp: *mut u64, acc: u64) -> (*const u8, *mu
 /// object. The stub frame is popped: `caller` is the top frame, and the throw is at its
 /// construct instruction ([`construct_throw_pc`]: the return pc `ret` minus one, or for a
 /// resume marker the caller's offset slot). Returns the state of the handler that catches it.
+///
+/// The stub frame `stub`, which nothing overwrote yet, is on top while the error is made: it has the line
+/// of a default constructor (`FrameRef::line_info`).
 #[cold]
 #[inline(never)]
 fn derived_construct_error(
     cx: &mut Cx,
+    stub: *mut u64,
     caller: *mut u64,
     ret: *const u8,
     acc: u64,
 ) -> (*const u8, *mut u64, u64) {
     let pc = construct_throw_pc(caller, ret);
     let (kind, msg) = derived_result_error(acc);
-    slow::throw_msg(cx, caller, pc, kind, msg);
+    cx.rt().enter(caller, pc);
+    cx.rt().stack().set_fp(stub);
+    // The stub frame has no bytecode, so its own offset slot stays.
+    slow::throw_msg(cx, stub, pc, kind, msg);
+    cx.rt().stack().set_fp(caller);
     let acc = crate::error::unwind(cx, caller, pc);
     (cx.out_pc, cx.out_fp, acc)
 }
