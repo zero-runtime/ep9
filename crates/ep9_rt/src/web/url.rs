@@ -52,9 +52,9 @@
 //!       Uint32Array there; a plain array was the fastest of 3 forms, lib/url.js):
 //!       protocol_end, username_end, host_start, host_end, port, pathname_start,
 //!       search_start, hash_start, scheme_type (ada's numbers; 4294967295 = omitted)
-//!  require("node:url") ─► make_node_url ─► { URL, URLPattern, URLSearchParams,
-//!       domainToASCII, domainToUnicode, pathToFileURL, fileURLToPath, urlToHttpOptions }
-//!       (node's order)
+//!  require("node:url") ─► make_node_url (the older half: node/more.rs) ─► { Url, parse, resolve,
+//!       resolveObject, format, URL, URLPattern, URLSearchParams, domainToASCII, domainToUnicode,
+//!       pathToFileURL, fileURLToPath, fileURLToPathBuffer, urlToHttpOptions } (node's order)
 //!
 //!  string in (research 38 section 5.1):  flatten (a GC point, before the view) ─► view
 //!     Latin-1 and ASCII ─► ep9_url gets the view (0 copies)
@@ -123,11 +123,13 @@ const TABLE: [(&str, u32, HostFn); 18] = [
 ];
 
 /// The exports of `node:url` (research 38 phase U4b), in the order of node's `module.exports`
-/// (`lib/url.js` of node v24.22.1), each the record entry of the same name (`URLPattern`, phase
-/// U6c: `url_pattern.rs` adds it to the record). node's other exports are not here: the legacy
-/// part `Url`, `parse`, `resolve`, `resolveObject`, `format` (route NODE-URL) and
-/// `fileURLToPathBuffer` (it gives a `Buffer`, which `ep9_rt` does not have yet).
+/// (`lib/url.js` of node v24.22.1).
 pub(crate) const NODE_URL: &[&str] = &[
+    "Url",
+    "parse",
+    "resolve",
+    "resolveObject",
+    "format",
     "URL",
     "URLPattern",
     "URLSearchParams",
@@ -135,6 +137,7 @@ pub(crate) const NODE_URL: &[&str] = &[
     "domainToUnicode",
     "pathToFileURL",
     "fileURLToPath",
+    "fileURLToPathBuffer",
     "urlToHttpOptions",
 ];
 
@@ -206,10 +209,11 @@ pub(super) fn broken_record(cx: &mut Cx<'_>) -> ep9_vm::Throw {
 }
 
 /// The body of `node:url` (its first load; `node/mod.rs` keeps it in `K.mods["node:url"]`): a
-/// new object with the [`NODE_URL`] entries of the record of `lib/url.js`, as data properties
-/// (node's `module.exports` is an object literal). So `require("url").URL` is the class of the
-/// global `URL` even when user code has written the global. The record is read from `K` (user
-/// code can write it): a broken entry is a `TypeError`.
+/// new object with the [`NODE_URL`] entries as data properties (node's `module.exports` is an
+/// object literal): the older functions of `node/more.rs`, and the entries of the same name of the
+/// record of `lib/url.js` (`URLPattern`, phase U6c: `url_pattern.rs` adds it to the record). So
+/// `require("url").URL` is the class of the global `URL` even when user code has written the
+/// global. The record is read from `K` (user code can write it): a broken entry is a `TypeError`.
 pub(crate) fn make_node_url<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -217,9 +221,13 @@ pub(crate) fn make_node_url<'s>(
     let Some(record) = keep::mods_get(cx, k, RECORD)?.and_then(|r| r.as_object()) else {
         return Err(broken_record(cx));
     };
+    let older = crate::node::older_url(cx, k, record)?;
     let o = cx.new_object();
     for &name in NODE_URL {
-        let v = cx.get(record, name)?;
+        let v = match older.iter().find(|(key, _)| *key == name) {
+            Some((_, v)) => *v,
+            None => cx.get(record, name)?,
+        };
         if !cx.is_callable(v) {
             return Err(broken_record(cx));
         }

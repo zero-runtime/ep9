@@ -1,0 +1,64 @@
+== names
+finished,pipeline true true true 0 0 2 finished pipeline
+== streams
+s A
+s B
+s final
+undefined
+true
+cb TEXT
+cb final
+undefined undefined
+== functions
+xxyy
+true false
+f p
+f q
+f final
+undefined
+out 1
+out 2
+undefined
+== errors
+Error undefined "source"
+Error undefined "middle"
+Error undefined "target"
+Error undefined "generator"
+Error undefined "last"
+TypeError ERR_INVALID_RETURN_VALUE "Expected Iterable, AsyncIterable or Stream to be returned from the \"source\" function but got type number (5)."
+TypeError ERR_INVALID_RETURN_VALUE "Expected AsyncIterable to be returned from the \"transform[0]\" function but got type number (5)."
+TypeError ERR_INVALID_RETURN_VALUE "Expected AsyncIterable or Promise to be returned from the \"destination\" function but got type number (5)."
+TypeError ERR_MISSING_ARGS "The \"streams\" argument must be specified"
+TypeError ERR_MISSING_ARGS "The \"streams\" argument must be specified"
+TypeError ERR_INVALID_ARG_TYPE "The \"streams[stream.length - 1]\" property must be of type function. Received an instance of Writable"
+TypeError ERR_INVALID_ARG_TYPE "The \"streams[stream.length - 1]\" property must be of type function. Received undefined"
+Error ERR_STREAM_PREMATURE_CLOSE "Premature close"
+Error ERR_STREAM_UNABLE_TO_PIPE "Cannot pipe to a closed or destroyed stream"
+== signal and end
+AbortError ABORT_ERR "The operation was aborted" why
+AbortError ABORT_ERR "The operation was aborted" before
+TypeError ERR_INVALID_ARG_TYPE "The \"options.signal\" property must be an instance of AbortSignal. Received type number (5)"
+open a
+false
+open more
+open final
+true
+== back pressure
+4000
+== from
+abc buf xy pq
+[1,{"a":1},[2]]
+TypeError ERR_INVALID_ARG_TYPE "The \"iterable\" argument must be an instance of Iterable. Received null"
+TypeError ERR_INVALID_ARG_TYPE "The \"iterable\" argument must be an instance of Iterable. Received undefined"
+TypeError ERR_INVALID_ARG_TYPE "The \"iterable\" argument must be an instance of Iterable. Received type number (5)"
+TypeError ERR_INVALID_ARG_TYPE "The \"iterable\" argument must be an instance of Iterable. Received an instance of Object"
+1
+TypeError ERR_STREAM_NULL_VALUES "May not write null values to stream"
+Error undefined "rejected"
+1
+closed
+false 1 1
+== finished
+undefined 1
+Error undefined "gone" 0
+TypeError ERR_INVALID_ARG_TYPE "The \"cleanup\" argument must be of type boolean. Received type number (5)" TypeError ERR_INVALID_ARG_TYPE "The \"stream\" argument must be an instance of ReadableStream, WritableStream, or Stream. Received type number (5)"

@@ -13,7 +13,7 @@
 
 use ep9_vm::{Cx, HostFn, JsObject, JsResult, Local};
 
-use super::{event_target, get, host_load, object_of, run_lib};
+use super::{event_target, get, host_load, more, object_of, run_lib};
 use crate::keep;
 
 /// The id of the consumers, which `lib/stream.js` makes with the streams.
@@ -33,6 +33,8 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
     let g = cx.global();
     let decoder = cx.get(g, "TextDecoder")?;
     cx.create_data_property_or_throw(n, "TextDecoder", decoder)?;
+    let more = cx.new_builtin_closure(more::host_stream_more, "more", 1, k);
+    cx.create_data_property_or_throw(n, "more", more)?;
     let f = run_lib(cx, "node:stream", include_str!("lib/stream.js"))?;
     let record = cx.call(f, Local::undefined(), &[n.into()])?;
     let stream = cx.get_v(record, "Stream")?;

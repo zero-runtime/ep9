@@ -730,8 +730,20 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           end-of-stream is by Mathias Buus); lib/readline.js (node:readline);
           lib/crypto.js (the class Hash of node:crypto); and
           lib/abort_controller.js (AbortController and AbortSignal).
+          The modules that the plugins of Rolldown load, read the same way:
+          crates/ep9_rt/src/node/lib/querystring.js (node:querystring);
+          lib/url_legacy.js (url.parse, url.format, url.resolve, Url,
+          fileURLToPathBuffer; also Format of
+          src/node_url.cc and IsInsideNodeModules of src/node_util.cc);
+          lib/timers_promises.js
+          (node:timers/promises); lib/stream_more.js (stream.pipeline and
+          Readable.from of lib/internal/streams, and node:stream/promises; the
+          pipeline is by Mathias Buus); and lib/net_names.js (the names and
+          the constants of node:http, https, http2, net, tls, dns and zlib,
+          and net.isIP of lib/internal/net.js).
 Copyright: the header of lib/events.js, lib/path.js, lib/vm.js, lib/buffer.js,
-          lib/fs.js, lib/crypto.js, the lib/internal/streams files and
+          lib/fs.js, lib/crypto.js, lib/url.js, lib/querystring.js, the
+          lib/internal/streams files and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
           ported file); domexception.js has no header of its own; node's LICENSE:

@@ -25,9 +25,9 @@
 // USE OR OTHER DEALINGS IN THE SOFTWARE.
 //
 // ep9 changes: no primordials, no internal modules and no debug log. Only the parts that the
-// programs of the M4 gate use are here. Not here: pipeline, compose, Readable.from, the iterator
-// helpers (map, filter, ...), duplexPair, the web stream adapters (fromWeb, toWeb), stream/promises
-// and stream/iter; of stream/consumers only text(). An encoding other than null (setEncoding, the
+// programs of the M4 gate use are here. In lib/stream_more.js: pipeline, Readable.from and
+// stream/promises. Not here: compose, Duplex.from, the iterator helpers (map, filter, ...),
+// duplexPair, the web stream adapters (fromWeb, toWeb) and stream/iter; of stream/consumers only text(). An encoding other than null (setEncoding, the
 // option `encoding`) loads node:string_decoder: it throws while ep9 has none. The callback of
 // finished() has no async resource (ep9 has no async_hooks).
 //
@@ -4192,11 +4192,72 @@
   Stream.Duplex = Duplex;
   Stream.Transform = Transform;
   Stream.PassThrough = PassThrough;
+  // lib/stream_more.js, at the first use of one of its parts.
+  let moreRecord;
+  function more() {
+    moreRecord ??= n.more({
+      ERR_METHOD_NOT_IMPLEMENTED,
+      ERR_STREAM_DESTROYED,
+      ERR_STREAM_NULL_VALUES,
+      ERR_STREAM_PREMATURE_CLOSE,
+      PassThrough,
+      Readable,
+      addAbortListener,
+      aggregateTwoErrors,
+      destroyer,
+      eos,
+      isNodeStream,
+      isReadable,
+      isReadableFinished,
+      isReadableNodeStream,
+      isReadableStream,
+      isTransformStream,
+      isWebStream,
+      once,
+    });
+    return moreRecord;
+  }
+  function pipeline(...streams) {
+    return more().pipeline(...streams);
+  }
+  Readable.from = function(iterable, opts) {
+    return more().from(Readable, iterable, opts);
+  };
+  // The exports of node:stream/promises.
+  const promises = {
+    finished(stream, opts) {
+      return more().finished(stream, opts);
+    },
+    pipeline(...streams) {
+      return more().pipelinePromise(...streams);
+    },
+  };
+
+  Stream.pipeline = pipeline;
   Stream.addAbortSignal = addAbortSignal;
   Stream.finished = eos;
   Stream.destroy = destroyer;
   Stream.setDefaultHighWaterMark = setDefaultHighWaterMark;
   Stream.getDefaultHighWaterMark = getDefaultHighWaterMark;
+
+  Object.defineProperty(Stream, 'promises', {
+    __proto__: null,
+    configurable: true,
+    enumerable: true,
+    get() {
+      return promises;
+    },
+  });
+  const customPromisify = Symbol.for('nodejs.util.promisify.custom');
+  for (const [fn, name] of [[pipeline, 'pipeline'], [eos, 'finished']]) {
+    Object.defineProperty(fn, customPromisify, {
+      __proto__: null,
+      enumerable: true,
+      get() {
+        return promises[name];
+      },
+    });
+  }
 
   // Backwards-compat with node 0.4.x
   Stream.Stream = Stream;

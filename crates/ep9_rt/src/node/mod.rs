@@ -27,10 +27,12 @@
 //! | `node:module` | Rust (`module.rs`) | first use |
 //! | (`Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`: the V8 stack API shim, map M4 W16 S1) | `stack.rs` + `lib/stack.js` (node's default prepare, MIT), one per realm | the bootstrap (the 3 properties); `lib/stack.js` at the first call |
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
-//! | `node:timers` | the timer globals (`globals.rs`) | the bootstrap: the 6 functions exist then |
+//! | `node:timers` | the timer globals (`globals.rs`) | the bootstrap: the 6 functions exist then (`timers.promises`: an object at its first read, its functions at the first read of one) |
 //! | `node:vm` | Rust (`vm.rs`: realms, compile, run) + `lib/vm.js` (the API, node's checks, the sandbox sync; the checks are a port of node's, MIT: `THIRD-PARTY-LICENSE`) | first use |
 //! | (the globals `DOMException`, `structuredClone`) | `crate::clone` (Rust) + `lib/domexception.js` (a port of node's, MIT), cached as `K.mods["ep9:domexception"]` | first use |
-//! | `node:url` (the WHATWG part: research 38 phase U4b) | a new object of 7 functions and classes of the record `K.mods["ep9:url"]` (`web/url.rs`, `web/lib/url.js`, which the bootstrap runs for the globals `URL` and `URLSearchParams`) | first use |
+//! | `node:url` | the WHATWG part (research 38 phase U4b): functions and classes of the record `K.mods["ep9:url"]` (`web/url.rs`, `web/lib/url.js`, which the bootstrap runs for the globals `URL` and `URLSearchParams`); the older half (`url.parse`): `more.rs` + `lib/url_legacy.js` (a port of node's, MIT) | first use; `lib/url_legacy.js` at the first call of an older function |
+//! | `node:querystring`, `node:timers/promises`, `node:stream/promises` | `more.rs` + `lib/querystring.js`, `lib/timers_promises.js`, `lib/stream_more.js` (also `stream.pipeline` and `Readable.from`): ports of node's, MIT | first use |
+//! | `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | only the names (`net_names.rs`, `lib/net_names.js`): a program that imports them starts; a call throws an error that names the function | first use |
 //!
 //! Rule 2 of design section 8 (made at first use) holds for all but `node:timers`, whose object
 //! holds the 6 timer functions that the bootstrap makes anyway. Every other id of the built-in
@@ -54,6 +56,8 @@ mod fs;
 mod inspect;
 mod lazy_global;
 mod module;
+mod more;
+mod net_names;
 mod os;
 mod path;
 mod path_win32;
@@ -72,6 +76,8 @@ pub(crate) use event_target::{global_value, set_lazy};
 pub(crate) use fs::Files;
 /// The define of a lazy global as a data property (also for `crate::clone`).
 pub(crate) use lazy_global::settle;
+/// The older half of `node:url`, for the object that `web/url.rs` makes.
+pub(crate) use more::older_url;
 /// The builtins of `path.posix.resolve` and `path.win32.resolve` for `web/lib/url.js` (its
 /// `n.resolvePosix`, `n.resolveWin32`: node's pathToFileURL resolves the path first).
 pub(crate) use path::resolve as path_resolve;
@@ -155,6 +161,8 @@ const STREAM: &[&str] = &[
     "PassThrough",
     "addAbortSignal",
     "finished",
+    "pipeline",
+    "promises",
     "destroy",
     "setDefaultHighWaterMark",
     "getDefaultHighWaterMark",
@@ -254,6 +262,7 @@ const TIMERS: &[&str] = &[
     "clearInterval",
     "setImmediate",
     "clearImmediate",
+    "promises",
 ];
 
 const CONSOLE: &[&str] = &["log", "info", "debug", "error", "warn", "dir", "assert"];
@@ -288,7 +297,20 @@ const UTIL: &[&str] = &[
     "promisify",
     "stripVTControlCharacters",
     "toUSVString",
+    "TextDecoder",
+    "TextEncoder",
     "types",
+];
+
+/// The named exports of `node:querystring`.
+const QUERYSTRING: &[&str] = &[
+    "unescapeBuffer",
+    "unescape",
+    "escape",
+    "stringify",
+    "encode",
+    "parse",
+    "decode",
 ];
 
 /// The named exports of `node:util/types` (`util.rs` TYPES).
@@ -363,7 +385,10 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:util" | "node:sys" => UTIL,
         "node:util/types" => UTIL_TYPES,
         "node:url" => crate::web::NODE_URL,
-        _ => return None,
+        "node:querystring" => QUERYSTRING,
+        "node:timers/promises" => &["setTimeout", "setImmediate", "setInterval", "scheduler"],
+        "node:stream/promises" => &["finished", "pipeline"],
+        _ => return net_names::names(name),
     })
 }
 
@@ -631,6 +656,13 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:console" => console::make(cx, k)?.into(),
         "node:vm" => vm::make(cx, k)?,
         "node:url" => crate::web::make_node_url(cx, k)?.into(),
+        "node:querystring" => more::querystring(cx, k)?,
+        "node:timers/promises" => more::timers_promises(cx, k)?,
+        // Not a module id: the object `timers.promises` before its code is needed.
+        more::TIMERS_PROMISES => more::make_promises(cx, k)?,
+        "node:stream/promises" => more::stream_promises(cx, k)?,
+        // Not a module id: the exports of node:querystring with the parts that node:url uses.
+        more::QUERYSTRING => more::make_querystring(cx, k)?,
         // Not a module id: the record of the fetch classes (R40 W2-1), made at the first read
         // of one of their lazy globals.
         crate::web::FETCH_RECORD => crate::web::make_fetch(cx, k)?,
@@ -646,8 +678,13 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
             cx.call(f, Local::undefined(), &[])?
         }
         _ => {
+            if let Some(names) = net_names::names(name) {
+                let v = net_names::make(cx, k, name, names)?;
+                keep::mods_set(cx, k, name, v)?;
+                return Ok(v);
+            }
             let msg = format!(
-                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:perf_hooks, node:v8)"
+                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises; of node:http, node:https, node:http2, node:net, node:tls, node:dns and node:zlib only the names)"
             );
             return Err(throw_code(
                 cx,
@@ -684,6 +721,19 @@ pub(crate) fn install<'s>(
     k: Local<'s, JsObject>,
     timers: Local<'s, JsObject>,
 ) -> JsResult<()> {
+    let promises = cx.new_builtin_closure(more::timers_get_promises, "get", 0, k);
+    cx.define_property_or_throw(
+        timers,
+        "promises",
+        PropertyDescriptor {
+            value: None,
+            get: Some(promises.into()),
+            set: None,
+            writable: None,
+            enumerable: Some(true),
+            configurable: Some(true),
+        },
+    )?;
     keep::mods_set(cx, k, "node:timers", timers.into())?;
     let g = cx.global();
     // The lazy globals EventTarget, Event, CustomEvent and MessageEvent (map M4 W6 piece P2).

@@ -178,6 +178,12 @@ pub(crate) fn make_util<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult
     cx.create_data_property_or_throw(n, "types", types)?;
     cx.create_data_property_or_throw(n, "process", process)?;
     cx.create_data_property_or_throw(n, "timers", timers)?;
+    // (from the record: a program can have written the globals)
+    let encoding = get(cx, k, crate::web::ENCODING)?;
+    for name in ["TextDecoder", "TextEncoder"] {
+        let class = cx.get_v(encoding, name)?;
+        cx.create_data_property_or_throw(n, name, class)?;
+    }
     let fns: [(&str, u32, ep9_vm::HostFn); 4] = [
         ("format", 0, util_format),
         ("formatWithOptions", 1, util_format_with_options),

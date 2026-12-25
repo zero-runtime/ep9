@@ -2237,6 +2237,34 @@ jobs:
           name: m4-tools-${{ matrix.target.name }}-${{ matrix.leg }}
           path: out/m4-tools.json
           if-no-files-found: ignore
+      # The gate of Rolldown before Node-API (tools/rolldown-gate): the JavaScript half of Rolldown 1.6.0,
+      # its command line and its official plugins in the release ep9 of the steps before (T0 and T1).
+      # Each step of each plugin's hooks is equal to the one of node 24.22.1, or it stands in
+      # tools/rolldown-gate/known-failures.txt, and that list may only get shorter. The native library runs
+      # in node only: ep9 gets its recorded answers. In this job for the same reasons as the gate above;
+      # a package that cannot be fetched fails the step (after one retry).
+      - name: Rolldown and its plugins in ep9 against node
+        if: ${{ !cancelled() && ((matrix.leg == 'release' && matrix.target.name != 'windows-x64') || matrix.leg == 'release run') }}
+        timeout-minutes: 15 # (it takes about 2; an ep9 that hangs everywhere must not take the report of the job with it)
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
+          STRICT: ${{ github.event_name == 'push' && '--strict' || '' }}
+        run: |
+          bash scripts/sync-npm-pins.sh rolldown-gate || {
+            echo "::warning::scripts/sync-npm-pins.sh rolldown-gate failed; one retry in 20 s"
+            sleep 20
+            bash scripts/sync-npm-pins.sh rolldown-gate
+          }
+          node tools/rolldown-gate/selftest.mjs # does the gate see a wrong engine? (stand-ins for ep9, no build)
+          # A push: a line of the list whose step is equal is an error. A pull request: a warning.
+          node tools/rolldown-gate/run.mjs --ep9 "target/release/ep9$EXE" --mode T0,T1 $STRICT --out out/rolldown-gate.json
+      - name: The report of Rolldown and its plugins
+        if: ${{ !cancelled() && startsWith(matrix.leg, 'release') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rolldown-gate-${{ matrix.target.name }}-${{ matrix.leg }}
+          path: out/rolldown-gate.json
+          if-no-files-found: ignore
       # crates/ep9_inspector (lane L4 item C2-a): its own workspace, so the root
       # Cargo.lock does not change. The session model tests, and the self-test of the scripted
       # CDP harness tools/cdp: it drives node 24.22.1 --inspect-brk (set up above) through the
