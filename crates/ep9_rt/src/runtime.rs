@@ -1065,6 +1065,39 @@ mod tests {
         assert!(trims.contains(&true), "{trims:?}");
     }
 
+    /// IDLE-TRIM with 36 MB alive, too much for a full GC in a wait: the pages that dead arrays left
+    /// go to the OS, with no GC. (How many there are depends on when the last GC of the turn ran.)
+    #[test]
+    fn a_long_wait_gives_the_pages_of_large_cells_back() {
+        let trimmed = |n: u32| {
+            on_thread(move || {
+                let code = format!(
+                    "const live = []; for (let i = 0; i < 900; i++) live.push(new Uint8Array(4e4 + i)); \
+                     for (let i = 0; i < {n}; i++) new Uint8Array(6e4 + i); setTimeout(() => {{}}, 900); \
+                     setTimeout(() => print(live.length), 11000);"
+                );
+                let buf = Arc::new(Mutex::new(Vec::new()));
+                let mut o = opts(&code, &buf);
+                o.clock = ClockKind::Test;
+                let mut rt = Runtime::new(o).expect("a runtime");
+                let _g = guard(&mut rt);
+                rt.run_entry().expect("the entry");
+                assert_eq!(rt.run_loop(RunMode::Once), LoopState::Alive);
+                let due = rt.isolate().idle_trim_due();
+                let before = rt.isolate().gc_stats();
+                assert_eq!(rt.run_loop(RunMode::Default), LoopState::Done);
+                assert_eq!(text(&buf), "900\n");
+                let after = rt.isolate().gc_stats();
+                assert_eq!(after.collections, before.collections, "{n}");
+                let gone = before.committed_bytes - after.committed_bytes;
+                assert_eq!(gone > 8 << 20, due, "{n}: {gone}");
+                due
+            })
+        };
+        let trims = [500, 700, 3_000].map(trimmed);
+        assert!(trims.contains(&true), "{trims:?}");
+    }
+
     /// Idle POLL waits release any kept lazy-eval parse state immediately via `VmHost::on_idle`
     /// (0 ms, without waiting for the worker's 2 s timeout), whereas non-blocking `setImmediate`
     /// keeps the parse state so the first call resumes from it. (`g`: the recognizer takes no text

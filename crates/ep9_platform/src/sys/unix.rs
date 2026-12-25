@@ -159,6 +159,21 @@ pub(crate) unsafe fn advise_huge(addr: usize, size: usize) {
     let _ = (addr, size);
 }
 
+/// Takes the pages of the range now ([`crate::Reservation::populate`]).
+///
+/// # Safety
+/// `[addr, addr + size)` is page-aligned and inside a reservation of this process.
+pub(crate) unsafe fn populate(addr: usize, size: usize) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: the caller guarantees the range. This advice changes no content and no protection.
+    unsafe {
+        // An error (an older kernel, no memory) leaves the pages to their first use.
+        libc::madvise(addr as *mut c_void, size, libc::MADV_POPULATE_WRITE);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (addr, size);
+}
+
 /// Splits the huge page around `page` ([`crate::Reservation::split_huge`]).
 ///
 /// # Safety
@@ -202,6 +217,31 @@ pub(crate) unsafe fn decommit(addr: usize, size: usize) -> io::Result<()> {
         Err(io::Error::other("mmap(MAP_FIXED) returned another address"))
     } else {
         Ok(())
+    }
+}
+
+/// Drops the pages of a range that stays accessible ([`crate::Reservation::discard`]).
+///
+/// # Safety
+/// `[addr, addr + size)` is page-aligned and inside a reservation of this process. Nothing reads the
+/// old contents any more.
+pub(crate) unsafe fn discard(addr: usize, size: usize) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: the caller guarantees the range. For private anonymous memory of Linux this advice
+        // is a promise: the pages go now, and the next read gives 0.
+        let rc = unsafe { libc::madvise(addr as *mut c_void, size, libc::MADV_DONTNEED) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // The advice of the other systems may keep the old bytes.
+        let _ = (addr, size);
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 

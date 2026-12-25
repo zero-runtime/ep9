@@ -219,14 +219,14 @@ fn build(rt: &Runtime, p: Plan, fill: impl FnOnce(&mut Fill, u32)) -> u64 {
     let mut e = UNDEFINED;
     if room > 0 {
         let doubles = elements::storage(p.kind) == Some(elements::Storage::Doubles);
-        let cell = rt.alloc(
-            if doubles {
-                kinds::ELEMENTS_DOUBLE
-            } else {
-                kinds::ELEMENTS
-            },
-            elems::DATA + 8 * room as usize,
-        );
+        let kind = if doubles {
+            kinds::ELEMENTS_DOUBLE
+        } else {
+            kinds::ELEMENTS
+        };
+        // SAFETY: the capacity goes in here, and `fill` puts exactly `room` elements (asserted). It runs
+        // no JS and has no GC point.
+        let cell = unsafe { rt.alloc_unfilled(kind, elems::DATA + 8 * room as usize) };
         let put = InitStores::new();
         put.init(cell, elems::CAPACITY, int32_bits(room as i32));
         let mut f = Fill {

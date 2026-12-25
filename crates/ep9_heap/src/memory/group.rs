@@ -66,6 +66,7 @@ impl Memory {
         }
         self.huge.insert(start as u32);
         self.committed += GROUP_BYTES;
+        self.check_kept_bound(self.committed - GROUP_BYTES);
         true
     }
 

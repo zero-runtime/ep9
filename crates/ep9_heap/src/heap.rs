@@ -394,8 +394,19 @@ enum Place {
     Tlab,
     /// The overflow TLAB of a small page (a cell larger than one line).
     Overflow,
-    /// A new large object.
-    Large,
+    /// A new large object. `zero`: its pages come from the OS, so every byte is 0.
+    Large { zero: bool },
+}
+
+/// What the words after word0 of a new cell hold (a cell of the main TLAB: always `undefined`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fill {
+    /// `undefined` ([`Heap::alloc`]), but see [`Heap::set_raw_text`].
+    Undefined,
+    /// Old bytes: the caller writes them ([`Heap::alloc_unfilled`]).
+    Caller,
+    /// 0 ([`Heap::alloc_zeroed`]).
+    Zero,
 }
 
 /// `kind_sizes` entry of a kind byte with no registration.
@@ -846,6 +857,11 @@ impl Heap {
     /// from one more compare).
     #[inline]
     fn alloc_word(&self, kind: KindId, size: usize) -> Option<CellPtr> {
+        self.alloc_word_as(kind, size, Fill::Undefined)
+    }
+
+    #[inline]
+    fn alloc_word_as(&self, kind: KindId, size: usize, fill: Fill) -> Option<CellPtr> {
         let kind_size = self.kind_sizes[kind.get() as usize].get();
         let size = cell_size_for(size)?;
         // Every path below (TLAB, overflow TLAB, LOS) reserves `size` bytes; the sweep uses the
@@ -865,7 +881,47 @@ impl Heap {
                 return Some(unsafe { self.init_tlab_cell(cur, kind) });
             }
         }
-        self.alloc_slow(kind, size)
+        self.alloc_slow(kind, size, fill)
+    }
+
+    /// [`Heap::alloc`] for a caller that writes every word after word0 itself. A cell of more than a line
+    /// that does not come from the TLAB is not filled with `undefined` before that, so its bytes are
+    /// written one time and not two times. (Debug builds fill it with [`ZAP_WORD`]: the verifier finds
+    /// a word that the caller forgot.)
+    ///
+    /// This is a GC point: it may collect before it returns.
+    ///
+    /// # Safety
+    /// The caller writes every word of the cell after word0 before the next GC point and before it
+    /// unwinds, and nothing reads a word before it is written.
+    #[inline]
+    pub unsafe fn alloc_unfilled(&self, kind: KindId, size: usize) -> Result<CellPtr, AllocError> {
+        self.alloc_with(kind, size, Fill::Caller)
+    }
+
+    /// [`Heap::alloc`], but every byte after word0 is 0. New pages of the OS are 0 already: they are not
+    /// written, so a large cell that nobody uses takes no memory. The kind must hold raw bytes where a
+    /// Value may not be 0 (H06).
+    ///
+    /// This is a GC point: it may collect before it returns.
+    pub fn alloc_zeroed(&self, kind: KindId, size: usize) -> Result<CellPtr, AllocError> {
+        if size > MAX_SMALL_SIZE {
+            return self.alloc_with(kind, size, Fill::Zero);
+        }
+        let c = self.alloc_with(kind, size, Fill::Caller)?;
+        let size = cell_size_for(size).expect("a small size");
+        // SAFETY: the new cell has `size` bytes, and nothing else knows it.
+        unsafe { c.field::<u8>(8).write_bytes(0, size - 8) };
+        Ok(c)
+    }
+
+    /// [`Heap::alloc`] with another [`Fill`] for the cells that do not come from the TLAB.
+    #[inline]
+    fn alloc_with(&self, kind: KindId, size: usize, fill: Fill) -> Result<CellPtr, AllocError> {
+        match self.alloc_word_as(kind, size, fill) {
+            Some(c) => Ok(c),
+            None => Err(self.alloc_error(kind, size)),
+        }
     }
 
     /// Allocates a cell of a [`Space::Shape`] kind in the shape region, as [`Heap::alloc`]
@@ -910,7 +966,9 @@ impl Heap {
                     debug_assert!(addr + size <= self.hot.cage_base + self.shape_bytes);
                     // SAFETY: `alloc_shape_in` returned a free, committed part of a shape hole:
                     // a small page of this heap.
-                    return Ok(unsafe { self.init_cell(addr, kind, size, true) });
+                    return Ok(unsafe {
+                        self.init_cell(addr, kind, size, Place::Overflow, Fill::Undefined)
+                    });
                 }
                 None if !collected => {
                     self.collect();
@@ -970,7 +1028,7 @@ impl Heap {
 
     #[cold]
     #[inline(never)]
-    fn alloc_slow(&self, kind: KindId, size: usize) -> Option<CellPtr> {
+    fn alloc_slow(&self, kind: KindId, size: usize, fill: Fill) -> Option<CellPtr> {
         // A small cell that fits the TLAB hole past its filled part needs only the next fill
         // step (GCPAR3), and no GC trigger: the budget counted the whole hole when the TLAB
         // took it, so the GCs run where they ran before the step fill. GC stress counts every
@@ -990,7 +1048,7 @@ impl Heap {
         let mut swept = false;
         let mut asked = false;
         loop {
-            let placed = self.inner.borrow_mut().alloc_in(&self.hot, size);
+            let placed = self.inner.borrow_mut().alloc_in(&self.hot, size, fill);
             match placed {
                 Some((addr, Place::Tlab)) => {
                     // SAFETY: `alloc_in` returned free, committed memory of the main TLAB for
@@ -998,10 +1056,9 @@ impl Heap {
                     return Some(unsafe { self.init_tlab_cell(addr, kind) });
                 }
                 Some((addr, place)) => {
-                    let small = place == Place::Overflow;
                     // SAFETY: `alloc_in` returned free, committed memory of this heap for a
                     // cell of `size`: the overflow TLAB of a small page, or a new LOS cell area.
-                    return Some(unsafe { self.init_cell(addr, kind, size, small) });
+                    return Some(unsafe { self.init_cell(addr, kind, size, place, fill) });
                 }
                 None if !collected => {
                     self.collect();
@@ -1173,55 +1230,76 @@ impl Heap {
         true
     }
 
-    /// Says that the cells of `kind` hold raw text from [`Heap::RAW_TEXT_OFFSET`] on, and that its trace
-    /// function visits nothing. A new **large** cell of the kind then comes with its text not
-    /// written (STR-FILL): the words between the first 16 bytes and the last word hold 0 or what a
-    /// freed object left there. The last word holds `undefined`, so the bytes after the text are
-    /// defined. Small cells stay filled.
+    /// Says that the cells of `kind` hold raw text (or other raw words) from [`Heap::RAW_TEXT_OFFSET`] on,
+    /// and that its trace function visits nothing. A new cell of the kind that does not come from the TLAB
+    /// then has a text that is not written (STR-FILL): the words between the first 16 bytes and the last
+    /// word hold 0 or what a freed cell left there. The last word holds `undefined`, so the bytes after the
+    /// text are defined. The TLAB stays filled.
     ///
     /// Nobody sees the unwritten text if the caller of [`Heap::alloc`] writes all of it before
     /// the next GC point and before it hands out the cell. The GC never reads it: the kind traces
-    /// nothing, the size of a large object is in its header, and a sweep only frees it.
+    /// nothing, its size comes from the first 16 bytes, and a sweep only frees it.
     pub fn set_raw_text(&self, kind: KindId) {
         let mut bits = self.raw_text.get();
         bits[usize::from(kind.get() / 64)] |= 1 << (kind.get() % 64);
         self.raw_text.set(bits);
     }
 
-    /// Writes word0, pre-fills the other words with `undefined` (but the text of a large cell of a
-    /// raw text kind, [`Heap::set_raw_text`]), and sets the VO bit.
+    /// Writes word0, fills the other words as `fill` says ([`Fill::Undefined`]: but not the text of a
+    /// cell of a raw text kind, [`Heap::set_raw_text`]), and sets the VO bit.
     ///
     /// # Safety
-    /// `[addr, addr + size)` is committed memory of this heap that holds no cell: a TLAB hole
-    /// of a small page (`small`) or the cell area of a new large object.
+    /// `[addr, addr + size)` is committed memory of this heap that holds no cell: a hole of a small page,
+    /// or the cell area of a new large object, as `place` says.
     #[inline(always)]
-    unsafe fn init_cell(&self, addr: usize, kind: KindId, size: usize, small: bool) -> CellPtr {
+    unsafe fn init_cell(
+        &self,
+        addr: usize,
+        kind: KindId,
+        size: usize,
+        place: Place,
+        fill: Fill,
+    ) -> CellPtr {
         // SAFETY: `addr` is inside the reservation (caller contract), so the offset is in
         // bounds of the provenance of `base`.
         let p = unsafe { self.base.add(addr - self.hot.cage_base) };
         let w = p.cast::<u64>();
         let words = size / 8;
-        let raw = !small
-            && words > 3
-            && self.raw_text.get()[usize::from(kind.get() / 64)] >> (kind.get() % 64) & 1 != 0;
-        let fill = if raw {
-            Self::RAW_TEXT_OFFSET / 8
-        } else {
-            words
-        };
         // SAFETY: the caller guarantees `size` bytes of unused, committed, 8-aligned memory.
         // No reference to it exists yet; the GC reads it only after the VO bit is set below.
         unsafe {
             w.cast::<Word0>()
                 .write(Word0::new(ShapeId::new(0), gc_state::WHITE, kind.get(), 0));
-            for i in 1..fill {
-                w.add(i).write(VALUE_UNDEFINED);
-            }
-            if raw {
-                w.add(words - 1).write(VALUE_UNDEFINED);
+            match fill {
+                Fill::Undefined => {
+                    let raw = words > 3
+                        && self.raw_text.get()[usize::from(kind.get() / 64)] >> (kind.get() % 64)
+                            & 1
+                            != 0;
+                    if raw {
+                        w.add(1).write(VALUE_UNDEFINED);
+                        w.add(words - 1).write(VALUE_UNDEFINED);
+                    } else {
+                        for i in 1..words {
+                            w.add(i).write(VALUE_UNDEFINED);
+                        }
+                    }
+                }
+                Fill::Caller => {
+                    if cfg!(debug_assertions) {
+                        for i in 1..words {
+                            w.add(i).write(ZAP_WORD);
+                        }
+                    }
+                }
+                Fill::Zero => {
+                    if place != (Place::Large { zero: true }) {
+                        w.add(1).write_bytes(0, words - 1);
+                    }
+                }
             }
         }
-        if small {
+        if place == Place::Overflow {
             // SAFETY: a small cell lies in a committed small page; its base is the address
             // masked to 256 KiB, inside the reservation.
             let page =
@@ -1949,10 +2027,13 @@ impl Inner {
         Some(cur)
     }
 
-    /// Finds memory for a cell of `size` (already rounded). Returns its address and place.
-    fn alloc_in(&mut self, hot: &Hot, size: usize) -> Option<(usize, Place)> {
+    /// Finds memory for a cell of `size` (already rounded), which will be filled by `fill`. Returns its
+    /// address and place.
+    fn alloc_in(&mut self, hot: &Hot, size: usize, fill: Fill) -> Option<(usize, Place)> {
         if size > MAX_SMALL_SIZE {
-            return self.alloc_large(size).map(|a| (a, Place::Large));
+            return self
+                .alloc_large(size, fill)
+                .map(|(a, zero)| (a, Place::Large { zero }));
         }
         if let Some(a) = self.alloc_in_tlab(hot, size) {
             return Some((a, Place::Tlab));
@@ -2014,20 +2095,29 @@ impl Inner {
         self.stats.allocated_bytes += bytes as u64;
     }
 
-    fn alloc_large(&mut self, size: usize) -> Option<usize> {
+    /// A new large object for a cell of `size`: the address of the cell, and true if its pages are new
+    /// ones of the OS (every byte of them is 0).
+    fn alloc_large(&mut self, size: usize, fill: Fill) -> Option<(usize, bool)> {
         let total = LARGE_CELL_OFFSET.checked_add(size)?;
         let chunks = total.div_ceil(PAGE_SIZE);
         let committed = total.next_multiple_of(self.mem.os_page());
         // A range that a GC freed, if one fits (LARGE-KEEP): its pages are there already.
-        let (idx, committed) = match self.mem.take_kept_large(chunks, committed) {
-            Some(range) => range,
-            None => (self.mem.alloc_large(chunks, committed)?, committed),
+        let (idx, committed, zero) = match self.mem.take_kept_large(chunks, committed) {
+            Some((idx, committed)) => (idx, committed, false),
+            None => {
+                let idx = self.mem.alloc_large(chunks, committed)?;
+                (idx, committed, self.mem.new_pages_hold_zeros())
+            }
         };
+        if zero && fill != Fill::Zero {
+            // Every byte of the cell is written now, here or by the caller.
+            self.mem.populate(idx, committed);
+        }
         let base = self.mem.chunk_base(idx);
         // SAFETY: the chunk run was just committed for this object and nothing else uses it.
         let large = unsafe { Large::init(base, idx as u32, chunks as u32, size, committed) };
         self.note_allocated(size);
-        Some(large.cell_addr())
+        Some((large.cell_addr(), zero))
     }
 
     /// A new small page from the chunk pool, with fresh metadata.
@@ -2240,6 +2330,42 @@ impl Inner {
             || self.concurrent.0.is_some();
         self.finish_sweeping();
         trimmed || queued
+    }
+
+    /// IDLE-TRIM ([`Heap::idle_trim_due`]): a full GC would give pages back, and not mark much for it:
+    ///
+    /// - the heap holds more than twice what the last major GC found alive, and more than two first
+    ///   budgets (16 MiB): less is what a loop needs to run fast;
+    /// - that GC found at most two first budgets alive: about what this GC will mark;
+    /// - the old bytes are at most four first budgets (32 MiB): the most that it can mark, but for the young
+    ///   cells that live, which the next budget GC marks in any case. The old cells that minor GCs added since
+    ///   the last major GC may all be alive, or there was no major GC yet;
+    /// - a first budget was allocated since the last explicit GC. So a heap that stays large gets one
+    ///   GC for each time that it works and stops, not one for each wait.
+    ///
+    /// Measured on two server cores: 8 to 12 ms with 15 MB alive, 15 to 20 ms with 25 MB.
+    fn idle_gc_due(&self) -> bool {
+        let first = self.s.initial_budget;
+        // `major_limit` is twice the live bytes of the last major GC, at least two first budgets.
+        self.s.generational
+            && self.s.gc_stress == 0
+            && self.mem.committed_bytes() > self.major_limit
+            && self.major_limit <= first.saturating_mul(4)
+            && self.old_bytes <= first.saturating_mul(4)
+            && self.stats.allocated_bytes - self.trimmed_at >= first as u64
+    }
+
+    /// IDLE-TRIM: the ranges of LARGE-KEEP are more than a first budget (8 MiB) above the ones that stay
+    /// ([`Inner::idle_keep`]). So this is true once for each time that the owner works.
+    fn idle_ranges_due(&self) -> bool {
+        self.s.gc_stress == 0
+            && self.mem.kept_large_bytes() > self.idle_keep() + self.s.initial_budget
+    }
+
+    /// The bytes of ranges that stay in a wait: two first budgets (16 MiB). An owner that works a little
+    /// every other second takes them again and need not fault them in.
+    fn idle_keep(&self) -> usize {
+        2 * self.s.initial_budget
     }
 
     /// Updates the small-page free cache cap from the new GC budget and the keep peak from the
@@ -3972,33 +4098,25 @@ impl Heap {
     }
 
     /// IDLE-TRIM: the owner waits for an event and has nothing to run. True if [`Heap::trim_idle`] would
-    /// give pages back to the OS now, and not mark much for it:
-    ///
-    /// - the heap holds more than twice what the last major GC found alive, and more than two first
-    ///   budgets (16 MiB): less is what a loop needs to run fast;
-    /// - that GC found at most two first budgets alive: about what this GC will mark;
-    /// - the old bytes are at most four first budgets (32 MiB): the most that it can mark, but for the young
-    ///   cells that live, which the next budget GC marks in any case. The old cells that minor GCs added since
-    ///   the last major GC may all be alive, or there was no major GC yet;
-    /// - a first budget was allocated since the last explicit GC. So a heap that stays large gets one
-    ///   GC for each time that it works and stops, not one for each wait.
-    ///
-    /// Measured on two server cores: 8 to 12 ms with 15 MB alive, 15 to 20 ms with 25 MB.
+    /// give pages back to the OS now, and not mark much for it: by a full GC (`Inner::idle_gc_due`), or
+    /// with no GC, if the ranges that wait for the next large objects (LARGE-KEEP, `memory/kept.rs`) are
+    /// more than a first budget.
     pub fn idle_trim_due(&self) -> bool {
         let inner = self.inner.borrow();
-        let first = inner.s.initial_budget;
-        // `major_limit` is twice the live bytes of the last major GC, at least two first budgets.
-        inner.s.generational
-            && inner.s.gc_stress == 0
-            && inner.mem.committed_bytes() > inner.major_limit
-            && inner.major_limit <= first.saturating_mul(4)
-            && inner.old_bytes <= first.saturating_mul(4)
-            && inner.stats.allocated_bytes - inner.trimmed_at >= first as u64
+        inner.idle_gc_due() || inner.idle_ranges_due()
     }
 
-    /// The major GC of an idle owner ([`Heap::idle_trim_due`]). It sweeps every page at once: the lazy
-    /// sweep would give no page back before the next allocation. A GC point.
+    /// Gives memory back for an idle owner ([`Heap::idle_trim_due`]): a major GC that sweeps every page at
+    /// once (the lazy sweep would give no page back before the next allocation), or only the ranges of dead
+    /// large objects, if a GC would mark much. A GC point.
     pub fn trim_idle(&self) {
+        let mut inner = self.inner.borrow_mut();
+        if !inner.idle_gc_due() && inner.idle_ranges_due() {
+            let keep = inner.idle_keep();
+            inner.mem.release_kept_down_to(keep);
+            return;
+        }
+        drop(inner);
         self.collect();
         self.finish_sweeping();
     }

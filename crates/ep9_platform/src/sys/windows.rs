@@ -186,6 +186,12 @@ pub(crate) unsafe fn commit(addr: usize, size: usize) -> io::Result<()> {
 /// None. (The unix form has a contract.)
 pub(crate) unsafe fn advise_huge(_addr: usize, _size: usize) {}
 
+/// Nothing: Windows has no such call ([`crate::Reservation::populate`]).
+///
+/// # Safety
+/// None. (The unix form has a contract.)
+pub(crate) unsafe fn populate(_addr: usize, _size: usize) {}
+
 /// Nothing: there are no huge pages to split ([`crate::Reservation::split_huge`]).
 ///
 /// # Safety
@@ -205,6 +211,14 @@ pub(crate) unsafe fn decommit(addr: usize, size: usize) -> io::Result<()> {
     } else {
         Err(io::Error::last_os_error())
     }
+}
+
+/// Not supported: `decommit` has no such limit here ([`crate::Reservation::discard`]).
+///
+/// # Safety
+/// None. (The unix form has a contract.)
+pub(crate) unsafe fn discard(_addr: usize, _size: usize) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// `(low, high)` of the calling thread's stack. `high` is the first byte above the stack.

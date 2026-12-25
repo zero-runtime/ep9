@@ -322,8 +322,10 @@ fn a_host_without_the_hooks_has_its_gcs_at_the_end_of_the_budget() {
     assert_eq!(last.quiet_collections, 0, "{last:?}");
 }
 
-/// A loop with long turns, each with up to 3 MiB alive: with the hook of the event loop no GC marks more
-/// than without it (what a GC marks is its pause), and there is at most one more for each turn.
+/// A loop with long turns, each with up to 3 MiB alive. What a GC marks is its pause: with the hook of the
+/// event loop, and without it, no GC marks more than what is alive where it runs, and that is nothing
+/// between two turns. The hook gives at most one GC more for each turn. (The biggest GCs of the two runs
+/// are no measure: each run meets the end of its budgets at other steps of a turn.)
 #[test]
 #[cfg_attr(miri, ignore = "hundreds of MiB of allocations")]
 fn long_turns_have_no_longer_gcs_with_the_hook() {
@@ -331,10 +333,13 @@ fn long_turns_have_no_longer_gcs_with_the_hook() {
         let heap = gen_heap(|_| {});
         heap.set_gc_at_polls(true);
         let (mut most, mut gcs) = (0, 0);
-        let mut see = || {
+        // `alive`: the cells that the turn holds now. Some more may hang on stale words of the stack.
+        let mut see = |alive: usize| {
             let s = heap.stats();
             if s.collections > gcs {
                 (most, gcs) = (most.max(s.last_marked_bytes), s.collections);
+                let bound = (alive + 16) * NODE_BYTES;
+                assert!(s.last_marked_bytes <= bound, "{hook} {alive}: {s:?}");
             }
         };
         for _ in 0..30 {
@@ -342,23 +347,20 @@ fn long_turns_have_no_longer_gcs_with_the_hook() {
             for _ in 0..48 {
                 live.extend((0..(64 << 10) / NODE_BYTES).map(|_| root(&heap, SLOTS)));
                 garbage(&heap, 200 << 10);
-                see();
+                see(live.len());
             }
             live.into_iter().for_each(|g| heap.drop_global(g));
             clear_stack();
             if hook && heap.end_turn() {
                 heap.collect_between_turns();
             }
-            see();
+            see(0);
         }
         (most, gcs)
     };
     let (without, with) = (run(false), run(true));
-    assert!(without.0 > 2 * MIB, "{without:?}");
-    assert!(
-        with.0 <= without.0 && with.1 <= without.1 + 30,
-        "{without:?} {with:?}"
-    );
+    assert!(without.0 > MIB, "the case needs GCs in a turn: {without:?}");
+    assert!(with.1 <= without.1 + 30, "{without:?} {with:?}");
 }
 
 /// IDLE-TRIM: due once for each time that the heap has worked, only for a heap of more than two first

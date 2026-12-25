@@ -656,7 +656,8 @@ impl Isolate {
         self.rt.heap.idle_trim_due()
     }
 
-    /// A full garbage collection that gives the free memory back to the system at once.
+    /// Gives free memory back to the system at once: by a full garbage collection, or only the memory of
+    /// large dead cells when a collection would be long (`ep9_heap` `Heap::trim_idle`).
     pub fn trim_idle(&mut self) {
         self.rt.heap.trim_idle();
     }

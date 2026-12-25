@@ -32,7 +32,7 @@
 //!
 //! ```text
 //!   used = committed - cached - kept    cycle_peak = the highest `used` since the last automatic GC
-//!   automatic GC:   keep_peak = cycle_peak, or 1/8 of the way down to it when it is lower;
+//!   automatic GC:   keep_peak = cycle_peak, or 1/12 of the way down to it when it is lower;
 //!                   at most MAX_KEEP_PEAK. So room that no GC cycle uses goes to the OS in steps
 //!   explicit GC, near the limit:   keep_peak = 0: only the page cap above holds
 //!   a page stays while   cached < max_cached_pages   or   committed <= keep_peak
@@ -42,8 +42,8 @@
 //!   page takes a cached chunk first, and a chunk that goes to the cache adds no committed byte.
 //! - Freed large objects keep their pages for the next large objects (LARGE-KEEP, `memory/kept.rs`):
 //!   a loop that makes big strings would else give the same pages to the OS and fault them in again in
-//!   each turn. They count as the cached pages do: `used = committed - cached - kept`, and below the
-//!   keep peak only.
+//!   each turn. They count as the cached pages do: `used = committed - cached - kept`. They stay below
+//!   the keep peak, and the cached pages that stay in any case (the cap's floor) come on top of it.
 //! - HUGE-GROUP (`memory/group.rs`, Linux): past the first 8 MiB, 8 small pages are committed at a
 //!   time, so that the OS can give them one huge page. The ones that wait are cached pages. A part
 //!   that goes back alone splits the huge page first.
@@ -67,11 +67,12 @@ pub(crate) const MAX_ADAPTIVE_CACHED_PAGES: usize = 256;
 /// WARM-PAGES: the most that [`Memory::keep_peak`] can be (est.). A heap that uses more bytes
 /// keeps freed pages by the page cap only.
 pub(crate) const MAX_KEEP_PEAK: usize = 256 << 20;
-/// WARM-PAGES: at each automatic GC the keep peak gives back this part (1/8) of the room that the
+/// WARM-PAGES: at each automatic GC the keep peak gives back this part (1/12) of the room that the
 /// last GC cycle did not use. (est.: the GC cycles of one loop differ in size, so 1/2 gave back
 /// pages that the next cycle took again: 900 against 650 faults per turn of doxbee-promise with
-/// the budget GCs alone.)
-pub(crate) const KEEP_DECAY: usize = 8;
+/// the budget GCs alone. With 1/8 a loop with 1,000 live texts of 9 KB took 20 to 37% longer; with
+/// 1/16 the peak memory of mobx-startup was 2% higher, here 1%.)
+pub(crate) const KEEP_DECAY: usize = 12;
 
 /// State of one 256 KiB chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +146,9 @@ pub(crate) struct Memory {
     /// The huge pages that [`Memory::split_groups`] split.
     #[cfg(test)]
     splits: usize,
+    /// The calls of [`Memory::commit`].
+    #[cfg(test)]
+    commits: usize,
     /// LARGE-KEEP (module doc): the freed large ranges that keep their pages.
     kept: kept::Kept,
     cache_cap: PageCacheCap,
@@ -157,6 +161,9 @@ pub(crate) struct Memory {
     max_committed: usize,
     /// The bytes of `committed` that lie outside the reservation ([`Memory::commit_outside`]).
     outside: usize,
+    /// The OS kept the pages of a range that the heap gave back ([`Memory::give_back`]): from now on a
+    /// range that is committed again may hold old bytes.
+    stale_pages: bool,
     os_page: usize,
 }
 
@@ -222,6 +229,8 @@ impl Memory {
             huge: BTreeSet::new(),
             #[cfg(test)]
             splits: 0,
+            #[cfg(test)]
+            commits: 0,
             kept: kept::Kept::default(),
             cache_cap: PageCacheCap::new(),
             cycle_peak: 0,
@@ -229,6 +238,7 @@ impl Memory {
             committed: 0,
             max_committed,
             outside: 0,
+            stale_pages: false,
             os_page: ep9_platform::page_size(),
         })
     }
@@ -258,6 +268,8 @@ impl Memory {
             huge: BTreeSet::new(),
             #[cfg(test)]
             splits: 0,
+            #[cfg(test)]
+            commits: 0,
             kept: kept::Kept::default(),
             cache_cap: PageCacheCap::new(),
             cycle_peak: 0,
@@ -265,6 +277,7 @@ impl Memory {
             committed: 0,
             max_committed,
             outside: 0,
+            stale_pages: false,
             os_page: 4096,
         })
     }
@@ -426,6 +439,13 @@ impl Memory {
             m.cached.len() > m.cache_cap.max_pages && m.committed > m.keep_peak
         });
         self.release_kept_above_peak(0, 1);
+        self.check_kept_bound(0);
+    }
+
+    /// How often the heap took memory from the OS (tests).
+    #[cfg(test)]
+    pub(crate) fn commits(&self) -> usize {
+        self.commits
     }
 
     #[cfg(test)]
@@ -490,6 +510,10 @@ impl Memory {
         if test_commit_fail::take() {
             return false;
         }
+        #[cfg(test)]
+        {
+            self.commits += 1;
+        }
         #[cfg(not(miri))]
         {
             if self
@@ -506,6 +530,20 @@ impl Memory {
         true
     }
 
+    /// Takes the new pages of a large object from the OS in one call, before all of them are written
+    /// ([`ep9_platform::Reservation::populate`]). Below 32 KiB the call costs as much as the page faults
+    /// (measured); above 1 MiB the pages would leave the caches before they are written (est.).
+    pub(crate) fn populate(&self, idx: usize, len: usize) {
+        #[cfg(not(miri))]
+        if (32 << 10..=1 << 20).contains(&len) {
+            self.cage
+                .heap()
+                .populate(idx * PAGE_SIZE, len.next_multiple_of(self.os_page));
+        }
+        #[cfg(miri)]
+        let _ = (idx, len);
+    }
+
     /// # Safety
     /// No live reference or pointer that will be dereferenced points into the range.
     unsafe fn decommit(&mut self, idx: usize, len: usize) {
@@ -513,22 +551,57 @@ impl Memory {
             // SAFETY: caller contract.
             unsafe { self.split_groups(idx, len.div_ceil(PAGE_SIZE)) };
         }
+        // SAFETY: caller contract.
+        unsafe { self.give_back(idx * PAGE_SIZE, len.next_multiple_of(self.os_page)) };
+    }
+
+    /// Gives the pages of a byte range of the reservation to the OS. The next commit of it gives pages
+    /// that hold 0, but see [`Memory::new_pages_hold_zeros`].
+    ///
+    /// Linux refuses the decommit when the process has as many mappings as it may have, and a heap with
+    /// tens of thousands of large objects comes there: a decommit in the middle of a mapping makes one
+    /// more. Then the pages go without a new mapping.
+    ///
+    /// # Safety
+    /// No live reference or pointer that will be dereferenced points into the range. Both values are
+    /// multiples of the OS page.
+    unsafe fn give_back(&mut self, offset: usize, len: usize) {
         #[cfg(not(miri))]
         {
-            // SAFETY: caller contract.
-            let r = unsafe {
-                self.cage
-                    .heap()
-                    .decommit(idx * PAGE_SIZE, len.next_multiple_of(self.os_page))
-            };
-            debug_assert!(r.is_ok(), "decommit failed: {r:?}");
+            #[cfg(test)]
+            let refused = test_decommit_fail::get;
+            #[cfg(not(test))]
+            let refused = || 0;
+            let heap = self.cage.heap();
+            let mut gone = false;
+            if refused() < 1 {
+                // SAFETY: caller contract.
+                let r = unsafe { heap.decommit(offset, len) };
+                let wrong = |e: &std::io::Error| e.kind() == std::io::ErrorKind::InvalidInput;
+                debug_assert!(!r.as_ref().is_err_and(wrong), "a wrong range: {r:?}");
+                gone = r.is_ok();
+            }
+            if !gone && refused() < 2 {
+                // SAFETY: caller contract.
+                gone = unsafe { heap.discard(offset, len) }.is_ok();
+            }
+            self.stale_pages |= !gone;
         }
         #[cfg(miri)]
         {
-            // Decommitted pages read as zero after the next commit.
             // SAFETY: the range is inside the reservation and unused (caller contract).
-            unsafe { self.chunk_base(idx).as_ptr().write_bytes(0, len) };
+            unsafe {
+                self.ptr(self.base_addr() + offset)
+                    .as_ptr()
+                    .write_bytes(0, len)
+            };
         }
+    }
+
+    /// True if each byte of a range that [`Memory::alloc_large`] gives is 0: the OS took back all pages
+    /// that the heap gave it.
+    pub(crate) fn new_pages_hold_zeros(&self) -> bool {
+        !self.stale_pages
     }
 
     /// Takes one chunk for a small page and commits it. The caller writes the page header.
@@ -555,6 +628,7 @@ impl Memory {
             }
         };
         debug_assert_eq!(self.chunks[idx], Chunk::Free { committed: false });
+        let before = self.committed;
         if !self.make_room(PAGE_SIZE) || !self.commit(idx, PAGE_SIZE) {
             if pushed {
                 self.chunks.pop();
@@ -562,6 +636,7 @@ impl Memory {
             return None;
         }
         self.committed += PAGE_SIZE;
+        self.check_kept_bound(before);
         self.free.remove(&(idx as u32));
         self.chunks[idx] = Chunk::Small;
         self.note_used();
@@ -639,6 +714,7 @@ impl Memory {
         if self.used_bytes() + commit > self.max_committed {
             return None;
         }
+        let before = self.committed;
         self.release_kept_above_peak(commit, 0);
         let new_los_bytes = self.cache_cap.los_bytes.saturating_add(commit);
         let target_offset_pages = new_los_bytes.div_ceil(PAGE_SIZE);
@@ -675,6 +751,7 @@ impl Memory {
             return None;
         }
         self.committed += commit;
+        self.check_kept_bound(before);
         // Record cumulative LOS commit bytes and lower `max_pages` (down to the floor) so a
         // deferred/concurrent sweep cannot refill the cache on top of LOS commits. Any shortfall
         // when `cached` was already at or below the floor is handed off to `max_pages`, so credit
@@ -895,6 +972,33 @@ pub(crate) mod test_commit_fail {
             }
         }
         FAIL_ONCE.set(true);
+        let _guard = Reset;
+        f()
+    }
+}
+
+/// Decommits that the OS refuses, as at the limit of the mappings.
+#[cfg(all(test, not(miri)))]
+pub(crate) mod test_decommit_fail {
+    use core::cell::Cell;
+
+    std::thread_local! {
+        static REFUSED: Cell<u8> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn get() -> u8 {
+        REFUSED.get()
+    }
+
+    /// Runs `f` with the decommits of this thread refused (1), or also the way around them (2).
+    pub(crate) fn with<R>(refused: u8, f: impl FnOnce() -> R) -> R {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                REFUSED.set(0);
+            }
+        }
+        REFUSED.set(refused);
         let _guard = Reset;
         f()
     }
@@ -1237,7 +1341,7 @@ mod tests {
         }
     }
 
-    /// WARM-PAGES: each GC cycle that does not use the room gives 1/8 of it back; the least page
+    /// WARM-PAGES: each GC cycle that does not use the room gives 1/12 of it back; the least page
     /// cap stays. A cycle that uses the pages again keeps them all.
     #[cfg(not(miri))]
     #[test]
@@ -1257,8 +1361,11 @@ mod tests {
         assert_eq!(m.cached_pages(), 40);
         let mut want = 40 * PAGE_SIZE;
         let mut last = 40;
-        for k in 0..30 {
+        // 40 * (11/12)^k, by hand: a faster fall gives the ranges of a loop back between two major GCs.
+        let first = [36, 33, 30, 28, 25, 23];
+        for k in 0..50 {
             auto_gc(&mut m);
+            assert!(first.get(k).is_none_or(|&n| n == m.cached_pages()), "{k}");
             want -= want / KEEP_DECAY;
             assert_eq!(
                 m.cached_pages(),

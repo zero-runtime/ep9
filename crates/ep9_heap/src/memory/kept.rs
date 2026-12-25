@@ -11,27 +11,31 @@
 //! | Part | Rule |
 //! |---|---|
 //! | what stays ([`Memory::keep_or_free_large`]) | a large object that an automatic GC frees, of at most [`MAX_KEPT_LARGE`] bytes, in a heap below half of its limit; together at most [`MAX_KEPT_BYTES`], the bigger ones first |
-//! | the bound | the committed bytes are at most the keep peak (WARM-PAGES, memory.rs), so the heap never holds more bytes for it than the program used at one time before. Above that, one range stays: the biggest |
-//! | who gets one ([`Memory::take_kept_large`]) | a large object of about that size: the smallest range that holds it, or the biggest one that is too small, which then grows |
+//! | the bound | the bytes in use and the kept ones are together at most the keep peak (WARM-PAGES, memory.rs), so the heap never holds more bytes for it than the program used at one time before. Above that, one range stays: the biggest. The cached small pages below the floor of their cap (4 MiB) stay in any case, so they do not count: a range that goes for them is taken from the OS again in the same cycle. Each step that commits bytes gives ranges back first, and `check_kept_bound` looks after it in a debug build |
+//! | who gets one ([`Memory::take_kept_large`]) | a large object of about that size: the smallest range that holds it, or the biggest one that is too small, which then grows. A rest of at most 1/8 stays with the object |
 //! | room for others | before the heap commits a page above the keep peak it gives ranges back, or makes small pages of them |
-//! | the end | a range that no object took in [`KEPT_CYCLES`] GC cycles goes to the OS, and all of them do at an explicit GC and before an allocation gives up |
+//! | the end | the keep peak sinks to what the program uses, and the ranges above it go in steps. A range that no object took in [`KEPT_CYCLES`] GC cycles goes, and all of them do at an explicit GC, in a wait of a second (`Heap::trim_idle`, with no GC if much is alive) and before an allocation gives up |
+//!
+//! Objects that die old wait for a major GC, and there are up to some 8 minor ones before it: so a cell
+//! of a cache of 1000 texts of 64 KB needs the ranges of 60 to 110 MB from one major GC to the next.
 //!
 //! The chunks of a range are `Free { committed: true }`, but in no free set: only this file gives them
 //! out. So the conservative scan finds no cell in them, and no page and no other object lands there.
 
 use std::collections::BTreeMap;
 
-use super::{Chunk, Memory};
+use super::{Chunk, MIN_CACHED_FREE_PAGES, Memory};
 use crate::layout::{Large, PAGE_SIZE};
 
 /// The most bytes of one freed large object that stay (est.: a string of 16 Mi units is rare, and
 /// 16 MiB is 2 first GC budgets).
 pub(crate) const MAX_KEPT_LARGE: usize = 16 << 20;
-/// The most bytes of all kept ranges (est.: 4 first GC budgets).
-pub(crate) const MAX_KEPT_BYTES: usize = 32 << 20;
-/// The GC cycles that a range waits for an object of its size (est.: the cycles of one loop differ a
-/// little in what they make).
-pub(crate) const KEPT_CYCLES: u8 = 2;
+/// The most bytes of all kept ranges: half of the highest keep peak ([`super::MAX_KEEP_PEAK`]). (est.:
+/// with 32 MiB a cache of 1000 texts of 64 KB took 78 MB of new pages between two major GCs.)
+pub(crate) const MAX_KEPT_BYTES: usize = super::MAX_KEEP_PEAK / 2;
+/// The GC cycles that a range waits for an object of its size (est.: the minor GCs between two major
+/// ones; what the keep peak does not hold any more goes before).
+pub(crate) const KEPT_CYCLES: u8 = 8;
 
 /// A freed large range: `chunks` chunks from its start, `cycles` GCs since it was freed.
 #[derive(Clone, Copy, Debug)]
@@ -50,10 +54,9 @@ pub(super) struct Kept {
 }
 
 impl Kept {
-    fn insert(&mut self, committed: usize, idx: usize, chunks: usize) {
-        let range = Range { chunks, cycles: 0 };
-        self.ranges.insert((committed, idx), range);
-        self.bytes += committed;
+    fn insert(&mut self, key: (usize, usize), range: Range) {
+        self.ranges.insert(key, range);
+        self.bytes += key.0;
     }
 
     fn remove(&mut self, key: (usize, usize)) -> Range {
@@ -103,7 +106,8 @@ impl Memory {
         let large = unsafe { Large::from_base(self.chunk_base(idx)) };
         crate::remembered::release_cards(large.header());
         self.chunks[idx..idx + chunks].fill(Chunk::Free { committed: true });
-        self.kept.insert(committed, idx, chunks);
+        let range = Range { chunks, cycles: 0 };
+        self.kept.insert((committed, idx), range);
     }
 
     /// A kept range for an object of `n` chunks with `commit` bytes ([`Kept::fit`]): its first chunk and
@@ -113,20 +117,26 @@ impl Memory {
         let commit = commit.next_multiple_of(self.os_page);
         let key = self.kept.fit(n, commit)?;
         let (mut committed, idx) = key;
+        // In use from here on.
+        let range = self.kept.remove(key);
         if commit > committed {
             // The rest of the last chunk (`commit` keeps the bytes of committed pages).
-            let more = commit - committed;
+            let (more, before) = (commit - committed, self.committed);
+            self.release_kept_above_peak(more, 0);
             if self.committed + more > self.max_committed || !self.commit(idx, commit) {
+                self.kept.insert(key, range);
                 return None;
             }
             self.committed += more;
+            self.check_kept_bound(before);
         }
-        let chunks = self.kept.remove(key).chunks;
-        // A short rest stays with the object: a call for it costs more than it frees.
+        let chunks = range.chunks;
+        // Not a longer one: such a range would never get shorter again. With 1/4 a server with 1000 live
+        // texts of 48 KB kept more and more ranges of 60 KB for them: up to 20 MB in 40 minutes.
         if n < chunks || committed.saturating_sub(commit) > commit / 8 {
             if committed > commit {
                 // SAFETY: the range holds no object, and this part of it stays free.
-                unsafe { self.decommit_at(idx * PAGE_SIZE + commit, committed - commit) };
+                unsafe { self.give_back(idx * PAGE_SIZE + commit, committed - commit) };
                 self.committed -= committed - commit;
             }
             committed = commit;
@@ -155,20 +165,63 @@ impl Memory {
         }
     }
 
-    /// Gives the pages of every kept range to the OS. True if there was one.
+    /// Gives the pages of every kept range to the OS. True if there was one. Ranges in neighbour chunks go
+    /// in one call: nothing else is in these chunks, and a call for each of 10,000 ranges takes long.
     pub(crate) fn release_kept_large(&mut self) -> bool {
-        let any = self.kept.bytes > 0;
-        while self.release_smallest_kept() {}
-        any
+        self.release_kept_down_to(0)
     }
 
-    /// Gives the smallest ranges back until `more` new bytes stay at or below the keep peak, but not
-    /// the last `least` ranges.
+    /// [`Memory::release_kept_large`], but the biggest ranges stay, up to `keep` bytes together.
+    pub(crate) fn release_kept_down_to(&mut self, keep: usize) -> bool {
+        let mut ranges = std::mem::take(&mut self.kept).ranges;
+        while let Some((key, range)) = ranges.pop_last() {
+            if self.kept.bytes + key.0 > keep {
+                ranges.insert(key, range);
+                break;
+            }
+            self.kept.insert(key, range);
+        }
+        let mut ranges: Vec<_> = (ranges.into_iter())
+            .map(|((committed, idx), r)| (idx, committed, r.chunks))
+            .collect();
+        ranges.sort_unstable();
+        for run in ranges.chunk_by(|a, b| a.0 + a.2 == b.0) {
+            let ((first, ..), (last, committed, chunks)) = (run[0], run[run.len() - 1]);
+            let bytes = (last - first) * PAGE_SIZE + committed;
+            // SAFETY: the ranges hold no object and nothing points into them, and the bytes between two
+            // of them are the unused end of a chunk.
+            unsafe { self.give_back(first * PAGE_SIZE, bytes) };
+            self.committed -= run.iter().map(|r| r.1).sum::<usize>();
+            for i in first..last + chunks {
+                self.chunks[i] = Chunk::Free { committed: false };
+                self.free.insert(i as u32);
+            }
+        }
+        !ranges.is_empty()
+    }
+
+    /// Gives the smallest ranges back until `more` new bytes stay at or below the keep peak (with no
+    /// count of the cached pages that stay in any case), but not the last `least` ranges.
     pub(super) fn release_kept_above_peak(&mut self, more: usize, least: usize) {
-        while self.committed + more > self.keep_peak
+        let floor = self.cached.len().min(MIN_CACHED_FREE_PAGES) * PAGE_SIZE;
+        while self.committed + more > self.keep_peak + floor
             && self.kept.ranges.len() > least
             && self.release_smallest_kept()
         {}
+    }
+
+    /// Checks the bound of the module doc after a step that committed bytes or made pages of a range, and
+    /// at the end of a GC: with more than one range left, the bytes are at most the keep peak and the
+    /// cached pages of the floor. `before`: the committed bytes before the step. A step from above the
+    /// bound (a test without a GC) must not add bytes.
+    pub(super) fn check_kept_bound(&self, before: usize) {
+        let bound = self.keep_peak + MIN_CACHED_FREE_PAGES * PAGE_SIZE;
+        debug_assert!(
+            self.kept.ranges.len() <= 1 || self.committed <= bound.max(before),
+            "{} bytes with {} in kept ranges, bound {bound}, before {before}",
+            self.committed,
+            self.kept.bytes
+        );
     }
 
     /// False if there is no kept range.
@@ -181,7 +234,7 @@ impl Memory {
         let (committed, idx) = key;
         let chunks = self.kept.remove(key).chunks;
         // SAFETY: the range holds no object and nothing points into it.
-        unsafe { self.decommit_at(idx * PAGE_SIZE, committed) };
+        unsafe { self.give_back(idx * PAGE_SIZE, committed) };
         self.committed -= committed;
         for i in idx..idx + chunks {
             self.chunks[i] = Chunk::Free { committed: false };
@@ -200,8 +253,10 @@ impl Memory {
             return;
         };
         let (committed, idx) = key;
+        let before = self.committed;
         let more = PAGE_SIZE.saturating_sub(committed);
         if more > 0 {
+            self.release_kept_above_peak(more, 1);
             if self.committed + more > self.max_committed || !self.commit(idx, PAGE_SIZE) {
                 self.release_kept(key);
                 return;
@@ -213,7 +268,7 @@ impl Memory {
         let rest = committed.saturating_sub(whole * PAGE_SIZE);
         if rest > 0 {
             // SAFETY: the range holds no object, and this part of it stays free.
-            unsafe { self.decommit_at((idx + whole) * PAGE_SIZE, rest) };
+            unsafe { self.give_back((idx + whole) * PAGE_SIZE, rest) };
             self.committed -= rest;
         }
         for i in idx..idx + chunks {
@@ -224,34 +279,12 @@ impl Memory {
                 self.cached.insert(i as u32);
             }
         }
+        self.check_kept_bound(before);
     }
 
-    /// The bytes of the kept large ranges (tests).
-    #[cfg(test)]
+    /// The bytes of the kept large ranges.
     pub(crate) fn kept_large_bytes(&self) -> usize {
         self.kept.bytes
-    }
-
-    /// [`Memory::decommit`] from a byte offset in the reservation.
-    ///
-    /// # Safety
-    /// As [`Memory::decommit`].
-    unsafe fn decommit_at(&mut self, offset: usize, len: usize) {
-        #[cfg(not(miri))]
-        {
-            // SAFETY: caller contract; both values are multiples of the OS page.
-            let r = unsafe { self.cage.heap().decommit(offset, len) };
-            debug_assert!(r.is_ok(), "decommit failed: {r:?}");
-        }
-        #[cfg(miri)]
-        {
-            // SAFETY: the range is inside the reservation and unused (caller contract).
-            unsafe {
-                self.ptr(self.base_addr() + offset)
-                    .as_ptr()
-                    .write_bytes(0, len)
-            };
-        }
     }
 }
 
@@ -359,20 +392,59 @@ mod tests {
         assert_eq!((m.kept_large_bytes(), m.committed_bytes()), (0, 0));
     }
 
+    /// All ranges at once, with objects and pages between them: those stay as they are.
+    #[test]
+    fn all_ranges_go_and_nothing_between_them() {
+        let mut m = memory(24, usize::MAX);
+        let sizes = [
+            HALF,
+            2 * PAGE_SIZE + HALF,
+            HALF,
+            PAGE_SIZE,
+            HALF,
+            HALF,
+            HALF,
+        ];
+        let ranges = sizes.map(|b| large(&mut m, b).unwrap());
+        let page = small(&mut m).unwrap();
+        let (stay, go): (Vec<_>, Vec<_>) = (ranges.into_iter()).partition(|r| r.0 == ranges[3].0);
+        // SAFETY: the last bytes of the object and of the page, and of a range.
+        let ends = [stay[0], (page, PAGE_SIZE), go[1]].map(|(i, b)| unsafe {
+            let end = m.chunk_base(i).add(b - 1);
+            end.write(7);
+            end
+        });
+        go.iter().for_each(|&r| free(&mut m, r));
+        assert!(m.release_kept_large());
+        assert_eq!((m.kept_large_bytes(), m.used_bytes()), (0, 2 * PAGE_SIZE));
+        assert_eq!(m.committed_bytes(), m.used_bytes());
+        for (i, b) in go {
+            for chunk in i..i + b.div_ceil(PAGE_SIZE) {
+                assert_eq!(m.chunk(chunk), Chunk::Free { committed: false });
+                assert!(m.free.contains(&(chunk as u32)));
+            }
+        }
+        // The next object over the first two ranges has new pages.
+        assert_eq!(m.alloc_large(4, 3 * PAGE_SIZE + HALF), Some(0));
+        // SAFETY: the bytes are committed.
+        assert_eq!(ends.map(|p| unsafe { p.read() }), [7, 7, 0]);
+    }
+
     /// The bounds: bytes of one range, bytes of all ranges (the bigger ones stay), half of the limit.
     #[test]
     #[cfg_attr(miri, ignore = "needs more chunks than the stand-in reservation has")]
     fn the_bounds_of_the_kept_ranges() {
-        let mut m = memory(256, usize::MAX);
+        let mut m = memory(1024, usize::MAX);
         let big = large(&mut m, MAX_KEPT_LARGE + PAGE_SIZE).unwrap();
         free(&mut m, big);
         assert_eq!((m.kept_large_bytes(), m.committed_bytes()), (0, 0));
-        assert_eq!(MAX_KEPT_BYTES, 32 << 20);
-        let ranges = [1, 8, 15, 6, 3, 2].map(|mib| large(&mut m, mib << 20).unwrap());
-        // 1 + 8 + 15 + 6 fit. The one of 3 takes the place of the one of 1. The one of 2 is the
-        // smallest, so it goes.
-        for (r, kept) in ranges.into_iter().zip([1, 9, 24, 30, 32, 32]) {
-            free(&mut m, r);
+        assert_eq!(MAX_KEPT_BYTES, 128 << 20);
+        let ranges = [1, 8, 16, 16, 16, 16, 16, 16, 16, 6, 2, 1].map(|m0| large(&mut m, m0 << 20));
+        // The first ten are 127 MiB. The one of 2 takes the place of the first one of 1. The last one of
+        // 1 is the smallest, so it goes.
+        let kept = [1, 9, 25, 41, 57, 73, 89, 105, 121, 127, 128, 128];
+        for (r, kept) in ranges.into_iter().zip(kept) {
+            free(&mut m, r.unwrap());
             assert_eq!(m.kept_large_bytes(), kept << 20);
         }
 
@@ -381,6 +453,44 @@ mod tests {
             let r = large(&mut m, HALF).unwrap();
             free(&mut m, r);
             assert_eq!((m.kept_large_bytes(), m.committed_bytes()), (kept, kept));
+        }
+    }
+
+    /// Texts of 64 KiB take every range, then one object of 80 KiB comes, and the keep peak pushes one range
+    /// out, the smallest. A long range must get as short as the text that takes it: if it stayed whole, each
+    /// round would leave one more of them.
+    #[test]
+    fn a_long_range_gets_short_with_its_next_object() {
+        const KIB: usize = 1 << 10;
+        let mut m = memory(32, usize::MAX);
+        for round in 0..20 {
+            let mut all: Vec<_> = (0..20).map(|_| large(&mut m, 64 * KIB).unwrap()).collect();
+            assert_eq!(m.kept_large_bytes(), 0);
+            all.push(large(&mut m, 80 * KIB).unwrap());
+            all.into_iter().for_each(|r| free(&mut m, r));
+            assert!(m.release_smallest_kept());
+            let long = m.kept.ranges.keys().filter(|k| k.0 > 64 * KIB).count();
+            assert_eq!(long, 1, "round {round}");
+        }
+        assert_eq!(m.committed_bytes(), 19 * 64 * KIB + 80 * KIB);
+    }
+
+    /// The cached small pages that the floor of the cap holds do not push ranges out, also when the
+    /// committed bytes are above the keep peak because of them. A cached page above the floor counts.
+    #[test]
+    fn cached_pages_of_the_floor_are_no_reason_to_give_ranges_back() {
+        for (pages, stay) in [(MIN_CACHED_FREE_PAGES, 4), (MIN_CACHED_FREE_PAGES + 1, 2)] {
+            let mut m = memory(32, usize::MAX);
+            let ranges = [(); 4].map(|()| large(&mut m, HALF).unwrap());
+            ranges.into_iter().for_each(|r| free(&mut m, r));
+            // Pages that came as a group and wait (HUGE-GROUP): nobody has used them.
+            m.keep_peak = usize::MAX / 2;
+            let small: Vec<_> = (0..pages).map(|_| small(&mut m).unwrap()).collect();
+            small.into_iter().for_each(|i| m.free_small_page(i));
+            assert_eq!((m.cached_pages(), m.used_bytes()), (pages, 0));
+            m.keep_peak = 4 * HALF;
+            m.release_kept_above_peak(0, 0);
+            assert_eq!(m.kept_large_bytes(), stay * HALF);
         }
     }
 
@@ -410,6 +520,59 @@ mod tests {
         // No range left: the heap grows.
         assert!(small(&mut m).is_some());
         assert_eq!(m.committed_bytes(), peak + PAGE_SIZE);
+    }
+
+    /// A page that comes from a short range needs the rest of the chunk, 20 times the range: other ranges
+    /// go for it, no more than needed. (Else 1,000 ranges of 12 KiB let the heap grow to twice its peak.)
+    #[test]
+    #[cfg_attr(miri, ignore = "needs more chunks than the stand-in reservation has")]
+    fn pages_from_short_ranges_stay_below_the_keep_peak() {
+        let mut m = memory(1100, usize::MAX);
+        let short = (12usize << 10).next_multiple_of(m.os_page());
+        let ranges: Vec<_> = (0..1000).map(|_| large(&mut m, short).unwrap()).collect();
+        ranges.into_iter().for_each(|r| free(&mut m, r));
+        next_cycle(&mut m);
+        let peak = 1000 * short;
+        assert_eq!((m.keep_peak, m.kept_large_bytes()), (peak, peak));
+        for n in 1..=peak / PAGE_SIZE {
+            small(&mut m).unwrap();
+            assert_eq!(m.used_bytes(), n * PAGE_SIZE);
+            let all = m.committed_bytes();
+            assert!(
+                all <= peak && all > peak - short,
+                "{all} of {peak}, page {n}"
+            );
+        }
+    }
+
+    /// A range that grows for a bigger object is one more step that commits bytes.
+    #[test]
+    fn a_range_that_grows_stays_below_the_keep_peak() {
+        let mut m = memory(16, usize::MAX);
+        let page = m.os_page();
+        let ranges = [HALF - page, HALF, HALF, PAGE_SIZE].map(|b| large(&mut m, b).unwrap());
+        ranges.into_iter().for_each(|r| free(&mut m, r));
+        next_cycle(&mut m);
+        let peak = m.keep_peak;
+        assert_eq!((m.kept_large_bytes(), m.committed_bytes()), (peak, peak));
+        // The biggest range that is too small grows, and the smallest one goes for it.
+        let r = large(&mut m, PAGE_SIZE - page);
+        assert_eq!(
+            r,
+            Some((ranges[3].0, PAGE_SIZE)),
+            "the one that is big enough comes first"
+        );
+        let r = large(&mut m, PAGE_SIZE - page);
+        assert_eq!(r, Some((ranges[2].0, PAGE_SIZE - page)));
+        assert_eq!(m.kept_large_bytes(), HALF);
+        assert_eq!(m.committed_bytes(), peak);
+        // No memory for it: the range stays, for a smaller object.
+        assert_eq!(
+            test_commit_fail::once(|| m.take_kept_large(1, PAGE_SIZE - page)),
+            None
+        );
+        assert_eq!(large(&mut m, HALF), Some(ranges[1]));
+        assert_eq!(m.committed_bytes(), m.used_bytes());
     }
 
     /// Each step that commits bytes, and each GC, first gives the ranges back that lie above the keep
@@ -547,7 +710,7 @@ mod tests {
                         let r = large(&mut m, bytes);
                         taken += usize::from(m.kept_large_bytes() < kept);
                         if let Some((_, committed)) = r {
-                            assert!((bytes..=bytes + bytes / 8).contains(&committed));
+                            assert!(committed >= bytes && committed - bytes <= bytes / 8);
                         }
                         r.map(|(i, bytes)| (i, bytes, true))
                     }
@@ -593,12 +756,14 @@ mod tests {
                 );
                 peak = peak.max(used);
                 let by_cap = used + m.max_cached_pages() * PAGE_SIZE;
+                // The cached pages of the floor come on top of the ranges.
+                let floor = m.cached_pages().min(MIN_CACHED_FREE_PAGES) * PAGE_SIZE;
                 let one = if m.kept.ranges.len() > 1 {
                     0
                 } else {
                     m.kept.bytes
                 };
-                let kept_below = m.committed_bytes() <= peak.max(by_cap) + one;
+                let kept_below = m.committed_bytes() <= (peak + floor).max(by_cap) + one;
                 assert!(
                     kept_below || m.keep_peak == 0,
                     "seed {seed} step {step}: {} committed, peak {peak}, by the cap {by_cap}",

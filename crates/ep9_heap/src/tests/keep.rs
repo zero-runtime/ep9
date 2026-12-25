@@ -5,7 +5,7 @@
 //! | [`crate::Heap::fix_root_range`] | a minor GC skips a range that its owner has filled, once a GC visited it; every other GC visits it |
 //! | LARGE-KEEP (memory/kept.rs) | the large objects that an automatic GC freed keep their pages for the next large objects, for some GCs or until a trim |
 //! | HUGE-GROUP (memory/group.rs) | small pages come 8 at a time, and the heap still commits no more than the program fills before the next GC |
-//! | STR-FILL ([`crate::Heap::set_raw_text`]) | the text of a new large cell of a raw text kind is not written; all other words hold `undefined` |
+//! | STR-FILL ([`crate::Heap::set_raw_text`]) | the text of a new cell of a raw text kind that is not from the TLAB is not written; all other words hold `undefined` |
 
 use core::ptr::NonNull;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -399,6 +399,103 @@ fn the_next_large_object_takes_the_pages_of_the_last_one() {
     }
 }
 
+/// How often the heap took memory from the OS.
+fn commits(heap: &Heap) -> usize {
+    heap.inner.borrow().mem.commits()
+}
+
+/// A heap for the loops below: page groups, no zapping (it is slow).
+fn loop_heap(budget: usize) -> Heap {
+    test_heap(|c| {
+        c.generational = true;
+        c.zap = false;
+        c.huge_pages = true;
+        c.initial_budget = budget;
+    })
+}
+
+/// A loop that makes cells of 16 KB and some small ones, all dead at once. A group of small pages came
+/// in, and most of its pages wait in the cache: they are above the bytes that the program uses. They did
+/// push out 56 of 510 ranges in each GC cycle, and the cells took them from the OS again.
+#[test]
+#[cfg_attr(miri, ignore = "needs more than the stand-in reservation")]
+fn a_loop_takes_no_memory_from_the_os_once_it_is_warm() {
+    let heap = loop_heap(8 << 20);
+    // In a bigger program the next small page brings a group once the heap uses 8 MiB. Here it comes by
+    // hand, in the first GC cycle.
+    while heap.inner.borrow().mem.used_bytes() < GROUPS_FROM {
+        node(&heap, 2048);
+    }
+    assert!(heap.inner.borrow_mut().mem.commit_group(2 << 20));
+    let mut at = Vec::new();
+    let mut gcs = heap.stats().collections;
+    while at.len() < 16 {
+        node(&heap, 2048);
+        (0..4).for_each(|_| _ = node(&heap, 2));
+        if heap.stats().collections > gcs {
+            gcs = heap.stats().collections;
+            at.push(commits(&heap));
+        }
+    }
+    let cached = heap.inner.borrow().mem.cached_pages();
+    assert!(cached > 0, "the case needs cached pages");
+    // A cell that a stale word on the stack holds in a minor GC is old then, so its range comes back at
+    // the next major GC: some cells per GC may need new pages.
+    let new_pages = at[15] - at[7];
+    assert!(new_pages < 8 * 10, "{at:?}");
+    heap.verify().expect("the heap is sound");
+}
+
+/// A cache of cells: each new cell takes the place of an old one, which a major GC frees some GCs later. 100
+/// cells of 64 KB need more ranges at one time than the first bound of the kept bytes had room for. With
+/// 75 cells of 16 KB a range waits for more GCs than the first bound of the age gave it (then more than half
+/// of the cells took new pages; now 1 of 12, because the keep peak sinks between two major GCs).
+#[test]
+#[cfg_attr(miri, ignore = "needs more than the stand-in reservation")]
+fn a_cache_takes_the_pages_of_its_dead_cells() {
+    for (cells, words) in [(100, 8192), (75, 2048)] {
+        let slots = slots(cells);
+        let heap = loop_heap(2 << 20);
+        range(&heap, &slots);
+        let mut most = 0;
+        let mut turn = |rounds: usize| {
+            for i in 0..rounds * cells {
+                slots[i % cells].init(node(&heap, words).to_value());
+                most = most.max(committed(&heap));
+            }
+            (commits(&heap), most)
+        };
+        // The heap is warm when it has seen some major GCs.
+        let warm = turn(20);
+        let after = turn(40);
+        let (made, new) = (40 * cells, after.0 - warm.0);
+        assert!(new < made / 4, "{new} of {made} cells took new pages");
+        let grown = after.1 - warm.1;
+        assert!(grown <= 2 << 20, "{grown} bytes more than before");
+        heap.verify().expect("the heap is sound");
+    }
+}
+
+/// Cells of many sizes find a range of about their size.
+#[test]
+#[cfg_attr(miri, ignore = "needs more than the stand-in reservation")]
+fn cells_of_many_sizes_share_the_ranges() {
+    let heap = loop_heap(2 << 20);
+    let mut x = 42_u32;
+    let mut turn = |cells: usize| {
+        for _ in 0..cells {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            node(&heap, 1024 + (x >> 8) as usize % 6144);
+        }
+        commits(&heap)
+    };
+    let warm = turn(3000);
+    let made = 3000;
+    let more = turn(made) - warm;
+    assert!(more < made / 5, "{more} of {made} cells took new pages");
+    heap.verify().expect("the heap is sound");
+}
+
 #[test]
 fn the_kept_pages_go_after_some_gcs_and_at_a_trim() {
     let heap = heap(true);
@@ -427,6 +524,53 @@ fn an_object_over_the_bound_is_not_kept() {
     assert_eq!((kept(&heap), committed(&heap)), (0, base));
 }
 
+/// IDLE-TRIM with much alive, where a full GC would mark a lot: the ranges go with no GC, but for two first
+/// budgets of them. Once for each time that the heap works, and only if a first budget or more goes.
+#[test]
+#[cfg_attr(miri, ignore = "30 MiB of allocations")]
+fn an_idle_heap_with_much_alive_gives_its_ranges_back() {
+    const MIB: usize = 1 << 20;
+    let slots = slots(300);
+    let heap = test_heap(|c| {
+        c.generational = true;
+        c.initial_budget = 2 * MIB;
+    });
+    range(&heap, &slots);
+    // 11 MiB: more than the 4 first budgets that the GC of an idle heap may find alive.
+    let (live, burst) = slots.split_at(180);
+    for s in live {
+        s.init(node(&heap, 8192).to_value());
+    }
+    heap.collect_auto_with_words(false, &[]);
+    let burst = |cells: usize| {
+        for s in &burst[..cells] {
+            s.init(node(&heap, 8192).to_value());
+        }
+        burst.iter().for_each(|s| s.init(Value::UNDEFINED));
+        heap.collect_auto_with_words(false, &[]);
+    };
+    for _ in 0..2 {
+        burst(120);
+        let (ranges, all, gcs) = (kept(&heap), committed(&heap), heap.stats().collections);
+        assert!(ranges > 6 * MIB, "{ranges}");
+        assert!(heap.idle_trim_due());
+        heap.trim_idle();
+        let left = kept(&heap);
+        assert!((3 * MIB..=4 * MIB).contains(&left), "{left}");
+        assert_eq!(committed(&heap), all - (ranges - left));
+        assert_eq!(heap.stats().collections, gcs, "no GC");
+        assert!(!heap.idle_trim_due(), "once");
+    }
+    burst(70);
+    assert!(
+        (4 * MIB..=6 * MIB).contains(&kept(&heap)),
+        "{}",
+        kept(&heap)
+    );
+    assert!(!heap.idle_trim_due(), "the next work takes them");
+    heap.verify().expect("the heap is sound");
+}
+
 // ---- raw text -------------------------------------------------------------------------------
 
 #[test]
@@ -441,9 +585,9 @@ fn the_text_of_a_large_raw_cell_is_not_written() {
     let c = text(&heap, len);
     assert!(all_words(c, (2, words - 1), 0), "new pages hold 0");
     assert_eq!(word(c, 8 * (words - 1)), UNDEFINED, "the word with the end");
-    // A small cell of the kind, and a large cell of another kind, are filled.
-    let small = text(&heap, 256);
-    assert!(all_words(small, (2, 34), UNDEFINED));
+    // A cell of the TLAB, and a large cell of another kind, are filled.
+    let small = text(&heap, 200);
+    assert!(all_words(small, (2, 27), UNDEFINED));
     let other = node(&heap, MAX_SMALL_SIZE);
     assert!(all_words(other, (2, MAX_SMALL_SIZE), UNDEFINED));
     heap.collect_auto_with_words(false, &[]);
@@ -454,4 +598,131 @@ fn the_text_of_a_large_raw_cell_is_not_written() {
     heap.collect_auto_with_words(false, &[]);
     let node = node(&heap, words - 2);
     assert!(all_words(node, (2, words), UNDEFINED));
+}
+
+/// STR-FILL in a small page: the text of a cell of the overflow TLAB is not written, its last word is.
+#[test]
+fn the_text_of_a_medium_raw_cell_is_not_written() {
+    let heap = heap(true);
+    heap.set_raw_text(TEXT);
+    // The first cell of a line or less makes the TLAB. The next ones do not fit its filled part or are
+    // too big for its hole, so they go to the overflow TLAB of another page.
+    let cells: Vec<_> = (0..40).map(|_| text(&heap, 8000)).collect();
+    let raw = cells.iter().filter(|&&c| word(c, 16) == 0).count();
+    assert!(raw > 0, "no cell in new pages of the overflow TLAB");
+    for &c in &cells {
+        assert!([0, UNDEFINED].contains(&word(c, 16)));
+        assert_eq!(word(c, 8 * (8016 / 8 - 1)), UNDEFINED);
+    }
+    heap.collect_auto_with_words(false, &[]);
+    heap.verify().expect("the heap is sound");
+}
+
+// ---- zeroed and unfilled cells --------------------------------------------------------------
+
+/// Every byte after word0 is 0, wherever the cell comes from: the TLAB, the overflow TLAB, new pages, the
+/// pages of a freed cell.
+#[test]
+fn a_zeroed_cell_holds_zeros() {
+    let heap = heap(true);
+    for turn in 0..3 {
+        for size in [
+            16,
+            24,
+            200,
+            256,
+            264,
+            4096,
+            8192,
+            8200,
+            20_000,
+            PAGE_SIZE + 40,
+        ] {
+            let c = heap.alloc_zeroed(TEXT, size).unwrap();
+            assert!(all_words(c, (1, size.div_ceil(8)), 0), "{turn} {size}");
+            // SAFETY: the count of a `TEXT` cell.
+            unsafe { c.field::<u64>(8).write(size as u64 - 16) };
+            // Old bytes for the next turn.
+            if size > 16 {
+                // SAFETY: the bytes of the live cell after its count.
+                unsafe { c.field::<u8>(16).write_bytes(0xAB, size - 16) };
+            }
+        }
+        heap.collect_auto_with_words(false, &[]);
+        heap.verify().expect("the heap is sound");
+    }
+    assert!(matches!(
+        heap.alloc_zeroed(KindId::new(200).unwrap(), 9000),
+        Err(crate::AllocError::UnknownKind(_))
+    ));
+}
+
+/// The OS refuses a decommit when the process has as many mappings as it may have. The pages of a dead
+/// cell then go in another way (Linux), or they stay with their bytes: a zeroed cell holds 0 in each case.
+#[test]
+#[cfg(not(miri))]
+fn a_zeroed_cell_holds_zeros_when_the_os_refuses_a_decommit() {
+    use crate::memory::test_decommit_fail;
+    for refused in 1..=2 {
+        let heap = heap(true);
+        for turn in 0..3 {
+            for size in [9000, 20_000, PAGE_SIZE + 40] {
+                let c = heap.alloc_zeroed(TEXT, size).unwrap();
+                assert!(all_words(c, (1, size.div_ceil(8)), 0), "{turn} {size}");
+                // SAFETY: the count of the live `TEXT` cell, and the bytes after it.
+                unsafe {
+                    c.field::<u64>(8).write(size as u64 - 16);
+                    c.field::<u8>(16).write_bytes(0xAB, size - 16);
+                }
+            }
+            // An explicit GC keeps no range: each one goes to the OS.
+            test_decommit_fail::with(refused, || heap.collect_with_words(&[]));
+            assert_eq!(kept(&heap), 0);
+            let zeros = heap.inner.borrow().mem.new_pages_hold_zeros();
+            assert_eq!(zeros, refused == 1 && cfg!(target_os = "linux"));
+        }
+    }
+}
+
+/// The caller of `alloc_unfilled` writes the words. Until then a cell that is not from the TLAB holds the
+/// zap word in a debug build, so that the verifier finds a word that the caller forgot.
+#[test]
+fn an_unfilled_cell_holds_what_its_caller_writes() {
+    let slots = slots(1);
+    let heap = heap(true);
+    range(&heap, &slots);
+    for n in [1, 40, 1000, 1100, 5000] {
+        // SAFETY: every word after word0 is written below.
+        let c = unsafe { heap.alloc_unfilled(NODE, NODE_HEADER + 8 * n) }.unwrap();
+        // SAFETY: a live cell.
+        assert_eq!(unsafe { c.header() }.kind(), NODE.get());
+        if cfg!(debug_assertions) && n > MAX_SMALL_SIZE / 8 {
+            assert_eq!(word(c, NODE_HEADER), crate::layout::ZAP_WORD);
+        }
+        // SAFETY: the meta word and the slots of the new cell.
+        unsafe {
+            c.field::<u64>(8).write(n as u64);
+            c.slots(NODE_HEADER, n)
+                .iter()
+                .enumerate()
+                .for_each(|(i, s)| s.init(Value::int32(i as i32)));
+        }
+        slots[0].init(c.to_value());
+        heap.collect_auto_with_words(true, &[]);
+        heap.collect_auto_with_words(false, &[]);
+        assert_eq!(
+            word(c, NODE_HEADER + 8 * (n - 1)),
+            Value::int32(n as i32 - 1).to_bits()
+        );
+        heap.verify().expect("the heap is sound");
+    }
+    // A fixed size and a wrong size give the results of `alloc`.
+    // SAFETY: a cell of the TLAB is filled, so nothing is left to write; no cell comes with an error.
+    unsafe {
+        assert!(heap.alloc_unfilled(LEAF, 24).is_ok());
+        assert!(matches!(
+            heap.alloc_unfilled(LEAF, 9000),
+            Err(crate::AllocError::WrongSize(_))
+        ));
+    }
 }

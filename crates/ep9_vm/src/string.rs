@@ -579,7 +579,7 @@ impl FlatUnit for u16 {
                     *d = u16::from(u);
                 }
             }
-            JsStr::Utf16(x) => dst.copy_from_slice(x),
+            JsStr::Utf16(x) => ep9_platform::copy::copy_units(dst, x),
         }
     }
 }
@@ -865,10 +865,10 @@ fn alloc_string(rt: &Runtime, len: usize, utf16: bool) -> CellPtr {
 
 pub(crate) fn new_string_latin1(rt: &Runtime, bytes: &[u8]) -> u64 {
     let c = alloc_string(rt, bytes.len(), false);
-    // SAFETY: the new cell has room for `len` bytes at +16 (alloc_string).
-    unsafe {
-        core::ptr::copy_nonoverlapping(bytes.as_ptr(), c.field::<u8>(strf::DATA), bytes.len())
-    };
+    // SAFETY: the new cell has room for `len` bytes at +16 (alloc_string), and no other reference to it
+    // exists yet.
+    let text = unsafe { core::slice::from_raw_parts_mut(c.field::<u8>(strf::DATA), bytes.len()) };
+    ep9_platform::copy::copy_bytes(text, bytes);
     c.to_value().to_bits()
 }
 
@@ -885,10 +885,10 @@ pub(crate) fn new_string_utf16(rt: &Runtime, units: &[u16]) -> u64 {
 /// test wants the cross-encoding case).
 pub(crate) fn new_seq_utf16(rt: &Runtime, units: &[u16]) -> u64 {
     let c = alloc_string(rt, units.len(), true);
-    // SAFETY: the new cell has room for `len` u16 at +16 (8-aligned).
-    unsafe {
-        core::ptr::copy_nonoverlapping(units.as_ptr(), c.field::<u16>(strf::DATA), units.len())
-    };
+    // SAFETY: the new cell has room for `len` u16 at +16 (8-aligned), and no other reference to it
+    // exists yet.
+    let text = unsafe { core::slice::from_raw_parts_mut(c.field::<u16>(strf::DATA), units.len()) };
+    ep9_platform::copy::copy_units(text, units);
     c.to_value().to_bits()
 }
 
@@ -1580,7 +1580,7 @@ pub(crate) fn new_string_joined(rt: &Runtime, pre: &[u8], mid: JsStr<'_>, post: 
         let d = unsafe { core::slice::from_raw_parts_mut(c.field::<u8>(strf::DATA), len) };
         d[..a].copy_from_slice(pre);
         match mid {
-            JsStr::Latin1(m) => d[a..b].copy_from_slice(m),
+            JsStr::Latin1(m) => copy_bytes(&mut d[a..b], m),
             JsStr::Utf16(u) => narrow_into(&mut d[a..b], u),
         }
         d[b..].copy_from_slice(post);
@@ -1754,8 +1754,8 @@ fn short_substring(rt: &Runtime, f: u64, from: usize, to: usize) -> u64 {
 /// GC point before `fill`, none in it: `fill` may read views of live strings.
 pub(crate) fn new_latin1_with(rt: &Runtime, len: usize, fill: impl FnOnce(&mut [u8])) -> u64 {
     let c = alloc_string(rt, len, false);
-    // SAFETY: the new cell has room for `len` bytes at +16 (alloc_string), the heap fills new
-    // memory, and no other reference to the cell exists yet.
+    // SAFETY: the new cell has room for `len` bytes at +16 (alloc_string), they are bytes of mapped memory
+    // (old ones, or 0) that `fill` only writes, and no other reference to the cell exists yet.
     fill(unsafe { core::slice::from_raw_parts_mut(c.field::<u8>(strf::DATA), len) });
     c.to_value().to_bits()
 }
@@ -1767,7 +1767,7 @@ pub(crate) fn copy_bytes(dst: &mut [u8], src: &[u8]) {
     let n = src.len();
     assert!(n == dst.len());
     if n > json_quote::SMALL {
-        dst.copy_from_slice(src);
+        ep9_platform::copy::copy_bytes(dst, src);
         return;
     }
     // SAFETY: both slices have `n <= SMALL` bytes, and a `&mut` does not overlap a `&`.

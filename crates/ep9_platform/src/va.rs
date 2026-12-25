@@ -220,6 +220,17 @@ impl Reservation {
         }
     }
 
+    /// Takes the pages of a committed range from the OS in one call, for a caller that writes all of them
+    /// soon: one call costs less than one page fault for each (Linux 5.14, `MADV_POPULATE_WRITE`; nothing
+    /// on other systems and in an older kernel). Contents and access stay. A page that does not come here
+    /// comes at its first use.
+    pub fn populate(&self, offset: usize, len: usize) {
+        if let Ok(addr) = self.subrange(offset, len) {
+            // SAFETY: `subrange` checked that the range lies inside this reservation.
+            unsafe { sys::populate(addr, len) };
+        }
+    }
+
     /// Drops the pages of `[base + offset, base + offset + len)` and makes them inaccessible.
     /// The range stays reserved. A later commit gives zero-filled pages.
     ///
@@ -231,6 +242,21 @@ impl Reservation {
         // SAFETY: the range is inside this reservation (`subrange`), and the caller guarantees
         // nothing still uses it.
         unsafe { sys::decommit(addr, len) }
+    }
+
+    /// Drops the pages of a committed range, which stays committed and then reads as zero (Linux; an
+    /// error on other systems). It needs no new mapping: [`Reservation::decommit`] of a part splits a
+    /// mapping, and Linux refuses that when the process has as many as it may have (`vm.max_map_count`,
+    /// 65,530 by default).
+    ///
+    /// # Safety
+    /// As [`Reservation::decommit`].
+    pub unsafe fn discard(&self, offset: usize, len: usize) -> io::Result<()> {
+        let addr = self.subrange(offset, len)?;
+        self.check_plain()?;
+        // SAFETY: the range is inside this reservation (`subrange`), and the caller guarantees that
+        // nothing still uses it.
+        unsafe { sys::discard(addr, len) }
     }
 
     /// Splits the huge page around the page at `offset`, if there is one ([`Reservation::advise_huge`]).
