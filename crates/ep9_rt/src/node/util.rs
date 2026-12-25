@@ -298,7 +298,7 @@ fn nothing<'s>(
 }
 
 /// `n.comparisons()`: the record of `lib/comparisons.js`, made at the first call.
-fn comparisons<'s>(
+pub(super) fn comparisons<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,

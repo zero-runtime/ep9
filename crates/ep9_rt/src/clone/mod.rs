@@ -429,7 +429,7 @@ pub(crate) fn clone_value<'s>(
                     "Found invalid value in transferList.",
                 ));
             }
-            if cx.is_detached_buffer(e) {
+            if cx.is_detached_buffer(e) || cx.is_undetachable(e) {
                 return Err(data_clone_error(
                     cx,
                     k,

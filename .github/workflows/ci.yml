@@ -53,7 +53,7 @@
 #   sp-tsrs-win ...... tsrs_cli on Windows: recorded, not blocking   (Windows x64)
 #   fuzz-smoke ....... cargo-fuzz, 60 s per target (front end, unit  (Linux x64)
 #                      loader); prints only the crash count and hashes (V9-A17)
-#   rt ............... ep9_rt, ep9_inspector, ep9_url, ep9_http      (4 targets, 3 or 4 jobs each)
+#   rt ............... ep9_rt, ep9_inspector, ep9_url, ep9_http, tsc and prettier (4 targets, 3 or 4 jobs each)
 #   rx1 .............. RX1 against RX0                               (Linux x64, 2 jobs)
 #   bench-set ........ the bench mode (inputs bench_base, bench_head): (Linux x64,
 #                      cachegrind Ir of ep9 at base and head, BENCH-SET  Linux arm64)
@@ -2213,6 +2213,30 @@ jobs:
       - if: ${{ matrix.leg == 'release run' || (matrix.leg == 'release' && matrix.target.name != 'windows-x64') }}
         env: { EP9_RT_BIN: target/release/ep9rt }
         run: cargo build --locked -p ep9_rt --release --bins && cargo test --locked -p ep9_cli --release --test run -- --include-ignored
+      # The gate of M4 exit 3 (tools/m4-tools; research 33, P3 and P4): tsc 6.0.3 builds hono and
+      # prettier 3.10.2 formats 100 files, as npm gives them, in the release ep9 of the step before
+      # (T0 and T1): every file is equal to the one of node 24.22.1. In this job, not in one of its
+      # own: it needs no build here, and all lanes share the macOS machines. The programs come by
+      # their sha512 pins; one retry, because the downloads are the network step.
+      - name: tsc and prettier in ep9 against node (M4 exit 3)
+        if: ${{ (matrix.leg == 'release' && matrix.target.name != 'windows-x64') || matrix.leg == 'release run' }}
+        env:
+          EXE: ${{ runner.os == 'Windows' && '.exe' || '' }}
+          TARGET: ${{ matrix.target.name }}
+        run: |
+          bash scripts/sync-npm-pins.sh || {
+            echo "::warning::scripts/sync-npm-pins.sh failed; one retry in 20 s"
+            sleep 20
+            bash scripts/sync-npm-pins.sh
+          }
+          node tools/m4-tools/run.mjs --ep9 "target/release/ep9$EXE" --mode T0,T1 --target "$TARGET" --out out/m4-tools.json
+      - name: The report of tsc and prettier
+        if: ${{ !cancelled() && startsWith(matrix.leg, 'release') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: m4-tools-${{ matrix.target.name }}-${{ matrix.leg }}
+          path: out/m4-tools.json
+          if-no-files-found: ignore
       # crates/ep9_inspector (lane L4 item C2-a): its own workspace, so the root
       # Cargo.lock does not change. The session model tests, and the self-test of the scripted
       # CDP harness tools/cdp: it drives node 24.22.1 --inspect-brk (set up above) through the

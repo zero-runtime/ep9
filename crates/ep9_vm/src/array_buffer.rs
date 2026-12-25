@@ -708,6 +708,22 @@ pub(crate) fn detach(rt: &Runtime, b: u64, key: u64) -> BufResult<()> {
     Ok(())
 }
 
+/// Gives the ArrayBuffer `b` a `[[ArrayBufferDetachKey]]` that no caller has: `transfer` and
+/// a structured clone cannot take its bytes away from now on. Not a GC point.
+pub(crate) fn make_undetachable(rt: &Runtime, b: u64) -> BufResult<()> {
+    if buffer_class(rt, b) != Some(ObjectClass::ArrayBuffer) {
+        return Err(Fail::Type("Receiver is not an ArrayBuffer"));
+    }
+    object::engine_slot_set(rt, b, slot::DETACH_KEY, int32_bits(1));
+    Ok(())
+}
+
+/// True if `b` is an ArrayBuffer with a detach key.
+pub(crate) fn has_detach_key(rt: &Runtime, b: u64) -> bool {
+    buffer_class(rt, b) == Some(ObjectClass::ArrayBuffer)
+        && object::slot_get(b, slot::DETACH_KEY) != UNDEFINED
+}
+
 /// The steps 2-4 of design §5.2 on a non-shared buffer `b` that is not detached: zero every
 /// view, flag the buffer, drop its store. Not a GC point.
 fn detach_unchecked(rt: &Runtime, b: u64) {
@@ -1754,4 +1770,29 @@ pub(crate) fn write_bytes(rt: &Runtime, b: u64, index: u64, bytes: &[u8]) -> Buf
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), dst, n) };
     }
     Ok(())
+}
+
+/// Gives `f` the bytes `[index, index + count)` of the ArrayBuffer `b` to write into; no byte is no
+/// access, as [`read_bytes`]. Not a GC point.
+pub(crate) fn fill_bytes<R>(
+    rt: &Runtime,
+    b: u64,
+    index: u64,
+    count: u64,
+    f: impl FnOnce(&mut [u8]) -> R,
+) -> BufResult<R> {
+    if count == 0 {
+        return Ok(f(&mut []));
+    }
+    let n = usize::try_from(count)
+        .map_err(|_| Fail::Range("Offset is outside the bounds of the buffer"))?;
+    let dst = checked_range(rt, b, index, n)?;
+    if is_shared(b) {
+        return Err(Fail::Type("Receiver is not an ArrayBuffer"));
+    }
+    // SAFETY: `dst` was checked against the live, non-shared store, whose bytes all have a value (a
+    // new store is zeros). `f` cannot reach the store in another way while the slice lives: it has no
+    // `Runtime` (the caller holds the `Cx`), so it runs no JS and no GC, and only this thread uses a
+    // store that is not shared.
+    Ok(f(unsafe { core::slice::from_raw_parts_mut(dst, n) }))
 }

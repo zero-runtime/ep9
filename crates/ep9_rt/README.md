@@ -7,6 +7,11 @@ The crate is a member of the root workspace since the join (stage 6). Two binari
 one command line (`src/cli.rs`): `ep9 run <file>` (`crates/ep9_cli/src/runtime.rs`; its default
 port is the env var `PORT`, else 3000) and the dev binary `ep9rt` (no default port).
 
+The command `ep9` raises the soft limit of open files of the process at its start, as node does, with
+`ep9_platform::raise_open_file_limit()`. The library does not, and neither does `ep9rt`: a host that
+embeds `ep9_rt` calls that function itself if its programs open many files or connections at once
+(macOS gives a shell 256, Linux 1,024).
+
 ## Commands
 
 Run these from the repo root. Sync the 3 forks first (a missing path fails every cargo command):
@@ -35,7 +40,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | 1 RT-SKEL | own workspace; the loop core; timers, immediates, `queueMicrotask`; the turn and the drain; the keep table; the loader (`./`, `../`, `/`, `file:`; format by extension; built-in ids); `ep9rt`; the `rt` CI job | no |
 | 2 RT-PKG | `oxc_resolver` 11.25.0 (`node_modules`, `exports`, `imports`, conditions); the `package.json` `type`; the CommonJS loader (`require`, `module.exports`, the require cache, JSON); the entry format of node; `-e` with the CommonJS names | no |
 | 3 RT-NODE-A | node's syntax detection; `process`, `console`, `node:events`, `node:path`, `node:os`, `node:fs` (sync), `node:module`, `node:timers`; the exit events and node's exit codes | no |
-| 4 RT-NODE-B | `node:util`, `node:buffer`, async `fs`, the tokio reactor [W4-2: the tokio reactor (made at the first listen) and src/net/ (TCP) are built; DL RT-NET-DEPS] | no |
+| 4 RT-NODE-B | `node:util`, `node:buffer` (built with M4 exit 3, below), async `fs` (built: the callback and promise forms on the sync calls), the tokio reactor [W4-2: the tokio reactor (made at the first listen) and src/net/ (TCP) are built; DL RT-NET-DEPS] | no |
 | 5 RT-HOOKS | the VM hooks HH-1 to HH-9, one PR each [2026-12-16, RT S5: HH-2 built (`Isolate::set_import_meta_hook`); 2026-12-25: HH-4 (`Cx::require_module`), HH-5 (`Cx::run_script_in_wrapper`) and HH-9 (`Isolate::set_module_error_hook`) built; `import.meta` has `dirname`, `filename`, `main`, `resolve`, `url` (node's order; `src/module/meta.rs`)] | yes |
 | 6 RT-JOIN | a root member; `ep9 run` (built; DL RT-JOIN) [MVP W3-3 AOT-RUN, not on the list: `src/load.rs`, the host hook for the bytecode units of ES module files (the binary gives the unit loader: `ep9 run --unit-dir`, `crates/ep9_cli/src/units.rs`; `ep9rt` has none), the compile counts, `--load-stats`] | yes |
 | M4 W6 P1 CLONE | `structuredClone` and `DOMException` (`src/clone/`, below) | no |
@@ -217,8 +222,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   explained by the rule R-UCD replay; 0 unexplained; ep9rt gave the port's answer on every
   case (`tools/url-ref/README.md`).
 - Gap: the legacy part of `node:url` (`url.parse`, `url.format`, `url.resolve`,
-  `url.resolveObject`, `url.Url`: route NODE-URL), `url.fileURLToPathBuffer` (ep9rt has no
-  Buffer). `url.URLPattern` came with phase U6c (below).
+  `url.resolveObject`, `url.Url`: route NODE-URL), `url.fileURLToPathBuffer`. `url.URLPattern` came with phase U6c (below).
 - Startup (U4b): the bootstrap compiles `lib/url.js` (about 85 KB, was 70 KB): `ep9rt -e 0`
   6.27 ms -> 6.79 ms, the median of 300 runs (hyperfine -N; 69.9 M -> 74.7 M instructions,
   peak RSS 11.6 MiB -> 12.4 MiB; M, release, Mac, both binaries in one run), and the boot under
@@ -413,8 +417,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   compiles as neither gives the error of the module if its first fault is an `import` or an `export`.
 - Built-in modules are made at their first use and kept in `K.mods`: `node:process`,
   `node:events` and the `process` object are embedded JS (`src/node/lib/`) on Rust host
-  functions (`lib/events.js` is a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`); `node:path` (posix; win32 on Windows, and `path.win32` everywhere), `node:os`, `node:fs` (the sync subset), `node:module` and
-  `console` are Rust. `node:timers` holds the 6 timer globals. Under `import` a built-in module
+  functions (`lib/events.js` is a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`); `node:path` (posix; win32 on Windows, and `path.win32` everywhere), `node:os`, `node:module` and
+  `console` are Rust; the modules of M4 exit 3 have their own section below. `node:timers` holds the 6 timer globals. Under `import` a built-in module
   has its default export and one named export per property (copies until HH-3). Any other id of
   the built-in table throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - The globals `process` (an accessor, as node's) and `console` are made at their first read.
@@ -448,18 +452,56 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   program can add `--expose-internals` or `--expose-gc` with a `// node-flag:` line). A
   CommonJS or `-e` entry that throws runs no drain (node's form); a `--script` entry still runs
   one (the ep9 CLI form).
-- `node:fs` (sync): a relative path is relative to `process.cwd()` (`RuntimeOptions::cwd`); a
-  write takes node's flag strings (an `x` flag throws `EEXIST` if the file is there), `mode`
-  (unix), the `utf8`, `latin1` and `ascii` encodings and the bytes of any TypedArray or
-  DataView; `recursive` and `force` must be booleans. Another encoding name (`hex`, `base64`:
-  `node:buffer`, stage 4) throws `ERR_INVALID_ARG_VALUE`.
+- `node:fs`: a relative path is relative to `process.cwd()` (`RuntimeOptions::cwd`); the rest is in
+  the section of M4 exit 3 below.
 - A rejection that no handler took in the drain goes to the `unhandledRejection` listeners, else to
   those of `uncaughtException` with the origin `unhandledRejection` (`turn.rs`).
 - `console` (`console.rs`, `console_state.rs`): the output functions, `assert`, `count`, `group`,
   `table`, `time`, `trace`.
-- Not yet: the `Timeout` object (a timer is an int32 id), `node:buffer` (a read
-  with no encoding gives a `Uint8Array`), the event `rejectionHandled` (the VM tells no late
+- Not yet: the `Timeout` object (a timer is an int32 id), the event `rejectionHandled` (the VM tells no late
   handler), the `Console` class, the `MODULE_TYPELESS_PACKAGE_JSON` warning.
+
+## The modules that tsc and prettier use (M4 exit 3)
+
+`tsc` 6.0.3 and prettier 3.10.2, as npm gives them, run in ep9 with the output of node 24.22.1:
+376 files of a build of hono and 100 formatted files, equal byte by byte. `tools/m4-tools/run.mjs`
+checks it (CI: the release legs of the job `rt`, on the 4 targets, T0 and T1). Each module holds what
+the two programs load or call, not all of node's; the head of each file in `src/node/lib/` names
+what is left out. A function that is not here is absent (a call is a TypeError), a module that is
+not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
+
+| Module | Files | What is here |
+|---|---|---|
+| `node:buffer`, the global `Buffer` | `src/node/buffer/`, `lib/buffer.js` | `from`, `alloc`, `allocUnsafe`, `concat`, `byteLength`, `isBuffer`, `isEncoding`, `compare`, `equals`, `toString`, `write`, `copy`, `fill`, `slice`, `subarray`, `indexOf`, `lastIndexOf`, `includes`, `toJSON`; utf8, utf16le, latin1, ascii, hex, base64, base64url; node's pool |
+| `node:fs`, `node:fs/promises` | `fs.rs`, `fs/`, `lib/fs.js`, `lib/fs_async.js`, `lib/fs_stats.js` | the sync functions of files, folders and descriptors; `lstat`, `stat`, `readFile`, `readdir` with a callback; `lstat`, `mkdir`, `readdir`, `readFile`, `stat`, `writeFile` with a promise |
+| `node:assert`, `node:assert/strict` | `assert.rs`, `lib/assert.js` | all but `CallTracker` |
+| `node:stream`, `node:stream/consumers` | `stream.rs`, `lib/stream.js` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `addAbortSignal`; `text` |
+| `node:crypto` | `crypto.rs`, `lib/crypto.js` | `createHash` with sha256, sha1, md5 |
+| `node:readline` | `stream.rs`, `lib/readline.js` | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
+| `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`; `startupSnapshot.isBuildingSnapshot` |
+| the globals `AbortController`, `AbortSignal` | `abort.rs`, `lib/abort_controller.js` | all but the transfer to another thread |
+
+- Each is made at its first use, so the start of a program does not pay for them.
+- Memory of `Buffer`: a number from the script becomes a place only after it is cut to the length
+  that the view has at that moment, and the engine checks the range again. A view on a detached or
+  shrunk buffer has 0 bytes (`tests/e2e/buffer/memory.js`).
+- `node:fs`: the usual calls of the sync functions (a string path, no option but the usual ones) run
+  in Rust (`fs/front.rs`); every other call opens one of the 3 JS files. So a program that reads and
+  writes files does not pay for them at its start.
+- The async forms check the arguments at the call. Then each step that node gives to a thread (open,
+  size, read, close) runs in the calling thread, in the next POLL phase of the loop. There is no thread
+  pool. One read takes 512 KB at most, as in node, so timers run and an abort counts between two
+  pieces of a long file; a read of a pipe with no data holds the loop until some come. The phase of a callback and the places where an `AbortSignal` is asked are node's. Two
+  operations that a program starts together end in the order of the calls; in node that is a race.
+- Errors have node's `code`, `errno`, `syscall`, `path` and text on each system (`fs/error.rs`).
+- A failed `assert.ok(x)` shows the expression, as node does. ep9 reads the source line from the
+  file again; for code with no file (`eval`) the message is `0 == true`.
+- A `Hash` is no stream. It keeps up to 1 MiB of the bytes, in at most 1,024 pieces, and gives them to
+  the hash in one call.
+- The pool of the small Buffers cannot be transferred away (it has a detach key).
+- Gaps: `readable.setEncoding` (it needs `node:string_decoder`), `process.stdin`, `{ bigint: true }`
+  of the stat functions, a path of bytes that are no UTF-8 on Windows (each throws); `console.log` of
+  a Buffer above 1 MiB does not show keys that a program added.
 
 ## node:util (map M4 S4 RT-NODE-B, the util part)
 
@@ -551,8 +593,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - Gap (route ep9_vm, the GC): a weak listener (`kWeakHandler`) can live after a GC that would
   drop it in node: ep9's GC can keep the newest objects of a turn (a FinalizationRegistry probe
   keeps the last 2 of 4 objects; node drops all 4).
-- Not here yet: MessagePort (P3), the uncloneable mark of a MessageEvent (P5), AbortSignal
-  (W7), `captureRejections` of an EventEmitter.
+- Not here yet: MessagePort (P3), the uncloneable mark of a MessageEvent (P5),
+  `captureRejections` of an EventEmitter.
 
 ## node:vm (map M4 W8)
 

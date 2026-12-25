@@ -77,6 +77,9 @@ impl TurnHost for Rec {
             Task::Timer(id) | Task::Immediate(id) | Task::Close(id) => id,
             Task::Completion { op, result } => {
                 self.log.push(format!("completion {op} {result:?}"));
+                if let Some(f) = self.actions.get_mut(&op) {
+                    f(&self.lp);
+                }
                 return Turn::Continue;
             }
             Task::Drain => {
@@ -253,6 +256,8 @@ fn f_an_unrefd_timer_does_not_keep_the_loop_alive() {
     assert!(r.lp.set_timer_ref(u, false));
     assert_eq!(r.run(RunMode::Default), Stop::Done);
     assert_eq!(log(&r), "ref@1");
+    // The run ends when the last ref'd timer ran: it does not wait for the other one.
+    assert_eq!(r.clock.now_ms(), 1);
     // It runs while another timer keeps the loop alive.
     let mut r = Rec::new();
     let u = r.timer("unref", 10);
@@ -315,10 +320,34 @@ fn h_once_and_nowait_run_one_iteration() {
     assert_eq!(log(&r), "exit@1");
 }
 
+/// A step of a file operation runs in POLL, in the order of the calls. What it sets with
+/// `setImmediate` runs before what it sets with `setTimeout`, and the next step in the next POLL.
+#[test]
+fn h2_an_op_runs_in_poll_and_the_op_that_it_starts_in_the_next_one() {
+    let mut r = Rec::new();
+    let [a, b, c, j, t] = [(); 5].map(|()| r.lp.next_id());
+    r.names.insert(j, "j".into());
+    r.names.insert(t, "t".into());
+    r.lp.start_op(a);
+    r.lp.start_op(b);
+    r.immediate("i");
+    r.on(a, move |lp| {
+        lp.start_op(c);
+        lp.add_timer(t, 1, false);
+        lp.add_immediate(j);
+        lp.core.borrow_mut().last_id = c - 1;
+        assert!(lp.next_id() > t, "no id of an op that waits");
+    });
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    let steps = [a, b].map(|n| format!("completion {n} Ok(0)")).join(" ");
+    assert_eq!(log(&r), format!("{steps} i@0 j@0 completion {c} Ok(0) t@1"));
+    assert!(!r.lp.alive());
+}
+
 #[test]
 fn i_a_completion_posted_from_another_thread_wakes_poll() {
     let mut r = Rec::new();
-    r.lp.begin_op();
+    r.lp.begin_op(7);
     let waker = r.lp.waker();
     let poster = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(20));
@@ -616,7 +645,7 @@ fn no_io_runtime_before_the_first_io_handle() {
     let mut r = Rec::new();
     r.timer("t", 5);
     r.immediate("i");
-    r.lp.begin_op();
+    r.lp.begin_op(3);
     r.lp.waker().post(Task::Completion {
         op: 3,
         result: Ok(0),
@@ -814,7 +843,7 @@ fn io_age_counts_from_the_last_look_for_events() {
         Box::new(MonotonicClock::new()),
         Box::new(io_reactor()),
     ));
-    lp.begin_op();
+    lp.begin_op(1);
     lp.waker().post(Task::Drain);
     let mut h = Posts {
         lp: Rc::clone(&lp),
@@ -887,7 +916,7 @@ fn on_idle_runs_before_blocking_poll_only() {
         rec: Rec::new(),
         idle_calls: 0,
     };
-    h.rec.lp.begin_op();
+    h.rec.lp.begin_op(1);
     let waker = h.rec.lp.waker();
     let poster = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(10));
@@ -1044,7 +1073,7 @@ fn io_tasks_from_one_poll_are_grouped_into_contiguous_batches() {
 
     // 1. Two contiguous Io batches split by a Completion.
     let lp = Loop::new(Box::new(TestClock::new()), Box::new(ParkReactor::new()));
-    lp.begin_op();
+    lp.begin_op(7);
     let w = lp.waker();
     w.post(Task::Io {
         handle: 1,
@@ -1089,7 +1118,7 @@ fn io_tasks_from_one_poll_are_grouped_into_contiguous_batches() {
 
     // 2. Exit from the first Io batch stops before the completion and second batch.
     let lp = Loop::new(Box::new(TestClock::new()), Box::new(ParkReactor::new()));
-    lp.begin_op();
+    lp.begin_op(8);
     let w = lp.waker();
     w.post(Task::Io {
         handle: 1,
@@ -1115,7 +1144,7 @@ fn io_tasks_from_one_poll_are_grouped_into_contiguous_batches() {
 
     // 3. Termination set during the completion prevents the trailing Io batch from running.
     let lp = Loop::new(Box::new(TestClock::new()), Box::new(ParkReactor::new()));
-    lp.begin_op();
+    lp.begin_op(9);
     let w = lp.waker();
     w.post(Task::Io {
         handle: 1,
@@ -1219,7 +1248,7 @@ fn a_long_wait_trims_once() {
 #[test]
 fn an_event_in_the_wait_puts_the_trim_off() {
     let mut rec = Rec::new();
-    rec.lp.begin_op();
+    rec.lp.begin_op(1);
     rec.lp.waker().post(Task::Completion {
         op: 1,
         result: Ok(0),
@@ -1324,7 +1353,7 @@ fn a_trim_makes_no_timer_and_no_immediate_late() {
 #[test]
 fn no_trim_while_an_op_or_a_waiter_waits() {
     let mut h = trims_with_end(4000);
-    h.rec.lp.begin_op();
+    h.rec.lp.begin_op(7);
     let lp = Rc::clone(&h.rec.lp);
     let done = h.rec.timer("done", 1500);
     h.rec.timer("next", 1600);

@@ -18,6 +18,7 @@
 //! | [`linked`] | static registration of a linked `.o` unit (H35 S1, H35-Q3; M8-P3): [`linked::LinkedUnit`], the record the `ep9_unit` writer emits; [`linked::register`]; [`linked::linked_text`] | the static linker | always |
 //! | [`perf`] | profiler records of generated code for Linux `perf` (H24-Q2, H38 I2b): the perf map (`perf-<pid>.map`) and the jitdump file (`jit-<pid>.dump`, with its marker map on Linux) writers, and a jitdump reader; the caller picks the switch and the names | `std::fs`; `clock_gettime`, `mmap` | always |
 //! | [`prefetch`] | [`prefetch::prefetch_line`]: a hint to load a cache line soon | PREFETCHT0 / PRFM | always |
+//! | `open_files` | [`raise_open_file_limit`]: the soft limit of open files up to the hard one, as node at its start | `getrlimit`, `setrlimit`; nothing on Windows | always |
 //!
 //! Unit tests build `jit` and `unwind` without the features, so `cargo test --workspace` runs
 //! their tests.
@@ -27,6 +28,7 @@
 #[cfg(any(feature = "jit", test))]
 pub mod jit;
 pub mod linked;
+mod open_files;
 pub mod perf;
 pub mod prefetch;
 pub mod shared_mem;
@@ -42,6 +44,7 @@ pub mod unwind;
 pub mod va;
 pub mod waiters;
 
+pub use open_files::raise_open_file_limit;
 pub use spill::{
     SpillAbi, SpilledRegisters, load_word, with_spilled_registers, with_spilled_registers_abi,
 };

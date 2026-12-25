@@ -194,6 +194,7 @@ dependencies = [
  "ep9_bytecode",
  "ep9_frontend",
  "ep9_heap",
+ "ep9_platform",
  "ep9_rt",
  "ep9_tier",
  "ep9_unit",

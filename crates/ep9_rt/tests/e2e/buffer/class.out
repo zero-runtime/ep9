@@ -1,0 +1,50 @@
+{"type":"Buffer","data":[97,98,99,100,101,102]}
+{ type: 'Buffer', data: [ 97, 98, 99, 100, 101, 102 ] }
+{ type: 'Buffer', data: [] }
+true
+true
+true
+true
+false
+false
+false
+false
+false
+true
+true
+true
+true
+false
+false
+false
+false
+true
+true
+undefined
+undefined
+65536
+Buffer3
+true
+FastBuffer
+true
+true
+<Buffer 62 63 64 65 66 67>
+<Buffer 61 63 65>
+<Buffer 00 00 00>
+3,from,2,3,4,4,2,2,4,4,2,3
+true true 9007199254740991 536870888 { MAX_LENGTH: 9007199254740991, MAX_STRING_LENGTH: 536870888 } 50
+<Buffer 61 62 63 ... 3 more bytes>
+RangeError ERR_OUT_OF_RANGE The value of "INSPECT_MAX_BYTES" is out of range. It must be >= 0. Received -1 RangeError [ERR_OUT_OF_RANGE]: The value of "INSPECT_MAX_BYTES" is out of range. It must be >= 0. Received -1
+<Buffer 61 62 63, foo: 1, Symbol(s): 'v'> { z: <Buffer 61 62 63, foo: 1, Symbol(s): 'v'> } [ <Buffer 61 62 63, foo: 1, Symbol(s): 'v'> ] <Buffer > <Buffer 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ... 10 more bytes>
+<Buffer bar: { a: 1 }>
+{
+  get: [Function: get],
+  set: [Function: set],
+  enumerable: false,
+  configurable: true
+} 4
+65536 0 true 3
+8 8
+32768 24577 24576
+7 function
+true

@@ -1,0 +1,115 @@
+<Buffer 61 62 63 64 65 01 02>
+<Buffer 61 62 63>
+<Buffer >
+<Buffer 61 62 63 64 65 01 02 00 00 00 00 00 00 00 00 00 00 00 00 00>
+RangeError ERR_OUT_OF_RANGE The value of "length" is out of range. It must be >= 0 && <= 9007199254740991. Received -1 RangeError [ERR_OUT_OF_RANGE]: The value of "length" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+RangeError ERR_OUT_OF_RANGE The value of "length" is out of range. It must be an integer. Received 1.5 RangeError [ERR_OUT_OF_RANGE]: The value of "length" is out of range. It must be an integer. Received 1.5
+TypeError ERR_INVALID_ARG_TYPE The "length" argument must be of type number. Received type string ('3') TypeError [ERR_INVALID_ARG_TYPE]: The "length" argument must be of type number. Received type string ('3')
+TypeError ERR_INVALID_ARG_TYPE The "length" argument must be of type number. Received null TypeError [ERR_INVALID_ARG_TYPE]: The "length" argument must be of type number. Received null
+<Buffer >
+<Buffer >
+TypeError ERR_INVALID_ARG_TYPE The "list" argument must be an instance of Array. Received type number (5) TypeError [ERR_INVALID_ARG_TYPE]: The "list" argument must be an instance of Array. Received type number (5)
+TypeError ERR_INVALID_ARG_TYPE The "list[0]" argument must be an instance of Buffer or Uint8Array. Received type number (1) TypeError [ERR_INVALID_ARG_TYPE]: The "list[0]" argument must be an instance of Buffer or Uint8Array. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "list[1]" argument must be an instance of Buffer or Uint8Array. Received an instance of Uint16Array TypeError [ERR_INVALID_ARG_TYPE]: The "list[1]" argument must be an instance of Buffer or Uint8Array. Received an instance of Uint16Array
+TypeError ERR_INVALID_ARG_TYPE The "list[0]" argument must be an instance of Buffer or Uint8Array. Received undefined TypeError [ERR_INVALID_ARG_TYPE]: The "list[0]" argument must be an instance of Buffer or Uint8Array. Received undefined
+TypeError ERR_INVALID_ARG_TYPE The "list[1]" argument must be an instance of Buffer or Uint8Array. Received type string ('b') TypeError [ERR_INVALID_ARG_TYPE]: The "list[1]" argument must be an instance of Buffer or Uint8Array. Received type string ('b')
+TypeError ERR_INVALID_ARG_TYPE The "list" argument must be an instance of Array. Received an instance of Object TypeError [ERR_INVALID_ARG_TYPE]: The "list" argument must be an instance of Array. Received an instance of Object
+-1
+0
+-1
+-1
+RangeError ERR_OUT_OF_RANGE The value of "targetEnd" is out of range. It must be >= 0 && <= 6. Received 7 RangeError [ERR_OUT_OF_RANGE]: The value of "targetEnd" is out of range. It must be >= 0 && <= 6. Received 7
+1
+-1
+RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be >= 0 && <= 6. Received 7 RangeError [ERR_OUT_OF_RANGE]: The value of "sourceEnd" is out of range. It must be >= 0 && <= 6. Received 7
+RangeError ERR_OUT_OF_RANGE The value of "targetStart" is out of range. It must be >= 0 && <= 9007199254740991. Received -1 RangeError [ERR_OUT_OF_RANGE]: The value of "targetStart" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+TypeError ERR_INVALID_ARG_TYPE The "targetStart" argument must be of type number. Received type string ('1') TypeError [ERR_INVALID_ARG_TYPE]: The "targetStart" argument must be of type number. Received type string ('1')
+TypeError ERR_INVALID_ARG_TYPE The "target" argument must be an instance of Buffer or Uint8Array. Received type string ('x') TypeError [ERR_INVALID_ARG_TYPE]: The "target" argument must be an instance of Buffer or Uint8Array. Received type string ('x')
+1
+1
+1
+-1
+-1
+0
+TypeError ERR_INVALID_ARG_TYPE The "buf1" argument must be an instance of Buffer or Uint8Array. Received type number (1) TypeError [ERR_INVALID_ARG_TYPE]: The "buf1" argument must be an instance of Buffer or Uint8Array. Received type number (1)
+TypeError ERR_INVALID_ARG_TYPE The "buf2" argument must be an instance of Buffer or Uint8Array. Received type string ('a') TypeError [ERR_INVALID_ARG_TYPE]: The "buf2" argument must be an instance of Buffer or Uint8Array. Received type string ('a')
+true
+false
+false
+TypeError ERR_INVALID_ARG_TYPE The "otherBuffer" argument must be an instance of Buffer or Uint8Array. Received type string ('abc') TypeError [ERR_INVALID_ARG_TYPE]: The "otherBuffer" argument must be an instance of Buffer or Uint8Array. Received type string ('abc')
+<Buffer 62 63 64 65 66>
+bcdef
+<Buffer 62 63>
+bc
+<Buffer 65 66>
+ef
+<Buffer 61 62 63 64 65>
+abcde
+<Buffer 63 64>
+cd
+<Buffer 62 63>
+bc
+<Buffer >
+
+<Buffer 61 62 63 64 65 66>
+abcdef
+<Buffer >
+
+<Buffer 61 62>
+ab
+<Buffer >
+
+<Buffer 63 64 65 66>
+cdef
+<Buffer 61 62 63 64>
+abcd
+<Buffer >
+
+<Buffer 61 62 63 64 65 66>
+abcdef
+6
+123456
+4
+ab1234
+4
+ab2345
+2
+ab23yz
+RangeError ERR_OUT_OF_RANGE The value of "targetStart" is out of range. It must be >= 0. Received -1 RangeError [ERR_OUT_OF_RANGE]: The value of "targetStart" is out of range. It must be >= 0. Received -1
+abcxyz
+RangeError ERR_OUT_OF_RANGE The value of "sourceStart" is out of range. It must be >= 0 && <= 6. Received -1 RangeError [ERR_OUT_OF_RANGE]: The value of "sourceStart" is out of range. It must be >= 0 && <= 6. Received -1
+abcxyz
+RangeError ERR_OUT_OF_RANGE The value of "sourceStart" is out of range. It must be >= 0 && <= 6. Received 7 RangeError [ERR_OUT_OF_RANGE]: The value of "sourceStart" is out of range. It must be >= 0 && <= 6. Received 7
+abcxyz
+RangeError ERR_OUT_OF_RANGE The value of "sourceEnd" is out of range. It must be >= 0. Received -1 RangeError [ERR_OUT_OF_RANGE]: The value of "sourceEnd" is out of range. It must be >= 0. Received -1
+abcxyz
+0
+abcxyz
+4
+ab2345
+5
+a12345
+4
+abcxyz
+TypeError ERR_INVALID_ARG_TYPE The "target" argument must be an instance of Buffer or Uint8Array. Received type string ('x') TypeError [ERR_INVALID_ARG_TYPE]: The "target" argument must be an instance of Buffer or Uint8Array. Received type string ('x')
+abcxyz
+TypeError ERR_INVALID_ARG_TYPE The "target" argument must be an instance of Buffer or Uint8Array. Received undefined TypeError [ERR_INVALID_ARG_TYPE]: The "target" argument must be an instance of Buffer or Uint8Array. Received undefined
+abcxyz
+3
+abcxyz
+0
+abcxyz
+6
+123456
+0
+abcxyz
+5
+23456z
+5 ababcdeh 5 bcdehdeh
+<Buffer 6e 65 77>
+<Buffer 01 02>
+<Buffer 61 62>
+<Buffer 61>
+TypeError ERR_INVALID_ARG_TYPE The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received type number (5) TypeError [ERR_INVALID_ARG_TYPE]: The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received type number (5)
+<Buffer 00 00>
+from,3,concat,2,object,0

@@ -269,6 +269,40 @@ impl<'s> Cx<'s> {
         self.bytes_result(r)
     }
 
+    /// Gives `f` the `count` bytes of the ArrayBuffer `buffer` from byte `to` on, to write into: a
+    /// read of the system puts the bytes of a file in their place, with no copy. `f` has no `Cx`, so
+    /// no JS and no collection runs in it. The errors of [`Cx::read_buffer_bytes`], and a TypeError
+    /// for a SharedArrayBuffer (another thread may use its bytes): then `f` does not run. A `count`
+    /// of 0 gives `f` no bytes and looks at no buffer.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let proto = cx.new_object();
+    ///     let b = cx.allocate_array_buffer(proto, 8, None)?;
+    ///     let n = cx.fill_buffer_bytes(b, 2, 3, |bytes| {
+    ///         bytes.copy_from_slice(&[1, 2, 3]);
+    ///         bytes.len()
+    ///     })?;
+    ///     let mut out = Vec::new();
+    ///     cx.read_buffer_bytes(b, 0, 8, &mut out)?;
+    ///     assert_eq!((n, &out[..]), (3, &[0, 0, 1, 2, 3, 0, 0, 0][..]));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn fill_buffer_bytes<R>(
+        &mut self,
+        buffer: impl Into<Local<'s>>,
+        to: u64,
+        count: u64,
+        f: impl FnOnce(&mut [u8]) -> R,
+    ) -> JsResult<R> {
+        let r = ab::fill_bytes(self.rt(), buffer.into().bits(), to, count, f);
+        self.bytes_result(r)
+    }
+
     /// A new private name (sec-newprivatename) with the description `description`: a key that no JS
     /// code can write or list. GC point.
     pub fn new_private_name(&mut self, description: &str) -> Local<'s, JsKey> {
@@ -682,7 +716,7 @@ impl<'s> Cx<'s> {
     }
 
     /// The pending error of a byte copy (ABI rule R4).
-    fn bytes_result(&mut self, r: Result<(), Fail>) -> JsResult<()> {
+    fn bytes_result<T>(&mut self, r: Result<T, Fail>) -> JsResult<T> {
         r.map_err(|f| match f {
             Fail::Type(m) => self.throw_type_error(m),
             Fail::Range(m) => self.throw_range_error(m),

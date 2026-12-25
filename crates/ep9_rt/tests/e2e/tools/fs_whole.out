@@ -1,0 +1,43 @@
+true true
+undefined Buffer 1320001 true,true,true
+utf8 text 720001 true,true,true
+utf-8 text 720001 true,true,true
+UTF8 text 720001 true,true,true
+latin1 text 1320001 true,true,true
+utf16le text 660000 true,true,true
+base64 text 1760004 true,true,true
+hex text 2640002 true,true,true
+0 true,true,true,true,true true true
+1 true,true,true,true,0 true true
+524287 true,true,true,true,0 true true
+524288 true,true,true,true,0 true true
+524289 true,true,true,true,0 true true
+1048576 true,true,true,true,0 true true
+true true
+true true true
+undefined readFile AbortError | ABORT_ERR | in the middle | The operation was aborted | code,name
+undefined promise AbortError | ABORT_ERR | in the middle | The operation was aborted | code,name
+utf8 readFile AbortError | ABORT_ERR | in the middle | The operation was aborted | code,name
+utf8 promise AbortError | ABORT_ERR | in the middle | The operation was aborted | code,name
+10 TypeError |  | - | Cannot perform Construct on a detached ArrayBuffer |  0
+2000000 TypeError |  | - | Cannot perform Construct on a detached ArrayBuffer |  0
+undefined 600002
+AbortError | ABORT_ERR | at b | The operation was aborted | code,name ab
+Error | EBADF | - | EBADF: bad file descriptor, write | errno,syscall,code
+Error | EBADF | - | EBADF: bad file descriptor, write | errno,code,syscall
+Error | EBADF | - | EBADF: bad file descriptor, write | errno,syscall,code
+Error | EBADF | - | EBADF: bad file descriptor, write | errno,syscall,code
+a* undefined
+a* undefined
+a?b undefined
+a?b undefined
+a<b undefined
+a<b undefined
+a|b undefined
+a|b undefined
+a"b undefined
+a"b undefined
+* undefined
+* undefined
+4 0,0,120,97,195,169,0,0 3 0,0,0,120,97,195,0,0 1 0 122,120,97,195
+false

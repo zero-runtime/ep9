@@ -1,0 +1,166 @@
+equal TypeError ERR_MISSING_ARGS "The \"actual\" and \"expected\" arguments must be specified" undefined undefined code TypeError [ERR_MISSING_ARGS]: The "actual" and "expected" arguments must be specified
+equal TypeError ERR_MISSING_ARGS "The \"actual\" and \"expected\" arguments must be specified" undefined undefined code TypeError [ERR_MISSING_ARGS]: The "actual" and "expected" arguments must be specified
+equal AssertionError ERR_ASSERTION "mine" false == generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: mine
+equal RangeError undefined "mine" undefined undefined  RangeError: mine
+equal AssertionError ERR_ASSERTION "Expected values to be strictly equal:\n\n1 !== '1'\n" true strictEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+strictEqual TypeError ERR_MISSING_ARGS "The \"actual\" and \"expected\" arguments must be specified" undefined undefined code TypeError [ERR_MISSING_ARGS]: The "actual" and "expected" arguments must be specified
+strictEqual TypeError ERR_MISSING_ARGS "The \"actual\" and \"expected\" arguments must be specified" undefined undefined code TypeError [ERR_MISSING_ARGS]: The "actual" and "expected" arguments must be specified
+strictEqual AssertionError ERR_ASSERTION "mine\n\n1 !== 2\n" false strictEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: mine
+strictEqual RangeError undefined "mine" undefined undefined  RangeError: mine
+strictEqual AssertionError ERR_ASSERTION "Expected values to be strictly equal:\n\n1 !== '1'\n" true strictEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+deepEqual TypeError ERR_MISSING_ARGS "The \"actual\" and \"expected\" arguments must be specified" undefined undefined code TypeError [ERR_MISSING_ARGS]: The "actual" and "expected" arguments must be specified
+deepEqual TypeError ERR_MISSING_ARGS "The \"actual\" and \"expected\" arguments must be specified" undefined undefined code TypeError [ERR_MISSING_ARGS]: The "actual" and "expected" arguments must be specified
+deepEqual AssertionError ERR_ASSERTION "mine" false deepEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: mine
+deepEqual RangeError undefined "mine" undefined undefined  RangeError: mine
+deepEqual AssertionError ERR_ASSERTION "Expected values to be strictly deep-equal:\n\n1 !== '1'\n" true deepStrictEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+deepStrictEqual TypeError ERR_MISSING_ARGS "The \"actual\" and \"expected\" arguments must be specified" undefined undefined code TypeError [ERR_MISSING_ARGS]: The "actual" and "expected" arguments must be specified
+deepStrictEqual TypeError ERR_MISSING_ARGS "The \"actual\" and \"expected\" arguments must be specified" undefined undefined code TypeError [ERR_MISSING_ARGS]: The "actual" and "expected" arguments must be specified
+deepStrictEqual AssertionError ERR_ASSERTION "mine\n\n1 !== 2\n" false deepStrictEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: mine
+deepStrictEqual RangeError undefined "mine" undefined undefined  RangeError: mine
+deepStrictEqual AssertionError ERR_ASSERTION "Expected values to be strictly deep-equal:\n\n1 !== '1'\n" true deepStrictEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+notStrictEqual TypeError ERR_MISSING_ARGS "The \"actual\" and \"expected\" arguments must be specified" undefined undefined code TypeError [ERR_MISSING_ARGS]: The "actual" and "expected" arguments must be specified
+notStrictEqual TypeError ERR_MISSING_ARGS "The \"actual\" and \"expected\" arguments must be specified" undefined undefined code TypeError [ERR_MISSING_ARGS]: The "actual" and "expected" arguments must be specified
+notStrictEqual AssertionError ERR_ASSERTION "mine" false notStrictEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: mine
+notStrictEqual RangeError undefined "mine" undefined undefined  RangeError: mine
+notStrictEqual ok undefined
+fail AssertionError ERR_ASSERTION "Failed" true fail generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Failed
+fail AssertionError ERR_ASSERTION "why" false fail generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: why
+fail TypeError undefined "own" undefined undefined  TypeError: own
+fail AssertionError ERR_ASSERTION "1 != 2" true != generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: 1 != 2
+fail AssertionError ERR_ASSERTION "1 > 2" true > generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: 1 > 2
+fail AssertionError ERR_ASSERTION "Failed" true fail generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Failed
+throws none AssertionError ERR_ASSERTION "Missing expected exception." false throws generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Missing expected exception.
+doesNotThrow none ok undefined
+throws type ok undefined
+doesNotThrow type AssertionError ERR_ASSERTION "Got unwanted exception.\nActual message: \"Wrong\"" false doesNotThrow generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Got unwanted exception.
+throws other AssertionError ERR_ASSERTION "The error is expected to be an instance of \"RangeError\". Received \"TypeError\"\n\nError message:\n\nWrong" true throws generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: The error is expected to be an instance of "RangeError". Received "TypeError"
+doesNotThrow other TypeError undefined "Wrong" undefined undefined  TypeError: Wrong
+throws re ok undefined
+doesNotThrow re AssertionError ERR_ASSERTION "Got unwanted exception.\nActual message: \"Wrong value\"" false doesNotThrow generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Got unwanted exception.
+throws re2 AssertionError ERR_ASSERTION "The input did not match the regular expression /nope/. Input:\n\n'Error: Wrong value'\n" true throws generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: The input did not match the regular expression /nope/. Input:
+doesNotThrow re2 Error undefined "Wrong value" undefined undefined  Error: Wrong value
+throws obj ok undefined
+doesNotThrow obj TypeError ERR_INVALID_ARG_TYPE "The \"expected\" argument must be of type function or an instance of RegExp. Received an instance of Object" undefined undefined code TypeError [ERR_INVALID_ARG_TYPE]: The "expected" argument must be of type function or an instance of RegExp. Received an instance of Object
+throws obj2 AssertionError ERR_ASSERTION "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  Comparison {\n+   code: 5,\n-   code: 6,\n    message: 'W'\n  }\n" true throws generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+doesNotThrow obj2 TypeError ERR_INVALID_ARG_TYPE "The \"expected\" argument must be of type function or an instance of RegExp. Received an instance of Object" undefined undefined code TypeError [ERR_INVALID_ARG_TYPE]: The "expected" argument must be of type function or an instance of RegExp. Received an instance of Object
+throws fn ok undefined
+doesNotThrow fn AssertionError ERR_ASSERTION "Got unwanted exception.\nActual message: \"undefined\"" false doesNotThrow generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Got unwanted exception.
+throws fn2 AssertionError ERR_ASSERTION "The validation function is expected to return \"true\". Received 1" true throws generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: The validation function is expected to return "true". Received 1
+doesNotThrow fn2 undefined undefined undefined undefined undefined  undefined
+throws str ok undefined
+doesNotThrow str AssertionError ERR_ASSERTION "Got unwanted exception: msg\nActual message: \"W\"" false doesNotThrow generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Got unwanted exception: msg
+throws str2 TypeError ERR_AMBIGUOUS_ARGUMENT "The \"error/message\" argument is ambiguous. The error message \"W\" is identical to the message." undefined undefined code TypeError [ERR_AMBIGUOUS_ARGUMENT]: The "error/message" argument is ambiguous. The error message "W" is identical to the message.
+doesNotThrow str2 AssertionError ERR_ASSERTION "Got unwanted exception: W\nActual message: \"W\"" false doesNotThrow generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Got unwanted exception: W
+throws err ok undefined
+doesNotThrow err TypeError ERR_INVALID_ARG_TYPE "The \"expected\" argument must be of type function or an instance of RegExp. Received an instance of Error" undefined undefined code TypeError [ERR_INVALID_ARG_TYPE]: The "expected" argument must be of type function or an instance of RegExp. Received an instance of Error
+throws err2 AssertionError ERR_ASSERTION "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  Comparison {\n+   message: 'W',\n-   message: 'V',\n    name: 'Error'\n  }\n" true throws generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+doesNotThrow err2 TypeError ERR_INVALID_ARG_TYPE "The \"expected\" argument must be of type function or an instance of RegExp. Received an instance of Error" undefined undefined code TypeError [ERR_INVALID_ARG_TYPE]: The "expected" argument must be of type function or an instance of RegExp. Received an instance of Error
+throws empty AssertionError ERR_ASSERTION "Expected values to be strictly deep-equal:\n\n1 !== {}\n" true throws generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+doesNotThrow empty TypeError ERR_INVALID_ARG_TYPE "The \"expected\" argument must be of type function or an instance of RegExp. Received an instance of Object" undefined undefined code TypeError [ERR_INVALID_ARG_TYPE]: The "expected" argument must be of type function or an instance of RegExp. Received an instance of Object
+throws prim AssertionError ERR_ASSERTION "Expected values to be strictly deep-equal:\n+ actual - expected\n\n+ 1\n- {\n-   a: 1\n- }\n" true throws generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+doesNotThrow prim TypeError ERR_INVALID_ARG_TYPE "The \"expected\" argument must be of type function or an instance of RegExp. Received an instance of Object" undefined undefined code TypeError [ERR_INVALID_ARG_TYPE]: The "expected" argument must be of type function or an instance of RegExp. Received an instance of Object
+throws nofn TypeError ERR_INVALID_ARG_TYPE "The \"fn\" argument must be of type function. Received type string ('x')" undefined undefined code TypeError [ERR_INVALID_ARG_TYPE]: The "fn" argument must be of type function. Received type string ('x')
+doesNotThrow nofn TypeError ERR_INVALID_ARG_TYPE "The \"fn\" argument must be of type function. Received type string ('x')" undefined undefined code TypeError [ERR_INVALID_ARG_TYPE]: The "fn" argument must be of type function. Received type string ('x')
+throws missing AssertionError ERR_ASSERTION "Missing expected exception (TypeError): mess" false throws generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Missing expected exception (TypeError): mess
+doesNotThrow missing ok undefined
+throws bad TypeError ERR_INVALID_ARG_TYPE "The \"error\" argument must be of type function or an instance of Error, RegExp, or Object. Received type number (5)" undefined undefined code TypeError [ERR_INVALID_ARG_TYPE]: The "error" argument must be of type function or an instance of Error, RegExp, or Object. Received type number (5)
+doesNotThrow bad TypeError ERR_INVALID_ARG_TYPE "The \"expected\" argument must be of type function or an instance of RegExp. Received type number (5)" undefined undefined code TypeError [ERR_INVALID_ARG_TYPE]: The "expected" argument must be of type function or an instance of RegExp. Received type number (5)
+throws cls ok undefined
+doesNotThrow cls AssertionError ERR_ASSERTION "Got unwanted exception.\nActual message: \"undefined\"" false doesNotThrow generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Got unwanted exception.
+throws m AssertionError ERR_ASSERTION "mine" false throws generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: mine
+doesNotThrow m TypeError ERR_INVALID_ARG_TYPE "The \"expected\" argument must be of type function or an instance of RegExp. Received an instance of Object" undefined undefined code TypeError [ERR_INVALID_ARG_TYPE]: The "expected" argument must be of type function or an instance of RegExp. Received an instance of Object
+throws undef ok undefined
+doesNotThrow undef AssertionError ERR_ASSERTION "Got unwanted exception.\nActual message: \"undefined\"" false doesNotThrow generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Got unwanted exception.
+ifError ok undefined
+ifError ok undefined
+ifError AssertionError ERR_ASSERTION "ifError got unwanted exception: 0" false ifError generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: ifError got unwanted exception: 0
+ifError AssertionError ERR_ASSERTION "ifError got unwanted exception: x" false ifError generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: ifError got unwanted exception: x
+ifError AssertionError ERR_ASSERTION "ifError got unwanted exception: { stack: false }" false ifError generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: ifError got unwanted exception: { stack: false }
+ifError AssertionError ERR_ASSERTION "ifError got unwanted exception: RangeError" false ifError generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: ifError got unwanted exception: RangeError
+match ok undefined
+match AssertionError ERR_ASSERTION "The input did not match the regular expression /x/. Input:\n\n'abc'\n" true match generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: The input did not match the regular expression /x/. Input:
+match AssertionError ERR_ASSERTION "The \"string\" argument must be of type string. Received type number (5)" true match generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: The "string" argument must be of type string. Received type number (5)
+match TypeError ERR_INVALID_ARG_TYPE "The \"regexp\" argument must be an instance of RegExp. Received type string ('x')" undefined undefined code TypeError [ERR_INVALID_ARG_TYPE]: The "regexp" argument must be an instance of RegExp. Received type string ('x')
+match AssertionError ERR_ASSERTION "mine" false match generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: mine
+dnm AssertionError ERR_ASSERTION "The input was expected to not match the regular expression /b/. Input:\n\n'abc'\n" true doesNotMatch generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: The input was expected to not match the regular expression /b/. Input:
+dnm ok undefined
+match TypeError undefined "own" undefined undefined  TypeError: own
+ae TypeError ERR_INVALID_ARG_TYPE "The \"options\" argument must be of type object. Received undefined" undefined undefined code TypeError [ERR_INVALID_ARG_TYPE]: The "options" argument must be of type object. Received undefined
+ae AssertionError ERR_ASSERTION "Expected values to be strictly equal:\n\n1 !== 2\n" true strictEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+ae AssertionError ERR_ASSERTION "m" false undefined generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: m
+ae AssertionError ERR_ASSERTION "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  [\n    1,\n    2,\n+   3\n-   4\n  ]\n" true deepStrictEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+Assert TypeError ERR_CONSTRUCT_CALL_REQUIRED "Class constructor Assert cannot be invoked without `new`" undefined undefined code TypeError [ERR_CONSTRUCT_CALL_REQUIRED]: Class constructor Assert cannot be invoked without `new`
+Assert TypeError ERR_INVALID_ARG_VALUE "The property 'options.diff' must be one of: 'simple', 'full'. Received 'x'" undefined undefined code TypeError [ERR_INVALID_ARG_VALUE]: The property 'options.diff' must be one of: 'simple', 'full'. Received 'x'
+inst ok undefined
+inst AssertionError ERR_ASSERTION "Expected values to be strictly deep-equal:\n+ actual - expected\n... Skipped lines\n\n  [\n    0,\n    1,\n    2,\n    3,\n...\n    29,\n+   30,\n-   'x',\n    31,\n    32,\n    33,\n    34,\n    35,\n...\n    54,\n+   55,\n-   'y',\n    56,\n    57,\n    58,\n    59\n  ]\n" true deepStrictEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+inst AssertionError ERR_ASSERTION "Expected values to be strictly equal:\n\n1 !== '1'\n" true strictEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+inst ok undefined
+true true true true ok 0 AssertionError,ok,fail,equal,notEqual,deepEqual,notDeepEqual,deepStrictEqual,notDeepStrictEqual,strictEqual,notStrictEqual,partialDeepStrictEqual,match,doesNotMatch,throws,rejects,doesNotThrow,doesNotReject,ifError,strict,Assert
+AssertionError [ERR_ASSERTION]: Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
+  {
++   a: 1
+-   a: 2
+  }
+
+  generatedMessage: true,
+  code: 'ERR_ASSERTION',
+  actual: [Object],
+  expected: [Object],
+  operator: 'strictEqual',
+  diff: 'simple'
+}
+true true AssertionError [ERR_ASSERTION]: Expected "actual" to be reference-equal to "expected":
++ actual - expected
+
+  {
++   a: 1
+-   a: 2
+  }
+
+AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
++ actual - expected
+
++ 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n' +
++   '\n' +
++   '\n' +
++   '\n' +
++   '\n' +
++   '\n' +
++   '\n' +
++   '\n' +
++   '\n' +
++   '\n' +
++   '\n' +
++   '\n'
+- 'y'
+
+  generatedMessage: true,
+  code: 'ERR_ASSERTION',
+  actual: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '\n' +
+    '...',
+  expected: 'y',
+  operator: 'deepStrictEqual',
+  diff: 'simple'
+}
+color AssertionError ERR_ASSERTION "Expected values to be strictly equal:\n\u001b[32mactual\u001b[39m \u001b[31mexpected\u001b[39m\n\n\u001b[39m'\u001b[39m\u001b[39mh\u001b[39m\u001b[39me\u001b[39m\u001b[39ml\u001b[39m\u001b[39ml\u001b[39m\u001b[39mo\u001b[39m\u001b[39m \u001b[39m\u001b[32mw\u001b[39m\u001b[31mW\u001b[39m\u001b[39mo\u001b[39m\u001b[39mr\u001b[39m\u001b[39ml\u001b[39m\u001b[39md\u001b[39m\u001b[39m,\u001b[39m\u001b[39m \u001b[39m\u001b[39mh\u001b[39m\u001b[39mi\u001b[39m\u001b[39m'\u001b[39m\n" true strictEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+color AssertionError ERR_ASSERTION "Expected values to be strictly deep-equal:\n\u001b[32m+ actual\u001b[39m \u001b[31m- expected\u001b[39m\n\n\u001b[39m  [\n\u001b[39m    1,\n\u001b[32m+\u001b[39m   2\n\u001b[31m-\u001b[39m   3\n\u001b[39m  ]\n" true deepStrictEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+color AssertionError ERR_ASSERTION "Expected values to be partially and strictly deep-equal:\n\u001b[90mactual\u001b[39m \u001b[31m- expected\u001b[39m\n\n\u001b[39m  [\n\u001b[39m    1,\n\u001b[90m    2\u001b[39m\n\u001b[31m-\u001b[39m   3\n\u001b[39m  ]\n" true partialDeepStrictEqual generatedMessage,code,actual,expected,operator,diff AssertionError [ERR_ASSERTION]: Expected values to be partially and strictly deep-equal:
+rejects ok undefined
+rejects AssertionError ERR_ASSERTION "Missing expected rejection." rejects
+rejects AssertionError ERR_ASSERTION "The error is expected to be an instance of \"RangeError\". Received \"TypeError\"\n\nError message:\n\nt" rejects
+rejects TypeError ERR_INVALID_RETURN_VALUE "Expected instance of Promise to be returned from the \"promiseFn\" function but got type number (5)." undefined
+rejects TypeError ERR_INVALID_ARG_TYPE "The \"promiseFn\" argument must be of type function or an instance of Promise. Received type number (5)" undefined
+dnr AssertionError ERR_ASSERTION "Got unwanted rejection.\nActual message: \"r\"" doesNotReject
+dnr ok undefined
+rejects Error undefined "sync" undefined
