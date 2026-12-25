@@ -16,6 +16,8 @@
 //! Cx::new_private_object  the object that the constructor of a class with the field #x makes
 //! Cx::new_object_like     the same from another object of the class, for less
 //! Cx::new_record, Cx::set_dense_item   an Array as the state of such an object: made, written
+//! Cx::new_object_of       a new object with these keys and values
+//! Cx::new_object_as       one more with the keys of another object, for less
 //! Cx::new_builtin_constructor   a class of the host whose constructor is a host function
 //! Cx::as_key              a Value that is a property key already
 //! Cx::find_key            an interned string among each second element of an Array
@@ -389,6 +391,93 @@ impl<'s> Cx<'s> {
         Some(Self::local(o))
     }
 
+    /// OrdinaryObjectCreate(`proto`) (`proto` an object or null), then CreateDataProperty for each of
+    /// `fields` in order. Each key is a name (no array index) and comes once: a panic else. GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let (a, b) = (cx.key("a"), cx.key("b"));
+    ///     let o = cx.new_object_of(Local::null(), &[(b, Local::int32(1)), (a, Local::null())]);
+    ///     assert_eq!(cx.get(o, "b")?.as_int32(), Some(1));
+    ///     let mut out = [(a, Local::undefined()); 2];
+    ///     assert_eq!(cx.own_data_fields(o, &mut out), Some(2));
+    ///     assert!(out[0].0.is_same_bits(&b));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn new_object_of(
+        &mut self,
+        proto: impl Into<Local<'s>>,
+        fields: &[(Local<'s, JsKey>, Local<'s>)],
+    ) -> Local<'s, JsObject> {
+        let rt = self.rt();
+        // GC points from here on: `o` lives in a Rust local, `fields` in the caller's frame (CSS).
+        let o = object::new_object_with_capacity(rt, proto.into().bits(), fields.len());
+        for &(k, v) in fields {
+            let k = k.bits();
+            assert!(
+                key::array_index_of(k).is_none() && props::own_get(o, k).is_none(),
+                "an index, or a key that comes twice"
+            );
+            props::own_add(rt, o, k, v.bits(), attr::DEFAULT);
+        }
+        Self::local(o)
+    }
+
+    /// A new object with the prototype and the keys (with their attributes) of `like`, and the values
+    /// `values` in the order of its keys: the object that the same steps with other values make. `None`
+    /// for a `like` that is no plain extensible object with data properties only, in its own cell (as
+    /// [`Cx::new_object_of`] makes it), or with another number of keys. GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let (proto, x) = (cx.new_object(), cx.key("x"));
+    ///     let like = cx.new_object_of(proto, &[(x, Local::int32(1))]);
+    ///     let o = cx.new_object_as(like, &[Local::int32(2)]).unwrap();
+    ///     assert_eq!(cx.get(o, x)?.as_int32(), Some(2));
+    ///     assert!(cx.get_prototype_of(o)?.is_same_bits(&proto));
+    ///     assert!(cx.new_object_as(like, &[]).is_none());
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn new_object_as(
+        &mut self,
+        like: impl Into<Local<'s, JsObject>>,
+        values: &[Local<'s>],
+    ) -> Option<Local<'s, JsObject>> {
+        let (rt, like) = (self.rt(), like.into().bits());
+        let s = shape::shape_of(like);
+        if kinds::cell_kind(like) != kinds::OBJECT.get()
+            || shape::flags(s) & (shape::flag::DICTIONARY | shape::flag::UNIQUE) != 0
+            || !shape::is_extensible(s)
+            || object::has_elements_cell(like)
+            || shape::count(s) != values.len()
+            || values.len() > usize::from(shape::capacity(s))
+        {
+            return None;
+        }
+        for i in 0..values.len() {
+            let d = shape::entry_at(s, i).1;
+            if d.attrs() & attr::ACCESSOR != 0 || usize::from(d.field()) != i {
+                return None;
+            }
+        }
+        // GC point: `s` lives in a Rust local, `values` in the caller's frame (CSS).
+        let o = object::alloc_from_shape(rt, kinds::OBJECT, s)
+            .to_value()
+            .to_bits();
+        for (i, v) in values.iter().enumerate() {
+            props::field_init(rt, o, s, i, v.bits());
+        }
+        Some(Self::local(o))
+    }
+
     /// CreateArrayFromList (sec-createarrayfromlist) for an Array that holds the state of an object of
     /// the host: any Value fits in each element later, so [`Cx::set_dense_item`] takes it. GC point.
     pub fn new_record(&mut self, items: &[Local<'s>]) -> Local<'s, JsArray> {
@@ -727,6 +816,57 @@ mod tests {
             format!("{k}={}", cx.display(v))
         };
         Some(out[..n].iter().map(|&f| text(cx, f)).collect())
+    }
+
+    /// `new_object_as` gives what the steps give: the keys in order, the values, also a value of another
+    /// kind than the first one; a change of `like` or of a copy stays with that object. No copy of an object
+    /// with an index, an accessor, more keys than its cell has places, or that takes no more keys.
+    #[test]
+    fn new_object_as_copies_the_keys_only() {
+        with_cx(|cx, _| {
+            let (a, b, proto) = (cx.key("a"), cx.key("b"), cx.new_object());
+            let one = Local::int32(1);
+            let like = cx.new_object_of(proto, &[(a, one), (b, one)]);
+            let text = cx.new_string("text").unwrap();
+            let first = cx.new_object_as(like, &[text.into(), like.into()]).unwrap();
+            assert_eq!(fields::<2>(cx, first).unwrap(), ["a=text", "b=object"]);
+            assert_eq!(fields::<2>(cx, like).unwrap(), ["a=1", "b=1"]);
+            cx.set(first, "c", one, true).unwrap();
+            cx.set(like, "a", Local::null(), true).unwrap();
+            let next = cx.new_object_as(like, &[one, one]).unwrap();
+            assert_eq!(fields::<3>(cx, next).unwrap(), ["a=1", "b=1"]);
+            assert_eq!(
+                fields::<3>(cx, first).unwrap(),
+                ["a=text", "b=object", "c=1"]
+            );
+            assert!(cx.new_object_as(first, &[one]).is_none(), "3 keys, 1 value");
+            assert!(
+                cx.new_object_as(first, &[one; 3]).is_none(),
+                "3 keys, 2 places"
+            );
+            assert!(cx.new_object_as(proto, &[]).is_none(), "a prototype");
+            let deleted = cx.new_object_of(proto, &[(a, one), (b, one)]);
+            assert!(cx.delete(deleted, "a").unwrap());
+            if let Some(o) = cx.new_object_as(deleted, &[text.into()]) {
+                assert_eq!(fields::<1>(cx, o).unwrap(), ["b=text"]);
+            }
+            let index = cx.new_object_of(proto, &[(a, one)]);
+            cx.set(index, "0", one, true).unwrap();
+            assert!(cx.new_object_as(index, &[one]).is_none());
+            let getter = cx.new_object_of(proto, &[(b, one)]);
+            let get = cx.new_builtin_closure(|_, _, _, _| Ok(Local::null()), "", 0, Local::null());
+            let desc = PropertyDescriptor {
+                get: Some(get.into()),
+                ..PropertyDescriptor::default()
+            };
+            cx.define_property_or_throw(getter, "b", desc).unwrap();
+            assert!(cx.new_object_as(getter, &[one]).is_none());
+            let closed = cx.new_object_of(proto, &[(a, one)]);
+            assert!(cx.prevent_extensions(closed).unwrap());
+            assert!(cx.new_object_as(closed, &[one]).is_none());
+            let array = cx.new_array();
+            assert!(cx.new_object_as(array, &[]).is_none());
+        });
     }
 
     /// The keys are those of `[[OwnPropertyKeys]]`, in order, with the values; a private name is

@@ -46,6 +46,8 @@ pub(crate) struct ResolveError {
     /// file, a `.node` addon). `import.meta.resolve` gives its URL: node's resolve has no
     /// format step.
     pub(crate) found: Option<PathBuf>,
+    /// The URL of a file that is not there, or that is a directory: what `import.meta.resolve` gives.
+    pub(crate) missing: Option<String>,
     /// The own properties behind `code`, in node's order.
     pub(crate) props: Vec<(&'static str, Prop)>,
     /// The first line of the stack has no `[code]` (the errors that node makes with `new Error`).
@@ -58,6 +60,7 @@ impl ResolveError {
             code,
             message,
             found: None,
+            missing: None,
             props: Vec::new(),
             plain: false,
         }
@@ -87,10 +90,13 @@ impl ResolveError {
             | "ERR_IMPORT_ATTRIBUTE_MISSING"
             | "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE"
             | "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED"
+            | "ERR_INVALID_URL"
+            | "ERR_UNSUPPORTED_RESOLVE_REQUEST"
             | "ERR_INVALID_FILE_URL_HOST"
             | "ERR_INVALID_FILE_URL_PATH"
             | "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING"
             | "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG" => ErrorKind::TypeError,
+            "ERR_UNKNOWN_MODULE_FORMAT" => ErrorKind::RangeError,
             _ => ErrorKind::Error,
         }
     }

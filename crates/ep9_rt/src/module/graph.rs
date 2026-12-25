@@ -31,6 +31,10 @@ pub(crate) struct ModuleNode {
     pub(crate) path: Option<PathBuf>,
     pub(crate) format: Format,
     pub(crate) edges: Vec<Edge>,
+    /// The VM has its module (not a JSON or text module: `custom.rs`).
+    pub(crate) loaded: bool,
+    /// Specifier ─► the module that `require` in this one gave for it more than once (`cjs.rs` `again`).
+    pub(crate) known: HashMap<Box<str>, ModuleId>,
 }
 
 /// An import of a node: its specifier, its kind and the node it resolved to. A node has at most
@@ -61,6 +65,8 @@ impl ModuleGraph {
             path,
             format,
             edges: Vec::new(),
+            loaded: false,
+            known: HashMap::new(),
         });
         self.by_name.insert(name.to_string(), id);
         id
@@ -70,6 +76,28 @@ impl ModuleGraph {
     pub(crate) fn set_format(&mut self, id: ModuleId, format: Format) {
         if let Some(n) = self.nodes.get_mut(id.0 as usize) {
             n.format = format;
+        }
+    }
+
+    /// Notes that the VM got the unit of the module `id`.
+    pub(crate) fn set_loaded(&mut self, id: ModuleId) {
+        if let Some(n) = self.nodes.get_mut(id.0 as usize) {
+            n.loaded = true;
+        }
+    }
+
+    pub(crate) fn loaded(&self, id: ModuleId) -> bool {
+        self.node(id).is_some_and(|n| n.loaded)
+    }
+
+    /// The nodes in the order in which they came.
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = &ModuleNode> {
+        self.nodes.iter()
+    }
+
+    pub(crate) fn remember(&mut self, from: ModuleId, specifier: &str, to: ModuleId) {
+        if let Some(n) = self.nodes.get_mut(from.0 as usize) {
+            n.known.insert(specifier.into(), to);
         }
     }
 

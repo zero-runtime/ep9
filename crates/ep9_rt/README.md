@@ -379,6 +379,36 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - `import defer` and `import source`, in both forms, are a `SyntaxError`, as in node 24.
 - The root `Cargo.lock` has the `oxc_resolver` graph (the crate has no lock of its own:
   `rt-guards.mjs` MEMBER).
+- A `file:` URL with a query or a fragment is a module of its own (`src/module/custom.rs` `name_of`:
+  its name is the URL), and `import` takes `data:` URLs of JavaScript and JSON
+  (`src/module/data_url.rs`).
+
+## node:module (the class Module, the hooks)
+
+```text
+ require("x") ── the same text again? ──► node's relativeResolveCache (cjs.rs `again`)
+      │ did the program change a step of the load (Module._load, an extension, a hook, …)?
+      ├─ no ──► the loader in Rust (src/module/cjs.rs)
+      └─ yes ─► node's own steps in src/node/lib/module.js, from then on for each module
+ import … ───── hooks? ─► HH-13 (`Isolate::set_import_hook`): lib/module_hooks.js runs the hooks for the
+                          whole graph first and gives the answers and the texts to src/module/custom.rs;
+                          then the VM walks the graph and runs no JS (rule G-5)
+```
+
+- `src/module/class.rs` holds what each module object needs: `Module.prototype`, `Module._extensions`, the
+  symbols, `module.paths`, `module.children`. The class itself (`src/node/lib/module.js`, a port of node's
+  loader) loads when a program imports `node:module` or reads a property that only the class has
+  (`module.constructor`, `module.require`, ...).
+- A CommonJS entry whose code does not name `module` or `require` runs with no module object
+  (`src/module/cjs.rs` `run_alone`): the first `require` or `node:module` of another module makes it.
+- `Module.registerHooks` runs its hooks for `require`, `import` and `import()`, in node's order. A built-in
+  module, a module that the VM has already and the entry of the program see no hook, as in node.
+- `Module.register`, `Module.stripTypeScriptTypes` and `Module.setSourceMapsSupport(true)` throw
+  `ERR_METHOD_NOT_IMPLEMENTED`. `Module.enableCompileCache()` gives the status `DISABLED` with a
+  message: the object `compileCache` in `lib/module.js` is the place for a real one.
+- Gaps (M, node v24.22.1): `Module._pathCache` has no entry of a load in Rust; the exports of a module in a
+  cycle have no prototype that warns; the condition `node-addons` is not set; `require` of a JSON file by
+  `import` does not go through `require.cache`.
 
 ## TextEncoder and TextDecoder (map M4 W7, piece P1 ENC)
 
@@ -412,8 +442,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   compiles as neither gives the error of the module if its first fault is an `import` or an `export`.
 - Built-in modules are made at their first use and kept in `K.mods`: `node:process`,
   `node:events` and the `process` object are embedded JS (`src/node/lib/`) on Rust host
-  functions (`lib/events.js` is a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`); `node:path` (posix; win32 on Windows, and `path.win32` everywhere), `node:os`, `node:module` and
-  `console` are Rust; the modules of M4 exit 3 have their own section below. `node:timers` holds the 6 timer globals. Under `import` a built-in module
+  functions (`lib/events.js` is a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`); `node:path` (posix; win32 on Windows, and `path.win32` everywhere), `node:os` and
+  `console` are Rust; `node:module` has its own section above; the modules of M4 exit 3 have their own section below. `node:timers` holds the 6 timer globals. Under `import` a built-in module
   has its default export and one named export per property (copies until HH-3). Any other id of
   the built-in table throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - The globals `process` (an accessor, as node's) and `console` are made at their first read.

@@ -857,7 +857,7 @@
       const place = `${lineNumber}:${columnNumber}:${file}`;
       if (expressions.has(place)) return expressions.get(place);
       const line = n.sourceLine(file, lineNumber);
-      const column = n.sourceColumn(file, lineNumber, columnNumber);
+      const column = columnNumber;
       const expression = line === undefined ? undefined : getFirstExpression(line, column - 1);
       if (expressions.size >= 256) expressions = new Map();
       expressions.set(place, expression);

@@ -68,6 +68,15 @@ impl Facades {
     pub(crate) fn take(&mut self, id: ModuleId) -> Option<Kept> {
         self.kept.remove(&id)
     }
+
+    /// The names of the file `id`, found with the hooks of the program (`custom.rs`).
+    pub(crate) fn set_names(&mut self, id: ModuleId, names: Vec<String>) {
+        let mut own = NameSet::default();
+        for name in names {
+            own.add(name.into());
+        }
+        self.names.insert(id, own);
+    }
 }
 
 impl Loader {

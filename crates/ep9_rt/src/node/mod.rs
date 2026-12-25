@@ -24,7 +24,7 @@
 //! | `node:os` | Rust (`os.rs`) | first use |
 //! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`: `util.types`, `format`; `inspect.rs`: `util.inspect`) + `lib/util.js`, `lib/inspect.js` (the options tables, cached as `K.mods["ep9:inspect"]`) and `lib/comparisons.js` (`isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
 //! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations, and the usual calls of the sync functions) + `lib/fs.js`, `lib/fs_async.js`, `lib/fs_stats.js` (ports of parts of node's, MIT) | first use; each JS file at the first call that needs it |
-//! | `node:module` | Rust (`module.rs`) | first use |
+//! | `node:module` | embedded JS (`lib/module*.js`, `lib/source_map.js`, ports of node's; MIT) on Rust (`module.rs`, `../module/`) | first use |
 //! | (`Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`: the V8 stack API shim, map M4 W16 S1) | `stack.rs` + `lib/stack.js` (node's default prepare, MIT), one per realm | the bootstrap (the 3 properties); `lib/stack.js` at the first call |
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
 //! | `node:timers` | the timer globals (`globals.rs`) | the bootstrap: the 6 functions exist then |
@@ -245,7 +245,38 @@ const FS: &[&str] = &[
 
 const FS_PROMISES: &[&str] = &["lstat", "mkdir", "readdir", "readFile", "stat", "writeFile"];
 
-const MODULE: &[&str] = &["builtinModules", "isBuiltin", "createRequire"];
+const MODULE: &[&str] = &[
+    "Module",
+    "SourceMap",
+    "_cache",
+    "_debug",
+    "_extensions",
+    "_findPath",
+    "_initPaths",
+    "_load",
+    "_nodeModulePaths",
+    "_pathCache",
+    "_preloadModules",
+    "_resolveFilename",
+    "_resolveLookupPaths",
+    "builtinModules",
+    "constants",
+    "createRequire",
+    "enableCompileCache",
+    "findPackageJSON",
+    "findSourceMap",
+    "flushCompileCache",
+    "getCompileCacheDir",
+    "getSourceMapsSupport",
+    "globalPaths",
+    "isBuiltin",
+    "register",
+    "registerHooks",
+    "runMain",
+    "setSourceMapsSupport",
+    "stripTypeScriptTypes",
+    "syncBuiltinESMExports",
+];
 
 const TIMERS: &[&str] = &[
     "setTimeout",
@@ -621,7 +652,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         }
         "node:os" => os::make(cx, k)?.into(),
         "node:fs" | "node:fs/promises" => fs::make(cx, k, name)?,
-        "node:module" => module::make(cx, k)?.into(),
+        "node:module" => module::make(cx, k)?,
         "node:util" => util::make_util(cx, k)?,
         "node:util/types" => util::types_object(cx)?.into(),
         "node:sys" => util::make_sys(cx, k)?,

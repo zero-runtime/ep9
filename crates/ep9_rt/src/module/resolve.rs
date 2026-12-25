@@ -71,6 +71,13 @@ pub(crate) trait Resolve {
 
     /// The format of the entry file `path` (an absolute path; rule R4 for `node <file>`).
     fn entry_format(&mut self, path: &Path) -> Result<Format, ResolveError>;
+
+    /// The format of the file `path` (an absolute path) under `import`.
+    fn import_format(&mut self, path: &Path) -> Result<Format, ResolveError>;
+
+    /// The conditions of `exports` and `imports` for the next resolutions under `import` (`None`:
+    /// those of node).
+    fn set_conditions(&mut self, conditions: Option<Vec<String>>);
 }
 
 /// The stage 2 resolver: node's rules through `oxc_resolver`.
@@ -79,6 +86,9 @@ pub(crate) struct NodeResolver {
     cwd: PathBuf,
     import: Resolver,
     require: Resolver,
+    /// The resolver for the conditions that a hook gave last, and are they in use?
+    custom: Option<(Vec<String>, Resolver)>,
+    custom_on: bool,
     /// The folders of the files found so far, by their real paths.
     folders: HashMap<PathBuf, Folder>,
 }
@@ -155,6 +165,31 @@ fn literal(spec: &str) -> Cow<'_, str> {
     }
 }
 
+/// Is the last part of the path `spec` one of `.` and `..`? node's `require` looks for a folder then, and
+/// not for a file with the name of the folder and an extension.
+fn names_folder(spec: &str) -> bool {
+    let last = spec
+        .rsplit(['/', if cfg!(windows) { '\\' } else { '/' }])
+        .next();
+    is_path(spec) && matches!(last, Some("." | ".."))
+}
+
+/// `path` with no `.` and `..`, by its text as node's `path.resolve`: the folder in front of a `..` need not
+/// be there.
+fn by_names(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
+}
+
 /// The path that the relative specifier `spec` names from the real folder `base`, by its text; `None`
 /// if a part of it is more than a plain name. `?`, `#` and `%` mean something in a specifier, and
 /// Windows reads some other characters.
@@ -216,6 +251,8 @@ impl NodeResolver {
             cwd,
             import,
             require,
+            custom: None,
+            custom_on: false,
             folders: HashMap::new(),
         }
     }
@@ -398,7 +435,13 @@ impl NodeResolver {
         // Most files are in the folder of their package.json.
         let near = r.package_json().filter(|p| p.exports().is_some()).cloned();
         let found = near.or_else(|| self.package_json(&package::folder(request)?))?;
-        let null = package::null_export(&found.exports()?, rest, conditions(request.kind));
+        let null = match (request.kind, &self.custom) {
+            (Kind::Import, Some((given, _))) if self.custom_on => {
+                let given: Vec<&str> = given.iter().map(String::as_str).collect();
+                package::null_export(&found.exports()?, rest, &given)
+            }
+            (kind, _) => package::null_export(&found.exports()?, rest, &conditions(kind)),
+        };
         null.then(|| package::not_exported(request, &package::subpath(rest), found.path()))
     }
 
@@ -488,7 +531,8 @@ impl Resolve for NodeResolver {
                 // A plain text is its own path: the search starts from the folder. On Windows `/a.mjs` is on
                 // the drive of the referrer, and the search takes the drive of the current directory.
                 let odd = |b: u8| b <= b' ' || b >= 0x7f || b"%\\?#".contains(&b);
-                let whole = specifier.starts_with("file:") || cfg!(windows) && specifier.starts_with('/');
+                let whole =
+                    specifier.starts_with("file:") || cfg!(windows) && specifier.starts_with('/');
                 if whole || specifier.bytes().any(odd) {
                     owned = url_path(&target)?;
                     spec = owned.to_str().unwrap_or(specifier);
@@ -504,6 +548,9 @@ impl Resolve for NodeResolver {
             owned = url_path(&target)?;
             spec = owned.to_str().unwrap_or(specifier);
             url = Some(target);
+        } else if kind == Kind::Require && names_folder(spec) {
+            owned = PathBuf::from(format!("{}/", by_names(&base.join(spec)).display()));
+            spec = owned.to_str().unwrap_or(specifier);
         }
         // `import` of a directory, before the search: a directory with a package.json `main`
         // is not a file either (node's ESM resolver).
@@ -512,9 +559,10 @@ impl Resolve for NodeResolver {
         {
             return Err(self.hint(package::directory(&request, url), &request));
         }
-        let resolver = match kind {
-            Kind::Import => &self.import,
-            Kind::Require => &self.require,
+        let resolver = match (kind, &self.custom) {
+            (Kind::Import, Some((_, custom))) if self.custom_on => custom,
+            (Kind::Import, _) => &self.import,
+            (Kind::Require, _) => &self.require,
         };
         // A bare name under `import` keeps its query and fragment, as before.
         let spec = &*if kind == Kind::Require || url.is_some() {
@@ -587,6 +635,26 @@ impl Resolve for NodeResolver {
         };
         self.found(&real, format);
         Ok(Resolved { path: real, format })
+    }
+
+    fn import_format(&mut self, path: &Path) -> Result<Format, ResolveError> {
+        self.format_at(path, Kind::Import, None)
+    }
+
+    fn set_conditions(&mut self, conditions: Option<Vec<String>>) {
+        self.custom_on = conditions.is_some();
+        if let Some(conditions) = conditions
+            && self
+                .custom
+                .as_ref()
+                .is_none_or(|(have, _)| *have != conditions)
+        {
+            let options = ResolveOptions {
+                condition_names: conditions.clone(),
+                ..self.import.options().clone()
+            };
+            self.custom = Some((conditions, self.import.clone_with_options(options)));
+        }
     }
 
     fn entry_format(&mut self, path: &Path) -> Result<Format, ResolveError> {

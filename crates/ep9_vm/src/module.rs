@@ -2033,6 +2033,31 @@ impl<'s> abi::Cx<'s> {
             cx, m,
         )?)))
     }
+
+    /// Sets the binding behind the export `export` of the module `name` of the current realm to `v`:
+    /// SetSyntheticModuleExport (sec-setsyntheticmoduleexport) for a module of source text that the host
+    /// wrote, whose exports stand for something else. Every module that imports it sees the new value.
+    /// `false`, and nothing happens: the realm has no such module, it did not run to its end, or the
+    /// export is no binding of a module.
+    ///
+    /// The host must do this to its own modules only: the binding can be a `const`.
+    pub fn set_module_export(&mut self, name: &str, export: &str, v: impl Into<Local<'s>>) -> bool {
+        let v = v.into().bits();
+        let cx = self.inner();
+        let rt = cx.rt();
+        // GC points: `v` lives in a Rust local (CSS), the module in the map of the realm.
+        let (name, export) = (atoms::intern_str(rt, name), atoms::intern_str(rt, export));
+        let Some(m) = map_get(cx.realm, name) else {
+            return false;
+        };
+        if status_of(m) != status::EVALUATED {
+            return false;
+        }
+        match resolve_export(rt, m, export, &mut Vec::new()) {
+            Ok(Resolution::Binding(module, cell)) => cell_set(rt, module, cell, v),
+            _ => false,
+        }
+    }
 }
 
 /// The module that runs now among those that the loaded, not linked graph of `root` asks for (the rules
@@ -2410,7 +2435,11 @@ fn import_load(cx: &mut Cx, referrer: &str, realm: u64, specifier: u64, options:
     let spec = string::to_rust_string(spec);
     // 8-11. The attributes. AllImportAttributesSupported false is a TypeError here (step
     // 11.c), not the SyntaxError of a static request (`check_attribute_list`); then the type.
-    let attributes = import_attributes(cx, options)?;
+    let mut attributes = import_attributes(cx, options)?;
+    if let Some(hook) = crate::host::import_hook_of(cx.rt()) {
+        // GC point: no Value is held here.
+        hook(&mut abi::Cx::new(cx), referrer, &spec, &mut attributes)?;
+    }
     if let Some((key, value)) = attributes.iter().find(|(k, _)| k != "type") {
         bad_attribute(cx, key, value, (referrer, &spec))?;
         let msg = format!("Import attribute \"{key}\" with value \"{value}\" is not supported");

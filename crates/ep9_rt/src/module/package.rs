@@ -191,7 +191,7 @@ pub(crate) fn subpath(rest: &str) -> String {
 pub(crate) fn null_export(
     exports: &ImportsExportsEntry<'_>,
     rest: &str,
-    conditions: [&str; 3],
+    conditions: &[&str],
 ) -> bool {
     if exports.kind() == ImportsExportsKind::Invalid {
         // The field is null or false: node takes it for no field.
@@ -230,7 +230,7 @@ enum Target {
     Undefined,
 }
 
-fn target(value: &ImportsExportsEntry<'_>, conditions: [&str; 3]) -> Target {
+fn target(value: &ImportsExportsEntry<'_>, conditions: &[&str]) -> Target {
     if let Some(map) = value.as_map() {
         for (key, value) in map.iter() {
             if key == "default" || conditions.contains(&key) {
@@ -484,26 +484,20 @@ pub(crate) fn scheme_error(request: &Request<'_>) -> ResolveError {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    // node loads a `data:` URL; ep9 does not yet.
-    let message = match scheme.as_str() {
-        "data" => "ep9_rt does not load data: URLs yet. Received protocol 'data:'".to_string(),
-        _ => {
-            let known = match scheme.as_str() {
-                "http" | "https" => "file and data",
-                _ => "file, data, and node",
-            };
-            // On Windows `c:x` is a URL too.
-            let drive = if cfg!(windows) && scheme.len() == 1 {
-                ". On Windows, absolute paths must be valid file:// URLs"
-            } else {
-                ""
-            };
-            format!(
-                "Only URLs with a scheme in: {known} are supported by the default ESM loader{drive}. \
-                 Received protocol '{scheme}:'"
-            )
-        }
+    let known = match scheme.as_str() {
+        "http" | "https" => "file and data",
+        _ => "file, data, and node",
     };
+    // On Windows `c:x` is a URL too.
+    let drive = if cfg!(windows) && scheme.len() == 1 {
+        ". On Windows, absolute paths must be valid file:// URLs"
+    } else {
+        ""
+    };
+    let message = format!(
+        "Only URLs with a scheme in: {known} are supported by the default ESM loader{drive}. \
+         Received protocol '{scheme}:'"
+    );
     ResolveError::new("ERR_UNSUPPORTED_ESM_URL_SCHEME", message)
 }
 
