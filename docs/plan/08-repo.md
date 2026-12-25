@@ -106,7 +106,7 @@ The 4 new expectation files pin HINT-SET, TYPED-KERNELS, SHORT-RUN and JITLESS-S
  |   `jit`:  ep9_masm, ep9_baseline, ep9_opt       |   | tools/ep9-typecheck (own [workspace])       |
  | ep9c -> ep9_aot -> ep9_baseline, ep9_opt        |   |   tsrs crates (path) + ep9_hints (path)     |
  |   `aot`:  ep9_masm unit finalize, unit writer   |   |   -------------> binary `ep9-typecheck`     |
- | ep9_frontend -> oxc_* =0.155.0, ep9_hints       |   +---------------------------------------------+ [2026-12-14: oxc_* =0.160.0 since DEPS-BUMP-3] [2026-12-24: oxc_* =0.163.0 since DEPS-BUMP-4]
+ | ep9_frontend -> oxc_* =0.155.0, ep9_hints       |   +---------------------------------------------+ [2026-12-14: oxc_* =0.160.0 since DEPS-BUMP-3] [2026-12-24: oxc_* =0.163.0 since DEPS-BUMP-4] [2026-12-25: ep9_frontend -> ep9_math, ep9_value too, for the constants of TS enums (H36)]
  +-------------------------------------------------+
  ep9 check --spawn--> tsrs                 ep9c build --hints --spawn--> ep9-typecheck --> .ep9h
 ```

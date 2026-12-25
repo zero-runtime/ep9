@@ -8,14 +8,15 @@ use super::{Failed, What, find, site_text};
 use crate::l1::WORKER;
 use crate::{CompileOptions, LazyMode, SourceOpts, Strictness};
 
+const SLOPPY: SourceOpts = SourceOpts::script(Strictness::Sloppy);
+
 /// The unit of the script `text`, and the place of the last call in it.
 fn unit(text: &str) -> (CompiledUnit, FunctionId, u32) {
     let options = CompileOptions {
         embed_source: true,
         ..CompileOptions::default()
     };
-    let opts = SourceOpts::script(Strictness::Sloppy);
-    let unit = crate::compile(text, opts, options).expect("the text compiles");
+    let unit = crate::compile(text, SLOPPY, options).expect("the text compiles");
     let unit = CompiledUnit::clone(&unit);
     let calls = unit.functions.iter().enumerate().flat_map(|(f, code)| {
         let code = Instructions::new(&code.bytecode).map(|i| i.expect("valid code"));
@@ -185,17 +186,17 @@ fn a_text_that_is_too_deep_has_no_answer() {
     };
     let (text, at) = nested(100);
     let answer = Some(Some(SiteText::Operand("o.k".into())));
-    assert_eq!(find(text, false, &failed(at), at), answer);
+    assert_eq!(find(text, SLOPPY, &failed(at), at), answer);
     // (a group counts as 4 units)
     let (text, at) = nested(super::PRESCAN_CAP as usize / 4 + 1);
     on_new_thread(move || {
-        assert_eq!(find(text, false, &failed(at), at), None);
+        assert_eq!(find(text, SLOPPY, &failed(at), at), None);
         let there = crate::l1::run(WORKER, crate::buffers::kept_bytes).unwrap();
         assert_eq!(there, None, "a parse");
     });
     // Deep, but below the caps: the worker has the stack for it.
     let brackets = |n: usize| format!("{}o['k'](){}", "(".repeat(n), ")".repeat(n));
-    assert_eq!(find(brackets(4_000), false, &failed(4_000), 4_000), answer);
+    assert_eq!(find(brackets(4_000), SLOPPY, &failed(4_000), 4_000), answer);
 }
 
 /// A throw can come with the stack nearly full: `ep9_vm` keeps at least 128 KiB free below the last

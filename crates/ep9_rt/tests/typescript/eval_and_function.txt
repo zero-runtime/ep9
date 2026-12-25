@@ -1,0 +1,23 @@
+//--- to_string.ts
+function f(a: number, b?: string): string { return a + b!; } const g = (x: number): number => (x as any) * 2; class K<T> { private a: number = 1; m(x: T): T { return x; } } console.log((0, eval)("(" + f + ")")(1, "z"), eval("(" + g.toString() + ")")(4), new (eval(`(${K})`))().m(7), Object.keys(new (eval(`(${K})`))())); console.log(/number|string/.test(f + "" + g));
+//--- async_arrow_to_string.ts
+const f = async <T extends
+  object>(x: T): Promise<T> => x; const g = (a: number):
+  number => a + 1; const h = eval(`(${f})`), i = eval(`(${g})`); h({ q: 1 }).then((v: any) => console.log(v)); console.log(i(2));
+//--- eval_reads_names.ts
+function f<T>(a: T, b: number = 2) { let c = 3 as number; type D = 1; eval("c++; var d = a + b"); return [c, eval("d"), eval("typeof D"), eval("(() => a)()")]; } console.log(f<number>(1)); try { eval("1 as any"); } catch (e) { console.log((e as Error).name); }
+//--- eval_is_javascript.ts
+for (const code of ["let a: number = 1", "enum E { A }", "x as any", "1 satisfies number", "class A { private a }"]) { try { eval(code); console.log("ok", code); } catch (e) { console.log((e as Error).name, code); } } try { new Function("a: number", "return a"); } catch (e) { console.log((e as Error).name); }
+//--- new_function.ts
+const add = new Function("a", "b", "return a + b") as (a: number, b: number) => number; console.log(add(1, 2), add.toString().includes("a + b")); const Async = (async () => {}).constructor as any; new Async("x", "return await x")(Promise.resolve(5) as Promise<number>).then((v: number) => console.log(v)); const G = Object.getPrototypeOf(function* () {}).constructor; console.log([...G("yield 1; yield 2")()]);
+//--- eval_in_class.ts
+class A { static s: string = "s"; #p = 5; constructor(public x: number) { eval("this.x += 1"); } read(k: string): any { return eval(k); } } const a = new A(1); console.log(a.x, a.read("this.#p"), a.read("this.x * 2"), a.read("A.s"), a.read("(() => new.target)()"));
+//--- eval_in_derived.ts
+class B { constructor(readonly b: string) {} } class A extends B { constructor(public x: number) { eval("super('from eval')"); this.x = x; } } try { const a = new A(3); console.log(a.x, a.b); } catch (e) { console.log((e as Error).name); }
+//--- sloppy_eval_vars.ts
+function f(E: any) { eval("var E = { A: 'dyn' }"); return E.A; } enum E { A = 1 } function g(code: string) { eval(code); return E.A; } console.log(f(0), typeof g("1")); namespace N { export let v = 1; export const r = (code: string) => { eval(code); return v; }; } console.log(N.r("var v = 2"));
+//--- with_statement.cts
+// node: no (it refuses the statement)
+const o = { E: { A: "with" }, x: 1 }; enum E { A = 3 } with (o) { console.log(x as number, (E as any).A); } console.log(E.A);
+//--- function_text_with_enum.ts
+function f(): any { enum E { A = 1 } return E; } const s = f.toString(); console.log(s.startsWith("function f()"), f());

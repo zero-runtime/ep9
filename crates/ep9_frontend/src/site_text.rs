@@ -35,7 +35,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
 
 use crate::depth::PRESCAN_CAP;
-use crate::{SourceOpts, Strictness};
+use crate::{Goal, Lang, SourceOpts, Strictness};
 
 /// The longest text that is parsed for one message, in bytes: 0.1 to 0.25 ms, with layer 0 and the two
 /// switches of the thread.
@@ -171,7 +171,15 @@ fn parsed_text(
     failed: &Failed,
     most: usize,
 ) -> Option<SiteText> {
-    let module = unit.header.code_kind == CodeKind::Module;
+    let opts = match unit.header.code_kind {
+        CodeKind::Module => SourceOpts::module(),
+        _ => SourceOpts::script(Strictness::Sloppy),
+    };
+    // The text of a TypeScript unit has no types, but it can have an enum or a namespace.
+    let opts = match unit.header.typescript {
+        Some(_) => opts.with_lang(Lang::Ts),
+        None => opts,
+    };
     let (start, end) = (f.source_start as usize, f.source_end as usize);
     let mut room = most;
     if function.0 != 0
@@ -196,14 +204,14 @@ fn parsed_text(
         };
         let wrapped = format!("{open}{own}{close}");
         let to = failed.at - f.source_start + open.len() as u32;
-        if let Some(found) = find(wrapped, module, failed, to) {
+        if let Some(found) = find(wrapped, opts, failed, to) {
             return found;
         }
     }
     if text.len() > room {
         return None;
     }
-    find(text.to_owned(), module, failed, failed.at)?
+    find(text.to_owned(), opts, failed, failed.at)?
 }
 
 /// Whether the method `own` has the name `#name`, so that it parses only in a class.
@@ -226,17 +234,12 @@ thread_local! {
 /// worker of this thread. So a throw on a nearly full stack needs no room for a parse, and a call on
 /// the worker itself runs there at once. A text over the cap of layer 0, and a thread that gets no
 /// worker, have no answer.
-fn find(text: String, module: bool, failed: &Failed, at: u32) -> Option<Option<SiteText>> {
-    if crate::prescan::estimate(text.as_bytes(), module).depth > PRESCAN_CAP {
+fn find(text: String, opts: SourceOpts, failed: &Failed, at: u32) -> Option<Option<SiteText>> {
+    if crate::prescan::estimate(text.as_bytes(), opts.goal() == Goal::Module).depth > PRESCAN_CAP {
         return None;
     }
     #[cfg(test)]
     PARSED.set(PARSED.get() + text.len());
-    let opts = if module {
-        SourceOpts::module()
-    } else {
-        SourceOpts::script(Strictness::Sloppy)
-    };
     let (what, nth) = (failed.what, failed.nth);
     let job = move || {
         crate::buffers::with(|arena, _| {

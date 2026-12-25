@@ -1,0 +1,93 @@
+//--- position_of_a_throw.ts
+// exit: 1
+// error-at: 8:9
+interface Long { a: number; b: string }
+type X<T> = { [K in keyof T]: T[K] };
+let v: X<Long>   =   { a: 1, b: "b" };
+function f(a: Long,
+           b?: number): never {
+  throw new TypeError(a.b);
+}
+f(v as Long);
+//--- stack_positions.ts
+enum E { A } interface I {
+  a: number }
+class A<T> { private x: T | undefined; constructor(public p: number) { } m<U>(this: A<T>, u: U): Error { return new Error("e"); } }
+const at = (e: Error) => e.stack!.split("\n").slice(1, 3).map((l) => l.match(/^ +at (?:.*\.)?(m|g|f)\b/)?.[1] + l.match(/:\d+:\d+/)![0]);
+console.log(at(new A<number>(1).m<string>("u")));
+const g = <T,>(x: T): Error => new Error("g"); console.log(at(g<number>(2)));
+namespace N { export const e = new Error("n"); export function f(): Error { return (undefined as any) ?? new Error("nf"); } } console.log(at(N.e)[0], at(N.f()));
+//--- positions_after_wide_characters.ts
+let first: 1;
+const é: string = "é", b: "日本" | "😀" = "日本"; console.log(new Error("x").stack!.split("\n")[1].match(/:\d+:\d+/)![0]);
+/* 日本 */ type T = "😀😀"; const t: T = "😀😀", u = new Error("y"); console.log(u.stack!.split("\n")[1].match(/:\d+:\d+/)![0]);
+//--- not_a_function.ts
+const o: any = { a: { b: 1 } }; for (const f of [() => (o as any).a.b(), () => o!.a!.c(), () => (o.x as Function)(), () => new (o.a as any)(), () => { const [a] = o as any; }, () => (undefined as any).foo, () => (null as any)!.bar!.baz]) { try { f(); } catch (e) { console.log((e as Error).name + ": " + (e as Error).message); } }
+//--- not_a_function_in_namespace.ts
+namespace N { export const v: any = 1; try { v(); } catch (e) { console.log((e as Error).name); } } enum E { A } class P { constructor(private q: any) { try { this.q(); } catch (e) { console.log((e as Error).name, (e as Error).message); } } } new P(1);
+//--- type_errors_are_not_reported.ts
+const a: number = "text" as any; let b: string = 5; function f(x: number): string { return x; } const c = f("a", "b"); b.nothing; class A { private p = 1; readonly r = 2 } const x = new A(); x.p = 3; x.r = 4; const u: Undeclared = 1; console.log(a, b, c, x, u);
+//--- decorator.ts
+// exit: 1
+// stderr: Decorators are not supported yet
+const dec = (x: any, c?: any): any => x; console.log("never");
+class A { @dec m() {} }
+//--- syntax_error.ts
+// exit: 1
+// stderr: SyntaxError
+const a: = 1;
+//--- export_in_commonjs.cts
+// exit: 1
+// stderr: Unexpected token 'export'
+export const a: number = 1;
+//--- import_in_commonjs.cts
+// exit: 1
+// stderr: Cannot use import statement outside a module
+import { a } from "./a.cts";
+//--- redeclared.ts
+// exit: 1
+// stderr: Identifier 'a' has already been declared
+let a: number = 1; let a: string = "";
+//--- parameter_property_pattern.ts
+// exit: 1
+// stderr: arameter property
+class A { constructor(public { a }: any) {} }
+//--- tsx.tsx
+// node: no (it exits with 0 and says nothing)
+// exit: 1
+// stderr: Unknown file extension ".tsx" for
+const a = 1;
+//--- in_node_modules.ts
+try { await import("pkg"); } catch (e: any) { console.log(/\[(ERR_\w+)\]/.exec(e.message)?.[1] ?? e.code); }
+//+++ node_modules/pkg/index.ts
+export const a: number = 1;
+//+++ node_modules/pkg/package.json
+{ "name": "pkg", "exports": "./index.ts", "type": "module" }
+//--- in_node_modules_required.cts
+try { require("pkg"); } catch (e: any) { console.log(e.code); } const code = (e: any) => /\[(ERR_\w+)\]/.exec(e.message)?.[1] ?? e.code; import("./x.tsx" as string).catch((e: any) => console.log(code(e))).then(() => import("./missing.ts" as string)).catch((e: any) => console.log(code(e)));
+//+++ node_modules/pkg/index.ts
+export const a: number = 1;
+//+++ node_modules/pkg/package.json
+{ "name": "pkg", "main": "./index.ts" }
+//+++ x.tsx
+export {};
+//--- missing_value_import.mts
+// exit: 1
+// stderr: SyntaxError
+import { T } from "./t.mts"; const x: T = 1; console.log("never");
+//+++ t.mts
+export type T = number;
+//--- assertion_function_and_catch.ts
+class HttpError extends Error { constructor(public readonly status: number, message?: string) { super(message); this.name = new.target.name; } static is(e: unknown): e is HttpError { return e instanceof HttpError; } } function must<T>(x: T | undefined, m = "missing"): asserts x is T { if (x === undefined) throw new HttpError(404, m); } try { must(undefined); } catch (e) { if (HttpError.is(e)) console.log(e.status, e.message, e.name, `${e}`); }
+//--- reference_errors.ts
+type OnlyType = 1; interface OnlyInterface {} for (const f of [() => OnlyType as any, () => new (OnlyInterface as any)(), () => (missing as any).x]) { try { f(); } catch (e) { console.log(`${e}`); } } declare const missing: any;
+//--- messages_in_functions_with_an_enum.ts
+function f(o: any) { enum E { A } const [q] = o as any; return E.A + q; } function g(o: any) { namespace N { export const v = 1; } return new (o.a as any)(N.v); } class A { constructor(private p: any) { for (const x of this.p) console.log(x); } m() { return super.toString.nothing!(); } } class B { m(o: any) { enum E { A } return (o.x as any).z(...(o as any).y, E.A); } }
+for (const t of [() => f({}), () => g({}), () => new A(1), () => new A([]).m(), () => new B().m({ x: { z() {} } })]) { try { t(); } catch (e) { console.log(`${e}`); } }
+//--- return_in_a_namespace.ts
+// exit: 1
+// stderr: SyntaxError
+// error-at: 4:15
+namespace N { return 1; }
+//--- return_in_a_namespace_of_a_function.ts
+function f() { namespace N { console.log(1); return; console.log(2); } return 5; } const g = () => { namespace N { if (1) return; console.log(3); } return 6; }; console.log(f(), g());

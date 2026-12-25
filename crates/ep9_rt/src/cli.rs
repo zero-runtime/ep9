@@ -93,7 +93,9 @@ options:
 
 A file runs in node's format: .mjs an ES module, .cjs CommonJS, .js by the type field of the
 nearest package.json (module: an ES module, commonjs: CommonJS, none: node's syntax detection),
-.json a JSON module. -e code with ES module syntax runs as a module.
+.json a JSON module. -e code with ES module syntax runs as a module. TypeScript runs with no
+build step and no type check: .mts, .cts and .ts as .mjs, .cjs and .js (no .tsx, no decorators);
+class fields follow useDefineForClassFields and target of the file's tsconfig.json.
 
 exit status (node's codes): 0 = ok (or process.exitCode), n = process.exit(n), 1 = uncaught
 error, unhandled rejection (or the process.exitCode that an exit listener sets) or compile

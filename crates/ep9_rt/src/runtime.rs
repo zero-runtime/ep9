@@ -33,6 +33,7 @@ use crate::load::{self, Ahead, Asked, Compile, EntryFile, UnitFolder};
 use crate::loop_::{
     Clock, LoopState, MonotonicClock, ParkReactor, RunMode, Stop, TestClock, Waker,
 };
+use crate::module::typescript;
 use crate::module::{EVAL_NAME, Format, Loader, cjs, detect, file_url, wrap_source};
 use crate::node::process;
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions};
@@ -413,6 +414,22 @@ impl Runtime {
         } else {
             Compile::Text
         };
+        // TypeScript (`module/typescript.rs`): a CommonJS entry ends here, a module goes on.
+        let goal = if matches!(goal, Goal::Detect | Goal::Cjs(_)) && typescript::is(&name) {
+            if let Some(a) = asked.take() {
+                a.refuse();
+            }
+            let flags = self.shared.loader.borrow_mut().typescript.flags(&name);
+            match typescript::commonjs_entry(&source, flags, goal == Goal::Detect) {
+                Ok(Some(unit)) => {
+                    return Ok(self.cjs_entry(&name, real, Format::Cjs, Some(unit)));
+                }
+                Ok(None) => Goal::Module,
+                Err(e) => return Err(self.entry_compile_error(&name, &e, true)),
+            }
+        } else {
+            goal
+        };
         // node's syntax detection: a `.js` entry with no type, or `-e` code, that does not
         // compile as CommonJS (a script) and compiles as a module is an ES module. A unit that fits
         // and has an import or export entry needs no check.
@@ -481,6 +498,11 @@ impl Runtime {
             Goal::Module => {
                 let unit = match asked.and_then(Asked::take) {
                     Some(unit) => unit,
+                    None if typescript::is(&name) => {
+                        let flags = self.shared.loader.borrow_mut().typescript.flags(&name);
+                        typescript::compile_module(&source, flags)
+                            .map_err(|e| self.entry_compile_error(&file, &e, false))?
+                    }
                     None => {
                         load::count(what);
                         let opts = CompileOptions::default();

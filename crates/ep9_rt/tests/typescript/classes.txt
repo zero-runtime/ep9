@@ -1,0 +1,84 @@
+//--- parameter_properties.ts
+class A { constructor(public a: number, private b = 2, protected readonly c?: string, d: number = 4, readonly e: any = a + b) { console.log(this.a, this.b, this.c, d, this.e, arguments.length); } sum() { return this.a + this.b; } }
+const x = new A(1); console.log(x, x.sum(), Object.keys(x), A.length, Object.getOwnPropertyDescriptor(x, "a"));
+//--- parameter_properties_order.ts
+const log: string[] = []; const t = (n: string) => { log.push(n); return n; };
+class A { f = t("field " + (this as any).x); constructor(public x = t("param x"), readonly y = t("param y")) { t("body " + this.x + this.y + this.f); } }
+new A(); console.log(log);
+//--- parameter_properties_derived.ts
+class B { constructor(public n: number) {} get twice() { return this.n * 2; } }
+class A extends B { own = this.n + 1; constructor(n: number, private readonly k: string, public n2: number) { "use strict"; const m = n * 10; super(m); console.log(this.n, this.k, this.n2, this.own, this.twice); } }
+console.log(new A(1, "k", 5), Object.keys(new A(2, "z", 6)));
+//--- super_in_expressions.ts
+class B { constructor(public n: number) {} }
+class A extends B { constructor(public x: number, y: boolean) { const me = y ? super(1) : super(2); console.log(me === this, this.x, this.n); { let x = 5; console.log(x, this.x); } } }
+new A(7, true); new A(8, false);
+class C extends B { constructor(public x: number) { { let x = 100; super(x); } console.log(this.x, this.n); } } new C(9);
+class D extends B { constructor(readonly x: number) { const f = () => super(3); try { this.x; } catch (e) { console.log((e as Error).name); } f(); console.log(this.x, this.n); } } new D(10);
+class E extends B { constructor(public x: number) { x *= 2; super(x); x = 0; console.log(this.x); } } new E(4);
+class F extends B { constructor(public x: number) { if (x > 1) super(1); else { super(2); } console.log(this.x, this.n); } } new F(1); new F(2);
+//--- super_twice.ts
+class B {} class A extends B { constructor(public x: number) { super(); try { super(); } catch (e) { console.log((e as Error).message); } console.log(this.x); } } new A(3);
+//--- parameter_property_shadow.ts
+class A { constructor(public x: number, f = () => x) { var x = 5; console.log(x, f(), this.x); x = 6; console.log(this.x); } } new A(1);
+class B { constructor(public arguments1: number, public of: number, readonly async: number, public get?: number) {} } console.log(new B(1, 2, 3));
+//--- modifiers.ts
+abstract class A<T, U = T> { public a = 1; private static b = 2; protected static readonly c: number = 3; static override: string = "o"; public static async *g<V>(x: V): AsyncGenerator<V> { yield x; } private get p(): number { return 4; } protected set p(v: number) {} public constructor() { console.log(new.target.name); } abstract m(x: T): U; public static getB() { return this.b + A.c; } readonly [Symbol.iterator] = function* (): any { yield 1; }; }
+class B extends A<string> implements Iterable<number>, Object { override m(x: string) { return x + "!"; } public override toString(): string { return "B"; } }
+const b = new B(); console.log(b.m("x"), A.getB(), A.override, `${b}`, [...b], B.name, A.length); (async () => { for await (const x of A.g(5)) console.log(x); })();
+//--- overloads.ts
+class A { constructor(); constructor(x: number); constructor(x?: any) { console.log("ctor", x); } m(): void; m(x: string): string; m(x?: any): any { return x; } static s(x: number): void; static s(x: any) { return x; } private f?(x: number): void; get?: number; set: string = "set"
+  static: number = 1
+  async?: string
+  foo() { return 1; } "quoted"?: number; 42: string = "n"; }
+const a = new A(1); console.log(a.m("x"), A.s(2), a.foo(), a);
+//--- fields_without_semicolons.ts
+class A {
+  a = 1
+  declare b: number
+  ["c"] = 2
+  d
+  abstract1: number
+  *gen() { yield this.a }
+  declare e: string
+  foo() { return "method foo" }
+  static
+  f: number = 3
+  declare g: any;
+  in = 4
+  h = () => this.a
+  private i: number
+  "j" = 5
+}
+const a = new A(); console.log(Object.keys(a), [...a.gen()], a.foo(), a.h(), a.in, "f" in A);
+//--- private_names.ts
+class A<T> { #a: number = 1; readonly #b?: string; static #c: number = 3; #m<U>(x: U): U { return x; } get #g(): number { return this.#a; } set #g(v: number) { this.#a = v; } static has(o: unknown): o is A<any> { return #a in (o as object); } constructor(private x: number, y: number) { this.#a += y; this.#g = this.#m<number>(this.#a) * 2; } show(this: A<any>) { return [this.#a, this.#b, A.#c, (this as A<number>).#g, this!.#m(8), this.x]; } }
+console.log(new A<string>(5, 1).show(), A.has({}), A.has(new A(1, 2)));
+//--- private_and_parameter_properties.ts
+class B { constructor(readonly base = "base") {} } class A extends B { #secret = this.base + 1; constructor(public open: string) { super(open + "-b"); } show() { return [this.#secret, this]; } } console.log(new A("o").show());
+//--- accessors_and_static_blocks.ts
+class A { static x: number = 1; static y: number; static { this.y = (this.x as number) + 1; type T = number; const z: T = 3; console.log(this.y, z); } static readonly z = A.y * 2; static #p = 9; static { console.log(A.#p, A.z); } }
+console.log(Object.getOwnPropertyNames(A).filter((n) => !["length", "name", "prototype"].includes(n)));
+//--- class_expressions.ts
+const A = class <T> { constructor(public v: T) {} }, B = class Named<T> extends A<T> implements Object { constructor(v: T, private w = 2) { super(v); } sum(): number { return (this.v as any) + this.w; } };
+console.log(new A(1), new B(3).sum(), A.name, B.name, new (class { constructor(readonly q = 5) {} })().q); const f = (C: any) => class extends C { constructor(public m: number) { super(m, m); } }; console.log(new (f(B))(4));
+//--- implements_only.ts
+interface I { a: number } class A implements I { a = 1 } class B<T> implements I, Partial<Record<string, T>> { a = 2; } abstract class C implements I { abstract a: number } const D = class implements I { a = 3 };
+class E extends A implements I { b = this.a + 10; } console.log(new A().a, new B().a, new (C as any)().a, new D().a, new E());
+//--- computed_members.ts
+const k = "key", n = { s: Symbol("sym") }; let i = 0;
+class A { [k]: number = 1; [k + "2"]?: string; readonly [`t${i++}`]: number = i; static [k as string]: number = 7; [n.s as any](x: number): number { return x; } get [k + "g"](): number { return 3; } declare ["zz"]: number; ["q" as const]!: number; }
+const a = new A(); console.log(Object.keys(a), (a as any)[n.s](4), (a as any).keyg, (A as any).key, i);
+//--- this_types.ts
+class Builder { private parts: string[] = []; add(this: this, p: string): this { this.parts.push(p); return this; } build(this: Builder): string { return this.parts.join("-"); } static create(this: new () => Builder): Builder { return new this(); } }
+console.log(Builder.create().add("a").add("b").build(), Builder.prototype.add.length);
+//--- mixins.ts
+type Ctor<T = {}> = new (...args: any[]) => T;
+function Timed<T extends Ctor>(Base: T) { return class Timed extends Base { constructor(...args: any[]) { super(...args); } stamp: number = 1; }; } function Tagged<T extends Ctor>(Base: T, tag: string) { return class extends Base { tag = tag; describe(): string { return `${this.tag}:${(this as any).name}`; } }; }
+class Point { constructor(public name: string, protected x = 0) {} } const M = Tagged(Timed(Point), "T"); const m = new M("p", 3); console.log(m.describe(), m, M.length, m instanceof Point);
+//--- getter_field_and_ctor.ts
+class A { static count = 0; readonly id = ++A.count; constructor(public readonly name: string, public tags: string[] = [name]) { Object.freeze(this); } with(name: string): A { return new A(name, [...this.tags, name]); } } const a = new A("a").with("b"); console.log(a, A.count, Object.isFrozen(a));
+//--- nested_classes.ts
+class Outer { constructor(public a: number) { class Inner extends Outer2 { constructor(public b: number, private c = a) { super(b + 1); } get s() { return [this.a, this.b, this.c]; } } console.log(new Inner(a + 1).s, this.a); } } class Outer2 { constructor(public a: number) {} } new Outer(10);
+//--- return_override_and_generics.ts
+class Pool<T extends { id: number }> { private static pool = new Map<number, any>(); constructor(public item: T) { const known = Pool.pool.get(item.id); if (known) return known; Pool.pool.set(item.id, this); } } const p = new Pool({ id: 1 }), q = new Pool<{ id: number; z?: 1 }>({ id: 1 }); console.log((p as any) === q, q.item);

@@ -1,0 +1,22 @@
+//--- async_functions.ts
+class S<T> { constructor(private items: T[]) {} async all(): Promise<T[]> { const out: T[] = []; for (const i of this.items) out.push(await (i as Promise<T> | T)); return out; } async *[Symbol.asyncIterator](): AsyncIterableIterator<T> { for (const i of this.items) yield await i; } } const s = new S<number | Promise<number>>([1, Promise.resolve(2), 3]); (async (): Promise<void> => { console.log(await s.all()); for await (const x of s as AsyncIterable<number>) console.log(x!); })();
+//--- await_with_types.ts
+(async () => { const a = await <Promise<number>>Promise.resolve(1), b = (await Promise.resolve({ x: 2 }) as { x: number }).x, c = (await (Promise.resolve(3) as any))! as number; const [d, e] = await Promise.all<[Promise<number>, string]>([Promise.resolve(4), "e"] as any); console.log(a, b, c, d, e); try { await (Promise.reject(new Error("r")) as Promise<never>); } catch (x: any) { console.log(x.message as string); } finally { console.log("f"); } })();
+//--- generators.ts
+function* range(a: number, b?: number): Generator<number, string, boolean | undefined> { const end = b ?? a; for (let i = b === undefined ? 0 : a; i < end!; i++) { const stop: boolean | undefined = yield i as number; if (stop!) return "stopped" as const; } return "end"; } console.log([...range(3)], [...range(2, 4)]); const g = range(5) as Iterator<number, string, any>; console.log(g.next(), g.next(false), g.next(true)); const o = { *g<T>(this: any, x: T): Iterable<T> { yield x; yield* [x, x] as T[]; } }; console.log([...o.g("q")]);
+//--- fields_with_async_arrows.ts
+class Q { private readonly n: number = 2; load = async <T,>(x: T): Promise<[T, number]> => { await null; return [x, this.n]; }; gen = function* (this: Q): Generator<number> { yield this.n; }; constructor(protected readonly after: (v: any) => void) { this.load("z").then(this.after); } } const q = new Q((v) => console.log(v)); console.log([...q.gen()]);
+//--- parameter_properties_and_async.ts
+class Job { constructor(readonly id: number, private ms: number = 0) {} async run(): Promise<string> { await new Promise<void>((r) => setTimeout(r, this.ms)); return `job ${this.id}`; } static async many(...ids: number[]): Promise<string[]> { return Promise.all(ids.map((i) => new Job(i, 5 - i).run())); } } Job.many(1, 2, 3).then(console.log);
+//--- async_super.ts
+class A { constructor(protected v: number) {} async get(): Promise<number> { return this.v; } } class B extends A { constructor(v: number, private k = 10) { super(v); } override async get(): Promise<number> { const f = async (): Promise<number> => (await super.get()) * this.k; return f(); } } new B(4).get().then((x) => console.log(x));
+//--- for_await_destructuring.ts
+async function* src(): AsyncGenerator<{ a: number; b?: string }> { yield { a: 1 }; yield { a: 2, b: "x" }; } (async () => { for await (const { a, b = "d" } of src()) console.log(a, b); let v: any; for await ((v as any).z of (v = {}, src())); console.log(v); })();
+//--- enum_and_namespace_in_async.ts
+async function f(): Promise<any[]> { enum St { Idle, Busy = "b" } namespace H { export let n = 0; export const bump = async () => { await 0; return ++n; }; } const r = [St.Idle, St.Busy, await H.bump(), await H.bump(), H.n]; return r; } f().then((r) => console.log(r));
+//--- unhandled.ts
+// exit: 1
+// stderr: Error: late
+const p: Promise<never> = (async (): Promise<never> => { throw new Error("late" as string); })(); console.log(typeof p);
+//--- event_loop_order.ts
+const log: string[] = []; const say = (s: string) => (): void => { log.push(s); }; setTimeout(say("timeout") as () => void, 0); Promise.resolve().then(say("micro")); queueMicrotask(say("micro2")); say("sync")(); setTimeout((): void => console.log(log), 5);

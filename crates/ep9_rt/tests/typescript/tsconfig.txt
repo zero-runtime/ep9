@@ -1,0 +1,31 @@
+//--- fields_are_assignments.ts
+// node: no (it reads no tsconfig.json)
+class B { set x(v: number) { console.log("setter", v); } } class A extends B { x: number = 1; y!: number; z = 2; } console.log(Object.keys(new A()), "y" in new A());
+//+++ tsconfig.json
+{ /* tsc reads comments */ "compilerOptions": { "useDefineForClassFields": false, } }
+//--- by_the_target.mts
+// node: no (it reads no tsconfig.json)
+import c from "./lib/c.cts"; import D from "./lib/d.mts"; class A { x?: number; y = 1; constructor(public p = 2) {} } console.log(Object.keys(new A()), Object.keys(new c.C()), Object.keys(new D()));
+//+++ tsconfig.json
+{ "extends": "./base", "include": ["*.mts", "lib/c.cts"] }
+//+++ base.json
+{ "compilerOptions": { "target": "ES2020", "paths": { "./lib/*": ["./none/*"] } } }
+//+++ lib/c.cts
+class C { a?: number; b = 1; } export = { C };
+//+++ lib/d.mts
+export default class D { a?: number; b = 1; }
+//+++ lib/tsconfig.json
+{ "compilerOptions": { "target": "esnext" }, "include": ["d.mts"] }
+//--- a_broken_file.ts
+// node: no (it reads no tsconfig.json)
+class A { x?: number; } console.log(Object.keys(new A()));
+//+++ tsconfig.json
+{ "compilerOptions": 
+//--- fields_after_the_parameter_properties.ts
+// node: no (it reads no tsconfig.json)
+var q = "outer"; const key = (k: string) => { console.log("key", k); return k; };
+class A { a = eval("q + this.x"); #b = eval("[typeof this.#c, this.#d()]"); [key("k")] = () => [this.x, this.#b, this.#c]; #c = 1; #d() { return this.a; } constructor(public x: number, q?: any) { console.log(this.#c, (this as any).k()); } } console.log(new A(1, 2), new A(3));
+class B extends A { [Symbol.toStringTag] = `B${this.y}`; constructor(public y: number, how: number) { if (how) { const f = () => super(how); f(); } else { super(0); } } } console.log(String(new B(5, 0)), String(new B(6, 7)), new B(8, 9).a);
+class C { static #n = 0; readonly id = ++C.#n; private readonly map = new Map<string, number>([["a", this.id]]); on = () => this.map.get(this.name); constructor(private name: string) {} } console.log(new C("a").on(), new C("a").on(), new C("b"));
+//+++ tsconfig.json
+{ "compilerOptions": { "useDefineForClassFields": false } }

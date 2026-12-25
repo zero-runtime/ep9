@@ -21,10 +21,13 @@ oxc_ast_visit = { workspace = true }
 # BytecodeGen emits units with the ep9_bytecode builder and verifier (zero-dep crate).
 ep9_bytecode = { path = "../ep9_bytecode" }
 ep9_hints = { path = "../ep9_hints" } # the hint join (hints.rs, H37 A1h item 3); zero-dep crate
+# The constants of TypeScript enums are the numbers of the VM (H36); zero-dep crates.
+ep9_math = { path = "../ep9_math" }
+ep9_value = { path = "../ep9_value" } # ToInt32
 
 [dev-dependencies]
 # T-RED (l1.rs tests): the stack bounds of the test thread. Test code only: the crate keeps its
-# dependency list (oxc, ep9_bytecode and ep9_hints).
+# dependency list (oxc, ep9_bytecode, ep9_hints, ep9_math and ep9_value).
 ep9_platform = { path = "../ep9_platform" }
 
 [lints]

@@ -1,0 +1,30 @@
+//--- async_functions.ts
+[ 1, 2, 3 ]
+1
+2
+3
+//--- await_with_types.ts
+1 2 3 4 e
+r
+f
+//--- generators.ts
+[ 0, 1, 2 ] [ 2, 3 ]
+{ value: 0, done: false } { value: 1, done: false } { value: 'stopped', done: true }
+[ 'q', 'q', 'q' ]
+//--- fields_with_async_arrows.ts
+[ 2 ]
+[ 'z', 2 ]
+//--- parameter_properties_and_async.ts
+[ 'job 1', 'job 2', 'job 3' ]
+//--- async_super.ts
+40
+//--- for_await_destructuring.ts
+1 d
+2 x
+{ z: { a: 2, b: 'x' } }
+//--- enum_and_namespace_in_async.ts
+[ 0, 'b', 1, 2, 2 ]
+//--- unhandled.ts
+object
+//--- event_loop_order.ts
+[ 'sync', 'micro', 'micro2', 'timeout' ]

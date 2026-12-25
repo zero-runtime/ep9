@@ -9,6 +9,7 @@
 //! #.brand          the instance brand symbol (any instance private method or accessor)
 //! #.static-brand   the static brand symbol (any static private method or accessor)
 //! #.class-field-N  the key of the N-th computed field, after ToPropertyKey
+//! #.late-fields    the instance initializer of a class with late fields
 //! ```
 //!
 //! ```text
@@ -30,23 +31,35 @@
 //! Every Run/Set call is emitted only for a class that has an instance initializer, so code
 //! of classes without instance elements does not change.
 //!
+//! **Late fields** (only from TypeScript: `ts/class.rs` C5). The constructor has markers for them,
+//! because the parameter properties come first:
+//!
+//! ```text
+//! class definition: `#.late-fields` = the initializer, and no SetClassFieldsInitializer
+//! base ctor entry, `(void this)<>` after super(): the brand and each `#x` (value undefined)
+//! `this<>`: CallProperty0(`#.late-fields`, this): the values, in order
+//! ```
+//!
+//! RunClassFieldsInitializer cannot do that: for a base class it takes an object with a property as
+//! done (ep9_vm `construct_ic.rs`, FIRST-FIELDS).
+//!
 //! Callers: `class.rs` (definition, element checks), `func.rs` (`gen_function`,
 //! `gen_default_constructor`) and `expr.rs` (`super_call`).
 
 use ep9_bytecode::{FeedbackSlotKind, Register, RuntimeId};
 use oxc_ast::ast::{
-    AccessorProperty, Class, ClassElement, MethodDefinition, MethodDefinitionKind,
+    AccessorProperty, Class, ClassElement, Expression, MethodDefinition, MethodDefinitionKind,
     MethodDefinitionType, PrivateIdentifier, PropertyDefinition, PropertyDefinitionType,
     PropertyKey, StaticBlock,
 };
-use oxc_span::GetSpan;
+use oxc_span::{GetSpan, Span};
 
 use super::Job;
 use super::func::{FnGen, Gen};
 use super::literal::{self, Name};
 use crate::scope::{
-    BindingId, BindingKind, ClassInfo, FunctionId, FunctionKind, PrivateKind, Reference,
-    Resolution, SYNTHETIC, ScopeId,
+    BindingId, BindingKind, ClassInfo, FunctionId, FunctionKind, ImplicitRef, PrivateKind,
+    Reference, Resolution, SYNTHETIC, ScopeId,
 };
 
 /// DefineKeyedOwnProperty flag bit 0: set the function name from the key.
@@ -59,7 +72,7 @@ pub(crate) const STATIC_BRAND: &str = "#.static-brand";
 pub(crate) const SETTER: &str = "#.set-";
 const FIELD_KEY: &str = "#.class-field-";
 
-impl<'a> FnGen<'a, '_> {
+impl<'a, 's> FnGen<'a, 's> {
     // ---- Element checks (class.rs `class_constructor`) ----
 
     /// A field (`x = v`, `static x`, `#x`, `[k] = v`).
@@ -67,7 +80,7 @@ impl<'a> FnGen<'a, '_> {
         if let Some(d) = p.decorators.first() {
             return self.unsupported("decorators", d.span);
         }
-        if p.declare || p.r#type == PropertyDefinitionType::TSAbstractPropertyDefinition {
+        if p.r#type == PropertyDefinitionType::TSAbstractPropertyDefinition {
             return self.unsupported("TypeScript declarations", p.span);
         }
         Ok(())
@@ -137,11 +150,12 @@ impl<'a> FnGen<'a, '_> {
         })
     }
 
-    /// The instance initializer of the class whose constructor is `f` (its outer scope is the
-    /// class scope), if any.
-    fn instance_initializer_of(&self, f: FunctionId) -> Option<FunctionId> {
+    /// The class whose constructor is `f` (its outer scope is the class scope), if it has an
+    /// instance initializer.
+    fn class_with_fields(&self, f: FunctionId) -> Option<(ScopeId, &'s ClassInfo)> {
         let scope = self.sa.function(f).outer_scope?;
-        self.sa.scope(scope).class.as_ref()?.instance_initializer
+        let class = self.sa.scope(scope).class.as_ref()?;
+        class.instance_initializer.map(|_| (scope, class))
     }
 
     // ---- Class definition (class.rs `class`) ----
@@ -261,12 +275,16 @@ impl<'a> FnGen<'a, '_> {
             let init = self.temp();
             self.create_closure(f);
             self.set_home_object(f, proto);
-            self.b.star(init);
-            self.runtime_with_at(
-                RuntimeId::SetClassFieldsInitializer,
-                &[ctor, init],
-                Some(c.body.span.start),
-            );
+            if let Some(late) = info.late_fields {
+                self.store_binding_init(late);
+            } else {
+                self.b.star(init);
+                self.runtime_with_at(
+                    RuntimeId::SetClassFieldsInitializer,
+                    &[ctor, init],
+                    Some(c.body.span.start),
+                );
+            }
         }
         if let Some(brand) = self.class_binding(scope, STATIC_BRAND) {
             let key = self.temp();
@@ -298,7 +316,8 @@ impl<'a> FnGen<'a, '_> {
     // ---- Running the instance initializer ----
 
     /// RunClassFieldsInitializer(F, receiver), if F's class has an instance initializer.
-    /// `load_f` puts F in the accumulator. Returns whether it emitted the call.
+    /// `load_f` puts F in the accumulator. Returns whether it emitted the call. Late fields have their
+    /// own markers; only the private names of a base class come here.
     fn run_fields_initializer(
         &mut self,
         f: FunctionId,
@@ -306,7 +325,14 @@ impl<'a> FnGen<'a, '_> {
         receiver: Register,
         at: u32,
     ) -> bool {
-        if self.instance_initializer_of(f).is_none() {
+        let Some((scope, class)) = self.class_with_fields(f) else {
+            return false;
+        };
+        if class.late_fields.is_some() {
+            if !class.derived {
+                self.define_brand(scope, receiver, at);
+                self.define_private_names(scope, receiver, at);
+            }
             return false;
         }
         let m = self.mark();
@@ -342,7 +368,7 @@ impl<'a> FnGen<'a, '_> {
 
     /// The running constructor's class has an instance initializer.
     pub(crate) fn has_instance_initializer(&self) -> bool {
-        self.instance_initializer_of(self.info.id).is_some()
+        self.class_with_fields(self.info.id).is_some()
     }
 
     /// The default derived constructor, after `super(...args)` left `this` in `this_reg`.
@@ -372,7 +398,83 @@ impl<'a> FnGen<'a, '_> {
         Ok(())
     }
 
+    /// The slot `#.late-fields` of the class around a marker of late fields, and its contexts out.
+    fn late_fields(&self, at: Span) -> Gen<(BindingId, u32)> {
+        match self.implicit(at.start, ImplicitRef::Private)?.resolution {
+            Resolution::Binding { binding, hops, .. } => Ok((binding, hops)),
+            _ => Err(super::internal("late fields outside a class")),
+        }
+    }
+
+    /// The marker `this<>`: the late fields run on `this`.
+    #[cold]
+    pub(crate) fn run_late_fields(&mut self, at: Span, this: &'a Expression<'a>) -> Gen {
+        let (late, hops) = self.late_fields(at)?;
+        let m = self.mark();
+        let (init, object) = (self.temp(), self.temp());
+        self.load_binding_raw(late, hops, false);
+        self.b.star(init);
+        self.expr(this)?;
+        self.b.star(object);
+        let s = self.slot(FeedbackSlotKind::Call);
+        self.expr_pos(at.start);
+        self.b.call_property0(init, object, s);
+        self.release(m);
+        Ok(())
+    }
+
+    /// The marker `(void this)<>`: `this` gets the private names of a class with late fields.
+    #[cold]
+    pub(crate) fn late_private_names(&mut self, at: Span, this: &'a Expression<'a>) -> Gen {
+        let (late, _) = self.late_fields(at)?;
+        let scope = self.binding(late).scope;
+        let m = self.mark();
+        let object = self.temp();
+        self.expr(this)?;
+        self.b.star(object);
+        self.define_brand(scope, object, at.start);
+        self.define_private_names(scope, object, at.start);
+        self.release(m);
+        Ok(())
+    }
+
     // ---- The initializer functions (func.rs `gen_default_constructor`) ----
+
+    /// The brand of class scope `scope`, if it has one, goes to the new object `this`.
+    fn define_brand(&mut self, scope: ScopeId, this: Register, at: u32) {
+        if let Some(brand) = self.class_binding(scope, BRAND) {
+            self.define_undefined(brand, this, at);
+        }
+    }
+
+    /// Every private instance field of class scope `scope`, with the value undefined.
+    #[cold]
+    fn define_private_names(&mut self, scope: ScopeId, this: Register, at: u32) {
+        let sa = self.sa;
+        for &b in &sa.scope(scope).bindings {
+            let binding = sa.binding(b);
+            let field = BindingKind::PrivateName {
+                kind: PrivateKind::Field,
+                is_static: false,
+            };
+            if binding.kind == field && !sa.name(binding.name).starts_with(SYNTHETIC) {
+                self.define_undefined(b, this, at);
+            }
+        }
+    }
+
+    /// A private add of the name in the class context slot `name`, with the value undefined.
+    fn define_undefined(&mut self, name: BindingId, this: Register, at: u32) {
+        let m = self.mark();
+        let key = self.temp();
+        self.load_binding_here(name, false);
+        self.b.star(key).lda_undefined();
+        let s = self.slot(FeedbackSlotKind::DefineKeyedOwn);
+        self.expr_pos(at);
+        self.b
+            .define_keyed_own_property(this, key, DEFINE_PRIVATE, s);
+        self.release(m);
+    }
 
     /// The body of an InstanceMembersInitializer or StaticMembersInitializer of `class`,
     /// after the prologue: the brand (instance), then the fields (and static blocks) of
@@ -383,16 +485,12 @@ impl<'a> FnGen<'a, '_> {
             return Err(super::internal("class initializer without a class scope"));
         };
         let this = Register::RECEIVER;
-        if !is_static && let Some(brand) = self.class_binding(class_scope, BRAND) {
-            let m = self.mark();
-            let key = self.temp();
-            self.load_binding_here(brand, false);
-            self.b.star(key).lda_undefined();
-            let s = self.slot(FeedbackSlotKind::DefineKeyedOwn);
-            self.expr_pos(class.body.span.start);
-            self.b
-                .define_keyed_own_property(this, key, DEFINE_PRIVATE, s);
-            self.release(m);
+        if !is_static && !class.r#abstract {
+            let at = class.body.span.start;
+            self.define_brand(class_scope, this, at);
+            if class.body.body.iter().any(is_private_store) {
+                self.define_private_names(class_scope, this, at);
+            }
         }
         let field_keys = self.computed_field_keys(class_scope);
         let mut next_field = 0;
@@ -440,6 +538,9 @@ impl<'a> FnGen<'a, '_> {
         key_slot: Option<BindingId>,
         this: Register,
     ) -> Gen {
+        if p.definite {
+            return self.set_field(p, key_slot, this);
+        }
         let m = self.mark();
         let at = p.key.span().start;
         let value = |g: &mut Self, name: Option<Name<'a>>| -> Gen {
@@ -497,6 +598,56 @@ impl<'a> FnGen<'a, '_> {
         Ok(())
     }
 
+    /// A field of TypeScript with `useDefineForClassFields: false` (`ts/class.rs` C3): `this.x = v`
+    /// with `[[Set]]`, so `v` gets no name. Without `v` there is no store, only the key. `#x` is in
+    /// the object already.
+    #[cold]
+    fn set_field(
+        &mut self,
+        p: &'a PropertyDefinition<'a>,
+        key_slot: Option<BindingId>,
+        this: Register,
+    ) -> Gen {
+        let Some(value) = &p.value else {
+            return Ok(());
+        };
+        let m = self.mark();
+        let at = p.key.span().start;
+        if let PropertyKey::PrivateIdentifier(id) = &p.key {
+            let key = self.temp();
+            self.load_binding_here(self.declared_private(id)?, false);
+            self.b.star(key);
+            self.expr(value)?;
+            let s = self.slot(FeedbackSlotKind::StoreKeyed);
+            self.expr_pos(at);
+            self.b.set_keyed_property(this, key, s);
+        } else if let (false, Some(name)) = (
+            p.key.is_computed(),
+            literal::property_name(&p.key, &mut self.b),
+        ) {
+            self.expr(value)?;
+            let k = self.b.id_constant(name);
+            let s = self.slot(FeedbackSlotKind::StoreNamed);
+            self.expr_pos(at);
+            self.b.set_named_property(this, k, s);
+        } else {
+            let key = self.temp();
+            match key_slot {
+                Some(b) => {
+                    self.load_binding_here(b, false);
+                    self.b.star(key);
+                }
+                None => self.property_key_into(&p.key, key)?,
+            }
+            self.expr(value)?;
+            let s = self.slot(FeedbackSlotKind::StoreKeyed);
+            self.expr_pos(at);
+            self.b.set_keyed_property(this, key, s);
+        }
+        self.release(m);
+        Ok(())
+    }
+
     /// A `static { ... }` block in the static initializer: its own var scope.
     fn static_block(&mut self, block: &'a StaticBlock<'a>) -> Gen {
         let scope = self.scope_of(block.scope_id.get(), block.span)?;
@@ -506,4 +657,10 @@ impl<'a> FnGen<'a, '_> {
         self.exit_scope(scope, pushed);
         Ok(())
     }
+}
+
+/// A private instance field with the mark of `ts/class.rs` C5.
+fn is_private_store(element: &ClassElement<'_>) -> bool {
+    matches!(element, ClassElement::PropertyDefinition(p)
+        if p.definite && !p.r#static && matches!(p.key, PropertyKey::PrivateIdentifier(_)))
 }

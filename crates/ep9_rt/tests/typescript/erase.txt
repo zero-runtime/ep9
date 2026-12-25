@@ -1,0 +1,145 @@
+//--- variables.ts
+let a: number = 1, b: string = "b", c!: boolean, d: { x: number; y?: string } = { x: 2 };
+const e: Array<number | string> = [1, "2"], f: [first: number, ...rest: string[]] = [1, "a"];
+var g: typeof a = 3; let h: unknown, i: never[] = [], j: (x: number) => string = (x) => `${x}`;
+let k: new (...args: any[]) => object = Object; let l: `t-${string}` = `t-${b}`; let m: a.b.C<number>[];
+console.log(a, b, c, d, e, f, g, h, i, j(7), typeof k, l, m);
+//--- destructuring.ts
+type P = { a: number; b?: { c: string } };
+const { a, b: { c } = { c: "dflt" } }: P = { a: 1 };
+const [x, , y = 5, ...z]: [number, number, number?, ...number[]] = [1, 2, undefined, 4, 5];
+function f({ q, r = 2 }: { q: number; r?: number }, [s]: number[]): number { return q + r + s; }
+let u: number, v: number; ({ u, v } = { u: 8, v: 9 } as any); [u, v] = [v, u] as [number, number];
+console.log(a, c, x, y, z, f({ q: 1 }, [3]), u, v);
+//--- functions.ts
+function over(a: string): string;
+function over(a: number): number;
+function over(a: any): any { return typeof a + a; }
+function opt(a: number, b?: string, c = 3, ...d: unknown[]): string { return [a, b, c, d.length].join(); }
+function self(this: { n: number }, k: number): number { return this.n * k; }
+function onlyThis(this: void): string { return typeof this; }
+function guard(x: unknown): x is string { return typeof x === "string"; }
+function check(x: unknown): asserts x is string { if (typeof x !== "string") throw new TypeError("no"); }
+function gen<T extends object = {}, const U = number>(t: T, u?: U): T { return t; }
+declare function ambient(x: number): void;
+console.log(over("a"), over(1), opt(1), opt(1, "b", 4, 5, 6), self.call({ n: 4 }, 5), onlyThis.call(undefined));
+console.log(guard(1), guard("s"), gen({ z: 1 }), over.length, opt.length, self.length, typeof ambient);
+try { check(1); } catch (e: unknown) { console.log((e as Error).message); }
+//--- arrows.ts
+const a = (x: number): number => x + 1;
+const b = <T,>(x: T): T => x;
+const c = async <T extends unknown>(x: T): Promise<T> => x;
+const d = (x?: number, ...r: string[]): string | undefined => (x === undefined ? undefined : r[x]);
+const e = async (x: number) => { return x; };
+const f = (x: { a: number }): { a: number } => ({ a: x.a * 2 });
+const g = (cb: (err: Error | null, v?: number) => void): void => cb(null, 3);
+const h = (x: any) => (x as number)!;
+const i = async <T>
+  (x: T) => x;
+const j = (x: number):
+  number => x * 3;
+console.log(a(1), b("s"), d(), d(1, "x", "y"), f({ a: 2 }), h(5), a.name, b.name, i.length, j(4));
+g((_e, v) => console.log(v)); c(8).then((v) => console.log(v)); e(9).then((v) => console.log(v)); i(10).then((v) => console.log(v));
+//--- assertions.ts
+let o: any = { a: { b: [1, 2, 3] }, f(this: any) { return this === o; } };
+console.log((o as any).a.b[0], (<any>o).a.b[1], o!.a!.b![2], (o satisfies object).f(), (o as any).f(), o!.f(), (o.f as Function)());
+console.log(o?.a!.b.length, o?.z?.b!, (o as any)?.a?.["b"]![0], [1, 2, 3].map((x) => x as number satisfies number));
+(o as any).n = 1; (<any>o).n++; o!.n += 2; (o.n as number) -= 1; ({ q: (o as any).m } = { q: 7 }); [(o as any).k, o!.l] = [1, 2];
+for ((o as any).i of [4, 5]); for (o!.j in { zz: 1 });
+console.log(o.n, o.m, o.k, o.l, o.i, o.j, delete (o as any).n, "n" in (o as any), typeof (o as any).n, void (o as any));
+let s = "x" as const; let t = { r: [1, 2] } as const satisfies { r: readonly number[] }; console.log(s, t, `${s as string}!`);
+//--- names_of_functions.ts
+let f = (() => 1) as () => number, g = <any>function () {}, h = (class {}) satisfies object, i = (async () => {})!;
+let j: any = {}; j.k = (() => 2) as any; let { l = (() => 3) as any } = {} as any; let m; m = (() => 4) as any;
+console.log([f.name, g.name, h.name, i.name, j.k.name, l.name, m.name]);
+//--- statements.ts
+interface I { a: number; (x: number): string; new (x: number): I; [k: string]: any; readonly b?: string; m<T>(x: T): T; get g(): number; set g(v: number) }
+interface J extends I, Array<number> {}
+type T<U extends string = "a"> = U extends `${infer H}${string}` ? H : { [K in U as `get${K}`]?: U[] } & (typeof v | keyof I);
+declare const v: number, w: string; declare let x: number; declare var y: any;
+declare class C<T> { a: T; constructor(a: T); m(): void; static s: number; }
+declare enum E { A } declare const enum F { B } declare namespace N { const a: number; namespace M { } }
+declare module "zzz" { export const a: number; } declare global { interface Window { a: number } }
+abstract class A { abstract a: number; abstract m(): void; abstract get g(): number; n() { return 1; } }
+console.log(typeof v, typeof w, typeof x, typeof y, typeof C, typeof E, typeof F, typeof N, typeof A, Object.getOwnPropertyNames(A.prototype));
+//--- semicolons.ts
+let log: any[] = []
+const a = (x: any) => { log.push(x); return a }
+const b = a
+type A1 = number
+(1)
+let c = b as any
+(2)
+let d = b!
+(3)
+interface B1 {}
+[4].forEach((x) => log.push(x))
+let e = b satisfies any
+`5`.split("").forEach((x) => log.push(x))
+declare const zz: number
+/6/.test("6") && log.push(6)
+console.log(log.length, log.filter((x) => typeof x !== "function"), typeof c, typeof d, typeof e)
+//--- contextual_words.ts
+let type = 1, declare = 2, abstract = 3, namespace = 4, module1 = 5, readonly = 6, as = 7, satisfies = 8, is = 9, asserts = 10, infer = 11, keyof = 12, override = 13, out = 14, any = 15, unknown = 16, never = 17, accessor = 18, global = 19, unique = 20, of = 21;
+type
+type = 3
+abstract
+declare
+console.log(type, declare, abstract, namespace, module1, readonly, as, satisfies, is, asserts, infer, keyof, override, out, any, unknown, never, accessor, global, unique, of);
+class K { type = 1; declare = 2; readonly = 3; abstract = 4; override = 5; public = 6; get = 7; set = 8; static = 9; async = 10; private() { return 11 } protected() { return 12 } }
+console.log(new K(), new K().private(), new K().protected());
+//--- casts_and_operators.ts
+let a: any = 3, b = 4;
+console.log(a as number + b, a as number < b, (a as number) ** 2, -(a as number), !(a!), a! + a!, a! * -b!, a as any as number as unknown, a! ? 1 : 2, (a, b as number));
+let n: any; n ??= 5 as number; n ||= 6; n &&= (7 as number); console.log(n, n! > 1 && n! < 9, a < b, (a < b) > (false as any));
+label: for (let i = 0 as number; (i as number) < 3; (i as any)++) { if (i === 1 as number) continue label; console.log(i as number); }
+//--- type_arguments.ts
+function id<T>(x?: T) { return x; } class B<T> { constructor(public v?: T) {} static s<T>(x: T) { return x; } }
+const f1 = id<number>; const b1 = new B<string>; const b2 = new B<number>(2); const m = new Map<string, Array<Map<number, string>>>();
+function tag<T>(s: TemplateStringsArray, ...v: T[]) { return s.join("|") + v.join(); }
+class D extends B<Set<number>> {} class E2<T> extends (B as any)<T> {}
+console.log(f1(4), b1.v, b2.v, m.size, tag<number>`a${1}b${2}c`, B.s<number>(5), new D(new Set<number>()).v!.size, id?.<number>(6), new E2<number>(7).v, id<string | (() => void)>("8"));
+//--- catch_and_loops.ts
+try { throw 1; } catch (e: any) { console.log(e as number); }
+try { throw { m: 2 }; } catch ({ m }: any) { console.log(m); }
+for (const [k, v] of Object.entries<number>({ a: 1, b: 2 }) as [string, number][]) console.log(k, v);
+for (const k in { x: 1 } as Record<string, number>) console.log(k);
+for (let i: number = 0, j: number = 3; i < j; i++, j--) console.log(i, j);
+switch (3 as number) { case 1 as number: console.log("1"); break; case 3 as number: { type L = 1; let x: L = 1; console.log("3", x); } default: console.log("d"); }
+//--- unicode.ts
+type Ж = "日本" | "😀"; const é: Ж = "日本"; /* 日本: */ function ñ(ü: Ж, 𠮷?: "𠮷"): "é" { return ü as any; }
+let s /* é */ : /* 😀 */ string /* 日本 */ = "x"; console.log(é, ñ("😀"), s, new Error("z").stack!.split("\n")[1].match(/:\d+:\d+/)![0]);
+//--- object_members.ts
+const o = { a: 1 as number, "b"(x: number): number { return x; }, async c<T>(this: any, x?: T): Promise<T> { return x!; }, *d(): Generator<number> { yield 1; }, get e(): number { return 5; }, set e(v: number) { console.log("set", v); }, [`f${1}` as string]: <const>"g", ["h" as any](): void {} };
+console.log(o.b(2), [...o.d()], o.e, o.f1, Object.keys(o)); o.e = 6 as any; o.c(3).then((x) => console.log(x));
+//--- definite_and_accessors.ts
+class A { x!: number; y?: number; readonly z: number = 1; private _v = 2; static readonly s: string = "s"; get v(): number { return this._v; } set v(n: number) { this._v = n; } declare t: string; [key: string]: any; m?(): void; }
+const a = new A(); a.v = 9; console.log(Object.keys(a), a.v, A.s, "x" in a, "t" in a, a.m);
+//--- directives.ts
+type A = 1; "use strict"; import type { B } from "./b.ts"; function f() { interface I {} "use strict"; return typeof this; } console.log((function (this: any) { return this === undefined; })(), f(), eval("var x = 1; typeof x"), typeof (globalThis as any).x);
+//--- mistakes_in_types.ts
+// tsc reports each of these, and its output runs. node runs them too.
+function last(a?: number, b: number) { return [a, b]; } console.log(last(undefined, 2));
+class S { got: unknown[] = []; set a(v = 5) { this.got.push(v); } set b(v?: number) { this.got.push(v); } set c(v: number): void { this.got.push(v); } }
+const s = new S(); s.a = undefined as any; s.a = 1; s.b = undefined; s.c = 3; console.log(s.got, Object.getOwnPropertyNames(S.prototype));
+const o = { log: [] as number[], set x(v = 7) { this.log.push(v); } }; o.x = undefined as any; console.log(o.log);
+let late! = 4; type Pair = [a?: number, b: number]; type R = readonly string; function g<>() { return "g"; } console.log(late, g<>());
+declare namespace Ambient { run(); } declare const given: number = 1; declare function* gen(): any; console.log(typeof Ambient, typeof given, typeof gen);
+abstract class Q { private abstract z: number; static abstract w: number; k = 1; } console.log(Reflect.ownKeys(new (class extends Q {})()));
+//--- lines_in_a_type.ts
+// A line in a type that comes first after `return`, `throw` or `yield`: the text of the function is the same program.
+function a() { return <any>
+1 + 2; } function b() { try { throw <Error>
+new Error("b") } catch (e) { return (e as Error).message } } function c() { return <T,>
+(x: T) => x } function d() { return <{ a:
+1 }>
+{ a: 1 } } function* e() { const x: any = yield <any>
+1, y = yield <number
+> 2 + 1; return [x, y] }
+for (const f of [a, b, d] as any[]) console.log(f(), eval(`(${f})()`)); console.log(c()(3), eval(`(${c})()(3)`), [...e()], [...eval(`(${e})()`)]);
+//--- a_directive_and_a_comment.ts
+function f() { "a" /* c */
+type X = 1
+(1); return 1 } function g() { "a" // "
+interface X {}
+[1]; return 2 } console.log(f(), eval(`(${f})()`), g(), eval(`(${g})()`));

@@ -19,17 +19,23 @@ use super::{Format, Kind, resolve::ResolveError};
 /// The format of a resolved file from its module type (node's ESM_FILE_FORMAT: `.mjs`, `.cjs`,
 /// `.json`, then the `type` of the nearest `package.json` for `.js`). A `.js` file with no
 /// `type`, and a file with no extension, is [`Format::Detect`] (node's syntax detection, stage
-/// 3); a file with another extension is CommonJS. A `.wasm` file or a `.node` addon is an
+/// 3); a file with another extension is CommonJS. `.mts`, `.cts` and `.ts` go as `.mjs`, `.cjs` and
+/// `.js` (`typescript.rs`). A `.wasm` file or a `.node` addon is an
 /// error.
 pub(crate) fn format_of(
     t: Option<ModuleType>,
     path: &Path,
     kind: Kind,
 ) -> Result<Format, ResolveError> {
+    if let Some(e) = path.extension()
+        && (e == "ts" || e == "mts" || e == "cts" || e == "tsx")
+    {
+        typescript_file(path, e == "tsx")?;
+    }
     match t {
         Some(ModuleType::Module) => Ok(Format::Esm),
         Some(ModuleType::CommonJs) => Ok(Format::Cjs),
-        None if path.extension().is_none_or(|e| e == "js") => Ok(Format::Detect),
+        None if path.extension().is_none_or(|e| e == "js" || e == "ts") => Ok(Format::Detect),
         None => Ok(Format::Cjs),
         Some(ModuleType::Json) => Ok(Format::Json),
         Some(ModuleType::Wasm | ModuleType::Addon) => {
@@ -46,6 +52,34 @@ pub(crate) fn format_of(
             ))
         }
     }
+}
+
+/// The TypeScript files that do not run, with node's codes and texts: JSX, and a package that is
+/// not built. (node says no more than "Unknown file extension" for the first.)
+fn typescript_file(path: &Path, jsx: bool) -> Result<(), ResolveError> {
+    let shown = path.display();
+    if jsx {
+        return Err(ResolveError::new(
+            "ERR_UNKNOWN_FILE_EXTENSION",
+            format!(
+                "Unknown file extension \".tsx\" for {shown} (JSX needs a build step before ep9 can \
+                 run it)"
+            ),
+        ));
+    }
+    if path
+        .components()
+        .any(|part| part.as_os_str() == "node_modules")
+    {
+        return Err(ResolveError::new(
+            "ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING",
+            format!(
+                "Stripping types is currently unsupported for files under node_modules, for \
+                 \"{shown}\""
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// A package name: not a path and not a `#` import.

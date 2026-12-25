@@ -31,8 +31,8 @@
 //!
 //! Rules:
 //! - The language of the path: the join parses a `.js`, `.mjs` or `.cjs` path with the JS goals
-//!   of the front end and a `.ts` path as TS (the crate-private `Lang` of `SourceOpts`; no
-//!   public entry parses TS, so no codegen sees TS, S9). The two languages can
+//!   of the front end and a `.ts` path as TS (the crate-private `Lang` of `SourceOpts`: the AST
+//!   of the parser, not the lowered one of `compile_typescript`). The two languages can
 //!   parse one text as other nodes on the same spans: in TS `f<number>(1) + 2` is an addition of
 //!   a call, in JS the comparison `(f < number) > ((1) + 2)`, with the same root span and kind.
 //!   So the path picks the language, and any other path (`.tsx`, `.jsx`, a `.d.ts` file, which

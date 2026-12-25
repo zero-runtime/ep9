@@ -82,12 +82,12 @@ pub enum Strictness {
 
 /// How to parse a source text: goal and strictness.
 ///
-/// The fields are private, so a sloppy module cannot exist. Later stages add TS flags (H3).
+/// The fields are private, so a sloppy module cannot exist.
 ///
-/// The language is crate-private (`Lang`): every public constructor gives JS, so no public
-/// entry parses TS and no codegen sees a TS program (H37 S9). Only the hint join (hints.rs)
-/// asks for a TS parse, for its node keys; the TS lowering and the per-module TS flags of H3
-/// come with M4.
+/// The language is crate-private (`Lang`): every public constructor gives JS. TypeScript has
+/// entries of its own ([`compile_typescript`], H3), which make JavaScript of the AST before any
+/// codegen sees it. Two readers ask for a TS parse with no lowering: the hint join (hints.rs),
+/// for its node keys, and the texts of error messages (site_text.rs).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SourceOpts {
     goal: Goal,
@@ -443,16 +443,18 @@ where
 }
 
 /// The language of a parse. Crate-private: every public constructor of [`SourceOpts`] gives
-/// [`Lang::Js`], so no public entry parses TS and no codegen sees a TS program (H37 S9). Only
-/// the hint join (hints.rs) parses a `.ts` text (not `.mts` or `.cts`) as TS, for its keys (H37
-/// A1h; the TS lowering and the per-module TS flags of H3 come with M4). Its items stand below
-/// the line that H01 cites last (`with_front_end_at`), so no cited line moves.
+/// [`Lang::Js`]. The hint join (hints.rs) parses a `.ts` text (not `.mts` or `.cts`) as TS, for its
+/// keys (H37 A1h), and site_text.rs the text of a unit from TypeScript. That unit has the flags of
+/// H3 here (`bytecodegen/ts`). The items stand below the line that H01 cites last
+/// (`with_front_end_at`), so no cited line moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Lang {
     /// JavaScript, no JSX.
     Js,
-    /// TypeScript, no JSX (not a `.d.ts` file).
+    /// TypeScript, no JSX (not a `.d.ts` file): the AST of the parser.
     Ts,
+    /// TypeScript that the lowering made JavaScript, with the flags of its unit.
+    Unit(bytecodegen::ts::PackedFlags),
 }
 
 impl SourceOpts {
@@ -465,7 +467,7 @@ impl SourceOpts {
         }
     }
 
-    /// These options with the language `lang` (the hint join only; [`Lang`]).
+    /// These options with the language `lang` ([`Lang`]).
     #[must_use]
     pub(crate) const fn with_lang(self, lang: Lang) -> Self {
         Self { lang, ..self }
@@ -535,9 +537,9 @@ pub(crate) fn parse<'a>(
     opts: SourceOpts,
 ) -> Result<Program<'a>, CompileError> {
     let source_type = match (opts.lang, opts.goal) {
-        (Lang::Js, Goal::Script) => SourceType::script(),
-        (Lang::Js, Goal::Module) => SourceType::mjs(),
-        // The hint join only (Lang): a TS text, with the goal that its path or caller gives.
+        (Lang::Js | Lang::Unit(_), Goal::Script) => SourceType::script(),
+        (Lang::Js | Lang::Unit(_), Goal::Module) => SourceType::mjs(),
+        // (Lang) A TS text, with the goal that its path or caller gives.
         (Lang::Ts, Goal::Script) => SourceType::ts().with_script(true),
         (Lang::Ts, Goal::Module) => SourceType::ts().with_module(true),
     };
@@ -593,8 +595,20 @@ pub(crate) fn semantic<'a>(
     source: &str,
     program: &'a Program<'a>,
 ) -> Result<Semantic<'a>, CompileError> {
+    semantic_of(source, program, true)
+}
+
+/// [`semantic`]. `report` is false for the TypeScript lowering, which reads the scopes of a program
+/// that is not JavaScript yet: its errors come after the lowering. One function for both, because a
+/// second caller of oxc's builder makes the code of the first one slower (measured).
+#[inline(never)]
+pub(crate) fn semantic_of<'a>(
+    source: &str,
+    program: &'a Program<'a>,
+    report: bool,
+) -> Result<Semantic<'a>, CompileError> {
     let built = SemanticBuilder::new_compiler().build(program);
-    if built.diagnostics.has_errors() {
+    if built.diagnostics.has_errors() && report {
         let (ids, errors) = (built.semantic.scoping(), built.diagnostics.errors());
         scope::redeclare::declaration_errors(source, program, ids, errors)?;
     }
@@ -670,6 +684,8 @@ pub use l1::run_small_jobs_here;
 pub use recognize::set_eval_recognizer;
 // The buffers that a thread keeps from one skeleton or first call to the next.
 mod buffers;
+// TypeScript (H03).
+pub use bytecodegen::ts::{check_typescript, compile_typescript, compile_typescript_wrapper};
 #[cfg(test)]
 mod probe;
 #[cfg(test)]
