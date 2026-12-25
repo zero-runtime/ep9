@@ -22,7 +22,9 @@
 //! | `SwitchOnSmi`, `SwitchOnGeneratorState` | I with a `step1` miss (decision tree up to 256 entries; larger tables keep S) |
 //! | `Return`, `Throw`, `ReThrow` | seams (`ReThrow`: the step form of the throw seam) |
 //! | the Spike B set `Add`, `AddSmi`, `Inc`, `TestLessThan` on int32; since S6 also `Sub`, `SubSmi`, `Dec`, the logic operators, the shifts by a constant, and the other compares | I, the miss is the number family entry |
-//! | other arithmetic (`Mul`, `Div`, `Mod`, `Exp`, the shifts by a register, `Negate`) | F (number family) |
+//! | `Mul`, `Div`, the shifts by a register, `Negate` | I, miss F (number family) |
+//! | `DivSmi`, `Mod`, `ModSmi` | F (number family) for the choice of the functions; the text has 2 int32 inline (`Emitter::class_here`) |
+//! | `Exp`, `ExpSmi` | F (number family) |
 //! | calls and constructs | the call seam (`call_any`), for the `Call*` opcodes `call_any` takes; `Construct`: the construct seam (`construct`); the others S |
 //! | named load `GetNamedProperty`, `GetNamedPropertyStar` (S6) | I, the miss is the access family entry; a site past the limits of the request (`IcFacts`) is F |
 //! | `DefineKeyedOwnProperty` with the flags of a private name | I: a routine finds the case in the stub cache, and the miss is `step1`; with other flags S |
@@ -177,7 +179,11 @@ pub const fn class_of(op: Opcode) -> Class {
         | O::ShiftRightLogicalSmi => I(NUM),
         O::Mul | O::Div => I(NUM),
         O::ShiftLeft | O::ShiftRight | O::ShiftRightLogical | O::Negate | O::MulSmi => I(NUM),
-        O::Mod | O::Exp | O::DivSmi | O::ModSmi | O::ExpSmi => F(N),
+        // The text has the common cases of these inline (`Emitter::class_here`). The choice of the
+        // functions counts the call: a double and a negative left operand of `%` take it, and a function
+        // with 100 divisions of doubles by constants is faster in T0 on some x86-64 processors.
+        O::DivSmi | O::Mod | O::ModSmi => F(N),
+        O::Exp | O::ExpSmi => F(N),
         O::LogicalNot => I(NONE),
         O::ToBooleanLogicalNot => I(Miss::Step),
         O::TypeOf => S,

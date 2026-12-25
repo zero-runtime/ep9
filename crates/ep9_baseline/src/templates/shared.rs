@@ -17,7 +17,8 @@
 //! | [`Near::LoadHandler`] | T0 = the object, T1 = the handler of its shape | acc |
 //! | [`Near::Store`], [`Near::StorePoly`], [`Near::StoreHandler`] | the same, acc = the value | the store is done |
 //! | [`Near::Arith`] | T0 and acc = the operands, T1 = the hints | acc = the number |
-//! | [`Near::Compare`] | the same | acc = the boolean |
+//! | [`Near::Divide`] | the same; with `by`: acc = the left operand, T0 = the int32 on the right | acc = the quotient |
+//! | [`Near::Compare`] | T0 and acc = the operands, T1 = the hints | acc = the boolean |
 //! | [`Near::Int32`] | acc = the operand (`pair`: T0 too), T1 = the hints | acc (and T0) = its ToInt32 |
 //! | [`Near::InstanceOf`] | T0 = the left operand, acc = the function, T1 and T2 = the key and value words | acc = the boolean |
 //! | [`Near::ArrayStore`] | T0 = an Array, T1 = the key, T3 = the key word, acc = the value | the store is done |
@@ -143,6 +144,8 @@ pub(super) enum Near {
     Arith(FOp),
     /// 2 operands of a compare that are not 2 int32; `Eq` is `==`, `strict` is `===`.
     Compare { cc: Cc, strict: bool },
+    /// A whole division: T0 by the accumulator, or with `by` the accumulator by the int32 in T0.
+    Divide { by: bool },
     /// The operand of a bit operator, or the 2 operands with `pair`, that are no int32.
     Int32 { pair: bool },
     /// `instanceof`.
@@ -153,6 +156,10 @@ pub(super) enum Near {
     KeyLoad { name: bool },
     /// A store with a private name, or with `define` the add of one.
     SymbolStore { define: bool },
+    /// A whole global load.
+    Global,
+    /// A whole load of a present element of an Array.
+    Element,
 }
 
 /// The entries of the routine of the named loads or of the named stores ([`Near`]), each one only
@@ -350,6 +357,9 @@ impl Emitter<'_, '_> {
         for (n, l) in near {
             match n {
                 Near::Arith(op) => self.routine(l, |e, done, miss| e.arith_body(op, done, miss))?,
+                Near::Divide { by } => {
+                    self.routine(l, |e, done, miss| e.divide_body(by, done, miss))?
+                }
                 Near::Compare { cc, strict } => {
                     self.routine(l, |e, done, miss| e.compare_body(cc, strict, done, miss))?
                 }
@@ -360,6 +370,9 @@ impl Emitter<'_, '_> {
                 Near::InstanceOf => self.routine(l, Self::instance_of_body)?,
                 Near::KeyLoad { name: false } => self.routine(l, Self::symbol_load_body)?,
                 Near::KeyLoad { name: true } => self.routine(l, Self::name_load_body)?,
+                // T1 = the key half of the site, T3 = its value half. The hit falls into the return.
+                Near::Global => self.routine(l, |e, _, miss| e.global_value(None, miss))?,
+                Near::Element => self.routine(l, Self::element_body)?,
                 _ => {}
             }
         }
@@ -806,7 +819,27 @@ impl Emitter<'_, '_> {
         self.wide_pair(go, miss)?;
         self.two_doubles(self.req.layout.number.binary_hint, miss)?;
         self.ops.bind(go)?;
-        self.arith(op, done)
+        self.arith(op, None, done)
+    }
+
+    /// acc = T0 / acc, or with `by` acc / T0: the cases of a site of its own ([`Emitter::quotient`]). An
+    /// int32 quotient of 2 int32 asks for no hint, as in T0.
+    fn divide_body(&mut self, by: bool, done: Label, miss: Label) -> Result<(), Refusal> {
+        let (tag, n) = (self.req.layout.values.int32_tag, self.req.layout.number);
+        let (a, b) = if by { (R::Acc, R::T0) } else { (R::T0, R::Acc) };
+        let [other, over, go] = [0; 3].map(|_| self.new_label());
+        self.ops.is_int32_pair(R::T0, R::Acc, tag, other)?;
+        self.ops.div32(R::Acc, a, b, tag, over)?;
+        self.ops.near_ret(true)?;
+        self.ops.bind(over)?;
+        self.ops
+            .jz_bit(R::T1, n.overflow_hint.trailing_zeros(), miss)?;
+        self.ops.jmp(go)?;
+        self.ops.bind(other)?;
+        self.ops
+            .jz_bit(R::T1, n.binary_hint.trailing_zeros(), miss)?;
+        self.ops.pair_to_f(a, b, n.double_offset, miss)?;
+        self.arith(FOp::Div, Some(go), done)
     }
 
     /// acc = whether T0 `cc` acc.
@@ -1002,13 +1035,27 @@ impl Emitter<'_, '_> {
         Ok(self.ops.jcc(Cc::Ne, miss)?)
     }
 
-    /// The form of a named access past the site cap (`IcFacts::sites_max`): the call of the whole
-    /// routine, with the entry of the family as its miss. It is smaller than a site with an
-    /// inline path by more than half. False (and no code) for an instruction with no such form.
+    /// The body of [`Near::Element`]: T0 = the object, the accumulator is the key.
+    fn element_body(&mut self, done: Label, miss: Label) -> Result<(), Refusal> {
+        let doubles = self.new_label();
+        self.ops
+            .is_int32(R::Acc, self.req.layout.values.int32_tag, miss)?;
+        self.element(None, doubles, miss)?;
+        self.ops.jmp(done)?;
+        self.ops.bind(doubles)?;
+        self.doubles_block(None, done, miss)
+    }
+
+    /// The form of a named access, a global load or a keyed load past the site cap
+    /// (`IcFacts::sites_max`): the call of the whole routine, with `entry` as its miss. It is smaller
+    /// than a site with an inline path by more than half. False (and no code) for an instruction with
+    /// no such form.
     pub(super) fn compact(&mut self, insn: &Instruction<'_>, entry: u32) -> Result<bool, Refusal> {
         let to = match insn.opcode {
             Opcode::GetNamedProperty | Opcode::GetNamedPropertyStar => Near::Load,
             Opcode::SetNamedProperty | Opcode::DefineNamedOwnProperty => Near::Store,
+            Opcode::LdaGlobal | Opcode::LdaGlobalInsideTypeof => Near::Global,
+            Opcode::GetKeyedProperty => Near::Element,
             _ => return Ok(false),
         };
         let Some(value) = self.hint_word(insn)? else {
@@ -1016,9 +1063,28 @@ impl Emitter<'_, '_> {
         };
         let miss = self.miss(entry, insn)?;
         let object = self.slot(insn.operand(0));
-        self.ops.ld_slot(R::T0, object)?;
-        self.ops.ld_ic(R::T3, value - 1)?;
-        self.ops.ld_ic(R::T1, value)?;
+        match to {
+            Near::Global => {
+                self.ops.ld_ic(R::T1, value - 1)?;
+                self.ops.ld_ic(R::T3, value)?;
+            }
+            Near::Element => {
+                // The routine has Arrays only, so a site that has seen another object does not call
+                // it. (T0 records no bit for the plain load of an Array: there is none to ask for.)
+                let go = self.new_label();
+                self.ops.ld_ic(R::T3, value)?;
+                self.ops
+                    .jz_bit(R::T3, self.req.layout.shared.stub.object_bit, go)?;
+                self.ops.jmp(miss)?;
+                self.ops.bind(go)?;
+                self.ops.ld_slot(R::T0, object)?;
+            }
+            _ => {
+                self.ops.ld_slot(R::T0, object)?;
+                self.ops.ld_ic(R::T3, value - 1)?;
+                self.ops.ld_ic(R::T1, value)?;
+            }
+        }
         let to = self.near(to);
         self.ops.near_call(to)?;
         self.ops.jcc(Cc::Ne, miss)?;

@@ -85,6 +85,8 @@ fn each_routine_is_there_one_time() {
         "o.a;",
         "o.a = v;",
         "o - v;",
+        "o / v;",
+        "o / 3;",
         "o < v;",
         "o === v;",
         "o instanceof v;",
@@ -103,13 +105,16 @@ fn each_routine_is_there_one_time() {
 fn the_sizes_of_the_site_forms() {
     // The site; for aarch64 and x86-64: its bytes with a block of its own, with the routine, and
     // past the site cap. The statement ends in the site, so nothing else is in the bytes.
-    let rows: [(&str, [u32; 3], [u32; 3]); 6] = [
+    let rows: [(&str, [u32; 3], [u32; 3]); 9] = [
         ("o.a;", [180, 124, 60], [250, 168, 72]),
         ("o.a();", [368, 240, 176], [494, 298, 202]),
         ("o.a = v;", [212, 156, 64], [286, 197, 76]),
         ("o - v;", [216, 88, 88], [334, 114, 114]),
+        ("o / 3;", [224, 64, 64], [379, 85, 85]),
         ("o < v;", [164, 92, 92], [219, 111, 111]),
         ("o === v;", [316, 92, 92], [421, 111, 111]),
+        ("ga;", [196, 196, 56], [246, 246, 68]),
+        ("o[v];", [320, 320, 72], [418, 418, 86]),
     ];
     let got = rows.map(|(site, ..)| {
         let size = |arch, own, max| {
