@@ -1,0 +1,40 @@
+one query v=module
+then require v=commonjs
+one one one own own own true
+own own own ./one.cjs,./two.cjs
+own own ./one.cjs
+typed.ts v=1
+typed.ts?a v=1
+typed.ts#a v=1
+typed.mts?a v=2
+typed.cts?a v=3
+module v=module
+commonjs v=commonjs
+module again v=module again
+null>module-typescript null>module-typescript null>module-typescript module-typescript>module-typescript commonjs-typescript>commonjs-typescript null>module null>commonjs null>module
+commonjs again v=commonjs again
+commonjs
+given v=given
+commonjs
+own v=own text
+hooked true true
+my-plugin:a keys=main,resolve,url url=my-plugin:a
+a+b:c keys=main,resolve,url url=a+b:c
+x.y:z keys=main,resolve,url url=x.y:z
+virtual-module:/a/b.js?q keys=main,resolve,url url=virtual-module:/a/b.js?q
+true
+true
+a path is no URL true
+ space v=a space
+ letter v=a space
+ ERR_UNSUPPORTED_DIR_IMPORT Directory import '<dir>/folder' is not supported resolving ES modules imported from <dir>/asks.mjs
+ ERR_MODULE_NOT_FOUND Cannot find module '<dir>/nope.mjs' imported from <dir>/asks.mjs
+?q space v=a space
+?q letter v=a space
+?q ERR_UNSUPPORTED_DIR_IMPORT Directory import '<dir>/folder' is not supported resolving ES modules imported from <dir>/asks.mjs
+?q ERR_MODULE_NOT_FOUND Cannot find module '<dir>/nope.mjs' imported from <dir>/asks.mjs
+#h space v=a space
+#h letter v=a space
+#h ERR_UNSUPPORTED_DIR_IMPORT Directory import '<dir>/folder' is not supported resolving ES modules imported from <dir>/asks.mjs
+#h ERR_MODULE_NOT_FOUND Cannot find module '<dir>/nope.mjs' imported from <dir>/asks.mjs
+ERR_REQUIRE_CYCLE_MODULE

@@ -749,9 +749,15 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           Timeout and Immediate): lib/timers.js and lib/internal/timers.js in
           Rust, read from the sources in the node v24.22.1 binary; no recorded
           source commit. The file keeps the Joyent header of lib/timers.js.
+          node:module, read from the sources in the node v24.22.1 binary (each
+          file comment names its source files and the parts that differ):
+          crates/ep9_rt/src/node/lib/module.js, lib/module_hooks.js,
+          lib/module_resolve.js and lib/source_map.js (the last one is V8's
+          SourceMap.js with node's changes; it keeps V8's header). The programs
+          of crates/ep9_rt/tests/e2e/module are ep9's own.
 Copyright: the header of lib/events.js, lib/path.js, lib/vm.js, lib/buffer.js,
-          lib/fs.js, lib/crypto.js, lib/url.js, lib/querystring.js, the
-          lib/internal/streams files and
+          lib/fs.js, lib/crypto.js, lib/module*.js, lib/url.js,
+          lib/querystring.js, the lib/internal/streams files and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
           ported file); domexception.js has no header of its own; node's LICENSE:

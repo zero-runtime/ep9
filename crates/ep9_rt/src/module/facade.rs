@@ -4,7 +4,7 @@
 //! ```text
 //!  import of a CommonJS file      the names of its text (names.rs) and of the files that it gives on
 //!                                 (`module.exports = require("./x")`), found before any code runs
-//!       ─► var v = k.names("<id>")  the file runs here, once; then one value for each name
+//!       ─► var v = k.names("<id>.<list>")  the file runs here, once; then one value for each name
 //!          export { default, "module.exports", <each name> }
 //!          One text is compiled for some numbers of names ([`Template`]); a file gets a copy of the
 //!          next larger one with its own strings, which takes a tenth of a compile. A place with no
@@ -17,6 +17,10 @@
 //!
 //! The values are copies, taken when the module runs, as in node: a later `exports.a = 2` does not
 //! change an imported `a`. The bindings are `var`: in a cycle they are undefined, not dead.
+//!
+//! In node the names of a file belong to its module object. So they live here as long as that object is in
+//! `require.cache` ([`Loader::settle`]): a program can change a file, delete it there and import it again
+//! under a URL with another query.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -51,10 +55,25 @@ impl NameSet {
     }
 }
 
+/// Where the names of a file are.
+#[derive(Clone, Copy)]
+struct Known {
+    /// The place in [`Facades::lists`].
+    list: usize,
+    /// The walk over a module graph that found them ([`Loader::walk`]).
+    walk: u32,
+}
+
+/// Is the file with this name in `require.cache`? No JS runs for the answer.
+pub(crate) type Cached<'a> = &'a mut dyn FnMut(&str) -> bool;
+
 /// The state of the CommonJS files that `import` names.
 #[derive(Default)]
 pub(crate) struct Facades {
-    names: HashMap<ModuleId, NameSet>,
+    names: HashMap<ModuleId, Known>,
+    /// The lists of names. The module that stands for a file says which one it was made from: it keeps that
+    /// one if the file gets another list before the module runs.
+    lists: Vec<NameSet>,
     kept: HashMap<ModuleId, Kept>,
     /// The template for each number of places.
     templates: HashMap<usize, Template>,
@@ -65,18 +84,66 @@ impl Facades {
         self.kept.insert(id, kept);
     }
 
+    /// Does the text of the CommonJS file `id` wait for its turn?
+    pub(crate) fn waits(&self, id: ModuleId) -> bool {
+        matches!(self.kept.get(&id), Some(Kept::CommonJs(_) | Kept::Text(_)))
+    }
+
     pub(crate) fn take(&mut self, id: ModuleId) -> Option<Kept> {
         self.kept.remove(&id)
+    }
+
+    /// `names` are the names of the file `id`, found in the walk `walk`.
+    pub(crate) fn set_names(&mut self, id: ModuleId, names: Vec<String>, walk: u32) {
+        let mut own = NameSet::default();
+        for name in names {
+            own.add(name.into());
+        }
+        let list = self.lists.len();
+        self.lists.push(own);
+        self.names.insert(id, Known { list, walk });
+    }
+
+    /// The list of the names of the file `id`.
+    fn list_of(&self, id: ModuleId) -> Option<usize> {
+        self.names.get(&id).map(|known| known.list)
     }
 }
 
 impl Loader {
+    /// Drops what the loader knows of the CommonJS file `id` if it is out of date: its export names, a text
+    /// that waits for its turn, and the format that its text decided. In node they belong to the module
+    /// object in `require.cache`. A file that did not run has no object here: what this walk over the graph
+    /// found counts, what an earlier one found does not.
+    pub(crate) fn settle(&mut self, id: ModuleId, cached: Cached<'_>) {
+        let known = self.facades.names.get(&id).map(|known| known.walk);
+        let ran = self.ran.contains(&id);
+        let Some(node) = self.graph.node(id) else {
+            return;
+        };
+        if known.is_none() && !ran && !node.detected {
+            return;
+        }
+        let now = !ran && known == Some(self.walk);
+        if !now && !cached(&node.name) {
+            self.forget(id);
+        }
+    }
+
+    /// The CommonJS file `id` is not in `require.cache`: the next load reads it again.
+    pub(crate) fn forget(&mut self, id: ModuleId) {
+        self.facades.names.remove(&id);
+        self.facades.kept.remove(&id);
+        self.ran.remove(&id);
+        self.graph.undetect(id);
+    }
+
     /// Finds the export names of the CommonJS file `id` with the text `source` (a TypeScript file: the
     /// text without the types): its own, then those of each file that it gives on, in the order of the
     /// text (node's `cjsPreparseModuleExports`; that one too reads a TypeScript file here as it is). Each
     /// file is read once; a file of a cycle has the names found so far. A file that is not there gives
     /// none, and no error: the code of the program can catch the one of `require`.
-    pub(crate) fn find_names(&mut self, id: ModuleId, source: &str) {
+    pub(crate) fn find_names(&mut self, id: ModuleId, source: &str, cached: Cached<'_>) {
         if self.facades.names.contains_key(&id) {
             return;
         }
@@ -95,6 +162,7 @@ impl Loader {
                     let Some(next) = self.gives_on(at, &specifier) else {
                         continue;
                     };
+                    self.settle(next, cached);
                     if !self.facades.names.contains_key(&next) {
                         let path = self.graph.node(next).and_then(|n| n.path.as_deref());
                         let text = path.and_then(|p| std::fs::read(p).ok());
@@ -108,8 +176,10 @@ impl Loader {
             };
             let (from, to) = done;
             if from != to
-                && let Some(names) = self.facades.names.get(&from).map(|n| n.list.clone())
-                && let Some(to) = self.facades.names.get_mut(&to)
+                && let (Some(from), Some(to)) =
+                    (self.facades.list_of(from), self.facades.list_of(to))
+                && let Some(names) = self.facades.lists.get(from).map(|n| n.list.clone())
+                && let Some(to) = self.facades.lists.get_mut(to)
             {
                 for name in names {
                     to.add(name);
@@ -122,17 +192,13 @@ impl Loader {
     /// gives on.
     fn scan(&mut self, id: ModuleId, source: &str) -> Vec<String> {
         let found = names::scan(source);
-        let mut own = NameSet::default();
-        for name in found.exports {
-            own.add(name.into());
-        }
-        self.facades.names.insert(id, own);
+        self.facades.set_names(id, found.exports, self.walk);
         found.reexports
     }
 
     /// The file of `require(specifier)` in `from`, if its text can have names.
     fn gives_on(&mut self, from: ModuleId, specifier: &str) -> Option<ModuleId> {
-        let to = self.resolve_from(from, specifier, Kind::Require).ok()?;
+        let (to, _) = self.resolve_from(from, specifier, Kind::Require).ok()?;
         let format = self.graph.node(to)?.format;
         (!matches!(format, Format::Builtin | Format::Json)).then_some(to)
     }
@@ -194,34 +260,47 @@ impl Template {
 }
 
 impl Facades {
-    /// The size of the template for the CommonJS file `id`: the number of its names, or the next one of 4
+    /// The size of the template for the list `list` of names: their number, or the next one of 4
     /// steps between two powers of 2. So files with all numbers of names need few templates, and less
     /// than a quarter of the places is empty.
-    pub(crate) fn places(&self, id: ModuleId) -> usize {
-        let names = self.exported(id).count();
+    pub(crate) fn places(&self, list: usize) -> usize {
+        let names = self.exported(list).count();
         names.next_multiple_of((names.next_power_of_two() / 8).max(1))
     }
 
-    /// The names of the exports of the module of `id`; node leaves the values of the two others to the
-    /// default export.
-    pub(crate) fn exported(&self, id: ModuleId) -> impl Iterator<Item = Rc<str>> {
-        let names = self.names.get(&id).into_iter().flat_map(|n| n.list.iter());
+    /// The names in the list `list` that the module of the file exports; node leaves the values of the two
+    /// others to the default export.
+    pub(crate) fn exported(&self, list: usize) -> impl Iterator<Item = Rc<str>> {
+        let names = self.lists.get(list).into_iter().flat_map(|n| n.list.iter());
         names
             .filter(|name| !matches!(&***name, "default" | "module.exports"))
             .cloned()
+    }
+
+    /// The file and the list of names that the text of [`Facades::unit`] says.
+    pub(crate) fn said(text: &str) -> Option<(ModuleId, usize)> {
+        let (id, list) = text.split_once('.')?;
+        Some((ModuleId::from_raw(id.parse().ok()?), list.parse().ok()?))
     }
 
     pub(crate) fn learn(&mut self, names: usize, template: Template) {
         self.templates.insert(names, template);
     }
 
+    /// The number of places that the module of the CommonJS file `id` needs.
+    pub(crate) fn needs(&self, id: ModuleId) -> usize {
+        self.list_of(id).map_or(0, |list| self.places(list))
+    }
+
     /// The unit of the module that stands for the CommonJS file `id` under `import`; `None`: there is no
     /// template of its size yet.
     pub(crate) fn unit(&self, id: ModuleId) -> Option<VerifiedUnit> {
-        let template = self.templates.get(&self.places(id))?;
+        let list = self.list_of(id)?;
+        let template = self.templates.get(&self.places(list))?;
         let mut unit = template.unit.clone().into_inner();
-        *unit.strings.get_mut(template.id.index())? = UnitString::new(&id.raw().to_string());
-        let mut exported = self.exported(id);
+        *unit.strings.get_mut(template.id.index())? =
+            UnitString::new(&format!("{}.{list}", id.raw()));
+        let mut exported = self.exported(list);
         for at in &template.names {
             let name = exported.next();
             *unit.strings.get_mut(at.index())? =
@@ -298,12 +377,9 @@ mod tests {
             "7",
             "",
         ];
-        let mut names = NameSet::default();
-        for name in list {
-            names.add(name.into());
-        }
-        facades.names.insert(id, names);
-        assert_eq!(facades.places(id), 5);
+        facades.set_names(id, vec!["an old name".to_string()], 0);
+        facades.set_names(id, list.map(str::to_string).to_vec(), 0);
+        assert_eq!((facades.needs(id), facades.places(0)), (5, 1));
         assert!(facades.unit(id).is_none(), "no template yet");
         learn(&mut facades, 5);
         let unit = facades.unit(id).expect("a unit");
@@ -314,6 +390,8 @@ mod tests {
         assert_eq!(exports.len(), 7);
         let marks = [None, Some(0), Some(4)].map(|i| UnitString::new(&mark(i)));
         assert!(unit.strings.iter().all(|s| !marks.contains(s)));
+        assert!(unit.strings.contains(&UnitString::new("7.1")));
+        assert_eq!(Facades::said("7.1"), Some((id, 1)));
     }
 
     fn learn(facades: &mut Facades, places: usize) {
@@ -342,12 +420,8 @@ mod tests {
         let mut sizes = Vec::new();
         for n in 0..=2000 {
             let id = ModuleId::from_raw(n);
-            let mut names = NameSet::default();
-            for i in 0..n {
-                names.add(format!("n{i}").into());
-            }
-            facades.names.insert(id, names);
-            let (n, places) = (n as usize, facades.places(id));
+            facades.set_names(id, (0..n).map(|i| format!("n{i}")).collect(), 0);
+            let (n, places) = (n as usize, facades.needs(id));
             assert!(places >= n && places - n < n / 4 + 1, "{n} names: {places}");
             if sizes.last() != Some(&places) {
                 sizes.push(places);

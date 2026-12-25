@@ -60,7 +60,7 @@
     clippy::unreachable
 )]
 
-mod base64;
+pub(crate) mod base64;
 mod codec;
 mod encoding;
 mod fetch;

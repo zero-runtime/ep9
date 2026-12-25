@@ -1,0 +1,5 @@
+later 1 true true first,second,third late_main.cjs 0 null true true
+kIsMainSymbol=true,kIsCachedByESMLoader=false,kURL=undefined,kFormat=commonjs,kIsExecuting=false
+again 1 true true first,second,third late_main.cjs 0 null true true
+kIsMainSymbol=true,kIsCachedByESMLoader=false,kURL=undefined,kFormat=commonjs,kIsExecuting=false
+[ 'first', 'second', 'third' ]

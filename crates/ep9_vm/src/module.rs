@@ -343,41 +343,75 @@ pub(crate) fn import_meta(rt: &Runtime, m: u64) -> u64 {
 // ---- the module map of a realm ----------------------------------------------------------------
 //
 // `realmf::HOST_DEFINED`: an ELEMENTS list, entry 0 = the used count n, then n pairs
-// (name atom, MODULE record).
+// (name atom, MODULE record). Behind the room for `c` pairs comes an index of 2 * c places: the
+// number of a pair + 1, at the hash of its name or at the next free place after it.
+
+/// How many pairs the module list `list` has room for: 1 + 2 * c + 2 * c entries. A power of 2.
+fn map_room(list: u64) -> usize {
+    object::list_len(list) / 4
+}
+
+/// Walks the places of `name` in the index of `list`: the number of its pair, or the free place where a
+/// new pair goes. (At most half of the places are in use, so the walk ends.)
+fn map_find(list: u64, name: u64) -> Result<usize, usize> {
+    let room = map_room(list);
+    let mut at = string::hash(name) as usize;
+    loop {
+        at &= 2 * room - 1;
+        let place = 1 + 2 * room + at;
+        let i = object::list_get(list, place);
+        if i == UNDEFINED {
+            return Err(place);
+        }
+        let i = int32_of(i) as usize - 1;
+        if object::list_get(list, 1 + 2 * i) == name {
+            return Ok(i);
+        }
+        at += 1;
+    }
+}
 
 fn map_get(realm: u64, name: u64) -> Option<u64> {
     let list = object::record_get(realm, realmf::HOST_DEFINED);
     if !kind::is_cell_bits(list) || list == 0 || kind::cell_kind(list) != kind::ELEMENTS.get() {
         return None;
     }
-    let n = int32_of(object::list_get(list, 0)) as usize;
-    (0..n)
-        .find(|&i| object::list_get(list, 1 + 2 * i) == name)
-        .map(|i| object::list_get(list, 2 + 2 * i))
+    let i = map_find(list, name).ok()?;
+    Some(object::list_get(list, 2 + 2 * i))
 }
 
-/// Adds `name -> m` to the realm's map. GC point (the list grows): `realm`, `name` and `m`
-/// live in Rust locals.
+/// Adds `name -> m` to the realm's map, which has no `name`. GC point (the list grows): `realm`, `name`
+/// and `m` live in Rust locals.
 fn map_add(rt: &Runtime, realm: u64, name: u64, m: u64) {
+    fn put(rt: &Runtime, list: u64, i: usize, name: u64, m: u64) {
+        let Err(place) = map_find(list, name) else {
+            unreachable!("a module name that is there already")
+        };
+        object::list_set(rt, list, 1 + 2 * i, name);
+        object::list_set(rt, list, 2 + 2 * i, m);
+        object::list_set(rt, list, place, int32_bits((i + 1) as i32));
+        object::list_set(rt, list, 0, int32_bits((i + 1) as i32));
+    }
     let mut list = object::record_get(realm, realmf::HOST_DEFINED);
     let n = if list == UNDEFINED {
         0
     } else {
         int32_of(object::list_get(list, 0)) as usize
     };
-    if list == UNDEFINED || 1 + 2 * (n + 1) > object::list_len(list) {
-        let bigger = object::new_list(rt, 1 + 2 * (2 * n + 4), UNDEFINED);
-        if list != UNDEFINED {
-            for i in 1..1 + 2 * n {
-                object::list_set(rt, bigger, i, object::list_get(list, i));
-            }
+    if list == UNDEFINED || n == map_room(list) {
+        let room = (2 * n).max(4);
+        let bigger = object::new_list(rt, 1 + 4 * room, UNDEFINED);
+        for i in 0..n {
+            let (name, m) = (
+                object::list_get(list, 1 + 2 * i),
+                object::list_get(list, 2 + 2 * i),
+            );
+            put(rt, bigger, i, name, m);
         }
         object::record_set(rt, realm, realmf::HOST_DEFINED, bigger);
         list = bigger;
     }
-    object::list_set(rt, list, 1 + 2 * n, name);
-    object::list_set(rt, list, 2 + 2 * n, m);
-    object::list_set(rt, list, 0, int32_bits((n + 1) as i32));
+    put(rt, list, n, name, m);
 }
 
 // ---- loading ----------------------------------------------------------------------------------
@@ -665,6 +699,10 @@ fn host_module(cx: &mut Cx, realm: u64, name: &str, ty: ModuleType) -> Res<u64> 
     let key = atoms::intern_str(cx.rt(), name);
     if let Some(t) = map_get(realm, key) {
         return Ok(t);
+    }
+    if let Some(hook) = crate::host::module_load_hook_of(cx.rt()) {
+        // GC point: `realm` lives in a Rust local.
+        hook(&mut abi::Cx::new(cx), name)?;
     }
     let unit = match call_host(host_key(cx.rt()), |h| (h.load)(name)) {
         Some(Ok(unit)) => unit,
@@ -2045,6 +2083,31 @@ impl<'s> abi::Cx<'s> {
             cx, m,
         )?)))
     }
+
+    /// Sets the binding behind the export `export` of the module `name` of the current realm to `v`:
+    /// SetSyntheticModuleExport (sec-setsyntheticmoduleexport) for a module of source text that the host
+    /// wrote, whose exports stand for something else. Every module that imports it sees the new value.
+    /// `false`, and nothing happens: the realm has no such module, it did not run to its end, or the
+    /// export is no binding of a module.
+    ///
+    /// The host must do this to its own modules only: the binding can be a `const`.
+    pub fn set_module_export(&mut self, name: &str, export: &str, v: impl Into<Local<'s>>) -> bool {
+        let v = v.into().bits();
+        let cx = self.inner();
+        let rt = cx.rt();
+        // GC points: `v` lives in a Rust local (CSS), the module in the map of the realm.
+        let (name, export) = (atoms::intern_str(rt, name), atoms::intern_str(rt, export));
+        let Some(m) = map_get(cx.realm, name) else {
+            return false;
+        };
+        if status_of(m) != status::EVALUATED {
+            return false;
+        }
+        match resolve_export(rt, m, export, &mut Vec::new()) {
+            Ok(Resolution::Binding(module, cell)) => cell_set(rt, module, cell, v),
+            _ => false,
+        }
+    }
 }
 
 /// The module that runs now among those that the loaded, not linked graph of `root` asks for (the rules
@@ -2422,7 +2485,11 @@ fn import_load(cx: &mut Cx, referrer: &str, realm: u64, specifier: u64, options:
     let spec = string::to_rust_string(spec);
     // 8-11. The attributes. AllImportAttributesSupported false is a TypeError here (step
     // 11.c), not the SyntaxError of a static request (`check_attribute_list`); then the type.
-    let attributes = import_attributes(cx, options)?;
+    let mut attributes = import_attributes(cx, options)?;
+    if let Some(hook) = crate::host::import_hook_of(cx.rt()) {
+        // GC point: no Value is held here.
+        hook(&mut abi::Cx::new(cx), referrer, &spec, &mut attributes)?;
+    }
     if let Some((key, value)) = attributes.iter().find(|(k, _)| k != "type") {
         bad_attribute(cx, key, value, (referrer, &spec))?;
         let msg = format!("Import attribute \"{key}\" with value \"{value}\" is not supported");
