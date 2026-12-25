@@ -1737,3 +1737,84 @@ fn library_work_does_not_count_in_a_look() {
         assert_eq!(answers(), []);
     });
 }
+
+/// The table of the slot operands against the operands of each opcode: the last one that names a slot.
+#[test]
+fn the_slot_operand_is_the_last_slot_of_the_opcode() {
+    use ep9_bytecode::{OPCODE_COUNT, OPCODES, OperandParam};
+    let mut with = 0;
+    for (op, info) in OPCODES.iter().enumerate() {
+        let operands = info.operands.iter().enumerate();
+        let last = operands.rev().find_map(|(i, o)| match o.param {
+            OperandParam::Slot(kind) => Some((i as u8, kind)),
+            _ => None,
+        });
+        assert_eq!(crate::tier::SLOT_OPERAND[op], last, "{op:#x}");
+        with += usize::from(last.is_some());
+    }
+    assert!(with > 20 && with < OPCODE_COUNT, "{with}");
+}
+
+/// New code outside the ranges of the loaded units goes into the registry alone, and the ranges are there
+/// when somebody asks. Code between them, and code over one of them, finds them all.
+#[test]
+fn a_registration_outside_the_units_does_not_wait_for_them() {
+    use crate::dispatch::{RangeRegistry, RegistryError};
+    let entry = |start, len| CodeEntry {
+        start,
+        len,
+        kind: DispatchKind::Interp,
+        function: 0,
+    };
+    let unit = || {
+        let mut r = RangeRegistry::new();
+        r.register_unit([entry(1000, 10), entry(1020, 10), entry(1010, 5)].into_iter());
+        assert_eq!(r.waiting(), 3);
+        r
+    };
+    // On both sides, and next to a range.
+    let mut r = unit();
+    for (n, start) in [100, 990, 1030, 5000].into_iter().enumerate() {
+        assert_eq!(r.register(entry(start, 10)), Ok(()));
+        assert_eq!((r.waiting(), n), (3, n));
+    }
+    // An error that needs no unit.
+    assert_eq!(
+        r.register(entry(5005, 10)),
+        Err(RegistryError::Overlap(5000))
+    );
+    assert_eq!(r.register(entry(9000, 0)), Err(RegistryError::Empty));
+    assert_eq!(r.waiting(), 3);
+    let start = |r: &RangeRegistry, pc| r.lookup(pc).map(|e| e.start);
+    assert_eq!(
+        [995, 1005, 1012, 1016, 1029, 1030].map(|pc| start(&r, pc)),
+        [
+            Some(990),
+            Some(1000),
+            Some(1010),
+            None,
+            Some(1020),
+            Some(1030)
+        ]
+    );
+    assert_eq!((r.waiting(), r.len()), (0, 7));
+    // Between the ranges, over one, and over all of them.
+    for (code, want) in [
+        (entry(1015, 5), Ok(())),
+        (entry(1025, 10), Err(RegistryError::Overlap(1020))),
+        (entry(995, 10), Err(RegistryError::Overlap(1000))),
+        (entry(900, 500), Err(RegistryError::Overlap(1020))),
+    ] {
+        let mut r = unit();
+        assert_eq!(r.register(code), want, "{code:?}");
+        assert_eq!((r.waiting(), r.len()), (0, 3 + usize::from(want.is_ok())));
+    }
+    // A second unit makes the span larger; after an answer a new unit starts a new one.
+    let mut r = unit();
+    r.register_unit([entry(3000, 10)].into_iter());
+    assert_eq!(r.register(entry(2000, 10)), Ok(()));
+    assert_eq!(r.waiting(), 0);
+    r.register_unit([entry(8000, 10)].into_iter());
+    assert_eq!(r.register(entry(4000, 10)), Ok(()));
+    assert_eq!((r.waiting(), r.len()), (1, 7));
+}

@@ -2204,6 +2204,7 @@ ep9_vm::tier::Family :: variant Access
 ep9_vm::tier::Family :: variant Number
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_>
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn accessor_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
+ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn loop_polls(self, &ep9_bytecode::decode::Instruction<'_>) -> u32
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn private_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
 ep9_vm::tier::FunctionRef :: impl core::fmt::Debug for FunctionRef<'_>
 ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Send for FunctionRef<'t> (auto)

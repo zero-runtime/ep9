@@ -1209,6 +1209,27 @@ fn handler_steps(h: u64) -> bool {
 
 // ---- the sites whose table entry is no whole step in form T (T1-ACCESS, T1-STUB) ---------------
 
+/// The last operand of each opcode that names a feedback slot, and the kind of the slot. The choice of a
+/// function reads the site of each of its instructions, and the search in the operands took longer than
+/// the reads.
+pub(crate) static SLOT_OPERAND: [Option<(u8, ep9_bytecode::FeedbackSlotKind)>;
+    ep9_bytecode::OPCODE_COUNT] = {
+    let mut table = [None; ep9_bytecode::OPCODE_COUNT];
+    let mut op = 0;
+    while op < table.len() {
+        let operands = ep9_bytecode::OPCODES[op].operands;
+        let mut i = 0;
+        while i < operands.len() {
+            if let ep9_bytecode::OperandParam::Slot(kind) = operands[i].param {
+                table[op] = Some((i as u8, kind));
+            }
+            i += 1;
+        }
+        op += 1;
+    }
+    table
+};
+
 impl FunctionRef<'_> {
     /// The kind, the key half and the value half of the last feedback slot that `insn` names; `None`
     /// with no vector or no slot.
@@ -1216,12 +1237,9 @@ impl FunctionRef<'_> {
         self,
         insn: &ep9_bytecode::Instruction<'_>,
     ) -> Option<(ep9_bytecode::FeedbackSlotKind, u64, u64)> {
+        let (operand, kind) = SLOT_OPERAND[insn.opcode as usize]?;
         let v = crate::feedback::vector(self.fi)?;
-        let operands = insn.opcode.info().operands.iter().enumerate();
-        let (slot, kind) = operands.rev().find_map(|(i, o)| match o.param {
-            ep9_bytecode::OperandParam::Slot(kind) => Some((insn.operand(i) as u32, kind)),
-            _ => None,
-        })?;
+        let slot = insn.operand(usize::from(operand)) as u32;
         (slot < crate::feedback::slot_count(v)).then(|| {
             let (key, value) = (
                 crate::feedback::key(v, slot),
@@ -1229,6 +1247,19 @@ impl FunctionRef<'_> {
             );
             (kind, key, value)
         })
+    }
+
+    /// The samples of this function at the back edge `insn`, a `JumpLoop`, since it has its vector; 0 for
+    /// another instruction. (`profile::record_jump_loop` counts the back edges that poll.)
+    pub fn loop_polls(self, insn: &ep9_bytecode::Instruction<'_>) -> u32 {
+        match self.site(insn) {
+            Some((ep9_bytecode::FeedbackSlotKind::JumpLoop, _, n))
+                if n >= crate::frame::int32_bits(0) =>
+            {
+                int32_of(n) as u32
+            }
+            _ => 0,
+        }
     }
 
     /// True for a [`SiteUse::Step`] site of `GetNamedProperty`, `GetNamedPropertyStar` or

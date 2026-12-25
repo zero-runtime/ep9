@@ -1292,3 +1292,4 @@ embed (not core): iterator: no item in the source text (a macro makes it: M3-P3-
 path: ep9_vm::internals::regexp_iterator = regexp::match_all::iterator as regexp_iterator
 embed (not core): impl Isolate :: pub fn request_ended(&mut self)
 embed (not core): impl TierCx<'_> :: pub fn runs_on(&self, FunctionRef<'_>, u32) -> bool
+embed (not core): impl FunctionRef<'_> :: pub fn loop_polls(self, &ep9_bytecode::Instruction<'_>) -> u32
