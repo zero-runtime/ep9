@@ -104,12 +104,15 @@ impl Value {
     /// Boxes a JS number: int32 when `d` is an integer in i32 range and not -0, else double.
     #[inline(always)]
     pub const fn number(d: f64) -> Value {
-        let i = d as i32; // saturates; NaN gives 0
-        if i as f64 == d && (i != 0 || d.to_bits() == 0) {
-            Value::int32(i)
-        } else {
-            Value::double(d)
+        // x86-64: the test inside is 12 instructions with 2 conversions. (One exit for the doubles:
+        // with 2 of them the caller keeps their constant in a register that it has to save.)
+        if cfg!(not(target_arch = "x86_64")) || crate::conv::may_be_int32(d.to_bits()) {
+            let i = d as i32; // saturates; NaN gives 0
+            if i as f64 == d && (i != 0 || d.to_bits() == 0) {
+                return Value::int32(i);
+            }
         }
+        Value::double(d)
     }
 
     #[inline(always)]
@@ -243,9 +246,9 @@ impl Value {
 
     /// The JS number, from either form.
     #[inline(always)]
-    pub const fn as_number(self) -> Option<f64> {
+    pub fn as_number(self) -> Option<f64> {
         match self.as_int32() {
-            Some(i) => Some(i as f64),
+            Some(i) => Some(crate::int32_to_double(i)),
             None => self.as_double(),
         }
     }
