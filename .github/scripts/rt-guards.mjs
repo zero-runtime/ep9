@@ -21,7 +21,8 @@
 //               tools/bench/startup/cold.mjs reads this check as its equal-builds rule
 //   DEPS        dependencies: only path entries to ep9_builtins, ep9_bytecode, ep9_frontend,
 //               ep9_heap, ep9_vm, ep9_url (H40 rule A-2: "the 5 engine crates and ep9_url", DL
-//               URL-CRATE) and ep9_http (DL RT-NET-DEPS), and the exact registry pins
+//               URL-CRATE), ep9_http (DL RT-NET-DEPS) and ep9_inspector (the protocol of the
+//               debugger, M4 exit 5; no dependency), and the exact registry pins
 //               oxc_resolver = "=11.25.0" (plan 07:20; stage 2), tokio = { version =
 //               "=1.54.2", features = ["net", "rt", "time"] } (plan 07:18; DL RT-NET-DEPS: the
 //               feature list of that row) and mio = { version = "=1.2.6", default-features = false,
@@ -100,8 +101,9 @@ const HTTP_DEPS = { httparse: '=1.10.1' };
 const JOINED = [RT, URL_CRATE, HTTP_CRATE];
 const OWN_LOCK_FILES = [...JOINED.map((c) => `${c}/Cargo.lock`), `${RT}/lock-extra.txt`];
 // H40 rule A-2 and DL URL-CRATE: the 5 engine crates and ep9_url (the URL class of research 38 phase U4);
-// DL RT-NET-DEPS: ep9_http (the request bridge of R40 W4-4).
-const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url', 'ep9_http'];
+// DL RT-NET-DEPS: ep9_http (the request bridge of R40 W4-4). ep9_inspector: the protocol of the
+// debugger (M4 exit 5).
+const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url', 'ep9_http', 'ep9_inspector'];
 // The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20), in
 // one exact form each: a string pin, or the exact table with this key order (show() compares).
 const REGISTRY_DEPS = {
@@ -906,6 +908,7 @@ const MUTANTS = [
   // DL RT-TIMED-WAIT: mio only at the exact pin with exactly the feature list of the row.
   ['DEPS', 'rtToml', sub('mio = { version = "=1.2.6"', 'mio = { version = "1.2.6"'), 'a mio pin that is not exact'],
   ['DEPS', 'rtToml', sub('features = ["os-poll"]', 'features = ["net", "os-poll"]'), 'an added mio feature'],
+  ['DEPS', 'rtToml', sub('ep9_inspector = { path = "../ep9_inspector" }', 'ep9_inspector = "0.0.0"'), 'ep9_inspector from the registry'],
   // DL RT-NET-DEPS: tokio only at the exact pin with exactly the feature list of the row.
   ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "1.54.2", features = ["net", "rt", "time"] }'), 'a tokio pin that is not exact'],
   ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "=1.54.2", features = ["net", "rt", "time", "macros"] }'), 'an added tokio feature'],

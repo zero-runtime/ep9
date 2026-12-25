@@ -341,6 +341,10 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn data_view_byte_length(&mut self, impl core::
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn data_view_byte_offset(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<core::option::Option<u64>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn data_view_get_value(&mut self, impl core::convert::Into<Local<'s>>, u64, u8, bool) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn data_view_set_value(&mut self, impl core::convert::Into<Local<'s>>, u64, u8, impl core::convert::Into<Local<'s>>, bool) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn debug_held(&self, u32) -> core::option::Option<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn debug_hold(&mut self, impl core::convert::Into<Local<'s>>) -> u32
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn debug_poll(&mut self) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn debugger(&self) -> core::option::Option<Debugger<'_>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn default_locale(&mut self) -> core::option::Option<alloc::string::String>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn define_own_property(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>, PropertyDescriptor<'s>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn define_property_or_throw(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>, PropertyDescriptor<'s>) -> ep9_value::JsResult<()>
@@ -1019,7 +1023,9 @@ ep9_vm::IntrinsicValue :: variant Object { proto: core::option::Option<Intrinsic
 ep9_vm::Isolate :: impl !core::marker::Send for Isolate (auto)
 ep9_vm::Isolate :: impl !core::marker::Sync for Isolate (auto)
 ep9_vm::Isolate :: impl Isolate
+ep9_vm::Isolate :: impl Isolate :: #[doc(hidden)] fn debug_stress(&mut self)
 ep9_vm::Isolate :: impl Isolate :: fn async_waiter_count(&self) -> usize
+ep9_vm::Isolate :: impl Isolate :: fn attach_debugger(&mut self, alloc::rcs::rc::Rc<dyn DebugHost>) -> DebugHandle
 ep9_vm::Isolate :: impl Isolate :: fn block_for_async_waiters(&self, core::time::Duration) -> bool
 ep9_vm::Isolate :: impl Isolate :: fn builtin_table(&self) -> core::option::Option<&'static BuiltinTable>
 ep9_vm::Isolate :: impl Isolate :: fn collect_garbage(&mut self)
@@ -1831,6 +1837,249 @@ ep9_vm::abi::WalkIds :: struct WalkIds {}
 ep9_vm::abi::export_facts :: fn export_facts(&Isolate, &ep9_facts::facts::UnitHash) -> core::result::Result<ep9_facts::snapshot::FactSnapshot, &'static str>
 ep9_vm::build_info :: fn build_info() -> BuildInfo
 ep9_vm::check_tables :: fn check_tables(&[&BuiltinTable]) -> core::result::Result<(), alloc::string::String>
+ep9_vm::debug :: mod debug
+ep9_vm::debug::BindingHome :: enum BindingHome
+ep9_vm::debug::BindingHome :: impl core::clone::Clone for BindingHome
+ep9_vm::debug::BindingHome :: impl core::clone::TrivialClone for BindingHome
+ep9_vm::debug::BindingHome :: impl core::cmp::Eq for BindingHome
+ep9_vm::debug::BindingHome :: impl core::cmp::PartialEq for BindingHome
+ep9_vm::debug::BindingHome :: impl core::fmt::Debug for BindingHome
+ep9_vm::debug::BindingHome :: impl core::hash::Hash for BindingHome
+ep9_vm::debug::BindingHome :: impl core::marker::Copy for BindingHome
+ep9_vm::debug::BindingHome :: impl core::marker::Send for BindingHome (auto)
+ep9_vm::debug::BindingHome :: impl core::marker::StructuralPartialEq for BindingHome
+ep9_vm::debug::BindingHome :: impl core::marker::Sync for BindingHome (auto)
+ep9_vm::debug::BindingHome :: variant Context
+ep9_vm::debug::BindingHome :: variant Frame
+ep9_vm::debug::BindingHome :: variant Module
+ep9_vm::debug::BindingHome :: variant Script
+ep9_vm::debug::DebugCx :: impl<'c, 's> !core::marker::Send for DebugCx<'c, 's> (auto)
+ep9_vm::debug::DebugCx :: impl<'c, 's> !core::marker::Sync for DebugCx<'c, 's> (auto)
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn cx(&mut self) -> &mut Cx<'s>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn debugger(&self) -> Debugger<'_>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn evaluate(&mut self, &str) -> core::result::Result<Local<'s>, Local<'s>>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn evaluate_in_frame(&mut self, usize, &str) -> core::result::Result<Local<'s>, Local<'s>>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn exception(&self) -> core::option::Option<Local<'s>>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn for_each_binding(&mut self, usize, usize, impl core::ops::function::FnMut(&mut Cx<'s>, &str, core::option::Option<Local<'s>>))
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn frames(&self) -> alloc::vec::Vec<Frame>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn is_terminating(&self) -> bool
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn scope_object(&self, usize, usize) -> core::option::Option<Local<'s>>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn scopes(&self, usize) -> alloc::vec::Vec<Scope>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn this(&self, usize) -> Local<'s>
+ep9_vm::debug::DebugCx :: impl<'s> DebugCx<'_, 's> :: fn write(&mut self, usize, usize, &str, impl core::convert::Into<Local<'s>>) -> core::result::Result<(), WriteError>
+ep9_vm::debug::DebugCx :: struct DebugCx<'c, 's> { .. }
+ep9_vm::debug::DebugHandle :: impl DebugHandle
+ep9_vm::debug::DebugHandle :: impl DebugHandle :: fn request(&self)
+ep9_vm::debug::DebugHandle :: impl core::clone::Clone for DebugHandle
+ep9_vm::debug::DebugHandle :: impl core::fmt::Debug for DebugHandle
+ep9_vm::debug::DebugHandle :: impl core::marker::Send for DebugHandle (auto)
+ep9_vm::debug::DebugHandle :: impl core::marker::Sync for DebugHandle (auto)
+ep9_vm::debug::DebugHandle :: struct DebugHandle(_)
+ep9_vm::debug::DebugHost :: fn debug_info(&self, &UnitNote<'_>) -> core::option::Option<ep9_bytecode::debug_info::DebugInfo>
+ep9_vm::debug::DebugHost :: fn paused(&self, &mut DebugCx<'_, '_>, &Why) -> Go
+ep9_vm::debug::DebugHost :: fn poll(&self, &mut DebugCx<'_, '_>)
+ep9_vm::debug::DebugHost :: fn script(&self, &UnitNote<'_>) -> core::option::Option<ScriptNote>
+ep9_vm::debug::DebugHost :: fn script_loaded(&self, &Debugger<'_>, u32)
+ep9_vm::debug::DebugHost :: trait DebugHost
+ep9_vm::debug::Debugger :: impl Debugger<'_>
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: #[doc(hidden)] fn copies_on_stack(&self) -> usize
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn break_on_start(&self)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn connect(&self)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn disconnect(&self)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn forget_ended(&self)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn is_connected(&self) -> bool
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn pause_on_throw(&self, PauseOnThrow)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn places(&self, u32, (u32, u32), core::option::Option<(u32, u32)>) -> alloc::vec::Vec<(Place, PlaceKind)>
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn release(&self, u32)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn release_all(&self)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn remove_breakpoint(&self, u32) -> bool
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn request_pause(&self)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn script(&self, u32) -> core::option::Option<ScriptInfo>
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn script_count(&self) -> u32
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn set_breakpoint(&self, u32, u32, u32, core::option::Option<&str>) -> core::option::Option<(u32, Place)>
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn set_breakpoints_active(&self, bool)
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn source(&self, u32) -> core::option::Option<&str>
+ep9_vm::debug::Debugger :: impl Debugger<'_> :: fn stack(&self) -> alloc::vec::Vec<Frame>
+ep9_vm::debug::Debugger :: impl<'r> !core::marker::Send for Debugger<'r> (auto)
+ep9_vm::debug::Debugger :: impl<'r> !core::marker::Sync for Debugger<'r> (auto)
+ep9_vm::debug::Debugger :: struct Debugger<'r> { .. }
+ep9_vm::debug::EvalNote :: field context: core::option::Option<&'a ep9_bytecode::eval_context::EvalContext>
+ep9_vm::debug::EvalNote :: field script: core::option::Option<u32>
+ep9_vm::debug::EvalNote :: impl<'a> core::clone::Clone for EvalNote<'a>
+ep9_vm::debug::EvalNote :: impl<'a> core::clone::TrivialClone for EvalNote<'a>
+ep9_vm::debug::EvalNote :: impl<'a> core::fmt::Debug for EvalNote<'a>
+ep9_vm::debug::EvalNote :: impl<'a> core::marker::Copy for EvalNote<'a>
+ep9_vm::debug::EvalNote :: impl<'a> core::marker::Send for EvalNote<'a> (auto)
+ep9_vm::debug::EvalNote :: impl<'a> core::marker::Sync for EvalNote<'a> (auto)
+ep9_vm::debug::EvalNote :: struct EvalNote<'a> {}
+ep9_vm::debug::Frame :: field function: alloc::string::String
+ep9_vm::debug::Frame :: field place: Place
+ep9_vm::debug::Frame :: field start: Place
+ep9_vm::debug::Frame :: field writable: bool
+ep9_vm::debug::Frame :: impl core::clone::Clone for Frame
+ep9_vm::debug::Frame :: impl core::cmp::Eq for Frame
+ep9_vm::debug::Frame :: impl core::cmp::PartialEq for Frame
+ep9_vm::debug::Frame :: impl core::fmt::Debug for Frame
+ep9_vm::debug::Frame :: impl core::marker::Send for Frame (auto)
+ep9_vm::debug::Frame :: impl core::marker::StructuralPartialEq for Frame
+ep9_vm::debug::Frame :: impl core::marker::Sync for Frame (auto)
+ep9_vm::debug::Frame :: struct Frame {}
+ep9_vm::debug::Go :: enum Go
+ep9_vm::debug::Go :: impl core::clone::Clone for Go
+ep9_vm::debug::Go :: impl core::clone::TrivialClone for Go
+ep9_vm::debug::Go :: impl core::cmp::Eq for Go
+ep9_vm::debug::Go :: impl core::cmp::PartialEq for Go
+ep9_vm::debug::Go :: impl core::default::Default for Go
+ep9_vm::debug::Go :: impl core::fmt::Debug for Go
+ep9_vm::debug::Go :: impl core::marker::Copy for Go
+ep9_vm::debug::Go :: impl core::marker::Send for Go (auto)
+ep9_vm::debug::Go :: impl core::marker::StructuralPartialEq for Go
+ep9_vm::debug::Go :: impl core::marker::Sync for Go (auto)
+ep9_vm::debug::Go :: variant Into
+ep9_vm::debug::Go :: variant Out
+ep9_vm::debug::Go :: variant Over
+ep9_vm::debug::Go :: variant Resume
+ep9_vm::debug::PauseOnThrow :: enum PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::clone::Clone for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::clone::TrivialClone for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::cmp::Eq for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::cmp::PartialEq for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::default::Default for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::fmt::Debug for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::marker::Copy for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::marker::Send for PauseOnThrow (auto)
+ep9_vm::debug::PauseOnThrow :: impl core::marker::StructuralPartialEq for PauseOnThrow
+ep9_vm::debug::PauseOnThrow :: impl core::marker::Sync for PauseOnThrow (auto)
+ep9_vm::debug::PauseOnThrow :: variant All
+ep9_vm::debug::PauseOnThrow :: variant None
+ep9_vm::debug::PauseOnThrow :: variant Uncaught
+ep9_vm::debug::Place :: field column: u32
+ep9_vm::debug::Place :: field line: u32
+ep9_vm::debug::Place :: field script: u32
+ep9_vm::debug::Place :: impl core::clone::Clone for Place
+ep9_vm::debug::Place :: impl core::clone::TrivialClone for Place
+ep9_vm::debug::Place :: impl core::cmp::Eq for Place
+ep9_vm::debug::Place :: impl core::cmp::Ord for Place
+ep9_vm::debug::Place :: impl core::cmp::PartialEq for Place
+ep9_vm::debug::Place :: impl core::cmp::PartialOrd for Place
+ep9_vm::debug::Place :: impl core::fmt::Debug for Place
+ep9_vm::debug::Place :: impl core::hash::Hash for Place
+ep9_vm::debug::Place :: impl core::marker::Copy for Place
+ep9_vm::debug::Place :: impl core::marker::Send for Place (auto)
+ep9_vm::debug::Place :: impl core::marker::StructuralPartialEq for Place
+ep9_vm::debug::Place :: impl core::marker::Sync for Place (auto)
+ep9_vm::debug::Place :: struct Place {}
+ep9_vm::debug::PlaceKind :: enum PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::clone::Clone for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::clone::TrivialClone for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::cmp::Eq for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::cmp::PartialEq for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::fmt::Debug for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::hash::Hash for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::marker::Copy for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::marker::Send for PlaceKind (auto)
+ep9_vm::debug::PlaceKind :: impl core::marker::StructuralPartialEq for PlaceKind
+ep9_vm::debug::PlaceKind :: impl core::marker::Sync for PlaceKind (auto)
+ep9_vm::debug::PlaceKind :: variant Call
+ep9_vm::debug::PlaceKind :: variant Debugger
+ep9_vm::debug::PlaceKind :: variant Return
+ep9_vm::debug::PlaceKind :: variant Statement
+ep9_vm::debug::Scope :: field bindings: alloc::vec::Vec<(alloc::string::String, BindingHome)>
+ep9_vm::debug::Scope :: field is_object: bool
+ep9_vm::debug::Scope :: field kind: ScopeKind
+ep9_vm::debug::Scope :: field name: alloc::string::String
+ep9_vm::debug::Scope :: field range: core::option::Option<(Place, Place)>
+ep9_vm::debug::Scope :: impl core::clone::Clone for Scope
+ep9_vm::debug::Scope :: impl core::cmp::Eq for Scope
+ep9_vm::debug::Scope :: impl core::cmp::PartialEq for Scope
+ep9_vm::debug::Scope :: impl core::fmt::Debug for Scope
+ep9_vm::debug::Scope :: impl core::marker::Send for Scope (auto)
+ep9_vm::debug::Scope :: impl core::marker::StructuralPartialEq for Scope
+ep9_vm::debug::Scope :: impl core::marker::Sync for Scope (auto)
+ep9_vm::debug::Scope :: struct Scope {}
+ep9_vm::debug::ScopeKind :: enum ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::clone::Clone for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::clone::TrivialClone for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::cmp::Eq for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::cmp::PartialEq for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::fmt::Debug for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::hash::Hash for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::marker::Copy for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::marker::Send for ScopeKind (auto)
+ep9_vm::debug::ScopeKind :: impl core::marker::StructuralPartialEq for ScopeKind
+ep9_vm::debug::ScopeKind :: impl core::marker::Sync for ScopeKind (auto)
+ep9_vm::debug::ScopeKind :: variant Block
+ep9_vm::debug::ScopeKind :: variant Catch
+ep9_vm::debug::ScopeKind :: variant Closure
+ep9_vm::debug::ScopeKind :: variant Global
+ep9_vm::debug::ScopeKind :: variant Local
+ep9_vm::debug::ScopeKind :: variant Module
+ep9_vm::debug::ScopeKind :: variant Script
+ep9_vm::debug::ScopeKind :: variant With
+ep9_vm::debug::ScriptInfo :: field end: Place
+ep9_vm::debug::ScriptInfo :: field id: u32
+ep9_vm::debug::ScriptInfo :: field length: u32
+ep9_vm::debug::ScriptInfo :: field module: bool
+ep9_vm::debug::ScriptInfo :: field url: alloc::string::String
+ep9_vm::debug::ScriptInfo :: impl core::clone::Clone for ScriptInfo
+ep9_vm::debug::ScriptInfo :: impl core::fmt::Debug for ScriptInfo
+ep9_vm::debug::ScriptInfo :: impl core::marker::Send for ScriptInfo (auto)
+ep9_vm::debug::ScriptInfo :: impl core::marker::Sync for ScriptInfo (auto)
+ep9_vm::debug::ScriptInfo :: struct ScriptInfo {}
+ep9_vm::debug::ScriptNote :: field head: u32
+ep9_vm::debug::ScriptNote :: field tail: u32
+ep9_vm::debug::ScriptNote :: field url: alloc::string::String
+ep9_vm::debug::ScriptNote :: impl core::clone::Clone for ScriptNote
+ep9_vm::debug::ScriptNote :: impl core::cmp::Eq for ScriptNote
+ep9_vm::debug::ScriptNote :: impl core::cmp::PartialEq for ScriptNote
+ep9_vm::debug::ScriptNote :: impl core::default::Default for ScriptNote
+ep9_vm::debug::ScriptNote :: impl core::fmt::Debug for ScriptNote
+ep9_vm::debug::ScriptNote :: impl core::marker::Send for ScriptNote (auto)
+ep9_vm::debug::ScriptNote :: impl core::marker::StructuralPartialEq for ScriptNote
+ep9_vm::debug::ScriptNote :: impl core::marker::Sync for ScriptNote (auto)
+ep9_vm::debug::ScriptNote :: struct ScriptNote {}
+ep9_vm::debug::UnitNote :: field eval: core::option::Option<EvalNote<'a>>
+ep9_vm::debug::UnitNote :: field file: &'a str
+ep9_vm::debug::UnitNote :: field module: bool
+ep9_vm::debug::UnitNote :: field source: &'a str
+ep9_vm::debug::UnitNote :: field strict: bool
+ep9_vm::debug::UnitNote :: field unit: u32
+ep9_vm::debug::UnitNote :: impl<'a> core::clone::Clone for UnitNote<'a>
+ep9_vm::debug::UnitNote :: impl<'a> core::clone::TrivialClone for UnitNote<'a>
+ep9_vm::debug::UnitNote :: impl<'a> core::fmt::Debug for UnitNote<'a>
+ep9_vm::debug::UnitNote :: impl<'a> core::marker::Copy for UnitNote<'a>
+ep9_vm::debug::UnitNote :: impl<'a> core::marker::Send for UnitNote<'a> (auto)
+ep9_vm::debug::UnitNote :: impl<'a> core::marker::Sync for UnitNote<'a> (auto)
+ep9_vm::debug::UnitNote :: struct UnitNote<'a> {}
+ep9_vm::debug::Why :: enum Why
+ep9_vm::debug::Why :: impl core::clone::Clone for Why
+ep9_vm::debug::Why :: impl core::cmp::Eq for Why
+ep9_vm::debug::Why :: impl core::cmp::PartialEq for Why
+ep9_vm::debug::Why :: impl core::fmt::Debug for Why
+ep9_vm::debug::Why :: impl core::marker::Send for Why (auto)
+ep9_vm::debug::Why :: impl core::marker::StructuralPartialEq for Why
+ep9_vm::debug::Why :: impl core::marker::Sync for Why (auto)
+ep9_vm::debug::Why :: variant Breakpoints(alloc::vec::Vec<u32>)
+ep9_vm::debug::Why :: variant DebuggerStatement
+ep9_vm::debug::Why :: variant Exception { uncaught: bool, rejects: bool }
+ep9_vm::debug::Why :: variant Request
+ep9_vm::debug::Why :: variant Start
+ep9_vm::debug::Why :: variant Step
+ep9_vm::debug::WriteError :: enum WriteError
+ep9_vm::debug::WriteError :: impl core::clone::Clone for WriteError
+ep9_vm::debug::WriteError :: impl core::clone::TrivialClone for WriteError
+ep9_vm::debug::WriteError :: impl core::cmp::Eq for WriteError
+ep9_vm::debug::WriteError :: impl core::cmp::PartialEq for WriteError
+ep9_vm::debug::WriteError :: impl core::fmt::Debug for WriteError
+ep9_vm::debug::WriteError :: impl core::hash::Hash for WriteError
+ep9_vm::debug::WriteError :: impl core::marker::Copy for WriteError
+ep9_vm::debug::WriteError :: impl core::marker::Send for WriteError (auto)
+ep9_vm::debug::WriteError :: impl core::marker::StructuralPartialEq for WriteError
+ep9_vm::debug::WriteError :: impl core::marker::Sync for WriteError (auto)
+ep9_vm::debug::WriteError :: variant FrameNotInterpreted
+ep9_vm::debug::WriteError :: variant NoBinding
+ep9_vm::debug::WriteError :: variant NotWritable
 ep9_vm::internals :: #[doc(hidden)] mod internals
 ep9_vm::internals::COLD_OPCODES :: const COLD_OPCODES: usize
 ep9_vm::internals::Leaf :: impl core::clone::Clone for Leaf

@@ -330,10 +330,17 @@ embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct BuildI
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct CodeEntry { one line per pub field }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct ExecOptions { .. }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] #[repr(u8)] pub enum DispatchKind { Interp = 0, Baseline = 1, Opt = 2, AotBaseline = 3, AotOpt = 4 }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum BindingHome { Frame, Context, Module, Script }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum Dispatch { Match, Sibling, #[cfg(feature = "become")] Become }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub struct Feedback(_)
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub struct Preset(_)
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)] pub struct Place { one line per pub field }
+embed (not core): #[derive(Clone, Debug)] pub struct DebugHandle(_)
+embed (not core): #[derive(Clone, Debug)] pub struct ScriptInfo { one line per pub field }
 embed (not core): #[derive(Clone, Debug)] pub struct TerminateHandle(_)
+embed (not core): #[derive(Clone, Debug, Default, PartialEq, Eq)] pub struct ScriptNote { one line per pub field }
+embed (not core): #[derive(Clone, Debug, PartialEq, Eq)] pub enum Why { Start, Breakpoints(Vec<u32>), DebuggerStatement, Step, Request, Exception { uncaught: bool, rejects: bool } }
+embed (not core): #[derive(Clone, Debug, PartialEq, Eq)] pub struct Frame { one line per pub field }
 embed (not core): #[derive(Debug)] #[repr(C)] pub struct DispatchSlot { .. }
 embed (not core): #[derive(Debug, Default)] pub struct RangeRegistry { .. }
 embed (not core): #[repr(C)] #[derive(Debug)] pub struct RuntimeTable { one line per pub field }
@@ -345,6 +352,10 @@ embed (not core): CodeEntry field 00: pub kind: DispatchKind
 embed (not core): CodeEntry field 01: pub start: usize
 embed (not core): CodeEntry field 02: pub len: usize
 embed (not core): CodeEntry field 03: pub function: usize
+embed (not core): Frame field 00: pub function: String
+embed (not core): Frame field 01: pub place: Place
+embed (not core): Frame field 02: pub start: Place
+embed (not core): Frame field 03: pub writable: bool
 embed (not core): RuntimeTable field 00: pub poll: RtFn0
 embed (not core): RuntimeTable field 01: pub call_any: RtFn1
 embed (not core): RuntimeTable field 02: pub add: RtFn2
@@ -360,6 +371,25 @@ embed (not core): RuntimeTable field 11: pub load_global: RtFn0
 embed (not core): impl CodeEntry :: pub fn contains(&self, usize) -> bool
 embed (not core): impl CodeEntry :: pub fn range(&self) -> Range<usize>
 embed (not core): impl CodeRegistry for RangeRegistry { fn register(&mut self, CodeEntry) -> Result<(), RegistryError>; fn unregister(&mut self, usize) -> Option<CodeEntry>; fn lookup(&self, usize) -> Option<CodeEntry>; fn len(&self) -> usize }
+embed (not core): impl DebugHandle :: pub fn request(&self)
+embed (not core): impl Debugger<'_> :: #[doc(hidden)] pub fn copies_on_stack(&self) -> usize
+embed (not core): impl Debugger<'_> :: pub fn break_on_start(&self)
+embed (not core): impl Debugger<'_> :: pub fn connect(&self)
+embed (not core): impl Debugger<'_> :: pub fn disconnect(&self)
+embed (not core): impl Debugger<'_> :: pub fn forget_ended(&self)
+embed (not core): impl Debugger<'_> :: pub fn is_connected(&self) -> bool
+embed (not core): impl Debugger<'_> :: pub fn pause_on_throw(&self, PauseOnThrow)
+embed (not core): impl Debugger<'_> :: pub fn places(&self, u32, (u32, u32), Option<(u32, u32)>) -> Vec<(Place, PlaceKind)>
+embed (not core): impl Debugger<'_> :: pub fn release(&self, u32)
+embed (not core): impl Debugger<'_> :: pub fn release_all(&self)
+embed (not core): impl Debugger<'_> :: pub fn remove_breakpoint(&self, u32) -> bool
+embed (not core): impl Debugger<'_> :: pub fn request_pause(&self)
+embed (not core): impl Debugger<'_> :: pub fn script(&self, u32) -> Option<ScriptInfo>
+embed (not core): impl Debugger<'_> :: pub fn script_count(&self) -> u32
+embed (not core): impl Debugger<'_> :: pub fn set_breakpoint(&self, u32, u32, u32, Option<&str>) -> Option<(u32, Place)>
+embed (not core): impl Debugger<'_> :: pub fn set_breakpoints_active(&self, bool)
+embed (not core): impl Debugger<'_> :: pub fn source(&self, u32) -> Option<&str>
+embed (not core): impl Debugger<'_> :: pub fn stack(&self) -> Vec<Frame>
 embed (not core): impl Default for ExecOptions { fn default() -> Self }
 embed (not core): impl Dispatch :: pub const ALL: &'static [Dispatch]
 embed (not core): impl Dispatch :: pub const DEFAULT: Dispatch
@@ -393,6 +423,7 @@ embed (not core): impl Feedback :: pub fn from_name(&str) -> Option<Feedback>
 embed (not core): impl FunctionRef<'_> :: pub fn accessor_site(self, &ep9_bytecode::Instruction<'_>) -> bool
 embed (not core): impl FunctionRef<'_> :: pub fn private_site(self, &ep9_bytecode::Instruction<'_>) -> bool
 embed (not core): impl InterruptHandle :: pub fn request(&self, Box<dyn FnOnce() + Send>)
+embed (not core): impl Isolate :: #[doc(hidden)] pub fn debug_stress(&mut self)
 embed (not core): impl Isolate :: pub fn builtin_table(&self) -> Option<&'static BuiltinTable>
 embed (not core): impl Isolate :: pub fn collect_garbage(&mut self)
 embed (not core): impl Isolate :: pub fn compiler(&self) -> Option<&'static CompilerHooks>
@@ -425,6 +456,18 @@ embed (not core): impl<'a> JsStr<'a> :: pub fn is_empty(&self) -> bool
 embed (not core): impl<'a> JsStr<'a> :: pub fn len(&self) -> usize
 embed (not core): impl<'a> JsStr<'a> :: pub fn to_string_lossy(self) -> String
 embed (not core): impl<'a> JsStr<'a> :: pub fn to_utf16(self) -> Vec<u16>
+embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn cx(&mut self) -> &mut Cx<'s>
+embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn debugger(&self) -> Debugger<'_>
+embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn evaluate(&mut self, &str) -> Result<Local<'s>, Local<'s>>
+embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn evaluate_in_frame(&mut self, usize, &str) -> Result<Local<'s>, Local<'s>>
+embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn exception(&self) -> Option<Local<'s>>
+embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn for_each_binding(&mut self, usize, usize, impl FnMut(&mut Cx<'s>, &str, Option<Local<'s>>))
+embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn frames(&self) -> Vec<Frame>
+embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn is_terminating(&self) -> bool
+embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn scope_object(&self, usize, usize) -> Option<Local<'s>>
+embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn scopes(&self, usize) -> Vec<Scope>
+embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn this(&self, usize) -> Local<'s>
+embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn write(&mut self, usize, usize, &str, impl Into<Local<'s>>) -> Result<(), WriteError>
 embed (not core): pub const ARRAY_ELEMENTS: u32
 embed (not core): pub const ARRAY_LENGTH: i32
 embed (not core): pub const ARRAY_LENGTH: u32
@@ -569,7 +612,10 @@ embed (not core): pub const fn int32_of(u64) -> i32
 embed (not core): pub fn build_info() -> BuildInfo
 embed (not core): pub fn export_facts(&Isolate, &ep9_facts::UnitHash) -> Result<ep9_facts::FactSnapshot, &'static str>
 embed (not core): pub static VM_BUILTINS: &BuiltinTable
+embed (not core): pub struct DebugCx<'c, 's> { .. }
+embed (not core): pub struct Debugger<'r> { .. }
 embed (not core): pub trait CodeRegistry { fn register(&mut self, CodeEntry) -> Result<(), RegistryError>; fn unregister(&mut self, usize) -> Option<CodeEntry>; fn lookup(&self, usize) -> Option<CodeEntry>; fn len(&self) -> usize; fn is_empty(&self) -> bool }
+embed (not core): pub trait DebugHost { fn script(&self, &UnitNote<'_>) -> Option<ScriptNote>; fn script_loaded(&self, &Debugger<'_>, u32); fn debug_info(&self, &UnitNote<'_>) -> Option<DebugInfo>; fn poll(&self, &mut DebugCx<'_, '_>); fn paused(&self, &mut DebugCx<'_, '_>, &Why) -> Go }
 embed (not core): pub type HostCx<'s> = Cx<'s>
 embed: #[derive(Clone, Copy, Debug)] pub struct CompilerHooks { pub compile_eval: fn(source: &str, ctx: &EvalContext) -> CompileResult, pub compile_function: fn(kind: FunctionCtorKind, params: &str, body: &str) -> CompileResult, pub compile_script: fn(source: &str) -> CompileResult }
 embed: #[derive(Clone, Debug)] pub struct IsolateConfig { pub heap: HeapConfig, pub vm_stack_slots: usize, pub dispatch: Dispatch, pub stack_trace_limit: usize, pub feedback_threshold: u32, pub builtins: Option<&'static BuiltinTable>, pub compiler: Option<&'static CompilerHooks>, pub promise_rejection_tracker: Option<PromiseRejectionTracker> }
@@ -703,6 +749,11 @@ path: ep9_vm::abi::ToPrimitiveHint
 path: ep9_vm::abi::export_facts (part 2, not core: V8-A13)
 path: ep9_vm::build_info = exec::build_info
 path: ep9_vm::check_tables = builtins::check_tables
+path: ep9_vm::debug = pub mod debug
+path: ep9_vm::debug::BindingHome = scopes::BindingHome
+path: ep9_vm::debug::Scope = scopes::Scope
+path: ep9_vm::debug::ScopeKind = scopes::ScopeKind
+path: ep9_vm::debug::WriteError = scopes::WriteError
 path: ep9_vm::internals = #[doc(hidden)] pub mod internals
 path: ep9_vm::layout = #[doc(hidden)] pub mod layout
 path: ep9_vm::versions = pub mod versions
@@ -845,6 +896,7 @@ path: ep9_vm::ArrayIterKind = abi::ArrayIterKind
 path: ep9_vm::abi::ArrayIterKind
 embed (not core): impl Isolate :: pub fn set_can_block(&mut self, bool)
 embed (not core): impl Isolate :: pub fn async_waiter_count(&self) -> usize
+embed (not core): impl Isolate :: pub fn attach_debugger(&mut self, Rc<dyn DebugHost>) -> DebugHandle
 embed (not core): impl Isolate :: pub fn block_for_async_waiters(&self, std::time::Duration) -> bool
 abi: impl<'s> Cx<'s> :: pub fn array_prototype_to_string(&mut self, Local<'s>, Args<'s>, Local<'s>) -> JsResult<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn string_index_of(&mut self, impl Into<Local<'s, JsString>>, impl Into<Local<'s, JsString>>, usize) -> JsResult<Option<usize>>
@@ -892,12 +944,21 @@ embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallE
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum InstallRefused { Breakpoint, NoVector, Install(InstallError) }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub struct TierWord(_)
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum HotReason { LoopPoll, CallPoll, VectorMade, Forced, DispatchCall }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum PlaceKind { Statement, Debugger, Return, Call }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum ScopeKind { Local, Block, Catch, Closure, With, Module, Script, Global }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum SiteUse { Plain, Inline, Step, Megamorphic, Unused, Name, Char }
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum TierState { Idle, Installed, Refused, Waiting }
+embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum WriteError { NoBinding, FrameNotInterpreted, NotWritable }
 embed (not core): #[derive(Debug)] pub struct TierHooks { one line per pub field }
 embed (not core): TierHooks field 00: pub on_hot: fn(&mut TierCx<'_>, FunctionRef<'_>, HotReason)
 embed (not core): TierHooks field 01: pub on_osr: fn(&mut TierCx<'_>, FunctionRef<'_>, u32) -> usize
 embed (not core): TierHooks field 02: pub on_invalidate: fn(&mut TierCx<'_>, CodeEntry)
+embed (not core): UnitNote field 00: pub unit: u32
+embed (not core): UnitNote field 01: pub file: &'a str
+embed (not core): UnitNote field 02: pub source: &'a str
+embed (not core): UnitNote field 03: pub module: bool
+embed (not core): UnitNote field 04: pub strict: bool
+embed (not core): UnitNote field 05: pub eval: Option<EvalNote<'a>>
 embed (not core): impl Drop for Registered<'_> { fn drop(&mut self) }
 embed (not core): impl ExecOptions :: pub const fn tier_hooks(self, &'static tier::TierHooks, tier::TierStart) -> ExecOptions
 embed (not core): impl Registered<'_> :: pub fn commit(mut self) -> CodeEntry
@@ -1015,7 +1076,14 @@ embed (not core): pub const REPS_NUMBER: u32
 embed (not core): pub const RT_ACCESS_PUSH: usize
 embed (not core): pub const RT_CONSTRUCT_FRAME: usize
 embed (not core): #[derive(Clone, Copy, Debug)] pub struct LazyEvalHooks { one line per pub field }
+embed (not core): #[derive(Clone, Copy, Debug)] pub struct EvalNote<'a> { one line per pub field }
+embed (not core): EvalNote field 00: pub script: Option<u32>
+embed (not core): EvalNote field 01: pub context: Option<&'a EvalContext>
+embed (not core): #[derive(Clone, Copy, Debug)] pub struct UnitNote<'a> { one line per pub field }
+embed (not core): #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)] pub enum Go { Resume, Into, Over, Out }
+embed (not core): #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)] pub enum PauseOnThrow { None, Uncaught, All }
 embed (not core): #[derive(Clone, Debug, PartialEq, Eq)] pub struct LazyUnit { one line per pub field }
+embed (not core): #[derive(Clone, Debug, PartialEq, Eq)] pub struct Scope { one line per pub field }
 embed (not core): LazyEvalHooks field 00: pub compile_eval: fn(source: &str, ctx: &EvalContext) -> LazyCompileResult
 embed (not core): LazyEvalHooks field 01: pub compile_function: Option<fn(kind: FunctionCtorKind, params: &str, body: &str) -> LazyCompileResult>
 embed (not core): LazyEvalHooks field 02: pub compile_one: Option<fn(request: &FunctionRequest<'_>) -> Option<FragmentUnit>>
@@ -1023,6 +1091,9 @@ embed (not core): LazyEvalHooks field 03: pub release: Option<fn()>
 embed (not core): LazyEvalHooks field 04: pub thread_stack: Option<fn(low: usize)>
 embed (not core): LazyUnit field 00: pub unit: VerifiedUnit
 embed (not core): LazyUnit field 01: pub lazy: bool
+embed (not core): Place field 00: pub script: u32
+embed (not core): Place field 01: pub line: u32
+embed (not core): Place field 02: pub column: u32
 embed (not core): impl Isolate :: pub fn set_lazy_eval_hooks(&mut self, Option<&'static LazyEvalHooks>)
 embed (not core): pub type LazyCompileResult = Result<LazyUnit, CompileFailure>
 path: ep9_vm::LazyCompileResult = compiler::LazyCompileResult
@@ -1041,6 +1112,19 @@ abi: impl<'s> Cx<'s> :: pub fn promise_then_steps(&mut self, Local<'s, JsObject>
 embed (not core): RuntimeTableTail field 09: pub call_frame: RtFn1
 embed (not core): RuntimeTableTail field 10: pub access_push: RtFn1
 embed (not core): RuntimeTableTail field 11: pub construct_frame: RtFn1
+embed (not core): Scope field 00: pub kind: ScopeKind
+embed (not core): Scope field 01: pub name: String
+embed (not core): Scope field 02: pub is_object: bool
+embed (not core): Scope field 03: pub range: Option<(Place, Place)>
+embed (not core): Scope field 04: pub bindings: Vec<(String, BindingHome)>
+embed (not core): ScriptInfo field 00: pub id: u32
+embed (not core): ScriptInfo field 01: pub url: String
+embed (not core): ScriptInfo field 02: pub length: u32
+embed (not core): ScriptInfo field 03: pub module: bool
+embed (not core): ScriptInfo field 04: pub end: Place
+embed (not core): ScriptNote field 00: pub url: String
+embed (not core): ScriptNote field 01: pub head: u32
+embed (not core): ScriptNote field 02: pub tail: u32
 embed (not core): pub const CALL_FRAME_ARGC: u32
 embed (not core): pub const CALL_FRAME_CALLEE: u32
 embed (not core): pub const CALL_FRAME_RECEIVER: u32

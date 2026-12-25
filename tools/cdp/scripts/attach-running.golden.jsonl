@@ -1,0 +1,15 @@
+{"i":1,"result":{},"send":"Runtime.enable"}
+{"i":2,"result":{},"send":"Runtime.runIfWaitingForDebugger"}
+{"i":3,"result":{"result":{"value":true}},"send":"Runtime.evaluate"}
+{"i":4,"result":{},"send":"Debugger.enable"}
+{"i":5,"result":{},"send":"Debugger.pause"}
+{"i":6,"params":{"callFrames":{"0":{"functionName":"spin","scopeChain":{"0":{"type":"local"}}},"1":{"functionName":""}}},"wait":"Debugger.paused"}
+{"i":7,"result":{"result":{"type":"boolean","value":true}},"send":"Debugger.evaluateOnCallFrame"}
+{"error":{"code":-32603},"i":8,"send":"Debugger.setVariableValue"}
+{"i":9,"result":{"result":{"value":"number"}},"send":"Debugger.evaluateOnCallFrame"}
+{"i":10,"result":{},"send":"Debugger.stepOver"}
+{"i":11,"params":{"callFrames":{"0":{"functionName":"spin"},"1":{"functionName":""}}},"wait":"Debugger.paused"}
+{"i":12,"result":{"result":{"value":true}},"send":"Runtime.evaluate"}
+{"i":13,"result":{},"send":"Debugger.resume"}
+{"i":14,"params":{"args":[{"type":"string"}],"type":"log"},"wait":"Runtime.consoleAPICalled"}
+{"exit":0,"stdout":"start\nnumber\n"}

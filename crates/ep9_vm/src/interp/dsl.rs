@@ -1074,6 +1074,26 @@ macro_rules! expand_threaded {
             }
         }
 
+        $crate::interp::dsl::handler! {
+            /// The byte of an armed break location in the bytes of a debug copy (`debug/`): cold
+            /// code decides, runs the instruction and gives the next state. No `ep9h__` symbol, as
+            /// `construct_return_throw`: no program reaches it with no debugger.
+            ///
+            /// # Safety
+            /// Only the dispatch table calls this, with the state of the instruction at `pc`.
+            #[cold]
+            #[inline(never)]
+            fn debug_trap(cx, pc, fp, acc) {
+                // SAFETY: caller contract.
+                let acc = unsafe { $crate::debug::trap(cx, pc, fp, acc) };
+                let (next, fp) = (cx.out_pc, cx.out_fp);
+                // SAFETY: `next` is an instruction start or a VM stub.
+                let h = cx.table[unsafe { *next } as usize];
+                // SAFETY: as in the opcode handlers.
+                unsafe { $tail h(cx, next, fp, acc) }
+            }
+        }
+
         /// The dispatch table of this expansion.
         pub(crate) static TABLE: [Handler; 256] = {
             let mut t = [bad_opcode as Handler; 256];
@@ -1084,6 +1104,7 @@ macro_rules! expand_threaded {
             t[$crate::interp::OP_RESUME_NATIVE as usize] = resume_native as Handler;
             #[cfg(feature = "spike-native")]
             { t[$crate::native::OP_ENTER_A_HOT as usize] = enter_a_hot as Handler; }
+            t[$crate::interp::OP_DEBUG_TRAP as usize] = debug_trap as Handler;
             t
         };
     };
@@ -1209,6 +1230,13 @@ macro_rules! expand_match {
                     // A return to the resume marker of form T code (plan D-6): the caller frame
                     // `fp` goes on in T0 at the instruction after its call.
                     $crate::interp::OP_RESUME_NATIVE => pc = $crate::native::resume_pc(fp),
+                    // An armed break location of a debug copy (`debug/`).
+                    $crate::interp::OP_DEBUG_TRAP => {
+                        // SAFETY: `pc` is an instruction of the live top frame `fp`.
+                        acc = unsafe { $crate::debug::trap(&mut *cx, pc, fp, acc) };
+                        fp = cx.out_fp;
+                        pc = cx.out_pc;
+                    }
                     _ => return $crate::interp::slow::bad_opcode(cx, fp, pc),
                 }
             }

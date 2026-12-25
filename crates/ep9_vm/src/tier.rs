@@ -586,6 +586,10 @@ fn sample_slow(
     reason: HotReason,
     used: Use,
 ) {
+    // No code is made while a debugger is connected (`debug/park.rs`).
+    if crate::debug::connected(rt) {
+        return;
+    }
     if !fi.is_bytecode() || fi.host.is_some() || fi.code.is_null() {
         return;
     }
@@ -1648,4 +1652,15 @@ impl TierCx<'_> {
         }
         false
     }
+}
+
+/// (`debug/park.rs`) Whether a tier installed code for `fi`.
+pub(crate) fn installed(fi: &FunctionInfo) -> bool {
+    TierWord(fi.tier.get()).state() == TierState::Installed
+}
+
+/// (`debug/park.rs`) The code of `fi` is out of its slot for good: it can get hot again.
+pub(crate) fn forget(fi: &FunctionInfo) {
+    fi.tier
+        .set(TierWord(fi.tier.get()).with_state(TierState::Idle).0);
 }

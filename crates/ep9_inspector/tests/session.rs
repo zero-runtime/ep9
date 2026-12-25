@@ -1017,6 +1017,7 @@ fn e2_refusals() {
         PauseReason::Step,
         PauseReason::PauseRequest,
         PauseReason::Exception,
+        PauseReason::PromiseRejection,
     ] {
         refuse_event(
             &mut s,
@@ -1060,11 +1061,9 @@ fn e2_refusals() {
             pause(PauseReason::PauseRequest, vec![frame(Tier::T0)], vec![]),
         );
         ok(&mut s, Request::Step(StepKind::Into));
-        refuse_event(
-            &mut s,
-            pause(PauseReason::Step, vec![frame(tier)], vec![]),
-            Refusal::TopFrameNotT0(tier),
-        );
+        // The step ends at a poll of machine code.
+        ok_event(&mut s, pause(PauseReason::Step, vec![frame(tier)], vec![]));
+        ok(&mut s, Request::Step(StepKind::Into));
         ok_event(&mut s, ds(vec![frame(Tier::T0)]));
         ok(&mut s, Request::Resume);
     }
@@ -1197,6 +1196,7 @@ fn e2_a_step_or_start_hit_is_checked_like_a_breakpoint_hit() {
         PauseReason::DebuggerStatement,
         PauseReason::PauseRequest,
         PauseReason::Exception,
+        PauseReason::PromiseRejection,
     ] {
         refuse_event(
             &mut s,
@@ -1310,15 +1310,16 @@ fn e2_a_pending_step_or_start_leads_the_pause() {
 // not clear the step).
 #[test]
 fn e2_an_exception_pause_keeps_the_pending_step_and_start() {
-    for k in [StepKind::Over, StepKind::Out] {
+    for (k, reason) in [
+        (StepKind::Over, PauseReason::Exception),
+        (StepKind::Out, PauseReason::Exception),
+        (StepKind::Over, PauseReason::PromiseRejection),
+    ] {
         let mut s = paused(Tier::T0);
         ok(&mut s, Request::PauseOnExceptions(ExceptionPauses::All));
         ok(&mut s, Request::Step(k));
-        ok_event(
-            &mut s,
-            pause(PauseReason::Exception, vec![frame(Tier::Jit)], vec![]),
-        );
-        assert_eq!(cdp_of(&s), ("exception", NO_REASONS));
+        ok_event(&mut s, pause(reason, vec![frame(Tier::Jit)], vec![]));
+        assert_eq!(cdp_of(&s), (reason.cdp(), NO_REASONS));
         ok(&mut s, Request::Resume);
         ok_event(
             &mut s,
@@ -1519,6 +1520,7 @@ fn cdp_names_and_errors() {
         (PauseReason::PauseRequest, "other"),
         (PauseReason::Step, "step"),
         (PauseReason::Exception, "exception"),
+        (PauseReason::PromiseRejection, "promiseRejection"),
     ];
     for (r, name) in reasons {
         assert_eq!(r.cdp(), name);

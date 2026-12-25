@@ -142,7 +142,7 @@ function* g(n){ if (n) for (const x of g(n-1)) yield x; yield n } go((n)=>g(n).n
 function* g(n){ if (n) yield* g(n-1); yield n } go((n)=>g(n).next())
 # iterator helper | overflow
 let d = 0; function f(){ return d-- > 0 ? [1].values().map(f).toArray() : 0 } go((n)=>{ d = n; f() })
-# helper of helper, 100k | overflow
+# helper of helper, 100k | data
 let it = [1].values(); for (let i = 0; i < 100000; i++) it = it.map((x)=>x); go(()=>it.next())
 # async function | data async
 async function f(n){ if (n) f(n-1).catch(()=>{}); return n } go((n)=>{ f(n).catch(()=>{}) })

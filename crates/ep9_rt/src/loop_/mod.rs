@@ -160,6 +160,11 @@ pub(crate) trait TurnHost {
     fn trim(&mut self) -> bool {
         true
     }
+    /// Called after the POLL wait, before the tasks of this POLL run: the product host serves the
+    /// debugger, whose endpoint wakes the wait.
+    fn polled(&mut self) -> Turn {
+        Turn::Continue
+    }
 }
 
 /// How long the loop has no work before [`TurnHost::trim`]. A loop under load never waits that long, so
@@ -513,6 +518,9 @@ impl Loop {
         // A termination wakes the wait (`Waker::wake`): stop before anything else runs.
         if host.terminated() {
             return Some(Stop::Terminated);
+        }
+        if let Turn::Exit(s) = host.polled() {
+            return Some(Stop::Exit(s));
         }
         if ready || waiters > 0 || (trim_at.is_some_and(|at| now >= at) && !host.trim()) {
             self.core.borrow_mut().idle_from = None;

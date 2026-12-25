@@ -51,7 +51,7 @@ pub(crate) const NO_COMPILER: &str =
 pub(crate) const EVAL_FILE: &str = "<eval>";
 
 /// The file name of `Function()` units.
-const FUNCTION_FILE: &str = "<anonymous>";
+pub(crate) const FUNCTION_FILE: &str = "<anonymous>";
 
 impl<'s> Cx<'s> {
     /// Runs `source` as a sloppy Script (ScriptEvaluation, §16.1.6) through the compiler hook
@@ -88,7 +88,7 @@ impl<'s> Cx<'s> {
     }
 
     /// [`Cx::source_text`] of an eval, as the object that its unit keeps (`with_shared_text`).
-    fn eval_text(&mut self, s: Local<'s, JsString>) -> JsResult<Arc<str>> {
+    pub(crate) fn eval_text(&mut self, s: Local<'s, JsString>) -> JsResult<Arc<str>> {
         let b = string::flatten(self.cx, s.bits());
         if let JsStr::Latin1(bytes) = string::view(self.cx, b)
             && bytes.is_ascii()
@@ -132,6 +132,7 @@ impl<'s> Cx<'s> {
     /// the default and empty for everything else), and
     /// returns a closure of its function 0 over `context` (undefined: no context). GC point
     /// (the unit's strings and constants, the closure).
+    #[inline(always)]
     pub(crate) fn load_entry(
         &mut self,
         unit: VerifiedUnit,
@@ -152,6 +153,7 @@ impl<'s> Cx<'s> {
         }
         let entry: *const FunctionInfo = &lu.infos[0];
         rt.units.borrow_mut().push(lu);
+        crate::debug::unit_loaded(rt);
         Self::local(object::new_function(rt, entry, context))
     }
 
@@ -167,6 +169,10 @@ impl<'s> Cx<'s> {
         site: EvalSite,
         private: Box<[EvalPrivateName]>,
     ) -> JsResult<Local<'s, JsFunction>> {
+        // With a debugger: the condition of a breakpoint compiles once.
+        if crate::debug::is_attached(self.rt()) {
+            return crate::debug::direct_eval(self, source, ctx, site, private);
+        }
         let text = self.eval_text(source)?;
         let c = self.compile_eval_cached(&text, ctx, Some(&site))?;
         Ok(self.load_kept(c, EVAL_FILE, site.context, EvalReceiver::of(ctx), private))

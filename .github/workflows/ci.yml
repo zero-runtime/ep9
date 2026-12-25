@@ -2212,7 +2212,7 @@ jobs:
       # The build line makes ep9rt in the leg `release run`; in the leg release it finds it built.
       - if: ${{ matrix.leg == 'release run' || (matrix.leg == 'release' && matrix.target.name != 'windows-x64') }}
         env: { EP9_RT_BIN: target/release/ep9rt }
-        run: cargo build --locked -p ep9_rt --release --bins && cargo test --locked -p ep9_cli --release --test run -- --include-ignored
+        run: cargo build --locked -p ep9_rt --release --bins && cargo test --locked -p ep9_cli --release --test run --test debugger --test cdp -- --include-ignored
       # The gate of M4 exit 3 (tools/m4-tools; research 33, P3 and P4): tsc 6.0.3 builds hono and
       # prettier 3.10.2 formats 100 files, as npm gives them, in the release ep9 of the step before
       # (T0 and T1): every file is equal to the one of node 24.22.1. In this job, not in one of its

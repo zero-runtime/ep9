@@ -363,6 +363,29 @@ impl DispatchSlot {
     }
 }
 
+/// (`debug/`) The kind byte of a function whose calls run its debug copy while a debugger is
+/// connected: a breakpoint, a `debugger` statement or a step. H24 Q3 "debug copy": the copy is an
+/// Interp variant, so this is no code kind; it marks the slot as [`LAZY`] does. VM-private: no
+/// `DispatchKind` variant (`from_u8` gives `None`). Every call path that tests the kind sends it
+/// cold, where `debug::twin` gives the FunctionInfo of the copy. The entry is the address of that
+/// FunctionInfo, 0 until the first call makes it.
+pub(crate) const DEBUG_COPY: u8 = 6;
+
+impl DispatchSlot {
+    /// Sends the calls of this function to its debug copy ([`DEBUG_COPY`]) at `twin` (0: not made
+    /// yet). Only `debug::reselect` calls it.
+    pub(crate) fn set_debug_copy(&self, twin: usize) {
+        self.entry.set(twin);
+        self.set_kind_form(DEBUG_COPY, FORM_NESTED);
+    }
+
+    /// Whether the calls of this function run its debug copy.
+    #[inline(always)]
+    pub(crate) fn is_debug_copy(&self) -> bool {
+        self.kind_byte() == DEBUG_COPY
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,6 +408,9 @@ mod tests {
         // LAZY (VM-private): the byte after the last variant, and no variant itself.
         assert_eq!(DispatchKind::from_u8(LAZY), None);
         assert_eq!(LAZY as usize, DispatchKind::ALL.len());
+        // DEBUG_COPY (VM-private): the byte after it.
+        assert_eq!(DispatchKind::from_u8(DEBUG_COPY), None);
+        assert_eq!(DEBUG_COPY, LAZY + 1);
         assert!(DispatchKind::AotOpt.is_aot() && !DispatchKind::Opt.is_aot());
         assert_eq!(DispatchKind::AotBaseline.name(), "aot-baseline");
     }

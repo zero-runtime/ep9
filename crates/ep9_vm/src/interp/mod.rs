@@ -181,6 +181,11 @@ pub(crate) mod interrupt {
     /// Run the queued embedder callbacks (`InterruptHandle::request`,
     /// `Runtime::interrupt_requests`); the poll clears it, then runs them (M2-P3).
     pub const REQUEST: u32 = 2;
+    /// A debugger has requests for the isolate (`debug::DebugHandle::request`). Only the 2 polls of
+    /// bytecode and the start of a function that Rust code calls serve and clear it (`debug::at_poll`,
+    /// `debug::to_serve`): the poll of a builtin runs no JS, and asks for the next one of these. A new
+    /// request sets `REQUEST` too, which a match of a regular expression looks for.
+    pub const DEBUG: u32 = 4;
 }
 
 const _: () = assert!(core::mem::offset_of!(Cx, table) == 0);
@@ -723,7 +728,7 @@ fn construct_throw_pc(caller: *mut u64, ret: *const u8) -> *const u8 {
         && fi.is_bytecode()
         // SAFETY: a return pc is the address of a VM stub, of bytecode or of a resume marker in
         // the text of form T code: each is a readable byte.
-        && unsafe { *ret } == OP_RESUME_NATIVE
+        && (unsafe { *ret } == OP_RESUME_NATIVE || crate::debug::is_back(ret))
     {
         fi.code.wrapping_add(f.saved_offset() as usize)
     } else {
@@ -756,3 +761,16 @@ pub(crate) mod stack_clear;
 /// The budget of a `tier-stress` build ([`crate::tier::STRESS`]).
 #[cfg(feature = "tier-stress")]
 pub(crate) const BUDGET: i64 = 300;
+
+// ---- the debugger (`debug/`): at the file end, so no cited line moves ------------------------
+
+/// VM-internal opcode of the bytes of a debug copy (`debug/twin.rs`): the instruction here is a
+/// break location that is armed. Its handler and the arm of the match loop call `debug::trap`,
+/// which pauses if it must and runs the instruction. Not a stub in the sense of [`is_stub_byte`]:
+/// a return pc can point at it, and its offset is that of the instruction.
+pub(crate) const OP_DEBUG_TRAP: u8 = 0xFA;
+
+const _: () = {
+    assert!(Opcode::from_u8(OP_DEBUG_TRAP).is_none());
+    assert!(OP_DEBUG_TRAP < FIRST_STUB);
+};

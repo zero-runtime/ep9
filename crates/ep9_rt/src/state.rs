@@ -48,6 +48,8 @@ pub(crate) struct Shared {
     pub(crate) files: crate::node::Files,
     /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
     pub(crate) units: crate::load::Units,
+    /// The debugger endpoint of `--inspect` (`inspect/`): empty with no such flag.
+    pub(crate) inspect: std::cell::OnceCell<Rc<crate::inspect::Endpoint>>,
 }
 
 /// The facts of the process that `process` and `node:os` show. Rust data only (rule G-1).
