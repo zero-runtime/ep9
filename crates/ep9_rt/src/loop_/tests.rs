@@ -673,6 +673,120 @@ fn io_wait_lasts_its_timeout_as_the_condvar_wait() {
     );
 }
 
+/// K8: with no IO runtime, a post or a wake from another thread ends a wait with a limit, each time, and a
+/// post that comes as the wait ends does not make the next one end before its limit.
+#[test]
+fn timed_wait_ends_on_a_post_and_never_early() {
+    const N: u32 = 100;
+    let _guard = abort_guard("timed_wait_ends_on_a_post_and_never_early", 60);
+    let mut reactor = ParkReactor::new();
+    let mut out = Vec::new();
+    // Each round: the other thread posts at about the end of a wait of 1 ms. Then a wait of 1 ms with
+    // no post, and a wait of 30 s that the next post ends.
+    let (go, went) = std::sync::mpsc::channel::<u32>();
+    let w = reactor.waker();
+    let poster = std::thread::spawn(move || {
+        for i in went {
+            std::thread::sleep(Duration::from_micros(u64::from(i * 14 % 1_400)));
+            if i % 3 == 0 {
+                w.wake();
+            } else {
+                w.post(Task::Completion {
+                    op: i,
+                    result: Ok(1),
+                });
+            }
+        }
+    });
+    let start = std::time::Instant::now();
+    for i in 0..N {
+        go.send(i).unwrap();
+        let ended = reactor.wait_with_idle(
+            Some(Duration::from_millis(1)),
+            &mut (),
+            &mut out,
+            &mut || {},
+        );
+        if !ended {
+            // The post is still to come: it ends this wait.
+            assert!(reactor.wait_with_idle(
+                Some(Duration::from_secs(30)),
+                &mut (),
+                &mut out,
+                &mut || {},
+            ));
+        }
+        let s = std::time::Instant::now();
+        let t = Duration::from_micros(500);
+        assert!(!reactor.wait_with_idle(Some(t), &mut (), &mut out, &mut || {}));
+        assert!(s.elapsed() >= t, "round {i}: {:?}", s.elapsed());
+    }
+    drop(go);
+    poster.join().unwrap();
+    assert_eq!(out.len(), (N - N.div_ceil(3)) as usize);
+    assert!(
+        start.elapsed() < Duration::from_secs(25),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+/// K9: macOS ends a condition variable up to 150 ms late, so a timed wait is on a kqueue there, and it
+/// does not end early. (How late it ends is no test: a busy host decides it. DL RT-TIMED-WAIT has times.)
+#[test]
+#[cfg(target_os = "macos")]
+fn timed_wait_is_on_a_kqueue() {
+    let _guard = abort_guard("timed_wait_is_on_a_kqueue", 30);
+    let mut reactor = ParkReactor::new();
+    let mut out = Vec::new();
+    assert!(
+        !reactor.waits_on_kqueue(),
+        "no kqueue before the first wait"
+    );
+    for t in [Duration::from_micros(200), Duration::from_millis(20)] {
+        let s = std::time::Instant::now();
+        reactor.wait(Some(t), &mut (), &mut out);
+        assert!(s.elapsed() >= t, "{:?}", s.elapsed());
+        assert!(reactor.waits_on_kqueue());
+    }
+}
+
+/// K10: a thread that took the bell of a timed wait can ring it after the reactor is gone.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_late_ring_after_the_reactor_is_harmless() {
+    let _guard = abort_guard("a_late_ring_after_the_reactor_is_harmless", 60);
+    let mut reactor = ParkReactor::new();
+    let w = reactor.waker();
+    // Takes the bell out of the slot while the wait lasts, as a post does. Its first ring ends the wait.
+    let taker = std::thread::spawn(move || {
+        loop {
+            if let Some(bell) = w.take_bell() {
+                bell.wake_by_ref();
+                break bell;
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+    });
+    let mut out = Vec::new();
+    // A ring with no task and no wake ends no wait of the loop, so the reactor is in its second wait on
+    // the kqueue (with a new bell) until the wake.
+    let waker = reactor.waker();
+    let bell = std::thread::scope(|s| {
+        let ender = s.spawn(move || {
+            let bell = taker.join().unwrap();
+            waker.wake();
+            bell
+        });
+        // Longer than the guard: a ring that got lost does not pass.
+        reactor.wait(Some(Duration::from_secs(120)), &mut (), &mut out);
+        ender.join().unwrap()
+    });
+    assert!(out.is_empty());
+    drop(reactor);
+    bell.wake();
+}
+
 /// K7 (W4-4, review R2-1): `io_age` counts from the last POLL that looked for OS events. A POLL that
 /// ends on a posted task before that is no look: here each turn posts the next one and takes 20 ms, so
 /// every second POLL is none, and the turn behind it sees an age of 20 ms or more. The turn behind a
