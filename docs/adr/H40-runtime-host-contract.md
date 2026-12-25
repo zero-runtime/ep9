@@ -91,9 +91,9 @@ A cite with no mark is M (read in the file).
 | [H20] | `Local` is stack-only (R2); part 2 takes appends as a fill; `IsolateConfig` and its pub fields are in the core | `docs/adr/H20-builtin-abi.md:129`, `:89`, `:88` |
 | [H10] | `Global<T>` is the precise root of the embedder and the runtime | `docs/adr/H10-rooting.md:23`, `:32` |
 | [code] | The checkpoint runs promise jobs, ClearKeptObjects and FinalizationRegistry cleanup; a throwing job leaves the rest queued | `crates/ep9_vm/src/abi/jobs.rs:190`, `:200-201` |
-| [code] | `ep9_vm` exports no `Global` type; `ep9_heap` has the handle table | `crates/ep9_vm/src/lib.rs:150-177`; `crates/ep9_heap/src/heap.rs:1585` |
+| [code] | `ep9_vm` exports no `Global` type; `ep9_heap` has the handle table | `crates/ep9_vm/src/lib.rs:150-177`; `crates/ep9_heap/src/heap.rs:1663` |
 | [code] | `import.meta` has no host hook | `crates/ep9_vm/src/module.rs:329-340` |
-| [code] | The 2-hook module host sets `text: None`; then a JSON import throws the not-implemented `Error` and a text import a `TypeError`. The 3-hook form exists, and the CLI uses it | `crates/ep9_vm/src/isolate.rs:510`, `:1079-1080`, `:1107-1121`; `crates/ep9_cli/src/run.rs:279-282` |
+| [code] | The 2-hook module host sets `text: None`; then a JSON import throws the not-implemented `Error` and a text import a `TypeError`. The 3-hook form exists, and the CLI uses it | `crates/ep9_vm/src/isolate.rs:510`, `:1080-1081`, `:1108-1122`; `crates/ep9_cli/src/run.rs:279-282` |
 | [V8] | The embedder picks the checkpoint policy; `Global`, synthetic modules and `CompileFunction` are embedder API | `E:v8/include/v8-microtask.h:28`; `E:v8/include/v8-persistent-handle.h:353`; `E:v8/include/v8-script.h:371`, `:983` |
 | [QJS] | The shell loop: run all jobs, check rejections, poll | `E:quickjs/quickjs-libc.c:4395-4416` |
 | [JSC] | The shell gives resolve, fetch and import-meta hooks | `E:webkit/Source/JavaScriptCore/jsc.cpp:1040-1042` |

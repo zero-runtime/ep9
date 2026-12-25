@@ -147,32 +147,40 @@ fn sp_va_avoids_tsrs_range() {
 fn sp_va_skips_used_slot() {
     let align = DEFAULT_CAGE_ALIGN;
     let first = DEFAULT_MIN_BASE / align;
-    let seed = 1000u64;
-    let slot_base = (first + seed as usize) * align;
-    let blocker = Reservation::reserve_at(slot_base, align)
-        .unwrap()
-        .expect("the test slot must be free");
-    let config = CageConfig {
-        seed: Some(seed),
-        avoid: vec![],
-        ..CageConfig::default()
-    };
-    let cage = Cage::reserve(&config).unwrap();
-    println!(
-        "blocker {:#x}..{:#x}; cage at {:#x} after {} slots",
-        blocker.base(),
-        blocker.end(),
-        cage.heap().base(),
-        cage.slots_tried()
-    );
-    assert_eq!(cage.heap().base(), slot_base + align);
-    assert_eq!(cage.slots_tried(), 2);
-    // The search must not have released the blocker: its range is still in use.
-    assert!(
-        Reservation::reserve_at(blocker.base(), blocker.size())
-            .unwrap()
-            .is_none()
-    );
+    // The other tests of this process have cages at random slots, so the slots after the blocker can be in
+    // use too (1 of 1,300 runs with one place). Then the cage comes later, and the next place is asked.
+    let next = (1000..9000u64).step_by(1000).any(|seed| {
+        let slot_base = (first + seed as usize) * align;
+        let Some(blocker) = Reservation::reserve_at(slot_base, align).unwrap() else {
+            return false;
+        };
+        let config = CageConfig {
+            seed: Some(seed),
+            avoid: vec![],
+            ..CageConfig::default()
+        };
+        let cage = Cage::reserve(&config).unwrap();
+        println!(
+            "blocker {:#x}..{:#x}; cage at {:#x} after {} slots",
+            blocker.base(),
+            blocker.end(),
+            cage.heap().base(),
+            cage.slots_tried()
+        );
+        assert!(cage.slots_tried() >= 2);
+        assert_eq!(
+            cage.heap().base(),
+            slot_base + (cage.slots_tried() - 1) * align
+        );
+        // The search must not have released the blocker: its range is still in use.
+        assert!(
+            Reservation::reserve_at(blocker.base(), blocker.size())
+                .unwrap()
+                .is_none()
+        );
+        cage.slots_tried() == 2
+    });
+    assert!(next, "no cage came in the slot after its blocker");
 }
 
 /// A slot that the host refuses with EINVAL is skipped, not an error (CI run 39505241524, perf

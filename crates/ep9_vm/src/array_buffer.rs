@@ -172,20 +172,12 @@ fn new_bytes(rt: &Runtime, len: usize) -> Option<u64> {
         return None;
     }
     let size = (layout::BYTES_DATA as usize).checked_add(len.checked_next_multiple_of(8)?)?;
-    let c = rt.heap.alloc(kinds::BYTES, size).ok()?;
+    let c = rt.heap.alloc_zeroed(kinds::BYTES, size).ok()?;
     init(
         c,
         layout::BYTES_LENGTH as usize,
         crate::conv::num(len as f64),
     );
-    // SAFETY: `c` is the new live BYTES cell of `size` bytes; [16, size) holds no Value.
-    unsafe {
-        core::ptr::write_bytes(
-            c.field::<u8>(layout::BYTES_DATA as usize),
-            0,
-            size - layout::BYTES_DATA as usize,
-        );
-    }
     Some(c.to_value().to_bits())
 }
 

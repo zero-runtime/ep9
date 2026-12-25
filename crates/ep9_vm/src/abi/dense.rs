@@ -1133,7 +1133,9 @@ fn put_run(rt: &Runtime, a: u64, to: u32, src: &Store, from: u32, n: u32, room: 
                 c.to_value().to_bits(),
             );
         } else {
-            let c = rt.alloc(kinds::ELEMENTS, at(cap));
+            // SAFETY: the loops below write each word: the elements before `to`, holes, the new elements
+            // and holes up to `cap`.
+            let c = unsafe { rt.alloc_unfilled(kinds::ELEMENTS, at(cap)) };
             // No GC point from here to the store of `c` (E2). The two source cells lived in
             // this frame.
             let (put, words) = (InitStores::new(), src.words(from, n));
@@ -1846,6 +1848,54 @@ mod tests {
             assert_eq!(object::array_get(a.bits(), 0), Some(item));
             let last = int32_bits(len as i32 - 1);
             assert_eq!(object::array_get(a.bits(), len), Some(last));
+        }
+    }
+
+    /// The new cell of a run comes unfilled, so `put_run` writes each word of it: the elements that stay,
+    /// the holes before the run, the run, and the holes after it. (A cell of more than 8 KiB never comes
+    /// from the TLAB, which is filled.)
+    #[test]
+    fn a_run_writes_every_word_of_its_new_cell() {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        let iso: &mut Isolate = &mut iso;
+        let rt: &Runtime = &iso.rt;
+        let old = [NULL, HOLE, int32_bits(7)];
+        for doubles in [false, true] {
+            let item = |i: u32| match i % 3 {
+                _ if doubles => Value::double(f64::from(i) + 0.5).to_bits(),
+                0 => UNDEFINED,
+                _ => int32_bits(i as i32),
+            };
+            let source = object::new_array(rt, 0);
+            for i in 0..1500 {
+                assert!(object::array_set(rt, source, i, item(i)));
+            }
+            for (to, n, room, cap) in [
+                (2000, 1500, 1500, 3500),
+                (2000, 3, 100, 2100),
+                (3, 3, 2000, 2003),
+                (3, 1500, 1500, 1503),
+            ] {
+                let a = object::new_array(rt, 0);
+                for (i, v) in (0..).zip(old) {
+                    assert!(v == HOLE || object::array_set(rt, a, i, v));
+                }
+                let src = Store::of(source).expect("a dense Array");
+                assert_eq!(src.doubles, doubles);
+                put_run(rt, a, to, &src, 0, n, room);
+                let new = Store::of(a).expect("a dense Array");
+                assert_eq!((new.capacity(), new.doubles), (cap, false));
+                assert_eq!(object::array_len(a), to + n);
+                for i in 0..cap {
+                    let want = if (to..to + n).contains(&i) {
+                        item(i - to)
+                    } else {
+                        *old.get(i as usize).unwrap_or(&HOLE)
+                    };
+                    let word = object::rd(new.cell, elems::DATA + 8 * i as usize);
+                    assert_eq!(word, want, "{i} of {to} {n} {room} {doubles}");
+                }
+            }
         }
     }
 

@@ -393,6 +393,10 @@ impl Runtime {
         const { assert!(crate::string::strf::DATA == Heap::RAW_TEXT_OFFSET) };
         heap.set_raw_text(crate::kinds::SEQ_LATIN1);
         heap.set_raw_text(crate::kinds::SEQ_UTF16);
+        // The makers of a cell of raw doubles write each element (`elements::new_double_cell` and
+        // `abi::dense`).
+        const { assert!(crate::object::delems::DATA == Heap::RAW_TEXT_OFFSET) };
+        heap.set_raw_text(crate::kinds::ELEMENTS_DOUBLE);
         let shared = Rc::new(Shared::new(stack_slots));
         let sh = Rc::clone(&shared);
         heap.add_root_source(move |t| sh.trace(t));
@@ -471,6 +475,19 @@ impl Runtime {
     #[inline]
     pub fn alloc(&self, kind: KindId, size: usize) -> CellPtr {
         match self.heap.alloc(kind, size) {
+            Ok(c) => c,
+            Err(e) => alloc_failed(e),
+        }
+    }
+
+    /// [`Runtime::alloc`] of a cell whose words the caller writes itself. GC point.
+    ///
+    /// # Safety
+    /// As [`Heap::alloc_unfilled`].
+    #[inline]
+    pub unsafe fn alloc_unfilled(&self, kind: KindId, size: usize) -> CellPtr {
+        // SAFETY: caller contract.
+        match unsafe { self.heap.alloc_unfilled(kind, size) } {
             Ok(c) => c,
             Err(e) => alloc_failed(e),
         }
