@@ -923,9 +923,20 @@ pub struct CompiledUnit {
     pub hints: Option<Vec<u8>>,
     /// (ABI 5.) The module records: `Some` exactly for a module unit (the verifier checks it).
     pub module_records: Option<ModuleRecords>,
+    /// Only in a fragment unit of a file (`function_request.rs` Q8): the scopes around its function
+    /// that do not name each slot of their context, in ascending order, with the context slot of each
+    /// one of their `slots`, ascending too. In every other scope `slots[i]` is context slot `i`.
+    pub places: Vec<(ScopeId, Box<[u32]>)>,
 }
 
 impl CompiledUnit {
+    /// The entry of scope `id` in [`CompiledUnit::places`].
+    #[must_use]
+    pub fn places_of(&self, id: ScopeId) -> Option<&[u32]> {
+        let i = self.places.binary_search_by_key(&id.0, |(s, _)| s.0).ok()?;
+        Some(&self.places[i].1)
+    }
+
     /// String `id`. Panics if out of range.
     pub fn string(&self, id: StringId) -> &UnitString {
         &self.strings[id.index()]

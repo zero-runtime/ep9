@@ -684,6 +684,11 @@ pub use l1::run_small_jobs_here;
 pub use recognize::set_eval_recognizer;
 // The buffers that a thread keeps from one skeleton or first call to the next.
 mod buffers;
+
+mod file;
+pub use file::{
+    FileKind, MIN_FILE, compile_file, compile_file_lazy, compile_whole_if, set_lazy_files,
+};
 // TypeScript (H03).
 pub use bytecodegen::ts::{check_typescript, compile_typescript, compile_typescript_wrapper};
 // The scopes and spans for a debugger: made from the text again, on demand.

@@ -64,7 +64,7 @@ use oxc_span::{GetSpan, SPAN, SourceType, Span};
 use crate::bytecodegen::{
     self, CodegenError, CompileOptions, EVAL_RESULT, Lazy, LazyEval, LazyMode,
 };
-use crate::recognize::{self, Skipped};
+use crate::recognize::{self, Code, Skipped};
 use crate::regex_check::{self, Literals};
 use crate::scope::{self, EvalKind, PrivateKind};
 use crate::surrogate::Shim;
@@ -153,12 +153,12 @@ fn compile_text(
         && !crate::worker::on_worker()
     {
         let made = if let Some(_limit) = crate::l1::LimitScope::small_here() {
-            skeleton_unit(&source, shared.as_ref(), options, mode)
+            skeleton_unit(&source, shared.as_ref(), options, mode, TextOf::Eval)
         } else {
             let text = Arc::clone(shared.get_or_insert_with(|| (&*source).into()));
             let job = move || {
                 let _limit = crate::l1::LimitScope::small();
-                skeleton_unit(&text, Some(&text), options, mode)
+                skeleton_unit(&text, Some(&text), options, mode, TextOf::Eval)
             };
             crate::l1::run(stack, job).map_err(no_worker)?
         };
@@ -229,7 +229,7 @@ fn recognized(text: &str, stack: crate::l1::Stack) -> bool {
         return false;
     }
     let text = text.to_owned();
-    let job = move || recognize::recognize(&text).is_ok();
+    let job = move || recognize::recognize(&text, Code::Script).is_ok();
     crate::l1::run(stack, job).unwrap_or(false)
 }
 
@@ -259,27 +259,58 @@ const MANY: usize = 256;
 /// text. If they all run, the text then compiles almost twice; if none runs, little is saved.
 ///
 /// `shared`: the object of `text`, for the unit, if there is one.
-fn skeleton_unit(
+pub(crate) fn skeleton_unit(
     text: &str,
     shared: Option<&Arc<str>>,
     options: CompileOptions,
     mode: LazyMode,
+    of: TextOf,
 ) -> Option<(VerifiedUnit, Arc<recognize::Facts>)> {
-    let facts = recognize::recognize(text).ok()?;
-    if facts.functions.is_empty() {
-        // The skeleton is the text.
+    let code = match of {
+        TextOf::Module => Code::Module,
+        TextOf::Eval | TextOf::Script | TextOf::Completion => Code::Script,
+    };
+    let facts = match of {
+        TextOf::Eval => recognize::recognize(text, code),
+        TextOf::Script | TextOf::Completion | TextOf::Module => {
+            recognize::recognize_file(text, code, mode)
+        }
+    };
+    let facts = facts.ok()?;
+    if facts.functions.is_empty() && (of == TextOf::Eval || !facts.facts.has_functions()) {
+        // The skeleton is the text. (In a file arrow functions are enough: their code is a part of
+        // the work that is left out.)
         return None;
     }
-    if mode == LazyMode::Auto && facts.functions.len() > MANY {
-        let bodies = facts.functions.iter();
-        let blank: usize = bodies.map(|f| (f.body_close - f.keep_to) as usize).sum();
-        if blank < text.len() / 2 {
+    if of != TextOf::Eval && crate::file::read_too_often(facts.read_again(), text.len()) {
+        return None;
+    }
+    if mode == LazyMode::Auto {
+        let few = match of {
+            TextOf::Eval if facts.functions.len() > MANY => {
+                let bodies = facts.functions.iter();
+                let blank: usize = bodies.map(|f| (f.body_close - f.keep_to) as usize).sum();
+                blank < text.len() / 2
+            }
+            TextOf::Eval => false,
+            // In a file most functions do not run, and comments stand between them.
+            TextOf::Script | TextOf::Completion | TextOf::Module => {
+                facts.later_bytes() < text.len() / crate::file::LATER_PART
+            }
+        };
+        if few {
             return None;
         }
     }
-    // R6: the recognizer bounds the real nesting, so no pre-scan. Layer 0 can count statements
-    // side by side as nested; for a text that the recognizer takes it does not decide
-    // (`recognized`).
+    // R6: the recognizer bounds the real nesting, so no pre-scan of an eval text. Layer 0 can count
+    // statements side by side as nested; for such a text it does not decide (`recognized`). For a file
+    // it does (H01 B3): over the cap the full path gives the RangeError.
+    if of != TextOf::Eval && facts.facts.units > PRESCAN_CAP {
+        let estimate = crate::prescan::estimate(text.as_bytes(), of == TextOf::Module);
+        if estimate.depth > PRESCAN_CAP {
+            return None;
+        }
+    }
     let skipped = Skipped::new(text, &facts);
     let codegen = |parsed: bytecodegen::Parsed<'_>, analysis: &scope::ScopeAnalysis| {
         let lazy = Lazy {
@@ -291,11 +322,11 @@ fn skeleton_unit(
         bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, Some(lazy))
     };
     let made = recognize::skeleton::with(text, &facts, |skeleton| {
-        on_skeleton(skeleton, &skipped, codegen)
+        on_skeleton(skeleton, &skipped, of, codegen)
     });
     // One function: that unit is of the skeleton, so it is no eager unit of the text.
     let unit = made.ok().filter(|&(_, stubs)| stubs)?.0;
-    check_skeleton_unit(text, options, &facts, &unit);
+    check_skeleton_unit(text, options, &facts, &unit, of);
     Some((unit, facts.facts))
 }
 
@@ -306,19 +337,24 @@ fn check_skeleton_unit(
     options: CompileOptions,
     facts: &recognize::Recognized,
     unit: &VerifiedUnit,
+    of: TextOf,
 ) {
     #[cfg(any(test, debug_assertions))]
     {
-        let check = || {
-            analyzed(text, |parsed, analysis| {
-                recognize::oracle::check(text, facts, parsed.program, analysis)?;
-                match bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, None) {
-                    Ok((eager, _)) => bytecodegen::lazy_unit::lazy_unit_matches(unit, &eager),
-                    // The first call of a lazy function reports it (R2 of `compile_eval_lazy`).
-                    Err(CodegenError::Unsupported(_) | CodegenError::Limit(_)) => Ok(()),
-                    Err(e) => Err(format!("{e}")),
-                }
-            })
+        let fits = |parsed: bytecodegen::Parsed<'_>, analysis: &scope::ScopeAnalysis| {
+            recognize::oracle::check(text, facts, parsed.program, analysis)?;
+            match bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, None) {
+                Ok((eager, _)) => bytecodegen::lazy_unit::lazy_unit_matches(unit, &eager),
+                // The first call of a lazy function reports it (R2 of `compile_eval_lazy`).
+                Err(CodegenError::Unsupported(_) | CodegenError::Limit(_)) => Ok(()),
+                Err(e) => Err(format!("{e}")),
+            }
+        };
+        let check = || match of {
+            TextOf::Eval => analyzed(text, fits),
+            TextOf::Script | TextOf::Completion | TextOf::Module => {
+                crate::file::checked(text, of, fits)
+            }
         };
         match on_big_stack(check) {
             Ok(Ok(())) => {}
@@ -327,7 +363,7 @@ fn check_skeleton_unit(
         }
     }
     #[cfg(not(any(test, debug_assertions)))]
-    let _ = (text, options, facts, unit);
+    let _ = (text, options, facts, unit, of);
 }
 
 /// Runs `check` on a new thread with the stack of a worker: this one has the limit of a small job.
@@ -486,6 +522,19 @@ impl Allow {
     }
 }
 
+/// What the text of a skeleton unit is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TextOf {
+    /// Indirect eval code.
+    Eval,
+    /// A sloppy script (`file.rs`).
+    Script,
+    /// A sloppy script whose function 0 gives its completion value ([`with_script_completion`]).
+    Completion,
+    /// A module.
+    Module,
+}
+
 /// Why [`on_skeleton`] has no unit. None of them is an error of the text: it takes the full path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NoUnit {
@@ -525,6 +574,7 @@ const SKELETON_HEIGHT: u32 = recognize::MAX_HEIGHT + 4;
 fn on_skeleton<R>(
     source: &str,
     skipped: &Skipped<'_>,
+    of: TextOf,
     codegen: impl FnOnce(bytecodegen::Parsed<'_>, &scope::ScopeAnalysis) -> Result<R, CodegenError>,
 ) -> Result<R, NoUnit> {
     // The recognizer bounds the height of the AST (R6), far below the caps of the full path.
@@ -533,26 +583,35 @@ fn on_skeleton<R>(
     }
     const { assert!(!std::mem::needs_drop::<Program<'static>>()) };
     buffers::with(|allocator, kept| {
-        let script = SourceType::script();
-        let mut parsed = regex_check::parse_with(allocator, source, script, Literals::Checked)
+        let (opts, source_type) = match of {
+            TextOf::Module => (SourceOpts::module(), SourceType::mjs()),
+            TextOf::Eval | TextOf::Script | TextOf::Completion => {
+                (SourceOpts::script(Strictness::Sloppy), SourceType::script())
+            }
+        };
+        let mut parsed = regex_check::parse_with(allocator, source, source_type, Literals::Checked)
             .map_err(|_| NoUnit::Parse)?;
         if parsed.fatal_error || parsed.diagnostics.has_errors() {
             return Err(NoUnit::Parse);
         }
         #[cfg(test)]
         let _limit = no_stack_at(NoUnit::Rewrite);
-        if !rewrite_completion(&AstBuilder::new(allocator), &mut parsed.program) {
+        if matches!(of, TextOf::Eval | TextOf::Completion)
+            && !rewrite_completion(&AstBuilder::new(allocator), &mut parsed.program)
+        {
             return Err(NoUnit::Rewrite);
         }
         let program = &parsed.program;
         check_skip(|| {
             crate::semantic(source, program).is_ok()
-                && !PrivateNode::any(program)
                 && crate::check_depth_of(program, source).is_ok_and(|d| d <= SKELETON_HEIGHT)
         });
         #[cfg(test)]
         let _limit = no_stack_at(NoUnit::Scopes);
-        let analysis = scope::analyze_skeleton(program, source, skipped, std::mem::take(kept))
+        let eval = (of == TextOf::Eval).then_some(EvalKind::Indirect);
+        let buffers = std::mem::take(kept);
+        let root = (of == TextOf::Module, eval);
+        let analysis = scope::analyze_skeleton(program, source, skipped, root, buffers)
             .map_err(|_| NoUnit::Scopes)?;
         if !skipped.all_taken() {
             return Err(NoUnit::Bodies);
@@ -560,7 +619,7 @@ fn on_skeleton<R>(
         let parsed = bytecodegen::Parsed {
             source: skipped.text,
             shared: None,
-            opts: SourceOpts::script(Strictness::Sloppy),
+            opts,
             program,
         };
         let made = codegen(parsed, &analysis).map_err(|_| NoUnit::Code);
@@ -1508,7 +1567,7 @@ pub(crate) fn analyzed<R>(
     f: impl FnOnce(bytecodegen::Parsed<'_>, &scope::ScopeAnalysis) -> R,
 ) -> Result<R, CodegenError> {
     let estimate = crate::prescan::estimate(source.as_bytes(), false);
-    let takes = || recognize::recognize(source).is_ok();
+    let takes = || recognize::recognize(source, Code::Script).is_ok();
     if estimate.depth > PRESCAN_CAP && !takes() {
         return Err(too_deep(DepthLayer::PreScan, source, estimate.at));
     }
@@ -2481,7 +2540,13 @@ mod tests {
 
     /// The lazy unit of `text` from its skeleton, on this thread. `None`: the full path.
     fn from_skeleton(text: &str) -> Option<VerifiedUnit> {
-        let made = skeleton_unit(text, None, CompileOptions::default(), LazyMode::Force);
+        let made = skeleton_unit(
+            text,
+            None,
+            CompileOptions::default(),
+            LazyMode::Force,
+            TextOf::Eval,
+        );
         made.map(|(unit, _)| unit)
     }
 
@@ -2518,20 +2583,20 @@ mod tests {
             assert!(want.is_some(), "the recognizer does not take {text}");
         }
         on_big_stack(|| {
-            let facts = recognize::recognize("1").expect("valid");
+            let facts = recognize::recognize("1", Code::Script).expect("valid");
             let skipped = || Skipped::new("1", &facts);
             let between: [&dyn Fn(); 4] = [
                 &|| (),
                 &|| assert!(from_skeleton("function f() { return }}").is_none()),
                 &|| {
-                    let made = on_skeleton("(", &skipped(), |_, _| Ok(()));
+                    let made = on_skeleton("(", &skipped(), TextOf::Eval, |_, _| Ok(()));
                     assert_eq!(made, Err(NoUnit::Parse));
                 },
                 &|| {
                     let stop = |_: bytecodegen::Parsed<'_>, _: &scope::ScopeAnalysis| {
                         std::panic::resume_unwind(Box::new("a test"))
                     };
-                    let job = || on_skeleton::<()>("a; b; c", &skipped(), stop);
+                    let job = || on_skeleton::<()>("a; b; c", &skipped(), TextOf::Eval, stop);
                     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                     assert!(made.is_err());
                     assert_eq!(buffers::kept_bytes(), None);
@@ -2549,7 +2614,7 @@ mod tests {
             }
             // A compile inside the codegen of another text.
             let mut inside = None;
-            let made = on_skeleton("a; b", &skipped(), |parsed, analysis| {
+            let made = on_skeleton("a; b", &skipped(), TextOf::Eval, |parsed, analysis| {
                 inside = from_skeleton(&texts[9]);
                 let names = analysis.references().iter().map(|r| analysis.name(r.name));
                 assert!(names.eq(["a", EVAL_RESULT, "b"]));
@@ -2626,8 +2691,13 @@ mod tests {
         let blocks = format!("{}0{}", "{".repeat(150), "}".repeat(150));
         let function = "function f() {}";
         let run = |text: &str, skeleton: &str| {
-            let facts = recognize::recognize(text).expect("valid");
-            on_skeleton(skeleton, &Skipped::new(text, &facts), |_, _| Ok(()))
+            let facts = recognize::recognize(text, Code::Script).expect("valid");
+            on_skeleton(
+                skeleton,
+                &Skipped::new(text, &facts),
+                TextOf::Eval,
+                |_, _| Ok(()),
+            )
         };
         on_big_stack(|| {
             let _limit = crate::l1::LimitScope::small();
@@ -2648,8 +2718,8 @@ mod tests {
                 NO_STACK_AT.set(None);
             }
             assert_eq!(run(function, "1"), Err(NoUnit::Bodies));
-            let facts = recognize::recognize("1").expect("valid");
-            let made = on_skeleton("1", &Skipped::new("1", &facts), |_, _| {
+            let facts = recognize::recognize("1", Code::Script).expect("valid");
+            let made = on_skeleton("1", &Skipped::new("1", &facts), TextOf::Eval, |_, _| {
                 Err::<(), _>(CodegenError::Internal("a test".into()))
             });
             assert_eq!(made, Err(NoUnit::Code));
@@ -2661,8 +2731,13 @@ mod tests {
     #[should_panic(expected = "a skipped walk has another result")]
     fn a_skeleton_with_an_early_error_is_found() {
         on_big_stack(|| {
-            let facts = recognize::recognize("1").expect("valid");
-            let _ = on_skeleton("let a; let a", &Skipped::new("1", &facts), |_, _| Ok(()));
+            let facts = recognize::recognize("1", Code::Script).expect("valid");
+            let _ = on_skeleton(
+                "let a; let a",
+                &Skipped::new("1", &facts),
+                TextOf::Eval,
+                |_, _| Ok(()),
+            );
         });
     }
 

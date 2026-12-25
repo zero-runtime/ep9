@@ -21,8 +21,8 @@ use std::time::Instant;
 
 use ep9_bytecode::{
     CodeKind, CompiledUnit, EvalContext, FragmentUnit, FunctionBuilder, FunctionId, FunctionKind,
-    FunctionMeta, FunctionRequest, ScopeFlags, ScopeKind, UnitBuilder, UnitOptions, UnitString,
-    VariableMode, is_stub,
+    FunctionMeta, FunctionRequest, ScopeFlags, ScopeKind, SlotNames, UnitBuilder, UnitOptions,
+    UnitString, VariableMode, is_stub,
 };
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, Program, Statement};
@@ -33,56 +33,66 @@ use super::{
 };
 use crate::buffers;
 use crate::bytecodegen::lazy_unit::fragment_matches;
-use crate::recognize::Bodies;
+use crate::recognize::{Bodies, Code};
 use crate::{CompileOptions, LazyMode, compile_eval, compile_eval_lazy, lazy_unit_matches};
 
 /// What the oracle saw of one text or of many.
 #[derive(Debug, Default)]
-struct Seen {
+pub(crate) struct Seen {
     /// Functions of the eager units, but function 0.
-    functions: usize,
+    pub(crate) functions: usize,
     /// Compiled in the lazy unit, or together with the function around them.
-    eager: usize,
+    pub(crate) eager: usize,
     /// Compiled alone.
-    alone: usize,
+    pub(crate) alone: usize,
     /// Not compiled alone, by the reason. The functions in them are in no count but `functions`.
-    refused: BTreeMap<Refused, usize>,
+    pub(crate) refused: BTreeMap<Refused, usize>,
     /// The first difference.
-    wrong: Option<String>,
+    pub(crate) wrong: Option<String>,
 }
 
 /// The oracle on one text. `None`: it is no valid text, or it has one function.
 fn check(text: &str) -> Option<Seen> {
     let context = EvalContext::default();
     let eager = compile_eval(text, &context, CompileOptions::default()).ok()?;
+    let lazy = compile_eval_lazy(text, &context, CompileOptions::default(), LazyMode::Force);
+    match lazy {
+        Ok(lazy) if lazy.lazy => Some(check_units(text, lazy.unit, &eager, context)),
+        // One function, or lone surrogates.
+        Ok(_) => None,
+        Err(e) => Some(Seen {
+            wrong: Some(format!("the lazy entry: {e}")),
+            ..Seen::default()
+        }),
+    }
+}
+
+/// The lazy unit `lazy` of `text`, and each of its functions alone, through the chain of requests,
+/// against the unit `eager`.
+pub(crate) fn check_units(
+    text: &str,
+    lazy: ep9_bytecode::VerifiedUnit,
+    eager: &CompiledUnit,
+    context: EvalContext,
+) -> Seen {
     let mut seen = Seen {
         functions: eager.functions.len() - 1,
+        wrong: lazy_unit_matches(&lazy, eager).err(),
         ..Seen::default()
     };
-    let lazy = compile_eval_lazy(text, &context, CompileOptions::default(), LazyMode::Force);
-    let lazy = match lazy {
-        Ok(lazy) if lazy.lazy => lazy,
-        // One function, or lone surrogates.
-        Ok(_) => return None,
-        Err(e) => {
-            seen.wrong = Some(format!("the lazy entry: {e}"));
-            return Some(seen);
-        }
-    };
-    seen.wrong = lazy_unit_matches(&lazy.unit, &eager).err();
     let place = |u: &CompiledUnit, i: usize| {
         let f = &u.functions[i];
         (f.source_start, f.source_end, f.kind)
     };
     let mut rest = 0..eager.functions.len();
-    let map = (0..lazy.unit.functions.len())
-        .map(|i| rest.find(|&j| place(&eager, j) == place(&lazy.unit, i)))
+    let map = (0..lazy.functions.len())
+        .map(|i| rest.find(|&j| place(eager, j) == place(&lazy, i)))
         .collect::<Option<Vec<_>>>();
     let Some(map) = map else {
         seen.wrong = Some("a function of the lazy unit is not in the eager unit".into());
-        return Some(seen);
+        return seen;
     };
-    let mut units = vec![(lazy.unit, map, context, 0)];
+    let mut units = vec![(lazy, map, context, 0)];
     while let Some((unit, map, context, first)) = units.pop() {
         for (i, f) in unit.functions.iter().enumerate().skip(first + 1) {
             if !is_stub(f) {
@@ -97,12 +107,19 @@ fn check(text: &str) -> Option<Seen> {
                 unit: &unit,
                 function: FunctionId(i as u32),
                 context: &context,
+                names: &SlotNames::default(),
             };
             match compile_one_or_why(&request) {
-                Err(why) => *seen.refused.entry(why).or_default() += 1,
+                Err(why) => {
+                    if std::env::var_os("EP9_SHOW").is_some() {
+                        let at = f.source_start as usize..f.source_end as usize;
+                        println!("{why:?} {:?}: {}", f.kind, &text[at]);
+                    }
+                    *seen.refused.entry(why).or_default() += 1;
+                }
                 Ok(one) => {
                     seen.alone += 1;
-                    match fragment_matches(&one.unit, &eager, map[i]) {
+                    match fragment_matches(&one.unit, eager, map[i]) {
                         Ok(map) => units.push((one.unit, map, one.context, 1)),
                         Err(difference) => {
                             let (from, to) = (f.source_start as usize, f.source_end as usize);
@@ -115,7 +132,7 @@ fn check(text: &str) -> Option<Seen> {
             }
         }
     }
-    Some(seen)
+    seen
 }
 
 /// Every function of `text` compiles alone, or with the code around it, as in the eager unit.
@@ -150,30 +167,39 @@ fn the_names_that_a_function_uses() {
 }
 
 /// The scopes around a function keep their slots. Only those that it can use have their names
-/// (Q6 of `function_request.rs`), also in a request into a fragment.
+/// (Q6 of `function_request.rs`), also in a request into a fragment. In a file they have only the
+/// slots that it can use, each one with its place in the context (Q8).
 #[test]
 fn slots_around_a_function() {
     let text = "function f(a, b, c) { let d = 1, e = 2; \
                 return function g() { return () => (d++, h); function h() { return [a, d, this]; } \
                 function i() { return [b, c, e]; } }; }";
-    let (units, _) = compile_what_runs(text, &(0..text.len() as u32).collect::<Vec<_>>());
-    let names = |start: &str| {
+    let runs: Vec<_> = (0..text.len() as u32).collect();
+    let names_in = |units: &[FragmentUnit], start: &str| {
         let at = text.find(start).expect("in the text") as u32;
         let of = |u: &&FragmentUnit| u.unit.functions[1].source_start == at;
         let unit = &units[1..].iter().find(of).expect("a fragment").unit;
         let mut lines = Vec::new();
         let mut scope = unit.functions[1].outer_scope;
         while let Some(s) = scope {
+            let places = unit.places_of(s);
             let s = &unit.scopes[s.index()];
-            let name = |slot: &ep9_bytecode::ScopeSlot| match unit.string(slot.name).quoted() {
-                name if name == "\"\"" => "-".to_owned(),
-                name => name.trim_matches('"').to_owned(),
+            let name = |(i, slot): (usize, &ep9_bytecode::ScopeSlot)| {
+                let name = unit.string(slot.name).quoted();
+                match (name.trim_matches('"'), places) {
+                    ("", _) => "-".to_owned(),
+                    (name, None) => name.to_owned(),
+                    (name, Some(places)) => format!("{}{name}", places[i]),
+                }
             };
-            lines.push(s.slots.iter().map(name).collect::<Vec<_>>().join(" "));
+            let slots = s.slots.iter().enumerate();
+            lines.push(slots.map(name).collect::<Vec<_>>().join(" "));
             scope = s.outer;
         }
         lines.join(" | ")
     };
+    let units = compile_what_runs(text, &runs).0;
+    let names = |start: &str| names_in(&units, start);
     assert_eq!(names("function g"), "a b c d e | ");
     // With the scope of the name `g`, which has no slot.
     assert_eq!(names("() => (d"), "h |  | - - - d - | ");
@@ -181,6 +207,46 @@ fn slots_around_a_function() {
     assert_eq!(names("function h"), "- |  | a - - d - | ");
     assert_eq!(names("function i"), "- |  | - b c - e | ");
     all_alone(text);
+    let units = compile_what_runs_in_a_file(text, &runs);
+    let names = |start: &str| names_in(&units, start);
+    assert_eq!(names("function g"), "0a 1b 2c 3d 4e | ");
+    // With the scope of the name `g`, which has no slot.
+    assert_eq!(names("() => (d"), "0h |  | 3d | ");
+    // It has the word `h`, but it does not use that name.
+    assert_eq!(names("function h"), " |  | 0a 3d | ");
+    assert_eq!(names("function i"), " |  | 1b 2c 4e | ");
+    crate::file::tests::all_alone(text);
+}
+
+/// In a file a request finds its names below a scope with many slots in a table (`SlotNames`): the
+/// same slots as a walk gives, also for names with one start, and for those that no source text spells.
+#[test]
+fn a_table_has_the_slots_of_a_large_scope() {
+    for n in [
+        4,
+        SlotNames::FEW - 1,
+        SlotNames::FEW,
+        SlotNames::FEW + 1,
+        700,
+    ] {
+        let names: Vec<_> = (0..n).map(|i| format!("a_long_start_{i}")).collect();
+        let sum = [3, 0, n - 1].map(|i| names[i].as_str()).join(" + ");
+        let text = format!(
+            "function f(x) {{ var {}; class C extends x {{ constructor() {{ const k = () => \
+             super() + {sum} + x; k() }} m() {{ return () => super.m({sum}) }} }} \
+             return () => {sum} + (() => {sum} + x)() }}",
+            names.join(", "),
+        );
+        crate::file::tests::all_alone(&text);
+        let runs: Vec<_> = (0..text.len() as u32).collect();
+        let units = compile_what_runs_in_a_file(&text, &runs);
+        assert!(units.len() > 6, "{}", units.len());
+        for u in &units[2..] {
+            let slots = u.unit.places.iter().map(|(_, places)| places.len());
+            let most = slots.max().expect("scopes around");
+            assert!(most <= 5, "{n}: {most}");
+        }
+    }
 }
 
 /// The bound on the scopes and slots around a function: a scope with no slot counts too.
@@ -230,6 +296,7 @@ fn too_many_scopes_around_a_function() {
             unit: &unit,
             function: FunctionId(1),
             context: &EvalContext::default(),
+            names: &SlotNames::default(),
         };
         work(&request).err()
     };
@@ -259,6 +326,7 @@ fn small_jobs_on_the_thread_of_the_caller() {
             unit: &lazy.unit,
             function: FunctionId(1),
             context: &context,
+            names: &SlotNames::default(),
         });
         Some((lazy, one))
     };
@@ -311,6 +379,7 @@ fn a_first_call_gives_its_buffers_back() {
             unit: &lazy.unit,
             function: FunctionId(1),
             context: &context,
+            names: &SlotNames::default(),
         };
         assert!(compile_one(&request).is_some());
         let (arena, analysis) = buffers::kept_bytes().expect("buffers");
@@ -343,6 +412,7 @@ fn a_first_call_keeps_small_lists() {
                 unit: &lazy.unit,
                 function: FunctionId(1),
                 context: &context,
+                names: &SlotNames::default(),
             };
             compile_one(&request).expect("a fragment")
         };
@@ -381,6 +451,7 @@ fn a_first_call_forgets_the_names_of_the_one_before() {
             unit: &lazy.unit,
             function: FunctionId(function),
             context: &context,
+            names: &SlotNames::default(),
         };
         compile_one(&request).expect("a fragment")
     };
@@ -499,14 +570,15 @@ fn functions_of_a_unit_of_the_whole_text() {
     let eval =
         "function f() { eval('var b'); }  function g(a) { return function () { return a; }; }";
     assert_eq!(refused(eval, &[(Refused::Text(Reason::DirectEval), 1)]), 2);
-    let class = "class C { #x = 1; m() { return this.#x; } n() { return () => C; } } a ??= 1;";
+    // The two hidden functions of a class and the constructor compile with the class.
+    let class = "class C { #x = 1; m() { return this.#x; } n() { return () => C; } } eval('');";
     let private = Refused::Text(Reason::PrivateName);
-    let alone = refused(class, &[(private, 2), (Refused::Initializer, 1)]);
+    let alone = refused(class, &[(private, 1)]);
     assert_eq!(alone, 2, "n and its arrow function");
     // `super()` in an arrow function calls the initializer of the fields.
-    let fields = "class C {} class D extends C { y = 1; constructor() { (() => super())(); } }";
-    let field = Refused::Text(Reason::ClassField);
-    refused(fields, &[(field, 1), (Refused::Initializer, 1)]);
+    let fields = "class C {} class D extends C { y = 1; constructor() { (() => super())(); } } \
+                  eval('');";
+    refused(fields, &[(Refused::NotAlone, 1)]);
 }
 
 /// The regex literals of a function were checked at the eval (`regex_check::Literals`), so its
@@ -534,6 +606,7 @@ fn no_answer_for_other_units() {
             unit,
             function: FunctionId(function),
             context,
+            names: &SlotNames::default(),
         };
         compile_one_or_why(&request)
     };
@@ -582,6 +655,7 @@ fn the_same_unit_with_and_without_kept_facts() {
             unit,
             function,
             context,
+            names: &SlotNames::default(),
         };
         let place = Place::of(&request).expect("a stub");
         let kept = place.kept_facts(&request, Bodies::default()).is_some();
@@ -645,7 +719,7 @@ fn a_key_that_needs_its_place() {
             Reason::NewTarget,
         ),
         (
-            "function* g() { return class extends (yield) { }; }",
+            "function* g() { return class extends (yield) { constructor() { super(); } }; }",
             Reason::Yield,
         ),
         (
@@ -668,6 +742,65 @@ fn a_key_that_needs_its_place() {
         "class A { m() { super.x; return { n() { return super.y; } }; } }",
     ] {
         all_alone(text);
+    }
+}
+
+/// `recognize/class.rs` C2 and C3: the functions that compile with the class around them, in the places
+/// where only the text before their parameter list, or the function around their function, tells it. The
+/// debug check of each compile (`Place::check`) finds a function that the rule missed, or took too many.
+#[test]
+fn functions_that_need_their_class() {
+    for (text, alone) in [
+        // The key of a method has a private name: directly, in an arrow function, in a function.
+        (
+            "class A { #a = 1; b() { return { [this.#a]() { return () => 1; } }; } }",
+            1,
+        ),
+        (
+            "class A { #a = 1; b() { return { get [(() => this.#a)()]() { return 1; }, \
+             set [(function (c) { return c.#a; })(this)](d) { }, async *[this.#a]() { }, e() { } }; } }",
+            1,
+        ),
+        (
+            "class A { #a = 1; b() { return class { [this.#a]() { } static [this.#a]() { } c() { } }; } }",
+            1,
+        ),
+        // A name of a class in the key is none of a class around it.
+        (
+            "function f() { return { [class { #a; static b(c) { return #a in c; } }.name]() { } }; }",
+            2,
+        ),
+        // So is the heritage of a class, also of one with a default constructor.
+        (
+            "class A { #a; b() { return class extends this.#a { constructor() { super(); q(() => 1); } \
+             c() { } }; } }",
+            1,
+        ),
+        (
+            "class A { #a; b() { return class extends (() => this.#a)() { c() { } }; } }",
+            1,
+        ),
+        // An arrow function in the parameters of a function in a constructor is not one of the
+        // constructor.
+        (
+            "class A { a = 1; constructor() { const b = function (c = () => { return () => 2; }) { \
+             return c; }; q(b); } }",
+            3,
+        ),
+        (
+            "class A extends B { a = 1; constructor(b = () => super()) { b(); q({ [(() => this)()](c = \
+             () => 1) { return c; } }); q(class { d = () => 1; constructor(e = () => 2) { } }); } }",
+            3,
+        ),
+        (
+            "class A extends B { a = 1; constructor() { super(); q(class C extends B { \
+             constructor(d = () => super()) { d(); } }); } }",
+            2,
+        ),
+    ] {
+        // With no function that can wait, the text has no skeleton unit.
+        let seen = all_alone(&format!("function wait() {{ }} {text}"));
+        assert_eq!(seen.alone, 1 + alone, "{text}");
     }
 }
 
@@ -749,7 +882,7 @@ fn every_semantic_error_is_an_error_of_the_eval() {
             .diagnostics;
         let refused = crate::l1::run(crate::l1::WORKER, {
             let text = text.clone();
-            move || crate::recognize::recognize(&text).is_err()
+            move || crate::recognize::recognize(&text, Code::Script).is_err()
         });
         let options = CompileOptions::default();
         let eval = compile_eval_lazy(&text, &EvalContext::default(), options, LazyMode::Force);
@@ -795,6 +928,7 @@ fn texts_that_stopped_a_debug_check() {
             unit: &lazy.unit,
             function: FunctionId(i as u32),
             context: &context,
+            names: &SlotNames::default(),
         };
         compile_one_or_why(&request).map(drop)
     });
@@ -819,6 +953,7 @@ fn kept_facts_fit_their_source_and_the_range() {
             unit,
             function: FunctionId(1),
             context: &context,
+            names: &SlotNames::default(),
         };
         let place = Place::of(&request).expect("a stub");
         place.kept_facts(&request, Bodies::default()).is_some()
@@ -916,6 +1051,15 @@ fn corpus_functions_against_the_eager_units() {
 /// requests, against the eager unit. The release run of `bytecodegen::corpus` calls it, so CI runs
 /// it.
 pub(crate) fn check_corpus(files: &[PathBuf]) {
+    check_corpus_as(files, "ONE corpus", check);
+}
+
+/// [`check_corpus`] with another check of one text; `what` starts each line.
+pub(crate) fn check_corpus_as(
+    files: &[PathBuf],
+    what: &str,
+    check: impl Fn(&str) -> Option<Seen> + Sync + std::panic::RefUnwindSafe,
+) {
     let next = AtomicUsize::new(0);
     let all = Mutex::new((Seen::default(), 0usize, Vec::<String>::new()));
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -951,7 +1095,7 @@ pub(crate) fn check_corpus(files: &[PathBuf]) {
     });
     let (sum, lazy, bad) = all.into_inner().unwrap();
     println!(
-        "ONE corpus: {} files, {lazy} lazy texts, {} functions, {} with the code around, {} alone, \
+        "{what}: {} files, {lazy} lazy texts, {} functions, {} with the code around, {} alone, \
          {} different",
         files.len(),
         sum.functions,
@@ -960,10 +1104,10 @@ pub(crate) fn check_corpus(files: &[PathBuf]) {
         bad.len()
     );
     for (why, n) in &sum.refused {
-        println!("ONE corpus: no answer {n} {why:?}");
+        println!("{what}: no answer {n} {why:?}");
     }
     for b in bad.iter().take(60) {
-        println!("ONE corpus: BAD {b}");
+        println!("{what}: BAD {b}");
     }
     assert!(bad.is_empty(), "{} files differ", bad.len());
     assert!(files.is_empty() || sum.alone > 0);
@@ -1015,10 +1159,27 @@ fn compile_what_runs(text: &str, runs: &[u32]) -> (Vec<FragmentUnit>, Vec<(usize
     let options = CompileOptions::default();
     let lazy = compile_eval_lazy(text, &context, options, LazyMode::Force).expect("a lazy text");
     assert!(lazy.lazy);
-    let mut units = vec![FragmentUnit {
-        unit: lazy.unit,
-        context,
-    }];
+    let unit = lazy.unit;
+    compile_from(FragmentUnit { unit, context }, runs)
+}
+
+/// The same for the script `text`, and with no function that compiles with the one around it for its
+/// size.
+fn compile_what_runs_in_a_file(text: &str, runs: &[u32]) -> Vec<FragmentUnit> {
+    super::SMALL_NOW.set(0);
+    let kind = crate::FileKind::Script;
+    let unit = crate::compile_file_lazy(text, kind, LazyMode::Force).expect("a lazy text");
+    let context = EvalContext::default();
+    let units = compile_from(FragmentUnit { unit, context }, runs).0;
+    super::SMALL_NOW.set(super::SMALL);
+    units
+}
+
+fn compile_from(
+    first: FragmentUnit,
+    runs: &[u32],
+) -> (Vec<FragmentUnit>, Vec<(usize, FunctionId)>) {
+    let mut units = vec![first];
     let mut requests = Vec::new();
     let mut at = 0;
     while at < units.len() {
@@ -1034,6 +1195,7 @@ fn compile_what_runs(text: &str, runs: &[u32]) -> (Vec<FragmentUnit>, Vec<(usize
                     unit,
                     function,
                     context,
+                    names: &SlotNames::default(),
                 };
                 let one = compile_one_or_why(&request).expect("an answer");
                 requests.push((at, function));
@@ -1086,10 +1248,12 @@ fn speed_of_the_octane_row() {
     };
     for (name, text, runs) in octane_texts() {
         let (units, requests) = compile_what_runs(&text, runs);
+        let names: Vec<SlotNames> = units.iter().map(|_| SlotNames::default()).collect();
         let request = |&(unit, function): &(usize, FunctionId)| FunctionRequest {
             unit: &units[unit].unit,
             function,
             context: &units[unit].context,
+            names: &names[unit],
         };
         let eager = median(&mut || {
             let start = Instant::now();

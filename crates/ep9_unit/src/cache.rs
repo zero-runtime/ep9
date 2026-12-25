@@ -643,6 +643,7 @@ pub fn stored_unit_bytes(unit: &CompiledUnit, build_id: &[u8; 16]) -> Vec<u8> {
         source: None,
         hints: unit.hints.clone(),
         module_records: unit.module_records.clone(),
+        places: Vec::new(),
     };
     inner.to_bytes()
 }

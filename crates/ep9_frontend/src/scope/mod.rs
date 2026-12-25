@@ -1072,10 +1072,11 @@ pub(crate) fn analyze_skeleton<'a>(
     program: &'a Program<'a>,
     source: &str,
     skipped: &'a Skipped<'a>,
+    (module, eval): (bool, Option<EvalKind>),
     buffers: ScopeAnalysis,
 ) -> Result<ScopeAnalysis, CompileError> {
-    let builder = collect::Builder::new(None, false, crate::AST_CAP, Some(skipped), buffers);
-    analyze_with(builder, program, source, Some(EvalKind::Indirect))
+    let builder = collect::Builder::new(None, module, crate::AST_CAP, Some(skipped), buffers);
+    analyze_with(builder, program, source, eval)
 }
 
 /// The early errors that only the scope pass finds: two declarations of one name

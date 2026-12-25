@@ -93,7 +93,7 @@ A cite with no mark is M (read in the file).
 | [code] | The checkpoint runs promise jobs, ClearKeptObjects and FinalizationRegistry cleanup; a throwing job leaves the rest queued | `crates/ep9_vm/src/abi/jobs.rs:191`, `:201-202` |
 | [code] | `ep9_vm` exports no `Global` type; `ep9_heap` has the handle table | `crates/ep9_vm/src/lib.rs:152-179`; `crates/ep9_heap/src/heap.rs:1663` |
 | [code] | `import.meta` has no host hook | `crates/ep9_vm/src/module.rs:329-340` |
-| [code] | The 2-hook module host sets `text: None`; then a JSON import throws the not-implemented `Error` and a text import a `TypeError`. The 3-hook form exists, and the CLI uses it | `crates/ep9_vm/src/isolate.rs:510`, `:1081-1082`, `:1109-1123`; `crates/ep9_cli/src/run.rs:279-282` |
+| [code] | The 2-hook module host sets `text: None`; then a JSON import throws the not-implemented `Error` and a text import a `TypeError`. The 3-hook form exists, and the CLI uses it | `crates/ep9_vm/src/isolate.rs:510`, `:1082-1083`, `:1110-1124`; `crates/ep9_cli/src/run.rs:279-282` |
 | [V8] | The embedder picks the checkpoint policy; `Global`, synthetic modules and `CompileFunction` are embedder API | `E:v8/include/v8-microtask.h:28`; `E:v8/include/v8-persistent-handle.h:353`; `E:v8/include/v8-script.h:371`, `:983` |
 | [QJS] | The shell loop: run all jobs, check rejections, poll | `E:quickjs/quickjs-libc.c:4395-4416` |
 | [JSC] | The shell gives resolve, fetch and import-meta hooks | `E:webkit/Source/JavaScriptCore/jsc.cpp:1040-1042` |

@@ -421,6 +421,7 @@ fn map_add(rt: &Runtime, realm: u64, name: u64, m: u64) {
 fn load_unit<'a>(rt: &Runtime, unit: VerifiedUnit, file: &str) -> &'a LoadedUnit {
     let index = u32::try_from(rt.units.borrow().len()).expect("fewer than 2^32 units");
     let lu = LoadedUnit::load(rt, unit, file.to_string(), index);
+    crate::lazy_eval::begin_file(&lu);
     let p: *const LoadedUnit = &*lu;
     rt.units.borrow_mut().push(lu);
     crate::debug::unit_loaded(rt);

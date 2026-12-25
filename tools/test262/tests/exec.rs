@@ -363,6 +363,19 @@ fn lazy_eval_reaches_the_summary_and_the_json() {
     }
     let (code, text) = exec(&root, &expect, &["--lazy-eval", "yes"], None);
     assert_eq!(code, Some(2), "{text}");
+    for mode in ["off", "on", "force"] {
+        let args = ["--json", json.to_str().unwrap(), "--lazy-files", mode];
+        let (code, text) = exec(&root, &expect, &args, None);
+        assert_eq!(code, Some(0), "{mode}: {text}");
+        let line = format!("  lazy files: {mode}\n");
+        let default = LazyEval::FILES.name();
+        assert_eq!(text.contains(&line), mode != default, "{text}");
+        let summary = std::fs::read_to_string(&json).unwrap();
+        assert!(
+            summary.contains(&format!(",\"lazy_files\":\"{mode}\",")),
+            "{summary}"
+        );
+    }
     std::fs::remove_dir_all(root).unwrap();
 }
 

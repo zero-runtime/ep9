@@ -26,7 +26,7 @@ use core::fmt::Write;
 
 use crate::decode::{Instruction, Instructions};
 use crate::feedback::{RuntimeId, TypeOfLiteral};
-use crate::operand::{FunctionId, OperandKind, OperandScale, Register};
+use crate::operand::{FunctionId, OperandKind, OperandScale, Register, ScopeId};
 use crate::positions::SourceLines;
 use crate::sha256::to_hex;
 use crate::unit::{
@@ -80,10 +80,18 @@ pub fn disassemble(unit: &CompiledUnit) -> String {
                 flags.push(name);
             }
         }
+        let places = unit.places_of(ScopeId(i as u32));
         let slots: Vec<String> = sc
             .slots
             .iter()
-            .map(|sl| format!("{}:{}", string_text(unit, sl.name.0), sl.mode.name()))
+            .enumerate()
+            .map(|(i, sl)| {
+                let slot = format!("{}:{}", string_text(unit, sl.name.0), sl.mode.name());
+                match places.map(|places| places[i]) {
+                    Some(place) => format!("{place}={slot}"),
+                    None => slot,
+                }
+            })
             .collect();
         let _ = writeln!(
             s,

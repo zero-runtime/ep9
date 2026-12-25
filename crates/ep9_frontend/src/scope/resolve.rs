@@ -331,7 +331,7 @@ impl Builder<'_> {
     /// | T2 | In another function: T1 for the place where the outermost function around the reference, inside the function of `b`, is made | All code of it runs later than that place, in an environment inside the one there. A binding does not become uninitialized again |
     /// | T3 | A function declaration is made at the entry of the scope that holds it | So a declaration in the scope of `b` itself is checked. In an inner scope, it is made at the start of that scope |
     /// | T4 | The inner name of a class needs no check in the methods, constructors and initializers of the class | The class gets its name after its methods are made and before its static elements run, and no code can reach the methods before (`bytecodegen/class.rs`) |
-    /// | T5 | In eval code each reference from a closure is checked | A function of a lazy unit compiles alone, from the scopes around it: no table has the place of a declaration (`scope/outer.rs` O3) |
+    /// | T5 | In eval code each reference from a closure is checked | A function of a lazy eval unit compiles alone, from the scopes around it: no table has the place of a declaration (`scope/outer.rs` O3). The stubs of a file have a note for each binding that needs no check (`bytecodegen/lazy_unit.rs` L9), so its code is the one of T2 |
     /// | T6 | An import and `this` are always checked | Another module, or `super()`, initializes them |
     fn hole_check(&self, b: BindingId, function: FunctionId, at: u32, eval: bool) -> bool {
         let binding = &self.bindings[b.index()];
@@ -344,7 +344,8 @@ impl Builder<'_> {
         let scope = &self.scopes[binding.scope.index()];
         let at = if scope.function == function {
             at
-        } else if eval {
+        } else if eval || binding.scope.index() < self.outer_count {
+            // Around a function that compiles alone, a binding with no check has no TDZ.
             return true;
         } else {
             match self.made_at(b, function) {

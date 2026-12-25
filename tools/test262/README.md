@@ -191,6 +191,11 @@ have, so `force` is the run that covers the lazy path. The JSON has `lazy_eval` 
 run) and `lazy_eval_default` (the engine's default): `cargo xtask m3-exit` reads a run only when
 the two are equal.
 
+`--lazy-files off|on|force` does the same for the tests and the harness files, as `ep9 --lazy-files`
+(default `ep9_frontend::LazyEval::FILES`; off with `--lazy-eval off`). `on` takes only files of
+512 KiB or more, which no test has: here too `force` is the run that covers it. The JSON has
+`lazy_files`.
+
 | CI column (`ci.yml` test262 job) | Build | Flags |
 |---|---|---|
 | `test262 exec` | default (`jit`) | none (`jit`, `full`) |

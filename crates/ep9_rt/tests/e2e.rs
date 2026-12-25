@@ -497,6 +497,43 @@ fn ep9_cli_programs_give_the_same_results() {
     assert_all_pass("ep9 CLI programs", &files, &["--script"], "plain");
 }
 
+/// `--lazy-files=force`: each function of a script or a CommonJS file of any size compiles at its
+/// first call, and every program gives what it gives with eager files.
+#[test]
+fn lazy_files_give_the_same_results() {
+    let lazy = "--lazy-files=force";
+    assert_all_pass("ep9rt programs", &programs(), &[lazy], "lazy");
+    assert_all_pass(
+        "ep9 CLI programs",
+        &cli_programs(),
+        &[lazy, "--script"],
+        "lazy script",
+    );
+    assert_all_pass("hono programs", &hono_programs(), &[lazy], "lazy");
+}
+
+/// The first call of a function where the stack ends is a RangeError, and the function runs later.
+/// (Too slow for a --gc-stress run: each collection reads the whole stack.)
+#[test]
+fn a_first_call_at_the_end_of_the_stack() {
+    plain_program_matches("stack_end.js");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plain/stack_end.js");
+    for stack in ["8", "64"] {
+        let errs = check_run(&file, stack, &["--lazy-files=force", "--stack-size", stack]);
+        assert!(errs.is_empty(), "{}", errs.join("\n"));
+    }
+}
+
+/// The same with a collection before every allocation, for the programs about it.
+#[test]
+fn lazy_files_pass_under_gc_stress() {
+    let mut files = programs();
+    files.retain(|f| f.parent().is_some_and(|d| d.ends_with("lazy_files")));
+    assert!(files.len() >= 3, "the group lazy_files");
+    let args = ["--lazy-files=force", "--gc-stress"];
+    assert_all_pass_timed("lazy_files programs", &files, &args, "lazy gc-stress");
+}
+
 #[test]
 fn expected_outputs_match_node() {
     let Some((node, v)) = reference_node() else {

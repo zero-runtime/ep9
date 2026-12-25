@@ -15,12 +15,13 @@
 //!
 //! | # | Rule | Why |
 //! |---|---|---|
-//! | F1 | Only a wrapper and the own text of the function are read, so the work is linear in that text. Of the scopes around it only the slots with a name that the function uses take part ([`Used`]); each other slot costs at most a hash of its name. The VM counts the scopes, the slots and the names, and takes the whole text when they are many | A first call must not cost more for a larger text around it. A script of a library has some 100 names around a function of 100 bytes |
+//! | F1 | Only a wrapper and the own text of the function are read, so the work is linear in that text. Of the scopes around it only the slots with a name that the function uses take part ([`Used`]); each other slot costs at most a hash of its name. In eval code the VM counts the scopes, the slots and the names, and takes the whole text when they are many. In a file nothing counts them: a scope with many slots has a table of their names there (`ep9_bytecode::SlotNames`), and each name that the function uses costs a search in it | A first call must not cost more for a larger text around it. A script of a library has some 100 names around a function of 100 bytes |
 //! | F2 | The wrapper gives the text the grammar of its place: strict mode, `super`, `new.target`. Nothing else of the place changes how a valid function parses | `await` and `yield` as names are refused |
 //! | F3 | The AST has offsets of the small text. Only the positions and ranges that go into the unit move, by `base` (`UnitCtx::base`) | No walk to move the spans |
 //! | F4 | It runs on the thread of the caller when that has the room (`l1::run_small_jobs_here`) | Two switches of the thread cost as much as a short function |
 //! | F5 | Anything that is not certain gives no answer ([`Refused`]) | Q3 |
 //! | F6 | `oxc_semantic` does not run: the scope pass gives the nodes their ids (`scope/collect.rs`). Its errors are early errors, and the eval of the text reported each one: on the full path it ran, and the recognizer takes only what the full path takes (`recognize` R1, R2). Debug builds run it, find no error and compare the unit | It would count and link the same names a second time |
+//! | F7 | In a file, a function of up to [`SMALL`] bytes in the function compiles with it, and so on inwards. In [`LazyMode::Auto`](crate::bytecodegen::LazyMode) also one that stands in the code of the file itself | A small function costs its parse, a unit and the copy of the scopes around it when it compiles alone, more than its code. Most of them are callbacks, which run as soon as the function does. For an eval text the bound of the VM on the functions is enough |
 //!
 //! The wrappers:
 //!
@@ -28,7 +29,7 @@
 //! |---|---|
 //! | `function` | `(` f `)`; a declaration then has no scope for its name (`Outer::declared`) |
 //! | method, accessor | `({` m `})` |
-//! | class constructor, its range is the class | `(` c `)`; the class can have no constructor |
+//! | class constructor, its range is the class | `(` c `)` |
 //! | arrow function | `(` a `)`, and around it a function, a method or a derived constructor, as in the unit |
 
 use std::cell::Cell;
@@ -36,7 +37,7 @@ use std::sync::Arc;
 
 use ep9_bytecode::{
     CodeKind, EvalContext, FragmentUnit, FunctionId, FunctionKind, FunctionMeta, FunctionRequest,
-    ScopeFlags, UnitBuilder, UnitString, is_stub,
+    LocalExportEntry, ModuleRecords, ScopeFlags, UnitBuilder, UnitString, is_stub, is_word_byte,
 };
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -46,24 +47,51 @@ use oxc_ast::ast::{
 use oxc_span::SourceType;
 
 use crate::buffers;
-use crate::bytecodegen::lazy_unit::{NOTE_NAMED, NOTE_NOT_ALONE, OneJob, generate_one, read_notes};
+use crate::bytecodegen::lazy_unit::{
+    NOTE_NAMED, NOTE_NOT_ALONE, Note, OneJob, generate_one, read_notes,
+};
 use crate::bytecodegen::regopt::Scratch;
 use crate::bytecodegen::{Job, Parsed};
 use crate::l1::LimitScope;
-use crate::recognize::{self, Bodies, Facts, Goal, OneFacts, Reason, Skipped, kept, skeleton};
+use crate::recognize::{
+    self, Bodies, Code, Facts, Goal, OneFacts, Reason, Skipped, kept, skeleton,
+};
 use crate::regex_check::{self, Literals};
+use crate::scope::NameId;
 use crate::scope::names::{NameIndex, Names};
 use crate::scope::outer::{One, Outer, analyze_one};
 use crate::scope::{self, FunctionKind as Kind};
 use crate::{SourceOpts, Strictness};
 
-/// The most scopes and slots around the function: each compile copies them.
+/// F7.
+pub(crate) const SMALL: u32 = 128;
+
+#[cfg(not(test))]
+pub(crate) const fn small() -> u32 {
+    SMALL
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`SMALL`] of this thread, or `EP9_SMALL`.
+    pub(crate) static SMALL_NOW: std::cell::Cell<u32> = {
+        let n = std::env::var("EP9_SMALL").ok().and_then(|v| v.parse().ok());
+        std::cell::Cell::new(n.unwrap_or(SMALL))
+    };
+}
+
+#[cfg(test)]
+pub(crate) fn small() -> u32 {
+    SMALL_NOW.get()
+}
+
+/// The most scopes around the function, and slots in eval code: each compile copies them.
 const MAX_AROUND: usize = 1 << 16;
 
 /// Why there is no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Refused {
-    /// The unit is of direct eval code or no eval code, has no source, or the function is no stub
+    /// The unit is of direct eval code, has no source, or the function is no stub
     /// that a closure can have: the function around it is a stub too, so nothing makes one, and
     /// the stub has no name and no notes (`bytecodegen/lazy_unit.rs`, L3).
     Unit,
@@ -90,6 +118,12 @@ pub(crate) enum Refused {
 /// Compiles the function of `request` alone. `None`: the caller compiles the whole text.
 #[must_use]
 pub fn compile_one(request: &FunctionRequest<'_>) -> Option<FragmentUnit> {
+    if request.function.0 == 0 {
+        return crate::file::whole(request.unit).map(|unit| FragmentUnit {
+            unit,
+            context: request.context.clone(),
+        });
+    }
     compile_one_or_why(request).ok()
 }
 
@@ -212,6 +246,12 @@ impl Used {
         self.bits = 0;
     }
 
+    /// Every name for which [`Used::has`] can be true, but for those that are no word.
+    fn all(&self) -> impl Iterator<Item = &[u8]> {
+        let names = (0..self.names.len()).map(|i| self.names.get(NameId(i as u32)).as_bytes());
+        names.chain(Self::ALWAYS)
+    }
+
     /// The names of words that no source text spells for a binding.
     const ALWAYS: [&'static [u8]; 2] = [b"this", b"new.target"];
 
@@ -236,10 +276,6 @@ impl Used {
     }
 }
 
-fn is_word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
-}
-
 /// What a request says of its function, before any look at its text.
 struct Place<'r> {
     f: &'r ep9_bytecode::Function,
@@ -251,8 +287,12 @@ struct Place<'r> {
     declared: bool,
     /// The code around the function is strict.
     strict: bool,
+    /// The kind of the unit.
+    code: CodeKind,
     /// Where the text of the function starts in the wrapped text.
     start: u32,
+    /// F7: the most bytes of a function in this one that compiles with it.
+    small: u32,
     /// The context of the fragment.
     context: EvalContext,
 }
@@ -284,11 +324,7 @@ impl<'r> Place<'r> {
         let unit = request.unit;
         let index = request.function.index();
         let f = unit.functions.get(index).ok_or(Refused::Unit)?;
-        if index == 0
-            || !is_stub(f)
-            || request.context.direct
-            || unit.header.code_kind != CodeKind::Eval
-        {
+        if index == 0 || !is_stub(f) || request.context.direct {
             return Err(Refused::Unit);
         }
         let parent = f.parent.and_then(|p| unit.functions.get(p.index()));
@@ -313,7 +349,7 @@ impl<'r> Place<'r> {
                 return Err(Refused::Unit);
             }
         };
-        let notes = read_notes(&f.constants, |_, _| ());
+        let notes = read_notes(&f.constants, |_| ());
         if notes & NOTE_NOT_ALONE != 0 {
             return Err(Refused::NotAlone);
         }
@@ -327,7 +363,12 @@ impl<'r> Place<'r> {
             form,
             declared: notes & NOTE_NAMED == 0,
             strict,
+            code: unit.header.code_kind,
             start: 0,
+            small: match unit.header.code_kind {
+                CodeKind::Eval => 0,
+                CodeKind::Script | CodeKind::Module => small(),
+            },
             context,
         };
         place.start = (place.directive().len() + form.wrapper().0.len()) as u32;
@@ -360,8 +401,9 @@ impl<'r> Place<'r> {
     /// The facts that the eval of the text left. `lists`: empty.
     fn kept_facts(&self, request: &FunctionRequest<'_>, lists: Bodies) -> Option<Found> {
         let facts = kept::find(request.unit)?;
+        let goal = self.goal(self.f.source_start);
         Some(Found {
-            facts: facts.one(self.goal(self.f.source_start), self.base(), lists)?,
+            facts: facts.one(goal, self.base(), self.small, lists)?,
             text: Text::Source(Arc::clone(self.source)),
         })
     }
@@ -370,15 +412,20 @@ impl<'r> Place<'r> {
     fn scan(&self) -> Result<Found, Refused> {
         let (before, after) = self.form.wrapper();
         let text = [self.directive(), before, self.text(), after].concat();
+        let code = match self.code {
+            CodeKind::Module => Code::InModule,
+            CodeKind::Script | CodeKind::Eval => Code::Script,
+        };
         let (goal, declaration) = (self.start, self.declared);
         // The text around the function was checked before its unit had stubs.
         let job = move || {
-            let facts = recognize::scan(&text, Literals::Checked, goal, declaration);
+            let facts = recognize::scan(&text, code, Literals::Checked, goal, declaration);
             (facts, text)
         };
         let (facts, text) = run(job)?;
         let facts = facts.map_err(|refused| Refused::Text(refused.why))?;
-        let facts = Arc::<Facts>::new(facts).one(self.goal(self.start), 0, Bodies::default());
+        let facts = Arc::<Facts>::new(facts);
+        let facts = facts.one(self.goal(self.start), 0, self.small, Bodies::default());
         Ok(Found {
             facts: facts.ok_or(Refused::Parse)?,
             text: Text::Wrapped(text),
@@ -414,7 +461,7 @@ impl<'r> Place<'r> {
         for name in found.facts.free(found.text.as_str()) {
             buffers.used.add(name);
         }
-        buffers.fill(unit, self.outer, &mut builder)?;
+        buffers.fill(request, self.outer, &mut builder)?;
         read_tdz(&mut buffers.outer, unit, f)?;
         buffers.outer.strict = unit.header.strict;
         buffers.outer.declared = self.declared;
@@ -426,6 +473,7 @@ impl<'r> Place<'r> {
             buffers,
             job: UnitJob {
                 base: self.base(),
+                code: unit.header.code_kind,
                 stub: FunctionMeta {
                     kind: f.kind,
                     flags: f.flags,
@@ -482,6 +530,8 @@ struct Work {
 struct UnitJob {
     /// Where the wrapped text starts in the source of the unit (wrapping).
     base: u32,
+    /// The kind of the unit.
+    code: CodeKind,
     /// The metadata of the stub.
     stub: FunctionMeta,
     /// Of the unit with the stub ([`UnitBuilder::fragment_of`]).
@@ -529,9 +579,15 @@ impl UnitJob {
         if !crate::l1::passes_fit(recognize::MAX_HEIGHT) {
             return Err(Refused::Parse);
         }
-        let parsed =
-            regex_check::parse_with(allocator, blank, SourceType::script(), Literals::Checked)
-                .map_err(|_| Refused::Parse)?;
+        // The function of a module can have `import.meta`.
+        let (opts, source_type) = match self.code {
+            CodeKind::Module => (SourceOpts::module(), SourceType::mjs()),
+            CodeKind::Script | CodeKind::Eval => {
+                (SourceOpts::script(Strictness::Sloppy), SourceType::script())
+            }
+        };
+        let parsed = regex_check::parse_with(allocator, blank, source_type, Literals::Checked)
+            .map_err(|_| Refused::Parse)?;
         if parsed.fatal_error || parsed.diagnostics.has_errors() {
             return Err(Refused::Parse);
         }
@@ -557,20 +613,21 @@ impl UnitJob {
             unit: self.builder,
             around: outer.len(),
             stub: self.stub,
+            code: self.code,
             strict: outer.strict,
             job: match one {
                 One::Function(node, _) => Job::Function { node, id, name },
                 One::Arrow(node) => Job::Arrow { node, id, name },
-                One::DefaultConstructor(class, _) => Job::DefaultConstructor { class, id, name },
             },
             base: self.base,
             eager: &facts.eager,
+            cells: &outer.cells(),
             scratch: self.scratch,
         };
         let parsed = Parsed {
             source: blank,
             shared: None,
-            opts: SourceOpts::script(Strictness::Sloppy),
+            opts,
             program,
         };
         let made = generate_one(parsed, &analysis, job).map_err(|_| Refused::Code);
@@ -623,15 +680,16 @@ fn around(request: &FunctionRequest<'_>) -> (Around, EvalContext) {
 }
 
 impl Buffers {
-    /// The scope `inner` of `unit` and all scopes around it, to `outer` and also as the first scopes
-    /// of the unit that `builder` makes. The slots are those that a function with the names `used`
-    /// can use.
+    /// The scope `inner` of the unit and all scopes around it, to `outer` and also as the first
+    /// scopes of the unit that `builder` makes. The slots are those that a function with the names
+    /// `used` can use.
     fn fill(
         &mut self,
-        unit: &ep9_bytecode::CompiledUnit,
+        request: &FunctionRequest<'_>,
         inner: ep9_bytecode::ScopeId,
         builder: &mut UnitBuilder,
     ) -> Result<(), Refused> {
+        let unit = request.unit;
         let mut at = Some(inner);
         while let Some(s) = at {
             self.around.push(s);
@@ -639,42 +697,115 @@ impl Buffers {
             at = unit.scopes.get(s.index()).ok_or(Refused::Unit)?.outer;
         }
         builder.reserve(self.around.len(), 0);
+        let eval = unit.header.code_kind == CodeKind::Eval;
         let mut all = 0;
+        let (used, around) = (&self.used, &mut self.outer);
         let mut outer = None;
-        for s in self.around.iter().rev() {
-            let s = &unit.scopes[s.index()];
-            all += 1 + s.slots.len();
+        for &id in self.around.iter().rev() {
+            let s = &unit.scopes[id.index()];
+            all += 1 + if eval { s.slots.len() } else { 0 };
             if all > MAX_AROUND {
                 return Err(Refused::Around);
             }
-            outer = Some(builder.add_scope_around(s, outer, |i| {
+            let places = unit.places_of(id);
+            let mut slot = |i: usize| {
                 let slot = &s.slots[i];
                 // Another name is no name of a text that the recognizer takes.
                 let UnitString::Latin1(name) = unit.string(slot.name) else {
                     return None;
                 };
-                if !self.used.has(name) {
+                if !used.has(name) {
                     return None;
                 }
                 let name = std::str::from_utf8(name).ok()?;
-                self.outer.add_slot(i as u32, name, slot.mode);
-                Some(name)
-            }));
-            let added = self.outer.add_scope(s.kind, s.flags);
-            added.ok_or(Refused::Unit)?;
+                let place = places.map_or(i as u32, |places| places[i]);
+                around.add_slot(place, name, slot.mode);
+                Some((place, name, slot.mode))
+            };
+            outer = Some(if eval {
+                builder.add_scope_around(s, outer, |i| slot(i).map(|(_, name, _)| name))
+            } else if let Some(found) = request.names.slots_of(unit, id, used.all()) {
+                let slots = found.into_iter().filter_map(|i| slot(i as usize));
+                builder.add_part_of_scope(s, outer, slots)
+            } else {
+                let slots = (0..s.slots.len()).filter_map(slot);
+                builder.add_part_of_scope(s, outer, slots)
+            });
+            around.add_scope(s.kind, s.flags);
+        }
+        if let Some(records) = &unit.module_records {
+            builder.set_module_records(used_cells(request, records, used, around));
         }
         Ok(())
     }
 }
 
-/// The slots in the notes of the stub `f` get a TDZ in `outer`, which has all scopes around `f`.
+/// The names of the module that the function can use, to `around` with their cells. The result has
+/// them too, for the requests into the fragment; nothing links the records of a fragment.
+fn used_cells(
+    request: &FunctionRequest<'_>,
+    records: &ModuleRecords,
+    used: &Used,
+    around: &mut Outer,
+) -> ModuleRecords<UnitString> {
+    let unit = request.unit;
+    let mut cells = Vec::new();
+    request
+        .names
+        .cells_of(unit, records, used.all(), |id, cell| {
+            if let UnitString::Latin1(bytes) = unit.string(id)
+            // `*default*` is no name of a source text.
+            && bytes.first() != Some(&b'*')
+            && used.has(bytes)
+            && std::str::from_utf8(bytes).is_ok()
+            {
+                cells.push((cell, id));
+            }
+        });
+    // A name that is exported twice has one cell.
+    cells.sort_unstable_by_key(|c| c.0);
+    cells.dedup_by_key(|c| c.0);
+    let mut out = ModuleRecords::default();
+    for (cell, id) in cells {
+        let name = unit.string(id);
+        if let UnitString::Latin1(bytes) = name
+            && let Ok(text) = std::str::from_utf8(bytes)
+        {
+            around.add_cell(cell, text);
+        }
+        out.local_export_entries.push(LocalExportEntry {
+            export_name: name.clone(),
+            local_name: name.clone(),
+            cell,
+        });
+    }
+    out
+}
+
+/// The slots in the notes of the stub `f` get a TDZ, or lose it, in `outer`, which has all scopes
+/// around `f`.
 fn read_tdz(
     outer: &mut Outer,
     unit: &ep9_bytecode::CompiledUnit,
     f: &ep9_bytecode::Function,
 ) -> Result<(), Refused> {
     let mut slots = Vec::new();
-    read_notes(&f.constants, |scope, slot| slots.push((scope, slot)));
+    let mut cells = true;
+    read_notes(&f.constants, |note| match note {
+        Note::Slot {
+            scope,
+            slot,
+            checked,
+        } => slots.push((scope, slot, checked)),
+        Note::Cell {
+            cell,
+            constant,
+            checked,
+        } => cells &= outer.set_cell(cell, constant, checked).is_some(),
+    });
+    if !cells {
+        return Err(Refused::Unit);
+    }
     // The notes have the ids of the unit, from the inner scopes to the outer ones.
     let mut slots = slots.into_iter().peekable();
     let (mut at, mut i) = (f.outer_scope, outer.len());
@@ -682,8 +813,8 @@ fn read_tdz(
         && slots.peek().is_some()
     {
         i = i.checked_sub(1).ok_or(Refused::Unit)?;
-        while let Some((_, slot)) = slots.next_if(|&(scope, _)| scope == s.0) {
-            outer.set_tdz(i, slot);
+        while let Some((_, slot, tdz)) = slots.next_if(|&(scope, ..)| scope == s.0) {
+            outer.set_tdz(i, slot, tdz);
         }
         at = unit.scopes[s.index()].outer;
     }
@@ -716,21 +847,11 @@ fn find<'a>(program: &'a Program<'a>, form: Form) -> Option<(One<'a>, core::ops:
             let Expression::ClassExpression(class) = value else {
                 return None;
             };
-            let derived = class.heritage.is_some();
-            match (constructor(class), derived) {
-                (Some(f), true) => function(f, Kind::DerivedConstructor),
-                (Some(f), false) => function(f, Kind::ClassConstructor),
-                (None, _) => {
-                    let kind = if derived {
-                        Kind::DefaultDerivedConstructor
-                    } else {
-                        Kind::DefaultConstructor
-                    };
-                    // No body of the class is seen.
-                    let end = class.span.end;
-                    Some((One::DefaultConstructor(class, kind), end..end))
-                }
-            }
+            let kind = match class.heritage {
+                Some(_) => Kind::DerivedConstructor,
+                None => Kind::ClassConstructor,
+            };
+            function(constructor(class)?, kind)
         }
         Form::Arrow(around) => {
             let around = match around {

@@ -722,7 +722,9 @@ fn breakpoints_in_files_of_each_format() {
         ("app.cts", "lib.cts"),
     ] {
         let entry = dir.join(entry);
-        let t = Target::start(&["--inspect-brk=0", entry.to_str().unwrap()]);
+        // With a debugger no file has stubs, whatever `--lazy-files` says.
+        let flags = ["--lazy-files=force", "--inspect-brk=0"];
+        let t = Target::start(&[&flags[..], &[entry.to_str().unwrap()]].concat());
         let mut c = t.connect();
         c.enable();
         // The file is not loaded yet; the client learns its URL from the entry.
