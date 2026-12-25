@@ -590,3 +590,28 @@ fn the_module_error_hook_table_drops_dead_isolates() {
     b.set_module_error_hook(None);
     assert_eq!(crate::host::module_error_hook_count(), 0, "a's went with a");
 }
+
+/// The import hook table (HH-13), as the test above. The hook calls are JS-level tests in
+/// `ep9_builtins/tests/import_hook.rs`.
+#[test]
+fn the_import_hook_table_drops_dead_isolates() {
+    fn hook(
+        _cx: &mut crate::Cx<'_>,
+        _referrer: &str,
+        _specifier: &str,
+        _attributes: &mut Vec<(String, String)>,
+    ) -> ep9_value::JsResult<()> {
+        Ok(())
+    }
+    let mut a = isolate(config(Dispatch::DEFAULT, false));
+    let mut b = isolate(config(Dispatch::DEFAULT, false));
+    a.set_import_hook(Some(hook));
+    b.set_import_hook(Some(hook));
+    b.set_import_hook(None);
+    assert_eq!(crate::host::import_hook_count(), 1, "a's entry");
+    assert!(crate::host::import_hook_of(&a.rt).is_some());
+    assert!(crate::host::import_hook_of(&b.rt).is_none());
+    drop(a);
+    b.set_import_hook(None);
+    assert_eq!(crate::host::import_hook_count(), 0, "a's went with a");
+}

@@ -38,6 +38,7 @@
 
 use ep9_vm::{Args, Cx, ErrorKind, JsObject, JsResult, Local};
 
+use super::class;
 use crate::state;
 
 /// The values of `import.meta` of one module (made by `Loader::meta_of`).
@@ -66,10 +67,13 @@ pub(crate) fn fill<'s>(cx: &mut Cx<'s>, meta: Local<'s, JsObject>, name: &str) -
     let Some(m) = m else {
         return Ok(());
     };
-    let v = cx.new_string(&m.dirname)?;
-    cx.create_data_property_or_throw(meta, "dirname", v)?;
-    let v = cx.new_string(&m.filename)?;
-    cx.create_data_property_or_throw(meta, "filename", v)?;
+    // (A module whose URL is no `file:` URL has neither.)
+    if !m.filename.is_empty() {
+        let v = cx.new_string(&m.dirname)?;
+        cx.create_data_property_or_throw(meta, "dirname", v)?;
+        let v = cx.new_string(&m.filename)?;
+        cx.create_data_property_or_throw(meta, "filename", v)?;
+    }
     cx.create_data_property_or_throw(meta, "main", Local::boolean(m.main))?;
     let data = cx.new_string(name)?;
     let f = cx.new_builtin_closure(resolve, "resolve", 1, data);
@@ -90,9 +94,18 @@ fn resolve<'s>(
     let Some(name) = cx.closure_data(args.callee()).as_string() else {
         return Err(cx.throw_type_error("ep9_rt: import.meta.resolve has no module"));
     };
+    let referrer = name;
     let name = cx.to_rust_string(name)?;
     let spec = cx.to_rust_string(args.get(0))?;
     let rt = crate::node::shared(cx)?;
+    if class::is_open(&rt) {
+        let k = crate::keep::of_global(cx)?;
+        let class = class::of(cx, k)?;
+        let given = [referrer.into(), cx.new_string(&spec)?.into()];
+        if let Some(url) = class::ask(cx, &class, class::Hook::MetaResolve, &given)? {
+            return Ok(url);
+        }
+    }
     let r = rt.loader.borrow_mut().resolve_url(&name, &spec);
     match r {
         Ok(url) => Ok(cx.new_string(&url)?.into()),
@@ -106,13 +119,14 @@ fn resolve<'s>(
 }
 
 /// The class of node's error for the resolver code `code` (node 24.22.1
-/// `lib/internal/errors.js`): these 4 are a `TypeError`, the others an `Error`.
+/// `lib/internal/errors.js`): these 5 are a `TypeError`, the others an `Error`.
 fn error_kind(code: &str) -> ErrorKind {
     match code {
         "ERR_INVALID_FILE_URL_HOST"
         | "ERR_INVALID_FILE_URL_PATH"
         | "ERR_INVALID_MODULE_SPECIFIER"
-        | "ERR_PACKAGE_IMPORT_NOT_DEFINED" => ErrorKind::TypeError,
+        | "ERR_PACKAGE_IMPORT_NOT_DEFINED"
+        | "ERR_UNSUPPORTED_RESOLVE_REQUEST" => ErrorKind::TypeError,
         _ => ErrorKind::Error,
     }
 }

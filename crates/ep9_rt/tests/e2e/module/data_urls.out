@@ -1,0 +1,51 @@
+data:text/javascript,export const x = 1 -> x=1
+data:text/javascript,export const x = import.meta.url, y = Object.keys(import.meta).join() -> x=data:text/javascript,export const x = import.meta.url, y = Object.keys(import.meta).join(),y=main,resolve,url
+data:text/javascript;charset=utf-8,export default "%C3%A9" -> default=é
+data:application/javascript,export default 1 -> default=1
+data:TEXT/JavaScript,export default 1 -> default=1
+data:text/javascript;base64,ZXhwb3J0IGRlZmF1bHQgNw== -> default=7
+data:text/javascript;charset=utf-8;base64,ZXhwb3J0IGRlZmF1bHQgOA== -> default=8
+data:application/json,{"a":1} -> TypeError ERR_IMPORT_ATTRIBUTE_MISSING Module "data:application/json,{"a":1}" needs an import attribute of "type: json"
+data:application/json,{"a":1} -> default={"a":1}
+data:application/json,{"a":1} -> TypeError ERR_IMPORT_ATTRIBUTE_MISSING Module "data:application/json,{"a":1}" needs an import attribute of "type: json"
+data:text/javascript,1 -> TypeError ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE Module "data:text/javascript,1" is not of type "json"
+data:text/css,x -> RangeError ERR_UNKNOWN_MODULE_FORMAT Unknown module format: text/css for URL data:text/css,x
+data:,x -> RangeError ERR_UNKNOWN_MODULE_FORMAT Unknown module format: null for URL data:,x
+data:x -> TypeError ERR_INVALID_URL Invalid URL
+data:text/javascript -> TypeError ERR_INVALID_URL Invalid URL
+data:text/javascript,%zz -> SyntaxError undefined Unexpected token '%'
+data:text/javascript,export default = 1 -> SyntaxError undefined Unexpected token '='
+data:text/javascript,import "./x.mjs" -> TypeError ERR_UNSUPPORTED_RESOLVE_REQUEST Failed to resolve module specifier "./x.mjs" from "data:text/javascript,import "./x.mjs"": Invalid relative URL or base scheme is not hierarchical.
+data:text/javascript,import "/x.mjs" -> TypeError ERR_UNSUPPORTED_RESOLVE_REQUEST Failed to resolve module specifier "/x.mjs" from "data:text/javascript,import "/x.mjs"": Invalid relative URL or base scheme is not hierarchical.
+data:text/javascript,import "foo" -> TypeError ERR_UNSUPPORTED_RESOLVE_REQUEST Failed to resolve module specifier "foo" from "data:text/javascript,import "foo"": Invalid relative URL or base scheme is not hierarchical.
+data:text/javascript,import "%23foo" -> TypeError ERR_UNSUPPORTED_RESOLVE_REQUEST Failed to resolve module specifier "#foo" from "data:text/javascript,import "%23foo"": Invalid relative URL or base scheme is not hierarchical.
+data:text/javascript,import fs from "fs"; export default typeof fs.readFileSync -> default=function
+data:text/javascript,import fs from "node:fs"; export default typeof fs.readFileSync -> default=function
+data:text/javascript,export * from "<url>/lib/value.js" -> module.exports={"value":"one"},value=one
+data:text/javascript,export * from "<url>/lib/not- -> SyntaxError undefined Invalid or unexpected token
+data:text/javascript,export default import.meta.resolve("./x") -> TypeError ERR_UNSUPPORTED_RESOLVE_REQUEST Failed to resolve module specifier "./x" from "data:text/javascript,export default import.meta.resolve("./x")": Invalid relative URL or base scheme is not hierarchical.
+data:text/javascript,export default import.meta.resolve("fs") -> default=node:fs
+data:text/javascript,export default 1#hash -> default=1
+data:text/javascript,export default typeof require + typeof this -> default=undefinedundefined
+data:text/javascript,import "data:text/javascript,globalThis.q=5"; export default globalThis.q -> default=5
+data:text/javascript,export default (await import("data:text/javascript,export default 6")).default -> default=6
+https://example.com/y.mjs -> Error ERR_UNSUPPORTED_ESM_URL_SCHEME Only URLs with a scheme in: file and data are supported by the default ESM loader. Received protocol 'https:'
+foo:bar -> Error ERR_UNSUPPORTED_ESM_URL_SCHEME Only URLs with a scheme in: file, data, and node are supported by the default ESM loader. Received protocol 'foo:'
+true
+./lib/count.mjs -> count=COUNT,url=count.mjs
+./lib/count.mjs?a -> count=COUNT,url=count.mjs?a
+./lib/count.mjs?b#c -> count=COUNT,url=count.mjs?b#c
+./lib/count.mjs#c -> count=COUNT,url=count.mjs#c
+<url>/lib/count.mjs?a -> count=COUNT,url=count.mjs?a
+true false
+./lib/uses_count.mjs?x -> count=COUNT,url=count.mjs
+false true
+./lib/data.json?a -> default={"a":[1,2]}
+false
+./lib/data.json?a -> TypeError ERR_IMPORT_ATTRIBUTE_MISSING Module "<url>/lib/data.json?a" needs an import attribute of "type: json"
+./lib/typed.ts?a -> default={"name":"typed"},module.exports={"name":"typed"},name=typed
+./lib/not-there.mjs?a -> Error ERR_MODULE_NOT_FOUND Cannot find module '<dir>/lib/not-there.mjs' imported from <dir>/data_urls.mjs
+./lib?a -> Error ERR_UNSUPPORTED_DIR_IMPORT Directory import '<dir>/lib' is not supported resolving ES modules imported from <dir>/data_urls.mjs
+default-as?a -> Error ERR_MODULE_NOT_FOUND Cannot find package 'default-as?a' imported from <dir>/data_urls.mjs
+fs?a -> Error ERR_MODULE_NOT_FOUND Cannot find package 'fs?a' imported from <dir>/data_urls.mjs
+./lib/meta.mjs?query=1 -> name=meta.mjs,next=/lib/x.mjs,url=lib/meta.mjs?query=1

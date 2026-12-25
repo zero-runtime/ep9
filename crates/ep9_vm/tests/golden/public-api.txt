@@ -460,7 +460,9 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_data_view(&mut self, impl core::convert:
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_error_object(&mut self, impl core::convert::Into<Local<'s, JsObject>>, core::option::Option<Local<'s, JsString>>) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_finalization_registry(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object(&mut self) -> Local<'s, JsObject>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_as(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &[Local<'s>]) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_like(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_of(&mut self, impl core::convert::Into<Local<'s>>, &[(Local<'s, JsKey>, Local<'s>)]) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_with_proto(&mut self, impl core::convert::Into<Local<'s>>) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_with_slots(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass, usize) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_private_name(&mut self, &str) -> Local<'s, JsKey>
@@ -576,6 +578,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_function_length(&mut self, impl core::co
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_function_name(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>, core::option::Option<&str>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_index(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, impl core::convert::Into<Local<'s>>, bool) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_index_numbers(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, &[f64]) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_module_export(&mut self, &str, &str, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_prototype_of(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_result_length(&mut self, impl core::convert::Into<Local<'s, JsArray>>, u64)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_slot(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass, usize, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
@@ -1035,6 +1038,7 @@ ep9_vm::Isolate :: impl Isolate :: fn register_host_function(&mut self, &str, u3
 ep9_vm::Isolate :: impl Isolate :: fn request_ended(&mut self)
 ep9_vm::Isolate :: impl Isolate :: fn set_can_block(&mut self, bool)
 ep9_vm::Isolate :: impl Isolate :: fn set_compile_strings_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, &[alloc::string::String], &str, bool) -> ep9_value::JsResult<()>>)
+ep9_vm::Isolate :: impl Isolate :: fn set_import_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, &str, &str, &mut alloc::vec::Vec<(alloc::string::String, alloc::string::String)>) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn set_import_meta_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, &str) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn set_lazy_eval_hooks(&mut self, core::option::Option<&'static LazyEvalHooks>)
 ep9_vm::Isolate :: impl Isolate :: fn set_module_error_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, ModuleFailure<'_>) -> ep9_value::JsResult<()>>)

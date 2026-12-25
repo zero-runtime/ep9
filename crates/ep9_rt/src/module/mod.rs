@@ -26,6 +26,9 @@
 
 pub(crate) mod builtin;
 pub(crate) mod cjs;
+pub(crate) mod class;
+pub(crate) mod custom;
+mod data_url;
 pub(crate) mod detect;
 pub(crate) mod error;
 mod facade;
@@ -120,6 +123,13 @@ pub(crate) struct Loader {
     ran: HashSet<ModuleId>,
     /// Which module asked first for a CommonJS file with `require`: the require stack.
     parents: HashMap<ModuleId, ModuleId>,
+    /// What the hooks of `module.registerHooks` gave, until the VM asks for it.
+    custom: custom::Custom,
+    /// The files that `require` found: (the folder of the module that asks, its specifier). Made at the
+    /// first question of `node/lib/module.js`.
+    found: Option<HashMap<(String, String), String>>,
+    /// The module that the last [`LoadPlan`] is for.
+    planned: Option<ModuleId>,
     /// Why the last hook gave an error, until the VM asks (`error::hook`).
     pub(crate) failed: Option<Failure>,
 }
@@ -139,6 +149,9 @@ impl Loader {
             running: HashSet::new(),
             ran: HashSet::new(),
             parents: HashMap::new(),
+            custom: custom::Custom::default(),
+            found: None,
+            planned: None,
             failed: None,
         }
     }
@@ -253,6 +266,17 @@ impl Loader {
             self.graph.set_format(to, format);
         }
         self.graph.add_edge(from, specifier, kind, to);
+        if kind == Kind::Require
+            && format != Format::Builtin
+            && let Some(found) = &mut self.found
+            && let Some(dir) = self
+                .graph
+                .node(from)
+                .and_then(|n| n.path.as_ref()?.parent())
+        {
+            let key = (dir.display().to_string(), specifier.to_string());
+            found.insert(key, name);
+        }
         Ok(to)
     }
 
@@ -277,6 +301,18 @@ impl Loader {
         {
             return Ok(name.to_string());
         }
+        if let Some(name) = self.custom.answer(referrer, specifier) {
+            return Ok(name);
+        }
+        if !specifier.starts_with('#')
+            && specifier.contains(['?', '#'])
+            && let Some(name) = self.import_with_query(referrer, specifier)?
+        {
+            return Ok(name);
+        }
+        if let Some(name) = self.import_by_url(referrer, specifier)? {
+            return Ok(name);
+        }
         let from = self.referrer(referrer);
         let to = self.resolve_from(from, specifier, Kind::Import)?;
         match self.graph.node(to) {
@@ -299,6 +335,9 @@ impl Loader {
 
     /// The URL of the module `name` as the errors of node show it; a name with no file is itself.
     pub(crate) fn url_of(&self, name: &str) -> String {
+        if let Some(url) = Self::own_url(name) {
+            return url.to_string();
+        }
         let path = self.path_of(name).map(|p| p.display().to_string());
         path.and_then(|p| file_url(&p, cfg!(windows)))
             .unwrap_or_else(|| name.to_string())
@@ -330,7 +369,7 @@ impl Loader {
 
     /// Notes that the code of `id` starts, asked for by `from` with `require` (`None`: by `import`, or
     /// it is the entry).
-    fn starts(&mut self, id: ModuleId, from: Option<ModuleId>) {
+    pub(crate) fn starts(&mut self, id: ModuleId, from: Option<ModuleId>) {
         self.running.insert(id);
         self.ran.insert(id);
         match from {
@@ -339,8 +378,20 @@ impl Loader {
         };
     }
 
-    fn ends(&mut self, id: ModuleId) {
+    pub(crate) fn ends(&mut self, id: ModuleId) {
         self.running.remove(&id);
+    }
+
+    /// The built-in modules that the VM has as ES modules.
+    pub(crate) fn builtins(&self) -> Vec<String> {
+        let nodes = self.graph.nodes().filter(|n| n.format == Format::Builtin);
+        nodes.filter(|n| n.loaded).map(|n| n.name.clone()).collect()
+    }
+
+    fn is_builtin(&self, id: ModuleId) -> bool {
+        self.graph
+            .node(id)
+            .is_some_and(|n| n.format == Format::Builtin)
     }
 
     /// Does the code of the CommonJS file `name` run now?
@@ -348,6 +399,22 @@ impl Loader {
         self.graph
             .id_of(name)
             .is_some_and(|id| self.running.contains(&id))
+    }
+
+    /// The name and the format of the module that `require(specifier)` in `from` gave more than once.
+    fn known_again(&self, from: ModuleId, specifier: &str) -> Option<(String, Format)> {
+        let known = &self.graph.node(from)?.known;
+        if known.is_empty() {
+            return None;
+        }
+        let to = self.graph.node(*known.get(specifier)?)?;
+        Some((to.name.clone(), to.format))
+    }
+
+    /// `require(specifier)` in `from` gave the module `to`, which was loaded before this call. (Most
+    /// modules ask for a file once: the first call costs nothing.)
+    fn remember(&mut self, from: ModuleId, specifier: &str, to: ModuleId) {
+        self.graph.remember(from, specifier, to);
     }
 
     /// The values of `import.meta` of the module `name` (`meta::fill`; node's rules): its file's
@@ -362,8 +429,14 @@ impl Loader {
             (url, self.cwd.join(EVAL_MODULE_NAME).display().to_string())
         } else {
             let id = self.graph.id_of(name)?;
-            let path = self.graph.node(id)?.path.as_ref()?.display().to_string();
-            (file_url(&path, windows)?, path)
+            let path = &self.graph.node(id)?.path;
+            let path = path.as_ref().map(|p| p.display().to_string());
+            let own = Self::own_url(name).filter(|_| !name.starts_with("node:"));
+            let url = match (own, &path) {
+                (Some(url), _) => url.to_string(),
+                (None, path) => file_url(path.as_deref()?, windows)?,
+            };
+            (url, path.unwrap_or_default())
         };
         let dirname = meta::dirname_of(&filename, windows).to_string();
         Some(meta::Meta {
@@ -389,10 +462,27 @@ impl Loader {
         referrer: &str,
         specifier: &str,
     ) -> Result<String, ResolveError> {
+        match self.import_url(referrer, specifier) {
+            Ok((url, _)) => Ok(url),
+            Err(ResolveError {
+                missing: Some(url), ..
+            }) => Ok(url),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The URL that `import "specifier"` names in the module `referrer`, and the format of its file as
+    /// far as its name and its package.json tell it (`None` for one that `import` does not load). A file
+    /// that is not there is an error with its URL in [`ResolveError::missing`].
+    fn import_url(
+        &mut self,
+        referrer: &str,
+        specifier: &str,
+    ) -> Result<(String, Option<Format>), ResolveError> {
         if !specifier.starts_with("node:")
             && let Builtin::Known(name) = builtin::lookup(specifier)
         {
-            return Ok(name);
+            return Ok((name, Some(Format::Builtin)));
         }
         // node's `shouldBeTreatedAsRelativeOrAbsolutePath`.
         let path_like = specifier.starts_with("./")
@@ -408,10 +498,29 @@ impl Loader {
         if let Some(u) = &alone
             && u.protocol() != "file:"
         {
-            if u.protocol() == "node:" {
-                return Ok(specifier.to_string());
-            }
-            return Ok(u.href().to_string());
+            let own = u.protocol() == "node:";
+            let url = if own { specifier } else { u.href() };
+            return Ok((url.to_string(), None));
+        }
+        if alone.is_none()
+            && let Some(base) = Self::own_url(referrer)
+            && !base.starts_with("file:")
+        {
+            // A module with no file: only a scheme with a path has relative URLs.
+            let joined = path_like
+                .then(|| ep9_url::parse(base.as_bytes(), None).ok())
+                .flatten()
+                .and_then(|base| ep9_url::parse(specifier.as_bytes(), Some(&base)).ok());
+            return match joined {
+                Some(url) => Ok((url.href().to_string(), None)),
+                None => Err(ResolveError::new(
+                    "ERR_UNSUPPORTED_RESOLVE_REQUEST",
+                    format!(
+                        "Failed to resolve module specifier \"{specifier}\" from \"{base}\": \
+                         Invalid relative URL or base scheme is not hierarchical."
+                    ),
+                )),
+            };
         }
         // The URL that a relative, absolute or `file:` specifier names (`None` for a bare one).
         let meta = self.meta_of(referrer);
@@ -426,17 +535,36 @@ impl Loader {
             let from = meta.as_ref().map_or(referrer, |m| m.filename.as_str());
             check_file_url(t, from)?;
         }
-        let suffix = target
-            .as_ref()
-            .map_or_else(String::new, |t| format!("{}{}", t.search(), t.hash()));
+        let suffix = match &target {
+            Some(t) => format!("{}{}", t.search(), t.hash()),
+            // A bare name: a package has no query, a file in it can have one.
+            None => match specifier.find(['?', '#']).unwrap_or(0) {
+                0 => String::new(),
+                at => {
+                    let scope = usize::from(specifier.starts_with('@'));
+                    let name = specifier.split('/').take(1 + scope);
+                    let name = name.collect::<Vec<&str>>().join("/");
+                    if at < name.len() {
+                        let from = meta.as_ref().map_or(referrer, |m| m.filename.as_str());
+                        return Err(ResolveError::new(
+                            "ERR_MODULE_NOT_FOUND",
+                            format!("Cannot find package '{name}' imported from {from}"),
+                        ));
+                    }
+                    specifier.get(at..).unwrap_or_default().to_string()
+                }
+            },
+        };
         let from = self.referrer(referrer);
-        let path = match self.resolve_from(from, specifier, Kind::Import) {
+        let (path, format) = match self.resolve_from(from, specifier, Kind::Import) {
             Ok(to) => match self.graph.node(to) {
-                Some(n) if n.format == Format::Builtin => return Ok(n.name.clone()),
-                Some(n) => n
-                    .path
-                    .as_ref()
-                    .map_or_else(|| n.name.clone(), |p| p.display().to_string()),
+                Some(n) if n.format == Format::Builtin => {
+                    return Ok((n.name.clone(), Some(n.format)));
+                }
+                Some(n) => {
+                    let path = n.path.as_ref().map(|p| p.display().to_string());
+                    (path.unwrap_or_else(|| n.name.clone()), Some(n.format))
+                }
                 None => {
                     return Err(ResolveError::new(
                         "ERR_MODULE_NOT_FOUND",
@@ -444,22 +572,101 @@ impl Loader {
                     ));
                 }
             },
-            Err(ResolveError { found: Some(p), .. }) => p.display().to_string(),
-            Err(e) => {
+            Err(ResolveError { found: Some(p), .. }) => (p.display().to_string(), None),
+            Err(mut e) => {
                 if matches!(
                     e.code,
                     "ERR_MODULE_NOT_FOUND" | "ERR_UNSUPPORTED_DIR_IMPORT"
-                ) && let Some(t) = &target
-                {
-                    return Ok(t.href().to_string());
+                ) {
+                    e.missing = target.map(|t| t.href().to_string());
                 }
                 return Err(e);
             }
         };
-        Ok(match file_url(&path, cfg!(windows)) {
+        let url = match file_url(&path, cfg!(windows)) {
             Some(url) => url + &suffix,
             None => path,
-        })
+        };
+        Ok((url, format))
+    }
+
+    /// The name of the module that `import` gives where a URL that is no file has a part in it: a `data:`
+    /// URL, a URL whose module a hook gave before, or a module with such a URL that asks. `None`: the rules
+    /// of files and packages.
+    fn import_by_url(
+        &mut self,
+        referrer: &str,
+        specifier: &str,
+    ) -> Result<Option<String>, ResolveError> {
+        let other = |name: &str| {
+            Self::own_url(name)
+                .is_some_and(|url| !url.starts_with("file:") && !url.starts_with("node:"))
+        };
+        if !(other(specifier) || Self::own_url(referrer).is_some_and(|u| !u.starts_with("file:")))
+            || !matches!(builtin::lookup(specifier), Builtin::No)
+        {
+            return Ok(None);
+        }
+        let (url, _) = self.import_url(referrer, specifier)?;
+        if url.starts_with("file:") {
+            return Ok(None);
+        }
+        let known = [None, Some("json"), Some("text")];
+        if let Some(name) = known.into_iter().find_map(|ty| self.known(&url, ty)) {
+            return Ok(Some(name));
+        }
+        if !url.starts_with("data:") {
+            return Err(package::scheme_error(&package::Request {
+                specifier: &url,
+                from: referrer,
+                base: Path::new(""),
+                kind: Kind::Import,
+            }));
+        }
+        // (A media type with no format fails when the module loads, as in node.)
+        let format = data_url::format(&url).unwrap_or(Format::Other);
+        self.custom_node(&url, &url, format);
+        Ok(Some(url))
+    }
+
+    /// The name of the module that `import` of a file with a query or a fragment gives: node has one
+    /// module for each URL. `None`: the specifier has none, by the rules of URLs.
+    fn import_with_query(
+        &mut self,
+        referrer: &str,
+        specifier: &str,
+    ) -> Result<Option<String>, ResolveError> {
+        let (url, format) = match self.import_url(referrer, specifier) {
+            Ok((url, Some(format))) if url.contains(['?', '#']) => (url, format),
+            Err(e) if e.code == "ERR_MODULE_NOT_FOUND" => return Err(e),
+            // (The plain way gives another error again, with its text.)
+            _ => return Ok(None),
+        };
+        self.custom_node(&url, &url, format);
+        Ok(Some(url))
+    }
+
+    /// The file that `require(specifier)` of a module in the folder `dir` found, if one asked for it.
+    pub(crate) fn found(&mut self, dir: &str, specifier: &str) -> Option<String> {
+        let found = self.found.get_or_insert_with(|| {
+            let mut found = HashMap::new();
+            for node in self.graph.nodes() {
+                for edge in node.edges.iter().filter(|e| e.kind == Kind::Require) {
+                    let to = self.graph.node(edge.target);
+                    let to = to.filter(|to| to.format != Format::Builtin);
+                    if let (Some(dir), Some(to)) = (&node.path, to) {
+                        let dir = dir
+                            .parent()
+                            .map_or(String::new(), |d| d.display().to_string());
+                        found.insert((dir, edge.specifier.clone()), to.name.clone());
+                    }
+                }
+            }
+            found
+        });
+        found
+            .get(&(dir.to_string(), specifier.to_string()))
+            .cloned()
     }
 
     /// `require(specifier)` in the module `from`: the node it names.
@@ -483,6 +690,7 @@ impl Loader {
 
     /// What the load hook does for `name`, decided under one short borrow.
     fn load_plan(&mut self, name: &str) -> LoadPlan {
+        self.planned = None;
         if name == WRAP_NAME
             && let Some(unit) = self.wrap_unit.take()
         {
@@ -493,6 +701,14 @@ impl Loader {
         {
             return LoadPlan::Unit(Box::new(unit));
         }
+        if let Some(unit) = self.custom.unit(name) {
+            return LoadPlan::Unit(Box::new(unit));
+        }
+        if self.custom.is_commonjs(name)
+            && let Some(id) = self.graph.id_of(name)
+        {
+            return LoadPlan::Facade(id);
+        }
         if facade::original(name).is_some() {
             return LoadPlan::Required;
         }
@@ -500,14 +716,22 @@ impl Loader {
             // A name this loader did not give out: read it as a path, as the ep9 CLI does.
             return LoadPlan::Read(PathBuf::from(name));
         };
+        self.planned = Some(id);
         match self.graph.node(id).map(|n| (n.format, n.path.clone())) {
             Some((Format::Esm, Some(path))) => match self.facades.take(id) {
                 Some(Kept::Module(unit)) => LoadPlan::Unit(unit),
                 _ => LoadPlan::Read(path),
             },
+            Some((Format::Esm, None)) if name.starts_with("data:") => match data_url::text(name) {
+                Ok(text) => LoadPlan::Text(text),
+                Err(e) => LoadPlan::Fail(e),
+            },
+            Some((Format::Other, None)) => LoadPlan::Fail(data_url::bad(name)),
             // A script named by a module's import is CommonJS by rule R4 (a `.js` file with no
             // `type`): the facade, as a CommonJS module.
-            Some((Format::Cjs | Format::Script, Some(path))) => LoadPlan::CommonJs(id, path),
+            Some((Format::Cjs | Format::Script, Some(path))) => {
+                LoadPlan::CommonJs(self.file_of(id, &path), path)
+            }
             Some((Format::Json, _)) => LoadPlan::Fail(ResolveError::new(
                 "ERR_IMPORT_ATTRIBUTE_MISSING",
                 format!(
@@ -516,7 +740,7 @@ impl Loader {
                 ),
             )),
             Some((Format::Other, Some(path))) => LoadPlan::Fail(unknown_extension(&path)),
-            Some((Format::Detect, Some(path))) => LoadPlan::Detect(id, path),
+            Some((Format::Detect, Some(path))) => LoadPlan::Detect(self.file_of(id, &path), path),
             Some((Format::Builtin, _)) => match crate::node::exports(name) {
                 Some(names) => LoadPlan::Builtin(id, names),
                 None => LoadPlan::Fail(ResolveError::new(
@@ -528,16 +752,38 @@ impl Loader {
         }
     }
 
-    /// The file of the text hook, for a module of the type `ty` (`"json"` or `"text"`).
-    fn text_path(&self, name: &str, ty: &str) -> Result<PathBuf, ResolveError> {
+    /// The node of the file `path` itself, for a module `id` whose name can have a query: a CommonJS file
+    /// runs once, whatever the URLs are.
+    fn file_of(&mut self, id: ModuleId, path: &Path) -> ModuleId {
+        let name = path.display().to_string();
+        match self.graph.node(id) {
+            Some(node) if node.name != name => {
+                let format = node.format;
+                self.graph.intern(&name, Some(path.to_path_buf()), format)
+            }
+            _ => id,
+        }
+    }
+
+    /// The file of the text hook, for a module of the type `ty` (`"json"` or `"text"`); `None` for the text
+    /// of a `data:` URL.
+    fn text_path(&self, name: &str, ty: &str) -> Result<Option<PathBuf>, ResolveError> {
         let Some(node) = self.graph.id_of(name).and_then(|id| self.graph.node(id)) else {
-            return Ok(PathBuf::from(name));
+            return Ok(Some(PathBuf::from(name)));
         };
         match (node.format, &node.path) {
             (Format::Other, Some(path)) if ty == "json" => Err(unknown_extension(path)),
-            (Format::Json, Some(path)) => Ok(path.clone()),
+            (Format::Other, None) => Err(data_url::bad(name)),
+            (Format::Json, Some(path)) => Ok(Some(path.clone())),
+            (format, None)
+                if name.starts_with("data:") && (format == Format::Json || ty != "json") =>
+            {
+                Ok(None)
+            }
             (Format::Builtin, _) => Err(self.not_of_type(name, ty)),
-            (_, path) if ty != "json" => Ok(path.clone().unwrap_or_else(|| PathBuf::from(name))),
+            (_, path) if ty != "json" => {
+                Ok(Some(path.clone().unwrap_or_else(|| PathBuf::from(name))))
+            }
             _ => Err(self.not_of_type(name, ty)),
         }
     }
@@ -600,8 +846,12 @@ fn check_file_url(url: &ep9_url::Url, from: &str) -> Result<(), ResolveError> {
 enum LoadPlan {
     Unit(Box<VerifiedUnit>),
     Read(PathBuf),
+    /// The text of an ES module with no file.
+    Text(String),
     /// A CommonJS module (its file) under `import`: the module of a [`Template`].
     CommonJs(ModuleId, PathBuf),
+    /// The same for a file whose names are known.
+    Facade(ModuleId),
     /// A file of [`Format::Detect`]: read it, then an ES module or the facade.
     Detect(ModuleId, PathBuf),
     /// A built-in module under `import`: the module of [`facade::builtin`].
@@ -646,10 +896,11 @@ fn module_unit(
     ask: impl FnOnce() -> Option<Asked>,
 ) -> Result<VerifiedUnit, CodegenError> {
     let key = units::UnitKey::file(units::UnitKind::Module, name, source);
+    let file = custom::file_of(name);
     units::compile_cached(loader, &key, || match ask().and_then(Asked::take) {
         Some(unit) => Ok(unit),
-        None if typescript::is(name) => {
-            let flags = loader.borrow_mut().typescript.flags(name);
+        None if typescript::is(&file) => {
+            let flags = loader.borrow_mut().typescript.flags(&file);
             typescript::compile_module(source, flags)
         }
         None => compile_module(source, Compile::File),
@@ -743,11 +994,24 @@ impl Hooks {
     /// unit cache keys it by its name and text, so a changed file compiles again. A file with a
     /// bytecode unit that fits is not compiled (`load.rs`).
     pub(crate) fn load(&self, name: &str) -> CompileResult {
+        let unit = self.unit(name);
+        if unit.is_ok() {
+            let mut loader = self.loader.borrow_mut();
+            let planned = loader.planned.take();
+            if let Some(id) = planned.or_else(|| loader.graph.id_of(name)) {
+                loader.graph.set_loaded(id);
+            }
+        }
+        unit
+    }
+
+    fn unit(&self, name: &str) -> CompileResult {
         let failed = |e| CompileFailure::Internal(self.fail(e));
         let plan = self.loader.borrow_mut().load_plan(name);
         let path = match plan {
             LoadPlan::Unit(unit) => return Ok(*unit),
             LoadPlan::Fail(e) => return Err(failed(e)),
+            LoadPlan::Facade(id) => return self.template(id, name),
             LoadPlan::Required => return self.facade(name, facade::REQUIRED_SOURCE),
             LoadPlan::CommonJs(id, path) => {
                 load::refuse(&path);
@@ -778,6 +1042,10 @@ impl Hooks {
                 };
             }
             LoadPlan::Read(path) => path,
+            LoadPlan::Text(text) => {
+                return compile_module(&text, Compile::File)
+                    .map_err(|e| self.bad_text(name, &text, e));
+            }
         };
         let source = read_text(&path).map_err(failed)?;
         module_unit(&self.loader, name, &source, || load::ask(&path, &source))
@@ -793,13 +1061,21 @@ impl Hooks {
         source: &str,
         kept: impl FnOnce(&str) -> Kept,
     ) -> CompileResult {
-        let count = {
+        {
             let mut loader = self.loader.borrow_mut();
             loader.find_names(id, source);
             // A file that ran is in `require.cache`.
             if !loader.ran.contains(&id) {
                 loader.facades.keep(id, kept(source));
             }
+        }
+        self.template(id, name)
+    }
+
+    /// The module that stands for the CommonJS file `id`, whose export names are known.
+    fn template(&self, id: ModuleId, name: &str) -> CompileResult {
+        let count = {
+            let loader = self.loader.borrow();
             if let Some(unit) = loader.facades.unit(id) {
                 return Ok(unit);
             }
@@ -826,8 +1102,19 @@ impl Hooks {
     /// the VM parses the JSON). One leading UTF-8 BOM is not part of the text (WHATWG "UTF-8
     /// decode", as node and the ep9 CLI).
     pub(crate) fn text(&self, name: &str, ty: &str) -> Result<String, String> {
+        if let Some(text) = self.loader.borrow_mut().custom.text(name, ty) {
+            let text = text
+                .strip_prefix('\u{feff}')
+                .map(str::to_string)
+                .unwrap_or(text);
+            return Ok(text);
+        }
         let path = self.loader.borrow().text_path(name, ty);
-        let text = path.and_then(|path| read_text(&path));
+        let text = match path {
+            Ok(None) => data_url::text(name),
+            Ok(Some(path)) => read_text(&path),
+            Err(e) => Err(e),
+        };
         match text {
             Ok(s) => Ok(match s.strip_prefix('\u{feff}') {
                 Some(rest) => rest.to_string(),

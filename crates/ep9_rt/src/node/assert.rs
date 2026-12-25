@@ -13,7 +13,7 @@ use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local};
 
 use super::{event_target, object_of, run_lib, util};
 use crate::keep;
-use crate::module::{cjs, file_url_path};
+use crate::module::file_url_path;
 
 /// The id of the strict form, which `lib/assert.js` makes with the other one.
 const STRICT: &str = "node:assert/strict";
@@ -23,12 +23,11 @@ const MAX_SOURCE: u64 = 16 << 20;
 
 /// Makes both modules; gives the exports of `name`.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> JsResult<Local<'s>> {
-    let table: [(&str, u32, HostFn); 5] = [
+    let table: [(&str, u32, HostFn); 4] = [
         ("errors", 0, event_target::host_errors),
         ("process", 0, event_target::host_process),
         ("comparisons", 0, util::comparisons),
         ("sourceLine", 2, host_source_line),
-        ("sourceColumn", 3, host_source_column),
     ];
     let n = object_of(cx, &table, k.into())?;
     let types = util::types_object(cx)?;
@@ -41,30 +40,6 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
     keep::mods_set(cx, k, "node:assert", exports)?;
     keep::mods_set(cx, k, STRICT, strict)?;
     Ok(if name == STRICT { strict } else { exports })
-}
-
-/// `n.sourceColumn(file, line, column)`: the column in the file. Line 1 of a CommonJS module stands
-/// behind the head of the wrapper function (`module/cjs.rs`), and its columns count from there.
-fn host_source_column<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let file = super::string_arg(cx, args.get(0), "file")?;
-    let k = cx.closure_data(args.callee());
-    let number = |i| args.get(i).as_number().unwrap_or(0.0) as u32;
-    let (line, column) = (number(1), number(2));
-    let common = match k.as_object() {
-        Some(k) => keep::cjs_get(cx, k, &file)?.is_some(),
-        None => false,
-    };
-    let column = if common {
-        cjs::source_column(line, column)
-    } else {
-        column
-    };
-    Ok(Local::number(f64::from(column)))
 }
 
 /// `n.sourceLine(file, line)`: the text of the line (from 1 on) of a file (a path or a `file:`
