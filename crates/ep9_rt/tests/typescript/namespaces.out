@@ -102,3 +102,28 @@ inner
 [ 'undefined', 'undefined' ]
 [ 'object', 'number' ]
 [ 'undefined', 'undefined' ]
+//--- one_name_at_many_depths.ts
+1 {"x":1,"N":{"y":1,"z":2,"N":{"w":[1,1,2,3]}},"own":"object"} [ 1, 1, [ 1, 1, 2, 3 ] ]
+{"x":1,"O":{"y":3},"P":{"x":5,"O":{"O":[5,6]}}}
+{ '1': 'C', '5': 'M', '6': 'B', M: 5, B: 6, C: 1 } { M: { '2': 'D', D: 2 }, both: [ 2, 2 ] } 6 6
+function 1 [ 'number', 1 ]
+//--- one_name_in_merged_blocks.ts
+2 10 [ 2, 10, 7 ]
+{"A":{"A":{"a":"in"}}}
+inner 10
+{"P":{"deep":11}}
+//--- names_of_a_merged_enum.ts
+ReferenceError
+outer red [ 'outer red', 0, 5 ]
+7 2
+//--- an_alias_reads_the_object.ts
+TypeError
+{ x: 1, Z: 5, all: [ 1, 'b', 5, 5 ] } 1
+//--- a_store_to_the_name_of_a_block.ts
+[ 7, 'number' ]
+[ 'object', 7, 'object' ]
+//--- a_class_with_a_namespace_of_its_name.ts
+[ 'd' ] 1 [ 1, 1 ]
+function 1 [ 1, true ]
+true true true C
+[ 'C', 'function' ] true

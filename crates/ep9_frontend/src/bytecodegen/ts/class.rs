@@ -8,10 +8,11 @@
 //! | # | Rule | Why |
 //! |---|---|---|
 //! | C1 | A parameter property makes a field in front of the others, and an assignment at the start of the constructor or after `super()` | node; the field has `[[Define]]` |
-//! | C2 | A `super()` that is no statement of its own, or one of many, is `(super(), .init(), this)`. The constant `.init` at the start of the body is an arrow function with the assignments | the names of the parameters stay visible in it, and no text can say `.init`. The function itself has no name, so no stack shows one |
+//! | C2 | A `super()` that is no statement of its own, or one of many, is `(super(), .init(), this)`. The constant `.init` at the start of the body is an arrow function with the assignments | the names of the parameters stay visible in it, and no text can say `.init`. The function itself has no name, so no stack shows one. With a `super()` in the parameters the assignments stand at the start of the body, as in the output of tsc |
 //! | C3 | `useDefineForClassFields: false`: a public field with no value goes, and one with a value is a store with `[[Set]]`. If a class has such a store, its private fields are there before the first one, and their values are stores too. If it has none, its private fields are those of JavaScript | TypeScript |
 //! | C4 | The stores come after the parameter properties. They are statements of the constructor if their code means the same there ([`Values`]): that is the output of tsc, and it needs no call | TypeScript puts all of them in the constructor |
 //! | C5 | Else they stay fields with the mark `!`. If the constructor has parameter properties, or parameters with code in them, the class has the mark `abstract`, and the constructor has two markers: `(void this)<>` defines the private names, `this<>` runs the fields (`class_fields.rs`, late fields) | the scope of the values is that of the class |
+//! | C6 | A class with no `extends` and no constructor gets an empty constructor for such stores | the same: tsc writes one. With `extends` the initializer is cheaper than the constructor of tsc, which spreads `arguments` |
 
 use std::collections::HashSet;
 
@@ -19,10 +20,10 @@ use oxc_allocator::{ArenaVec, TakeIn};
 use oxc_ast::ast::{
     AccessorPropertyType, ArrowFunctionBody, AssignmentTarget, BindingIdentifier, BindingPattern,
     CallExpression, Class, ClassElement, ComputedMemberExpression, Expression, FormalParameterKind,
-    FormalParameters, Function, FunctionBody, IdentifierReference, MethodDefinition,
-    MethodDefinitionType, NewTarget, PrivateFieldExpression, PrivateIdentifier, PropertyDefinition,
-    PropertyDefinitionType, PropertyKey, Statement, TSTypeParameterInstantiation, UnaryOperator,
-    VariableDeclarationKind,
+    FormalParameters, Function, FunctionBody, FunctionType, IdentifierReference, MethodDefinition,
+    MethodDefinitionKind, MethodDefinitionType, NewTarget, PrivateFieldExpression,
+    PrivateIdentifier, PropertyDefinition, PropertyDefinitionType, PropertyKey, Statement,
+    TSTypeParameterInstantiation, UnaryOperator, VariableDeclarationKind,
 };
 use oxc_ast_visit::{VisitJsMut, walk_js_mut};
 use oxc_semantic::ScopeFlags;
@@ -30,7 +31,7 @@ use oxc_span::{GetSpan, Span};
 
 use super::build::{Build, after, before};
 use super::erase::Eraser;
-use super::text::next_token;
+use super::text::{next_token, starts_with_word};
 
 /// The constant of C2.
 const INIT: &str = ".init";
@@ -71,6 +72,12 @@ struct Property<'a> {
 
 impl<'a> Eraser<'a> {
     pub(super) fn lower_class(&mut self, it: &mut Class<'a>) {
+        let first = it.decorators.first().map(|it| it.span);
+        if let Some(span) = first.or_else(|| it.body.body.iter().find_map(decorator_of)) {
+            // Before the text is read: the name of a decorator can be any text.
+            self.refuse_decorator(span);
+            return;
+        }
         if it.r#abstract
             || it.type_parameters.is_some()
             || !it.implements.is_empty()
@@ -291,7 +298,8 @@ impl<'a> Eraser<'a> {
         let ClassPlan {
             derived, stores, ..
         } = self.class;
-        let Some(body) = &mut it.value.body else {
+        let function = &mut *it.value;
+        let Some(body) = &mut function.body else {
             return;
         };
         if properties.is_empty() && !stores {
@@ -332,14 +340,22 @@ impl<'a> Eraser<'a> {
         let mut sites = SuperSites {
             b: self.b,
             found: 0,
+            init: false,
         };
-        walk_js_mut::walk_function_body(&mut sites, body);
-        if sites.found == 0 {
-            self.fail(
-                it.span,
-                "super() in the parameters of a constructor with parameter properties is not \
-                 supported",
-            );
+        sites.visit_formal_parameters(&mut function.params);
+        let in_params = sites.found > 0;
+        if !in_params {
+            sites.init = true;
+            walk_js_mut::walk_function_body(&mut sites, body);
+        }
+        if in_params || sites.found == 0 {
+            // It ran in front of the body, or only a class in the body has one.
+            body.statements.splice(0..0, sets.statements());
+            self.class.due = Due::At {
+                first: 0,
+                statement: count,
+                late: true,
+            };
             return;
         }
         if stores {
@@ -358,7 +374,7 @@ impl<'a> Eraser<'a> {
 
     /// The fields of a class with `[[Set]]`.
     #[inline(never)]
-    fn set_fields(&mut self, it: &mut Class<'a>, plan: ClassPlan) {
+    fn set_fields(&mut self, it: &mut Class<'a>, mut plan: ClassPlan) {
         // The parameter properties have no fields here, so this is every field of the text.
         it.body.body.retain_mut(|element| {
             let ClassElement::PropertyDefinition(p) = element else {
@@ -370,7 +386,9 @@ impl<'a> Eraser<'a> {
             p.definite = true;
             p.value.is_some() || key_runs(&p.key)
         });
-        if !plan.stores || self.stop.is_some() {
+        let constructors = it.body.body.iter().filter(|it| is_constructor(it));
+        if !plan.stores || self.stop.is_some() || constructors.count() > 1 {
+            // `plan` is that of the last constructor. Two are an early error of oxc_semantic.
             return;
         }
         let mut values = Values::default();
@@ -384,8 +402,18 @@ impl<'a> Eraser<'a> {
                 values.visit_expression(value);
             }
         }
-        let late = matches!(plan.due, Due::Marked | Due::At { late: true, .. });
         let at = before(it.body.span);
+        if fixed && !values.fixed && !plan.derived && !it.body.body.iter().any(is_constructor) {
+            // C6.
+            let constructor = empty_constructor(self.b, it.body.span);
+            it.body.body.insert(0, constructor);
+            plan.due = Due::At {
+                first: 0,
+                statement: 0,
+                late: false,
+            };
+        }
+        let late = matches!(plan.due, Due::Marked | Due::At { late: true, .. });
         let constructor = it.body.body.iter_mut().find_map(|element| match element {
             ClassElement::MethodDefinition(m) if m.kind.is_constructor() => Some(&mut m.value),
             _ => None,
@@ -463,6 +491,46 @@ impl<'a> Eraser<'a> {
             }
         }
     }
+}
+
+fn is_constructor(element: &ClassElement<'_>) -> bool {
+    matches!(element, ClassElement::MethodDefinition(m) if m.kind.is_constructor())
+}
+
+/// `constructor() {}`, at the body of its class.
+fn empty_constructor<'a>(b: Build<'a>, at: Span) -> ClassElement<'a> {
+    let ast = b.ast();
+    let params = no_params(b, before(at), FormalParameterKind::UniqueFormalParameters);
+    let (directives, statements) = (ArenaVec::new_in(&ast), ArenaVec::new_in(&ast));
+    let body = FunctionBody::boxed(at, directives, statements, &ast);
+    let function = Function::boxed(
+        at,
+        FunctionType::FunctionExpression,
+        None,
+        false,
+        false,
+        false,
+        None,
+        None,
+        params,
+        None,
+        Some(body),
+        &ast,
+    );
+    let method = MethodDefinition::boxed(
+        before(at),
+        MethodDefinitionType::MethodDefinition,
+        ArenaVec::new_in(&ast),
+        PropertyKey::new_static_identifier(before(at), "constructor", &ast),
+        function,
+        MethodDefinitionKind::Constructor,
+        false,
+        false,
+        false,
+        None,
+        &ast,
+    );
+    ClassElement::MethodDefinition(method)
 }
 
 /// `this.key`, where the place of `this` is that of the key ([`is_fixed`]).
@@ -599,6 +667,22 @@ impl<'a> VisitJsMut<'a> for Declared<'_, 'a> {
     }
 }
 
+/// The place of the first decorator of `element`, in the order of the text.
+fn decorator_of(element: &ClassElement<'_>) -> Option<Span> {
+    let first = match element {
+        ClassElement::MethodDefinition(m) => {
+            let params = &m.value.params;
+            let rest = params.rest.iter().flat_map(|it| &it.decorators);
+            let params = params.items.iter().flat_map(|it| &it.decorators);
+            m.decorators.iter().chain(params).chain(rest).next()
+        }
+        ClassElement::PropertyDefinition(p) => p.decorators.first(),
+        ClassElement::AccessorProperty(p) => p.decorators.first(),
+        ClassElement::StaticBlock(_) | ClassElement::TSIndexSignature(_) => None,
+    };
+    first.map(|it| it.span)
+}
+
 /// Has the element a meaning at run time?
 fn keeps(element: &ClassElement<'_>) -> bool {
     match element {
@@ -617,12 +701,9 @@ fn keeps(element: &ClassElement<'_>) -> bool {
 /// Would `text`, the rest of a class body without the modifiers of its first element, go on with the
 /// initializer of the field in front of it?
 fn continues_line(text: &str) -> bool {
-    let word = |word: &str| {
-        text.strip_prefix(word).is_some_and(|rest| {
-            !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
-        })
-    };
-    text.starts_with(['*', '[']) || word("in") || word("instanceof")
+    text.starts_with(['*', '['])
+        || starts_with_word(text, "in")
+        || starts_with_word(text, "instanceof")
 }
 
 fn is_super_statement(statement: &Statement<'_>) -> bool {
@@ -689,6 +770,8 @@ impl<'a> Sets<'a> {
 struct SuperSites<'a> {
     b: Build<'a>,
     found: u32,
+    /// Put the call of `.init` after each.
+    init: bool,
 }
 
 impl<'a> VisitJsMut<'a> for SuperSites<'a> {
@@ -714,6 +797,9 @@ impl<'a> VisitJsMut<'a> for SuperSites<'a> {
         walk_js_mut::walk_expression(self, it);
         if matches!(it, Expression::CallExpression(c) if is_super(c)) {
             self.found += 1;
+            if !self.init {
+                return;
+            }
             let span = it.span();
             let end = after(span);
             let ast = self.b.ast();

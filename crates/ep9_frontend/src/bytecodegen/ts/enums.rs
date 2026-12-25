@@ -16,15 +16,17 @@
 //! | E2 | A member that is a constant string has no reverse name | TypeScript |
 //! | E3 | A member with no initializer is the one before plus 1; after a member that is no constant number it is `void 0` | node; TypeScript reports it |
 //! | E4 | `const c = 5; enum E { A = c }`: `A` is no constant for the compiler | node |
-//! | E5 | A read `E.A` or `E["A"]` of a constant member gives the constant, for a `const enum` and for every other. Not as the callee of a call, in `delete`, or after `?.`, and not a string above [`TEXT_MAX`] | node; the read works before the enum does |
+//! | E5 | A read `E.A` or `E["A"]` of a constant member gives the constant, for a `const enum` and for every other. Not as the callee of a call or in `delete`, also in parentheses, not after `?.`, and not a string above [`TEXT_MAX`] | node; the read works before the enum does |
 //! | E6 | The read gives the constant only if its `E` is the binding of the enum, which BytecodeGen asks the scope pass | an inner `E` can hide it |
 //! | E7 | The constants are those of the VM: `%`, `**` and ToString of a number go through `ep9_math`, ToInt32 is that of `ep9_value`, as at run time | H36 |
+//! | E8 | In an initializer that is no constant, a member (`B`, `E.B`) is read from the object: it can stand later, and then it is undefined. `import x = E.B` reads the object too | TypeScript, node |
 //!
 //! Step 1 (`erase.rs`) goes by names. It leaves an enum to step 2 (`names.rs`), which has the
 //! scopes of the whole program, when names are not enough: an initializer that reads another enum
-//! or has a function in it, and an enum that shares its name with a namespace or stands in one.
+//! or has a function in it, and an enum that shares its name with a namespace or stands in one (also
+//! in a function or a block there).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ep9_value::to_int32;
 use oxc_allocator::{ArenaVec, TakeIn};
@@ -33,6 +35,7 @@ use oxc_ast::ast::{
     IdentifierReference, Statement, TSEnumDeclaration, TSEnumMemberName,
     TSTypeParameterInstantiation, UnaryOperator, VariableDeclarationKind,
 };
+use oxc_ast_visit::{VisitJs, walk_js};
 use oxc_span::{GetSpan, Span};
 
 use super::build::{Build, ScopeCall, after};
@@ -137,7 +140,7 @@ impl<'a> Enums<'a> {
 
     // ---- The lists ----
 
-    /// The walk enters `list`. True: step 2 lowers one of its enums.
+    /// The walk enters `list`, which is in a `namespace` or not. True: step 2 lowers one of its enums.
     pub(super) fn enter(
         &mut self,
         list: &ArenaVec<'a, Statement<'a>>,
@@ -145,7 +148,7 @@ impl<'a> Enums<'a> {
         top: bool,
         b: Build<'a>,
     ) -> bool {
-        let namespaces: Vec<&str> = list.iter().filter_map(namespace_of).collect();
+        let namespaces: HashSet<&str> = list.iter().filter_map(namespace_of).collect();
         let mut here: HashMap<&'a str, usize> = HashMap::new();
         let mut any_later = false;
         self.lists.push(self.order.len());
@@ -158,7 +161,7 @@ impl<'a> Enums<'a> {
                     name,
                     declared_at: at,
                     members: HashMap::new(),
-                    later: namespace || namespaces.contains(&name),
+                    later: namespace || namespaces.contains(name),
                 });
                 self.tables.len() - 1
             });
@@ -172,7 +175,7 @@ impl<'a> Enums<'a> {
                 other: false,
             };
             let values = members(it, table, &mut self.tables, &mut names, b);
-            let other = names.other;
+            let other = names.other || has_function(it, &values);
             self.tables[table].later |= other;
             any_later |= self.tables[table].later;
             let block = Block {
@@ -218,26 +221,19 @@ impl<'a> Enums<'a> {
         self.open = outer;
     }
 
-    /// The initializer that the walk leaves has a function in it.
-    pub(super) fn need_scopes(&mut self) {
-        if let Some(block) = self.open.and_then(|at| self.blocks.get(&at)) {
-            self.tables[block.table].later = true;
-        }
-    }
-
-    /// After the walk of `it`: a member of the open enum by its name, or a read `E.A`.
+    /// After the walk of `it`: a member of the open enum by its name (E8), or a read `E.A`.
     #[inline(never)]
     pub(super) fn read(&self, it: &mut Expression<'a>, b: Build<'a>) {
+        let own = self.open.and_then(|at| self.blocks.get(&at));
+        let own = own.map(|block| block.table);
         if let Expression::Identifier(id) = it {
-            let Some(block) = self.open.and_then(|at| self.blocks.get(&at)) else {
+            let Some(own) = own else {
                 return;
             };
-            let table = &self.tables[block.table];
-            if let Some(value) = table.members.get(id.name.as_str()) {
-                let (span, name) = (id.span, id.name.as_str());
-                *it = value
-                    .literal(span, b)
-                    .unwrap_or_else(|| b.read(span, table.name, name));
+            let table = &self.tables[own];
+            let (span, name) = (id.span, id.name.as_str());
+            if table.members.contains_key(name) {
+                *it = b.read(span, table.name, name);
             }
             return;
         }
@@ -247,6 +243,9 @@ impl<'a> Enums<'a> {
         let Some(&table) = self.visible.get(id.name.as_str()).and_then(|t| t.last()) else {
             return;
         };
+        if own == Some(table) {
+            return;
+        }
         let table = &self.tables[table];
         if let Some(value) = table.members.get(name)
             && let Some(constant) = value.literal(it.span(), b)
@@ -255,9 +254,12 @@ impl<'a> Enums<'a> {
         }
     }
 
-    /// `it` is no place for a constant.
+    /// `it` is no place for a constant (E5).
     #[inline]
-    pub(super) fn undo_read(it: &mut Expression<'a>, b: Build<'a>) {
+    pub(super) fn undo_read(mut it: &mut Expression<'a>, b: Build<'a>) {
+        while let Expression::ParenthesizedExpression(inner) = it {
+            it = &mut inner.expression;
+        }
         if let Expression::TSInstantiationExpression(_) = it {
             unmark(it, b);
         }
@@ -281,6 +283,43 @@ impl<'a> Enums<'a> {
                 (false, false) => Shape::Let,
             };
             lower(statement, &block.values, table.name, place, b);
+        }
+    }
+}
+
+/// An initializer of `it` has a function or a class in it, whose names can hide the members. (The value
+/// of such an initializer is no constant.)
+fn has_function(it: &TSEnumDeclaration<'_>, values: &[Value<'_>]) -> bool {
+    let mut functions = Functions::default();
+    for (member, value) in it.body.members.iter().zip(values) {
+        if let (Some(e), Value::Unknown | Value::LateText) = (&member.initializer, value) {
+            functions.visit_expression(e);
+        }
+    }
+    functions.found
+}
+
+#[derive(Default)]
+struct Functions {
+    depth: u32,
+    found: bool,
+}
+
+impl<'a> VisitJs<'a> for Functions {
+    fn visit_expression(&mut self, it: &Expression<'a>) {
+        // A tree that is too deep ends the walk of step 1.
+        self.found |= self.depth > AST_CAP
+            || l1::backstop(self.depth)
+            || matches!(
+                it,
+                Expression::FunctionExpression(_)
+                    | Expression::ArrowFunctionExpression(_)
+                    | Expression::ClassExpression(_)
+            );
+        if !self.found {
+            self.depth += 1;
+            walk_js::walk_expression(self, it);
+            self.depth -= 1;
         }
     }
 }
