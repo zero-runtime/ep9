@@ -48,8 +48,9 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     cx.call(f, Local::undefined(), &[n.into()])
 }
 
-/// `n.unref(id)`: the timer `id` does not keep the event loop alive (`AbortSignal.timeout`).
-fn host_unref<'s>(
+/// `n.unref(id)`: the timer `id` does not keep the event loop alive (`AbortSignal.timeout`, and the
+/// option `ref: false` of `lib/timers_promises.js`).
+pub(super) fn host_unref<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,

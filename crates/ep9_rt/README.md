@@ -197,16 +197,16 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   `test-url-pathtofileurl.js` in `tests/plain/url_path_all_chars.js` (too slow under
   `--gc-stress`). The `test-url-*` files of the pin:
 
-  | File | In? | Why |
+  | File | In? | Why (the older part has its own program, `tests/e2e/rolldown/url_legacy.js`) |
   |---|---|---|
   | test-url-domain-ascii-unicode.js | in | domainToASCII, domainToUnicode (the ASCII part of 5 domains is `example`) |
   | test-url-fileurltopath.js | in | fileURLToPath |
   | test-url-invalid-file-url-path-input.js | in | fileURLToPath |
   | test-url-pathtofileurl.js | in | pathToFileURL (one row in `tests/plain/`) |
   | test-url-urltooptions.js | in | urlToHttpOptions (the host is `foo.bar.invalid`) |
-  | test-url-format.js | out | `url.format` (legacy: route NODE-URL) |
+  | test-url-format.js | out | `url.format` |
   | test-url-format-invalid-input.js | out | `url.format` |
-  | test-url-format-whatwg.js | out | `url.format` of a URL with its 4 flags (NODE-URL) |
+  | test-url-format-whatwg.js | out | `url.format` of a URL with its 4 flags |
   | test-url-is-url-internal.js | out | node's internal `isURL` on `url.parse` objects |
   | test-url-parse-deprecation.js | out | `url.parse` |
   | test-url-parse-format.js | out | `url.parse`, `url.format` |
@@ -221,8 +221,9 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   909,740 domains (`domainToASCII`, `domainToUnicode`). Differ: 2,035, 1,800 and 2,560, each
   explained by the rule R-UCD replay; 0 unexplained; ep9rt gave the port's answer on every
   case (`tools/url-ref/README.md`).
-- Gap: the legacy part of `node:url` (`url.parse`, `url.format`, `url.resolve`,
-  `url.resolveObject`, `url.Url`: route NODE-URL), `url.fileURLToPathBuffer`. `url.URLPattern` came with phase U6c (below).
+- The older part (`url.parse`, `url.format`, `url.resolve`, `url.resolveObject`, `url.Url`) and
+  `url.fileURLToPathBuffer` came with Rolldown's plugins (the section below: `node/more.rs`, `lib/url_legacy.js`);
+  `url.URLPattern` with phase U6c (below).
 - Startup (U4b): the bootstrap compiles `lib/url.js` (about 85 KB, was 70 KB): `ep9rt -e 0`
   6.27 ms -> 6.79 ms, the median of 300 runs (hyperfine -N; 69.9 M -> 74.7 M instructions,
   peak RSS 11.6 MiB -> 12.4 MiB; M, release, Mac, both binaries in one run), and the boot under
@@ -502,6 +503,19 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - Gaps: `readable.setEncoding` (it needs `node:string_decoder`), `process.stdin`, `{ bigint: true }`
   of the stat functions, a path of bytes that are no UTF-8 on Windows (each throws); `console.log` of
   a Buffer above 1 MiB does not show keys that a program added.
+
+## The modules that Rolldown and its plugins use
+
+Rolldown 1.6.0, its command line and its official plugins load these too. `tools/rolldown-gate/run.mjs`
+checks them: each public entry loads, the hooks of each plugin give the bytes of node.
+
+| Module | Files | What is here |
+|---|---|---|
+| `node:querystring` | `more.rs`, `lib/querystring.js` | all |
+| `node:url` | `more.rs` (the older functions and `Url`, as host functions), `lib/url_legacy.js` (their code: it opens at the first call of one), `web/lib/url.js` | all: `parse`, `format`, `resolve`, `resolveObject`, `Url`, `fileURLToPathBuffer` beside the WHATWG part |
+| `node:timers/promises` | `more.rs`, `lib/timers_promises.js` | all but `setImmediate(value, { ref: false })`, which throws. `timers.promises` has accessors until the first read or write of one of its 4 properties, because `import 'node:timers'` reads it |
+| `node:stream/promises`, `stream.pipeline`, `Readable.from` | `more.rs`, `lib/stream_more.js` | all but the parts of a pipeline that need `Duplex.from`, which throw |
+| `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | `net_names.rs`, `lib/net_names.js` | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data and `net.isIP` are real |
 
 ## node:util (map M4 S4 RT-NODE-B, the util part)
 

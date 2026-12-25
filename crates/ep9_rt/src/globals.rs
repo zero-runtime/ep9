@@ -20,22 +20,24 @@ use crate::state::{self, Shared};
 /// The largest delay (node `TIMEOUT_MAX`).
 const TIMEOUT_MAX: f64 = 2_147_483_647.0;
 
+/// The 6 timer functions: globals, exports of `node:timers`, and what `node:timers/promises` calls.
+pub(crate) const TIMERS: [(&str, u32, HostFn); 6] = [
+    ("setTimeout", 5, set_timeout),
+    ("clearTimeout", 1, clear_timer),
+    ("setInterval", 5, set_interval),
+    ("clearInterval", 1, clear_timer),
+    ("setImmediate", 4, set_immediate),
+    ("clearImmediate", 1, clear_immediate),
+];
+
 /// Defines the timer globals and `queueMicrotask` (writable, enumerable, configurable, as node
 /// defines them), then the stage 3 globals of `node/mod.rs` (the 6 timer functions are also the
 /// `node:timers` exports).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
     crate::node::name_global(cx)?;
     let timers = cx.new_object();
-    let table: [(&str, u32, HostFn); 7] = [
-        ("setTimeout", 5, set_timeout),
-        ("clearTimeout", 1, clear_timer),
-        ("setInterval", 5, set_interval),
-        ("clearInterval", 1, clear_timer),
-        ("setImmediate", 4, set_immediate),
-        ("clearImmediate", 1, clear_immediate),
-        ("queueMicrotask", 1, queue_microtask),
-    ];
-    for (name, length, f) in table {
+    let microtask: [(&str, u32, HostFn); 1] = [("queueMicrotask", 1, queue_microtask)];
+    for (name, length, f) in TIMERS.into_iter().chain(microtask) {
         let func = cx.new_builtin_closure(f, name, length, k);
         let g = cx.global();
         cx.define_property_or_throw(

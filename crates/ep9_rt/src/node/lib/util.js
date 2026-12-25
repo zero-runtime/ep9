@@ -52,12 +52,13 @@
 //   types                the util.types object (node:util/types)
 //   comparisons()        the record of lib/comparisons.js (made at the first deep compare)
 //   process              the process object; timers: the node:timers object
+//   TextDecoder, TextEncoder   the classes of web/lib/encoding.js
 //   nodeDebug            NODE_DEBUG at the start of the process (a string or undefined)
 // Not here (left for later pieces; see the crate README): _errnoException,
 // _exceptionWithHostPort, convertProcessSignalToExitCode, getCallSites, getSystemErrorMap,
 // getSystemErrorName, getSystemErrorMessage, transferableAbortSignal,
-// transferableAbortController, aborted, parseEnv, parseArgs, TextDecoder, TextEncoder,
-// MIMEType, MIMEParams, diff, debounce, throttle, setTraceSigInt.
+// transferableAbortController, aborted, parseEnv, parseArgs, MIMEType, MIMEParams, diff, debounce,
+// throttle, setTraceSigInt.
 // Captured when the file runs: Array.isArray, Array.prototype.pop and .push, Object.defineProperty,
 // .defineProperties, .getOwnPropertyDescriptor, .getOwnPropertyDescriptors, .getOwnPropertyNames,
 // .getPrototypeOf, .keys, .setPrototypeOf, .values, Reflect.apply, Reflect.construct,
@@ -918,6 +919,8 @@
     toUSVString(input) {
       return StringPrototypeToWellFormed(`${input}`);
     },
+    TextDecoder: n.TextDecoder,
+    TextEncoder: n.TextEncoder,
     types,
   };
 })

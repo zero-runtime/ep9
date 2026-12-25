@@ -514,7 +514,7 @@ fn t2_require_esm_builtins_and_the_cache() {
         "main.js",
         b"const code = (f) => { try { f(); return 'ok'; } catch (e) { return e.code || e.message; } };\n\
           print('esm', code(() => require('./m.mjs')));\n\
-          print('builtin', code(() => require('fs')), code(() => require('node:http')));\n\
+          print('builtin', code(() => require('fs')), code(() => require('node:dgram')));\n\
           globalThis.n = 0;\n\
           require('./c.js'); require('./c.js');\n\
           print('once', n);\n\
@@ -651,9 +651,9 @@ fn t3_built_in_modules_under_require_and_import() {
         b"const p = require('path');\n\
           print(p === require('node:path'), require('path/posix') === p.posix, require.resolve('fs'),\n\
                 require.resolve('node:fs'));\n\
-          try { require('node:http'); } catch (e) { print('http', e.code); }\n\
+          try { require('node:dgram'); } catch (e) { print('dgram', e.code); }\n\
           try { require('node:nope'); } catch (e) { print('nope', e.code); }\n\
-          import('node:http').catch((e) => print('import http', e.message.includes('node:http')));\n\
+          import('node:dgram').catch((e) => print('import dgram', e.message.includes('node:dgram')));\n\
           import('node:os').then((m) => print('import os', m.EOL === m.default.EOL));\n",
     );
     let (status, out) = run_file(&main);
@@ -662,7 +662,7 @@ fn t3_built_in_modules_under_require_and_import() {
     assert_eq!(lines.next(), Some("true true fs node:fs"), "{out}");
     assert_eq!(
         lines.next(),
-        Some("http ERR_UNKNOWN_BUILTIN_MODULE"),
+        Some("dgram ERR_UNKNOWN_BUILTIN_MODULE"),
         "{out}"
     );
     assert_eq!(
@@ -672,7 +672,82 @@ fn t3_built_in_modules_under_require_and_import() {
     );
     let mut rest: Vec<&str> = lines.collect();
     rest.sort_unstable();
-    assert_eq!(rest, ["import http true", "import os true"], "{out}");
+    assert_eq!(rest, ["import dgram true", "import os true"], "{out}");
+}
+
+/// The network modules have names only (`node/net_names.rs`): a program that imports them starts,
+/// plain data are real, and a call throws an error that names the function. (No e2e twin: in node
+/// the functions work.)
+#[test]
+fn t3_the_network_modules_have_names_and_no_bodies() {
+    let d = Dir::new("net-names");
+    let main = d.file(
+        "main.mjs",
+        b"import * as http from 'node:http'; import { createServer, STATUS_CODES } from 'http';\n\
+          import https from 'node:https'; import http2 from 'node:http2'; import net from 'node:net';\n\
+          import tls from 'node:tls'; import dns, { promises, NODATA } from 'node:dns'; import zlib from 'node:zlib';\n\
+          const t = (f) => { try { print(f()); } catch (e) { print(e.code, e.message); } };\n\
+          print(typeof createServer, STATUS_CODES[404], http.METHODS.length, NODATA, zlib.constants.Z_BEST_SPEED, zlib.codes[-3]);\n\
+          print(net.isIP('::1'), net.isIP('1.2.3.4'), net.isIP('1.2.3.256'), promises === dns.promises);\n\
+          t(() => createServer()); t(() => new http.Agent()); t(() => new (class A extends http.IncomingMessage {})());\n\
+          t(() => https.globalAgent); t(() => http2.constants); t(() => net.connect(1)); t(() => tls.rootCertificates);\n\
+          t(() => promises.lookup('x')); t(() => new dns.Resolver()); t(() => zlib.gzipSync('x'));\n\
+          print(...[http, https, http2, net, tls, dns, zlib].map((m) => typeof { ...(m.default ?? m) }));\n",
+    );
+    let (status, out) = run_file(&main);
+    assert_eq!(
+        (status, out.as_str()),
+        (
+            0,
+            "function Not Found 35 ENODATA 1 Z_DATA_ERROR\n6 4 0 true\n\
+             ERR_METHOD_NOT_IMPLEMENTED ep9 has no http.createServer() yet\n\
+             ERR_METHOD_NOT_IMPLEMENTED ep9 has no class http.Agent yet\n\
+             ERR_METHOD_NOT_IMPLEMENTED ep9 has no class http.IncomingMessage yet\n\
+             ERR_METHOD_NOT_IMPLEMENTED ep9 has no https.globalAgent yet\n\
+             ERR_METHOD_NOT_IMPLEMENTED ep9 has no http2.constants yet\n\
+             ERR_METHOD_NOT_IMPLEMENTED ep9 has no net.connect() yet\n\
+             ERR_METHOD_NOT_IMPLEMENTED ep9 has no tls.rootCertificates yet\n\
+             ERR_METHOD_NOT_IMPLEMENTED ep9 has no dns.promises.lookup() yet\n\
+             ERR_METHOD_NOT_IMPLEMENTED ep9 has no class dns.Resolver yet\n\
+             ERR_METHOD_NOT_IMPLEMENTED ep9 has no zlib.gzipSync() yet\n\
+             object object object object object object object\n"
+        )
+    );
+}
+
+/// `url.parse()` warns once, and not for a call from a `node_modules` folder (node's
+/// `isInsideNodeModules`: the nearest frame that has a file). The lines are those of node.
+#[test]
+fn t3_url_parse_in_node_modules_gives_no_warning() {
+    let d = Dir::new("url-parse-warning");
+    d.file(
+        "node_modules/dep/index.js",
+        b"const url = require('url');\n\
+          exports.parse = (s) => url.parse(s).host;\n\
+          exports.back = (f) => f();\n",
+    );
+    let main = d.file(
+        "main.js",
+        b"const dep = require('dep'); const url = require('url');\n\
+          process.on('warning', (w) => print('warning', w.code));\n\
+          const step = (f) => new Promise((done) => { print(f()); setImmediate(done); });\n\
+          const code = (url) => new Function('url', 'return () => url.parse(\"http://a/b\").path')(url);\n\
+          (async () => {\n\
+            await step(() => dep.parse('http://dep/b'));\n\
+            await step(() => ['http://map/b'].map(dep.parse));\n\
+            await step(() => dep.back(code(url)));\n\
+            await step(() => dep.back(() => url.parse('http://main/b').host));\n\
+            await step(() => url.parse('http://again/b').host);\n\
+          })();\n",
+    );
+    let (status, out) = run_file(&main);
+    // (the text of the warning on stderr is in lines that start with a parenthesis)
+    let lines: Vec<&str> = out.lines().filter(|l| !l.starts_with('(')).collect();
+    assert_eq!(
+        (status, lines.join("\n").as_str()),
+        (0, "dep\nmap\n/b\nmain\nwarning DEP0169\nagain"),
+        "{out}"
+    );
 }
 
 /// Stage 3, rule R4: a `.js` file with no type that has ES module syntax is an ES module under

@@ -246,14 +246,14 @@ fn r1_builtin_ids_are_known_and_some_are_built() {
         l.resolved(EVAL_NAME, "node:nope"),
         Err("No such built-in module: node:nope [ERR_UNKNOWN_BUILTIN_MODULE]".to_string())
     );
-    assert_eq!(l.resolved(EVAL_NAME, "http"), Ok("node:http".to_string()));
+    assert_eq!(l.resolved(EVAL_NAME, "dgram"), Ok("node:dgram".to_string()));
     let hooks = Hooks::new(Rc::new(RefCell::new(l)));
-    // Stage 3: node:fs has a body (its facade module compiles); node:http has none yet.
+    // Stage 3: node:fs has a body (its facade module compiles); node:dgram has none yet.
     assert!(hooks.load("node:fs").is_ok());
     assert_eq!(
-        hooks.load("node:http"),
+        hooks.load("node:dgram"),
         Err(CompileFailure::Internal(
-            "the built-in module node:http (ep9_rt has no body for it yet) \
+            "the built-in module node:dgram (ep9_rt has no body for it yet) \
              [ERR_UNKNOWN_BUILTIN_MODULE]"
                 .to_string()
         ))

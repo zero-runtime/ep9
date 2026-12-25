@@ -33,7 +33,7 @@
 //!       node's data property
 //!    ─► crate::serve::install: globalThis.Ep9 (R40 W4-4): a lazy global in the same form
 //!       (lib/serve.js; its host functions are in src/serve.rs)
-//!  require("node:url") (first use) ─► url::make_node_url: a new object of 8 record entries
+//!  require("node:url") (first use) ─► url::make_node_url: a new object, the older part too
 //!  base64.rs     the forgiving-base64 codec of node's atob and btoa (plain Rust) and the 2
 //!                host functions
 //!  performance.rs  the performance accessor, its object and now()
@@ -71,7 +71,7 @@ mod url_pattern;
 
 // The byte moves of the HTTP bridge (`src/serve.rs`).
 pub(crate) use codec::encode_into_prefix;
-pub(crate) use encoding::{buffer_source, new_uint8_array};
+pub(crate) use encoding::{RECORD as ENCODING, buffer_source, new_uint8_array};
 pub(crate) use fetch::{
     ListBuilder, RECORD as FETCH_RECORD, ServeParts, define_lazy, make as make_fetch,
     request_state, serve_parts, slot, slots, take_response,
