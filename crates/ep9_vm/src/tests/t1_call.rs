@@ -1342,16 +1342,14 @@ fn t1_call_class_constructor_throws() {
                 assert_eq!(res, Err(InstallError::ClassConstructor));
                 assert_eq!(iso.rt.registry.borrow().len(), n0);
                 assert_eq!(fi.slot.kind(), Some(DispatchKind::Interp));
-                fi.slot
-                    .install_form(DispatchKind::Baseline, handler_start(t_ctor), FORM_THREADED);
+                fi.install(DispatchKind::Baseline, handler_start(t_ctor), FORM_THREADED);
             } else {
                 let installed = res.expect("form T installs class constructor (T1-CLASS-CTOR)");
                 assert_eq!(installed.start, handler_start(t_ctor));
             }
             let got = rows(&mut iso, &CALLERS);
             if cfg!(feature = "spike-native") {
-                fi.slot
-                    .install_form(DispatchKind::Interp, fi.code as usize, FORM_NESTED);
+                fi.install_bytecode();
             } else {
                 crate::native::uninstall_code(&iso.rt, fi).expect("uninstall class constructor");
             }

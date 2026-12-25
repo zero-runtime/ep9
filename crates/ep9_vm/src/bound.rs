@@ -43,6 +43,11 @@ mod field {
     pub const ARGS: usize = 2;
 }
 
+/// The places of the 3 fields in the cell, for the assembly of a T1 call (`t1_call::bound_site`).
+pub(crate) const TARGET_AT: usize = object::obj::FIXED + 8 * field::TARGET;
+pub(crate) const THIS_AT: usize = object::obj::FIXED + 8 * field::THIS;
+pub(crate) const ARGS_AT: usize = object::obj::FIXED + 8 * field::ARGS;
+
 /// `[[BoundTargetFunction]]` of the bound function `f`.
 #[inline]
 pub(crate) fn target(f: u64) -> u64 {

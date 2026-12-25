@@ -19,7 +19,7 @@
 //!                                            to cx.table[*pc] (byte load, table load, record, `br`/`jmp`)
 //!           set_fp  jmp_at                   a jump to other T1 text with the record as it is, to
 //!           direct_entry_off                 the pad DE after the enter seam's record, or
-//!           resume_direct_off                the pad DP after a resume pad's record
+//!           resume_direct_off                the pad DP after a resume pad P
 //!  shared   near_call  near_pad  near_ret    a leaf routine of this text; its result is a flag
 //!           st32  shape_of  rep_in  has_room the parts of an add of a field and of a chain walk
 //!           bits32  shift32  f_to_int32      a bit field; a shift by a register; ToInt32
@@ -523,11 +523,12 @@ pub trait Ops {
     /// most 4095). The native record stays: the target runs in the same span.
     fn jmp_at(&mut self, r: R, disp: u32) -> OpResult;
     /// Form T: the distance from the entry to the direct entry DE, the second pad, which comes
-    /// after the entry pad, [`Ops::enter_record_t`] and [`Ops::native_stack_check`] of `limit`.
+    /// after the entry pad, [`Ops::enter_record_t`], [`Ops::native_stack_check`] of `limit`, the
+    /// FunctionInfo of the frame and the accumulator of a new one.
     /// It has no operand of the function: 1 value for each target and layout.
     fn direct_entry_off(&self, limit: u32) -> u32;
     /// Form T: the distance from a resume marker R to its direct pad DP, the second pad, which
-    /// comes after the marker, the pad P and [`Ops::enter_record_t`]: 1 value for each target.
+    /// comes after the marker and [`Ops::pad_resume`]: 1 value for each target.
     fn resume_direct_off(&self) -> u32;
 
     // The shared routines (`templates/shared.rs`).
@@ -575,6 +576,27 @@ pub trait Ops {
     /// [`Ops::stub_case`] with the second entry of the ShapeId and the name, for the operation in
     /// `h`. It changes the high half of `id`.
     fn stub_victim(&mut self, h: R, id: R, name: R, s: StubCase, miss: Label) -> OpResult;
+
+    // The call of a site (`templates/seam.rs`; the entries `call_site` and `resume_site`).
+
+    /// `dst = fp + 8 * slots`.
+    fn lea_slot(&mut self, dst: R, slots: i64) -> OpResult;
+    /// `lo = [base + disp]` and `hi = [base + disp + 8]`; one of them can be `base`.
+    fn ld_pair(&mut self, lo: R, hi: R, base: Base, disp: i64) -> OpResult;
+    /// `[base + disp] = lo` and `[base + disp + 8] = hi`.
+    fn st_pair(&mut self, lo: R, hi: R, base: Base, disp: i64) -> OpResult;
+    /// Form T: the table call of `call_site` (its address is in the `Cx` word `word`), with `limit` in the
+    /// operand register of [`Ops::call_rt`] and the offset that [`Ops::set_off`] left in its register. The
+    /// other operands are in the template registers. Gives the offset of the return address.
+    fn call_site(&mut self, word: u32, limit: u32) -> OpResult<u32>;
+    /// Form T, right after [`Ops::call_site`]: the jump to the address that it gave. `call_site` knows its
+    /// length: the marker comes after it.
+    fn jmp_site(&mut self) -> OpResult;
+    /// Form T: the resume pad P, right after a marker: the pad and the jump to `resume_site` (its address
+    /// is in the `Cx` word `word`), which pushes the native record. The handler arguments are in their
+    /// registers, so the isolate is the first one. Gives the unwind rows: this text runs with no
+    /// record, the text after it with one.
+    fn pad_resume(&mut self, word: u32) -> OpResult<Vec<UnwindRow>>;
 }
 
 /// The stub byte at the start of a resume marker ([`Ops::marker`]): a return pc with this byte

@@ -111,7 +111,7 @@ const STEP: i64 = 90;
 const LEAN: i64 = if X64 { 50 } else { 20 };
 /// The same for an opcode whose T0 body is its cold one.
 const LEAN_COLD: i64 = 70;
-/// The call of a host function in form T: entry 23 runs it with no frame of its own.
+/// The call of a host function in form T: entry 26 runs it with no frame of its own.
 const HOST: i64 = if X64 { 90 } else { 20 };
 /// A construct in form T.
 const CONSTRUCT: i64 = STEP;
