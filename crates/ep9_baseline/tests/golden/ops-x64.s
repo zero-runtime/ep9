@@ -36,10 +36,8 @@ mov r8, r13
 # op mov_imm_small
 mov rax, 10
 # op mov_imm_int32
-mov rax, -131072
-shl rax, 32
-mov r11d, 5
-or rax, r11
+mov eax, 0xbfffc000
+rol rax, 35
 # op mov_imm_int32_neg
 mov r10, -131072
 shl r10, 32
@@ -292,10 +290,8 @@ or rax, r11
 mov r11d, eax
 shl r11d, 2
 mov rax, r11
-mov rcx, -131072
-shl rcx, 32
-mov r11d, 2
-or rcx, r11
+mov ecx, 0xbfff8000
+rol rcx, 34
 or rax, rcx
 # op sar32_imm
 mov r11d, eax
@@ -478,18 +474,14 @@ cmp r9d, 7
 # op cmp32_imm_big
 cmp r9d, 70000
 # op is_int32_tag_low
-mov rcx, -131072
-shl rcx, 32
-mov r11d, 2
-or rcx, r11
+mov ecx, 0xbfff8000
+rol rcx, 34
 cmp rax, rcx
 {disp32} jb .Lis_int32_tag_low
 .Lis_int32_tag_low:
 # op smi_off_tag_low
-mov rcx, -131072
-shl rcx, 32
-mov r11d, 2
-or rcx, r11
+mov ecx, 0xbfff8000
+rol rcx, 34
 cmp r8, rcx
 {disp32} jb .Lsmi_off_tag_low
 mov r9d, r8d
@@ -500,16 +492,12 @@ cmp r11, 1
 shr r9, 4
 .Lsmi_off_tag_low:
 # op is_int32_pair_tag_low
-mov rcx, -131072
-shl rcx, 32
-mov r11d, 2
-or rcx, r11
+mov ecx, 0xbfff8000
+rol rcx, 34
 cmp r10, rcx
 {disp32} jb .Lis_int32_pair_tag_low
-mov rcx, -131072
-shl rcx, 32
-mov r11d, 2
-or rcx, r11
+mov ecx, 0xbfff8000
+rol rcx, 34
 cmp rax, rcx
 {disp32} jb .Lis_int32_pair_tag_low
 .Lis_int32_pair_tag_low:
@@ -847,3 +835,14 @@ mov rax, -131072
 shl rax, 32
 or rax, r11
 .Ldiv32:
+# op tst32_imm
+test r10d, 16
+# op tst32_imm_long
+test r10d, 5
+# op kind_below
+movzx r11, byte ptr [rax + 5]
+cmp r11, 16
+{disp32} jb .Lkind_below
+.Lkind_below:
+# op add_off
+add r10, rdx

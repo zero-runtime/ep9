@@ -503,3 +503,10 @@ b5000071 ; cbnz x17, 0x7d4 <.text+0x7d4>
 9e66000c ; fmov x12, d0
 b500004c ; cbnz x12, 0x7d8 <.text+0x7d8>
 b24f3a20 ; orr x0, x17, #0xfffe000000000000
+721c013f ; tst w9, #0x10
+d28000b1 ; mov x17, #0x5 // =5
+6a11013f ; tst w9, w17
+39401411 ; ldrb w17, [x0, #0x5]
+f100423f ; cmp x17, #0x10
+54000023 ; b.lo 0x7f0 <.text+0x7f0>
+8b020129 ; add x9, x9, x2

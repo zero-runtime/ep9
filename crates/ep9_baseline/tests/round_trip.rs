@@ -36,7 +36,7 @@ fn row_at(r: &UnwindRow) -> u32 {
 }
 
 /// Each instruction of `bytecode` has its pc in `table`, and the pcs rise; but the jump after a
-/// compare can be in a cold block, after the whole body.
+/// compare or after `x & n` can be in a cold block, after the whole body.
 fn pcs_rise(bytecode: &[u8], table: &SiteTable, what: &str) {
     let insns = Instructions::new(bytecode).map(|i| i.expect("verified code decodes"));
     let all: Vec<_> = insns
@@ -46,7 +46,11 @@ fn pcs_rise(bytecode: &[u8], table: &SiteTable, what: &str) {
             (i, pc)
         })
         .collect();
-    let jump = |op| matches!(op, Opcode::JumpIfTrue | Opcode::JumpIfFalse);
+    let jump = |op| {
+        use Opcode as O;
+        let compare = matches!(op, O::JumpIfTrue | O::JumpIfFalse);
+        compare || matches!(op, O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse)
+    };
     // The last instruction is never such a jump.
     let end = all.last().map_or(0, |&(_, pc)| pc);
     type Pcs<'a> = Vec<(Instruction<'a>, u32)>;

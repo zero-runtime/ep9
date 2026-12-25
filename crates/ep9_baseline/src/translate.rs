@@ -33,8 +33,8 @@ pub struct CallSite {
     pub entry: u32,
 }
 
-/// [`CallSite::off`] of a call in the shared tail of a step result 0: each jump to the tail sets
-/// the offset ([`Translation::tail_jumps`]). The site table gives offset 0 for the tail.
+/// [`CallSite::off`] of a call in the shared tail of a step result 0 or in the shared leave: each jump
+/// there sets the offset ([`Translation::tail_jumps`]). The site table gives offset 0 for both.
 pub const OFF_IN_REGISTER: u32 = u32::MAX;
 
 /// The static class counts of one function (the instructions, not the runs; the run counts
@@ -82,8 +82,8 @@ pub struct Translation {
     pub sites: Vec<u8>,
     /// Every table call, in text order.
     pub calls: Vec<CallSite>,
-    /// Each jump to the shared tail of a step result 0, in text order: its text offset and the
-    /// bytecode offset that the calls of the tail pass for it.
+    /// Each jump to the shared tail of a step result 0 or to the shared leave, in text order: its text
+    /// offset and the bytecode offset that the calls there pass for it.
     pub tail_jumps: Vec<(u32, u32)>,
     /// The unwind rows of the native record, in text order.
     pub unwind: Vec<UnwindRow>,

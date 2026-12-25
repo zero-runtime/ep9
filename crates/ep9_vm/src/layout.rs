@@ -826,6 +826,8 @@ pub const COMPARE_HINT_OTHER: u32 = ep9_facts::CompareHint::OTHER.bits() as u32;
 pub const KIND_SYMBOL: u8 = crate::kinds::SYMBOL.get();
 /// OBJECT_LAYOUT. Kind id of a BigInt cell (`kinds::BIGINT`, 9).
 pub const KIND_BIGINT: u8 = crate::kinds::BIGINT.get();
+/// OBJECT_LAYOUT. A BigInt cell: a u32 with the count of its digits and its sign, 0 for `0n` only.
+pub const BIGINT_CELL_LENGTH: u32 = crate::bigint::bf::LEN as u32;
 /// OBJECT_LAYOUT. Kind id of a Function cell (`kinds::FUNCTION`, 17).
 pub const KIND_FUNCTION: u8 = crate::kinds::FUNCTION.get();
 /// OBJECT_LAYOUT. Kind id of a BoundFunction cell (`kinds::BOUND_FUNCTION`, 22).

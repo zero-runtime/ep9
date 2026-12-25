@@ -354,8 +354,8 @@ fn the_site_sizes_with_their_blocks() {
             "a context slot",
             "function f() { let c = 1; const g = () => c++; return c; }",
             O::LdaCurrentContextSlot,
-            44,
-            51,
+            8,
+            8,
         ),
         (
             "a - b",
@@ -410,8 +410,8 @@ fn the_site_sizes_with_their_blocks() {
             "if (a)",
             "function f(a) { if (a) return 1; return 2; }",
             O::JumpIfToBooleanFalse,
-            184,
-            245,
+            100,
+            136,
         ),
         (
             "a / b",
@@ -425,7 +425,7 @@ fn the_site_sizes_with_their_blocks() {
             "function f(a) { return a / 4; }",
             O::DivSmi,
             220,
-            375,
+            365,
         ),
         (
             "a % b",
@@ -446,7 +446,7 @@ fn the_site_sizes_with_their_blocks() {
             "function f(a) { return a % 10; }",
             O::ModSmi,
             76,
-            113,
+            103,
         ),
     ];
     let got = rows.map(|(name, src, op, _, _)| {
@@ -579,8 +579,8 @@ fn head_3b_the_text_by_class() {
         let all = [true; 3];
         assert_eq!(row(C::Load), (2, all), "{arch:?}");
         assert_eq!(row(C::Keyed), (1, all));
-        // The third part: the block of an int32 and of a string.
-        assert_eq!(row(C::Truth), (1, all));
+        // The third part: the block of an int32 and a string. There is no miss.
+        assert_eq!(row(C::Truth), (1, [true, false, true]));
         // The third part: the block of an overflow and of a double.
         assert_eq!(row(C::Number), (1, all));
         assert_eq!(row(C::Call), (1, [true, false, true]));

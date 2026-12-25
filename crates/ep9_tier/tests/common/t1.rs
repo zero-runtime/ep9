@@ -273,6 +273,7 @@ pub fn layout() -> VmLayout {
             string: l::SMI_STRING_LENGTH as u32,
             string_length: l::STRING_CELL_LENGTH,
             kind_last: l::KIND_STRING_LAST,
+            bigint_length: l::BIGINT_CELL_LENGTH,
         },
         store: StoreFacts {
             int32: l::SMI_FIELD_INT32_IN_OBJECT as u32,
@@ -468,6 +469,8 @@ fn on_hot(cx: &mut TierCx<'_>, f: FunctionRef<'_>, _: HotReason) {
             ic_bias: plan.ic_bias,
             slot_bias: plan.slot_bias,
             drop_barrier: plan.drop_barrier,
+            // With a slot bias the test of the last slot fails, and has to.
+            context_trap: plan.slot_bias == 0,
         },
     };
     let result = match translate(&req) {

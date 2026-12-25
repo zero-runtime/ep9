@@ -113,13 +113,19 @@ impl X64 {
     }
 
     /// `rd = imm` with no 8-byte immediate (T1 text holds no absolute address, H38 R3): a
-    /// sign-extended imm32, a zero-extended imm32, or the high half shifted up with the low
-    /// half or-ed in through [`S0`] (`rd` is never [`S0`]).
+    /// sign-extended imm32, a zero-extended imm32, one that is rotated, or the high half shifted
+    /// up with the low half or-ed in through [`S0`] (`rd` is never [`S0`]).
     fn imm(&mut self, rd: Reg, imm: u64) -> OpResult {
         if let Ok(v) = i32::try_from(imm as i64) {
             self.put(e::mov_ri(rd, v));
         } else if imm <= u64::from(u32::MAX) {
             self.put(e::mov_r32_imm(rd, imm as u32));
+        } else if let Some(n) = (1..64).find(|&n| imm.rotate_right(n) <= u64::from(u32::MAX))
+            && imm as u32 != 0
+        {
+            // The Value of a small int32: 10 bytes in place of 20.
+            self.put(e::mov_r32_imm(rd, imm.rotate_right(n) as u32));
+            self.put_r(e::rol_ri(rd, n as u8))?;
         } else {
             debug_assert!(rd != S0);
             self.put(e::mov_ri(rd, (imm >> 32) as u32 as i32));
@@ -1194,6 +1200,23 @@ impl Ops for X64 {
         self.jcc(Cc::Ne, miss)?;
         self.put(e::mov_load(t, Mem::new(t, at(16)?)));
         Ok(())
+    }
+
+    fn tst32_imm(&mut self, a: R, imm: i32) -> OpResult {
+        self.put(e::test_r32_ri(reg(a), imm));
+        Ok(())
+    }
+
+    fn add_off(&mut self, r: R) -> OpResult {
+        self.put(e::add(reg(r), RDX));
+        Ok(())
+    }
+
+    fn kind_below(&mut self, r: R, off: u32, first: u8, l: Label) -> OpResult {
+        let m = Mem::new(reg(r), disp(i64::from(off))?);
+        self.put(e::movzx_load8(S0, m));
+        self.put(e::cmp_ri(S0, i32::from(first)));
+        self.jcc(Cc::Lo, l)
     }
 
     fn bits32(&mut self, dst: R, src: R, from: u32, width: u32) -> OpResult {

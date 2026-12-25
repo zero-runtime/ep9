@@ -231,6 +231,7 @@ fn programs() -> Vec<(&'static str, String)> {
         "arith/number-edges.js",
         "arith/int32-divide.js",
         "conv/truth-values.js",
+        "conv/masks-and-constants.js",
         "arrays/keyed-elements.js",
         "objects/ic-states.js",
         "objects/ic-stores.js",
@@ -326,8 +327,13 @@ fn the_shared_routine_is_what_runs() {
     // `f(...ARGS)` 4 times: the first call fills the slot in T0 or in the miss, the last 2 give the
     // result `real`, or `changed` with the changed code. Each in-line path misses on the operands.
     // `warm` makes the case of a name of a prototype, which comes only after some loads.
-    let rows: [(&str, &str, &str, Change, &str, &str); 40] = [
+    let rows: [(&str, &str, &str, Change, &str, &str); 45] = [
         ("a name key", "return a[b]", "P, 'x'", Next, "1", "2"),
+        ("not a string", "return !a", "'x'", Flip, "false", "true"),
+        ("not 0.5", "return !a", "0.5", Flip, "false", "true"),
+        ("not NaN", "return !a", "NaN", Flip, "true", "false"),
+        ("not a symbol", "return !a", "sym", Flip, "false", "true"),
+        ("not 0n", "return !a", "0n", Flip, "true", "false"),
         (
             "a name key out of line",
             "return a[b]",

@@ -131,7 +131,8 @@ fn the_facts_and_where_they_end() {
             &[56, 52, 88],
             &[88, 84, 122],
         ),
-        // A context: PushContext and PopContext, another context, a slot past the known ones.
+        // A context: PushContext and PopContext, another context, a slot past the known ones (the first
+        // access proves the highest slot of the scope).
         (
             "a) { let c = 1; a = () => c; c + c;",
             CONTEXT,
@@ -141,8 +142,8 @@ fn the_facts_and_where_they_end() {
         (
             "a) { let c = 1, d = 2; a = () => c + d; c; d; c;",
             CONTEXT,
-            &[68, 68, 8, 8, 8],
-            &[100, 100, 8, 8, 8],
+            &[68, 36, 8, 8, 8],
+            &[100, 52, 8, 8, 8],
         ),
         (
             "a) { let c = 1; a = () => c; { let d = c; a = () => d; c; c; d; } c; c;",
@@ -165,14 +166,73 @@ fn the_facts_and_where_they_end() {
         (
             "a) { let c = 1, d = 2; { let e = 3; a = () => c + d + e; } if (a) d; d; c;",
             CONTEXT,
-            &[68, 68, 68, 40, 40, 8],
-            &[100, 100, 100, 56, 56, 8],
+            &[68, 36, 68, 40, 40, 8],
+            &[100, 52, 100, 56, 56, 8],
         ),
         (
             "a) { let c = 1; a = () => c; try { a(); } catch { c; } c;",
             CONTEXT,
             &[68, 40, 8],
             &[100, 56, 8],
+        ),
+        // The first context access of a way proves the slot of the other ways too; a loop head has only
+        // what the way before it has.
+        (
+            "a) { let c = 1, d = 2; a = () => c + d; while (a) { let e = 3; a = () => e; if (e) c; else d; }",
+            CONTEXT,
+            &[68, 36, 68, 8, 40, 40],
+            &[100, 52, 100, 8, 56, 56],
+        ),
+        // `x & n` before a ToBoolean jump, and its result where something reads it. A result of a bit
+        // operator is an int32: 1 test less for the next one, and for the jump.
+        (
+            "a) { if (a & 4) return 1; return 2;",
+            &[Opcode::BitwiseAndSmi, Opcode::JumpIfToBooleanFalse],
+            &[20, 8],
+            &[27, 13],
+        ),
+        (
+            "a) { return a & 4 || a;",
+            &[Opcode::BitwiseAndSmi, Opcode::JumpIfToBooleanTrue],
+            &[24, 8],
+            &[26, 9],
+        ),
+        (
+            "a) { return (a | 0) >> 1 & 3 | 0;",
+            &[
+                Opcode::BitwiseOrSmi,
+                Opcode::ShiftRightSmi,
+                Opcode::BitwiseAndSmi,
+            ],
+            &[12, 8, 4, 12],
+            &[16, 20, 10, 16],
+        ),
+        // A ToBoolean jump on another value: to the target for true, and for false.
+        (
+            "a) { if (a) return 1; return 2;",
+            &[Opcode::JumpIfToBooleanFalse],
+            &[36],
+            &[54],
+        ),
+        (
+            "a, b) { if (a || b) return 1; return 2;",
+            &[Opcode::JumpIfToBooleanTrue],
+            &[40],
+            &[59],
+        ),
+        // A constant before a compare that jumps is an immediate, and the load of the left operand is the
+        // text of its instruction; not for a result that is read.
+        (
+            "a) { if (a === 5) return 1; return 2;",
+            &[Opcode::LdaSmi, Opcode::TestEqualStrict],
+            &[4, 20, 8, 8],
+            &[4, 26, 9, 9],
+        ),
+        (
+            "a) { return a === 5;",
+            &[Opcode::LdaSmi, Opcode::TestEqualStrict],
+            &[8, 32],
+            &[9, 43],
         ),
         // A compare with no jump after it, with a jump, and before a jump that is not its own.
         (

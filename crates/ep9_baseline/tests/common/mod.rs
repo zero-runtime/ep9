@@ -152,6 +152,7 @@ pub fn layout() -> VmLayout {
             string: l::SMI_STRING_LENGTH as u32,
             string_length: l::STRING_CELL_LENGTH,
             kind_last: l::KIND_STRING_LAST,
+            bigint_length: l::BIGINT_CELL_LENGTH,
         },
         store: StoreFacts {
             int32: l::SMI_FIELD_INT32_IN_OBJECT as u32,

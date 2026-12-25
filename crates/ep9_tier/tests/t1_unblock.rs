@@ -436,7 +436,8 @@ fn context_and_elements_stores_fire_the_gc_write_barrier() {
             "StaContextSlot depth 1",
             "var read, getA;
              const f = (function () { let a = 'x', b = 'x'; read = () => b; getA = () => a;
-               return function f(v) { let c = 1, d = 2; const h = () => c + d; a = v; h(); }; })();
+               return (function () { let c = 1, d = 2; const h = () => c + d;
+                 return function f(v) { a = v; }; })(); })();
              f('y'); f('y'); 0;",
             "let r = 0;
              for (let k = 0; k < 3; k++) { const v = {k}; f(v); r = r * 10 + (read() === v ? 2 : 1); } r;",

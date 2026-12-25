@@ -732,3 +732,15 @@ cbnz x12, .Ldiv32
 .Ldiv32_int:
 orr x0, x17, #0xfffe000000000000
 .Ldiv32:
+// op tst32_imm
+tst w9, #16
+// op tst32_imm_long
+mov x17, #5
+tst w9, w17
+// op kind_below
+ldrb w17, [x0, #5]
+cmp x17, #16
+b.lo .Lkind_below
+.Lkind_below:
+// op add_off
+add x9, x9, x2
