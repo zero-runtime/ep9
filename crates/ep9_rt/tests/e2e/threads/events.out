@@ -1,0 +1,27 @@
+true true 2
+TypeError MessageEvent constructor: Expected eventInitDict.source 
+TypeError MessageEvent constructor: Expected eventInitDict.ports[0] 
+TypeError MessageEvent constructor: Expected eventInitDict.ports[1] 
+DataCloneError Cannot clone object of unsupported type.
+DataCloneError Cannot clone object of unsupported type.
+A true true message 1 true "" "" null true true true true
+A listener object false false false true
+A on object 1
+A once 1
+A true true message 0 true "" "" null true true true true
+A listener object false false false true
+A on undefined undefined
+A true true message 0 true "" "" null true true true true
+A listener object false false false true
+A on object undefined
+A true true message 0 true "" "" null true true true true
+A listener string false false false true
+A on string undefined
+B by hand undefined
+B event message by hand []
+B other 5
+true true false
+B message dispatched
+B event message dispatched []
+B message undefined
+B event message undefined undefined

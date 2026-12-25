@@ -51,6 +51,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | R38 U4b node:url | `node:url`, its WHATWG part (src/web/url.rs, lib/url.js) | no |
 | R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the V8 stack API shim (map M4 W16 piece S1: `Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
 | MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, lib/fetch.js), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-73 (tests/hono/) | no |
+| M4 W6 P3 PORT | `node:worker_threads` without the Worker: MessageChannel, MessagePort, BroadcastChannel (`src/port.rs`, `src/node/worker_threads.rs`; the section below) | no |
 | MVP W4-4 SERVE | `Ep9.serve` (lazy; src/serve.rs, lib/serve.js) on src/net/http.rs and `ep9_http`; `ep9rt --port` (the default-export rule) | no |
 
 ## Stage 1 rules
@@ -462,11 +463,11 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 - Timers (`src/node/timers.rs`): `setTimeout` and `setInterval` give node's `Timeout`, `setImmediate` its
   `Immediate`, with node's fields, methods, number and `util.inspect` text; `clearTimeout` and
   `clearInterval` take the object, its number (once a program has read it: `+t`) or the text of the number.
-  A delay above 2^31-1, below 0 or NaN is 1, with node's warning. A timer or an immediate with `unref()`
-  does not keep the process alive. A Proxy of a timer, or an object that inherits from one, works as the
-  timer. Timers with the same delay are one list, and a due list runs before the next one starts. After an
-  immediate whose throw an `uncaughtException` listener took, the next immediate runs before the ticks and
-  jobs, as in node (`turn.rs`). Not as in node: after such a timer the ticks and jobs run first, and a
+  A delay above 2^31-1, below 0 or NaN is 1, with node's warning; one above it in a field is the largest. A
+  timer or an immediate with `unref()` does not keep the process alive. A Proxy of a timer, or an object that
+  inherits from one, works as the timer. Timers with the same delay are one list, and a due list runs before
+  the next one starts. As in node, an error that an `uncaughtException` listener takes queues an empty immediate, and
+  after an immediate the next one runs before the ticks and jobs. Not as in node: after a timer they run first, and a
   `refresh()` in them counts for the next timer; a Timeout shows one `TimersList` for all lists, an
   Immediate does not show the next one, `Symbol(triggerId)` is 1 (no async hooks), and a setter for a
   field on a prototype does not run when a timer is made.
@@ -491,6 +492,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:crypto` | `crypto.rs`, `lib/crypto.js` | `createHash` with sha256, sha1, md5 |
 | `node:readline` | `stream.rs`, `lib/readline.js` | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`; `startupSnapshot.isBuildingSnapshot` |
+| `node:worker_threads` | `worker_threads.rs`, `lib/worker_io.js`, `lib/worker_threads.js` | all but the Worker (its section below) |
 | the globals `AbortController`, `AbortSignal` | `abort.rs`, `lib/abort_controller.js` | all but the transfer to another thread |
 
 - Each is made at its first use, so the start of a program does not pay for them.
@@ -598,7 +600,7 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
   `stopImmediatePropagation`, `ERR_EVENT_RECURSION`. A listener that throws (or returns a
   promise that rejects) is an uncaught exception on the next tick: a process
   `uncaughtException` listener takes it, else exit 1 and the report.
-- The hooks of the later pieces are in the records: MessagePort (piece P3 PORT) uses
+- The hooks of the later pieces are in the records: MessagePort (`lib/worker_io.js`) uses
   `NodeEventTarget`, `defineEventHandler`, `kCreateEvent`, `kNewListener`, `kRemoveListener`,
   `createFastMessageEvent` and `setMessagePort` (until a call gives the class, no value is a
   MessagePort); AbortSignal (map M4 W7) uses `kTrustEvent`, `kWeakHandler` and
@@ -618,8 +620,44 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 - Gap (route ep9_vm, the GC): a weak listener (`kWeakHandler`) can live after a GC that would
   drop it in node: ep9's GC can keep the newest objects of a turn (a FinalizationRegistry probe
   keeps the last 2 of 4 objects; node drops all 4).
-- Not here yet: MessagePort (P3), the uncloneable mark of a MessageEvent (P5),
-  `captureRejections` of an EventEmitter.
+- Not here yet: `captureRejections` of an EventEmitter.
+
+## node:worker_threads: the message ports (map M4 W6, piece P3 PORT)
+
+```text
+port1.postMessage(v, list) ─► clone::serialize ─► the queue of the other end (port.rs) ─► its Signal
+POLL, after the tasks (loop_/handles.rs) ─► one turn for each message (turn.rs `messages`)
+CLOSE ─► the end of a closed port leaves; the other end gets a close letter ─► the event 'close'
+```
+
+- MessageChannel, MessagePort and BroadcastChannel (also the 3 lazy globals), `receiveMessageOnPort`,
+  the marks, the environment data and the constants of the main thread. The JS part is a port of
+  node's (`lib/worker_io.js`, `lib/worker_threads.js`); the native part follows
+  `src/node_messaging.cc`.
+- The order is node's. On Linux and macOS a POLL looks at the ports in the order of a list: a new port
+  goes to its end, and one that a listener makes or gets goes right behind the port of that listener
+  (`loop_/handles.rs`). On Windows it is the order of the first message. A POLL takes at most
+  max(1000, what waits) messages of one port. A listener or a tick that throws, with a listener of
+  `uncaughtException`, leaves the other messages to the next POLL. The CLOSE phase runs after CHECK, the
+  last closed port first.
+- A port with a `message` listener keeps the loop alive until `close()` or `unref()`. After the last
+  timer the program ends, or `beforeExit` comes: what that timer sends to a port with no reference is
+  not read before.
+- A port moves in a transfer list, also through `structuredClone`; the messages that wait go with it.
+  A message holds no object of the isolate that sent it: the bytes of a transferred ArrayBuffer are
+  copied out and in again, two copies (`structuredClone` in one isolate copies nothing), a SharedArrayBuffer goes
+  as its shared store, a port as its queue.
+- `src/port.rs` and `loop_/handles.rs` hold no JS value and work from any thread (the test
+  `two_loops_on_two_threads_talk`). For a Worker these are still missing: the start and the end of a
+  runtime on a second thread, and the table of the BroadcastChannel names of the first one
+  (`port::GroupNames`, a clone is the same table). The class goes into `makeWorker` of
+  `lib/worker_threads.js`.
+- Gaps: `new Worker()`, `moveMessagePortToContext` and the functions of `locks` throw an error that
+  names them. `postMessageToThread` finds no other thread. The property `prototype` of MessagePort and
+  MessageChannel is not writable, and their source text starts with `class`. A closed port in
+  `structuredClone` gives a DataCloneError, and `receiveMessageOnPort` of a port that was moved in the
+  same tick gives undefined; node 24.22.1 ends with a segmentation fault in both.
+- Tests: `loop_/handles_tests.rs`, the unit tests of `port.rs`, `tests/e2e/threads/`.
 
 ## node:vm (map M4 W8)
 
@@ -755,6 +793,10 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
   host object list). As node, the name, message and stack of each DOMException come after the
   value: the stack is read after the transferred buffers are detached, and it is cloned as a
   value (an object keeps its identity in the clone).
+- Fast forms of the writer (`write.rs`; the ways out: `tests/e2e/clone/fast_forms.js`): an object with
+  at most 16 keys, all of them names of data properties (`Writer::fields`), and an extensible Array
+  whose elements are a dense store with no hole (`Writer::elements`). After each value that is an
+  object the rest is read again, because a getter in it can have changed anything.
 - Gaps (G), each needs an API outside the public embedding API (route W6-HOOKS):
   - A generator, an array or string iterator, an `arguments` object and a module namespace
     clone as plain objects; node throws a DataCloneError (no public read of the object kind).
@@ -765,7 +807,7 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 - Other gaps (G): `new structuredClone()` throws (a built-in closure is no constructor; node's
   is a JS function); the text of a native function uses its `name` property; a Number is `I`
   when its value is an int32 (V8: when it is a Smi; a V8 double-kind array writes `N`, which
-  ep9 does when one element is not an int32). No MessagePort (piece P3).
+  ep9 does when one element is not an int32). No host objects of node but DOMException and MessagePort.
 - Gap (a product call; M, node v24.22.1): a getter that detaches an ArrayBuffer after it is
   written and before a view on it is written gives a DataCloneError in ep9 (the view is out of
   bounds) and no listed buffer is detached; node writes the view's stored offset and length (a

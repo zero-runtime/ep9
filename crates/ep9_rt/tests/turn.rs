@@ -154,7 +154,7 @@ fn c_an_unhandled_rejection_gives_status_1() {
     assert_eq!((status, out.as_str()), (0, "handled late\n"));
 }
 
-/// The keys of `K.cb`, the length of `K.ticks` and the objects in the table of the timers (`K[2][3]`)
+/// The keys of `K.cb`, the length of `K.ticks` and the objects in the table of the timers (`K.timers[3]`)
 /// after the run.
 fn keep_table_size(rt: &mut Runtime) -> (usize, f64, usize) {
     rt.isolate()
@@ -168,8 +168,8 @@ fn keep_table_size(rt: &mut Runtime) -> (usize, f64, usize) {
             let n = cx.get(keys, "length")?.as_number().expect("a length");
             let ticks = cx.get(k, "ticks")?.as_object().expect("K.ticks");
             let t = cx.get(ticks, "length")?.as_number().expect("a length");
-            let record = cx.get(k, "2")?.as_object().expect("K[2]");
-            let table = cx.get(record, "3")?.as_object().expect("K[2][3]");
+            let record = cx.get(k, "timers")?.as_object().expect("K.timers");
+            let table = cx.get(record, "3")?.as_object().expect("K.timers[3]");
             let places = cx.get(table, "length")?.as_number().expect("a length") as u32;
             let mut held = 0;
             for i in 0..places {

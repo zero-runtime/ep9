@@ -667,6 +667,7 @@ export const CHECKS = {
       'node/crypto.rs',
       'node/perf_hooks.rs',
       'node/stream.rs',
+      'node/worker_threads.rs',
       'clone/mod.rs',
       'clone/write.rs',
       'clone/read.rs',

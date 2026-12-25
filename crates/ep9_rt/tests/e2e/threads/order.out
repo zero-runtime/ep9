@@ -1,0 +1,53 @@
+A sync
+A tick 0
+A job 0
+A 1
+A tick 1
+A tick of the tick 1
+A job 1
+A microtask 1
+A tick of the job 1
+A 2
+A tick 2
+A tick of the tick 2
+A job 2
+A microtask 2
+A tick of the job 2
+A 3
+A tick 3
+A tick of the tick 3
+A job 3
+A microtask 3
+A tick of the job 3
+A immediate 0
+A immediate 1
+A immediate 2
+A immediate 3
+A port2 close
+A port1 close
+B port2 first
+B port1 2
+B immediate of port1 2
+B port2 3
+B immediate of port2 3
+B port1 4
+B immediate of port1 4
+B port2 5
+B immediate of port2 5
+B port1 6
+B immediate of port1 6
+C 1
+C 2
+C 3
+C 4
+C immediate
+D a
+D after await a
+D end a
+D b
+D after await b
+D end b
+E listens
+E waits
+F timer
+F message

@@ -1,0 +1,23 @@
+not a port -> throws TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+not a port -> throws TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+not a port -> throws TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+not a port -> throws TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+not a port -> throws TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+not a port -> throws TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+not a port -> throws TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance
+{ message: undefined } { message: { a: [ 1, <1 empty item>, 3 ], s: Set(1) { 1n } } } undefined { message: 'the other way' }
+{ message: 1 }
+{ message: 2 }
+7 1 0
+TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance TypeError
+TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance TypeError
+TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance TypeError
+TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance TypeError
+TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance TypeError
+TypeError ERR_INVALID_ARG_TYPE Invalid context argument TypeError
+TypeError ERR_INVALID_ARG_TYPE Invalid context argument TypeError
+TypeError ERR_INVALID_ARG_TYPE Invalid context argument TypeError
+Error ERR_CLOSED_MESSAGE_PORT Cannot send data on closed MessagePort Error
+Error ERR_CLOSED_MESSAGE_PORT Cannot send data on closed MessagePort Error
+{ message: 3 } undefined
+undefined undefined

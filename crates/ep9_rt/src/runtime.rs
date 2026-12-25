@@ -184,6 +184,8 @@ impl Runtime {
             exit: ExitState::default(),
             terminate: isolate.terminate_handle(),
             ticks_maybe: Cell::new(false),
+            tick_threw: Cell::new(false),
+            threads: Default::default(),
             vm: RefCell::default(),
             console: Default::default(),
             patterns: RefCell::default(),

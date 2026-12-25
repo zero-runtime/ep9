@@ -1,0 +1,64 @@
+number -> throws TypeError ERR_INVALID_ARG_TYPE Optional transferList argument must be an iterable
+string -> throws TypeError ERR_INVALID_ARG_TYPE Optional transferList argument must be an iterable
+true -> throws TypeError ERR_INVALID_ARG_TYPE Optional transferList argument must be an iterable
+zero -> throws TypeError ERR_INVALID_ARG_TYPE Optional transferList argument must be an iterable
+null -> true
+object -> true
+function -> true
+transfer 5 -> throws TypeError ERR_INVALID_ARG_TYPE Optional options.transfer argument must be an iterable
+transfer null -> throws TypeError ERR_INVALID_ARG_TYPE Optional options.transfer argument must be an iterable
+transfer undefined -> true
+transfer set -> true
+[5] -> throws DataCloneError 25 Found invalid value in transferList.
+[{}] -> throws DataCloneError 25 Found invalid value in transferList.
+a hole -> throws DataCloneError 25 Found invalid value in transferList.
+the source -> throws DataCloneError 25 Transfer list contains source port
+a set -> true
+iterator 5 -> true
+iterator gives 5 -> true
+next 1 -> true
+result 1 -> true
+transfer result 1 -> throws TypeError ERR_INVALID_ARG_TYPE Optional options.transfer argument must be an iterable
+view -> throws DataCloneError 25 Found invalid value in transferList.
+shared -> throws DataCloneError 25 Found invalid value in transferList.
+weak -> throws DataCloneError 25 Found invalid value in transferList.
+proxy -> throws DataCloneError 25 Found invalid value in transferList.
+channel -> throws DataCloneError 25 Found invalid value in transferList.
+url -> throws DataCloneError 25 Found invalid value in transferList.
+a list that throws -> throws RangeError undefined get
+an array with a getter -> throws RangeError undefined entry
+twice -> throws DataCloneError 25 Transfer list contains duplicate ArrayBuffer
+a buffer and a view of it -> true
+0 true 0
+again -> throws DataCloneError 25 Cannot transfer object of unsupported type.
+a detached buffer -> throws DataCloneError 25 An ArrayBuffer is detached and could not be cloned.
+not in the value -> true,true
+an error after the checks -> () => {} could not be cloned. false
+detached by a getter -> true
+a port not in the list -> throws DataCloneError 25 Object that needs transfer was found in message but not listed in transferList
+a port twice -> throws DataCloneError 25 Transfer list contains duplicate MessagePort
+two ports and a buffer -> true
+moved: transfer -> throws DataCloneError 25 MessagePort in transfer list is already detached
+moved: clone -> throws DataCloneError 25 Cannot clone object of unsupported type.
+moved: postMessage -> undefined
+moved: a value with no clone -> throws DataCloneError 25 () => {} could not be cloned.
+moved: hasRef, start, close -> false,,
+value 1
+value 1
+value 1
+value 1
+value 1
+value 1
+value 1
+value 1
+value 1
+value 1
+buffer 1,2,3 2 true 8
+value no b
+value { x: 1 }
+ports true true true 5
+structuredClone, not in the list -> throws DataCloneError 25 Object that needs transfer was found in message but not listed in transferList
+structuredClone of a channel -> throws DataCloneError 25 Object that needs transfer was found in message but not listed in transferList
+true false true { message: 'through' }
+structuredClone twice -> throws DataCloneError 25 Transfer list contains duplicate MessagePort
+structuredClone of a closed one -> throws DataCloneError 25 MessagePort in transfer list is already detached

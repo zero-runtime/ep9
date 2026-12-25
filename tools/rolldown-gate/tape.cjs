@@ -404,7 +404,7 @@ function player() {
   const later = []; // the places of the N events that happen by themselves
   const done = new Uint8Array(events.length);
   const functions = new Map(); // number on the tape -> function of this run
-  const pending = new Map(); // n of a call -> its { resolve, reject }
+  const pending = new Map(); // n of a call that waits for its settle -> its { resolve, reject }
   const put = (map, k, v) => (map.get(k) ?? map.set(k, []).get(k)).push(v);
 
   events.forEach((e, i) => {
@@ -457,6 +457,7 @@ function player() {
   }
   function settle(e) {
     const { resolve, reject } = pending.get(e.n);
+    pending.delete(e.n);
     for (const [file, bytes] of e.files ?? []) {
       fs.mkdirSync(path.dirname(fromTape(file)), { recursive: true });
       fs.writeFileSync(fromTape(file), fromTape(bytes), 'latin1');
@@ -518,15 +519,18 @@ function player() {
     }
     if (ret.a?.p !== 0) return decode(ret.a);
     return new Promise((resolve, reject) => {
+      if (!end) return;
       pending.set(e.n, { resolve, reject });
-      if (end) watch();
+      watch();
     });
   }
-  // The library keeps a process alive while it works; and a run that waits for ever must end.
+  // The library keeps a process alive while it works; and a run that waits for ever must end. With no promise
+  // open the library does nothing: a program that stops early ends by itself, and the calls that it did not
+  // make are in the report.
   let watcher;
   function watch() {
     watcher ??= setInterval(() => {
-      if (next >= later.length) {
+      if (pending.size === 0) {
         clearInterval(watcher);
         watcher = undefined;
       } else if (Date.now() - last > 30_000) {

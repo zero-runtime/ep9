@@ -182,6 +182,32 @@ fn new_bytes(rt: &Runtime, len: usize) -> Option<u64> {
     Some(c.to_value().to_bits())
 }
 
+/// A new BYTES cell with the bytes of `data`, or `None` if the heap cannot give it: `new_bytes` with no
+/// zeros written before the bytes. GC point.
+fn new_bytes_with(rt: &Runtime, data: &[u8]) -> Option<u64> {
+    let len = data.len();
+    if len as u64 > rt.heap.max_heap_bytes() as u64 {
+        return None;
+    }
+    let start = layout::BYTES_DATA as usize;
+    let size = start.checked_add(len.checked_next_multiple_of(8)?)?;
+    // SAFETY: each word is written below, with no GC point before.
+    let c = unsafe { rt.heap.alloc_unfilled(kinds::BYTES, size) }.ok()?;
+    init(
+        c,
+        layout::BYTES_LENGTH as usize,
+        crate::conv::num(len as f64),
+    );
+    // SAFETY: `c` is the new live BYTES cell of `size` bytes; [16, size) holds no Value, and no slice of
+    // a caller lies in a new cell. `len` and the zeros behind it (less than a word) end at `size`.
+    unsafe {
+        let to = c.field::<u8>(start);
+        core::ptr::copy_nonoverlapping(data.as_ptr(), to, len);
+        core::ptr::write_bytes(to.add(len), 0, size - start - len);
+    }
+    Some(c.to_value().to_bits())
+}
+
 /// The address of byte 0 of the BYTES cell `b`.
 fn bytes_data(b: u64) -> *mut u8 {
     debug_assert_eq!(kinds::cell_kind(b), kinds::BYTES.get());
@@ -733,6 +759,20 @@ fn allocate_fixed(rt: &Runtime, proto: u64, len: usize) -> BufResult<(u64, usize
         bytes_data(bytes).cast_const()
     };
     Ok((b, i as usize, base))
+}
+
+/// [`allocate`] of a buffer that is not resizable, with the bytes of `data`. GC point.
+pub(crate) fn allocate_with(rt: &Runtime, proto: u64, data: &[u8]) -> BufResult<u64> {
+    rt.buffers.drain_dead();
+    // GC points: `b` lives in a Rust local (CSS).
+    let len = data.len() as u64;
+    let b = new_buffer_object(rt, proto, ObjectClass::ArrayBuffer, len, None);
+    if len > 0 {
+        let bytes =
+            new_bytes_with(rt, data).ok_or(Fail::Range("Array buffer allocation failed"))?;
+        object::engine_slot_set(rt, b, slot::STORE, bytes);
+    }
+    Ok(b)
 }
 
 /// AllocateSharedArrayBuffer (§25.2.2.1): a new SharedArrayBuffer with prototype `proto` and

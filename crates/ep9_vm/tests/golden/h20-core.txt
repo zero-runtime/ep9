@@ -1220,6 +1220,10 @@ path: ep9_vm::abi::NO_SPAN
 embed (not core): pub fn prepare_process()
 path: ep9_vm::prepare_process = set_arm_init::prepare_process
 abi: impl<'s> Cx<'s> :: pub fn dense_items(&self, impl Into<Local<'s>>, u64, &mut [Local<'s>]) -> usize
+abi: impl<'s> Cx<'s> :: pub fn has_no_names(&self, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn may_have_private(&self, impl Into<Local<'s, JsObject>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn new_array_buffer_with(&mut self, impl Into<Local<'s>>, &[u8]) -> JsResult<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn own_enumerable_fields(&self, impl Into<Local<'s, JsObject>>, &mut [(Local<'s, JsKey>, Local<'s>)]) -> Option<usize>
 abi: impl<'s> Cx<'s> :: pub fn own_data_fields(&self, impl Into<Local<'s, JsObject>>, &mut [(Local<'s, JsKey>, Local<'s>)]) -> Option<usize>
 abi: impl<'s> Cx<'s> :: pub fn read_buffer_bytes(&mut self, impl Into<Local<'s>>, u64, u64, &mut Vec<u8>) -> JsResult<()>
 abi: impl<'s> Cx<'s> :: pub fn write_buffer_bytes(&mut self, impl Into<Local<'s>>, u64, &[u8]) -> JsResult<()>

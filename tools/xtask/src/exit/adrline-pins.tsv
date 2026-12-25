@@ -695,7 +695,7 @@ history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:232	Check
 history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:232	`cargo xtask adr-lint --base m4-p5` at f618a85: 2 FIX lines	05ed586a1	if rt\.kept_objects\.is_pending\(\) \{
 # T0-CONSTRUCT (2026-12-25): the comments on the count of a construct site and on the words of its frames changed in place.
 pin	H25-sandbox-readiness.md	crates/ep9_vm/src/construct_ic.rs:482-483	crates/ep9_vm/src/construct_ic.rs	^/// `call\:\:push_construct_stub\(cx, caller_fp, this, called, next_pc\)` and then$	0	^/// `call\:\:push_frame\(stub, 	0
-pin	H25-sandbox-readiness.md	crates/ep9_vm/src/array_buffer.rs:1594	crates/ep9_vm/src/array_buffer.rs	^    slots\[dv_slot::DATA\] =$	0
+pin	H25-sandbox-readiness.md	crates/ep9_vm/src/array_buffer.rs:1634	crates/ep9_vm/src/array_buffer.rs	^    slots\[dv_slot::DATA\] =$	0
 pin	13-execution-modes.md	crates/ep9_vm/src/construct_ic.rs:27-28	crates/ep9_vm/src/construct_ic.rs	^//! \- The count of a handler counts the constructs of the cold path \(saturating\); a hit writes nothing$	0	^//!   \(V9\-D6\)\. The count of a site with no handler counts every construct, 	0
 pin	13-execution-modes.md	crates/ep9_vm/src/construct_ic.rs:29-31	crates/ep9_vm/src/construct_ic.rs	^//!   body or T1 text makes, so it does not depend on the way\. The key and the initial shape are weak$	0	^//!   construct records again\.$	0
 # X64-DEP: H15:217 names `rustc_cmd` by a line number that it had at an older commit too, for another line.

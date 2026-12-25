@@ -121,6 +121,32 @@ impl<'s> Cx<'s> {
         self.buffer_result(r).map(Self::local)
     }
 
+    /// A new ArrayBuffer with prototype `proto` that has the bytes `bytes`:
+    /// [`Cx::allocate_array_buffer`] and [`Cx::write_buffer_bytes`], with no zeros written first. A
+    /// RangeError if there is no room. GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let b = cx.new_array_buffer_with(Local::null(), &[1, 2, 3])?;
+    ///     let mut out = Vec::new();
+    ///     cx.read_buffer_bytes(b, 0, 3, &mut out)?;
+    ///     assert_eq!((out, cx.array_buffer_byte_length(b)?), (vec![1, 2, 3], 3));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn new_array_buffer_with(
+        &mut self,
+        proto: impl Into<Local<'s>>,
+        bytes: &[u8],
+    ) -> JsResult<Local<'s, JsObject>> {
+        let p = proto_bits(proto.into());
+        let r = ab::allocate_with(self.rt(), p, bytes);
+        self.buffer_result(r).map(Self::local)
+    }
+
     /// AllocateSharedArrayBuffer (sec-allocatesharedarraybuffer): a new SharedArrayBuffer with
     /// prototype `proto` and `byte_length` zero bytes, growable up to `max` bytes with
     /// `Some(max)`. A RangeError as [`Cx::allocate_array_buffer`].

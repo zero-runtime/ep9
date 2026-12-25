@@ -21,7 +21,7 @@
 //!
 //! The ids `ep9:*` are not module ids: `require` and `import` cannot load them (the built-in
 //! table of `module/builtin.rs` does not have them). The records also hold the hooks of the
-//! later pieces: MessagePort (piece P3 PORT) uses `NodeEventTarget`, `defineEventHandler`,
+//! later pieces: MessagePort (`worker_threads.rs`) uses `NodeEventTarget`, `defineEventHandler`,
 //! `kCreateEvent`, `kNewListener`, `kRemoveListener` and `createFastMessageEvent`,
 //! `setMessagePort`; AbortSignal (map M4 W7) uses `kTrustEvent`, `kWeakHandler` and
 //! `kResistStopPropagation`. A listener that throws is an uncaught exception on the next tick
@@ -83,7 +83,9 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
                 "node:internal/deps/undici/undici",
                 include_str!("lib/message_event.js"),
             )?;
-            cx.call(f, Local::undefined(), &[event, n.into()])
+            let made = cx.call(f, Local::undefined(), &[event, n.into()])?;
+            super::worker_threads::link_message_event(cx, k, made)?;
+            Ok(made)
         }
         _ => Err(cx.throw_type_error(&format!("ep9_rt: no internal record {name}"))),
     }
@@ -124,7 +126,7 @@ macro_rules! lazy_names {
         [$name, concat!("get ", $name), concat!("set ", $name)]
     };
 }
-pub(super) use lazy_names;
+pub(crate) use lazy_names;
 
 /// The lazy globals of this file. Each getter reads its class from its record.
 const GLOBALS: [LazyGlobal; 4] = [
@@ -134,19 +136,23 @@ const GLOBALS: [LazyGlobal; 4] = [
     (lazy_names!("MessageEvent"), global_message_event),
 ];
 
-/// Defines the 4 lazy globals and the 2 of `abort.rs`: an accessor (not enumerable, configurable)
-/// until the first read or the first write with the global as the receiver; then node's data
-/// property (writable, not enumerable, configurable), and the global object keeps a fast shape
+/// Defines the 4 lazy globals, the 2 of `abort.rs` and the 3 of `worker_threads.rs`: an accessor
+/// (not enumerable, configurable) until the first read or the first write with the global as the
+/// receiver; then node's data property (writable, not enumerable, configurable), and the global object keeps a fast shape
 /// ([`settle`]). A write with another receiver lands on it ([`set_lazy`]).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
-    for ([name, get, set], getter) in GLOBALS.into_iter().chain(super::abort::GLOBALS) {
+    let more = super::abort::GLOBALS
+        .into_iter()
+        .chain(super::worker_threads::GLOBALS);
+    for ([name, get, set], getter) in GLOBALS.into_iter().chain(more) {
         let g = cx.global();
         let get_fn = cx.new_builtin_closure(getter, get, 0, k);
-        let name_str = cx.new_string(name)?;
-        let set_fn = cx.new_builtin_closure(set_lazy, set, 1, name_str);
+        // One lookup of the atom, for the setter and for the define: each start does this.
+        let key = cx.key(name);
+        let set_fn = cx.new_builtin_closure(set_lazy, set, 1, key);
         cx.define_property_or_throw(
             g,
-            name,
+            key,
             PropertyDescriptor {
                 value: None,
                 get: Some(get_fn.into()),
