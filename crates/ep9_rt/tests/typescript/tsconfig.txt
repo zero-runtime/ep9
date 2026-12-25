@@ -29,3 +29,47 @@ class B extends A { [Symbol.toStringTag] = `B${this.y}`; constructor(public y: n
 class C { static #n = 0; readonly id = ++C.#n; private readonly map = new Map<string, number>([["a", this.id]]); on = () => this.map.get(this.name); constructor(private name: string) {} } console.log(new C("a").on(), new C("a").on(), new C("b"));
 //+++ tsconfig.json
 { "compilerOptions": { "useDefineForClassFields": false } }
+//--- no_constructor.ts
+// node: no (it reads no tsconfig.json)
+const log: any[] = []; const at = (k: string): any => ({ toString() { log.push(k); return k; } });
+class A { a = 1; "b-c" = this.a + 1; 3 = "three"; #p = this.a; f = () => [this.#p, this.a]; static s = 5; static t?: 1; get p() { return this.#p; } } console.log(new A(), new A().p, new A().f(), A.length, A.s, "t" in A, String(A).slice(0, 18), Object.getOwnPropertyNames(A.prototype));
+class B { constructor() { throw new Error("never"); } } class C { x = 1; m() { return Object.keys(this); } } class D extends C { x = 2; y = this.x; } console.log(new C().m(), new D(), D.length, new (class { v = (() => { try { return new B(); } catch (e) { return (e as Error).message; } })(); })().v);
+// The key is a property key at each store, not at the class. A native field makes it one time.
+class K { [at("k")] = log.push("value"); static [at("s")] = 1; [at("none")]: 1; [at("m")]() {} } console.log(log.join()); new K(); new K(); console.log(log.join());
+class E { x = arguments_(); y = eval("this.x"); z = () => new.target; } function arguments_() { return 7; } console.log(new E().y, new E().z());
+//+++ tsconfig.json
+{ "compilerOptions": { "useDefineForClassFields": false } }
+//--- the_entry_is_in_no_project.ts
+// node: no (it reads no tsconfig.json)
+import { C } from "./listed.ts"; import { D } from "./only_imported.ts"; class A { x?: number; } console.log(Object.keys(new A()), Object.keys(new C()), Object.keys(new D()));
+//+++ tsconfig.json
+{ "compilerOptions": { "useDefineForClassFields": false }, "exclude": ["the_entry*"] }
+//+++ listed.ts
+export class C { x?: number; }
+//+++ only_imported.ts
+export class D { x?: number; }
+//--- the_entry_is_in_no_project.cts
+// node: no (it reads no tsconfig.json)
+const { C } = require("./listed.cts"); class A { x?: number; } console.log(Object.keys(new A()), Object.keys(new C()));
+//+++ tsconfig.json
+{ "compilerOptions": { "useDefineForClassFields": false }, "exclude": ["the_entry*"] }
+//+++ listed.cts
+exports.C = class { x?: number; };
+//--- the_entry_is_in_no_project.mts
+// node: no (it reads no tsconfig.json)
+import { C } from "./listed.mts"; class A { x?: number; } console.log(Object.keys(new A()), Object.keys(new C()));
+//+++ tsconfig.json
+{ "compilerOptions": { "useDefineForClassFields": false }, "exclude": ["the_entry*"] }
+//+++ listed.mts
+export class C { x?: number; }
+//--- c#/deep/ma#in.ts
+// node: no (it reads no tsconfig.json)
+import { C } from "../../lib/c.ts"; class A { x?: number; } console.log(Object.keys(new A()), Object.keys(new C()));
+//+++ tsconfig.json
+{ "files": [], "references": [{ "path": "./tsconfig.app.json" }, { "path": "./lib" }] }
+//+++ tsconfig.app.json
+{ "compilerOptions": { "useDefineForClassFields": false }, "include": ["c#"], } // a comment
+//+++ lib/tsconfig.json
+{ "compilerOptions": { "useDefineForClassFields": true } }
+//+++ lib/c.ts
+export class C { x?: number; }
