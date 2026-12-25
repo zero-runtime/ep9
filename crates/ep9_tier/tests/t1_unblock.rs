@@ -310,6 +310,11 @@ fn to_object_gives_an_object_for_each_value() {
 
 #[test]
 fn class_constructor_r1_leave_at_every_offset() {
+    // On Windows, a build with no optimization needs more stack than the 2 MiB of a test thread.
+    guarded(class_constructor_leaves);
+}
+
+fn class_constructor_leaves() {
     // Rule R1: leaving to T0 at every bytecode offset of BOTH a base class constructor and a
     // derived class constructor produces identical results to T0 (including super(), return
     // override, missing super() ReferenceError, and calling without `new` TypeError).
