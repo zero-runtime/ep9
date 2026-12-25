@@ -239,6 +239,9 @@ fn exit_statuses_of_the_command_line() {
         &["--lazy-eval"],
         &["--lazy-eval", "yes", "-e", "0"],
         &["--lazy-eval=", "-e", "0"],
+        &["--lazy-files"],
+        &["--lazy-files", "yes", "-e", "0"],
+        &["--lazy-files=", "-e", "0"],
         &["--module", "--script", "-e", "0"],
         // ep9rt has no unit loader (`ep9 run` has one).
         &["--unit-dir", "u", "-e", "0"],
@@ -258,10 +261,15 @@ fn exit_statuses_of_the_command_line() {
     assert_eq!(out.code, Some(0));
     assert!(out.stdout.starts_with("usage: ep9rt"), "{}", out.stdout);
     let default = format!(
-        "Function() bodies); default: {}\n  -h, --help ",
+        "Function() bodies); default: {}\n  --lazy-files ",
         ep9_frontend::LazyEval::DEFAULT.name()
     );
     assert!(out.stdout.contains(&default), "{}", out.stdout);
+    let files = format!(
+        "off with --lazy-eval off;\n                       default: {}\n",
+        ep9_frontend::LazyEval::FILES.name()
+    );
+    assert!(out.stdout.contains(&files), "{}", out.stdout);
     // A panic on the isolate thread: the hook, status 70, in the unwind and the abort form.
     let out = ep9rt(&["-e", "print(1)"], &[("EP9_RT_FAULT", "panic")]);
     assert_eq!((out.code, out.stdout.as_str()), (Some(70), ""));
@@ -323,6 +331,68 @@ fn the_default_reaches_eval() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+/// Which files compile only the functions that run: `string-compiles` of `--load-stats` counts the
+/// functions that compiled alone. Each file has 3 functions that are too long to compile with the
+/// code around them, and 2 of them run.
+#[test]
+fn lazy_files_reach_scripts_and_modules() {
+    let dir = std::env::temp_dir().join(format!("ep9-rt-lazy-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a test directory");
+    let long = "a".repeat(200);
+    let text = |blanks: usize| {
+        let f = |name: &str, body: &str| format!("function {name}() {{ {body}; /* {long} */ }}\n");
+        let functions = [
+            f("one", "return two()"),
+            f("two", "return 2"),
+            f("three", &format!("one(){}", " ".repeat(blanks))),
+        ];
+        format!("{}print(one(), one());", functions.concat())
+    };
+    let small = dir.join("small.js");
+    std::fs::write(&small, text(0)).expect("small.js");
+    let large = dir.join("large.js");
+    std::fs::write(&large, text(ep9_frontend::MIN_FILE)).expect("large.js");
+    let compiles = |flags: &[&str], file: &std::path::Path| {
+        let mut args = vec!["--load-stats"];
+        args.extend(flags);
+        args.push(file.to_str().expect("a UTF-8 path"));
+        let out = ep9rt(&args, &[]);
+        assert_eq!(
+            (out.code, out.stdout.as_str()),
+            (Some(0), "2 2\n"),
+            "{}",
+            out.stderr
+        );
+        let line = out
+            .stderr
+            .lines()
+            .find_map(|l| l.strip_prefix("load-stats: string-compiles "));
+        line.expect("the count").to_owned()
+    };
+    let (off, on, force) = ("--lazy-files=off", "--lazy-files=on", "--lazy-files=force");
+    let default = match ep9_frontend::LazyEval::FILES {
+        ep9_frontend::LazyEval::Off => ("0", "0"),
+        ep9_frontend::LazyEval::On => ("0", "2"),
+        ep9_frontend::LazyEval::Force => ("2", "2"),
+    };
+    for script in [&[][..], &["--script"], &["--module"]] {
+        for (flags, of_small, of_large) in [
+            (&[][..], default.0, default.1),
+            (&[off], "0", "0"),
+            (&[on], "0", "2"),
+            (&[force], "2", "2"),
+            // Only the lazy hooks compile a stub.
+            (&["--lazy-eval=off", force], "0", "0"),
+        ] {
+            let flags = [script, flags].concat();
+            assert_eq!(compiles(&flags, &small), of_small, "{flags:?}");
+            assert_eq!(compiles(&flags, &large), of_large, "{flags:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

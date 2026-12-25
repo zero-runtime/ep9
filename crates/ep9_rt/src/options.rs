@@ -25,6 +25,10 @@ pub struct RuntimeOptions {
     /// code and of `Function()` bodies compile. No execution mode: a program sees it only in R2,
     /// an unsupported construct that throws at the first call, not at the eval.
     pub lazy_eval: LazyEval,
+    /// The same for the files of the program: which modules and scripts compile only the
+    /// functions that run (`ep9_frontend::set_lazy_files`). A program sees nothing of it. Off
+    /// when `lazy_eval` is off, and with `units`: a unit file has every function.
+    pub lazy_files: LazyEval,
     /// The native stack of the isolate thread that [`run`](crate::run) spawns, in MiB.
     pub stack_mib: usize,
     pub entry: Entry,
@@ -57,6 +61,7 @@ impl Default for RuntimeOptions {
             dispatch: Dispatch::DEFAULT,
             feedback_threshold: IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD,
             lazy_eval: LazyEval::DEFAULT,
+            lazy_files: LazyEval::FILES,
             stack_mib: 64,
             entry: Entry::Eval {
                 code: String::new(),
@@ -69,6 +74,18 @@ impl Default for RuntimeOptions {
             port: None,
             units: None,
             load_stats: false,
+        }
+    }
+}
+
+impl RuntimeOptions {
+    /// What `lazy_files` comes to with the other options.
+    pub(crate) fn files_mode(&self) -> LazyEval {
+        let whole = self.lazy_eval == LazyEval::Off || self.units.is_some();
+        if whole {
+            LazyEval::Off
+        } else {
+            self.lazy_files
         }
     }
 }

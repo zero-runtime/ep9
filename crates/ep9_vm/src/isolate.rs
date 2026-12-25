@@ -847,6 +847,7 @@ fn run_unit(cx: &mut Cx, unit: VerifiedUnit, file: &str) -> Res<u64> {
     let module = unit.header.code_kind == ep9_bytecode::CodeKind::Module;
     let index = u32::try_from(rt.units.borrow().len()).expect("fewer than 2^32 units");
     let lu = LoadedUnit::load(rt, unit, file.to_string(), index);
+    crate::lazy_eval::begin_file(&lu);
     let entry: *const FunctionInfo = &lu.infos[0];
     rt.units.borrow_mut().push(lu);
     let f = object::new_function(rt, entry, UNDEFINED);

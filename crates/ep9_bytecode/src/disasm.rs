@@ -83,7 +83,14 @@ pub fn disassemble(unit: &CompiledUnit) -> String {
         let slots: Vec<String> = sc
             .slots
             .iter()
-            .map(|sl| format!("{}:{}", string_text(unit, sl.name.0), sl.mode.name()))
+            .enumerate()
+            .map(|(i, sl)| {
+                let slot = format!("{}:{}", string_text(unit, sl.name.0), sl.mode.name());
+                match sc.places.as_ref().map(|places| places[i]) {
+                    Some(place) => format!("{place}={slot}"),
+                    None => slot,
+                }
+            })
             .collect();
         let _ = writeln!(
             s,

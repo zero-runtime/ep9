@@ -1563,6 +1563,37 @@ impl UnitBuilder {
         self.scopes.push(Scope {
             outer,
             slots,
+            places: None,
+            kind: scope.kind,
+            flags: scope.flags,
+        });
+        ScopeId(self.scopes.len() as u32 - 1)
+    }
+
+    /// Adds `scope`, a scope around the function of a fragment unit of a file, below `outer`, with
+    /// only the `slots` that the function can use: the context slot of each one in ascending order,
+    /// and its name.
+    ///
+    /// # Panics
+    ///
+    /// As [`UnitBuilder::add_scope`].
+    pub fn add_part_of_scope<'t>(
+        &mut self,
+        scope: &Scope,
+        outer: Option<ScopeId>,
+        slots: impl IntoIterator<Item = (u32, &'t str, VariableMode)>,
+    ) -> ScopeId {
+        let scratch = self.scratch.as_mut().expect("the unit has its buffers");
+        let pool = &mut scratch.pool;
+        let slot = |(place, name, mode)| {
+            let name = StringId(pool.intern_text(name));
+            (ScopeSlot { name, mode }, place)
+        };
+        let (slots, places): (Vec<_>, Vec<_>) = slots.into_iter().map(slot).unzip();
+        self.scopes.push(Scope {
+            outer,
+            slots,
+            places: Some(places.into()),
             kind: scope.kind,
             flags: scope.flags,
         });
@@ -1590,6 +1621,7 @@ impl UnitBuilder {
             flags,
             outer,
             slots,
+            places: None,
         });
         ScopeId(self.scopes.len() as u32 - 1)
     }

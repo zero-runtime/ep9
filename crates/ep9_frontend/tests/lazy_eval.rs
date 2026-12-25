@@ -128,7 +128,8 @@ fn auto_on_a_calling_top_level() {
         ("function C() {} new C();", true),
         ("function t() {} for (var v of [1]) {}", true),
         ("function t() {} eval('t()');", false),
-        ("async function t() {} t();", false),
+        ("async function t() {} t();", true),
+        ("function t() {} with (o) t();", false),
         ("class S { static #x = 1; static { S.y = 2; } }", false),
         ("var f = () => 1;", true),
     ] {

@@ -24,7 +24,9 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-use ep9_frontend::{CodegenError, CompileError, CompileOptions, Position, SourceOpts, Strictness};
+use ep9_frontend::{
+    CodegenError, CompileError, CompileOptions, FileKind, Position, SourceOpts, Strictness,
+};
 use ep9_vm::{Isolate, IsolateConfig};
 
 use crate::error::{EXIT_INTERNAL, EXIT_JS_ERROR, EXIT_OK, RtError};
@@ -105,6 +107,7 @@ impl Runtime {
         }
         load::reset();
         let mut trace = Trace::new();
+        ep9_frontend::set_lazy_files(opts.files_mode());
         let config = IsolateConfig {
             heap: opts.heap,
             dispatch: opts.dispatch,
@@ -419,7 +422,7 @@ impl Runtime {
             if let Some(a) = asked.take() {
                 a.refuse();
             }
-            let flags = self.shared.loader.borrow_mut().typescript.for_entry(&name);
+            let flags = self.shared.loader.borrow_mut().typescript.flags(&name);
             match typescript::commonjs_entry(&source, flags, goal == Goal::Detect) {
                 Ok(Some(unit)) => {
                     return Ok(self.cjs_entry(&name, real, Format::Cjs, Some(unit)));
@@ -479,8 +482,7 @@ impl Runtime {
             // Eval and Detect became another goal above.
             Goal::Script | Goal::Eval | Goal::Detect => {
                 load::count(what);
-                let opts = SourceOpts::script(Strictness::Sloppy);
-                let unit = ep9_frontend::compile(&source, opts, CompileOptions::default())
+                let unit = ep9_frontend::compile_file(&source, FileKind::Script)
                     .map_err(|e| self.entry_compile_error(&file, &e, false))?;
                 Ok(EntryJob::Script { unit, file })
             }
@@ -499,14 +501,13 @@ impl Runtime {
                 let unit = match asked.and_then(Asked::take) {
                     Some(unit) => unit,
                     None if typescript::is(&name) => {
-                        let flags = self.shared.loader.borrow_mut().typescript.for_entry(&name);
+                        let flags = self.shared.loader.borrow_mut().typescript.flags(&name);
                         typescript::compile_module(&source, flags)
                             .map_err(|e| self.entry_compile_error(&file, &e, false))?
                     }
                     None => {
                         load::count(what);
-                        let opts = CompileOptions::default();
-                        ep9_frontend::compile(&source, SourceOpts::module(), opts)
+                        ep9_frontend::compile_file(&source, FileKind::Module)
                             .map_err(|e| self.entry_compile_error(&file, &e, false))?
                     }
                 };

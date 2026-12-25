@@ -1,12 +1,14 @@
 //! The statement, function and class rules of the recognizer.
 
+use super::class::ClassForm;
 use super::lex::T;
+use super::module::Code;
 use super::names::ARGUMENTS as ARGUMENTS_NAME;
-use super::{ClassNode, Context, Gram, LATER, Label, NameId, Parser, Reason};
+use super::{Context, Gram, LATER, Label, NameId, Parser, Reason};
 
 /// Where a declaration stands.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Place {
+pub(super) enum Place {
     /// The top of the program or of a function body: a function declaration is like a `var`.
     Top,
     /// In a block or a switch: in strict code a function declaration is lexical; in sloppy code
@@ -18,11 +20,13 @@ enum Place {
 
 /// What a declared name is.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     /// `var`, and a function declaration at the top of a body.
     Var,
     /// `let`, `const` and a catch parameter.
     Lexical,
+    /// A plain function declaration in a block of sloppy code.
+    BlockFunction,
     Parameter,
 }
 
@@ -40,6 +44,7 @@ pub(super) struct Shape {
     /// The pass is for the compile of this function alone ([`Parser::goal`]).
     pub(super) goal: bool,
     pub(super) generator: bool,
+    pub(super) is_async: bool,
     pub(super) accessor: Accessor,
     /// A method, an accessor or a constructor: `super.x`, and no parameter twice.
     pub(super) method: bool,
@@ -65,14 +70,17 @@ pub(super) struct Parameters {
 }
 
 /// What the directives at the start of a body say.
-struct Directives {
+pub(super) struct Directives {
     use_strict: bool,
     /// The end of the last one (only with one at least).
     end: u32,
 }
 
-impl Parser<'_> {
+impl<const FILE: bool> Parser<'_, FILE> {
     pub(super) fn program(&mut self) -> Gram {
+        if self.code == Code::Module {
+            return self.module();
+        }
         self.lx.next();
         self.directives()?;
         self.statements(T::End, Place::Top)?;
@@ -83,7 +91,7 @@ impl Parser<'_> {
     /// The string statements at the start of a program or a body. A `"use strict"` makes the code
     /// strict from the next statement on: that one can start with a string too and hold functions,
     /// as in `'use strict'; 'a' + function (b, b) {}`.
-    fn directives(&mut self) -> Gram<Directives> {
+    pub(super) fn directives(&mut self) -> Gram<Directives> {
         let mut out = Directives {
             use_strict: false,
             end: 0,
@@ -109,14 +117,16 @@ impl Parser<'_> {
     }
 
     /// Statements up to `end`, which stays the current token.
-    fn statements(&mut self, end: T, place: Place) -> Gram {
+    pub(super) fn statements(&mut self, end: T, place: Place) -> Gram {
+        let units = self.lx.units_before();
         while self.lx.kind != end {
+            self.lx.statement_starts(units);
             self.statement(place)?;
         }
         Ok(())
     }
 
-    fn statement(&mut self, place: Place) -> Gram {
+    pub(super) fn statement(&mut self, place: Place) -> Gram {
         let around = self.enter()?;
         match self.lx.kind {
             T::LBrace => self.block()?,
@@ -136,7 +146,8 @@ impl Parser<'_> {
                 }
             }
             T::Return => self.return_statement()?,
-            T::Function => self.function_declaration(place)?,
+            T::Function => self.function_declaration(self.lx.start, false, place)?,
+            T::Async => self.async_statement(place)?,
             T::Let | T::Const => {
                 let constant = self.lx.kind == T::Const;
                 if place == Place::Single {
@@ -161,7 +172,7 @@ impl Parser<'_> {
                 if place == Place::Single {
                     return self.unexpected();
                 }
-                self.class(true)?;
+                self.class(ClassForm::Declaration)?;
             }
             T::While => {
                 self.lx.next();
@@ -195,7 +206,7 @@ impl Parser<'_> {
 
     /// `;`, or a place where the grammar puts one.
     #[inline(always)]
-    fn semicolon(&mut self) -> Gram {
+    pub(super) fn semicolon(&mut self) -> Gram {
         match self.lx.kind {
             T::Semi => {
                 self.lx.next();
@@ -284,6 +295,7 @@ impl Parser<'_> {
             });
             self.lx.next();
             self.lx.next();
+            self.lx.one_unit();
             if self.labels.len() - self.cx.labels as usize > super::MAX_NEST as usize {
                 return self.fail(Reason::Depth);
             }
@@ -308,7 +320,9 @@ impl Parser<'_> {
         let around = self.names.open();
         let in_switch = core::mem::replace(&mut self.cx.in_switch, true);
         let mut default = false;
+        let units = self.lx.units_before();
         while self.lx.kind != T::RBrace {
+            self.lx.statement_starts(units);
             if self.lx.kind == T::Default {
                 if core::mem::replace(&mut default, true) {
                     return self.unexpected();
@@ -320,6 +334,7 @@ impl Parser<'_> {
             }
             self.expect(T::Colon)?;
             while !matches!(self.lx.kind, T::Case | T::Default | T::RBrace) {
+                self.lx.statement_starts(units);
                 self.statement(Place::Block)?;
             }
         }
@@ -344,6 +359,10 @@ impl Parser<'_> {
             }
             let block = self.names.open_catch_block();
             self.block_in(block)?;
+            // A simple parameter does not stop the hoist of a block function (Annex B.3.4).
+            if self.names.stops_a_hoist() {
+                return self.fail(Reason::SloppyBlockFunction);
+            }
             // A `var` with the name of the parameter (Annex B.3.4) is refused here.
             let closed = self.names.close(around);
             self.named(closed)?;
@@ -372,7 +391,9 @@ impl Parser<'_> {
     fn initializer(&mut self, needed: bool, no_in: bool) -> Gram {
         if self.lx.kind == T::Assign {
             self.lx.next();
+            let open = core::mem::replace(&mut self.exports.open, false);
             self.assign(no_in)?;
+            self.exports.open = open;
         } else if needed {
             return self.unexpected();
         }
@@ -381,6 +402,12 @@ impl Parser<'_> {
 
     fn for_statement(&mut self) -> Gram {
         self.lx.next();
+        // `for await (x of y)`.
+        let awaits = self.lx.kind == T::Await && self.cx.awaits;
+        if awaits {
+            self.cx.placed = self.lx.start;
+            self.lx.next();
+        }
         self.expect(T::LParen)?;
         // The names of the head have a scope around the head and the body.
         let around = self.names.open();
@@ -409,6 +436,9 @@ impl Parser<'_> {
             }
             _ => self.for_head_expression()?,
         };
+        if awaits && !(each && self.lx.kind != T::In) {
+            return self.unexpected();
+        }
         if each {
             let of = self.lx.kind != T::In;
             self.lx.next();
@@ -494,7 +524,9 @@ impl Parser<'_> {
     /// `name`, `name = value`, `key: target` or `key: target = value`.
     fn binding_property(&mut self, kind: Kind) -> Gram {
         let (token, start, end) = (self.lx.kind, self.lx.start, self.lx.end());
+        let open = core::mem::replace(&mut self.exports.open, false);
         self.property_key()?;
+        self.exports.open = open;
         if self.lx.kind == T::Colon {
             self.lx.next();
             self.binding_target(kind)?;
@@ -509,22 +541,30 @@ impl Parser<'_> {
     }
 
     /// Declares the current token, a name.
-    fn binding_name(&mut self, kind: Kind) -> Gram {
+    pub(super) fn binding_name(&mut self, kind: Kind) -> Gram {
         let id = self.intern()?;
         self.declare(id, kind)?;
         self.lx.next();
         Ok(())
     }
 
-    fn declare(&mut self, id: NameId, kind: Kind) -> Gram {
+    pub(super) fn declare(&mut self, id: NameId, kind: Kind) -> Gram {
         if id <= ARGUMENTS_NAME {
             return self.fail(Reason::EvalOrArguments);
+        }
+        if self.exports.open {
+            self.exports.add(id);
         }
         match kind {
             Kind::Var => self.names.declare_var(id),
             Kind::Lexical => {
                 let declared = self.names.declare(id);
                 self.named(declared)?;
+            }
+            Kind::BlockFunction => {
+                let declared = self.names.declare(id);
+                self.named(declared)?;
+                self.names.declare_block_function(id);
             }
             Kind::Parameter => self.repeats |= !self.names.declare_parameter(id),
         }
@@ -569,23 +609,40 @@ impl Parser<'_> {
         Ok(list)
     }
 
-    fn function_declaration(&mut self, place: Place) -> Gram {
-        let start = self.lx.start;
+    /// `async function f() {}`, or an expression.
+    #[cold]
+    fn async_statement(&mut self, place: Place) -> Gram {
+        let (start, mark) = (self.lx.start, self.lx.mark());
+        self.lx.next();
+        if self.lx.kind == T::Function {
+            return self.function_declaration(start, true, place);
+        }
+        self.lx.reset(mark);
+        self.expression(false)?;
+        self.semicolon()
+    }
+
+    /// From the `function` token on. The declaration starts at `start`.
+    fn function_declaration(&mut self, start: u32, is_async: bool, place: Place) -> Gram {
         self.lx.next();
         let generator = self.star();
-        if self.lx.kind != T::Ident {
+        if !matches!(self.lx.kind, T::Ident | T::Async) {
             return self.unexpected();
         }
         let kind = match place {
             Place::Top => Kind::Var,
-            Place::Block if self.cx.strict => Kind::Lexical,
+            // Annex B.3.3 is about plain functions only.
+            Place::Block if self.cx.strict || is_async || generator => Kind::Lexical,
+            Place::Block => Kind::BlockFunction,
             _ => return self.fail(Reason::SloppyBlockFunction),
         };
         self.binding_name(kind)?;
+        self.exports.open = false;
         self.function(Shape {
             start,
             goal: start == self.goal,
             generator,
+            is_async,
             accessor: Accessor::No,
             method: false,
             derived_constructor: false,
@@ -595,13 +652,13 @@ impl Parser<'_> {
         Ok(())
     }
 
-    pub(super) fn function_expression(&mut self) -> Gram {
-        let start = self.lx.start;
+    /// From the `function` token on. The expression starts at `start`.
+    pub(super) fn function_expression(&mut self, start: u32, is_async: bool) -> Gram {
         let (hinted, goal) = (start == self.hint, start == self.goal);
         self.lx.next();
         let generator = self.star();
         let mut own_name = None;
-        if self.lx.kind == T::Ident {
+        if matches!(self.lx.kind, T::Ident | T::Async) {
             let id = self.intern()?;
             if id <= ARGUMENTS_NAME {
                 return self.fail(Reason::EvalOrArguments);
@@ -613,6 +670,7 @@ impl Parser<'_> {
             start,
             goal,
             generator,
+            is_async,
             accessor: Accessor::No,
             method: false,
             derived_constructor: false,
@@ -623,7 +681,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    fn star(&mut self) -> bool {
+    pub(super) fn star(&mut self) -> bool {
         let star = self.lx.kind == T::Star;
         if star {
             self.lx.next();
@@ -640,8 +698,10 @@ impl Parser<'_> {
         let stub = root != LATER && cold != root;
         self.cx = Context {
             strict: around.strict,
-            // A `yield` in the parameters is an error, also in those of a generator.
+            // A `yield` in the parameters is an error, also in those of a generator, and so is an
+            // `await`.
             generator: false,
+            awaits: false,
             returns: true,
             new_target: true,
             super_property: shape.method,
@@ -653,7 +713,10 @@ impl Parser<'_> {
             labels: self.labels.len() as u32,
             uses: 0,
             placed: 0,
+            classes: around.classes,
+            private: false,
         };
+        let units = self.lx.units_before();
         let f = self.names.open_function(shape.own_name);
         let list = self.parameters()?;
         let fits = match shape.accessor {
@@ -668,6 +731,7 @@ impl Parser<'_> {
         // The facts are of the body alone: oxc reads the parameters.
         self.cx.uses = 0;
         self.cx.generator = shape.generator;
+        self.cx.awaits = shape.is_async;
         if stub {
             self.cx.root = LATER;
         }
@@ -677,9 +741,15 @@ impl Parser<'_> {
         if let Some(keep_to) = self.function_statements(list.simple, list.repeats)? {
             self.nodes[node as usize].keep_to = keep_to;
         }
-        self.close_node(node, f, self.lx.end(), stub || shape.goal)?;
-        self.cx = around;
+        // In a class the function around it can be a joined one, which is known at the end of that.
+        let needed = stub || shape.goal || self.cx.classes > 0;
+        self.close_node(node, f, self.lx.end(), needed)?;
+        self.cx = Context {
+            private: around.private || self.cx.private,
+            ..around
+        };
         self.lx.next();
+        self.lx.brackets_closed(units);
         Ok(node)
     }
 
@@ -692,137 +762,5 @@ impl Parser<'_> {
         }
         self.statements(T::RBrace, Place::Top)?;
         Ok(directives.use_strict.then_some(directives.end))
-    }
-
-    /// A class, from the `class` token to after its `}`.
-    pub(super) fn class(&mut self, declaration: bool) -> Gram {
-        let around_step = self.enter()?;
-        let strict = core::mem::replace(&mut self.cx.strict, true);
-        let start = self.lx.start;
-        self.lx.next();
-        let mut name = None;
-        if self.lx.kind == T::Ident {
-            let id = self.intern()?;
-            if declaration {
-                self.declare(id, Kind::Lexical)?;
-            }
-            name = Some(id);
-            self.lx.next();
-        } else if declaration {
-            return self.unexpected();
-        }
-        // The class sees its own name in a scope of its own.
-        let around = self.names.open();
-        if let Some(id) = name {
-            self.declare(id, Kind::Lexical)?;
-        }
-        let derived = self.lx.kind == T::Extends;
-        if derived {
-            self.lx.next();
-            let e = self.call_or_member()?;
-            self.value(e)?;
-        }
-        self.expect(T::LBrace)?;
-        let mut constructor = None;
-        while self.lx.kind != T::RBrace {
-            if self.lx.kind == T::Semi {
-                self.lx.next();
-            } else {
-                self.class_element(derived, start == self.goal, &mut constructor)?;
-            }
-        }
-        self.classes.push(ClassNode {
-            start,
-            end: self.lx.end(),
-            constructor,
-            placed: self.cx.placed > start,
-        });
-        let closed = self.names.close(around);
-        self.named(closed)?;
-        self.cx.strict = strict;
-        self.lx.next();
-        self.leave(around_step)
-    }
-
-    /// A method, an accessor or the constructor of a class. `goal`: the pass is for the compile of
-    /// that constructor. `constructor`: its node.
-    fn class_element(&mut self, derived: bool, goal: bool, constructor: &mut Option<u32>) -> Gram {
-        let mut start = self.lx.start;
-        let mut is_static = false;
-        // The word that is the name of the element after all: `static() {}`, `get() {}`.
-        let mut named = false;
-        if self.lx.kind == T::Static {
-            self.lx.next();
-            match self.lx.kind {
-                T::LParen => named = true,
-                T::LBrace => return self.fail(Reason::StaticBlock),
-                _ => (is_static, start) = (true, self.lx.start),
-            }
-        }
-        let mut accessor = Accessor::No;
-        let generator = !named && self.star();
-        if !named && !generator {
-            let word = match self.lx.kind {
-                T::Ident => self.lx.text(),
-                T::Async => b"async",
-                _ => b"",
-            };
-            if matches!(word, b"get" | b"set" | b"async") {
-                self.lx.next();
-                named = self.lx.kind == T::LParen;
-                if !named {
-                    accessor = match word {
-                        b"get" => Accessor::Get,
-                        b"set" => Accessor::Set,
-                        _ => return self.fail(Reason::Async),
-                    };
-                    if matches!(self.lx.kind, T::Assign | T::Semi | T::RBrace) {
-                        return self.fail(Reason::ClassField);
-                    }
-                }
-            }
-        }
-        let mut is_constructor = false;
-        if !named {
-            let name = match self.lx.kind {
-                T::Str => {
-                    let raw = self.lx.text();
-                    if raw.contains(&b'\\') {
-                        return self.fail(Reason::ClassElement);
-                    }
-                    &raw[1..raw.len() - 1]
-                }
-                kind if kind.is_word() => self.lx.text(),
-                _ => b"",
-            };
-            is_constructor = !is_static && name == b"constructor";
-            if is_static && name == b"prototype" {
-                return self.fail(Reason::ClassElement);
-            }
-            self.property_key()?;
-        }
-        if self.lx.kind != T::LParen {
-            return self.fail(Reason::ClassField);
-        }
-        if is_constructor {
-            let plain = accessor == Accessor::No && !generator;
-            if !plain || constructor.is_some() {
-                return self.fail(Reason::ClassElement);
-            }
-        }
-        let node = self.function(Shape {
-            start,
-            goal: start == self.goal || (goal && is_constructor),
-            generator,
-            accessor,
-            method: true,
-            derived_constructor: is_constructor && derived,
-            own_name: None,
-            hinted: false,
-        })?;
-        if is_constructor {
-            *constructor = Some(node);
-        }
-        Ok(())
     }
 }

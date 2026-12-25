@@ -256,6 +256,7 @@ fn write_scopes(unit: &CompiledUnit) -> Vec<u8> {
         out.push(s.kind as u8);
         out.push(s.flags.0);
         put_opt(&mut out, s.outer.map(|o| o.0));
+        debug_assert!(s.places.is_none(), "a fragment unit has no file form");
         put_len(&mut out, s.slots.len());
         for slot in &s.slots {
             put_u32(&mut out, slot.name.0);
@@ -718,6 +719,7 @@ fn read_scopes(r: &mut Reader<'_>) -> Result<Vec<Scope>, LoadError> {
             flags,
             outer,
             slots,
+            places: None,
         });
     }
     r.done()?;

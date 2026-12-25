@@ -35,20 +35,38 @@ enum Verdict {
 
 /// Recognizer against the full path.
 fn compare(text: &str) -> Verdict {
+    compare_as(text, Code::Script)
+}
+
+/// [`compare`] for a script or a module.
+fn compare_as(text: &str, code: Code) -> Verdict {
     let text = text.to_owned();
     on_worker(move || {
-        let r = match recognize(&text) {
+        let r = match recognize_file(&text, code, LazyMode::Force) {
             Ok(r) => r,
             Err(refused) => return Verdict::Refused(refused),
         };
         // The same with only the lists that the unit of the text needs.
         let arrows = ArrowScan::default();
-        let needed = scan_with(&text, Literals::Unknown, None, false, 0, arrows);
+        let limits = Limits::whole(0);
+        let needed =
+            scan_with::<false>(&text, code, Literals::Unknown, None, false, limits, arrows);
         let needed = needed.expect("as before").program();
-        match crate::eval::analyzed(&text, |parsed, sa| {
+        let module = code != Code::Script;
+        let estimate = crate::prescan::estimate(text.as_bytes(), module).depth;
+        if estimate > r.facts.units {
+            return Verdict::Wrong(format!("{estimate} units, bound {}", r.facts.units));
+        }
+        let check = |parsed: crate::bytecodegen::Parsed<'_>, sa: &crate::ScopeAnalysis| {
             oracle::check(&text, &r, parsed.program, sa)?;
             oracle::check(&text, &needed, parsed.program, sa)
-        }) {
+        };
+        match match code {
+            Code::Script => crate::eval::analyzed(&text, check),
+            Code::Module | Code::InModule => {
+                crate::file::checked(&text, crate::eval::TextOf::Module, check)
+            }
+        } {
             Err(e) => Verdict::Wrong(format!("the full path fails: {e:?}")),
             Ok(Err(difference)) => Verdict::Wrong(difference),
             Ok(Ok(())) => Verdict::Accepted(
@@ -71,7 +89,7 @@ fn full_path_accepts(text: &str) -> bool {
 fn free_names(text: &str) -> String {
     let text = text.to_owned();
     on_worker(move || {
-        let r = recognize(&text).expect("accepted");
+        let r = recognize(&text, Code::Script).expect("accepted");
         let lists = r.functions.iter().map(|f| {
             let mut names: Vec<_> = r.free(&text, f).collect();
             names.sort_unstable();
@@ -101,6 +119,51 @@ fn refuses(text: &str, why: Reason) {
 
 /// Statements that are valid in a function body, sloppy and strict.
 const GOOD: &[&str] = &[
+    "class A { a }",
+    "class A { a = 1 }",
+    "class A { a; b = 1; static c; static d = 2 }",
+    "class A { a\nb = 1\nc\nd() {} }",
+    "class A { get; set; static; async }",
+    "class A { get = 1; set = 2; static = 3; async = 4 }",
+    "class A { async\nstatic\na() {} }",
+    "class A { get\na() {} set\nb(c) {} }",
+    "class A { static get; static set; static async; static static }",
+    "class A { static get() {} static set() {} static async() {} static static() {} }",
+    "class A { 'a' = 1; 2 = 3; [b + c] = d; if; [e] }",
+    "class A { static 'constructor'() {} static prototypes = 1 }",
+    "class A { a = this; b = () => this.a; c = function () { return this + arguments[0] } }",
+    "class A extends B { a = super.a; b = () => super.b; c = new.target }",
+    "class A extends B { a = 1; constructor(b = () => super()) { super(); } }",
+    "class A extends B { a = 1; constructor() { const s = () => { super() }; s() } }",
+    "class A extends B { a = 1 }",
+    "class A { a = 1; constructor() { this.b = () => this } }",
+    "class A { static { } }",
+    "class A { static { var a = this; let b; { let b } for (;;) { break } l: { break l } } static { var a } }",
+    "class A { static { this.a = function () { return arguments } } static b = () => { return 1 } }",
+    "class A { static { class B { static { C } c = D } } }",
+    "class A { static { try { a } catch { b } new.target; super.c } }",
+    "class A { #a() {} }",
+    "class A { #a; b() { return this.#a } }",
+    "class A { #a = 1; static #b = 2; c = this.#a; static d = A.#b }",
+    "class A { b() { return this.#a } #a }",
+    "class A { get #a() {} set #a(b) {} static get #c() {} static set #c(d) {} }",
+    "class A { #a() {} async #b() {} *#c() {} async *#d() {} static #e() {} }",
+    "class A { #a; b() { this.#a = 1; this.#a++; [this.#a] = c; ({ d: this.#a } = e) } }",
+    "class A { #a; b(c) { return #a in c && !(#a in this) } }",
+    "class A { #a; b(c) { return #a in c == d, #a in c in d } }",
+    "class A { #a; b(c) { return c?.#a, c?.d.#a, c.#a?.e, c.#a(), new c.#a() } }",
+    "class A { #a; b() { return () => this.#a } }",
+    "class A { #a; b() { return function () { return c.#a } } }",
+    "class A { #a; b() { class C { #d; e() { return this.#a + this.#d } } return C } }",
+    "class A { #a; b() { class C { #a; e() { return this.#a } } return () => 1 } }",
+    "class A { #a; b() { return class C extends d.#a { } } }",
+    "class A { #a; [b] = 1; static c = d.#a; static { d.#a } }",
+    "class A { #a; b() { delete this.a; return `${this.#a}` } }",
+    "class A { #a() {} constructor() { return () => { return () => 1 } } }",
+    "class A { #get; #set; #static; #async; #if; #a$1 }",
+    "function f() { var a; return class { b = a; c() { return a } } }",
+    "function f() { return class { b = (function () { return () => 1 })(); c = d(() => 2) } }",
+    "(function () { class A { a = () => { return () => 1 } } })()",
     "function f() { for (var a = 1; a; ) {} function a() {} }",
     "function f() { function a() {} for (var a = 1; a; ) {} { var a } var a }",
     "function f() { function a() { for (var a = 1; a; ) {} } } function g() { { var a } }",
@@ -186,6 +249,43 @@ const GOOD: &[&str] = &[
     "/* a */ b // c",
     "of; get; set; target; as; from; of = 1; get(set)",
     "a = { b: function () { return { c: () => ({ d: [function () { return e }] }) } } }",
+    // Optional chains.
+    "a?.b; a?.[b]; a?.(b); a?.b.c[d](e)?.f; a.b?.c?.(); a()?.b; new a()?.b; a?.if; a?.5:1",
+    "delete a?.b; delete a?.[b].c; (a?.b).c = 1; (a?.b)`x`; a?.b(function () { c }); eval?.('a')",
+    "a?.[b ?? c]?.(...d, e, ); `${a?.b}`; f(a?.b, () => a?.c); this?.a; (function () {})?.a",
+    // `??` and the logical assignments.
+    "a ?? b; a ?? b ?? c; (a ?? b) || c; a || (b ?? c); (a && b) ?? c; a ?? b | c; a ?? b == c",
+    "a ?? (b, c); a ? b ?? c : d; a = b ?? c; f(a ?? b); for (var i = a ?? b; ;) break; a ?? -b",
+    "a ??= b; a.b ||= c; a[b] &&= c; a ??= b ||= c; (a) ??= 1; a ??= function () { b }",
+    // Numbers.
+    "1_000; 1_0.0_1; .1_2; 1e1_0; 0x1_F; 0b1_0; 0O1_7; 1n; 0n; 12_3n; 0xFn; 0b1n; 0o7n; 1n.a",
+    "({ 1n: a, 1_0: b, 0x1n() {} })",
+    // The word `async` as a name.
+    "async; async = 1; async.a; async + 1; async\nfunction f() {}; f(async); [async]; a.async",
+    "var async = 1, b; async(a); async (a, b).c; async[a]; ({ async, b }); ({ async }) => a",
+    "async\n(a); async => a; (async) => a; (async, b) => a; async ? a : b; async`a`; async * a",
+    "function async() {} (function async() {}); async(a, ...b); a ? async(b) : c; async?.a",
+    // Async functions.
+    "async function f() { await a; await (await b).c; return await d } f()",
+    "(async function () { await a }); (async function f(a, b = 1) { await f })(); async () => a",
+    "async () => { await a }; async a => await b; async (a, { b }) => { await a + b }; f(async a => b)",
+    "async () => { for (var i of a) await i; for await (var j of b) c; for await (k of b); }",
+    "async () => { for await (let j of b) c; for await (const { k } of b); for await ([k] of b); }",
+    "async function* f() { yield await a; await (yield); yield* b; for await (const c of d) yield c }",
+    "({ async a() { await b }, async *b() { yield await c }, async [c]() {}, async 'd'() {} })",
+    "({ async get() {}, async set() {}, async async() {}, async if() {}, async 1() {}, async: 1 })",
+    "class A { async a() { await b } static async b() {} async *c() {} static async *[d]() {} }",
+    "class A { async() {} static async() {} async async() {} async get() {} async static() {} }",
+    "async () => { -await a; !await a; await -a; (await a) ** 2; await a ? b : c; typeof await a }",
+    "async () => { (function () { a }); (() => { a }); async () => { await a } }",
+    "async (a) => { return async (b) => { await a(b) } }; (async () => {})().a; async () => {}\na",
+    "for (async in b); for (async.a of b); for (async(); ;) break; for ((async) of b);",
+    // The dynamic import.
+    "import('a'); import(a).then(b => c); f(import('a')); import(a, b); import(a, ); import(a, b, )",
+    "async () => { (await import('a')).b; const { c } = await import(d); }",
+    // Escapes in a key.
+    "({ 'a\\t': 1, '\\v': 2, __proto__: a, '\\x41': 3, 'a\\\nb': 4, '\\u{5f}': 5 })",
+    "({ __proto__: a, '__proto_\\_x': b, '\\n__proto__': c, '__proto__\\0': d })",
 ];
 
 /// Statements that the recognizer refuses in a sloppy function body.
@@ -203,6 +303,7 @@ const REFUSED: &[(&str, Reason)] = &[
     ("for (a = 1 of b);", Reason::Syntax),
     ("for (f() of b);", Reason::Syntax),
     ("for (async of b);", Reason::Async),
+    ("for (async /* */ of b);", Reason::Async),
     ("for (let of b);", Reason::Syntax),
     ("try { }", Reason::Syntax),
     ("throw\na", Reason::Syntax),
@@ -236,14 +337,98 @@ const REFUSED: &[(&str, Reason)] = &[
     ("function f(...a, b) {}", Reason::Syntax),
     ("function f(...a = 1) {}", Reason::Syntax),
     ("class { }", Reason::Syntax),
-    ("class A { a }", Reason::ClassField),
-    ("class A { a = 1 }", Reason::ClassField),
-    ("class A { static a }", Reason::ClassField),
-    ("class A { get\na = 1 }", Reason::ClassField),
-    ("class A { get }", Reason::ClassField),
-    ("class A { static { } }", Reason::StaticBlock),
-    ("class A { #a() {} }", Reason::PrivateName),
-    ("class A { async a() {} }", Reason::Async),
+    ("class A { get\na = 1 }", Reason::Syntax),
+    ("class A { get a }", Reason::Syntax),
+    ("class A { *a }", Reason::Syntax),
+    ("class A { *a = 1 }", Reason::Syntax),
+    ("class A { get\n*a() {} }", Reason::Syntax),
+    ("class A { a b }", Reason::Syntax),
+    ("class A { a = 1 b }", Reason::Syntax),
+    ("class A { a = 1, b }", Reason::Syntax),
+    ("class A { a = 1\n*b() {} }", Reason::Syntax),
+    ("class A { constructor }", Reason::ClassElement),
+    ("class A { constructor = 1 }", Reason::ClassElement),
+    ("class A { static constructor }", Reason::ClassElement),
+    ("class A { 'constructor' = 1 }", Reason::ClassElement),
+    ("class A { static prototype = 1 }", Reason::ClassElement),
+    ("class A { static 'prototype' }", Reason::ClassElement),
+    ("class A { a = arguments }", Reason::EvalOrArguments),
+    ("class A { a = () => arguments }", Reason::EvalOrArguments),
+    ("class A { static { arguments } }", Reason::EvalOrArguments),
+    (
+        "class A { static { var arguments } }",
+        Reason::EvalOrArguments,
+    ),
+    ("class A { a = super() }", Reason::Super),
+    ("class A extends B { a = super() }", Reason::Super),
+    ("class A extends B { static { super() } }", Reason::Super),
+    ("class A { static { return } }", Reason::Jump),
+    ("class A { static { await } }", Reason::Await),
+    ("async () => { class A { a = await b } }", Reason::Await),
+    ("function* f() { class A { a = yield } }", Reason::Yield),
+    (
+        "async () => { class A { static { await b } } }",
+        Reason::Await,
+    ),
+    ("for (;;) { class A { static { break } } }", Reason::Jump),
+    ("l: { class A { static { break l } } }", Reason::Jump),
+    ("class A { static { let a; var a } }", Reason::Redeclare),
+    ("class A { static { let a; let a } }", Reason::Redeclare),
+    ("class A { static { }", Reason::Syntax),
+    ("class A { static async { } }", Reason::Syntax),
+    ("class A { #a() {} #a() {} }", Reason::PrivateName),
+    ("class A { #a; #a }", Reason::PrivateName),
+    ("class A { #a; get #a() {} }", Reason::PrivateName),
+    ("class A { get #a() {} get #a() {} }", Reason::PrivateName),
+    (
+        "class A { static get #a() {} set #a(b) {} }",
+        Reason::PrivateName,
+    ),
+    (
+        "class A { get #a() {} set #a(b) {} #a }",
+        Reason::PrivateName,
+    ),
+    ("class A { #constructor }", Reason::PrivateName),
+    ("class A { a() { this.#b } }", Reason::PrivateName),
+    ("class A { #a } a.#a", Reason::PrivateName),
+    (
+        "class A { #a; b() { class C extends d.#e { #e } } }",
+        Reason::PrivateName,
+    ),
+    ("class A extends b.#a { #a }", Reason::PrivateName),
+    (
+        "class A { #a; b() { delete this.#a } }",
+        Reason::PrivateName,
+    ),
+    (
+        "class A { #a; b() { delete (this.#a) } }",
+        Reason::PrivateName,
+    ),
+    (
+        "class A { #a; b() { delete this?.#a } }",
+        Reason::PrivateName,
+    ),
+    ("class A { #a; b() { super.#a } }", Reason::PrivateName),
+    ("class A { #a; b() { #a } }", Reason::PrivateName),
+    ("class A { #a; b() { #a + 1 } }", Reason::PrivateName),
+    (
+        "class A { #a; b() { 1 + #a in this } }",
+        Reason::PrivateName,
+    ),
+    (
+        "class A { #a; b() { c in #a in this } }",
+        Reason::PrivateName,
+    ),
+    ("class A { #a; b() { (#a) in this } }", Reason::PrivateName),
+    (
+        "class A { #a; b() { for (#a in this); } }",
+        Reason::PrivateName,
+    ),
+    ("class A { # a }", Reason::PrivateName),
+    ("class A { #1 }", Reason::PrivateName),
+    ("({ #a: 1 })", Reason::Syntax),
+    ("({ #a() {} })", Reason::Syntax),
+    ("class A { #a = { #b } }", Reason::Syntax),
     (
         "class A { constructor() {} constructor() {} }",
         Reason::ClassElement,
@@ -275,16 +460,20 @@ const REFUSED: &[(&str, Reason)] = &[
     ("(eval)('a')", Reason::DirectEval),
     ("((eval))\n('a')", Reason::DirectEval),
     ("a = (eval)('a')", Reason::DirectEval),
-    ("{ function f() {} }", Reason::SloppyBlockFunction),
-    ("if (a) function f() {}", Reason::SloppyBlockFunction),
+    ("{ function f() {} function f() {} }", Reason::Redeclare),
+    ("{ function f() {} var f }", Reason::Redeclare),
+    ("{ let f; function f() {} }", Reason::Redeclare),
     (
-        "switch (a) { case 1: function f() {} }",
+        "try {} catch (f) { { function f() {} } }",
         Reason::SloppyBlockFunction,
     ),
+    (
+        "try {} catch ([f]) { if (a) { function f() {} } }",
+        Reason::SloppyBlockFunction,
+    ),
+    ("try {} catch (f) { function f() {} }", Reason::Redeclare),
+    ("if (a) function f() {}", Reason::SloppyBlockFunction),
     ("l: function f() {}", Reason::SloppyBlockFunction),
-    ("async function f() {}", Reason::Async),
-    ("async () => a", Reason::Async),
-    ("({ async a() {} })", Reason::Async),
     ("await a", Reason::Await),
     ("yield", Reason::Yield),
     ("yield = 1", Reason::Yield),
@@ -405,8 +594,6 @@ const REFUSED: &[(&str, Reason)] = &[
     ("'\\8'", Reason::LegacyOctal),
     ("010", Reason::LegacyOctal),
     ("09", Reason::LegacyOctal),
-    ("1_000", Reason::Separator),
-    ("1n", Reason::BigInt),
     ("3in []", Reason::Lex),
     ("0x", Reason::Lex),
     ("1e", Reason::Lex),
@@ -414,20 +601,94 @@ const REFUSED: &[(&str, Reason)] = &[
     ("a <!-- b", Reason::HtmlComment),
     ("a\n--> b", Reason::HtmlComment),
     ("a /*\n*/ --> b", Reason::HtmlComment),
-    ("a?.b", Reason::OptionalChain),
-    ("a ?? b", Reason::Nullish),
-    ("a ??= b", Reason::LogicalAssign),
-    ("a ||= b", Reason::LogicalAssign),
-    ("a &&= b", Reason::LogicalAssign),
     ("var \\u0061", Reason::IdentifierEscape),
     ("var é", Reason::NonAscii),
     ("aé", Reason::NonAscii),
     ("a\u{2028}b", Reason::NonAscii),
     ("// a\u{2028}b", Reason::NonAscii),
-    ("import('a')", Reason::ModuleSyntax),
     ("import.meta", Reason::ModuleSyntax),
+    ("import a from 'b'", Reason::ModuleSyntax),
+    ("import()", Reason::Syntax),
+    ("import(...a)", Reason::Syntax),
+    ("import(a, b, c)", Reason::Syntax),
+    ("new import(a)", Reason::ModuleSyntax),
+    ("import(a) = 1", Reason::Target),
     ("export var a", Reason::ModuleSyntax),
     ("@a", Reason::Lex),
+    ("a?.b = 1", Reason::Target),
+    ("a?.b.c = 1", Reason::Target),
+    ("a?.b++", Reason::Target),
+    ("a?.b += 1", Reason::Target),
+    ("[a?.b] = 1", Reason::Target),
+    ("for (a?.b of c);", Reason::Syntax),
+    ("a?.b`c`", Reason::OptionalChain),
+    ("a?.`c`", Reason::Syntax),
+    ("new a?.b", Reason::OptionalChain),
+    ("new a?.b()", Reason::OptionalChain),
+    ("new new a()?.b", Reason::OptionalChain),
+    ("a?.", Reason::Syntax),
+    ("a?.#b", Reason::PrivateName),
+    (
+        "class A { #a; b() { new this?.#a() } }",
+        Reason::OptionalChain,
+    ),
+    ("a ?? b || c", Reason::Nullish),
+    ("a || b ?? c", Reason::Nullish),
+    ("a ?? b && c", Reason::Nullish),
+    ("a && b ?? c", Reason::Nullish),
+    ("a || b && c ?? d", Reason::Nullish),
+    ("a ??", Reason::Syntax),
+    ("[a] ??= 1", Reason::Target),
+    ("a() ||= 1", Reason::Target),
+    ("1__0", Reason::Separator),
+    ("1_", Reason::Separator),
+    ("0_1", Reason::Separator),
+    ("0x_1", Reason::Lex),
+    ("1_.0", Reason::Separator),
+    ("1._0", Reason::Separator),
+    ("1e_1", Reason::Lex),
+    ("1.5n", Reason::BigInt),
+    ("1e3n", Reason::BigInt),
+    ("01n", Reason::LegacyOctal),
+    ("1na", Reason::Lex),
+    ("0b2", Reason::Lex),
+    ("0b12", Reason::Lex),
+    ("async a", Reason::Syntax),
+    ("async 1", Reason::Syntax),
+    ("async function () {}", Reason::Syntax),
+    ("if (a) async function f() {}", Reason::SloppyBlockFunction),
+    ("l: async function f() {}", Reason::SloppyBlockFunction),
+    ("async a\n=> b", Reason::Syntax),
+    ("async (a)\n=> b", Reason::Syntax),
+    ("async (a, a) => b", Reason::Parameters),
+    ("async (a = await b) => c", Reason::Await),
+    ("async function f(a = await b) {}", Reason::Await),
+    ("async () => { function f() { await a } }", Reason::Await),
+    ("async () => { var await }", Reason::Await),
+    ("async () => { await }", Reason::Syntax),
+    ("async () => { await a ** 2 }", Reason::UnaryPower),
+    ("async () => { await a = 1 }", Reason::Target),
+    ("async () => { for await (a in b); }", Reason::Syntax),
+    ("async () => { for await (;;); }", Reason::Syntax),
+    ("async () => { for await (async of b); }", Reason::Async),
+    ("for await (a of b);", Reason::Await),
+    ("async await => 1", Reason::Await),
+    ("async () => { a => await b }", Reason::Await),
+    ("({ async get a() {} })", Reason::Syntax),
+    ("({ async a: 1 })", Reason::Syntax),
+    ("({ async a })", Reason::Syntax),
+    ("({ async a = 1 } = b)", Reason::Syntax),
+    ("class A { async constructor() {} }", Reason::ClassElement),
+    ("class A { async a }", Reason::Syntax),
+    ("class A { async a = 1 }", Reason::Syntax),
+    (
+        "({ __proto__: a, '\\u{005f}_proto__': b })",
+        Reason::DuplicateProto,
+    ),
+    (
+        "({ __proto__: a, '__pr\\oto__': b, })",
+        Reason::DuplicateProto,
+    ),
 ];
 
 /// The first difference of these 2 lists is the reason in the row.
@@ -466,6 +727,69 @@ fn each_rule_accepts_or_refuses_by_its_row() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Annex B.3.2: the function of a block is a `var` name of the function around it, or it is not. Each
+/// text is compared with the full analysis: `f` is free in it or not.
+#[test]
+fn functions_in_blocks_of_sloppy_code() {
+    let (mut wrong, mut refused) = (Vec::new(), 0);
+    for body in [
+        "{ function f() {} } f",
+        "f; { { function f() { f } } }",
+        "if (a) { function f() {} } else { function f() {} } f()",
+        "switch (a) { case 1: function f() {} default: f } f",
+        "for (;;) { function f() {} } f",
+        "for (let g of a) { function f() { g } } f",
+        // A declaration between the block and the function stops it: `f` is free.
+        "{ let f; { function f() {} } } f",
+        "for (let f;;) { function f() {} } f",
+        "for (const f of a) { { function f() {} } } f",
+        "{ class f {} { function f() {} } } f",
+        "switch (a) { case 1: let f; default: { function f() {} } } f",
+        "{ function* f() {} { function f() {} } } f",
+        // The function of the outer block stops the inner one, and is a `var` itself.
+        "{ function f() {} { function f() {} } } f",
+        // The names of the body.
+        "let f; { function f() {} } f",
+        "{ function f() {} } let f",
+        "var f; { function f() {} } f",
+        "{ function f() {} } var f",
+        "function f() {} { function f() {} } f",
+        "class f {} { { function f() {} } }",
+        "try { function f() {} } catch (g) { function h() {} } finally { function i() {} } f, g, h, i",
+        "try {} catch (g) { { function f() { g } } } f",
+        // Not Annex B.
+        "{ async function f() {} } f",
+        "{ function* f() {} } f",
+        "'use strict'; { function f() {} } f",
+        "() => { { function f() {} } f }; f",
+        "() => { { function f() {} } let f }; f",
+        "class A { static { { function f() {} } f } }",
+    ] {
+        for text in [
+            format!("function w() {{ {body}\n}}"),
+            format!("function w(f) {{ {body}\n}}"),
+            format!("function w(g = f) {{ {body}\n}}"),
+            format!("(function f() {{ {body}\n}})"),
+            format!("function w() {{ let f; return function () {{ {body}\n}} }}"),
+            format!("{body}\nfunction w() {{ f }}"),
+            format!("({{ m() {{ {body}\n}} }})"),
+        ] {
+            match compare(&text) {
+                Verdict::Accepted(..) => {}
+                // A `let` of the name of a parameter, or a default value and `'use strict'`.
+                Verdict::Refused(r) if [Reason::Redeclare, Reason::Parameters].contains(&r.why) => {
+                    refused += 1;
+                }
+                Verdict::Refused(r) => wrong.push(format!("{:?}: {text}", r.why)),
+                Verdict::Wrong(w) => wrong.push(format!("{w}: {text}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // With a parameter `f`: the 3 bodies with a lexical `f`. With `g = f`: the strict one.
+    assert_eq!(refused, 4);
+}
+
 /// The parts of the grammar that are the program's own, and the 2 strict-only rows.
 #[test]
 fn the_top_level_has_its_own_rules() {
@@ -490,21 +814,166 @@ fn the_top_level_has_its_own_rules() {
     );
     accepts("function f() { 'a'; 'use strict'; { function g() {} } }");
     refuses(
-        "function f() { ('use strict'); { function g() {} } }",
+        "function f() { ('use strict'); if (a) function g() {} }",
         Reason::SloppyBlockFunction,
     );
     refuses(
-        "function f() { 'use strict'.x; { function g() {} } }",
+        "function f() { 'use strict'.x; if (a) function g() {} }",
         Reason::SloppyBlockFunction,
     );
     refuses(
-        "function f() { 'use\\x20strict'; { function g() {} } }",
+        "function f() { 'use\\x20strict'; if (a) function g() {} }",
         Reason::SloppyBlockFunction,
     );
     accepts("function f(a, a) {}");
     refuses("'use strict'; function f(a, a) {}", Reason::Parameters);
     refuses("function f(a, a) { 'use strict' }", Reason::Parameters);
     refuses("(a = 1) => { 'use strict' }", Reason::Parameters);
+}
+
+/// Modules that the recognizer takes.
+const MODULES: &[&str] = &[
+    "import 'a'; import a from 'a'; import * as b from 'b'; import { c, d as e, default as f } from 'c'",
+    "import a, { b, } from 'a'; import c, * as d from 'b'; import {} from 'c'",
+    "import from from 'a'; import as, { as as from2, from as as2 } from 'b'",
+    "import { if as a, async as b, async } from 'a'; import source from 'b'; import defer from 'c'",
+    "export { a, b as c, d as default, e as if }; var a, b; let d; function e() {}",
+    "export {}; export { a as b, a as c }; import { a } from 'a'",
+    "export * from 'a'; export * as b from 'b'; export * as default from 'c'",
+    "export { a, if, default, default as b, c as default2, let as d } from 'a'; export {} from 'b'",
+    "export var a, b = 1, [c, { d, e: f = 2, ...g }, ...h] = i; export let j; export const k = 3",
+    "export function a() {} export async function b() {} export function* c() {} export class d {}",
+    "export default function () {} let a",
+    "export default function a() {} a()",
+    "export default async function () {} let a",
+    "export default function* a() {} a()",
+    "export default class { a() {} } let a",
+    "export default class a extends b { static c = a } a",
+    "export default async () => 1",
+    "export default a\nexport { b }; var b",
+    "export default (function () {})()",
+    "export default [a, b]; export { default as c } from 'c'",
+    "export const a = function b() { let a; var c }, d = class e { f() { let d } }; var c",
+    "export const { [(function () { var a; return b })()]: c, d = () => { let e } } = f; let e",
+    "import.meta; import.meta.a; f(import.meta); import('a'); import.meta.b = 1; [import.meta.c] = d",
+    "function f() { return import.meta.a } const g = () => import.meta; class A { a = import.meta }",
+    "await a; await (async () => await b)(); for await (const c of d) e(c); const f = await g",
+    "if (a) { await b } export const c = await d; export default await e",
+    "async function f() { await a } class A { async b() { await c } static async *d() { await e } }",
+    "let a; { function a() {} } function b() { function c() {} function c() {} var c }",
+    "'use strict'; let a; this; arguments; () => this; var b; var b",
+    "label: for (;;) { break label }",
+    "export async function a() {} export { a as b }",
+    "var a; export { a }; var a",
+];
+
+/// The rules of `module.rs`, against the full path.
+#[test]
+fn modules_have_their_own_rules() {
+    let mut wrong = Vec::new();
+    for text in MODULES {
+        match compare_as(text, Code::Module) {
+            Verdict::Accepted(..) => {}
+            Verdict::Refused(r) => wrong.push(format!("refused {r:?}: {text}")),
+            Verdict::Wrong(w) => wrong.push(format!("{w}: {text}")),
+        }
+    }
+    use Reason::{Await, ModuleSyntax, NewTarget, Redeclare, Syntax};
+    for (text, why) in [
+        ("import a from b", Syntax),
+        ("import a b from 'a'", Syntax),
+        ("import a, from 'a'", Syntax),
+        ("import a, b from 'a'", Syntax),
+        ("import { a b } from 'a'", Syntax),
+        ("import { if } from 'a'", Syntax),
+        ("import { a as if } from 'a'", Syntax),
+        ("import { as as } from 'a'", Syntax),
+        ("import * from 'a'", Syntax),
+        ("import * as if from 'a'", Syntax),
+        ("import { 'a' as b } from 'a'", Syntax),
+        ("import 'a' 'b'", Syntax),
+        ("import a from 'a' with { type: 'json' }", Syntax),
+        ("import defer * as a from 'a'", Syntax),
+        ("import source a from 'a'", Syntax),
+        ("import { a, a } from 'a'", Redeclare),
+        ("import a from 'a'; let a", Redeclare),
+        ("import a from 'a'; var a", Redeclare),
+        ("import a from 'a'; function a() {}", Redeclare),
+        ("import { eval } from 'a'", Reason::EvalOrArguments),
+        (
+            "import { a as arguments } from 'a'",
+            Reason::EvalOrArguments,
+        ),
+        ("{ import a from 'a' }", ModuleSyntax),
+        ("function f() { import 'a' }", ModuleSyntax),
+        ("if (a) export {}", ModuleSyntax),
+        ("function f() { export {} }", ModuleSyntax),
+        ("export { a }", ModuleSyntax),
+        ("export { a }; { let a }", ModuleSyntax),
+        ("export { a }; function f() { var a }", ModuleSyntax),
+        ("export { if }; let a", Syntax),
+        ("export { default }; let a", Syntax),
+        ("export { a, a }; let a", ModuleSyntax),
+        ("export { a, b as a }; let a, b", ModuleSyntax),
+        ("export let a; export { a }", ModuleSyntax),
+        ("export var a, a", ModuleSyntax),
+        ("export default 1; export default 2", ModuleSyntax),
+        (
+            "export default 1; export { a as default }; let a",
+            ModuleSyntax,
+        ),
+        ("export * as a from 'a'; export let a", ModuleSyntax),
+        ("export let a = class {}, a2; export { a2 }", ModuleSyntax),
+        ("export let a = () => 1, b; export { b }", ModuleSyntax),
+        (
+            "export const { [() => 1]: a, b } = c; export { b }",
+            ModuleSyntax,
+        ),
+        ("export { a as 'b' }; let a", Syntax),
+        ("export * as 'a' from 'a'", Syntax),
+        ("export a", Syntax),
+        ("export default let a", Reason::ReservedName),
+        ("export default var a", Syntax),
+        ("export default const a = 1", Syntax),
+        ("export default a, b", Syntax),
+        ("export default function a() {} let a", Redeclare),
+        ("export default class a {} let a", Redeclare),
+        ("export async a => 1", Syntax),
+        ("export function () {}", Syntax),
+        ("export class {}", Syntax),
+        ("export const a", Syntax),
+        ("function a() {} function a() {}", Redeclare),
+        ("var a; function a() {}", Redeclare),
+        ("function f() { await a }", Await),
+        ("var await", Await),
+        ("let a = await => 1", Syntax),
+        ("(a = await b) => 1", Await),
+        ("class A { a = await b }", Await),
+        ("new.target", NewTarget),
+        ("new import.meta()", ModuleSyntax),
+        ("import.meta = 1", Reason::Target),
+        ("import.a", ModuleSyntax),
+        ("function f(a, a) {}", Reason::Parameters),
+        ("with (a) b", Reason::With),
+        ("return", Reason::Jump),
+        ("a <!-- b", Reason::HtmlComment),
+    ] {
+        match compare_as(text, Code::Module) {
+            Verdict::Refused(r) if r.why == why => {}
+            Verdict::Refused(r) => wrong.push(format!("{:?}, not {why:?}: {text}", r.why)),
+            Verdict::Accepted(..) => wrong.push(format!("accepted, not {why:?}: {text}")),
+            Verdict::Wrong(w) => wrong.push(format!("accepted, not {why:?} ({w}): {text}")),
+        }
+    }
+    // A script has none of it.
+    for (text, why) in [
+        ("import 'a'", ModuleSyntax),
+        ("export {}", ModuleSyntax),
+        ("import.meta", ModuleSyntax),
+    ] {
+        refuses(text, why);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The statement after a `"use strict"` is strict too when it starts with a string: no directive,
@@ -528,7 +997,7 @@ fn a_directive_holds_for_a_statement_that_starts_with_a_string() {
             accepts(&body(text));
         }
         accepts(&strict(block));
-        refuses(&body(block), Reason::SloppyBlockFunction);
+        accepts(&body(block));
     }
     // The code after such a body is sloppy again.
     accepts("function f() { 'use strict'; 'a' + 1 } function g(b, b) {}");
@@ -589,7 +1058,7 @@ fn the_hints_of_a_call_at_once() {
         ("({ a() {} }); (class { constructor() {} })", ""),
     ] {
         accepts(text);
-        let r = on_worker(move || recognize(text)).expect(text);
+        let r = on_worker(move || recognize(text, Code::Script)).expect(text);
         let names = r.eager.iter().map(|&at| {
             let before = &text[..at as usize];
             let name = before.rfind("function ").map(|i| &before[i + 9..]);
@@ -678,11 +1147,9 @@ fn the_names_that_one_compile_needs() {
     }
     let (more, unread) = on_worker(move || each_goal(forms));
     assert!(goals + more > 80, "{goals} {more}");
-    // The scope pass reads neither the key of a method nor what stands beside a constructor.
-    assert_eq!(
-        unread,
-        ["", "a1", "b1", "c1", "g1 h1", "h1", "i1", "j1", "u"]
-    );
+    // The scope pass reads neither the key of a method nor the heritage. It reads nothing beside a
+    // constructor too, but in a class each function has its names.
+    assert_eq!(unread, ["a1", "u"]);
 }
 
 /// Compares the facts for each goal in `text`, if the recognizer takes it: the number of goals, and
@@ -690,7 +1157,15 @@ fn the_names_that_one_compile_needs() {
 fn each_goal(text: &str) -> (usize, Vec<String>) {
     let pass = |goal, room| {
         let arrows = ArrowScan::default();
-        scan_with(text, Literals::Unknown, goal, false, room, arrows)
+        scan_with::<false>(
+            text,
+            Code::Script,
+            Literals::Unknown,
+            goal,
+            false,
+            Limits::whole(room),
+            arrows,
+        )
     };
     let Ok(all) = pass(None, usize::MAX) else {
         return (0, Vec::new());
@@ -705,8 +1180,8 @@ fn each_goal(text: &str) -> (usize, Vec<String>) {
         let (Goal::Function(start, _) | Goal::Class(start, _)) = goal;
         let needed = Arc::new(pass(Some(start), 0).expect("as before"));
         let (one, two) = match (
-            all.one(goal, 0, Bodies::default()),
-            needed.one(goal, 0, Bodies::default()),
+            all.one(goal, 0, 0, Bodies::default()),
+            needed.one(goal, 0, 0, Bodies::default()),
         ) {
             (Some(one), Some(two)) => (one, two),
             (None, None) => continue,
@@ -746,7 +1221,9 @@ fn deep_functions_with_many_names() {
         for text in [deep(depth), format!("({})();", deep(depth))] {
             accepts(&text);
             let bytes = text.len();
-            let facts = on_worker(move || recognize(&text)).expect("accepted").facts;
+            let facts = on_worker(move || recognize(&text, Code::Script))
+                .expect("accepted")
+                .facts;
             assert_eq!(facts.whole, whole, "{depth}");
             // The names of the function that passes the bound, and of the one that is needed.
             let most = room(&" ".repeat(bytes)) + 2 * names.len() + 2;
@@ -784,7 +1261,7 @@ fn what_a_body_uses_of_its_function() {
         ),
     ] {
         accepts(text);
-        let r = on_worker(move || recognize(text)).expect(text);
+        let r = on_worker(move || recognize(text, Code::Script)).expect(text);
         assert_eq!(r.functions[0].uses, uses, "{text}");
     }
 }
@@ -794,7 +1271,7 @@ fn what_a_body_uses_of_its_function() {
 fn the_skeleton_keeps_all_but_the_bodies() {
     let build = |text: &'static str| {
         on_worker(move || {
-            let r = recognize(text).expect(text);
+            let r = recognize(text, Code::Script).expect(text);
             skeleton::with(text, &r, str::to_owned)
         })
     };
@@ -817,7 +1294,13 @@ fn the_skeleton_keeps_all_but_the_bodies() {
         let text = format!("function f() {{{}}} f", ";".repeat(n));
         let skeleton = {
             let text = text.clone();
-            on_worker(move || skeleton::with(&text, &recognize(&text).unwrap(), str::to_owned))
+            on_worker(move || {
+                skeleton::with(
+                    &text,
+                    &recognize(&text, Code::Script).unwrap(),
+                    str::to_owned,
+                )
+            })
         };
         assert_eq!(skeleton.len(), text.len());
         let blank = skeleton["function f() {".len()..]
@@ -835,7 +1318,7 @@ fn the_skeleton_keeps_all_but_the_bodies() {
 fn a_thread_keeps_the_memory_of_small_texts() {
     let job = || {
         let keeps = |text: &str| {
-            let facts = recognize(text).expect("valid");
+            let facts = recognize(text, Code::Script).expect("valid");
             let skeleton = skeleton::with(text, &facts, str::to_owned);
             (facts, skeleton, skeleton::kept_bytes(), names::kept_bytes())
         };
@@ -973,7 +1456,7 @@ fn a_skeleton_that_layer_0_counts_as_deep_gives_a_lazy_unit() {
         format!("{g} (function (a, b) {{ {dos} }})(1, g)"),
     ] {
         let name = shorten(&text[..text.len().min(80)]);
-        let facts = recognize(&text).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let facts = recognize(&text, Code::Script).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let skeleton = skeleton::with(&text, &facts, str::to_owned);
         let estimate = crate::prescan::estimate(skeleton.as_bytes(), false).depth;
         assert!(estimate > crate::PRESCAN_CAP, "{name}: {estimate}");
@@ -1012,7 +1495,11 @@ fn changed_tokens_never_make_a_wrong_accept() {
     let rounds = env_count("EP9_RECOGNIZE_MUTATIONS", 4);
     for text in GOOD {
         let text = format!("function w(a, b) {{ {text}\n}} () => {{ {text}\n}}");
-        let bad = mutate(&text, rounds, &mut random, &mut counts);
+        let bad = mutate(&text, Code::Script, rounds, &mut random, &mut counts);
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+    for text in MODULES {
+        let bad = mutate(text, Code::Module, 8 * rounds, &mut random, &mut counts);
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
     println!("{} accepted, {} refused", counts[0], counts[1]);
@@ -1043,13 +1530,13 @@ const POOL: &str = "a b c d e f x y arguments eval of get set static async await
     var function class extends super this new typeof void delete in instanceof return break \
     continue if else for while do switch case default try catch finally throw debugger with null \
     true import export enum target constructor __proto__ ( ) { } [ ] ; , . ... ? : => = += /= ! ~ \
-    ++ -- + - * / % ** < > <= << >>> == === && || & | ^ ?? ?. 0 1 .5 010 1n 'a' 'use strict' \"b\" \
-    `c` `d${ }e` /r/ /s/g # \\ // /* */ <!-- -->";
+    ++ -- + - * / % ** < > <= << >>> == === && || & | ^ ?? ?. ??= ||= &&= => async( await( ?.[ ?.( async 1_0 0x1n 0 1 .5 010 1n 'a' 'use strict' \"b\" \
+    `c` `d${ }e` #a #b as from meta export import * /r/ /s/g # \\ // /* */ <!-- -->";
 
 /// The start of each token of an accepted text, and its end.
 fn tokens(text: &str) -> Vec<(usize, usize)> {
     // A plain scan is enough here: words, numbers, strings with no escape, single other bytes.
-    let mut lx = Lexer::new(text);
+    let mut lx = Lexer::<'_, false>::new(text);
     let mut out = Vec::new();
     loop {
         lx.next();
@@ -1062,7 +1549,13 @@ fn tokens(text: &str) -> Vec<(usize, usize)> {
 
 /// `rounds` changed copies of `text`, each one compared with the full path. `counts`: accepted
 /// and refused ones.
-fn mutate(text: &str, rounds: usize, random: &mut Random, counts: &mut [usize; 2]) -> Vec<String> {
+fn mutate(
+    text: &str,
+    code: Code,
+    rounds: usize,
+    random: &mut Random,
+    counts: &mut [usize; 2],
+) -> Vec<String> {
     let pool: Vec<&str> = POOL.split_whitespace().collect();
     let tokens = tokens(text);
     let mut bad = Vec::new();
@@ -1100,7 +1593,7 @@ fn mutate(text: &str, rounds: usize, random: &mut Random, counts: &mut [usize; 2
                 _ => changed.replace_range(from..to, &format!(" {word} ")),
             }
         }
-        match compare(&changed) {
+        match compare_as(&changed, code) {
             Verdict::Accepted(..) => counts[0] += 1,
             Verdict::Refused(_) => counts[1] += 1,
             Verdict::Wrong(w) => bad.push(format!("{w}\n    {}", shorten(&changed))),
@@ -1137,8 +1630,8 @@ fn corpus() -> Vec<PathBuf> {
         .collect()
 }
 
-/// The texts that hold `text` as a function body, one per kind of function.
-fn wrapped(text: &str) -> [String; 6] {
+/// The texts that hold `text` as a function body, one per kind of function; and as a module.
+fn wrapped(text: &str) -> [String; 7] {
     [
         text.to_owned(),
         format!("function w(){{ {text}\n}}"),
@@ -1146,7 +1639,17 @@ fn wrapped(text: &str) -> [String; 6] {
         format!("function* w(){{ {text}\n}}"),
         format!("class C {{ m(){{ {text}\n}} }}"),
         format!("var o = {{ get p(){{ {text}\n}} }}"),
+        text.to_owned(),
     ]
+}
+
+/// What the text `form` of [`wrapped`] is.
+fn code_of(form: usize) -> Code {
+    if form == 6 {
+        Code::Module
+    } else {
+        Code::Script
+    }
 }
 
 #[derive(Default)]
@@ -1168,7 +1671,7 @@ pub(crate) fn check_corpus(files: &[PathBuf]) {
     let all = Mutex::new(Counts::default());
     for_each_file(files, |path, text| {
         for (i, wrapped) in wrapped(text).iter().enumerate() {
-            let verdict = compare(wrapped);
+            let verdict = compare_as(wrapped, code_of(i));
             // The refused ones: which are valid texts?
             let valid = i == 0
                 && match verdict {
@@ -1223,7 +1726,7 @@ pub(crate) fn check_corpus(files: &[PathBuf]) {
         println!("  WRONG {w}");
     }
     assert!(c.wrong.is_empty(), "{} wrong accepts", c.wrong.len());
-    assert!(c.texts >= 6 * files.len() * 9 / 10, "{} texts", c.texts);
+    assert!(c.texts >= 7 * files.len() * 9 / 10, "{} texts", c.texts);
     assert!(c.accepted > files.len(), "{} accepted", c.accepted);
 }
 
@@ -1252,13 +1755,13 @@ fn corpus_mutations_against_the_full_path() {
             (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
         });
         let mut random = Random(seed | 1);
-        let form = random.below(6);
-        let text = &wrapped(text)[form];
-        if !matches!(compare(text), Verdict::Accepted(..)) {
+        let form = random.below(7);
+        let (text, code) = (&wrapped(text)[form], code_of(form));
+        if !matches!(compare_as(text, code), Verdict::Accepted(..)) {
             return;
         }
         let mut counts = [0; 2];
-        let bad = mutate(text, rounds, &mut random, &mut counts);
+        let bad = mutate(text, code, rounds, &mut random, &mut counts);
         let mut all = all.lock().unwrap();
         all.0[0] += counts[0];
         all.0[1] += counts[1];
@@ -1307,7 +1810,7 @@ fn speed_on_the_code_load_texts() {
             let mut last = None;
             for _ in 0..30 {
                 let start = Instant::now();
-                last = Some(recognize(&bare));
+                last = Some(recognize(&bare, Code::Script));
                 times.push(start.elapsed().as_secs_f64());
             }
             times.sort_by(f64::total_cmp);

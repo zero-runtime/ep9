@@ -1,6 +1,6 @@
 //! Step 2: namespaces, and the enums that need the scopes of the program. Only a program that has
 //! one of them runs it: oxc_semantic over the program of step 1, one walk that reads the
-//! declarations, one for the constants of the enums that step 1 left, and one that lowers them.
+//! declarations, and one that lowers them.
 //!
 //! ```text
 //! namespace N { export let x = 1; export function f() { return x } x++ }
@@ -12,11 +12,10 @@
 //!
 //! | # | Rule | Why |
 //! |---|---|---|
-//! | N1 | An exported variable, enum, namespace or `import x =` lives only in the object: every use is `N.x`. An exported function or class has its own binding too, also with a namespace of its name, and its own block uses that | node, TypeScript |
-//! | N2 | A name that another block of the namespace exports is `N.x`, and one that another block of the enum has is `E.x`, unless a nearer scope declares it. The members of an enum are no names in a namespace of the same name, nor the other way round. So a constant is that of the enum that `N.x` is | TypeScript. (node 24 leaves the name alone, so the program throws a ReferenceError) |
+//! | N1 | An exported variable, enum, namespace or `import x =` lives only in the object: every use is `N.x`. A function or a class has its own binding too, and its own block uses that | node, TypeScript |
+//! | N2 | A name that another block of the namespace, or an enum of the same name, exports is `N.x`, unless a nearer scope declares it | TypeScript. (node 24 leaves the name alone, so the program throws a ReferenceError) |
 //! | N3 | `var N` comes with the first block, unless a function, class or enum declares `N` | node |
-//! | N4 | If a declaration in the block has the name of the namespace, the parameter is `.N.57`, where 57 is the place of the block: no text can say that, and no other block has it | the block needs the object under a name that nothing hides (node renames the declaration) |
-//! | N5 | In its own block, the name of a namespace or an enum is the parameter, also in a store and also if the declaration is an export (N1) | TypeScript |
+//! | N4 | If a declaration in the block has the name of the namespace, the parameter is `.N`: no text can say that | the block needs the object under a name that nothing hides (node renames the declaration) |
 
 use std::collections::{HashMap, HashSet};
 
@@ -47,32 +46,20 @@ pub(super) fn lower<'a>(program: &mut Program<'a>, enums: Enums<'a>, b: Build<'a
     };
     let scoping = semantic.into_scoping();
     let tables = enums.tables.iter().enumerate();
-    let constants = enums.tables.iter().any(|table| table.later);
     let mut declared = Declared {
         scoping: &scoping,
         by_name: tables.map(|(i, table)| (table.declared_at, i)).collect(),
-        enum_names: enums.tables.iter().map(|table| table.name).collect(),
         enums,
         groups: Vec::new(),
         keys: HashMap::new(),
         bodies: HashMap::new(),
-        own: HashSet::new(),
-        bound: HashSet::new(),
-        names: HashMap::new(),
+        names: HashSet::new(),
         open: Vec::new(),
         exported: false,
         b,
     };
     declared.visit_program(program);
     declared.hide();
-    if constants {
-        let mut constants = Constants {
-            d: &mut declared,
-            open: Vec::new(),
-            known: HashSet::new(),
-        };
-        constants.visit_program(program);
-    }
     let mut lower = Lower {
         d: declared,
         open: Vec::new(),
@@ -90,29 +77,26 @@ enum Key<'a> {
     Member(usize, &'a str),
 }
 
-/// All blocks of one namespace, with the enum, function or class of the same name: the table of the
-/// enum.
-type Group = Option<usize>;
+/// All blocks of one namespace, with the enum, function or class of the same name.
+#[derive(Default)]
+struct Group<'a> {
+    /// The names that every block can use (N2).
+    exports: HashSet<&'a str>,
+    /// The table of the enum.
+    table: Option<usize>,
+}
 
 /// The body of one block of a namespace or an enum.
-#[derive(Clone, Copy)]
 struct Body<'a> {
-    name: &'a str,
     group: usize,
     scope: ScopeId,
     /// The binding of the name.
     symbol: Option<SymbolId>,
     /// The name of the parameter (N4).
     param: &'a str,
+    /// The bindings of the body that live only in the object (N1). An enum: every member.
+    own: HashSet<SymbolId>,
     is_enum: bool,
-}
-
-/// Where a name is that is no binding of its own.
-enum Found<'a> {
-    /// In the object of the body.
-    Member(Body<'a>),
-    /// It is the name of the body, which is the parameter there (N5).
-    Name(Body<'a>),
 }
 
 /// The first walk: every declaration.
@@ -121,19 +105,12 @@ struct Declared<'s, 'a> {
     enums: Enums<'a>,
     /// The tables of the enums by the start of the first name.
     by_name: HashMap<u32, usize>,
-    /// The names of all enums: a quick no for the other names.
-    enum_names: HashSet<&'a str>,
-    groups: Vec<Group>,
+    groups: Vec<Group<'a>>,
     keys: HashMap<Key<'a>, usize>,
     /// By the start of the name of the block.
     bodies: HashMap<u32, Body<'a>>,
-    /// The bindings of a namespace that live only in the object (N1).
-    own: HashSet<SymbolId>,
-    /// The exported functions and classes, which have a binding too.
-    bound: HashSet<SymbolId>,
-    /// Every name that can stand for something else, with the groups that have it (N2): an export of the
-    /// namespace (false) or a member of the enum (true). Sorted by [`Declared::hide`].
-    names: HashMap<&'a str, Vec<(usize, bool)>>,
+    /// Every name that can be an export.
+    names: HashSet<&'a str>,
     /// The namespaces around the walk.
     open: Vec<u32>,
     /// The declaration that the walk enters has `export`, in a namespace.
@@ -152,7 +129,7 @@ impl<'a> Declared<'_, 'a> {
             (None, None) => Key::Member(usize::MAX, id.name.as_str()),
         };
         *self.keys.entry(key).or_insert_with(|| {
-            self.groups.push(None);
+            self.groups.push(Group::default());
             self.groups.len() - 1
         })
     }
@@ -160,27 +137,27 @@ impl<'a> Declared<'_, 'a> {
     fn body(&mut self, id: &BindingIdentifier<'a>, scope: Option<ScopeId>, is_enum: bool) -> usize {
         let group = self.group(id);
         let body = Body {
-            name: id.name.as_str(),
             group,
             scope: scope.unwrap_or_else(|| self.scoping.root_scope_id()),
             symbol: id.symbol_id.get(),
             param: id.name.as_str(),
+            own: HashSet::new(),
             is_enum,
         };
         self.bodies.insert(id.span.start, body);
         group
     }
 
-    /// `id` is an export of the namespace at `holder`. `own`: this declaration gives it no other
-    /// binding (N1).
+    /// `id` is an export of the namespace at `holder`. `own`: it has no other binding (N1).
     fn export(&mut self, holder: u32, id: &BindingIdentifier<'a>, own: bool) {
-        let Some(body) = self.bodies.get(&holder) else {
+        let Some(body) = self.bodies.get_mut(&holder) else {
             return;
         };
-        let groups = self.names.entry(id.name.as_str()).or_default();
-        groups.push((body.group, false));
-        if let Some(symbol) = id.symbol_id.get() {
-            if own { &mut self.own } else { &mut self.bound }.insert(symbol);
+        let name = id.name.as_str();
+        self.names.insert(name);
+        self.groups[body.group].exports.insert(name);
+        if own && let Some(symbol) = id.symbol_id.get() {
+            body.own.insert(symbol);
         }
     }
 
@@ -216,92 +193,39 @@ impl<'a> Declared<'_, 'a> {
         }
     }
 
-    /// The end of the first walk. N4: the parameter of each body that has a binding of its name in it.
+    /// N4: the parameter of each body that has a binding of its name in it.
     fn hide(&mut self) {
-        self.own.retain(|symbol| !self.bound.contains(symbol));
-        let bodies = self.bodies.iter();
-        let scopes: HashMap<ScopeId, u32> = bodies.map(|(&at, body)| (body.scope, at)).collect();
-        let names: HashSet<&str> = self.bodies.values().map(|body| body.name).collect();
+        let scopes: HashMap<ScopeId, u32> = self
+            .bodies
+            .iter()
+            .map(|(&at, body)| (body.scope, at))
+            .collect();
         for symbol in self.scoping.symbol_ids() {
-            let name = self.scoping.symbol_name(symbol);
             let flags = self.scoping.symbol_flags(symbol);
-            if !names.contains(name) || flags.contains(SymbolFlags::EnumMember) {
+            if flags.contains(SymbolFlags::EnumMember) {
                 continue;
             }
+            let name = self.scoping.symbol_name(symbol);
             for scope in self
                 .scoping
                 .scope_ancestors(self.scoping.symbol_scope_id(symbol))
             {
-                let Some(&at) = scopes.get(&scope) else {
+                let Some(body) = scopes.get(&scope).and_then(|at| self.bodies.get_mut(at)) else {
                     continue;
                 };
-                let Some(body) = self.bodies.get_mut(&at).filter(|body| body.name == name) else {
-                    continue;
-                };
-                if body.param != name {
-                    // The walk that came here went on to the bodies around it.
-                    break;
+                if body.param == name {
+                    self.names.insert(body.param);
+                    body.param = self.b.text(&format!(".{name}"));
                 }
-                self.names.entry(body.name).or_default();
-                body.param = self.b.text(&format!(".{name}.{at}"));
             }
-        }
-        for groups in self.names.values_mut() {
-            groups.sort_unstable();
-            groups.dedup();
         }
     }
 
-    /// Where `id` is, in the bodies `open`, if it is no binding of its own (N1, N2, N5).
-    fn find(&self, open: &[Body<'a>], id: &IdentifierReference<'a>) -> Option<Found<'a>> {
-        if open.is_empty() {
-            return None;
-        }
-        let groups = self.names.get(id.name.as_str())?;
-        let symbol = symbol_of(self.scoping, id);
-        let scope = symbol.map(|symbol| self.scoping.symbol_scope_id(symbol));
-        // Only numbers here: a hostile text can have thousands of open bodies.
-        for body in open.iter().rev() {
-            // `scope` and the scope of the body are both around `id`, and the outer one of two such
-            // scopes has the smaller number: oxc_semantic counts them on the way in.
-            if let (Some(symbol), Some(scope)) = (symbol, scope)
-                && scope.index() >= body.scope.index()
-            {
-                let own = scope == body.scope && (body.is_enum || self.own.contains(&symbol));
-                return own.then_some(Found::Member(*body));
-            }
-            if groups.binary_search(&(body.group, body.is_enum)).is_ok() {
-                return Some(Found::Member(*body));
-            }
-            if symbol.is_some() && symbol == body.symbol {
-                return Some(Found::Name(*body));
-            }
-        }
-        None
-    }
-
-    /// The table of the enum that `id` is in the bodies `open`.
-    fn table_of(&self, open: &[Body<'a>], id: &IdentifierReference<'a>) -> Option<usize> {
-        let name = id.name.as_str();
-        if !self.enum_names.contains(name) {
-            return None;
-        }
-        let key = match self.find(open, id) {
-            Some(Found::Name(body)) => return self.groups[body.group],
-            // A member of an enum is no enum.
-            Some(Found::Member(body)) if body.is_enum => return None,
-            Some(Found::Member(body)) => Key::Member(body.group, name),
-            None => Key::Symbol(symbol_of(self.scoping, id)?),
-        };
-        match (self.keys.get(&key), key) {
-            (Some(&group), _) => self.groups[group],
-            // An enum that step 1 lowered.
-            (None, Key::Symbol(symbol)) => {
-                let at = self.scoping.symbol_span(symbol).start;
-                self.by_name.get(&at).copied()
-            }
-            (None, Key::Member(..)) => None,
-        }
+    /// The table of the enum that `id` reads.
+    fn table_of(&self, id: &IdentifierReference<'a>) -> Option<usize> {
+        let symbol = symbol_of(self.scoping, id)?;
+        let at = self.scoping.symbol_span(symbol).start;
+        self.by_name.get(&at).copied()
     }
 }
 
@@ -336,13 +260,29 @@ impl<'a> VisitJsMut<'a> for Declared<'_, 'a> {
     fn visit_ts_enum_declaration(&mut self, it: &mut TSEnumDeclaration<'a>) {
         let at = it.id.span.start;
         let group = self.body(&it.id, it.body.scope_id.get(), true);
-        if let Some(block) = self.enums.blocks.get_mut(&at) {
+        if let Some(block) = self.enums.blocks.get(&at) {
+            let mut table = block.table;
             // The blocks of one enum in two blocks of a namespace have one table.
-            let table = *self.groups[group].get_or_insert(block.table);
-            block.table = table;
+            match self.groups[group].table {
+                Some(known) => table = known,
+                None => self.groups[group].table = Some(table),
+            }
+            if self.enums.tables[table].later {
+                let mut names = ByScope {
+                    table,
+                    by_name: &self.by_name,
+                    scoping: self.scoping,
+                };
+                let values = enums::members(it, table, &mut self.enums.tables, &mut names, self.b);
+                if let Some(block) = self.enums.blocks.get_mut(&at) {
+                    block.values = values;
+                    block.table = table;
+                }
+            }
             for name in it.body.members.iter() {
                 if let Some(name) = enums::member_name(&name.id) {
-                    self.names.entry(name).or_default().push((group, true));
+                    self.names.insert(name);
+                    self.groups[group].exports.insert(name);
                 }
             }
         }
@@ -351,61 +291,15 @@ impl<'a> VisitJsMut<'a> for Declared<'_, 'a> {
     }
 }
 
-/// The walk for the constants of the enums that step 1 left, in the order of the text. All declarations
-/// are known: an initializer can read an enum that another block exports (N2).
-struct Constants<'d, 's, 'a> {
-    d: &'d mut Declared<'s, 'a>,
-    /// The bodies around the walk.
-    open: Vec<Body<'a>>,
-    /// The tables that have the values of this walk.
-    known: HashSet<usize>,
-}
-
-impl<'a> VisitJsMut<'a> for Constants<'_, '_, 'a> {
-    fn visit_ts_namespace_declaration(&mut self, it: &mut TSNamespaceDeclaration<'a>) {
-        self.open.push(self.d.bodies[&it.id.span.start]);
-        walk_js_mut::walk_ts_namespace_declaration_body(self, &mut it.body);
-        self.open.pop();
-    }
-
-    fn visit_ts_enum_declaration(&mut self, it: &mut TSEnumDeclaration<'a>) {
-        let at = it.id.span.start;
-        self.open.push(self.d.bodies[&at]);
-        // The names read the declarations, not the tables.
-        let mut tables = std::mem::take(&mut self.d.enums.tables);
-        let table = self.d.enums.blocks.get(&at).map(|block| block.table);
-        if let Some(table) = table.filter(|&table| tables[table].later) {
-            if self.known.insert(table) {
-                // What step 1 knew: a member that stands later is not known yet.
-                tables[table].members.clear();
-            }
-            let mut names = ByScope {
-                table,
-                d: &*self.d,
-                open: &self.open,
-            };
-            let values = enums::members(it, table, &mut tables, &mut names, self.d.b);
-            if let Some(block) = self.d.enums.blocks.get_mut(&at) {
-                block.values = values;
-            }
-        }
-        self.d.enums.tables = tables;
-        // The initializers can hold functions with enums in them.
-        walk_js_mut::walk_ts_enum_body(self, &mut it.body);
-        self.open.pop();
-    }
-}
-
 /// The names in the initializers of an enum, by the scopes of the program. (Its own members are the
 /// nearest names of an initializer.)
-struct ByScope<'e, 's, 'a> {
+struct ByScope<'e, 's> {
     table: usize,
-    d: &'e Declared<'s, 'a>,
-    /// The enum and the bodies around it.
-    open: &'e [Body<'a>],
+    by_name: &'e HashMap<u32, usize>,
+    scoping: &'s Scoping,
 }
 
-impl<'a> Names<'a> for ByScope<'_, '_, 'a> {
+impl<'a> Names<'a> for ByScope<'_, '_> {
     fn member(&mut self, tables: &[Table<'a>], id: &IdentifierReference<'a>) -> Option<Value<'a>> {
         tables[self.table].members.get(id.name.as_str()).copied()
     }
@@ -416,23 +310,29 @@ impl<'a> Names<'a> for ByScope<'_, '_, 'a> {
         id: &IdentifierReference<'a>,
         name: &str,
     ) -> Option<Value<'a>> {
-        if tables[self.table].members.contains_key(id.name.as_str()) {
+        let own = &tables[self.table];
+        if own.members.contains_key(id.name.as_str()) {
             return None;
         }
-        let table = self.d.table_of(self.open, id)?;
-        tables[table].members.get(name).copied()
+        let table = if id.name.as_str() == own.name {
+            own
+        } else {
+            let at = self.scoping.symbol_span(symbol_of(self.scoping, id)?).start;
+            &tables[*self.by_name.get(&at)?]
+        };
+        table.members.get(name).copied()
     }
 
     fn is_global(&mut self, id: &IdentifierReference<'a>) -> bool {
-        symbol_of(self.d.scoping, id).is_none() && self.d.find(self.open, id).is_none()
+        symbol_of(self.scoping, id).is_none()
     }
 }
 
-/// The last walk.
+/// The second walk.
 struct Lower<'s, 'a> {
     d: Declared<'s, 'a>,
     /// The bodies around the walk.
-    open: Vec<Body<'a>>,
+    open: Vec<u32>,
     /// The next list is the body of a namespace.
     body: bool,
     b: Build<'a>,
@@ -441,16 +341,38 @@ struct Lower<'s, 'a> {
 impl<'a> Lower<'_, 'a> {
     /// What stands for the name `id`, if it is no binding of its own (N1, N2, N4).
     fn place(&self, id: &IdentifierReference<'a>) -> Option<Place<'a>> {
-        match self.d.find(&self.open, id)? {
-            Found::Member(body) => Some(Place::Member(body.param, id.name.as_str())),
-            Found::Name(body) => (body.param != body.name).then_some(Place::Param(body.param)),
+        let name = id.name.as_str();
+        if self.open.is_empty() || !self.d.names.contains(name) {
+            return None;
         }
+        let scoping = self.d.scoping;
+        let symbol = symbol_of(scoping, id);
+        let scope = symbol.map(|symbol| scoping.symbol_scope_id(symbol));
+        for at in self.open.iter().rev() {
+            let body = &self.d.bodies[at];
+            if let (Some(symbol), Some(scope)) = (symbol, scope)
+                && scoping.scope_ancestors(scope).any(|s| s == body.scope)
+            {
+                let own = scope == body.scope && (body.is_enum || body.own.contains(&symbol));
+                return own.then(|| self.export_of(body, name));
+            }
+            if self.d.groups[body.group].exports.contains(name) {
+                return Some(self.export_of(body, name));
+            }
+            if symbol.is_some() && symbol == body.symbol && body.param != name {
+                return Some(Place::Param(body.param));
+            }
+        }
+        None
     }
 
-    /// The walk is in an initializer of the enum with the table `table` (E8).
-    fn in_enum(&self, table: usize) -> bool {
-        let mut open = self.open.iter();
-        open.any(|body| body.is_enum && self.d.groups[body.group] == Some(table))
+    fn export_of(&self, body: &Body<'a>, name: &'a str) -> Place<'a> {
+        let table = self.d.groups[body.group].table;
+        let value = table.and_then(|table| self.d.enums.tables[table].members.get(name));
+        match value {
+            Some(&value) => Place::Member(body.param, name, value),
+            None => Place::Member(body.param, name, Value::Unknown),
+        }
     }
 
     // ---- Lists ----
@@ -722,11 +644,8 @@ impl<'a> Lower<'_, 'a> {
         ArrayAssignmentTarget::boxed(it.span, elements, rest, &ast)
     }
 
-    /// `it` is called, or something else that no constant can be (E5): only the names in it.
-    fn visit_place(&mut self, mut it: &mut Expression<'a>) {
-        while let Expression::ParenthesizedExpression(inner) = it {
-            it = &mut inner.expression;
-        }
+    /// `it` is called, or something else that no constant can be: only the names in it.
+    fn visit_place(&mut self, it: &mut Expression<'a>) {
         if member_read(it).is_some() {
             walk_js_mut::walk_expression(self, it);
         } else {
@@ -737,8 +656,8 @@ impl<'a> Lower<'_, 'a> {
 
 /// What stands for a name.
 enum Place<'a> {
-    /// `holder.name`.
-    Member(&'a str, &'a str),
+    /// `holder.name`, and the value of an enum member.
+    Member(&'a str, &'a str, Value<'a>),
     /// The object of the body.
     Param(&'a str),
 }
@@ -746,21 +665,10 @@ enum Place<'a> {
 impl<'a> Place<'a> {
     fn read(self, span: Span, b: Build<'a>) -> Expression<'a> {
         match self {
-            Self::Member(holder, name) => b.read(span, holder, name),
+            Self::Member(holder, name, value) => value
+                .literal(span, b)
+                .unwrap_or_else(|| b.read(span, holder, name)),
             Self::Param(name) => b.ident(span, name),
-        }
-    }
-
-    fn target(self, span: Span, b: Build<'a>) -> SimpleAssignmentTarget<'a> {
-        match self {
-            Self::Member(holder, name) => {
-                let member = b.member_box(span, b.ident(span, holder), name);
-                SimpleAssignmentTarget::StaticMemberExpression(member)
-            }
-            Self::Param(name) => {
-                let id = IdentifierReference::boxed(span, name, &b.ast());
-                SimpleAssignmentTarget::AssignmentTargetIdentifier(id)
-            }
         }
     }
 }
@@ -781,20 +689,20 @@ impl<'a> VisitJsMut<'a> for Lower<'_, 'a> {
         };
         if list.iter().any(special) {
             let holder = self.open.last().filter(|_| body);
-            let holder = holder.map(|body| body.param);
+            let holder = holder.map(|at| self.d.bodies[at].param);
             self.lower_list(list, holder);
         }
     }
 
     fn visit_ts_namespace_declaration(&mut self, it: &mut TSNamespaceDeclaration<'a>) {
-        self.open.push(self.d.bodies[&it.id.span.start]);
+        self.open.push(it.id.span.start);
         self.body = matches!(it.body, TSNamespaceDeclarationBody::TSModuleBlock(_));
         walk_js_mut::walk_ts_namespace_declaration_body(self, &mut it.body);
         self.open.pop();
     }
 
     fn visit_ts_enum_declaration(&mut self, it: &mut TSEnumDeclaration<'a>) {
-        self.open.push(self.d.bodies[&it.id.span.start]);
+        self.open.push(it.id.span.start);
         walk_js_mut::walk_ts_enum_body(self, &mut it.body);
         self.open.pop();
     }
@@ -807,10 +715,9 @@ impl<'a> VisitJsMut<'a> for Lower<'_, 'a> {
             return;
         }
         if let Some((id, name)) = member_read(it)
-            && let Some(table) = self.d.table_of(&self.open, id)
+            && let Some(table) = self.d.table_of(id)
             && let Some(value) = self.d.enums.tables[table].members.get(name)
             && let Some(constant) = value.literal(it.span(), self.b)
-            && !self.in_enum(table)
         {
             *it = constant;
             return;
@@ -850,8 +757,15 @@ impl<'a> VisitJsMut<'a> for Lower<'_, 'a> {
 
     fn visit_simple_assignment_target(&mut self, it: &mut SimpleAssignmentTarget<'a>) {
         if let SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = it {
-            if let Some(place) = self.place(id) {
-                *it = place.target(id.span, self.b);
+            let b = self.b;
+            match self.place(id) {
+                Some(Place::Member(holder, name, _)) => {
+                    let object = b.ident(id.span, holder);
+                    let member = b.member_box(id.span, object, name);
+                    *it = SimpleAssignmentTarget::StaticMemberExpression(member);
+                }
+                // A store to the name of the namespace itself: its own binding.
+                Some(Place::Param(_)) | None => {}
             }
             return;
         }
@@ -864,12 +778,12 @@ impl<'a> VisitJsMut<'a> for Lower<'_, 'a> {
         let AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(short) = it else {
             return;
         };
-        let Some(place) = self.place(&short.binding) else {
+        let Some(Place::Member(holder, name, _)) = self.place(&short.binding) else {
             return;
         };
-        let ast = self.b.ast();
-        let (id, name) = (short.binding.span, short.binding.name.as_str());
-        let target = AssignmentTarget::from(place.target(id, self.b));
+        let (b, ast) = (self.b, self.b.ast());
+        let id = short.binding.span;
+        let target = b.target(id, holder, name);
         let value = match short.init.take() {
             Some(init) => AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(
                 AssignmentTargetWithDefault::boxed(short.span, target, init, &ast),

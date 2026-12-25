@@ -53,7 +53,7 @@ pub use eval_context::{EVAL_EXT_BINDING, EvalContext, FunctionCtorKind};
 pub use feedback::{
     FeedbackSlotKind, RUNTIME_FUNCTIONS, RuntimeId, RuntimeInfo, TypeOfLiteral, runtime_table_text,
 };
-pub use function_request::{FragmentUnit, FunctionRequest, is_stub};
+pub use function_request::{FragmentUnit, FunctionRequest, SlotNames, is_stub, is_word_byte};
 pub use latin1::Latin1;
 pub use opcodes::{
     AccUse, MAX_INSTRUCTION_SIZE, MAX_OPERANDS, OPCODE_COUNT, OPCODES, Opcode, OpcodeFlags,

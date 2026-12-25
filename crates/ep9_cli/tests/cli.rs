@@ -56,6 +56,60 @@ fn the_default_reaches_eval() {
     }
 }
 
+/// `--lazy-files` reaches the script, the module and an imported module: `string-compiles` counts the
+/// functions that compiled alone. Each file has 2 functions that are too long to compile with the
+/// code around them, and 1 of them runs. No flag = `LazyEval::FILES`.
+#[test]
+fn the_default_reaches_files() {
+    use ep9_frontend::LazyEval;
+
+    let dir = std::env::temp_dir().join(format!("ep9-cli-lazy-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a test directory");
+    let pad = "a".repeat(ep9_frontend::MIN_FILE);
+    let f = |name: &str| format!("function {name}() {{ return 1; /* {pad} */ }}\n");
+    let text = format!("{}{}one();", f("one"), f("two"));
+    let write = |name: &str, text: String| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).expect("a file");
+        path.to_str().expect("a UTF-8 path").to_owned()
+    };
+    let script = write("script.js", text.clone());
+    write("imported.mjs", text.clone());
+    let module = write("module.mjs", format!("import './imported.mjs'; {text}"));
+    let mut cases = vec![(None, LazyEval::FILES)];
+    cases.extend(LazyEval::ALL.map(|l| (Some(l.name()), l)));
+    for (flag, l) in cases {
+        let compiles = |flags: &[&str], file: &str| {
+            let mut args = vec!["--load-stats"];
+            args.extend(flag.iter().flat_map(|l| ["--lazy-files", l]));
+            args.extend(flags);
+            args.push(file);
+            let o = ep9(&args);
+            assert_eq!(o.code, Some(0), "{args:?}: {}", o.stderr);
+            let mut lines = o.stderr.lines();
+            let line = lines.find_map(|l| l.strip_prefix("load-stats: string-compiles "));
+            line.expect("the count").to_owned()
+        };
+        let (one, both) = if l == LazyEval::Off {
+            ("0", "0")
+        } else {
+            ("1", "2")
+        };
+        assert_eq!(compiles(&[], &script), one, "{l:?}");
+        assert_eq!(compiles(&["--module"], &module), both, "{l:?}");
+        // These need the whole unit, or have no lazy form.
+        for flags in [
+            &["--strict"][..],
+            &["--lazy-eval=off"],
+            &["--print-bytecode"],
+        ] {
+            assert_eq!(compiles(flags, &script), "0", "{l:?} {flags:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn eval_prints_and_exits_0() {
     let o = ep9(&[

@@ -34,6 +34,9 @@
 //! | L6 | A skeleton unit (`recognize`, `eval.rs` `skeleton_unit`): the parse text has blanks for the skipped function bodies, and the scope pass gets what they use. The unit has no function and no scope of a skipped body. Its function 0 is E's but for the ids in the constant pool, and the outer scopes of each function that function 0 makes are E's ([`skeleton_matches`]) | Function 0's code depends on its own AST and on the bindings that inner functions use; nothing else of a skipped body reaches it |
 //! | L7 | The functions of [`Lazy::eager`] are compiled in U and in F, each if the function around it is. Their code is E's as function 0's is (L6) | They run as soon as the code around them does (`recognize`: the hints of a call). Alone, each costs a parse and a unit more |
 //! | L8 | A stub that a closure can have holds the notes ([`Notes`]) of what `one.rs` needs and the tables of the unit do not say | A slot with the mode `Var` does not tell whether it has a hole check (`this` of a derived constructor, a class name) |
+//! | L9 | In a file the notes also name each slot with a TDZ that the function uses with no hole check | A closure that is made after the declaration needs none (`scope/resolve.rs` T2), and in the unit of the function alone no table has the place of the declaration. The scope pass of U has it, also for the names in a skipped body |
+//! | L11 | In a module the notes name the cell of each exported `let`, `const` and class that the function uses, with its hole check, and that of an `import * as`, which has none | The records of the module say which name has which cell, and not what the name is |
+//! | L10 | The two hidden functions of a class (its fields and its static elements), a default constructor, and the constructor of a class with an instance initializer compile with the class | The first three have no text of their own, and the last one calls the initializer: alone it does not see that there is one |
 
 use std::collections::VecDeque;
 
@@ -48,7 +51,9 @@ use super::{
     CodegenError, CompileOptions, Job, Parsed, UnitCtx, build_error, function_meta, gen_job,
     gen_with_meta, job_meta, nameless_meta,
 };
-use crate::scope::{BindingLocation, FunctionInfo, FunctionKind, ScopeAnalysis};
+use crate::scope::{
+    BindingKind, BindingLocation, FunctionInfo, FunctionKind, Resolution, ScopeAnalysis,
+};
 
 /// When the lazy entries (`compile_eval_lazy`, `compile_function_ctor_lazy`) give stubs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +81,12 @@ impl LazyEval {
     /// The default of every host: `ep9`, `ep9 --reprl`, `ep9rt` and the other users of
     /// `ep9_rt`, and the test262 runner. Change it only here.
     pub const DEFAULT: LazyEval = LazyEval::On;
+
+    /// The default of the same hosts, but for REPRL, for the files of a program (`--lazy-files`,
+    /// [`crate::set_lazy_files`]). Change it only here. Off: H04-Q1 and H01 B2 say that scripts and
+    /// modules stay eager and that only eval code runs through the recognizer; the change to `On` is
+    /// a change of these texts too.
+    pub const FILES: LazyEval = LazyEval::Off;
 
     /// [`LazyMode::Auto`] takes a text of this many bytes or more; a shorter one is eager: it
     /// compiles in less time than its functions one by one, if they run. The value is a choice:
@@ -184,7 +195,7 @@ fn then_stubs<'a>(
     eager: &[u32],
 ) -> Result<(), CodegenError> {
     let sa = cx.sa;
-    let notes = Notes::of(sa);
+    let notes = Notes::of(cx);
     let mut jobs = VecDeque::from(jobs);
     while let Some(job) = jobs.pop_front() {
         let (id, start) = match &job {
@@ -197,13 +208,21 @@ fn then_stubs<'a>(
             Job::Arrow { id, node, .. } => (*id, Some(node.span.start)),
             Job::DefaultConstructor { id, .. } => (*id, None),
         };
+        // L10.
+        let f = sa.function(id);
+        let with_class = match f.kind {
+            FunctionKind::ClassConstructor | FunctionKind::DerivedConstructor => {
+                has_initializer(sa, f)
+            }
+            kind => kind.is_synthetic(),
+        };
         if std::mem::replace(&mut done[id.index()], true) {
             return Err(CodegenError::Internal(format!(
                 "function {} generated twice",
                 id.0
             )));
         }
-        let code = if start.is_some_and(|at| eager.binary_search(&at).is_ok()) {
+        let code = if with_class || start.is_some_and(|at| eager.binary_search(&at).is_ok()) {
             let (_, code, children) = gen_job(cx, parsed, job).map_err(|e| *e)?;
             jobs.extend(children);
             code
@@ -221,12 +240,25 @@ fn then_stubs<'a>(
     Ok(())
 }
 
+/// The class whose constructor is `f` has an instance initializer.
+fn has_initializer(sa: &ScopeAnalysis, f: &FunctionInfo) -> bool {
+    let class = f.outer_scope.and_then(|s| sa.scope(s).class.as_ref());
+    class.is_some_and(|c| c.instance_initializer.is_some())
+}
+
 /// The notes of the stubs of a unit (L8): what a compile of the function alone (`one.rs`) needs
 /// and what the tables of the unit do not say. They are numbers in the constant pool of the stub:
-/// `-flags`, or a slot with a TDZ as `scope * 2^32 + slot`.
-struct Notes {
+/// `-flags`, or a slot as `scope * 2^32 + slot`: one whose mode shows no TDZ and that has one, or
+/// with [`NOTE_NO_CHECK`] one whose mode shows a TDZ and that the function uses with no hole check.
+struct Notes<'c> {
+    cx: &'c UnitCtx<'c>,
     /// The context slots whose mode is `Var` and that have a TDZ, in the order of the scopes.
     tdz: Vec<(ScopeId, u32)>,
+    /// L9, in a file: the function, and a context slot with a TDZ that it uses with no hole check.
+    /// Sorted.
+    no_check: Vec<(u32, ScopeId, u32)>,
+    /// L11, in a module: the function, and the note of a cell that it uses. Sorted.
+    cells: Vec<(u32, u64)>,
 }
 
 /// The function is a function expression with a name: it has a scope for that name.
@@ -234,14 +266,43 @@ pub(crate) const NOTE_NAMED: u32 = 1;
 /// The function never compiles alone.
 pub(crate) const NOTE_NOT_ALONE: u32 = 2;
 const NOTE_SLOTS: f64 = 4_294_967_296.0;
+/// Added to the number of a slot (L9). A scope that a note names is below 2^20.
+const NOTE_NO_CHECK: u64 = 1 << 52;
+
+/// The scope in the note of a module cell; [`Notes::for_function`] names no scope with this number.
+const NOTE_CELLS: u32 = (1 << 20) - 1;
+/// In the slot of such a note: the binding is a `const`. The bits below [`NOTE_IMPORT`] are the cell
+/// without its sign.
+const NOTE_CONSTANT: u32 = 1 << 31;
+/// The cell is below 0.
+const NOTE_IMPORT: u32 = 1 << 30;
 
 /// How far the notes look up the scopes, and how many slots they name. Past it: not alone. (A
 /// text can have many functions below many scopes.)
 const NOTE_WALK: usize = 256;
 const NOTE_COUNT: usize = 64;
+/// The same in a file, where a function that does not compile alone costs the whole file again.
+const NOTE_COUNT_FILE: usize = 4096;
 
-/// What the notes `constants` of a stub say: its flags, and the slots to `slot` (scope, slot).
-pub(crate) fn read_notes(constants: &[Constant], mut slot: impl FnMut(u32, u32)) -> u32 {
+/// A note about a name that the function uses.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Note {
+    /// A context slot.
+    Slot {
+        scope: u32,
+        slot: u32,
+        checked: bool,
+    },
+    /// The module cell of an exported `let`, `const` or class, or of `import * as` (below 0).
+    Cell {
+        cell: i32,
+        constant: bool,
+        checked: bool,
+    },
+}
+
+/// What the notes `constants` of a stub say: its flags, and the names to `note`.
+pub(crate) fn read_notes(constants: &[Constant], mut note: impl FnMut(Note)) -> u32 {
     let mut flags = 0;
     for c in constants {
         match c {
@@ -250,7 +311,22 @@ pub(crate) fn read_notes(constants: &[Constant], mut slot: impl FnMut(u32, u32))
                 // An integer: the scope times `NOTE_SLOTS` (2^32), plus the slot. Not `%` on
                 // floats, which is `fmod` or an FMA (H36).
                 let n = n.value() as u64;
-                slot((n >> 32) as u32, n as u32);
+                let scope = (n & (NOTE_NO_CHECK - 1)) >> 32;
+                let (scope, slot, checked) = (scope as u32, n as u32, n & NOTE_NO_CHECK == 0);
+                note(if scope == NOTE_CELLS {
+                    let cell = (slot & (NOTE_IMPORT - 1)) as i32;
+                    Note::Cell {
+                        cell: if slot & NOTE_IMPORT == 0 { cell } else { -cell },
+                        constant: slot & NOTE_CONSTANT != 0,
+                        checked,
+                    }
+                } else {
+                    Note::Slot {
+                        scope,
+                        slot,
+                        checked,
+                    }
+                });
             }
             _ => flags |= NOTE_NOT_ALONE,
         }
@@ -258,8 +334,9 @@ pub(crate) fn read_notes(constants: &[Constant], mut slot: impl FnMut(u32, u32))
     flags
 }
 
-impl Notes {
-    fn of(sa: &ScopeAnalysis) -> Self {
+impl<'c> Notes<'c> {
+    fn of(cx: &'c UnitCtx<'c>) -> Self {
+        let sa = cx.sa;
         let mut tdz: Vec<_> = sa
             .bindings()
             .iter()
@@ -270,7 +347,67 @@ impl Notes {
             })
             .collect();
         tdz.sort_unstable();
-        Self { tdz }
+        let (mut no_check, mut cells) = (Vec::new(), Vec::new());
+        if cx.code != CodeKind::Eval {
+            for r in sa.references() {
+                let Resolution::Binding {
+                    binding,
+                    hole_check,
+                    ..
+                } = r.resolution
+                else {
+                    continue;
+                };
+                let b = sa.binding(binding);
+                if !(b.tdz || b.kind.has_tdz()) {
+                    continue;
+                }
+                let slot = match b.location {
+                    BindingLocation::Context { scope, slot } if !hole_check => {
+                        Some((ScopeId(scope.0), slot))
+                    }
+                    // An import that has a check, as most have, needs no note.
+                    BindingLocation::Module if b.kind != BindingKind::Import || !hole_check => None,
+                    _ => continue,
+                };
+                // Every function from the one of the reference out to the one of the binding.
+                let owner = sa.scope(b.scope).function;
+                let mut f = r.function;
+                while f != owner {
+                    if let Some((scope, slot)) = slot {
+                        no_check.push((f.0, scope, slot));
+                    } else {
+                        let cell = cx.cells[binding.index()];
+                        let mut note = u64::from(cell.unsigned_abs());
+                        if b.kind == BindingKind::Const {
+                            note |= u64::from(NOTE_CONSTANT);
+                        }
+                        if cell < 0 {
+                            note |= u64::from(NOTE_IMPORT);
+                        }
+                        note |= u64::from(NOTE_CELLS) << 32;
+                        if !hole_check {
+                            note |= NOTE_NO_CHECK;
+                        }
+                        cells.push((f.0, note));
+                    }
+                    let Some(parent) = sa.function(f).parent else {
+                        break;
+                    };
+                    f = parent;
+                }
+            }
+            no_check.sort_unstable();
+            no_check.dedup();
+            cells.sort_unstable();
+            cells.dedup();
+        }
+        Self {
+            cx,
+            tdz,
+            no_check,
+            cells,
+        }
     }
 
     fn for_function(&self, sa: &ScopeAnalysis, id: crate::scope::FunctionId) -> Vec<f64> {
@@ -283,21 +420,46 @@ impl Notes {
         if info.kind == FunctionKind::Arrow && !self.arrow_alone(sa, info) {
             flags |= NOTE_NOT_ALONE;
         }
-        let mut at = info.outer_scope.filter(|_| !self.tdz.is_empty());
+        let of_function = |f: u32| self.no_check.partition_point(|n| n.0 < f);
+        let no_check = &self.no_check[of_function(id.0)..of_function(id.0 + 1)];
+        let most = match self.cx.code {
+            CodeKind::Eval => NOTE_COUNT,
+            CodeKind::Script | CodeKind::Module => NOTE_COUNT_FILE,
+        };
+        let any = !(self.tdz.is_empty() && no_check.is_empty());
+        let mut at = info.outer_scope.filter(|_| any);
         let mut steps = 0;
         while let Some(s) = at {
             let of = |s: u32| self.tdz.partition_point(|&(t, _)| t.0 < s);
             let slots = &self.tdz[of(s.0)..of(s.0 + 1)];
             steps += 1;
-            if steps > NOTE_WALK || out.len() + slots.len() > NOTE_COUNT || s.0 >= 1 << 20 {
+            let of = |s: u32| no_check.partition_point(|&(_, t, _)| t.0 < s);
+            let unchecked = &no_check[of(s.0)..of(s.0 + 1)];
+            let count = slots.len() + unchecked.len();
+            if steps > NOTE_WALK || out.len() + count > most || s.0 >= NOTE_CELLS - 1 {
                 flags |= NOTE_NOT_ALONE;
                 out.clear();
                 break;
             }
-            let number =
-                |&(s, slot): &(ScopeId, u32)| f64::from(s.0) * NOTE_SLOTS + f64::from(slot);
-            out.extend(slots.iter().map(number));
+            // The id in the unit.
+            let id = f64::from(self.cx.context_scope(s).0) * NOTE_SLOTS;
+            let checked = |slot: &u32| unchecked.binary_search_by_key(slot, |n| n.2).is_err();
+            let slots = slots.iter().map(|&(_, slot)| slot).filter(checked);
+            out.extend(slots.map(|slot| id + f64::from(slot)));
+            let bindings = &sa.scope(s).context_slots;
+            let shows = |&&(_, _, slot): &&(u32, ScopeId, u32)| {
+                let b = bindings.get(slot as usize);
+                b.is_none_or(|&b| super::variable_mode(sa.binding(b).kind) != VariableMode::Var)
+            };
+            let unchecked = unchecked.iter().filter(shows);
+            let no_check = NOTE_NO_CHECK as f64;
+            out.extend(unchecked.map(|&(_, _, slot)| no_check + id + f64::from(slot)));
             at = sa.scope(s).parent;
+        }
+        let of_function = |f: u32| self.cells.partition_point(|n| n.0 < f);
+        let cells = &self.cells[of_function(id.0)..of_function(id.0 + 1)];
+        if flags & NOTE_NOT_ALONE == 0 {
+            out.extend(cells.iter().map(|&(_, note)| note as f64));
         }
         if flags != 0 {
             out.push(-f64::from(flags));
@@ -311,9 +473,7 @@ impl Notes {
         let mut f = arrow;
         for _ in 0..NOTE_WALK {
             if f.kind != FunctionKind::Arrow {
-                let class = f.outer_scope.and_then(|s| sa.scope(s).class.as_ref());
-                return !f.kind.is_derived_constructor()
-                    || class.is_none_or(|c| c.instance_initializer.is_none());
+                return !f.kind.is_derived_constructor() || !has_initializer(sa, f);
             }
             let Some(parent) = f.parent else { return false };
             f = sa.function(parent);
@@ -331,6 +491,8 @@ pub(crate) struct OneJob<'u, 'a> {
     pub(crate) around: usize,
     /// The metadata of the stub, but for the ids.
     pub(crate) stub: FunctionMeta,
+    /// The kind of the unit with the stub.
+    pub(crate) code: CodeKind,
     /// The code of the unit is strict.
     pub(crate) strict: bool,
     /// The function in the AST of its text.
@@ -339,6 +501,8 @@ pub(crate) struct OneJob<'u, 'a> {
     pub(crate) base: u32,
     /// As [`Lazy::eager`].
     pub(crate) eager: &'u [u32],
+    /// In a module: the cell of each binding that lives in one, in the order of the bindings.
+    pub(crate) cells: &'u [i32],
     /// New buffers, or those that an earlier [`generate_one`] gave back.
     pub(crate) scratch: Box<Scratch>,
 }
@@ -351,18 +515,18 @@ pub(crate) fn generate_one(
     sa: &ScopeAnalysis,
     mut one: OneJob<'_, '_>,
 ) -> Result<Option<(VerifiedUnit, Box<Scratch>)>, CodegenError> {
-    let code = CodeKind::Eval;
+    let code = one.code;
     let mut tables = std::mem::take(&mut one.scratch.tables);
     tables.fill(sa);
     let cx = UnitCtx {
         source: parsed.source,
         sa,
-        module: false,
+        module: code == CodeKind::Module,
         code,
         depth: sa.depths(),
         needs_hole: tables.needs_hole,
         needs_entry_ctx: tables.needs_entry_ctx,
-        cells: Vec::new(),
+        cells: cells_of(sa, one.cells),
         script_ctx_scope: None,
         lines: std::cell::OnceCell::new(),
         source_texts: super::SourceTexts::of(parsed, sa),
@@ -412,6 +576,19 @@ pub(crate) fn generate_one(
     let (unit, builder) = unit.finish_scratch();
     scratch.keep_builder(builder);
     Ok(Some((unit.map_err(build_error)?, scratch)))
+}
+
+/// [`UnitCtx::cells`]: the cell of each binding, with 0 for one that has none.
+fn cells_of(sa: &ScopeAnalysis, cells: &[i32]) -> Vec<i32> {
+    if cells.is_empty() {
+        return Vec::new();
+    }
+    let mut cells = cells.iter().copied();
+    let cell = |b: &crate::scope::Binding| match b.location {
+        BindingLocation::Module => cells.next().expect("a cell for each such binding"),
+        _ => 0,
+    };
+    sa.bindings().iter().map(cell).collect()
 }
 
 /// H-CALL (L4): whether `code` holds an op that runs JS of the unit. A decode error counts as a
@@ -499,17 +676,22 @@ impl Pair<'_> {
     fn same_scopes(self, mut a: Option<ScopeId>, mut b: Option<ScopeId>) -> bool {
         while let (Some(x), Some(y)) = (a, b) {
             let (x, y) = (&self.u.scopes[x.index()], &self.e.scopes[y.index()]);
-            if (x.kind, x.flags, x.slots.len()) != (y.kind, y.flags, y.slots.len()) {
+            // Q8 of `function_request.rs`: a fragment of a file has only the slots that it can use.
+            let whole = x.places.is_some() || x.slots.len() == y.slots.len();
+            if (x.kind, x.flags) != (y.kind, y.flags) || !whole {
                 return false;
             }
-            // Q6 of `function_request.rs`: a fragment has no name for a slot that it cannot use.
+            // Q6: a fragment of eval code has no name for a slot that it cannot use.
             let blank = |a: StringId| {
                 let name = self.u.strings.get(a.index());
                 name.is_some_and(|n| *n == UnitString::from(BLANK_NAME))
             };
-            let same = |a, b| blank(a) || self.same_text(a, b);
-            let mut slots = x.slots.iter().zip(&y.slots);
-            if !slots.all(|(x, y)| x.mode == y.mode && same(x.name, y.name)) {
+            let mut slots = x.slots.iter().enumerate();
+            if !slots.all(|(i, a)| {
+                let b = y.at_place(x.place(i));
+                let name = |b| blank(a.name) || self.same_text(a.name, b);
+                b.is_some_and(|b| a.mode == b.mode && name(b.name))
+            }) {
                 return false;
             }
             (a, b) = (x.outer, y.outer);
@@ -585,6 +767,13 @@ fn skeleton_matches(u: &CompiledUnit, e: &CompiledUnit) -> Result<(), String> {
     let map = part_map(u, e, 0, 0)?;
     if map.first() != Some(&0) {
         return Err("function 0 is not function 0 of the eager unit".into());
+    }
+    let records = |u: &CompiledUnit| {
+        let records = u.module_records.clone();
+        records.map(|m| m.map_strings(|s| u.string(s).clone()))
+    };
+    if records(u) != records(e) {
+        return Err("the module records differ".into());
     }
     part_matches(u, e, &map)
 }

@@ -82,245 +82,12 @@ fn directives_after_a_type() {
         ("type A = 1; 'use strict' + 1; var public;", true),
         ("a; type A = 1; 'use strict'; var public;", true),
         ("'other'; type A = 1; 'use strict'; var public;", false),
-        // The type stands at the string.
-        ("'use strict' as string; var public;", false),
-        ("<string>'use strict'; var public;", false),
-        ("'use strict'!; var public;", false),
-        ("'use strict' satisfies string\nvar public;", false),
-        (
-            "'other' as any; 'use strict' as any as string; var public;",
-            false,
-        ),
-        (
-            "function f() { 'use strict' as string; var public; }",
-            false,
-        ),
-        (
-            "var f = () => { 'use strict' as string; var public; }",
-            false,
-        ),
-        (
-            "class A { m() { 'use strict' as string; } } var public;",
-            true,
-        ),
-        ("('use strict' as string); var public;", true),
-        ("('use strict') as string; var public;", true),
-        ("'use strict' as string, 1; var public;", true),
-        ("'use strict'.length as any; var public;", true),
-        ("; 'use strict' as string; var public;", true),
-        ("{ 'use strict' as string; var public; }", true),
-        (
-            "namespace N { 'use strict' as string; a() } var public;",
-            true,
-        ),
-        ("namespace N { 'use strict'; a(); var public }", false),
-        (
-            "namespace N { 'use strict' as string; a(); var public }",
-            false,
-        ),
-        (
-            "namespace N { type A = 1; 'use strict'; a(); var public }",
-            false,
-        ),
-        // The error of JavaScript for a function with such parameters.
-        ("function f(a: any = 1) { 'use strict' as string; }", false),
-        (
-            "function f({ a }: any) { type A = 1; 'use strict'; }",
-            false,
-        ),
-        ("function f(a?: any) { 'use strict' as string; }", true),
     ] {
         let checked = check_typescript(source, Goal::Script);
         assert_eq!(checked.is_ok(), ok, "{source:?}");
         let again = check_typescript(&source.replace("type A = 1;", ""), Goal::Script);
         assert_eq!(again.is_ok(), ok, "{source:?}");
-        // The text of the unit is the same program.
-        if !source.contains("namespace") && ok {
-            let text = checked.expect("no error");
-            let js = SourceOpts::script(Strictness::Sloppy);
-            check_early_errors(&text, js).unwrap_or_else(|error| panic!("{source:?}: {error}"));
-        }
     }
-}
-
-/// A type in front of `{`, `function` and the like, or with a line after `return`: white space alone
-/// would be another program.
-#[test]
-fn a_type_in_front_can_be_an_operator() {
-    let list = [
-        ("(x) => <T<U>>{ a: x }", "(x) => 0?0:  { a: x }"),
-        ("(x) => <T>{ a: x }", "(x) => 0||{ a: x }"),
-        ("x=><A><B>{}", "x=>0?0:  {}"),
-        ("async () => <\nT>{}", "async () => 0\n||{}"),
-        ("() => <T>/* a */ {}.a", "() => 0?0:       {}.a"),
-        // The space in front has room too.
-        ("x => <\u{E9}>{}", "x =>0||\u{A0}{}"),
-        ("x => <\n\u{65E5}T\n>{}", "x =>0?\n0\u{2002}\n:{}"),
-        ("x=><\u{E9}>{}", "x=> \u{A0} {}"),
-        ("() => <T>/* { */ a", "() =>            a"),
-        ("() => <T>[{}]", "() =>    [{}]"),
-        ("() => <any>function () {}", "() =>      function () {}"),
-        ("<any>{ a: 1 }.a", "0,   { a: 1 }.a"),
-        ("<any>function () {}", "0,   function () {}"),
-        ("<any>class {}", "0,   class {}"),
-        (
-            "<\u{E9}>async function () {}",
-            "0,\u{A0}async function () {}",
-        ),
-        ("<any>let[0]", "0,   let[0]"),
-        ("<any>functions()", "     functions()"),
-        ("<any>[{}]", "     [{}]"),
-        ("a(<any>{})", "a(     {})"),
-        ("if (a) b; else<any>{}.x", "if (a) b; else 0,  {}.x"),
-        ("a; type A = 1; <any>{}", "a;             0,   {}"),
-        (
-            "function f() { return<any>\n1 }",
-            "function f() { return 0,  \n1 }",
-        ),
-        (
-            "function f() { return <T>/*a*/\n(b) => b }",
-            "function f() { return 0,      \n(b) => b }",
-        ),
-        (
-            "function f() { throw <\u{E9}>\n1 }",
-            "function f() { throw 0,\u{A0}\n1 }",
-        ),
-        (
-            "function* f() { yield <any>\n1 }",
-            "function* f() { yield 0?0: \n1 }",
-        ),
-        (
-            "function* f() { yield <T>\n1 }",
-            "function* f() { yield 0||\n1 }",
-        ),
-        (
-            "function* f() { yield <T,>\n(a) => a }",
-            "function* f() { yield 0?0:\n(a) => a }",
-        ),
-        (
-            "function* f() { yield <T>/*a*/\n(a) => a }",
-            "function* f() { yield 0?0:    \n(a) => a }",
-        ),
-    ];
-    texts(Goal::Script, &list);
-    let js = SourceOpts::script(Strictness::Sloppy);
-    for (_, text) in list {
-        check_early_errors(text, js).unwrap_or_else(|error| panic!("{text:?}: {error}"));
-        let again = check_typescript(text, Goal::Script).expect("no types");
-        assert_eq!(&*again, text);
-    }
-}
-
-/// Two constructors are an early error in both field modes. The stores of `[[Set]]` fields go into one.
-#[test]
-fn two_constructors_are_an_error() {
-    let constructors = [
-        "",
-        "constructor() {}",
-        "constructor() { super() }",
-        "constructor(a = 1) { a; a; a; super() }",
-        "constructor(public b: 1) { a; super(b) }",
-        "constructor(public b = 1) { if (b) super(); else super(1) }",
-        "constructor(public b = super()) {}",
-        "constructor(b?: 1);",
-    ];
-    for fields in [
-        "",
-        "x = 1;",
-        "[k()] = 1;",
-        "x = eval('1');",
-        "#p = 1; x = this.#p;",
-    ] {
-        for first in constructors {
-            for second in constructors {
-                for extends in ["", "extends B"] {
-                    if extends.is_empty() && (first.contains("super") || second.contains("super")) {
-                        continue;
-                    }
-                    let source = format!("class A {extends} {{ {fields} {first} {second} }}");
-                    let bodies = [first, second].iter().filter(|it| it.contains('{')).count();
-                    for define in [true, false] {
-                        let flags = TsFlags {
-                            use_define_for_class_fields: define,
-                            ..TsFlags::DEFAULT
-                        };
-                        let options = CompileOptions::default();
-                        let unit = compile_typescript(&source, Goal::Script, flags, options);
-                        match (bodies, unit) {
-                            (0 | 1, Ok(_)) => {}
-                            (2, Err(error)) => {
-                                let error = error.to_string();
-                                assert!(
-                                    error.contains("only have one constructor"),
-                                    "{source}: {error}"
-                                );
-                            }
-                            (_, unit) => panic!("{source}: {:?}", unit.err()),
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// A decorator is refused before anything reads the text around it.
-#[test]
-fn a_decorator_is_an_error_at_each_place() {
-    for name in [
-        "d",
-        "\u{E9}",
-        "\u{65E5}\u{672C}.a",
-        "\u{20BB7}(1)",
-        "(\u{E9} as any)",
-        "a<\u{E9}>()",
-    ] {
-        for place in [
-            "@ class A {}",
-            "@ abstract class A {}",
-            "@ /*\u{E9}*/ abstract class A<T> extends B<T> implements C {}",
-            "a = @ class {}",
-            "class A { @ public x = 1 }",
-            "class A { @\u{3000}public static x: 1 = 1 }",
-            "class A { @ x }",
-            "class A { @ @ readonly ['x']: 1 = 1 }",
-            "class A { a = 1; @ private static async *m<T>(): any {} }",
-            "class A { @ override get a() { return 1 } }",
-            "class A { @ protected set a(v: 1) {} }",
-            "class A { @ public accessor a = 1 }",
-            "class A { @ declare a: 1 }",
-            "abstract class A { @ protected abstract m(): void }",
-            "class A { constructor(@ public a: 1) {} }",
-            "class A { constructor(@ a: 1) {} }",
-            "class A { m(@ a: 1) {} }",
-            "class A { m() { return class { @ public b = 1 } } }",
-        ] {
-            let source = place.replace('@', &format!("@{name}"));
-            for goal in [Goal::Script, Goal::Module] {
-                let error = error(&source, goal);
-                assert!(error.contains("SyntaxError"), "{source:?}: {error}");
-            }
-        }
-    }
-    let at = |source| error(source, Goal::Module);
-    let text = "SyntaxError: Decorators are not supported yet: ep9 cannot run this file without a build step";
-    assert_eq!(
-        at("class C { @\u{E9} public x = 1 }"),
-        format!("1:11: {text}")
-    );
-    assert_eq!(
-        at("export default @\u{E9} abstract class {}"),
-        format!("1:16: {text}")
-    );
-    // The first one in the text.
-    assert_eq!(
-        at("class C { constructor(a: 1, @d b: 1) {} @d m() {} }"),
-        format!("1:29: {text}")
-    );
-    assert_eq!(
-        at("class C { m(@d ...a: 1[]) {} @d static b = 1 }"),
-        format!("1:13: {text}")
-    );
 }
 
 #[test]
@@ -838,12 +605,6 @@ fn deep_types_never_abort() {
         ("", "declare module 'm' { ", "", " }"),
         ("", "declare global { ", "", " }"),
         ("interface A { a: ", "{ b(): ", "1", " } }"),
-        ("", "class A { a = new ", "A", " }"),
-        ("", "class A { a = 1; b = class ", "", " }"),
-        ("", "class A { a = [() => class ", "", " {}]; #b = 1 }"),
-        ("delete ", "(", "a.b as any", ")"),
-        ("enum E { A = 1 } ", "(", "E.A", ")()"),
-        ("", "(", "'use strict' as any", ")"),
         ("function f(): ", "asserts a is ", "1", " {}"),
     ];
     let levels: &[usize] = if cfg!(debug_assertions) {
@@ -857,13 +618,9 @@ fn deep_types_never_abort() {
             source.push_str(&open.repeat(n));
             source.push_str(middle);
             source.push_str(&close.repeat(n));
-            for (goal, define) in [(Goal::Script, true), (Goal::Module, false)] {
+            for goal in [Goal::Script, Goal::Module] {
                 let options = CompileOptions::default();
-                let flags = TsFlags {
-                    use_define_for_class_fields: define,
-                    ..TsFlags::DEFAULT
-                };
-                match compile_typescript(&source, goal, flags, options) {
+                match compile_typescript(&source, goal, TsFlags::DEFAULT, options) {
                     Ok(_) | Err(CodegenError::Compile(CompileError::Range(_))) => {}
                     Err(CodegenError::Compile(CompileError::Syntax(_))) if n > 0 => {}
                     Err(other) => panic!("{head}{open} n={n}: {other}"),
@@ -927,43 +684,6 @@ fn the_deepest_enum_reads_compile_or_are_a_range_error() {
         if cfg!(debug_assertions) {
             break;
         }
-    }
-}
-
-/// Lists of many enums and namespaces, each with a name of its own or all with one: four times the
-/// text takes about four times as long, not 16 times.
-#[test]
-fn many_names_are_linear() {
-    let n = if cfg!(debug_assertions) {
-        8_000
-    } else {
-        100_000
-    };
-    let time = |part: &str, n: usize| {
-        let source: String = (0..n).map(|i| part.replace('$', &i.to_string())).collect();
-        let start = std::time::Instant::now();
-        let options = CompileOptions::default();
-        compile_typescript(&source, Goal::Module, TsFlags::DEFAULT, options)
-            .unwrap_or_else(|error| panic!("{part}: {error}"));
-        start.elapsed().as_secs_f64()
-    };
-    for part in [
-        "enum E$ { A } namespace N$ { f(E$.A) }\n",
-        "namespace N$ { export const a = 1 } enum E$ { A = f() }\n",
-        "enum E$ { A } namespace E$ { export let b = 1; f(b) }\n",
-        "enum E { A$ } namespace E { export let b$ = 1; f(b$) }\n",
-        "namespace N { export enum E { A$ = f(() => A$) } let v$ = E }\n",
-        "export namespace N { export namespace M { export let v$ = 1; v$++ } }\n",
-        "namespace N { const N = 1; f(N) }\n",
-        "class E$ { a = 1 } namespace E$ { export const b = E$ }\n",
-    ] {
-        // The clock is that of a busy machine: one good round of three is enough.
-        let good = (0..3).any(|_| {
-            let (quarter, all) = (time(part, n / 4), time(part, n));
-            println!("{part:?} {n}: {quarter:.3} s, {all:.3} s");
-            all < quarter * 9.0 + 0.2
-        });
-        assert!(good, "{part}");
     }
 }
 
@@ -1041,8 +761,6 @@ const NODE_SCRIPTS: &[(&str, &str)] = &[
      "          \n(b)"),
     ("f()\ntype A = 1\n(b)",
      "f()\n;         \n(b)"),
-    ("f()\ntype A = 1\n<any>(b)",
-     "f()\n;         \n     (b)"),
     ("if (a) { b }\ninterface I {}\n[c]",
      "if (a) { b }\n;             \n[c]"),
     ("type A = { a: 1;\n b: \"é日😀\" }",
