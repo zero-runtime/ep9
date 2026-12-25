@@ -44,7 +44,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use ep9_bytecode::{EvalContext, VerifiedUnit};
+use ep9_bytecode::{DebugInfo, EvalContext, VerifiedUnit};
 use oxc_allocator::{Allocator, CloneIn, GetAllocator, TakeIn};
 use oxc_ast::ast::{
     AccessorProperty, AssignmentOperator, AssignmentTarget, CallExpression, Class, ClassElement,
@@ -198,7 +198,18 @@ fn compile_text(
     }
 }
 
-fn no_worker(spawn: crate::worker::SpawnError) -> CodegenError {
+/// (`debug_info.rs`) The debug information of the eval code `source`, compiled with `ctx`.
+pub(crate) fn debug_info(source: &str, ctx: &EvalContext) -> Result<DebugInfo, CodegenError> {
+    let (text, allow) = (Arc::from(source), Allow::from_context(ctx));
+    crate::l1::run(crate::l1::WORKER, move || {
+        on_worker(&text, &allow, &mut Shim::default(), |parsed, sa, _| {
+            Ok(crate::debug_info::info_of(parsed, sa, true))
+        })
+    })
+    .map_err(no_worker)?
+}
+
+pub(crate) fn no_worker(spawn: crate::worker::SpawnError) -> CodegenError {
     CodegenError::Compile(CompileError::Range(RangeError {
         kind: RangeErrorKind::StackUnavailable,
         message: spawn.message,

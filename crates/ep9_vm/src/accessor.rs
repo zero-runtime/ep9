@@ -236,6 +236,10 @@ pub(crate) fn direct_read(rt: &Runtime, g: u64, o: u64) -> Option<u64> {
         CONTEXT
             if at(2) == KEYED && at(3) == THIS && at(5) == RETURN && !fi.is_class_constructor() =>
         {
+            // A step or a breakpoint in the getter needs its frame (`debug/`).
+            if fi.slot.is_debug_copy() {
+                return None;
+            }
             // With type feedback the keyed load records its site (`profile::record_keyed_cold`),
             // so the getter runs until the bits are there.
             if crate::exec::records(rt) && !ic::private::recorded(fi, u32::from(at(4)), o) {

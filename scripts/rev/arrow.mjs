@@ -1,0 +1,3 @@
+import { S, val } from './cdp.mjs';
+const [bin] = process.argv.slice(2); const s = await S.launch(bin, [], 'p/arrow.js'); await s.start(); await s.go(); for (let i = 0; i < 2; i++) { const p = await s.next('Debugger.paused'); console.log(bin.split('/').pop(), i ? 'arrow with this' : 'arrow without this', '| this =', p.callFrames[0].this.type, p.callFrames[0].this.className ?? '', '| typeof this', val(await s.ev(p, 'typeof this')), '| this === globalThis', val(await s.ev(p, 'this === globalThis')), '| write', val(await s.ev(p, i ? '1' : 'this.viaThis = 1'))); await s.go(); }
+await Promise.race([s.done, new Promise((ok) => setTimeout(ok, 700))]); console.log(s.out.trim()); s.kill(); process.exit(0);

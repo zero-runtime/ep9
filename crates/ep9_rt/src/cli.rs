@@ -86,6 +86,11 @@ options:
   --stack-size <MiB>   native stack of the isolate thread (default 64; RegExp needs 2 or more)
 {unit_dir}  --load-stats         print the counts of the compiles and the units to stderr, after the first
                        turn and at the end
+  --inspect[=<port>]   listen for a debugger (Chrome DevTools Protocol) on this port of 127.0.0.1
+                       (default 9229; 0: a free one). A client can read files and run code as
+                       this program, so no other address is possible
+  --inspect-brk[=<port>]  the same, and wait for a client before the first statement
+  --inspect-port=<port>   the port for the 2 flags above
   --lazy-eval <mode>   eval code compiles its inner functions at their first call: off, on
                        (eval code of {lazy_kib} KiB or more) or force (all eval code and
                        Function() bodies); default: {lazy_default}
@@ -151,6 +156,7 @@ pub fn parse_with(
     let mut module = false;
     let mut script = false;
     let mut entry: Option<Entry> = None;
+    let mut inspect = crate::inspect::Flags::default();
     let mut it = argv.iter();
     while let Some(arg) = it.next() {
         if entry.is_some() {
@@ -185,6 +191,7 @@ pub fn parse_with(
                 opts.lazy_eval = lazy_eval(&a["--lazy-eval=".len()..])?;
             }
             "--load-stats" => opts.load_stats = true,
+            "--debug-stress" => opts.debug_stress = true,
             "--unit-dir" if front.units.is_some() => {
                 let v = it.next().ok_or("--unit-dir needs a value")?;
                 opts.units = unit_folder(front, v)?;
@@ -202,6 +209,10 @@ pub fn parse_with(
                     .filter(|n| *n > 0)
                     .ok_or_else(|| format!("bad --gc-stress value {v:?}"))?;
             }
+            a if a.starts_with("--inspect") => match inspect.take(a) {
+                Some(taken) => taken?,
+                None => return Err(format!("unknown flag {a:?}")),
+            },
             a if a.starts_with('-') && a != "-" => match extra_flag(a, &mut it) {
                 Some(res) => res?,
                 None => return Err(format!("unknown flag {a:?}")),
@@ -223,6 +234,7 @@ pub fn parse_with(
         (Entry::File(p), _, true) => Entry::Script(p),
         (e, _, _) => e,
     };
+    opts.inspect = inspect.options();
     // The runtime uses the port for a file entry only.
     opts.port = opts.port.or(front.default_port);
     if opts.heap.gc_stress > 0 {

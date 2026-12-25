@@ -849,6 +849,7 @@ fn run_unit(cx: &mut Cx, unit: VerifiedUnit, file: &str) -> Res<u64> {
     let lu = LoadedUnit::load(rt, unit, file.to_string(), index);
     let entry: *const FunctionInfo = &lu.infos[0];
     rt.units.borrow_mut().push(lu);
+    crate::debug::unit_loaded(rt);
     let f = object::new_function(rt, entry, UNDEFINED);
     let this = if module { UNDEFINED } else { rt.global() };
     call::call_function(cx, f, this, &[])

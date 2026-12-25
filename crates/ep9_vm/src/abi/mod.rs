@@ -524,7 +524,7 @@ impl<'s> Cx<'s> {
     }
 
     #[inline(always)]
-    fn rt(&self) -> &'s Runtime {
+    pub(crate) fn rt(&self) -> &'s Runtime {
         self.cx.rt()
     }
 
@@ -1872,3 +1872,5 @@ pub use self::strings::NO_SPAN;
 // HOST-FORMS (H20 part 2; H40 HH-10): the fields of a plain object and the byte runs of a buffer
 // for the host functions of `ep9_rt`.
 pub(crate) mod host_forms;
+// (`debug/`) The name that tells the text of a `Function()` call from other eval code.
+pub(crate) use self::script::{EVAL_FILE, FUNCTION_FILE};

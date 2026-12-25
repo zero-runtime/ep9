@@ -1,0 +1,8 @@
+// After the warm loop: breakpoints at all places that both engines have; the hits of one more round must be those of node.
+import { S } from './cdp.mjs';
+const [bin, ref, file, W, ...args] = process.argv.slice(2);
+const one = async (b, a) => { const s = await S.launch(b, a, file, true, [W]); await s.start(); await s.go(); await s.next('Debugger.paused', 60000); const id = [...s.scripts.values()].find((q) => q.url === s.url).scriptId; const l = (await s.send('Debugger.getPossibleBreakpoints', { start: { scriptId: id, lineNumber: 0, columnNumber: 0 } })).result.locations; return { s, id, l: l.map((x) => x.lineNumber + ':' + x.columnNumber) }; };
+const [A, B] = await Promise.all([one(bin, args), one(ref, [])]); const has = new Set(B.l); const both = A.l.filter((x) => has.has(x));
+const run = async ({ s, id }) => { for (const x of both) { const [l, c] = x.split(':'); await s.send('Debugger.setBreakpoint', { location: { scriptId: id, lineNumber: +l, columnNumber: +c } }); } const h = []; await s.go(); for (;;) { let p; try { p = await s.next('Debugger.paused', 4000); } catch { break; } const f = p.callFrames[0]; h.push(`${f.location.lineNumber + 1}:${f.location.columnNumber}`); await s.go(); } s.kill(); return h; };
+const [a, b] = await Promise.all([run(A), run(B)]); const cnt = (l) => { const m = {}; for (const x of l) m[x] = (m[x] ?? 0) + 1; return m; }; const x = cnt(a), y = cnt(b); const d = []; for (const k of new Set([...Object.keys(x), ...Object.keys(y)])) if (x[k] !== y[k]) d.push(`${k} ep9 ${x[k] ?? 0} node ${y[k] ?? 0}`);
+console.log(file, W, args.join(' '), 'places', both.length, 'hits', a.length, b.length, 'same order', a.join() === b.join(), 'diff', d.length, d.join(' | ')); process.exit(0);

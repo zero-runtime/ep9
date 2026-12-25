@@ -18,7 +18,8 @@
 //!     ├─ node:* modules and the process hooks, made at first use (node/)
 //!     ├─ net/: TCP on the reactor (listen, accept, read, write) and the HTTP/1.1 handler
 //!     │        (net/http.rs over the crate ep9_http); no ep9_vm type
-//!     └─ serve.rs: Ep9.serve, the request turn's dispatch and the answers (R40 W4-4)
+//!     ├─ serve.rs: Ep9.serve, the request turn's dispatch and the answers (R40 W4-4)
+//!     └─ inspect/: the debugger endpoint of --inspect: std threads, the protocol crate ep9_inspector
 //! ```
 #![forbid(unsafe_code)]
 
@@ -27,6 +28,7 @@ mod clone;
 mod error;
 mod globals;
 mod hooks;
+mod inspect;
 mod keep;
 pub mod load;
 mod loop_;
@@ -41,6 +43,7 @@ mod turn;
 mod web;
 
 pub use error::RtError;
+pub use inspect::InspectOptions;
 pub use loop_::{LoopState, RunMode, Waker};
 pub use options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
 pub use runtime::{Runtime, run};

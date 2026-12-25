@@ -142,6 +142,12 @@ pub(crate) fn ensure(rt: &Runtime, threshold: u32, fi: &FunctionInfo) {
 /// A function with more than [`MAX_SLOTS`] slots, or whose vector is too large for one
 /// cell, gets none: its count starts again, so `invocations` stays below the threshold.
 fn make(rt: &Runtime, fi: &FunctionInfo) {
+    // A debug copy never gets one: its function has it, and an IC of that one must not see the
+    // steps of the copy (`debug/twin.rs`).
+    if fi.is_debug_twin() {
+        fi.invocations.set(0);
+        return;
+    }
     let Some(unit) = fi.loaded_unit() else {
         debug_assert!(false, "a feedback vector for a function without a unit");
         return;

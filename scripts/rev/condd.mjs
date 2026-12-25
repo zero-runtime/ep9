@@ -1,0 +1,6 @@
+import { S } from './cdp.mjs';
+const [bin, ...args] = process.argv.slice(2); const s = await S.launch(bin, args, 'p/condcache.js'); await s.start(); const ids = {};
+const L = (await import('node:fs')).readFileSync('p/condcache.js', 'utf8').split('\n'); const at0 = (l, t) => [l, L[l - 1].indexOf(t)]; const b = [[...at0(13, 'return q'), 'z === 100 && i > 350'], [...at0(15, 'return r'), 'this.#p === 50 && i > 380'], [...at0(16, 'return r'), 'this.#p === 3 && i > 380 && this.#q === -3'], [...at0(18, 'return c'), 'typeof lateG === "number" && lateG > 395'], [...at0(19, 'r += i'), 'i === 10 && j === 1'], [5, 0, '(() => { globalThis.cc = (globalThis.cc ?? 0) + 1; return cc % 100 === 0; })()'], [...at0(19, 'let j'), 'eval("var hh = i; hh === 399")'], [4, 0, 'eval("var hh" + (i % 50) + " = i; hh" + (i % 50) + " === 399")']];
+for (const [l, k, c] of b) { const r = await s.bp(l, k, c); if (r.result) ids[r.result.breakpointId] = l + ' ' + c; else console.log(JSON.stringify(r.error), l, c); } const n = {}; let at = {}; await s.go();
+for (;;) { let p; try { p = await s.next('Debugger.paused', 2500); } catch { break; } for (const h of p.hitBreakpoints) { n[ids[h]] = (n[ids[h]] ?? 0) + 1; } at[s.at(p)] = (at[s.at(p)] ?? 0) + 1; await s.go(); }
+console.log(JSON.stringify(n, null, 0), JSON.stringify(at), s.out.trim()); s.kill(); process.exit(0);

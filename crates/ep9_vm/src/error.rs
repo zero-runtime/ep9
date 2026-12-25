@@ -310,6 +310,28 @@ pub(crate) fn describe_exception(rt: &Runtime, exc: u64) -> (Option<Site>, Optio
 /// Returns the accumulator for the dispatch: the exception (a handler runs next) or 0 (the run
 /// exits to Rust with the exception pending). Sets `cx.out_fp` and `cx.out_pc`.
 pub(crate) fn unwind(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
+    if crate::debug::is_attached(cx.rt()) {
+        return unwind_debugged(cx, fp, pc);
+    }
+    find(cx, fp, pc)
+}
+
+/// [`unwind`] with a debugger: the throw can pause, and the frame of the handler goes on in the debug
+/// copy of its function if that has one now.
+#[cold]
+#[inline(never)]
+fn unwind_debugged(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
+    crate::debug::at_throw(cx, fp, pc);
+    let acc = find(cx, fp, pc);
+    if acc != 0 {
+        cx.out_pc = crate::debug::pc_after_poll(cx, cx.out_fp, cx.out_pc);
+    }
+    acc
+}
+
+/// The steps of [`unwind`].
+#[inline(always)]
+fn find(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
     let rt = cx.rt();
     let exc = rt.pending();
     debug_assert!(exc != 0, "unwind without a pending exception");
@@ -451,7 +473,7 @@ fn caller_offset(f: FrameRef, ret: *const u8) -> Option<u32> {
     fi.offset_of(ret.wrapping_sub(1)).or_else(|| {
         // SAFETY: a return pc is the address of a VM stub, of bytecode or of a resume marker
         // in the text of form T code: each is a readable byte.
-        let stub = crate::interp::is_stub_byte(unsafe { *ret });
+        let stub = crate::interp::is_stub_byte(unsafe { *ret }) || crate::debug::is_back(ret);
         (stub && fi.is_bytecode()).then(|| f.saved_offset())
     })
 }

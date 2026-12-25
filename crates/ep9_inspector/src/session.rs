@@ -30,7 +30,7 @@
 //! | R3 | `Enable(d)` | any | same | none (already on: none) | NotAttached |
 //! | R4 | `Disable(Runtime)` | any | same | none | NotAttached |
 //! | R5 | `Disable(Debugger)` | any | same (Paused: Running) | as R2, but the session stays attached and Runtime keeps its flag; exception pauses off | NotAttached |
-//! | R6 | `RunIfWaiting` | Waiting | Running | `Start { break_on_start: Debugger on }` (Running, Paused: none) | NotAttached |
+//! | R6 | `RunIfWaiting` | Waiting | Running | `Start { break_on_start: Debugger on }` (Running, Paused: none); [`Session::starts`] asks again when the program starts | NotAttached |
 //! | R7 | `SetBreakpoint` | any | same | `PopFuse(DebuggerBindingWrite)` when it has a condition (S8); `Arm` for each known script that the key names | NotAttached, DebuggerNotEnabled, DuplicateBreakpoint, UnknownScript |
 //! | R8 | `RemoveBreakpoint` | any | same | `Disarm` for each armed script (unknown id: none) | NotAttached, DebuggerNotEnabled |
 //! | R9 | `Pause` | Waiting, Running | same | `RequestPause` (none when one is pending; Paused: none) | NotAttached, DebuggerNotEnabled |
@@ -62,6 +62,7 @@
 //! | `Breakpoint`, `DebuggerStatement`, `PauseRequest` | as the reason | a step | `ambiguous` | `step`, `other` |
 //! | `Breakpoint`, `DebuggerStatement` | as the reason | the start | `ambiguous` | `Break on start`, `other` |
 //! | `Exception` | none (else HitMismatch) | any; a step or the start stays pending | `exception` | none |
+//! | `PromiseRejection`: `Exception` of a throw that rejects a promise | none (else HitMismatch) | as `Exception` | `promiseRejection` | none |
 //!
 //! M: node 24.22.1 pauses once with reason `ambiguous` when stepOver, stepInto or the start stops
 //! on a breakpoint (with the hit), when a stepOver stops at a breakpoint in a called function
@@ -87,9 +88,10 @@
 //! no node run shows this case: M).
 //!
 //! The write rule (R14; H24 Decision and R3). The binding comes from the frame's kept scope
-//! (H24 R6), named by `scope` and `name`:
+//! (H24 R6), named by `scope` and `name`. A frame of T1 that the client found goes on in T0 (H24
+//! Decision: "its frames deopt lazily"), so the engine reports it as a T0 frame:
 //!
-//! | Binding home | T0 frame | T1, T2 or AOT frame |
+//! | Binding home | T0 frame | T2 or AOT frame |
 //! |---|---|---|
 //! | `Frame` (a parameter or a register local) | `WriteBinding` | refused: FrameNotT0 (a CDP protocol error) |
 //! | `Context`, `Module`, `Script` | `PopFuse(DebuggerBindingWrite)`, `WriteBinding` | the same |
@@ -111,8 +113,8 @@
 //! | S3 | A breakpoint key is a script id (`Debugger.setBreakpoint`) or an exact URL (`Debugger.setBreakpointByUrl`) plus a position. Two breakpoints with one key and one position are refused, whatever their conditions | M: agent `generateBreakpointId` (type, selector, line, column; no condition) and the two "already exists" checks; seen in node 24.22.1 |
 //! | S4 | Positions are CDP positions: 0-based line, 0-based UTF-16 column. The engine resolves a position to a function and a statement offset (H24 R5) when it runs `Arm` | D: the model has no source text; H24 R5 computes line and column only when asked |
 //! | S5 | `Arm` makes the function's code set hold a breakpoint, so `select()` picks the Interp debug copy; the last `Disarm` of a function drops it | M: H24-Q3 fill, doc 13 T11 (engine work, C2-b) |
-//! | S6 | `Paused` with reason Breakpoint, DebuggerStatement or Step, or with a hit, needs a T0 top frame. A step is a one-shot breakpoint, so the H24 rule covers it; a BreakOnStart pause with a hit stops at a breakpoint. BreakOnStart with no hit, PauseRequest and Exception pauses may stop in any tier | M: H24 Decision ("Breakpoints and `debugger` statements deopt to T0 before the pause"); D for steps (V8 steps flood the function with one-shot breaks) and for a hit |
-//! | S7 | A local or parameter write on a T1, T2 or AOT frame is refused (FrameNotT0); a context, module or script binding write pops `DebuggerBindingWrite` first on every tier | M: H24 R3 and Decision; H31 fuse index 10 |
+//! | S6 | `Paused` with reason Breakpoint or DebuggerStatement, or with a hit, needs a T0 top frame: a BreakOnStart or Step pause with a hit stops at a breakpoint. A Step or BreakOnStart pause with no hit, PauseRequest and Exception pauses may stop in any tier | M: H24 Decision ("Breakpoints and `debugger` statements deopt to T0 before the pause"); D for a hit and for steps: a step ends at a one-shot breakpoint of a T0 frame, or, in a frame of T2 or AOT code that ran before the client came, at its next interrupt poll |
+//! | S7 | A local or parameter write on a T2 or AOT frame is refused (FrameNotT0); a context, module or script binding write pops `DebuggerBindingWrite` first on every tier | M: H24 R3 and Decision; H31 fuse index 10 |
 //! | S8 | Each evaluation (`Evaluate`, `EvaluateOnFrame`) pops `DebuggerBindingWrite` first. A breakpoint condition is an evaluation too: `SetBreakpoint` with a condition pops it before its first `Arm` (a pop is one-way, so a later `Arm` of that breakpoint by E1 needs no new pop). An evaluation can store to any binding in scope, and the model cannot see its stores. On a frame that is not T0 the evaluation gets read-only locals; a condition runs in the breakpoint's frame, a T0 frame (S5, S6) | D from H24 R3 ("first pops"): the pop comes before any store. M for conditions: node 24.22.1 runs a condition `(k = 42, false)` at each break: the captured local changes and no pause comes (V8 `Debug::CheckBreakPoint` evaluates it with side effects allowed). Cost: session-aware code loses PROVEN binding facts at the first evaluation or condition of a session (G: small, a debug run). A pop at the store itself is a C2-b choice |
 //! | S9 | `Evaluate` while Running runs at the next interrupt poll (`AtInterruptPoll`); while Waiting or Paused it runs now. No domain needs to be on | M: H24 Decision ("every interrupt poll is a heap effect point"); R18 interrupt probe (no `Runtime.enable`, no `Debugger.enable`) |
 //! | S10 | Refusal order and texts follow the agent: the domain check first where the agent has one (setBreakpoint, removeBreakpoint, pause, setVariableValue, setPauseOnExceptions), the pause check only for resume, the steps and evaluateOnCallFrame | M: agent guards (`enabled()`, `isPaused()`); node 24.22.1 replies. [`Refusal::cdp_error`] gives the code and text |
@@ -183,6 +185,8 @@ pub enum PauseReason {
     PauseRequest,
     /// A thrown exception, with exception pauses on.
     Exception,
+    /// The same, and the exception rejects a promise.
+    PromiseRejection,
 }
 
 impl PauseReason {
@@ -198,7 +202,13 @@ impl PauseReason {
             | PauseReason::PauseRequest => "other",
             PauseReason::Step => "step",
             PauseReason::Exception => "exception",
+            PauseReason::PromiseRejection => "promiseRejection",
         }
+    }
+
+    /// Whether a throw paused.
+    pub const fn is_throw(self) -> bool {
+        matches!(self, PauseReason::Exception | PauseReason::PromiseRejection)
     }
 }
 
@@ -592,8 +602,8 @@ pub enum Refusal {
     HitMismatch,
     /// (Event) a hit breakpoint that is not armed in the top frame's script.
     UnknownBreakpoint(BreakpointId),
-    /// (Event) a Breakpoint, DebuggerStatement or Step pause, or a pause with a hit, whose top
-    /// frame is not T0 (S6).
+    /// (Event) a Breakpoint or DebuggerStatement pause, or a pause with a hit, whose top frame is
+    /// not T0 (S6).
     TopFrameNotT0(Tier),
 }
 
@@ -721,6 +731,19 @@ impl Session {
             (Run::Running, true) => State::Running,
             (Run::Paused(..), true) => State::Paused,
         }
+    }
+
+    /// Whether the script waits for `RunIfWaiting`, with a client or without.
+    pub fn waits(&self) -> bool {
+        self.run == Run::Waiting
+    }
+
+    /// The program starts now, some time after `RunIfWaiting`, or its first statement did not run yet:
+    /// whether it pauses there. It does when the Debugger domain is on now, as in node: a client can have turned it
+    /// off or on since the request.
+    pub fn starts(&mut self) -> bool {
+        self.pending_start = self.attached && self.debugger;
+        self.pending_start
     }
 
     /// Whether a domain is on.
@@ -942,7 +965,7 @@ impl Session {
                 self.check_pause(&p)?;
                 let lead = self.lead(p.reason);
                 // An exception pause keeps a pending step and the pending start (the pause rule).
-                if p.reason != PauseReason::Exception {
+                if !p.reason.is_throw() {
                     self.pending_step = None;
                     self.pending_start = false;
                 }
@@ -1047,7 +1070,9 @@ impl Session {
             PauseReason::BreakOnStart => self.pending_start,
             PauseReason::Step => self.pending_step.is_some(),
             PauseReason::PauseRequest => self.pending_pause,
-            PauseReason::Exception => self.exceptions != ExceptionPauses::None,
+            PauseReason::Exception | PauseReason::PromiseRejection => {
+                self.exceptions != ExceptionPauses::None
+            }
             PauseReason::Breakpoint | PauseReason::DebuggerStatement => true,
         };
         if !asked {
@@ -1056,9 +1081,10 @@ impl Session {
         let hit_allowed = match p.reason {
             PauseReason::Breakpoint => !p.hit.is_empty(),
             PauseReason::Step | PauseReason::BreakOnStart => true,
-            PauseReason::DebuggerStatement | PauseReason::PauseRequest | PauseReason::Exception => {
-                p.hit.is_empty()
-            }
+            PauseReason::DebuggerStatement
+            | PauseReason::PauseRequest
+            | PauseReason::Exception
+            | PauseReason::PromiseRejection => p.hit.is_empty(),
         };
         if !hit_allowed {
             return Err(Refusal::HitMismatch);
@@ -1073,7 +1099,7 @@ impl Session {
         }
         let needs_t0 = matches!(
             p.reason,
-            PauseReason::Breakpoint | PauseReason::DebuggerStatement | PauseReason::Step
+            PauseReason::Breakpoint | PauseReason::DebuggerStatement
         ) || !p.hit.is_empty();
         if needs_t0 && top.tier != Tier::T0 {
             return Err(Refusal::TopFrameNotT0(top.tier));
@@ -1086,7 +1112,7 @@ impl Session {
     /// leads a BreakOnStart, Breakpoint or DebuggerStatement pause.
     fn lead(&self, reason: PauseReason) -> Option<PauseReason> {
         match reason {
-            PauseReason::Exception => None,
+            PauseReason::Exception | PauseReason::PromiseRejection => None,
             _ if self.pending_step.is_some() => Some(PauseReason::Step),
             PauseReason::BreakOnStart
             | PauseReason::Breakpoint

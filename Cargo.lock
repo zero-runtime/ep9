@@ -249,6 +249,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ep9_inspector"
+version = "0.0.0"
+
+[[package]]
 name = "ep9_intl"
 version = "0.0.0"
 dependencies = [
@@ -324,6 +328,7 @@ dependencies = [
  "ep9_frontend",
  "ep9_heap",
  "ep9_http",
+ "ep9_inspector",
  "ep9_url",
  "ep9_vm",
  "oxc_resolver",

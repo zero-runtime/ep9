@@ -123,6 +123,7 @@ impl<'s> Cx<'s> {
         }
         let e = rt.take_pending();
         rt.shared.throw_site.take();
+        crate::debug::caught(rt);
         debug_assert!(e != 0, "a throw completion without a pending exception");
         Ok(Self::local(if e == 0 { UNDEFINED } else { e }))
     }
@@ -217,7 +218,12 @@ impl<'s> Cx<'s> {
         }
         self.queue_head_after_async_waiters();
         loop {
-            if let Err(t) = self.run_jobs() {
+            let ran = if crate::debug::connected(rt) {
+                self.run_jobs_debugged()
+            } else {
+                self.run_jobs()
+            };
+            if let Err(t) = ran {
                 return Err(self.checkpoint_exit(t));
             }
             // The queue is empty: ClearKeptObjects, then the FinalizationRegistry cleanup
@@ -2634,4 +2640,43 @@ fn capability_executor<'s>(
     // c-d. Set them.
     cx.set_promise_record(state, [args.get(0), args.get(1)]);
     Ok(Local::undefined())
+}
+
+// ---- the debugger (`debug/`) -----------------------------------------------------------------------
+
+impl Cx<'_> {
+    /// [`Cx::run_jobs`] while a debugger is connected: the general steps for each job, and the
+    /// debugger knows the promise that a throw in the job rejects.
+    #[cold]
+    #[inline(never)]
+    fn run_jobs_debugged(&mut self) -> JsResult<()> {
+        let rt = self.rt();
+        while rt.jobs.queue_len() != 0 {
+            if let Err(t) = self.poll_interrupt() {
+                self.clear_queue();
+                return Err(t);
+            }
+            let Some(j) = rt.jobs.pop() else { break };
+            crate::debug::job_runs(
+                rt,
+                match j.kind {
+                    JobKind::Reaction => j.a,
+                    JobKind::Cell => Reaction::of_job(j.a).get(reaction::PROMISE),
+                    _ => UNDEFINED,
+                },
+            );
+            let r = self.run_job(j);
+            crate::debug::job_runs(rt, UNDEFINED);
+            if let Err(t) = r {
+                if rt.terminating.get() {
+                    self.clear_queue();
+                }
+                return Err(t);
+            }
+            if rt.jobs.agent().pending() != 0 {
+                self.queue_head_after_async_waiters();
+            }
+        }
+        Ok(())
+    }
 }

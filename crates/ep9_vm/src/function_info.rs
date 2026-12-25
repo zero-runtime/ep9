@@ -56,6 +56,9 @@ pub(crate) mod fi_flags {
     /// The default constructor of a derived class with instance fields: its code is
     /// `construct_ic::DEFAULT_FIELDS_CODE` (`slow::call`, `default_fields`).
     pub const DEFAULT_FIELDS: u32 = 4096;
+    /// The debug copy of a function (`debug/twin.rs`): it runs its own bytes and has no feedback
+    /// vector. Only the FunctionInfo of a frame has it: a closure keeps the info of the function.
+    pub const DEBUG_TWIN: u32 = 8192;
 }
 
 /// Per-function data the VM needs at run time. `repr(C)`: the call path reads the dispatch
@@ -244,6 +247,59 @@ impl FunctionInfo {
             tier: Cell::new(0),
             leaf,
         }
+    }
+
+    /// The info of the debug copy of this unit function, whose bytes are at `code` (`debug/twin.rs`,
+    /// which keeps them): the same function with no feedback, no tier code and a set breakpoint bit,
+    /// so that no tier takes it.
+    pub fn debug_twin(&self, code: *const u8) -> FunctionInfo {
+        use crate::select::{CodeSet, Pick};
+        debug_assert!(self.is_bytecode() && self.host.is_none());
+        let code_set = OnceCell::new();
+        let _ = code_set.set(Box::new(crate::unit_loader::UnitCode {
+            set: CodeSet {
+                breakpoint: true,
+                debug_copy: true,
+                ..CodeSet::default()
+            },
+            code: Box::new([]),
+            pick: Pick::InterpDebug,
+            text: None,
+            rw: None,
+        }));
+        FunctionInfo {
+            slot: DispatchSlot::new(DispatchKind::Interp, code.expose_provenance()),
+            register_count: self.register_count,
+            parameter_count: self.parameter_count,
+            flags: self.flags | fi_flags::DEBUG_TWIN,
+            function_id: self.function_id,
+            code,
+            code_len: self.code_len,
+            length: self.length,
+            consts: self.consts,
+            unit: self.unit,
+            host: None,
+            name: match &self.name {
+                FnName::Own(name) => FnName::Own(name.clone()),
+                FnName::InUnit(name) => FnName::InUnit(name),
+            },
+            kind: self.kind,
+            feedback: Cell::new(core::ptr::null()),
+            invocations: Cell::new(0),
+            shared_slots: OnceCell::new(),
+            slack_capacity: Cell::new(0),
+            leaf_key: 0,
+            code_set,
+            vector: Cell::new(crate::frame::UNDEFINED),
+            tier: Cell::new(0),
+            leaf: None,
+        }
+    }
+
+    /// The debug copy of a function ([`fi_flags::DEBUG_TWIN`]).
+    #[inline(always)]
+    pub fn is_debug_twin(&self) -> bool {
+        self.flags & fi_flags::DEBUG_TWIN != 0
     }
 
     /// The frame info of a VM stub whose code is `code` (one internal opcode).

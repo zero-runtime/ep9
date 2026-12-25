@@ -68,6 +68,7 @@ pub(crate) use call::{
 };
 #[cfg(test)]
 pub(crate) use eval::PROLOGUE_DECODES;
+pub(crate) use eval::debug_eval;
 pub(crate) use generator::{resume_generator, suspend_generator, switch_on_generator_state};
 #[cfg(test)]
 pub(crate) use iter::{RESTS_DIRECT, SPREADS_IN_PLACE};
@@ -158,6 +159,13 @@ pub(crate) fn interrupt(cx: &mut Cx, _fp: *mut u64) -> u64 {
     // SAFETY: `cx.interrupt` points at the runtime's interrupt word (`Runtime::terminate`, an
     // Arc the Runtime holds), and the Runtime outlives the Cx (Isolate drop order).
     let word = unsafe { &*cx.interrupt };
+    // This can be the poll of a builtin, which serves no debugger: then the next poll of bytecode or
+    // the next call from Rust comes with the last unit, and does (`debug::at_poll`, `debug::to_serve`).
+    if word.load(Ordering::Relaxed) & crate::interp::interrupt::DEBUG != 0
+        && !crate::debug::evaluates(rt)
+    {
+        cx.budget = 1;
+    }
     // Callbacks first: they run no JS (H23-Q6), so they are safe at any poll, also while a
     // termination unwinds. Clear the bit before taking the queue: a request that lands in
     // between runs now or at the next poll. A callback that terminates stops this poll.
@@ -198,7 +206,10 @@ pub(crate) fn interrupt_at(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
 #[inline(never)]
 pub(crate) fn interrupt_at_now(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> u64 {
     enter(cx, fp, pc);
-    let r = interrupt(cx, fp);
+    let mut r = interrupt(cx, fp);
+    if r != 0 {
+        r = crate::debug::at_poll(cx);
+    }
     if r != 0 {
         feedback::ensure(cx.rt(), cx.feedback_threshold, info(fp));
     }

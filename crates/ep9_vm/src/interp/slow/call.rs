@@ -58,8 +58,14 @@ use super::{enter, interrupt};
 pub(crate) fn call(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> u64 {
     enter(cx, fp, pc);
     if cx.budget <= 0 {
-        if interrupt(cx, fp) == 0 {
+        if interrupt(cx, fp) == 0 || crate::debug::at_poll(cx) == 0 {
             return error::unwind(cx, fp, pc);
+        }
+        // With a debugger the call can start again: in the debug copy of the function, at a trap that
+        // is new, or in T0 for a frame of T1 code (`debug/`).
+        if let Some(to) = crate::debug::call_after_poll(cx, fp, pc) {
+            (cx.out_fp, cx.out_pc) = (fp, to);
+            return acc;
         }
         // The caller gets its vector at a call poll too (PERF3 step-2 item 4), not only at a
         // JumpLoop poll: a loop whose polls always land on a call would get none. GC point,
@@ -206,6 +212,9 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
                 // receiver exists, so the receiver is made for the compiled function.
                 fi = crate::lazy_eval::resolve(cx, callee)?;
             }
+            if fi.slot.is_debug_copy() {
+                fi = crate::debug::twin(rt, fi);
+            }
             if !runs_bytecode(fi) {
                 return construct_native_cold(cx, fp, s, callee, new_target, &args); // D25; 7 words max (MC-w37-5)
             }
@@ -324,6 +333,9 @@ fn do_call(cx: &mut Cx, fp: *mut u64, s: &CallSite, acc: u64) -> Res<u64> {
         if fi.slot.kind_byte() == crate::dispatch::LAZY {
             // A1 EVAL-LAZY (`lazy_eval.rs`): a GC point as `count_call` below.
             fi = crate::lazy_eval::resolve(cx, callee)?;
+        }
+        if fi.slot.is_debug_copy() {
+            fi = crate::debug::twin(rt, fi);
         }
         if !runs_bytecode(fi) {
             return call_native_cold(cx, fp, s, callee, this, argc, &args); // MC-w30-2

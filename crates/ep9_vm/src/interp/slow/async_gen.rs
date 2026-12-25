@@ -98,7 +98,7 @@ pub(crate) fn async_generator_enter(
     let fi = info(fp);
     if !fi.is_async_generator()
         || !kinds::is_function(closure)
-        || !core::ptr::eq(object::function_info(closure), fi)
+        || !crate::debug::runs(fi, object::function_info(closure))
     {
         return Err(internal(
             cx,
