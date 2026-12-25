@@ -278,7 +278,18 @@ fn run_opts_traced(front: &Front, opts: RuntimeOptions, mut trace: Trace) -> Exi
             panic!("injected panic (EP9_RT_FAULT=panic)");
         }
         let status = match start.runtime() {
-            Ok(mut rt) => rt.run_main(),
+            Ok(mut rt) => {
+                let status = rt.run_main();
+                // The process ends now, so its memory goes back as a whole: no walk over the heap, the
+                // units and the tables. A debug build drops them: the checks of the drop run. The
+                // sockets close in both: Windows resets a connection that the end of a process
+                // closes, and its client loses the bytes that it did not read yet.
+                if !cfg!(debug_assertions) {
+                    rt.close_sockets();
+                    core::mem::forget(rt);
+                }
+                status
+            }
             Err(e) => {
                 eprintln!("{program}: {e}");
                 e.exit_status()

@@ -821,3 +821,51 @@ fn tier_flag_usage_help_and_default_off() {
         (Some(0), "3\n", "")
     );
 }
+
+/// A server that ends right after its answer: a client that reads after the end of the process still
+/// gets the whole answer and a clean end. (Windows resets a connection that the end of a process
+/// closes, and the client then loses the bytes that it did not read yet. A release build does not
+/// drop the runtime at the end, so it closes the sockets by itself: `ep9_rt::cli`.)
+#[test]
+fn a_client_gets_the_answer_of_a_run_that_ends() {
+    for (end, status) in [
+        ("process.exit(3)", 3),
+        ("throw new RangeError('the end')", 1),
+    ] {
+        let text = format!(
+            "const server = Ep9.serve({{ port: 0, fetch() {{
+                setTimeout(() => {{ {end}; }}, 0);
+                return new Response('x'.repeat(60000));
+             }} }});
+             console.log(server.port);"
+        );
+        for header in ["", "Connection: close\r\n"] {
+            for _ in 0..5 {
+                let mut server = Server(
+                    command(ep9_bin(), &["run", "-e", &text], &[])
+                        .spawn()
+                        .expect("ep9 starts"),
+                );
+                let mut port = String::new();
+                BufReader::new(server.0.stdout.take().expect("stdout"))
+                    .read_line(&mut port)
+                    .expect("the port");
+                let port: u16 = port.trim().parse().expect("a port");
+                let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+                let mut client = TcpStream::connect_timeout(&addr, SOCKET).expect("connect");
+                client.set_read_timeout(Some(SOCKET)).expect("a timeout");
+                client
+                    .write_all(format!("GET / HTTP/1.1\r\nHost: h\r\n{header}\r\n").as_bytes())
+                    .expect("a write");
+                assert_eq!(exit_code(&mut server.0), Some(status), "{end}");
+                let mut got = Vec::new();
+                let read = client.read_to_end(&mut got);
+                assert!(
+                    read.is_ok() && got.len() > 60000 && got.ends_with(b"xxxx"),
+                    "{end} {header:?}: {read:?} after {} bytes",
+                    got.len()
+                );
+            }
+        }
+    }
+}

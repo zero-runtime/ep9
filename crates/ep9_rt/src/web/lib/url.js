@@ -136,7 +136,6 @@
   const ArrayPrototypeIndexOf = Array.prototype.indexOf;
   const ArrayPrototypeSplice = Array.prototype.splice;
   const ArrayPrototypeMap = Array.prototype.map;
-  const Int8ArrayCtor = Int8Array;
   const MapCtor = Map;
   const MapPrototypeGet = Map.prototype.get;
   const MapPrototypeSet = Map.prototype.set;
@@ -533,9 +532,10 @@
   // ep9: the 2 tables of this file (noEscape, paramHexTable) are made at their first use, by
   // tables() below (no allocation at the bootstrap). node makes them when its files load, before
   // user code runs. Here user code can run first, so the steps that make them are ones that user
-  // code cannot patch: an Int8Array is filled by index from the literal (node: new
-  // Int8Array(literal), which runs the array iterator), and a hex table is filled while it has no
-  // prototype (an index setter on Array.prototype or Object.prototype does not see the writes).
+  // code cannot patch: noEscape is the array literal itself, with its 128 own elements (node: new
+  // Int8Array(literal), which runs the array iterator; and a read of the global Int8Array makes all
+  // the typed arrays at each start), and a hex table is filled while it has no prototype (an index
+  // setter on Array.prototype or Object.prototype does not see the writes).
   let noEscape;
   let paramHexTable;
 
@@ -546,15 +546,6 @@
       table[i] = '%' + call(StringPrototypeToUpperCase, (i < 16 ? '0' : '') + call(NumberPrototypeToString, i, 16));
     }
     ObjectSetPrototypeOf(table, ArrayPrototype);
-    return table;
-  }
-
-  // ep9: a new Int8Array with the values of an array literal, copied by index (the literal's
-  // elements are its own; a write to an Int8Array index does not walk the prototype chain).
-  function int8Table(list) {
-    const n = list.length;
-    const table = new Int8ArrayCtor(n);
-    for (let i = 0; i < n; i++) table[i] = list[i];
     return table;
   }
 
@@ -1930,7 +1921,7 @@
 
   // Adapted from querystring's implementation.
   // Ref: https://url.spec.whatwg.org/#concept-urlencoded-byte-serializer
-  const makeNoEscape = () => int8Table([
+  const makeNoEscape = () => [
   /*
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, A, B, C, D, E, F
   */
@@ -1942,7 +1933,7 @@
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, // 0x50 - 0x5F
     0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, // 0x60 - 0x6F
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0,  // 0x70 - 0x7F
-  ]);
+  ];
 
   // Makes the 2 tables at the first use of one (ep9; node makes them when its files load).
   function tables() {

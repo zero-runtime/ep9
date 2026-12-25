@@ -578,6 +578,13 @@ impl Runtime {
     }
 }
 
+impl Runtime {
+    /// Closes every listener and connection, as the drop does: for an end of the run with no drop.
+    pub(crate) fn close_sockets(&self) {
+        self.shared.lp.close_sockets();
+    }
+}
+
 impl Drop for Runtime {
     fn drop(&mut self) {
         state::uninstall();
