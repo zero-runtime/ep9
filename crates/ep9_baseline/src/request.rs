@@ -138,6 +138,8 @@ pub struct LengthFacts {
     pub string_length: u32,
     /// The last kind id of a string; the first is 1.
     pub kind_last: u8,
+    /// BigInt cell: a u32 that is 0 for `0n` only (the count of its digits, and the sign).
+    pub bigint_length: u32,
 }
 
 /// The facts of a prototype load: the handler cell (`IC_HANDLER_*`) and the validity cell that

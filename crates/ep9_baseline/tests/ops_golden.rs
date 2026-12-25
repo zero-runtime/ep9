@@ -337,6 +337,14 @@ fn cases() -> Vec<Case> {
         ("rem32", |o, _| o.rem32(R::Acc, R::T0, R::Acc, TAG)),
         ("rem32_acc", |o, _| o.rem32(R::Acc, R::Acc, R::T1, TAG)),
         ("div32", |o, l| o.div32(R::Acc, R::T0, R::Acc, TAG, l)),
+        // The truth tests, and the shared tails of the misses and of the leave.
+        ("tst32_imm", |o, _| o.tst32_imm(R::T0, 16)),
+        ("tst32_imm_long", |o, _| o.tst32_imm(R::T0, 5)),
+        ("kind_below", |o, l| o.kind_below(R::Acc, 5, 16, l)),
+        ("near_keep", |o, _| o.near_keep()),
+        ("near_kept", |o, _| o.near_kept()),
+        ("near_drop", |o, _| o.near_drop()),
+        ("add_off", |o, _| o.add_off(R::T0)),
     ]
 }
 

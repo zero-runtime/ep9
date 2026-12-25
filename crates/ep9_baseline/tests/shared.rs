@@ -92,6 +92,7 @@ fn each_routine_is_there_one_time() {
         "o instanceof v;",
         "o[1] = v;",
         "o | v;",
+        "o ? 1 : v;",
     ] {
         for arch in [Arch::A64, Arch::X64] {
             let len = |n| routines(&text(&sites(site, n), arch, OWN_SITES, 256)).len();
@@ -106,15 +107,15 @@ fn the_sizes_of_the_site_forms() {
     // The site; for aarch64 and x86-64: its bytes with a block of its own, with the routine, and
     // past the site cap. The statement ends in the site, so nothing else is in the bytes.
     let rows: [(&str, [u32; 3], [u32; 3]); 9] = [
-        ("o.a;", [180, 124, 60], [250, 168, 72]),
-        ("o.a();", [368, 240, 176], [494, 298, 202]),
-        ("o.a = v;", [212, 156, 64], [286, 197, 76]),
-        ("o - v;", [216, 88, 88], [334, 114, 114]),
-        ("o / 3;", [224, 64, 64], [379, 85, 85]),
-        ("o < v;", [164, 92, 92], [219, 111, 111]),
-        ("o === v;", [316, 92, 92], [421, 111, 111]),
-        ("ga;", [196, 196, 56], [246, 246, 68]),
-        ("o[v];", [320, 320, 72], [418, 418, 86]),
+        ("o.a;", [160, 104, 40], [222, 140, 44]),
+        ("o.a();", [348, 220, 156], [466, 270, 174]),
+        ("o.a = v;", [192, 136, 44], [258, 169, 48]),
+        ("o - v;", [196, 68, 68], [306, 86, 86]),
+        ("o / 3;", [204, 44, 44], [341, 47, 47]),
+        ("o < v;", [144, 72, 72], [191, 83, 83]),
+        ("o === v;", [296, 72, 72], [393, 83, 83]),
+        ("ga;", [176, 176, 36], [218, 218, 40]),
+        ("o[v];", [300, 300, 52], [390, 390, 58]),
     ];
     let got = rows.map(|(site, ..)| {
         let size = |arch, own, max| {

@@ -83,14 +83,14 @@ enum Cold {
         off: u32,
         jump: Option<u32>,
     },
-    /// An inline miss: `entry` with the accumulator, then resume at `next`. `after`: the entry is
+    /// An inline miss: `entry` with the accumulator through its shared tail (`templates/tail.rs`), then
+    /// resume at `next`. `after`: the entry is
     /// `access_push` ([`Emitter::miss_push_at`]).
     Miss {
         label: Label,
         off: u32,
         entry: u32,
         next: u32,
-        jump: Option<u32>,
         after: Option<After>,
     },
     /// The call of the shared routine `to` (`templates/shared.rs`), with the frame slot `slot` in
@@ -210,8 +210,9 @@ enum Cold {
         pad: Label,
         next: u32,
     },
-    /// The first named access of a receiver that is no cell (`templates/block.rs`): the frame goes on
-    /// in T0 at `off`.
+    /// The frame goes on in T0 at `off`, through the shared leave (`templates/tail.rs`): a test that
+    /// fails for no function of the front end (the receiver and the contexts, `templates/block.rs`), and
+    /// the throw for a hole.
     Leave { label: Label, off: u32 },
     /// The plain template of the jump at `off`, which the compare before it does in its text
     /// (`templates/block.rs`).
@@ -235,15 +236,24 @@ enum Cold {
         next: Label,
         miss: Label,
     },
+    /// The left operand of a compare with a constant is no int32 (`Emitter::constant_operand`): the
+    /// accumulator gets the constant, for the block `to`.
+    Constant {
+        label: Label,
+        off: u32,
+        value: u64,
+        to: Label,
+    },
     /// The ToBoolean of an accumulator that is no boolean, no undefined, no null and no object
-    /// (`templates/value.rs`): `no_cell` for an int32, `no_object` for a string.
+    /// (`templates/value.rs`): `no_cell` for a number, `no_object` for a string, a symbol or a BigInt.
+    /// `own`: with the test of an int32.
     Truth {
         no_cell: Label,
         no_object: Label,
         off: u32,
         yes: Label,
         no: Label,
-        miss: Label,
+        own: bool,
     },
 }
 
@@ -282,12 +292,16 @@ pub(crate) struct Emitter<'r, 'a> {
     tail: Option<Label>,
     /// The same for a result 0 of `access_push` (`Emitter::push_tail`).
     push_tail: Option<Label>,
+    /// The same for a frame that goes on in T0 (`Emitter::leave_tail`).
+    leave_tail: Option<Label>,
+    /// The shared tails of the misses, by table entry (`Emitter::miss_tails`).
+    miss_tails: Vec<(u32, Label)>,
     pub(crate) tail_jumps: Vec<(u32, u32)>,
     /// The sites that [`Emitter::take_site`] gave an inline path, of each kind (the limit
     /// `IcFacts::sites_max`).
     ic_sites: u32,
     /// The sites of each kind that got a cold path of their own (`SharedFacts::own_sites`).
-    own_sites: [u32; 4],
+    own_sites: [u32; 5],
     /// The opcode before the instruction in the text.
     last: Option<Opcode>,
     /// The shared routines that a site calls, with their labels (`templates/shared.rs`).
@@ -301,6 +315,9 @@ pub(crate) struct Emitter<'r, 'a> {
     same_sites: u32,
     /// The jump that the compare before it took out of the body.
     moved: Option<u32>,
+    /// The offset of a compare whose right operand is this constant, and not in the accumulator
+    /// (`Emitter::constant_operand`).
+    constant: Option<(u32, i32)>,
 }
 
 /// The emit error of an op, as a refusal.
@@ -332,9 +349,11 @@ impl<'r, 'a> Emitter<'r, 'a> {
             share: Share::default(),
             tail: None,
             push_tail: None,
+            leave_tail: None,
+            miss_tails: Vec::new(),
             tail_jumps: Vec::new(),
             ic_sites: 0,
-            own_sites: [0; 4],
+            own_sites: [0; 5],
             last: None,
             near: Vec::new(),
             block: Block::new(req),
@@ -342,6 +361,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             known,
             same_sites: 0,
             moved: None,
+            constant: None,
         }
     }
 
@@ -556,6 +576,17 @@ impl<'r, 'a> Emitter<'r, 'a> {
         Ok(label)
     }
 
+    /// A block that leaves for T0 at the start of `insn`, with the frame and the accumulator as they are
+    /// there.
+    fn leave_block(&mut self, insn: &Instruction<'_>) -> Label {
+        let label = self.new_label();
+        self.cold.push(Cold::Leave {
+            label,
+            off: insn.offset,
+        });
+        label
+    }
+
     /// [`Emitter::miss`] with its label: right after a `Near` or `NearCases` block, which falls
     /// into it.
     fn miss_at(&mut self, label: Label, entry: u32, insn: &Instruction<'_>) -> Result<(), Refusal> {
@@ -566,7 +597,6 @@ impl<'r, 'a> Emitter<'r, 'a> {
             off: insn.offset,
             entry,
             next,
-            jump: insn.jump_target(),
             after: None,
         });
         Ok(())
@@ -646,6 +676,10 @@ impl<'r, 'a> Emitter<'r, 'a> {
             from = self.text_since(from, class, column);
         }
         self.push_tail()?;
+        self.leave_tail()?;
+        let start = self.ops.asm().offset();
+        self.miss_tails()?;
+        self.share.misses = [start, self.ops.asm().offset()];
         self.tail()?;
         self.text_since(from, TextClass::Other, 2);
         Ok(())
@@ -871,17 +905,21 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 off,
                 entry,
                 next,
-                jump,
                 after,
             } => {
                 self.ops.bind(label)?;
                 self.site(off)?;
-                self.call(entry, off, Arg::R(R::Acc))?;
                 let resume = self.label(next)?;
-                self.ops.jnz(R::Acc, resume)?;
-                match after {
-                    Some(after) => self.after_push(off, after)?,
-                    None => self.zero(off, jump)?,
+                if let Some(after) = after {
+                    self.call(entry, off, Arg::R(R::Acc))?;
+                    self.ops.jnz(R::Acc, resume)?;
+                    self.after_push(off, after)?;
+                } else {
+                    let to = self.miss_tail(entry);
+                    self.ops.set_off(off)?;
+                    self.tail_jumps.push((self.ops.asm().offset(), off));
+                    self.ops.near_call(to)?;
+                    self.ops.jmp(resume)?;
                 }
             }
             Cold::Pushed { label, off, after } => {
@@ -1049,7 +1087,8 @@ impl<'r, 'a> Emitter<'r, 'a> {
             Cold::Leave { label, off } => {
                 self.ops.bind(label)?;
                 self.site(off)?;
-                self.leave_here(off)?;
+                let to = Self::shared_label(&mut self.leave_tail, &mut *self.ops);
+                self.jump_with_off(off, to)?;
             }
             Cold::Jump { label, off } => {
                 self.ops.bind(label)?;
@@ -1079,16 +1118,27 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 self.site(off)?;
                 self.wide_block(cell, op, next, miss)?;
             }
+            Cold::Constant {
+                label,
+                off,
+                value,
+                to,
+            } => {
+                self.ops.bind(label)?;
+                self.site(off)?;
+                self.ops.mov_imm(R::Acc, value)?;
+                self.ops.jmp(to)?;
+            }
             Cold::Truth {
                 no_cell,
                 no_object,
                 off,
                 yes,
                 no,
-                miss,
+                own,
             } => {
                 self.site(off)?;
-                self.truth_block([no_cell, no_object], yes, no, miss)?;
+                self.truth_block([no_cell, no_object], yes, no, own)?;
             }
         }
         Ok(())

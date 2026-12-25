@@ -34,7 +34,7 @@ fn row_at(r: &UnwindRow) -> u32 {
 }
 
 /// Each instruction of `bytecode` has its pc in `table`, and the pcs rise; but the jump after a
-/// compare can be in a cold block, after the whole body.
+/// compare or after `x & n` can be in a cold block, after the whole body.
 fn pcs_rise(bytecode: &[u8], table: &SiteTable, what: &str) {
     let insns = Instructions::new(bytecode).map(|i| i.expect("verified code decodes"));
     let all: Vec<_> = insns
@@ -44,7 +44,11 @@ fn pcs_rise(bytecode: &[u8], table: &SiteTable, what: &str) {
             (i, pc)
         })
         .collect();
-    let jump = |op| matches!(op, Opcode::JumpIfTrue | Opcode::JumpIfFalse);
+    let jump = |op| {
+        use Opcode as O;
+        let compare = matches!(op, O::JumpIfTrue | O::JumpIfFalse);
+        compare || matches!(op, O::JumpIfToBooleanTrue | O::JumpIfToBooleanFalse)
+    };
     // The last instruction is never such a jump.
     let end = all.last().map_or(0, |&(_, pc)| pc);
     type Pcs<'a> = Vec<(Instruction<'a>, u32)>;
@@ -353,7 +357,7 @@ fn form_t_call_sequence_checks() {
 
 /// Form T text leaves by jumps only (the S4 design :166): each epilogue (a remember row to a
 /// restore row) ends in the exit jump (`br x16` / `jmp r11`), and no aarch64 word outside the shared
-/// routines, whose caller is the text itself, is a `ret`.
+/// routines and the shared tails of the misses, whose caller is the text itself, is a `ret`.
 #[test]
 fn form_t_never_returns_by_ret() {
     for arch in [Arch::A64, Arch::X64] {
@@ -380,12 +384,13 @@ fn form_t_never_returns_by_ret() {
             );
         }
         if arch == Arch::A64 {
-            let [start, end] = t.share.routines.map(|at| at as usize);
-            let near = start..end;
+            let near = [t.share.routines, t.share.misses].map(|r| r[0] as usize..r[1] as usize);
+            assert!(!near[1].is_empty(), "a miss");
             for (i, w) in text.chunks(4).enumerate() {
                 let w = u32::from_le_bytes(w.try_into().expect("a word"));
                 let ret = w & 0xffff_fc1f == 0xd65f_0000;
-                assert!(!ret || near.contains(&(4 * i)), "`ret` at {}", 4 * i);
+                let near = near.iter().any(|r| r.contains(&(4 * i)));
+                assert!(!ret || near, "`ret` at {}", 4 * i);
             }
         }
     }
@@ -828,11 +833,18 @@ fn t1_core_unblock_round_trip() {
             } else {
                 insn.operand(2)
             };
-            // Depth 0..=2 have inline stores + miss block calling family_access; depth 3 is Class::Family.
+            // Depth 0..=2 have inline stores and a miss block, which calls the shared tail of
+            // family_access; depth 3 is Class::Family.
+            let off = if depth < 3 {
+                assert!(t.tail_jumps.iter().any(|j| j.1 == insn.offset));
+                OFF_IN_REGISTER
+            } else {
+                insn.offset
+            };
             assert!(
                 t.calls
                     .iter()
-                    .any(|c| c.off == insn.offset && c.entry == rt.family_access),
+                    .any(|c| c.off == off && c.entry == rt.family_access),
                 "{arch:?} depth {depth}: expected family_access entry"
             );
         }

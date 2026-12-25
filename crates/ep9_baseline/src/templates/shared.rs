@@ -120,6 +120,8 @@ pub(super) enum Own {
     Store,
     /// An arithmetic or relational operator: 2 doubles.
     Number,
+    /// A ToBoolean: an int32.
+    Truth,
 }
 
 /// The most steps of the chain walk of [`Near::InstanceOf`]: 1 group of `ep9_vm::instance_ic`.
@@ -160,6 +162,9 @@ pub(super) enum Near {
     Global,
     /// A whole load of a present element of an Array.
     Element,
+    /// ToBoolean of the accumulator: a hit is true, a miss is false. `cell`: a cell that is no object;
+    /// else no cell.
+    Truth { cell: bool },
 }
 
 /// The entries of the routine of the named loads or of the named stores ([`Near`]), each one only
@@ -314,6 +319,7 @@ impl Emitter<'_, '_> {
             let to: &[Near] = match c {
                 Cold::Near { to, .. } => std::slice::from_ref(to),
                 Cold::NearCases { to, .. } => to,
+                Cold::Truth { .. } => &[Near::Truth { cell: false }, Near::Truth { cell: true }],
                 _ => &[],
             };
             for &n in to {
@@ -373,6 +379,9 @@ impl Emitter<'_, '_> {
                 // T1 = the key half of the site, T3 = its value half. The hit falls into the return.
                 Near::Global => self.routine(l, |e, _, miss| e.global_value(None, miss))?,
                 Near::Element => self.routine(l, Self::element_body)?,
+                Near::Truth { cell } => {
+                    self.routine(l, |e, yes, no| e.truth_body(cell, yes, no))?
+                }
                 _ => {}
             }
         }

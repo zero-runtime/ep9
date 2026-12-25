@@ -354,99 +354,99 @@ fn the_site_sizes_with_their_blocks() {
             "a context slot",
             "function f() { let c = 1; const g = () => c++; return c; }",
             O::LdaCurrentContextSlot,
-            44,
-            51,
+            8,
+            8,
         ),
         (
             "a - b",
             "function f(a, b) { return a - b; }",
             O::Sub,
-            212,
-            330,
+            192,
+            302,
         ),
         (
             "a > b",
             "function f(a, b) { return a > b; }",
             O::TestGreaterThan,
-            160,
-            215,
+            140,
+            187,
         ),
         (
             "a == null",
             "function f(a) { return a == null; }",
             O::TestEqual,
-            104,
-            143,
+            84,
+            115,
         ),
         (
             "a[i]",
             "function f(a, i) { return a[i]; }",
             O::GetKeyedProperty,
-            316,
-            414,
+            296,
+            386,
         ),
         (
             "a[i] = v",
             "function f(a, i, v) { a[i] = v; }",
             O::SetKeyedProperty,
-            376,
-            502,
+            356,
+            474,
         ),
         (
             "o.a = v",
             "function f(o, v) { o.a = v; }",
             O::SetNamedProperty,
-            208,
-            282,
+            188,
+            254,
         ),
         (
             "a global",
             "function f() { return ga; }",
             O::LdaGlobal,
-            248,
-            303,
+            276,
+            317,
         ),
         (
             "if (a)",
             "function f(a) { if (a) return 1; return 2; }",
             O::JumpIfToBooleanFalse,
-            184,
-            245,
+            88,
+            115,
         ),
         (
             "a / b",
             "function f(a, b) { return a / b; }",
             O::Div,
-            236,
-            377,
+            216,
+            349,
         ),
         (
             "a / 4",
             "function f(a) { return a / 4; }",
             O::DivSmi,
-            220,
-            375,
+            200,
+            337,
         ),
         (
             "a % b",
             "function f(a, b) { return a % b; }",
             O::Mod,
-            80,
-            112,
+            60,
+            84,
         ),
         (
             "a % 8",
             "function f(a) { return a % 8; }",
             O::ModSmi,
-            60,
-            78,
+            40,
+            50,
         ),
         (
             "a % 10",
             "function f(a) { return a % 10; }",
             O::ModSmi,
-            76,
-            113,
+            56,
+            75,
         ),
     ];
     let got = rows.map(|(name, src, op, _, _)| {
@@ -579,8 +579,8 @@ fn head_3b_the_text_by_class() {
         let all = [true; 3];
         assert_eq!(row(C::Load), (2, all), "{arch:?}");
         assert_eq!(row(C::Keyed), (1, all));
-        // The third part: the block of an int32 and of a string.
-        assert_eq!(row(C::Truth), (1, all));
+        // The third part: the block of an int32 and the calls of the 2 routines. There is no miss.
+        assert_eq!(row(C::Truth), (1, [true, false, true]));
         // The third part: the block of an overflow and of a double.
         assert_eq!(row(C::Number), (1, all));
         assert_eq!(row(C::Call), (1, [true, false, true]));
@@ -591,7 +591,8 @@ fn head_3b_the_text_by_class() {
 
 /// The shared tail of a step result 0: a function has 1, its 1 table call takes the offset from
 /// the register, and the rows of the site table give the sizes of a class F site (the site, its
-/// way to the tail), of the miss block of a named load, and of the tail (the last row).
+/// way to the tail), of the miss block of a named load, and of the tail (the last row). The miss of
+/// form N has a shared tail of its own, whose table call takes the offset from the register too.
 #[test]
 fn head_3b_the_shared_tail() {
     let u = unit("function f(a, b, o) { const x = a ** b; return o.x; }");
@@ -602,15 +603,19 @@ fn head_3b_the_shared_tail() {
     };
     let rt = common::layout().rt;
     for (arch, control, entry, want) in [
-        (Arch::A64, Control::Nested, rt.run_t0, [28, 8, 36, 28]),
+        (Arch::A64, Control::Nested, rt.run_t0, [28, 8, 16, 28]),
         (Arch::A64, Control::Threaded, rt.unwind, [28, 8, 48, 36]),
-        (Arch::X64, Control::Nested, rt.run_t0, [33, 10, 43, 31]),
+        (Arch::X64, Control::Nested, rt.run_t0, [33, 10, 15, 31]),
         (Arch::X64, Control::Threaded, rt.unwind, [33, 10, 59, 51]),
     ] {
         let mut r = request(f, arch, DataReg::Vector);
         r.control = control;
         let t = translate(&r).expect("translates");
         let mut calls = t.calls.iter().filter(|c| c.off == OFF_IN_REGISTER);
+        if control == Control::Nested {
+            let miss = calls.next().map(|c| c.entry);
+            assert_eq!(miss, Some(rt.family_access), "{arch:?}");
+        }
         assert_eq!(calls.next().map(|c| c.entry), Some(entry), "{arch:?}");
         assert_eq!(calls.next(), None, "{arch:?}: 1 tail");
         assert_eq!(t.tail_jumps.len(), 2, "{arch:?}: {:?}", t.tail_jumps);

@@ -35,8 +35,10 @@
 
 use ep9_bytecode::{Instruction, Opcode};
 
+use ep9_masm::Label;
+
 use super::{After, Cold, Emitter};
-use crate::ops::{Arg, Base, Cc, R};
+use crate::ops::{Arg, Base, Cc, Ops, R};
 use crate::request::{Refusal, flags};
 use crate::translate::{CallSite, OFF_IN_REGISTER};
 
@@ -47,9 +49,82 @@ impl Emitter<'_, '_> {
             Some(l) => l,
             None => *self.tail.insert(self.ops.asm().new_label()),
         };
+        self.jump_with_off(off, tail)
+    }
+
+    /// The label of a shared tail, made at the first use.
+    pub(super) fn shared_label(label: &mut Option<Label>, ops: &mut dyn Ops) -> Label {
+        *label.get_or_insert_with(|| ops.asm().new_label())
+    }
+
+    /// Goes to the shared tail `to` with `off` in the offset register.
+    pub(super) fn jump_with_off(&mut self, off: u32, to: Label) -> Result<(), Refusal> {
         self.ops.set_off(off)?;
         self.tail_jumps.push((self.ops.asm().offset(), off));
-        Ok(self.ops.jmp(tail)?)
+        Ok(self.ops.jmp(to)?)
+    }
+
+    /// The label of the shared tail of the misses that call `entry`.
+    pub(super) fn miss_tail(&mut self, entry: u32) -> Label {
+        if let Some(&(_, l)) = self.miss_tails.iter().find(|t| t.0 == entry) {
+            return l;
+        }
+        let l = self.ops.asm().new_label();
+        self.miss_tails.push((entry, l));
+        l
+    }
+
+    /// The shared tails of the misses. The block of a miss calls its tail with the offset in the register
+    /// and the accumulator; the tail comes back with the result, or goes to the tail of a result 0:
+    ///
+    /// ```text
+    ///  site    off register = the bytecode offset; the call of MISS; jump to the next instruction
+    ///  MISS    keep the return address and the offset; acc = entry(off, acc)
+    ///          0: drop the return address, jump to TAIL; else return
+    /// ```
+    pub(super) fn miss_tails(&mut self) -> Result<(), Refusal> {
+        let mut zero = None;
+        for (entry, label) in std::mem::take(&mut self.miss_tails) {
+            self.ops.bind(label)?;
+            self.site(0)?;
+            self.ops.near_pad()?;
+            self.ops.near_keep()?;
+            self.call_off(entry, Arg::R(R::Acc))?;
+            self.ops.near_kept()?;
+            let first = zero.is_none();
+            let zero = *zero.get_or_insert_with(|| self.ops.asm().new_label());
+            self.ops.jz(R::Acc, zero)?;
+            self.ops.near_ret(true)?;
+            if first {
+                let tail = Self::shared_label(&mut self.tail, &mut *self.ops);
+                self.ops.bind(zero)?;
+                self.ops.near_drop()?;
+                self.ops.jmp(tail)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The shared leave, if a site jumps to it ([`Cold::Leave`]): the frame goes on in T0 at the
+    /// instruction whose offset is in the register, with the accumulator.
+    pub(super) fn leave_tail(&mut self) -> Result<(), Refusal> {
+        let Some(label) = self.leave_tail else {
+            return Ok(());
+        };
+        let l = self.req.layout;
+        self.ops.bind(label)?;
+        self.site(0)?;
+        self.ops.mov_fp(R::T1)?;
+        self.ops.st(R::T1, Base::Cx, i64::from(l.cx_out_fp))?;
+        self.code_of(R::T0)?;
+        self.ops.add_off(R::T0)?;
+        self.ops.st(R::T0, Base::Cx, i64::from(l.cx_out_pc))?;
+        if !self.threaded() {
+            self.call_off(l.rt.run_t0, Arg::R(R::Acc))?;
+        }
+        // T0 and T1 are the state of form T.
+        let epilogue = self.epilogue;
+        Ok(self.ops.jmp(epilogue)?)
     }
 
     /// The tail, if a site jumps to it.

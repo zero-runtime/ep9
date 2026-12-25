@@ -1086,6 +1086,39 @@ impl Ops for A64 {
         self.put(e::ldr(t, t, 16))
     }
 
+    fn tst32_imm(&mut self, a: R, imm: i32) -> OpResult {
+        match e::tst_w_imm(reg(a), imm as u32) {
+            Err(EncError::Range) => {
+                self.imm(S0, u64::from(imm as u32))?;
+                self.put(e::tst_w(reg(a), S0))
+            }
+            w => self.put(w),
+        }
+    }
+
+    fn near_keep(&mut self) -> OpResult {
+        // The unwind rows of the text have x29 as their base.
+        self.put(e::stp(X30, X2, SP, -16, PairMode::Pre))
+    }
+
+    fn near_kept(&mut self) -> OpResult {
+        self.put(e::ldp(X30, X2, SP, 16, PairMode::Post))
+    }
+
+    fn near_drop(&mut self) -> OpResult {
+        Ok(())
+    }
+
+    fn add_off(&mut self, r: R) -> OpResult {
+        self.put(e::add(reg(r), reg(r), X2, Shift::NONE))
+    }
+
+    fn kind_below(&mut self, r: R, off: u32, first: u8, l: Label) -> OpResult {
+        self.put(e::ldrb(S0, reg(r), i64::from(off)))?;
+        self.put(e::cmp_imm(S0, u32::from(first), false))?;
+        self.jcc(Cc::Lo, l)
+    }
+
     fn bits32(&mut self, dst: R, src: R, from: u32, width: u32) -> OpResult {
         if width == 0 || from + width > 32 {
             return Err(OpError::Range);

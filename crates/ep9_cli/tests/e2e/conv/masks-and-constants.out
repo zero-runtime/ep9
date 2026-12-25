@@ -1,0 +1,32 @@
+mask1: n n n n y y y y y y n n n n y y n n y y n n n n n n y y n n n n y y n n n n n n n n n n y y TypeError TypeError TypeError TypeError TypeError TypeError n n y y n n n n 
+mask2: n n y y y y y y y y y y n n y y n n y y n n n n n n y y n n n n y y n n n n n n y y n n y y TypeError TypeError TypeError TypeError TypeError TypeError n n y y n n n n 
+mask3: n n y y n n y y y y y y n n y y n n y y n n n n n n n n n n n n y y n n n n n n y y n n y y TypeError TypeError TypeError TypeError TypeError TypeError n n y y n n n n 
+mask4: n n n n n n n n y y y y n n n n y y n n n n n n n n n n n n n n n n n n n n n n n n n n n n TypeError TypeError TypeError TypeError TypeError TypeError n n n n n n n n 
+mask5: 0 0 1 1 4 4 5 5 7 7 3 3 0 0 7 7 0 0 5 5 0 0 0 0 0 0 4 4 0 0 0 0 5 5 0 0 0 0 0 0 1 1 0 0 5 5 TypeError TypeError TypeError TypeError TypeError TypeError 0 0 5 5 0 0 0 0 
+mask6: z z z z 4 4 4 4 4 4 z z z z 4 4 z z 4 4 z z z z z z 4 4 z z z z 4 4 z z z z z z z z z z 4 4 TypeError TypeError TypeError TypeError TypeError TypeError z z 4 4 z z z z 
+mask7: n n n n n n y y y y y y n n y y n n y y n n n n n n n n n n n n y y n n n n n n n n n n y y TypeError TypeError TypeError TypeError TypeError TypeError n n y y n n n n 
+mask8: 1 1 1 1 9 9 9 9 13 13 5 5 1 1 13 13 1 1 9 9 1 1 1 1 1 1 9 9 1 1 1 1 9 9 1 1 1 1 1 1 1 1 1 1 9 9 TypeError TypeError TypeError TypeError TypeError TypeError 1 1 9 9 1 1 1 1 
+mask9: true true true true false false false false false false true true true true false false true true false false true true true true true true false false true true true true false false true true true true true true true true true true false false TypeError TypeError TypeError TypeError TypeError TypeError true true false false true true true true 
+mask10: true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true true TypeError TypeError TypeError TypeError TypeError TypeError true true true true true true true true 
+mask11: n n y y y y y y y y y y y y y y y y y y n n n n n n y y n n n n y y n n n n n n y y n n y y TypeError TypeError TypeError TypeError TypeError TypeError n n y y n n n n 
+mask12: y y y y y y y y n n y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y TypeError TypeError y y y y y y y y y y y y 
+mask13: y y n n y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y n n y y y y TypeError TypeError TypeError TypeError TypeError TypeError y y y y y y y y 
+same: n n n n n n y y n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n 
+notSame: y y y y y y n n y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y y 
+equal: n n n n n n y y n n n n n n n n n n n n n n n n n n n n n n n n y y n n n n n n n n n n y y TypeError TypeError y y n n n n y y n n n n 
+zero: y y n n n n n n n n n n n n n n n n n n y y n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n 
+zero2: y y n n n n n n n n n n n n n n n n n n y y n n n n n n n n y y n n n n n n n n n n y y n n TypeError TypeError n n y y y y n n n n n n 
+minus: n n n n n n n n n n y y n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n 
+large: n n n n n n n n n n n n y y n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n 
+least: n n n n n n n n n n n n n n n n y y n n n n n n n n n n n n n n n n n n n n n n n n n n n n TypeError TypeError n n n n n n n n n n n n 
+less: y y y y y y n n y y y y n n n n y y n n y y y y n n n n n n y y n n n n y y n n y y y y n n TypeError TypeError n n y y y y n n n n n n 
+more: n n n n n n n n n n n n y y y y n n y y n n n n n n y y y y n n n n n n n n n n n n n n n n TypeError TypeError n n n n n n n n n n n n 
+atMost: y y y y y y y y y y y y n n n n y y n n y y y y n n n n n n y y y y n n y y n n y y y y y y TypeError TypeError y y y y y y y y n n n n 
+atLeast: n n n n n n y y n n n n y y y y n n y y n n n n n n y y y y n n y y n n n n n n n n n n y y TypeError TypeError y y n n n n y y n n n n 
+read: false false false false false false true true false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false false 
+both: n n n n y y y y n n y y n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n n TypeError TypeError n n n n n n n n n n n n 
+left: low low low low n n n n low low low low n n n n low low n n low low low low n n n n n n low low n n n n low low n n low low low low n n TypeError TypeError n n low low low low n n n n n n 
+conversions: 48
+slots: 18:30 30:42 47:60 81:94 96:112 112:132 
+outer: 2 2 4 7; 22 46 26 39; 42 87 8 11; 62 128 12 16; 
+holes: 0 R1121; true Cannot access 'late' before initialization 01R21; true Cannot access 'late' before initialization 0111R; true Cannot access 'late' before initialization 011121;

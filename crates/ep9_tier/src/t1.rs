@@ -422,6 +422,7 @@ pub(crate) fn layout() -> VmLayout {
             string: layout::SMI_STRING_LENGTH as u32,
             string_length: layout::STRING_CELL_LENGTH,
             kind_last: layout::KIND_STRING_LAST,
+            bigint_length: layout::BIGINT_CELL_LENGTH,
         },
         store: StoreFacts {
             int32: layout::SMI_FIELD_INT32_IN_OBJECT as u32,

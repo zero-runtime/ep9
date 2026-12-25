@@ -172,6 +172,7 @@ impl Ops for KnownOps {
         cmp32_imm(a: R, imm: u32);
         jz(r: R, l: Label);
         jnz(r: R, l: Label);
+        tst32_imm(a: R, imm: i32);
     }
 
     forward! { forget:
@@ -238,6 +239,11 @@ impl Ops for KnownOps {
         is_string(r: R, off: u32, last: u8, miss: Label);
         ld_len(dst: R, base: R, off: u32, tag: u64);
         kind_outside(r: R, off: u32, first: u8, last: u8, l: Label);
+        kind_below(r: R, off: u32, first: u8, l: Label);
+        near_keep();
+        near_kept();
+        near_drop();
+        add_off(r: R);
         set_fp(src: R);
         jmp_at(r: R, disp: u32);
         near_call(l: Label);

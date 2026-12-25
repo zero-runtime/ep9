@@ -57,6 +57,8 @@ pub struct Share {
     /// The text offsets of the first and past the last byte of the shared routines (equal with
     /// none). Their bytes count for [`TextClass::Other`], in the other cold blocks.
     pub routines: [u32; 2],
+    /// The same for the shared tails of the misses, which return to the block of a miss too.
+    pub misses: [u32; 2],
 }
 
 impl Share {

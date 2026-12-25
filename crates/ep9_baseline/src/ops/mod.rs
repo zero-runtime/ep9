@@ -575,6 +575,22 @@ pub trait Ops {
     /// [`Ops::stub_case`] with the second entry of the ShapeId and the name, for the operation in
     /// `h`. It changes the high half of `id`.
     fn stub_victim(&mut self, h: R, id: R, name: R, s: StubCase, miss: Label) -> OpResult;
+
+    // T1-TEXT.
+
+    /// The flags of `a & imm` over the low 32 bits: [`Cc::Eq`] when the result is 0.
+    fn tst32_imm(&mut self, a: R, imm: i32) -> OpResult;
+    /// Jumps to `l` when the cell in `r` has a kind id below `first` (the byte at `off`).
+    fn kind_below(&mut self, r: R, off: u32, first: u8, l: Label) -> OpResult;
+    /// In code that [`Ops::near_call`] came to: keeps the return address and the offset register over a
+    /// table call. The native stack stays aligned for the call.
+    fn near_keep(&mut self) -> OpResult;
+    /// The end of [`Ops::near_keep`]. Changes no template register and no flag.
+    fn near_kept(&mut self) -> OpResult;
+    /// Forgets the return address, for a jump out of such code.
+    fn near_drop(&mut self) -> OpResult;
+    /// `r += off`, the offset that [`Ops::set_off`] left in its argument register.
+    fn add_off(&mut self, r: R) -> OpResult;
 }
 
 /// The stub byte at the start of a resume marker ([`Ops::marker`]): a return pc with this byte

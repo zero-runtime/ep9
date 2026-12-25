@@ -196,6 +196,17 @@ impl Emitter<'_, '_> {
             }
         };
         match lhs {
+            // The load of the constant loaded T0 in its place.
+            Lhs::Slot(_) if self.constant_here(insn).is_some() => {
+                let label = self.new_label();
+                self.cold.push(Cold::Constant {
+                    label,
+                    off: insn.offset,
+                    value: tag | u64::from(self.constant_here(insn).unwrap_or(0) as u32),
+                    to: other,
+                });
+                self.ops.is_int32(R::T0, tag, label)?;
+            }
             Lhs::Slot(s) => {
                 self.ops.ld_slot(R::T0, s)?;
                 if self.facts.int32 {
@@ -210,6 +221,43 @@ impl Emitter<'_, '_> {
             }
         }
         Ok(over)
+    }
+
+    /// `LdaSmi n` or `LdaZero` right before a compare that jumps, where nothing else reads the constant:
+    /// the text of this instruction is then the load of the left operand of the compare, which has the
+    /// constant as an immediate. A pair that is not 2 int32 gets the constant first
+    /// ([`Cold::Constant`]). False, and no code, for another place.
+    pub(super) fn constant_operand(&mut self, insn: &Instruction<'_>) -> Result<bool, Refusal> {
+        use Opcode as O;
+        let at = insn.next_offset();
+        let test = decode_at(self.req.bytecode, at).map_err(|_| Refusal::Bytecode(at))?;
+        let compare = matches!(
+            test.opcode,
+            O::TestLessThan
+                | O::TestGreaterThan
+                | O::TestLessThanOrEqual
+                | O::TestGreaterThanOrEqual
+                | O::TestEqual
+                | O::TestEqualStrict
+        );
+        let leave = self.req.tests.leave_at == Some(at);
+        if !compare || leave || self.is_join(at) || !self.unread_jump(&test)? {
+            return Ok(false);
+        }
+        let n = match insn.opcode {
+            O::LdaZero => 0,
+            _ => insn.operand(0) as i32,
+        };
+        self.constant = Some((at, n));
+        let s = self.slot(test.operand(0));
+        self.ops.ld_slot(R::T0, s)?;
+        Ok(true)
+    }
+
+    /// The constant that [`Emitter::constant_operand`] left for the compare `insn`.
+    pub(super) fn constant_here(&self, insn: &Instruction<'_>) -> Option<i32> {
+        let (at, n) = self.constant?;
+        (at == insn.offset).then_some(n)
     }
 
     /// `MulSmi n, slot`, and `Negate slot` with `n` = -1: the product of the int32 `n` and the
