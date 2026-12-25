@@ -1,0 +1,206 @@
+# call | overflow
+function f(n){ return n ? 1 + f(n-1) : 0 } go(f)
+# tail position call | overflow
+function f(n){ return n ? f(n-1) : 0 } go(f)
+# strict call | overflow
+"use strict"; function f(n){ return n ? 1 + f(n-1) : 0 } go(f)
+# arrow | overflow
+const f = (n) => n ? 1 + f(n-1) : 0; go(f)
+# method | overflow
+const o = { f(n){ return n ? 1 + this.f(n-1) : 0 } }; go((n) => o.f(n))
+# optional call | overflow
+const o = { f(n){ return n ? 1 + this?.f?.(n-1) : 0 } }; go((n) => o.f(n))
+# many arguments | overflow
+function f(n,a,b,c,d,e,g,h){ return n ? 1 + f(n-1,a,b,c,d,e,g,h) : 0 } go((n)=>f(n,1,2,3,4,5,6,7))
+# spread call | overflow
+function f(...a){ return a[0] ? 1 + f(...[a[0]-1]) : 0 } go(f)
+# default parameter | overflow
+function f(n, x = n ? f(n-1) : 0){ return x + 1 } go((n)=>f(n))
+# destructuring default | overflow
+function f(n){ const { x = n ? f(n-1) : 0 } = {}; return x + 1 } go(f)
+# mutual | overflow
+function a(n){ return n ? 1 + b(n-1) : 0 } function b(n){ return n ? 1 + a(n-1) : 0 } go(a)
+# try finally | overflow
+let k = 0; function f(n){ try { return n ? 1 + f(n-1) : 0 } finally { k++ } } go(f)
+# try catch at each level | overflow
+function f(n){ try { return n ? 1 + f(n-1) : 0 } catch (e) { throw e } } go(f)
+# tagged template | overflow
+function f(s, n){ return n ? 1 + f`x${n-1}` : 0 } go((n)=>f([], n))
+# closure per level | overflow
+function f(n){ const g = () => n ? 1 + f(n-1) : 0; return g() } go(f)
+# big frame | overflow
+function f(n){ let v0=n+0,v1=n+1,v2=n+2,v3=n+3,v4=n+4,v5=n+5,v6=n+6,v7=n+7,v8=n+8,v9=n+9,v10=n+10,v11=n+11,v12=n+12,v13=n+13,v14=n+14,v15=n+15,v16=n+16,v17=n+17,v18=n+18,v19=n+19,v20=n+20,v21=n+21,v22=n+22,v23=n+23,v24=n+24,v25=n+25,v26=n+26,v27=n+27,v28=n+28,v29=n+29,v30=n+30,v31=n+31,v32=n+32,v33=n+33,v34=n+34,v35=n+35,v36=n+36,v37=n+37,v38=n+38,v39=n+39,v40=n+40,v41=n+41,v42=n+42,v43=n+43,v44=n+44,v45=n+45,v46=n+46,v47=n+47,v48=n+48,v49=n+49,v50=n+50,v51=n+51,v52=n+52,v53=n+53,v54=n+54,v55=n+55,v56=n+56,v57=n+57,v58=n+58,v59=n+59,v60=n+60,v61=n+61,v62=n+62,v63=n+63,v64=n+64,v65=n+65,v66=n+66,v67=n+67,v68=n+68,v69=n+69,v70=n+70,v71=n+71,v72=n+72,v73=n+73,v74=n+74,v75=n+75,v76=n+76,v77=n+77,v78=n+78,v79=n+79,v80=n+80,v81=n+81,v82=n+82,v83=n+83,v84=n+84,v85=n+85,v86=n+86,v87=n+87,v88=n+88,v89=n+89,v90=n+90,v91=n+91,v92=n+92,v93=n+93,v94=n+94,v95=n+95,v96=n+96,v97=n+97,v98=n+98,v99=n+99,v100=n+100,v101=n+101,v102=n+102,v103=n+103,v104=n+104,v105=n+105,v106=n+106,v107=n+107,v108=n+108,v109=n+109,v110=n+110,v111=n+111,v112=n+112,v113=n+113,v114=n+114,v115=n+115,v116=n+116,v117=n+117,v118=n+118,v119=n+119,v120=n+120,v121=n+121,v122=n+122,v123=n+123,v124=n+124,v125=n+125,v126=n+126,v127=n+127,v128=n+128,v129=n+129,v130=n+130,v131=n+131,v132=n+132,v133=n+133,v134=n+134,v135=n+135,v136=n+136,v137=n+137,v138=n+138,v139=n+139,v140=n+140,v141=n+141,v142=n+142,v143=n+143,v144=n+144,v145=n+145,v146=n+146,v147=n+147,v148=n+148,v149=n+149,v150=n+150,v151=n+151,v152=n+152,v153=n+153,v154=n+154,v155=n+155,v156=n+156,v157=n+157,v158=n+158,v159=n+159,v160=n+160,v161=n+161,v162=n+162,v163=n+163,v164=n+164,v165=n+165,v166=n+166,v167=n+167,v168=n+168,v169=n+169,v170=n+170,v171=n+171,v172=n+172,v173=n+173,v174=n+174,v175=n+175,v176=n+176,v177=n+177,v178=n+178,v179=n+179,v180=n+180,v181=n+181,v182=n+182,v183=n+183,v184=n+184,v185=n+185,v186=n+186,v187=n+187,v188=n+188,v189=n+189,v190=n+190,v191=n+191,v192=n+192,v193=n+193,v194=n+194,v195=n+195,v196=n+196,v197=n+197,v198=n+198,v199=n+199; return n ? v1 + f(n-1) + v199 : 0 } go(f)
+# Function.prototype.call | overflow
+function f(n){ return n ? 1 + f.call(null, n-1) : 0 } go(f)
+# apply | overflow
+function f(n){ return n ? 1 + f.apply(null, [n-1]) : 0 } go(f)
+# bind | overflow
+function f(n){ return n ? 1 + f.bind(null, n-1)() : 0 } go(f)
+# Reflect.apply | overflow
+function f(n){ return n ? 1 + Reflect.apply(f, null, [n-1]) : 0 } go(f)
+# Reflect.construct | overflow
+function F(n){ if (n) Reflect.construct(F, [n-1]) } go((n)=>new F(n))
+# new | overflow
+function F(n){ this.x = n ? new F(n-1) : 0 } go((n)=>new F(n))
+# class constructor | overflow
+class A { constructor(n){ this.x = n ? new A(n-1) : 0 } } go((n)=>new A(n))
+# super() with new | overflow
+class B { constructor(n){ if (n) new A(n-1) } } class A extends B { constructor(n){ super(n) } } go((n)=>new A(n))
+# default derived constructor | overflow
+class B { constructor(n){ if (n) new A(n-1) } } class A extends B {} go((n)=>new A(n))
+# field initializer | overflow
+let d = 0; class A { x = d-- > 0 ? new A() : 0 } go((n)=>{ d = n; new A() })
+# static block | overflow
+let d = 0; function f(){ if (d-- > 0) { class A { static { f() } } } } go((n)=>{ d = n; f() })
+# getter | overflow
+let d = 0; const o = { get x(){ return d-- > 0 ? o.x + 1 : 0 } }; go((n)=>{ d = n; return o.x })
+# setter | overflow
+let d = 0; const o = { set x(v){ if (d-- > 0) o.x = v } }; go((n)=>{ d = n; o.x = 1 })
+# private method | overflow
+class A { #f(n){ return n ? 1 + this.#f(n-1) : 0 } g(n){ return this.#f(n) } } go((n)=>new A().g(n))
+# Proxy get | overflow
+let d = 0; const p = new Proxy({}, { get(){ return d-- > 0 ? p.x : 0 } }); go((n)=>{ d = n; return p.x })
+# Proxy set | overflow
+let d = 0; const p = new Proxy({}, { set(){ if (d-- > 0) p.x = 1; return true } }); go((n)=>{ d = n; p.x = 1 })
+# Proxy has | overflow
+let d = 0; const p = new Proxy({}, { has(){ return d-- > 0 ? "x" in p : false } }); go((n)=>{ d = n; return "x" in p })
+# Proxy apply | overflow
+let d = 0; const p = new Proxy(function(){}, { apply(){ return d-- > 0 ? p() : 0 } }); go((n)=>{ d = n; return p() })
+# Proxy construct | overflow
+let d = 0; const p = new Proxy(function(){}, { construct(){ if (d-- > 0) new p(); return {} } }); go((n)=>{ d = n; new p() })
+# Proxy ownKeys | overflow
+let d = 0; const p = new Proxy({}, { ownKeys(){ if (d-- > 0) Object.keys(p); return [] } }); go((n)=>{ d = n; Object.keys(p) })
+# Proxy of proxy, 100k | overflow
+let p = {}; for (let i = 0; i < 100000; i++) p = new Proxy(p, {}); go(()=>p.x); go(()=>"x" in p); go(()=>Object.keys(p)); go(()=>{ p.x = 1 })
+# Proxy of function, 100k | data long
+let p = function(){}; for (let i = 0; i < 100000; i++) p = new Proxy(p, {}); go(()=>p()); go(()=>new p())
+# bound of bound, 100k | data
+let p = function(){ return 1 }; for (let i = 0; i < 100000; i++) p = p.bind(null); go(()=>p()); go(()=>new p())
+# valueOf | overflow
+let d = 0; const o = { valueOf(){ return d-- > 0 ? +o : 0 } }; go((n)=>{ d = n; return +o })
+# toString | overflow
+let d = 0; const o = { toString(){ return d-- > 0 ? "" + o : "" } }; go((n)=>{ d = n; return `${o}` })
+# Symbol.toPrimitive | overflow
+let d = 0; const o = { [Symbol.toPrimitive](){ return d-- > 0 ? o + 1 : 0 } }; go((n)=>{ d = n; return o < 1 })
+# Symbol.hasInstance | overflow
+let d = 0; class A { static [Symbol.hasInstance](){ return d-- > 0 ? ({}) instanceof A : false } } go((n)=>{ d = n; return ({}) instanceof A })
+# toJSON | overflow
+let d = 0; const o = { toJSON(){ return d-- > 0 ? JSON.stringify(o) : 0 } }; go((n)=>{ d = n; return JSON.stringify(o) })
+# Array forEach | overflow
+let d = 0; function f(){ return d-- > 0 ? [1,2].forEach(f) : 0 } go((n)=>{ d = n; f() })
+# Array map | overflow
+let d = 0; function f(){ return d-- > 0 ? [1,2].map(f) : 0 } go((n)=>{ d = n; f() })
+# Array filter | overflow
+let d = 0; function f(){ return d-- > 0 ? [1,2].filter(f) : 0 } go((n)=>{ d = n; f() })
+# Array some | overflow
+let d = 0; function f(){ return d-- > 0 ? [1,2].some(f) : 0 } go((n)=>{ d = n; f() })
+# Array every | overflow
+let d = 0; function f(){ return d-- > 0 ? [1,2].every(f) : 0 } go((n)=>{ d = n; f() })
+# Array find | overflow
+let d = 0; function f(){ return d-- > 0 ? [1,2].find(f) : 0 } go((n)=>{ d = n; f() })
+# Array findIndex | overflow
+let d = 0; function f(){ return d-- > 0 ? [1,2].findIndex(f) : 0 } go((n)=>{ d = n; f() })
+# Array findLast | overflow
+let d = 0; function f(){ return d-- > 0 ? [1,2].findLast(f) : 0 } go((n)=>{ d = n; f() })
+# Array flatMap | overflow
+let d = 0; function f(){ return d-- > 0 ? [1,2].flatMap(f) : 0 } go((n)=>{ d = n; f() })
+# Array reduce | overflow
+let d = 0; function f(){ return d-- > 0 ? [1,2].reduce(f) : 0 } go((n)=>{ d = n; f() })
+# Array reduceRight | overflow
+let d = 0; function f(){ return d-- > 0 ? [1,2].reduceRight(f) : 0 } go((n)=>{ d = n; f() })
+# Array sort | overflow
+let d = 0; function f(){ if (d-- > 0) [2,1].sort(f); return 0 } go((n)=>{ d = n; f() })
+# Array.from | overflow
+let d = 0; function f(){ if (d-- > 0) Array.from([1], f); return 0 } go((n)=>{ d = n; f() })
+# Object.groupBy | overflow
+let d = 0; function f(){ if (d-- > 0) Object.groupBy([1], f); return "a" } go((n)=>{ d = n; f() })
+# TypedArray map | overflow
+let d = 0; const t = new Uint8Array(1); function f(){ if (d-- > 0) t.map(f); return 0 } go((n)=>{ d = n; f() })
+# TypedArray sort | overflow
+let d = 0; const t = new Uint8Array([2,1]); function f(){ if (d-- > 0) new Uint8Array(t).sort(f); return 0 } go((n)=>{ d = n; f() })
+# Map forEach | overflow
+let d = 0; const m = new Map([[1,1]]); function f(){ if (d-- > 0) m.forEach(f) } go((n)=>{ d = n; f() })
+# String replace | overflow
+let d = 0; function f(){ return d-- > 0 ? "a".replace(/a/, f) : "" } go((n)=>{ d = n; f() })
+# String replaceAll text | overflow
+let d = 0; function f(){ return d-- > 0 ? "a".replaceAll("a", f) : "" } go((n)=>{ d = n; f() })
+# JSON.parse reviver | overflow
+let d = 0; function f(){ if (d-- > 0) JSON.parse("1", f); return 1 } go((n)=>{ d = n; f() })
+# JSON.stringify replacer | overflow
+let d = 0; function f(k, v){ if (d-- > 0) JSON.stringify(1, f); return 1 } go((n)=>{ d = n; f() })
+# RegExp exec override | overflow
+let d = 0; const r = /a/; r.exec = function(){ if (d-- > 0) r.test("a"); return null }; go((n)=>{ d = n; r.test("a") })
+# species constructor | overflow
+let d = 0; class A extends Array { static get [Symbol.species](){ if (d-- > 0) new A(1).map((x)=>x); return Array } } go((n)=>{ d = n; new A(1).map((x)=>x) })
+# iterator next | overflow
+let d = 0; function f(){ if (d-- > 0) for (const x of { [Symbol.iterator](){ return { next(){ f(); return { done: true } } } } }); } go((n)=>{ d = n; f() })
+# spread of an iterator | overflow
+let d = 0; const o = { [Symbol.iterator](){ return { next(){ if (d-- > 0) [...o]; return { done: true } } } } }; go((n)=>{ d = n; [...o] })
+# generator | overflow
+function* g(n){ if (n) for (const x of g(n-1)) yield x; yield n } go((n)=>g(n).next())
+# yield* | overflow
+function* g(n){ if (n) yield* g(n-1); yield n } go((n)=>g(n).next())
+# iterator helper | overflow
+let d = 0; function f(){ return d-- > 0 ? [1].values().map(f).toArray() : 0 } go((n)=>{ d = n; f() })
+# helper of helper, 100k | overflow
+let it = [1].values(); for (let i = 0; i < 100000; i++) it = it.map((x)=>x); go(()=>it.next())
+# async function | data async
+async function f(n){ if (n) f(n-1).catch(()=>{}); return n } go((n)=>{ f(n).catch(()=>{}) })
+# async generator | data async
+async function* g(n){ if (n) g(n-1).next().catch(()=>{}); yield n } go((n)=>{ g(n).next().catch(()=>{}) })
+# Promise executor | data async
+function f(n){ const p = new Promise((r)=>{ if (n) f(n-1); r() }); p.catch(()=>{}); return p } go(f)
+# then getter | data async
+let d = 0; const o = { get then(){ if (d-- > 0) Promise.resolve({ get then(){ return o.then } }).catch(()=>{}); return undefined } }; go((n)=>{ d = n; new Promise((r)=>r(o)).catch(()=>{}) })
+# Promise chain, 100k | data
+let p = Promise.resolve(0); for (let i = 0; i < 100000; i++) p = p.then((x)=>x+1); p.then((x)=>print("chain", x)); go(()=>0)
+# await chain, 100k | data
+async function f(n){ return n ? await f2(n) : 0 } function f2(n){ return new Promise((r)=>queueMicrotaskLike(()=>r(f(n-1)))) } function queueMicrotaskLike(g){ Promise.resolve().then(g) } f(100000).then((x)=>print("await", x), (e)=>print("await", e.name)); go(()=>0)
+# direct eval | overflow
+function f(n){ return n ? eval("f(n-1)") + 1 : 0 } go(f)
+# indirect eval | overflow
+globalThis.f = function(n){ return n ? (0,eval)("f(" + (n-1) + ")") : 0 }; go(f)
+# new Function | overflow
+globalThis.f = function(n){ return n ? new Function("n", "return f(n)")(n-1) : 0 }; go(f)
+# with | overflow
+function f(n){ with ({ n: n - 1 }) { return n >= 0 ? 1 + f(n) : 0 } } go(f)
+# JSON.stringify, 100k deep | overflow
+let o = {}; for (let i = 0; i < 100000; i++) o = { o }; go(()=>JSON.stringify(o)); let a = []; for (let i = 0; i < 100000; i++) a = [a]; go(()=>JSON.stringify(a))
+# JSON.parse, 100k deep | data
+const t = "[".repeat(100000) + "]".repeat(100000); go(()=>JSON.parse(t)); const u = "{\"a\":".repeat(100000) + "1" + "}".repeat(100000); go(()=>JSON.parse(u)); go(()=>JSON.parse(t, (k, v)=>v))
+# Array toString, 100k deep | data
+let a = []; for (let i = 0; i < 100000; i++) a = [a]; go(()=>String(a)); go(()=>a.flat(Infinity))
+# rope, 100k deep | data
+let s = ""; for (let i = 0; i < 100000; i++) s = i % 2 ? s + "ab" : "cd" + s; go(()=>s.charCodeAt(77777)); let t = "x"; for (let i = 0; i < 100000; i++) t = "a" + t + "b"; go(()=>t.indexOf("x")); go(()=>t === s)
+# prototype chain, 100k | data
+let o = { y: 1 }; for (let i = 0; i < 100000; i++) o = Object.create(o); go(()=>o.x); go(()=>o.y); go(()=>{ let k = 0; for (const x in o) k++; return k }); go(()=>o instanceof Array)
+# scope chain, 100k closures | overflow
+let f = (g)=>g; let k = (n)=>n; for (let i = 0; i < 100000; i++) { const p = k; k = (n)=>n ? p(n-1) + 1 : 0 } go((n)=>k(n))
+# list for the GC, 1M | data
+let l = null; for (let i = 0; i < 1000000; i++) l = { l }; gc?.(); go(()=>0)
+# RegExp, 100k groups | data
+go(()=>new RegExp("(".repeat(100000) + ")".repeat(100000))); go(()=>/(a|b)*c/.test("ab".repeat(2000))); go(()=>/^(?:(a)|b)*$/.exec("ab".repeat(100000)))
+# RegExp backtrack, 1M | data
+go(()=>/(?:a?b??)*x/.test("a".repeat(1000))); go(()=>/(a*)*b/.test("a".repeat(20)))
+# source, 100k brackets | overflow
+go(()=>(0,eval)("(".repeat(100000) + "1" + ")".repeat(100000))); go(()=>(0,eval)("[".repeat(100000) + "]".repeat(100000))); go(()=>(0,eval)("1" + "+1".repeat(100000))); go(()=>(0,eval)("a=>".repeat(100000) + "1")); go(()=>(0,eval)("{".repeat(100000) + "}".repeat(100000)))
+# source, 100k members | overflow
+globalThis.a = {}; a.b = a; go(()=>(0,eval)("a" + ".b".repeat(100000)) === a); go(()=>(0,eval)("a" + "?.b".repeat(100000)) === a); go(()=>(0,eval)("if(0);else ".repeat(100000) + ";")); go(()=>(0,eval)("`${".repeat(100000) + "1" + "}`".repeat(100000)))
+# spread of 1M | data
+const a = Array(1000000).fill(1); function f(){ return arguments.length } go(()=>f(...a)); go(()=>Math.max(...a)); go(()=>f.apply(null, a)); go(()=>[].push(...a)); go(()=>String.fromCharCode(...a).length)
+# error cause chain, 100k | data
+let e = new Error("x"); for (let i = 0; i < 100000; i++) e = new Error("y", { cause: e }); go(()=>e.stack.length > 0)
+# class chain, 10k | data
+let A = class {}; for (let i = 0; i < 10000; i++) A = class extends A {}; go(()=>new A()); let B = class {}; for (let i = 0; i < 10000; i++) B = class extends B { constructor(){ super() } }; go(()=>new B())
+# structuredClone, 100k deep | data
+if (typeof structuredClone === "function") { let o = {}; for (let i = 0; i < 100000; i++) o = { o }; go(()=>structuredClone(o)) } else go(()=>0)
+# toLocaleString deep | overflow
+let a = []; for (let i = 0; i < 100000; i++) a = [a]; go(()=>a.toLocaleString())
+# overflow in a catch loop | data
+function f(){ try { f() } catch (e) { return e } } for (let i = 0; i < 50; i++) f(); go(()=>0)
+# overflow, then in finally again | overflow
+let k = 0; function f(){ try { f() } finally { if (k++ < 1000) g() } } function g(){ try { g() } catch {} } go(f)
+# Error.prepareStackTrace | data
+Error.prepareStackTrace = function(e, s){ return s.length + f(1) }; function f(n){ return n ? f(n) : 0 } go(f); go(()=>{ try { null.x } catch (e) { return String(e.stack).length } })
+# inspect, 100k deep | data
+if (typeof require === "function") { const u = require("util"); let o = {}; for (let i = 0; i < 100000; i++) o = { o }; go(()=>u.inspect(o, { depth: Infinity })); go(()=>u.isDeepStrictEqual(o, { o })) } else go(()=>0)

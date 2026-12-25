@@ -139,7 +139,7 @@ test("matrix: each run step of a split job names its part, and only a part that 
     ["release-tests", "      - name: release tests (ep9_opt)\n"],
     ["test262-t1", "      - name: test262 exec, forced T1\n"],
     ["rx1", "      - name: rx-compare tests\n"],
-    ["rt", "      - name: cold.mjs tests (fake engines)\n"],
+    ["rt", "      - name: cold.mjs and g13.mjs tests (fake engines)\n"],
   ]) {
     const want = (name) => `matrix: ${job}: the step "${name}" names no part in its \`if\``;
     const own = "cargo xtask new-check";

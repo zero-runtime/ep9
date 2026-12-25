@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! rustc -O tools/bench/startup/starts.rs -o starts
-//! starts <cases file> <rounds> [cold]          a table on stdout, one line for each case
+//! starts <cases file> <rounds> [cold] [raw]    a table on stdout, one line for each case
 //! ```
 //!
 //! A line of the cases file has parts with a tab between them: `name`, `base name` (the case that this
@@ -14,6 +14,9 @@
 //! the other direction. `cold` empties the file cache of the system before each start (Linux and macOS:
 //! `sudo` with no question; Windows: an administrator). Standard output of a program goes nowhere; an
 //! exit status other than 0 stops the table.
+//!
+//! `raw` prints the wall times in place of the table: one line for each case, its name and then the
+//! milliseconds of each round, with a tab between them (`g13.mjs` reads this form).
 //!
 //! The columns are medians: wall time, user and system time, page faults (with no read from the disk,
 //! and with one), the largest resident memory. The ratio is the median of the ratios of each round, with
@@ -261,11 +264,12 @@ fn interval(v: Vec<f64>) -> (f64, f64, f64) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let [_, file, rounds, rest @ ..] = args.as_slice() else {
-        eprintln!("usage: starts <cases file> <rounds> [cold]");
+        eprintln!("usage: starts <cases file> <rounds> [cold] [raw]");
         std::process::exit(2);
     };
     let rounds: usize = rounds.parse().expect("the number of rounds");
-    let cold = rest.first().is_some_and(|a| a == "cold");
+    let word = |w: &str| rest.iter().any(|a| a == w);
+    let (cold, raw) = (word("cold"), word("raw"));
     let text = std::fs::read_to_string(file).expect("the cases file");
     let mut cases: Vec<Case> = text
         .lines()
@@ -303,6 +307,13 @@ fn main() {
             let u = start(&cases[at]);
             cases[at].runs.push(u);
         }
+    }
+    if raw {
+        for c in &cases {
+            let ms: Vec<String> = c.runs.iter().map(|u| format!("{:.4}", u.wall)).collect();
+            println!("{}\t{}", c.name, ms.join("\t"));
+        }
+        return;
     }
     println!(
         "{:<22}{:>9}{:>9}{:>9}{:>9}{:>8}{:>8}{:>9}  ratio to its base (95%)",

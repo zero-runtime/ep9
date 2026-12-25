@@ -63,7 +63,7 @@ Copied from the plan row: lazy position tables, kept ScopeInfo, a debug bytecode
 
 ## Validation
 
-- M0: the `ep9_vm` and bytecodegen checks above; Spike B checks (c) and (d) in the CI step "Spike B structural gate" on all 4 runners (macOS arm64, Linux x64, Linux arm64, Windows x64; no check is skipped on Windows, `.github/workflows/ci.yml:1068-1074`).
+- M0: the `ep9_vm` and bytecodegen checks above; Spike B checks (c) and (d) in the CI step "Spike B structural gate" on all 4 runners (macOS arm64, Linux x64, Linux arm64, Windows x64; no check is skipped on Windows, `.github/workflows/ci.yml:1080-1086`).
 - M4: CDP Debugger tests per mode. M6: the sampler walks mixed T0, JIT and Rust stacks. A2: unit maps. [2026-12-04, T1 lane (L3) stage S3 (H38 D4; the fill row of this date):] The pc→bytecode map of a unit and of a T1 code object has one form: the site table form 1 of H35 (the Freeze table row "container core", its note of this date; `crates/ep9_unit/src/sites.rs`). Its tests are `crates/ep9_unit/tests/sites.rs`. The reader serves offset → pc (a loop entry, a handler entry) and pc → offset (a sampler, a jitdump or perf map line). The A3 writer puts it in units; the jitdump writer (H38 I2b) reads it for T1.
 
 ## Open questions

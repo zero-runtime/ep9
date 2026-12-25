@@ -386,7 +386,7 @@ Optimized AOT code does not produce feedback for free. .NET never instruments R2
 | K-A5v | after the A5v prototype | Real-app part: < 3% geomean end-to-end gain on the 3 real-app HINT-SET groups (typed AWFY excluded), AOT-jitless vs A4 optimized-AOT. Kernel part: FV3 not met. Stop only if both parts fail; a part that fails loses only its claim | Stop A5v, or drop the failed claim | A4 code | decisions log |
 | K-A5 | after the A5 (c) prototype | FV3 not met | Stop A5 (c) | - | decisions log |
 
-- **K-A5v-cov today (provisional).** R18 data trips it: tsc 6.7-8.8%, hono 0.2-6.2%; the vscode diff engine passes with 23.9-43.4% [R18]. So no A5v work and no A5v contract content before A1h.
+- **K-A5v-cov today (provisional).** R18 data trips it: tsc 6.7-8.8%, hono 0.2-6.2%; the vscode diff engine passes with 23.9-43.4% [R18]. So no A5v work and no A5v contract content before A1h. [2026-12-25: read on the pinned HINT-SET, no longer provisional: tsc 7.4% and 7.0%, hono 2.6% and 2.3% at most, vscode diff 22.5% and 23.3% (linux-x64 and linux-arm64). K-A5v-cov trips, so there is no real-app A5v: DL M4-REGION-COV-READ, `docs/measurements/2026-12-25-sp-region-coverage.md`]
 - **A5v safety stop.** Any open type-confusion or abort bug that fuse, inspector or entry-check chaos finds in region code turns region code off (dispatch to the generic sibling) until it is fixed.
 - **A5v dependency.** If K-A4J trips at M8 exit, A5v loses its T2 AOT emit path, so D17 (d) stops.
 

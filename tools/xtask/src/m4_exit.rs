@@ -1,13 +1,18 @@
 //! `cargo xtask m4-exit` (M4 exit check, docs/plan/09-milestones.md section 2.2, M4 exit 1-8;
 //! lane L2, the code half of the forward plan row M5-RF): the 8 M4 exit items in one column,
-//! each with a state. The skeleton: most parts have no producer yet, and the report says what
-//! each one needs.
+//! each with a state. Where a part has no producer yet, the report says what it needs.
 //!
 //! ```text
 //! cargo xtask m4-exit --out m4-exit.md [--root <git top dir>]
 //!     [--nesting <target>=<log>]...  nesting.log of the CI artifact m0-exit-inputs-<target>   item 6
+//!     [--log <target>=<log>]...      m4-exit.log of the same artifact                         items 5, 6, 8b
+//!     [--g13 <target>=<json>]...     a JSON of tools/bench/startup/g13.mjs                     items 1, 2b, 8a
+//!     [--tools <target>=<json>]...   a report of tools/m4-tools/run.mjs                        item 3
 //!     [--p-gates <tree path>]        a committed P-gate file with the rows P3 and P5         item 7
 //! ```
+//!
+//! The targets are the CI matrix names: macos-arm64, linux-x64, linux-arm64, windows-x64. `--g13` can
+//! stand more than once for a target: one JSON for each build, or one for some of the rows.
 //!
 //! The task reads; it runs no test, bench or tool. An item has one or more parts (item 8 has
 //! 8a-8e). A part is data in [`ITEMS`]: its exit line, the sources it reads ([`Source`]: a tree
@@ -19,7 +24,7 @@
 //! |---|---|
 //! | PASS | the reader read the data, and the line holds |
 //! | FAIL | the reader read the data, and the line does not hold |
-//! | OPEN | not built (no producer and no reader: the report names the missing producer), or the data cannot be read, is in another form or is stale |
+//! | OPEN | not built (no producer: the report names it), or the data cannot be read, is in another form or is stale, or it is a speed number of a machine that is no gate host ("provisional") |
 //! | NOT-RUN | a reader exists, but there is no data yet: an input that was not given (part 7: its producer is not built either; the report names it), or no report in the tree |
 //!
 //! The tool never makes a PASS from no data. It reads a tree source only when the work tree
@@ -30,13 +35,22 @@
 //!
 //! | Part | Reader |
 //! |---|---|
-//! | 1, 2b, 8a | the STARTUP-SET row of the part: OPEN while it is TBD, and OPEN when it is pinned, because no reader of a gate run exists yet |
-//! | 2a, 3a, 3b, 4a, 4b, 5a, 5b, 8b | none: not built (OPEN) |
-//! | 6 | `--nesting`: the logs of the 3 CI targets whose test262 job makes one (not windows-x64). Each log: first its provenance: its source line names a full commit, dirty 0, fresh in [`nesting_paths`] (or its tree ids of them equal HEAD's), and the forks pinned; a log that fails it is OPEN, whatever its test lines say (Codex r1 F6). Then the cargo run `nesting_caps cli` exited 0 and printed `ok` for the 2 tests of [`NESTING_TESTS`]; the m1-exit log form (start and status lines, no cargo failure). A log with the same bytes or the same m1-exit lines as the log of an earlier target is OPEN. A log does not name its CI target (its source line names the runner host and the job `test262`, not the matrix name), so a log that reads PASS is OPEN for its target: [`NO_TARGET`] (Codex r1 F2) |
+//! | 1, 2b, 8a | `--g13` (`startup.rs`): the row of the part in a JSON with the pins that STARTUP-SET has at HEAD. Best of N against the line, on macos-arm64 and linux-x64; the other targets stand beside it. Without a gate host in a quiet window the state is OPEN: "provisional", with "met" or "NOT MET" |
+//! | 2a | says "not built": whether M4 builds a snapshot is a question to the owner |
+//! | 3a, 3b | `--tools` (`tools.rs`): the form of tools/m4-tools/README.md. On each target a run in T0 with the pinned package and input, no shim, and every file equal to node |
+//! | 4a, 4b | none: not built (OPEN) |
+//! | 5a, 5b | `--log` (`log.rs`): the scripts of tools/cdp pass in T0 and with every function in T1, on each target, and the run ended with status 0 (or a `FAIL` line of another script says why not) |
+//! | 6 | `--nesting`: the cargo run `nesting_caps cli` exited 0 and printed `ok` for the 2 tests of [`NESTING_TESTS`], and the log has the m1-exit form (start and status lines, no cargo failure). `--log`: the part "recursion" has `ok` for the 4 tests of `RECURSION_TESTS`: each kind of call, one process for each |
+//! | 8b | `--log`: each of the 37 rows of expectations/a1-invalidation.txt has `ok` for its test in each place that the row names, on each target. A row that waits for another lane, or whose test does not exist yet, is OPEN |
 //! | 7 | `--p-gates`: one row each for P3 and P5 with the result `not tripped` or `tripped` (the m2-exit P-gate reader), in a file that HEAD holds, with no work-tree change (`m3_exit::same_as_head`). The path is a tree path: relative to the root (not to the current dir), or an absolute path in the root (Codex r1 F1). A tripped gate is named in the evidence and does not change the state (as m2-exit item 9) |
 //! | 8c | the counted HINT-SET run: the rows [`PREREG_ROW`], [`READ_ROW`] and [`MERGE_ROW`] are in the decisions log; the JSON's sha256 is the one that [`MERGE_ROW`] records for it (Codex r1 F3); the JSON is of the `hint_set` tool, not drops only, line 99.5%, P = 80, and of the head that the prereg row names; each pinned group of `expectations/hint-set.txt` is in it once, read `ok`, and joins >= 99.5% of its value nodes (recounted; the JSON's gate words must agree) |
 //! | 8d | the report file starts with its SP-HintPrecision title and names the sha256 of the counted JSON (Codex r1 F3); the JSON passes the 8c run checks, and each pinned group has the 5 shares of [`PRECISION_KEYS`]; the D18 off-ramp line is printed |
-//! | 8e | a `docs/measurements/<date>-sp-region-coverage.md` report (the name of tools/hint-set/region/README.md step 8), and a decisions-log row of the code list [`K_A5V_COV_ROWS`] that applies K-A5v-cov (empty now: OPEN). No report: NOT-RUN |
+//! | 8e | a `docs/measurements/<date>-sp-region-coverage.md` report (the name of tools/hint-set/region/README.md step 8) with its title, and a decisions-log row of the code list [`K_A5V_COV_ROWS`] that applies K-A5v-cov and names the newest report. No report: NOT-RUN |
+//!
+//! Provenance of a log or JSON: it names its CI target, a full commit, dirty 0, pinned forks and a
+//! clean build of `ep9` from that commit, and it is fresh in [`nesting_paths`] (nesting.log) or in
+//! [`input_paths`] (the others), or its tree ids of them equal HEAD's: a merge commit of CI. An input
+//! that fails this is OPEN, whatever its test lines say (Codex r1 F6).
 //!
 //! Parts 8c and 8d read the run that was counted once (rule 96). The reader does not ask for a
 //! run at HEAD.
@@ -51,13 +65,23 @@ use std::path::{Component, Path, PathBuf};
 use crate::exit::cross::fresh_since;
 use crate::exit::forks;
 use crate::exit::json::{Json, parse_json};
-use crate::exit::logs::{cargo_failure, invocation_check, invocations};
-use crate::exit::report::{Cell, Status, cell, not_given, short};
+use crate::exit::logs::{Invocation, cargo_failure, invocation_check, invocations};
+use crate::exit::report::{Cell, Status, cell, not_given, short, some_paths};
 use crate::exit::t262::pct;
 use crate::exit::{git, read};
 use crate::m1_exit::{Source as LogSource, same_trees as same_log_trees};
 use crate::m2_exit::{ENGINE_PATHS, P_RESULTS, because, is_full_sha, p_gate_rows};
 use crate::m3_exit::{same_as_head, whole};
+
+mod log;
+mod startup;
+mod tools;
+
+#[cfg(test)]
+mod reader_tests;
+
+/// The CI matrix names.
+const TARGETS: [&str; 4] = ["macos-arm64", "linux-x64", "linux-arm64", "windows-x64"];
 
 const DL: &str = "docs/decisions-log.md";
 const STARTUP_SET: &str = "expectations/startup-set.txt";
@@ -70,6 +94,7 @@ const PRECISION_TITLE: &str = "# SP-HintPrecision";
 /// Part 8e: the report dir and the name end of the SP-RegionCoverage report.
 const MEASUREMENTS: &str = "docs/measurements";
 const REGION_SUFFIX: &str = "-sp-region-coverage.md";
+const REGION_TITLE: &str = "# SP-RegionCoverage";
 /// The prereg row of the counted HINT-SET run: its text names the head (`Head: <branch> <sha>`).
 const PREREG_ROW: &str = "A1H-HINTSET-PREREG-2";
 /// The read row of that run.
@@ -94,9 +119,9 @@ const PRECISION_KEYS: [(&str, &str); 5] = [
     ("slot_found_share", "slot-found"),
     ("call_target_share", "call-target"),
 ];
-/// Part 8e: the decisions-log rows that apply K-A5v-cov to an SP-RegionCoverage report. Empty:
-/// no row does yet, so part 8e reads OPEN. A row that applies it adds its id here (one line).
-const K_A5V_COV_ROWS: &[&str] = &[];
+/// Part 8e: the decisions-log rows that apply K-A5v-cov to an SP-RegionCoverage report. While none
+/// of them is in the decisions log, part 8e reads OPEN.
+const K_A5V_COV_ROWS: &[&str] = &["M4-REGION-COV-READ"];
 
 /// Part 6: the tests of the M4 exit 6 forms (their doc says "M4 exit 6").
 const CLI_TESTS: &str = "crates/ep9_cli/tests/cli.rs";
@@ -104,21 +129,29 @@ const NESTING_TESTS: [&str; 2] = [
     "deep_recursion_100k_through_native_frames",
     "deep_recursion_100k_uncaught_exits_1",
 ];
-/// The CI matrix names whose test262 job writes nesting.log (.github/workflows/ci.yml: the step
-/// "nesting caps (m0-exit item 7 log)" does not run on windows-x64).
-const NESTING_TARGETS: [&str; 3] = ["macos-arm64", "linux-x64", "linux-arm64"];
 /// The label of the cargo run of the 2 tests in nesting.log.
 const NESTING_RUN: &str = "nesting_caps cli";
 const NESTING_HOW: &str = "the nesting.log of the CI artifact m0-exit-inputs-<target> (the test262 job, step \"nesting caps (m0-exit item 7 log)\")";
-/// Part 6 (Codex r1 F2): why a log that reads PASS is OPEN for its target.
-const NO_TARGET: &str = "the log does not name its CI target (the CI step writes the runner host and the job test262, not the matrix name), so it is no proof of this target; route CI-NESTING-TARGET";
+/// Why a log with no `m4-exit target:` line is OPEN (Codex r1 F2).
+const NO_TARGET: &str = "the log does not name its CI target (a log from before route CI-NESTING-TARGET), so it is no proof of this target";
 /// Part 6 (Codex r1 F5): the paths besides [`ENGINE_PATHS`] whose change after the commit of a
 /// nesting log makes it stale: the cargo config dir (cargo merges `.cargo/config.toml` into each
 /// build) and the CI file of the step.
 const NESTING_EXTRA_PATHS: [&str; 2] = [".cargo", ".github/workflows/ci.yml"];
 
-/// Part 6: [`ENGINE_PATHS`] and [`NESTING_EXTRA_PATHS`]. The trees line of a CI log names no id
-/// of the extra paths, so a log of a commit that is not HEAD or its ancestor is stale.
+/// The tools that make the other inputs (`--log`, `--g13`, `--tools`): a session, a check or a timer
+/// that changed since makes an input stale too.
+const TOOL_PATHS: [&str; 6] = [
+    "scripts/m4-exit-log.sh",
+    ".github/scripts/rt-guards.mjs",
+    "tools/cdp",
+    "tools/m4-tools",
+    "tools/bench/startup/g13.mjs",
+    "tools/bench/startup/starts.rs",
+];
+
+/// What nesting.log is made of: [`ENGINE_PATHS`] and [`NESTING_EXTRA_PATHS`]. Its trees line names no
+/// id of the extra paths; its target line does.
 fn nesting_paths() -> Vec<&'static str> {
     ENGINE_PATHS
         .iter()
@@ -127,12 +160,47 @@ fn nesting_paths() -> Vec<&'static str> {
         .collect()
 }
 
+/// What the other inputs are made of: [`nesting_paths`] and [`TOOL_PATHS`].
+fn input_paths() -> Vec<&'static str> {
+    let mut v = nesting_paths();
+    v.extend(TOOL_PATHS);
+    v
+}
+
 /// Part 7 (01-front-end.md P-gates: P3 and P5 at M4 exit).
 const P_GATES: [&str; 2] = ["P3", "P5"];
 const P_GATES_HOW: &str = "a committed docs/measurements/<date>-p-gates*.md: the first table with Gate and Result columns, one row each for P3 and P5 (Result: not tripped or tripped)";
 
 const USAGE: &str = "usage: cargo xtask m4-exit --out <file.md> [--root <git top dir>] \
-     [--nesting <target>=<log>]... [--p-gates <tree path>]";
+     [--nesting <target>=<log>]... [--log <target>=<log>]... [--g13 <target>=<json>]... \
+     [--tools <target>=<json>]... [--p-gates <tree path>]";
+
+/// The source of the parts that read the M4 exit log.
+const M4_LOG: Source = Source::Artifact {
+    name: "m0-exit-inputs-<target>",
+    file: "m4-exit.log",
+    flag: "--log <target>=<log>",
+};
+const G13: Source = Source::Input {
+    flag: "--g13 <target>=<json>",
+    form: "a JSON of tools/bench/startup/g13.mjs with the row",
+};
+const TOOLS: Source = Source::Input {
+    flag: "--tools <target>=<json>",
+    form: "a report of tools/m4-tools/run.mjs (tools/m4-tools/README.md)",
+};
+const G13_PRODUCER: Producer = Producer::Built {
+    path: "tools/bench/startup/g13.mjs",
+    how: "pairs of whole processes in turn, 20 rounds or more, the rows of STARTUP-SET. No CI job runs it, because a number of a CI machine is provisional: a gate read needs a gate host (tools/bench/hosts)",
+};
+const TOOLS_PRODUCER: Producer = Producer::Built {
+    path: "tools/m4-tools/run.mjs",
+    how: "tsc and prettier in ep9 and in node, and a compare of every file (lane tools-gate)",
+};
+const CDP_PRODUCER: Producer = Producer::Built {
+    path: "crates/ep9_cli/tests/cdp.rs",
+    how: "the scripts of tools/cdp against ep9 with its debugger (lane debugger); scripts/m4-exit-log.sh runs them once this file is there",
+};
 
 // ---- the parts, as data ----------------------------------------------------------------------
 
@@ -211,14 +279,15 @@ static ITEMS: [Item; 8] = [
         parts: &[Part {
             id: "1",
             line: "`ep9 -e 0` cold start <= 1.0x `node -e 0` (est.)",
-            sources: &[Source::Row {
-                file: STARTUP_SET,
-                id: "ep9-e-0",
-            }],
-            producer: Producer::Missing(
-                "the gate run: a pinned STARTUP-SET row ep9-e-0 (form, host, runs) and a quiet-host run of `ep9 -e 0` and `node -e 0` after the RT S6 join (`ep9 run`). tools/bench/startup/cold.mjs makes a report, not a gate (its header)",
-            ),
-            reader: Some(startup_row),
+            sources: &[
+                Source::Row {
+                    file: STARTUP_SET,
+                    id: "ep9-e-0",
+                },
+                G13,
+            ],
+            producer: G13_PRODUCER,
+            reader: Some(startup::startup_row),
         }],
     },
     Item {
@@ -231,19 +300,20 @@ static ITEMS: [Item; 8] = [
                 producer: Producer::Missing(
                     "the C1 snapshot serializer (C1-a blob format, C1-b heap writer), `ep9 snapshot build`, and a STARTUP-SET row for the snapshot start",
                 ),
-                reader: None,
+                reader: Some(snapshot),
             },
             Part {
                 id: "2b",
                 line: "Warm `tsc` with code cache >= 1.5x faster than cold (est.)",
-                sources: &[Source::Row {
-                    file: STARTUP_SET,
-                    id: "tsc/small-project",
-                }],
-                producer: Producer::Missing(
-                    "the A1 code cache (no key, cache dir or hit path yet) and the pins of the tsc compiler and project (STARTUP-SET row tsc/small-project)",
-                ),
-                reader: Some(startup_row),
+                sources: &[
+                    Source::Row {
+                        file: STARTUP_SET,
+                        id: "tsc/small-project",
+                    },
+                    G13,
+                ],
+                producer: G13_PRODUCER,
+                reader: Some(startup::startup_row),
             },
         ],
     },
@@ -253,20 +323,16 @@ static ITEMS: [Item; 8] = [
             Part {
                 id: "3a",
                 line: "typescript@6.0.3 `tsc` builds a reference project; the output equals node",
-                sources: &[],
-                producer: Producer::Missing(
-                    "RT stages S2 and S3 (CJS loader, `fs`, `process`, `path`), a pinned typescript@6.0.3 reference project, and a run that compares the output with node",
-                ),
-                reader: None,
+                sources: &[TOOLS],
+                producer: TOOLS_PRODUCER,
+                reader: Some(tools::tool_gate),
             },
             Part {
                 id: "3b",
                 line: "prettier formats a 100-file corpus; the output equals node",
-                sources: &[],
-                producer: Producer::Missing(
-                    "RT stages S2 and S3, a pinned prettier and 100-file corpus, and a run that compares the output with node",
-                ),
-                reader: None,
+                sources: &[TOOLS],
+                producer: TOOLS_PRODUCER,
+                reader: Some(tools::tool_gate),
             },
         ],
     },
@@ -299,20 +365,16 @@ static ITEMS: [Item; 8] = [
             Part {
                 id: "5a",
                 line: "A scripted CDP session (attach, breakpoint, step in/over/out, scopes, console eval) passes on all 4 targets",
-                sources: &[],
-                producer: Producer::Missing(
-                    "the C2 interpreter debugger hooks, a CDP server (Runtime + Debugger) and a scripted CDP session that CI runs on the 4 targets",
-                ),
-                reader: None,
+                sources: &[M4_LOG],
+                producer: CDP_PRODUCER,
+                reader: Some(log::cdp_session),
             },
             Part {
                 id: "5b",
                 line: "The session runs the R18 debugger probes (B28, B28c, interrupt-poll `Runtime.evaluate`) under `--force-tier` for each tier: a local write lands in a T0 frame or returns a protocol error; no wrong-type read and no crash",
-                sources: &[],
-                producer: Producer::Missing(
-                    "the 5a session, a `--force-tier` flag (none in crates or tools yet) and the R18 probes",
-                ),
-                reader: None,
+                sources: &[M4_LOG],
+                producer: CDP_PRODUCER,
+                reader: Some(log::cdp_probes),
             },
         ],
     },
@@ -321,16 +383,19 @@ static ITEMS: [Item; 8] = [
         parts: &[Part {
             id: "6",
             line: "100k-deep JS recursion gives RangeError. The process stays alive",
-            sources: &[Source::Artifact {
-                name: "m0-exit-inputs-<target>",
-                file: "nesting.log",
-                flag: "--nesting <target>=<log>",
-            }],
+            sources: &[
+                Source::Artifact {
+                    name: "m0-exit-inputs-<target>",
+                    file: "nesting.log",
+                    flag: "--nesting <target>=<log>",
+                },
+                M4_LOG,
+            ],
             producer: Producer::Built {
                 path: CLI_TESTS,
-                how: "its tests deep_recursion_100k_through_native_frames and deep_recursion_100k_uncaught_exits_1; the CI job test262, step \"nesting caps (m0-exit item 7 log)\", writes their output to nesting.log of the artifact m0-exit-inputs-<target> (not on windows-x64)",
+                how: "its tests deep_recursion_100k_through_native_frames and deep_recursion_100k_uncaught_exits_1, and tests/recursion.rs beside it (103 kinds of call, one process for each, in T0 and in T1). The CI job test262 writes their output to nesting.log and m4-exit.log of the artifact m0-exit-inputs-<target>",
             },
-            reader: Some(nesting),
+            reader: Some(log::recursion),
         }],
     },
     Item {
@@ -354,21 +419,25 @@ static ITEMS: [Item; 8] = [
             Part {
                 id: "8a",
                 line: "typescript.js + 1 call loads >= 2x faster from a unit than from the ep9 cold source path (est., G13)",
-                sources: &[Source::Row {
-                    file: STARTUP_SET,
-                    id: "typescript-js-1-call",
-                }],
-                producer: Producer::Missing(
-                    "the A1 unit writer and loader (`ep9c build --bytecode`; no `ep9c` binary yet), the typescript.js pin (STARTUP-SET row typescript-js-1-call) and the G13 bench",
-                ),
-                reader: Some(startup_row),
+                sources: &[
+                    Source::Row {
+                        file: STARTUP_SET,
+                        id: "typescript-js-1-call",
+                    },
+                    G13,
+                ],
+                producer: G13_PRODUCER,
+                reader: Some(startup::startup_row),
             },
             Part {
                 id: "8b",
                 line: "100% of invalidation tests pass",
-                sources: &[],
-                producer: Producer::Missing("the A1 code cache and its invalidation tests"),
-                reader: None,
+                sources: &[Source::File(log::INVALIDATION), M4_LOG],
+                producer: Producer::Built {
+                    path: "scripts/m4-exit-log.sh",
+                    how: "the tests of the list in ep9_unit, ep9_cli and ep9c, and the lock guard of rt-guards.mjs; the CI job test262, step \"M4 exit log\"",
+                },
+                reader: Some(log::invalidation),
             },
             Part {
                 id: "8c",
@@ -432,8 +501,8 @@ static ITEMS: [Item; 8] = [
                     },
                 ],
                 producer: Producer::Built {
-                    path: "tools/hint-set/region/setup.sh",
-                    how: "region-facts on the HINT-SET groups (DL A1H-D7-REGION-FACTS); the run, the report and the K-A5v-cov line are orchestrator steps (tools/hint-set/region/README.md); no counted run yet",
+                    path: "tools/hint-set/region/run.sh",
+                    how: "region-facts and the CPU profiles of the HINT-SET groups (DL A1H-D7-REGION-FACTS); the steps are in tools/hint-set/region/README.md. The report and the K-A5v-cov row are written from its tables",
                 },
                 reader: Some(region_coverage),
             },
@@ -448,8 +517,11 @@ static ITEMS: [Item; 8] = [
 struct Options {
     root: PathBuf,
     out: PathBuf,
-    /// (CI matrix name, log path), one per target.
+    /// (CI matrix name, path), one per target; `g13` can have more of one target.
     nesting: Vec<(String, PathBuf)>,
+    logs: Vec<(String, PathBuf)>,
+    tools: Vec<(String, PathBuf)>,
+    g13: Vec<(String, PathBuf)>,
     p_gates: Option<PathBuf>,
     /// The rows that apply K-A5v-cov: [`K_A5V_COV_ROWS`] (the tests set their own).
     k_a5v_cov_rows: &'static [&'static str],
@@ -471,24 +543,25 @@ fn parse_args(args: &[String], root: PathBuf) -> Result<Options, String> {
         match a.as_str() {
             "--root" => o.root = PathBuf::from(val()?),
             "--out" => o.out = PathBuf::from(val()?),
-            "--nesting" => {
+            "--nesting" | "--log" | "--tools" | "--g13" => {
                 let v = val()?;
                 let (t, p) = v
                     .split_once('=')
                     .filter(|(_, p)| !p.is_empty())
-                    .ok_or_else(|| format!("--nesting needs <target>=<log>, not {v:?}"))?;
-                if !NESTING_TARGETS.contains(&t) {
-                    return Err(format!(
-                        "--nesting {t}: not a target whose CI test262 job writes nesting.log ({})",
-                        NESTING_TARGETS.join(", ")
-                    ));
+                    .ok_or_else(|| format!("{a} needs <target>=<file>, not {v:?}"))?;
+                if !TARGETS.contains(&t) {
+                    return Err(format!("{a} {t}: not a CI target ({})", TARGETS.join(", ")));
                 }
-                if o.nesting.iter().any(|(x, _)| x == t) {
-                    return Err(format!(
-                        "--nesting {t} given twice; give one log per target"
-                    ));
+                let (list, many) = match a.as_str() {
+                    "--nesting" => (&mut o.nesting, false),
+                    "--log" => (&mut o.logs, false),
+                    "--tools" => (&mut o.tools, false),
+                    _ => (&mut o.g13, true),
+                };
+                if !many && list.iter().any(|(x, _)| x == t) {
+                    return Err(format!("{a} {t} given twice; give one file per target"));
                 }
-                o.nesting.push((t.to_string(), PathBuf::from(p)));
+                list.push((t.to_string(), PathBuf::from(p)));
             }
             "--p-gates" => {
                 if o.p_gates.is_some() {
@@ -532,8 +605,11 @@ pub fn main(args: &[String]) -> Result<bool, String> {
 /// Everything the readers read besides the tree, loaded once.
 struct Ctx {
     root: PathBuf,
-    /// CI matrix name -> (log path, log text).
+    /// CI matrix name -> (path, text or JSON).
     nesting: BTreeMap<String, (PathBuf, String)>,
+    logs: BTreeMap<String, (PathBuf, String)>,
+    tools: BTreeMap<String, (PathBuf, Json)>,
+    g13: Vec<(String, PathBuf, Json)>,
     /// `--p-gates`: (the path as given, its tree path ([`tree_path`]; None: not in the root),
     /// the text).
     p_gates: Option<(PathBuf, Option<String>, String)>,
@@ -553,10 +629,12 @@ struct Report {
 
 fn run(o: &Options) -> Result<Report, String> {
     top_dir(&o.root)?;
-    let mut nesting = BTreeMap::new();
-    for (t, p) in &o.nesting {
-        nesting.insert(t.clone(), (p.clone(), read(p)?));
-    }
+    let texts = |list: &[(String, PathBuf)]| {
+        list.iter()
+            .map(|(t, p)| Ok((t.clone(), (p.clone(), read(p)?))))
+            .collect::<Result<BTreeMap<_, _>, String>>()
+    };
+    let json = |p: &PathBuf| parse_json(&read(p)?).map_err(|e| format!("{}: {e}", p.display()));
     let p_gates = match &o.p_gates {
         Some(p) => {
             let rel = tree_path(&o.root, p);
@@ -567,7 +645,18 @@ fn run(o: &Options) -> Result<Report, String> {
     };
     let c = Ctx {
         root: o.root.clone(),
-        nesting,
+        nesting: texts(&o.nesting)?,
+        logs: texts(&o.logs)?,
+        tools: o
+            .tools
+            .iter()
+            .map(|(t, p)| Ok((t.clone(), (p.clone(), json(p)?))))
+            .collect::<Result<_, String>>()?,
+        g13: o
+            .g13
+            .iter()
+            .map(|(t, p)| Ok((t.clone(), p.clone(), json(p)?)))
+            .collect::<Result<_, String>>()?,
         p_gates,
         k_a5v_cov_rows: o.k_a5v_cov_rows,
     };
@@ -580,13 +669,32 @@ fn run(o: &Options) -> Result<Report, String> {
         })
         .collect();
     let mut missing_inputs = Vec::new();
-    for t in NESTING_TARGETS {
-        if !c.nesting.contains_key(t) {
-            missing_inputs.push(format!(
-                "--nesting {t}=<log> (item 6): {}",
-                NESTING_HOW.replace("<target>", t)
-            ));
-        }
+    for t in TARGETS {
+        let mut need = |given: bool, what: String, how: &str| {
+            if !given {
+                missing_inputs.push(format!("{what}: {}", how.replace("<target>", t)));
+            }
+        };
+        need(
+            c.nesting.contains_key(t),
+            format!("--nesting {t}=<log> (item 6)"),
+            NESTING_HOW,
+        );
+        need(
+            c.logs.contains_key(t),
+            format!("--log {t}=<log> (items 5, 6, 8b)"),
+            log::LOG_HOW,
+        );
+        need(
+            c.tools.contains_key(t),
+            format!("--tools {t}=<json> (item 3)"),
+            tools::TOOLS_HOW,
+        );
+        need(
+            c.g13.iter().any(|(x, ..)| x == t) || !startup::HARD.contains(&t),
+            format!("--g13 {t}=<json> (items 1, 2b, 8a)"),
+            startup::G13_HOW,
+        );
     }
     if c.p_gates.is_none() {
         missing_inputs.push(format!("--p-gates <tree path> (item 7): {P_GATES_HOW}"));
@@ -678,153 +786,49 @@ fn set_row<'t>(text: &'t str, id: &str) -> Option<Vec<&'t str>> {
         .find(|cols| cols.first() == Some(&id))
 }
 
-// ---- parts 1, 2b, 8a: STARTUP-SET rows -------------------------------------------------------
+// ---- part 2a, and the shared half of the readers ---------------------------------------------
 
-fn startup_row(c: &Ctx, p: &Part) -> Cell {
-    let Some(id) = p.sources.iter().find_map(|s| match s {
-        Source::Row { file, id } if *file == STARTUP_SET => Some(*id),
-        _ => None,
-    }) else {
-        return cell(Status::Open, "the part names no STARTUP-SET row");
-    };
-    let text = match tree_file(c, STARTUP_SET) {
-        Ok(t) => t,
-        Err(e) => return cell(Status::Open, format!("{STARTUP_SET}: {e}")),
-    };
-    let text = match set_row(&text, id).as_deref() {
-        None => format!("{STARTUP_SET} has no row `{id}`"),
-        Some([_, "TBD", ..]) => {
-            format!("{STARTUP_SET} row `{id}` is TBD: no pinned input and no gate form yet")
-        }
-        Some([_, st, ..]) => {
-            format!("{STARTUP_SET} row `{id}` is {st}, but no reader of its gate run exists yet")
-        }
-        Some(_) => format!("{STARTUP_SET} row `{id}` has no status"),
-    };
-    cell(Status::Open, text)
-}
-
-// ---- part 6: the nesting logs ----------------------------------------------------------------
-
-fn nesting(c: &Ctx, _p: &Part) -> Cell {
-    let mut status = Status::Pass;
-    let mut parts = Vec::new();
-    for (i, &t) in NESTING_TARGETS.iter().enumerate() {
-        let one = match c.nesting.get(t) {
-            None => not_given(
-                &format!("--nesting {t}=<log>"),
-                &NESTING_HOW.replace("<target>", t),
-            ),
-            Some((path, log)) => match same_log(c, &NESTING_TARGETS[..i], log) {
-                Some(why) => cell(
-                    Status::Open,
-                    format!("{}: {why}, so it is not the data of {t}", path.display()),
-                ),
-                None => match nesting_log(&c.root, path, log) {
-                    // Codex r1 F2: a good log is no proof of the target it is given for.
-                    one if one.status == Status::Pass => {
-                        cell(Status::Open, format!("{}; {NO_TARGET}", one.evidence))
-                    }
-                    one => one,
-                },
-            },
-        };
-        status = status.max(one.status);
-        parts.push(format!("{t} {}: {}", one.status.name(), one.evidence));
-    }
-    parts.push(
-        "windows-x64: no nesting log (the CI step does not run there); 09-milestones.md M4 exit 6 names no target set"
-            .into(),
-    );
-    cell(status, parts.join(". "))
-}
-
-/// The target of `earlier` whose log is the same as `log`: the same bytes, or the same m1-exit
-/// lines (the m1 `Source`: commit, dirty, made-by, trees, forks). A nesting log does not name its
-/// target (the CI job is `test262` on each), but its made-by names the runner host, and each
-/// target runs on its own runner: so the later of 2 such logs is not the data of its target.
-/// None: no such target.
-fn same_log(c: &Ctx, earlier: &[&str], log: &str) -> Option<String> {
-    let src = LogSource::of_log(log).ok().filter(|s| s.commit.is_some());
-    earlier.iter().find_map(|&e| {
-        let (_, other) = c.nesting.get(e)?;
-        if other == log {
-            Some(format!("the same bytes as the {e} log"))
-        } else if src.is_some() && LogSource::of_log(other).ok() == src {
-            Some(format!(
-                "the same m1-exit source line (runner host) as the {e} log"
-            ))
-        } else {
-            None
-        }
-    })
-}
-
-/// One nesting log: the provenance, then the 2 tests ok in the run [`NESTING_RUN`] and the log
-/// form. A stale log is not the data of this tree, so it is OPEN, and its test lines are not
-/// read: a FAILED test in it is no FAIL of this tree (Codex r1 F6).
-fn nesting_log(root: &Path, path: &Path, log: &str) -> Cell {
-    let src = match LogSource::of_log(log).and_then(|s| log_fresh(root, &s)) {
-        Ok(t) => t,
-        Err(e) => {
-            return cell(
-                Status::Open,
-                format!(
-                    "{}: stale input: {e}; its test lines are not read",
-                    path.display()
-                ),
-            );
-        }
-    };
-    let mut status = Status::Pass;
-    let mut why = Vec::new();
-    let (runs, _) = invocations(log);
-    let run = runs.iter().find(|r| r.label == NESTING_RUN);
-    let mut ok = 0;
-    for t in NESTING_TESTS {
-        let pass = format!("test {t} ... ok");
-        let failed = format!("test {t} ... FAILED");
-        if run.is_some_and(|r| r.ok() && r.body.contains(&pass.as_str())) {
-            ok += 1;
-        } else if log.lines().any(|l| l.trim_end() == failed) {
-            status = Status::Fail;
-            why.push(format!("{t} FAILED"));
-        } else {
-            status = status.max(Status::NotRun);
-            why.push(format!(
-                "{t} is not ok in the cargo run \"{NESTING_RUN}\" (an older tree, or a killed run)"
-            ));
-        }
-    }
-    if log.contains("test result: FAILED") {
-        status = Status::Fail;
-        why.push("a test binary FAILED".into());
-    }
-    if let Some(l) = cargo_failure(log) {
-        status = Status::Fail;
-        why.push(format!("a cargo failure: {l:?}"));
-    }
-    if let Err(e) = invocation_check(log, 2) {
-        status = Status::Fail;
-        why.push(e);
-    }
+fn snapshot(_c: &Ctx, _p: &Part) -> Cell {
     cell(
-        status,
-        format!(
-            "{}: {ok} of {} tests ok in the cargo run \"{NESTING_RUN}\"; source: {src}{}",
-            path.display(),
-            NESTING_TESTS.len(),
-            because(&why)
-        ),
+        Status::Open,
+        "not built: ep9 has no start-up snapshot. Whether M4 builds one is a question to the owner",
     )
 }
 
-/// The provenance of a nesting log (the m1-exit source, trees and forks lines): a full commit,
-/// dirty 0, the forks pinned (on a tree with the shared fork check), and fresh in
-/// [`nesting_paths`], or its tree ids of those paths equal HEAD's (a CI merge commit; the CI
-/// trees line names no id of [`NESTING_EXTRA_PATHS`], so such a log is stale today). Err is the
-/// OPEN reason.
-fn log_fresh(root: &Path, s: &LogSource) -> Result<String, String> {
+/// One cell from a cell for each target (or for each target and build).
+fn join(cells: Vec<(String, Cell)>) -> Cell {
+    let status = cells.iter().map(|(_, c)| c.status).max();
+    let text: Vec<String> = cells
+        .iter()
+        .map(|(name, c)| format!("{name} {}: {}", c.status.name(), c.evidence))
+        .collect();
+    cell(status.unwrap_or(Status::Open), text.join(". "))
+}
+
+/// The provenance of a JSON: the fields `commit`, `dirty`, `tree`, `forks` and `engine` (the build
+/// line of the tested `ep9`). Err is the OPEN reason.
+fn json_fresh(root: &Path, j: &Json) -> Result<String, String> {
+    let s = |k: &str| j.get(k).and_then(Json::str).map(str::to_string);
+    let paths = input_paths();
+    let id = |p: &&str| Some((p.to_string(), j.path(&["tree", p])?.str()?.to_string()));
+    let mut src = LogSource::default();
+    src.commit = s("commit");
+    src.dirty = j.get("dirty").and_then(Json::bool);
+    src.trees = paths.iter().filter_map(id).collect();
+    src.forks = s("forks");
+    let text = log_fresh(root, &src, &paths).map_err(|e| format!("stale input: {e}"))?;
+    let want = format!("commit {} clean", src.commit.as_deref().unwrap_or(""));
+    match s("engine") {
+        Some(e) if e == want => Ok(text),
+        e => Err(format!("the build line of its ep9 is {e:?}, not {want:?}")),
+    }
+}
+
+/// The provenance of a log (the m1-exit source, trees and forks lines, and the ids of the target
+/// line): a full commit, dirty 0, the forks pinned (on a tree with the shared fork check), and fresh
+/// in `paths`, or its tree ids of those paths equal HEAD's (a CI merge commit). Err is the OPEN
+/// reason.
+fn log_fresh(root: &Path, s: &LogSource, paths: &[&str]) -> Result<String, String> {
     let commit = s
         .commit
         .as_deref()
@@ -842,10 +846,9 @@ fn log_fresh(root: &Path, s: &LogSource) -> Result<String, String> {
     if forks::required(root) {
         forks::check(s.forks.as_deref(), "the m1-exit forks line")?;
     }
-    let paths = nesting_paths();
-    match fresh_since(root, commit, &paths) {
+    match fresh_since(root, commit, paths) {
         Ok(t) => Ok(format!("commit `{}`: {t}", short(commit))),
-        Err(_) if same_log_trees(root, &s.trees, &paths) => Ok(format!(
+        Err(_) if same_log_trees(root, &s.trees, paths) => Ok(format!(
             "commit `{}`, not HEAD or its ancestor, but its ids of the paths equal HEAD's",
             short(commit)
         )),
@@ -1305,20 +1308,28 @@ fn region_coverage(c: &Ctx, _p: &Part) -> Cell {
             ),
         );
     };
-    if let Err(e) = tree_file(c, &rep) {
-        return cell(Status::Open, format!("{rep}: {e}"));
+    match tree_file(c, &rep) {
+        Ok(t) if t.starts_with(REGION_TITLE) => {}
+        Ok(_) => {
+            return cell(
+                Status::Open,
+                format!("{rep} does not start with {REGION_TITLE:?}"),
+            );
+        }
+        Err(e) => return cell(Status::Open, format!("{rep}: {e}")),
     }
+    // The row was written from this report: a newer report needs a new read of the rule.
     let applied: Vec<&str> = c
         .k_a5v_cov_rows
         .iter()
         .copied()
-        .filter(|r| dl_row(&dl, r).is_ok())
+        .filter(|r| dl_row(&dl, r).is_ok_and(|row| row.contains(&rep)))
         .collect();
     if applied.is_empty() {
         cell(
             Status::Open,
             format!(
-                "{rep} exists; K-A5v-cov is not applied: no row of the code list K_A5V_COV_ROWS ([{}]) is in {DL}",
+                "{rep} exists; K-A5v-cov is not applied: no row of the code list K_A5V_COV_ROWS ([{}]) is in {DL} and names this report",
                 c.k_a5v_cov_rows.join(", ")
             ),
         )
@@ -1367,6 +1378,9 @@ fn render(c: &Ctx, items: Vec<(Status, Vec<Cell>)>, missing_inputs: Vec<String>)
         .iter()
         .filter_map(|(p, _)| match p.producer {
             Producer::Missing(m) => Some(format!("{}: {m}", p.id)),
+            Producer::Built { path, how } if !c.root.join(path).exists() => {
+                Some(format!("{}: `{path}` is not in this tree: {how}", p.id))
+            }
             Producer::Built { .. } => None,
         })
         .collect();
@@ -1400,8 +1414,8 @@ fn render(c: &Ctx, items: Vec<(Status, Vec<Cell>)>, missing_inputs: Vec<String>)
     md.push_str("\n## Evidence\n");
     for (i, (item, (state, cells))) in ITEMS.iter().zip(&items).enumerate() {
         let _ = writeln!(md, "\n### {}. {} ({})\n", i + 1, item.title, state.name());
-        for (p, c) in item.parts.iter().zip(cells) {
-            let _ = writeln!(md, "- {} {}: {}", p.id, c.status.name(), c.evidence);
+        for (p, got) in item.parts.iter().zip(cells) {
+            let _ = writeln!(md, "- {} {}: {}", p.id, got.status.name(), got.evidence);
             let _ = writeln!(md, "  - Line: {}", p.line);
             let reads: Vec<String> = p.sources.iter().map(Source::text).collect();
             let _ = writeln!(
@@ -1415,7 +1429,9 @@ fn render(c: &Ctx, items: Vec<(Status, Vec<Cell>)>, missing_inputs: Vec<String>)
             );
             let _ = match p.producer {
                 Producer::Built { path, how } => {
-                    writeln!(md, "  - Producer: built: `{path}`: {how}")
+                    let there = c.root.join(path).exists();
+                    let word = if there { "built" } else { "NOT IN THIS TREE" };
+                    writeln!(md, "  - Producer: {word}: `{path}`: {how}")
                 }
                 Producer::Missing(m) => writeln!(md, "  - Producer: NOT BUILT: {m}"),
             };
@@ -1450,9 +1466,11 @@ mod tests {
     use std::process::Command;
 
     /// The head that the fixture prereg row names.
-    const FIX_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    pub(super) const FIX_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+    pub(super) const INVALIDATION_LIST: &str =
+        include_str!("../../../expectations/a1-invalidation.txt");
 
-    fn write(root: &Path, rel: &str, text: &str) {
+    pub(super) fn write(root: &Path, rel: &str, text: &str) {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
@@ -1477,11 +1495,11 @@ mod tests {
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
-    /// A scratch git repo: the fixture tree (tests/m4_exit/tree) plus the 3 built producer
-    /// paths, committed. Removed at the end.
-    struct Repo {
-        root: PathBuf,
-        head: String,
+    /// A scratch git repo: the fixture tree (tests/m4_exit/tree) plus the producer paths and the
+    /// invalidation list of this tree, committed. Removed at the end.
+    pub(super) struct Repo {
+        pub(super) root: PathBuf,
+        pub(super) head: String,
     }
 
     impl Drop for Repo {
@@ -1508,7 +1526,7 @@ mod tests {
     }
 
     /// The fixture repo after `edit` (a change before the commit).
-    fn repo_with(name: &str, edit: impl FnOnce(&Path)) -> Repo {
+    pub(super) fn repo_with(name: &str, edit: impl FnOnce(&Path)) -> Repo {
         let root = std::env::temp_dir().join(format!("ep9-m4-exit-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         copy_dir(&fixture(), &root);
@@ -1522,6 +1540,7 @@ mod tests {
         {
             write(&root, p, "fixture: a producer path\n");
         }
+        write(&root, log::INVALIDATION, INVALIDATION_LIST);
         write(&root, ".gitignore", "/inputs/\n");
         edit(&root);
         git_in(&root, &["init", "-q"]);
@@ -1531,7 +1550,7 @@ mod tests {
         Repo { root, head }
     }
 
-    fn repo(name: &str) -> Repo {
+    pub(super) fn repo(name: &str) -> Repo {
         repo_with(name, |_| {})
     }
 
@@ -1542,7 +1561,7 @@ mod tests {
     }
 
     /// The cell of part `id`.
-    fn part(rep: &Report, id: &str) -> Cell {
+    pub(super) fn part(rep: &Report, id: &str) -> Cell {
         ITEMS
             .iter()
             .zip(&rep.items)
@@ -1552,51 +1571,12 @@ mod tests {
             .unwrap_or_else(|| panic!("no part {id}"))
     }
 
-    fn input(r: &Repo, name: &str, text: &str) -> String {
+    pub(super) fn input(r: &Repo, name: &str, text: &str) -> String {
         write(&r.root, &format!("inputs/{name}"), text);
         r.root.join("inputs").join(name).display().to_string()
     }
 
-    /// A nesting log in the CI form (ci.yml step "nesting caps (m0-exit item 7 log)") at
-    /// `commit`, with the line `test <t> ... <word>` for each test of [`NESTING_TESTS`].
-    fn nesting_text(commit: &str, dirty: u32, word: &str) -> String {
-        let tests: String = NESTING_TESTS
-            .iter()
-            .map(|t| format!("test {t} ... {word}\n"))
-            .collect();
-        let result = if word == "ok" { "ok" } else { "FAILED" };
-        format!(
-            "m0-exit start: depth_tests\n\
-             m1-exit source: commit {commit} dirty {dirty} made-by host:test\n\
-             running 1 test\ntest depth_tests::m1_x ... ok\n\
-             test result: ok. 1 passed; 0 failed\n\
-             m0-exit status: 0\n\
-             m0-exit start: nesting_caps cli\n\
-             running 2 tests\n{tests}\
-             test result: {result}. 2 passed; 0 failed\n\
-             m0-exit status: {}\n",
-            if word == "ok" { 0 } else { 101 }
-        )
-    }
-
-    /// The log `text` of [`nesting_text`] as the runner of target `t` makes it: its own made-by
-    /// host (each CI target runs on its own runner).
-    fn on_runner(text: &str, t: &str) -> String {
-        text.replace("made-by host:test", &format!("made-by host:runner-{t}"))
-    }
-
-    /// `--nesting <t>=<log>` for each of the 3 targets, each log from its own runner.
-    fn nesting_args(r: &Repo, text: &str) -> Vec<String> {
-        NESTING_TARGETS
-            .iter()
-            .flat_map(|t| {
-                let p = input(r, &format!("nesting-{t}.log"), &on_runner(text, t));
-                ["--nesting".to_string(), format!("{t}={p}")]
-            })
-            .collect()
-    }
-
-    fn run_args(r: &Repo, extra: &[String]) -> Report {
+    pub(super) fn run_args(r: &Repo, extra: &[String]) -> Report {
         let e: Vec<&str> = extra.iter().map(String::as_str).collect();
         run(&opts(r, &e)).unwrap()
     }
@@ -1615,7 +1595,7 @@ mod tests {
     }
 
     /// Commits all changes of the scratch repo.
-    fn commit_all(root: &Path, msg: &str) {
+    pub(super) fn commit_all(root: &Path, msg: &str) {
         git_in(root, &["add", "-A"]);
         git_in(root, &["commit", "-q", "-m", msg]);
     }
@@ -1629,7 +1609,17 @@ mod tests {
             &["--out", "x", "--bogus"][..],
             &["--out", "x", "--nesting", "linux-x64"],
             &["--out", "x", "--nesting", "linux-x64="],
-            &["--out", "x", "--nesting", "windows-x64=a.log"],
+            &["--out", "x", "--nesting", "macos-x64=a.log"],
+            &["--out", "x", "--g13", "linux-x64"],
+            &["--out", "x", "--log", "linux-x64=a", "--log", "linux-x64=b"],
+            &[
+                "--out",
+                "x",
+                "--tools",
+                "linux-x64=a",
+                "--tools",
+                "linux-x64=b",
+            ],
             &[
                 "--out",
                 "x",
@@ -1644,7 +1634,16 @@ mod tests {
             assert!(parse_args(&a(bad), root.clone()).is_err(), "{bad:?}");
         }
         let o = parse_args(
-            &a(&["--out", "x", "--nesting", "linux-arm64=d/a=b.log"]),
+            &a(&[
+                "--out",
+                "x",
+                "--nesting",
+                "linux-arm64=d/a=b.log",
+                "--g13",
+                "linux-x64=jit",
+                "--g13",
+                "linux-x64=jitless",
+            ]),
             root,
         )
         .unwrap();
@@ -1652,6 +1651,7 @@ mod tests {
             o.nesting,
             vec![("linux-arm64".to_string(), PathBuf::from("d/a=b.log"))]
         );
+        assert_eq!(o.g13.len(), 2);
         assert_eq!(o.k_a5v_cov_rows, K_A5V_COV_ROWS);
     }
 
@@ -1683,8 +1683,12 @@ mod tests {
         }
     }
 
+    /// The producers of lanes that are not joined yet. The test fails when one is there: then its line
+    /// here is old.
+    const NOT_JOINED: [&str; 2] = ["tools/m4-tools/run.mjs", "crates/ep9_cli/tests/cdp.rs"];
+
     /// The live tree holds what the data names: the built producers, the decisions-log rows, the
-    /// STARTUP-SET rows, the 2 tests of part 6, and the files of parts 8c and 8d.
+    /// STARTUP-SET rows, the tests of part 6, and the files of parts 8b, 8c and 8d.
     #[test]
     fn the_sources_are_in_this_tree() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1692,7 +1696,8 @@ mod tests {
         let set = std::fs::read_to_string(root.join(STARTUP_SET)).unwrap();
         for p in ITEMS.iter().flat_map(|i| i.parts) {
             if let Producer::Built { path, .. } = p.producer {
-                assert!(root.join(path).exists(), "{}: {path}", p.id);
+                let there = root.join(path).exists();
+                assert_eq!(there, !NOT_JOINED.contains(&path), "{}: {path}", p.id);
             }
             for s in p.sources {
                 match *s {
@@ -1712,13 +1717,20 @@ mod tests {
         }
         assert!(dl_row(&dl, REGION_ROW).is_ok());
         let cli = std::fs::read_to_string(root.join(CLI_TESTS)).unwrap();
-        for t in NESTING_TESTS {
-            assert!(cli.contains(&format!("fn {t}()")), "{t}");
+        let each = std::fs::read_to_string(root.join("crates/ep9_cli/tests/recursion.rs")).unwrap();
+        for t in log::RECURSION_TESTS {
+            let file = if NESTING_TESTS.contains(&t) {
+                &cli
+            } else {
+                &each
+            };
+            assert!(file.contains(&format!("fn {t}()")), "{t}");
         }
         let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
         assert!(ci.contains("--test nesting_caps --test cli"));
         assert!(ci.contains("echo \"m0-exit start: nesting_caps cli\""));
-        assert!(ci.contains("matrix.name != 'windows-x64'"));
+        assert!(ci.contains("echo \"m4-exit target: ${{ matrix.name }} "));
+        assert!(ci.contains("bash scripts/m4-exit-log.sh ${{ matrix.name }} m4-exit.log"));
         // Codex r1 F3: the live JSON is the counted run's bytes (the row's sha256 was made by
         // shasum, so this also checks sha256_hex on 16 KB), and the report names it.
         let sha = recorded_sha256(dl_row(&dl, MERGE_ROW).unwrap(), MERGE_ROW, HINT_JSON).unwrap();
@@ -1728,12 +1740,26 @@ mod tests {
         );
         let report = std::fs::read_to_string(root.join(PRECISION_MD)).unwrap();
         assert!(report.starts_with(PRECISION_TITLE) && report.contains(&sha));
-        // Codex r1 F2: the CI source line still names no matrix target (else NO_TARGET is old).
-        let line = ci
-            .lines()
-            .find(|l| l.contains("echo \"m1-exit source: commit"))
-            .unwrap();
-        assert!(!line.contains("matrix.name"), "{line}");
+        // The 3 tools that write the provenance name the same paths as this reader.
+        let quoted = |text: &str, from: &str, to: &str| -> Vec<String> {
+            let rest = &text[text.find(from).expect(from) + from.len()..];
+            rest[..rest.find(to).expect(to)]
+                .split(|ch: char| ch.is_whitespace() || ch == ',' || ch == '"')
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        let read = |rel: &str| std::fs::read_to_string(root.join(rel)).unwrap();
+        let sh = read("scripts/m4-exit-log.sh");
+        assert_eq!(quoted(&sh, "\nPATHS=\"", "\"\n"), input_paths());
+        let g13 = read("tools/bench/startup/g13.mjs");
+        assert_eq!(
+            quoted(&g13, "\nexport const PATHS = [", "];"),
+            input_paths()
+        );
+        for p in TOOL_PATHS {
+            assert!(root.join(p).exists(), "{p}");
+        }
     }
 
     /// Codex r1 F3: sha256_hex against the FIPS 180-2 examples (0, 1 and 2 blocks).
@@ -1808,7 +1834,7 @@ mod tests {
         );
     }
 
-    /// No input on the fixture tree: 8c and 8d PASS, 6, 7 and 8e NOT-RUN, the other parts OPEN;
+    /// No input on the fixture tree: 8c and 8d PASS; 3, 5, 6, 7, 8b and 8e NOT-RUN; the others OPEN;
     /// every item but none PASS, so the result is not PASS.
     #[test]
     fn the_fixture_with_no_input() {
@@ -1818,16 +1844,16 @@ mod tests {
             ("1", Status::Open),
             ("2a", Status::Open),
             ("2b", Status::Open),
-            ("3a", Status::Open),
-            ("3b", Status::Open),
+            ("3a", Status::NotRun),
+            ("3b", Status::NotRun),
             ("4a", Status::Open),
             ("4b", Status::Open),
-            ("5a", Status::Open),
-            ("5b", Status::Open),
+            ("5a", Status::NotRun),
+            ("5b", Status::NotRun),
             ("6", Status::NotRun),
             ("7", Status::NotRun),
             ("8a", Status::Open),
-            ("8b", Status::Open),
+            ("8b", Status::NotRun),
             ("8c", Status::Pass),
             ("8d", Status::Pass),
             ("8e", Status::NotRun),
@@ -1840,12 +1866,12 @@ mod tests {
         use Status::{NotRun, Open};
         assert_eq!(
             states,
-            [Open, Open, Open, Open, Open, NotRun, NotRun, NotRun]
+            [Open, Open, NotRun, Open, NotRun, NotRun, NotRun, NotRun]
         );
-        assert_eq!(rep.missing_inputs.len(), 4, "{:?}", rep.missing_inputs);
+        assert_eq!(rep.missing_inputs.len(), 15, "{:?}", rep.missing_inputs);
         assert_eq!(
             rep.missing_producers.len(),
-            12,
+            4,
             "{:?}",
             rep.missing_producers
         );
@@ -1854,7 +1880,7 @@ mod tests {
                 .contains(&format!("Tree at commit `{}`", r.head))
         );
         assert!(rep.markdown.contains(
-            "16 in all; 2 PASS, 0 FAIL, 11 OPEN, 3 NOT-RUN. 12 parts have no producer yet; 8 of them have no reader either."
+            "16 in all; 2 PASS, 0 FAIL, 6 OPEN, 8 NOT-RUN. 4 parts have no producer yet; 2 of them have no reader either."
         ));
         assert!(part(&rep, "2a").evidence.starts_with("not built"));
         assert!(
@@ -1877,171 +1903,6 @@ mod tests {
             "{}",
             c.evidence
         );
-    }
-
-    /// Parts 1, 2b, 8a: a pinned row is still OPEN (no gate reader); a missing row and a
-    /// work-tree change are OPEN with the reason.
-    #[test]
-    fn startup_rows_are_open() {
-        let r = repo_with("startup", |root| {
-            write(
-                root,
-                STARTUP_SET,
-                "ep9-e-0 pinned node:24\ntypescript-js-1-call TBD -\n",
-            );
-        });
-        let rep = run_args(&r, &[]);
-        let c = part(&rep, "1");
-        assert_eq!(c.status, Status::Open);
-        assert!(
-            c.evidence.contains("is pinned, but no reader"),
-            "{}",
-            c.evidence
-        );
-        let c = part(&rep, "2b");
-        assert!(
-            c.evidence.contains("has no row `tsc/small-project`"),
-            "{}",
-            c.evidence
-        );
-        write(&r.root, STARTUP_SET, "changed\n");
-        let c = part(&run_args(&r, &[]), "8a");
-        assert_eq!(c.status, Status::Open);
-        assert!(c.evidence.contains("work-tree change"), "{}", c.evidence);
-    }
-
-    /// Part 6: 3 good fresh logs, each from its own runner, are OPEN: a log does not name its
-    /// CI target (Codex r1 F2). One log (or one runner's log) for 2 targets is OPEN; a FAILED
-    /// test is FAIL; a log with no such test is NOT-RUN; a stale or dirty log is OPEN, also with
-    /// a FAILED test (Codex r1 F6); a missing target is NOT-RUN.
-    #[test]
-    fn part6_states() {
-        let r = repo("nesting");
-        let good = nesting_text(&r.head, 0, "ok");
-        let c = part(&run_args(&r, &nesting_args(&r, &good)), "6");
-        assert_eq!(c.status, Status::Open, "{}", c.evidence);
-        assert!(c.evidence.contains("2 of 2 tests ok"));
-        assert!(c.evidence.contains("this tree (HEAD)"));
-        assert!(c.evidence.contains("windows-x64: no nesting log"));
-        for t in NESTING_TARGETS {
-            assert!(
-                c.evidence.contains(&format!("{t} OPEN: ")),
-                "{}",
-                c.evidence
-            );
-        }
-        assert_eq!(c.evidence.matches(NO_TARGET).count(), 3, "{}", c.evidence);
-
-        // One log for 2 targets (the linux-x64 log given for linux-arm64 too): the later
-        // target is OPEN with that reason; the earlier one is read.
-        let mac = input(&r, "mac.log", &on_runner(&good, "macos-arm64"));
-        let x64 = input(&r, "x64.log", &on_runner(&good, "linux-x64"));
-        let x64_crlf = input(
-            &r,
-            "x64-crlf.log",
-            &on_runner(&good, "linux-x64").replace('\n', "\r\n"),
-        );
-        let args = |arm64: &str| -> Vec<String> {
-            [
-                ("macos-arm64", mac.as_str()),
-                ("linux-x64", x64.as_str()),
-                ("linux-arm64", arm64),
-            ]
-            .iter()
-            .flat_map(|(t, p)| ["--nesting".to_string(), format!("{t}={p}")])
-            .collect()
-        };
-        let c = part(&run_args(&r, &args(x64.as_str())), "6");
-        assert_eq!(c.status, Status::Open, "{}", c.evidence);
-        assert!(c.evidence.contains("linux-x64 OPEN: "), "{}", c.evidence);
-        assert!(c.evidence.contains("linux-arm64 OPEN: "), "{}", c.evidence);
-        assert!(
-            c.evidence.contains("the same bytes as the linux-x64 log"),
-            "{}",
-            c.evidence
-        );
-        assert_eq!(c.evidence.matches(NO_TARGET).count(), 2, "{}", c.evidence);
-        // The same runner's log in other bytes (CRLF line ends): the same source line, OPEN.
-        let c = part(&run_args(&r, &args(x64_crlf.as_str())), "6");
-        assert_eq!(c.status, Status::Open, "{}", c.evidence);
-        assert!(
-            c.evidence
-                .contains("the same m1-exit source line (runner host) as the linux-x64 log"),
-            "{}",
-            c.evidence
-        );
-
-        let bad = nesting_text(&r.head, 0, "FAILED");
-        let c = part(&run_args(&r, &nesting_args(&r, &bad)), "6");
-        assert_eq!(c.status, Status::Fail, "{}", c.evidence);
-
-        let old = good.replace("deep_recursion_100k_uncaught_exits_1", "other_test");
-        let c = part(&run_args(&r, &nesting_args(&r, &old)), "6");
-        assert_eq!(c.status, Status::NotRun, "{}", c.evidence);
-
-        let stale = nesting_text("ffffffffffffffffffffffffffffffffffffffff", 0, "ok");
-        let c = part(&run_args(&r, &nesting_args(&r, &stale)), "6");
-        assert_eq!(c.status, Status::Open, "{}", c.evidence);
-        assert!(c.evidence.contains("stale input"), "{}", c.evidence);
-
-        // Codex r1 F6: a stale or dirty log with a FAILED test is OPEN, not FAIL.
-        for log in [
-            nesting_text("ffffffffffffffffffffffffffffffffffffffff", 0, "FAILED"),
-            nesting_text(&r.head, 2, "FAILED"),
-            nesting_text(&r.head, 2, "ok"),
-        ] {
-            let c = part(&run_args(&r, &nesting_args(&r, &log)), "6");
-            assert_eq!(c.status, Status::Open, "{}", c.evidence);
-            assert!(
-                c.evidence.contains("its test lines are not read"),
-                "{}",
-                c.evidence
-            );
-        }
-
-        let killed = good.replace("m0-exit status: 0\n", "");
-        let c = part(&run_args(&r, &nesting_args(&r, &killed)), "6");
-        assert_eq!(c.status, Status::Fail, "{}", c.evidence);
-
-        let mut two = nesting_args(&r, &good);
-        two.truncate(4);
-        let rep = run_args(&r, &two);
-        assert_eq!(part(&rep, "6").status, Status::NotRun);
-        assert_eq!(rep.missing_inputs.len(), 2, "{:?}", rep.missing_inputs);
-    }
-
-    /// Part 6 freshness (Codex r1 F5): a log of an older commit stays fresh after a docs change,
-    /// and is stale after a change in `.cargo` or in the CI file (one repo each).
-    #[test]
-    fn part6_freshness() {
-        let fresh = "an ancestor of HEAD";
-        for (name, path, text) in [
-            (
-                "fresh-cargo",
-                ".cargo/config.toml",
-                "[env]\nRUST_MIN_STACK = \"1\"\n",
-            ),
-            ("fresh-ci", ".github/workflows/ci.yml", "name: ci\n"),
-        ] {
-            let r = repo(name);
-            let log = nesting_text(&r.head, 0, "ok");
-            let read6 = || part(&run_args(&r, &nesting_args(&r, &log)), "6");
-            write(&r.root, "docs/x.md", "doc\n");
-            commit_all(&r.root, "docs");
-            let c = read6();
-            assert_eq!(c.evidence.matches(fresh).count(), 3, "{}", c.evidence);
-            write(&r.root, path, text);
-            commit_all(&r.root, path);
-            let c = read6();
-            assert_eq!(c.status, Status::Open, "{}", c.evidence);
-            assert!(!c.evidence.contains(fresh), "{}", c.evidence);
-            assert_eq!(
-                c.evidence.matches("stale input: not this tree: ").count(),
-                3,
-                "{}",
-                c.evidence
-            );
-        }
     }
 
     /// Part 7: P3 and P5 read in a committed file PASS (a tripped gate is named); a missing row
@@ -2284,7 +2145,8 @@ mod tests {
     }
 
     /// Part 8e: a report with no K-A5v-cov row is OPEN; with a row of the code list that is in
-    /// the decisions log, PASS; without the producer row, OPEN.
+    /// the decisions log and names the report, PASS; with a newer report, another title or no
+    /// producer row, OPEN.
     #[test]
     fn part8e_states() {
         let report = "docs/measurements/2026-12-09-sp-region-coverage.md";
@@ -2294,7 +2156,7 @@ mod tests {
             write(
                 root,
                 DL,
-                &format!("{dl}| K-COV-TEST | (fixture) K-A5v-cov applied. | - | - |\n"),
+                &format!("{dl}| K-COV-TEST | (fixture) K-A5v-cov applied. | - | {report} |\n"),
             );
         });
         let c = part(&run_args(&r, &[]), "8e");
@@ -2316,6 +2178,25 @@ mod tests {
             ..opts(&r, &[])
         };
         assert_eq!(part(&run(&o).unwrap(), "8e").status, Status::Open);
+        // A report with another title, and one that is newer than the row.
+        let o = Options {
+            k_a5v_cov_rows: &["K-COV-TEST"],
+            ..opts(&r, &[])
+        };
+        for (path, text, why) in [
+            (report, "", "does not start with"),
+            (
+                "docs/measurements/2026-12-10-sp-region-coverage.md",
+                "# SP-RegionCoverage\n",
+                "names this report",
+            ),
+        ] {
+            write(&r.root, path, text);
+            commit_all(&r.root, path);
+            let c = part(&run(&o).unwrap(), "8e");
+            assert_eq!(c.status, Status::Open, "{}", c.evidence);
+            assert!(c.evidence.contains(why), "{}", c.evidence);
+        }
 
         let dl = std::fs::read_to_string(fixture().join(DL)).unwrap();
         let r = repo_with("region-row", |root| {

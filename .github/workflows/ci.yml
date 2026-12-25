@@ -23,7 +23,7 @@
 #                      exec with eager feedback; GC-stress S1 with major   2 jobs each)
 #                      GCs only, on a few prefixes; "front end digests":
 #                      bytecodegen corpus digest (G1), debug too (not
-#                      windows-x64); the nesting-cap tests (not windows-x64). test262-t1: exec in T1 code (4 targets)
+#                      windows-x64); the nesting-cap tests; the M4 exit log. test262-t1: exec in T1 code (4 targets)
 #   exit-input-files . the m0-exit inputs of test262, 1 artifact per target  (Linux x64)
 #   test262-gc ....... exec with GC-stress (S1) + eager feedback,     (4 targets)
 #                      7 to 20 shards (S0 with the dispatch input gc_mode)
@@ -425,7 +425,7 @@ jobs:
       matrix:
         # GC-stress runs in the test262-gc job (M3-P3 GATES-2) and the atom-key gate in the
         # atomgate job (plan v10 V10-D47). 2 jobs for each target (CI-SPLIT): the runner with its
-        # exec steps and the debug digest, and the release digest with the nesting caps. Each step
+        # exec steps and the debug digest, and the release digest with the exit logs. Each step
         # but the set-up names its job in `if` (ci-guard.mjs, rule `matrix`). `only` (header) leaves
         # out the first group.
         include: ${{ fromJSON(format('[{0}{1}]', inputs.only != 'windows-x64,linux-x64' && '
@@ -438,7 +438,7 @@ jobs:
             {"name":"windows-x64","os":"windows-2025","job":"test262 parse + exec"},
             {"name":"windows-x64","os":"windows-2025","job":"front end digests"}')) }}
     runs-on: ${{ matrix.os }}
-    # Rule 25: 2x the longest expected time (21 min, macos-arm64; CI-SPLIT), and some room.
+    # Rule 25: 2x the longest expected time (28 min: 21 on macos-arm64, CI-SPLIT, and 7 for the M4 exit log), and some room.
     timeout-minutes: 60
     steps:
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
@@ -554,7 +554,7 @@ jobs:
           exit "$rc"
       # The host-column log of m0-exit item 7 and m1-exit item 8 (nesting caps): NESTING_CMD of tools/xtask/src/{m0_exit.rs, m1_exit.rs}, the same lines (the m1-exit source lines too).
       - name: nesting caps (m0-exit item 7 log)
-        if: ${{ !cancelled() && matrix.job == 'front end digests' && matrix.name != 'windows-x64' }}
+        if: ${{ !cancelled() && matrix.job == 'front end digests' }}
         env:
           CARGO_TERM_COLOR: never
         run: |
@@ -562,6 +562,7 @@ jobs:
           echo "m1-exit source: commit $(git rev-parse HEAD) dirty $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ') made-by host:$(hostname)${GITHUB_RUN_ID:+ gh-run:$GITHUB_RUN_ID/$GITHUB_JOB}" | tee -a nesting.log
           echo "m1-exit trees:$(for p in crates tools/bench Cargo.toml Cargo.lock rust-toolchain.toml tools/test262 third_party/test262.commit third_party/regress.commit third_party/patches/regress third_party/icu4x.commit third_party/patches/icu4x third_party/oxc.commit third_party/patches/oxc; do printf ' %s=%s' "$p" "$(git rev-parse --verify --quiet "HEAD:$p")"; done)" | tee -a nesting.log
           echo "m1-exit forks: $(sh -c '. "$1/scripts/sync-lib.sh"; root=$1; fork_attest regress icu4x oxc' sh "$PWD")" | tee -a nesting.log
+          echo "m4-exit target: ${{ matrix.name }} .cargo=$(git rev-parse HEAD:.cargo) .github/workflows/ci.yml=$(git rev-parse HEAD:.github/workflows/ci.yml)" | tee -a nesting.log
           cargo test --locked -p ep9_frontend --lib depth_tests 2>&1 | tee -a nesting.log || rc1=$?
           echo "m0-exit status: ${rc1:-0}" | tee -a nesting.log
           echo "m0-exit start: nesting_caps cli" | tee -a nesting.log
@@ -569,6 +570,16 @@ jobs:
           cargo test --locked -p ep9_cli --test nesting_caps --test cli 2>&1 | tee -a nesting.log || rc2=$?
           echo "m0-exit status: $rc2" | tee -a nesting.log
           [ "${rc1:-0}" = 0 ] && [ "$rc2" = 0 ]
+      # The log for M4 exits 5, 6 and 8b (cargo xtask m4-exit --log <target>=m4-exit.log): 100k-deep
+      # recursion of each kind in T0 and T1, the invalidation tests of the code cache, and the sessions
+      # of tools/cdp. The header of the script lists the parts.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() && matrix.job == 'front end digests' }}
+        with:
+          node-version: '24.22.1'
+      - name: M4 exit log
+        if: ${{ !cancelled() && matrix.job == 'front end digests' }}
+        run: bash scripts/m4-exit-log.sh ${{ matrix.name }} m4-exit.log
       # Every failure with its cause; regenerate an expectation file from test262-exec.json
       # (status "fail").
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -592,6 +603,7 @@ jobs:
             corpus-release.log
             corpus-debug.log
             nesting.log
+            m4-exit.log
           if-no-files-found: warn
           retention-days: 3
 
@@ -2092,7 +2104,7 @@ jobs:
   # slowest leg. The commands are those of the one job before; each runs in exactly one leg (the
   # run.rs test of ep9_cli, `ep9 run` against ep9rt, runs in all 3, each in its own form):
   #   debug ..... fmt, clippy, rustdoc, cargo test; rt-guards.mjs and gc-lint (linux-x64 only);
-  #               the cold.mjs tests; since CI-SPLIT the 3 crates ep9_inspector, ep9_url and ep9_http
+  #               the cold.mjs and g13.mjs tests; since CI-SPLIT the 3 crates ep9_inspector, ep9_url and ep9_http
   #   jitless ... clippy and cargo test with --no-default-features
   #   release ... cargo test --release, the URLPattern cases. The 3 crates in the debug leg:
   #               ep9_inspector (fmt, clippy, rustdoc, tests in debug and
@@ -2181,9 +2193,9 @@ jobs:
         run: cargo xtask gc-lint crates/ep9_rt/src
       # The cold-start report tool of lane L5 (design section 9) with fake engines; the real
       # report (VC-RT-4) is a VM job.
-      - name: cold.mjs tests (fake engines)
+      - name: cold.mjs and g13.mjs tests (fake engines)
         if: ${{ !cancelled() && matrix.leg == 'debug' }}
-        run: node --test tools/bench/startup/cold.test.mjs
+        run: node --test tools/bench/startup/cold.test.mjs tools/bench/startup/g13.test.mjs
       # The jitless leg.
       - if: ${{ matrix.leg == 'jitless' }}
         run: cargo clippy --locked -p ep9_rt --all-targets --no-default-features -- -D warnings
