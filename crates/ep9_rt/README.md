@@ -46,6 +46,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | R38 U4b node:url | `node:url`, its WHATWG part (src/web/url.rs, lib/url.js) | no |
 | R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the V8 stack API shim (map M4 W16 piece S1: `Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
 | MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, lib/fetch.js), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-73 (tests/hono/) | no |
+| M4 W6 P3 PORT | `node:worker_threads` without the Worker: MessageChannel, MessagePort, BroadcastChannel (`src/port.rs`, `src/node/worker_threads.rs`; the section below) | no |
 | MVP W4-4 SERVE | `Ep9.serve` (lazy; src/serve.rs, lib/serve.js) on src/net/http.rs and `ep9_http`; `ep9rt --port` (the default-export rule) | no |
 
 ## Stage 1 rules
@@ -464,6 +465,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:crypto` | `crypto.rs`, `lib/crypto.js` | `createHash` with sha256, sha1, md5 |
 | `node:readline` | `stream.rs`, `lib/readline.js` | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`; `startupSnapshot.isBuildingSnapshot` |
+| `node:worker_threads` | `worker_threads.rs`, `lib/worker_io.js`, `lib/worker_threads.js` | all but the Worker (its section below) |
 | the globals `AbortController`, `AbortSignal` | `abort.rs`, `lib/abort_controller.js` | all but the transfer to another thread |
 
 - Each is made at its first use, so the start of a program does not pay for them.
@@ -549,7 +551,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
   `stopImmediatePropagation`, `ERR_EVENT_RECURSION`. A listener that throws (or returns a
   promise that rejects) is an uncaught exception on the next tick: a process
   `uncaughtException` listener takes it, else exit 1 and the report.
-- The hooks of the later pieces are in the records: MessagePort (piece P3 PORT) uses
+- The hooks of the later pieces are in the records: MessagePort (`lib/worker_io.js`) uses
   `NodeEventTarget`, `defineEventHandler`, `kCreateEvent`, `kNewListener`, `kRemoveListener`,
   `createFastMessageEvent` and `setMessagePort` (until a call gives the class, no value is a
   MessagePort); AbortSignal (map M4 W7) uses `kTrustEvent`, `kWeakHandler` and
@@ -569,8 +571,41 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - Gap (route ep9_vm, the GC): a weak listener (`kWeakHandler`) can live after a GC that would
   drop it in node: ep9's GC can keep the newest objects of a turn (a FinalizationRegistry probe
   keeps the last 2 of 4 objects; node drops all 4).
-- Not here yet: MessagePort (P3), the uncloneable mark of a MessageEvent (P5),
-  `captureRejections` of an EventEmitter.
+- Not here yet: `captureRejections` of an EventEmitter.
+
+## node:worker_threads: the message ports (map M4 W6, piece P3 PORT)
+
+```text
+port1.postMessage(v, list) ─► clone::serialize ─► the queue of the other end (port.rs) ─► its Signal
+POLL, after the tasks (loop_/handles.rs) ─► one turn for each message (turn.rs `messages`)
+CLOSE ─► the end of a closed port leaves; the other end gets a close letter ─► the event 'close'
+```
+
+- MessageChannel, MessagePort and BroadcastChannel (also the 3 lazy globals), `receiveMessageOnPort`,
+  the marks, the environment data and the constants of the main thread. The JS part is a port of
+  node's (`lib/worker_io.js`, `lib/worker_threads.js`); the native part follows
+  `src/node_messaging.cc`.
+- The order is node's. A POLL looks at the ports in the order of creation on Linux and macOS, and in
+  the order of the first message on Windows (libuv's two forms). It takes at most max(1000, what waits)
+  messages of one port. A listener or a tick that throws, with a listener of `uncaughtException`, leaves
+  the other messages to the next POLL. The CLOSE phase runs after CHECK, the last closed port first.
+- A port with a `message` listener keeps the loop alive until `close()` or `unref()`.
+- A port moves in a transfer list, also through `structuredClone`; the messages that wait go with it.
+  A message holds no object of the isolate that sent it: the bytes of a transferred ArrayBuffer are
+  copied out and in again (`structuredClone` in one isolate copies nothing), a SharedArrayBuffer goes
+  as its shared store, a port as its queue.
+- `src/port.rs` and `loop_/handles.rs` hold no JS value and work from any thread (the test
+  `two_loops_on_two_threads_talk`). For a Worker these are still missing: the start and the end of a
+  runtime on a second thread, and the table of the BroadcastChannel names of the first one
+  (`port::GroupNames`, a clone is the same table). The class goes into `makeWorker` of
+  `lib/worker_threads.js`.
+- Gaps: `new Worker()`, `moveMessagePortToContext` and the functions of `locks` throw an error that
+  names them. `postMessageToThread` finds no other thread. An ArrayBuffer with the mark of
+  `markAsUntransferable` can still be moved by its own `transfer()` (node: a TypeError).
+  `MessagePort.prototype` (the property) is not writable. A closed port in `structuredClone` gives the
+  DataCloneError of `postMessage`, and `receiveMessageOnPort` of a port that was moved in the same tick
+  gives undefined; node 24.22.1 ends with a segmentation fault in both.
+- Tests: `loop_/handles_tests.rs`, the unit tests of `port.rs`, `tests/e2e/threads/`.
 
 ## node:vm (map M4 W8)
 
@@ -714,7 +749,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - Other gaps (G): `new structuredClone()` throws (a built-in closure is no constructor; node's
   is a JS function); the text of a native function uses its `name` property; a Number is `I`
   when its value is an int32 (V8: when it is a Smi; a V8 double-kind array writes `N`, which
-  ep9 does when one element is not an int32). No MessagePort (piece P3).
+  ep9 does when one element is not an int32). No host objects of node but DOMException and MessagePort.
 - Gap (a product call; M, node v24.22.1): a getter that detaches an ArrayBuffer after it is
   written and before a view on it is written gives a DataCloneError in ep9 (the view is out of
   bounds) and no listed buffer is detached; node writes the view's stored offset and length (a

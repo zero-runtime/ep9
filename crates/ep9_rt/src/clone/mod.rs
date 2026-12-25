@@ -4,11 +4,14 @@
 //!
 //! ```text
 //!  structuredClone(v, opts)          (a host function; node's argument checks: webidl)
-//!    transfer list ─► checks in node's order ─► Map buffer -> index
+//!    serialize:                                   (also `postMessage`: node/worker_threads.rs)
+//!    transfer list ─► checks in node's order ─► Map buffer -> index, Map port -> index
 //!    write.rs   Writer: v ─► bytes (+ the blocks of the SharedArrayBuffers)
-//!    each transferred ArrayBuffer ─► copy_and_detach (the same store, zero copy)
+//!    each transferred ArrayBuffer ─► copy_and_detach (the same store, zero copy); for a message its
+//!                                    bytes (`port::Store`)
+//!    each transferred port ─► its end leaves it (`crate::port`), and the port closes
 //!    write.rs   host_data: each DOMException's name, message, stack (read now, as node)
-//!    read.rs    Reader: bytes ─► a new value (this realm)
+//!    read.rs    Reader: bytes ─► a new value (this realm), with a new port for each end
 //!  any refusal ─► DOMException "DataCloneError" (code 25) with node's text
 //! ```
 //!
@@ -29,11 +32,14 @@
 //! | `V` | TypedArray, DataView | after its buffer |
 //! | `r` | Error | the 6 native kinds, message, stack, cause |
 //! | `\` 1 | DOMException | ep9's form: kind 1, an index; name, message, stack after the value |
+//! | `\` 2 | MessagePort of the transfer list | ep9's form: kind 2, its index in the list of ports |
 //!
 //! A URL and a URLSearchParams are refused with node's text "Cannot clone object of unsupported
-//! type." (node marks both as not cloneable; `web::is_uncloneable`).
+//! type." (node marks both as not cloneable; `web::is_uncloneable`), and so is a MessageEvent, a
+//! closed port and what `markAsUncloneable` of node:worker_threads marked
+//! (`node/worker_threads.rs` `Brands`).
 //!
-//! Not in the subset: the other host objects of node (MessagePort, Blob, ...), WebAssembly
+//! Not in the subset: the other host objects of node (Blob, FileHandle, ...), WebAssembly
 //! values, shared structs. A value that needs an API outside the public embedding API is
 //! listed in `README.md` (route W6-HOOKS).
 //!
@@ -58,7 +64,8 @@ use ep9_vm::{
     SharedBlockRef, Throw,
 };
 
-use crate::node;
+use crate::node::{self, worker_threads};
+use crate::port::{Cargo, Store};
 
 pub(crate) use read::read;
 pub(crate) use write::Writer;
@@ -79,11 +86,26 @@ pub(crate) const DOMEXCEPTION: &str = "ep9:domexception";
 /// The host object kind of a DOMException (after the `\` tag).
 pub(crate) const HOST_DOMEXCEPTION: u32 = 1;
 
+/// The host object kind of a transferred MessagePort.
+pub(crate) const HOST_PORT: u32 = 2;
+
 /// The bytes of one value, and the blocks of the SharedArrayBuffers it names (the `u` tag
 /// gives an index into `sabs`).
+#[derive(Default)]
 pub(crate) struct Wire {
     pub(crate) bytes: Vec<u8>,
     pub(crate) sabs: Vec<SharedBlockRef>,
+    /// The value names a DOMException.
+    pub(crate) hosts: bool,
+}
+
+/// A serialized value with what its transfer list moved.
+pub(crate) struct Parcel<'s> {
+    pub(crate) wire: Wire,
+    /// What leaves with the value. Its `stores` are empty for `structuredClone`, which has `moved`.
+    pub(crate) cargo: Cargo,
+    /// `structuredClone`: a JS array of new ArrayBuffers, each with the store of a transferred one.
+    moved: Option<Local<'s, JsObject>>,
 }
 
 /// V8's message for a value that cannot be cloned (`kDataCloneError`).
@@ -94,6 +116,13 @@ pub(crate) fn cannot_clone(desc: &str) -> String {
 /// node's message for a host object that it does not clone (`clone_unsupported_type_str`): a
 /// URL and a URLSearchParams (`markTransferMode(this, false, false)`).
 pub(crate) const UNSUPPORTED_TYPE: &str = "Cannot clone object of unsupported type.";
+
+/// node's message for a port that is not in the transfer list (`clone_transfer_needed_str`).
+pub(crate) const TRANSFER_NEEDED: &str =
+    "Object that needs transfer was found in message but not listed in transferList";
+
+/// node's message for an entry that nobody can transfer (`clone_untransferable_str`).
+const NOT_TRANSFERABLE: &str = "Found invalid value in transferList.";
 
 /// V8's message for a detached ArrayBuffer (`kDataCloneErrorDetachedArrayBuffer`).
 pub(crate) const DETACHED: &str = "An ArrayBuffer is detached and could not be cloned.";
@@ -379,6 +408,9 @@ fn transfer_list<'s>(cx: &mut Cx<'s>, options: Local<'s>) -> JsResult<Option<Loc
 
 /// The length of a JS array that this module made.
 pub(crate) fn array_len<'s>(cx: &mut Cx<'s>, a: Local<'s, JsObject>) -> JsResult<u64> {
+    if let Some(n) = cx.array_length(a) {
+        return Ok(n);
+    }
     let n = cx.get(a, "length")?;
     Ok(n.as_number().map_or(0, |n| n as u64))
 }
@@ -403,77 +435,193 @@ fn structured_clone<'s>(
     clone_value(cx, k, args.get(0), list)
 }
 
-/// Serializes `value` with the transfer list `list` (a JS array of objects), detaches the
-/// transferred buffers, writes the data of the DOMExceptions, and reads the bytes back: node's
-/// `Message::Serialize` (with its `Finish`) and `Message::Deserialize`.
-pub(crate) fn clone_value<'s>(
+/// `structuredClone`: node's `Message::Serialize` (with its `Finish`) and `Message::Deserialize`.
+fn clone_value<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     value: Local<'s>,
     list: Option<Local<'s, JsObject>>,
 ) -> JsResult<Local<'s>> {
+    let parcel = serialize(cx, k, value, list, None)?;
+    let ports = worker_threads::open_ports(cx, k, parcel.cargo.ends)?;
+    let wire = parcel.wire;
+    let r = read(cx, k, &wire.bytes, &wire.sabs, parcel.moved, ports);
+    if r.is_err()
+        && let Some(ports) = ports
+    {
+        worker_threads::close_ports(cx, k, ports)?;
+    }
+    r
+}
+
+/// The ports of a transfer list.
+struct Ports<'s> {
+    /// Map: port -> its index.
+    map: Local<'s, JsObject>,
+    /// Their handles.
+    ids: Vec<u32>,
+}
+
+/// node's `Message::Serialize`: checks the transfer list `list` (a JS array), writes `value`, moves
+/// what the list names, and writes the data of the DOMExceptions. `source`: the port that sends the
+/// message, `None` for `structuredClone`: its value stays in this isolate, so a transferred ArrayBuffer
+/// keeps its store. For a message the bytes are copied out: the port that reads them can be on another
+/// thread.
+pub(crate) fn serialize<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    value: Local<'s>,
+    list: Option<Local<'s, JsObject>>,
+    source: Option<Local<'s>>,
+) -> JsResult<Parcel<'s>> {
+    let mut w = Writer::new(cx, k);
     let n = match list {
         Some(l) => array_len(cx, l)?,
         None => 0,
     };
-    let mut w = Writer::new(cx, k);
-    if let Some(l) = list {
-        // node_messaging.cc Message::Serialize: the checks per entry, in order.
+    let mut ports: Option<Ports<'s>> = None;
+    let mut buffers: u64 = 0;
+    if let Some(l) = list
+        && n > 0
+    {
+        let refuse = |cx: &mut Cx<'s>, text: &str| Err(data_clone_error(cx, k, text));
+        let brands = worker_threads::Brands::read(cx, k)?;
         let map = cx.new_collection(Local::null(), ObjectClass::Map);
         for i in 0..n {
             let e = cx.get_index(l, i)?;
-            if !cx.is_array_buffer(e) {
-                return Err(data_clone_error(
-                    cx,
-                    k,
-                    "Found invalid value in transferList.",
-                ));
+            let Some(o) = e.as_object() else {
+                return refuse(cx, NOT_TRANSFERABLE);
+            };
+            if brands.is_untransferable(cx, o)? {
+                return refuse(cx, "Cannot transfer object of unsupported type.");
             }
-            if cx.is_detached_buffer(e) {
-                return Err(data_clone_error(
-                    cx,
-                    k,
-                    "Cannot transfer object of unsupported type.",
-                ));
+            if cx.is_array_buffer(e) {
+                if cx.is_detached_buffer(e) {
+                    return refuse(cx, "Cannot transfer object of unsupported type.");
+                }
+                if cx.collection_has(map, ObjectClass::Map, e)? {
+                    return refuse(cx, "Transfer list contains duplicate ArrayBuffer");
+                }
+                cx.collection_set(map, ObjectClass::Map, e, Local::number(buffers as f64))?;
+                buffers += 1;
+                continue;
             }
-            if cx.collection_has(map, ObjectClass::Map, e)? {
-                return Err(data_clone_error(
-                    cx,
-                    k,
-                    "Transfer list contains duplicate ArrayBuffer",
-                ));
+            if source.is_some_and(|s| s.is_same_bits(&e)) {
+                return refuse(cx, "Transfer list contains source port");
             }
-            cx.collection_set(map, ObjectClass::Map, e, Local::number(i as f64))?;
+            let Some(id) = brands.port(cx, o) else {
+                return refuse(cx, NOT_TRANSFERABLE);
+            };
+            if !worker_threads::is_open(cx, id)? {
+                return refuse(cx, "MessagePort in transfer list is already detached");
+            }
+            let p = ports.get_or_insert_with(|| {
+                let ids: Vec<u32> = Vec::new();
+                let map = cx.new_collection(Local::null(), ObjectClass::Map);
+                Ports { map, ids }
+            });
+            if cx.collection_has(p.map, ObjectClass::Map, e)? {
+                return refuse(cx, "Transfer list contains duplicate MessagePort");
+            }
+            let index = Local::number(p.ids.len() as f64);
+            cx.collection_set(p.map, ObjectClass::Map, e, index)?;
+            p.ids.push(id);
         }
-        w.set_transfer(map);
+        w.set_transfer(map, ports.as_ref().map(|p| p.map));
     }
     w.header();
     w.value(cx, value)?;
     // After a write that succeeded, each transferred buffer is detached; its store goes to
     // the new buffer (one that a getter detached gives an empty one, as node).
+    let mut cargo = Cargo::default();
     let moved = match list {
-        Some(l) => {
+        Some(l) if buffers > 0 && source.is_some() => {
+            for i in 0..n {
+                let e = cx.get_index(l, i)?;
+                if cx.is_array_buffer(e) {
+                    cargo.stores.push(take_store(cx, e)?);
+                }
+            }
+            None
+        }
+        Some(l) if buffers > 0 => {
             let moved = cx.new_array();
+            let mut at: u64 = 0;
             let proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
             for i in 0..n {
                 let e = cx.get_index(l, i)?;
+                if !cx.is_array_buffer(e) {
+                    continue;
+                }
                 let nb = if cx.is_detached_buffer(e) {
                     cx.allocate_array_buffer(proto, 0, None)?
                 } else {
                     let len = cx.array_buffer_byte_length(e)?;
                     cx.array_buffer_copy_and_detach(e, proto, len, true)?
                 };
-                cx.create_data_property_index_or_throw(moved, i, nb)?;
+                cx.create_data_property_index_or_throw(moved, at, nb)?;
+                at += 1;
             }
             Some(moved.into())
         }
-        None => None,
+        _ => None,
     };
-    // node's Finish: the host objects' data after the detach (a `stack` getter sees the
+    // node's Finish: first the ports, then the data of the host objects (a `stack` getter sees the
     // detached buffers; an error here leaves them detached, as node).
+    for id in ports.map(|p| p.ids).unwrap_or_default() {
+        match worker_threads::take_end(cx, id)? {
+            Some(end) => cargo.ends.push(end),
+            // A getter of the value moved the port away (node's process ends here).
+            None => {
+                let text = "MessagePort in transfer list is already detached";
+                return Err(data_clone_error(cx, k, text));
+            }
+        }
+    }
     w.host_data(cx)?;
-    let wire = w.finish();
-    read(cx, k, &wire.bytes, &wire.sabs, moved)
+    Ok(Parcel {
+        wire: w.finish(),
+        cargo,
+        moved,
+    })
+}
+
+/// The error of an ArrayBuffer that gets no memory.
+const NO_MEMORY: &str = "Array buffer allocation failed";
+
+/// The bytes of the ArrayBuffer `b`, which is detached then. No bytes for one that is detached.
+fn take_store<'s>(cx: &mut Cx<'s>, b: Local<'s>) -> JsResult<Store> {
+    let mut bytes: Vec<u8> = Vec::new();
+    if cx.is_detached_buffer(b) {
+        return Ok(Store { bytes, max: None });
+    }
+    let len = cx.array_buffer_byte_length(b)?;
+    let max = cx.array_buffer_max_byte_length(b)?;
+    let room = usize::try_from(len).unwrap_or(usize::MAX);
+    if bytes.try_reserve_exact(room).is_err() {
+        return Err(cx.throw_range_error(NO_MEMORY));
+    }
+    cx.read_buffer_bytes(b, 0, len, &mut bytes)?;
+    cx.detach_array_buffer(b, Local::undefined())?;
+    Ok(Store { bytes, max })
+}
+
+/// A JS array of a new ArrayBuffer for each of `stores`; `None` if there is none.
+pub(crate) fn open_stores<'s>(
+    cx: &mut Cx<'s>,
+    stores: Vec<Store>,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    if stores.is_empty() {
+        return Ok(None);
+    }
+    let list = cx.new_array();
+    let proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
+    for (i, store) in (0u64..).zip(stores) {
+        let b = cx.allocate_array_buffer(proto, store.bytes.len() as u64, store.max)?;
+        cx.write_buffer_bytes(b, 0, &store.bytes)?;
+        cx.create_data_property_index_or_throw(list, i, b)?;
+    }
+    Ok(Some(list.into()))
 }
 
 // ---- the lazy globals ----------------------------------------------------------------------

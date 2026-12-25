@@ -13,6 +13,7 @@
 //!               dropped), report the first
 //!  Task::Io (an HTTP request: serve.rs) = the fetch handler, then the drain; a promise of the
 //!           handler ─► after the drain its answer, then one more drain (both: Ticks::Pushed)
+//!  Task::Wake (a message port) = one turn for each message (`VmHost::messages`)
 //!  after a Task::Io or a turn that gave an answer: Isolate::request_ended, once for all its answers
 //!           (the sampled tier asks how often a function runs in 1 request)
 //!  guard(throw) = K.hooks.fatal(error, "uncaughtException") (node/process.rs):
@@ -53,10 +54,10 @@ use crate::keep;
 use crate::loop_::{Stop, Task, Turn, TurnHost};
 use crate::module::{BOOT_NAME, EVAL_NAME, Hooks, ModuleId, WRAP_NAME, cjs};
 use crate::net::http::Next;
-use crate::node::process;
+use crate::node::{process, worker_threads};
 use crate::serve;
 use crate::state::ExitState;
-use crate::state::Shared;
+use crate::state::{self, Shared};
 
 /// node's exit code when an `uncaughtException` listener throws.
 const EXIT_HANDLER_THREW: u8 = 7;
@@ -131,7 +132,12 @@ fn drain<'s>(
             match keep::run_ticks(cx, k, maybe) {
                 Ok(true) => {}
                 Ok(false) => break,
-                Err(t) => guard(cx, k, t, threw)?,
+                Err(t) => {
+                    if let Some(rt) = state::current() {
+                        rt.tick_threw.set(true);
+                    }
+                    guard(cx, k, t, threw)?;
+                }
             }
         }
         if let Err(t) = cx.perform_microtask_checkpoint() {
@@ -349,6 +355,32 @@ impl<'a> VmHost<'a> {
         None
     }
 
+    /// The messages of the port `id` in one POLL (node's `MessagePort::OnMessage`): a turn for each.
+    /// The rest waits for the next POLL after the limit, after a message that cannot be read, and after
+    /// a tick that threw (a listener that throws does it in a tick) if the program goes on.
+    fn messages(&mut self, id: u32) -> Turn {
+        let shared = Rc::clone(&self.shared);
+        for _ in 0..worker_threads::limit(&shared, id) {
+            if self.terminated() {
+                return Turn::Continue;
+            }
+            let Some(message) = worker_threads::next(&shared, id) else {
+                return Turn::Continue;
+            };
+            let failed = Cell::new(false);
+            shared.tick_threw.set(false);
+            let turn = self.turn(|cx, k| worker_threads::deliver(cx, k, id, &message, &failed));
+            if turn != Turn::Continue {
+                return turn;
+            }
+            if failed.get() || shared.tick_threw.get() {
+                break;
+            }
+        }
+        worker_threads::again(&shared, id);
+        Turn::Continue
+    }
+
     /// The last turn of a run: `f` (the `exit` event), guarded, with no drain after it.
     pub(crate) fn last_turn(
         &mut self,
@@ -555,8 +587,13 @@ impl TurnHost for VmHost<'_> {
                     _ => Turn::Continue,
                 }
             }
-            // Stage 4: no op and no handle posts these yet.
-            Task::Completion { .. } | Task::Close(_) => Turn::Continue,
+            Task::Wake(id) => self.messages(id),
+            Task::Close(id) => {
+                worker_threads::end_port(&self.shared, id);
+                self.turn(|cx, k| worker_threads::closed(cx, k, id))
+            }
+            // Stage 4: no op posts these yet.
+            Task::Completion { .. } => Turn::Continue,
         }
     }
 

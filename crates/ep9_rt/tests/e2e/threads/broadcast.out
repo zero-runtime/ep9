@@ -1,0 +1,29 @@
+BroadcastChannel { name: 'x', active: true } 5 string
+true 0 name,close,postMessage,onmessage,onmessageerror [object EventTarget]
+no name -> throws TypeError ERR_MISSING_ARGS The "name" argument must be specified false
+no new -> TypeError
+a symbol -> throws TypeError undefined Cannot convert a Symbol value to a string false
+an object -> Q
+name is fixed -> x
+no message -> throws TypeError ERR_MISSING_ARGS The "message" argument must be specified false
+no clone -> throws DataCloneError 25 () => {} could not be cloned. true
+undefined -> undefined
+postMessage on {} -> throws TypeError ERR_INVALID_THIS Value of "this" must be of type BroadcastChannel false
+close on {} -> throws TypeError ERR_INVALID_THIS Value of "this" must be of type BroadcastChannel false
+ref on {} -> throws TypeError ERR_INVALID_THIS Value of "this" must be of type BroadcastChannel false
+unref on {} -> throws TypeError ERR_INVALID_THIS Value of "this" must be of type BroadcastChannel false
+name of the prototype -> throws TypeError ERR_INVALID_THIS Value of "this" must be of type BroadcastChannel false
+ref, unref -> true,true,true
+a port -> throws DataCloneError 25 Object that needs transfer was found in message but not listed in transferList true
+received { message: 'to b and e' } undefined
+a DOMException to two -> throws Error 0 Message could not be posted. true
+a DOMException to one -> throws Error 0 Message could not be posted. true
+a got from b true true 0
+a listener true
+b got { from: 'a' } true true 0
+b listener true
+b got to b and e true true 0
+b listener true
+closed -> throws InvalidStateError 11 BroadcastChannel is closed. true
+closed twice -> undefined
+x BroadcastChannel { name: 'x', active: false } true

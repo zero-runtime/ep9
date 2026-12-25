@@ -13,16 +13,18 @@ use ep9_vm::{
 };
 
 use super::write::{DATA_VIEW_TAG, ELEMENT_SIZES, VIEW_TAGS};
-use super::{BAD_DATA, BAD_VERSION, HOST_DOMEXCEPTION, MAX_DEPTH, MIN_VERSION, VERSION};
+use super::{BAD_DATA, BAD_VERSION, HOST_DOMEXCEPTION, HOST_PORT, MAX_DEPTH, MIN_VERSION, VERSION};
 
 /// Reads one value from `bytes` (with the header). `sabs`: the blocks that the `u` tag names;
-/// `moved`: a JS array of the transferred ArrayBuffers that the `t` tag names.
+/// `moved`: a JS array of the transferred ArrayBuffers that the `t` tag names; `ports`: one of the
+/// new ports of the transferred ends.
 pub(crate) fn read<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     bytes: &[u8],
     sabs: &[SharedBlockRef],
     moved: Option<Local<'s, JsObject>>,
+    ports: Option<Local<'s, JsObject>>,
 ) -> JsResult<Local<'s>> {
     let ids = cx.new_collection(Local::null(), ObjectClass::Map);
     let mut r = Reader {
@@ -34,6 +36,7 @@ pub(crate) fn read<'s>(
         next_id: 0,
         sabs,
         moved,
+        ports,
         depth: 0,
         hosts: None,
         host_count: 0,
@@ -55,6 +58,7 @@ struct Reader<'s, 'b> {
     next_id: u32,
     sabs: &'b [SharedBlockRef],
     moved: Option<Local<'s, JsObject>>,
+    ports: Option<Local<'s, JsObject>>,
     depth: u32,
     /// A JS array of the DOMExceptions made (at the first one), and their count.
     hosts: Option<Local<'s, JsObject>>,
@@ -248,12 +252,8 @@ impl<'s, 'b> Reader<'s, 'b> {
 
     fn one_byte(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s, JsString>> {
         let len = self.varint(cx)? as usize;
-        let units: Vec<u16> = self
-            .raw(cx, len)?
-            .iter()
-            .map(|&b| u16::from(b))
-            .collect::<Vec<u16>>();
-        cx.new_string_utf16(&units)
+        let bytes = self.raw(cx, len)?;
+        cx.new_string_latin1(bytes)
     }
 
     fn two_byte(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s, JsString>> {
@@ -373,9 +373,7 @@ impl<'s, 'b> Reader<'s, 'b> {
     }
 
     fn new_array(&mut self, cx: &mut Cx<'s>, length: u32) -> JsResult<Local<'s, JsObject>> {
-        let a = cx.new_array();
-        cx.set(a, "length", Local::number(f64::from(length)), true)?;
-        Ok(a.into())
+        Ok(cx.new_array_of_length(length).into())
     }
 
     /// `ReadSparseJSArray`.
@@ -545,17 +543,26 @@ impl<'s, 'b> Reader<'s, 'b> {
         Ok(b.into())
     }
 
+    /// The entry of the JS array `list` at the index that comes next in the bytes.
+    fn listed(
+        &mut self,
+        cx: &mut Cx<'s>,
+        list: Option<Local<'s, JsObject>>,
+    ) -> JsResult<Local<'s>> {
+        let i = self.varint(cx)?;
+        let Some(list) = list else {
+            return Err(self.bad(cx));
+        };
+        if u64::from(i) >= super::array_len(cx, list)? {
+            return Err(self.bad(cx));
+        }
+        cx.get_index(list, u64::from(i))
+    }
+
     /// `ReadTransferredJSArrayBuffer`: the buffer at an index of the transfer list.
     fn transferred(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
         let id = self.new_id();
-        let i = self.varint(cx)?;
-        let Some(moved) = self.moved else {
-            return Err(self.bad(cx));
-        };
-        if u64::from(i) >= super::array_len(cx, moved)? {
-            return Err(self.bad(cx));
-        }
-        let b = cx.get_index(moved, u64::from(i))?;
+        let b = self.listed(cx, self.moved)?;
         if !cx.is_array_buffer(b) {
             return Err(self.bad(cx));
         }
@@ -669,10 +676,16 @@ impl<'s, 'b> Reader<'s, 'b> {
 
     /// `ReadHostObject`: ep9's kinds; 1 is a DOMException with its index in the host list (the
     /// next one). As node's `messaging_deserialize_create_object`: a `new DOMException()` now
-    /// (it gets its id); its data comes after the value (`host_data`).
+    /// (it gets its id); its data comes after the value (`host_data`). 2 is a transferred port with its
+    /// index.
     fn host(&mut self, cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
         let id = self.new_id();
         let kind = self.varint(cx)?;
+        if kind == HOST_PORT {
+            let port = self.listed(cx, self.ports)?;
+            self.add(cx, id, port)?;
+            return Ok(port);
+        }
         if kind != HOST_DOMEXCEPTION {
             return Err(self.bad(cx));
         }

@@ -1,0 +1,97 @@
+ints 0 0 true true
+doubles 0 0 true true
+texts 0 0 true true
+mixed 0 0 true true
+objects 0 0 true true
+ints 1 1 true true
+doubles 1 1 true true
+texts 1 1 true true
+mixed 1 1 true true
+objects 1 1 true true
+ints 31 31 true true
+doubles 31 31 true true
+texts 31 31 true true
+mixed 31 31 true true
+objects 31 31 true true
+ints 32 32 true true
+doubles 32 32 true true
+texts 32 32 true true
+mixed 32 32 true true
+objects 32 32 true true
+ints 33 33 true true
+doubles 33 33 true true
+texts 33 33 true true
+mixed 33 33 true true
+objects 33 33 true true
+ints 64 64 true true
+doubles 64 64 true true
+texts 64 64 true true
+mixed 64 64 true true
+objects 64 64 true true
+ints 65 65 true true
+doubles 65 65 true true
+texts 65 65 true true
+mixed 65 65 true true
+objects 65 65 true true
+ints 100 100 true true
+doubles 100 100 true true
+texts 100 100 true true
+mixed 100 100 true true
+objects 100 100 true true
+double then int [ 1, 2.5 ] [ 2, '0,1' ]
+only ints in a store of doubles [ 1, 2 ] [ 2, '0,1' ]
+minus zero [ 1, -0 ] [ 2, '0,1' ]
+hole first [ <1 empty item>, 1, 2 ] [ 3, '1,2' ]
+hole in the middle [ 1, <1 empty item>, 3 ] [ 3, '0,2' ]
+hole last [ 1, 2, <1 empty item> ] [ 3, '0,1' ]
+hole after 40 [ 38, 39, 40, <4 empty items>, 'x' ] [ 8, '0,1,2,7' ]
+hole in doubles [ 1.5, 2.5, <2 empty items>, 3.5 ] [ 5, '0,1,4' ]
+named [ 1, 2, a: 1, b: [ 3 ] ] [ 2, '0,1,a,b' ]
+named, no element [ a: 1 ] [ 0, 'a' ]
+symbol key [ 1, 2 ] [ 2, '0,1' ]
+hidden name [ 1, 2 ] [ 2, '0,1' ]
+accessor element [ 1, 3, 3 ] [ 3, '0,1,2' ]
+hidden element [ 1, <1 empty item>, 3 ] [ 3, '0,2' ]
+read-only element [ 1, 5, 3 ] [ 3, '0,1,2' ]
+frozen [ 1, 2, 3 ] [ 3, '0,1,2' ]
+sealed [ 1.5, 2, 3 ] [ 3, '0,1,2' ]
+not extensible [ 'a', 'b' ] [ 2, '0,1' ]
+a class of Array [ 1, 2, 3 ] [ 3, '0,1,2' ]
+with a prototype [ 1, 2 ] [ 2, '0,1' ]
+a function throws DataCloneError () => {} could not be cloned.
+a symbol throws DataCloneError Symbol(x) could not be cloned.
+cycle true true true
+shorter [ 1, { x: 'ran' }, 3, <2 empty items> ] [ 5, '0,1,2' ]
+empty [ 1, { x: 'ran' }, <3 empty items> ] [ 5, '0,1' ]
+longer [ 1, { x: 'ran' }, 3, 'four', 5 ] [ 5, '0,1,2,3,4' ]
+other values [ 1, { x: 'ran' }, 'new', 'four', 5.5 ] [ 5, '0,1,2,3,4' ]
+all doubles now [ { x: 'ran' }, 1.5, 2 ] [ 3, '0,1,2' ]
+a hole now [ 1, { x: 'ran' }, 3, <1 empty item>, 5 ] [ 5, '0,1,2,4' ]
+an accessor now [ 1, { x: 'ran' }, 3, 'got', 5 ] [ 5, '0,1,2,3,4' ]
+frozen now [ 1, { x: 'ran' }, 3, 'four', 5 ] [ 5, '0,1,2,3,4' ]
+a name more [ 1, { x: 'ran' }, 3, 'four', 5, name: 'more' ] [ 5, '0,1,2,3,4,name' ]
+a prototype element [ 1, { x: 'ran' }, <1 empty item>, 'four', 5 ] [ 5, '0,1,3,4' ]
+order { '0': 'zero', '1': 'one', b: 1, a: 2 } 0,1,b,a
+hidden { a: 1, c: 3 } a,c
+accessor { a: 1, b: 2, c: 3 } a,b,c
+symbols { a: 1 } a
+no prototype { a: 1 } a
+__proto__ as a key { ['__proto__']: 1, a: 2 } __proto__,a
+15 true true
+16 true true
+17 true true
+40 true true
+object: deleted { a: 1, g: { x: 'ran' }, c: 'c', d: 4 } a,g,c,d
+object: other values { a: 1, g: { x: 'ran' }, b: 'new', c: 'c', d: [ 1 ] } a,g,b,c,d
+object: added { a: 1, g: { x: 'ran' }, b: 2, c: 'c', d: 4 } a,g,b,c,d
+object: hidden now { a: 1, g: { x: 'ran' }, b: 2, c: 'c', d: 4 } a,g,b,c,d
+object: accessor now { a: 1, g: { x: 'ran' }, b: 'got', d: 4 } a,g,b,d
+hidden, shown later { g: { x: 'ran' } } g
+texts {
+  '': '',
+  'é': 'é',
+  '€': '€',
+  '𝒳': '𝒳𝒳',
+  long: 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxé',
+  lone: '\ud800'
+} ,é,€,𝒳,long,lone

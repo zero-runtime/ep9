@@ -27,13 +27,13 @@
 // class). THIRD-PARTY-LICENSE, "undici".
 // ep9 changes: only the parts that MessageEvent uses; `util.inspect` is the host function
 // n.inspect; the file is one function expression; esbuild's `__name` helper is written out.
-// MessagePort and markAsUncloneable are not in ep9_rt yet: the MessagePort test is the
-// `setMessagePort` hook below (piece P3 PORT sets it; until then no value is a MessagePort, so
-// a `source` other than null and a `ports` list that is not empty throw as in node with a
-// non-port value), and a MessageEvent is not marked uncloneable (piece P5 adds the mark).
+// The MessagePort test is the `setMessagePort` hook below: node/worker_threads.rs gives the class
+// when it is made (until then no value is a MessagePort, so a `source` other than null and a
+// `ports` list that is not empty throw as in node with a non-port value). The mark of
+// markAsUncloneable is `isMessageEvent` below: the clone asks it.
 //
 // MessageEvent for ep9_rt (map M4 W6 piece P2 EVT). The completion value is a function
-// (Event, n) -> { MessageEvent, createFastMessageEvent, setMessagePort };
+// (Event, n) -> { MessageEvent, createFastMessageEvent, isMessageEvent, setMessagePort };
 // node/event_target.rs calls it once and keeps the record in K.mods["ep9:message_event"].
 (function (Event, n) {
   'use strict';
@@ -42,7 +42,7 @@
   const FunctionPrototypeSymbolHasInstance = Function.call.bind(Function.prototype[Symbol.hasInstance]);
   const kEnumerableProperty = { enumerable: true };
 
-  // The MessagePort class (piece P3 PORT), or undefined.
+  // The MessagePort class, or undefined.
   let MessagePortClass;
 
   const webidl = {
@@ -206,7 +206,7 @@
     return V;
   };
 
-  // piece P5 (markAsUncloneable of node:worker_threads) marks each MessageEvent here.
+  // node marks each MessageEvent as not cloneable here (see isMessageEvent).
   webidl.util.markAsUncloneable = () => {};
 
   // The bundle's form (esbuild): the class binding is `_MessageEvent` (the name in the "cannot
@@ -285,10 +285,15 @@
       messageEvent.#eventInit.ports ??= [];
       return messageEvent;
     }
+
+    static isMessageEvent(value) {
+      return #eventInit in value;
+    }
   };
 
-  const { createFastMessageEvent } = MessageEvent;
+  const { createFastMessageEvent, isMessageEvent } = MessageEvent;
   delete MessageEvent.createFastMessageEvent;
+  delete MessageEvent.isMessageEvent;
 
   Object.defineProperties(MessageEvent.prototype, {
     [Symbol.toStringTag]: {
@@ -364,7 +369,9 @@
     __proto__: null,
     MessageEvent,
     createFastMessageEvent,
-    // Piece P3 PORT: the MessagePort class that the `source` and `ports` checks accept.
+    // The brand check of the clone: an object that is a MessageEvent.
+    isMessageEvent,
+    // The MessagePort class that the `source` and `ports` checks accept.
     setMessagePort(C) {
       MessagePortClass = C;
     },

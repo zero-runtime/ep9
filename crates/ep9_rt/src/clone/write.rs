@@ -9,22 +9,24 @@
 //!                    ─► seen ─► `^` id   else id = next_id++ (before the checks, as V8)
 //!                    ─► callable / Proxy / the global ─► DataCloneError
 //!                    ─► by kind: Date RegExp Map Set buffer view wrapper Error array object
-//!                    ─► a URL, a URLSearchParams or a URLPattern (web::is_uncloneable) ─►
-//!                       DataCloneError
+//!                    ─► a URL, a URLSearchParams or a URLPattern (web::is_uncloneable), a
+//!                       MessageEvent, what markAsUncloneable marked ─► DataCloneError
 //!                    ─► a DOMException: `\` 1 and its index in the host list
+//!                    ─► a MessagePort of the transfer list: `\` 2 and its index in the list
 //!  host_data()  after the value (and after the detach of the transferred buffers): for each
 //!               DOMException of the host list, its name, message and stack (node's Finish)
 //! ```
 
 use ep9_vm::{
     Cx, IntrinsicId, JsObject, JsResult, JsString, Local, ObjectClass, PrimitiveType,
-    SharedBlockRef, Throw,
+    SharedBlockRef, Throw, WellKnownSymbol,
 };
 
 use super::{
-    DETACHED, HOST_DOMEXCEPTION, MAX_DEPTH, UNSUPPORTED_TYPE, VERSION, Wire, cannot_clone,
-    data_clone_error, describe,
+    DETACHED, HOST_DOMEXCEPTION, HOST_PORT, MAX_DEPTH, TRANSFER_NEEDED, UNSUPPORTED_TYPE, VERSION,
+    Wire, cannot_clone, data_clone_error, describe,
 };
+use crate::node::worker_threads::{self, Brands};
 
 /// The view tag of each element type (a Table 71 row: Int8 .. Float64).
 pub(crate) const VIEW_TAGS: [u8; 12] = *b"bBCwWdDqQhfF";
@@ -39,11 +41,17 @@ pub(crate) const DATA_VIEW_TAG: u8 = b'?';
 pub(crate) struct Writer<'s> {
     k: Local<'s, JsObject>,
     out: Vec<u8>,
+    /// The units of one string (one store for all of them).
+    units: Vec<u16>,
     /// Map: object -> id (a Number).
     ids: Local<'s, JsObject>,
     next_id: u32,
     /// Map: transferred ArrayBuffer -> its index in the transfer list.
     transfer: Option<Local<'s, JsObject>>,
+    /// Map: transferred port -> its index among the ports of the list.
+    ports: Option<Local<'s, JsObject>>,
+    /// Read at the first object that can have a mark of node:worker_threads.
+    brands: Option<Brands<'s>>,
     sabs: Vec<SharedBlockRef>,
     depth: u32,
     /// A JS array of the DOMExceptions met (made at the first one), and their count.
@@ -55,13 +63,17 @@ impl<'s> Writer<'s> {
     pub(crate) fn new(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> Writer<'s> {
         let ids = cx.new_collection(Local::null(), ObjectClass::Map);
         let out: Vec<u8> = Vec::new();
+        let units: Vec<u16> = Vec::new();
         let sabs: Vec<SharedBlockRef> = Vec::new();
         Writer {
             k,
             out,
+            units,
             ids,
             next_id: 0,
             transfer: None,
+            ports: None,
+            brands: None,
             sabs,
             depth: 0,
             hosts: None,
@@ -69,9 +81,14 @@ impl<'s> Writer<'s> {
         }
     }
 
-    /// The transfer map (ArrayBuffer -> index) of node's transfer list.
-    pub(crate) fn set_transfer(&mut self, map: Local<'s, JsObject>) {
-        self.transfer = Some(map);
+    /// The transfer maps of node's transfer list: ArrayBuffer -> index, port -> index.
+    pub(crate) fn set_transfer(
+        &mut self,
+        buffers: Local<'s, JsObject>,
+        ports: Option<Local<'s, JsObject>>,
+    ) {
+        self.transfer = Some(buffers);
+        self.ports = ports;
     }
 
     /// `FF 0F`: the version tag and the version.
@@ -113,6 +130,7 @@ impl<'s> Writer<'s> {
         Wire {
             bytes: self.out,
             sabs: self.sabs,
+            hosts: self.host_count > 0,
         }
     }
 
@@ -139,10 +157,9 @@ impl<'s> Writer<'s> {
     }
 
     fn number(&mut self, n: f64) {
-        let i = n as i32;
-        if f64::from(i) == n && !(n == 0.0 && n.is_sign_negative()) {
+        if is_int32(n) {
             self.out.push(b'I');
-            self.zigzag(i);
+            self.zigzag(n as i32);
         } else {
             self.out.push(b'N');
             self.double(n);
@@ -154,9 +171,11 @@ impl<'s> Writer<'s> {
     fn string(&mut self, cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<()> {
         let flat = cx.flatten(s)?;
         let len = cx.string_len(flat);
-        let mut units: Vec<u16> = Vec::with_capacity(len);
+        let mut units: Vec<u16> = std::mem::take(&mut self.units);
+        units.clear();
         cx.push_code_units(flat, 0, len, &mut units);
         self.units(&units);
+        self.units = units;
         Ok(())
     }
 
@@ -319,18 +338,32 @@ impl<'s> Writer<'s> {
         if self.is_symbol_wrapper(cx, o)? {
             return Err(self.cannot_clone(cx, o.into()));
         }
+        if cx.is_array(o) {
+            return self.array(cx, o);
+        }
+        // node marks a URL and a URLSearchParams as not cloneable (markTransferMode): V8 asks its
+        // delegate (IsHostObject) for a plain object and an error, and node's WriteHostObject refuses
+        // one with the mark (a URLPattern: a BaseObject with no clone step, refused the same way).
+        let brands = match self.brands {
+            Some(b) => b,
+            None => {
+                let b = Brands::read(cx, self.k)?;
+                self.brands = Some(b);
+                b
+            }
+        };
+        if let Some(id) = brands.port(cx, o) {
+            return self.port(cx, o, id);
+        }
+        if brands.is_uncloneable(cx, o)? {
+            return Err(data_clone_error(cx, self.k, UNSUPPORTED_TYPE));
+        }
         if cx.is_error(o) {
             if self.is_dom_exception(cx, o)? {
                 return self.dom_exception(cx, o);
             }
             return self.error(cx, o);
         }
-        if cx.is_array(o) {
-            return self.array(cx, o);
-        }
-        // node marks a URL and a URLSearchParams as not cloneable (markTransferMode): V8 asks its
-        // delegate (IsHostObject) for a plain object, and node's WriteHostObject refuses one (a
-        // URLPattern: a BaseObject with no clone step, refused the same way).
         if crate::web::is_uncloneable(cx, self.k, o)? {
             return Err(data_clone_error(cx, self.k, UNSUPPORTED_TYPE));
         }
@@ -535,6 +568,24 @@ impl<'s> Writer<'s> {
         Ok(())
     }
 
+    /// A MessagePort (`WriteHostObject`): kind 2 and its index in the transfer list.
+    fn port(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>, id: u32) -> JsResult<()> {
+        if !worker_threads::is_open(cx, id)? {
+            return Err(data_clone_error(cx, self.k, UNSUPPORTED_TYPE));
+        }
+        let index = match self.ports {
+            Some(ports) => cx.collection_get(ports, ObjectClass::Map, o)?,
+            None => None,
+        };
+        let Some(index) = index.and_then(|i| i.as_number()) else {
+            return Err(data_clone_error(cx, self.k, TRANSFER_NEEDED));
+        };
+        self.out.push(b'\\');
+        self.varint(u64::from(HOST_PORT));
+        self.varint(index as u64);
+        Ok(())
+    }
+
     /// `WriteJSError`: the own `message` and `cause` descriptors first, then `name` (one of the
     /// 6 native kinds, else Error), the message, `stack` if a string, the cause.
     fn error(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<()> {
@@ -584,8 +635,17 @@ impl<'s> Writer<'s> {
     /// the sparse form writes only the enumerable keys. A dense array of Numbers with one that
     /// is not an int32 is V8's double kind: every element is written as `N`.
     fn array(&mut self, cx: &mut Cx<'s>, a: Local<'s, JsObject>) -> JsResult<()> {
-        let length = cx.get(a, "length")?;
-        let length = length.as_number().map_or(0, |n| n as u64);
+        let length = super::array_len(cx, a)?;
+        if let Some(elements) = self.elements(cx, a, length)? {
+            self.out.push(b'A');
+            self.varint(length);
+            self.write_elements(cx, a, length, elements)?;
+            let n = self.properties(cx, a, true)?;
+            self.out.push(b'$');
+            self.varint(u64::from(n));
+            self.varint(length);
+            return Ok(());
+        }
         let keys = cx.own_property_keys(a)?;
         let mut indices: u64 = 0;
         let mut data = true;
@@ -608,12 +668,7 @@ impl<'s> Writer<'s> {
                 {
                     let v = d.value.unwrap_or_else(Local::undefined);
                     match v.as_number() {
-                        Some(n) => {
-                            let i = n as i32;
-                            if f64::from(i) != n || (n == 0.0 && n.is_sign_negative()) {
-                                doubles = true;
-                            }
-                        }
+                        Some(n) => doubles |= !is_int32(n),
                         None => numbers = false,
                     }
                 }
@@ -645,19 +700,119 @@ impl<'s> Writer<'s> {
                 continue;
             };
             let v = self.read_desc(cx, a, d)?;
-            match v.as_number() {
-                Some(n) if as_doubles => {
-                    self.out.push(b'N');
-                    self.double(n);
-                }
-                _ => self.value(cx, v)?,
-            }
+            self.element(cx, v, as_doubles)?;
         }
         let n = self.properties(cx, a, true)?;
         self.out.push(b'$');
         self.varint(u64::from(n));
         self.varint(length);
         Ok(())
+    }
+
+    /// The fast form of the test of [`Writer::array`], in one pass and with no key: `Some` if each index
+    /// of `a` below `length` is an own element. An extensible Array whose elements are a dense store
+    /// has them with the default attributes (any other one moves the elements into a dictionary, and
+    /// a frozen or sealed Array is not extensible).
+    fn elements(
+        &mut self,
+        cx: &mut Cx<'s>,
+        a: Local<'s, JsObject>,
+        length: u64,
+    ) -> JsResult<Option<Elements<'s>>> {
+        if length == 0 || !cx.is_extensible(a)? {
+            return Ok(None);
+        }
+        let (mut numbers, mut doubles) = (true, false);
+        let mut see = |v: Local<'s>| match v.as_number() {
+            Some(n) => doubles |= !is_int32(n),
+            None => numbers = false,
+        };
+        let mut items = [Local::undefined(); ITEMS];
+        let mut at = cx.dense_items(a, 0, &mut items);
+        if at == 0 {
+            // An Array of doubles, one with a dictionary, or a hole.
+            let copy = cx.new_array().into();
+            if cx.dense_count(a) < length || cx.dense_copy(copy, 0, a, 0, length, 0)? < length {
+                return Ok(None);
+            }
+            for i in 0..length {
+                see(cx.get_index(copy, i)?);
+            }
+            let as_doubles = numbers && doubles;
+            let copy = Some(copy);
+            return Ok(Some(Elements { as_doubles, copy }));
+        }
+        items.iter().take(at).for_each(|&v| see(v));
+        while (at as u64) < length {
+            let n = cx.dense_items(a, at as u64, &mut items);
+            if n == 0 {
+                return Ok(None);
+            }
+            items.iter().take(n).for_each(|&v| see(v));
+            at += n;
+        }
+        let as_doubles = numbers && doubles;
+        Ok(Some(Elements {
+            as_doubles,
+            copy: None,
+        }))
+    }
+
+    /// The elements that [`Writer::elements`] found, each one as it is now: a getter in an earlier
+    /// element can change the array.
+    fn write_elements(
+        &mut self,
+        cx: &mut Cx<'s>,
+        a: Local<'s, JsObject>,
+        length: u64,
+        elements: Elements<'s>,
+    ) -> JsResult<()> {
+        if let Some(copy) = elements.copy {
+            // (numbers: no code runs)
+            for i in 0..length {
+                let v = cx.get_index(copy, i)?;
+                self.element(cx, v, elements.as_doubles)?;
+            }
+            return Ok(());
+        }
+        let mut items = [Local::undefined(); ITEMS];
+        let mut i: u64 = 0;
+        while i < length {
+            let n = cx.dense_items(a, i, &mut items) as u64;
+            if n == 0 {
+                let key = cx.to_property_key(Local::number(i as f64))?;
+                match cx.get_own_property(a, key)? {
+                    Some(d) => {
+                        let v = self.read_desc(cx, a, d)?;
+                        self.element(cx, v, elements.as_doubles)?;
+                    }
+                    None => self.out.push(b'-'),
+                }
+                i += 1;
+                continue;
+            }
+            for &v in items.iter().take(n.min(length - i) as usize) {
+                self.element(cx, v, elements.as_doubles)?;
+                i += 1;
+                if v.is_object() {
+                    // Code may have run.
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One element; `as_doubles`: a Number of an array of V8's double kind.
+    fn element(&mut self, cx: &mut Cx<'s>, v: Local<'s>, as_doubles: bool) -> JsResult<()> {
+        match v.as_number() {
+            Some(n) if as_doubles => {
+                self.out.push(b'N');
+                self.double(n);
+                Ok(())
+            }
+            _ => self.value(cx, v),
+        }
     }
 
     /// The value of a property from its descriptor: a getter runs with `o` as this.
@@ -685,8 +840,14 @@ impl<'s> Writer<'s> {
         o: Local<'s, JsObject>,
         skip_indices: bool,
     ) -> JsResult<u32> {
+        if !skip_indices && let Some(n) = self.fields(cx, o)? {
+            return Ok(n);
+        }
         let keys = cx.own_property_keys(o)?;
         let count = super::array_len(cx, keys.into())?;
+        if skip_indices && self.only_indices(cx, keys.into(), count)? {
+            return Ok(0);
+        }
         let mut take: Vec<bool> = Vec::with_capacity(count as usize);
         for i in 0..count {
             let key = cx.get_index(keys, i)?;
@@ -719,6 +880,76 @@ impl<'s> Writer<'s> {
         }
         Ok(written)
     }
+
+    /// The keys `keys` of an Array are its indices, `length` and symbols. The indices come first, the
+    /// symbols last, and `length` is the first name.
+    fn only_indices(
+        &mut self,
+        cx: &mut Cx<'s>,
+        keys: Local<'s, JsObject>,
+        count: u64,
+    ) -> JsResult<bool> {
+        for i in (0..count).rev() {
+            if let Some(key) = cx.get_index(keys, i)?.as_string() {
+                let length = cx.key("length");
+                return Ok(key.is_same_bits(&length));
+            }
+        }
+        Ok(false)
+    }
+
+    /// [`Writer::properties`] of an object with few keys, all of them names of data properties
+    /// ([`Cx::own_data_fields`]): `None` for any other one.
+    fn fields(&mut self, cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<Option<u32>> {
+        let no_key = cx.well_known_symbol(WellKnownSymbol::ITERATOR).into();
+        let mut fields = [(no_key, Local::undefined()); FIELDS];
+        let Some(count) = cx.own_data_fields(o, &mut fields) else {
+            return Ok(None);
+        };
+        let mut take = [false; FIELDS];
+        for (t, &(key, _)) in take.iter_mut().zip(&fields).take(count) {
+            *t = cx
+                .get_own_property(o, key)?
+                .is_some_and(|d| d.enumerable == Some(true));
+        }
+        let mut written: u32 = 0;
+        // Code may have run since the values were read.
+        let mut ran = false;
+        for (t, (key, mut value)) in take.into_iter().zip(fields).take(count) {
+            let (true, Some(name)) = (t, key.as_string()) else {
+                continue;
+            };
+            if ran {
+                let Some(d) = cx.get_own_property(o, key)? else {
+                    continue;
+                };
+                value = self.read_desc(cx, o, d)?;
+            }
+            self.string(cx, name)?;
+            self.value(cx, value)?;
+            ran |= value.is_object();
+            written += 1;
+        }
+        Ok(Some(written))
+    }
+}
+
+/// The most keys of an object that [`Writer::fields`] takes, and how many elements of an Array are read
+/// in one step.
+const FIELDS: usize = 16;
+const ITEMS: usize = 32;
+
+/// What [`Writer::elements`] found.
+struct Elements<'s> {
+    /// All are Numbers and one is no int32: V8's double kind.
+    as_doubles: bool,
+    /// The elements, if they are a store of doubles.
+    copy: Option<Local<'s, JsObject>>,
+}
+
+/// `n` is an int32 that is not -0.
+fn is_int32(n: f64) -> bool {
+    f64::from(n as i32) == n && !(n == 0.0 && n.is_sign_negative())
 }
 
 /// The number of bytes of the varint of `n`.

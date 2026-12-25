@@ -969,3 +969,78 @@ fn import_meta_of_eval_module_code() {
     );
     assert_eq!((status, out.as_str()), (0, want.as_str()));
 }
+
+/// `node:worker_threads` with a broken record in the keep table (rule G-9: user code can write it):
+/// each use throws or does its work, and none panics; the loop goes on.
+#[test]
+fn a_broken_record_of_the_message_ports_is_an_error_not_a_crash() {
+    let code = r"
+const K = globalThis[Symbol.for('ep9.rt')];
+const wt = require('worker_threads');
+wt.markAsUncloneable({});
+const { inner } = K.mods['ep9:worker_io'];
+const turn = () => new Promise((r) => setImmediate(() => setImmediate(() => setImmediate(r))));
+const bad = [undefined, null, 5, 'x', {}, [], new Map(), new WeakSet(), () => {}, () => { throw 1; }];
+let threw = 0, uncaught = 0, ran = 0;
+process.on('uncaughtException', () => { uncaught++; });
+const use = async (set) => {
+  const { port1, port2 } = new MessageChannel(), other = new MessageChannel(), buffer = new ArrayBuffer(8);
+  const b = new BroadcastChannel('x');
+  port2.on('message', () => {});
+  other.port1.close();
+  port1.postMessage(1);
+  port1.postMessage({ p: other.port2, buffer }, [other.port2, buffer]);
+  const back = set();
+  for (const f of [
+    () => new MessageChannel(), () => new BroadcastChannel('x'), () => port1.postMessage({}), () => b.postMessage(1),
+    () => { const a = new ArrayBuffer(1); port1.postMessage(a, [a]); }, () => port1.start(), () => port1.ref(), () => port1.unref(), () => port1.hasRef(),
+    () => wt.receiveMessageOnPort(port1), () => wt.receiveMessageOnPort(port2), () => structuredClone({ port1 }, { transfer: [port1] }), () => structuredClone({}),
+    () => wt.isMarkedAsUntransferable({}), () => wt.markAsUntransferable({}), () => port1.close(),
+  ]) { ran++; try { f(); } catch { threw++; } }
+  await turn();
+  back();
+  for (const p of [port1, port2, b]) p.close();
+  await turn();
+};
+(async () => {
+  await use(() => () => {});
+  print(threw, uncaught);
+  for (let i = 0; i < 8; i++) for (const v of bad) await use(() => { const old = inner[i]; inner[i] = v; return () => { inner[i] = old; }; });
+  for (const name of ['ep9:worker_io', 'ep9:transfer_marks', 'ep9:message_event']) for (const v of bad.slice(1)) {
+    await use(() => { const old = K.mods[name]; K.mods[name] = v; return () => { K.mods[name] = old; }; });
+  }
+  print('done', ran, threw > 100, uncaught > 10);
+  process.exit(0);
+})();
+";
+    let (status, out) = run_entry(Entry::Eval {
+        code: code.to_string(),
+        kind: ep9_rt::EntryKind::Auto,
+    });
+    assert_eq!((status, out.as_str()), (0, "0 0\ndone 1728 true true\n"));
+}
+
+/// The ports in messages that nobody reads leave the table of the runtime.
+#[test]
+fn unread_messages_leave_nothing_behind() {
+    let code = r"
+const { inner } = globalThis[Symbol.for('ep9.rt')].mods[(new MessageChannel().port1.close(), 'ep9:worker_io')];
+const size = () => Object.getOwnPropertyDescriptor(Map.prototype, 'size').get.call(inner[3]);
+const channels = Array.from({ length: 200 }, () => new MessageChannel());
+for (const { port1 } of channels) {
+  const moved = new MessageChannel(), buffer = new ArrayBuffer(64);
+  port1.postMessage({ buffer, port: moved.port1 }, [buffer, moved.port1]);
+  moved.port2.on('close', () => { closed++; });
+  moved.port2.ref();
+}
+let closed = 0;
+print(size());
+for (const { port2 } of channels) port2.close();
+process.on('beforeExit', () => print(size(), closed));
+";
+    let (status, out) = run_entry(Entry::Eval {
+        code: code.to_string(),
+        kind: ep9_rt::EntryKind::Auto,
+    });
+    assert_eq!((status, out.as_str()), (0, "802\n0 200\n"));
+}

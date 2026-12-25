@@ -1,0 +1,27 @@
+A 1
+A post on a closing port undefined
+A 2
+A 3
+A 4
+A immediate
+A port2 close close
+A port2 close event close MessagePortCloseEvent false false
+A callback true 1 close
+A port1 close
+B b1
+B a1
+B immediate
+B immediate of a1
+C still open false
+{ message: 1 } { message: 2 } undefined false
+C port2 close
+C end false undefined
+D first 1
+D false 0 newListener,removeListener
+D second 2
+D second 3
+E null false
+E function true
+E null false
+E { message: 'stays' }
+F event one
