@@ -1,0 +1,5 @@
+B a=0,n=1,t=B true C a=0,n=2,t=C true D a=0,n=3,t=D,d=1 true E a=0,n=3,t=E,d=1 true
+B a=1,n=1,t=B true C a=1,n=2,t=C true D a=1,n=3,t=D,d=1 true E a=1,n=3,t=E,d=1 true
+B a=2,n=1,t=B true C a=2,n=2,t=C true D a=2,n=3,t=D,d=1 true E a=2,n=3,t=E,d=1 true
+B a=3,n=1,t=B true C a=3,n=2,t=C true D a=3,n=3,t=D,d=1 true E a=3,n=3,t=E,d=1 true
+C a=7,n=3,t=C true B a=undefined,n=0,t=B true E a=1,n=1,t=E true

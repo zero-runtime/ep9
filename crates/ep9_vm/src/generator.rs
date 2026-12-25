@@ -1562,7 +1562,7 @@ pub(crate) fn fast_switch(st: &mut St<'_>, generator: R, table: K) -> Flow {
 
 /// The jump table that constant `k` of `fi` is, if it is one.
 #[inline(always)]
-fn jump_table(fi: &FunctionInfo, k: K) -> Option<&[u32]> {
+pub(crate) fn jump_table(fi: &FunctionInfo, k: K) -> Option<&[u32]> {
     let functions = &fi.loaded_unit()?.unit.functions;
     let f = functions.get(fi.function_id as usize)?;
     match f.constants.get(k.0 as usize)? {

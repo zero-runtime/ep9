@@ -11,6 +11,8 @@
 //! | `a_full_stack_in_a_constructor` | a RangeError in the caller, and the program goes on |
 //! | `termination_in_a_constructor` | a terminate request stops a loop in a constructor and a loop of constructs |
 //! | `the_stack_trace_of_a_constructor` | the names and the places are those of T0 |
+//! | `the_frames_of_classes_with_fields` | a class with fields and a default constructor pushes its frames and those of its parents in 1 step, also at its first construct, from T1 code of both forms |
+//! | `the_constructor_after_default_ones_is_sampled` | a construct that passes default constructors samples the constructor that runs, so it can get code; T0, no hook makes code here |
 //! | `form_t_text_constructs_directly` | entry 25 makes nearly each `new` of a program: a class, fields, a derived class, a plain function, 1 in dictionary mode. A count of the VM: only in a build with `--features ep9_vm/tier-stats` |
 //!
 //! Every test body runs on a worker thread with a time guard of 120 s. Windows makes form N.
@@ -27,7 +29,8 @@ mod t1;
 use std::cell::RefCell;
 
 use ep9_baseline::Control;
-use ep9_vm::{Args, Cx, Dispatch, Feedback, Isolate, JsResult, Local};
+use ep9_vm::tier::{HotReason, TierHooks, TierStart};
+use ep9_vm::{Args, Cx, Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, JsResult, Local};
 use t1::{Plan, isolate_of, isolate_with, plan, seen, t0_isolate};
 
 fn guarded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -352,6 +355,78 @@ fn form_t_text_constructs_directly() {
             // counts are totals of the process, and the tests of this file run at the same time.
             let direct: u64 = (0..3).map(|i| after[i] - before[i]).sum();
             assert!(direct > ROUNDS * 9 / 10, "{ctor}: {before:?} {after:?}");
+        }
+    });
+}
+
+#[test]
+fn the_frames_of_classes_with_fields() {
+    guarded(|| {
+        // Each class has its first construct in a function that has code, while the class has none.
+        let src = "class A { constructor(a, b) { this.a = a; this.b = b; this.t = new.target.name; } }
+            class B extends A { x = this.a + 1; } class C extends B {} class D extends C { y = this.x + 1; } class E extends D {}
+            class T extends B { z = null.z; } class O extends (class { constructor() { return { o: 1 }; } }) { w = 4; }
+            const row = (o) => { let s = ''; for (const k in o) s += k + o[k]; return s; };
+            const make = [() => new B(1), () => new C(1, 2), () => new D(1, 2, 3), () => new E(5), () => new T(1), () => new O(1), () => new D(...[7, 8])];
+            const list = [];
+            for (let i = 0; i < 4; i++) for (const f of make) { let s; try { s = row(f()); } catch (e) { s = 'throws'; } list[list.length] = s; }
+            let all = ''; for (let i = 0; i < list.length; i++) all += list[i] + ' '; all;";
+        let want =
+            "a1bundefinedtBx2 a1b2tCx2 a1b2tDx2y3 a5bundefinedtEx6y7 throws o1w4 a7b8tDx8y9 ";
+        assert_eq!(same(src, true), want.repeat(4));
+    });
+}
+
+thread_local! {
+    /// The functions that [`NAMES`] saw in a sample.
+    static SAMPLED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Notes the function of each sample and makes no code.
+static NAMES: TierHooks = TierHooks {
+    on_hot: |_, f, reason| {
+        if reason != HotReason::VectorMade {
+            SAMPLED.with(|s| s.borrow_mut().push(format!("{f:?}")));
+        }
+    },
+    on_osr: |_, _, _| 0,
+    on_invalidate: |_, _| {},
+};
+
+/// `Base` has no loop and no call, so it has no poll of its own: its only samples are those of the
+/// constructs that take the last budget unit.
+#[test]
+fn the_constructor_after_default_ones_is_sampled() {
+    guarded(|| {
+        for (classes, made) in [
+            ("class C extends Base {}", "new C(i)"),
+            ("class C extends Base {} class D extends C {}", "new D(i)"),
+            (
+                "class C extends Base {} class D extends C {} class E extends D {} class F extends E {}",
+                "new F(i)",
+            ),
+            (
+                "let C = Base; for (let k = 0; k < 20; k++) C = class extends C {};",
+                "new C(i)",
+            ),
+            ("class C extends Base { f = i; }", "new C(i)"),
+            (
+                "class C extends Base { f = 1; } class D extends C { g = 2; }",
+                "new D(i)",
+            ),
+        ] {
+            let src = format!(
+                "let i = 0; class Base {{ constructor(v) {{ this.v = ((v ^ 5) + (v & 7)) & 1023; }} }} {classes}
+                 let s = 0; for (; i < 60000; i++) s = (s + ({made}).v) & 65535; s;"
+            );
+            let exec = ExecOptions::jit().tier_hooks(&NAMES, TierStart::Sampled);
+            let mut iso = Isolate::new_with(IsolateConfig::default(), exec).expect("an isolate");
+            let got = text(&mut iso, &src);
+            assert!(got.is_ok(), "{classes}: {got:?}");
+            assert_eq!(got, text(&mut t0_isolate(), &src), "{classes}");
+            let names = SAMPLED.with(RefCell::take);
+            let base = names.iter().filter(|n| n.contains("\"Base\"")).count();
+            assert!(base > 1, "{classes} {made}: {names:?}");
         }
     });
 }

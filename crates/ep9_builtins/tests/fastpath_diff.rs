@@ -605,6 +605,39 @@ const INVENTORY: &[FastPath] = &[
                the host call, with the bound this and arguments read from the bound function; off: a \
                decoded call site, an argument buffer and the walk of the bound chain",
     },
+    // ---- the constructs with short paths (the switch) ----
+    FastPath {
+        id: "construct-defaults",
+        site: "crates/ep9_vm/src/construct_ic.rs PAST-DEFAULTS: past_defaults (from fast, \
+               construct_direct, default_fields, construct_frames; T1 code: native.rs construct_frame)",
+        off: Off::Switch,
+        what: "a construct of a class whose default constructor only passes its arguments on: the frame \
+               of the first constructor above it, with the class in the stub frame below; off: the \
+               bytecode of each default constructor (the rest array, ConstructWithSpread)",
+    },
+    FastPath {
+        id: "construct-default-fields",
+        site: "crates/ep9_vm/src/interp/slow/call.rs default_fields",
+        off: Off::Switch,
+        what: "a construct of a class with instance fields and a default constructor: its frame at the \
+               place after super(...), and the frame of the parent with the arguments of the construct; \
+               off: the bytecode of the default constructor",
+    },
+    FastPath {
+        id: "construct-bound",
+        site: "crates/ep9_vm/src/interp/slow/call.rs construct_bound",
+        off: Off::Switch,
+        what: "a construct of a bound function whose target is a bytecode constructor: the frame of the \
+               target; off: a decoded call site, an argument buffer and the walk of the bound chain",
+    },
+    FastPath {
+        id: "reflect-construct",
+        site: "crates/ep9_vm/src/interp/slow/call.rs reflect_construct (from short_reflect and \
+               host_entry; leaf.rs CONSTRUCT)",
+        off: Off::Switch,
+        what: "Reflect.construct of a bytecode constructor with an unmodified arguments object or a \
+               packed Array: the frame of the constructor, pushed from the list; off: the builtin",
+    },
     FastPath {
         id: "iter-direct",
         site: "crates/ep9_vm/src/abi/iter.rs get_iterator_from_method, iterator_step_value \
@@ -3769,6 +3802,62 @@ const CASES: &[Case] = &[
              for (var t of [Symbol(), 1n, { valueOf: function () { throw new EvalError('t'); } }]) try { String.fromCharCode(t, 90); } catch (e) { print(e.name, e.message); }\n\
              print(String.fromCharCode().length, String.fromCharCode(65, 90).slice(0, 1) === 'A', ({ A: 1 })[String.fromCharCode(65, 90).slice(0, 1)]);",
         ),
+    },
+    // ---- the constructs with short paths ----
+    // (The scripts of `default_constructors.rs`, which has the lines that each must print.)
+    Case {
+        path: "construct-defaults",
+        name: "chains of 1 to 4 levels",
+        src: include_str!("default_constructors/chain.js"),
+        spec: None,
+    },
+    Case {
+        path: "construct-defaults",
+        name: "a changed [[Prototype]] between 2 constructs",
+        src: include_str!("default_constructors/changed.js"),
+        spec: None,
+    },
+    Case {
+        path: "construct-defaults",
+        name: "a changed [[Prototype]] during a construct",
+        src: include_str!("default_constructors/during.js"),
+        spec: None,
+    },
+    Case {
+        path: "construct-defaults",
+        name: "builtins as the parent",
+        src: include_str!("default_constructors/hosts.js"),
+        spec: None,
+    },
+    Case {
+        path: "construct-defaults",
+        name: "the stack text",
+        src: include_str!("default_constructors/stack.js"),
+        spec: None,
+    },
+    Case {
+        path: "construct-default-fields",
+        name: "the order of the initializers, a throw, an object from the parent",
+        src: include_str!("default_constructors/fields.js"),
+        spec: None,
+    },
+    Case {
+        path: "construct-default-fields",
+        name: "the stack text",
+        src: include_str!("default_constructors/stack.js"),
+        spec: None,
+    },
+    Case {
+        path: "construct-bound",
+        name: "bound classes and functions, bound twice, as a new.target, with a Proxy",
+        src: include_str!("default_constructors/bound.js"),
+        spec: None,
+    },
+    Case {
+        path: "reflect-construct",
+        name: "each kind of list, the errors, the order of the reads",
+        src: include_str!("default_constructors/reflect.js"),
+        spec: None,
     },
     // ---- call-bound ----
     Case {

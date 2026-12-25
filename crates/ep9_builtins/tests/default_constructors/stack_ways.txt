@@ -1,0 +1,32 @@
+0 proxy A (test.js:1:36) | C (test.js:1:83) | show (test.js:3:111) | test.js:8:1
+0 belowProxy A (test.js:1:36) | C (test.js:1:83) | PB (test.js:5:33) | show (test.js:3:111) | test.js:8:1
+0 belowProxy2 A (test.js:1:36) | C (test.js:1:83) | PC (test.js:5:74) | show (test.js:3:111) | test.js:8:1
+0 superProxy A (test.js:1:36) | C (test.js:1:83) | PD (test.js:5:164) | show (test.js:3:111) | test.js:8:1
+0 bound A (test.js:1:36) | C (test.js:1:83) | show (test.js:3:111) | test.js:8:1
+0 belowBound A (test.js:1:36) | C (test.js:1:83) | KB (test.js:6:33) | show (test.js:3:111) | test.js:8:1
+0 superBound A (test.js:1:36) | C (test.js:1:83) | KC (test.js:6:123) | show (test.js:3:111) | test.js:8:1
+0 farProxy A (test.js:1:36) | C (test.js:1:83) | P3 (test.js:7:46) | show (test.js:3:111) | test.js:8:1
+0 farBound A (test.js:1:36) | C (test.js:1:83) | K3 (test.js:7:114) | show (test.js:3:111) | test.js:8:1
+0 superFar A (test.js:1:36) | C (test.js:1:83) | PF (test.js:7:228) | show (test.js:3:111) | test.js:8:1
+0 reflect A (test.js:1:36) | C (test.js:1:83) | R1 (test.js:9:67) | show (test.js:3:111) | test.js:19:1
+0 reflectParent A (test.js:1:36) | C (test.js:1:83) | R2 (test.js:10:73) | show (test.js:3:111) | test.js:19:1
+0 reflectBound A (test.js:1:36) | C (test.js:1:83) | R3 (test.js:11:111) | show (test.js:3:111) | test.js:19:1
+0 newParent A (test.js:1:36) | C (test.js:1:83) | R4 (test.js:12:61) | show (test.js:3:111) | test.js:19:1
+0 arrow A (test.js:1:36) | C (test.js:1:83) | f (test.js:13:66) | S1 (test.js:13:75) | show (test.js:3:111) | test.js:19:1
+0 spread A (test.js:1:36) | S2 (test.js:14:55) | show (test.js:3:111) | test.js:19:1
+0 newBefore A (test.js:1:36) | C (test.js:1:83) | S3 (test.js:15:64) | show (test.js:3:111) | test.js:19:1
+0 newInside A (test.js:1:36) | C (test.js:1:83) | S4 (test.js:16:71) | show (test.js:3:111) | test.js:19:1
+0 newTarget A (test.js:1:36) | S5 (test.js:17:82) | show (test.js:3:111) | test.js:19:1
+0 wide A (test.js:1:36) | S6 (test.js:18:1513) | show (test.js:3:111) | test.js:19:1
+0 none show (test.js:3:111) | test.js:25:1
+0 chain V3 (test.js:20:73) | show (test.js:3:111) | test.js:25:1
+0 superError W1 (test.js:21:86) | show (test.js:3:111) | test.js:25:1
+0 newError V3 (test.js:20:73) | W2 (test.js:21:153) | show (test.js:3:111) | test.js:25:1
+0 fieldsError W3 (test.js:22:19) | show (test.js:3:111) | test.js:25:1
+0 reflectError V3 (test.js:20:73) | W4 (test.js:22:116) | show (test.js:3:111) | test.js:25:1
+0 host H1 (test.js:23:50) | show (test.js:3:111) | test.js:25:1
+0 newHost M2 (test.js:20:119) | H2 (test.js:23:117) | show (test.js:3:111) | test.js:25:1
+0 fieldsHost H3 (test.js:23:188) | show (test.js:3:111) | test.js:25:1
+0 nul N0 (test.js:24:11) | show (test.js:3:111) | test.js:25:1
+0 nul2 N1 (test.js:24:48) | show (test.js:3:111) | test.js:25:1
+0 superNul N2 (test.js:24:136) | show (test.js:3:111) | test.js:25:1

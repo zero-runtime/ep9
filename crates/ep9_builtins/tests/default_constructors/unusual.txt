@@ -1,0 +1,14 @@
+0 BP v,t 0,1 CP v,t 0 DP v,t,d b,0 BB v,t b,0 CB v,t,c prototype,BP,CP,DP
+true TypeError TypeError TypeError TypeError
+1 BP v,t 1,1 CP v,t 1 DP v,t,d b,1 BB v,t b,1 CB v,t,c BP,CP,DP
+true TypeError TypeError TypeError TypeError
+2 BP v,t 2,1 CP v,t 2 DP v,t,d b,2 BB v,t b,2 CB v,t,c BP,CP,DP
+true TypeError TypeError TypeError TypeError
+0 F v,t,f 0,1 G v,t,f 0 F v,t,f,h 1 2 true
+x,0 F v,t,f 0 G v,t,f 1 1 0 BP v,t 8,0 CP v,t TypeError TypeError
+1 F v,t,f 1,1 G v,t,f 1 F v,t,f,h 1 2 true
+x,1 F v,t,f 1 G v,t,f 1 1 1 BP v,t 8,1 CP v,t TypeError TypeError
+2 F v,t,f 2,1 G v,t,f 2 F v,t,f,h 1 2 true
+x,2 F v,t,f 2 G v,t,f 1 1 2 BP v,t 8,2 CP v,t TypeError TypeError
+01oo01oo01oo01oo01oo01oo
+011101110111011101110111

@@ -15,6 +15,8 @@ mod await_fast;
 mod charcode_arm;
 #[path = "collection_fast.rs"]
 mod collection_fast;
+#[path = "default_constructors.rs"]
+mod default_constructors;
 #[path = "eval.rs"]
 mod eval;
 #[path = "fastpath_diff.rs"]

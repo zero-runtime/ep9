@@ -11,6 +11,9 @@
 //! | `a_made_frame_ends_with_its_call` | `t1_calls/marks.js` | a bound function with bound arguments, whose frame entry 23 of T1 code makes before entry 22 writes its return pc: a throw, a full stack, a GC, a poll, a bound function in it and as a getter, callbacks from Rust, a constructor; after each one a call of each other kind gives its own result, so no mark of the frame is left. A debug build checks at each entry that there is none (`native::no_call_mark`). The T0 log is the one of node ([`NODE_MARKS`]) |
 //! | `a_termination_leaves_no_made_frame` | - | the script ends by a termination at the poll of such a call, at 40 places of the budget, and the isolate runs the next script |
 //! | `functions_of_another_realm` | `t1_calls/realms.js` | functions, bound functions and builtins of another realm: their `this`, their results and their errors |
+//! | `reflect_construct_samples_the_constructor` | - | a class that only `Reflect.construct` runs, and that has no loop and no call, gets samples, so it can get code; also below default constructors |
+//! | `default_constructors_cost_the_same_in_each_form` | - | constructs that pass default constructors, by `new`, with a spread operand, by `Reflect.construct` and of a bound class: T1 code of form N and of form T prints the log of T0, with the stack texts, and takes its budget units (a call after such a construct is counted as in T0, whose count is for some units of each period); a `Reflect.construct` in a function takes them in form T only, in form N 1 more |
+//! | `the_last_unit_samples_the_function_that_starts` | - | T0, the last budget unit at each place of a construct: the sample is of the function that takes it, also if the construct cannot pass a default constructor (a spread list with a double, a Proxy or a bound function as new.target) or passes one before a class with fields |
 #![cfg(all(
     feature = "jit",
     any(
@@ -24,7 +27,10 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use ep9_tier::{Permit, TierFlags, exec_options_for, set_permit};
-use ep9_vm::{Args, Cx, Dispatch, ExecOptions, Isolate, IsolateConfig, JsResult, Local, Preset};
+use ep9_vm::tier::{HotReason, TierHooks, TierStart};
+use ep9_vm::{
+    Args, Cx, Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, JsResult, Local, Preset,
+};
 
 const FORCE: TierFlags = TierFlags {
     t1: false,
@@ -384,4 +390,206 @@ fn functions_of_another_realm() {
     ] {
         assert!(log.lines().any(|l| l == row), "no row {row}:\n{log}");
     }
+}
+
+thread_local! {
+    /// The functions that [`NAMES`] saw in a sample.
+    static SAMPLED_NAMES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Notes the function of each sample and makes no code.
+static NAMES: TierHooks = TierHooks {
+    on_hot: |_, f, reason| {
+        if reason != HotReason::VectorMade {
+            SAMPLED_NAMES.with(|s| s.borrow_mut().push(format!("{f:?}")));
+        }
+    },
+    on_osr: |_, _, _| 0,
+    on_invalidate: |_, _| {},
+};
+
+/// The functions of the samples of a run of `src` in T0, in order.
+fn samples_of(src: &str) -> Vec<String> {
+    let config = IsolateConfig {
+        builtins: Some(&ep9_builtins::TABLE),
+        // A function with no vector gives no sample.
+        feedback_threshold: 0,
+        ..IsolateConfig::default()
+    };
+    let exec = ExecOptions::jit().tier_hooks(&NAMES, TierStart::Sampled);
+    let mut iso = Isolate::new_with(config, exec).expect("an isolate");
+    iso.register_host_function("print", 1, print);
+    let unit = ep9_frontend::compile_script(src, ep9_frontend::Strictness::Sloppy)
+        .expect("the script compiles");
+    SAMPLED_NAMES.with(RefCell::take);
+    let r = iso.with_cx_checkpoint(|cx| cx.run_script(unit, "test.js").map(|_| ()));
+    assert!(r.is_ok(), "{src}: {:?}", r.map_err(|e| e.message));
+    SAMPLED_NAMES.with(RefCell::take)
+}
+
+/// (The same for `new`: `ep9_tier` `tests/t1_construct.rs`.)
+#[test]
+fn reflect_construct_samples_the_constructor() {
+    for class in [
+        "Base",
+        "class C extends Base {}",
+        "class C extends class extends Base {} {}",
+    ] {
+        let src = format!(
+            "class Base {{ constructor(v) {{ this.v = ((v ^ 5) + (v & 7)) & 1023; }} }}
+             const K = ({class}); let s = 0;
+             for (let i = 0; i < 60000; i++) s = (s + Reflect.construct(K, [i]).v) & 65535; print(s);"
+        );
+        let names = samples_of(&src);
+        let base = names.iter().filter(|n| n.contains("\"Base\"")).count();
+        assert!(base > 1, "{class}: {names:?}");
+    }
+}
+
+/// The log of `src`, and the records of the call sites that call its first function, in T0 (`None`) or in
+/// T1 code of the form that `dispatch` runs.
+fn records(dispatch: Dispatch, flags: Option<TierFlags>, src: &str) -> (String, Vec<String>) {
+    static PERMIT: OnceLock<()> = OnceLock::new();
+    PERMIT.get_or_init(|| {
+        let _ = set_permit(Permit::BUILD);
+    });
+    let exec = match flags {
+        Some(f) => exec_options_for(Preset::JIT, f, dispatch).expect("the options of T1"),
+        None => ExecOptions::jit(),
+    };
+    let config = IsolateConfig {
+        dispatch,
+        builtins: Some(&ep9_builtins::TABLE),
+        // As the forced tier: each function has its vector at the first call.
+        feedback_threshold: 0,
+        ..IsolateConfig::default()
+    };
+    LOG.with(|log| log.borrow_mut().clear());
+    let unit = ep9_frontend::compile_script(src, ep9_frontend::Strictness::Sloppy)
+        .expect("the script compiles");
+    let hash = unit.content_hash();
+    let exec = exec.feedback(Feedback::FULL);
+    let mut iso = Isolate::new_with(config, exec).expect("an isolate");
+    iso.register_host_function("print", 1, print);
+    let r = iso.with_cx_checkpoint(|cx| cx.run_script(unit, "t.js").map(|_| ()));
+    assert!(r.is_ok(), "{:?}", r.map_err(|e| e.message));
+    let facts = ep9_vm::abi::export_facts(&iso, &hash).expect("the unit is loaded");
+    let calls = facts
+        .records()
+        .map(|(k, v)| format!("{k:?} {v:?}"))
+        .filter(|r| r.contains(" Call(") && r.contains("function: 1 }"));
+    (
+        LOG.with(|log| core::mem::take(&mut *log.borrow_mut())),
+        calls.collect(),
+    )
+}
+
+#[test]
+fn default_constructors_cost_the_same_in_each_form() {
+    // (`id` is function 1. A construct that takes other units moves the calls of `id` in the period.)
+    const CLASSES: &str = "function id(o) { return o; }
+        class A { constructor(x) { this.x = x; } } class B extends A {} class C extends B {}
+        class D extends A { constructor(x) { super(x); this.d = 1; } } class E extends D {}
+        function F(x) { this.x = x; } class G extends F {}
+        class Y extends A { y = 1; } class Z extends Y {} class Z2 extends C { z = 2; }
+        let L20 = C; for (let i = 0; i < 18; i++) L20 = class L extends L20 {};
+        const b = C.bind(null, 7);";
+    // (No collection comes near: a poll shortly before one gives fewer units, and T1 allocates a little more.)
+    let units = "let s = 0;
+        for (let i = 0; i < 4000; i++) {
+            s += id(new C(i)).x; s += id(new E(i)).d; s += id(new G(i)).x; s += id(new Z(i)).y; s += id(new Z2(i)).z;
+            s += id(new C(...[i])).x; s += id(Reflect.construct(E, [i])).x; s += id(Reflect.construct(B, [i], C)).x;
+            s += id(new b()).x; s += id(new L20(i)).x;
+        }
+        print(s);";
+    // (Form N makes such a construct from Rust, where the default constructor runs its bytecode.)
+    let inside = "let s = 0; function c(i) { return Reflect.construct(C, [i]); } function a(i) { return Reflect.construct(A, [i]); }
+        for (let i = 0; i < 6000; i++) { s += id(c(i)).x; s += id(a(i)).x; id(1); id(2); id(3); } print(s);";
+    // (A full stack comes at another depth in form N, whose constructs have no stub frame: no count here.)
+    let errors = "class T { constructor(x) { if (x > 3) throw new Error('T' + x); this.s = new Error('here').stack; } } class T1 extends T {} class T2 extends T1 {}
+        class R extends A { constructor(x) { super(x); return x; } } class R1 extends R {} class R2 extends R1 {}
+        class U extends A { constructor() {} } class U1 extends U {}
+        let T20 = T2; for (let i = 0; i < 18; i++) T20 = i === 9 ? class K extends T20 { k = 1; } : class L extends T20 {};
+        class TS extends T20 { constructor(x) { super(x); } } class RS extends R2 { constructor(x) { super(x); } }
+        const t2 = T2.bind();
+        const all = [(i) => new T2(i), (i) => new T2(...[i]), (i) => Reflect.construct(T2, [i]), (i) => new t2(i), (i) => new R2(i ? 1 : undefined), (i) => new R1(...[{ r: 1 }]), (i) => new U1(i), (i) => new T20(i), (i) => new TS(i), (i) => Reflect.construct(T20, [i], T2), (i) => new RS(i ? 1 : undefined)];
+        for (let i = 0; i < 6; i++) for (const f of all) try { const o = f(i); print(Object.getPrototypeOf(o).constructor.name, o.s ?? o.x ?? o.r); } catch (e) { print(e.stack); }
+        function deep(n) { class X extends (class { constructor() { this.n = n ? deep(n - 1).n + 1 : 0; } }) {} return new X(); }
+        print(deep(50).n);
+        class W1 { constructor() { this.w = new W3(); } } class W2 extends W1 {} class W3 extends W2 {}
+        try { new W3(); } catch (e) { print(e.name); } print(id(new C(4)).x);";
+    guarded(move || {
+        use Dispatch::{Match, Sibling};
+        for (part, counted) in [
+            (units, &[Match, Sibling][..]),
+            (inside, &[Sibling]),
+            (errors, &[]),
+        ] {
+            let src = format!("{CLASSES}{part}");
+            let (want, calls) = records(Match, None, &src);
+            let whole = want.contains("at T2 (") && want.contains("RangeError");
+            let sites = calls.len();
+            let made = if part == errors {
+                whole
+            } else {
+                sites >= if part == units { 10 } else { 5 }
+            };
+            assert!(made, "{want} {calls:?}");
+            for dispatch in [Match, Sibling] {
+                if dispatch == Sibling && (cfg!(windows) || cfg!(debug_assertions)) {
+                    // No form T there; and a sibling call of a debug build can be a real call.
+                    continue;
+                }
+                let (got, t1_calls) = records(dispatch, Some(FORCE), &src);
+                for (g, w) in got.lines().zip(want.lines()) {
+                    assert_eq!(g, w, "{dispatch:?}");
+                }
+                assert_eq!(got.len(), want.len(), "{dispatch:?}");
+                if counted.contains(&dispatch) {
+                    assert_eq!(t1_calls, calls, "{dispatch:?}");
+                }
+            }
+        }
+    });
+}
+
+/// `go` with the last budget unit at each of its places: the first sample names the function that takes
+/// the unit. (A construct that samples before its last test gives a sample of a function that does not start.)
+#[test]
+fn the_last_unit_samples_the_function_that_starts() {
+    if ep9_vm::tier::STRESS {
+        return; // Another period.
+    }
+    const CLASSES: &str = "class Base { constructor(v) { this.v = v; } } class E extends Base {}
+        class F extends E { constructor(v) { super(v); } } class W extends E { w = 1; } class X extends W {}
+        const P = new Proxy(F, {}), B = F.bind(null);";
+    guarded(|| {
+        for (made, starts) in [
+            ("new E(v)", &["go", "Base"][..]),
+            ("new E(...[v, 1])", &["go", "Base"]),
+            ("new E(...[v, 1.5])", &["go", "E", "Base"]),
+            ("new F(v)", &["go", "F", "Base"]),
+            ("new X(v)", &["go", "W", "Base"]),
+            ("new P(v)", &["go", "F", "E", "Base"]),
+            ("Reflect.construct(E, [v])", &["go", "Base"]),
+            ("Reflect.construct(F, [v], B)", &["go", "F", "E", "Base"]),
+        ] {
+            let mut got: Vec<&str> = Vec::new();
+            // The period is 10,000 units: with more passes of the loop the last one comes earlier in `go`.
+            for passes in 9_960..=10_000 {
+                let src = format!(
+                    "{CLASSES} function go(v) {{ return {made}; }} for (let i = 0; i < 3; i++) go(1);
+                     for (let i = 0; i < {passes}; i++); go(1);"
+                );
+                let names = samples_of(&src);
+                let named = |n: &String| {
+                    let quoted = |s: &&&str| n.contains(&format!("\"{s}\""));
+                    starts.iter().find(quoted).copied()
+                };
+                got.extend(names.first().and_then(named));
+            }
+            got.reverse();
+            assert_eq!(got, starts, "{made}");
+        }
+    });
 }

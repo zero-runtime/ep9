@@ -1,0 +1,16 @@
+A true k true
+A2 true k true
+A true k true
+undefined true  true
+undefined true  true
+F true k true
+G false k true
+TypeError true true
+TypeError true true
+TypeError true true
+TypeError true true
+TypeError true true
+TypeError true true
+A true k true
+A true k true
+A2 true k true

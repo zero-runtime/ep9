@@ -773,14 +773,23 @@ fn call_cold(st: &mut St<'_>) -> Done {
     st.switch(v)
 }
 
-/// The cold path of `Construct` (`SPREAD` false) and `ConstructWithSpread` (true): the direct
-/// frames of `slow::construct`, else `slow::call`.
+/// The cold path of `Construct`. 2 kinds have a function of their own, with less to save and to test than
+/// `slow::construct`: a constructor in Rust, and the usual site that most often only lacks its object.
 #[inline(always)]
-fn construct_cold<const SPREAD: bool>(st: &mut St<'_>) -> Done {
+fn construct_cold(st: &mut St<'_>, ctor: R, s: FSlot) -> Done {
+    let f = st.reg(ctor);
+    let function = object::is_function(f);
     // SAFETY: the cold handler's state: `fp` is the live top frame (bytecode runs with no scratch
-    // area) and `pc` its current instruction (or its prefix) of verified code, the opcode of
-    // `SPREAD`.
-    let v = unsafe { slow::construct::<SPREAD>(st.cx, st.fp, st.pc, st.acc) };
+    // area) and `pc` its current `Construct` (or its prefix) of verified code, `f` its constructor.
+    let v = unsafe {
+        if function && object::function_info(f).host.is_some() {
+            slow::construct_rust(st.cx, st.fp, st.pc, st.acc, f)
+        } else if function && construct_ic::is_usual(st, f, s) {
+            slow::construct_usual(st.cx, st.fp, st.pc, st.acc, f)
+        } else {
+            slow::construct::<false>(st.cx, st.fp, st.pc, st.acc)
+        }
+    };
     st.switch(v)
 }
 
@@ -1815,12 +1824,14 @@ op!(CallRuntime(st, id: RtId, args: RList, argc: Count) {
 op!(Construct(st, ctor: R, args: RList, argc: Count, s: FSlot) {
     construct_ic::fast::<false>(st, ctor, args, argc, s)
 } cold {
-    construct_cold::<false>(st)
+    construct_cold(st, ctor, s)
 });
 op!(ConstructWithSpread(st, ctor: R, args: RList, argc: Count, s: FSlot) {
     construct_ic::fast::<true>(st, ctor, args, argc, s)
 } cold {
-    construct_cold::<true>(st)
+    // SAFETY: as in `construct_cold`.
+    let v = unsafe { slow::construct::<true>(st.cx, st.fp, st.pc, st.acc) };
+    st.switch(v)
 });
 // Reserved (D7): the verifier rejects it.
 op!(TailCall(st, _callee: R, _args: RList, _argc: Count, _s: FSlot) { Flow::Cold } cold {
@@ -1978,9 +1989,21 @@ op!(JumpIfJSReceiver(st, target: Fwd) { jump_if(st, object::is_object(st.acc), t
 op!(JumpIfForInDone(st, target: Fwd, index: R, cache_length: R) {
     jump_if(st, st.reg(index) == st.reg(cache_length), target)
 });
-// A non-int32 accumulator falls through (V8).
+// A value that is no int32, or outside of the table, falls through (V8). Every `await`, every step of a
+// generator and every `finally` runs it. The cold body is for a constant that is no table: the verifier
+// refuses it.
 op!(SwitchOnSmi(st, table: K, base: i32) {
-    if is_i32(st.acc) { Flow::Cold } else { Flow::Next }
+    if !is_i32(st.acc) {
+        return Flow::Next;
+    }
+    let Some(offsets) = generator::jump_table(st.info(), table) else {
+        return Flow::Cold;
+    };
+    let i = i64::from(i32_of(st.acc)) - i64::from(base);
+    match usize::try_from(i).ok().and_then(|i| offsets.get(i)) {
+        Some(&off) => Flow::Jump(st.pc.wrapping_add(off as usize)),
+        None => Flow::Next,
+    }
 } cold {
     Done::Jump(slow::switch_target(st.fp, st.pc, st.next, table.0, base, i32_of(st.acc)))
 });

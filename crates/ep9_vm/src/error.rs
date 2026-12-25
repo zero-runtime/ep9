@@ -70,11 +70,11 @@ pub(crate) fn capture(rt: &Runtime, limit: usize, mut each: impl FnMut(&str, Opt
     let mut f = FrameRef(rt.stack().fp());
     let mut above_ret: *const u8 = core::ptr::null();
     while !f.is_null() && n < limit {
-        let fi = f.info();
+        let fi = f.line_info(rt);
         if fi.is_bytecode() {
             let off = fi
                 .offset_of(above_ret.wrapping_sub(1))
-                .unwrap_or_else(|| f.saved_offset());
+                .unwrap_or_else(|| f.line_offset(rt));
             let site = fi
                 .loaded_unit()
                 .zip(fi.source_offset(off))
@@ -367,6 +367,73 @@ impl FrameRef {
     /// The callee function object (header slot 2).
     pub fn callee(self) -> u64 {
         self.word(slot::CALLEE)
+    }
+
+    /// The stub frame of a `[[Construct]]` (`call::push_construct_stub`).
+    pub fn is_construct_stub(self, rt: &Runtime) -> bool {
+        core::ptr::eq(self.info(), &*rt.construct_stub)
+    }
+
+    /// The function whose line this frame has in a stack text; one with no bytecode: no line.
+    ///
+    /// The default constructor of a derived class with no fields has 1 line if something else than the
+    /// `super(...)` of a derived constructor constructs it, else none, as in node. The line is that of the
+    /// stub frame of the construct: the constructor may have no frame (`construct_ic.rs`, PAST-DEFAULTS), or
+    /// none any more. A construct from Rust has no stub frame, so there the frame of the class has the line.
+    fn line_info(self, rt: &Runtime) -> &FunctionInfo {
+        let (fi, below) = (self.info(), self.caller());
+        let class = if self.is_construct_stub(rt) {
+            object::function_info(self.callee())
+        } else {
+            fi
+        };
+        if !class.is_default_derived() {
+            return fi;
+        }
+        let no_line = !below.is_null()
+            && (below.is_construct_stub(rt) || below.is_super(self.return_pc(), self.callee()));
+        if no_line { &rt.construct_stub } else { class }
+    }
+
+    /// The offset of that line if no return pc names it: the saved one of a bytecode frame, and the start of
+    /// the class for a stub frame, which has no offset of its own.
+    fn line_offset(self, rt: &Runtime) -> u32 {
+        if self.is_construct_stub(rt) {
+            0
+        } else {
+            self.saved_offset()
+        }
+    }
+
+    /// True if the construct of `class` that returns to this frame at `ret` is the `super(...)` of a derived
+    /// constructor whose parent is `class` itself (not a Proxy or a bound function of it). The code says so:
+    /// `ThrowIfNotSuperConstructor` stands before the construct, and a default constructor has no other one.
+    fn is_super(self, ret: *const u8, class: u64) -> bool {
+        use ep9_bytecode::Opcode as O;
+        let fi = self.info();
+        if !fi.is_derived() {
+            return false;
+        }
+        let Some((u, at)) = fi.loaded_unit().zip(caller_offset(self, ret)) else {
+            return false;
+        };
+        let f = &u.unit.functions[fi.function_id as usize];
+        // Each of the 2 instructions has a position of its own, and nothing between them has one.
+        let n = f.positions.partition_point(|p| p.bytecode_offset <= at);
+        let insn = |back: usize| {
+            let p = f.positions.get(n.checked_sub(back)?)?;
+            ep9_bytecode::decode_at(&f.bytecode, p.bytecode_offset).ok()
+        };
+        let Some(construct) = insn(1).filter(|i| {
+            matches!(i.opcode, O::Construct | O::ConstructWithSpread) && i.next_offset() > at
+        }) else {
+            return false;
+        };
+        let parent = crate::interp::dsl::R::from_operand(construct.operand(0) as i32).0;
+        self.word(parent) == class
+            && (fi.is_default_derived()
+                || fi.is_default_fields()
+                || insn(2).is_some_and(|i| i.opcode == O::ThrowIfNotSuperConstructor))
     }
 }
 

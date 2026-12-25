@@ -49,6 +49,13 @@ pub(crate) mod fi_flags {
     /// function object inherits from %AsyncGeneratorFunction.prototype% and its lazy
     /// `prototype` from %AsyncGeneratorPrototype% (§15.6.3, §15.6.4; M3-P2 ASYNCGEN).
     pub const ASYNC_GENERATOR: u32 = 1024;
+    /// The default constructor of a derived class without instance fields: its code is
+    /// `construct_ic::DEFAULT_DERIVED_CODE`, so it only passes its arguments on
+    /// (`construct_ic.rs`, PAST-DEFAULTS).
+    pub const DEFAULT_DERIVED: u32 = 2048;
+    /// The default constructor of a derived class with instance fields: its code is
+    /// `construct_ic::DEFAULT_FIELDS_CODE` (`slow::call`, `default_fields`).
+    pub const DEFAULT_FIELDS: u32 = 4096;
 }
 
 /// Per-function data the VM needs at run time. `repr(C)`: the call path reads the dispatch
@@ -138,6 +145,13 @@ fn bytecode_flags(f: &ep9_bytecode::Function) -> u32 {
     }
     if f.kind == FunctionKind::DerivedConstructor {
         flags |= fi_flags::DERIVED;
+        if !f.handlers.is_empty() {
+            // (The frontend makes none for a default constructor.)
+        } else if *f.bytecode == crate::construct_ic::DEFAULT_DERIVED_CODE {
+            flags |= fi_flags::DEFAULT_DERIVED;
+        } else if *f.bytecode == crate::construct_ic::DEFAULT_FIELDS_CODE {
+            flags |= fi_flags::DEFAULT_FIELDS;
+        }
     }
     if f.flags.contains(FunctionFlags::GENERATOR) && !f.flags.contains(FunctionFlags::ASYNC) {
         flags |= fi_flags::GENERATOR;
@@ -283,6 +297,20 @@ impl FunctionInfo {
     #[inline(always)]
     pub fn is_derived(&self) -> bool {
         self.flags & fi_flags::DERIVED != 0
+    }
+
+    /// The default constructor of a derived class without instance fields
+    /// ([`fi_flags::DEFAULT_DERIVED`]).
+    #[inline(always)]
+    pub fn is_default_derived(&self) -> bool {
+        self.flags & fi_flags::DEFAULT_DERIVED != 0
+    }
+
+    /// The default constructor of a derived class with instance fields
+    /// ([`fi_flags::DEFAULT_FIELDS`]).
+    #[inline(always)]
+    pub fn is_default_fields(&self) -> bool {
+        self.flags & fi_flags::DEFAULT_FIELDS != 0
     }
 
     /// A (sync) generator function ([`fi_flags::GENERATOR`]).

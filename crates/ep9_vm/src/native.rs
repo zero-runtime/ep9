@@ -2506,8 +2506,8 @@ native_fns! {
     }
 }
 
-/// The T0 arm of [`rt_construct`] pushed the construct stub frame and the callee frame above
-/// `fp` (the state in `Cx::out_*`): T0 runs the callee until the construct ends, with the
+/// The T0 arm of [`rt_construct`] pushed the construct stub frame, the callee frame and perhaps those of
+/// its parents above `fp` (the state in `Cx::out_*`): T0 runs them until the construct ends, with the
 /// `Exit` stub as the return pc of the stub frame, and gives its result. An exception that
 /// leaves the callee and the stub is thrown at the `Construct` instruction `pc` of `fp`, which
 /// ends at `end` (the step result rule).
@@ -2517,8 +2517,10 @@ native_fns! {
 /// state in `Cx::out_*` is the one the arm gave: a frame above `fp`.
 unsafe fn construct_run(cx: &mut Cx, fp: *mut u64, pc: *const u8, end: *const u8) -> u64 {
     let (to_fp, to_pc, to_acc) = (cx.out_fp, cx.out_pc, cx.tier.out_acc);
-    let stub = FrameRef(to_fp).caller();
-    if stub.caller().0 != fp || !core::ptr::eq(stub.info(), &*cx.rt().construct_stub) {
+    // A class with fields and a default constructor has its frames below those of its parent
+    // (`slow::call`, `default_fields`): the lowest new frame is the stub frame of this construct.
+    let stub = lowest_above(to_fp, fp).filter(|f| f.is_construct_stub(cx.rt()));
+    let Some(stub) = stub else {
         // The arm of `Construct` pushes no other frames: a VM bug. The frames above `fp` are
         // dropped (they are above the top frame).
         cx.rt().enter(fp, pc);
@@ -2526,13 +2528,13 @@ unsafe fn construct_run(cx: &mut Cx, fp: *mut u64, pc: *const u8, end: *const u8
                    its frame";
         throw_error(cx, ErrorKind::Error, msg);
         return step_exit(cx, fp);
-    }
+    };
     // The stub's return pc is the next instruction of `fp`: make it the `Exit` stub, so the run
     // ends when the construct ends. No restore: the run pops the stub (a return or an unwind).
     // SAFETY: `stub` is the live construct stub frame right above `fp`.
     let _ = unsafe { exit_as_return_pc(stub.0) };
-    // SAFETY: the state the arm gave: `to_pc` is the first instruction of the callee's verified
-    // code in its live frame `to_fp`, and the frames from `to_fp` down to the stub, whose return
+    // SAFETY: the state the arm gave: `to_pc` is the instruction of the verified code where the live
+    // frame `to_fp` goes on, and the frames from `to_fp` down to the stub, whose return
     // pc is the `Exit` stub, are live.
     let v = unsafe { crate::interp::run_from(cx, to_pc, to_fp, to_acc) };
     // `fp` is the top frame again (the run popped the stub and the callee).
@@ -3502,8 +3504,8 @@ unsafe fn call_frame<const THREADED: bool, const BOUND: bool>(
     let fi = object::function_info(callee);
     if THREADED && !BOUND && fi.slot.form() != crate::dispatch::FORM_THREADED {
         if fi.host.is_some() {
-            // `apply` and `call`: they may push a frame, so entry 22 makes the call.
-            if fi.leaf_key == crate::leaf::FORWARD {
+            // `apply`, `call` and `Reflect.construct` may push a frame, so entry 22 makes the call.
+            if matches!(fi.leaf_key, crate::leaf::FORWARD | crate::leaf::CONSTRUCT) {
                 return refused(CallFrame::Slot);
             }
             // SAFETY: caller contract, and the callee is a host function.
@@ -4572,11 +4574,25 @@ unsafe fn construct_frame<const LEAF: bool>(
     no_call_mark(cx);
     let register = (w >> layout::CALL_FRAME_CALLEE) as i16;
     // SAFETY: the site word names registers of the live frame `fp` (caller contract).
-    let callee = unsafe { *fp.offset(register as isize) };
-    if !object::is_function(callee) {
+    let called = unsafe { *fp.offset(register as isize) };
+    if !object::is_function(called) {
         return refused();
     }
-    let fi = object::function_info(callee);
+    let (mut callee, mut fi) = (called, object::function_info(called));
+    let called_derived = fi.is_derived();
+    if fi.is_default_derived() {
+        // As `construct_ic::fast` (PAST-DEFAULTS).
+        if call::any_fast_paths_off() {
+            return refused();
+        }
+        if let Some(past) = crate::construct_ic::past_defaults(called, cx.realm) {
+            (callee, fi) = past;
+        }
+    }
+    if fi.is_default_fields() {
+        // Entry 22 `call_push` takes the frames of `slow::call` (`default_fields`).
+        return refused();
+    }
     let threaded = fi.slot.form() == crate::dispatch::FORM_THREADED;
     if LEAF && !threaded {
         // (A host constructor, as `new Map()`, ends here.)
@@ -4605,11 +4621,11 @@ unsafe fn construct_frame<const LEAF: bool>(
     let new_target = cx.tier.out_acc;
     let record = crate::feedback::value(v, i);
     let handler = crate::kinds::is_cell_bits(record);
-    if key != callee {
+    if key != called {
         if key != crate::frame::HOLE {
             return refused();
         }
-    } else if !handler && new_target == callee && !fi.is_derived() {
+    } else if !handler && new_target == called && !called_derived {
         // T0 asks each time whether the site can have a handler now.
         return refused();
     }
@@ -4643,7 +4659,7 @@ unsafe fn construct_frame<const LEAF: bool>(
     let mut what = ConstructFrame::Leaf;
     let this = if fi.is_derived() {
         // T0 takes the callee for a new.target that is no constructor (`slow::call`).
-        if new_target != callee && !object::is_constructor(new_target) {
+        if new_target != called && !object::is_constructor(new_target) {
             return refused();
         }
         crate::frame::HOLE
@@ -4700,7 +4716,7 @@ unsafe fn construct_frame<const LEAF: bool>(
         *stub.offset(slot::RECEIVER) = this;
         let none = || UNDEFINED;
         let info = &rt.construct_stub;
-        call::write_call_header::<false>(stub, info, callee, 0, fp, core::ptr::null(), none);
+        call::write_call_header::<false>(stub, info, called, 0, fp, core::ptr::null(), none);
         *nfp.offset(slot::RECEIVER) = this;
         let context = || object::function_context(callee);
         let ret = crate::interp::CONSTRUCT_RETURN_STUB.as_ptr();

@@ -1,0 +1,11 @@
+2 4 true 2 3 1,2,3 4 TypeError msg 0 true true 1 1 undefined
+true true false 6 true
+2 4 true 2 3 1,2,3 4 TypeError msg 1 true true 1 1 undefined
+true true true 6 true
+2 4 true 2 3 1,2,3 4 TypeError msg 2 true true 1 1 undefined
+true true true 6 true
+TypeError
+TypeError
+RangeError
+TypeError
+RangeError

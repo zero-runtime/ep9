@@ -2158,7 +2158,7 @@ pub(crate) mod fast_hits {
     use core::cell::Cell;
 
     /// The Switch rows of the FASTDIFF inventory, in counter order.
-    pub const NAMES: [&str; 42] = [
+    pub const NAMES: [&str; 46] = [
         "host-entry",
         "forward-apply",
         "forward-call",
@@ -2224,6 +2224,13 @@ pub(crate) mod fast_hits {
         "call-bound",
         // JOIN-HOLES (`natives.rs` next_element).
         "join-holes",
+        // PAST-DEFAULTS (`construct_ic.rs`; counted in `interp/slow/call.rs`: the first construct of a
+        // site is a cold one).
+        "construct-defaults",
+        // `interp/slow/call.rs` default_fields, construct_bound, reflect_construct.
+        "construct-default-fields",
+        "construct-bound",
+        "reflect-construct",
     ];
 
     thread_local! {

@@ -24,15 +24,22 @@
 //! | megamorphic (sticky) | the hole | int32 count |
 //!
 //! Rules:
-//! - The count counts the constructs of the cold path (saturating); a hit writes nothing
-//!   (V9-D6). The key and the initial shape are weak (plan rule 8, H16 K7): a dead
-//!   constructor reads undefined after the GC, and the next cold construct records again.
+//! - The count of a handler counts the constructs of the cold path (saturating); a hit writes nothing
+//!   (V9-D6). The count of a site with no handler counts every construct, also one that the handler
+//!   body or T1 text makes, so it does not depend on the way. The key and the initial shape are weak
+//!   (plan rule 8, H16 K7): a dead constructor reads undefined after the GC, and the next cold
+//!   construct records again.
 //! - The handler holds for the constructor in the key alone, so a slot that two sites share
 //!   gets one right handler.
-//! - A hit needs: the callee in the key, new.target = the callee (`new F`), the handler's
-//!   initial shape alive, the constructor's `prototype` field (one load at the handler's field
-//!   index, in a fast-mode shape) equal to the initial shape's prototype, a T0 (Interp) callee
-//!   of the current realm, a budget unit and room on the VM stack. `prototype` of a
+//! - A construct at a site with no handler can end in the handler body too: its callee is in the key, or
+//!   the key is the hole for good. It serves `super(...)`, a derived constructor (its receiver is the
+//!   hole) and a class that only passes its arguments on (PAST-DEFAULTS below). The receiver of a base
+//!   constructor comes from the table of the isolate, for the new.target of the construct. It counts;
+//!   the rest is as for the first kind.
+//! - A hit of a site with a handler needs: the callee in the key, new.target = the callee
+//!   (`new F`), the handler's initial shape alive, the constructor's `prototype` field (one load at
+//!   the handler's field index, in a fast-mode shape) equal to the initial shape's prototype, a T0
+//!   (Interp) callee of the current realm, a budget unit and room on the VM stack. `prototype` of a
 //!   constructor is non-configurable, so in fast mode it keeps its field index: a delete of an
 //!   earlier property, a prototype change and `preventExtensions` all go to dictionary mode,
 //!   which the hit checks. That of a class is also not writable, so its value never changes, and a
@@ -87,8 +94,150 @@ pub(crate) mod cs {
 /// registers, so its frame is these slots alone, and the callee frame starts right above them.
 pub(crate) const STUB_SLOTS: usize = 1 + HEADER;
 
+// ---- the constructor that runs (PAST-DEFAULTS) ---------------------------------------------------
+//
+// `class B extends A {}` has a default constructor. Its only effect is Construct(F.[[Prototype]],
+// args, new.target) (§15.7.14 step 14), and it has no fields here, so a construct of B can push the
+// frames of A at once:
+//
+// ```text
+// new B(x)    the steps of the default constructor          PAST-DEFAULTS
+//             stub frame + frame of B                       stub frame, its callee is B
+//             the rest array, ConstructWithSpread           frame of A: x, new.target = B
+//             stub frame + frame of A
+// ```
+//
+// It holds for a chain of such classes, for `super(...)` and for a constructor in Rust (`extends Map`,
+// which gets the stub frame below its host frame). What a program can see stays:
+//
+// - new.target, the arguments and the prototype of the object are those of the last step;
+// - each construct reads the [[Prototype]] of each class again, so a changed one counts at once. If the
+//   chain ends at a value that is no constructor in bytecode or Rust (a Proxy, a bound function, a method),
+//   the last class gets its frame, and its code does the rest (its TypeError too);
+// - a class of another realm is not passed: its steps run in its realm, nested, and so does the test of
+//   the result of its parent (§10.2.2 step 13: the TypeError is of the realm of the caller);
+// - a constructor with form N code gets the stub frame too, and its code runs above it
+//   (`slow::call`, `past_native`): a construct takes the same budget units with and without T1 code. Not so
+//   `Reflect.construct` in form N code: it is a construct from Rust, where the class runs its bytecode, and
+//   takes 1 unit more;
+// - the stack text names a default constructor only if something else than `super(...)` constructs it, as in
+//   node (`FrameRef::line_info`). The stub frame names it, and nothing reads the chain later.
+//
+// A construct passes PASSED_MAX of them at most, so the walk is short. The last one then runs its
+// bytecode, whose `super(...)` passes the ones after it.
+//
+// A default constructor that is passed takes no budget unit, no feedback vector and no VM stack.
+
+/// The code of the default constructor of a derived class without instance fields
+/// (`fi_flags::DEFAULT_DERIVED`; ep9_frontend `gen_default_constructor`).
+pub(crate) const DEFAULT_DERIVED_CODE: [u8; 15] = {
+    use ep9_bytecode::Opcode as O;
+    // sup = r0, args = r1, the Call slot 0, 1 register in the list.
+    [
+        O::LdaCurrentFunction as u8,
+        O::GetSuperConstructor as u8,
+        0,
+        O::ThrowIfNotSuperConstructor as u8,
+        0,
+        O::CreateRestParameter as u8,
+        O::Star as u8,
+        1,
+        O::LdaNewTarget as u8,
+        O::ConstructWithSpread as u8,
+        0,
+        1,
+        1,
+        0,
+        O::Return as u8,
+    ]
+};
+
+/// The code of the default constructor of a derived class with instance fields: that of
+/// [`DEFAULT_DERIVED_CODE`] up to the construct, then `RunClassFieldsInitializer(F, this)`
+/// (`fi_flags::DEFAULT_FIELDS`). From [`AFTER_SUPER`] on it reads the accumulator, `r2` and what it writes
+/// itself.
+pub(crate) const DEFAULT_FIELDS_CODE: [u8; 30] = {
+    use ep9_bytecode::Opcode as O;
+    let id = (ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u16).to_le_bytes();
+    let tail = [
+        O::Star as u8,
+        2,
+        O::LdaCurrentFunction as u8,
+        O::Star as u8,
+        3,
+        O::Mov as u8,
+        2,
+        4,
+        O::CallRuntime as u8,
+        id[0],
+        id[1],
+        3,
+        2,
+        O::Ldar as u8,
+        2,
+        O::Return as u8,
+    ];
+    let mut code = [0; 30];
+    let mut i = 0;
+    while i < 30 {
+        code[i] = if i < AFTER_SUPER {
+            DEFAULT_DERIVED_CODE[i]
+        } else {
+            tail[i - AFTER_SUPER]
+        };
+        i += 1;
+    }
+    code
+};
+
+/// The offset of the `ConstructWithSpread` in the code of a default derived constructor.
+pub(crate) const SUPER_CALL: usize = 9;
+/// The offset at which the frame of the parent returns in the code of a default derived constructor.
+pub(crate) const AFTER_SUPER: usize = 14;
+/// The Call slot of that `ConstructWithSpread`.
+pub(crate) const SUPER_SLOT: u32 = 0;
+
+/// The most default constructors that 1 construct passes.
+const PASSED_MAX: usize = 16;
+
+/// The constructor that runs for a `[[Construct]]` of the default derived constructor `f` in the realm
+/// `realm`, and its info: the first constructor up the `[[Prototype]]` chain that is not another one of
+/// them, in Rust or in bytecode of `realm`. If something else ends the chain, a class of another realm lies
+/// in it, or [`PASSED_MAX`] of them were passed: the last of them, whose code does the rest. `None`: that is
+/// `f` itself. Not a GC point, and no JS runs: the `[[GetPrototypeOf]]` of a FUNCTION is a field of its shape.
+#[inline(always)]
+pub(crate) fn past_defaults<'a>(f: u64, realm: u64) -> Option<(u64, &'a FunctionInfo)> {
+    if object::function_realm(f) != realm {
+        return None;
+    }
+    let mut last = f;
+    for _ in 0..PASSED_MAX {
+        let next = shape::proto(shape::shape_of(last));
+        if !object::is_function(next) {
+            break;
+        }
+        let fi = object::function_info(next);
+        let runs =
+            fi.is_constructor() && (fi.host.is_some() || object::function_realm(next) == realm);
+        if !runs {
+            break;
+        }
+        if !fi.is_default_derived() {
+            return Some((next, fi));
+        }
+        last = next;
+    }
+    // (No closure: the handler body of `Construct` has this function in line.)
+    if last == f {
+        return None;
+    }
+    Some((last, object::function_info(last)))
+}
+
 /// `Construct` (`SPREAD` false) or `ConstructWithSpread` (true): the constructor in `ctor`,
 /// the arguments in `args` (`argc` registers), new.target in the accumulator, Call slot `s`.
+/// No GC point: everything that needs more than the room of the TLAB is cold, and a cold exit has
+/// changed nothing.
 #[inline(always)]
 pub(crate) fn fast<const SPREAD: bool>(
     st: &mut St<'_>,
@@ -101,73 +250,125 @@ pub(crate) fn fast<const SPREAD: bool>(
         return Flow::Cold;
     }
     let f = st.reg(ctor);
-    // `new F(...)`: BytecodeGen puts the callee in the accumulator as new.target.
-    if st.acc != f {
-        return Flow::Cold;
-    }
     let caller = st.info();
     let Some(v) = feedback::vector(caller) else {
         return Flow::Cold;
     };
-    // A dead constructor's key reads undefined after the GC while its handler stays: never a
-    // hit for `new undefined` (the cold path throws the TypeError).
-    if feedback::key(v, s.0) != f || f == UNDEFINED {
+    let new_target = st.acc;
+    let (key, record) = (feedback::key(v, s.0), feedback::value(v, s.0));
+    // The usual site: it has the handler of this constructor, so `f` is a base constructor in bytecode,
+    // and `f` is new.target too (`cacheable`). (The key of a dead constructor reads undefined after the
+    // GC, and `new undefined` has it: `f` must be a cell.)
+    if is_cell_bits(f) && key == f && new_target == f && is_cell_bits(record) {
+        let fi = object::function_info(f);
+        return enter_constructor::<true>(st, caller, (f, f, fi), args, argc, (v, s, record));
+    }
+    // The site has its record: this constructor, or the hole for good. (The site of a host constructor
+    // has none, so `new Map()` ends at the first test.)
+    if (key != f && key != HOLE) || !object::is_function(f) {
         return Flow::Cold;
     }
-    let h = feedback::value(v, s.0);
-    // An int32 count: not cached. A cell: the handler (only `miss` writes a cell here; the
-    // key is the constructor, so `f` is a FUNCTION).
-    if !is_cell_bits(h) {
+    let mut fi = object::function_info(f);
+    if key == f && new_target == f && !fi.is_derived() {
+        // An int32 count: `miss` asks again whether the site can have a handler.
         return Flow::Cold;
     }
-    let first = st.rt().first_shapes.get(st.rt(), f);
-    let Some(shape) = first.map(FirstShape::shape).or_else(|| hit_shape(f, h)) else {
+    let mut run = f;
+    if fi.is_default_derived() {
+        if call::any_fast_paths_off() {
+            return Flow::Cold;
+        }
+        if let Some(past) = past_defaults(f, st.cx.realm) {
+            (run, fi) = past;
+        }
+    }
+    // (`slow::call` has the frames of a default constructor with fields: `default_fields`.)
+    if !fi.is_constructor() || fi.is_default_fields() {
         return Flow::Cold;
-    };
-    let fi = object::function_info(f);
-    let Some(start) = start_pc(fi).filter(|_| object::function_realm(f) == st.cx.realm) else {
+    }
+    enter_constructor::<false>(st, caller, (f, run, fi), args, argc, (v, s, record))
+}
+
+/// The end of [`fast`]: the receiver, the 2 frames and one budget unit for the construct of `called` in
+/// the frame of `caller`; the constructor `run` (`fi`) runs, a bytecode function. `USUAL`: it is a base
+/// constructor, and new.target, and the site has a handler: a hit writes nothing in the site. Any other
+/// site counts each of its constructs, here and in the cold path: the slot `slot` of the vector `v` has the
+/// value `record`.
+#[inline(always)]
+fn enter_constructor<const USUAL: bool>(
+    st: &mut St<'_>,
+    caller: &FunctionInfo,
+    (called, run, fi): (u64, u64, &FunctionInfo),
+    args: RList,
+    argc: Count,
+    (v, slot, record): (u64, FSlot, u64),
+) -> Flow {
+    if object::function_realm(run) != st.cx.realm {
         return Flow::Cold;
-    };
+    }
     // (`start`: the bytecode, or the ENTER stub of form T code; `call::start_pc`.)
-    // Both frames, one size test, before the count and the unit (module docs). `frame_top` of
-    // this frame from its FunctionInfo, loaded once above.
+    let Some(start) = start_pc(fi) else {
+        return Flow::Cold;
+    };
+    // Both frames, one size test (module docs). `frame_top` of this frame from its FunctionInfo,
+    // loaded once above.
     let stub = st
         .fp
         .wrapping_add(caller.register_count as usize + STUB_SLOTS);
     let Some(nfp) = call::call_frame_fp(stub, st.cx.stack_limit, fi, argc.0) else {
         return Flow::Cold;
     };
-    if !count_call(st, fi) {
+    // The last unit is for `slow::call`: it samples the constructor for T1.
+    if st.cx.budget <= 1 {
         return Flow::Cold;
     }
-    st.cx.budget -= 1;
-    if st.cx.budget <= 0 {
-        st.cx.budget += 1;
-        uncount_call(fi);
+    let no_vector = fi.feedback.get().is_null();
+    if no_vector && fi.invocations.get() + 1 >= st.cx.feedback_threshold {
         return Flow::Cold;
     }
     let rt = st.rt();
-    let this = if let Some(this) = first.and_then(|e| e.receiver(rt, f)) {
-        this
-    } else {
-        // `Runtime::enter(fp, pc)`, with the caller's info at hand: `pc` is the current
-        // instruction of the running bytecode function `caller`, so its offset is `pc - code`.
-        rt.stack().set_fp(st.fp);
-        let off = st.pc.addr().wrapping_sub(caller.code.addr());
-        debug_assert_eq!(caller.offset_of(st.pc), Some(off as u32));
-        // SAFETY: header slot 7 of the live top frame.
-        unsafe { *st.fp.offset(slot::BYTECODE_OFFSET) = int32_bits(off as i32) };
-        // GC point: `f` and the arguments are in this frame's registers, `shape` in a Rust local.
-        let this = alloc_from_shape(rt, kind::OBJECT, shape);
-        if first.is_none() {
-            put_first(rt, f, shape);
+    let new_target = st.acc;
+    let this = if !USUAL && fi.is_derived() {
+        // The callee stands for a new.target that is no constructor: cold.
+        if new_target != called
+            && !(object::is_function(new_target)
+                && object::function_info(new_target).is_constructor())
+        {
+            return Flow::Cold;
         }
-        this.to_value().to_bits()
+        HOLE
+    } else {
+        // (No closure here: one that stays out of line would make the handler a caller, H15.)
+        let this = if let Some(first) = rt.first_shapes.get(rt, new_target) {
+            first.receiver(rt, run)
+        } else if USUAL && rt.first_shapes.declines(run) {
+            // A program has more constructors than the table has places: the handler has the shape too.
+            let Some(shape) = hit_shape(run, record) else {
+                return Flow::Cold;
+            };
+            rt.first_shapes.count_declined();
+            new_in_tlab(rt, shape)
+        } else {
+            // (After a GC the table is empty: the cold path asks it to take the shape.)
+            None
+        };
+        let Some(this) = this else {
+            return Flow::Cold;
+        };
+        this
     };
+    // Every test passed.
+    if no_vector {
+        fi.invocations.set(fi.invocations.get() + 1);
+    }
+    if !USUAL {
+        count_up(v, slot.0, record);
+    }
+    st.cx.budget -= 1;
     let s: &St<'_> = st;
     // SAFETY: `stub` and `nfp` are the frames that the size test above placed right above the
     // live top frame `fp` (bytecode runs with no scratch area) and below the stack limit; the
-    // reader reads registers of the current verified instruction; `this` is a new object.
+    // reader reads registers of the current verified instruction; `this` is a new object or the hole.
     unsafe {
         write_construct_frames(
             ConstructFrames {
@@ -177,9 +378,11 @@ pub(crate) fn fast<const SPREAD: bool>(
                 stub,
                 fp: nfp,
                 fi,
-                ctor: f,
+                called,
+                ctor: run,
+                new_target,
                 this,
-                context: object::function_context(f),
+                context: object::function_context(run),
             },
             argc.0,
             |i| s.list(args, i),
@@ -190,7 +393,71 @@ pub(crate) fn fast<const SPREAD: bool>(
     Flow::Jump(start)
 }
 
-/// The two frames of a construct hit: the stub frame at `stub` (its base is the caller's
+/// True if the `Construct` of the FUNCTION `f` in this instruction is one of the usual kind. If the handler
+/// body refused it, most often only the object is missing: `slow::construct_usual`. The kinds are `new F` at a
+/// site with the handler of `F`, and `super(...)` of a base constructor at a site that has its record, which
+/// counts, with a new.target that the table FIRST-SHAPE knows. Not a GC point.
+#[inline(always)]
+pub(crate) fn is_usual(st: &St<'_>, f: u64, s: FSlot) -> bool {
+    let Some(v) = feedback::vector(st.info()) else {
+        return false;
+    };
+    let key = feedback::key(v, s.0);
+    if st.acc == f {
+        return key == f && is_cell_bits(feedback::value(v, s.0));
+    }
+    let rt = st.rt();
+    (key == f || key == HOLE)
+        && !object::function_info(f).is_derived()
+        && rt.first_shapes.get(rt, st.acc).is_some()
+}
+
+/// The first shape of a constructor at a usual site ([`usual_shape`]).
+#[derive(Clone, Copy)]
+pub(crate) struct UsualShape {
+    shape: u64,
+    /// The table FIRST-SHAPE has it.
+    in_table: bool,
+}
+
+/// The first shape for a construct of `f` with new.target `new_target` whose site has the value `record`
+/// ([`is_usual`]): the table FIRST-SHAPE or the handler has it. `None`: neither, or new.target has another
+/// `prototype` now. (An entry of the table is of a constructor, and its `prototype` is a field: no JS runs.)
+/// Not a GC point.
+#[inline(always)]
+pub(crate) fn usual_shape(
+    rt: &Runtime,
+    f: u64,
+    new_target: u64,
+    record: u64,
+) -> Option<UsualShape> {
+    let first = rt.first_shapes.get(rt, new_target).map(FirstShape::shape);
+    let shape = match first {
+        Some(shape) => shape,
+        // The handler is of `new F`.
+        None if new_target == f && is_cell_bits(record) => hit_shape(f, record)?,
+        None => return None,
+    };
+    Some(UsualShape {
+        shape,
+        in_table: first.is_some(),
+    })
+}
+
+impl UsualShape {
+    /// The new object for the new.target `new_target` from the heap, also if the TLAB has no room. If the
+    /// table has no entry for it (it is empty after a GC), it is asked to take the shape. GC point.
+    #[inline(always)]
+    pub(crate) fn object(self, rt: &Runtime, new_target: u64) -> u64 {
+        let this = alloc_from_shape(rt, kind::OBJECT, self.shape);
+        if !self.in_table {
+            put_first(rt, new_target, self.shape);
+        }
+        this.to_value().to_bits()
+    }
+}
+
+/// The two frames of a construct: the stub frame at `stub` (its base is the caller's
 /// frame top, [`STUB_SLOTS`] below it) and the callee frame of `fi` at `fp`, the frame that
 /// `call::call_frame_fp` places at the stub's top for the call's argument count.
 pub(crate) struct ConstructFrames<'a> {
@@ -200,19 +467,22 @@ pub(crate) struct ConstructFrames<'a> {
     pub stub: *mut u64,
     pub fp: *mut u64,
     pub fi: &'a FunctionInfo,
-    /// The constructor: the callee of both frames and new.target (`new F`).
+    /// The constructor that the instruction names: the callee of the stub frame.
+    pub called: u64,
+    /// The constructor that runs, with the info `fi`: `called`, or the one after the default
+    /// constructors (PAST-DEFAULTS).
     pub ctor: u64,
+    pub new_target: u64,
     pub this: u64,
-    /// The constructor's context.
+    /// The context of `ctor`.
     pub context: u64,
 }
 
 /// Writes the frames of `w` with `argc` arguments that `arg(i)` reads: the words that
-/// `call::push_construct_stub(cx, caller_fp, this, ctor, next_pc)` and then
+/// `call::push_construct_stub(cx, caller_fp, this, called, next_pc)` and then
 /// `call::push_frame(stub, .., fi, ctor, this, argc, arg, stub, CONSTRUCT_RETURN_STUB,
-/// context, ctor)` write (H14 "`[[Construct]]` from JS"). The stub has no arguments and no
-/// registers (`stub_info`), so it is 9 stores; the callee frame gets the construct bit and
-/// new.target = the constructor.
+/// context, new_target)` write (H14 "`[[Construct]]` from JS"). The stub has no arguments
+/// and no registers (`stub_info`), so it is 9 stores; the callee frame gets the construct bit.
 ///
 /// # Safety
 /// `w.stub` is `w.caller_fp`'s frame top + [`STUB_SLOTS`], `w.fp` is
@@ -235,7 +505,7 @@ pub(crate) unsafe fn write_construct_frames(
         *stub.offset(slot::RECEIVER) = w.this;
         *stub.offset(slot::CALLER_FP) = native_of(w.caller_fp);
         *stub.offset(slot::RETURN_PC) = native_of(w.next_pc);
-        *stub.offset(slot::CALLEE) = w.ctor;
+        *stub.offset(slot::CALLEE) = w.called;
         *stub.offset(slot::ARGC) = int32_bits(0);
         *stub.offset(slot::FUNCTION_INFO) = native_of(w.stub_info);
         *stub.offset(slot::NEW_TARGET) = UNDEFINED;
@@ -246,7 +516,7 @@ pub(crate) unsafe fn write_construct_frames(
         *fp.offset(slot::CALLEE) = w.ctor;
         *fp.offset(slot::ARGC) = int32_bits((argc | CONSTRUCT_BIT) as i32);
         *fp.offset(slot::FUNCTION_INFO) = native_of(w.fi);
-        *fp.offset(slot::NEW_TARGET) = w.ctor;
+        *fp.offset(slot::NEW_TARGET) = w.new_target;
         *fp.offset(slot::CONTEXT) = w.context;
         *fp.offset(slot::BYTECODE_OFFSET) = int32_bits(0);
         *fp.offset(slot::RECEIVER) = w.this;
@@ -309,30 +579,6 @@ fn hit_shape(f: u64, h: u64) -> Option<u64> {
     (shape::proto(shape) == p).then_some(shape)
 }
 
-/// The T0 count of a call of `fi` while it has no feedback vector (`interp::ops::count_call`):
-/// `false` for the call that reaches the threshold, which goes cold so that `slow::call`
-/// makes the vector.
-#[inline(always)]
-fn count_call(st: &St<'_>, fi: &FunctionInfo) -> bool {
-    if fi.feedback.get().is_null() {
-        // Without a vector, `invocations` is below the threshold, so `+ 1` never overflows.
-        let calls = fi.invocations.get() + 1;
-        if calls >= st.cx.feedback_threshold {
-            return false;
-        }
-        fi.invocations.set(calls);
-    }
-    true
-}
-
-/// Takes back the count of [`count_call`] before a cold exit (`interp::ops::uncount_call`).
-#[inline(always)]
-fn uncount_call(fi: &FunctionInfo) {
-    if fi.feedback.get().is_null() {
-        fi.invocations.set(fi.invocations.get() - 1);
-    }
-}
-
 /// `value` + 1 as an int32 count (saturating): the value's own count, or a handler's.
 pub(crate) fn next_count(value: u64) -> u64 {
     let n = if is_cell_bits(value) {
@@ -370,13 +616,12 @@ pub(crate) fn miss(
     let (key, value) = (feedback::key(v, i), feedback::value(v, i));
     let count = next_count(value);
     let target = site.callee;
-    if key == HOLE || (key != UNDEFINED && key != target) {
-        // Megamorphic for good.
-        feedback::set_slot(rt, v, i, HOLE, count);
-        return;
-    }
-    let Some((shape, field)) = cacheable(cx, site, callee, new_target, this) else {
-        feedback::set_slot(rt, v, i, target, count);
+    let mega = key == HOLE || (key != UNDEFINED && key != target);
+    let Some((shape, field)) = (!mega)
+        .then(|| cacheable(cx, site, callee, new_target, this))
+        .flatten()
+    else {
+        count_site(rt, v, i, target);
         return;
     };
     if is_cell_bits(value) && key == target {
@@ -396,6 +641,32 @@ pub(crate) fn miss(
     init(c, cs::FIELD, int32_bits(field));
     // The GC may have cleared a dead key; the site is still this target's.
     feedback::set_slot(rt, v, i, target, c.to_value().to_bits());
+}
+
+/// Adds 1 to the int32 count `value` (1 or more) of the Call slot `i` of the vector `v`; nothing for a
+/// handler. Not a GC point.
+#[inline(always)]
+pub(crate) fn count_up(v: u64, i: u32, value: u64) {
+    // The Value of the next int32 is the next word.
+    if val(value).is_int32() && value as u32 != i32::MAX as u32 {
+        feedback::set_count(v, i, value + 1);
+    }
+}
+
+/// Counts a construct of `target` at the Call slot `i` of the vector `v` whose site cannot have a handler.
+/// A second target makes the site megamorphic for good. Not a GC point.
+#[inline]
+pub(crate) fn count_site(rt: &Runtime, v: u64, i: u32, target: u64) {
+    let (key, value) = (feedback::key(v, i), feedback::value(v, i));
+    if (key == target || key == HOLE) && val(value).is_int32() {
+        return count_up(v, i, value);
+    }
+    let key = if key == UNDEFINED || key == target {
+        target
+    } else {
+        HOLE
+    };
+    feedback::set_slot(rt, v, i, key, next_count(value));
 }
 
 /// The `prototype` field index of a handler whose constructor has a constant `prototype`
@@ -557,6 +828,9 @@ pub(crate) struct FirstShape {
     at: Cell<u32>,
     /// The size of the cell of a new object.
     size: Cell<u32>,
+    /// The field initializer of the class [`FirstShape::key`], or 0: not known
+    /// (`slow::class_fields`, [`FirstShapes::initializer`]).
+    initializer: Cell<u64>,
 }
 
 const _: () = assert!(size_of::<FirstShape>() == 64);
@@ -577,21 +851,23 @@ impl FirstShape {
     #[inline(always)]
     pub(crate) fn receiver(&self, rt: &Runtime, callee: u64) -> Option<u64> {
         let size = self.size.get() as usize;
-        let fields = self.fields.get();
         // SAFETY: a list lives until the next GC, which empties the entry first.
-        let fields = unsafe { fields.as_ref() }.filter(|f| f.callee == callee);
-        let word0 = fields.map_or(self.word0.get(), |f| f.word0);
-        // SAFETY: `FirstShapes::put` and `fields_end` made the size and the words from live shapes of
-        // the kind OBJECT, and a GC empties the entry before it can free them.
-        let c = unsafe { rt.heap.alloc_in_tlab(size, word0) }?;
-        if let Some(f) = fields {
+        if let Some(f) = unsafe { self.fields.get().as_ref() }
+            && f.callee == callee
+        {
+            // SAFETY: `fields_end` made the word, and `FirstShapes::put` the size, from live shapes of the
+            // kind OBJECT, and a GC empties the entry before it can free them.
+            let c = unsafe { rt.heap.alloc_in_tlab(size, f.word0) }?;
             let mut i = 0;
             while i < f.count {
                 // E2: the newest cell. `fields_end` checked that the fields are in the object.
                 init(c, obj::FIXED + 8 * i, f.values[i]);
                 i += 1;
             }
+            return Some(c.to_value().to_bits());
         }
+        // SAFETY: as above, for both.
+        let c = unsafe { rt.heap.alloc_in_tlab(size, self.word0.get()) }?;
         Some(c.to_value().to_bits())
     }
 
@@ -604,6 +880,7 @@ impl FirstShape {
         self.key_shape.set(e.key_shape.get());
         self.at.set(e.at.get());
         self.size.set(e.size.get());
+        self.initializer.set(e.initializer.get());
     }
 }
 
@@ -743,7 +1020,45 @@ impl FirstShapes {
         e.key_shape.set(key_shape);
         e.at.set(at);
         e.size.set(size as u32);
+        e.initializer.set(0);
         Some(e)
+    }
+
+    /// True if [`FirstShapes::put`] would refuse an entry for `f` now, whatever its shape: other
+    /// constructors have both places, and this request is not the one of [`REPLACE`] that replaces
+    /// one. The caller does without the request and counts it ([`FirstShapes::count_declined`]).
+    #[inline(always)]
+    fn declines(&self, f: u64) -> bool {
+        let [first, second] = self.places(f);
+        first.key.get() != 0
+            && second.key.get() != 0
+            && !self.replaced.get().wrapping_add(1).is_multiple_of(REPLACE)
+    }
+
+    /// Counts a request that [`FirstShapes::declines`] answered.
+    #[inline(always)]
+    fn count_declined(&self) {
+        self.replaced.set(self.replaced.get().wrapping_add(1));
+    }
+
+    /// The field initializer of the class `f`, any Value, if the entry of `f` has it. It is an own
+    /// property of `f` with a key that no program has, so only `SetClassFieldsInitializer` changes it
+    /// ([`FirstShapes::set_initializer`]). Not a GC point.
+    #[inline(always)]
+    pub(crate) fn initializer(&self, f: u64) -> Option<u64> {
+        let [first, second] = self.places(f);
+        let e = if first.key.get() == f { first } else { second };
+        (e.key.get() == f && e.initializer.get() != 0).then(|| e.initializer.get())
+    }
+
+    /// Puts the field initializer `init` (0: not known) into the entry of the class `f`, if there is one.
+    /// Not a GC point.
+    pub(crate) fn set_initializer(&self, f: u64, init: u64) {
+        for e in self.places(f) {
+            if e.key.get() == f {
+                e.initializer.set(init);
+            }
+        }
     }
 }
 
@@ -756,10 +1071,22 @@ fn is_first_shape(s: u64) -> bool {
 }
 
 /// Word0 of a new object with the fast shape `shape` of the kind OBJECT.
+#[inline(always)]
 fn new_word0(rt: &Runtime, shape: u64) -> u64 {
     let (capacity, k) = shape::field_layout(shape);
     let id = rt.heap.shape_id_of(cell(shape));
     Word0::pack(id, ep9_heap::gc_state::WHITE, k, capacity as u16)
+}
+
+/// A new object with the first shape `shape` ([`is_first_shape`]) from the room of the TLAB; `None`: there
+/// is no room, and nothing changed. Not a GC point.
+#[inline(always)]
+fn new_in_tlab(rt: &Runtime, shape: u64) -> Option<u64> {
+    let (capacity, _) = shape::field_layout(shape);
+    let size = ep9_heap::layout::cell_size_for(obj::FIXED + 8 * capacity)?;
+    // SAFETY: the word of a live shape of the kind OBJECT, whose cells have this size (`FirstShapes::put`).
+    let c = unsafe { rt.heap.alloc_in_tlab(size, new_word0(rt, shape)) }?;
+    Some(c.to_value().to_bits())
 }
 
 /// [`FirstShapes::put`] at a site whose handler has the first `shape` of `f` and the table has not (it
