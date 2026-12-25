@@ -742,6 +742,10 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           pipeline is by Mathias Buus); and lib/net_names.js (the names and
           the constants of node:http, https, http2, net, tls, dns and zlib,
           and net.isIP of lib/internal/net.js).
+          crates/ep9_rt/src/node/timers.rs (the timer functions and the classes
+          Timeout and Immediate): lib/timers.js and lib/internal/timers.js in
+          Rust, read from the sources in the node v24.22.1 binary; no recorded
+          source commit. The file keeps the Joyent header of lib/timers.js.
 Copyright: the header of lib/events.js, lib/path.js, lib/vm.js, lib/buffer.js,
           lib/fs.js, lib/crypto.js, lib/url.js, lib/querystring.js, the
           lib/internal/streams files and

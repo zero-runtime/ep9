@@ -19,6 +19,8 @@ struct Rec {
     log: Vec<String>,
     /// `waiters()` answers 1 this many times.
     waiters: usize,
+    /// The last task was an immediate that threw (its name ends with `!`), so its drain is left.
+    owes: bool,
 }
 
 impl Rec {
@@ -35,6 +37,7 @@ impl Rec {
             actions: HashMap::new(),
             log: Vec::new(),
             waiters: 0,
+            owes: false,
         }
     }
 
@@ -73,6 +76,8 @@ impl Rec {
 impl TurnHost for Rec {
     fn run_task(&mut self, task: Task) -> Turn {
         let now = self.clock.now_ms();
+        let immediate = matches!(task, Task::Immediate(_));
+        self.owes = false;
         let id = match task {
             Task::Timer(id) | Task::Immediate(id) | Task::Close(id) => id,
             Task::Completion { op, result } => {
@@ -99,11 +104,16 @@ impl TurnHost for Rec {
         if name == "exit" {
             return Turn::Exit(3);
         }
+        self.owes = immediate && name.ends_with('!');
         Turn::Continue
     }
 
     fn waiters(&mut self) -> usize {
         usize::from(self.waiters > 0)
+    }
+
+    fn owes_drain(&self) -> bool {
+        self.owes
     }
 }
 
@@ -292,6 +302,81 @@ fn g_immediates_run_in_check_and_one_queued_there_runs_next_iteration() {
     });
     r.run(RunMode::Default);
     assert_eq!(log(&r), "x@0 y@0 t@0 z@0");
+}
+
+/// An immediate that threw leaves its drain to the next one, and an empty immediate (`?`) waits after each
+/// throw. If the last one of the phase threw, those that wait by then run in the same phase.
+#[test]
+fn a_throw_leaves_its_drain_to_the_next_immediate() {
+    // The rest of the phase runs; the new one waits for the next phase, behind the timer.
+    let mut r = Rec::new();
+    r.timer("t", 5);
+    let first = r.immediate("i1!");
+    r.immediate("i2");
+    let new = r.lp.next_id();
+    r.names.insert(new, "new".into());
+    let clock = r.clock.clone();
+    r.on(first, move |lp| {
+        clock.advance(10);
+        lp.add_immediate(new);
+    });
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "i1!@0 i2@10 t@10 new@10 ?@10");
+
+    // The last one of the phase: the new ones run before the timer. One of them is never the last one, as
+    // the empty one is behind it: the new one that it makes waits for the next phase.
+    let mut r = Rec::new();
+    r.timer("t", 5);
+    let first = r.immediate("i1!");
+    let new = ["new", "new!", "newer"].map(|name| {
+        let id = r.lp.next_id();
+        r.names.insert(id, name.into());
+        id
+    });
+    let clock = r.clock.clone();
+    r.on(first, move |lp| {
+        clock.advance(10);
+        lp.add_immediate(new[0]);
+        lp.add_immediate(new[1]);
+    });
+    r.on(new[1], move |lp| lp.add_immediate(new[2]));
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "i1!@0 new@10 new!@10 ?@10 t@10 newer@10 ?@10");
+}
+
+/// The end of a run is that of libuv's `uv_run`: after the last CHECK the timers run once more, also one
+/// that keeps nothing alive, and after the last timer that did no CHECK comes.
+#[test]
+fn a_run_ends_after_its_timers() {
+    let mut r = Rec::new();
+    let t = r.timer("unref", 5);
+    assert!(r.lp.set_timer_ref(t, false));
+    let i = r.immediate("i");
+    let clock = r.clock.clone();
+    r.on(i, move |_| _ = clock.advance(10));
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "i@0 unref@10");
+
+    let mut r = Rec::new();
+    let t = r.timer("t", 20);
+    let i = r.lp.next_id();
+    r.names.insert(i, "never".into());
+    r.on(t, move |lp| {
+        lp.add_immediate(i);
+        lp.set_immediate_ref(i, false);
+    });
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "t@20");
+}
+
+/// A JS interval whose host function threw before it started the interval again is over: the run ends.
+#[test]
+fn an_interval_of_a_place_that_did_not_start_again_ends() {
+    let mut r = Rec::new();
+    r.lp.add_timer(SLOT | 7, 5, true);
+    r.names.insert(SLOT | 7, "iv".into());
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "iv@5");
 }
 
 #[test]
@@ -988,7 +1073,8 @@ fn on_idle_runs_before_blocking_poll_only() {
     let lp = Rc::clone(&h.rec.lp);
     assert_eq!(lp.run(&mut h, RunMode::Default), Stop::Done);
     assert_eq!(h.idle_calls, 0);
-    assert_eq!(log(&h.rec), "io 1 9@10 done@10 io 1 9@10");
+    // (nothing is alive after the timer: the run ends with it)
+    assert_eq!(log(&h.rec), "io 1 9@10 done@10");
 
     // Same on the real tokio IO reactor and condvar reactor with `timeout = None` (unlimited):
     // pre-queued Task::Io or wake signal returns immediately without calling `on_idle`.

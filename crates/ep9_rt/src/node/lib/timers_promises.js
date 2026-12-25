@@ -1,15 +1,16 @@
 // Ported for ep9 from Node.js lib/timers/promises.js (v24.22.1; the e2e reference node). MIT
 // (THIRD-PARTY-LICENSE, "Node.js").
 //
-// ep9 changes: no primordials and no internal modules; a timer of ep9_rt is a number, so the 3
-// functions keep { id } or the number in place of node's Timeout and Immediate; an immediate that
-// does not keep the program alive is not built and throws; the file is one function expression.
+// ep9 changes: no primordials and no internal modules; the 3 functions make their Timeout or Immediate
+// with the functions of node:timers (node: with the classes of lib/internal/timers.js), so `ref: false`
+// is a call of unref() after the start; the file is one function expression.
 //
 // The completion value is a function (n) -> the exports of node:timers/promises.
 (function (n) {
   'use strict';
 
-  // (functions of its own: a program can write the ones of node:timers)
+  // (functions of its own: a program can write the ones of node:timers; startTimeout(resolve, after, value)
+  // is node's `new Timeout(resolve, after, [value], false, true)` with its insert())
   const {
     clearImmediate,
     clearInterval,
@@ -47,8 +48,6 @@
           makeNodeErrorWithCode(TypeError, 'ERR_ILLEGAL_CONSTRUCTOR', () => 'Illegal constructor'),
         ERR_INVALID_ARG_TYPE,
         ERR_INVALID_THIS,
-        ERR_METHOD_NOT_IMPLEMENTED: makeNodeErrorWithCode(Error, 'ERR_METHOD_NOT_IMPLEMENTED',
-          (method) => `The ${method} method is not implemented`),
         validateAbortSignal,
         validateNumber,
         validateObject,
@@ -64,11 +63,9 @@
 
   const kScheduler = Symbol('kScheduler');
 
-  // (this: { id }, the timer; its id is 0 after it fired: node's _destroyed)
   function cancelListenerHandler(clear, reject, signal) {
-    if (this.id !== 0) {
-      clear(this.id);
-      this.id = 0;
+    if (!this._destroyed) {
+      clear(this);
       reject(new (errors().AbortError)(undefined, { cause: signal?.reason }));
     }
   }
@@ -100,12 +97,8 @@
 
     let oncancel;
     const { promise, resolve, reject } = withResolvers();
-    const timeout = { id: 0 };
-    timeout.id = startTimeout(() => {
-      timeout.id = 0;
-      resolve(value);
-    }, after);
-    if (!ref) n.unref(timeout.id);
+    const timeout = startTimeout(resolve, after, value);
+    if (!ref) n.unref(timeout);
     if (signal) {
       oncancel = cancelListenerHandler.bind(timeout, clearTimeout, reject, signal);
       signal.addEventListener('abort', oncancel, { __proto__: null, [n.eventTarget().kResistStopPropagation]: true });
@@ -137,12 +130,8 @@
 
     let oncancel;
     const { promise, resolve, reject } = withResolvers();
-    if (!ref) throw new (errors().ERR_METHOD_NOT_IMPLEMENTED)('timersPromises.setImmediate(value, { ref: false })');
-    const immediate = { id: 0 };
-    immediate.id = startImmediate(() => {
-      immediate.id = 0;
-      resolve(value);
-    });
+    const immediate = startImmediate(resolve, value);
+    if (!ref) immediate.unref();
     if (signal) {
       oncancel = cancelListenerHandler.bind(immediate, clearImmediate, reject, signal);
       signal.addEventListener('abort', oncancel, { __proto__: null, [n.eventTarget().kResistStopPropagation]: true });

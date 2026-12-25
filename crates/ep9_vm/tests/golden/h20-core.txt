@@ -1455,3 +1455,9 @@ path: ep9_vm::abi::TypedFind
 path: ep9_vm::internals::DateField = leaf::DateField
 path: ep9_vm::internals::Short = leaf::Short
 path: ep9_vm::internals::ShortList = leaf::ShortList
+abi: impl<'s> Cx<'s> :: pub fn field_key(&self, impl Into<Local<'s, JsObject>>, usize) -> Option<Local<'s, JsKey>>
+abi: impl<'s> Cx<'s> :: pub fn field_of(&self, impl Into<Local<'s>>, impl Into<Local<'s, JsObject>>, usize) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn new_object_from(&mut self, impl Into<Local<'s, JsObject>>, &[Local<'s>]) -> Option<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn new_template(&mut self, impl Into<Local<'s, JsObject>>, &[(Local<'s, JsKey>, Local<'s>)]) -> Local<'s, JsObject>
+abi: impl<'s> Cx<'s> :: pub fn set_field_of(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsObject>>, usize, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn private_set(&mut self, impl Into<Local<'s>>, Local<'s, JsKey>, impl Into<Local<'s>>) -> bool

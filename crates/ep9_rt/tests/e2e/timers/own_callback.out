@@ -1,0 +1,36 @@
+-- an interval that its callback cleared and set up again
+1 false 1 1 true function undefined true
+2 true 1 1 true function undefined true
+3 true 1 1 true function undefined true
+-- a clear
+x false 1 null true function x true
+true -1 null true object x true
+job true -1 null true undefined undefined true
+-- the end
+false 1 null false function undefined true
+tick true 1 null true function undefined true
+-- an interval clears itself in the 2nd run
+1 false 1 1 true function undefined true
+job false 1 1 false function undefined true
+2 false 1 1 true function undefined true
+true -1 1 true object undefined true
+true -1 1 true undefined undefined true
+-- a job of an interval clears it
+1
+-- an interval refreshes itself
+4
+-- _repeat = null ends an interval
+1
+true 1 null true function undefined true
+2
+2 true 1 null true function undefined true
+-- _repeat = 1 makes an interval
+3 true -1 1 true object undefined true
+-- _onTimeout = null stops a timer
+true 1 null true undefined undefined true
+-- another function and other arguments
+true p,q
+-- a clear and a refresh in the callback
+true -1 null true object undefined true
+-- a second clear
+true -1 null true undefined undefined true

@@ -1,0 +1,178 @@
+Timeout {
+  _idleTimeout: 1.5,
+  _idlePrev: [TimersList],
+  _idleNext: [TimersList],
+  _idleStart: N,
+  _onTimeout: [Function: cb],
+  _timerArgs: [Array],
+  _repeat: null,
+  _destroyed: false,
+  Symbol(refed): true,
+  Symbol(kHasPrimitive): false,
+  Symbol(asyncId): N,
+  Symbol(triggerId): 1,
+  Symbol(kAsyncContextFrame): undefined
+}
+Timeout {
+  _idleTimeout: 7,
+  _idlePrev: [TimersList],
+  _idleNext: [TimersList],
+  _idleStart: N,
+  _onTimeout: [Function: cb],
+  _timerArgs: undefined,
+  _repeat: 7,
+  _destroyed: false,
+  Symbol(refed): true,
+  Symbol(kHasPrimitive): false,
+  Symbol(asyncId): N,
+  Symbol(triggerId): 1,
+  Symbol(kAsyncContextFrame): undefined
+}
+Immediate {
+  _idleNext: null,
+  _idlePrev: null,
+  _onImmediate: [Function: cb],
+  _argv: [ 'x', { y: 1 } ],
+  _destroyed: false,
+  Symbol(refed): true,
+  Symbol(asyncId): N,
+  Symbol(triggerId): 1,
+  Symbol(kAsyncContextFrame): undefined
+}
+{
+  t: Timeout {
+    _idleTimeout: 1.5,
+    _idlePrev: [TimersList],
+    _idleNext: [TimersList],
+    _idleStart: N,
+    _onTimeout: [Function: cb],
+    _timerArgs: [Array],
+    _repeat: null,
+    _destroyed: false,
+    Symbol(refed): true,
+    Symbol(kHasPrimitive): false,
+    Symbol(asyncId): N,
+    Symbol(triggerId): 1,
+    Symbol(kAsyncContextFrame): undefined
+  },
+  list: [
+    Immediate {
+      _idleNext: null,
+      _idlePrev: null,
+      _onImmediate: [Function: cb],
+      _argv: [Array],
+      _destroyed: false,
+      Symbol(refed): true,
+      Symbol(asyncId): N,
+      Symbol(triggerId): 1,
+      Symbol(kAsyncContextFrame): undefined
+    }
+  ]
+}
+Timeout {
+  _idleTimeout: 1.5,
+  _idlePrev: [TimersList],
+  _idleNext: [TimersList],
+  _idleStart: N,
+  _onTimeout: [Function],
+  _timerArgs: [Array],
+  _repeat: null,
+  _destroyed: false,
+  Symbol(refed): true,
+  Symbol(kHasPrimitive): false,
+  Symbol(asyncId): N,
+  Symbol(triggerId): 1,
+  Symbol(kAsyncContextFrame): undefined
+}
+Timeout {
+  _idleTimeout: 1.5,
+  _idlePrev: [TimersList],
+  _idleNext: [TimersList],
+  _idleStart: N,
+  _onTimeout: [Function: cb],
+  _timerArgs: [Array],
+  _repeat: null,
+  _destroyed: false,
+  Symbol(refed): true,
+  Symbol(kHasPrimitive): false,
+  Symbol(asyncId): N,
+  Symbol(triggerId): 1,
+  Symbol(kAsyncContextFrame): undefined
+}
+Timeout {
+  _idleTimeout: 1.5,
+  _idlePrev: [TimersList],
+  _idleNext: [TimersList],
+  _idleStart: N,
+  _onTimeout: [Function: cb],
+  _timerArgs: [Array],
+  _repeat: null,
+  _destroyed: false,
+  Symbol(refed): true,
+  Symbol(kHasPrimitive): false,
+  Symbol(asyncId): N,
+  Symbol(triggerId): 1,
+  Symbol(kAsyncContextFrame): undefined
+}
+Timeout 5 true true [object Object]
+true true
+constructor true false true "Timeout" 5
+refresh true false true "refresh" 0
+unref true false true "unref" 0
+ref true false true "ref" 0
+hasRef true false true "hasRef" 0
+close true true true "" 0
+Symbol(nodejs.util.inspect.custom) true false true "[nodejs.util.inspect.custom]" 2
+Symbol(Symbol.dispose) true true true "" 0
+Symbol(Symbol.toPrimitive) true true true "" 0
+_idleTimeout,_idlePrev,_idleNext,_idleStart,_onTimeout,_timerArgs,_repeat,_destroyed,Symbol(refed),Symbol(kHasPrimitive),Symbol(asyncId),Symbol(triggerId),Symbol(kAsyncContextFrame)
+_idleTimeout,_idlePrev,_idleNext,_idleStart,_onTimeout,_timerArgs,_repeat,_destroyed,close
+TypeError Class constructor Timeout cannot be invoked without 'new'
+Immediate 2 true true [object Object]
+true true
+constructor true false true "Immediate" 2
+ref true false true "ref" 0
+unref true false true "unref" 0
+hasRef true false true "hasRef" 0
+Symbol(Symbol.dispose) true true true "" 0
+_idleNext,_idlePrev,_onImmediate,_argv,_destroyed,Symbol(refed),Symbol(asyncId),Symbol(triggerId),Symbol(kAsyncContextFrame)
+_idleNext,_idlePrev,_onImmediate,_argv,_destroyed
+TypeError Class constructor Immediate cannot be invoked without 'new'
+true a,2 undefined 7 x,[object Object]
+setTimeout 2
+setInterval 2
+setImmediate 1
+clearTimeout 1
+clearInterval 1
+clearImmediate 1
+number true true true true true true
+number {"t":1}
+number true
+Timeout {
+  _idleTimeout: -1,
+  _idlePrev: null,
+  _idleNext: null,
+  _idleStart: N,
+  _onTimeout: undefined,
+  _timerArgs: undefined,
+  _repeat: null,
+  _destroyed: true,
+  Symbol(refed): true,
+  Symbol(kHasPrimitive): true,
+  Symbol(asyncId): N,
+  Symbol(triggerId): 1,
+  Symbol(kAsyncContextFrame): undefined
+}
+Immediate {
+  _idleNext: null,
+  _idlePrev: null,
+  _onImmediate: undefined,
+  _argv: undefined,
+  _destroyed: true,
+  Symbol(refed): null,
+  Symbol(asyncId): N,
+  Symbol(triggerId): 1,
+  Symbol(kAsyncContextFrame): undefined
+}
+true true true true undefined
+true true false undefined

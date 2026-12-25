@@ -23,6 +23,7 @@
 use ep9_vm::{Args, Cx, HostFn, IntrinsicId, JsObject, JsResult, Local, PropertyDescriptor, Throw};
 
 use super::{abort, event_target, get, host_load, k_of, object_of, run_lib, string_arg};
+use crate::keep;
 
 /// The `K.mods` key of the record of `lib/querystring.js`. Not a module id.
 pub(super) const QUERYSTRING: &str = "ep9:querystring";
@@ -118,7 +119,8 @@ fn settle_promises<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s,
     ];
     let n = object_of(cx, &table, k.into())?;
     // New functions: a program can have written the ones of node:timers.
-    let timers = object_of(cx, &crate::globals::TIMERS, k.into())?;
+    let data = keep::timers(cx, k)?;
+    let timers = object_of(cx, &crate::globals::TIMERS, data)?;
     cx.create_data_property_or_throw(n, "timers", timers)?;
     // (a program can have written the global `Promise`)
     let promise = cx.intrinsic(IntrinsicId::Promise);

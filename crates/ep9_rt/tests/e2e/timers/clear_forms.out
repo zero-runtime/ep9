@@ -1,0 +1,6 @@
+true
+_onTimeout: undefined,_destroyed: true,_idleNext: null,_idlePrev: null,_timerArgs: undefined,_idleTimeout: -1
+ran 3
+false true
+true true
+runs true
