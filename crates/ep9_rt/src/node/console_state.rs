@@ -63,6 +63,7 @@ fn group<'s>(
         let text = format_with(cx, None, &args, 0)?;
         write_line(cx, STDOUT, text)?;
     }
+    crate::inspect::console(cx, &args, 0);
     let rt = shared(cx)?;
     let indent = &rt.console.indent;
     indent.set(indent.get().saturating_add(GROUP).min(1000));
@@ -73,9 +74,10 @@ fn group<'s>(
 fn group_end<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
-    _args: Args<'s>,
+    args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    crate::inspect::console(cx, &args, 0);
     let rt = shared(cx)?;
     let indent = &rt.console.indent;
     indent.set(indent.get().saturating_sub(GROUP));
@@ -126,7 +128,9 @@ fn count<'s>(
         *n += 1;
         *n
     };
-    write_line(cx, STDOUT, format!("{label}: {n}"))?;
+    let text = format!("{label}: {n}");
+    crate::inspect::console_text(cx, "count", &text);
+    write_line(cx, STDOUT, text)?;
     Ok(Local::undefined())
 }
 
@@ -204,7 +208,9 @@ fn write_time<'s>(
     match start {
         Some(t) => {
             let ms = t.elapsed().as_secs_f64() * 1000.0;
-            write_line(cx, STDOUT, format!("{label}: {}{data}", time_text(ms)))?;
+            let text = format!("{label}: {}{data}", time_text(ms));
+            crate::inspect::console_text(cx, method, &text);
+            write_line(cx, STDOUT, text)?;
         }
         None => warn(
             cx,
@@ -262,6 +268,7 @@ fn trace<'s>(
         text.push_str(frames);
     }
     write_line(cx, STDERR, text)?;
+    crate::inspect::console(cx, &args, 0);
     Ok(Local::undefined())
 }
 
@@ -314,6 +321,7 @@ fn table<'s>(
             },
         };
         write_line(cx, STDOUT, text)?;
+        crate::inspect::console(cx, &args, 0);
         return Ok(Local::undefined());
     };
     let class = cx.object_class(o);
@@ -341,6 +349,7 @@ fn table<'s>(
         _ => rows(cx, o.into(), properties)?,
     };
     write_line(cx, STDOUT, draw(&columns))?;
+    crate::inspect::console(cx, &args, 0);
     Ok(Local::undefined())
 }
 

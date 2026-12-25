@@ -209,6 +209,12 @@ impl<'a> VmHost<'a> {
 
     fn report(&self, e: &Exception) {
         self.shared.out.error_line(&uncaught_text(e));
+        crate::inspect::thrown(e);
+    }
+
+    /// A turn that serves the client of the debugger, with no JS on the stack.
+    pub(crate) fn serve_debugger(&mut self) -> Turn {
+        self.turn(|cx, _| cx.debug_poll())
     }
 
     /// The end of a turn that threw: a `process.exit(n)` termination is status n with no
@@ -589,5 +595,12 @@ impl TurnHost for VmHost<'_> {
         }
         self.iso.trim_idle();
         true
+    }
+
+    fn polled(&mut self) -> Turn {
+        match self.shared.inspect.get() {
+            Some(inspector) if inspector.has_items() => self.serve_debugger(),
+            _ => Turn::Continue,
+        }
     }
 }

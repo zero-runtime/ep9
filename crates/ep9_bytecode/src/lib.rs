@@ -22,6 +22,7 @@
 
 mod beside;
 mod builder;
+mod debug_info;
 mod decode;
 mod disasm;
 mod eval_context;
@@ -46,6 +47,9 @@ pub use beside::{HASH_BESIDE, beside};
 pub use builder::{
     BLANK_NAME, BuildError, BuilderScratch, FunctionBuilder, FunctionCode, FunctionMeta,
     IntoOperand, Label, PendingOperand, RegisterMark, TextId, UnitBuilder, UnitOptions,
+};
+pub use debug_info::{
+    DebugBinding, DebugFunction, DebugHome, DebugInfo, DebugScope, DebugScopeKind,
 };
 pub use decode::{DecodeError, Instruction, Instructions, decode_at, read_operand};
 pub use disasm::{disassemble, disassemble_function, instruction_text};

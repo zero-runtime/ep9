@@ -153,10 +153,7 @@ pub(crate) fn async_function_enter(
         || !kinds::is_function(closure)
         || !core::ptr::eq(object::function_info(closure), fi)
     {
-        return Err(internal(
-            cx,
-            "AsyncFunctionEnter outside its async function",
-        ));
+        is_in_copy(cx, fi, closure)?;
     }
     // GC points: the promise, then the object; the values live in Rust locals (CSS).
     let p = match abi::Cx::new(cx).pending_in_place() {
@@ -182,6 +179,21 @@ pub(crate) fn async_function_enter(
         n,
         p,
     ))
+}
+
+/// The frame of the async function `closure` runs the debug copy of it (`debug/`); else the error of
+/// [`async_function_enter`].
+#[cold]
+#[inline(never)]
+fn is_in_copy(cx: &mut Cx, fi: &FunctionInfo, closure: u64) -> Res<()> {
+    if fi.is_async_function()
+        && kinds::is_function(closure)
+        && crate::debug::runs(fi, object::function_info(closure))
+    {
+        return Ok(());
+    }
+    let what = "AsyncFunctionEnter outside its async function";
+    Err(internal(cx, what))
 }
 
 // ASYNC-DIRECT: ids 32 to 34 as `slow::call_runtime` calls them, with their 2 arguments at

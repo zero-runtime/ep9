@@ -116,6 +116,9 @@ impl Runtime {
         let mut isolate =
             Isolate::new_with(config, opts.exec).map_err(|e| RtError::Isolate(e.to_string()))?;
         isolate.set_lazy_eval_hooks(lazy_hooks(opts.lazy_eval));
+        if opts.debug_stress {
+            isolate.debug_stress();
+        }
         isolate.set_site_text_hook(Some(ep9_frontend::site_text));
         trace.mark("isolate");
         isolate.register_host_function("print", 1, globals::print);
@@ -185,8 +188,12 @@ impl Runtime {
             patterns: RefCell::default(),
             serve: crate::serve::State::default(),
             units: load::Units::new(opts.load_stats),
+            inspect: Default::default(),
         });
         state::install(Rc::clone(&shared))?;
+        if let Some(o) = &opts.inspect {
+            crate::inspect::start(o, &mut isolate, &shared);
+        }
         trace.mark("bootstrap");
         Ok(Runtime {
             isolate,
@@ -220,6 +227,9 @@ impl Runtime {
         };
         self.shared.units.print_stats(&self.shared.out);
         self.shared.out.flush();
+        if let Some(inspector) = self.shared.inspect.get() {
+            inspector.end(&self.shared);
+        }
         status
     }
 
@@ -296,7 +306,11 @@ impl Runtime {
         }
         let job = self.entry_job(entry, read)?;
         self.trace.mark("compile");
-        let r = VmHost::new(&mut self.isolate, Rc::clone(&self.shared)).run_entry(job);
+        let mut host = VmHost::new(&mut self.isolate, Rc::clone(&self.shared));
+        let r = match crate::inspect::before_entry(&mut host, &job) {
+            crate::loop_::Turn::Continue => host.run_entry(job),
+            end => end,
+        };
         self.trace.mark("run");
         match r {
             crate::loop_::Turn::Continue => Ok(()),

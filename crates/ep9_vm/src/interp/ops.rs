@@ -1959,7 +1959,7 @@ op!(JumpLoop(st, target: Back, _depth: i32, s: FSlot) {
     if slow::interrupt_at(st.cx, st.fp, st.pc) == 0 {
         return st.unwind();
     }
-    Done::Jump(st.back(target))
+    Done::Jump(crate::debug::pc_after_poll(st.cx, st.fp, st.back(target)))
 });
 op!(Jump(st, target: Fwd) { Done::Jump(st.fwd(target)) });
 op!(JumpIfTrue(st, target: Fwd) { jump_if(st, st.acc == TRUE, target) });

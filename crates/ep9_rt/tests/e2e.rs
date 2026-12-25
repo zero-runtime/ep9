@@ -459,6 +459,13 @@ fn programs_pass_under_gc_stress() {
     assert_all_pass_timed("programs", &programs(), &["--gc-stress"], "gc-stress");
 }
 
+/// The debugger's copies of the functions (`ep9_vm/src/debug/`), the runtime's own JS too: every
+/// instruction runs behind a trap, and nothing pauses.
+#[test]
+fn programs_run_the_same_in_the_debug_copies() {
+    assert_all_pass("programs", &programs(), &["--debug-stress"], "debug-stress");
+}
+
 /// T1.6: the ep9 CLI's programs through ep9rt. ep9rt also makes the web globals of map M4 W7
 /// at the bootstrap, as data properties (`web/`: `TextEncoder`, `TextDecoder`, `URLSearchParams`,
 /// `URL`, `URLPattern`), the globals of R40 W2-2 (`atob`, `btoa`, `global`: data

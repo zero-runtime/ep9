@@ -352,6 +352,8 @@ pub(crate) struct Runtime {
     pub(crate) site_texts: crate::site_text::SiteTexts,
     /// How often a function runs in 1 request of a server (`tier.rs`, `TierCx::runs_on`).
     pub(crate) look: crate::tier::Look,
+    /// The debugger (`debug/`): empty until an embedder attaches one. The last field.
+    pub(crate) debug: core::cell::OnceCell<Box<crate::debug::DebugState>>,
 }
 
 /// The next [`Runtime::id`].
@@ -417,6 +419,7 @@ impl Runtime {
             first_shapes: crate::construct_ic::FirstShapes::new(&heap),
             site_texts: crate::site_text::SiteTexts::default(),
             look: crate::tier::Look::new(),
+            debug: core::cell::OnceCell::new(),
             heap,
             shared,
             units: RefCell::new(Vec::new()),

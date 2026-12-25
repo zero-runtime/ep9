@@ -1,0 +1,2 @@
+import { S, val } from './cdp.mjs';
+const s = await S.launch(process.argv[2], [], 'p/devalg.js'); await s.start(); await s.go(); let p = await s.next('Debugger.paused', 2500); console.log('frame this:', JSON.stringify(p.callFrames[0].this).slice(0, 100), 'this.a =', val(await s.ev(p, 'this.a')).split('\n')[0]); await s.go(); p = await s.next('Debugger.paused', 2500); console.log('zz9 = 100 ->', val(await s.ev(p, 'zz9 = 100'))); await s.go(); await s.done; console.log(s.out.trim().split('\n').join(' | ')); process.exit(0);

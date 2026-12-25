@@ -232,7 +232,7 @@ fn run_direct(cx: &mut Cx, g: u64, want: i32, first: i32, mode: i32, v: u64) -> 
     if fi.slot.kind_byte() != DispatchKind::Interp as u8
         || params as usize >= object::list_len(regs)
         || object::function_realm(f) != cx.realm
-        || cx.budget <= 0
+        || cx.budget <= 1
         || !rt.stack().scratch_top().is_null()
         || !rt.native_stack_ok()
     {
@@ -1756,7 +1756,7 @@ pub(crate) fn create_object(cx: &mut Cx, fp: *mut u64, function: u64, receiver: 
     let fi = FrameRef(fp).info();
     if !fi.is_generator()
         || !kinds::is_function(function)
-        || !core::ptr::eq(object::function_info(function), fi)
+        || !crate::debug::runs(fi, object::function_info(function))
     {
         return Err(throw_error(
             cx,
@@ -1875,4 +1875,14 @@ fn new_in_place(
         to.init(g, genf::ASYNC, own);
     }
     g.to_value().to_bits()
+}
+
+/// (`debug/trap.rs`) The promise that the async function or async generator `g` rejects when its body
+/// throws now: its own one, or the one of the first request.
+pub(crate) fn rejected_by(g: u64) -> Option<u64> {
+    match object::gen_get_i32(g, genf::MODE) {
+        genf::MODE_ASYNC_FUNCTION => Some(object::gen_get(g, genf::ASYNC)),
+        genf::MODE_ASYNC_GENERATOR => ag_head(g).map(|r| r.get(agf::PROMISE)),
+        _ => None,
+    }
 }

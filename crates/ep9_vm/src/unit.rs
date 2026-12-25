@@ -50,6 +50,8 @@ pub(crate) struct EvalReceiver {
     pub in_method: bool,
     pub in_derived_ctor: bool,
     pub in_class_field_init: bool,
+    /// [`EvalContext::direct`], for the debugger (`debug/`): the code finds `this` by its name.
+    pub direct: bool,
 }
 
 impl EvalReceiver {
@@ -60,6 +62,7 @@ impl EvalReceiver {
             in_method: ctx.in_method,
             in_derived_ctor: ctx.in_derived_ctor,
             in_class_field_init: ctx.in_class_field_init,
+            direct: ctx.direct,
         }
     }
 }

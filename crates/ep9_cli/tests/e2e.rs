@@ -207,6 +207,32 @@ fn programs_print_the_expected_output() {
     println!("{} programs passed", files.len());
 }
 
+/// The debugger's copies of the functions (`ep9_vm/src/debug/`): every instruction runs behind a trap,
+/// and nothing pauses. In both dispatch forms the program must not see it.
+#[test]
+fn programs_run_the_same_in_the_debug_copies() {
+    let files = programs();
+    let failures = par_check(&files, |f| {
+        let mut errs = check_run(f, "debug-stress", &["--debug-stress"]).0;
+        errs.extend(
+            check_run(
+                f,
+                "debug-stress, match",
+                &["--debug-stress", "--dispatch=match"],
+            )
+            .0,
+        );
+        errs
+    });
+    assert!(
+        failures.is_empty(),
+        "{} of {} programs failed under --debug-stress:\n{}",
+        failures.len(),
+        files.len(),
+        failures.join("\n")
+    );
+}
+
 /// The collection count that `--gc-stats` prints, if any.
 fn collections(stderr: &str) -> Option<u64> {
     let line = stderr

@@ -1,0 +1,2 @@
+import { S } from './cdp.mjs';
+const [bin, d] = process.argv.slice(2); const s = await S.launch(bin, [], 'p/prof.js', true, [d]); await s.start(); await s.bp(1, 70); let t = Date.now(); await s.go(); const p = await s.next('Debugger.paused', 60000); const t1 = Date.now() - t; t = Date.now(); for (let i = 0; i < 10; i++) { await s.go('stepOver'); await s.next('Debugger.paused', 30000); } console.log(d, 'to the pause', t1, 'ms; a step', (Date.now() - t) / 10, 'ms; frames', p.callFrames.length); s.kill(); process.exit(0);

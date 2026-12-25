@@ -382,6 +382,7 @@ fn load_unit<'a>(rt: &Runtime, unit: VerifiedUnit, file: &str) -> &'a LoadedUnit
     let lu = LoadedUnit::load(rt, unit, file.to_string(), index);
     let p: *const LoadedUnit = &*lu;
     rt.units.borrow_mut().push(lu);
+    crate::debug::unit_loaded(rt);
     // SAFETY: the box does not move and lives until the isolate drops.
     unsafe { &*p }
 }

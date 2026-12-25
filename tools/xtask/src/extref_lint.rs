@@ -160,6 +160,14 @@ pub(crate) const VM_STACK: &[(&str, &str)] = &[
     // T1 CALL car: the resume marker R in the text of form T code as the return pc of the
     // lowest frame that `call_push` (RuntimeTable entry 22) pushed, the `RETURN_PC` slot.
     ("crates/ep9_vm/src/native.rs", "resume_as_return_pc"),
+    // The debugger: a frame goes on in the debug copy of its function (H24): its FunctionInfo slot,
+    // and the return pc in the header of its callee.
+    ("crates/ep9_vm/src/debug/frames.rs", "top_to_copy"),
+    ("crates/ep9_vm/src/debug/frames.rs", "move_to_copies"),
+    // The debugger: the return pc in the header of the callee of a T1 frame that waits for it, and
+    // the word that `exit_as_return_pc` left there.
+    ("crates/ep9_vm/src/debug/leave.rs", "waiting_frames"),
+    ("crates/ep9_vm/src/native.rs", "restore_return_pc"),
 ];
 
 /// The one native-code layout feed (H25 Rules, the T1 feed note of the inventory check;

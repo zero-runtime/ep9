@@ -174,6 +174,7 @@ fn add_private_names(
 /// context of a class that holds this class in a computed key, whose names the heritage does
 /// see. So only the context whose scope is the heritage scope's own class scope is left out.
 /// GC point (a poll).
+#[inline(always)]
 fn private_environment(cx: &mut Cx, fp: *mut u64, u: &LoadedUnit) -> Res<Vec<EvalPrivateName>> {
     let mut out = Vec::new();
     let mut c = context(fp);
@@ -230,6 +231,7 @@ fn set_receiver(ctx: &mut EvalContext, kind: FunctionKind) {
 /// running closure and `scope` the unit scope id of the site (see the module doc); and the
 /// private names with the places of their class contexts (CX2-E9-1, for the eval unit's
 /// `LoadedUnit::eval_private`). GC point (a poll).
+#[inline(always)]
 fn eval_context(
     cx: &mut Cx,
     fp: *mut u64,
@@ -842,6 +844,34 @@ pub(crate) fn declare_eval_function(
         }
     }
     Ok(UNDEFINED)
+}
+
+// ---- the debugger (`debug/eval.rs`) ----------------------------------------------------------
+
+/// A closure of function 0 of the direct eval code `source` (a string) in the frame `fp`, which a
+/// debugger stopped: over the current context of the frame, with the private names and the receiver
+/// rules of its running closure `function`. GC point.
+pub(crate) fn debug_eval(
+    cx: &mut Cx,
+    fp: *mut u64,
+    function: u64,
+    source: u64,
+    strict: bool,
+    position: u64,
+) -> Res<u64> {
+    // Scope 0 is there in every unit; only the strict bit comes from the scope of a site.
+    let (mut ctx, private) = eval_context(cx, fp, function, crate::frame::int32_bits(0))?;
+    ctx.strict = strict;
+    let current = context(fp);
+    let mut acx = abi::Cx::new(cx);
+    let f = crate::debug::direct_eval(
+        &mut acx,
+        Local::from_bits(source),
+        &ctx,
+        crate::eval_cache::EvalSite::new(current, function, position),
+        private.into_boxed_slice(),
+    )?;
+    Ok(f.bits())
 }
 
 #[cfg(test)]
