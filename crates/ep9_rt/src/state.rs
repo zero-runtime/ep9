@@ -44,6 +44,8 @@ pub(crate) struct Shared {
     pub(crate) patterns: RefCell<crate::web::Patterns>,
     /// The HTTP servers of `Ep9.serve` (`serve.rs`; R40 W4-4): empty until the first one.
     pub(crate) serve: crate::serve::State,
+    /// The open files of `node:fs` by their numbers (`node/fs/files.rs`).
+    pub(crate) files: crate::node::Files,
     /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
     pub(crate) units: crate::load::Units,
 }
@@ -175,6 +177,16 @@ impl Out {
     pub(crate) fn flush(&self) {
         if let Out::Inherit = self {
             let _ = std::io::stdout().flush();
+        }
+    }
+
+    /// The buffer of a captured output. For the streams of the process: `None`, after the text that
+    /// waits in std's buffer went out, so that a write to the file itself comes behind it (`Err`: the
+    /// write of that text failed).
+    pub(crate) fn captured(&self) -> std::io::Result<Option<&Mutex<Vec<u8>>>> {
+        match self {
+            Out::Inherit => std::io::stdout().flush().map(|()| None),
+            Out::Capture(buf) => Ok(Some(buf)),
         }
     }
 }

@@ -245,7 +245,7 @@ fn host_encode_into<'s>(
 /// The buffer, byte offset and byte length of a BufferSource (an ArrayBuffer, a
 /// SharedArrayBuffer, a TypedArray or a DataView), or `None` for another value. A detached or
 /// out-of-bounds view has length 0.
-pub(super) fn buffer_source<'s>(
+pub(crate) fn buffer_source<'s>(
     cx: &mut Cx<'s>,
     v: Local<'s>,
 ) -> JsResult<Option<(Local<'s, JsObject>, u64, u64)>> {

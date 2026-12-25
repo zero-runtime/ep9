@@ -38,7 +38,8 @@
 //! classic script, the form of the ep9 CLI and of its node driver) and must give its `.out`,
 //! exit status and stderr directives (ep9rt adds the timer globals, the keep table, the lazy
 //! globals `process` and `console`, the lazy web globals of map M4 W6, such as `EventTarget`
-//! (`node/event_target.rs`), the V8 stack shim's 3 properties of `Error` (`node/stack.rs`) and
+//! (`node/event_target.rs`), those of M4 exit 3 (`Buffer`, `AbortController`, `AbortSignal`:
+//! `node/buffer/`, `node/abort.rs`), the V8 stack shim's 3 properties of `Error` (`node/stack.rs`) and
 //! the web globals of map M4 W7 and research 38 (`web/`: `TextEncoder`, `TextDecoder`,
 //! `URLSearchParams`, `URL`, `URLPattern`), of R40 W2-2 (`atob`, `btoa`, `performance`;
 //! `global` in `node/`) and of R40 W2-1 (the lazy globals `Headers`, `Request` and `Response`,

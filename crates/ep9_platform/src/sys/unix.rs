@@ -387,3 +387,39 @@ pub(crate) fn map_jit_wx_supported() -> bool {
     // SAFETY: the call takes no arguments and only reads a capability of the host.
     unsafe { libc::pthread_jit_write_protect_supported_np() != 0 }
 }
+
+/// (see [`crate::raise_open_file_limit`]) The steps of node's start: the hard limit at once, or the
+/// largest number that the system takes. macOS says "no limit" for the hard one and refuses a number
+/// above `kern.maxfilesperproc`; about 20 calls find that number.
+#[cfg(not(miri))]
+pub(crate) fn raise_open_files() {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes one `rlimit` behind a valid pointer.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) };
+    let (soft, hard) = (limit.rlim_cur, limit.rlim_max);
+    if read != 0 || soft == hard {
+        return;
+    }
+    let mut set = |soft| {
+        limit.rlim_cur = soft;
+        // SAFETY: setrlimit only reads the `rlimit` behind a valid pointer. A higher limit takes no
+        // file away from this process.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const limit) == 0 }
+    };
+    if hard != libc::RLIM_INFINITY && set(hard) {
+        return;
+    }
+    // `low` is taken, `high` is not (or is more than this process asks for).
+    let (mut low, mut high) = (soft, hard.min(1 << 20));
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if set(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+}

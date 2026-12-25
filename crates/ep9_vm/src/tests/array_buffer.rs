@@ -371,6 +371,40 @@ fn detach_zeroes_every_live_view() {
     }
 }
 
+/// The bytes that a host writes in place (`Cx::fill_buffer_bytes`): the range, the errors, and no call
+/// of the host after an error.
+#[test]
+fn a_host_fills_a_range_in_place() {
+    each(|cx| {
+        let rt = cx.rt();
+        let b = buffer(rt, 6, None);
+        write_bytes(rt, b, &[1, 2, 3, 4, 5, 6]);
+        let n = ab::fill_bytes(rt, b, 2, 3, |bytes| {
+            assert_eq!(bytes, [3, 4, 5]);
+            bytes[..2].copy_from_slice(&[7, 8]);
+            2
+        });
+        assert_eq!(n.unwrap(), 2);
+        assert_eq!(bytes_of(rt, b), [1, 2, 7, 8, 5, 6]);
+        let resizable = buffer(rt, 4, Some(1 << 20));
+        ab::fill_bytes(rt, resizable, 0, 4, |bytes| bytes.fill(9)).unwrap();
+        assert_eq!(bytes_of(rt, resizable), [9; 4]);
+        // No byte: no buffer is looked at.
+        assert_eq!(ab::fill_bytes(rt, NULL, 9, 0, |b| b.len()).unwrap(), 0);
+        let no = |b: u64, at: u64, count: u64| {
+            ab::fill_bytes(rt, b, at, count, |_| unreachable!("a write after an error"))
+        };
+        for (at, count) in [(6, 1), (0, 7), (u64::MAX, 2), (1, u64::MAX)] {
+            assert!(matches!(no(b, at, count), Err(Fail::Range(_))));
+        }
+        let s = shared(rt, 8, None);
+        assert!(matches!(no(s, 0, 8), Err(Fail::Type(_))));
+        assert!(matches!(no(NULL, 0, 1), Err(Fail::Type(_))));
+        ab::detach(rt, b, UNDEFINED).unwrap();
+        assert!(matches!(no(b, 0, 1), Err(Fail::Type(_))));
+    });
+}
+
 #[test]
 fn transfer_moves_or_copies_the_store() {
     each(|cx| {
@@ -451,6 +485,17 @@ fn transfer_moves_or_copies_the_store() {
         assert!(matches!(ab::detach(rt, k, UNDEFINED), Err(Fail::Type(_))));
         ab::detach(rt, k, int32_bits(7)).unwrap();
         assert!(ab::is_detached(k));
+        // The key that no caller has.
+        let k = buffer(rt, 2, None);
+        assert!(!ab::has_detach_key(rt, k) && !ab::has_detach_key(rt, o));
+        ab::make_undetachable(rt, k).unwrap();
+        assert!(ab::has_detach_key(rt, k));
+        assert!(matches!(
+            ab::copy_and_detach(rt, k, NULL, 2, true),
+            Err(Fail::Type(_))
+        ));
+        assert!(matches!(ab::detach(rt, k, UNDEFINED), Err(Fail::Type(_))));
+        assert!(!ab::is_detached(k) && ab::make_undetachable(rt, o).is_err());
     });
 }
 

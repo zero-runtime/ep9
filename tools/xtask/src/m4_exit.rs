@@ -1685,7 +1685,7 @@ mod tests {
 
     /// The producers of lanes that are not joined yet. The test fails when one is there: then its line
     /// here is old.
-    const NOT_JOINED: [&str; 2] = ["tools/m4-tools/run.mjs", "crates/ep9_cli/tests/cdp.rs"];
+    const NOT_JOINED: [&str; 1] = ["crates/ep9_cli/tests/cdp.rs"];
 
     /// The live tree holds what the data names: the built producers, the decisions-log rows, the
     /// STARTUP-SET rows, the tests of part 6, and the files of parts 8b, 8c and 8d.

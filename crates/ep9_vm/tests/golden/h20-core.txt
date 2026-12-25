@@ -1299,3 +1299,6 @@ embed (not core): #[derive(Debug)] pub enum RequiredModule<'s> { Done(Local<'s, 
 embed (not core): impl Isolate :: pub fn set_module_error_hook(&mut self, Option<for<'s> fn(&mut Cx<'s>, ModuleFailure<'_>) -> JsResult<()>>)
 path: ep9_vm::ModuleFailure = host::ModuleFailure
 path: ep9_vm::RequiredModule = module::RequiredModule
+abi: impl<'s> Cx<'s> :: pub fn is_undetachable(&self, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn make_undetachable(&mut self, impl Into<Local<'s>>) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn fill_buffer_bytes<R>(&mut self, impl Into<Local<'s>>, u64, u64, impl FnOnce(&mut [u8]) -> R) -> JsResult<R>

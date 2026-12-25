@@ -1,0 +1,110 @@
+write undefined
+read <Buffer 68 c3 a9 6c 6c 6f 0a e2 82 ac>
+utf8 héllo
+€
+is Buffer true
+read "latin1" hÃ©llo
+â¬
+read "hex" 68c3a96c6c6f0ae282ac
+read "base64" aMOpbGxvCuKCrA==
+read {"encoding":"ucs2"} 써沩潬겂
+read {"encoding":null} <Buffer 68 c3 a9 6c 6c 6f 0a e2 82 ac>
+read "nope" TypeError | ERR_INVALID_ARG_VALUE |  | - | code | The argument 'encoding' is invalid encoding. Received 'nope'
+read 5 TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "options" argument must be one of type string or object. Received type number (5)
+read {"flag":"q"} TypeError | ERR_INVALID_ARG_VALUE |  | - | code | The argument 'flags' is invalid. Received 'q'
+readFileSync missing Error | ENOENT | open | <dir>/missing | errno+code+syscall+path | ENOENT: no such file or directory, open '<dir>/missing'
+statSync missing Error | ENOENT | stat | <dir>/missing | errno+code+syscall+path | ENOENT: no such file or directory, stat '<dir>/missing'
+lstatSync missing Error | ENOENT | lstat | <dir>/missing | errno+code+syscall+path | ENOENT: no such file or directory, lstat '<dir>/missing'
+openSync missing Error | ENOENT | open | <dir>/missing | errno+code+syscall+path | ENOENT: no such file or directory, open '<dir>/missing'
+unlinkSync missing Error | ENOENT | unlink | <dir>/missing | errno+code+syscall+path | ENOENT: no such file or directory, unlink '<dir>/missing'
+realpathSync missing Error | ENOENT | lstat | <dir>/missing | errno+code+syscall+path | ENOENT: no such file or directory, lstat '<dir>/missing'
+readFileSync folder Error | EISDIR | read | - | errno+code+syscall | EISDIR: illegal operation on a directory, read
+readFileSync below a file true open <dir>/f/x
+statSync below a file true stat <dir>/f/x
+lstatSync below a file true lstat <dir>/f/x
+openSync below a file true open <dir>/f/x
+unlinkSync below a file true unlink <dir>/f/x
+realpathSync below a file true lstat <dir>/f/x
+mkdir Error | EEXIST | mkdir | <dir> | errno+code+syscall+path | EEXIST: file already exists, mkdir '<dir>'
+mkdir Error | ENOENT | mkdir | <dir>/a/b | errno+code+syscall+path | ENOENT: no such file or directory, mkdir '<dir>/a/b'
+mkdir true
+mkdir undefined
+exists true,false,false
+no entry undefined
+stat TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+read TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+stat TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "path" argument must be of type string or an instance of Buffer or URL. Received type number (5)
+read TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "path" argument must be of type string or an instance of Buffer or URL. Received null
+stat TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+read TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+stat TypeError | ERR_INVALID_ARG_VALUE |  | - | code | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a\x00b'
+read TypeError | ERR_INVALID_ARG_VALUE |  | - | code | The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a\x00b'
+fd w 5
+fd w 3
+fd w at 0 2
+fd w hex 2
+fd w at 12 2
+fd r 8
+fd = XYlloorl
+fd r 2
+fd = lolloorl
+fd end 0
+fd bad read TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "options" argument must be of type object. Received type number (9)
+fd bad read RangeError | ERR_OUT_OF_RANGE |  | - | code | The value of "length" is out of range. It must be <= 8. Received 9
+fd bad read TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "options" argument must be of type object. Received type number (-1)
+fd bad read 1
+fd bad read TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "buffer" argument must be an instance of Buffer, TypedArray, or DataView. Received type string ('x')
+fd bad read TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "position" argument must be of type bigint or integer. Received type string ('x')
+fd bad write TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "buffer" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5)
+fd bad write RangeError | ERR_OUT_OF_RANGE |  | - | code | The value of "offset" is out of range. It must be <= 8. Received 9
+fd bad write RangeError | ERR_OUT_OF_RANGE |  | - | code | The value of "length" is out of range. It must be <= 8. Received 9
+fd bad write RangeError | ERR_OUT_OF_RANGE |  | - | code | The value of "offset" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+fd stat Stats 14 true false
+fd close undefined
+fd file XYlloorlAB00..
+fd closeSync Error | EBADF | close | - | errno+code+syscall | EBADF: bad file descriptor, close
+fd closeSync TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "fd" argument must be of type number. Received undefined
+fd closeSync TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "fd" argument must be of type number. Received type string ('x')
+fd closeSync RangeError | ERR_OUT_OF_RANGE |  | - | code | The value of "fd" is out of range. It must be an integer. Received 1.5
+fd closeSync RangeError | ERR_OUT_OF_RANGE |  | - | code | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received 1099511627776
+fd fstatSync Error | EBADF | fstat | - | errno+code+syscall | EBADF: bad file descriptor, fstat
+fd fstatSync TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "fd" argument must be of type number. Received undefined
+fd fstatSync TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "fd" argument must be of type number. Received type string ('x')
+fd fstatSync RangeError | ERR_OUT_OF_RANGE |  | - | code | The value of "fd" is out of range. It must be an integer. Received 1.5
+fd fstatSync RangeError | ERR_OUT_OF_RANGE |  | - | code | The value of "fd" is out of range. It must be >= 0 && <= 2147483647. Received 1099511627776
+dir a,f,rw
+dirent a,<dir>,false,true f,<dir>,true,false rw,<dir>,true,false
+all a,a/b,f,rw
+dir Error | ENOENT | scandir | <dir>/zz | errno+code+syscall+path | ENOENT: no such file or directory, scandir '<dir>/zz'
+10 1 false true true dev,mode,nlink,uid,gid,rdev,blksize,ino,size,blocks,atimeMs,mtimeMs,ctimeMs,birthtimeMs,mtime
+cb stat false null
+  = Stats 10 true false
+cb stat false Error | ENOENT | stat | <dir>/zz | errno+code+syscall+path | ENOENT: no such file or directory, stat '<dir>/zz'
+cb lstat false null
+  = Stats 10 true false
+cb lstat false Error | ENOENT | lstat | <dir>/zz | errno+code+syscall+path | ENOENT: no such file or directory, lstat '<dir>/zz'
+cb readFile false null
+  = <Buffer 68 c3 a9 6c 6c 6f 0a e2 82 ac>
+cb readFile false null
+  = héllo
+€
+cb readFile false Error | ENOENT | open | <dir>/zz | errno+code+syscall+path | ENOENT: no such file or directory, open '<dir>/zz'
+stat TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "cb" argument must be of type function. Received undefined
+lstat TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "cb" argument must be of type function. Received undefined
+readFile TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "cb" argument must be of type function. Received undefined
+promise readFile héllo
+€
+promise readFile Error | ENOENT | open | <dir>/zz | errno+code+syscall+path | ENOENT: no such file or directory, open '<dir>/zz'
+promise writeFile undefined
+promise readFile data
+promise writeFile Error | ENOENT | open | <dir>/no/pw | errno+code+syscall+path | ENOENT: no such file or directory, open '<dir>/no/pw'
+promise writeFile TypeError | ERR_INVALID_ARG_TYPE |  | - | code | The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5)
+promise stat Stats 10 true false
+promise stat Error | ENOENT | stat | <dir>/zz | errno+code+syscall+path | ENOENT: no such file or directory, stat '<dir>/zz'
+promise lstat Stats - false true
+promise readdir [ 'b' ]
+promise mkdir undefined
+promise mkdir Error | EEXIST | mkdir | <dir>/pd | errno+code+syscall+path | EEXIST: file already exists, mkdir '<dir>/pd'
+promise mkdir <dir>/pd/x
+sync,micro,tick,stat
+false true

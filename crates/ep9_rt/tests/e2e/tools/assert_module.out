@@ -1,0 +1,19 @@
+true true true
+true The expression evaluated to a falsy value:
+
+  ok(x)
+
+true The expression evaluated to a falsy value:
+
+  assert.ok(x.length === 5)
+
+true Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
+    1,
++   2
+-   '2'
+  ]
+
+no

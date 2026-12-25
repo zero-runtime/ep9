@@ -12,14 +12,16 @@ path = "src/main.rs"
 
 # Engine crates (the T1 tier manager ep9_tier among them), and the runtime ep9_rt for `ep9 run`
 # (src/runtime.rs). The default features of ep9_rt are off: they are the jit, so the jitless ep9
-# would have it. ep9_unit opens bytecode units (src/units.rs), never with its feature `aot`, the
-# unit writer (H27; dep-guards check 10). crates.io: serde_json for units.json, the version that
-# oxc_resolver (ep9_rt) links already, so Cargo.lock gets no new package; and libc (unix, below).
+# would have it. ep9_platform raises the limit of open files (src/main.rs). ep9_unit opens bytecode
+# units (src/units.rs), never with its feature `aot`, the unit writer (H27; dep-guards check 10).
+# crates.io: serde_json for units.json, the version that oxc_resolver (ep9_rt) links already, so
+# Cargo.lock gets no new package; and libc (unix, below).
 [dependencies]
 ep9_builtins = { path = "../ep9_builtins" }
 ep9_bytecode = { path = "../ep9_bytecode" }
 ep9_frontend = { path = "../ep9_frontend" }
 ep9_heap = { path = "../ep9_heap" }
+ep9_platform = { path = "../ep9_platform" }
 ep9_rt = { path = "../ep9_rt", default-features = false }
 ep9_tier = { path = "../ep9_tier", default-features = false }
 ep9_unit = { path = "../ep9_unit" }

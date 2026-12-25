@@ -114,24 +114,36 @@ fn member<'s>(cx: &mut Cx<'s>, record: Local<'s>, name: &str) -> JsResult<Local<
     }
 }
 
-/// The lazy globals: `(global name, getter)`. Each getter reads its class from its record.
-const GLOBALS: [(&str, HostFn); 4] = [
-    ("EventTarget", global_event_target),
-    ("Event", global_event),
-    ("CustomEvent", global_custom_event),
-    ("MessageEvent", global_message_event),
+/// A lazy global: its name, the names of its getter and its setter (constant texts: the start of
+/// each program makes them), and the getter.
+pub(super) type LazyGlobal = ([&'static str; 3], HostFn);
+
+/// The 3 names of the lazy global `$name`.
+macro_rules! lazy_names {
+    ($name:literal) => {
+        [$name, concat!("get ", $name), concat!("set ", $name)]
+    };
+}
+pub(super) use lazy_names;
+
+/// The lazy globals of this file. Each getter reads its class from its record.
+const GLOBALS: [LazyGlobal; 4] = [
+    (lazy_names!("EventTarget"), global_event_target),
+    (lazy_names!("Event"), global_event),
+    (lazy_names!("CustomEvent"), global_custom_event),
+    (lazy_names!("MessageEvent"), global_message_event),
 ];
 
-/// Defines the 4 lazy globals: an accessor (not enumerable, configurable) until the first read
-/// or the first write with the global as the receiver; then node's data property (writable, not
-/// enumerable, configurable), and the global object keeps a fast shape ([`settle`]). A write
-/// with another receiver lands on it ([`set_lazy`]).
+/// Defines the 4 lazy globals and the 2 of `abort.rs`: an accessor (not enumerable, configurable)
+/// until the first read or the first write with the global as the receiver; then node's data
+/// property (writable, not enumerable, configurable), and the global object keeps a fast shape
+/// ([`settle`]). A write with another receiver lands on it ([`set_lazy`]).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
-    for (name, getter) in GLOBALS {
+    for ([name, get, set], getter) in GLOBALS.into_iter().chain(super::abort::GLOBALS) {
         let g = cx.global();
-        let get_fn = cx.new_builtin_closure(getter, &format!("get {name}"), 0, k);
+        let get_fn = cx.new_builtin_closure(getter, get, 0, k);
         let name_str = cx.new_string(name)?;
-        let set_fn = cx.new_builtin_closure(set_lazy, &format!("set {name}"), 1, name_str);
+        let set_fn = cx.new_builtin_closure(set_lazy, set, 1, name_str);
         cx.define_property_or_throw(
             g,
             name,
@@ -289,7 +301,7 @@ fn host_inspect<'s>(
 }
 
 /// `n.process()`: the runtime's own process object (made at the first call).
-fn host_process<'s>(
+pub(super) fn host_process<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
@@ -300,7 +312,7 @@ fn host_process<'s>(
 }
 
 /// `n.eventTarget()`: the record of `lib/event_target.js`.
-fn host_event_target<'s>(
+pub(super) fn host_event_target<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,

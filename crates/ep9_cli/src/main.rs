@@ -33,7 +33,12 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    let (opts, tier) = match args::parse(&argv) {
+    let command = args::parse(&argv);
+    if let Ok(args::Command::Run(..) | args::Command::Runtime(_)) = command {
+        // As node at its start: a program can open more files than the shell gives (1,024, macOS 256).
+        ep9_platform::raise_open_file_limit();
+    }
+    let (opts, tier) = match command {
         Ok(args::Command::Run(opts, tier)) => (opts, tier),
         Ok(args::Command::Version) => {
             print!("{}", args::version_text());

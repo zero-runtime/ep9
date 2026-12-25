@@ -167,6 +167,22 @@ impl<'s> Cx<'s> {
         self.buffer_result(r)
     }
 
+    /// Keeps the bytes of the ArrayBuffer `buffer` where they are: it gets a
+    /// `[[ArrayBufferDetachKey]]` that no caller has, so [`Cx::detach_array_buffer`] and
+    /// [`Cx::array_buffer_copy_and_detach`] throw a TypeError. For an ArrayBuffer that a host
+    /// shares between objects (the pool of node's `Buffer`). A TypeError if `buffer` is no
+    /// ArrayBuffer.
+    pub fn make_undetachable(&mut self, buffer: impl Into<Local<'s>>) -> JsResult<()> {
+        let r = ab::make_undetachable(self.rt(), buffer.into().bits());
+        self.buffer_result(r)
+    }
+
+    /// True if `v` is an ArrayBuffer with a `[[ArrayBufferDetachKey]]`
+    /// ([`Cx::make_undetachable`]). Never throws.
+    pub fn is_undetachable(&self, v: impl Into<Local<'s>>) -> bool {
+        ab::has_detach_key(self.rt(), v.into().bits())
+    }
+
     /// ArrayBufferCopyAndDetach (sec-arraybuffercopyanddetach) after its ToIndex step, for
     /// `transfer` and `transferToFixedLength`: a new ArrayBuffer with prototype `proto` (the
     /// current realm's %ArrayBuffer.prototype%) and `new_byte_length` bytes, resizable with the

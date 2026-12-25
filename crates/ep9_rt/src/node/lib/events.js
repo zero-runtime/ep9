@@ -47,8 +47,8 @@
 // queueMicrotask(f) of node/event_target.rs.
 // The MaxListenersExceededWarning of an EventEmitter is node's (warnMaxListenersExceeded),
 // and setMaxListeners and defaultMaxListeners check the number with node's validateNumber.
-// Not here yet: `captureRejections` and AbortSignal (map M4 W7: the signal options take any
-// object with an `aborted` key and an addEventListener method, as node's checks do).
+// Not here yet: `captureRejections`. AbortSignal is lib/abort_controller.js; the signal options take
+// any object with an `aborted` key and an addEventListener method, as node's checks do.
 (function (n) {
   'use strict';
 
