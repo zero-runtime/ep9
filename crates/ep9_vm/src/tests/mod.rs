@@ -434,6 +434,9 @@ mod t1_lean;
 // T1 S6 head 3: entry 23 `call_frame`, the direct call (t1_frame.rs). At the file end.
 mod t1_frame;
 
+// Entry 26 `call_site`, the call of a site of T1 text (t1_site.rs).
+mod t1_site;
+
 // QUIET-GC: the GC between two jobs of a checkpoint (`abi/jobs.rs`). At the file end.
 mod jobs_quiet;
 // The layout facts of the T1 shared routines, on live cells (layout_shared.rs). At the file end.

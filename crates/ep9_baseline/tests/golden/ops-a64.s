@@ -732,3 +732,37 @@ cbnz x12, .Ldiv32
 .Ldiv32_int:
 orr x0, x17, #0xfffe000000000000
 .Ldiv32:
+// op lea_slot
+add x10, x26, #112
+// op lea_slot_far
+movz x17, #4800
+add x10, x26, x17
+// op ld_pair
+ldp x10, x9, [x26, #-64]
+// op ld_pair_base
+ldp x10, x9, [x10, #-64]
+// op ld_pair_far
+ldr x9, [x26, #1024]
+ldr x11, [x26, #1032]
+// op ld_pair_far_base
+ldr x9, [x10, #1032]
+ldr x10, [x10, #1024]
+// op st_pair
+stp x11, x9, [x10, #-88]
+// op st_pair_far
+movz x17, #520
+sub x17, x10, x17
+str x11, [x17]
+movz x17, #512
+sub x17, x10, x17
+str x9, [x17]
+// op call_site
+movz x3, #11
+ldr x16, [x28, #2400]
+blr x16
+// op jmp_site
+br x16
+// op pad_resume
+bti jc
+ldr x16, [x0, #2408]
+br x16

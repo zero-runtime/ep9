@@ -530,7 +530,9 @@ fn vm_layout_2_appends_and_moves_nothing() {
     // The leaf form of a host function (lane host-calls): its key in the padding after
     // `slack_capacity`, its body after the tier word.
     assert_eq!(offset_of!(FunctionInfo, leaf), 184, "{MOVED}");
-    assert_eq!(size_of::<FunctionInfo>(), 192);
+    // The push word of T1 code, after the leaf form.
+    assert_eq!(offset_of!(FunctionInfo, push), 192, "{MOVED}");
+    assert_eq!(size_of::<FunctionInfo>(), 200);
     let heap = [
         layout::HEAP_BARRIER_THRESHOLD,
         layout::HEAP_TLAB_CURSOR,

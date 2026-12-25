@@ -42,9 +42,9 @@ use core::sync::atomic::Ordering;
 
 use ep9_baseline::ops::{PolyFacts, SmiField, UnwindReg, UnwindRow};
 use ep9_baseline::{
-    Arch, CallFrameFacts, CompileRequest, Control, DataReg, GeneratorFacts, HeapFacts, IcFacts,
-    LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts, TestControls,
-    Translation, ValueBits, VmLayout, translate,
+    Arch, CallFrameFacts, CallSiteFacts, CompileRequest, Control, DataReg, GeneratorFacts,
+    HeapFacts, IcFacts, LengthFacts, ModuleFacts, NumberFacts, ProtoFacts, RtEntries, StoreFacts,
+    TestControls, Translation, ValueBits, VmLayout, translate,
 };
 use ep9_masm::{JitEnv, finalize_jit};
 use ep9_vm::layout;
@@ -304,6 +304,7 @@ pub(crate) fn layout() -> VmLayout {
         cx_out_acc: layout::CX_OUT_ACC as u32,
         cx_unit_data: layout::CX_UNIT_DATA as u32,
         cx_table: layout::CX_TABLE as u32,
+        cx_rt_inline: layout::CX_RT_INLINE as u32,
         cx_tier_ops: layout::CX_TIER_OPS as u32,
         fp_function_info: layout::FP_FUNCTION_INFO as i32,
         fp_callee: layout::FP_CALLEE as i32,
@@ -333,9 +334,10 @@ pub(crate) fn layout() -> VmLayout {
             construct: rt(layout::RT_CONSTRUCT),
             unwind_frame: rt(layout::RT_UNWIND_FRAME),
             call_push: rt(layout::RT_CALL_PUSH),
-            call_frame: rt(layout::RT_CALL_FRAME),
             access_push: rt(layout::RT_ACCESS_PUSH),
             construct_frame: rt(layout::RT_CONSTRUCT_FRAME),
+            call_site: rt(layout::RT_CALL_SITE),
+            resume_site: rt(layout::RT_RESUME_SITE),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
@@ -442,11 +444,13 @@ pub(crate) fn layout() -> VmLayout {
         },
         call_frame: CallFrameFacts {
             callee: layout::CALL_FRAME_CALLEE,
-            receiver: layout::CALL_FRAME_RECEIVER,
             argc: layout::CALL_FRAME_ARGC,
             registers: layout::CALL_FRAME_REGISTERS,
-            receiver_bias: layout::CALL_FRAME_RECEIVER_BIAS,
             t0: layout::CALL_FRAME_T0,
+        },
+        call_site: CallSiteFacts {
+            argc_shift: layout::CALL_SITE_ARGC_SHIFT,
+            low_bits: layout::CALL_SITE_LOW_BITS,
         },
         generator: GeneratorFacts {
             kind: layout::KIND_GENERATOR,
@@ -1264,9 +1268,9 @@ mod tests {
     }
 
     /// The calls of form T code are direct with the call facts of the library (T1 S6 head 3), for
-    /// a callee with form T code and for one in T0. The receiver goes through the site word only
-    /// on this way: with 1 more in `receiver_bias` the callee gets the next register of the list,
-    /// the first argument (2). Entry 22 reads the bytecode and gives the right one (1).
+    /// a callee with form T code and for one in T0. The argument count goes through the limit operand of
+    /// entry 26 only on this way: with 1 more in `argc_shift` the callee gets 6 for the 3 arguments.
+    /// Entry 22 reads the bytecode and gives the right count.
     #[test]
     fn the_library_calls_are_direct() {
         let _l = lock();
@@ -1281,9 +1285,9 @@ mod tests {
                 let got = |edit| changed_result(dispatch, src.to_string(), (0, only, edit));
                 let what = format!("{dispatch:?} {only:?}");
                 assert_eq!(got(|_| {}), Ok(Some(111)), "{what}");
-                let want = if direct { 222 } else { 111 };
-                let moved = got(|l| l.call_frame.receiver_bias += 1);
-                assert_eq!(moved, Ok(Some(want)), "{what}: the next register");
+                let want = if direct { 444 } else { 111 };
+                let moved = got(|l| l.call_site.argc_shift += 1);
+                assert_eq!(moved, Ok(Some(want)), "{what}: twice the count");
             }
         }
     }

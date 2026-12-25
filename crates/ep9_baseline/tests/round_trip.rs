@@ -352,7 +352,8 @@ fn form_t_call_sequence_checks() {
 }
 
 /// Form T text leaves by jumps only (the S4 design :166): each epilogue (a remember row to a
-/// restore row) ends in the exit jump (`br x16` / `jmp r11`), and no aarch64 word outside the shared
+/// restore row) ends in the exit jump (`br x16` / `jmp r11`), or in the jump of a pad P to entry
+/// 27 (`br x16` / `jmp [rdi + disp32]`), and no aarch64 word outside the shared
 /// routines, whose caller is the text itself, is a `ret`.
 #[test]
 fn form_t_never_returns_by_ret() {
@@ -371,11 +372,13 @@ fn form_t_never_returns_by_ret() {
             })
             .collect();
         assert!(!ends.is_empty(), "{arch:?}: the shared exit");
+        let l = common::layout();
+        let word = l.rt_word(l.rt.resume_site).to_le_bytes();
+        let pad = [&[0xff, 0xa7][..], &word].concat();
         for at in ends {
-            let at = at as usize;
-            assert_eq!(
-                &text[at - jump.len()..at],
-                jump,
+            let before = &text[..at as usize];
+            assert!(
+                before.ends_with(jump) || (arch == Arch::X64 && before.ends_with(&pad)),
                 "{arch:?}: the exit at {at}"
             );
         }

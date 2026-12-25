@@ -1293,3 +1293,14 @@ path: ep9_vm::internals::regexp_iterator = regexp::match_all::iterator as regexp
 embed (not core): impl Isolate :: pub fn request_ended(&mut self)
 embed (not core): impl TierCx<'_> :: pub fn runs_on(&self, FunctionRef<'_>, u32) -> bool
 embed (not core): impl FunctionRef<'_> :: pub fn loop_polls(self, &ep9_bytecode::Instruction<'_>) -> u32
+embed (not core): #[cfg(not(target_arch = "x86_64"))] pub type RtSite = unsafe extern "C" fn()
+embed (not core): #[cfg(target_arch = "x86_64")] pub type RtSite = unsafe extern "sysv64" fn()
+embed (not core): RuntimeTableTail field 12: pub call_site: RtSite
+embed (not core): RuntimeTableTail field 13: pub resume_site: RtSite
+embed (not core): pub const CALL_SITE_ARGC_SHIFT: u32
+embed (not core): pub const CALL_SITE_LOW_BITS: u32
+embed (not core): pub const DIRECT_ENTRY: u32
+embed (not core): pub const RESUME_DIRECT: u32
+embed (not core): pub const RT_CALL_SITE: usize
+embed (not core): pub const RT_RESUME_SITE: usize
+embed (not core): pub const SITE_JUMP: u32

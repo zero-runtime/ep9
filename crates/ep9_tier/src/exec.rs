@@ -280,9 +280,11 @@ fn named_text(counts: &[[u64; 14]; 3]) -> Option<String> {
     })
 }
 
-/// The calls of T1 code through the RuntimeTable entry 23 (`ep9_vm::tier::call_frame_counts`):
-/// the direct calls, those of a callee that runs in T0, and those that took the slow way, by
-/// cause. `None` with no count: every build without the `ep9_vm` feature `tier-stats`.
+/// The calls of T1 code through the RuntimeTable entries 23, 25 and 26
+/// (`ep9_vm::tier::call_frame_counts`): the direct calls, those of a callee that runs in T0, and those
+/// that took the slow way, by cause. Not among them: the calls of a plain function that entry 26 leaves
+/// to entry 22 (the budget, the stack, the receiver, the realm). `None` with no count: every build
+/// without the `ep9_vm` feature `tier-stats`.
 pub fn calls_line() -> Option<String> {
     calls_text(ep9_vm::tier::call_frame_counts())
 }

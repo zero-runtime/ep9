@@ -69,6 +69,13 @@ native_fn_types! {
     RtFn3 = fn(*mut NativeCx, *mut u64, u32, u64, u64, u64);
 }
 
+/// A table entry with a convention of its own (`t1_call.rs`): only T1 text calls it or jumps to it.
+#[cfg(target_arch = "x86_64")]
+pub type RtSite = unsafe extern "sysv64" fn();
+/// A table entry with a convention of its own (`t1_call.rs`): only T1 text calls it or jumps to it.
+#[cfg(not(target_arch = "x86_64"))]
+pub type RtSite = unsafe extern "C" fn();
+
 /// The runtime functions native code calls, at fixed offsets (`#[repr(C)]`, the `RT_*`
 /// constants below), reached through `Cx::runtime_table` (the process table in every build
 /// since M7-P3; null before). Every function takes `(cx, fp, off, ..)`:
@@ -654,6 +661,14 @@ pub struct RuntimeTableTail {
     /// registers of `fp`. 0: nothing that JS or a later step sees changed, and the text makes the
     /// construct through entry 22. GC point (the receiver), before the first write to a frame.
     pub construct_frame: RtFn1,
+    /// Entry 26, the call of a `Call*` site of form T with no spread (`t1_call.rs` has its registers and
+    /// its rules). It makes the call as entries 23 and 22 do, with the arguments and the return pc in the
+    /// new frame, and gives the address where the text goes on: the code of the callee, the leave to T0,
+    /// or the direct pad of the site. No C function: a site in form T text calls it.
+    pub call_site: RtSite,
+    /// Entry 27, the code after each pad P of form T: the native record, then the direct pad after the
+    /// marker (`t1_call.rs`). A jump of the text reaches it, with the handler arguments.
+    pub resume_site: RtSite,
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -979,3 +994,28 @@ pub const CONSTRUCT_FRAME_SLOT: u32 = CALL_FRAME_RECEIVER;
 /// The slots from the registers of the caller to the `fp` of the construct stub frame
 /// (`construct_ic::STUB_SLOTS`).
 pub const CONSTRUCT_FRAME_STUB: usize = crate::construct_ic::STUB_SLOTS;
+
+// ---- the call of a site of T1 text: entries 26 and 27 (`t1_call.rs`) ----
+// Appended at the end, so no line above moves: 2 more fields at the end of [`RuntimeTableTail`], H13
+// indices (H13-Q3), and the distances in the text that the entries jump over; no version moves (C-18).
+/// VM_LAYOUT. Entry 26: the call of a site of form T `call_site`.
+pub const RT_CALL_SITE: usize = offset_of!(RuntimeTable, tail.call_site);
+/// VM_LAYOUT. Entry 27: the code after a pad P `resume_site`.
+pub const RT_RESUME_SITE: usize = offset_of!(RuntimeTable, tail.resume_site);
+/// The bytes of the jump between the return address of the table call of a site and its resume marker R:
+/// `br x16`, `jmp r11`.
+pub const SITE_JUMP: u32 = if cfg!(target_arch = "x86_64") { 3 } else { 4 };
+/// Form T text: the distance from the entry of a function to its direct entry DE. The text of every
+/// function has its pad there (`ep9_baseline` refuses a function that has not).
+pub const DIRECT_ENTRY: u32 = if cfg!(target_arch = "x86_64") { 59 } else { 60 };
+/// Form T text: the distance from a resume marker R to its direct pad DP.
+pub const RESUME_DIRECT: u32 = if cfg!(target_arch = "x86_64") { 11 } else { 16 };
+/// The limit operand of entry 26 (`function_info::push_word::limit`): the first bit of the argument
+/// count.
+pub const CALL_SITE_ARGC_SHIFT: u32 = 2;
+/// The limit operand of entry 26: the bits below the argument count, set in every limit.
+pub const CALL_SITE_LOW_BITS: u32 = crate::function_info::push_word::limit(0);
+const _: () = {
+    let limit = crate::function_info::push_word::limit(5);
+    assert!(limit == 5 << CALL_SITE_ARGC_SHIFT | CALL_SITE_LOW_BITS);
+};
