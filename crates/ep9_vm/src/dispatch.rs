@@ -190,6 +190,10 @@ pub trait CodeRegistry {
 pub struct RangeRegistry {
     by_start: RefCell<BTreeMap<usize, CodeEntry>>,
     later: RefCell<Vec<CodeEntry>>,
+    /// Holds each range of `later`: its start and its end. (It can be larger than they are.) New code outside
+    /// it goes to `by_start` alone: the first T1 code of a large unit does not wait for the ranges of all its
+    /// functions.
+    span: Cell<(usize, usize)>,
 }
 
 impl RangeRegistry {
@@ -200,7 +204,24 @@ impl RangeRegistry {
     /// [`CodeRegistry::register`] for the bytecode ranges of one unit. The unit owns the code, so
     /// the ranges overlap no other one; a range that does is not added, and nobody hears of it.
     pub(crate) fn register_unit(&mut self, entries: impl Iterator<Item = CodeEntry>) {
-        self.later.get_mut().extend(entries);
+        let later = self.later.get_mut();
+        let none = (usize::MAX, 0);
+        let (mut start, mut end) = if later.is_empty() {
+            none
+        } else {
+            self.span.get()
+        };
+        later.extend(entries.inspect(|e| {
+            start = start.min(e.start);
+            end = end.max(e.start + e.len);
+        }));
+        self.span.set((start, end));
+    }
+
+    /// The ranges that wait in `later`.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
+        self.later.borrow().len()
     }
 
     /// The map with every entry of `later`.
@@ -229,6 +250,10 @@ fn insert(map: &mut BTreeMap<usize, CodeEntry>, entry: CodeEntry) -> Result<(), 
 
 impl CodeRegistry for RangeRegistry {
     fn register(&mut self, entry: CodeEntry) -> Result<(), RegistryError> {
+        let (start, end) = self.span.get();
+        if entry.start >= end || entry.start + entry.len <= start {
+            return insert(self.by_start.get_mut(), entry);
+        }
         insert(&mut self.settle(), entry)
     }
 

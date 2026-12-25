@@ -382,6 +382,10 @@ pub enum EmitError {
     TooLong,
 }
 
+/// True in a build that can make unit text: [`Assembler::put`] and [`Assembler::x64`] keep the x86-64
+/// instruction boundaries for its check.
+const BOUNDARIES: bool = cfg!(feature = "aot");
+
 /// The instruction stream of one function: text plus relocations.
 #[derive(Clone, Debug)]
 pub struct Assembler {
@@ -426,9 +430,14 @@ impl Assembler {
     /// The boundary is set from the bytes as written here; a later field write into them
     /// ([`Assembler::reloc`]) can change the instructions, and the unit check finds that
     /// because it decodes the final text ([`crate::check_text`]).
+    ///
+    /// A build with no unit text (no feature `aot`) knows no boundary but the text start: only the unit
+    /// check reads it, and the length decoder took a quarter of the time of a T1 compile.
     pub fn put(&mut self, bytes: &[u8]) {
-        let whole =
-            self.arch == Arch::X64 && self.offset() == self.x64_end && x64_instructions(bytes);
+        let whole = BOUNDARIES
+            && self.arch == Arch::X64
+            && self.offset() == self.x64_end
+            && x64_instructions(bytes);
         self.text.extend_from_slice(bytes);
         if whole {
             self.x64_end = self.offset();
@@ -538,7 +547,7 @@ impl Assembler {
         let known = start == self.x64_end;
         self.text.extend_from_slice(bytes);
         self.reloc_in(if known { start } else { at }, at, form, target)?;
-        if known && x64_whole(bytes, field, form) {
+        if BOUNDARIES && known && x64_whole(bytes, field, form) {
             self.x64_end = self.offset();
         }
         Ok(())
@@ -758,7 +767,9 @@ mod tests {
         a.bind(l).unwrap();
         let d = a.finish().unwrap();
         assert_eq!((d.relocs[0].insn, d.relocs[0].at), (0, 3));
-        assert_eq!((d.relocs[1].insn, d.relocs[1].at), (7, 10));
+        // (A build with no unit text knows the text start only.)
+        let insn = if BOUNDARIES { 7 } else { 10 };
+        assert_eq!((d.relocs[1].insn, d.relocs[1].at), (insn, 10));
     }
 
     #[test]

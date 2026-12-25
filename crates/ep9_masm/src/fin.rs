@@ -181,10 +181,16 @@ pub(crate) fn sites(desc: &CodeDesc) -> Result<Vec<Site>, FinalizeError> {
             index: r.index,
         });
     }
+    // An emitter records the fields in the order of the text, so this is the whole check, but for a stream
+    // that writes a field later.
+    let end = |s: &Site| s.at as usize + s.form.size();
+    if out.windows(2).all(|w| end(&w[0]) <= w[1].at as usize) {
+        return Ok(out);
+    }
     let mut by_at: Vec<&Site> = out.iter().collect();
     by_at.sort_by_key(|s| s.at);
     for w in by_at.windows(2) {
-        if w[0].at as usize + w[0].form.size() > w[1].at as usize {
+        if end(w[0]) > w[1].at as usize {
             return Err(FinalizeError::FieldOverlap { at: w[1].at });
         }
     }

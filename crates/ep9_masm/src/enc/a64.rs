@@ -632,10 +632,20 @@ fn logical(v: u64) -> Result<u32, EncError> {
     let mask = u64::MAX >> (64 - size);
     let e = v & mask;
     let ones = e.count_ones();
-    // The right rotation of the run `ones` that gives the element.
+    // The bit where the run of ones starts. (With the bits 0 and `size - 1` set it goes over the top: it
+    // starts above the zeros, which are the run then.)
+    let top = e >> (size - 1) != 0;
+    let first = if top && e & 1 != 0 {
+        (!e).trailing_zeros() + size - ones
+    } else {
+        e.trailing_zeros()
+    };
+    // The right rotation of the run from bit 0 that gives the element, if it has 1 run only.
+    let immr = (size - first) % size;
     let run = (1u64 << ones) - 1;
-    let ror = |r: u32| ((run >> r) | (run << ((size - r) % size))) & mask;
-    let immr = (0..size).find(|&r| ror(r) == e).ok_or(EncError::Range)?;
+    if ((run >> immr) | (run << ((size - immr) % size))) & mask != e {
+        return Err(EncError::Range);
+    }
     let n = u32::from(size == 64);
     let imms = (!(2 * size - 1) & 0x3f) | (ones - 1);
     Ok(n << 22 | immr << 16 | imms << 10)
