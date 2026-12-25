@@ -117,15 +117,18 @@ pub(crate) enum Hook {
     LoadJs,
     LoadJson,
     LoadAddon,
-    /// (No function to call: the class `Module`. Behind it come the functions that `Module._load`,
-    /// `Module.prototype.require` and `Module._resolveFilename` are at first: [`loads_as_first`].)
+    /// (No function to call: the class `Module`, then the functions that `Module._load`,
+    /// `Module.prototype.require` and `Module._resolveFilename` are at first.)
     Module,
+    FirstLoad,
+    FirstRequire,
+    FirstResolve,
 }
 
 /// The keys that [`loads_as_first`] reads, behind the hooks (strings, from the time the class is open).
 const FIRST: [&str; 4] = ["_load", "_cache", "require", "_resolveFilename"];
 
-/// The names of [`Hook`] in the record that `module.js` gives, then those of the 3 first functions.
+/// The names of [`Hook`] in the record that `module.js` gives.
 const HOOK_NAMES: [&str; 13] = [
     "enter",
     "resolve",

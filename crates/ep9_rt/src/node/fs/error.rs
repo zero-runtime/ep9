@@ -10,6 +10,7 @@
 //! their own (`src/win/fs.c`), which the callers in `fs.rs` name.
 
 use std::io::Error;
+use std::path::Path;
 
 use ep9_vm::{Cx, ErrorKind, Local, Throw};
 
@@ -19,7 +20,7 @@ pub(super) type Uv = (&'static str, i32, &'static str);
 /// One row: the code, the number on Linux, on macOS and in libuv on Windows, the text.
 type Row = (&'static str, i32, i32, i32, &'static str);
 
-const ROWS: [Row; 37] = [
+const ROWS: [Row; 36] = [
     ("EPERM", 1, 1, -4048, "operation not permitted"),
     ("ENOENT", 2, 2, -4058, "no such file or directory"),
     ("EINTR", 4, 4, -4072, "interrupted system call"),
@@ -78,7 +79,6 @@ const ROWS: [Row; 37] = [
         -4049,
         "operation not supported on socket",
     ),
-    ("EILSEQ", 84, 92, -4027, "illegal byte sequence"),
     ("ECANCELED", 125, 89, -4081, "operation canceled"),
     ("UNKNOWN", i32::MAX, i32::MAX, -4094, "unknown error"),
 ];
@@ -169,31 +169,6 @@ pub(super) fn throw_uv_of_js(cx: &mut Cx<'_>, uv: Uv, syscall: &str) -> Throw {
     throw_with(cx, uv, syscall, None, rest)
 }
 
-/// The error of `fs.rmSync`, which is not one of libuv: node's binding removes with the C++ library.
-/// Its number has no minus, and its text has another form.
-pub(super) fn throw_rm(cx: &mut Cx<'_>, (code, errno, text): Uv, path: &str) -> Throw {
-    // (the C numbers of Windows, where a file that is in use is "Permission denied" too)
-    let (code, errno, text) = match code {
-        "EPERM" | "EACCES" | "EBUSY" if cfg!(windows) => ("EPERM", 1, "Permission denied"),
-        "EACCES" => (code, errno, "Permission denied"),
-        "EPERM" => (code, errno, "Operation not permitted"),
-        "ENOTEMPTY" => (
-            code,
-            if cfg!(windows) { 41 } else { errno },
-            "Directory not empty",
-        ),
-        "ENOTDIR" => (code, errno, "Not a directory"),
-        _ => (code, errno, text),
-    };
-    let rest = [
-        ("code", Some(code)),
-        ("path", Some(path)),
-        ("syscall", Some("rm")),
-    ];
-    let msg = format!("{code}, {text}: '{path}'");
-    throw_text(cx, &msg, errno.abs(), rest)
-}
-
 fn throw_with(
     cx: &mut Cx<'_>,
     (code, errno, text): Uv,
@@ -203,14 +178,9 @@ fn throw_with(
 ) -> Throw {
     let mut msg = format!("{code}: {text}, {syscall}");
     if let Some(p) = path {
-        msg.extend([" '", p, "'"]);
+        msg.push_str(&format!(" '{p}'"));
     }
-    throw_text(cx, &msg, errno, rest)
-}
-
-/// Throws an `Error` with the text `msg`, the property `errno` and then those of `rest`.
-fn throw_text(cx: &mut Cx<'_>, msg: &str, errno: i32, rest: [(&str, Option<&str>); 3]) -> Throw {
-    let t = cx.throw_error(ErrorKind::Error, msg);
+    let t = cx.throw_error(ErrorKind::Error, &msg);
     let err = match cx.catch_exception(t) {
         Ok(v) => v,
         Err(t) => return t,
@@ -226,6 +196,16 @@ fn throw_text(cx: &mut Cx<'_>, msg: &str, errno: i32, rest: [(&str, Option<&str>
         }
     }
     cx.throw(err)
+}
+
+/// The path that node shows in an error: as given; on Windows the full path (node gives libuv the
+/// full path there).
+pub(super) fn shown(given: &str, at: &Path) -> String {
+    if cfg!(windows) && !given.is_empty() {
+        let full = std::path::absolute(at).unwrap_or_else(|_| at.to_path_buf());
+        return crate::module::plain(full).display().to_string();
+    }
+    given.to_string()
 }
 
 #[cfg(test)]

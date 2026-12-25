@@ -45,9 +45,8 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use oxc_resolver::{ImportsExportsKind, ModuleType, PackageJson, ResolveOptions, Resolver};
+use oxc_resolver::{ModuleType, ResolveOptions, Resolver};
 
 use super::error::ResolveError;
 use super::{Format, Kind, ModuleNode, package};
@@ -213,16 +212,6 @@ pub(crate) fn by_text(base: &Path, spec: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-/// The conditions of `exports` and `imports` next to `default`. `module-sync`: an ES module for both, as
-/// `require` can run it. No `node-addons`: there are none.
-fn conditions(kind: Kind) -> [&'static str; 3] {
-    let own = match kind {
-        Kind::Import => "import",
-        Kind::Require => "require",
-    };
-    ["node", own, "module-sync"]
-}
-
 impl NodeResolver {
     pub(crate) fn new(cwd: PathBuf) -> NodeResolver {
         let common = ResolveOptions {
@@ -236,15 +225,17 @@ impl NodeResolver {
             symlinks: true,
             ..ResolveOptions::default()
         };
+        // `module-sync`: an ES module for both, as `require` can run it. No `node-addons`: there are
+        // none.
         let import = Resolver::new(ResolveOptions {
-            condition_names: conditions(Kind::Import).map(String::from).to_vec(),
+            condition_names: vec!["node".into(), "import".into(), "module-sync".into()],
             // `import` takes the exact file; a package main still gets node's legacy search.
             fully_specified: true,
             ..common.clone()
         });
         // The same file cache for both.
         let require = import.clone_with_options(ResolveOptions {
-            condition_names: conditions(Kind::Require).map(String::from).to_vec(),
+            condition_names: vec!["node".into(), "require".into(), "module-sync".into()],
             ..common
         });
         NodeResolver {
@@ -326,9 +317,8 @@ impl NodeResolver {
         package::format_of(t, real, kind)
     }
 
-    /// The file that `exports` or `imports` of the package in `folder` give for `request`, when the search
-    /// did not find it: the shortest path that it missed in the folder. A target is a URL, so `%20` is a
-    /// blank.
+    /// The file that `exports` or `imports` of the package in `folder` give for `request`, when it is
+    /// not there: the shortest path that the search missed in the folder.
     fn missed(&self, request: &package::Request<'_>, folder: &Path) -> Option<PathBuf> {
         let mut asked = oxc_resolver::ResolveContext::default();
         let spec = request.specifier;
@@ -345,10 +335,7 @@ impl NodeResolver {
             rest.parent().is_some() && !part("package.json") && !part("node_modules")
         };
         let missed = asked.missing_dependencies.into_iter().filter(inside);
-        let path = missed.min_by_key(|p| p.as_os_str().len())?;
-        let target = path.strip_prefix(folder).ok().and_then(Path::to_str);
-        let target = target.and_then(percent_decode);
-        Some(target.map_or(path, |target| folder.join(target)))
+        missed.min_by_key(|p| p.as_os_str().len())
     }
 
     /// The error for a target of `exports` or `imports` that is not there; `None`: the package has no
@@ -365,84 +352,13 @@ impl NodeResolver {
         Some(package::no_target(request, &target, &folder))
     }
 
-    /// Has the package in `folder` an `exports` field? One that is null or false is none, as in node.
+    /// Has the package in `folder` an `exports` field?
     fn has_exports(&self, folder: &Path) -> bool {
-        let found = self.package_json(folder);
-        let exports = found.as_ref().and_then(|p| p.exports());
-        exports.is_some_and(|e| e.kind() != ImportsExportsKind::Invalid)
-    }
-
-    /// The `package.json` in `folder`.
-    fn package_json(&self, folder: &Path) -> Option<Arc<PackageJson>> {
         let file = folder.join("package.json");
-        let found = self
-            .require
-            .resolve(folder, &literal(file.to_str()?))
-            .ok()?;
-        found.package_json().cloned()
-    }
-
-    /// The URL of the subpath of `request` in a package with no `exports`, if `%` is in it: node reads it
-    /// as a URL, and `%20` is a blank.
-    fn in_package(&self, request: &package::Request<'_>) -> Option<ep9_url::Url> {
-        let (_, rest) = request.package().filter(|(_, rest)| rest.contains('%'))?;
-        let folder = package::folder(request).filter(|folder| !self.has_exports(folder))?;
-        package::subpath_url(&folder, rest)
-    }
-
-    /// Two answers of the search that node does not give for a package: `"exports": null` closes it, and
-    /// `%20` in the target that `exports` gives is no blank. `e`: the answer.
-    fn again(
-        &self,
-        request: &package::Request<'_>,
-        e: oxc_resolver::ResolveError,
-    ) -> Result<oxc_resolver::Resolution, oxc_resolver::ResolveError> {
-        use oxc_resolver::ResolveError::{IOError, NotFound, PackagePathNotExported};
-        let other = || {
-            let (_, rest) = request.package()?;
-            let folder = package::folder(request)?;
-            let mapped = self.has_exports(&folder);
-            match &e {
-                PackagePathNotExported { .. } if !mapped && rest.is_empty() => Some(folder),
-                PackagePathNotExported { .. } if !mapped => Some(folder.join(rest)),
-                NotFound(_) | IOError(_) if mapped => {
-                    let target = self.missed(request, &folder)?;
-                    target.is_file().then_some(target)
-                }
-                _ => None,
-            }
-        };
-        let Some(path) = other() else { return Err(e) };
-        // The `main` of a package gets the search of `require` under `import` too.
-        let resolver = match request.kind {
-            Kind::Import if !path.is_dir() => &self.import,
-            _ => &self.require,
-        };
-        match path.to_str() {
-            Some(path) => resolver.resolve(request.base, &literal(path)),
-            None => Err(e),
-        }
-    }
-
-    /// node's error for `request` where the search found `r`: a `null` in `exports` under the first
-    /// condition that fits ends node's search, and `oxc_resolver` goes on to the next condition.
-    fn refused(
-        &self,
-        r: &oxc_resolver::Resolution,
-        request: &package::Request<'_>,
-    ) -> Option<ResolveError> {
-        let (_, rest) = request.package()?;
-        // Most files are in the folder of their package.json.
-        let near = r.package_json().filter(|p| p.exports().is_some()).cloned();
-        let found = near.or_else(|| self.package_json(&package::folder(request)?))?;
-        let null = match (request.kind, &self.custom) {
-            (Kind::Import, Some((given, _))) if self.custom_on => {
-                let given: Vec<&str> = given.iter().map(String::as_str).collect();
-                package::null_export(&found.exports()?, rest, &given)
-            }
-            (kind, _) => package::null_export(&found.exports()?, rest, &conditions(kind)),
-        };
-        null.then(|| package::not_exported(request, &package::subpath(rest), found.path()))
+        let found = file
+            .to_str()
+            .map(|f| self.require.resolve(folder, &literal(f)));
+        matches!(found, Some(Ok(r)) if r.package_json().is_some_and(|p| p.exports().is_some()))
     }
 
     /// Adds the hint of node to the error of an `import` whose specifier `require` finds: `Did you
@@ -507,20 +423,11 @@ impl Resolve for NodeResolver {
         let owned;
         let mut url = None;
         let mut spec = specifier;
-        if kind == Kind::Import && cfg!(windows) && specifier.starts_with(['\\', '.']) {
-            // `\` starts no path in a URL: `.\a.mjs` and `\\server\a.mjs` are bad package names.
-            let rest = specifier.trim_start_matches('.');
-            if specifier.len() - rest.len() <= 2 && rest.starts_with('\\') {
-                return Err(package::bad_name(&request));
-            }
-        }
         if let Some(p) = plain_text(specifier, cfg!(windows)) {
             // A Windows verbatim path (`require.resolve` of a path that was not plain before):
             // `oxc_resolver` reads `?` as the start of a query.
             owned = PathBuf::from(p);
             spec = owned.to_str().unwrap_or(specifier);
-        } else if kind == Kind::Import && cfg!(windows) && is_drive(specifier) {
-            return Err(package::scheme_error(&request));
         } else if kind == Kind::Import && (is_path(specifier) || specifier.starts_with("file:")) {
             // `import` reads a path as a URL against the URL of the referrer (rule R3).
             let base = file_url(from, cfg!(windows))
@@ -528,12 +435,9 @@ impl Resolve for NodeResolver {
                 .and_then(|base| ep9_url::parse(base.as_bytes(), None).ok());
             if let Ok(target) = ep9_url::parse(specifier.as_bytes(), base.as_ref()) {
                 super::check_file_url(&target, from)?;
-                // A plain text is its own path: the search starts from the folder. On Windows `/a.mjs` is on
-                // the drive of the referrer, and the search takes the drive of the current directory.
+                // A plain text is its own path: the search starts from the folder.
                 let odd = |b: u8| b <= b' ' || b >= 0x7f || b"%\\?#".contains(&b);
-                let whole =
-                    specifier.starts_with("file:") || cfg!(windows) && specifier.starts_with('/');
-                if whole || specifier.bytes().any(odd) {
+                if specifier.starts_with("file:") || specifier.bytes().any(odd) {
                     owned = url_path(&target)?;
                     spec = owned.to_str().unwrap_or(specifier);
                 }
@@ -541,13 +445,6 @@ impl Resolve for NodeResolver {
             }
         } else if has_scheme(specifier) {
             return Err(package::scheme_error(&request));
-        } else if kind == Kind::Import
-            && let Some(target) = self.in_package(&request)
-        {
-            super::check_file_url(&target, from)?;
-            owned = url_path(&target)?;
-            spec = owned.to_str().unwrap_or(specifier);
-            url = Some(target);
         } else if kind == Kind::Require && names_folder(spec) {
             owned = PathBuf::from(format!("{}/", by_names(&base.join(spec)).display()));
             spec = owned.to_str().unwrap_or(specifier);
@@ -583,14 +480,7 @@ impl Resolve for NodeResolver {
             r => r,
         };
         let r = match r {
-            Err(e) if url.is_none() && request.package().is_some() => self.again(&request, e),
-            r => r,
-        };
-        let r = match r {
-            Ok(r) => match self.refused(&r, &request) {
-                Some(e) => return Err(e),
-                None => r,
-            },
+            Ok(r) => r,
             Err(e) => {
                 let missing = matches!(
                     e,
@@ -609,9 +499,7 @@ impl Resolve for NodeResolver {
                 return Err(self.hint(e, &request));
             }
         };
-        if url.is_none()
-            && let Some(e) = package::not_exact(&r, &request, |folder| self.has_exports(folder))
-        {
+        if let Some(e) = package::not_exact(&r, &request, |folder| self.has_exports(folder)) {
             return Err(self.hint(e, &request));
         }
         // The file cache can name a file that is gone.
@@ -730,11 +618,6 @@ pub(crate) fn is_path(s: &str) -> bool {
         || (cfg!(windows) && (s.starts_with(".\\") || s.starts_with("..\\")))
 }
 
-/// A Windows path that starts with a drive (`C:\x`). `import` reads it as a URL with the scheme `c:`.
-fn is_drive(s: &str) -> bool {
-    matches!(s.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
-}
-
 /// A URL scheme at the start (`https:`, `data:`): letters, digits, `+`, `-`, `.`, then `:`. A
 /// Windows drive path (`C:\x`, `C:/x`) is a path.
 fn has_scheme(s: &str) -> bool {
@@ -750,7 +633,7 @@ fn has_scheme(s: &str) -> bool {
 }
 
 /// Rule R3: the path of a `file:` URL (the text after `file:`): `///abs/path` or
-/// `//localhost/abs/path`, percent-decoded. On Windows `///C:/dir/f.mjs` is `C:\dir\f.mjs`.
+/// `//localhost/abs/path`, percent-decoded. On Windows `///C:/dir/f.mjs` is `C:/dir/f.mjs`.
 pub(crate) fn file_url_path(url: &str) -> Result<PathBuf, ResolveError> {
     let bad = |why: &str| {
         ResolveError::new(
@@ -774,21 +657,14 @@ pub(crate) fn file_url_path(url: &str) -> Result<PathBuf, ResolveError> {
     // A query or a fragment is not part of the file.
     let rest = rest.split(['?', '#']).next().unwrap_or(rest);
     let decoded = percent_decode(rest).ok_or_else(|| bad("has a bad escape"))?;
-    if !cfg!(windows) {
-        return Ok(PathBuf::from(decoded));
-    }
-    let path = if has_drive(&decoded) {
-        &decoded[1..]
+    // Windows: `/C:/x` is the drive path `C:/x`.
+    let b = decoded.as_bytes();
+    let decoded = if cfg!(windows) && b.len() >= 3 && b[2] == b':' && b[1].is_ascii_alphabetic() {
+        decoded[1..].to_string()
     } else {
-        &decoded
+        decoded
     };
-    Ok(PathBuf::from(path.replace('/', "\\")))
-}
-
-/// Does the pathname of a `file:` URL start with a drive of Windows (`/C:`)?
-pub(super) fn has_drive(pathname: &str) -> bool {
-    let b = pathname.as_bytes();
-    b.len() >= 3 && b[2] == b':' && b[1].is_ascii_alphabetic()
+    Ok(PathBuf::from(decoded))
 }
 
 /// The path of a `file:` URL that passed [`super::check_file_url`]. On Windows `/C:/a/b` is

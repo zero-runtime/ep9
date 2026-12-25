@@ -213,12 +213,8 @@ fn r3_a_file_url_is_its_path() {
     if cfg!(unix) {
         assert_eq!(err("file://host/x.mjs"), "ERR_INVALID_FILE_URL_HOST");
     }
-    // The URL is absolute: `/x.mjs`, which has no drive on Windows.
-    let want = match cfg!(windows) {
-        true => "ERR_INVALID_FILE_URL_PATH",
-        false => "ERR_MODULE_NOT_FOUND",
-    };
-    assert_eq!(err("file:x.mjs"), want);
+    // The URL is absolute: `/x.mjs`.
+    assert_eq!(err("file:x.mjs"), "ERR_MODULE_NOT_FOUND");
     assert_eq!(err("file:///a%2Fb.mjs"), "ERR_INVALID_MODULE_SPECIFIER");
     assert_eq!(err("file:///a%zz.mjs"), "ERR_INVALID_FILE_URL_PATH");
 }

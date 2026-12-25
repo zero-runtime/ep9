@@ -6,7 +6,7 @@
 //!  globalThis.performance: accessor `get performance` / `set performance` (enumerable,
 //!  configurable), for any receiver; it stays an accessor after a write (node's form)
 //!    get ─► K.mods["ep9:performance"] = { v } ? ─► v (a written value)
-//!          else the object: K.mods["ep9:performance_object"], made at its first use, and kept in v
+//!          else the object: K.mods["ep9:performance_object"], made at its first use
 //!    set ─► K.mods["ep9:performance"] = { v: value }  (so a written undefined is kept)
 //!  the object: no own keys; its prototype has `now` (enumerable, length 0) and
 //!  Symbol.toStringTag "Performance"
@@ -120,10 +120,7 @@ fn get_performance<'s>(
     if let Some(r) = record(cx, k)? {
         return cx.get(r, "v");
     }
-    // (kept: `performance.now()` in a loop reads one key, not two)
-    let o = object(cx, k)?;
-    store(cx, k, o)?;
-    Ok(o)
+    object(cx, k)
 }
 
 /// The setter of `globalThis.performance` (any receiver): the getter gives the value from now

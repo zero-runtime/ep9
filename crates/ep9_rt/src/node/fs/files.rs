@@ -3,30 +3,23 @@
 //! drop closes what a program left open.
 //!
 //! ```text
-//!  fd 0 to 2     a copy of the stream of the process, made at the first use. A write to 1 or 2 goes
-//!                behind the text that `console.log` left in std's buffer, straight to the system: its
-//!                error is the error of the call (EPIPE). A captured output gets the bytes instead
+//!  fd 0          std's stdin
+//!  fd 1, 2       the output of the runtime (`Out`: the order of all writes stays; a capture works)
 //!  other fds     a `File` that `open` made. unix: the number of the system. Windows: the smallest
 //!                free number from 3 on, as the C runtime of node
 //!  a number that is not here: EBADF (also one that the parent process left open: a gap)
 //! ```
-//!
-//! `closeSync` of 0 to 2: the number is EBADF from then on, but the stream of the process stays open
-//! (a gap: node closes it, and `console.log` writes nowhere).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
-use std::io::{Error, ErrorKind, Read as _, Result, Write as _};
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{Error, Read as _, Result, Write as _};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::PoisonError;
 
-use crate::state::Out;
-
-/// The open files. `None`: a stream of the process that the program closed.
+/// The open files.
 #[derive(Default)]
-pub(crate) struct Files(RefCell<BTreeMap<i32, Option<Rc<File>>>>);
+pub(crate) struct Files(RefCell<BTreeMap<i32, Rc<File>>>);
 
 /// The error of a number with no file: EBADF (9 on unix; ERROR_INVALID_HANDLE on Windows).
 fn no_file() -> Error {
@@ -41,139 +34,79 @@ impl Files {
         let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
         #[cfg(not(unix))]
         let fd = (3..).find(|n| !files.contains_key(n)).unwrap_or(i32::MAX);
-        files.insert(fd, Some(Rc::new(file)));
+        files.insert(fd, Rc::new(file));
         fd
     }
 
-    /// Closes `fd`.
+    /// Closes `fd`. The numbers 0 to 2 stay open (the runtime still writes there).
     pub(super) fn close(&self, fd: i32) -> Result<()> {
         if (0..3).contains(&fd) {
-            self.get(fd)?;
-            // (the borrow ends before the drop of the file)
-            let old = self.0.borrow_mut().insert(fd, None);
-            drop(old);
             return Ok(());
         }
+        // (the borrow ends before the drop of the file)
         let old = self.0.borrow_mut().remove(&fd);
         old.map(drop).ok_or_else(no_file)
     }
 
-    /// The file `fd`.
-    pub(super) fn get(&self, fd: i32) -> Result<Rc<File>> {
-        let known = self.0.borrow().get(&fd).cloned();
-        match known {
-            Some(file) => file.ok_or_else(no_file),
-            None if (0..3).contains(&fd) => {
-                let file = Rc::new(std_file(fd)?);
-                self.0.borrow_mut().insert(fd, Some(Rc::clone(&file)));
-                Ok(file)
-            }
-            None => Err(no_file()),
+    /// The file `fd`, or `None` for 0 to 2.
+    pub(super) fn get(&self, fd: i32) -> Result<Option<Rc<File>>> {
+        if (0..3).contains(&fd) {
+            return Ok(None);
+        }
+        let file = self.0.borrow().get(&fd).map(Rc::clone);
+        file.map(Some).ok_or_else(no_file)
+    }
+
+    /// The metadata of `fd`.
+    pub(super) fn stat(&self, fd: i32) -> Result<Metadata> {
+        match self.get(fd)? {
+            Some(f) => f.metadata(),
+            None => std_file(fd)?.metadata(),
         }
     }
 
     /// Reads into `buf` at `at`, or at the place of the file; the count of bytes (0: the end).
     pub(super) fn read(&self, fd: i32, buf: &mut [u8], at: Option<u64>) -> Result<usize> {
         let file = self.get(fd)?;
-        read_result(again(|| match at {
-            Some(at) => read_at(&file, buf, at),
-            None if is_console(fd) => std::io::stdin().lock().read(buf),
-            None => (&*file).read(buf),
-        }))
+        loop {
+            let r = match &file {
+                Some(f) => match at {
+                    Some(at) => read_at(f, buf, at),
+                    None => (&**f).read(buf),
+                },
+                None if fd == 0 => std::io::stdin().lock().read(buf),
+                None => std_file(fd)?.read(buf),
+            };
+            match r {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                r => return read_result(r),
+            }
+        }
     }
 
     /// Reads `fd` to its end.
     pub(super) fn read_all(&self, fd: i32) -> Result<Vec<u8>> {
-        let file = self.get(fd)?;
-        if is_console(fd) {
-            let mut out: Vec<u8> = Vec::new();
-            return read_result(std::io::stdin().lock().read_to_end(&mut out)).map(|_| out);
-        }
-        let size = size_of(&file);
-        read_rest(&file, size)
+        let mut out: Vec<u8> = Vec::new();
+        let r = match self.get(fd)? {
+            Some(f) => (&*f).read_to_end(&mut out),
+            None if fd == 0 => std::io::stdin().lock().read_to_end(&mut out),
+            None => std_file(fd)?.read_to_end(&mut out),
+        };
+        read_result(r).map(|_| out)
     }
 
     /// Writes `bytes` (one write of the system) at `at`, or at the place of the file; the count of
-    /// bytes. `out`: where the numbers 1 and 2 go.
-    pub(super) fn write(&self, out: &Out, fd: i32, bytes: &[u8], at: Option<u64>) -> Result<usize> {
-        let file = self.get(fd)?;
-        if matches!(fd, 1 | 2) {
-            match out.captured() {
-                Ok(None) => {}
-                Ok(Some(buf)) => {
-                    let mut buf = buf.lock().unwrap_or_else(PoisonError::into_inner);
-                    buf.extend_from_slice(bytes);
-                    return Ok(bytes.len());
-                }
-                // (the text of `console.log` that waited could not go out)
-                Err(e) if fd == 1 => return Err(e),
-                Err(_) => {}
-            }
-            if is_console(fd) {
-                let r = match fd {
-                    1 => std::io::stdout().write(bytes).and_then(|n| {
-                        std::io::stdout().flush()?;
-                        Ok(n)
-                    }),
-                    _ => std::io::stderr().write(bytes),
-                };
-                return r.map_err(write_error);
-            }
-        }
-        let r = again(|| match at {
+    /// bytes. `fd` is not 1 or 2.
+    pub(super) fn write(&self, fd: i32, bytes: &[u8], at: Option<u64>) -> Result<usize> {
+        let Some(file) = self.get(fd)? else {
+            return Err(no_file());
+        };
+        let r = match at {
             Some(at) => write_at(&file, bytes, at),
             None => (&*file).write(bytes),
-        });
+        };
         r.map_err(write_error)
     }
-}
-
-/// `f` again while a signal stops it (libuv does so for a write).
-fn again(mut f: impl FnMut() -> Result<usize>) -> Result<usize> {
-    loop {
-        match f() {
-            Err(e) if e.kind() == ErrorKind::Interrupted => {}
-            r => return r,
-        }
-    }
-}
-
-/// True for a stream of the process that is a terminal of Windows: std gives the system the text in
-/// the form that it wants (UTF-16).
-fn is_console(fd: i32) -> bool {
-    use std::io::IsTerminal as _;
-    cfg!(windows)
-        && match fd {
-            0 => std::io::stdin().is_terminal(),
-            1 => std::io::stdout().is_terminal(),
-            2 => std::io::stderr().is_terminal(),
-            _ => false,
-        }
-}
-
-/// The size of a regular file; 0 for any other kind (the end of its reads says where it ends).
-pub(super) fn size_of(file: &File) -> u64 {
-    match file.metadata() {
-        Ok(m) if m.is_file() => m.len(),
-        _ => 0,
-    }
-}
-
-/// Reads `file` from its place to its end. `size` is a guess of the count of bytes: with the right one
-/// there is one read of the system, as in node.
-pub(super) fn read_rest(mut file: &File, size: u64) -> Result<Vec<u8>> {
-    let size = usize::try_from(size).unwrap_or(0);
-    let mut out: Vec<u8> = Vec::new();
-    if size > 0 {
-        // (one byte more: a full buffer says that the file is longer than its size)
-        out.resize(size + 1, 0);
-        let n = read_result(again(|| file.read(&mut out)))?;
-        out.truncate(n);
-        if n == size {
-            return Ok(out);
-        }
-    }
-    read_result(file.read_to_end(&mut out)).map(|_| out)
 }
 
 /// libuv on Windows: a handle with no right to write is EBADF (ERROR_INVALID_FLAGS), not EPERM.
@@ -231,37 +164,27 @@ fn write_at(f: &File, bytes: &[u8], at: u64) -> Result<usize> {
     std::os::unix::fs::FileExt::write_at(f, bytes, at)
 }
 
-/// As libuv: the place of the file is the old one after the call (a pipe has none).
+/// As libuv: the place of the file is the old one after the call.
 #[cfg(windows)]
-fn read_at(f: &File, buf: &mut [u8], at: u64) -> Result<usize> {
-    let old = place_of(f);
+fn read_at(mut f: &File, buf: &mut [u8], at: u64) -> Result<usize> {
+    use std::io::{Seek as _, SeekFrom};
+    let old = f.stream_position()?;
     let r = std::os::windows::fs::FileExt::seek_read(f, buf, at);
-    back_to(f, old);
+    f.seek(SeekFrom::Start(old))?;
     r
 }
 
 #[cfg(windows)]
-fn place_of(mut f: &File) -> Option<u64> {
-    std::io::Seek::stream_position(&mut f).ok()
-}
-
-#[cfg(windows)]
-fn back_to(mut f: &File, place: Option<u64>) {
-    if let Some(place) = place {
-        let _ = std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(place));
-    }
-}
-
-#[cfg(windows)]
-fn write_at(f: &File, bytes: &[u8], at: u64) -> Result<usize> {
-    let old = place_of(f);
+fn write_at(mut f: &File, bytes: &[u8], at: u64) -> Result<usize> {
+    use std::io::{Seek as _, SeekFrom};
+    let old = f.stream_position()?;
     let r = std::os::windows::fs::FileExt::seek_write(f, bytes, at);
-    back_to(f, old);
+    f.seek(SeekFrom::Start(old))?;
     r
 }
 
 /// The bits of node's open flags. A numeric flag of a program has the values of its system, and so
-/// has the number that `lib/fs.js` makes of a text.
+/// has the number that `lib/fs.js` makes of a text (`n.flags`).
 pub(super) struct Flags {
     pub(super) wronly: i32,
     pub(super) rdwr: i32,

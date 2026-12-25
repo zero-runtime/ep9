@@ -8,7 +8,6 @@
 //! ```text
 //!  wait(t, io, out):
 //!    no IO runtime ─► the condvar wait: a post, a wake, or t
-//!                     (macOS, t > 0: a kqueue wait of its own, see TimedWait)
 //!    IO runtime    ─► rt.block_on(unconstrained) {   (no coop budget: see io_wait)
 //!                       t == 0, or the last pass ended Ready before the IO driver turned:
 //!                               turn_driver (self-wake once; tokio turns the IO/time drivers
@@ -98,9 +97,8 @@ impl IoSources for () {
 struct State {
     tasks: Vec<Task>,
     woken: bool,
-    /// The waker of an IO wait that parks (macOS: also of a `TimedWait`). It is set under this lock
-    /// after the check for tasks and `woken`, so a post or a wake after that check sees it: no wake is
-    /// lost.
+    /// The waker of an IO wait that parks. It is set under this lock after the check for tasks
+    /// and `woken`, so a post or a wake after that check sees it: no wake is lost.
     io_waker: Option<std::task::Waker>,
 }
 
@@ -138,12 +136,6 @@ impl Waker {
         }
     }
 
-    /// The bell of the wait that lasts now, taken as a post takes it.
-    #[cfg(all(test, target_os = "macos"))]
-    pub(crate) fn take_bell(&self) -> Option<std::task::Waker> {
-        self.inner.lock().io_waker.take()
-    }
-
     /// Posts `task` (a completion); the loop runs it after its next POLL.
     pub(crate) fn post(&self, task: Task) {
         let io = {
@@ -164,69 +156,9 @@ impl std::fmt::Debug for Waker {
     }
 }
 
-/// The timed wait of macOS: a kqueue (of mio, which tokio brings in) on which nothing comes but the user
-/// event of a post or a wake. macOS ends a condition variable, a semaphore and `sleep` late, to serve more
-/// timers with one interrupt (M, a wait of 20 ms: 7 ms late on an Apple M machine, 40 ms and up to 150 on a
-/// hosted one); kevent ends 1 to 2 ms late. (A socket read with a time limit ends as well as that, but a
-/// signal handler with `SA_RESTART` starts its limit again.)
-#[cfg(target_os = "macos")]
-struct TimedWait {
-    poll: mio::Poll,
-    events: mio::Events,
-    /// Each wait gives it to [`State::io_waker`]. It holds the kqueue open, so a thread that took it can
-    /// ring it after this wait, or after the reactor, has ended.
-    bell: std::task::Waker,
-}
-
-#[cfg(target_os = "macos")]
-struct Bell(mio::Waker);
-
-#[cfg(target_os = "macos")]
-impl std::task::Wake for Bell {
-    fn wake(self: Arc<Self>) {
-        // The kqueue is open as long as `self` is, so the one error is a kernel with no memory for the
-        // event. The bell was taken for this ring, so nobody else rings: try again, but not without end,
-        // because the caller can be a host that ends the runtime (the wait then ends at its timer).
-        for _ in 0..1_000 {
-            if self.0.wake().is_ok() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl TimedWait {
-    fn new() -> std::io::Result<TimedWait> {
-        let poll = mio::Poll::new()?;
-        let bell = mio::Waker::new(poll.registry(), mio::Token(0))?;
-        Ok(TimedWait {
-            poll,
-            events: mio::Events::with_capacity(1),
-            bell: Arc::new(Bell(bell)).into(),
-        })
-    }
-
-    /// Waits until the bell rings or `rem` passes; it can end before both (a signal, or the ring of a post
-    /// that came when the wait before had just ended). False: the kqueue gives no wait.
-    fn wait(&mut self, rem: Duration) -> bool {
-        // A day is enough for one wait: the caller waits again for the rest.
-        let limit = rem.min(Duration::from_secs(86_400));
-        match self.poll.poll(&mut self.events, Some(limit)) {
-            Ok(()) => true,
-            Err(e) => e.kind() == std::io::ErrorKind::Interrupted,
-        }
-    }
-}
-
 /// The reactor of a runtime: the condvar wait, and the tokio runtime from the first listen on.
 pub(crate) struct ParkReactor {
     inner: Arc<Inner>,
-    /// Made at the first timed wait. `Some(None)`: the system gave no kqueue, or a wait on it failed, so
-    /// the condition variable serves these waits too.
-    #[cfg(target_os = "macos")]
-    timed: Option<Option<TimedWait>>,
     /// The IO runtime: `None` until the first [`Reactor::io_handle`] (no tokio cost before it).
     io: Option<tokio::runtime::Runtime>,
     /// The last IO pass ended Ready at its first poll, before the IO driver turned: the next
@@ -235,12 +167,6 @@ pub(crate) struct ParkReactor {
 }
 
 impl ParkReactor {
-    /// A timed wait was on the kqueue, and the next one is too.
-    #[cfg(all(test, target_os = "macos"))]
-    pub(crate) fn waits_on_kqueue(&self) -> bool {
-        matches!(self.timed, Some(Some(_)))
-    }
-
     pub(crate) fn new() -> ParkReactor {
         ParkReactor {
             inner: Arc::new(Inner {
@@ -251,8 +177,6 @@ impl ParkReactor {
                 }),
                 cv: Condvar::new(),
             }),
-            #[cfg(target_os = "macos")]
-            timed: None,
             io: None,
             turn_first: false,
         }
@@ -260,7 +184,7 @@ impl ParkReactor {
 
     /// The stage 1 wait: the condition variable, no OS source.
     fn park(
-        &mut self,
+        &self,
         timeout: Option<Duration>,
         out: &mut Vec<Task>,
         on_idle: &mut dyn FnMut(),
@@ -296,19 +220,6 @@ impl ParkReactor {
                 drop(st);
                 on_idle();
                 st = self.inner.lock();
-                continue;
-            }
-            #[cfg(target_os = "macos")]
-            if let Some(rem) = wait_for
-                && let Some(timed) = self.timed.get_or_insert_with(|| TimedWait::new().ok())
-            {
-                st.io_waker = Some(timed.bell.clone());
-                drop(st);
-                if !timed.wait(rem) {
-                    self.timed = Some(None);
-                }
-                st = self.inner.lock();
-                st.io_waker = None;
                 continue;
             }
             st = match wait_for {

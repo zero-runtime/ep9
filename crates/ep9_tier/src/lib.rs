@@ -65,16 +65,6 @@ pub use exec::{
 ))]
 #[allow(unsafe_code)]
 mod t1;
-// For `tests/` only: the unwind info that the hooks give a text.
-#[cfg(all(
-    feature = "jit",
-    any(
-        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
-        all(windows, target_arch = "x86_64")
-    )
-))]
-#[doc(hidden)]
-pub use t1::unwind_spec;
 // The choice of the sampled tier: the cfg of `t1`.
 #[cfg(all(
     feature = "jit",

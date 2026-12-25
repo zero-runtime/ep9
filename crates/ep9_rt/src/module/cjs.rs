@@ -90,11 +90,6 @@ pub(crate) fn wrap(source: &str) -> String {
     out
 }
 
-/// The source in a text of [`wrap`].
-pub(crate) fn unwrap(text: &str) -> Option<&str> {
-    text.strip_prefix(WRAP_HEAD)?.strip_suffix(WRAP_TAIL)
-}
-
 /// Compiles a CommonJS source: a sloppy script whose completion value is the wrapper function.
 pub(crate) fn compile(source: &str) -> Result<VerifiedUnit, CodegenError> {
     load::count(Compile::File);
@@ -529,7 +524,7 @@ pub(crate) fn load_esm<'s>(
             return Err(throw_cycle(cx, rt, name, from, why));
         }
     };
-    let exports = exports_of(cx, rt, name, ns, from)?;
+    let exports = exports_of(cx, name, ns)?;
     cx.set(module, "exports", exports, true)?;
     cx.set(module, "loaded", Local::boolean(true), true)?;
     Ok(())
@@ -538,24 +533,16 @@ pub(crate) fn load_esm<'s>(
 /// What `require` gives for the ES module `name` with the namespace `ns` (node's
 /// `populateCJSExportsFromESM`): the export `module.exports` if there is one; the namespace; with a
 /// default export and no `__esModule`, a namespace with the same exports and `__esModule`.
-fn exports_of<'s>(
-    cx: &mut Cx<'s>,
-    rt: &Shared,
-    name: &str,
-    ns: Local<'s, JsObject>,
-    from: Option<ModuleId>,
-) -> JsResult<Local<'s>> {
+fn exports_of<'s>(cx: &mut Cx<'s>, name: &str, ns: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     if cx.has_own_property(ns, "module.exports")? {
         return cx.get(ns, "module.exports");
     }
     if !cx.has_own_property(ns, "default")? || cx.has_own_property(ns, "__esModule")? {
         return Ok(ns.into());
     }
-    // The one import of that module ran just now, so nothing in the graph waits or runs.
     match cx.require_module(&facade::required(name), &mut |_| false)? {
         RequiredModule::Done(ns) => Ok(ns.into()),
-        RequiredModule::Async => Err(throw_async(cx, rt, name, from)),
-        RequiredModule::Running { .. } => Err(throw_cycle(cx, rt, name, from, "")),
+        other => Err(cx.throw_type_error(&format!("ep9_rt: require of {name}: {other:?}"))),
     }
 }
 
@@ -903,11 +890,10 @@ fn load_names<'s>(
         None => None,
     };
     let (exports, id) = load_imported(cx, &args, id)?;
-    let (names, places) = {
+    let names = {
         let rt = shared(cx)?;
         let loader = rt.loader.borrow();
-        let names = loader.facades.exported(id).collect::<Vec<Rc<str>>>();
-        (names, loader.facades.places(id))
+        loader.facades.exported(id).collect::<Vec<Rc<str>>>()
     };
     let values = cx.new_array();
     cx.create_data_property_index_or_throw(values, 0, exports)?;
@@ -928,10 +914,6 @@ fn load_names<'s>(
             };
         }
         cx.create_data_property_index_or_throw(values, i as u64 + 1, value)?;
-    }
-    // The module reads the empty places of its template too: no element comes from the prototype.
-    for i in names.len()..places {
-        cx.create_data_property_index_or_throw(values, i as u64 + 1, Local::undefined())?;
     }
     Ok(values.into())
 }

@@ -1,4 +1,4 @@
-// Ported for ep9 from Node.js lib/fs.js (the sync functions), lib/internal/fs/utils.js,
+// Ported for ep9 from Node.js lib/fs.js, lib/internal/fs/utils.js, lib/internal/fs/promises.js,
 // lib/internal/validators.js and the class SystemError of lib/internal/errors.js. Read from the
 // sources in the node v24.22.1 binary (the e2e reference node). MIT (THIRD-PARTY-LICENSE,
 // "Node.js"):
@@ -25,29 +25,32 @@
 // USE OR OTHER DEALINGS IN THE SOFTWARE.
 //
 // ep9 changes: no primordials and no internal modules; the bindings are the host functions of
-// node/fs.rs; a BigInt stat throws an error of its own (no wrong number). A path of bytes that are no
-// UTF-8 stays bytes: their text is the name of another file.
+// node/fs.rs; a file operation with a callback or a promise runs at once, and its result comes in
+// a job of the loop (n.later); a BigInt stat throws an error of its own (no wrong number).
 //
-// The usual call of a function (a path that is a string, no option but the usual ones) runs in
-// node/fs/front.rs and never comes here: a program that reads a file does not open this file. Each other
-// call comes to the function of the same name here, with node's checks, steps and errors.
-// fs_async.js has the callback forms and the promises, fs_stats.js the classes Stats and Dirent.
+//   form            arguments               the operation     an error of the system   a wrong argument
+//   xSync(...)      checked now             now               thrown                   thrown
+//   x(..., cb)      checked now             now               cb(err) in a later job   thrown
+//   promises.x(...) checked now             now               rejected in a later job  rejected now
 //
-// The completion value is a function (n) -> the functions by their names, and the checks for
-// fs_async.js.
+// The completion value is a function (n) -> the exports of node:fs (its `promises` is
+// node:fs/promises).
 (function (n) {
   'use strict';
 
-  const { isArrayBufferView, isUint8Array } = n;
+  const { isArrayBufferView, isUint8Array } = n.types;
   const isWindows = n.isWindows();
   const { O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_SYNC } = n;
   const O_RDONLY = 0;
 
   const S_IFMT = 0o170000;
+  const S_IFSOCK = 0o140000;
   const S_IFLNK = 0o120000;
+  const S_IFREG = 0o100000;
+  const S_IFBLK = 0o060000;
   const S_IFDIR = 0o040000;
-  const UV_DIRENT_DIR = 2;
-  const UV_DIRENT_LINK = 3;
+  const S_IFCHR = 0o020000;
+  const S_IFIFO = 0o010000;
 
   const kEmptyObject = Object.freeze({ __proto__: null });
 
@@ -91,8 +94,7 @@
     Boolean(value?.href && value.protocol && value.auth === undefined && value.path === undefined);
 
   function assertEncoding(encoding) {
-    // ('utf8' first: it does not open node:buffer)
-    if (encoding && encoding !== 'utf8' && !lazyBuffer().isEncoding(encoding)) {
+    if (encoding && !lazyBuffer().isEncoding(encoding)) {
       const reason = 'is invalid encoding';
       throw invalidArgValue('encoding', encoding, reason);
     }
@@ -111,8 +113,9 @@
       throw invalidArgType('options', ['string', 'Object'], options);
     }
 
-    if (options.encoding !== 'buffer')
-      assertEncoding(options.encoding);
+    const { encoding } = options;
+    if (encoding !== 'buffer' && encoding !== 'utf8')
+      assertEncoding(encoding);
 
     if (options.signal !== undefined) {
       errors().validateAbortSignal(options.signal, 'options.signal');
@@ -128,30 +131,19 @@
     return target;
   }
 
-  // The text of the bytes of a path; the bytes themselves if they are no UTF-8. (Windows has no such
-  // names.)
-  function pathOfBytes(view) {
-    const Buffer = lazyBuffer();
-    const bytes = Buffer.from(view.buffer, view.byteOffset, view.byteLength);
-    const path = bytes.toString();
-    if (!path.includes('\ufffd') || Buffer.from(path).equals(bytes)) return path;
-    if (isWindows) throw new Error('ep9_rt: the bytes of a path on Windows must be UTF-8');
-    return Buffer.from(bytes);
-  }
-
+  // The path as a string (node keeps a Buffer; the bytes that are no UTF-8 are lost here).
   function getValidatedPath(path, propName = 'path') {
-    let shown = path;
     if (typeof path !== 'string') {
       if (isURL(path)) {
-        shown = path = n.fileURLToPath(path);
+        path = n.fileURLToPath(path);
       } else if (isUint8Array(path)) {
-        path = pathOfBytes(path);
+        path = lazyBuffer().from(path.buffer, path.byteOffset, path.byteLength).toString();
       } else {
         throw invalidArgType(propName, ['string', 'Buffer', 'URL'], path);
       }
     }
     if (path.includes('\u0000')) {
-      throw invalidArgValue(propName, shown, 'must be a string, Uint8Array, or URL without null bytes');
+      throw invalidArgValue(propName, path, 'must be a string, Uint8Array, or URL without null bytes');
     }
     return path;
   }
@@ -226,9 +218,217 @@
     }
   }
 
+  function checkAborted(signal) {
+    if (signal?.aborted)
+      throw new (errors().AbortError)(undefined, { cause: signal.reason });
+  }
+
+  // ---- results in a later job ----
+
+  // True for an error that node's thread pool gives: it goes to the callback.
+  function isLateError(err) {
+    return err !== null && typeof err === 'object' &&
+      (Object.hasOwn(err, 'syscall') || err.code === 'ERR_FS_FILE_TOO_LARGE' ||
+       err.code === 'ERR_STRING_TOO_LONG' || err.code === 'ABORT_ERR');
+  }
+
+  // `operation(...args)` now, and `cb` with its result in a later job.
+  function withCallback(cb, operation, ...args) {
+    let result;
+    try {
+      result = operation(...args);
+    } catch (err) {
+      if (!isLateError(err)) throw err;
+      n.later(() => { Reflect.apply(cb, undefined, [err]); });
+      return;
+    }
+    n.later(() => { Reflect.apply(cb, undefined, [null, result]); });
+  }
+
+  // `operation(...args)` now, and a promise of its result.
+  function withPromise(operation, ...args) {
+    return new Promise((resolve, reject) => {
+      let result;
+      try {
+        result = operation(...args);
+      } catch (err) {
+        if (isLateError(err)) n.later(() => { reject(err); });
+        else reject(err);
+        return;
+      }
+      n.later(() => { resolve(result); });
+    });
+  }
+
+  // ---- Stats and Dirent ----
+
+  // Constructor for file stats.
+  function StatsBase(dev, mode, nlink, uid, gid, rdev, blksize,
+                     ino, size, blocks) {
+    this.dev = dev;
+    this.mode = mode;
+    this.nlink = nlink;
+    this.uid = uid;
+    this.gid = gid;
+    this.rdev = rdev;
+    this.blksize = blksize;
+    this.ino = ino;
+    this.size = size;
+    this.blocks = blocks;
+  }
+
+  StatsBase.prototype.isDirectory = function() {
+    return this._checkModeProperty(S_IFDIR);
+  };
+
+  StatsBase.prototype.isFile = function() {
+    return this._checkModeProperty(S_IFREG);
+  };
+
+  StatsBase.prototype.isBlockDevice = function() {
+    return this._checkModeProperty(S_IFBLK);
+  };
+
+  StatsBase.prototype.isCharacterDevice = function() {
+    return this._checkModeProperty(S_IFCHR);
+  };
+
+  StatsBase.prototype.isSymbolicLink = function() {
+    return this._checkModeProperty(S_IFLNK);
+  };
+
+  StatsBase.prototype.isFIFO = function() {
+    return this._checkModeProperty(S_IFIFO);
+  };
+
+  StatsBase.prototype.isSocket = function() {
+    return this._checkModeProperty(S_IFSOCK);
+  };
+
+  function msFromTimeSpec(sec, nsec) {
+    return sec * 1_000 + nsec / 1_000_000;
+  }
+
+  // The Date constructor performs Math.floor() on the absolute value
+  // of the timestamp: https://tc39.es/ecma262/#sec-timeclip
+  // Since there may be a precision loss when the timestamp is
+  // converted to a floating point number, we manually round
+  // the timestamp here before passing it to Date().
+  // Refs: https://github.com/nodejs/node/pull/12607
+  // Refs: https://github.com/nodejs/node/pull/43714
+  function dateFromMs(ms) {
+    return new Date(Math.round(Number(ms)));
+  }
+
+  function setOwnProperty(target, key, value) {
+    Object.defineProperty(target, key, {
+      __proto__: null,
+      configurable: true,
+      enumerable: true,
+      value,
+      writable: true,
+    });
+    return value;
+  }
+
+  const lazyDateField = (name) => ({
+    __proto__: null,
+    enumerable: true,
+    configurable: true,
+    get() {
+      return setOwnProperty(this, name, dateFromMs(this[`${name}Ms`]));
+    },
+    set(value) {
+      setOwnProperty(this, name, value);
+    },
+  });
+
+  function Stats(dev, mode, nlink, uid, gid, rdev, blksize,
+                 ino, size, blocks,
+                 atimeMs, mtimeMs, ctimeMs, birthtimeMs) {
+    Reflect.apply(StatsBase, this, [dev, mode, nlink, uid, gid, rdev,
+                                    blksize, ino, size, blocks]);
+    this.atimeMs = atimeMs;
+    this.mtimeMs = mtimeMs;
+    this.ctimeMs = ctimeMs;
+    this.birthtimeMs = birthtimeMs;
+  }
+
+  Object.setPrototypeOf(Stats.prototype, StatsBase.prototype);
+  Object.setPrototypeOf(Stats, StatsBase);
+  Object.defineProperties(Stats.prototype, {
+    atime: lazyDateField('atime'),
+    mtime: lazyDateField('mtime'),
+    ctime: lazyDateField('ctime'),
+    birthtime: lazyDateField('birthtime'),
+  });
+
+  Stats.prototype._checkModeProperty = function(property) {
+    if (isWindows && (property === S_IFIFO || property === S_IFBLK ||
+      property === S_IFSOCK)) {
+      return false;  // Some types are not available on Windows
+    }
+    return (this.mode & S_IFMT) === property;
+  };
+
+  function getStatsFromBinding(s) {
+    return new Stats(
+      s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9],
+      msFromTimeSpec(s[10], s[11]),
+      msFromTimeSpec(s[12], s[13]),
+      msFromTimeSpec(s[14], s[15]),
+      msFromTimeSpec(s[16], s[17]),
+    );
+  }
+
   function refuseBigInt(options) {
     if (options.bigint)
       throw new Error('ep9_rt has no BigInt stats of node:fs yet');
+  }
+
+  const kType = Symbol('type');
+  const UV_DIRENT_FILE = 1;
+  const UV_DIRENT_DIR = 2;
+  const UV_DIRENT_LINK = 3;
+  const UV_DIRENT_FIFO = 4;
+  const UV_DIRENT_SOCKET = 5;
+  const UV_DIRENT_CHAR = 6;
+  const UV_DIRENT_BLOCK = 7;
+
+  class Dirent {
+    constructor(name, type, path) {
+      this.name = name;
+      this.parentPath = path;
+      this[kType] = type;
+    }
+
+    isDirectory() {
+      return this[kType] === UV_DIRENT_DIR;
+    }
+
+    isFile() {
+      return this[kType] === UV_DIRENT_FILE;
+    }
+
+    isBlockDevice() {
+      return this[kType] === UV_DIRENT_BLOCK;
+    }
+
+    isCharacterDevice() {
+      return this[kType] === UV_DIRENT_CHAR;
+    }
+
+    isSymbolicLink() {
+      return this[kType] === UV_DIRENT_LINK;
+    }
+
+    isFIFO() {
+      return this[kType] === UV_DIRENT_FIFO;
+    }
+
+    isSocket() {
+      return this[kType] === UV_DIRENT_SOCKET;
+    }
   }
 
   // ---- open files ----
@@ -239,6 +439,10 @@
       stringToFlags(flags),
       parseFileMode(mode, 'mode', 0o666),
     );
+  }
+
+  function closeSync(fd) {
+    n.close(fd);
   }
 
   function validatePosition(position, name, length) {
@@ -349,7 +553,7 @@
 
   function fstatSync(fd, options = kEmptyObject) {
     refuseBigInt(options);
-    return n.statsOf(n.fstat(fd));
+    return getStatsFromBinding(n.fstat(fd));
   }
 
   // ---- whole files ----
@@ -358,13 +562,15 @@
     options = getOptions(options, { flag: 'r' });
     if (options.buffer !== undefined)
       throw new Error('ep9_rt has no option `buffer` of readFile yet');
-    if (options.encoding === 'utf8' || options.encoding === 'utf-8') {
-      return n.readFileUtf8(isFd(path) ? path : getValidatedPath(path), stringToFlags(options.flag));
+    const { encoding } = options;
+    const file = isFd(path) ? path : getValidatedPath(path);
+    const flags = stringToFlags(options.flag);
+
+    if (encoding === 'utf8' || encoding === 'utf-8') {
+      return n.readFileUtf8(file, flags);
     }
-    const buffer = isFd(path) ?
-      n.readFile(path, O_RDONLY) :
-      n.readFile(getValidatedPath(path), stringToFlags(options.flag));
-    return options.encoding ? buffer.toString(options.encoding) : buffer;
+    const buffer = n.readFile(file, flags);
+    return encoding && encoding !== 'buffer' ? buffer.toString(encoding) : buffer;
   }
 
   function writeFileSync(path, data, options) {
@@ -380,9 +586,10 @@
     validateBoolean(flush, 'options.flush');
 
     const flag = options.flag || 'w';
+    const { encoding } = options;
 
     // C++ fast path for string data and UTF8 encoding
-    if (typeof data === 'string' && (options.encoding === 'utf8' || options.encoding === 'utf-8')) {
+    if (typeof data === 'string' && (encoding === 'utf8' || encoding === 'utf-8')) {
       return n.writeFile(
         isFd(path) ? path : getValidatedPath(path),
         data,
@@ -393,7 +600,7 @@
 
     if (!isArrayBufferView(data)) {
       validateStringAfterArrayBufferView(data, 'data');
-      data = lazyBuffer().from(data, options.encoding || 'utf8');
+      data = lazyBuffer().from(data, encoding || 'utf8');
     }
 
     const isUserFd = isFd(path); // File descriptor ownership
@@ -429,6 +636,16 @@
     writeFileSync(path, data, options);
   }
 
+  function readFile(path, options, callback) {
+    callback ||= options;
+    errors().validateFunction(callback, 'cb');
+    options = getOptions(options, { flag: 'r' });
+    withCallback(callback, () => {
+      checkAborted(options.signal);
+      return readFileSync(path, options);
+    });
+  }
+
   // ---- paths ----
 
   let showExistsDeprecation = true;
@@ -452,7 +669,7 @@
     path = getValidatedPath(path);
     refuseBigInt(options);
     const stats = n.stat(path, link, options.throwIfNoEntry === false);
-    return stats === undefined ? undefined : n.statsOf(stats);
+    return stats === undefined ? undefined : getStatsFromBinding(stats);
   }
 
   function statSync(path, options = kEmptyObject) {
@@ -463,81 +680,86 @@
     return statOf(path, options, true);
   }
 
-  // True if the caller wants the names of the system as text.
-  const isText = (encoding) => !encoding || encoding === 'utf8' || encoding === 'utf-8';
-
-  // The bytes of a name (n.readdir and n.realpath give them for an encoding that is not text).
-  const encodeName = (bytes, encoding) => encoding === 'buffer' ? bytes : bytes.toString(encoding);
-
-  // The forms of a name that n.readdir gives: text; a Buffer; text, or a Buffer if it is no UTF-8.
-  const kText = 0;
-  const kBytes = 1;
-  const kExact = 2;
-
-  // A name of the form kExact in the encoding of the caller.
-  function nameIn(name, encoding) {
-    if (!isText(encoding)) return encodeName(lazyBuffer().from(name), encoding);
-    return typeof name === 'string' ? name : name.toString();
+  function stat(path, options = kEmptyObject, callback) {
+    if (typeof options === 'function') {
+      callback = options;
+      options = kEmptyObject;
+    } else if (options === null || typeof options !== 'object') {
+      options = kEmptyObject;
+    } else {
+      options = getOptions(options);
+    }
+    errors().validateFunction(callback, 'cb');
+    withCallback(callback, () => {
+      checkAborted(options.signal);
+      return statOf(path, options, false);
+    });
   }
 
-  // The path of `name` (kExact) in the folder `parent`.
-  function below(parent, name) {
-    if (typeof parent === 'string' && typeof name === 'string') return lazyPath().join(parent, name);
-    const Buffer = lazyBuffer();
-    return Buffer.concat([Buffer.from(parent), Buffer.from('/'), Buffer.from(name)]);
+  function lstat(path, options = kEmptyObject, callback) {
+    if (typeof options === 'function') {
+      callback = options;
+      options = kEmptyObject;
+    }
+    errors().validateFunction(callback, 'cb');
+    // (node: throwIfNoEntry is an option of lstatSync only)
+    withCallback(callback, statOf, path, { bigint: options.bigint }, true);
   }
 
-  function readdirSync(given, options) {
+  // A name of the system in the encoding that the caller wants.
+  function encodeName(name, encoding) {
+    if (!encoding || encoding === 'utf8' || encoding === 'utf-8') return name;
+    const bytes = lazyBuffer().from(name);
+    return encoding === 'buffer' ? bytes : bytes.toString(encoding);
+  }
+
+  function readdirSync(path, options) {
     options = getOptions(options);
-    const path = getValidatedPath(given);
+    path = getValidatedPath(path);
     if (options.recursive != null) {
       validateBoolean(options.recursive, 'options.recursive');
     }
-    return options.recursive ? readdirRecursive(path, options) : readEntries(path, options, given);
-  }
 
-  // The names in `path`, or the Dirents. (A path that the caller gave as a Buffer stays one in a Dirent.)
-  function readEntries(path, { encoding, withFileTypes }, given) {
-    const list = n.readdir(path, !!withFileTypes, isText(encoding) ? kText : kBytes);
-    if (!isText(encoding)) {
-      for (let i = 0; i < list.length; i += withFileTypes ? 2 : 1)
-        list[i] = encodeName(list[i], encoding);
+    const { encoding, recursive } = options;
+    const withFileTypes = !!options.withFileTypes;
+    if (!withFileTypes && !recursive) {
+      const names = n.readdir(path, false);
+      if (!encoding || encoding === 'utf8') return names;
+      return names.map((name) => encodeName(name, encoding));
     }
-    return withFileTypes ? n.direntsOf(list, isUint8Array(given) ? given : path) : list;
-  }
 
-  // A row of n.readdir: is it a folder to walk? A link to one is, but not for promises with
-  // `withFileTypes`.
-  const isFolder = (kind, path, links) =>
-    kind === UV_DIRENT_DIR || (links && kind === UV_DIRENT_LINK && isDirectory(path));
-
-  // node's readdirSyncRecursive: one folder after the other.
-  function readdirRecursive(basePath, { encoding, withFileTypes }) {
     const results = [];
-    const queue = [[basePath, '']];
+    const queue = [path];
     for (let q = 0; q < queue.length; q++) {
-      const [parent, shown] = queue[q];
-      const list = n.readdir(parent, true, kExact);
-      for (let i = 0; i < list.length; i += 2) {
-        const full = below(parent, list[i]);
-        const name = shown === '' ? list[i] : below(shown, list[i]);
-        // (https://github.com/nodejs/node/issues/52663)
-        if (isFolder(list[i + 1], full, true))
-          queue.push([full, name]);
-        if (withFileTypes) list[i] = nameIn(list[i], encoding);
-        else results.push(nameIn(name, encoding));
+      const parent = queue[q];
+      const names = n.readdir(parent, true);
+      for (let i = 0; i < names.length; i += 2) {
+        const name = names[i];
+        const type = names[i + 1];
+        const full = recursive ? lazyPath().join(parent, name) : undefined;
+        if (withFileTypes) {
+          results.push(new Dirent(encodeName(name, encoding), type, parent));
+        } else {
+          results.push(encodeName(lazyPath().relative(path, full), encoding));
+        }
+        // (a link to a directory too, as node: https://github.com/nodejs/node/issues/52663)
+        if (recursive && (type === UV_DIRENT_DIR || (type === UV_DIRENT_LINK && isDirectoryLink(full)))) {
+          queue.push(full);
+        }
       }
-      if (withFileTypes) for (const dirent of n.direntsOf(list, parent)) results.push(dirent);
     }
     return results;
   }
 
-  // True if the numbers of n.stat are of a file of this kind (undefined: no file).
-  const isKind = (stats, kind) => stats !== undefined && (stats[1] & S_IFMT) === kind;
+  function isDirectoryLink(path) {
+    const stats = n.exists(path) ? n.stat(path, false, true) : undefined;
+    return stats !== undefined && (stats[1] & S_IFMT) === S_IFDIR;
+  }
 
-  // True if `path` leads to a directory (node's internalModuleStat).
-  function isDirectory(path) {
-    return n.exists(path) && isKind(n.stat(path, false, true), S_IFDIR);
+  function readdir(path, options, callback) {
+    callback = typeof options === 'function' ? options : callback;
+    errors().validateFunction(callback, 'cb');
+    withCallback(callback, readdirSync, path, typeof options === 'function' ? undefined : options);
   }
 
   function mkdirSync(path, options) {
@@ -584,7 +806,7 @@
     err.code = 'ERR_FS_EISDIR';
     const shared = (key) => ({
       __proto__: null,
-      get() { return key === 'path' ? context.path?.toString() : context[key]; },
+      get() { return context[key]; },
       set(value) { context[key] = value; },
       enumerable: true,
       configurable: true,
@@ -635,16 +857,14 @@
     }
     validateBoolean(opts.force, 'options.force');
 
-    const valid = getValidatedPath(path);
-    let isDirectory;
     if (!opts.recursive || !opts.force) {
-      isDirectory = isKind(n.stat(valid, true, opts.force), S_IFDIR);
+      const isDirectory = lstatSync(path, { throwIfNoEntry: !opts.force })?.isDirectory();
       if (isDirectory && !opts.recursive) {
         throw isDirectoryError(path);
       }
     }
     // (maxRetries and retryDelay: a removal is not tried again)
-    n.rm(valid, isDirectory);
+    n.rm(getValidatedPath(path), opts.force);
   }
 
   // Regex to find the device root on Windows (e.g. 'c:\\'), including trailing
@@ -658,6 +878,8 @@
     const match = separatorRe.exec(p);
     return match === null ? -1 : match.index;
   }
+
+  const isLink = (stats) => (stats[1] & S_IFMT) === S_IFLNK;
 
   // node's walk from the root to `p`: each part that is a link takes its place, and an error names
   // the first part that is not there.
@@ -708,7 +930,7 @@
       }
 
       const stats = n.stat(base, true, false);
-      if (!isKind(stats, S_IFLNK)) {
+      if (!isLink(stats)) {
         knownHard.add(base);
         continue;
       }
@@ -742,68 +964,83 @@
   }
 
   function realpathSync(p, options) {
-    const { encoding } = getOptions(options);
-    const path = getValidatedPath(typeof p === 'string' || isURL(p) || isUint8Array(p) ? p : `${p}`);
-    let error;
-    try {
-      // The system gives the same path in one step. (undefined: it wrote a name in another way)
-      const real = n.realpath(path || '.', !isText(encoding), true);
-      if (real !== undefined) return isText(encoding) ? real : encodeName(real, encoding);
-    } catch (err) {
-      error = err;
+    options = getOptions(options);
+    p = lazyPath().resolve(getValidatedPath(typeof p === 'string' || isURL(p) ? p : `${p}`));
+    let result;
+    if (!isWindows) {
+      try {
+        // The system gives the same path in one step.
+        result = n.realpath(p);
+      } catch {
+        // The walk finds the part that is not there.
+      }
     }
-    if (typeof path === 'string') {
-      // After an error the walk only finds the part that is not there.
-      const real = walkRealpath(lazyPath().resolve(path));
-      if (error === undefined) return isText(encoding) ? real : encodeName(lazyBuffer().from(real), encoding);
-    }
-    throw error;
+    return encodeName(result ?? walkRealpath(p), options.encoding);
   }
 
-  function realpathNative(path, options) {
+  realpathSync.native = (path, options) => {
     options = getOptions(options);
-    path = getValidatedPath(path);
-    if (isText(options.encoding)) return n.realpath(path, false, false);
-    return encodeName(n.realpath(path, true, false), options.encoding);
-  }
+    return encodeName(n.realpath(getValidatedPath(path)), options.encoding);
+  };
+
+  // ---- node:fs/promises ----
+
+  const promises = {
+    lstat(path, options = kEmptyObject) {
+      return withPromise(statOf, path, { bigint: options.bigint }, true);
+    },
+    mkdir(path, options) {
+      if (typeof options === 'number' || typeof options === 'string') {
+        options = { mode: options };
+      }
+      return withPromise(mkdirSync, path, options);
+    },
+    readdir(path, options) {
+      return withPromise(readdirSync, path, options);
+    },
+    readFile(path, options) {
+      return withPromise(() => {
+        options = getOptions(options, { flag: 'r' });
+        checkAborted(options.signal);
+        return readFileSync(path, options);
+      });
+    },
+    stat(path, options = kEmptyObject) {
+      return withPromise(statOf, path, options, false);
+    },
+    writeFile(path, data, options) {
+      return withPromise(() => {
+        options = getOptions(options, { encoding: 'utf8', mode: 0o666, flag: 'w', flush: false });
+        errors().validateAbortSignal(options.signal);
+        checkAborted(options.signal);
+        writeFileSync(path, data, options);
+      });
+    },
+  };
 
   return {
     appendFileSync,
+    closeSync,
     existsSync,
     fstatSync,
+    lstat,
     lstatSync,
     mkdirSync,
     openSync,
+    readdir,
     readdirSync,
+    readFile,
     readFileSync,
     readSync,
-    realpathNative,
     realpathSync,
     rmSync,
+    stat,
     statSync,
     unlinkSync,
     writeFileSync,
     writeSync,
-    checks: {
-      below,
-      copyObject,
-      errors,
-      getOptions,
-      getValidatedPath,
-      isArrayBufferView,
-      isFd,
-      isFolder,
-      kEmptyObject,
-      kExact,
-      lazyBuffer,
-      nameIn,
-      parseFileMode,
-      readdirRecursive,
-      readEntries,
-      refuseBigInt,
-      stringToFlags,
-      validateBoolean,
-      validateStringAfterArrayBufferView,
-    },
+    Dirent,
+    Stats,
+    promises,
   };
 })

@@ -429,13 +429,6 @@ pub fn jmp_r(r: Reg) -> Insn {
     ff_r(4, r)
 }
 
-/// `rex.w jmp r` (`REX.W ff /4`): the jump of [`jmp_r`], in the form that the Win64 unwinder takes
-/// as the end of an epilogue. It takes a register jump with no REX.W as code of the body.
-pub fn jmp_r_w(r: Reg) -> Insn {
-    let i = Insn::empty().push(rex_w(0, r.0));
-    i.push(0xff).push(modrm_reg(4, r.0))
-}
-
 /// `ret` (`c3`).
 pub fn ret() -> Insn {
     Insn::empty().push(0xc3)
@@ -1301,9 +1294,6 @@ mod tests {
                 "sub qword ptr [rbx + 0x80], -128",
                 sub_m_ri8(m(RBX, 0x80), -128),
             ),
-            // The leave of T1 form T on Windows.
-            ("rex64 jmp rax", jmp_r_w(RAX)),
-            ("rex64 jmp rdi", jmp_r_w(RDI)),
         ]
     }
 
@@ -1388,25 +1378,6 @@ mod tests {
         }
         let d = crate::x64::decode(endbr64().as_bytes(), 0).expect("endbr64 decodes");
         assert_eq!(usize::from(d.len), 4);
-    }
-
-    /// `llvm-mc` writes `rex64 jmp r11` with 2 REX bytes (48 41), and the CPU ignores the first
-    /// one, so r8 to r15 have no golden line. The one REX byte here has W and B, and the rest is
-    /// the instruction with no W.
-    #[test]
-    fn the_wide_jump_has_one_rex_byte() {
-        for n in 0..16 {
-            let r = Reg::new(n).expect("a register");
-            let (plain, wide) = (jmp_r(r), jmp_r_w(r));
-            let b = wide.as_bytes();
-            assert_eq!(b[0], 0x48 | (n >> 3), "register {n}");
-            assert_eq!(b[1..], plain.as_bytes()[usize::from(n >> 3)..], "{n}");
-            // The test of the Win64 unwinder: REX with W, FF, /4.
-            assert!(b.len() == 3 && b[0] & 0xf8 == 0x48 && b[1] == 0xff && b[2] & 0x38 == 0x20);
-            let d = crate::x64::decode(b, 0).expect("decodes");
-            assert_eq!((usize::from(d.len), d.rel, d.rip), (3, None, None));
-        }
-        assert_eq!(jmp_r_w(R11).as_bytes(), [0x49, 0xff, 0xe3]);
     }
 
     #[test]

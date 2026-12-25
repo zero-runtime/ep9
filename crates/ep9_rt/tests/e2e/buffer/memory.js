@@ -41,9 +41,3 @@ for (const how of ['transfer', 'resize']) {
   const t = Buffer.from(a, 0); a.resize(10); show(() => t.length);
   const s = new SharedArrayBuffer(6); const u = Buffer.from(s); u.write('shared'); show(() => [u.toString(), Buffer.concat([u, u]).toString(), u.equals(Buffer.from('shared')), u.indexOf('red'), u.subarray(2).toString('base64'), u.compare(Buffer.from('shares'))].join());
 }
-{ // The pool holds the bytes of other Buffers: nobody can transfer it away.
-  const a = Buffer.from('first'), b = Buffer.from('second');
-  show(() => { try { structuredClone(a, { transfer: [a.buffer] }); } catch (e) { return [e.name, e.code, e.message].join(); } });
-  show(() => a.buffer.transfer()); show(() => a.buffer.transferToFixedLength(3)); show(() => [a.buffer === b.buffer, a.buffer.byteLength > 5, a.toString(), b.toString()].join());
-  const own = Buffer.alloc(6, 'q'); show(() => [structuredClone(own.buffer, { transfer: [own.buffer] }).byteLength, own.length].join());
-}

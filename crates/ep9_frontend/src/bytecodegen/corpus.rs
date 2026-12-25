@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::{CodegenError, CompileOptions, Determinism, check_determinism, compile_with_phases};
+use super::{CodegenError, CompileOptions, Determinism, check_determinism, compile};
 use crate::{CompileError, SourceOpts, Strictness};
 
 /// (path, `.mjs`, from test262).
@@ -239,7 +239,7 @@ fn run(files: &[(PathBuf, bool, bool)]) -> Report {
                     for opts in modes {
                         // G10 on a separate build: throwing instructions have positions.
                         if let Ok(Ok(unit)) = std::panic::catch_unwind(|| {
-                            compile_with_phases(&src, opts, CompileOptions::default())
+                            compile(&src, opts, CompileOptions::default())
                         }) {
                             let missing = super::tests::unpositioned_throws(&unit);
                             if !missing.is_empty() {

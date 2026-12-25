@@ -326,7 +326,6 @@ dependencies = [
  "ep9_http",
  "ep9_url",
  "ep9_vm",
- "mio",
  "oxc_resolver",
  "tokio",
 ]

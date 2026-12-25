@@ -1444,27 +1444,6 @@ fn unsupported_constructs_name_the_feature() {
             other => panic!("{src}: {other:?}"),
         }
     }
-    // The static forms; `defer` and `source` can also be plain names.
-    for (src, feature) in [
-        ("import defer * as x from 'y';", "import defer"),
-        ("export let a;\nimport source x from 'y';", "import source"),
-    ] {
-        match compile_module(src) {
-            Err(CodegenError::Unsupported(u)) => assert_eq!(u.feature, feature, "{src}"),
-            other => panic!("{src}: {other:?}"),
-        }
-        let options = CompileOptions::default();
-        let plain = crate::compile_with_phases(src, SourceOpts::module(), options);
-        assert!(plain.is_ok(), "{src}");
-    }
-    for src in [
-        "import defer from 'y';",
-        "import source from 'y';",
-        "import defer, * as x from 'y';",
-        "import { defer, source } from 'y';",
-    ] {
-        compile_module(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
-    }
     // `import()` and top-level `await` compile (M3-P3 IMPORT-TLA): `await`, and `for await`
     // at a module top level (also labelled, and with an early exit), in script code a nested
     // `import()`.

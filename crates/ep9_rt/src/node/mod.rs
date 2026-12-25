@@ -23,7 +23,7 @@
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
 //! | `node:os` | Rust (`os.rs`) | first use |
 //! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`: `util.types`, `format`; `inspect.rs`: `util.inspect`) + `lib/util.js`, `lib/inspect.js` (the options tables, cached as `K.mods["ep9:inspect"]`) and `lib/comparisons.js` (`isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
-//! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations, and the usual calls of the sync functions) + `lib/fs.js`, `lib/fs_async.js`, `lib/fs_stats.js` (ports of parts of node's, MIT) | first use; each JS file at the first call that needs it |
+//! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations) + `lib/fs.js` (a port of parts of node's, MIT) | first use |
 //! | `node:module` | embedded JS (`lib/module*.js`, `lib/source_map.js`, ports of node's; MIT) on Rust (`module.rs`, `../module/`) | first use |
 //! | (`Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`: the V8 stack API shim, map M4 W16 S1) | `stack.rs` + `lib/stack.js` (node's default prepare, MIT), one per realm | the bootstrap (the 3 properties); `lib/stack.js` at the first call |
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |

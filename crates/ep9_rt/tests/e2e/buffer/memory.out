@@ -23,8 +23,3 @@ resize concat string
 0
 10
 shared,sharedshared,true,3,YXJlZA==,-1
-DataCloneError,25,Cannot transfer object of unsupported type.
-throws TypeError
-throws TypeError
-true,true,first,second
-6,0

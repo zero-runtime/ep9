@@ -894,19 +894,12 @@ fn namespace_entries(rt: &Runtime, m: u64) -> Result<Vec<(NameAtom, Resolution)>
     let mut names = Vec::new();
     exported_names(rt, m, &mut Vec::new(), &mut names)?;
     let mut out = Vec::with_capacity(names.len());
-    // The first names are the module's own exports, in this order. One with a cell of its own is that
-    // binding: a search for each name would make a module with many exports take quadratic time.
-    let mut own = records_of(m).local_export_entries.iter();
     for n in names {
-        let res = match own.next() {
-            Some(e) if e.cell > 0 => Resolution::Binding(m, e.cell),
-            _ => resolve_export(rt, m, n.0, &mut Vec::new())?,
-        };
-        if !matches!(res, Resolution::None | Resolution::Ambiguous) {
-            out.push((n, res));
+        match resolve_export(rt, m, n.0, &mut Vec::new())? {
+            Resolution::None | Resolution::Ambiguous => {}
+            res => out.push((n, res)),
         }
     }
-    // A name that is there twice has the first binding, as in ResolveExport.
     out.sort_by(|a, b| string::compare(a.0.0, b.0.0));
     out.dedup_by(|a, b| a.0 == b.0);
     Ok(out)
@@ -1148,34 +1141,20 @@ fn specifier_text(m: u64, r: u32) -> String {
 fn unresolved(cx: &mut Cx, m: u64, r: u32, name: u64, res: Resolution) -> ep9_value::Throw {
     let spec = specifier_text(m, r);
     let name = string::to_rust_string(name);
-    let importer = string::to_rust_string(name_of(m));
-    let module = string::to_rust_string(name_of(loaded(m, r)));
-    let (importer, specifier, name) = (&*importer, &*spec, &*name);
-    let (failure, msg) = if res == Resolution::Ambiguous {
-        (
-            ModuleFailure::Ambiguous {
-                importer,
-                specifier,
-                name,
-            },
-            format!(
-                "The requested module '{spec}' contains conflicting star exports for name '{name}'"
-            ),
-        )
+    let msg = if res == Resolution::Ambiguous {
+        format!("The requested module '{spec}' contains conflicting star exports for name '{name}'")
     } else {
-        (
-            ModuleFailure::Export {
-                module: &module,
-                importer,
-                specifier,
-                name,
-            },
-            format!("The requested module '{spec}' does not provide an export named '{name}'"),
-        )
+        let failure = ModuleFailure::Export {
+            module: &string::to_rust_string(name_of(loaded(m, r))),
+            importer: &string::to_rust_string(name_of(m)),
+            specifier: &spec,
+            name: &name,
+        };
+        if let Err(t) = host_error(cx, failure) {
+            return t;
+        }
+        format!("The requested module '{spec}' does not provide an export named '{name}'")
     };
-    if let Err(t) = host_error(cx, failure) {
-        return t;
-    }
     throw_error(cx, ErrorKind::SyntaxError, &msg)
 }
 
@@ -1193,11 +1172,6 @@ fn initialize_environment(cx: &mut Cx, m: u64) -> Res<()> {
             return Err(too_deep(cx));
         };
         if matches!(res, Resolution::None | Resolution::Ambiguous) {
-            // The name in the other module, as V8 says it.
-            let name = match e.import_name {
-                ExportImportName::Name(n) => lu.string(n.index()),
-                ExportImportName::All => name,
-            };
             return Err(unresolved(cx, m, e.module_request, name, res));
         }
     }
@@ -1985,12 +1959,11 @@ impl<'s> abi::Cx<'s> {
     /// ES module (HH-4). `name` is a name of the module host in use ([`Isolate::with_module_host`] or a
     /// module run), whose hooks load the graph. JS can be on the stack, and no job runs.
     ///
-    /// The graph is loaded first. If one of its modules runs now, nothing is linked and nothing runs
-    /// ([`RequiredModule::Running`]), so each later call looks again. `running` answers for a module
-    /// that is not linked yet and that the VM knows only as a small module of the host (a CommonJS file):
-    /// does its code run now, outside the VM's own records? A module that an earlier graph linked is a
-    /// reason only if it is evaluated now, and what it imports is no reason: those are modules of that
-    /// graph. If that graph runs now, their bindings can be in their TDZ.
+    /// A graph that this call links must have no module that runs now ([`RequiredModule::Running`]).
+    /// `running` answers for a module of it that did not run yet and that the VM knows only as a small
+    /// module of the host (a CommonJS file): does its code run now, outside the VM's own records? In a
+    /// graph that was linked before, as a part of the one that runs now, such a module counts as done:
+    /// its bindings can be in their TDZ.
     ///
     /// The throw is that of a load, a link or a module body. A graph that threw before gives the same
     /// error again. A later `import` of the module finds it evaluated.
@@ -2006,23 +1979,17 @@ impl<'s> abi::Cx<'s> {
             return Err(not_implemented(cx, "require() without a module host"));
         }
         let m = host_module(cx, cx.realm, name, ModuleType::JavaScript)?;
-        // The order of node: a graph that is linked and waits says so, also while it runs.
-        if status_of(m) >= status::LINKED && waits(m) {
-            return Ok(RequiredModule::Async);
-        }
         if status_of(m) == status::EVALUATING {
             let (module, importer) = (name.to_string(), None);
             return Ok(RequiredModule::Running { module, importer });
         }
-        if status_of(m) < status::LINKED {
+        let linked = status_of(m) >= status::LINKED;
+        if !linked {
             load_graph(cx, m)?;
-            if let Some(found) = runs_now(m, running) {
-                return Ok(found);
-            }
             link(cx, m)?;
-            if waits(m) {
-                return Ok(RequiredModule::Async);
-            }
+        }
+        if let Some(found) = not_now(m, (!linked).then_some(running)) {
+            return Ok(found);
         }
         // Nothing in the graph waits, so the promise is settled when this returns. With `entry` a
         // throw comes back as a throw, and the promise counts as handled.
@@ -2060,56 +2027,41 @@ impl<'s> abi::Cx<'s> {
     }
 }
 
-/// The module that runs now among those that the loaded, not linked graph of `root` asks for (the rules
-/// of [`Cx::require_module`](crate::Cx::require_module)). It looks at each module once. Not a GC point:
-/// `work` holds cells.
-fn runs_now<'s>(root: u64, running: &mut dyn FnMut(&str) -> bool) -> Option<RequiredModule<'s>> {
+/// Why the graph of the linked module `root` cannot run to its end now ([`RequiredModule`]); with no
+/// `running`, a module that runs is no reason. It looks at each module once. Not a GC point: `work`
+/// holds cells.
+fn not_now<'s>(
+    root: u64,
+    mut running: Option<&mut dyn FnMut(&str) -> bool>,
+) -> Option<RequiredModule<'s>> {
     let mut work = vec![ModuleCell(root)];
     let mut seen = std::collections::HashSet::from([ModuleCell(root)]);
+    let mut waits = false;
     while let Some(ModuleCell(m)) = work.pop() {
+        waits |= has_tla(m);
         let n = object::list_len(object::record_get(m, modf::LOADED));
         for r in 0..n as u32 {
             let target = loaded(m, r);
             if !seen.insert(ModuleCell(target)) {
                 continue;
             }
-            let is_new = status_of(target) < status::LINKED;
-            let runs = if is_new {
-                running(&string::to_rust_string(name_of(target)))
-            } else {
-                status_of(target) == status::EVALUATING
-            };
+            let runs = running
+                .as_mut()
+                .is_some_and(|running| match status_of(target) {
+                    status::EVALUATING => true,
+                    status::EVALUATED => false,
+                    _ => running(&string::to_rust_string(name_of(target))),
+                });
             if runs {
                 return Some(RequiredModule::Running {
                     module: string::to_rust_string(name_of(target)),
                     importer: Some((string::to_rust_string(name_of(m)), specifier_text(m, r))),
                 });
             }
-            if is_new {
-                work.push(ModuleCell(target));
-            }
+            work.push(ModuleCell(target));
         }
     }
-    None
-}
-
-/// Has a module of the linked graph of `root` a top-level `await`? Not a GC point, as [`runs_now`].
-fn waits(root: u64) -> bool {
-    let mut work = vec![ModuleCell(root)];
-    let mut seen = std::collections::HashSet::from([ModuleCell(root)]);
-    while let Some(ModuleCell(m)) = work.pop() {
-        if has_tla(m) {
-            return true;
-        }
-        let n = object::list_len(object::record_get(m, modf::LOADED));
-        for r in 0..n as u32 {
-            let target = loaded(m, r);
-            if seen.insert(ModuleCell(target)) {
-                work.push(ModuleCell(target));
-            }
-        }
-    }
-    false
+    waits.then_some(RequiredModule::Async)
 }
 
 // ---- import() (§13.3.10.1) ---------------------------------------------------------------------

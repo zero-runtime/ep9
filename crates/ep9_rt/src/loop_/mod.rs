@@ -13,8 +13,7 @@
 //!    3 POLL     timeout 0 if immediates wait; else the next due time; else no limit
 //!               (at most WAITER_SLICE while an Atomics.waitAsync waiter is pending)
 //!               reactor.wait ─► IO events (net/; a byte handler may push Task::Io), then
-//!               completions (the operations of node:fs) ─► one turn each; a drain turn if
-//!               waiters wait
+//!               completions ─► one turn each; a drain turn if waiters wait
 //!               (no limit while only ops or open sockets keep the loop alive)
 //!               no work for IDLE_TRIM_MS: the host may give free memory back, once
 //!    4 CHECK    the immediates queued when the phase began ─► one turn each
@@ -73,15 +72,16 @@ pub(crate) type OpResult = Result<i64, String>;
 pub(crate) enum Task {
     Timer(u32),
     Immediate(u32),
-    /// An op can go on: [`Loop::start_op`] posts it for the callback forms and promises of
-    /// `node:fs`, whose work runs in this turn (stage 4: a thread that did the work posts it with
-    /// [`Waker::post`]).
+    /// An op ended on another thread ([`Waker::post`]).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "stage 4: an async op posts it; test T1.1 (i) posts one now"
+        )
+    )]
     Completion {
         op: u32,
-        #[cfg_attr(
-            not(test),
-            expect(dead_code, reason = "stage 4: the turn gives it to the op")
-        )]
         result: OpResult,
     },
     /// A handle closed: its close callback.
@@ -200,8 +200,8 @@ struct Core {
     timers: Timers,
     immediates: VecDeque<u32>,
     live_immediates: HashSet<u32>,
-    /// Ops whose completion has not run yet.
-    live_ops: HashSet<u32>,
+    /// Ops that will post a completion (stage 4).
+    pending_ops: usize,
 }
 
 /// The loop of one runtime. Its methods take `&self` and borrow the state only inside the
@@ -230,7 +230,7 @@ impl Loop {
                 timers: Timers::default(),
                 immediates: VecDeque::new(),
                 live_immediates: HashSet::new(),
-                live_ops: HashSet::new(),
+                pending_ops: 0,
             }),
             clock,
             net: RefCell::new(Net::default()),
@@ -239,8 +239,8 @@ impl Loop {
         }
     }
 
-    /// A new id for a timer, an immediate or an op: 1 to `i32::MAX` (a JS int32), never the id of
-    /// a live one.
+    /// A new id for a timer or an immediate: 1 to `i32::MAX` (a JS int32), never the id of a
+    /// live one.
     pub(crate) fn next_id(&self) -> u32 {
         let mut c = self.core.borrow_mut();
         loop {
@@ -250,10 +250,7 @@ impl Loop {
                 c.last_id + 1
             };
             let id = c.last_id;
-            let live = c.timers.contains(id)
-                || c.live_immediates.contains(&id)
-                || c.live_ops.contains(&id);
-            if !live {
+            if !c.timers.contains(id) && !c.live_immediates.contains(&id) {
                 return id;
             }
         }
@@ -299,20 +296,13 @@ impl Loop {
         self.core.borrow_mut().live_immediates.remove(&id)
     }
 
-    /// The op `id` ([`Loop::next_id`]) starts: it will post one [`Task::Completion`].
-    pub(crate) fn begin_op(&self, id: u32) {
-        self.core.borrow_mut().live_ops.insert(id);
-    }
-
-    /// The op `id` runs in the next POLL phase, in the order of the calls. In node the result of a
-    /// file operation comes there: before the immediates of that iteration, and after those that
-    /// waited when an immediate started it.
-    pub(crate) fn start_op(&self, id: u32) {
-        self.begin_op(id);
-        self.waker().post(Task::Completion {
-            op: id,
-            result: Ok(0),
-        });
+    /// An op starts that will post one [`Task::Completion`] (stage 4).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "stage 4: an async op; test T1.1 (i) uses it now")
+    )]
+    pub(crate) fn begin_op(&self) {
+        self.core.borrow_mut().pending_ops += 1;
     }
 
     pub(crate) fn waker(&self) -> Waker {
@@ -349,7 +339,7 @@ impl Loop {
         let c = self.core.borrow();
         c.timers.refed() > 0
             || !c.live_immediates.is_empty()
-            || !c.live_ops.is_empty()
+            || c.pending_ops > 0
             || self.net.borrow().live() > 0
     }
 
@@ -458,7 +448,7 @@ impl Loop {
                 Some(Duration::ZERO)
             } else if let Some(due) = c.timers.next_due() {
                 Some(Duration::from_millis(due.saturating_sub(c.now)))
-            } else if !c.live_ops.is_empty() || self.net.borrow().live() > 0 {
+            } else if c.pending_ops > 0 || self.net.borrow().live() > 0 {
                 None
             } else {
                 Some(Duration::ZERO)
@@ -536,8 +526,9 @@ impl Loop {
                 };
                 let task = std::mem::replace(slot, Task::Drain);
                 i += 1;
-                if let Task::Completion { op, .. } = &task {
-                    self.core.borrow_mut().live_ops.remove(op);
+                if matches!(task, Task::Completion { .. }) {
+                    let mut c = self.core.borrow_mut();
+                    c.pending_ops = c.pending_ops.saturating_sub(1);
                 }
                 if let Some(s) = self.task(host, task) {
                     return Some(s);
@@ -562,7 +553,7 @@ impl Loop {
             let mut c = self.core.borrow_mut();
             let now = c.now;
             let at = (*c.idle_from.get_or_insert(now) + IDLE_TRIM_MS).max(now);
-            let free = c.live_immediates.is_empty() && c.live_ops.is_empty();
+            let free = c.live_immediates.is_empty() && c.pending_ops == 0;
             let room = |due| due >= at + TRIM_ROOM_MS;
             (free && c.timers.next_due().is_none_or(room)).then_some(at)?
         };

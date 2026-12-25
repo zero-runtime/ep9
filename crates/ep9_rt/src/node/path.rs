@@ -306,7 +306,7 @@ fn drive_cwd(device: &str) -> Option<String> {
 }
 
 /// Runs `f` with the process state of the win32 rules.
-pub(super) fn with_cwd<R>(cx: &mut Cx<'_>, f: impl FnOnce(&Cwd<'_>) -> R) -> JsResult<R> {
+fn with_cwd<R>(cx: &mut Cx<'_>, f: impl FnOnce(&Cwd<'_>) -> R) -> JsResult<R> {
     let cwd = cwd_text(cx)?;
     Ok(f(&Cwd {
         cwd: &cwd,

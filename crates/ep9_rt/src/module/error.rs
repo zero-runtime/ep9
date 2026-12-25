@@ -18,7 +18,6 @@
     clippy::unreachable
 )]
 
-use std::ops::Range;
 use std::path::PathBuf;
 
 use ep9_frontend::{CodegenError, CompileError};
@@ -308,21 +307,12 @@ pub(crate) fn hook(cx: &mut Cx<'_>, failure: ModuleFailure<'_>) -> JsResult<()> 
             specifier,
             name,
         } => {
-            let place = ImportPlace::find(&rt, importer, specifier, name);
-            let message = no_export(&rt, module, place.as_ref(), specifier, name);
-            Err(throw_link(cx, place, &message))
-        }
-        ModuleFailure::Ambiguous {
-            importer,
-            specifier,
-            name,
-        } => {
-            let place = ImportPlace::find(&rt, importer, specifier, name);
-            let message = format!(
-                "The requested module '{specifier}' contains conflicting star exports for name \
-                 '{name}'"
-            );
-            Err(throw_link(cx, place, &message))
+            let (message, head) = no_export(&rt, module, importer, specifier, name);
+            let t = cx.throw_error(ErrorKind::SyntaxError, &message);
+            Err(match head {
+                Some(head) => behind(cx, t, &format!("{head}\n")),
+                None => t,
+            })
         }
         ModuleFailure::Json { module, message } => {
             Err(cx.throw_error(ErrorKind::SyntaxError, &format!("{module}: {message}")))
@@ -351,68 +341,43 @@ fn attribute_error(
     }
 }
 
-/// The place of a name in an import or export of another module.
-struct ImportPlace {
-    /// The URL of the module with the import, and its text.
-    url: String,
-    source: String,
-    /// The start of the line, in bytes.
-    start: usize,
-    line: u32,
-    /// UTF-16 units, as [`marked`] takes them.
-    column: u32,
-    width: u32,
-}
-
-impl ImportPlace {
-    /// Reads the file of `importer` again; `None`: there is no file, or the text has no such import now.
-    fn find(rt: &Shared, importer: &str, specifier: &str, name: &str) -> Option<ImportPlace> {
-        let (url, path) = {
-            let loader = rt.loader.borrow();
-            (loader.url_of(importer), loader.path_of(importer)?)
-        };
-        let source = std::fs::read(path).ok()?;
-        let source = String::from_utf8_lossy(&source).into_owned();
-        let place = import_of(&source, specifier, name)?;
-        let units = |text: &str| u32::try_from(text.encode_utf16().count()).ok();
-        let before = source.get(..place.start)?;
-        let start = before.rfind('\n').map_or(0, |i| i + 1);
-        Some(ImportPlace {
-            url,
-            start,
-            line: u32::try_from(before.matches('\n').count() + 1).ok()?,
-            column: units(before.get(start..)?)? + 1,
-            width: units(source.get(place)?)?,
-            source,
-        })
-    }
-}
-
-/// Throws the SyntaxError of a link, with the line of the import in front of its stack.
-fn throw_link(cx: &mut Cx<'_>, place: Option<ImportPlace>, message: &str) -> Throw {
-    let t = cx.throw_error(ErrorKind::SyntaxError, message);
-    match place {
-        Some(p) => {
-            let head = marked(&p.url, &p.source, p.line, p.column, p.width);
-            behind(cx, t, &format!("{head}\n"))
-        }
-        None => t,
-    }
-}
-
-/// The text of node for `import { name } from "specifier"`, where `module` has no such export.
+/// The text of node for `import { name } from "specifier"` in `importer`, where `module` has no such
+/// export, and the lines in front of the stack.
 fn no_export(
     rt: &Shared,
     module: &str,
-    place: Option<&ImportPlace>,
+    importer: &str,
     specifier: &str,
     name: &str,
-) -> String {
-    let format = rt.loader.borrow().format_of(module);
-    if !format.is_some_and(|f| matches!(f, Format::Cjs | Format::Script | Format::Detect)) {
-        return format!(
-            "The requested module '{specifier}' does not provide an export named '{name}'"
-        );
+) -> (String, Option<String>) {
+    let (commonjs, url, path) = {
+        let loader = rt.loader.borrow();
+        let commonjs = loader
+            .format_of(module)
+            .is_some_and(|f| matches!(f, Format::Cjs | Format::Script | Format::Detect));
+        (commonjs, loader.url_of(importer), loader.path_of(importer))
+    };
+    let source = path.and_then(|p| std::fs::read(p).ok());
+    let source = source.map(|b| String::from_utf8_lossy(&b).into_owned());
+    let place = source.as_deref().and_then(|s| {
+        let at = import_of(s, specifier, name)?;
+        let before = s.get(..at)?;
+        let start = before.rfind('\n').map_or(0, |i| i + 1);
+        let line = before.matches('\n').count() + 1;
+        let column = before.get(start..)?.encode_utf16().count() + 1;
+        Some((
+            s,
+            start,
+            u32::try_from(line).ok()?,
+            u32::try_from(column).ok()?,
+        ))
+    });
+    let width = u32::try_from(name.encode_utf16().count()).unwrap_or(1);
+    let head = place.map(|(s, _, line, column)| marked(&url, s, line, column, width));
+    if !commonjs {
+        let message =
+            format!("The requested module '{specifier}' does not provide an export named '{name}'");
+        return (message, head);
     }
     let mut message = format!(
         "Named export '{name}' not found. The requested module '{specifier}' is a CommonJS module, \
@@ -420,8 +385,8 @@ fn no_export(
          imported via the default export, for example using:\n\nimport pkg from '{specifier}';\n"
     );
     // node takes the braces of the one line that its error names, and writes `a as b` as `a: b`.
-    if let Some(p) = place
-        && let Some(line) = p.source.get(p.start..).and_then(|s| s.lines().next())
+    if let Some((s, start, ..)) = place
+        && let Some(line) = s.get(start..).and_then(|s| s.lines().next())
         && let (Some(open), Some(close)) = (line.find('{'), line.rfind('}'))
         && let Some(list) = line.get(open..=close)
     {
@@ -438,27 +403,18 @@ fn no_export(
         }
         message.push_str(&format!("const {text} = pkg;\n"));
     }
-    message
+    (message, head)
 }
 
-/// Where `name` stands in the `import` or `export` statement of `source` that names `specifier`, as V8
-/// marks it: `a` of `import { a as b }`, all of `a as b` in an `export`, and the local name of a default
-/// import. The VM keeps no position of an import, and an error is the only one that asks, so this reads
-/// the text: from each `from "specifier"` back to the keyword.
-fn import_of(source: &str, specifier: &str, name: &str) -> Option<Range<usize>> {
+/// Where `name` stands in the `import` or `export` statement of `source` that names `specifier`. The
+/// VM keeps no position of an import, and an error is the only one that asks, so this reads the text:
+/// from each `from "specifier"` back to the keyword.
+fn import_of(source: &str, specifier: &str, name: &str) -> Option<usize> {
     let part = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let word = |text: &str, at: usize, len: usize| {
         let before = text.get(..at).and_then(|s| s.chars().next_back());
         let after = text.get(at + len..).and_then(|s| s.chars().next());
         !before.is_some_and(part) && !after.is_some_and(part)
-    };
-    // The start and the end of the word behind the blanks at `at`.
-    let next = |text: &str, at: usize| {
-        let rest = text.get(at..)?;
-        let start = at + (rest.len() - rest.trim_start().len());
-        let len = text.get(start..)?.find(|c| !part(c));
-        let end = len.map_or(text.len(), |len| start + len);
-        (end > start).then_some(start..end)
     };
     // The end of the last statement: no search goes back over it, so the time is linear.
     let mut floor = 0;
@@ -482,40 +438,15 @@ fn import_of(source: &str, specifier: &str, name: &str) -> Option<Range<usize>> 
                 .map(|(i, _)| i)
                 .find(|&i| word(list, i, key.len()))
         };
-        let (import, export) = (key("import"), key("export"));
-        let Some(start) = import.max(export) else {
+        let Some(start) = key("import").max(key("export")) else {
             continue;
         };
         let statement = list.get(start..)?;
-        let place = |r: Range<usize>| first + start + r.start..first + start + r.end;
-        // `import d from`: the local name.
-        if name == "default"
-            && start == import.unwrap_or(usize::MAX)
-            && let Some(local) = next(statement, "import".len())
-        {
-            return Some(place(local));
-        }
         let mut found = statement.match_indices(name).map(|(i, _)| i);
-        // The keyword itself is not a name, and the name behind an `as` is that of this module.
-        let Some(i) = found.find(|&i| {
-            let renamed = statement
-                .get(..i)
-                .and_then(|s| s.trim_end().strip_suffix("as"));
-            let renamed =
-                renamed.is_some_and(|s| !s.ends_with(part) && !s.trim_end().ends_with(['{', ',']));
-            i > 0 && word(statement, i, name.len()) && !renamed
-        }) else {
-            continue;
-        };
-        let mut end = i + name.len();
-        if start == export.unwrap_or(usize::MAX)
-            && let Some(r#as) = next(statement, end)
-            && statement.get(r#as.clone()) == Some("as")
-            && let Some(local) = next(statement, r#as.end)
-        {
-            end = local.end;
+        // `import default from` has the name in front; the keyword itself is not a name.
+        if let Some(i) = found.find(|&i| i > 0 && word(statement, i, name.len())) {
+            return Some(first + start + i);
         }
-        return Some(place(i..end));
     }
     None
 }
@@ -541,55 +472,33 @@ mod tests {
 
     #[test]
     fn the_import_statement_is_found() {
-        for (source, name, want) in [
-            ("import { b } from './a.js'", "b", Some("b")),
-            ("import { ab, b } from \"./a.js\"", "b", Some("b")),
-            ("import { b as y } from './a.js'", "b", Some("b")),
-            ("import {\n  a,\n  b\n} from './a.js'", "b", Some("b")),
-            ("import { as as b } from './a.js'", "as", Some("as")),
-            ("export { q, c } from './a.js'", "q", Some("q")),
+        let at = |source: &str, name: &str| {
+            import_of(source, "./a.js", name).and_then(|i| source.get(i..).map(str::len))
+        };
+        for (source, name, rest) in [
+            ("import { b } from './a.js'", "b", Some("b } from './a.js'")),
             (
-                "export { q as\n b, c } from './a.js'",
-                "q",
-                Some("q as\n b"),
+                "import { ab, b } from \"./a.js\"",
+                "b",
+                Some("b } from \"./a.js\""),
             ),
             (
                 "import x from './a.js'\nexport { q as b } from './a.js'",
                 "q",
-                Some("q as b"),
-            ),
-            ("import dd from './a.js'", "default", Some("dd")),
-            (
-                "import dd, { default as q } from './a.js'",
-                "default",
-                Some("dd"),
+                Some("q as b } from './a.js'"),
             ),
             (
-                "import { a, default as q } from './a.js'",
-                "default",
-                Some("default"),
+                "import {\n  a,\n  b\n} from './a.js'",
+                "b",
+                Some("b\n} from './a.js'"),
             ),
-            (
-                "export { default } from './a.js'",
-                "default",
-                Some("default"),
-            ),
-            (
-                "export { default as q } from './a.js'",
-                "default",
-                Some("default as q"),
-            ),
-            ("import * as ns from './a.js'", "default", None),
+            ("import d from './a.js'", "default", None),
             ("import('./a.js')", "b", None),
             ("'./a.js'", "b", None),
             ("", "b", None),
         ] {
-            let at = import_of(source, "./a.js", name);
-            assert_eq!(at.and_then(|at| source.get(at)), want, "{source:?} {name}");
+            assert_eq!(at(source, name), rest.map(str::len), "{source:?}");
         }
-        // The first `b` is a name of this module.
-        let source = "import { x as b, b as y } from './a.js'";
-        assert_eq!(import_of(source, "./a.js", "b"), Some(17..18));
     }
 
     #[test]
@@ -600,7 +509,7 @@ mod tests {
         assert_eq!(import_of(&source, "./a.js", "b"), None);
         let at = source.len();
         source.push_str("import { b } from './a.js';\n");
-        assert_eq!(import_of(&source, "./a.js", "b"), Some(at + 9..at + 10));
+        assert_eq!(import_of(&source, "./a.js", "b"), Some(at + 9));
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 

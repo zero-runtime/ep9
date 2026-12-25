@@ -16,11 +16,13 @@
 //! | Rule | |
 //! |---|---|
 //! | Memory | A place from the script is a number that is cut to the bytes that the view has now ([`ViewBytes`], read after the last step that can run JS), and `Cx::read_buffer_bytes`, `Cx::write_buffer_bytes` and `Cx::copy_buffer_bytes` check the range again against the buffer. A detached or out-of-bounds view has 0 bytes. The bytes of a SharedArrayBuffer are copied before they are used |
-//! | The pool | As in node, a small Buffer is a part of one ArrayBuffer of `Buffer.poolSize` bytes: the places are node's, so `buf.byteOffset` and `buf.buffer.byteLength` are too. Nobody can transfer it away (`Cx::make_undetachable`): it holds the bytes of other Buffers |
+//! | The pool | As in node, a small Buffer is a part of one ArrayBuffer of `Buffer.poolSize` bytes: the places are node's, so `buf.byteOffset` and `buf.buffer.byteLength` are too |
 //! | Limits | A text above the longest string is node's `ERR_STRING_TOO_LONG`, before a byte is read where the length is known from the count of bytes |
 //!
 //! Not here (no program of the gate calls them): the `read*`/`write*` functions for numbers,
 //! `swap16/32/64`, `copyBytesFrom`, `SlowBuffer`, `transcode`, `isUtf8`, `isAscii`, `Blob`, `File`.
+//! A gap: node marks the pool as not transferable; here `structuredClone(buf.buffer, { transfer })`
+//! takes the pool away, and the next small Buffer makes a new one.
 
 mod codec;
 mod search;
@@ -30,8 +32,7 @@ use ep9_vm::{
     Throw,
 };
 
-pub(crate) use self::codec::Enc;
-use self::codec::Text;
+use self::codec::{Enc, Text};
 use self::search::Finder;
 use super::{get, k_of, object_of, run_lib, throw_code, util};
 use crate::keep;
@@ -46,7 +47,7 @@ pub(crate) const MAX_STRING: usize = 0x1FFF_FFE8;
 const MAX_LENGTH: f64 = 9_007_199_254_740_991.0;
 
 /// The Table 71 row of Uint8 (`ep9_vm` abi/typed.rs).
-pub(crate) const UINT8: u8 = 1;
+const UINT8: u8 = 1;
 
 /// The slots of the record. `n.fronts` of `lib/buffer.js` fills it.
 const PROTO: u64 = 0;
@@ -377,6 +378,7 @@ fn pool_place<'s>(
     let [pool, at] = slots(cx, record, POOL)?;
     let at = place(at);
     if let Some(pool) = pool.as_object().filter(|p| cx.is_array_buffer(*p)) {
+        // (0 bytes if somebody detached it)
         let have = cx.array_buffer_byte_length(pool)?;
         if need <= have.saturating_sub(at) {
             return Ok((pool, at));
@@ -384,7 +386,6 @@ fn pool_place<'s>(
     }
     let array = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
     let pool = cx.allocate_array_buffer(array, size, None)?;
-    cx.make_undetachable(pool)?;
     cx.set_dense_item(record, POOL, pool);
     cx.set_dense_item(record, POOL_AT, Local::int32(0));
     Ok((pool, 0))
@@ -489,7 +490,7 @@ fn host_allocate<'s>(
 // ---- texts ---------------------------------------------------------------------------------------
 
 /// node's `ERR_STRING_TOO_LONG`.
-pub(crate) fn too_long(cx: &mut Cx<'_>) -> Throw {
+fn too_long(cx: &mut Cx<'_>) -> Throw {
     let msg = format!("Cannot create a string longer than 0x{MAX_STRING:x} characters");
     throw_code(cx, ErrorKind::Error, &msg, "ERR_STRING_TOO_LONG")
 }
@@ -505,7 +506,7 @@ fn text_of<'s>(cx: &mut Cx<'s>, span: ViewBytes<'s>, enc: Enc) -> JsResult<Local
 }
 
 /// The text of `bytes` in `enc`.
-pub(crate) fn bytes_text<'s>(cx: &mut Cx<'s>, bytes: Vec<u8>, enc: Enc) -> JsResult<Local<'s>> {
+fn bytes_text<'s>(cx: &mut Cx<'s>, bytes: Vec<u8>, enc: Enc) -> JsResult<Local<'s>> {
     let text = codec::decode(bytes, enc);
     if text.len() > MAX_STRING {
         return Err(too_long(cx));
@@ -531,11 +532,6 @@ fn front_enc<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<Enc>> {
     if v.is_undefined() {
         return Ok(Some(Enc::Utf8));
     }
-    name_enc(cx, v)
-}
-
-/// The encoding with the name `v`: `None` for any other value.
-pub(crate) fn name_enc<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<Enc>> {
     match v.as_string() {
         // (longer than each name: also no flatten of a long text)
         Some(s) if cx.string_len(s) <= 9 => with_text(cx, s, Enc::of_name),

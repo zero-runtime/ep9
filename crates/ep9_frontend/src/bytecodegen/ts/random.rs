@@ -6,13 +6,9 @@
 //!             js:  let v            = (f        (v)            )
 //!           the text of the TypeScript unit is `js`, and the unit is the JavaScript unit of `js`
 //! ```
-//!
-//! In half of the programs the names are not ASCII, and other white space or a comment that is not
-//! ASCII stands in the gaps between the tokens ([`GAPS`]).
 
 use ep9_bytecode::{CompiledUnit, TsFlags};
 
-use super::text::Cuts;
 use super::{check_typescript, compile_typescript};
 use crate::{CompileOptions, Goal, SourceOpts, Strictness, compile};
 
@@ -23,26 +19,8 @@ const PROGRAMS: u64 = if cfg!(debug_assertions) {
     20_000
 };
 
-/// What stands in the place of a space. No line terminator: some gaps cannot have one.
-const GAPS: [&str; 8] = [
-    " ",
-    " ",
-    "\u{A0}",
-    "\u{3000}",
-    "\u{FEFF}",
-    "/*\u{E9}*/",
-    "/* \u{65E5}\u{672C} \u{1F600} public < ( */",
-    " /**/ ",
-];
-
-/// The start of each name.
-const NAMES: [&str; 5] = ["v", "\u{E9}", "\u{65E5}", "\u{20BB7}", "$\u{E9}"];
-
 struct Gen {
     state: u64,
-    /// The gaps are of [`GAPS`].
-    gaps: bool,
-    prefix: &'static str,
     ts: String,
     js: String,
     /// Deeper than this, only leaves.
@@ -56,12 +34,8 @@ struct Gen {
 
 impl Gen {
     fn new(seed: u64) -> Self {
-        let gaps = seed % 4 > 1;
-        let names = if gaps { seed as usize / 4 } else { 0 };
         Self {
             state: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
-            gaps,
-            prefix: NAMES[names % NAMES.len()],
             ts: String::new(),
             js: String::new(),
             room: 5,
@@ -84,54 +58,33 @@ impl Gen {
         self.below(100) < percent
     }
 
-    /// `text` with other gaps: in the place of each space, and sometimes in front.
-    fn with_gaps(&mut self, text: &str) -> String {
-        let mut out = String::new();
-        if self.gaps && self.chance(15) {
-            out.push_str(GAPS[self.below(GAPS.len() as u64) as usize]);
-        }
-        let mut quoted = false;
-        for c in text.chars() {
-            quoted ^= c == '"';
-            if self.gaps && c == ' ' && !quoted {
-                out.push_str(GAPS[self.below(GAPS.len() as u64) as usize]);
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    }
-
     /// Text of both programs.
     fn both(&mut self, text: &str) {
-        let text = self.with_gaps(text);
-        self.ts.push_str(&text);
-        self.js.push_str(&text);
+        self.ts.push_str(text);
+        self.js.push_str(text);
     }
 
     /// Text that only TypeScript has.
     fn only(&mut self, text: &str) {
-        let text = self.with_gaps(text);
-        self.ts.push_str(&text);
+        self.ts.push_str(text);
         for c in text.chars() {
             self.js.push_str(match (c, c.len_utf8()) {
                 ('\n', _) => "\n",
                 (_, 1) => " ",
                 (_, 2) => "\u{A0}",
-                (_, 3) => "\u{2002}",
-                _ => " \u{FEFF}",
+                _ => "\u{2002}",
             });
         }
     }
 
     fn name(&mut self) -> String {
         let i = self.below(u64::from(self.names.max(1)) + 2);
-        format!("{}{i}", self.prefix)
+        format!("v{i}")
     }
 
     fn new_name(&mut self) -> String {
         self.names += 1;
-        format!("{}{}", self.prefix, self.names + 1)
+        format!("v{}", self.names + 1)
     }
 
     // ---- Types ----
@@ -243,7 +196,7 @@ impl Gen {
             return self.leaf();
         }
         self.room -= 1;
-        match self.below(28) {
+        match self.below(24) {
             0..=3 => self.leaf(),
             4 => {
                 self.both("(");
@@ -344,37 +297,6 @@ impl Gen {
                 self.both(" ??= ");
                 self.leaf();
             }
-            24 => {
-                self.both("(");
-                self.target();
-                let operator = [" = ", " += ", " &&= "][self.below(3) as usize];
-                self.both(operator);
-                self.expression();
-                self.both(")");
-            }
-            25 => {
-                self.both("([");
-                self.target();
-                self.both(", { a: ");
-                self.target();
-                self.both(" }] = ");
-                self.leaf();
-                self.both(")");
-            }
-            26 => {
-                let operator = ["delete ", "typeof ", "void "][self.below(3) as usize];
-                self.both(operator);
-                self.target();
-            }
-            27 => {
-                self.target();
-                self.type_arguments();
-                if self.chance(50) {
-                    self.both("`x`");
-                } else {
-                    self.arguments();
-                }
-            }
             20 => self.class("(", ")"),
             21 => {
                 self.both("(");
@@ -400,29 +322,6 @@ impl Gen {
             }
         }
         self.room += 1;
-    }
-
-    /// The left side of an assignment, with a type around or behind it.
-    fn target(&mut self) {
-        let name = self.name();
-        self.both("(");
-        match self.below(3) {
-            0 => {
-                self.only("<any>");
-                self.both(&name);
-            }
-            1 => {
-                self.both(&name);
-                let t = self.a_type();
-                self.only(&format!(" as {t}"));
-            }
-            _ => {
-                self.both(&name);
-                self.both(".p");
-                self.only("!");
-            }
-        }
-        self.both(")");
     }
 
     /// An operand: never a name in front of a type that could be read as a comparison.
@@ -564,7 +463,6 @@ impl Gen {
         let outer = (self.asynchronous, self.generator, self.function);
         (self.asynchronous, self.generator, self.function) = (asynchronous, generator, true);
         self.both(" { ");
-        self.directive();
         let n = self.below(3);
         for _ in 0..n {
             self.statement();
@@ -573,24 +471,6 @@ impl Gen {
         self.unary();
         self.both(" }");
         (self.asynchronous, self.generator, self.function) = outer;
-    }
-
-    /// `"use strict"` with a type at it, sometimes.
-    fn directive(&mut self) {
-        if !self.chance(10) {
-            return;
-        }
-        match self.below(4) {
-            0 => self.only("<string>"),
-            1 => self.only("type T1 = 1; "),
-            _ => {}
-        }
-        self.both("\"use strict\"");
-        if self.chance(70) {
-            let t = self.a_type();
-            self.only(&format!(" as {t}"));
-        }
-        self.both(";\n");
     }
 
     fn class(&mut self, open: &str, close: &str) {
@@ -616,11 +496,10 @@ impl Gen {
         for i in 0..self.below(5) {
             let modifier = ["", "public ", "private ", "protected ", "readonly "];
             let modifier = modifier[self.below(5) as usize];
-            let p = self.prefix;
             match self.below(6) {
                 0 => {
                     let t = self.a_type();
-                    self.only(&format!("declare {p}d{i}: {t};"));
+                    self.only(&format!("declare d{i}: {t};"));
                 }
                 1 => {
                     let t = self.a_type();
@@ -637,7 +516,7 @@ impl Gen {
                     if readonly {
                         self.only(modifier);
                     }
-                    self.both(&format!("{p}f{i}"));
+                    self.both(&format!("f{i}"));
                     if self.chance(20) {
                         self.only("?");
                     }
@@ -647,14 +526,14 @@ impl Gen {
                     self.both(";");
                 }
                 3 => {
-                    self.both(&format!("#{p}{i}"));
+                    self.both(&format!("#p{i}"));
                     self.annotation();
                     self.both(";");
                 }
                 4 => {
                     let t = self.a_type();
-                    self.only(&format!("{p}m{i}(a: {t}): void; "));
-                    self.both(&format!("{p}m{i}"));
+                    self.only(&format!("m{i}(a: {t}): void; "));
+                    self.both(&format!("m{i}"));
                     self.parameters();
                     self.body(false, false);
                 }
@@ -662,7 +541,7 @@ impl Gen {
                     if modifier != "readonly " {
                         self.only(modifier);
                     }
-                    self.both(&format!("{p}g{i}"));
+                    self.both(&format!("g{i}"));
                     self.type_parameters();
                     self.parameters();
                     self.annotation();
@@ -743,97 +622,8 @@ impl Gen {
     }
 
     fn program(&mut self) {
-        self.directive();
         for _ in 0..=self.below(4) {
             self.statement();
-        }
-    }
-}
-
-/// Texts that are broken at some place, most of them no programs: an answer, never a panic. The walks
-/// over the bytes of the text (`text.rs`) must not stop inside of a character.
-#[test]
-fn a_broken_text_has_an_answer() {
-    const PARTS: &[&str] = &[
-        "@\u{E9} ",
-        "@\u{65E5}.\u{672C}(1) ",
-        "\u{E9}",
-        "\u{1F600}",
-        "\u{3000}",
-        "\u{2028}",
-        "\u{FEFF}",
-        "/*\u{E9}*/",
-        "// \u{65E5}\n",
-        "abstract ",
-        "public ",
-        "readonly ",
-        "declare ",
-        "static ",
-        "class ",
-        " implements \u{E9}",
-        "enum \u{E9} { \u{E9} }",
-        "namespace \u{E9}.\u{65E5} { ",
-        "<\u{E9}>",
-        " as \u{E9}",
-        " satisfies \u{65E5}",
-        "!",
-        "?",
-        ": \u{E9}",
-        "(",
-        ")",
-        "{",
-        "}",
-        "[",
-        "]",
-        ";",
-        ",",
-        "`",
-        "'",
-        "/",
-        "\\u{e9}",
-        "\n",
-        " constructor(public \u{E9}?: 1) {} ",
-        " a; super(); ",
-    ];
-    let forms = [
-        "abstract class \u{E9}<T> extends \u{65E5}<T> implements I { public static a?: 1 = 1; \
-         private async *m<T>(this: 1, b?: 2): void {} constructor(public a: 1, b = 2) { super(b) } }",
-        "export abstract class A { readonly ['\u{E9}']!: 1; declare b: 1; protected get c(): 1 { return 1 } }",
-        "export default abstract class implements \u{E9} { override accessor a: 1 = 1 }",
-        "namespace \u{E9}.b { export enum E { a, \u{65E5} = 'x' } export const { a, b: [c] } = E.a }",
-        "import \u{E9} = a.b; import { type a, \u{65E5} } from 'm'; export type { a }; export = \u{E9}",
-        "const f = async <T,>(a: T): Promise<T> => <T>a!; return <T>\n a as \u{E9}",
-        "type A = 1\n(b as \u{E9})\n(c); function f(): void; function f(this: \u{E9}, a) {}",
-        "class A extends B { x = 1; #y = 2; [k()] = 3; constructor() { super() } m() {} }",
-    ];
-    for seed in 1..=PROGRAMS * 2 {
-        let mut g = Gen::new(seed);
-        let form = g.below(forms.len() as u64 + 1) as usize;
-        if form == forms.len() {
-            g.program();
-        }
-        let mut text = forms
-            .get(form)
-            .map_or(g.ts.clone(), |form| form.to_string());
-        for _ in 0..=g.below(3) {
-            let mut places: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
-            places.push(text.len());
-            let from = g.below(places.len() as u64) as usize;
-            if g.chance(25) {
-                let to = (from + g.below(8) as usize).min(places.len() - 1);
-                text.replace_range(places[from]..places[to], "");
-            } else {
-                let part = PARTS[g.below(PARTS.len() as u64) as usize];
-                text.insert_str(places[from], part);
-            }
-        }
-        let define = seed % 2 == 0;
-        let flags = TsFlags {
-            use_define_for_class_fields: define,
-            ..TsFlags::DEFAULT
-        };
-        for goal in [Goal::Script, Goal::Module] {
-            let _ = compile_typescript(&text, goal, flags, CompileOptions::default());
         }
     }
 }
@@ -855,29 +645,6 @@ pub(super) fn difference(a: &CompiledUnit, b: &CompiledUnit) -> Option<String> {
         part(&a),
         part(&b)
     ))
-}
-
-/// `text` with spaces in the place of its comments, of each `;` and of all other white space but the
-/// lines. The gaps at the edges of a type are text of the file.
-fn tokens(text: &str) -> String {
-    let mut cuts = Cuts::default();
-    let mut from = 0;
-    while let Some(at) = text[from..].find("/*") {
-        let start = from + at;
-        from = start + text[start..].find("*/").expect("the end of the comment") + 2;
-        cuts.cut(start as u32, from as u32);
-    }
-    let mut out = String::new();
-    for c in cuts.text(text).chars() {
-        match c {
-            '\n' => out.push(c),
-            c if c.is_whitespace() || matches!(c, ';' | '\u{FEFF}') => {
-                out.push_str(&"   "[..c.len_utf8()]);
-            }
-            _ => out.push(c),
-        }
-    }
-    out
 }
 
 /// The unit without the flags of its header.
@@ -910,14 +677,18 @@ fn random_types_change_nothing() {
                 compiled += 1;
                 let text = check_typescript(&ts, goal)
                     .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{ts}"));
-                assert_eq!(tokens(&text), tokens(&js), "seed {seed}\n{ts}");
+                assert_eq!(
+                    text.replace(';', " "),
+                    js.replace(';', " "),
+                    "seed {seed}\n{ts}"
+                );
                 let typed = compile_typescript(&ts, goal, flags, options)
                     .unwrap_or_else(|e| panic!("seed {seed}: {e}\n{ts}"));
                 assert_eq!(typed.unit().header.typescript, Some(flags));
                 let (mut typed, mut plain_js) =
                     (plain(typed.unit().clone()), plain(unit.unit().clone()));
                 if text.as_ref() != js {
-                    // A `;` of the lowering, or a gap at the edge of a type.
+                    // A `;` of the lowering stands in the text.
                     typed.source = None;
                     plain_js.source = None;
                     typed.header.source_hash = plain_js.header.source_hash.clone();
