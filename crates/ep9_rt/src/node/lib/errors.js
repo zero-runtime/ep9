@@ -1,6 +1,6 @@
 // Ported for ep9 from Node.js lib/internal/errors.js (makeNodeErrorWithCode, the message
-// builders of ERR_INVALID_ARG_TYPE, ERR_INVALID_THIS, ERR_EVENT_RECURSION, ERR_MISSING_ARGS,
-// ERR_UNHANDLED_ERROR and ERR_OUT_OF_RANGE, kTypes, classRegExp, formatList, addNumericalSeparator,
+// builders of ERR_INVALID_ARG_TYPE, ERR_INVALID_ARG_VALUE, ERR_INVALID_THIS, ERR_EVENT_RECURSION,
+// ERR_MISSING_ARGS, ERR_UNHANDLED_ERROR and ERR_OUT_OF_RANGE, kTypes, classRegExp, formatList, addNumericalSeparator,
 // determineSpecificType, AbortError) and lib/internal/validators.js (validateObject with its
 // option bits, validateString, validateNumber, validateInteger, validateFunction,
 // validateAbortSignal, validateThisInternalField), and of lib/internal/util/inspect.js the
@@ -289,6 +289,14 @@
       msg += `. Received ${determineSpecificType(actual)}`;
       return msg;
     }),
+    ERR_INVALID_ARG_VALUE: makeNodeErrorWithCode(TypeError, 'ERR_INVALID_ARG_VALUE', (name, value, reason = 'is invalid') => {
+      let inspected = inspect(value);
+      if (inspected.length > 128) {
+        inspected = `${inspected.slice(0, 128)}...`;
+      }
+      const type = name.includes('.') ? 'property' : 'argument';
+      return `The ${type} '${name}' ${reason}. Received ${inspected}`;
+    }),
     ERR_INVALID_THIS: makeNodeErrorWithCode(TypeError, 'ERR_INVALID_THIS',
       (type) => `Value of "this" must be of type ${type}`),
     ERR_MISSING_ARGS: makeNodeErrorWithCode(TypeError, 'ERR_MISSING_ARGS', (...args) => {
@@ -426,6 +434,7 @@
     kEmptyObject: Object.freeze({ __proto__: null }),
     kEnumerableProperty: Object.freeze({ __proto__: null, enumerable: true }),
     kValidateObjectAllowObjects,
+    makeNodeErrorWithCode,
     validateAbortSignal,
     validateFunction,
     validateInteger,

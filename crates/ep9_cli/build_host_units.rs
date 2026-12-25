@@ -4,8 +4,11 @@
 //!  crates/ep9_rt/src/**/lib/*.js ─► ep9_frontend, as `ep9_rt::node::run_lib` compiles them
 //!     (a strict script with a completion value) ─► the unit with no source inside
 //!  crates/ep9_rt/src/**/lib/*.mjs ─► the same, as a module (the entry wrapper of `ep9_rt::module`)
-//!     ─► $OUT_DIR/host_units.bin, for each file, in the order of the paths:
-//!        the length of its text: u32 | the length of its unit: u32 | the unit    (little-endian)
+//!     ─► $OUT_DIR/host_units.bin (little-endian, the files in the order of the paths):
+//!        the count of the files: u32
+//!        for each file: the length of its text: u32 | the length of its unit: u32
+//!        for each file: the unit
+//!        (all lengths stand together, so a start reads only the pages of the units that it runs)
 //!     ─► src/runtime.rs reads it and gives the units to `ep9_rt::load::set_host_units` before a
 //!        runtime starts
 //! ```
@@ -43,11 +46,16 @@ pub fn write(rt: &Path, out: &Path) {
         .join()
         .expect("each JS file of the runtime compiles");
     let mut table = Vec::new();
+    let mut put = |n: usize| {
+        let n = u32::try_from(n).expect("a file of less than 4 GiB");
+        table.extend_from_slice(&n.to_le_bytes());
+    };
+    put(units.len());
     for (source_len, unit) in &units {
-        for len in [*source_len, unit.len()] {
-            let len = u32::try_from(len).expect("a file of less than 4 GiB");
-            table.extend_from_slice(&len.to_le_bytes());
-        }
+        put(*source_len);
+        put(unit.len());
+    }
+    for (_, unit) in &units {
         table.extend_from_slice(unit);
     }
     std::fs::write(out.join("host_units.bin"), table).expect("a file in OUT_DIR");

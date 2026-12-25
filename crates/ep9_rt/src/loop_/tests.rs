@@ -253,6 +253,8 @@ fn f_an_unrefd_timer_does_not_keep_the_loop_alive() {
     assert!(r.lp.set_timer_ref(u, false));
     assert_eq!(r.run(RunMode::Default), Stop::Done);
     assert_eq!(log(&r), "ref@1");
+    // The run ends when the last ref'd timer ran: it does not wait for the other one.
+    assert_eq!(r.clock.now_ms(), 1);
     // It runs while another timer keeps the loop alive.
     let mut r = Rec::new();
     let u = r.timer("unref", 10);

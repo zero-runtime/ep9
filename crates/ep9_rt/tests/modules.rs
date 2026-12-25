@@ -412,33 +412,34 @@ print(fs.existsSync('sub'));
         std::fs::read_to_string(d.0.join(&name)).ok().as_deref(),
         Some("ab")
     );
-    assert_eq!(
-        (status, out.as_str()),
-        (
-            0,
-            "true ab true\ntrue deeper\ntrue\nENOENT missing.txt ENOENT: no such file or directory, open 'missing.txt'\nfalse\n"
-        )
+    // (node gives the system the full path on Windows, and its errors show it)
+    let missing = if cfg!(windows) {
+        d.0.join("missing.txt").display().to_string()
+    } else {
+        "missing.txt".to_string()
+    };
+    let want = format!(
+        "true ab true\ntrue deeper\ntrue\nENOENT {missing} ENOENT: no such file or directory, open '{missing}'\nfalse\n"
     );
+    assert_eq!((status, out), (0, want));
 }
 
-/// A write in an encoding that ep9 does not have yet (hex, base64, utf16le: `node:buffer`,
-/// stage 4) throws `ERR_INVALID_ARG_VALUE` before the open: no file, no bytes in another
-/// encoding (node 24 writes the decoded bytes; ep9 is loud until stage 4).
+/// A write in `hex`, `base64` and `utf16le` writes the decoded bytes (the encodings of
+/// `node:buffer`); an unknown encoding throws `ERR_INVALID_ARG_VALUE` before the open: no file.
 #[test]
-fn fs_a_write_in_a_stage_4_encoding_throws() {
+fn fs_a_write_takes_the_encodings_of_buffer() {
     let d = Dir::new("fs-enc");
     let main = d.file(
         "main.cjs",
         br#"const fs = require('fs');
-for (const enc of ['hex', 'base64', 'utf16le']) {
+for (const enc of ['nope', 'hex', 'base64', 'utf16le']) {
   try {
     fs.writeFileSync('out.bin', 'ff', enc);
-    print(enc, 'no throw');
+    print(enc, fs.readFileSync('out.bin', 'hex'));
   } catch (e) {
-    print(enc, e.code, e.name);
+    print(enc, e.code, e.name, fs.existsSync('out.bin'));
   }
 }
-print(fs.existsSync('out.bin'));
 "#,
     );
     let buf = Arc::new(Mutex::new(Vec::new()));
@@ -454,7 +455,7 @@ print(fs.existsSync('out.bin'));
         (status, out.as_str()),
         (
             0,
-            "hex ERR_INVALID_ARG_VALUE TypeError\nbase64 ERR_INVALID_ARG_VALUE TypeError\nutf16le ERR_INVALID_ARG_VALUE TypeError\nfalse\n"
+            "nope ERR_INVALID_ARG_VALUE TypeError false\nhex ff\nbase64 7d\nutf16le 66006600\n"
         )
     );
 }

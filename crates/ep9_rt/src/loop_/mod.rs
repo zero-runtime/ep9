@@ -432,15 +432,19 @@ impl Loop {
         }
     }
 
-    /// POLL: waits for the next due time (0 if immediates wait or `mode` is NoWait; no limit if
+    /// POLL: waits for the next due time (0 if immediates wait, `mode` is NoWait or nothing keeps
+    /// the loop alive any more; no limit if
     /// only ops or open sockets keep the loop alive), then runs the tasks of the IO pass and
     /// the completions, then a drain turn if waiters are pending.
     fn poll(&self, host: &mut dyn TurnHost, mode: RunMode) -> Option<Stop> {
         let waiters = host.waiters();
         self.update_now();
+        // The last timer that counts can have run in TIMERS: an unref'd timer is no reason to wait
+        // (libuv's uv_backend_timeout).
+        let alive = self.alive();
         let timeout = {
             let mut c = self.core.borrow_mut();
-            if mode == RunMode::NoWait || !c.live_immediates.is_empty() {
+            if mode == RunMode::NoWait || !alive || !c.live_immediates.is_empty() {
                 Some(Duration::ZERO)
             } else if let Some(due) = c.timers.next_due() {
                 Some(Duration::from_millis(due.saturating_sub(c.now)))

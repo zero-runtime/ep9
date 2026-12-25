@@ -5,8 +5,8 @@
 //! ```text
 //!  globalThis.performance: accessor `get performance` / `set performance` (enumerable,
 //!  configurable), for any receiver; it stays an accessor after a write (node's form)
-//!    get ─► K.mods["ep9:performance"] = { v } ? ─► v (a written value, or the object)
-//!          else make the object ─► { v: object } ─► the object
+//!    get ─► K.mods["ep9:performance"] = { v } ? ─► v (a written value)
+//!          else the object: K.mods["ep9:performance_object"], made at its first use
 //!    set ─► K.mods["ep9:performance"] = { v: value }  (so a written undefined is kept)
 //!  the object: no own keys; its prototype has `now` (enumerable, length 0) and
 //!  Symbol.toStringTag "Performance"
@@ -31,6 +31,9 @@ use crate::keep;
 
 /// The `K.mods` key of the 1-slot record `{ v }` of the global (not a module id).
 const RECORD: &str = "ep9:performance";
+
+/// The `K.mods` key of the object that ep9 makes (not a module id).
+const OBJECT: &str = "ep9:performance_object";
 
 /// node's text of `ERR_INVALID_THIS` for `now` ("Value of ..."; `\x56` is the V: the VALUE
 /// rule of rt-guards.mjs reads strings too).
@@ -96,6 +99,16 @@ fn make<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     Ok(o)
 }
 
+/// The performance object, also after a write to the global (`node:perf_hooks` gives it).
+pub(crate) fn object<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    if let Some(o) = keep::mods_get(cx, k, OBJECT)? {
+        return Ok(o);
+    }
+    let o = make(cx)?;
+    keep::mods_set(cx, k, OBJECT, o.into())?;
+    Ok(o.into())
+}
+
 /// The getter of `globalThis.performance` (any receiver).
 fn get_performance<'s>(
     cx: &mut Cx<'s>,
@@ -107,9 +120,7 @@ fn get_performance<'s>(
     if let Some(r) = record(cx, k)? {
         return cx.get(r, "v");
     }
-    let o = make(cx)?;
-    store(cx, k, o.into())?;
-    Ok(o.into())
+    object(cx, k)
 }
 
 /// The setter of `globalThis.performance` (any receiver): the getter gives the value from now

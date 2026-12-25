@@ -70,11 +70,13 @@ mod url_params;
 mod url_pattern;
 
 // The byte moves of the HTTP bridge (`src/serve.rs`).
-pub(crate) use encoding::new_uint8_array;
+pub(crate) use codec::encode_into_prefix;
+pub(crate) use encoding::{buffer_source, new_uint8_array};
 pub(crate) use fetch::{
     ListBuilder, RECORD as FETCH_RECORD, ServeParts, define_lazy, make as make_fetch,
     request_state, serve_parts, slot, slots, take_response,
 };
+pub(crate) use performance::object as performance_object;
 pub(crate) use url::{NODE_URL, is_uncloneable, make_node_url, utf8_of};
 pub(crate) use url_pattern::Patterns;
 

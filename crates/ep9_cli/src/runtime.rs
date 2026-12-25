@@ -25,11 +25,18 @@ static HOST_UNITS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/host_units.
 /// The units of [`HOST_UNITS`].
 fn host_units() -> Vec<HostUnit> {
     let mut units = Vec::new();
-    let mut rest = HOST_UNITS;
-    while let Some((&[a, b, c, d, e, f, g, h], tail)) = rest.split_first_chunk::<8>() {
+    let Some((&count, tail)) = HOST_UNITS.split_first_chunk::<4>() else {
+        return units;
+    };
+    let count = u32::from_le_bytes(count) as usize;
+    let Some((lengths, mut rest)) = tail.split_at_checked(count.saturating_mul(8)) else {
+        return units;
+    };
+    units.reserve_exact(count);
+    for &[a, b, c, d, e, f, g, h] in lengths.as_chunks::<8>().0 {
         let source_len = u32::from_le_bytes([a, b, c, d]) as usize;
         let len = u32::from_le_bytes([e, f, g, h]) as usize;
-        let Some((bytes, next)) = tail.split_at_checked(len) else {
+        let Some((bytes, next)) = rest.split_at_checked(len) else {
             break;
         };
         units.push(HostUnit { source_len, bytes });
@@ -162,7 +169,7 @@ mod tests {
         let units = host_units();
         assert_eq!(units.len(), texts.len());
         let size: usize = units.iter().map(|u| 8 + u.bytes.len()).sum();
-        assert_eq!(size, HOST_UNITS.len(), "no byte is left over");
+        assert_eq!(4 + size, HOST_UNITS.len(), "no byte is left over");
         for (text, module) in &texts {
             let want = if *module {
                 let (source, options) = (ep9_frontend::SourceOpts::module(), Default::default());

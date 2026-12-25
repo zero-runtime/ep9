@@ -194,12 +194,26 @@ fn last_segment(p: &str) -> (usize, usize) {
 pub(crate) fn basename_str(p: &str, suffix: Option<&str>) -> String {
     let (start, end) = last_segment(p);
     let base = p.get(start..end).unwrap_or_default();
-    match suffix {
-        Some(sfx) if !sfx.is_empty() && base != sfx => {
-            base.strip_suffix(sfx).unwrap_or(base).to_string()
-        }
-        _ => base.to_string(),
+    let Some(sfx) = suffix.filter(|s| !s.is_empty()) else {
+        return base.to_string();
+    };
+    if let Some(rest) = base.strip_suffix(sfx)
+        && !rest.is_empty()
+    {
+        return rest.to_string();
     }
+    if sfx == p {
+        return String::new();
+    }
+    // node compares from the end up to the first difference. Where the segment ends before the
+    // suffix, with no difference (also a path of slashes only), it keeps the slashes behind the
+    // segment. It does not look at a suffix that is longer than the path.
+    let mut pairs = base.bytes().rev().zip(sfx.bytes().rev());
+    let units = |s: &str| s.encode_utf16().count();
+    if base.len() < sfx.len() && pairs.all(|(a, b)| a == b) && units(sfx) <= units(p) {
+        return p.get(start..).unwrap_or_default().to_string();
+    }
+    base.to_string()
 }
 
 /// The extension of the segment `seg` (node's rule): from the last `.` to the end, but none
@@ -577,6 +591,24 @@ mod tests {
         assert_eq!(basename_str("/a/b.js", Some(".js")), "b");
         assert_eq!(basename_str("b.js/", Some(".js")), "b");
         assert_eq!(basename_str("x.js", Some("s")), "x.j");
+        // (node 24.22.1)
+        for (p, sfx, base) in [
+            (".js", ".js", ""),
+            ("/", "/", ""),
+            ("a/.js", ".js", ".js"),
+            ("a/.js", "a/.js", ""),
+            ("///", "/", "///"),
+            ("//", "///", ""),
+            ("a/bc/", "xbc", "bc/"),
+            ("a/bc", "xbc", "bc"),
+            ("a/bc//", "/bc", "bc//"),
+            ("a/bc/", "bc", "bc"),
+            ("a/bc/", "c/", "bc"),
+            ("a/bc", "c", "b"),
+            ("\u{e9}", "\u{a9}", "\u{e9}"),
+        ] {
+            assert_eq!(basename_str(p, Some(sfx)), base, "basename {p:?} {sfx:?}");
+        }
         assert_eq!(normalize_str("a//b/../c/./"), "a/c/");
         assert_eq!(normalize_str("/../a"), "/a");
         assert_eq!(normalize_str("../../a/"), "../../a/");

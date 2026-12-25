@@ -649,6 +649,13 @@ export const CHECKS = {
       'node/os.rs',
       'node/module.rs',
       'node/vm.rs',
+      // The modules of M4 exit 3 (node/buffer/codec.rs, node/fs/files.rs hold no JS value).
+      'node/abort.rs',
+      'node/assert.rs',
+      'node/buffer/mod.rs',
+      'node/crypto.rs',
+      'node/perf_hooks.rs',
+      'node/stream.rs',
       'clone/mod.rs',
       'clone/write.rs',
       'clone/read.rs',

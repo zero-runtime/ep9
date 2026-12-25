@@ -713,7 +713,20 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           crates/ep9_http/src/write.rs (400, 408, 413, 431) are the bytes of
           the same file; the order of the head lines follows _storeHeader of
           lib/internal/http/outgoing.js. The writer itself is ep9's own code.
-Copyright: the header of lib/events.js, lib/path.js, lib/vm.js and
+          The modules that tsc and prettier use (M4 exit 3), each read from the
+          sources in the node v24.22.1 binary; no recorded source commit (the
+          file comments name the source files and the parts that differ):
+          crates/ep9_rt/src/node/lib/buffer.js (node:buffer) and the rules of
+          src/string_bytes.cc and src/base64-inl.h in Rust
+          (crates/ep9_rt/src/node/buffer/codec.rs); lib/fs.js (node:fs and
+          node:fs/promises; the texts of its errors: libuv, below);
+          lib/assert.js (node:assert; the file keeps the narwhal.js header of
+          node's lib/assert.js); lib/stream.js (node:stream; its part
+          end-of-stream is by Mathias Buus); lib/readline.js (node:readline);
+          lib/crypto.js (the class Hash of node:crypto); and
+          lib/abort_controller.js (AbortController and AbortSignal).
+Copyright: the header of lib/events.js, lib/path.js, lib/vm.js, lib/buffer.js,
+          lib/fs.js, lib/crypto.js, the lib/internal/streams files and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
           ported file); domexception.js has no header of its own; node's LICENSE:
@@ -773,6 +786,37 @@ IN THE SOFTWARE.
 
 The Node.js license applies to all parts of Node.js that are not externally
 maintained libraries.
+----------------------------------------------------------------------
+
+libuv (MIT)
+-----------
+
+Project:  libuv, the libuv/libuv repository on GitHub (node's deps/uv)
+Ported:   crates/ep9_rt/src/node/fs/error.rs (the errors of node:fs of ep9_rt):
+          the names, the Windows numbers and the messages of the table
+          UV_ERRNO_MAP of include/uv.h and include/uv/errno.h, and the Windows
+          codes of uv_translate_sys_error (src/win/error.c), as
+          util.getSystemErrorMap() of the node v24.22.1 binary gives them.
+
+Copyright (c) 2015-present libuv project contributors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to
+deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.
 ----------------------------------------------------------------------
 
 undici (MIT)

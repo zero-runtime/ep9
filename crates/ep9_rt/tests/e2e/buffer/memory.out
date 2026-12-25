@@ -1,0 +1,25 @@
+0,,,true,-1
+throws TypeError
+0
+the bytes around the view are the same
+transfer toString string
+transfer write string
+transfer fill string
+transfer copyTo string
+transfer copyFrom string
+transfer subarray string
+transfer indexOf string
+transfer concat string
+resize toString string
+resize write string
+resize fill string
+resize copyTo string
+resize copyFrom string
+resize subarray string
+resize indexOf string
+resize concat string
+8,8
+3,aba,1
+0
+10
+shared,sharedshared,true,3,YXJlZA==,-1
