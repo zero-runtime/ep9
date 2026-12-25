@@ -466,9 +466,11 @@ fn call_bytecode(
         // recursion through Rust (a getter that reads itself).
         return call_native_from_rust(cx, f, this, argc, arg, new_target); // MC-w30-2
     }
-    if cx.budget <= 1 {
-        last_units(cx, caller, fi)?;
-    }
+    let fi = if cx.budget <= 1 {
+        last_units(cx, caller, fi)?
+    } else {
+        fi
+    };
     let bound_this = try_bind_this(fi, this, rt.global());
     let saved = rt.stack().scratch_top();
     let base = top_of(cx, caller);
@@ -546,6 +548,11 @@ pub(crate) fn run_resumed(
     let fi = function_info(f);
     // A1 EVAL-LAZY: a generator object exists only after its function ran, so resolved.
     debug_assert_ne!(fi.slot.kind_byte(), crate::dispatch::LAZY);
+    let fi = if fi.slot.is_debug_copy() {
+        crate::debug::twin(rt, fi)
+    } else {
+        fi
+    };
     if !fi.is_bytecode() || !resumable_slot(fi) {
         return Err(not_implemented(cx, "calling code of this dispatch kind"));
     }
@@ -573,7 +580,12 @@ fn resume_here(
     caller: *mut u64,
 ) -> Res<u64> {
     let rt = cx.rt();
-    poll(cx, caller)?;
+    let fi = if cx.budget <= 1 {
+        poll(cx, caller)?;
+        crate::debug::to_serve(rt, fi)
+    } else {
+        fi
+    };
     let saved = rt.stack().scratch_top();
     let base = top_of(cx, caller);
     // SAFETY: `base` is the first free slot above the current top frame and its scratch area.
@@ -751,14 +763,15 @@ fn poll(cx: &mut Cx, fp: *mut u64) -> Res<()> {
 }
 
 /// A call of `fi` from Rust that polls (a budget of 0 or less) or takes the last budget unit: the
-/// poll, then the T1 sample of the callee, whose frame is not pushed yet. No GC point.
+/// poll, then the T1 sample of the callee, whose frame is not pushed yet. Gives the info for that frame:
+/// `fi`, or its debug copy when a request of a debugger waits (`debug::to_serve`). No GC point.
 #[cold]
 #[inline(never)]
-fn last_units(cx: &mut Cx, caller: *mut u64, fi: &FunctionInfo) -> Res<()> {
+fn last_units<'a>(cx: &mut Cx, caller: *mut u64, fi: &'a FunctionInfo) -> Res<&'a FunctionInfo> {
     let polled = cx.budget <= 0;
     poll(cx, caller)?;
     crate::tier::sample_from_rust(cx.rt(), fi, polled);
-    Ok(())
+    Ok(crate::debug::to_serve(cx.rt(), fi))
 }
 
 /// Most arguments a call keeps inline in an [`ArgBuf`] (M4-P1 OBJ-ALLOC, PERF3 step-2 item
@@ -2313,6 +2326,9 @@ fn call_native_from_rust(
         let caller = cx.rt().stack().fp();
         return call_lazy_from_rust(cx, f, this, argc, &arg, new_target, caller);
     }
+    if function_info(f).slot.is_debug_copy() || cx.budget <= 1 && crate::debug::is_asked(cx.rt()) {
+        return call_twin_from_rust(cx, f, this, argc, &arg, new_target);
+    }
     if let Some(nfi) = crate::native::native_callee_for(f, new_target) {
         return crate::native::enter_from_rust_with(cx, f, nfi, this, argc, arg, new_target);
     }
@@ -3052,4 +3068,23 @@ pub(crate) unsafe fn run_host_at(
         fi.name
     );
     r
+}
+
+/// (`debug/`) [`call_bytecode`] of a function whose calls run its debug copy, or of one with machine
+/// code while a request of the client waits ([`last_units`]): the same call with the info of the copy.
+/// Not generic, as [`call_lazy_from_rust`]. Making the copy is no GC point.
+#[cold]
+#[inline(never)]
+fn call_twin_from_rust(
+    cx: &mut Cx,
+    f: u64,
+    this: u64,
+    argc: u32,
+    arg: &dyn Fn(u32) -> u64,
+    new_target: u64,
+) -> Res<u64> {
+    let rt = cx.rt();
+    let caller = rt.stack().fp();
+    let fi = crate::debug::twin(rt, function_info(f));
+    call_bytecode(cx, f, fi, this, argc, arg, new_target, caller)
 }

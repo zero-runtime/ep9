@@ -5,7 +5,7 @@
 #   history  <doc file name> <token> <text the doc line holds> <commit> <pattern> [<path>]
 # A pattern is a literal with optional ^ and $ anchors; write \ before a punctuation character.
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/layout.rs:67	crates/ep9_heap/src/layout.rs	^pub const PAGE_REMEMBERED_OFFSET: usize = 16;$	0
-pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:637	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:649	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:180	crates/ep9_vm/src/interp/mod.rs	pub const TERMINATE: u32 = 1;	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:381	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:412	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
@@ -651,7 +651,7 @@ pin	H32-guard-failure-policy.md	docs/adr/H14-frames-and-dispatch.md:69	docs/adr/
 # A1 EVAL-LAZY (2026-12-17) put one more dated note in H14:69 (kind byte 5); H32:49 still means that line.
 # H23:33 cites the budget line of the construct path, now slow/call.rs:231. H23 had the token :223 for
 # another line before (from 1709c9eb), so the diff map reads it from there; the pin names the line.
-pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:252	crates/ep9_vm/src/interp/slow/call.rs	^        // must not keep the budget from running out, or the poll never comes\.$	1
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:261	crates/ep9_vm/src/interp/slow/call.rs	^        // must not keep the budget from running out, or the poll never comes\.$	1
 pin	H01-front-end-boundary.md	.github/workflows/ci.yml:1530-1532	.github/workflows/ci.yml	^      \- name\: release tests \(ep9_vm, ep9_frontend\)$	0	^        run\: cargo test \-\-release \-\-locked \-p ep9_vm \-p ep9_frontend 	0
 # T1 S6 head 3b (2026-12-17): `mod strf` is `pub(crate)` now, so the first line of H19:29 changed in place (pin).
 pin	H19-strings.md	crates/ep9_vm/src/string.rs:73-76	crates/ep9_vm/src/string.rs	^pub\(crate\) mod strf \{$	0	^    pub const DATA: usize = 16;$	0
@@ -699,3 +699,7 @@ pin	13-execution-modes.md	crates/ep9_vm/src/construct_ic.rs:27-28	crates/ep9_vm/
 pin	13-execution-modes.md	crates/ep9_vm/src/construct_ic.rs:29-31	crates/ep9_vm/src/construct_ic.rs	^//!   body or T1 text makes, so it does not depend on the way\. The key and the initial shape are weak$	0	^//!   construct records again\.$	0
 # X64-DEP: H15:217 names `rustc_cmd` by a line number that it had at an older commit too, for another line.
 pin	H15-interpreter-dispatch.md	tools/xtask/src/disasm.rs:199	tools/xtask/src/disasm.rs	^fn rustc_cmd\(toolchain	0
+# DEBUGGER (2026-12-25): the last line of the cold arm of JumpLoop changed in place; doc 13:842 still means that arm (pin).
+pin	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:2002-2010	crates/ep9_vm/src/interp/ops.rs	^op\!\(JumpLoop\(st\, target\: Back	0	^    Done\:\:Jump\(crate\:\:debug\:\:pc_after_poll\(st\.cx\, st\.fp\, st\.back\(target\)\)\)$	0
+# DEBUGGER: H29:287 names the attribute over `impl NativeCx` by a line number that it had at an older commit too, for another line.
+pin	H29-deopt-contract.md	crates/ep9_vm/src/native.rs:1417	crates/ep9_vm/src/native.rs	^/// The deopt part of the spike API \(M5\-P1 SPIKEC\-5\)	-1

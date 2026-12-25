@@ -83,6 +83,7 @@ fn log<'s>(
     let fd = cx.closure_data(args.callee()).as_int32().unwrap_or(STDOUT);
     let text = format_with(cx, None, &args, 0)?;
     write_line(cx, fd, text)?;
+    crate::inspect::console(cx, &args, 0);
     Ok(Local::undefined())
 }
 
@@ -104,6 +105,7 @@ fn dir<'s>(
     let o = Options::from_call(cx, 2, opts.into(), Local::undefined(), Local::undefined())?;
     let text = inspect::inspect_with(cx, args.get(0), &o)?;
     write_line(cx, STDOUT, text)?;
+    crate::inspect::console(cx, &args, 0);
     Ok(Local::undefined())
 }
 
@@ -126,6 +128,7 @@ fn assert<'s>(
         format!("Assertion failed {}", format_with(cx, None, &args, 1)?)
     };
     write_line(cx, STDERR, text)?;
+    crate::inspect::console(cx, &args, 1);
     Ok(Local::undefined())
 }
 

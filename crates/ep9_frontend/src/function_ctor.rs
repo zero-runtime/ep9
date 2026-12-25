@@ -43,8 +43,7 @@ use oxc_span::SourceType;
 
 use crate::bytecodegen::{CodegenError, CompileOptions};
 use crate::{
-    ByteSpan, CompileError, DepthLayer, EarlyErrors, LineMap, PRESCAN_CAP, RangeError,
-    RangeErrorKind, SyntaxError,
+    ByteSpan, CompileError, DepthLayer, EarlyErrors, LineMap, PRESCAN_CAP, RangeError, SyntaxError,
 };
 
 /// Compile a function of `kind` from the parameter text `params` (the arguments joined with
@@ -118,16 +117,7 @@ fn function_ctor(
             lazy,
         )
     };
-    match crate::worker::run(crate::stack::WORKER_STACK_BYTES, job) {
-        Ok(result) => result,
-        Err(spawn) => Err(CompileError::Range(RangeError {
-            kind: RangeErrorKind::StackUnavailable,
-            message: spawn.message,
-            span: None,
-            position: None,
-        })
-        .into()),
-    }
+    crate::worker::run(crate::stack::WORKER_STACK_BYTES, job).map_err(crate::eval::no_worker)?
 }
 
 thread_local! {
@@ -156,6 +146,17 @@ impl Drop for DynamicFunction {
     fn drop(&mut self) {
         DYNAMIC_FUNCTION.with(|f| f.set(false));
     }
+}
+
+/// (`debug_info.rs`) The debug information of the joined text (c).
+pub(crate) fn debug_info(joined: &str) -> Result<ep9_bytecode::DebugInfo, CodegenError> {
+    let text = joined.to_owned();
+    let job = move || {
+        // (as in [`function_ctor`])
+        let _flag = DynamicFunction::set();
+        crate::eval::debug_info(&text, &EvalContext::default())
+    };
+    crate::worker::run(crate::stack::WORKER_STACK_BYTES, job).map_err(crate::eval::no_worker)?
 }
 
 /// The three source texts (F1, F4).
@@ -279,7 +280,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::AST_CAP;
+    use crate::{AST_CAP, RangeErrorKind};
 
     fn compile(
         kind: FunctionCtorKind,

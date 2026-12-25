@@ -686,6 +686,9 @@ pub use recognize::set_eval_recognizer;
 mod buffers;
 // TypeScript (H03).
 pub use bytecodegen::ts::{check_typescript, compile_typescript, compile_typescript_wrapper};
+// The scopes and spans for a debugger: made from the text again, on demand.
+mod debug_info;
+pub use debug_info::{DebugGoal, debug_info};
 #[cfg(test)]
 mod probe;
 #[cfg(test)]

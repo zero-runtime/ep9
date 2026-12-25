@@ -13,6 +13,7 @@ pub const VERSION_LINE: &str = concat!("ep9 ", env!("CARGO_PKG_VERSION"));
 const USAGE: &str = "\
 usage: ep9 [options] <file.js> | -e <code>
        ep9 run [options] <file> [args...]   (`ep9 run --help`; a script named run: `ep9 ./run`)
+       ep9 --inspect-brk[=<port>] <file>   (the debugger: the same as `ep9 run --inspect-brk`)
        ep9 --version
 
 options:
@@ -65,6 +66,8 @@ pub struct Options {
     /// `--eval-recognizer`: `ep9_frontend::set_eval_recognizer`.
     pub eval_recognizer: bool,
     pub unit: units::Flags, // `--unit`, `--unit-strict`, `--load-stats`
+    /// `--debug-stress` (a test mode, not in the usage text): `Isolate::debug_stress`.
+    pub debug_stress: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -120,6 +123,7 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
         lazy_eval: LazyEval::DEFAULT,
         eval_recognizer: true,
         unit: units::Flags::default(),
+        debug_stress: false,
     };
     let mut tier = Tier::default();
     let mut it = argv.iter();
@@ -133,6 +137,10 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(Command::Help),
+            // (behind the source it is no flag of ep9, and an argument in the runtime)
+            a if a.starts_with("--inspect") && source.is_none() => {
+                return Ok(Command::Runtime(argv.to_vec()));
+            }
             "--version" | "-v" => return Ok(Command::Version),
             "--reprl" => {
                 // REPRL makes its isolates from EP9_REPRL_PRESET only: a tier flag before or
@@ -155,6 +163,7 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             "--load-stats" => opts.unit.stats = true,
             "--gc-stress" => opts.gc_stress = 1,
             "--verify-heap" => opts.verify_heap = true,
+            "--debug-stress" => opts.debug_stress = true,
             "--print-bytecode" => opts.print_bytecode = true,
             "--gc-stats" => opts.gc_stats = GcStatsMode::Counts,
             "--gc-stats=phases" => opts.gc_stats = GcStatsMode::Phases,
@@ -240,7 +249,9 @@ pub enum GcStatsMode {
 }
 
 /// The command line. `run` is a command as the first argument only, and what is behind it is for
-/// the runtime; any other first argument is a flag or the source of [`parse_script`].
+/// the runtime; any other first argument is a flag or the source of [`parse_script`], where
+/// `--inspect`, `--inspect-brk` and `--inspect-port` send the whole line to the runtime, which has the
+/// debugger.
 pub fn parse(argv: &[String]) -> Result<Command, String> {
     match argv.split_first() {
         Some((first, rest)) if first == "run" => Ok(Command::Runtime(rest.to_vec())),
@@ -549,6 +560,26 @@ mod tests {
         ] {
             assert_eq!(run(args).unwrap().source, want);
         }
+    }
+
+    /// The debugger is a part of the runtime: `--inspect` among the first flags sends the line there.
+    #[test]
+    fn the_debugger_is_in_the_runtime() {
+        let parse = |args: &[&str]| {
+            let argv: Vec<String> = args.iter().map(ToString::to_string).collect();
+            (parse(&argv), argv)
+        };
+        for args in [
+            &["--inspect", "a.js"][..],
+            &["--force-tier=baseline", "--inspect-brk=0", "a.js", "b"],
+            &["--inspect-port=0", "-e", "1"],
+        ] {
+            let (got, argv) = parse(args);
+            assert_eq!(got, Ok(Command::Runtime(argv)));
+        }
+        // The text of `-e` is no flag.
+        let source = run(&["-e", "--inspect"]).unwrap().source;
+        assert_eq!(source, Source::Eval("--inspect".into()));
     }
 
     /// The usage text has the `--lazy-eval` lines once, with the default of the engine.

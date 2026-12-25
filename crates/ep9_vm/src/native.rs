@@ -370,10 +370,17 @@ native_fns! {
             return bad_offset(cx, off);
         };
         // The poll of a call instruction (as `slow::call`).
-        if cx.budget <= 0 && slow::interrupt(cx, fp) == 0 {
-            return 0;
+        if cx.budget <= 0 {
+            if slow::interrupt(cx, fp) == 0 || crate::debug::at_poll(cx) == 0 {
+                return 0;
+            }
+            // With a debugger the frame makes the call in T0 (`debug/leave.rs`).
+            if crate::debug::after_poll(cx, fp, pc, crate::frame::TRUE) == 0 {
+                return 0;
+            }
         }
-        ret(call_at(cx, fp, pc, acc))
+        let r = ret(call_at(cx, fp, pc, acc));
+        crate::debug::after_call(cx, fp, pc, r)
     }
 
     /// [`RuntimeTable::add`].
@@ -512,6 +519,10 @@ native_fns! {
         // SAFETY: caller contract.
         let (cx, pc) = unsafe { enter(cx, fp, off) };
         if cx.rt().pending() == 0 {
+            // No throw: the frame goes on in T0 for a debugger (`debug/leave.rs`).
+            if let Some(acc) = crate::debug::left(cx, fp) {
+                return acc;
+            }
             // A (b) code bug: unwind with nothing pending. Make it a catchable error.
             let msg = format!("ep9 internal error: native code unwinds at offset {off} with no exception");
             throw_error(cx, ErrorKind::Error, &msg);
@@ -2105,13 +2116,20 @@ unsafe fn exit_as_return_pc(fp: *mut u64) -> u64 {
 }
 
 /// Puts back the return pc word `saved` of frame `fp` ([`exit_as_return_pc`]). After a
-/// `Return` of `fp` the slot is above the top frame, and the write is dead.
+/// `Return` of `fp` the slot is above the top frame, and the write is dead. A word that is not the
+/// `Exit` stub stays: a form T frame kept its return pc ([`step_return_pc`]), and a debugger can have
+/// changed that one while the step ran (`debug/frames.rs`, `debug/leave.rs`).
 ///
 /// # Safety
 /// `fp` is the frame of [`exit_as_return_pc`], and no frame was pushed over its header.
 unsafe fn restore_return_pc(fp: *mut u64, saved: u64) {
     // SAFETY: caller contract.
-    unsafe { *fp.offset(slot::RETURN_PC) = saved };
+    unsafe {
+        let word = fp.offset(slot::RETURN_PC);
+        if *word == crate::frame::native_of(EXIT_STUB.as_ptr()) {
+            *word = saved;
+        }
+    }
 }
 
 /// The step result of an internal error (already thrown): the `Exit` stub with accumulator 0.
@@ -2172,7 +2190,7 @@ unsafe fn step_entry(
     let r = unsafe { crate::interp::step_one::step(cx, pc, fp, acc) };
     // SAFETY: as above.
     unsafe { restore_return_pc(fp, saved) };
-    r
+    crate::debug::after_step(cx, fp, pc, r)
 }
 
 /// The instruction at `off` of frame `fp` and its feedback slot operand, for a recording
@@ -2369,7 +2387,9 @@ native_fns! {
             crate::interp::St::new(cx, pc, fp, UNDEFINED, pc.add(insn.size() as usize))
         };
         crate::profile::record_jump_loop(&mut st, crate::interp::dsl::FSlot(s as u32));
-        slow::interrupt_at(st.cx, fp, pc)
+        let r = slow::interrupt_at(st.cx, fp, pc);
+        let back = off - insn.jump_target().unwrap_or(off);
+        crate::debug::after_poll(st.cx, fp, pc.wrapping_sub(back as usize), r)
     }
 
     /// [`RuntimeTableTail::family_number`](crate::layout::RuntimeTableTail::family_number).
@@ -2477,7 +2497,7 @@ native_fns! {
         // SAFETY: as above; the frames of the construct are gone, so no frame is above the
         // header of `fp`.
         unsafe { restore_return_pc(fp, saved) };
-        r
+        crate::debug::after_step(cx, fp, pc, r)
     }
 
     /// [`RuntimeTableTail::unwind_frame`](crate::layout::RuntimeTableTail::unwind_frame).
@@ -2490,6 +2510,10 @@ native_fns! {
         // SAFETY: caller contract.
         let (cx, pc) = unsafe { enter(cx, fp, off) };
         if cx.rt().pending() == 0 {
+            // No throw: the frame goes on in T0 for a debugger (`debug/leave.rs`).
+            if let Some(acc) = crate::debug::left(cx, fp) {
+                return acc;
+            }
             // A T1 code bug: unwind with nothing pending. Make it a catchable error.
             let msg = format!("ep9 internal error: native code unwinds at offset {off} with no exception");
             throw_error(cx, ErrorKind::Error, &msg);
@@ -2731,6 +2755,9 @@ fn entry_return_pc(fi: &FunctionInfo, return_pc: *const u8) -> *const u8 {
 /// with [`entry_return_pc`] as return pc; for form N, `entry` is the slot entry with the
 /// [`NativeEntry`] ABI; for form T, the slot entry follows the `tier::TierCx::register_form`
 /// contract (and `entry` is not called).
+///
+/// Every call of form N code from Rust goes through here. In a debug build it tests that the frame walk
+/// of the debugger knows this way ([`crate::debug::is_held`]).
 macro_rules! run_entry {
     ($cx:expr, $fi:expr, $entry:expr, $nfp:expr) => {
         if crate::native::is_threaded($fi) {
@@ -2744,6 +2771,11 @@ macro_rules! run_entry {
                 )
             }
         } else {
+            #[cfg(debug_assertions)]
+            assert!(
+                crate::debug::is_held($cx.rt()),
+                "debug::frames::walk does not know this call of machine code"
+            );
             // SAFETY: the macro contract.
             unsafe { $entry(core::ptr::from_mut($cx).cast::<NativeCx>(), $nfp) }
         }
@@ -2855,10 +2887,13 @@ native_fns! {
         // SAFETY: `pc` is an instruction start of verified code in the live frame `fp`, which
         // `enter` published.
         let r = unsafe { crate::interp::step_one::step(cx, pc, fp, acc) };
+        let r = crate::debug::after_step(cx, fp, pc, r);
         if r == 0 && cx.out_fp.addr() > fp.addr() {
             // The arm pushed the frames of the call (a callee frame; for a construct the stub
             // frame and the callee frame): the lowest one returns to R, not to `end`.
             match lowest_above(cx.out_fp, fp) {
+                // The frame goes on in T0 for a debugger: `end` stays (`debug/leave.rs`).
+                Some(_) if crate::debug::waits_in_t0(cx, fp) => {}
                 Some(low) => {
                     debug_assert!(
                         core::ptr::eq(low.return_pc(), end),
@@ -2924,6 +2959,8 @@ unsafe fn step_return_pc(fp: *mut u64) -> u64 {
 /// `fp` is a live frame, and `marker` a resume marker in the text of form T code (the frame
 /// returns through the 0xFB stub to the pad right after it).
 unsafe fn resume_as_return_pc(fp: *mut u64, marker: *const u8) {
+    // The text at the marker reads the feedback vector of its frame, and a debug copy has none.
+    debug_assert!(!FrameRef(fp).caller().info().is_debug_twin());
     // SAFETY: caller contract: the header slot of a live frame.
     unsafe { *fp.offset(slot::RETURN_PC) = crate::frame::native_of(marker) };
 }
@@ -3054,7 +3091,8 @@ pub(crate) unsafe fn step_cold(
     // SAFETY: caller contract.
     let acc = unsafe { cold(cx, pc, fp, acc) };
     let to = (cx.out_fp, cx.out_pc, acc);
-    crate::interp::dsl::step_result(cx, fp, pc.wrapping_add(len), to)
+    let r = crate::interp::dsl::step_result(cx, fp, pc.wrapping_add(len), to);
+    crate::debug::after_step(cx, fp, pc, r)
 }
 
 /// [`step_cold`] with the return pc of `fp` from [`step_return_pc`]: a form N frame, or a frame
@@ -3079,7 +3117,8 @@ unsafe fn step_cold_nested(
     // SAFETY: as above.
     unsafe { restore_return_pc(fp, saved) };
     let to = (cx.out_fp, cx.out_pc, acc);
-    crate::interp::dsl::step_result(cx, fp, pc.wrapping_add(len), to)
+    let r = crate::interp::dsl::step_result(cx, fp, pc.wrapping_add(len), to);
+    crate::debug::after_step(cx, fp, pc, r)
 }
 
 // ---- T1 S6 head 2: the lean call of entry 22 (form 3L) -------------------------------------
@@ -3237,7 +3276,8 @@ pub(crate) unsafe fn step_call_cold(
     let acc = unsafe { cold(cx, pc, fp, acc) };
     let to = (cx.out_fp, cx.out_pc, acc);
     let r = crate::interp::dsl::step_result(cx, fp, pc.wrapping_add(len), to);
-    if r == 0 && cx.out_fp.addr() > fp.addr() {
+    let r = crate::debug::after_step(cx, fp, pc, r);
+    if r == 0 && cx.out_fp.addr() > fp.addr() && !crate::debug::waits_in_t0(cx, fp) {
         // SAFETY: the cold body pushed the frames from `fp` up to `out_fp`.
         unsafe { call_resumes_at(fp, cx.out_fp, resume) };
     }
@@ -3267,7 +3307,8 @@ unsafe fn step_prefixed<S: crate::interp::dsl::Scale>(
         let acc = crate::interp::scaled::step::<S>(cx, pc, fp, acc);
         restore_return_pc(fp, saved);
         let to = (cx.out_fp, cx.out_pc, acc);
-        crate::interp::dsl::step_result(cx, fp, end, to)
+        let r = crate::interp::dsl::step_result(cx, fp, end, to);
+        crate::debug::after_step(cx, fp, pc, r)
     }
 }
 
@@ -4045,6 +4086,10 @@ unsafe fn host_ran(cx: &mut Cx, fp: *mut u64, pc: *const u8, w: u64) -> u64 {
             debug_assert!(v != 0);
             cx.tier.out_acc = v;
             cx.out_fp = core::ptr::without_provenance_mut(HOST_RAN);
+            if crate::debug::after_step(cx, fp, pc, v) == 0 {
+                // The state of T0 after the call, for a debugger: as after a throw.
+                cx.out_fp = cx.out_fp.map_addr(|a| a | HOST_RAN);
+            }
         }
         Err(ep9_value::Throw) => {
             let acc = crate::error::unwind(cx, fp, pc);
@@ -4391,7 +4436,8 @@ unsafe fn push_access(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> Op
     };
     crate::interp::dsl::count_step(op);
     // SAFETY: caller contract; `star` is an operand of the instruction.
-    Some(unsafe { access_result(cx, fp, pc, len, star, r) })
+    let r = unsafe { access_result(cx, fp, pc, len, star, r) };
+    Some(crate::debug::after_step(cx, fp, pc, r))
 }
 
 /// What is left of an access whose frame [`push_access`] does not push: the runtime call that the cold

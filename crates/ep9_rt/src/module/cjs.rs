@@ -115,6 +115,15 @@ pub(super) fn compile_cached(
     })
 }
 
+/// The bytes before and behind the source, if `text` is a wrapper text.
+pub(crate) fn wrapper_of(text: &str) -> Option<(u32, u32)> {
+    let is_wrapper = text.starts_with(WRAP_HEAD) && text.ends_with(WRAP_TAIL);
+    let size = |s: &str| u32::try_from(s.len()).ok();
+    is_wrapper
+        .then(|| size(WRAP_HEAD).zip(size(WRAP_TAIL)))
+        .flatten()
+}
+
 /// The column in the source of a column of line 1 of the wrapper text.
 pub(crate) fn source_column(line: u32, column: u32) -> u32 {
     if line == 1 {

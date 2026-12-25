@@ -72,6 +72,7 @@ mod closure_site;
 mod compiler;
 mod construct_ic;
 mod conv;
+pub mod debug;
 mod deopt;
 mod descriptor;
 mod dispatch;

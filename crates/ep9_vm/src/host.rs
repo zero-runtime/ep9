@@ -132,6 +132,7 @@ fn hook_of(rt: &Runtime) -> Option<CompileStringsHook> {
 /// ([`Cx::evaluate_script`]), which asks no hook. `Ok` if there is nothing to ask, the
 /// isolate has no hook or its hook allows the text; else the hook's throw (see
 /// [`Isolate::set_compile_strings_hook`]). GC point when a hook runs.
+#[inline(always)]
 pub(crate) fn ensure_can_compile_strings(
     cx: &mut Cx<'_>,
     strings: Option<(&[String], &str, bool)>,
@@ -142,6 +143,9 @@ pub(crate) fn ensure_can_compile_strings(
     let Some(hook) = hook_of(cx.inner().rt()) else {
         return Ok(());
     };
+    if crate::debug::evaluates(cx.inner().rt()) {
+        return Ok(());
+    }
     match hook(cx, parameters, body, direct) {
         Ok(()) => {
             // R4: `Ok` comes with no pending exception.
@@ -338,6 +342,11 @@ impl Isolate {
 /// The lazy compiler hooks of `rt`'s isolate, if it has them (one table read: the only new
 /// work of an eval or `Function()` compile with the switch off).
 pub(crate) fn lazy_eval_hooks(rt: &Runtime) -> Option<&'static LazyEvalHooks> {
+    // A debugger needs the whole text of an eval as one unit, also of one from before the client came
+    // (`debug/`).
+    if crate::debug::is_attached(rt) {
+        return None;
+    }
     LAZY_HOOKS.with_borrow(|t| t.iter().find(|e| e.id == rt.id).map(|e| e.hooks))
 }
 

@@ -7,6 +7,7 @@ use ep9_frontend::LazyEval;
 use ep9_heap::HeapConfig;
 use ep9_vm::{Dispatch, ExecOptions, IsolateConfig};
 
+use crate::inspect::InspectOptions;
 use crate::load::UnitFolder;
 
 /// The settings of one [`Runtime`](crate::Runtime). [`Default`] gives the values of the ep9
@@ -47,6 +48,10 @@ pub struct RuntimeOptions {
     /// `--load-stats`: the counts of the compiles and the units on stderr, after turn 0 and at the
     /// end ([`crate::load::stats_text`]).
     pub load_stats: bool,
+    /// `--debug-stress` (a test mode, not in the usage text): `Isolate::debug_stress`.
+    pub debug_stress: bool,
+    /// `--inspect`, `--inspect-brk`: listen for a debugger. `None`: no endpoint.
+    pub inspect: Option<InspectOptions>,
 }
 
 impl Default for RuntimeOptions {
@@ -69,6 +74,8 @@ impl Default for RuntimeOptions {
             port: None,
             units: None,
             load_stats: false,
+            debug_stress: false,
+            inspect: None,
         }
     }
 }
@@ -156,5 +163,6 @@ mod tests {
         assert_eq!(o.port, None);
         assert!(o.units.is_none());
         assert!(!o.load_stats);
+        assert_eq!(o.inspect, None);
     }
 }
