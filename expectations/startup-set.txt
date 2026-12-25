@@ -5,19 +5,27 @@
 # Measure:     wall time on the quiet machine, best of N (10-quality section 2), not instruction counts.
 #
 # Columns: <id> <status> <source>   (format: see expectations/jitless-set.txt)
+#   source  the pins of the row, with a comma between them:
+#     node:<version>                       the comparator
+#     npm:<name>@<version>,sha512-<...>    a tarball of registry.npmjs.org and its integrity
+#     <path>:sha256:<hex>                  a file of that tarball
+#     hint-hono:<path>:sha256:<hex>        a file of honojs/hono at third_party/hint-hono.commit
 #
-# Week-1 status (2026-10-20): NOT DONE, carried to M0 week 2 (owner: AOT senior role,
-# 09-milestones section 8). All 3 entries are TBD. The sync scripts pin only git checkouts
-# (third_party/<pin>.commit); nothing pins an npm package yet, and no small tsc project is chosen.
-# Checked on 2026-10-20: the typescript@5.9.3 hash below equals `npm view typescript@5.9.3
-# dist.integrity`.
+# Fetch:  bash scripts/sync-startup-set.sh        (third_party/startup-set, git-ignored)
+# Run:    node tools/bench/startup/g13.mjs ...    (its header has the forms and the checks)
+# Read:   cargo xtask m4-exit --g13 <target>=<json>. It copies the source of a row into its JSON, and
+#         the reader takes only a JSON with the source that stands here.
+# Pinned on 2026-12-25 (lane m4-readers). The hashes are those of docs/research/33-m4-pins.md.
 
-# `ep9 -e 0` vs `node -e 0` (M4 exit 1). Missing: `ep9 -e` (ep9 has no script mode yet).
-ep9-e-0                  TBD     -
-# lib/typescript.js of TypeScript 5.9.3 (9.1 MB) loaded, then one transpileModule call [R10].
-# Missing: the pin. Candidate: npm typescript@5.9.3
-# (sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==).
-typescript-js-1-call     TBD     -
-# tsc on a small project: 278 lines plus 55k DOM library lines, about 0.36 s on node [R15].
-# Missing: pins for the compiler and the project.
-tsc/small-project        TBD     -
+# M4 exit 1: `ep9 -e 0` against `node -e 0`, in turn. Warm, and with the file cache of the system
+# emptied before each start ("cold start"); the line (<= 1.0) must hold in both forms.
+ep9-e-0                  pinned  node:24.22.1
+# M4 exit 8a (G13): lib/typescript.js of TypeScript 5.9.3 (9,112,572 bytes) and one
+# ts.transpileModule call in one script (g13.mjs writes the call). From its unit it must load at
+# least 2 times faster than from its source, with the same `ep9` program.
+typescript-js-1-call     pinned  npm:typescript@5.9.3,sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==,lib/typescript.js:sha256:3ae902c92cc44dace175c0e69e13a4b0899f6983c6121d76b9ab8dd5795e7675
+# M4 exit 2b: tsc 6.0.3 compiles one file of hono (337 lines) with the DOM library and a full type
+# check, because that is what a user waits for: `tsc --outDir <dir> --ignoreConfig url.ts`. With a
+# warm code cache it must be at least 1.5 times faster than with none. `tsc -v` stands beside it in
+# the report: there the compile of tsc is nearly the whole time.
+tsc/small-project        pinned  npm:typescript@6.0.3,sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw==,hint-hono:src/utils/url.ts:sha256:d1f85f414ed8fd3682000499e74e8723139810fd612e1e1a1b4075a52ef91248

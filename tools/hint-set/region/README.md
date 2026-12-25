@@ -4,9 +4,9 @@ SP-RegionCoverage (H37 A1h item 6; `docs/plan/09-milestones.md` SP-RegionCoverag
 `docs/plan/05-aot.md` K-A5v-cov). It runs the R18 sound-regions harness
 (`docs/research/artifacts/sound-regions/`) again on the pinned HINT-SET groups.
 
-The orchestrator runs it on an Azure VM: it needs node 24.22 CPU profiles, a bundler and python,
-which the VM queue form does not allow. `setup.sh` makes the work tree; the steps after it are
-in the order below. Nothing here is a gate of CI.
+It runs on any Linux machine with node 24.22.1, python3 and cargo (a GitHub machine takes about 5
+minutes). `setup.sh` makes the work tree, `run.sh` runs steps 3 to 7, and `summary.py` prints the
+tables of the report. The steps are in the order below. Nothing here is a gate of CI.
 
 ## What it measures
 
@@ -29,18 +29,19 @@ this run uses `region-facts` (the R18 tool on the tsrs public API) with the same
 | # | Step | Command (from the repo root) | Output in `<work>/sr` |
 |---|---|---|---|
 | 1 | Sync | `bash scripts/sync-tsrs.sh && bash scripts/sync-hint-set.sh` | the 3 checkouts and their type packages |
-| 2 | Work tree | `bash tools/hint-set/region/setup.sh <work>` | a copy of the artifact with the paths set; `finder/projects/<repo>/roots.txt` from the group roots; `repos/` links |
-| 3 | Facts | `cargo +<tsrs channel> build --release --manifest-path <work>/sr/region-facts/Cargo.toml`, then per group `region_facts tools/hint-set/groups/<id>/tsconfig.json <work>/sr/finder/out/<repo>.jsonl` | `finder/out/<repo>.jsonl` |
-| 4 | Finder | `python3 -I <work>/sr/finder/analyze.py typescript vscode hono` and `python3 -I <work>/sr/hot/analyze_all.py typescript vscode hono` | `finder/out/*.summary.json`, `finder/regions.json`, `hot/allfuncs/` |
-| 5 | Bundles | each driver of `<work>/sr/hot/drivers/{hono,vscode}` and the tsc run: one ES module with a linked source map (the R18 bundle command was not saved; esbuild `--bundle --format=esm --platform=node --sourcemap`) | `hot/bundles/` |
-| 6 | Profiles | `node --cpu-prof` and `node --jitless --cpu-prof` (node 24.22) per bundle | `hot/prof/...` as `hot/runall.sh` reads them |
-| 7 | Hot map | `zsh <work>/sr/hot/runall.sh` (the tsc, hono and vscode lines) | `hot/res/*.json` |
-| 8 | Report | per group, the lower of the two shares; the K-A5v-cov line | `docs/measurements/<date>-sp-region-coverage.md` with the run id and the pins |
+| 2 | Work tree | `bash tools/hint-set/region/setup.sh <work>` | a copy of the artifact with the paths set and the repairs for the tsrs pin; `finder/projects/<repo>/roots.txt` from the group roots; `repos/` links; `<work>/tsrs`, a copy of tsrs with 8 items opened |
+| 3 | Facts | `bash tools/hint-set/region/run.sh <work>` runs steps 3 to 7. `region-facts` (built with the toolchain of tsrs) on each `tools/hint-set/groups/<id>/tsconfig.json` | `finder/out/<repo>.jsonl` |
+| 4 | Finder | `finder/analyze.py` and `hot/analyze_all.py` on typescript, vscode and hono | `finder/out/*.summary.json`, `finder/regions.json`, `hot/allfuncs/` |
+| 5 | Bundles | esbuild 0.28.2 (`--bundle --platform=node --sourcemap`): each driver of `hot/drivers/{hono,vscode}` as an ES module, and `src/tsc/tsc.ts` of the TypeScript checkout as a CommonJS file | `hot/bundles/` |
+| 6 | Profiles | `node --cpu-prof` and `node --jitless --cpu-prof` in turn, 3 rounds of each bundle; the tsc run type-checks the hono group | `hot/prof/{v8,jitless}/<workload>.<round>.cpuprofile` |
+| 7 | Hot map | `hot/hotmap.py` on the 3 rounds together, and on each round alone (the spread) | `hot/res/<workload>.<mode>.json`, `hot/res/rounds/` |
+| 8 | Report | per group, the lower of the two shares; the K-A5v-cov line. `summary.py <work>/sr` prints the tables and the sha256 of each JSON | `docs/measurements/<date>-sp-region-coverage.md` with the run id and the pins |
 
 `setup.sh` maps the groups to the R18 repo names: `ts-compiler` -> `typescript`,
 `vscode-base-editor` -> `vscode`, `hono` -> `hono`.
 
-The harness was written for tsrs `f527e984` (its README); the pin is newer. The known API changes
-that ep9-typecheck met on the pin: `Kind::FirstTypeNode` is `Kind::FIRST_TYPE_NODE` (and the other
-range names), `Signature::declaration.get()` is `declaration()`, and `Type::target()` panics on a
-type that is not an object or a type parameter. Fix them in the copy, not in the artifact.
+The harness was written for tsrs `f527e984` (its README); the pin is newer. `setup.sh` holds the
+repairs, in copies only: `Kind::FirstTypeNode` and `LastTypeNode` are `FIRST_TYPE_NODE` and
+`LAST_TYPE_NODE` now, `Signature::declaration.get()` is `declaration()`, and 7 functions and 1 field
+of `tsrs_checker` are private to their crate. Each repair knows how many places it changes. If the
+pin moves and a count is another one, `setup.sh` stops and names the place.

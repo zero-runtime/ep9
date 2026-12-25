@@ -147,7 +147,7 @@ export const JOBS = {
     head: `name: \${{ matrix.job }} (\${{ matrix.name }}) ${ON_ROWS}`,
     steps: [
       `- { name: T-A measure_forms (release), if: "\${{ !cancelled() && matrix.job == 'front end digests' }}", run: 'rc=0; cargo test --locked -p ep9_frontend --release --lib ${T_A}; grep "^T-[AD] " t-a.log | tee -a "$GITHUB_STEP_SUMMARY"; exit "$rc"' }`,
-      upload("always()", "half-m0-exit-inputs-${{ matrix.name }}-${{ matrix.job == 'test262 parse + exec' && 'exec' || 'digests' }}", "| test262-parse.json test262-exec.json test262-exec-eager.json corpus-release.log corpus-debug.log nesting.log") +
+      upload("always()", "half-m0-exit-inputs-${{ matrix.name }}-${{ matrix.job == 'test262 parse + exec' && 'exec' || 'digests' }}", "| test262-parse.json test262-exec.json test262-exec-eager.json corpus-release.log corpus-debug.log nesting.log m4-exit.log") +
         " retention-days: 3",
     ],
     where: {
@@ -161,7 +161,7 @@ export const JOBS = {
       "matrix.job == 'test262 parse + exec' && steps.sync.outcome == 'success' && matrix.name == 'linux-x64'": ["test262 exec, no-jit build (jitless, ics_only)"],
       "matrix.job == 'test262 parse + exec' && steps.sync.outcome == 'success' && steps.bench.outcome == 'success' && matrix.name != 'windows-x64'": ["bytecodegen corpus digest (debug)"],
       "matrix.job == 'front end digests' && steps.sync.outcome == 'success' && steps.bench.outcome == 'success'": ["bytecodegen corpus digest (release)"],
-      "matrix.job == 'front end digests' && matrix.name != 'windows-x64'": ["nesting caps (m0-exit item 7 log)"],
+      "matrix.job == 'front end digests'": ["nesting caps (m0-exit item 7 log)", "M4 exit log"],
     },
   },
   "test262-t1": {
@@ -284,7 +284,7 @@ export const JOBS = {
     ],
     where: {
       "matrix.leg == 'debug'": [
-        "cold.mjs tests (fake engines)",
+        "cold.mjs and g13.mjs tests (fake engines)",
         "ep9_inspector (fmt, clippy, rustdoc, tests in debug and release)",
         "Fetch the Unicode 17.0.0 files of ep9_url",
         "ep9_url (fmt, clippy, rustdoc, tests in debug and release)",
