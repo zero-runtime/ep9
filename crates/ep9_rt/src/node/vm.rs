@@ -28,8 +28,7 @@
 //! 3-hook module host (`Cx::with_module_text_host`, H40 rule 10) rejects the import() calls whose
 //! referrer is the script's file with node's text and code ('missing':
 //! ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING; 'flag', a function: node 24 without
-//! `--experimental-vm-modules`, ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG), as every ep9_rt
-//! import error is an `Error` with the code at the end of the message (HH-9). Any other referrer
+//! `--experimental-vm-modules`, ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG). Any other referrer
 //! (the main program's code that the script calls), and every import() of 'main', goes to the
 //! ep9_rt loader, as in the turn's host. An import() that runs after the script returns (a
 //! function of the script called later, a job, a timer) is in the turn's host: the ep9_rt
@@ -70,23 +69,24 @@ use ep9_vm::{
 
 use super::{object_of, run_lib, shared};
 use crate::load::{self, Compile};
-use crate::module::Hooks;
 use crate::module::units::{self, UnitKey, UnitKind};
+use crate::module::{Hooks, ResolveError};
 
 /// The most units that live at once (a forged or runaway count is a `RangeError`, never an
 /// overflow of the id).
 const MAX_UNITS: usize = 1 << 24;
 
-/// The text of the import() rejection with no `importModuleDynamically` (node's message; the
-/// code at the end, the ep9_rt form of an import error until HH-9).
-const IMPORT_MISSING: &str =
-    "A dynamic import callback was not specified. [ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING]";
+/// The code and the text of the import() rejection with no `importModuleDynamically` (node's).
+const IMPORT_MISSING: (&str, &str) = (
+    "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING",
+    "A dynamic import callback was not specified.",
+);
 
-/// The text of the import() rejection with a function as `importModuleDynamically` (node 24
+/// The same with a function as `importModuleDynamically` (node 24
 /// without `--experimental-vm-modules`; ep9_rt never calls the function).
-const IMPORT_FLAG: &str = concat!(
-    "A dynamic import callback was invoked without --experimental-vm-modules ",
-    "[ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG]"
+const IMPORT_FLAG: (&str, &str) = (
+    "ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING_FLAG",
+    "A dynamic import callback was invoked without --experimental-vm-modules",
 );
 
 /// The message of `compile_function_ctor` when the body text closes the function early, and
@@ -439,7 +439,9 @@ fn with_import<'s, R>(
         Import::Missing => Some(IMPORT_MISSING),
     };
     let mut resolve = |r: &str, s: &str| match refuse {
-        Some(msg) if r == file => Err(msg.to_string()),
+        Some((code, text)) if r == file => {
+            Err(hooks.fail(ResolveError::new(code, text.to_string())))
+        }
         _ => hooks.resolve(r, s),
     };
     let mut load = |n: &str| hooks.load(n);

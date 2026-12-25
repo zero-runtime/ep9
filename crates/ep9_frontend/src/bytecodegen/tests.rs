@@ -4345,3 +4345,30 @@ fn a_unit_shares_the_text_of_its_front_end() {
         }
     }
 }
+
+/// `import defer * as x` and `import source x`: `compile` refuses them, [`crate::compile_with_phases`] reads
+/// them as plain imports.
+#[test]
+fn import_phases_name_the_feature() {
+    for (src, feature) in [
+        ("import defer * as x from 'y';", "import defer"),
+        ("export let a;\nimport source x from 'y';", "import source"),
+    ] {
+        match compile_module(src) {
+            Err(CodegenError::Unsupported(u)) => assert_eq!(u.feature, feature, "{src}"),
+            other => panic!("{src}: {other:?}"),
+        }
+        let options = CompileOptions::default();
+        let plain = crate::compile_with_phases(src, SourceOpts::module(), options);
+        assert!(plain.is_ok(), "{src}");
+    }
+    // Plain names.
+    for src in [
+        "import defer from 'y';",
+        "import source from 'y';",
+        "import defer, * as x from 'y';",
+        "import { defer, source } from 'y';",
+    ] {
+        compile_module(src).unwrap_or_else(|e| panic!("{src}: {e:?}"));
+    }
+}

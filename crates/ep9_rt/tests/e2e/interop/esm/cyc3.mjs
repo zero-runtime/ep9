@@ -1,0 +1,1 @@
+import { createRequire } from 'node:module'; const require = createRequire(import.meta.url); try { require('./cyc3.cjs') } catch (e) { print('cyc3.mjs', e.name, e.code, clean(e.message)) } export const z = 1

@@ -560,10 +560,12 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_split_kept(&mut self, impl core::conv
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_symbol_method(&self, impl core::convert::Into<Local<'s>>, WellKnownSymbol) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_test_direct(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, &'static RegExpIds) -> core::option::Option<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn reject_promise(&mut self, Local<'s, JsObject>, impl core::convert::Into<Local<'s>>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn require_module(&mut self, &str, &mut dyn core::ops::function::FnMut(&str) -> bool) -> ep9_value::JsResult<RequiredModule<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_module(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>, &mut dyn core::ops::function::FnMut(&str) -> CompileResult) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_module_with_text(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>, &mut dyn core::ops::function::FnMut(&str) -> CompileResult, &mut dyn core::ops::function::FnMut(&str, &str) -> core::result::Result<alloc::string::String, alloc::string::String>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_script(&mut self, ep9_bytecode::unit::VerifiedUnit, &str) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_script_from_code_units(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &[u16]) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_script_in_wrapper(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, u32) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn run_script_with_unit_code(&mut self, ep9_bytecode::unit::VerifiedUnit, &str, &[u8], u64, &[(u32, [u8; 16], &[(u8, u8, u32, u32, u64, &[u32])])]) -> (alloc::vec::Vec<(&'static str, u32)>, ep9_value::JsResult<Local<'s>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn same_value(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn scratch_list(&self) -> ScratchList<'s>
@@ -1035,6 +1037,7 @@ ep9_vm::Isolate :: impl Isolate :: fn set_can_block(&mut self, bool)
 ep9_vm::Isolate :: impl Isolate :: fn set_compile_strings_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, &[alloc::string::String], &str, bool) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn set_import_meta_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, Local<'s, JsObject>, &str) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn set_lazy_eval_hooks(&mut self, core::option::Option<&'static LazyEvalHooks>)
+ep9_vm::Isolate :: impl Isolate :: fn set_module_error_hook(&mut self, core::option::Option<for<'s> fn(&mut Cx<'s>, ModuleFailure<'_>) -> ep9_value::JsResult<()>>)
 ep9_vm::Isolate :: impl Isolate :: fn set_site_text_hook(&mut self, core::option::Option<ep9_bytecode::site_text::SiteTextHook>)
 ep9_vm::Isolate :: impl Isolate :: fn string_view(&mut self, ep9_value::value::Value) -> core::option::Option<JsStr<'_>>
 ep9_vm::Isolate :: impl Isolate :: fn take_unhandled_rejections(&mut self) -> alloc::vec::Vec<Exception>
@@ -1319,6 +1322,21 @@ ep9_vm::MatchRecord :: impl core::default::Default for MatchRecord
 ep9_vm::MatchRecord :: impl core::fmt::Debug for MatchRecord
 ep9_vm::MatchRecord :: impl core::marker::StructuralPartialEq for MatchRecord
 ep9_vm::MatchRecord :: struct MatchRecord { .. }
+ep9_vm::ModuleFailure :: #[non_exhaustive] enum ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::clone::Clone for ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::clone::TrivialClone for ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::cmp::Eq for ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::cmp::PartialEq for ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::fmt::Debug for ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::marker::Copy for ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::marker::Send for ModuleFailure<'a> (auto)
+ep9_vm::ModuleFailure :: impl<'a> core::marker::StructuralPartialEq for ModuleFailure<'a>
+ep9_vm::ModuleFailure :: impl<'a> core::marker::Sync for ModuleFailure<'a> (auto)
+ep9_vm::ModuleFailure :: variant Ambiguous { importer: &'a str, specifier: &'a str, name: &'a str }
+ep9_vm::ModuleFailure :: variant Attribute { key: &'a str, value: &'a str, referrer: &'a str, specifier: &'a str }
+ep9_vm::ModuleFailure :: variant Export { module: &'a str, importer: &'a str, specifier: &'a str, name: &'a str }
+ep9_vm::ModuleFailure :: variant Host
+ep9_vm::ModuleFailure :: variant Json { module: &'a str, message: &'a str }
 ep9_vm::NO_CODE :: const NO_CODE: u8
 ep9_vm::NO_SPAN :: const NO_SPAN: u32
 ep9_vm::ObjectClass :: #[repr(u16)] #[non_exhaustive] enum ObjectClass
@@ -1646,6 +1664,13 @@ ep9_vm::RegistryError :: impl core::marker::StructuralPartialEq for RegistryErro
 ep9_vm::RegistryError :: impl core::marker::Sync for RegistryError (auto)
 ep9_vm::RegistryError :: variant Empty
 ep9_vm::RegistryError :: variant Overlap(usize)
+ep9_vm::RequiredModule :: enum RequiredModule<'s>
+ep9_vm::RequiredModule :: impl<'s> !core::marker::Send for RequiredModule<'s> (auto)
+ep9_vm::RequiredModule :: impl<'s> !core::marker::Sync for RequiredModule<'s> (auto)
+ep9_vm::RequiredModule :: impl<'s> core::fmt::Debug for RequiredModule<'s>
+ep9_vm::RequiredModule :: variant Async
+ep9_vm::RequiredModule :: variant Done(Local<'s, JsObject>)
+ep9_vm::RequiredModule :: variant Running { module: alloc::string::String, importer: core::option::Option<(alloc::string::String, alloc::string::String)> }
 ep9_vm::Rest :: impl<'s> !core::marker::Send for Rest<'s> (auto)
 ep9_vm::Rest :: impl<'s> !core::marker::Sync for Rest<'s> (auto)
 ep9_vm::Rest :: impl<'s> Rest<'s>

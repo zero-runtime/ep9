@@ -1,0 +1,29 @@
+default.mjs SyntaxError The requested module './one.mjs' does not provide an export named 'default'
+default2.mjs SyntaxError The requested module './one.mjs' does not provide an export named 'default'
+default3.mjs SyntaxError The requested module './one.mjs' does not provide an export named 'default'
+default4.mjs SyntaxError The requested module './both.mjs' does not provide an export named 'default'
+star.mjs SyntaxError The requested module './both.mjs' contains conflicting star exports for name 'z'
+star2.mjs SyntaxError The requested module './both.mjs' contains conflicting star exports for name 'z'
+named.mjs SyntaxError Named export 't' not found. The requested module './cjs.cjs' is a CommonJS module, which may not support all module.exports as named exports.
+CommonJS modules can always be imported via the default export, for example using:
+
+import pkg from './cjs.cjs';
+const { t: x0 } = pkg;
+
+named2.mjs SyntaxError Named export 't' not found. The requested module './cjs.cjs' is a CommonJS module, which may not support all module.exports as named exports.
+CommonJS modules can always be imported via the default export, for example using:
+
+import pkg from './cjs.cjs';
+const { a: t, t: x0 } = pkg;
+
+syntax1.js SyntaxError Unexpected identifier 'bar'
+syntax2.js SyntaxError Unexpected identifier 'bar'
+syntax3.js SyntaxError Unexpected token ';'
+syntax4.js SyntaxError Identifier 'a' has already been declared
+syntax5.js SyntaxError Unexpected identifier 'bar'
+syntax6.ts SyntaxError Identifier 'b' has already been declared
+types.cts default,module.exports,name,port
+gives.cjs default,module.exports
+enum.cts b,default,f,module.exports
+common/lib.ts default,module.exports,port,server
+80 80 null

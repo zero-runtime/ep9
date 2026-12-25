@@ -566,3 +566,27 @@ fn the_import_meta_hook_table_drops_dead_isolates() {
     assert!(crate::host::import_meta_hook_of(&c.rt).is_none());
     drop(b);
 }
+
+/// The module error hook table (HH-9), as the test above: one entry per isolate with a hook, and none
+/// of a dropped isolate after the next set. The hook calls are JS-level tests in
+/// `ep9_builtins/tests/module_hooks.rs`.
+#[test]
+fn the_module_error_hook_table_drops_dead_isolates() {
+    fn hook(
+        _cx: &mut crate::Cx<'_>,
+        _failure: crate::ModuleFailure<'_>,
+    ) -> ep9_value::JsResult<()> {
+        Ok(())
+    }
+    let mut a = isolate(config(Dispatch::DEFAULT, false));
+    let mut b = isolate(config(Dispatch::DEFAULT, false));
+    a.set_module_error_hook(Some(hook));
+    b.set_module_error_hook(Some(hook));
+    b.set_module_error_hook(None);
+    assert_eq!(crate::host::module_error_hook_count(), 1, "a's entry");
+    assert!(crate::host::module_error_hook_of(&a.rt).is_some());
+    assert!(crate::host::module_error_hook_of(&b.rt).is_none());
+    drop(a);
+    b.set_module_error_hook(None);
+    assert_eq!(crate::host::module_error_hook_count(), 0, "a's went with a");
+}

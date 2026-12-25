@@ -89,7 +89,8 @@ fn create_require<'s>(
             "ERR_INVALID_ARG_VALUE",
         ));
     };
-    let path = if path.to_string_lossy().ends_with('/') {
+    let folder = |c| c == '/' || cfg!(windows) && c == '\\';
+    let path = if path.to_string_lossy().ends_with(folder) {
         path.join("noop.js")
     } else {
         path

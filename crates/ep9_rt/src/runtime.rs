@@ -127,6 +127,7 @@ impl Runtime {
         };
         // HH-2: `import.meta` gets node's keys (`module::meta`).
         isolate.set_import_meta_hook(Some(crate::module::meta::fill));
+        isolate.set_module_error_hook(Some(crate::module::error::hook));
         // `codeGeneration.strings: false` of a node:vm context.
         isolate.set_compile_strings_hook(Some(crate::node::vm::compile_strings));
         isolate
@@ -442,7 +443,12 @@ impl Runtime {
                     }
                     return Ok(self.cjs_entry(&name, real, Format::Cjs, Some(unit)));
                 }
-                Err(e) if is_syntax(&e) && detect::module_ok(&source, what) => Goal::Module,
+                Err(e)
+                    if is_syntax(&e)
+                        && (detect::module_ok(&source, what) || detect::is_module_syntax(&e)) =>
+                {
+                    Goal::Module
+                }
                 Err(e) => {
                     // No code runs, but the unit of the file was asked for: its line, its warning.
                     if let Some(a) = asked {
@@ -463,7 +469,13 @@ impl Runtime {
                             cwd: self.base.clone(),
                         });
                     }
-                    Err(e) if is_syntax(&e) && detect::esm_syntax(&source, what) => Goal::Module,
+                    Err(e)
+                        if is_syntax(&e)
+                            && (detect::esm_syntax(&source, what)
+                                || detect::is_module_syntax(&e)) =>
+                    {
+                        Goal::Module
+                    }
                     Err(e) => return Err(self.entry_compile_error(&file, &e, false)),
                 }
             }

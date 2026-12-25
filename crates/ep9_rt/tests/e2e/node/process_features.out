@@ -1,0 +1,16 @@
+true false false [object Object]
+inspector value,writable,enumerable,configurable boolean true true
+debug value,writable,enumerable,configurable boolean true true
+uv value,writable,enumerable,configurable boolean true true
+ipv6 value,writable,enumerable,configurable boolean true true
+tls_alpn value,writable,enumerable,configurable boolean true true
+tls_sni value,writable,enumerable,configurable boolean true true
+tls_ocsp value,writable,enumerable,configurable boolean true true
+tls value,writable,enumerable,configurable boolean true true
+openssl_is_boringssl value,writable,enumerable,configurable boolean true true
+cached_builtins get,set,enumerable,configurable boolean true true
+require_module get,set,enumerable,configurable boolean true true
+quic get,set,enumerable,configurable boolean true true
+typescript get,set,enumerable,configurable string true true
+true true true false false false
+true

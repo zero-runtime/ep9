@@ -280,7 +280,8 @@ pub(crate) fn shared(cx: &mut Cx<'_>) -> JsResult<Rc<Shared>> {
     }
 }
 
-/// Throws an error of `kind` with `message` and a `code` property (node's form).
+/// Throws an error of `kind` with `message` and a `code` property (node's form). The property is
+/// defined and not assigned, as in node: a setter for `code` on `Error.prototype` does not run.
 pub(crate) fn throw_code(cx: &mut Cx<'_>, kind: ErrorKind, message: &str, code: &str) -> Throw {
     let t = cx.throw_error(kind, message);
     let e = match cx.catch_exception(t) {
@@ -291,7 +292,7 @@ pub(crate) fn throw_code(cx: &mut Cx<'_>, kind: ErrorKind, message: &str, code: 
     if let Some(o) = e.as_object()
         && let Ok(c) = cx.new_string(code)
     {
-        let _ = cx.set(o, "code", c, false);
+        let _ = cx.create_data_property_or_throw(o, "code", c);
     }
     cx.throw(e)
 }

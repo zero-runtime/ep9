@@ -1,0 +1,14 @@
+cyc1.cjs ERR_REQUIRE_CYCLE_MODULE Cannot require() ES Module <dir>/esm/cyc1.mjs in a cycle. (from <dir>/esm/cyc1.cjs) A cycle involving require(esm) is not allowed to maintain invariants mandated by the ECMAScript specification. Try making at least part of the dependency in the graph lazily loaded.
+cyc1.mjs z
+cyc2.cjs Error ERR_REQUIRE_CYCLE_MODULE Cannot require() ES Module <dir>/esm/cyc2.mjs in a cycle. (from <dir>/esm/cyc2.cjs) A cycle involving require(esm) is not allowed to maintain invariants mandated by the ECMAScript specification. Try making at least part of the dependency in the graph lazily loaded.
+cyc2.mjs z
+cyc2.cjs after,before,default,module.exports
+cyc3.mjs Error ERR_REQUIRE_CYCLE_MODULE Cannot require() ES Module <dir>/esm/cyc3.mjs in a cycle. (from <dir>/esm/cyc3.cjs) A cycle involving require(esm) is not allowed to maintain invariants mandated by the ECMAScript specification. Try making at least part of the dependency in the graph lazily loaded.
+cyc3.mjs z
+cyc4b 1
+cyc4.mjs z
+lazyc runs
+lazyb gets 2
+lazy runs
+lazy.mjs 
+throws.mjs Error undefined esm throws 1

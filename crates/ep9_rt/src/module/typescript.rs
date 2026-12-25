@@ -139,6 +139,7 @@ pub(crate) fn module_ok(source: &str) -> bool {
 }
 
 /// `detect::esm_syntax` of a TypeScript text.
+#[cfg(test)]
 pub(crate) fn esm_syntax(source: &str) -> bool {
     load::count(Compile::File);
     let commonjs = ep9_frontend::check_typescript(&cjs::wrap(source), Goal::Script);
@@ -153,7 +154,9 @@ pub(crate) fn commonjs_entry(
     detect: bool,
 ) -> Result<Option<VerifiedUnit>, CodegenError> {
     match compile_commonjs(source, flags) {
-        Err(CodegenError::Compile(CompileError::Syntax(_))) if detect && module_ok(source) => {
+        Err(e @ CodegenError::Compile(CompileError::Syntax(_)))
+            if detect && (module_ok(source) || super::detect::is_module_syntax(&e)) =>
+        {
             Ok(None)
         }
         compiled => compiled.map(Some),

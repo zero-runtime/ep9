@@ -1,0 +1,394 @@
+The names that node 24.22.1 finds in a CommonJS text: `===` a title, the text, `-->` the names `from`
+the specifiers whose names are exported too. (module/names_tests.rs)
+
+=== exports.x
+exports.a = 1; exports.b = exports.c = 2;
+exports['d'] = 3; exports["e f"] = 4;
+module.exports.g = 5; module.exports['h'] = 6;
+  exports . i = 7; exports /* c */ .j = 8; exports // d
+.k = 9;
+--> a b c d e(space)f g h i j k from
+=== not at the start of a statement
+var x = exports.a = 1; (exports.b = 2); if (y) exports.c = 3; else { exports.d = 4 }
+function f() { exports.e = 5 } a.exports.f = 6; $exports.g = 7; exportsx.h = 8; z ? exports.i = 9 : 0;
+--> a b c d e i from
+=== a read is no export
+exports.a; foo(exports.b); exports.c(); exports.d == 1; exports.e += 1; exports.f++; exports[g] = 1;
+--> d from
+=== this.exports and global forms
+this.exports.a = 1; global.exports.b = 2; module.exports = exports; exports = module.exports; exports.c = 3;
+--> c from
+=== escapes in names
+exports['\u0061b'] = 1; exports['\u{1F600}'] = 2; exports['it\'s'] = 4; exports.\u0061 = 5;
+--> ab 😀 it's from
+=== half a pair
+exports['\uD83D\uDE00'] = 1; exports['\uD83D'] = 2; exports['ok'] = 3;
+--> 😀 ok from
+=== letters
+exports.é = 1; exports.中文 = 2; exports['😀'] = 3; exports.$ = 4; exports._ = 5; exports.a1 = 6;
+--> é 中文 😀 $ _ a1 from
+=== module.exports with a list
+module.exports = { a, b, 'c': d, "e": f, g };
+--> a b c e g from
+=== a list with a value that is a name
+module.exports = { a: b, c: d, e };
+--> a c e from
+=== a list with a call ends
+module.exports = { a, b: c(), d };
+--> a b from
+=== a list with a number ends
+module.exports = { a, b: 1, c };
+--> a from
+=== a list with a method ends
+module.exports = { a, b() {}, c };
+--> a b from
+=== a list with a getter ends
+module.exports = { get a() { return 1 }, b };
+-->  from
+=== a list with a computed name ends
+module.exports = { a, [b]: 1, c };
+--> a from
+=== a blank behind the value
+module.exports = { a: b , c };
+--> a from
+=== comments in a list
+module.exports = { /* x */ a, // y
+  b /* z */, c: /* w */ d, e };
+--> a b c e from
+=== a list with spreads
+module.exports = { ...require('./a'), b, ...require("./c"), ...d, e };
+--> b e from ./a ./c
+=== a list over lines
+module.exports = {
+  one,
+  two: two,
+  "three": three,
+  'four-five': x,
+};
+--> one two three four-five from
+=== two lists
+module.exports = { a }; module.exports = { b };
+--> a b from
+=== a list and more names
+module.exports = { a }; module.exports.b = 1; exports.c = 2;
+--> a b c from
+=== module.exports = require
+module.exports = require('./lib');
+-->  from ./lib
+=== the last require counts
+if (x) { module.exports = require('./a.js') } else { module.exports = require('./b.js') }
+-->  from ./b.js
+=== a require with a member
+module.exports = require('./a').b;
+-->  from ./a
+=== a require of a template
+module.exports = require(`./a`);
+-->  from
+=== names and a require
+exports.a = 1; module.exports = require('./b'); exports.c = 2;
+--> a c from ./b
+=== module.exports = a function
+module.exports = function f() {}; module.exports.a = 1; module.exports.default = module.exports;
+--> a default from
+=== tsc
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.def = exports.b = exports.a = void 0;
+exports.f = f;
+const dep_1 = require("./dep");
+const a = 1;
+exports.a = a;
+function f() { return dep_1.x; }
+class K { }
+exports.default = K;
+--> __esModule def b a f default from
+=== tsc: export * and export { x } from
+"use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __exportStar = (this && this.__exportStar) || function(m, exports) {
+    for (var p in m) if (p !== "default" && !Object.prototype.hasOwnProperty.call(exports, p)) __createBinding(exports, m, p);
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.y = exports.x = void 0;
+__exportStar(require("./all"), exports);
+var one_1 = require("./one");
+Object.defineProperty(exports, "x", { enumerable: true, get: function () { return one_1.x; } });
+Object.defineProperty(exports, "y", { enumerable: true, get: function () { return one_1.z; } });
+--> __esModule y x from ./all
+=== tsc 3: __export
+"use strict";
+function __export(m) {
+    for (var p in m) if (!exports.hasOwnProperty(p)) exports[p] = m[p];
+}
+Object.defineProperty(exports, "__esModule", { value: true });
+__export(require("./a"));
+__export(require('./b'));
+tslib_1.__exportStar(require("./c"), exports);
+tslib.__export(require("./d"), exports);
+--> __esModule from ./a ./b ./c ./d
+=== tsc: an enum and a namespace
+var E;
+(function (E) {
+    E[E["A"] = 0] = "A";
+})(E || (exports.E = E = {}));
+var N;
+(function (N) { N.a = 1; })(N = exports.N || (exports.N = {}));
+--> E N from
+=== babel
+"use strict";
+Object.defineProperty(exports, "__esModule", {
+  value: true
+});
+var _exportNames = {
+  x: true
+};
+Object.defineProperty(exports, "x", {
+  enumerable: true,
+  get: function () {
+    return _dep.x;
+  }
+});
+exports.default = void 0;
+var _dep = require("./dep");
+Object.keys(_dep).forEach(function (key) {
+  if (key === "default" || key === "__esModule") return;
+  if (Object.prototype.hasOwnProperty.call(_exportNames, key)) return;
+  if (key in exports && exports[key] === _dep[key]) return;
+  Object.defineProperty(exports, key, {
+    enumerable: true,
+    get: function () {
+      return _dep[key];
+    }
+  });
+});
+var _default = exports.default = 1;
+--> __esModule x default from ./dep
+=== babel, older
+var _a = require("./a");
+Object.keys(_a).forEach(function (key) {
+  if (key === "default" || key === "__esModule") return;
+  exports[key] = _a[key];
+});
+var _b = _interopRequireWildcard(require("./b"));
+Object.keys(_b).forEach(function (key) {
+  if (key === "default" || key === "__esModule") return;
+  if (key in exports && exports[key] === _b[key]) return;
+  exports[key] = _b[key];
+});
+-->  from ./a ./b
+=== esbuild
+var __defProp = Object.defineProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+var src_exports = {};
+__export(src_exports, {
+  one: () => one,
+  two: () => two
+});
+module.exports = __toCommonJS(src_exports);
+var one = 1;
+function two() {}
+// Annotate the CommonJS export names for ESM import in node:
+0 && (module.exports = {
+  one,
+  two,
+  "a-b": null,
+  ...require("./dep")
+});
+--> one two a-b from ./dep
+=== rollup
+'use strict';
+
+Object.defineProperty(exports, '__esModule', { value: true });
+Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
+
+var dep = require('./dep.js');
+
+exports.x = dep.x;
+exports.default = own;
+Object.defineProperty(exports, "get", {
+	enumerable: true,
+	get: function () { return dep.get; }
+});
+Object.keys(dep).forEach(function (k) {
+	if (k !== 'default' && !Object.prototype.hasOwnProperty.call(exports, k)) Object.defineProperty(exports, k, {
+		enumerable: true,
+		get: function () { return dep[k]; }
+	});
+});
+--> __esModule x default get from ./dep.js
+=== rollup, older
+Object.keys(dep).forEach(function (k) {
+  if (k !== 'default' && !exports.hasOwnProperty(k)) exports[k] = dep[k];
+});
+var dep = require('dep');
+Object.keys(dep).forEach(function (k) {
+  if (k !== 'default' && !exports.hasOwnProperty(k)) exports[k] = dep[k];
+});
+-->  from dep
+=== umd
+(function (global, factory) {
+  typeof exports === 'object' && typeof module !== 'undefined' ? factory(exports) :
+  typeof define === 'function' && define.amd ? define(['exports'], factory) :
+  (factory((global.lib = {})));
+}(this, (function (exports) { 'use strict';
+  exports.a = 1;
+  Object.defineProperty(exports, '__esModule', { value: true });
+})));
+--> a __esModule from
+=== webpack
+module.exports=function(e){return e}([function(e,t){t.a=1}]);
+-->  from
+=== defineProperty with a value
+Object.defineProperty(exports, 'a', { value: 1 }); Object.defineProperty(module.exports, 'b', { value: 2 });
+--> a b from
+=== defineProperty with enumerable and value
+Object.defineProperty(exports, 'a', { enumerable: true, value: 1 });
+--> a from
+=== defineProperty with a getter
+Object.defineProperty(exports, 'a', { enumerable: true, get: function () { return q.p; } });
+Object.defineProperty(exports, 'b', { enumerable: true, get() { return external; } });
+Object.defineProperty(exports, 'c', { enumerable: true, get: function get() { return e['f']; } });
+Object.defineProperty(exports, 'd', { enumerable: true, get: () => q });
+Object.defineProperty(exports, 'e', { enumerable: false, get: function () { return q; } });
+Object.defineProperty(exports, 'f', { get: function () { return q; }, enumerable: true });
+Object.defineProperty(exports, 'g', { enumerable: true, get: function () { return dynamic(); } });
+Object.defineProperty(exports, "__esModule", { value: 1 });
+Object.defineProperty(exports, 'h', { writable: true, value: h })
+--> a b c __esModule from
+=== __esModule
+exports.__esModule = true; exports['__esModule'] = true;
+--> __esModule from
+=== import()
+import('./a'); exports.a = 1;
+--> a from
+=== import.meta ends the scan
+exports.a = 1; console.log(import.meta.url);
+--> a from
+=== import ends the scan
+exports.a = 1; import x from 'x';
+-->  from
+=== export ends the scan
+exports.a = 1; export const b = 2;
+-->  from
+=== names inside strings, templates and comments
+'exports.a = 1'; "exports.b = 1"; `exports.c = 1 ${exports.d = 2} exports.e = 1`; // exports.f = 1
+/* exports.g = 1 */ exports.h = 1;
+--> d h from
+=== templates in templates
+`a${`b${`c${exports.x = 1}`}`}`; exports.y = `}`; `${{ a: `}` }}`; exports.z = 1;
+--> x y z from
+=== a RegExp that looks like a comment
+a = /[/*]/; exports.a = 1; b = /\/*/; exports.b = 2; c = /'/; exports.c = 3; /* ' */ exports.d = 4;
+--> a b c d from
+=== a division or a RegExp
+a = b / c; exports.a = 1 / 2; d = (e) / f; /'/.test(g); if (h) /"/.test(i); exports.b = 2; return /`/; exports.c = 3; j++ / 2; exports.d = 4; k = {} / 1; exports.e = 5;
+--> a b c d e from
+=== a RegExp behind a keyword
+function f(x) { return /'/.test(x) } typeof /'/; void /'/; case /'/: exports.a = 1; do /'/.a; while (/'/) /'/; exports.b = 1;
+--> a b from
+=== a RegExp in a class
+class A { b = /'/; c() {} /'/; static d = 1 } exports.a = 1; class B extends C {} /'/.d; exports.b = 1;
+--> a b from
+=== a hashbang
+#!/usr/bin/env node 'x
+exports.a = 1;
+--> a from
+=== a string that does not end
+exports.a = 1; 'x
+exports.b = 2;
+-->  from
+=== a comment that does not end
+exports.a = 1; /* x
+--> a from
+=== a bracket that does not end
+exports.a = 1; (function () {
+-->  from
+=== a bracket too much
+exports.a = 1; }); exports.b = 2;
+-->  from
+=== a template that does not end
+exports.a = 1; `x
+-->  from
+=== an empty text
+
+-->  from
+=== the empty name
+exports[''] = 1; exports.a = 2;
+--> (empty) a from
+=== a name twice
+exports.a = 1; exports.a = 2; exports['a'] = 3;
+--> a from
+=== default and reserved words
+exports.default = 1; exports.if = 2; exports.class = 3; exports.await = 4;
+--> default if class await from
+=== strict mode and a wrapper function
+!function(){"use strict";exports.a=1,exports.b=2;var c=require("d");module.exports=c}();
+--> a b from
+=== TypeScript with import x = require
+const a = require("a"); module.exports = a; exports.b = a.b;
+--> b from
+=== no semicolons
+exports.a = 1
+exports.b = 2
+module.exports = { c, d }
+exports.e = 3
+--> a b c d e from
+=== Object.assign
+Object.assign(module.exports, require('./a'), { b: 1 }); Object.assign(exports, { c });
+-->  from
+=== module["exports"]
+module["exports"] = { a }; module['exports'].b = 1; module . exports . c = 2;
+--> c from
+=== a require in brackets
+(0, _x._)(require("./a"), exports); _export_star(require("./b"), exports);
+-->  from
+=== swc
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+function _export(target, all) {
+    for(var name in all)Object.defineProperty(target, name, { enumerable: true, get: all[name] });
+}
+_export(exports, {
+    a: function() { return a; },
+    b: function() { return b; }
+});
+0 && (module.exports = { a: null, b: null });
+--> __esModule a b from
+=== a BOM
+﻿exports.a = 1;
+module.exports.b = 2;
+--> b from
+=== a BOM and a hashbang
+﻿#!/usr/bin/env node 'x
+exports.a = 1;
+-->  from
+=== a hashbang with a line end of another kind
+#!/usr/bin/env node 'x exports.a = 1;
+exports.b = 2;
+--> b from
+=== line ends in a comment
+// a exports.b = 1;
+// c exports.d = 1;
+/* e  */ exports.f = 1;
+--> f from
+=== halves of a pair
+exports['\uD800'] = 1; exports['a\uDC00b'] = 2; exports['\uDC00\uD800'] = 3; exports['c'] = 4;
+module.exports = { 'd\uD800': e, f };
+--> c f from
+=== halves of a pair in braces
+exports['\u{D83D}\u{DE00}'] = 1; exports['\u{D800}'] = 2; exports['z'] = 3;
+--> 😀 z from

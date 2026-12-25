@@ -18,6 +18,8 @@
 //! directives   exit: N        expected exit status (default 0)
 //!              stderr: TEXT   stderr contains TEXT (repeatable)
 //!              error-at: L:C  the uncaught error is reported at line L, UTF-16 column C
+//!              stress-every: N  the stress run collects before every Nth allocation, not before
+//!                             each one (a program with tens of thousands of allocations)
 //!              node-flag: F   node runs with the flag F (repeatable; one of NODE_FLAGS;
 //!                             ep9rt does not read it): `--expose-internals` for a program
 //!                             that reads node's internal modules (ep9rt gives the same
@@ -28,7 +30,7 @@
 //! ```
 //!
 //! T1.5: every program runs once as is and once with `--gc-stress` (a collection before every
-//! allocation, the heap verifier after each one). `expected_outputs_match_node` checks every
+//! allocation, or before every N-th one with `stress-every: N`; the heap verifier after each one). `expected_outputs_match_node` checks every
 //! `.out` file and exit status against node (it prints node's version; it fails if node is older
 //! than the setup-node pin of ci.yml, and skips with a `skip:` line if node is not installed).
 //! A `.out` file is written by the node rule and proven on the VM; a mismatch prints node's
@@ -155,6 +157,7 @@ struct Directives {
     exit: i32,
     stderr: Vec<String>,
     error_at: Option<String>,
+    stress_every: Option<u32>,
     node_flags: Vec<String>,
     node: Option<String>,
 }
@@ -175,6 +178,9 @@ fn directives(src: &str) -> Directives {
             "stderr" => d.stderr.push(value.to_string()),
             "error-at" => d.error_at = Some(value.trim().to_string()),
             "node" => d.node = Some(value.trim().to_string()),
+            "stress-every" => {
+                d.stress_every = Some(value.trim().parse().expect("stress-every: <number>"));
+            }
             "node-flag" => {
                 let flag = value.trim();
                 assert!(
@@ -422,7 +428,14 @@ fn assert_all_pass(what: &str, files: &[PathBuf], args: &[&str], mode: &str) {
 fn assert_all_pass_timed(what: &str, files: &[PathBuf], args: &[&str], mode: &str) {
     let failures = par_check(files, |f| {
         let t0 = Instant::now();
-        let errs = check_run(f, mode, args);
+        let src = std::fs::read_to_string(f).expect("read program");
+        // The program names its own number of allocations between two collections.
+        let own = directives(&src).stress_every;
+        let own = own.map(|n| format!("--gc-stress={n}"));
+        let errs = match &own {
+            Some(own) => check_run(f, mode, &[own]),
+            None => check_run(f, mode, args),
+        };
         println!("{} {} ms", rel(f), t0.elapsed().as_millis());
         errs
     });
@@ -825,11 +838,13 @@ fn a_run_over_the_budget_fails() {
 #[test]
 fn directive_parsing_and_the_program_walk() {
     let d = directives(
-        "// exit: 1\n// stderr: a: b\n// error-at: 3:4\n// node-flag: --expose-gc\nprint(1);\n// exit: 9\n",
+        "// exit: 1\n// stderr: a: b\n// error-at: 3:4\n// stress-every: 7\n\
+         // node-flag: --expose-gc\nprint(1);\n// exit: 9\n",
     );
     assert_eq!(d.exit, 1);
     assert_eq!(d.stderr, ["a: b"]);
     assert_eq!(d.error_at.as_deref(), Some("3:4"));
+    assert_eq!(d.stress_every, Some(7));
     assert_eq!(d.node_flags, ["--expose-gc"]);
     // A helper module under a group's subdirectory is not a program.
     let files = programs();
