@@ -13,6 +13,8 @@ pub const VERSION_LINE: &str = concat!("ep9 ", env!("CARGO_PKG_VERSION"));
 const USAGE: &str = "\
 usage: ep9 [options] <file.js> | -e <code>
        ep9 run [options] <file> [args...]   (`ep9 run --help`; a script named run: `ep9 ./run`)
+       ep9 check [arguments...]            (the types of a project, with tsrs: `ep9 check --help`;
+                                           a script named check: `ep9 ./check`)
        ep9 --inspect-brk[=<port>] <file>   (the debugger: the same as `ep9 run --inspect-brk`)
        ep9 --version
 
@@ -271,10 +273,10 @@ pub enum GcStatsMode {
     Phases,
 }
 
-/// The command line. `run` is a command as the first argument only, and what is behind it is for
-/// the runtime; any other first argument is a flag or the source of [`parse_script`], where
-/// `--inspect`, `--inspect-brk` and `--inspect-port` send the whole line to the runtime, which has the
-/// debugger.
+/// The command line, but the word `check`, which `main` takes before this (`check.rs`). `run` is a
+/// command as the first argument only, and what is behind it is for the runtime; any other first
+/// argument is a flag or the source of [`parse_script`], where `--inspect`, `--inspect-brk` and
+/// `--inspect-port` send the whole line to the runtime, which has the debugger.
 pub fn parse(argv: &[String]) -> Result<Command, String> {
     match argv.split_first() {
         Some((first, rest)) if first == "run" => Ok(Command::Runtime(rest.to_vec())),

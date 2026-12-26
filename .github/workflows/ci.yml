@@ -1389,8 +1389,11 @@ jobs:
             tools/ep9-typecheck -> target
       - name: Build tsrs_cli and ep9-typecheck
         run: bash scripts/sync-tsrs.sh 2>&1 | tee sp-tsrs-win.log
+      # `ep9 check` with the real tsrs (crates/ep9_cli/tests/check.rs has a fake one, on every system).
+      - name: Build ep9
+        run: cargo build --locked -p ep9_cli
       - name: Smoke tests
-        run: bash .github/scripts/tsrs-smoke.sh third_party/tsrs/target/release/tsrs.exe 2>&1 | tee -a sp-tsrs-win.log
+        run: bash .github/scripts/tsrs-smoke.sh third_party/tsrs/target/release/tsrs.exe target/debug/ep9.exe 2>&1 | tee -a sp-tsrs-win.log
       # H26:42: the lock that sync-tsrs.sh made is the tsrs lock plus only the 2 ep9 packages.
       - name: ep9-typecheck lock guard
         run: bash tools/ep9-typecheck/lock-guard.sh 2>&1 | tee -a sp-tsrs-win.log

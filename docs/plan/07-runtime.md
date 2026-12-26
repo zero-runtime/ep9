@@ -128,7 +128,7 @@ A1 is the first AOT product. It holds bytecode only, as the V8 code cache does [
 | `ep9 run --jitless file` | Either build | T0 only, no runtime codegen. Same test262 pass set as the jitless build | n/a | M5 |
 | `ep9 run --unit app.ep9u file` | Hybrid (JIT build) or AOT-jitless (jitless build) | Loads the unit. Bytecode always; native code per mode and gate | A1, A3, A4 | M4; A3 gate; M8 |
 | `ep9 run --profile-out app.ep9prof file` | JIT build | Writes FactSnapshots, call counts and source hashes (H16) | A3 | With or after M5 |
-| `ep9 check` | Spawns `tsrs` | Type check. Unix; Windows after SP-tsrs-win | n/a | M4 |
+| `ep9 check` | Spawns `tsrs` | Type check. Unix; Windows after SP-tsrs-win. [2026-12-26, EP9-CHECK:] Built on 4 systems (on unix tsrs takes the place of ep9). It writes no JavaScript: ep9 adds `--noEmit true`, but not to `-b`. Status 127: no tsrs; 126: it does not start | n/a | M4 |
 | `ep9 snapshot build` | Any build | Builds the startup snapshot | A1 | M4 |
 | `ep9c build --bytecode` | All modes | `.ep9u` with bytecode and source, no machine code | A1 | M4 |
 | `ep9c build --baseline [--profile p] [--all]` | AOT-jitless; hybrid start tier | baseline-AOT. Scope per D19: all reachable functions for jitless, the PGO hot set for hybrid. `--all`: every function | A3 | Gate at M8 exit (M5 exit if D16 = yes) |

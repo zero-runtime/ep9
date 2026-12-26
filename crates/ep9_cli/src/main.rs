@@ -3,7 +3,7 @@
 //!
 //! M0 (week 3): `ep9 <file.js>` and `ep9 -e <code>` run one script through the whole engine.
 //! `ep9 run <file>` runs a program in the runtime `ep9_rt` (`runtime.rs`, H40); what follows is
-//! about the first form.
+//! about the first form. `ep9 check` gives its place to the type checker tsrs (`check.rs`).
 //!
 //! ```text
 //! source --ep9_frontend::compile--> VerifiedUnit --Cx::run_script, then the jobs--> result
@@ -22,6 +22,7 @@
 #![deny(unsafe_code)]
 
 mod args;
+mod check;
 mod lazy;
 #[allow(unsafe_code)]
 mod reprl;
@@ -29,10 +30,23 @@ mod run;
 mod runtime;
 mod units;
 
+use std::ffi::OsString;
 use std::process::ExitCode;
 
+/// An argument of every other command: Unicode text, or a panic as in [`std::env::args`].
+fn unicode(argument: OsString) -> String {
+    argument
+        .into_string()
+        .expect("the arguments of ep9 are Unicode text")
+}
+
 fn main() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // First, because an argument of the checker can be a file name that is no Unicode text.
+    if let Some(rest) = check::arguments(&argv) {
+        return check::main(rest);
+    }
+    let argv: Vec<String> = argv.into_iter().map(unicode).collect();
     let command = args::parse(&argv);
     if let Ok(args::Command::Run(..) | args::Command::Runtime(_)) = command {
         // As node at its start: a program can open more files than the shell gives (1,024, macOS 256).
