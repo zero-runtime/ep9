@@ -1,0 +1,21 @@
+load value 1, getter threw get, bound threw bound get, klass threw TypeError, proxy threw trap, frozen 2, none threw TypeError
+star value 1, getter threw get, bound threw bound get, klass threw TypeError, proxy threw trap, frozen 2, none threw TypeError
+store value done, getter threw set, bound threw bound set, klass threw TypeError, proxy threw trap, frozen threw TypeError, none threw TypeError
+both value 5, getter threw get, bound threw bound get, klass threw TypeError, proxy threw trap, frozen 2, none threw TypeError
+load inside good 7, value 5, getter caught get, bound caught bound get, klass caught TypeError, proxy caught trap, frozen 2, none caught TypeError, host caught TypeError, made caught TypeError
+store inside good done, value done, getter caught set, bound caught bound set, klass caught TypeError, proxy caught trap, frozen caught TypeError, none caught TypeError, host caught TypeError, made caught TypeError
+both inside good done 7, value done 5, getter caught get, bound caught bound get, klass caught TypeError, proxy caught trap, frozen caught TypeError, none caught TypeError, host caught TypeError, made caught TypeError
+sloppy String object , object abc, object b1
+sloppy Symbol object Symbol(Symbol.iterator), object Symbol(s)
+sloppy Number object 1, object 1.5
+strict String string , string abc, string b1
+strict Symbol symbol Symbol(Symbol.iterator), symbol Symbol(s)
+strict Number number 1, number 1.5
+mixed star string String string, bare string String string, star symbol Symbol symbol, bare symbol Symbol symbol, star bigint BigInt bigint, bare bigint BigInt bigint
+table 0 plain value, starred value, called m0, called m1, called m2
+table 1 plain changed, starred changed, called m0, called m1, called m2
+table 2 plain getter 0, starred getter 0, called m0, plain getter 1, starred getter 1, called m1, plain getter 2, starred getter 2, called m2
+table 3 plain 0, starred 0, called m0, called m1, called m2
+table 4 plain 0, starred 0, called m0, plain above, starred above, called m1, called m2
+table 5 plain 0, starred 0, called m0, called m1, called m2
+table 6 plain undefined, starred undefined, called m0, called m1, called m2

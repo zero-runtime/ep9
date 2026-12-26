@@ -84,14 +84,21 @@ enum Cold {
         off: u32,
         jump: Option<u32>,
     },
-    /// An inline miss: `entry` with the accumulator, then resume at `next`. `after`: the entry is
-    /// `access_push` ([`Emitter::miss_push_at`]).
+    /// An inline miss: `entry` with the accumulator, then resume at `next`.
     Miss {
         label: Label,
         off: u32,
         entry: u32,
         next: u32,
-        after: Option<After>,
+    },
+    /// The same for a named access that can end in the call of a getter or a setter, form T
+    /// (`Emitter::access_block`). `call`: with the case of the receiver T2 in T1, or 0, as the shared
+    /// routine leaves them. `miss`: a plain miss.
+    Access {
+        miss: Option<Label>,
+        call: Label,
+        off: u32,
+        after: After,
     },
     /// The call of the shared routine `to` (`templates/shared.rs`), with the frame slot `slot` in
     /// T1 and an IC word in its register: a hit goes on at `done`, a miss at `miss`, or with none it
@@ -187,7 +194,8 @@ enum Cold {
     Throw { label: Label, off: u32 },
     /// The native stack check of the enter seam failed.
     Overflow { label: Label },
-    /// Form T: `access_push` gave 0 at the instruction at `off` ([`Emitter::after_push`]).
+    /// Form T: `access_push` gave 0 at the initializer call at `off` (`Emitter::initializer_call`): the
+    /// jump to PUSH (`templates/tail.rs`).
     Pushed {
         label: Label,
         off: u32,
@@ -245,8 +253,8 @@ enum Cold {
     },
 }
 
-/// What an instruction still does with the result of a call that `access_push` pushed a frame for,
-/// and where it goes on (form T).
+/// What an instruction still does with the value of the accessor that it calls, and where it goes on
+/// (form T).
 #[derive(Clone, Copy, Debug)]
 enum After {
     /// A getter: the accumulator is the value; the label writes a Star register.
@@ -282,8 +290,10 @@ pub(crate) struct Emitter<'r, 'a> {
     /// The shared tail of a step result 0, when a site uses it, and the jumps to it
     /// (`Translation::tail_jumps`).
     tail: Option<Label>,
-    /// The same for a result 0 of `access_push` (`Emitter::push_tail`).
+    /// The same for a result 0 of `access_push`, and for a named access that is no field
+    /// (`Emitter::accessor_tail`).
     push_tail: Option<Label>,
+    access_tail: Option<Label>,
     /// The same for a frame that goes on in T0 (`Emitter::leave_tail`).
     leave_tail: Option<Label>,
     pub(crate) tail_jumps: Vec<(u32, u32)>,
@@ -341,6 +351,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             tail: None,
             push_tail: None,
             leave_tail: None,
+            access_tail: None,
             tail_jumps: Vec::new(),
             ic_sites: 0,
             own_sites: [0; 4],
@@ -617,29 +628,38 @@ impl<'r, 'a> Emitter<'r, 'a> {
             off: insn.offset,
             entry,
             next,
-            after: None,
         });
         Ok(())
     }
 
-    /// [`Emitter::miss_at`] of a named access that can end in the call of a getter or a setter. Form T
-    /// asks `access_push`, which pushes the frame of that call; form N the entry `entry`.
-    fn miss_push_at(
+    /// The cold blocks of the named access `insn` with an inline path: the other cases (`near`, whose
+    /// miss is the one here), then the miss. `after`: the access can end in the call of a getter or a
+    /// setter. Form T then has its own way to that call ([`Cold::Access`]).
+    fn access_blocks(
         &mut self,
-        label: Label,
+        mut near: Cold,
         entry: u32,
         insn: &Instruction<'_>,
-        after: After,
+        after: Option<After>,
     ) -> Result<(), Refusal> {
-        self.miss_at(label, entry, insn)?;
-        if self.threaded()
-            && let Some(Cold::Miss {
-                entry, after: a, ..
-            }) = self.cold.last_mut()
-        {
-            *entry = self.req.layout.rt.access_push;
-            *a = Some(after);
-        }
+        let Cold::NearCases { miss, off, .. } = &mut near else {
+            return Err(Refusal::Emit);
+        };
+        let (label, off) = (*miss, *off);
+        let Some(after) = after.filter(|_| self.threaded()) else {
+            self.cold.push(near);
+            return self.miss_at(label, entry, insn);
+        };
+        let call = self.new_label();
+        // The routine says in T1 what it found, so its miss goes on at `call` too.
+        *miss = call;
+        self.cold.push(near);
+        self.cold.push(Cold::Access {
+            miss: Some(label),
+            call,
+            off,
+            after,
+        });
         Ok(())
     }
 
@@ -685,7 +705,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
         from = self.text_since(from, TextClass::Other, 2);
         let mut falls = false;
         for (c, class) in cold.into_iter().zip(text) {
-            let miss = matches!(c, Cold::Miss { .. });
+            let miss = matches!(c, Cold::Miss { .. } | Cold::Access { .. });
             if falls && !miss {
                 return Err(Refusal::Emit);
             }
@@ -695,7 +715,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             from = self.text_since(from, class, column);
         }
         self.pushed_tail()?;
-        self.push_tail()?;
+        self.accessor_tail()?;
         self.leave_tail()?;
         self.tail()?;
         self.text_since(from, TextClass::Other, 2);
@@ -939,22 +959,28 @@ impl<'r, 'a> Emitter<'r, 'a> {
                 off,
                 entry,
                 next,
-                after,
             } => {
                 self.ops.bind(label)?;
                 self.site(off)?;
                 self.call(entry, off, Arg::R(R::Acc))?;
                 let resume = self.label(next)?;
                 self.ops.jnz(R::Acc, resume)?;
-                match after {
-                    Some(after) => self.after_push(off, after)?,
-                    None => self.jump_to_tail(off)?,
-                }
+                self.jump_to_tail(off)?;
+            }
+            Cold::Access {
+                miss,
+                call,
+                off,
+                after,
+            } => {
+                self.site(off)?;
+                self.access_block(miss, call, off, after)?;
             }
             Cold::Pushed { label, off, after } => {
                 self.ops.bind(label)?;
                 self.site(off)?;
-                self.after_push(off, after)?;
+                let place = self.new_label();
+                self.push_block(off, place, after)?;
             }
             Cold::Near {
                 label,

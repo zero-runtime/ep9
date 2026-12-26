@@ -279,13 +279,65 @@ fn each_form_takes_its_calls() {
              var it = Array.prototype.values.call(o);",
             "it.next().value",
         ),
-        // A getter: the read of the property, for one that has no case at its site yet: `run` is called one
-        // time here. (With a case, `interp/slow/property.rs` `get_cached` makes the host call.) It reads
+        // A getter: the read of the property, for one that has no case at its site yet (`run` is called one
+        // time here), and in `f` for one that has a case (`interp/slow/property.rs` `get_cached`). It reads
         // nothing of a realm.
         (coll, "m.size"),
         (coll, "s.size"),
         ("var m = new (createRealm().Map)();", "m.size"),
         ("class M extends Map { } var m = new M();", "m.size"),
+        (
+            "function f(o) { return o.size; } var m = new Map([[1, 2]]); for (var j = 0; j < 20; j++) f(m);",
+            "f(m)",
+        ),
+        ("var t = new Uint8Array(9);", "t.length"),
+        ("var t = new Float64Array(9).subarray(2);", "t.byteLength"),
+        (
+            "var t = new Uint16Array(new SharedArrayBuffer(8));",
+            "t.length",
+        ),
+        ("var t = new (createRealm().Int8Array)(3);", "t.length"),
+        (
+            "class T extends Int8Array { } var t = new T(3);",
+            "t.byteLength",
+        ),
+        (
+            "function f(o) { return o.length; } var t = new Int32Array(5); for (var j = 0; j < 20; j++) f(t);",
+            "f(t)",
+        ),
+        // Length 0 after a detach.
+        (
+            "var t = new Int16Array(4); t.buffer.transfer();",
+            "t.length",
+        ),
+        (
+            "var t = new Int16Array(4); t.buffer.transfer();",
+            "t.byteLength",
+        ),
+        // A length that depends on the buffer: a view that follows it, one that ends outside of it, and a
+        // buffer that only grows.
+        (
+            "var b = new ArrayBuffer(4, { maxByteLength: 300 }), t = new Uint8Array(b);",
+            "(b.resize(i), t.length)",
+        ),
+        (
+            "var b = new ArrayBuffer(4, { maxByteLength: 300 }), t = new Uint16Array(b, 2);",
+            "(b.resize(i), t.byteLength)",
+        ),
+        (
+            "var b = new ArrayBuffer(99, { maxByteLength: 300 }), t = new Int32Array(b, 8, 20);",
+            "(b.resize(i), t.length)",
+        ),
+        (
+            "var b = new SharedArrayBuffer(0, { maxByteLength: 300 }), t = new Uint8Array(b);",
+            "(b.grow(i), t.length)",
+        ),
+        ("var b = new ArrayBuffer(9);", "b.byteLength"),
+        (
+            "var b = new ArrayBuffer(4, { maxByteLength: 300 });",
+            "(b.resize(i), b.byteLength)",
+        ),
+        ("var b = new ArrayBuffer(9); b.transfer();", "b.byteLength"),
         // A constructor of the realm with no argument.
         ("", "new Map() instanceof Map"),
         ("", "new Set() instanceof Set"),
@@ -532,6 +584,20 @@ fn each_way_out_takes_no_form() {
             "var m = new Map(); \
              m.g = Object.getOwnPropertyDescriptor(Map.prototype, 'size').get;",
             "m.g()",
+        ),
+        // Receivers that the getters refuse. (The getter of an ArrayBuffer refuses a SharedArrayBuffer.)
+        (
+            "var b = Object.setPrototypeOf(new SharedArrayBuffer(4), ArrayBuffer.prototype); \
+             function f(o) { try { return o.byteLength; } catch (e) { return e.message; } }",
+            "f(b)",
+        ),
+        (
+            "var a = [new Uint8Array(4), new ArrayBuffer(4), new SharedArrayBuffer(4), {}]; \
+             var o = a.map(function (x) { return Object.create(x); }); \
+             var g = Object.create(Uint8Array.prototype); o.push(g, Object.create(ArrayBuffer.prototype)); \
+             function f(o) { try { return o.length; } catch (e) { return e.message; } } \
+             function h(o) { try { return o.byteLength; } catch (e) { return e.message; } }",
+            "f(o[i % 6]) + h(o[i % 6])",
         ),
         ("var x = /b/;", "x.test()"),
         ("", "'abc'.replace('b')"),

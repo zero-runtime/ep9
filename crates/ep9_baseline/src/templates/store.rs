@@ -53,7 +53,7 @@ impl Emitter<'_, '_> {
         let entry = self.miss_entry(miss, insn)?;
         let [miss, poly, other] = [0; 3].map(|_| self.new_label());
         let done = self.label(insn.next_offset())?;
-        self.cold.push(Cold::NearCases {
+        let near = Cold::NearCases {
             poly,
             other,
             off: insn.offset,
@@ -67,12 +67,10 @@ impl Emitter<'_, '_> {
             ],
             done,
             miss,
-        });
-        if insn.opcode == Opcode::SetNamedProperty {
-            self.miss_push_at(miss, entry, insn, After::Store(done))?;
-        } else {
-            self.miss_at(miss, entry, insn)?;
-        }
+        };
+        // A define calls no setter.
+        let after = (insn.opcode == Opcode::SetNamedProperty).then_some(After::Store(done));
+        self.access_blocks(near, entry, insn, after)?;
         let kind = self.new_label();
         let own = self.own_site(Own::Store).then(|| self.new_label());
         if let Some(label) = own {

@@ -65,7 +65,7 @@ impl Emitter<'_, '_> {
         let object = self.slot(insn.operand(0));
         let entry = self.miss_entry(miss, insn)?;
         let [miss, poly, other, done] = [0; 4].map(|_| self.new_label());
-        self.cold.push(Cold::NearCases {
+        let near = Cold::NearCases {
             poly,
             other,
             off: insn.offset,
@@ -74,8 +74,8 @@ impl Emitter<'_, '_> {
             to: [Near::LoadPoly, Near::LoadHandler],
             done,
             miss,
-        });
-        self.miss_push_at(miss, entry, insn, After::Load(done))?;
+        };
+        self.access_blocks(near, entry, insn, Some(After::Load(done)))?;
         let (field, mut no_field) = (self.new_label(), other);
         let star = insn.opcode == Opcode::GetNamedPropertyStar;
         if self.own_site(if star { Own::Method } else { Own::Load }) {

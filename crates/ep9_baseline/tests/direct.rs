@@ -70,7 +70,16 @@ fn the_direct_entry_is_at_one_distance() {
 /// of them (`templates/tail.rs`).
 fn push_tail(t: &Translation) -> usize {
     let entry = layout().rt.access_push;
-    usize::from(t.calls.iter().any(|c| c.entry == entry))
+    usize::from(access_tail(t) != 0 || t.calls.iter().any(|c| c.entry == entry))
+}
+
+/// 1 if `t` has the shared way of its named accesses to a getter or a setter: the 1 call of
+/// `access_frame`.
+fn access_tail(t: &Translation) -> usize {
+    let entry = layout().rt.access_frame;
+    let calls = t.calls.iter().filter(|c| c.entry == entry).count();
+    assert!(calls <= 1, "{calls} calls of access_frame");
+    calls
 }
 
 /// The number of table calls of `t` to `entry`.
@@ -151,7 +160,8 @@ fn places(text: &[u8], what: &[u8]) -> usize {
 }
 
 /// A function jumps to the direct entry of a callee at 1 place for all callees that `call_push` pushed,
-/// at 1 for those of `construct_frame`, and at 1 for its accessors. The call sites have no such
+/// at 1 for those of `construct_frame`, and at 2 for its accessors: 1 for those of
+/// `access_push`, and 1 for those of `access_frame`. The call sites have no such
 /// place: entry 26 gives them the address.
 #[test]
 fn a_pushed_callee_is_entered_directly() {
@@ -162,7 +172,7 @@ fn a_pushed_callee_is_entered_directly() {
         let mut sites = 0;
         each_text(arch, |what, _, t, text| {
             let shared = [rt.call_push, rt.construct_frame].map(|e| usize::from(count(t, e) > 0));
-            let want = shared[0] + shared[1] + push_tail(t);
+            let want = shared[0] + shared[1] + push_tail(t) + access_tail(t);
             assert_eq!(places(text, &jump), want, "{what}: the jumps to DE");
             sites += want;
         });

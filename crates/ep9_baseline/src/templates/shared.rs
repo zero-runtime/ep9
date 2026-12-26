@@ -34,7 +34,9 @@
 //! Rules:
 //! - **A miss changes nothing.** The accumulator, the frame and the heap are as before, so the
 //!   miss block of the site calls the T0 body, which does the whole instruction (rule I-2). The
-//!   temps have no meaning after a routine.
+//!   temps have no meaning after a routine, but at a named access of form T: there T1 is the handler cell
+//!   of a kind that no routine knows (a getter, a setter, a holder in dictionary mode) and T2 the
+//!   receiver, or T1 is 0. The site hands both to `access_frame` (`templates/tail.rs`).
 //! - **No feedback write** (H38 R11). A routine takes a path only when T0 records nothing on it:
 //!   the hint bits of the pair are set already, or the T0 hit records nothing.
 //! - **No table call, no poll, no frame.** A routine is a leaf: the return address is in the link
@@ -103,7 +105,7 @@
 use ep9_bytecode::{Instruction, Opcode};
 use ep9_masm::Label;
 
-use super::{Cold, Emitter};
+use super::{After, Cold, Emitter};
 use crate::classes::Miss;
 use crate::ops::{Base, Cc, F, FOp, R, StubCase};
 use crate::request::Refusal;
@@ -459,7 +461,20 @@ impl Emitter<'_, '_> {
         self.ops.bind(found)?;
         body(self, done, miss)?;
         self.second_entries(&second, found, miss)?;
-        self.returns(done, miss)
+        self.ops.bind(done)?;
+        self.ops.near_ret(true)?;
+        self.ops.bind(miss)?;
+        if self.threaded() {
+            self.ops.mov_imm(R::T1, 0)?;
+        }
+        Ok(self.ops.near_ret(false)?)
+    }
+
+    /// The way out of a routine of the named accesses (form T) with the handler cell T1 of an accessor of the
+    /// receiver T0: the site gets both, T1 and T2 = the receiver. In form N an accessor is a plain miss.
+    fn accessor_case(&mut self) -> Result<(), Refusal> {
+        self.ops.mov(R::T2, R::T0)?;
+        Ok(self.ops.near_ret(false)?)
     }
 
     /// The code of a routine whose first stub cache entry was another case (the labels of `cases`):
@@ -651,11 +666,22 @@ impl Emitter<'_, '_> {
             debug_assert_eq!(p.valid >> 32, v.int32_tag >> 32);
             self.ops.is_cell(R::T1, v.not_cell_mask, out_of_line)?;
             let (string, go, holder) = (self.new_label(), self.new_label(), self.new_label());
-            // The 2 kinds with a hit here are the first ones (`SharedFacts::missing`). A getter,
-            // the common other kind, misses at once.
+            // The 2 kinds with a hit here are the first ones (`SharedFacts::missing`). A getter is
+            // the common other kind.
+            let known = self.new_label();
             self.ops.ld(R::T3, Base::R(R::T1), at(p.kind))?;
             self.ops.cmp32_imm(R::T3, l.shared.missing)?;
-            self.ops.jcc(Cc::Gt, miss)?;
+            if self.threaded() {
+                self.ops.jcc(Cc::Le, known)?;
+                // A field of a prototype in dictionary mode is a plain miss: `access_frame` would only
+                // pass it on.
+                self.ops.cmp32_imm(R::T3, l.shared.dictionary_holder)?;
+                self.ops.jcc(Cc::Eq, miss)?;
+                self.accessor_case()?;
+            } else {
+                self.ops.jcc(Cc::Gt, miss)?;
+            }
+            self.ops.bind(known)?;
             self.ops.ld(R::T2, Base::R(R::T0), at(ic.shape_id_off))?;
             self.ops.jz32(R::T2, string)?;
             self.ops.bind(go)?;
@@ -747,7 +773,14 @@ impl Emitter<'_, '_> {
         self.ops.is_cell(R::T1, v.not_cell_mask, miss)?;
         self.ops.ld(R::T2, Base::R(R::T1), at(h.kind))?;
         self.ops.cmp32_imm(R::T2, p.add)?;
-        self.ops.jcc(Cc::Ne, miss)?;
+        if self.threaded() {
+            let add = self.new_label();
+            self.ops.jcc(Cc::Eq, add)?;
+            self.accessor_case()?;
+            self.ops.bind(add)?;
+        } else {
+            self.ops.jcc(Cc::Ne, miss)?;
+        }
         self.ops.ld(R::T2, Base::R(R::T1), at(h.cell))?;
         self.ops.is_cell(R::T2, v.not_cell_mask, chain)?;
         self.ops.ld(R::T2, Base::R(R::T2), at(h.state))?;
@@ -1066,7 +1099,25 @@ impl Emitter<'_, '_> {
         let Some(value) = self.hint_word(insn)? else {
             return Ok(false);
         };
-        let miss = self.miss(entry, insn)?;
+        let done = self.new_label();
+        let after = match insn.opcode {
+            Opcode::GetNamedProperty | Opcode::GetNamedPropertyStar => Some(After::Load(done)),
+            Opcode::SetNamedProperty => Some(After::Store(done)),
+            _ => None,
+        };
+        let miss = match after.filter(|_| self.threaded()) {
+            Some(after) => {
+                let call = self.new_label();
+                self.cold.push(Cold::Access {
+                    miss: None,
+                    call,
+                    off: insn.offset,
+                    after,
+                });
+                call
+            }
+            None => self.miss(entry, insn)?,
+        };
         let object = self.slot(insn.operand(0));
         match to {
             Near::Global => {
@@ -1093,6 +1144,7 @@ impl Emitter<'_, '_> {
         let to = self.near(to);
         self.ops.near_call(to)?;
         self.ops.jcc(Cc::Ne, miss)?;
+        self.ops.bind(done)?;
         if insn.opcode == Opcode::GetNamedPropertyStar {
             let dst = self.slot(insn.operand(3));
             self.ops.st_slot(R::Acc, dst)?;

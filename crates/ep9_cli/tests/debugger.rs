@@ -2438,6 +2438,100 @@ for (stays of [false, true]) { times = 1; print(hot(10, true), hot(10, true)); }
     }
 }
 
+/// A client that comes while the getter or the setter of a named access runs, in each way that a warm site of
+/// T1 code calls one: directly, and from Rust (a bound function, a proxy, a string as the receiver, a getter in
+/// Rust that calls back). The frame of the access goes on in the interpreter, with the value in the register of
+/// the load: it pauses at its next statement, not only the next call of the function.
+#[test]
+fn a_client_that_comes_inside_of_an_accessor() {
+    on_a_large_stack(clients_inside_of_an_accessor);
+}
+
+fn clients_inside_of_an_accessor() {
+    const TEXT: &str = "\
+var stays = false, times = 0, last = 0;
+function ring() { if (times-- > 0) { visit(stays); for (let i = 0; i < 20000; i++); } }
+function get() { ring(); return 5; }
+function set(v) { ring(); last = v; }
+const pair = (get, set) => Object.defineProperty({}, 'x', { get, set });
+const own = pair(get, set), bound = pair(get.bind(null), set.bind(null)), proxy = pair(new Proxy(get, {}), new Proxy(set, {}));
+const text = 'a', regexp = Object.defineProperty(/a/g, 'global', { get() { ring(); return true; } });
+Object.defineProperty(String.prototype, 'x', { get });
+const calls = [
+  function direct(n) { let r = own.x; let s = n; s += r; return s + own.x; },
+  function fromBound(n) { let r = bound.x; let s = n; s += r; return s + bound.x; },
+  function fromProxy(n) { let r = proxy.x; let s = n; s += r; return s + proxy.x; },
+  function fromText(n) { let r = text.x; let s = n; s += r; return s + text.x; },
+  function fromRust(n) { let r = regexp.flags; let s = n; s += r; return s + regexp.flags; },
+  function store(n) { let r = own.x = n; let s = r; s += last; return s + (own.x = 2); },
+  function storeBound(n) { let r = bound.x = n; let s = r; s += last; return s + (bound.x = 2); },
+];
+for (let i = 0; i < 4; i++) for (const f of calls) f(3);
+for (stays of [false, true]) for (const f of calls) for (const k of [1, 2]) { times = k; print(f.name, f(3), f(4)); }
+";
+    let calls = [
+        "direct 13 14",
+        "fromBound 13 14",
+        "fromProxy 13 14",
+        "fromText 13 14",
+        "fromRust 3gg 4gg",
+        "store 8 10",
+        "storeBound 8 10",
+    ];
+    let twice = calls.into_iter().flat_map(|c| [c, c]).collect::<Vec<_>>();
+    let want = [twice.clone(), twice].concat();
+    for (i, mode) in connect_modes().into_iter().enumerate() {
+        assert_eq!(plain_visited(TEXT, mode), want, "mode {i}");
+        let list = Rc::new(RefCell::new(Vec::new()));
+        let pauses = Rc::clone(&list);
+        let mut s = Session::attached(
+            mode,
+            |_, _| {},
+            move |cx, why| {
+                assert!(matches!(why, Why::Breakpoints(_)), "{why:?}");
+                let name = cx.frames()[0].function.clone();
+                let n = cx.evaluate_in_frame(0, "n").expect("a value");
+                let n = cx.cx().display(n);
+                pauses.borrow_mut().push(format!("{name} {n}"));
+                cx.debugger().disconnect();
+                Go::Resume
+            },
+        );
+        s.iso.register_host_function("visit", 1, visit_sums);
+        assert_eq!(run_script(&mut s.iso, TEXT), want, "mode {i}");
+        // A frame of the interpreter that waits for Rust code gets its breakpoints at its next poll.
+        if mode.forced_t1 {
+            let names = calls.map(|c| c.split(' ').next().expect("a name"));
+            let at = names.map(|f| [format!("{f} 3"), format!("{f} 3"), format!("{f} 4")]);
+            assert_eq!(*list.borrow(), at.concat(), "mode {i}");
+        }
+    }
+}
+
+/// [`visit`] with the breakpoints at the statements `s += ..`.
+fn visit_sums<'s>(
+    cx: &mut Cx<'s>,
+    _: Local<'s>,
+    args: Args<'s>,
+    _: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let stays = cx.to_boolean(args.get(0));
+    ask(move |cx| {
+        let d = cx.debugger();
+        d.connect();
+        let source = d.source(1).expect("the text").to_owned();
+        for (line, text) in source.lines().enumerate() {
+            if let Some(column) = text.find("s += ") {
+                d.set_breakpoint(1, line as u32, column as u32, None);
+            }
+        }
+        if !stays {
+            d.disconnect();
+        }
+    });
+    Ok(Local::undefined())
+}
+
 /// The output of a program that calls `visit`, with no client.
 fn plain_visited(source: &str, mode: Mode) -> Vec<String> {
     let mut iso = isolate(mode);

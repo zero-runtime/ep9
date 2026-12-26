@@ -137,6 +137,13 @@ fn step_ended(cx: &mut Cx, fp: *mut u64, pc: *const u8, r: u64) -> u64 {
     let size = match insn.opcode {
         // Without a debugger it does nothing: it runs again, where it can pause.
         Opcode::Debugger => 0,
+        // Entry 28 leaves this write to the text (`native::rt_access_getter`); each other step made it.
+        Opcode::GetNamedPropertyStar => {
+            let to = crate::interp::dsl::R::from_operand(insn.operand(3) as i32).0;
+            // SAFETY: a register operand of verified code names a slot of the live frame.
+            unsafe { *fp.offset(to) = r };
+            insn.size() as usize
+        }
         _ => insn.size() as usize,
     };
     go_on(cx, fp, pc.wrapping_add(size), r)

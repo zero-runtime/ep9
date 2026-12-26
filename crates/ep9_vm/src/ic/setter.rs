@@ -84,6 +84,67 @@ pub(crate) fn getter_front(
     cold_hit(Some(crate::accessor::getter_of(known_cell(pair))))
 }
 
+/// For the case `h` of a site: its handler cell if it is a `GETTER` case (false) or a `SETTER` case (true).
+/// `h` is the word that T1 text found for the ShapeId of the receiver in the slot of the site, or undefined.
+#[inline(always)]
+pub(crate) fn accessor_case(h: u64) -> Option<(CellPtr, bool)> {
+    if !is_cell_bits(h) {
+        return None;
+    }
+    let c = known_cell(h);
+    match rd_i32(c, hc::KIND) {
+        hk::GETTER => Some((c, false)),
+        hk::SETTER => Some((c, true)),
+        _ => None,
+    }
+}
+
+/// The getter, or with `SET` the setter, that the case `c` of the shape of `o` names ([`accessor_case`]), if
+/// the case holds. `key` gives the name of the site, for the debug cross-check only. The function is
+/// undefined for a pair with none. `o` can be a string, whose prototype has the accessor. No JS, no
+/// allocation: not a GC point.
+#[inline(always)]
+pub(crate) fn accessor_of<const SET: bool>(
+    rt: &Runtime,
+    c: CellPtr,
+    o: u64,
+    key: impl Fn() -> u64,
+) -> Option<u64> {
+    // The steps of [`pair_of`], with one read of each word.
+    let valid = rd(c, hc::CELL);
+    let holder = if valid == int32_bits(0) {
+        o
+    } else {
+        let state = rd(known_cell(valid), validity::vf::STATE);
+        if state as u32 != validity::VALID as u32 {
+            return None;
+        }
+        match rd(c, hc::REF) {
+            UNDEFINED => return None,
+            holder => holder,
+        }
+    };
+    let loc = rd_i32(c, hc::LOCATION);
+    let at = match loc & smi::KIND_MASK {
+        smi::FIELD_IN_OBJECT => known_cell(holder),
+        smi::FIELD_OUT_OF_LINE => known_cell(rd(known_cell(holder), obj::SLOTS)),
+        _ => return None,
+    };
+    let pair = rd(at, (loc >> smi::SHIFT) as usize);
+    debug_assert_eq!(
+        pair_of(rt, o, c, if SET { hk::SETTER } else { hk::GETTER }, key()),
+        Some(pair)
+    );
+    #[cfg(not(debug_assertions))]
+    let _ = (rt, key);
+    let p = known_cell(pair);
+    Some(if SET {
+        crate::accessor::setter_of(p)
+    } else {
+        crate::accessor::getter_of(p)
+    })
+}
+
 /// The case (a handler word) of the shape of the object `o` in a slot with the words `(k, value)`: the
 /// one of a mono slot or an entry of a poly one. A string, a symbol and a BigInt have none here.
 #[inline(always)]

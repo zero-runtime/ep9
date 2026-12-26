@@ -524,6 +524,14 @@ mov rdi, r15
 mov rsi, r13
 {disp32} mov r11, qword ptr [r15 + 2248]
 call r11
+# op call_rt_case
+mov rcx, rax
+mov rdi, r15
+mov rsi, r13
+{disp32} mov r11, qword ptr [r15 + 2248]
+call r11
+# op set_off_slot
+mov rdx, qword ptr [r13 - 64]
 # op is_no_number
 mov r11, rax
 shr r11, 49

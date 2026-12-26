@@ -733,21 +733,17 @@ fn regexp_flag<const BIT: u8>(_: &mut Cx, r: u64, _: u64, _: u64) -> u64 {
     boolean(record as u8 & (1 << BIT) != 0)
 }
 
-/// `length` of a TypedArray; the builtin answers for a detached or resizable buffer.
-fn typed_length(_: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
-    if !kinds::is_view_kind(kinds::cell_kind(o)) || !typed_array::is_fixed_length(o) {
-        return DECLINE;
-    }
-    // (0 once detached)
-    typed_array::fixed_length(o).map_or(DECLINE, |n| number(n as f64))
+/// `length` of a TypedArray, also of a view that follows its buffer.
+fn typed_length(cx: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
+    typed_array::length_of(cx.rt(), o).unwrap_or(DECLINE)
 }
 
-fn typed_byte_length(_: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
-    if !kinds::is_view_kind(kinds::cell_kind(o)) || !typed_array::is_fixed_length(o) {
+fn typed_byte_length(cx: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
+    let Some(n) = typed_array::length_of(cx.rt(), o) else {
         return DECLINE;
-    }
-    let size = crate::array_buffer::elem_size(typed_array::element_type(o)) as u64;
-    typed_array::fixed_length(o).map_or(DECLINE, |n| number((n * size) as f64))
+    };
+    let size = crate::array_buffer::elem_size(typed_array::element_type(o));
+    crate::conv::as_number(n).map_or(DECLINE, |n| number(n * size as f64))
 }
 
 fn symbol_description(_: &mut Cx, s: u64, _: u64, _: u64) -> u64 {

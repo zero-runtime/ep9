@@ -267,6 +267,8 @@ fn cases() -> Vec<Case> {
         ("call_rt_off_none", |o, _| {
             o.call_rt_off(7, Arg::None).map(drop)
         }),
+        ("call_rt_case", |o, _| o.call_rt_case(7).map(drop)),
+        ("set_off_slot", |o, _| o.set_off_slot(-8)),
         // The named store.
         ("is_no_number", |o, l| o.is_no_number(R::Acc, 1 << 49, l)),
         ("kind_in", |o, l| o.kind_in(R::T1, R::T2, l)),

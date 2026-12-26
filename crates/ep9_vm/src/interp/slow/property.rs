@@ -1054,7 +1054,7 @@ pub(crate) fn set_named_prefixed(
 /// The call of the getter `g` that the case of a named load gave ([`get_named`]): `Call(g, o)`, or
 /// undefined for a pair with no getter. GC point (JS runs): `g` and `o` go into the callee frame.
 #[inline(never)]
-pub(super) fn get_cached(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u64) -> u64 {
+pub(crate) fn get_cached(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u64) -> u64 {
     if g == UNDEFINED {
         return UNDEFINED;
     }

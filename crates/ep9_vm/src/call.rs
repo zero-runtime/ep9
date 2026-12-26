@@ -2885,7 +2885,7 @@ pub(crate) fn call_accessor(cx: &mut Cx, f: u64, this: u64, arg: Option<u64>) ->
     call_function(cx, f, this, arg.as_slice()).unwrap_or(0)
 }
 
-/// [`call_accessor`] of `get size` of a Map or a Set: the form of the getter (`leaf.rs`), which runs no JS,
+/// [`call_accessor`] of a getter like `size` of a Map: the form of the getter (`leaf.rs`), which runs no JS,
 /// throws nothing and reads nothing of a realm. (As a setter it does the same: nobody reads its result.) A
 /// stack with no room for the host frame throws in the host call. Out of line: other accessors save no
 /// register for it.
