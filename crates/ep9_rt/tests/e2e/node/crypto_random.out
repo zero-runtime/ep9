@@ -1,0 +1,98 @@
+randomBytes [ true, 0, 0, true ]
+randomBytes [ true, 1, 1, true ]
+randomBytes [ true, 16, 16, true ]
+randomBytes [ true, 4095, 4095, true ]
+randomBytes [ true, 4096, 4096, true ]
+randomBytes [ true, 5000, 5000, true ]
+randomBytes [ true, 100000, 100000, true ]
+300
+randomBytes TypeError ERR_INVALID_ARG_TYPE The "size" argument must be of type number. Received undefined code
+randomBytes RangeError ERR_OUT_OF_RANGE The value of "size" is out of range. It must be >= 0 && <= 2147483647. Received -1 code
+randomBytes TypeError ERR_INVALID_ARG_TYPE The "size" argument must be of type number. Received type string ('a') code
+randomBytes RangeError ERR_OUT_OF_RANGE The value of "size" is out of range. It must be >= 0 && <= 2147483647. Received 2147483648 code
+randomBytes RangeError ERR_OUT_OF_RANGE The value of "size" is out of range. It must be >= 0 && <= 2147483647. Received NaN code
+randomBytes 1
+randomBytes TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (5) code
+randomFillSync true
+randomFillSync [ true, false, false ]
+randomFillSync [ true, false, false ]
+randomFillSync true
+randomFillSync true
+randomFillSync true
+randomFillSync TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of ArrayBuffer or ArrayBufferView. Received undefined code
+randomFillSync TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of ArrayBuffer or ArrayBufferView. Received type string ('a') code
+randomFillSync RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 && <= 256. Received 260 code
+randomFillSync RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 && <= 256. Received -4 code
+randomFillSync RangeError ERR_OUT_OF_RANGE The value of "size + offset" is out of range. It must be <= 256. Received 260 code
+randomFillSync TypeError ERR_INVALID_ARG_TYPE The "offset" argument must be of type number. Received type string ('a') code
+randomFillSync TypeError ERR_INVALID_ARG_TYPE The "size" argument must be of type number. Received type string ('a') code
+randomFillSync RangeError ERR_OUT_OF_RANGE The value of "size + offset" is out of range. It must be <= 256. Received 272 code
+randomFill TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of ArrayBuffer or ArrayBufferView. Received undefined code
+randomFill TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined code
+randomFill TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined code
+randomFill TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received undefined code
+randomFill TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (5) code
+randomFill RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be >= 0 && <= 256. Received 280 code
+0
+0,1,2,3,4,5
+-3,-2,-1,0,1,2
+1099511627776,1099511627777,1099511627778,1099511627779,1099511627780
+randomInt 0
+randomInt true
+randomInt TypeError ERR_INVALID_ARG_TYPE The "max" argument must be a safe integer. Received undefined code
+randomInt RangeError ERR_OUT_OF_RANGE The value of "max" is out of range. It must be greater than the value of "min" (0). Received 0 code
+randomInt RangeError ERR_OUT_OF_RANGE The value of "max" is out of range. It must be greater than the value of "min" (0). Received -1 code
+randomInt RangeError ERR_OUT_OF_RANGE The value of "max" is out of range. It must be greater than the value of "min" (5). Received 5 code
+randomInt RangeError ERR_OUT_OF_RANGE The value of "max" is out of range. It must be greater than the value of "min" (5). Received 3 code
+randomInt RangeError ERR_OUT_OF_RANGE The value of "max - min" is out of range. It must be <= 281474976710655. Received 281_474_976_710_656 code
+randomInt TypeError ERR_INVALID_ARG_TYPE The "max" argument must be a safe integer. Received type number (1.5) code
+randomInt TypeError ERR_INVALID_ARG_TYPE The "max" argument must be a safe integer. Received type string ('a') code
+randomInt TypeError ERR_INVALID_ARG_TYPE The "max" argument must be a safe integer. Received type string ('a') code
+randomInt TypeError ERR_INVALID_ARG_TYPE The "max" argument must be a safe integer. Received type number (9007199254740992) code
+randomInt TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (5) code
+randomInt TypeError ERR_INVALID_ARG_TYPE The "callback" argument must be of type function. Received type number (5) code
+true 300
+true true
+randomUUID 36
+randomUUID 36
+randomUUID TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null code
+randomUUID TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5) code
+randomUUID TypeError ERR_INVALID_ARG_TYPE The "options.disableEntropyCache" property must be of type boolean. Received type number (1) code
+timingSafeEqual true
+timingSafeEqual false
+timingSafeEqual RangeError ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH Input buffers must have the same byte length code
+timingSafeEqual true
+timingSafeEqual true
+timingSafeEqual true
+timingSafeEqual true
+timingSafeEqual TypeError ERR_INVALID_ARG_TYPE The "buf2" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView. code
+timingSafeEqual TypeError ERR_INVALID_ARG_TYPE The "buf1" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView. code
+timingSafeEqual TypeError ERR_INVALID_ARG_TYPE The "buf1" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView. code
+timingSafeEqual TypeError ERR_INVALID_ARG_TYPE The "buf2" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView. code
+timingSafeEqual TypeError ERR_INVALID_ARG_TYPE The "buf2" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView. code
+crypto get,set,enumerable,configurable function undefined true true
+true true true [object Crypto] [object SubtleCrypto] constructor,subtle,getRandomValues,randomUUID
+getRandomValues true
+getRandomValues true
+getRandomValues true
+getRandomValues TypeMismatchError 17 The data argument must be an integer-type TypedArray 
+getRandomValues TypeMismatchError 17 The data argument must be an integer-type TypedArray 
+getRandomValues TypeMismatchError 17 The data argument must be an integer-type TypedArray 
+getRandomValues TypeMismatchError 17 The data argument must be an integer-type TypedArray 
+getRandomValues QuotaExceededError 22 The requested length exceeds 65,536 bytes 
+getRandomValues TypeError ERR_MISSING_ARGS Failed to execute 'getRandomValues' on 'Crypto': 1 argument required, but only 0 present. code
+getRandomValues 3
+getRandomValues TypeError ERR_INVALID_THIS Value of "this" must be of type Crypto code
+randomUUID 36
+randomUUID TypeError ERR_INVALID_THIS Value of "this" must be of type Crypto code
+subtle TypeError ERR_INVALID_THIS Value of "this" must be of type Crypto code
+Crypto TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor code
+SubtleCrypto TypeError ERR_ILLEGAL_CONSTRUCTOR Illegal constructor code
+argon2,argon2Sync,checkPrime,checkPrimeSync,createCipheriv,createDecipheriv,createDiffieHellman,createDiffieHellmanGroup,createECDH,createHash,createHmac,createMac,createPrivateKey,createPublicKey,createSecretKey,createSign,createVerify,diffieHellman,generatePrime,generatePrimeSync,getCiphers,getCipherInfo,getCurves,getDiffieHellman,getHashes,getMacs,hkdf,hkdfSync,parsePKCS12,pbkdf2,pbkdf2Sync,generateKeyPair,generateKeyPairSync,generateKey,generateKeySync,privateDecrypt,privateEncrypt,publicDecrypt,publicEncrypt,randomBytes,randomFill,randomFillSync,randomInt,randomUUID,randomUUIDv7,scrypt,scryptSync,sign,setEngine,timingSafeEqual,getFips,setFips,verify,hash,encapsulate,decapsulate,Certificate,Cipheriv,Decipheriv,DiffieHellman,DiffieHellmanGroup,ECDH,Hash,Hmac,KeyObject,Sign,Verify,X509Certificate,secureHeapUsed,constants,webcrypto,subtle,getRandomValues true true true 0
+createHash:2 randomBytes:2 randomFill:4 randomFillSync:1 randomInt:3 randomUUID:1 randomUUIDv7:1 getFips:0 hash:3 getRandomValues:1
+57 1 false 2147485776
+[ 'at once', null, 0 ] end of the script [ 'randomInt', undefined, true ] [
+  [ 'randomBytes', null, 8, true ],
+  [ 'randomFill', null, false, true ],
+  'tick'
+]

@@ -851,11 +851,15 @@ fn host_receive<'s>(
 }
 
 /// `HandleWrap::OnClose`, before its callback: the port `id` is gone, and its end with it.
-pub(crate) fn end_port(rt: &Shared, id: u32) {
-    let port = rt.threads.ports.borrow_mut().remove(&id);
-    if let Some(end) = port.and_then(|p| p.end) {
+/// False: the handle is no port (a child process has handles too).
+pub(crate) fn end_port(rt: &Shared, id: u32) -> bool {
+    let Some(port) = rt.threads.ports.borrow_mut().remove(&id) else {
+        return false;
+    };
+    if let Some(end) = port.end {
         end.detach();
     }
+    true
 }
 
 /// The close callback of the port `id`: the event 'close'.

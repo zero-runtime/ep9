@@ -1,0 +1,92 @@
+//! The ends of the pipes of a child process that this process has: reads and writes on a thread that
+//! another thread can end, and a write that never waits.
+//!
+//! ```text
+//!  PipeReader::read(buf, bell)  waits for bytes, for the end, or for the bell (None)
+//!  PipeWriter::start(bytes)     writes what the pipe takes now: the thread of the loop calls it, so these
+//!                               bytes are on their way also if the program ends right after it
+//!  PipeWriter::finish(bell)     waits until the rest is out, or for the bell (None)
+//!  Bell::ring                   from any thread, once and for all. After it each read and each finish
+//!                               comes back every 50 ms with None, so its thread asks if its own pipe is
+//!                               closed (all pipes of a child have one bell)
+//!
+//!  unix     poll of the pipe and of the bell (an eventfd, or a pipe on macOS); the write end does not block
+//!  Windows  overlapped reads and writes with an event for each end; the bell is an event too
+//! ```
+//!
+//! With no bell a thread stays in its read until the child writes or ends. A child that lives on (it has
+//! left the pipe to a process of its own) would keep a descriptor and a thread for each closed stream.
+
+#[cfg(unix)]
+#[path = "unix.rs"]
+mod sys;
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod sys;
+
+use std::io::Result;
+
+/// The own end of a pipe, as the system gives it.
+#[cfg(unix)]
+pub type End = std::os::fd::OwnedFd;
+/// The own end of a pipe, as the system gives it: one of `std::process`, which takes overlapped calls.
+#[cfg(windows)]
+pub type End = std::os::windows::io::OwnedHandle;
+
+/// Ends the waits of the [`PipeReader`]s and [`PipeWriter`]s that got it.
+#[derive(Debug)]
+pub struct Bell(sys::Bell);
+
+impl Bell {
+    pub fn new() -> Result<Bell> {
+        sys::Bell::new().map(Bell)
+    }
+
+    pub fn ring(&self) {
+        self.0.ring();
+    }
+}
+
+/// How long a wait takes at most once the bell has rung.
+const AFTER_THE_BELL: u32 = 50;
+
+/// The end of an output pipe of a child.
+#[derive(Debug)]
+pub struct PipeReader(sys::Reader);
+
+impl PipeReader {
+    pub fn new(end: End) -> Result<PipeReader> {
+        sys::Reader::new(end).map(PipeReader)
+    }
+
+    /// Reads what is there into `buf`, which is not empty, and waits if nothing is there: the count of
+    /// bytes, 0 at the end of the pipe. `None`: the bell. No byte is lost then.
+    pub fn read(&mut self, buf: &mut [u8], bell: &Bell) -> Result<Option<usize>> {
+        self.0.read(buf, &bell.0)
+    }
+}
+
+/// The end of the stdin of a child. A drop closes it; what [`PipeWriter::finish`] has not written is lost.
+#[derive(Debug)]
+pub struct PipeWriter(sys::Writer);
+
+impl PipeWriter {
+    pub fn new(end: End) -> Result<PipeWriter> {
+        sys::Writer::new(end).map(PipeWriter)
+    }
+
+    /// Writes `bytes` as far as the pipe takes them now (unix: 64 KB at most), with no wait for the reader.
+    /// False: there is a rest for [`PipeWriter::finish`], which has to come before the next start.
+    pub fn start(&mut self, bytes: Vec<u8>) -> Result<bool> {
+        self.0.start(bytes)
+    }
+
+    /// Waits until the reader has taken enough and the rest of [`PipeWriter::start`] is out. `None`: the bell;
+    /// the rest is still there.
+    pub fn finish(&mut self, bell: &Bell) -> Result<Option<()>> {
+        self.0.finish(&bell.0)
+    }
+}
+
+#[cfg(test)]
+mod tests;

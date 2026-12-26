@@ -760,6 +760,13 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           lib/module_resolve.js and lib/source_map.js (the last one is V8's
           SourceMap.js with node's changes; it keeps V8's header). The programs
           of crates/ep9_rt/tests/e2e/module are ep9's own.
+          For the tools that start programs, read the same way:
+          lib/crypto.js (hash and the random functions of node:crypto, the
+          class Crypto); lib/child_process.js (node:child_process);
+          lib/string_decoder.js (node:string_decoder); and the parser of
+          src/node_dotenv.cc in Rust (crates/ep9_rt/src/node/dotenv.rs).
+          crates/ep9_rt/src/node/child/windows.rs follows the rules of
+          libuv's src/win/process.c (libuv, below).
 Copyright: the header of lib/events.js, lib/path.js, lib/vm.js, lib/buffer.js,
           lib/fs.js, lib/crypto.js, lib/module*.js, lib/url.js,
           lib/querystring.js, the lib/internal/streams files and

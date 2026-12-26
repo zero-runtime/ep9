@@ -185,7 +185,11 @@ impl Files {
 
     /// The file `fd`, to be read as a whole from its place on.
     pub(super) fn whole(&self, fd: i32) -> Result<Whole> {
-        Ok(Whole::new(self.get(fd)?, is_console(fd)))
+        let mut whole = Whole::new(self.get(fd)?, is_console(fd));
+        if no_size(fd) {
+            whole.size = 0;
+        }
+        Ok(whole)
     }
 
     /// Begins a whole file of `size` bytes (0: not known) that comes in pieces; its id.
@@ -276,6 +280,12 @@ pub(super) fn size_of(file: &File) -> u64 {
         Ok(m) if m.is_file() => m.len(),
         _ => 0,
     }
+}
+
+/// Whether the size of the open file `fd` says nothing. Windows: a pipe says that it is a file, with the
+/// bytes that wait in it now as its size, and a child process has pipes there.
+pub(super) fn no_size(fd: i32) -> bool {
+    cfg!(windows) && (0..3).contains(&fd)
 }
 
 /// One read of the system from the place of `file` on. `console`: it is the terminal of Windows.

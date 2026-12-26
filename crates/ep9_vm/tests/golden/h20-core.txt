@@ -1481,3 +1481,4 @@ embed (not core): pub const RT_RESUME_SITE: usize
 embed (not core): pub const SITE_JUMP: u32
 abi: impl<'s> Cx<'s> :: pub fn heap_bytes(&mut self) -> (usize, usize)
 abi: impl<'s> Cx<'s> :: pub fn local_tz_changed(&mut self)
+abi: impl<'s> Cx<'s> :: pub fn poll_interrupt_now(&mut self) -> JsResult<()>

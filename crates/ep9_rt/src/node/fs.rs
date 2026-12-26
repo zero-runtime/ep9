@@ -50,6 +50,22 @@ use super::{buffer, event_target, get, k_of, object_of, process, shared, throw_c
 use crate::keep;
 use crate::web::buffer_source;
 
+/// The code of libuv for an error of the system, and its number (`node/child.rs`).
+pub(super) fn system_error(e: &std::io::Error) -> (&'static str, i32) {
+    let (code, errno, _) = uv_of(e);
+    (code, errno)
+}
+
+/// Throws the ENOENT of `syscall` on `path` (`node/dotenv.rs`).
+pub(super) fn no_entry(cx: &mut Cx<'_>, syscall: &str, path: &str) -> Throw {
+    throw_uv(cx, uv("ENOENT"), syscall, Some(path))
+}
+
+/// A second file on the open file `fd` (a stream of a child process).
+pub(super) fn copy(rt: &crate::state::Shared, fd: i32) -> std::io::Result<std::fs::File> {
+    rt.files.get(fd)?.try_clone()
+}
+
 /// The `K.mods` key of the exports of `node:fs/promises`: both modules are made together.
 const PROMISES: &str = "node:fs/promises";
 
@@ -573,7 +589,11 @@ fn host_file_size<'s>(
     let fd = fd_of(cx, args.get(0))?;
     match shared(cx)?.files.get(fd) {
         Ok(f) => {
-            let size = files::size_of(&f);
+            let size = if files::no_size(fd) {
+                0
+            } else {
+                files::size_of(&f)
+            };
             check_size(cx, size, false)?;
             Ok(Local::number(size as f64))
         }

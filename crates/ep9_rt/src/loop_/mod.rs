@@ -101,7 +101,8 @@ pub(crate) enum Task {
         )]
         result: OpResult,
     },
-    /// A handle got a [`Signal`] (a message port: its messages, each with its drain).
+    /// A handle got a [`Signal`] (a message port: its messages, a child process: its events, each
+    /// with its drain).
     Wake(u32),
     /// A handle closed: its close callback.
     Close(u32),
@@ -231,7 +232,7 @@ struct Core {
     live_immediates: Immediates,
     /// Ops whose completion has not run yet.
     live_ops: HashSet<u32>,
-    /// The wake-up handles (message ports).
+    /// The wake-up handles (message ports, child processes).
     handles: Handles,
     /// What [`Loop::hold`] counts.
     holds: usize,

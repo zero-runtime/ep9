@@ -65,6 +65,8 @@ pub(crate) struct Shared {
     pub(crate) late_main: RefCell<Option<crate::module::cjs::LateMain>>,
     /// The standard streams (`node/stdio.rs`).
     pub(crate) stdio: crate::node::stdio::State,
+    /// The children of `node:child_process` that run beside the program (`node/child/watch.rs`).
+    pub(crate) children: crate::node::Children,
     /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
     pub(crate) units: crate::load::Units,
     /// The debugger endpoint of `--inspect` (`inspect/`): empty with no such flag.

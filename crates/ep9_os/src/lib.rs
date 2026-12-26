@@ -1,16 +1,19 @@
 //! The system calls that `ep9_rt` needs and std does not have: terminals, reads and writes of the standard
-//! streams that never block the loop, and the facts of `node:os` and `process`. (Signals and the time zone
-//! are in `ep9_platform`.)
+//! streams that never block the loop, the facts of `node:os` and `process`, the pipes of a child process and
+//! random bytes. (Signals, the start of a child and the time zone are in `ep9_platform`.)
 //!
 //! ```text
 //!  ep9_rt (forbids unsafe code)
 //!    └─ ep9_os: safe functions ─► unix.rs     libc         (Linux, macOS)
 //!                              ─► windows.rs  windows-sys
 //!         linux.rs   the files of /proc and /sys (no unsafe)
+//!         pipe       the ends of the pipes of a child: reads and writes that another thread can end
+//!                    (pipe::Bell), a write that never waits      poll, eventfd; overlapped, CancelIoEx
+//!         random     random::fill                      getrandom, getentropy, BCryptGenRandom
 //! ```
 //!
-//! The rules of this crate: unsafe blocks only in `unix.rs` and `windows.rs`, each with the reason why
-//! it is sound; an error is the `std::io::Error` of the system (the caller gives it node's name); no
+//! The rules of this crate: unsafe blocks only in `unix.rs`, `windows.rs`, `random.rs` and the files of
+//! `pipe` (rt-guards.mjs OSCRATE), each with the reason why it is sound; an error is the `std::io::Error` of the system (the caller gives it node's name); no
 //! function knows about JS; what changes is in a value that the caller keeps ([`TtyModes`], [`Input`],
 //! [`Output`]), and a static is only a fact of the process that is written once. The behaviour is that of
 //! libuv 1.52.1, which node 24.22.1 has.
@@ -18,6 +21,10 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[allow(unsafe_code)]
+pub mod pipe;
+#[allow(unsafe_code)]
+pub mod random;
 #[cfg(unix)]
 #[allow(unsafe_code)]
 #[path = "unix.rs"]

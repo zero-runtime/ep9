@@ -2334,7 +2334,7 @@ jobs:
           cargo rustdoc --locked -p ep9_http --lib -- -D warnings --document-private-items
           cargo test --locked -p ep9_http
           cargo test --locked -p ep9_http --release
-      # crates/ep9_os: the calls of the system (terminals, the facts of node:os), with libc and
+      # crates/ep9_os: the calls of the system (terminals, the facts of node:os, pipes, the random source), with libc and
       # windows-sys; its tests run here only.
       - name: ep9_os (fmt, clippy, rustdoc, tests in debug and release)
         if: ${{ !cancelled() && matrix.leg == 'debug' }}

@@ -548,7 +548,9 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:fs`, `node:fs/promises` | `fs.rs`, `fs/`, `lib/fs.js`, `lib/fs_async.js`, `lib/fs_stats.js` | the sync functions of files, folders and descriptors; `lstat`, `stat`, `readFile`, `readdir` with a callback; `lstat`, `mkdir`, `readdir`, `readFile`, `stat`, `writeFile` with a promise |
 | `node:assert`, `node:assert/strict` | `assert.rs`, `lib/assert.js` | all but `CallTracker` |
 | `node:stream`, `node:stream/consumers` | `stream.rs`, `lib/stream.js` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `addAbortSignal`; `text` |
-| `node:crypto` | `crypto.rs`, `lib/crypto.js` | `createHash` with sha256, sha1, md5 |
+| `node:crypto`, the global `crypto` | `crypto.rs`, `crypto/`, `lib/crypto.js` | `createHash`, `hash`, `getHashes` with md5, sha1, sha224, sha256, sha384, sha512; `randomBytes`, `randomFill`, `randomFillSync`, `randomInt`, `randomUUID`, `randomUUIDv7`, `getRandomValues`, `timingSafeEqual`, `constants`. Each other function throws an error with its name |
+| `node:child_process` | `child.rs`, `child/`, `lib/child_process.js` | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
+| `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` | all |
 | `node:readline` | `stream.rs`, `lib/readline.js` | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`; `startupSnapshot.isBuildingSnapshot` |
 | `node:worker_threads` | `worker_threads.rs`, `lib/worker_io.js`, `lib/worker_threads.js` | all but the Worker (its section below) |
@@ -572,10 +574,30 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - Errors have node's `code`, `errno`, `syscall`, `path` and text on each system (`fs/error.rs`).
 - A failed `assert.ok(x)` shows the expression, as node does. ep9 reads the source line from the
   file again; for code with no file (`eval`) the message is `0 == true`.
-- A `Hash` is no stream. It keeps up to 1 MiB of the bytes, in at most 1,024 pieces, and gives them to
-  the hash in one call.
+- A `Hash` becomes a stream at the first use of a name of a stream (node: LazyTransform). It keeps up to
+  1 MiB of the strings, in at most 1,024 pieces, and gives them to the hash in one call; a view goes there at once (its owner can write into it before `digest()`).
+- Random bytes come from the system (`ep9_os`: getrandom, getentropy, BCryptGenRandom). The small ones
+  come from a store of 4 KiB per thread, and each byte leaves it once.
+- The hash functions run on the instructions of the processor where it has them: sha1 and sha256 on
+  x86-64 (SHA-NI) and aarch64, sha512 on aarch64 (`ep9_platform::digest`, `ep9_bytecode::sha256`).
+- `node:child_process`: a blocking call has a thread for each pipe and one for the end of the child. A
+  child beside the program has the same threads, which wake a handle of the loop (`child/watch.rs`);
+  the thread of the loop alone takes the status, so `kill` hits no other process. The bell of a child
+  (`ep9_os::pipe`) ends a read or a write that waits, so nothing stays for a pipe that was closed.
+- A write to the stdin of a child never waits: the pipe gets what fits in the call, so the child reads it
+  also if the program ends right after it. What does not fit goes to a thread, and the callback comes later,
+  as in node. At the end of the process the bytes that still wait there are lost, as in node.
+- `ep9_platform::child` starts the child on Linux and macOS: node's rules for the signals, the session,
+  the ids and the descriptors (a child gets none that the parent of the program left open for it). On
+  Windows it is std's `Command`; the search for the program and the quotes of the command line are
+  libuv's (`child/windows.rs`), and a `.bat` or `.cmd` file with no shell is EINVAL.
+- The globals `Crypto`, `CryptoKey` and `SubtleCrypto` of node are not there: each lazy global costs
+  4,800 instructions at each start. `crypto.constructor` is the class.
+- Gaps of `node:child_process` to node: on Windows `argv0` is the path of the program, and a child does
+  not end with this process; on Linux a stream of a child is a pipe of 64 KB (node: a pair of sockets), so
+  a longer `write` gives false.
 - The pool of the small Buffers cannot be transferred away (it has a detach key).
-- Gaps: `readable.setEncoding`, also of `process.stdin` (it needs `node:string_decoder`), `{ bigint: true }`
+- Gaps: `{ bigint: true }`
   of the stat functions, a path of bytes that are no UTF-8 on Windows (each throws); `console.log` of
   a Buffer above 1 MiB does not show keys that a program added.
 

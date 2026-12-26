@@ -659,10 +659,29 @@ impl TurnHost for VmHost<'_> {
             }
             // A step of an operation of `node:fs` (`lib/fs_async.js`).
             Task::Completion { op, .. } => self.turn(|cx, k| keep::call(cx, k, op, true)),
-            Task::Wake(id) => self.messages(id),
+            // The events of a child process, each in a turn of its own; else the messages of a port.
+            Task::Wake(id) => {
+                let shared = Rc::clone(&self.shared);
+                let events = shared.children.events(id);
+                if events == 0 {
+                    return self.messages(id);
+                }
+                for _ in 0..events {
+                    match self.turn(|cx, k| crate::node::child::turn(cx, k, &shared, id)) {
+                        Turn::Continue => {}
+                        end => return end,
+                    }
+                }
+                Turn::Continue
+            }
+            // (a child and its streams have handles too: only a port may get to `closed`)
             Task::Close(id) => {
-                worker_threads::end_port(&self.shared, id);
-                self.turn(|cx, k| worker_threads::closed(cx, k, id))
+                let shared = Rc::clone(&self.shared);
+                if worker_threads::end_port(&shared, id) {
+                    self.turn(|cx, k| worker_threads::closed(cx, k, id))
+                } else {
+                    self.turn(|cx, k| crate::node::child::close_turn(cx, k, &shared, id))
+                }
             }
             Task::Stream => match crate::node::stdio::take_event(&self.shared) {
                 Some(e) => self.turn(|cx, k| crate::node::stdio::deliver(cx, k, e)),

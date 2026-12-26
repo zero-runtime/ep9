@@ -61,7 +61,7 @@ pub(crate) fn arch() -> &'static str {
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let events = get(cx, k, "node:events")?;
     let rt = shared(cx)?;
-    let table: [(&str, u32, HostFn); 24] = [
+    let table: [(&str, u32, HostFn); 25] = [
         ("load", 1, super::host_load),
         ("loaded", 1, loaded),
         ("keepEnv", 2, keep_env),
@@ -76,6 +76,7 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         ("kill", 0, signals::kill),
         ("abort", 0, signals::abort),
         ("isTTY", 1, stdio::is_tty),
+        ("loadEnvFile", 0, super::dotenv::load_env_file),
         ("env", 0, env),
         ("getExitCode", 0, get_exit_code),
         ("setExitCode", 1, set_exit_code),

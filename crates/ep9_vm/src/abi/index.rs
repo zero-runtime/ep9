@@ -110,4 +110,12 @@ impl<'s> Cx<'s> {
         }
         Err(self.throw_range_error("Maximum call stack size exceeded"))
     }
+
+    /// Takes all that is left of the interrupt budget, so it polls: for a host call that waits for
+    /// something outside the isolate (a child process) and looks from time to time. `Err(Throw)`
+    /// as in [`Cx::poll_interrupt`]. Allocates nothing.
+    pub fn poll_interrupt_now(&mut self) -> JsResult<()> {
+        self.cx.budget = 1;
+        self.poll_interrupt()
+    }
 }
