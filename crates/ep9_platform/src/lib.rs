@@ -18,6 +18,8 @@
 //! | [`linked`] | static registration of a linked `.o` unit (H35 S1, H35-Q3; M8-P3): [`linked::LinkedUnit`], the record the `ep9_unit` writer emits; [`linked::register`]; [`linked::linked_text`] | the static linker | always |
 //! | [`perf`] | profiler records of generated code for Linux `perf` (H24-Q2, H38 I2b): the perf map (`perf-<pid>.map`) and the jitdump file (`jit-<pid>.dump`, with its marker map on Linux) writers, and a jitdump reader; the caller picks the switch and the names | `std::fs`; `clock_gettime`, `mmap` | always |
 //! | [`copy`] | [`copy::copy_bytes`]: a copy that does not meet the slow `rep movsb` of AMD processors | a loop of 16-byte stores on Linux x86-64; else `memcpy` | always |
+//! | [`child`] | the start of a child process, its end and its status, for `node:child_process` of `ep9_rt` | `clone`, `execve`, `waitid`; `std::process` on macOS and Windows | always |
+//! | [`digest`] | the block functions of SHA-1 and SHA-512 for `node:crypto`: [`digest::sha1_blocks`], [`digest::sha512_blocks`] | SHA-NI, FEAT_SHA1, FEAT_SHA512; portable Rust | always |
 //! | [`prefetch`] | [`prefetch::prefetch_line`]: a hint to load a cache line soon | PREFETCHT0 / PRFM | always |
 //! | `open_files` | [`raise_open_file_limit`]: the soft limit of open files up to the hard one, as node at its start | `getrlimit`, `setrlimit`; nothing on Windows | always |
 //! | [`signal`] | [`signal::kill`], [`signal::abort`] and the names of the signals, for `process.kill`, `process.abort` and `os.constants` of `ep9_rt`; no handler | `kill`, `tgkill`, `pthread_kill`; `TerminateProcess` | always |
@@ -28,7 +30,9 @@
 //!
 //! Not built yet: handlers of signals and SEH.
 
+pub mod child;
 pub mod copy;
+pub mod digest;
 mod hand_over;
 #[cfg(any(feature = "jit", test))]
 pub mod jit;

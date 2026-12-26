@@ -67,8 +67,8 @@
 //               the graph: 33 is the check 31 rule (only httparse here), and 34 is the check 32
 //               rule (only ep9_rt depends on this crate)
 //   OSCRATE     crates/ep9_os (the calls of the system that ep9_rt, which has no unsafe code, needs) has
-//               #![deny(unsafe_code)] in src/lib.rs, and `unsafe` only in src/unix.rs and
-//               src/windows.rs. dep-guards.sh checks 36 and 37 read its graph
+//               #![deny(unsafe_code)] in src/lib.rs, and `unsafe` only in src/unix.rs, src/windows.rs,
+//               src/random.rs and the files of src/pipe. dep-guards.sh checks 36 and 37 read its graph
 //
 // crates/ep9c (lane L6 A1, PR-B; a1-design.md 4.2) is still its own workspace, so these rules
 // keep it equal to the root (A1 row E9, test inv_e9_lock_guard = the EP9C_* mutants
@@ -102,13 +102,14 @@ const HTTP_CRATE = 'crates/ep9_http';
 const HTTP_DEPS = { httparse: '=1.10.1' };
 // The calls of the system: the only crate of the runtime with unsafe code, in these files.
 const OS_CRATE = 'crates/ep9_os';
-const OS_UNSAFE = ['src/unix.rs', 'src/windows.rs'].map((f) => `${OS_CRATE}/${f}`);
+const OS_UNSAFE = ['src/unix.rs', 'src/windows.rs', 'src/random.rs', 'src/pipe/unix.rs', 'src/pipe/windows.rs'].map((f) => `${OS_CRATE}/${f}`);
 // The crates of the join (MEMBER), and the lock files that they had before it: none may come back.
 const JOINED = [RT, URL_CRATE, HTTP_CRATE, OS_CRATE];
 const OWN_LOCK_FILES = [...JOINED.map((c) => `${c}/Cargo.lock`), `${RT}/lock-extra.txt`];
 // H40 rule A-2 and DL URL-CRATE: the 5 engine crates and ep9_url (the URL class of research 38 phase U4);
 // DL RT-NET-DEPS: ep9_http (the request bridge of R40 W4-4). ep9_inspector: the protocol of the
-// debugger (M4 exit 5). ep9_os: terminals, node:os. ep9_platform: signals and the time zone, which H28 keeps there.
+// debugger (M4 exit 5). ep9_os: terminals, node:os, pipes, the random source. ep9_platform: signals, child
+// processes and the time zone, which H28 keeps there.
 const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url', 'ep9_http', 'ep9_inspector', 'ep9_os', 'ep9_platform'];
 // The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20), in
 // one exact form each: a string pin, or the exact table with this key order (show() compares).
@@ -1010,9 +1011,9 @@ const MUTANTS = [
   ['HTTPCRATE', `${HTTP_CRATE}/src/lib.rs`, sub(/^#!\[forbid\(unsafe_code\)\]$/m, ''), 'no forbid in src/lib.rs'],
   ['HTTPCRATE', `${HTTP_CRATE}/src/limits.rs`, add('fn f() { unsafe {} }'), 'an unsafe block'],
   ['HTTPCRATE', 'httpBuildRs', () => true, 'a build.rs'],
-  // crates/ep9_os: unsafe code in 2 files.
+  // crates/ep9_os: unsafe code in 5 files.
   ['OSCRATE', `${OS_CRATE}/src/lib.rs`, sub(/^#!\[deny\(unsafe_code\)\]$/m, ''), 'no deny in src/lib.rs'],
-  ['OSCRATE', `${OS_CRATE}/src/linux.rs`, add('fn f() { unsafe {} }'), 'an unsafe block outside the 2 files'],
+  ['OSCRATE', `${OS_CRATE}/src/linux.rs`, add('fn f() { unsafe {} }'), 'an unsafe block outside the 5 files'],
   // crates/ep9c (row E9: these are inv_e9_lock_guard).
   ['EP9C_LOCK', 'ep9cLock', sub(/(\[\[package\]\]\nname = "[^"]+"\nversion = ")([^"]+)"/, '$1$2.9"'), 'a version off the root'],
   ['EP9C_LOCK', 'ep9cLock', sub(/\nversion = (\d+)\n/, '\nversion = 99\n'), 'another lock version'],

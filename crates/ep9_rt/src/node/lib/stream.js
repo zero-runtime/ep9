@@ -27,8 +27,7 @@
 // ep9 changes: no primordials, no internal modules and no debug log. Only the parts that the
 // programs of the M4 gate use are here. In lib/stream_more.js: pipeline, Readable.from and
 // stream/promises. Not here: compose, Duplex.from, the iterator helpers (map, filter, ...),
-// duplexPair, the web stream adapters (fromWeb, toWeb) and stream/iter; of stream/consumers only text(). An encoding other than null (setEncoding, the
-// option `encoding`) loads node:string_decoder: it throws while ep9 has none. The callback of
+// duplexPair, the web stream adapters (fromWeb, toWeb) and stream/iter; of stream/consumers only text(). The callback of
 // finished() has no async resource (ep9 has no async_hooks).
 //
 // The completion value is a function (n) -> { Stream, text }: the exports of node:stream and

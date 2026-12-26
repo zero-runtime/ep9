@@ -5,12 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The system calls that ep9_rt needs and std does not have: terminals, the facts of node:os"
+description = "The system calls that ep9_rt needs and std does not have: terminals, the facts of node:os, pipes, random bytes"
 
 # ep9_rt is #![forbid(unsafe_code)], so its system calls are here, behind safe functions. The unsafe
-# blocks are in 2 files, one per system family: src/unix.rs and src/windows.rs. No engine crate in
-# the graph, and only ep9_rt depends on this crate. libc and windows-sys are the versions that
-# ep9_platform has.
+# blocks are in 5 files: src/unix.rs and src/windows.rs (one per system family), src/random.rs, and
+# src/pipe/unix.rs and src/pipe/windows.rs. No engine crate in the graph, and only ep9_rt depends on
+# this crate. libc and windows-sys are the versions that ep9_platform has.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
@@ -23,6 +23,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",

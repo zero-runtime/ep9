@@ -205,6 +205,7 @@ impl Runtime {
             timers: crate::node::timers::State::default(),
             files: crate::node::Files::default(),
             stdio: Default::default(),
+            children: crate::node::Children::default(),
             units: load::Units::new(opts.load_stats),
             inspect: Default::default(),
         });
