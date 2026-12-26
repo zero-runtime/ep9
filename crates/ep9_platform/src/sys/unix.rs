@@ -144,10 +144,10 @@ pub(crate) unsafe fn commit(addr: usize, size: usize) -> io::Result<()> {
     }
 }
 
-/// Asks for huge pages in the range ([`crate::Reservation::advise_huge`]).
+/// Asks for huge pages in the range ([`crate::Reservation::advise_huge`], [`crate::advise_huge_room`]).
 ///
 /// # Safety
-/// `[addr, addr + size)` is page-aligned and inside a reservation of this process.
+/// `[addr, addr + size)` is page-aligned and inside a reservation or an allocation of this process.
 pub(crate) unsafe fn advise_huge(addr: usize, size: usize) {
     #[cfg(target_os = "linux")]
     // SAFETY: the caller guarantees the range. This advice changes no content and no protection.

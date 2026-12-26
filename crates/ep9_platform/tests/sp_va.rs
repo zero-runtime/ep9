@@ -578,3 +578,30 @@ fn sp_va_split_huge_before_a_part_goes() {
     // SAFETY: no page is there.
     unsafe { r.split_huge(r.size()) };
 }
+
+/// The advice for the buffer of a `Vec` changes nothing in it. A buffer smaller than a huge page is none of
+/// its business.
+#[test]
+fn sp_va_huge_room_of_a_vec() {
+    for (len, room) in [(0, 0), (3, 100), (5000, 3 << 20), (100, 9 << 20)] {
+        let mut v = Vec::with_capacity(room);
+        v.extend((0..len).map(|i| i as u16));
+        let (at, capacity) = (v.as_ptr(), v.capacity());
+        va::advise_huge_room(&mut v);
+        assert_eq!((v.len(), v.as_ptr(), v.capacity()), (len, at, capacity));
+        let all = capacity.max(len);
+        v.extend((len..all).map(|i| i as u16));
+        assert!(v.iter().enumerate().all(|(i, &u)| u == i as u16));
+        assert_eq!(v.as_ptr(), at, "the room was there");
+        #[cfg(target_os = "linux")]
+        println!("{room}: {} bytes in huge pages", huge_bytes(0, usize::MAX));
+    }
+}
+
+/// The setting of the system, as a test can read it.
+#[test]
+fn sp_va_has_huge_pages() {
+    let modes = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled");
+    let on = modes.is_ok_and(|m| m.contains("[always]") || m.contains("[madvise]"));
+    assert_eq!(va::has_huge_pages(), on && cfg!(target_os = "linux"));
+}
