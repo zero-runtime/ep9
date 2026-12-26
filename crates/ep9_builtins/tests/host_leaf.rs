@@ -1,6 +1,7 @@
 //! The leaf forms of the host functions (`ep9_vm/src/leaf.rs`, the FASTDIFF row `host-leaf`): a
 //! call instruction answers `Math.floor(x)`, `map.get(k)`, `a.push(v)` and the other functions of
-//! `ep9_builtins/src/leaves.rs` with no host frame, when the form knows the answer.
+//! `ep9_builtins/src/leaves.rs` with no host frame, when the form knows the answer. So does a call of
+//! a bound function whose target is one of them (`slow::call::bound_answer`).
 //!
 //! ```text
 //! the_forms_equal_the_builtins    the scripts of host_leaf/: every value kind, the wrong
@@ -326,6 +327,16 @@ fn each_form_takes_its_calls() {
         ("var o = { a: 1 };", "o.hasOwnProperty('a')"),
         ("var o = { a: 1 }, h = o.hasOwnProperty;", "h.call(o, 'a')"),
         ("var f = Math.floor;", "f.call(null, i / 3)"),
+        // Through a bound function: the bound arguments and those of the call are 0, 1 or 2 together.
+        ("var f = Math.floor.bind(null);", "f(i / 3)"),
+        ("var f = Math.floor.bind(null, 7.5);", "f()"),
+        ("var f = Math.max.bind(null, 7.5);", "f(i)"),
+        ("var f = Math.max.bind(null, 7.5, 8);", "f()"),
+        ("var m = new Map([[1, 2]]), f = m.get.bind(m);", "f(i)"),
+        (
+            "var a = []; for (var j = 0; j < 300; j++) a[j] = j; var it = a.values(), f = it.next.bind(it);",
+            "f().value",
+        ),
         ("", "Promise.resolve(i) instanceof Promise"),
         ("var p = Promise.resolve(1);", "Promise.resolve(p) === p"),
         // An object with no `then`, known from the second call on.
@@ -487,6 +498,17 @@ fn each_way_out_takes_no_form() {
         (
             "var g = createRealm(), it = g.Array.of(1).values();",
             "g.Object.prototype.isPrototypeOf(it.next())",
+        ),
+        // A bound function whose target has no form for the count, declines the value, or is a function of
+        // another realm, which makes its result there.
+        ("var f = Math.floor.bind(null);", "f()"),
+        ("var f = Math.floor.bind(null, 7.5);", "f(1)"),
+        ("var f = Math.max.bind(null, 1, 2);", "f(3)"),
+        ("var f = Math.floor.bind(null);", "f('7.5')"),
+        ("var f = createRealm().Math.floor.bind(null);", "f(i / 3)"),
+        (
+            "var g = createRealm(), a = [1], it = a.values(), f = g.Array.of(1).values().next.bind(it);",
+            "g.Object.prototype.isPrototypeOf(f())",
         ),
         // Another new.target, a subclass, a function of another realm.
         ("", "Reflect.construct(Map, [], Array) instanceof Array"),

@@ -128,8 +128,8 @@ const INVENTORY: &[FastPath] = &[
     // ---- the lane host-calls (the switch) ----
     FastPath {
         id: "host-leaf",
-        site: "crates/ep9_vm/src/leaf.rs (from interp/slow/call.rs call_fixed, and \
-               call_forwarder for f.call and f.apply)",
+        site: "crates/ep9_vm/src/leaf.rs (from interp/slow/call.rs call_fixed, bound_answer for a \
+               bound function, and call_forwarder for f.call and f.apply)",
         off: Off::Switch,
         what: "a call of a host function with a leaf form (ep9_builtins/src/leaves.rs) for \
                this argument count: the result with no host frame, when the form knows it; all \

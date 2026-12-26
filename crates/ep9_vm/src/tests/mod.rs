@@ -62,6 +62,7 @@ mod layout5;
 mod layout6;
 mod literal_site;
 mod module;
+mod names_above;
 #[cfg(feature = "spike-native")]
 mod native;
 mod objects;

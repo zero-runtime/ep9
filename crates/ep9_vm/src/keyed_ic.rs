@@ -785,15 +785,15 @@ pub(crate) fn cold_get(st: &mut St<'_>, o: u64, k: u64) -> Done {
     } else if kinds::is_object(o) {
         // A proxy, an arguments object, a view or a namespace has no case and no answer in its storage.
         if crate::string::is_atom(k) && !crate::exotic::is_hooked(kinds::cell_kind(o)) {
-            let h = private::name_case(st.rt(), o, k);
-            if let Some(v) = private::own_name_hit(o, k, h) {
-                st.acc = v;
-                return Done::Next;
-            }
             // The shape of an object in dictionary mode says nothing about its names: no case.
-            let r = if h == UNDEFINED && shape::is_dictionary(shape::shape_of(o)) {
+            let r = if shape::is_dictionary(shape::shape_of(o)) {
                 get_dictionary_name(st.cx, st.fp, st.pc, o, k)
             } else {
+                let h = private::name_case(st.rt(), o, k);
+                if let Some(v) = private::own_name_hit(o, k, h) {
+                    st.acc = v;
+                    return Done::Next;
+                }
                 get_name(st.cx, st.fp, st.pc, o, k, h)
             };
             return st.result(r);

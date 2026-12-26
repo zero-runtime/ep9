@@ -1,0 +1,80 @@
+nobody has it undefined
+the top gets it top
+and the other object top
+a new value new value
+the middle hides it middle
+the middle loses it new value
+its own own
+not of the other new value
+its own is gone new value
+a getter getter of o
+a getter getter of other
+a setter only undefined
+undefined undefined
+read-only 5
+nobody again undefined
+another top far
+no top undefined
+the first top undefined
+another prototype far
+not for the other undefined
+a table holds it in a table
+a table changes it changed
+a table loses it undefined
+a table gets it again
+a table has a getter getter of a table, true
+a table loses the getter undefined
+a proxy gone1,gone2,gone3,gone4
+nobody has it undefined
+the top gets it top
+and the other object top
+a new value new value
+the middle hides it middle
+the middle loses it new value
+its own own
+not of the other new value
+its own is gone new value
+a getter getter of o
+a getter getter of other
+a setter only undefined
+undefined undefined
+read-only 5
+nobody again undefined
+another top far
+no top undefined
+the first top undefined
+another prototype far
+not for the other undefined
+a table holds it in a table
+a table changes it changed
+a table loses it undefined
+a table gets it again
+a table has a getter getter of a table, true
+a table loses the getter undefined
+a proxy gone1,gone2,gone3,gone4
+no 5 ,
+own 5 own element,
+5 above own element,above
+5 is gone own element,
+exotic object,0,3,3,2
+exotic object,0,3,3,2
+exotic object,0,3,3,2
+getters true/base 0/0/0 true/sub base 1/2/0 true/base 2/4/0 true/sub base 3/6 true/base 4/8 true/sub base 5/10 true/base 6/12 true/sub base 7/14 true/base 8/16 false/data/-1/0 false///0 false///0 false///0 false///0 false///0
+another getter true/changed 0/0/0 true/sub changed 1/2/0 true/changed 2/4/0 true/sub changed 3/6 true/changed 4/8 true/sub changed 5/10 true/changed 6/12 true/sub changed 7/14 true/changed 8/16 false/data/-1/0 false///0 false///0 false///0 false///0 false///0
+a value now true/a value/0/0 true/sub a value/2/0 true/a value/4/0 true/sub a value/6 true/a value/8 true/sub a value/10 true/a value/12 true/sub a value/14 true/a value/16 false/data/-1/0 false///0 false///0 false///0 false///0 false///0
+no getter true/a value//0 true/sub a value//0 true/a value//0 true/sub a value//0 true/a value//0 true/sub a value//0 true/a value//0 true/sub a value//0 true/a value//0 false/data/-1/0 false///0 false///0 false///0 false///0 false///0
+gone false/a value//0 false/sub a value//0 false/a value//0 false/sub a value//0 false/a value//0 false/sub a value//0 false/a value//0 false/sub a value//0 false/a value//0 false/data/-1/0 false///0 false///0 false///0 false///0 false///0
+a getter that throws RangeError from 0,RangeError from 1,RangeError from 2,RangeError from 3,RangeError from 4,RangeError from 5,RangeError from 6,RangeError from 7,RangeError from 8,,,,,,
+a getter that throws RangeError from 0,RangeError from 1,RangeError from 2,RangeError from 3,RangeError from 4,RangeError from 5,RangeError from 6,RangeError from 7,RangeError from 8,,,,,,
+the site inside its getter false,a value,0,0
+values true
+values true
+values true
+replaced mine,mine
+own mine,own
+back true,own
+a getter 2,own,3
+a value true
+a subclass true,true
+of the subclass 4,true
+others ,true,function,

@@ -161,7 +161,8 @@ const CASES: &[Case] = &[
               delete String.prototype.charCodeAt;\n\
               try { s.charCodeAt(1); } catch (x) { out.push(x.name); }\n\
               print(out.length, out.join());",
-        hits: Hits::Never,
+        // The bound builtin of the last getter answers with its form (`slow::call::bound_answer`).
+        hits: Hits::Any,
         stress: true,
         vm_slots: 0,
     },

@@ -2194,6 +2194,124 @@ print(calls.map((f) => f(3)).join());
     }
 }
 
+/// The frame of the loop waits 3 calls below the top one when the client comes: after the calls it
+/// goes on in the interpreter all the same. (Only T1: a frame of the interpreter that waits for a
+/// builtin gets its breakpoints at its next poll.)
+#[test]
+fn a_session_that_starts_in_a_getter_of_a_megamorphic_site() {
+    const CALLS: u32 = 15;
+    // `top` waits; each way of a call into it: plain, a method, a getter, a constructor, a builtin
+    // that calls back, a spread, the constructors that run with no frame of a default one
+    // (`push_construct_at`), and a constructor in Rust that calls back (`default_fields`). In the last 2
+    // the text does the next statement with no call of the runtime, and `spend` ends the units after a poll
+    // in which another entry makes the call (`profile::CALL_WINDOW`).
+    const TEXT: &str = "\
+var wait = false, go = false;
+function top(x) { while (wait) go = true; return x; }
+const o = {
+  method(x) { return this.next(x); },
+  next(x) { return top(x); },
+  get got() { return top(5); },
+  set put(v) { top(v); },
+};
+const G = { get got() { return top(5); } }, gs = []; for (let i = 0; i < 12; i++) { const q = Object.create(G); q['s' + i] = 1; gs.push(q); } class Base { constructor(x) { this.x = top(x); } } const each = Function.prototype.call.bind([].forEach); function spend() { for (let i = 0; i < 200; i++); }
+class C extends Base { field = top(1); constructor(x) { super(x); this.y = 1; } } class D extends Base {} class E extends D { f = 1 } class P extends Promise { f = 3 }
+const calls = [
+  function plain(n) { let local = 'l'; let r = o.method(n); r += 1; return local + r; },
+  function getter(n) { let local = 'l'; let r = gs[n < 1 ? n * 100 | 0 : n].got; r += 1; return local + r; },
+  function setter(n) { let local = 'l'; let r = 2; o.put = r; r += 1; return local + r; },
+  function construct(n) { let local = 'l'; let r = new C(n).x; r += 1; return local + r; },
+  function builtin(n) { let local = 'l'; let r = [n].map(o.next)[0]; r += 1; return local + r; },
+  function spread(n) { let local = 'l'; let r = o.method(...[n]); r += 1; return local + r; },
+  function nested(n) { let local = 'l'; let r = top(top(n) + 1); r += 1; return local + r; },
+  function passed(n) { let local = 'l'; let r = new D(n).x; r += 1; return local + r; },
+  function fields(n) { let local = 'l'; let r = new E(n).x; r += 1; return local + r; },
+  function reflect(n) { let local = 'l'; let r = Reflect.construct(D, [n]).x; r += 1; return local + r; },
+  function bound(n) { let local = 'l'; let r = new (D.bind(null, n))().x; r += 1; return local + r; },
+  function many(n) { let local = 'l'; let r = new D(...[n, 2]).x; r += 1; return local + r; },
+  function host(n) { let local = 'l'; let r = new P((ok) => ok(top(n))).f; r += 1; return local + r; },
+  function dropped(n) { let local = 'l'; let r = n; spend(); [n].forEach(o.next); r += 1; return local + r; },
+  function uncurried(n) { let local = 'l'; let r = n; spend(); each([n], o.next); r += 1; return local + r; },
+];
+for (let i = 0; i < 60; i++) calls[1]((i % 12 + 0.5) / 100); for (const f of calls) f(3);
+for (const f of calls) { wait = true; print(f.name, f(3)); }
+print(calls.map((f) => f(3)).join());
+";
+    let want: &[&str] = &[
+        "plain w4",
+        "getter w6",
+        "setter w3",
+        "construct w4",
+        "builtin w4",
+        "spread w4",
+        "nested w5",
+        "passed w4",
+        "fields w4",
+        "reflect w4",
+        "bound w4",
+        "many w4",
+        "host w4",
+        "dropped w4",
+        "uncurried w4",
+        "l4,l6,l3,l4,l4,l4,l5,l4,l4,l4,l4,l4,l4,l4,l4",
+    ];
+    let t1 = connect_modes().into_iter().filter(|m| m.forced_t1);
+    for (i, mode) in t1.enumerate() {
+        // The loop in `top` runs at the first call after `wait`: the client comes in it, sets a
+        // breakpoint behind the call of the frame at the bottom, lets the loop end, and goes.
+        let count = Rc::new(Cell::new(0));
+        let pauses = Rc::clone(&count);
+        let start = |cx: &mut DebugCx<'_, '_>| {
+            let d = cx.debugger();
+            d.connect();
+            d.request_pause();
+        };
+        let mut s = Session::attached(
+            mode,
+            |_, _| {},
+            move |cx, why| {
+                let frames = cx.frames();
+                match why {
+                    Why::Request if frames[0].function != "top" => {
+                        // The client was faster than the program.
+                        cx.debugger().disconnect();
+                        ask_later(20, start);
+                    }
+                    Why::Request => {
+                        let line = 11 + pauses.get();
+                        let bottom = frames.len() - 2;
+                        assert_eq!(frames[bottom].place.line, line);
+                        assert!(frames[bottom].writable);
+                        assert!(bottom >= 1);
+                        // `let r = ..`, then `r += 1`.
+                        let source = cx.debugger().source(1).expect("the text").to_owned();
+                        let text = source.lines().nth(line as usize).expect("a line");
+                        let column = text.find("r += 1").expect("in the text") as u32;
+                        cx.debugger()
+                            .set_breakpoint(1, line, column, None)
+                            .expect("a location");
+                        assert_eq!(swap_local(cx, bottom, "local", "wait = false; 'v'"), "l");
+                    }
+                    Why::Breakpoints(_) => {
+                        assert_eq!(frames.len(), 2);
+                        assert_eq!(swap_local(cx, 0, "local", "'w'"), "v");
+                        pauses.set(pauses.get() + 1);
+                        cx.debugger().disconnect();
+                        if pauses.get() < CALLS {
+                            ask_later(20, start);
+                        }
+                    }
+                    _ => panic!("{why:?}"),
+                }
+                Go::Resume
+            },
+        );
+        ask_later(50, start);
+        assert_eq!(run_script(&mut s.iso, TEXT), want, "mode {i}");
+        assert_eq!(count.get(), CALLS, "mode {i}");
+    }
+}
+
 /// `visit(stays)`: a client comes at the next poll and sets a breakpoint in each function of the program;
 /// if `stays` is false it goes in the same poll.
 fn visit<'s>(cx: &mut Cx<'s>, _: Local<'s>, args: Args<'s>, _: Local<'s>) -> JsResult<Local<'s>> {
