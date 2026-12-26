@@ -171,7 +171,18 @@ fn win64_function_table() {
     };
     let table = |text_len, pads: &[(u32, u32)]| {
         let pads: Vec<_> = pads.iter().map(|&(from, to)| from..to).collect();
-        let t = win64::function_table(text_len, &info, &pads)?;
+        let t = win64::function_table(0, text_len, &info, &pads)?;
+        // The same table at another place of its range: each offset moves.
+        let (entries, data) = win64::function_table(0x40, text_len, &info, &pads)?;
+        for (e, at0) in entries.iter().zip(&t.0) {
+            let moved = entry(at0.begin + 0x40, at0.end + 0x40, at0.unwind_info + 0x40);
+            assert_eq!(*e, moved);
+        }
+        if !pads.is_empty() {
+            let first = [entries[0].begin, entries[0].end, entries[0].unwind_info];
+            let words = first.iter().flat_map(|w| w.to_le_bytes());
+            assert!(data[info.len() + 4..].iter().copied().eq(words));
+        }
         assert_eq!(t.1.len(), win64::data_len(&info, &pads));
         Some(t)
     };

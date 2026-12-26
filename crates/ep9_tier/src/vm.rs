@@ -18,17 +18,20 @@
 use core::mem::ManuallyDrop;
 use core::ops::{Deref, DerefMut, Range};
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ep9_platform::CodeRange;
 use ep9_vm::DispatchKind;
-use ep9_vm::tier::{CodeForm, FunctionRef, InstallRefused, Registered, TierCx};
+use ep9_vm::tier::{CodeForm, FunctionRef, InstallRefused, Registered, Round, TierCx};
 
+use crate::end::{self, Brake, Chunk, Piece};
+use crate::exec::ROUNDS;
 use crate::space::{Closed, CodeSpace, PublishSink, Published, Reserved, UnwindSpec, Unwound};
 
 /// The initial and default growth chunk size of one isolate: a multiple of the page size and
 /// of the allocation granularity on every host (16 KiB, 64 KiB). The process code range has
 /// 128 MiB, so 256 small isolates can hold a chunk at a time. An isolate grows on demand up
-/// to [`ISOLATE_CODE_CAP`]; once full, it refuses the next object (H38-Q4). The number is
+/// to [`ISOLATE_CODE_CAP`]; once full, a round ends cold code (H38-Q4, `crate::end`). The number is
 /// from the T1 S6 size report (aarch64, `--tier-report`): the most text of 4 v8-v7 kernels
 /// is 145,636 bytes with `--tier=baseline` (raytrace), doubled up to a power of 2.
 pub const CHUNK_LEN: usize = 512 << 10;
@@ -41,13 +44,36 @@ pub const CHUNK_LEN: usize = 512 << 10;
 /// process code range).
 pub const ISOLATE_CODE_CAP: usize = 16 << 20;
 
+/// The code memory of T1 in the process, for all isolates: 3/4 of the process code range (H07-Q5),
+/// which also holds unit text and the machine code of RegExp.
+const PROCESS_SHARE: usize = 96 << 20;
+/// The least share of an isolate.
+const MIN_SHARE: usize = 2 << 20;
+/// The isolates with a tier state in this process.
+static ISOLATES: AtomicUsize = AtomicUsize::new(0);
+
+/// What one of `isolates` isolates may commit when its own cap is `cap`.
+pub(crate) fn share(cap: usize, isolates: usize) -> usize {
+    cap.min((PROCESS_SHARE / isolates.max(1)).max(MIN_SHARE))
+}
+
+/// The length of a new chunk and the cap of a new state. With `end-stress` each object gets a chunk of its
+/// own; with `small-cap` a program of a few hundred lines fills the memory.
+const NEW: (usize, usize) = if cfg!(feature = "end-stress") {
+    (1 << 10, 1 << 20)
+} else if cfg!(feature = "small-cap") {
+    (16 << 10, 256 << 10)
+} else {
+    (CHUNK_LEN, ISOLATE_CODE_CAP)
+};
+
 /// What the tier manager of one isolate counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     /// Publishes that reached the slot write.
     pub published: u64,
     /// Publishes that the registry step refused. Each leaves its object in the space as bytes
-    /// that never run (no free in v1, H38-Q4).
+    /// that never run, until its chunk goes (H38-Q4).
     pub refused: u64,
 }
 
@@ -94,13 +120,15 @@ pub struct IsolateTier {
     /// Maximum bytes this isolate may commit across all chunks in `spaces`.
     cap: usize,
     counts: Counts,
+    /// When the next round may run.
+    brake: Brake,
 }
 
 impl IsolateTier {
     /// A state with one initial code space of [`CHUNK_LEN`] bytes from the process code range
     /// and growth cap [`ISOLATE_CODE_CAP`].
     pub fn new() -> io::Result<IsolateTier> {
-        Self::with_cap(ISOLATE_CODE_CAP)
+        Self::with_cap(NEW.1)
     }
 
     /// A state with growth cap `cap` bytes. The initial chunk is `min(CHUNK_LEN, cap)`
@@ -114,14 +142,16 @@ impl IsolateTier {
                 "the isolate code cap must be at least one page",
             ));
         }
-        let default_chunk = CHUNK_LEN.checked_next_multiple_of(ps).unwrap_or(cap_pages);
+        let default_chunk = NEW.0.checked_next_multiple_of(ps).unwrap_or(cap_pages);
         let initial = default_chunk.min(cap_pages);
         let range = CodeRange::process().map_err(io::Error::other)?;
         let space = CodeSpace::new(range.alloc(initial)?)?;
+        ISOLATES.fetch_add(1, Ordering::Relaxed);
         Ok(IsolateTier {
             spaces: ManuallyDrop::new(vec![space]),
             cap,
             counts: Counts::default(),
+            brake: Brake::default(),
         })
     }
 
@@ -188,7 +218,7 @@ impl IsolateTier {
             )
         })?;
         let ps = ep9_platform::page_size();
-        let remaining = self.cap.saturating_sub(self.committed());
+        let remaining = self.share().saturating_sub(self.committed());
         let budget_pages = remaining - (remaining % ps);
         if needed > budget_pages {
             return Err(io::Error::new(
@@ -196,9 +226,7 @@ impl IsolateTier {
                 "the isolate code cap is full",
             ));
         }
-        let default_chunk = CHUNK_LEN
-            .checked_next_multiple_of(ps)
-            .unwrap_or(budget_pages);
+        let default_chunk = NEW.0.checked_next_multiple_of(ps).unwrap_or(budget_pages);
         let chunk_len = needed.max(default_chunk).min(budget_pages);
         let range = CodeRange::process().map_err(io::Error::other)?;
         let space =
@@ -260,9 +288,110 @@ impl IsolateTier {
             .fold(0usize, |acc, s| acc.saturating_add(s.capacity()))
     }
 
-    /// Maximum bytes this isolate may commit across all its code spaces.
+    /// Maximum bytes this isolate may commit across all its code spaces. With many isolates in the
+    /// process it gets less: an equal part of 96 MiB, but at least 2 MiB.
     pub fn cap(&self) -> usize {
         self.cap
+    }
+
+    /// The cap of this isolate now.
+    fn share(&self) -> usize {
+        share(self.cap, ISOLATES.load(Ordering::Relaxed))
+    }
+
+    /// True if an object of `text_len` bytes with `unwind` has room now. If it finds none and a round is
+    /// due, a round runs first. The code of its function ended `ends` times.
+    pub(crate) fn make_room(
+        &mut self,
+        cx: &mut TierCx<'_>,
+        text_len: usize,
+        unwind: &UnwindSpec,
+        ends: u32,
+    ) -> bool {
+        // No round makes room for an object that is larger than the cap.
+        let need = CodeSpace::min_chunk_len(text_len, unwind).unwrap_or(usize::MAX);
+        let can = need <= self.share();
+        if cfg!(feature = "end-stress") {
+            self.round(cx, need);
+        }
+        let mut found = self.has_room(text_len, unwind);
+        if !found && can && self.brake.due(ends) {
+            self.round(cx, need);
+            found = self.has_room(text_len, unwind);
+        }
+        if can {
+            self.brake.room(found);
+        }
+        found
+    }
+
+    /// True if the object fits, in a new chunk if it must be.
+    fn has_room(&mut self, text_len: usize, unwind: &UnwindSpec) -> bool {
+        // This reservation goes back at once, with its new chunk: the object may still fail.
+        self.spaces.iter().any(|s| s.fits(text_len, unwind))
+            || self.reserve_pending(text_len, unwind.clone()).is_ok()
+    }
+
+    /// Looks at all chunks but the newest one: a later round knows which of their functions ran since then.
+    fn look(&mut self, cx: &mut TierCx<'_>) {
+        let newest = self.spaces.len() - 1;
+        let spaces = &mut self.spaces[..newest];
+        spaces.iter_mut().for_each(|s| s.looked = true);
+        let chunks: Vec<_> = spaces.iter().map(CodeSpace::chunk_range).collect();
+        cx.look(&chunks);
+    }
+
+    /// Ends the code of the chunks that `end::plan` picks and gives the ones back that nothing names any
+    /// more (the module `crate::end`). `need`: the length of the chunk that the caller wants.
+    fn round(&mut self, cx: &mut TierCx<'_>, need: usize) {
+        let from = std::time::Instant::now();
+        let cap = self.share();
+        let before = self.committed();
+        let chunks = self.spaces.len();
+        let ended = cx.round(|r| self.end_chunks(r, cap, need));
+        self.look(cx);
+        self.brake.ran(before - self.committed(), cap);
+        ROUNDS.add(from.elapsed(), ended, chunks - self.spaces.len());
+    }
+
+    /// The part of a round that ends code and gives chunks back: the count of the functions that went
+    /// back to T0.
+    ///
+    /// A `CodeSpace` drops here while the isolate lives. That is right only for a chunk for which
+    /// `Round::unused` says true: no dispatch slot, registry entry, frame or stack word names an
+    /// address in it, and no JS runs before the hook returns.
+    fn end_chunks(&mut self, r: &mut Round<'_>, cap: usize, need: usize) -> usize {
+        let newest = self.spaces.len() - 1;
+        let chunks: Vec<_> = (self.spaces.iter().enumerate())
+            .map(|(i, s)| Chunk {
+                range: s.chunk_range(),
+                may_go: s.looked && i != newest,
+            })
+            .collect();
+        let ranges: Vec<_> = chunks.iter().map(|c| c.range.clone()).collect();
+        let uses = r.uses(&ranges);
+        let pieces: Vec<_> = (uses.iter())
+            .map(|u| Piece {
+                range: u.range(),
+                ran: u.ran(),
+                held: u.held(),
+            })
+            .collect();
+        let mut go = end::plan(&chunks, &pieces, cap, need);
+        let mut ended = 0;
+        for &i in &go {
+            let inside = end::inside(&ranges[i], &uses, |u| u.range().start);
+            ended += uses[inside].iter().filter(|u| r.end(u)).count();
+        }
+        go.sort_unstable();
+        // Without the free end: the end of a chunk is the start of the next one, whose first function has its
+        // entry there.
+        let going: Vec<_> = go.iter().map(|&i| self.spaces[i].taken()).collect();
+        let unused = r.unused(&going);
+        for (&i, _) in go.iter().zip(unused).rev().filter(|(_, unused)| *unused) {
+            release(self.spaces.remove(i));
+        }
+        ended
     }
 
     /// The counts.
@@ -286,7 +415,58 @@ impl Drop for IsolateTier {
         if !std::thread::panicking() {
             // SAFETY: this is the one drop of `spaces`; nothing reads the field after it.
             unsafe { ManuallyDrop::drop(&mut self.spaces) }
+            ISOLATES.fetch_sub(1, Ordering::Relaxed);
         }
+    }
+}
+
+/// A function whose code ended `ends` times asks for code: is a translate worth it? False while the code
+/// memory of the isolate is full and no round is due. An isolate with no state yet has room.
+pub(crate) fn asks(cx: &mut TierCx<'_>, ends: u32) -> bool {
+    let state = cx.state().as_deref_mut();
+    let tier = state.and_then(|s| s.downcast_mut::<IsolateTier>());
+    tier.is_none_or(|t| t.brake.asks(ends))
+}
+
+/// Gives the chunk of `space` back: the unwind registrations, the code memory, then the pages.
+fn release(space: CodeSpace) {
+    #[cfg(any(feature = "end-stress", feature = "small-cap"))]
+    let chunk = space.chunk_range();
+    drop(space);
+    #[cfg(any(feature = "end-stress", feature = "small-cap"))]
+    quarantine(chunk);
+}
+
+/// Keeps the pages of the range `gone`, which was just given back, from the next owner for a while:
+/// a jump to code that ended is then a fault on Linux and Windows, and not a jump into other code. (On
+/// macOS the pages stay readable until somebody takes them.)
+#[cfg(any(feature = "end-stress", feature = "small-cap"))]
+fn quarantine(gone: Range<usize>) {
+    use ep9_platform::CodeChunk;
+    use std::collections::VecDeque;
+    use std::sync::{Mutex, PoisonError};
+    static HELD: Mutex<VecDeque<CodeChunk<'static>>> = Mutex::new(VecDeque::new());
+    /// The bytes in quarantine.
+    const MOST: usize = 32 << 20;
+    let Ok(range) = CodeRange::process() else {
+        return;
+    };
+    // `alloc` gives the lowest free run. Take runs until it is the one that is gone; the others go back.
+    let mut others = Vec::new();
+    while let Ok(chunk) = range.alloc(gone.len()) {
+        if chunk.addr_range() == gone {
+            let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+            held.push_back(chunk);
+            let mut bytes: usize = held.iter().map(|c| c.addr_range().len()).sum();
+            while bytes > MOST {
+                bytes -= held.pop_front().map_or(bytes, |c| c.addr_range().len());
+            }
+            break;
+        }
+        if chunk.addr_range().start > gone.start {
+            break;
+        }
+        others.push(chunk);
     }
 }
 
@@ -525,7 +705,8 @@ impl<'a, 't: 'r, 'r, P: FnMut(Range<usize>, &str)> VmSink<'a, 't, 'r, P> {
     /// at `code.start + direct_entry_off`, and valid P/DP pads after each 0xFB resume marker,
     /// `TierCx::register_form`) that runs the bytecode of `f` and follows the `RuntimeTable`
     /// rules (the contract of `TierCx::install`), and it stays mapped and unchanged while the
-    /// isolate lives: its space is in the isolate's tier state ([`Held::put_back`]).
+    /// isolate lives: its space is in the isolate's tier state ([`Held::put_back`]). (A round
+    /// unmaps a chunk that nothing names any more: `IsolateTier::round`.)
     pub(crate) unsafe fn new(
         cx: &'a mut TierCx<'t>,
         f: FunctionRef<'r>,
@@ -664,6 +845,17 @@ mod tests {
             // unwind info is registered or executed.
             unsafe { UnwindSpec::win64(vec![0u8; 8]) }
         }
+    }
+
+    /// Alone an isolate gets its cap. From 7 isolates on it gets less: an equal part of 96 MiB, or 2 MiB.
+    #[test]
+    fn isolates_share_the_code_memory() {
+        let mib = |n: usize| share(ISOLATE_CODE_CAP, n) as f64 / f64::from(1 << 20);
+        assert_eq!(
+            [0, 1, 6, 8, 48, 64, 1000].map(mib),
+            [16., 16., 16., 12., 2., 2., 2.]
+        );
+        assert_eq!(share(1 << 20, 64), 1 << 20, "a small cap stays");
     }
 
     #[test]
@@ -894,8 +1086,8 @@ mod tests {
         assert_eq!(tier.committed(), CHUNK_LEN);
         assert_eq!(tier.spaces()[0].used(), used_after_r0);
 
-        // 3. Post-copy (`close`) failure retains the chunk and cursor (no free after write,
-        //    H38-Q4).
+        // 3. Post-copy (`close`) failure retains the chunk and cursor (no free of one object after
+        //    a write, H38-Q4).
         let p_close = tier
             .reserve_pending(oversized, unwind.clone())
             .expect("pending close fail");

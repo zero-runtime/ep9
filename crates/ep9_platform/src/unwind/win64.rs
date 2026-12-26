@@ -151,10 +151,11 @@ pub fn data_len(info: &[u8], pads: &[Range<u32>]) -> usize {
     info.len() + if pads.is_empty() { 0 } else { CHAINED_LEN }
 }
 
-/// The function table of 1 text of `text_len` bytes, and the unwind data for the place behind it, at the
-/// next multiple of 4. `info` is the UNWIND_INFO of the prologue at offset 0. A jump from outside enters
-/// each of `pads` with the state of the entry, and the codes of `info` hold at the same distance from
-/// its start: it is the prologue again, or a shorter text for which they say the truth.
+/// The function table of 1 text of `text_len` bytes at the offset `at` (a multiple of 4) of the table's range,
+/// and the unwind data for the place behind it, at the next multiple of 4. `info` is the UNWIND_INFO of the
+/// prologue at offset 0. A jump from outside enters each of `pads` with the state of the entry, and the codes
+/// of `info` hold at the same distance from its start: it is the prologue again, or a shorter text for which
+/// they say the truth. The table counts from the start of its range, the picture from the text:
 ///
 /// ```text
 ///  0 .. P1           info        the prologue, then text with the whole frame
@@ -169,16 +170,18 @@ pub fn data_len(info: &[u8], pads: &[Range<u32>]) -> usize {
 /// `None` if the pads are not in text order, overlap, leave the text, are empty or longer than the
 /// prologue, or if an offset has no 32 bits.
 pub fn function_table(
+    at: usize,
     text_len: usize,
     info: &[u8],
     pads: &[Range<u32>],
 ) -> Option<(Vec<RuntimeFunction>, Vec<u8>)> {
     let end = u32::try_from(text_len).ok()?;
-    let own = end.checked_next_multiple_of(4)?;
+    let at = u32::try_from(at).ok()?;
+    let own = at.checked_add(end)?.checked_next_multiple_of(4)?;
     let chained = own.checked_add(u32::try_from(info.len()).ok()?)?;
-    let part = |begin, end, unwind_info| RuntimeFunction {
-        begin,
-        end,
+    let part = |begin: u32, end: u32, unwind_info| RuntimeFunction {
+        begin: at + begin,
+        end: at + end,
         unwind_info,
     };
     let first = part(0, pads.first().map_or(end, |p| p.start), own);

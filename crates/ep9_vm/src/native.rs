@@ -4818,6 +4818,9 @@ unsafe fn construct_frame<const LEAF: bool>(
 // through the call: a result leaves the first slot above the registers of `fp` as it was (the place where
 // the site goes on) and the result in the second one (the value of a store), and a 0 leaves `off` in the
 // offset slot of `fp`. Only this entry keeps them: a site calls entry 24 itself for a plain miss.
+//
+// No hook and no sample may come between the read of `slot.entry()` and the jump of the text, as for entry
+// 26: a round of the tier could unmap the code (`tier/end.rs`), and the new frame is not in the chain yet.
 
 native_fns! {
     /// [`RuntimeTableTail::access_frame`](crate::layout::RuntimeTableTail::access_frame).

@@ -259,6 +259,11 @@ impl CodeRegistry for RangeRegistry {
     }
 
     fn unregister(&mut self, start: usize) -> Option<CodeEntry> {
+        // Ranges never overlap, so an entry of the map with this start is the one. The end of T1 code does
+        // not wait for the bytecode ranges of all units.
+        if let Some(entry) = self.by_start.get_mut().remove(&start) {
+            return Some(entry);
+        }
         self.settle().remove(&start)
     }
 
@@ -387,6 +392,19 @@ impl DispatchSlot {
     }
 }
 
+impl RangeRegistry {
+    /// Calls `f` for each entry that starts in `range`, by address. (No entry of `later` lies outside `span`.)
+    pub(crate) fn each_in(&self, range: &Range<usize>, f: impl FnMut(CodeEntry)) {
+        let (start, end) = self.span.get();
+        let map = if range.start >= end || range.end <= start {
+            self.by_start.borrow_mut()
+        } else {
+            self.settle()
+        };
+        map.range(range.clone()).map(|(_, e)| *e).for_each(f);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,6 +492,36 @@ mod tests {
         r.register_unit([e(50, 1, 6)].into_iter());
         assert_eq!(r.len(), 2);
         assert_eq!(r.lookup(50).map(|e| e.function), Some(6));
+    }
+
+    /// The entries in a range, and the ranges of a unit wait when it is another place.
+    #[test]
+    fn registry_gives_the_entries_in_a_range() {
+        let mut reg = RangeRegistry::new();
+        reg.register_unit([e(0x3000, 0x100, 1), e(0x2000, 0x100, 2)].into_iter());
+        for at in [0x1000, 0x1100, 0x8000] {
+            reg.register(e(at, 0x100, at)).unwrap();
+        }
+        let starts = |range: Range<usize>| {
+            let mut all = Vec::new();
+            reg.each_in(&range, |e| all.push(e.start));
+            all
+        };
+        assert_eq!(starts(0x1000..0x2000), [0x1000, 0x1100]);
+        assert_eq!(starts(0x3100..0x8000), []);
+        assert_eq!(starts(0x3100..0x8001), [0x8000]);
+        assert_eq!(reg.waiting(), 2);
+        assert_eq!(starts(0x1100..0x3001), [0x1100, 0x2000, 0x3000]);
+        assert_eq!(reg.waiting(), 0);
+        // New code that ends leaves the ranges of a unit where they wait; one of them comes out too.
+        reg.register_unit([e(0x4000, 0x100, 4), e(0x7000, 0x100, 5)].into_iter());
+        for at in [0x8000, 0x1000] {
+            assert_eq!(reg.unregister(at).map(|e| e.start), Some(at));
+        }
+        assert_eq!(reg.waiting(), 2);
+        assert_eq!(reg.unregister(0x4000).map(|e| e.function), Some(4));
+        assert_eq!(reg.unregister(0x8000).map(|e| e.start), None);
+        assert_eq!(reg.waiting(), 0);
     }
 }
 

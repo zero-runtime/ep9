@@ -889,3 +889,185 @@ fn a_refused_owned_commit_gives_the_pages_back() {
     assert_eq!(e.kind(), io::ErrorKind::Unsupported, "{mode}");
     assert_eq!(range.free_bytes(), free);
 }
+
+// ---------------------------------------------------------------------------------------------
+// One unwind registration for a chunk with many pieces of code (`unwind::ChunkUnwind`).
+
+/// Adds the frame function at `base + at` to the info `u` of the chunk at `base`.
+#[cfg(unix)]
+fn add_piece(u: &mut unwind::ChunkUnwind, base: usize, at: usize) -> io::Result<()> {
+    // SAFETY: the program describes the frame function there, which does not run yet.
+    unsafe { u.add(base + at, frame_code().len(), &frame_cfi()) }
+}
+
+#[cfg(windows)]
+fn add_piece(u: &mut unwind::ChunkUnwind, _base: usize, at: usize) -> io::Result<()> {
+    // SAFETY: the 2 entries with the data of `chained_info` describe the frame function there, which does
+    // not run yet.
+    unsafe { u.add(&frame_entries(at)) }
+}
+
+/// The frame function at `at` in its chunk, in 2 entries: its prologue, with the UNWIND_INFO at 24, and the
+/// rest, whose chained UNWIND_INFO at 32 names the first entry.
+#[cfg(windows)]
+fn frame_entries(at: usize) -> [unwind::win64::RuntimeFunction; 2] {
+    let entry = |begin, end, info| unwind::win64::RuntimeFunction {
+        begin: (at + begin) as u32,
+        end: (at + end) as u32,
+        unwind_info: (at + info) as u32,
+    };
+    [entry(0, 5, 24), entry(5, frame_code().len(), 32)]
+}
+
+/// Version 1 with the chain flag, no prologue and no code, then the first entry.
+#[cfg(windows)]
+fn chained_info(at: usize) -> Vec<u8> {
+    let first = frame_entries(at)[0];
+    let words = [0x21, first.begin, first.end, first.unwind_info];
+    words.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+/// The unwinder walks through the first, a middle and the last of many pieces in one chunk, and a panic
+/// goes through them, while the chunk still grows. Two chunks at the same time, dropped in both orders. The
+/// stack is small: a walk to the last piece reads the rules of all of them, and takes no stack for each.
+#[test]
+fn a_chunk_with_many_pieces_unwinds() {
+    let small = std::thread::Builder::new().stack_size(512 << 10);
+    let done = small.spawn(many_pieces).unwrap().join();
+    done.unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+fn many_pieces() {
+    const PIECES: usize = 1000;
+    let range = CodeRange::process().unwrap();
+    let len = 1 << 20;
+    for first_drops_first in [true, false] {
+        let mut chunks = [range.alloc(len).unwrap(), range.alloc(len).unwrap()];
+        let mut both: Vec<_> = chunks
+            .iter_mut()
+            .map(|chunk| {
+                let mut mem = chunk.commit(WxMode::DEFAULT).unwrap();
+                let code = frame_code();
+                #[cfg(windows)]
+                let code = {
+                    use unwind::win64::{UnwindInfoBuilder, reg};
+                    let mut info = UnwindInfoBuilder::new();
+                    info.push_nonvol(1, reg::RBX).alloc(5, 32);
+                    let mut code = code;
+                    code.resize(24, 0xcc);
+                    code.extend(info.encode());
+                    assert_eq!(code.len(), 32);
+                    // The place of `chained_info`.
+                    code.resize(48, 0);
+                    code
+                };
+                assert!(code.len() <= 48);
+                // Pieces with a gap of 16 bytes or more after them, and some with no gap.
+                let mut at = 0;
+                let mut starts = Vec::new();
+                let mut bytes = Vec::new();
+                for i in 0..PIECES {
+                    bytes.resize(at, 0xcc);
+                    bytes.extend(&code);
+                    #[cfg(windows)]
+                    bytes[at + 32..].copy_from_slice(&chained_info(at));
+                    starts.push(at);
+                    at += if i % 5 == 0 {
+                        code.len().next_multiple_of(4)
+                    } else {
+                        64
+                    };
+                }
+                write(&mut mem, 0, &bytes);
+                let base = mem.exec_base();
+                // SAFETY: the code stays mapped and unchanged until the registration drops, before
+                // `mem`; no other thread walks through it.
+                let u = unsafe { unwind::ChunkUnwind::register(base..base + len) }.unwrap();
+                (u, mem, starts)
+            })
+            .collect();
+        let check = |at: usize| {
+            // SAFETY: the frame function is at `at`.
+            let f: FrameFn = unsafe { std::mem::transmute(at) };
+            assert_eq!(call_frame(f, 5, walk_cb), 65);
+            let ips = WALK.with(|w| w.take());
+            let i = ips.iter().position(|&ip| ip == at + RET_OFF);
+            let i = i.unwrap_or_else(|| panic!("the walk misses the piece at {at:#x}: {ips:x?}"));
+            let caller = call_frame as fn(FrameFn, u64, Callback) -> u64 as usize;
+            let next = ips.get(i + 1).copied().unwrap_or(0);
+            assert!(next > caller && next - caller < 4096, "{next:#x}: {ips:x?}");
+            assert!(ips.len() - i >= 4, "the walk stops: {ips:x?}");
+            let r = std::panic::catch_unwind(|| call_frame(f, 41, panic_cb));
+            let m = r.expect_err("the callback panics").downcast::<Marker>();
+            assert_eq!(m.expect("our payload").0, 42);
+        };
+        for i in 0..PIECES {
+            for (u, mem, starts) in &mut both {
+                let base = mem.exec_base();
+                add_piece(u, base, starts[i]).unwrap();
+                if [0, 1, 6, 100, PIECES - 1].contains(&i) {
+                    for j in [0, i / 2, i] {
+                        check(base + starts[j]);
+                    }
+                }
+            }
+        }
+        // A piece before the last one, or outside the chunk, is no piece.
+        for (u, mem, _) in &mut both {
+            let e = add_piece(u, mem.exec_base(), 0).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+            let e = add_piece(u, mem.exec_base(), len).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        }
+        if first_drops_first {
+            drop(both.remove(0));
+            let (_, mem, starts) = &both[0];
+            check(mem.exec_base() + starts[PIECES - 1]);
+        } else {
+            both.pop();
+            let (_, mem, starts) = &both[0];
+            check(mem.exec_base() + starts[PIECES - 1]);
+        }
+    }
+}
+
+/// A chunk takes pieces until its info is full, and then says so.
+#[test]
+fn a_chunk_says_when_its_unwind_info_is_full() {
+    let range = CodeRange::process().unwrap();
+    let mut chunk = range.alloc(page_size()).unwrap();
+    let mem = chunk.commit(WxMode::DEFAULT).unwrap();
+    let base = mem.exec_base();
+    // SAFETY: no code of the chunk runs in this test.
+    let mut u = unsafe { unwind::ChunkUnwind::register(base..base + mem.len()) }.unwrap();
+    let mut n = 0u32;
+    let e = loop {
+        #[cfg(unix)]
+        // SAFETY: as above.
+        let r = unsafe { u.add(base + n as usize * 4, 4, &unwind::cfi::CfiProgram::new()) };
+        #[cfg(windows)]
+        let r = {
+            let entry = |begin, end| unwind::win64::RuntimeFunction {
+                begin: n * 4 + begin,
+                end: n * 4 + end,
+                unwind_info: mem.len() as u32 - 4,
+            };
+            // Entries out of order, an empty one, an unaligned one: no piece.
+            let mut odd = entry(0, 4);
+            odd.unwind_info -= 2;
+            for wrong in [&[entry(2, 4), entry(0, 2)][..], &[entry(4, 4)], &[], &[odd]] {
+                // SAFETY: as above.
+                let e = unsafe { u.add(wrong) }.unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+            }
+            // SAFETY: as above.
+            unsafe { u.add(&[entry(0, 2), entry(2, 4)]) }
+        };
+        if let Err(e) = r {
+            break e;
+        }
+        n += 1;
+    };
+    assert_eq!(e.kind(), io::ErrorKind::OutOfMemory, "{n} pieces");
+    assert!(n >= 80, "{n}");
+}
