@@ -14,10 +14,13 @@ libc = "0.2.191"
 [target.'cfg(windows)'.dependencies]
 # Diagnostics_Debug and Kernel: function tables, RtlVirtualUnwind and FlushInstructionCache for
 # the `unwind` and `jit` modules. They are on in every build, because unit tests build those
-# modules without the features (see [features]).
+# modules without the features (see [features]). Console, JobObjects and Security: `hand_over`.
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_JobObjects",
     "Win32_System_Kernel",
     "Win32_System_Memory",
     "Win32_System_SystemInformation",

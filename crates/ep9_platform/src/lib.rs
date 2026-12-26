@@ -21,6 +21,7 @@
 //! | [`prefetch`] | [`prefetch::prefetch_line`]: a hint to load a cache line soon | PREFETCHT0 / PRFM | always |
 //! | `open_files` | [`raise_open_file_limit`]: the soft limit of open files up to the hard one, as node at its start | `getrlimit`, `setrlimit`; nothing on Windows | always |
 //! | [`signal`] | [`signal::kill`], [`signal::abort`] and the names of the signals, for `process.kill`, `process.abort` and `os.constants` of `ep9_rt`; no handler | `kill`, `tgkill`, `pthread_kill`; `TerminateProcess` | always |
+//! | `hand_over` | [`hand_over()`]: another program in place of this process, for `ep9 check` | `execv`; a child in a job object on Windows | always |
 //!
 //! Unit tests build `jit` and `unwind` without the features, so `cargo test --workspace` runs
 //! their tests.
@@ -28,6 +29,7 @@
 //! Not built yet: handlers of signals and SEH.
 
 pub mod copy;
+mod hand_over;
 #[cfg(any(feature = "jit", test))]
 pub mod jit;
 pub mod linked;
@@ -48,6 +50,7 @@ pub mod unwind;
 pub mod va;
 pub mod waiters;
 
+pub use hand_over::hand_over;
 pub use open_files::raise_open_file_limit;
 pub use spill::{
     SpillAbi, SpilledRegisters, load_word, with_spilled_registers, with_spilled_registers_abi,

@@ -21,6 +21,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 The sync scripts work from any directory. A second run with the same pin and patches does not fetch again. `cargo build --profile dev-opt` gives optimized builds without fat LTO, for fast local work.
 
+`ep9 check [arguments]` checks the types of a TypeScript project: it starts the program tsrs with these arguments (those of tsc, for example `-p tsconfig.json`) and gives its output and its status. It puts `--noEmit true` in front of them, so a check writes no JavaScript; `--noEmit false` and `-b` (a build) do. ep9 looks for tsrs in the environment variable `EP9_TSRS` (a path; `bash scripts/sync-tsrs.sh` makes `third_party/tsrs/target/release/tsrs`), then beside the ep9 program, then in `PATH` (`npm install -g tsrs`). On Windows only a file `.exe` counts, and npm makes a `.cmd`: there `EP9_TSRS` names the `tsrs.exe` of the package `@tsrs/win32-x64` (without it, `ep9 check` prints the path). The status is 127 if there is no tsrs and 126 if it does not start. `ep9 check --help` has the rest.
+
 The runtime (`crates/ep9_rt`; `ep9 run <file>` and the dev binary `ep9rt`), the URL parser (`crates/ep9_url`) and the HTTP parser (`crates/ep9_http`) are members of the root workspace; [crates/ep9_rt/README.md](crates/ep9_rt/README.md) gives the runtime commands. The `ep9_url` tests read the ada-url checkout: run `bash scripts/sync-ada-url.sh` first, or those tests print a skip line. The inspector (`crates/ep9_inspector`) and the AOT build tool (`crates/ep9c`, binary `ep9c`, stage 1 of A1) are their own Cargo workspaces, so `--workspace` does not build them. Test each one with `cargo test --manifest-path crates/<name>/Cargo.toml --locked --target-dir target`.
 
 ## License
