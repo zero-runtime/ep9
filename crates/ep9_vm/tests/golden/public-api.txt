@@ -413,6 +413,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_no_names(&self, impl core::convert::Into
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_own_property(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_property(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn has_units(&self, u64) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn heap_bytes(&mut self) -> (usize, usize)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn initial_name(&mut self, impl core::convert::Into<Local<'s, JsFunction>>) -> core::option::Option<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn integer_prefix(&self, Local<'s, FlatStr>, u32) -> core::option::Option<f64>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn intern(&mut self, Local<'s, JsString>) -> Local<'s, JsKey>
@@ -466,6 +467,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_write_members<T>(&mut self, Local<'s, J
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn key(&mut self, &str) -> Local<'s, JsKey>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn key_for(&self, Local<'s, JsSymbol>) -> core::option::Option<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn late_array(&self, u64) -> LateArray<'s>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn local_tz_changed(&mut self)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn local_tz_epoch(&mut self) -> u64
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn local_tz_offset_ms(&mut self, f64, bool) -> f64
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn make_undetachable(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>

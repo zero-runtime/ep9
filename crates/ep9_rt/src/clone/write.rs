@@ -310,6 +310,7 @@ impl<'s> Writer<'s> {
             }
         }
         let global = cx.global();
+        let o = crate::node::process::clone_form(cx, o)?;
         if cx.is_callable(o) || cx.is_proxy(o) || o.is_same_bits(&global) {
             return Err(self.cannot_clone(cx, o.into()));
         }

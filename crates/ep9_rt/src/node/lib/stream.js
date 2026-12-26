@@ -430,13 +430,20 @@
     return getDefaultHighWaterMark(state.objectMode);
   }
 
+  // ep9: for node's Object.setPrototypeOf(C.prototype, P.prototype), with the same result. An object that has
+  // its parent from its start keeps the fast form of an object, so reads of `stream.write` hit the inline cache.
+  function inherit(C, P) {
+    const constructor = { __proto__: null, value: C, writable: true, enumerable: false, configurable: true };
+    C.prototype = Object.create(P.prototype, { __proto__: null, constructor });
+    Object.setPrototypeOf(C, P);
+  }
+
   // ---- lib/internal/streams/legacy.js ----
 
   function Stream(opts) {
     EE.call(this, opts);
   }
-  Object.setPrototypeOf(Stream.prototype, EE.prototype);
-  Object.setPrototypeOf(Stream, EE);
+  inherit(Stream, EE);
 
   Stream.prototype.pipe = function(dest, options) {
     const source = this;
@@ -1186,8 +1193,7 @@
   const Readable = (() => {
     Readable.ReadableState = ReadableState;
 
-    Object.setPrototypeOf(Readable.prototype, Stream.prototype);
-    Object.setPrototypeOf(Readable, Stream);
+    inherit(Readable, Stream);
     const kErroredValue = Symbol('kErroredValue');
     const kDefaultEncodingValue = Symbol('kDefaultEncodingValue');
     const kDecoderValue = Symbol('kDecoderValue');
@@ -2833,11 +2839,11 @@
 
   // ---- lib/internal/streams/writable.js ----
 
+  let fastWrites;
   const Writable = (() => {
     Writable.WritableState = WritableState;
 
-    Object.setPrototypeOf(Writable.prototype, Stream.prototype);
-    Object.setPrototypeOf(Writable, Stream);
+    inherit(Writable, Stream);
 
     const kOnFinishedValue = Symbol('kOnFinishedValue');
     const kErroredValue = Symbol('kErroredValue');
@@ -2868,6 +2874,18 @@
     const kAfterWritePending = 1 << 28;
     const kBuffered = 1 << 29;
     const kEnded = 1 << 30;
+
+    // ep9: a stream of the process (lib/tty.js) whose file takes a text at once has this bit, and
+    // state[kFastFile] = { own, write, tick }: write(chunk) is a host function that gives true if all of the
+    // chunk is written, else false, and then _write goes its usual way with the same chunk. It is used while the
+    // stream is quiet (kFastMask) and its _write is `own`: the state before and after such a write is the same,
+    // so nobody can see that the steps of a write are left out. `tick`: what kAfterWriteTickInfoValue is for
+    // the usual way, until the first write that goes that way.
+    const kFast = 1 << 31;
+    const kFastFile = Symbol('kFastFile');
+    const kFastReady = kFast | kConstructed | kDefaultUTF8Encoding;
+    const kFastMask = kFastReady | kObjectMode | kDestroyed | kErrored | kEnding | kWriting | kCorked |
+      kBuffered | kNeedDrain;
 
     // TODO(benjamingr) it is likely slower to do it this way than with free functions
     function makeBitMapDescriptor(bit) {
@@ -3244,11 +3262,28 @@
         return err;
       }
 
+      if ((state[kState] & kFast) !== 0 && state[kFastFile].tick !== undefined) {
+        state[kAfterWriteTickInfoValue] = state[kFastFile].tick;
+        state[kFastFile].tick = undefined;
+        state[kState] |= (kAfterWritePending | kAfterWriteTickInfo);
+      }
+
       state.pendingcb++;
       return writeOrBuffer(stream, state, chunk, encoding, cb);
     }
 
     Writable.prototype.write = function(chunk, encoding, cb) {
+      const state = this._writableState;
+      if ((state?.[kState] & kFastMask) === kFastReady && (typeof chunk === 'string' || typeof chunk === 'object') &&
+          (encoding === undefined || encoding === 'utf8' || typeof encoding === 'function')) {
+        const file = state[kFastFile];
+        if (this._write === file.own && file.write(chunk)) {
+          if (typeof encoding === 'function') cb = encoding;
+          if (typeof cb === 'function') afterFastWrite(this, state, file, cb);
+          return true;
+        }
+      }
+
       if (encoding != null && typeof encoding === 'function') {
         cb = encoding;
         encoding = null;
@@ -3437,7 +3472,67 @@
       }
     }
 
+    // ep9: what onwrite does for a write that ended at once and has a callback.
+    function afterFastWrite(stream, state, file, cb) {
+      state.pendingcb++;
+      let { tick } = file;
+      if (tick === undefined && (state[kState] & kAfterWriteTickInfo) !== 0) tick = state[kAfterWriteTickInfoValue];
+      if (tick !== undefined && tick.cb === cb) {
+        tick.count++;
+      } else {
+        tick = { count: 1, cb, stream, state, file };
+        file.tick = tick;
+        process.nextTick(afterFastTick, tick);
+      }
+    }
+
+    function afterFastTick(tick) {
+      const { stream, state, file, cb } = tick;
+      file.tick = undefined;
+      if ((state[kState] & (kAfterWritePending | kNeedDrain)) !== 0) {
+        afterWriteTick(tick);
+        return;
+      }
+      let { count } = tick;
+      while (count-- > 0) {
+        state.pendingcb--;
+        cb(null);
+      }
+      if ((state[kState] & (kDestroyed | kEnding)) !== 0) afterWrite(stream, state, 0, cb);
+    }
+
+    // ep9: for the streams of the process (lib/tty.js, lib/process.js).
+    fastWrites = {
+      inherit,
+      kState,
+      kFastFile,
+      kFastMask,
+      kFastReady,
+      write: Writable.prototype.write,
+      // Texts for `stream` go to the host function `write` from now on; undefined: no longer.
+      set(stream, write) {
+        const state = stream._writableState;
+        if (write === undefined) {
+          state[kState] &= ~kFast;
+          return;
+        }
+        Object.defineProperty(state, kFastFile, { __proto__: null, value: { own: stream._write, write, tick: undefined }, writable: true });
+        state[kState] |= kFast;
+      },
+      // Takes out the chunks that wait in `stream`: the caller writes them, and their callbacks do not run.
+      rest(stream) {
+        const state = stream._writableState;
+        if ((state[kState] & (kBuffered | kDestroyed | kErrored)) !== kBuffered || stream._write !== state[kFastFile]?.own) return [];
+        const rest = state[kBufferedValue].slice(state.bufferedIndex);
+        resetBuffer(state);
+        return rest;
+      },
+      // True if the program has put another function in the place of write().
+      changed: () => Writable.prototype.write !== fastWrites.write || Duplex.prototype.write !== fastWrites.write,
+    };
+
     function afterWriteTick({ stream, state, count, cb }) {
+      if ((state[kState] & kFast) !== 0) state[kFastFile].tick = undefined;
       state[kState] &= ~kAfterWriteTickInfo;
       state[kAfterWriteTickInfoValue] = null;
       return afterWrite(stream, state, count, cb);
@@ -3893,8 +3988,7 @@
 
   // ---- lib/internal/streams/duplex.js ----
 
-  Object.setPrototypeOf(Duplex.prototype, Readable.prototype);
-  Object.setPrototypeOf(Duplex, Readable);
+  inherit(Duplex, Readable);
 
   {
     const keys = Object.keys(Writable.prototype);
@@ -4268,5 +4362,5 @@
     return new FastBuffer(chunk.buffer, chunk.byteOffset, chunk.byteLength);
   };
 
-  return { Stream, text };
+  return { Stream, text, fastWrites };
 })

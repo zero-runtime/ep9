@@ -185,7 +185,8 @@ impl Runtime {
             proc: ProcInfo {
                 argv,
                 exec_path,
-                cwd: base.clone(),
+                cwd: state::Cwd::new(base.clone()),
+                title: Default::default(),
                 start: Instant::now(),
             },
             exit: ExitState::default(),
@@ -203,6 +204,7 @@ impl Runtime {
             serve: crate::serve::State::default(),
             timers: crate::node::timers::State::default(),
             files: crate::node::Files::default(),
+            stdio: Default::default(),
             units: load::Units::new(opts.load_stats),
             inspect: Default::default(),
         });
@@ -243,6 +245,8 @@ impl Runtime {
         };
         self.shared.units.print_stats(&self.shared.out);
         self.shared.out.flush();
+        // (the output of the program goes out before the end of the debugger)
+        crate::node::stdio::finish(&self.shared);
         if let Some(inspector) = self.shared.inspect.get() {
             inspector.end(&self.shared);
         }

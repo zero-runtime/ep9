@@ -49,6 +49,7 @@ export const LEVEL0 = {
   ep9_rt: "host code; the engine below it is in the profile",
   ep9_url: "no engine in its graph",
   ep9_http: "no engine in its graph",
+  ep9_os: "no engine in its graph",
   ep9_inspector: "its own workspace",
   ep9c: "its own workspace",
 };
@@ -80,7 +81,7 @@ const ALWAYS = "if: ${{ !cancelled() }}";
 const FAST = `cargo --config ${PROFILE}`;
 const T_A = "probe::measure_forms -- --ignored --exact --nocapture probe::parse_stack_at_the_cap 2>&1 | tee t-a.log || rc=$?";
 /** The packages that `build + test` leaves out. */
-const OUT = ["ep9_builtins", "xtask", "ep9_frontend", "ep9_intl", "ep9_temporal", "ep9_bigint", "ep9_rx1", "ep9_rt", "ep9_url", "ep9_http"]
+const OUT = ["ep9_builtins", "xtask", "ep9_frontend", "ep9_intl", "ep9_temporal", "ep9_bigint", "ep9_rx1", "ep9_rt", "ep9_url", "ep9_http", "ep9_os"]
   .map((p) => `--exclude ${p}`)
   .join(" ");
 /** A set-up step of a split job, which each of its rows runs: only these may have no part in `if`. */
@@ -289,6 +290,7 @@ export const JOBS = {
         "Fetch the Unicode 17.0.0 files of ep9_url",
         "ep9_url (fmt, clippy, rustdoc, tests in debug and release)",
         "ep9_http (fmt, clippy, rustdoc, tests in debug and release)",
+        "ep9_os (fmt, clippy, rustdoc, tests in debug and release)",
       ],
       "matrix.leg == 'debug' && matrix.target.name == 'linux-x64'": ["ep9_url wasm32 builds and twin tests (simd128 off and on)"],
       "matrix.target.name == 'linux-x64' && matrix.leg == 'debug'": ["rt-guards.mjs and hono-vendor.mjs (self-test, then the checks)", "gc-lint of crates/ep9_rt/src"],

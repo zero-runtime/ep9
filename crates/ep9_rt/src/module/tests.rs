@@ -351,6 +351,53 @@ fn r4_loads_by_format() {
     assert!(hooks.load(&esm).is_ok());
 }
 
+/// A module that takes only the default export of a built-in module gets a module that has only this one:
+/// the other names of `node:process` would make every stream.
+#[test]
+fn a_default_import_of_a_builtin_asks_for_nothing_else() {
+    let d = Dir::new("default-only");
+    let hooks = Hooks::new(Rc::new(RefCell::new(Loader::new(d.path().to_path_buf()))));
+    for (at, (text, want)) in (0..).zip([
+        ("import p from 'process'; p;", "node:process?default"),
+        (
+            "import { default as p } from 'process';",
+            "node:process?default",
+        ),
+        ("import p, { argv } from 'process';", "node:process"),
+        (
+            "import p from 'process'; import { argv } from 'process';",
+            "node:process",
+        ),
+        ("import p, * as all from 'process';", "node:process"),
+        ("import * as all from 'process';", "node:process"),
+        (
+            "import p from 'process'; export * from 'process';",
+            "node:process",
+        ),
+        (
+            "import p from 'process'; export { argv } from 'process';",
+            "node:process",
+        ),
+        ("import 'process';", "node:process"),
+        (
+            "import p from 'node:process'; import { argv } from 'process';",
+            "node:process",
+        ),
+    ]) {
+        let file = name(&d.file(&format!("m{at}.mjs"), text));
+        assert!(hooks.load(&file).is_ok(), "{text}");
+        assert_eq!(
+            hooks.resolve(&file, "process").as_deref(),
+            Ok(want),
+            "{text}"
+        );
+        assert!(hooks.load(want).is_ok(), "{want}");
+        // An import() of the same module comes after its static imports: it gets all names.
+        let later = hooks.resolve(&file, "process");
+        assert_eq!(later.as_deref(), Ok("node:process"), "{text}");
+    }
+}
+
 /// A package tree for the R5-R11 tests (node's rules, G; the e2e group `packages` checks the
 /// same rules against node).
 fn package_tree(d: &Dir) {

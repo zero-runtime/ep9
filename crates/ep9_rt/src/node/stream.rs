@@ -19,6 +19,9 @@ use crate::keep;
 /// The id of the consumers, which `lib/stream.js` makes with the streams.
 const CONSUMERS: &str = "node:stream/consumers";
 
+/// Not a module id: what `lib/stream.js` has for the streams of the process (`lib/tty.js`).
+pub(super) const FAST: &str = "ep9:fast_writes";
+
 /// The functions that both files use.
 const HOST: [(&str, u32, HostFn); 2] = [
     ("errors", 0, event_target::host_errors),
@@ -41,6 +44,8 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> J
     let text = cx.get_v(record, "text")?;
     let consumers = cx.new_object();
     cx.create_data_property_or_throw(consumers, "text", text)?;
+    let fast = cx.get_v(record, "fastWrites")?;
+    keep::mods_set(cx, k, FAST, fast)?;
     keep::mods_set(cx, k, "node:stream", stream)?;
     keep::mods_set(cx, k, CONSUMERS, consumers.into())?;
     Ok(if name == CONSUMERS {

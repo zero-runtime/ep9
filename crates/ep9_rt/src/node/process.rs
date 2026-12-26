@@ -11,6 +11,11 @@
 //!  hooks (the runtime calls them: turn.rs, runtime.rs)
 //!    fatal(err, origin) ─► true if an 'uncaughtException' listener took the error
 //!    beforeExit(code), exit(code)
+//!    stream(id, kind, value, data) stdio.rs: a read or a write of a standard stream ended
+//!    console(fd, text), clear()     stdio.rs: a text of the console for a stream
+//!  consoleState(fd, known) ─► K.console  stdio.rs: how the console writes now
+//!  the calls of the system: sys.rs, signals.rs; the streams: stdio.rs, lib/tty.js; what few
+//!  programs use: lib/process_more.js, loaded at its first use
 //! ```
 #![deny(
     clippy::unwrap_used,
@@ -20,14 +25,17 @@
     clippy::unreachable
 )]
 
-use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local};
+use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
 
-use super::{get, k_of, object_of, shared};
+use super::{get, k_of, object_of, shared, signals, stdio, sys, uv};
 use crate::keep;
 
 /// The node version that `process.version` shows: the node that the e2e programs are checked
 /// against (the setup-node pin of ci.yml). M4 exit items 3 and 4 compare ep9 to this node.
 pub(crate) const NODE_VERSION: &str = "24.22.1";
+
+/// Not a module id: the record of `lib/process_more.js`.
+pub(crate) const MORE: &str = "ep9:process_more";
 
 /// node's name of the platform (`process.platform`, `os.platform()`).
 pub(crate) fn platform() -> &'static str {
@@ -53,7 +61,21 @@ pub(crate) fn arch() -> &'static str {
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let events = get(cx, k, "node:events")?;
     let rt = shared(cx)?;
-    let table: [(&str, u32, HostFn); 12] = [
+    let table: [(&str, u32, HostFn); 24] = [
+        ("load", 1, super::host_load),
+        ("loaded", 1, loaded),
+        ("keepEnv", 2, keep_env),
+        ("builtin", 1, builtin),
+        ("title", 0, title),
+        ("setTitle", 1, set_title),
+        ("ppid", 0, sys::ppid),
+        ("mainModule", 0, main_module),
+        ("exiting", 0, exiting),
+        ("setExiting", 1, set_exiting),
+        ("setTimeZone", 1, sys::set_time_zone),
+        ("kill", 0, signals::kill),
+        ("abort", 0, signals::abort),
+        ("isTTY", 1, stdio::is_tty),
         ("env", 0, env),
         ("getExitCode", 0, get_exit_code),
         ("setExitCode", 1, set_exit_code),
@@ -63,18 +85,17 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         ("nextTick", 1, next_tick),
         ("hrtimeNs", 0, hrtime_ns),
         ("hrtimeBigint", 0, hrtime_bigint),
-        ("writeOut", 1, write_out),
-        ("writeErr", 1, write_err),
         ("errors", 0, super::event_target::host_errors),
     ];
     let n = object_of(cx, &table, k.into())?;
     let v = cx.new_string(&format!("v{NODE_VERSION}"))?;
     cx.create_data_property_or_throw(n, "version", v)?;
     let versions = cx.new_object();
-    let v = cx.new_string(NODE_VERSION)?;
-    cx.create_data_property_or_throw(versions, "node", v)?;
-    let v = cx.new_string(env!("CARGO_PKG_VERSION"))?;
-    cx.create_data_property_or_throw(versions, "ep9", v)?;
+    for (name, v) in VERSIONS {
+        let v = cx.new_string(v)?;
+        let fixed = PropertyDescriptor::data(v.into(), false, true, true);
+        cx.define_property_or_throw(versions, *name, fixed)?;
+    }
     cx.create_data_property_or_throw(n, "versions", versions)?;
     let v = cx.new_string(arch())?;
     cx.create_data_property_or_throw(n, "arch", v)?;
@@ -99,7 +120,201 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         return Err(cx.throw_type_error("ep9_rt: lib/process.js gives no hooks"));
     };
     keep::set_hooks(cx, k, hooks)?;
+    let console = cx.get(r, "consoleState")?;
+    keep::set_console_fn(cx, k, console)?;
+    rt.stdio.process_made();
     Ok(process)
+}
+
+/// `process.versions`: node and ep9, and the 3 parts of node that programs ask for and whose
+/// behaviour ep9 has (the module version, the system errors and signals of libuv, the errors of V8).
+const VERSIONS: &[(&str, &str)] = &[
+    ("node", NODE_VERSION),
+    ("ep9", env!("CARGO_PKG_VERSION")),
+    ("modules", "137"),
+    ("uv", "1.52.1"),
+    ("v8", "13.6.233.17-node.58"),
+];
+
+/// Makes the record of `lib/process_more.js`.
+pub(super) fn make_more<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    let process = get(cx, k, "node:process")?;
+    let errors = get(cx, k, uv::RECORD)?;
+    let n = object_of(cx, &sys::PROCESS, k.into())?;
+    let table: [(&str, u32, HostFn); 12] = [
+        ("load", 1, super::host_load),
+        ("errors", 0, super::event_target::host_errors),
+        ("signals", 0, signals::host_table),
+        ("hasStreams", 0, stdio::has_streams),
+        ("alive", 0, alive),
+        ("nodeConfig", 0, node_config),
+        ("writeErr", 1, write_err),
+        ("chdir", 1, sys::chdir),
+        ("umask", 1, sys::umask),
+        ("ids", 0, sys::ids),
+        ("memory", 0, sys::memory),
+        ("rawDebug", 1, sys::raw_debug),
+    ];
+    for (name, length, f) in table {
+        let f = cx.new_builtin_closure(f, name, length, k);
+        cx.create_data_property_or_throw(n, name, f)?;
+    }
+    let f = super::run_lib(
+        cx,
+        "node:internal/process",
+        include_str!("lib/process_more.js"),
+    )?;
+    cx.call(f, Local::undefined(), &[process, n.into(), errors])
+}
+
+/// The key of `[process.env, the object behind it]` in `K.mods`.
+const ENV: &str = "ep9:env";
+
+/// `n.keepEnv(proxy, env)`: for [`clone_form`].
+fn keep_env<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let k = k_of(cx, &args)?;
+    let pair = cx.new_array();
+    for i in 0..2 {
+        cx.create_data_property_index_or_throw(pair, i as u64, args.get(i))?;
+    }
+    keep::mods_set(cx, k, ENV, pair.into())?;
+    Ok(Local::undefined())
+}
+
+/// What a structured clone copies for `o`: for `process.env`, which is a Proxy here and none in node, the
+/// object behind it; else `o`.
+pub(crate) fn clone_form<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+) -> JsResult<Local<'s, JsObject>> {
+    if !cx.is_proxy(o) {
+        return Ok(o);
+    }
+    let k = keep::of_global(cx)?;
+    let Some(pair) = keep::mods_get(cx, k, ENV)?.and_then(|p| p.as_object()) else {
+        return Ok(o);
+    };
+    let (proxy, env) = (cx.get_index(pair, 0)?, cx.get_index(pair, 1)?);
+    Ok(match env.as_object() {
+        Some(env) if proxy.is_same_bits(&o) => env,
+        _ => o,
+    })
+}
+
+/// `n.loaded(id)`: what `n.load(id)` gives if it was made before, else undefined.
+fn loaded<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let k = k_of(cx, &args)?;
+    let id = super::string_arg(cx, args.get(0), "id")?;
+    Ok(keep::mods_get(cx, k, &id)?.unwrap_or(Local::undefined()))
+}
+
+/// `n.nodeConfig()`: the text of `lib/node_config.json`.
+fn node_config<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(cx.new_string(include_str!("lib/node_config.json"))?.into())
+}
+
+/// `n.alive()`: `[timers, immediates]` that keep the process alive.
+fn alive<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let (timers, immediates) = shared(cx)?.lp.refed();
+    let a = cx.new_array();
+    for (i, n) in [(0, timers), (1, immediates)] {
+        cx.create_data_property_index_or_throw(a, i, Local::number(n as f64))?;
+    }
+    Ok(a.into())
+}
+
+/// `n.builtin(id)`: the exports of a built-in module (rule R1), or undefined for another id.
+fn builtin<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    use crate::module::builtin::{Builtin, lookup};
+    let k = k_of(cx, &args)?;
+    let id = super::string_arg(cx, args.get(0), "id")?;
+    match lookup(&id) {
+        Builtin::Known(name) => get(cx, k, &name),
+        _ => Ok(Local::undefined()),
+    }
+}
+
+/// The getter of `process.title`: `node` until the program sets one.
+fn title<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let rt = shared(cx)?;
+    let t = rt.proc.title.borrow();
+    Ok(cx.new_string(t.as_deref().unwrap_or("node"))?.into())
+}
+
+/// `n.setTitle(title)`: also the name that the system shows.
+fn set_title<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let title = cx.to_rust_string(args.get(0))?;
+    ep9_os::set_title(&title);
+    *shared(cx)?.proc.title.borrow_mut() = Some(title);
+    Ok(Local::undefined())
+}
+
+/// `n.mainModule()`: the module object of a CommonJS entry, or undefined.
+fn main_module<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let k = k_of(cx, &args)?;
+    keep::main_module(cx, k)
+}
+
+/// The getter of `process._exiting`.
+fn exiting<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(Local::boolean(shared(cx)?.exit.exit_emitted.get()))
+}
+
+/// The setter of `process._exiting`.
+fn set_exiting<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let on = cx.to_boolean(args.get(0));
+    shared(cx)?.exit.exit_emitted.set(on);
+    Ok(Local::undefined())
 }
 
 /// Calls `K.hooks.fatal(err, origin)` (`origin` is `uncaughtException` or `unhandledRejection`):
@@ -149,6 +364,7 @@ pub(crate) fn before_exit<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, code: i32
 pub(crate) fn exit_event<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, code: i32) -> JsResult<()> {
     if let Some(f) = keep::hook(cx, k, "exit")? {
         cx.call(f, Local::undefined(), &[Local::int32(code)])?;
+        stdio::hand_over(cx, k)?;
     }
     Ok(())
 }
@@ -168,9 +384,11 @@ fn env<'s>(
 ) -> JsResult<Local<'s>> {
     let o = cx.new_object();
     for (key, value) in std::env::vars_os() {
-        if let (Some(key), Some(value)) = (key.to_str(), value.to_str()) {
-            let v = cx.new_string(value)?;
-            cx.create_data_property_or_throw(o, key, v)?;
+        let (key, value) = (key.to_string_lossy(), value.to_string_lossy());
+        // (Windows keeps the current folder of each drive in names like `=C:`: node does not list them)
+        if !key.starts_with('=') {
+            let v = cx.new_string(&value)?;
+            cx.create_data_property_or_throw(o, &*key, v)?;
         }
     }
     Ok(o.into())
@@ -248,6 +466,9 @@ fn really_exit<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let rt = shared(cx)?;
+    let k = k_of(cx, &args)?;
+    // (its error, a full stack, stops no exit)
+    let _ = stdio::hand_over(cx, k);
     rt.exit.stop.set(Some(code_of(args.get(0)).unwrap_or(0)));
     rt.terminate.terminate();
     // `Cx::poll_interrupt` takes one budget unit and polls when the budget is out (no `Cx` call
@@ -351,19 +572,6 @@ pub(crate) fn chunk_bytes<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Vec<u8>
     Ok(out)
 }
 
-/// `n.writeOut(chunk)`: to stdout (sync).
-fn write_out<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let bytes = chunk_bytes(cx, args.get(0))?;
-    let rt = shared(cx)?;
-    rt.out.print(&bytes);
-    Ok(Local::boolean(true))
-}
-
 /// `n.writeErr(chunk)`: to stderr (sync).
 fn write_err<'s>(
     cx: &mut Cx<'s>,
@@ -373,6 +581,6 @@ fn write_err<'s>(
 ) -> JsResult<Local<'s>> {
     let bytes = chunk_bytes(cx, args.get(0))?;
     let rt = shared(cx)?;
-    rt.out.print_err(&bytes);
+    stdio::print_behind(&rt, 2, &bytes);
     Ok(Local::boolean(true))
 }

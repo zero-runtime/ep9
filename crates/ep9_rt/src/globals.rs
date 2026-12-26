@@ -88,7 +88,7 @@ pub(crate) fn print<'s>(
     }
     line.push('\n');
     match state::current() {
-        Some(rt) => rt.out.print(line.as_bytes()),
+        Some(rt) => crate::node::stdio::print_behind(&rt, 1, line.as_bytes()),
         None => {
             let _ = std::io::stdout().lock().write_all(line.as_bytes());
         }

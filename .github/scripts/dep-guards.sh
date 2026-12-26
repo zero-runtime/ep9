@@ -702,4 +702,12 @@ if grep -q "ep9_cli" <<< "$members" && member_exists ep9_vm && member_exists ep9
   feature_check 22 ep9_vm rx0 off "the workspace with dev edges (--workspace)" --workspace
 fi
 
+# 36) ep9_os (the calls of the system: terminals, the facts of node:os) has no normal or build
+#     dependency but libc and windows-sys. .github/scripts/rt-guards.mjs OSCRATE keeps its unsafe code in
+#     2 files. At the file end, as above.
+if member_exists ep9_os; then deps_within 36 ep9_os libc windows-sys; else bad "(36) ep9_os is no root member"; fi
+
+# 37) ep9_os is reached only from ep9_rt: the check 32 rule and controls.
+rt_only 37 ep9_os
+
 exit "$fail"

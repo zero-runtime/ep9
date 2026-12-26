@@ -24,7 +24,8 @@
 //!    4 CHECK    the immediates queued when the phase began ─► one turn each
 //!               (one that threw leaves its drain to the next one: owes_drain)
 //!    5 CLOSE    the handles that close, the last one closed first ─► one turn each
-//!  alive() = ref'd timers and immediates + pending ops + ref'd or closing handles + open sockets > 0
+//!  alive() = ref'd timers and immediates + pending ops + ref'd or closing handles + open sockets
+//!            + holds > 0 (a hold: a read of stdin, a write to a pipe that is full)
 //!            (an Atomics.waitAsync waiter does not keep the loop alive: node's rule, RT call R3)
 //!
 //!  add_timer: due = clock + delay      (a fresh read, as node's setTimeout: GetNow calls
@@ -110,6 +111,8 @@ pub(crate) enum Task {
         handle: u32,
         token: u32,
     },
+    /// A standard stream has an event: the next one of its list (`node/stdio.rs`).
+    Stream,
     /// No callback: only the drain (the `Atomics.waitAsync` waiters that ended; a checkpoint
     /// resolves their promises).
     Drain,
@@ -230,6 +233,8 @@ struct Core {
     live_ops: HashSet<u32>,
     /// The wake-up handles (message ports).
     handles: Handles,
+    /// What [`Loop::hold`] counts.
+    holds: usize,
 }
 
 /// The loop of one runtime. Its methods take `&self` and borrow the state only inside the
@@ -259,6 +264,7 @@ impl Loop {
                 live_immediates: Immediates::default(),
                 live_ops: HashSet::new(),
                 handles: Handles::new(Order::SYSTEM),
+                holds: 0,
             }),
             clock,
             net: RefCell::new(Net::default()),
@@ -375,6 +381,24 @@ impl Loop {
         });
     }
 
+    /// Something waits for another thread, which will [`Waker::post`]: the loop stays alive until
+    /// [`Loop::release`].
+    pub(crate) fn hold(&self) {
+        self.core.borrow_mut().holds += 1;
+    }
+
+    /// Ends one [`Loop::hold`].
+    pub(crate) fn release(&self) {
+        let mut c = self.core.borrow_mut();
+        c.holds = c.holds.saturating_sub(1);
+    }
+
+    /// The timers and the immediates that keep the loop alive (`process.getActiveResourcesInfo`).
+    pub(crate) fn refed(&self) -> (usize, usize) {
+        let c = self.core.borrow();
+        (c.timers.refed(), c.live_immediates.len())
+    }
+
     pub(crate) fn waker(&self) -> Waker {
         self.reactor.borrow().waker()
     }
@@ -436,6 +460,7 @@ impl Loop {
             || !c.live_immediates.is_empty()
             || !c.live_ops.is_empty()
             || c.handles.alive()
+            || c.holds > 0
             || self.net.borrow().live() > 0
     }
 
@@ -557,7 +582,11 @@ impl Loop {
                 Some(Duration::ZERO)
             } else if let Some(due) = c.timers.next_due() {
                 Some(Duration::from_millis(due.saturating_sub(c.now)))
-            } else if !c.live_ops.is_empty() || c.handles.alive() || self.net.borrow().live() > 0 {
+            } else if !c.live_ops.is_empty()
+                || c.handles.alive()
+                || c.holds > 0
+                || self.net.borrow().live() > 0
+            {
                 None
             } else {
                 Some(Duration::ZERO)

@@ -22,7 +22,9 @@
 //! | `node:events` | embedded JS (`lib/events.js`, a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
 //! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | `event_target.rs` + `lib/errors.js`, `lib/event_target.js` (ports of node's, MIT) and `lib/message_event.js` (a port of undici's, MIT), cached as `K.mods["ep9:errors" \| "ep9:event_target" \| "ep9:message_event"]` | first use |
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
-//! | `node:os` | Rust (`os.rs`) | first use |
+//! | `node:os` | `lib/os.js` (a port of node's, MIT) on the host functions of `sys.rs`, `os.rs` | first use |
+//! | `node:tty` (and `process.stdin`, `process.stdout`, `process.stderr`) | `lib/tty.js`, `lib/colors.js` (ports of parts of node's, MIT) on `stdio.rs`, cached as `K.mods["ep9:stdio" \| "ep9:colors"]` | first use |
+//! | (the errors of system calls; what few programs use of `process`) | `uv.rs` + `lib/uv.js`, `lib/process_more.js` (ports of parts of node's, MIT), cached as `K.mods["ep9:uv" \| "ep9:process_more"]` | first use |
 //! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`: `util.types`, `format`; `inspect.rs`: `util.inspect`) + `lib/util.js`, `lib/inspect.js` (the options tables, cached as `K.mods["ep9:inspect"]`) and `lib/comparisons.js` (`isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
 //! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations, and the usual calls of the sync functions) + `lib/fs.js`, `lib/fs_async.js`, `lib/fs_stats.js` (ports of parts of node's, MIT) | first use; each JS file at the first call that needs it |
 //! | `node:module` | embedded JS (`lib/module*.js`, `lib/source_map.js`, ports of node's; MIT) on Rust (`module.rs`, `../module/`) | first use |
@@ -64,10 +66,14 @@ mod path;
 mod path_win32;
 mod perf_hooks;
 pub(crate) mod process;
+pub(crate) mod signals;
 mod stack;
+pub(crate) mod stdio;
 mod stream;
+mod sys;
 pub(crate) mod timers;
 mod util;
+mod uv;
 pub(crate) mod vm;
 pub(crate) mod worker_threads;
 
@@ -197,10 +203,66 @@ const PROCESS: &[&str] = &[
     "hrtime",
     "uptime",
     "stdout",
+    "stdin",
     "stderr",
     "emitWarning",
     "exit",
+    "abort",
+    "allowedNodeEnvironmentFlags",
+    "availableMemory",
+    "binding",
+    "chdir",
+    "config",
+    "constrainedMemory",
+    "cpuUsage",
+    "debugPort",
+    "dlopen",
+    "domain",
+    "execve",
+    "features",
+    "finalization",
+    "getActiveResourcesInfo",
+    "getBuiltinModule",
+    "hasUncaughtExceptionCaptureCallback",
+    "kill",
+    "memoryUsage",
+    "openStdin",
+    "ppid",
+    "reallyExit",
+    "ref",
+    "report",
+    "resourceUsage",
+    "setSourceMapsEnabled",
+    "setUncaughtExceptionCaptureCallback",
+    "sourceMapsEnabled",
+    "threadCpuUsage",
+    "umask",
+    "unref",
+    #[cfg(unix)]
+    "getegid",
+    #[cfg(unix)]
+    "geteuid",
+    #[cfg(unix)]
+    "getgid",
+    #[cfg(unix)]
+    "getgroups",
+    #[cfg(unix)]
+    "getuid",
+    #[cfg(unix)]
+    "initgroups",
+    #[cfg(unix)]
+    "setegid",
+    #[cfg(unix)]
+    "seteuid",
+    #[cfg(unix)]
+    "setgid",
+    #[cfg(unix)]
+    "setgroups",
+    #[cfg(unix)]
+    "setuid",
 ];
+
+const TTY: &[&str] = &["isatty", "ReadStream", "WriteStream"];
 
 /// The named exports of `node:events` (own keys of `EventEmitter`).
 const EVENTS: &[&str] = &[
@@ -228,6 +290,20 @@ const OS: &[&str] = &[
     "cpus",
     "endianness",
     "availableParallelism",
+    "constants",
+    "devNull",
+    "freemem",
+    "getPriority",
+    "hostname",
+    "loadavg",
+    "machine",
+    "networkInterfaces",
+    "release",
+    "setPriority",
+    "totalmem",
+    "uptime",
+    "userInfo",
+    "version",
 ];
 
 const FS: &[&str] = &[
@@ -412,6 +488,7 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:path" | "node:path/posix" | "node:path/win32" => PATH,
         "node:events" => EVENTS,
         "node:os" => OS,
+        "node:tty" => TTY,
         "node:fs" => FS,
         "node:fs/promises" => FS_PROMISES,
         "node:module" => MODULE,
@@ -682,7 +759,17 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
                 _ => main.into(),
             }
         }
-        "node:os" => os::make(cx, k)?.into(),
+        "node:os" => os::make(cx, k)?,
+        "node:tty" => {
+            let streams = get(cx, k, stdio::RECORD)?;
+            cx.get_v(streams, "tty")?
+        }
+        // Not module ids: the standard streams, the colors, the errors of system calls, and what few
+        // programs use of `process`.
+        stdio::RECORD => stdio::make(cx, k)?,
+        stdio::COLORS => stdio::make_colors(cx, k)?,
+        uv::RECORD => uv::make(cx, k)?,
+        process::MORE => process::make_more(cx, k)?,
         "node:fs" | "node:fs/promises" => fs::make(cx, k, name)?,
         "node:module" => module::make(cx, k)?,
         "node:util" => util::make_util(cx, k)?,
@@ -724,7 +811,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
                 return Ok(v);
             }
             let msg = format!(
-                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads; of node:http, node:https, node:http2, node:net, node:tls, node:dns and node:zlib only the names)"
+                "ep9_rt has no body for the built-in module {name} yet (it has node:process, node:assert, node:assert/strict, node:buffer, node:crypto, node:events, node:path, node:path/posix, node:path/win32, node:os, node:fs, node:fs/promises, node:module, node:util, node:util/types, node:sys, node:timers, node:console, node:vm, node:url, node:stream, node:stream/consumers, node:readline, node:perf_hooks, node:v8, node:querystring, node:timers/promises, node:stream/promises, node:worker_threads, node:tty; of node:http, node:https, node:http2, node:net, node:tls, node:dns and node:zlib only the names)"
             );
             return Err(throw_code(
                 cx,

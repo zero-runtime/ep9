@@ -247,7 +247,13 @@ impl<'a> VmHost<'a> {
         })
     }
 
-    fn report(&self, e: &Exception) {
+    /// The text of the error that ends the program, behind all that the program wrote before.
+    fn report(&mut self, e: &Exception) {
+        let _ = self.iso.with_cx(|cx| {
+            let k = keep::of_global(cx)?;
+            crate::node::stdio::hand_over(cx, k)
+        });
+        crate::node::stdio::settle(&self.shared);
         self.shared.out.error_line(&uncaught_text(e));
         crate::inspect::thrown(e);
     }
@@ -262,7 +268,7 @@ impl<'a> VmHost<'a> {
     /// `uncaughtException` hook threw. Else, in a guarded turn (`node`), it is node's
     /// [`VmHost::error_status`]; in the `--script` entry turn and for a termination from
     /// another thread, 1.
-    fn failed(&self, e: &Exception, threw: bool, node: bool) -> Turn {
+    fn failed(&mut self, e: &Exception, threw: bool, node: bool) -> Turn {
         if e.terminated
             && let Some(code) = self.shared.exit.stop.get()
         {
@@ -658,6 +664,10 @@ impl TurnHost for VmHost<'_> {
                 worker_threads::end_port(&self.shared, id);
                 self.turn(|cx, k| worker_threads::closed(cx, k, id))
             }
+            Task::Stream => match crate::node::stdio::take_event(&self.shared) {
+                Some(e) => self.turn(|cx, k| crate::node::stdio::deliver(cx, k, e)),
+                None => Turn::Continue,
+            },
         }
     }
 

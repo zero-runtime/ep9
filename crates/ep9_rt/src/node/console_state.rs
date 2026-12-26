@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use ep9_vm::{Args, Cx, HostFn, JsResult, Local, ObjectClass};
 
-use super::console::{STDERR, STDOUT, format_with, write_line};
+use super::console::{STDERR, STDOUT, colored, format_with, write_line};
 use super::inspect::{self, Options};
 use super::shared;
 
@@ -49,7 +49,7 @@ pub(super) const METHODS: [(&str, u32, HostFn); 12] = [
     ("groupEnd", 0, group_end),
     ("table", 0, table),
     ("groupCollapsed", 0, group),
-    ("timeStamp", 0, clear),
+    ("timeStamp", 0, time_stamp),
 ];
 
 /// `console.group(...label)`: writes the label if there is one, then adds 2 spaces.
@@ -60,7 +60,8 @@ fn group<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     if !args.is_empty() {
-        let text = format_with(cx, None, &args, 0)?;
+        let opts = colored(cx, STDOUT, &args, 0, false)?;
+        let text = format_with(cx, opts, &args, 0)?;
         write_line(cx, STDOUT, text)?;
     }
     crate::inspect::console(cx, &args, 0);
@@ -84,8 +85,19 @@ fn group_end<'s>(
     Ok(Local::undefined())
 }
 
-/// `console.clear()` and `console.timeStamp()`: nothing where stdout is not a terminal, as here.
+/// `console.clear()`: clears the terminal; nothing if stdout is none.
 fn clear<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    super::stdio::clear(cx)?;
+    Ok(Local::undefined())
+}
+
+/// `console.timeStamp()`: for an inspector only, as in node.
+fn time_stamp<'s>(
     _cx: &mut Cx<'s>,
     _this: Local<'s>,
     _args: Args<'s>,
@@ -252,7 +264,8 @@ fn trace<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let message = format_with(cx, None, &args, 0)?;
+    let opts = colored(cx, STDERR, &args, 0, false)?;
+    let message = format_with(cx, opts, &args, 0)?;
     // The frames: an error made by a host function has the JS frames from its caller down (as in
     // `Error.captureStackTrace`: the prototype gives no name).
     let proto = cx.new_object_with_proto(Local::null());
@@ -448,6 +461,9 @@ fn cell<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
     cx.create_data_property_or_throw(opts, "depth", Local::int32(depth))?;
     cx.create_data_property_or_throw(opts, "maxArrayLength", Local::int32(3))?;
     cx.create_data_property_or_throw(opts, "breakLength", Local::number(f64::INFINITY))?;
+    if super::stdio::colors(cx, STDOUT, false)? {
+        cx.create_data_property_or_throw(opts, "colors", Local::boolean(true))?;
+    }
     let o = Options::from_call(cx, 2, opts.into(), Local::undefined(), Local::undefined())?;
     inspect::inspect_with(cx, v, &o)
 }
@@ -490,7 +506,14 @@ fn draw(columns: &[Column]) -> String {
 /// The columns that `text` takes in a terminal (node's `getStringWidth`: 2 for a wide character,
 /// 0 for a combining one).
 fn width(text: &str) -> usize {
-    text.chars().map(|c| char_width(u32::from(c))).sum()
+    // (a color, `ESC [ 33 m`, has no width)
+    let mut color = false;
+    let seen = text.chars().filter(|c| {
+        let hidden = color || *c == '\u{1b}';
+        color = hidden && *c != 'm';
+        !hidden
+    });
+    seen.map(|c| char_width(u32::from(c))).sum()
 }
 
 fn char_width(c: u32) -> usize {
@@ -522,5 +545,11 @@ mod tests {
         ] {
             assert_eq!(time_text(ms), text);
         }
+    }
+
+    #[test]
+    fn a_color_has_no_width() {
+        assert_eq!(super::width("\u{1b}[33m1200\u{1b}[39m"), 4);
+        assert_eq!(super::width("m\u{4e00}"), 3);
     }
 }

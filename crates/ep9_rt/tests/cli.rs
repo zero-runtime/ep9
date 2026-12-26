@@ -569,6 +569,19 @@ fn with_streams(
     (out.status.code(), text(&out.stdout), text(&out.stderr))
 }
 
+/// A pipe with no reader. (A child that another test starts at this moment can have a copy of the reader for a
+/// while: then the pipe takes a byte, and the next one is tried.)
+#[cfg(unix)]
+fn closed_pipe() -> std::io::PipeWriter {
+    loop {
+        let (reader, mut writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        if std::io::Write::write(&mut writer, b"x").is_err() {
+            return writer;
+        }
+    }
+}
+
 /// A write to the standard output that the system refuses is an error of the call, also if the text
 /// before it came from `console.log`; what `console.log` itself writes is not.
 #[cfg(unix)]
@@ -582,15 +595,13 @@ fn a_write_to_a_closed_pipe_is_epipe() {
     ];
     for before in ["", "console.log('text');"] {
         for call in calls {
-            let (reader, writer) = std::io::pipe().expect("a pipe");
-            drop(reader);
             let src = format!(
                 "const fs = require('fs'); {before} \
                  try {{ {call}; console.error('no error'); }} \
                  catch (e) {{ console.error(e.code, e.syscall, e.message); }} \
                  console.log('more'); process.exitCode = 5;"
             );
-            let (code, _, err) = with_streams(&src, std::process::Stdio::null(), writer);
+            let (code, _, err) = with_streams(&src, std::process::Stdio::null(), closed_pipe());
             assert_eq!(
                 (code, err.as_str()),
                 (Some(5), "EPIPE write EPIPE: broken pipe, write\n"),

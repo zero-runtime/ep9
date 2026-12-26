@@ -53,7 +53,7 @@
 #   sp-tsrs-win ...... tsrs_cli on Windows: recorded, not blocking   (Windows x64)
 #   fuzz-smoke ....... cargo-fuzz, 60 s per target (front end, unit  (Linux x64)
 #                      loader); prints only the crash count and hashes (V9-A17)
-#   rt ............... ep9_rt, ep9_inspector, ep9_url, ep9_http, tsc and prettier (4 targets, 3 or 4 jobs each)
+#   rt ............... ep9_rt, ep9_inspector, ep9_url, ep9_http, ep9_os, tsc and prettier (4 targets, 3 or 4 jobs each)
 #   rx1 .............. RX1 against RX0                               (Linux x64, 2 jobs)
 #   bench-set ........ the bench mode (inputs bench_base, bench_head): (Linux x64,
 #                      cachegrind Ir of ep9 at base and head, BENCH-SET  Linux arm64)
@@ -337,8 +337,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24.22.1'
-      - { name: Run cargo build --workspace --all-targets --locked, run: cargo --config .github/ci-debug-fast.toml build --workspace --all-targets --exclude ep9_builtins --exclude xtask --exclude ep9_frontend --exclude ep9_intl --exclude ep9_temporal --exclude ep9_bigint --exclude ep9_rx1 --exclude ep9_rt --exclude ep9_url --exclude ep9_http --features ep9_vm/fastdiff-hits --locked } # the name m0-exit reads; ci-debug-fast.toml: the engine crates with optimization and all debug checks (CI-TIME); ep9_builtins, xtask, ep9_frontend, ep9_intl, ep9_temporal, ep9_bigint and ep9_rx1: the job crate tests builds and runs their tests; ep9_rt, ep9_url, ep9_http: the rt job; the packages are those of the test step below, so that step builds nothing again; ep9_vm/fastdiff-hits: its dev-dependency turned it on here before
-      - { name: Run cargo test --workspace --locked, run: 'cargo --config .github/ci-debug-fast.toml test --workspace --exclude ep9_builtins --exclude xtask --exclude ep9_frontend --exclude ep9_intl --exclude ep9_temporal --exclude ep9_bigint --exclude ep9_rx1 --exclude ep9_rt --exclude ep9_url --exclude ep9_http --features ep9_vm/fastdiff-hits --locked' } # the name m0-exit and m1-exit read; the packages that are left out: the job crate tests (CI-BUILDTEST-SHARD, CI-TIME, CI-SPLIT; the depth_tests of ep9_frontend there too); ep9_rt, ep9_url, ep9_http: the rt job; the profile and the features: those of the build step above; what still runs at opt-level 0: the list in the job crate tests
+      - { name: Run cargo build --workspace --all-targets --locked, run: cargo --config .github/ci-debug-fast.toml build --workspace --all-targets --exclude ep9_builtins --exclude xtask --exclude ep9_frontend --exclude ep9_intl --exclude ep9_temporal --exclude ep9_bigint --exclude ep9_rx1 --exclude ep9_rt --exclude ep9_url --exclude ep9_http --exclude ep9_os --features ep9_vm/fastdiff-hits --locked } # the name m0-exit reads; ci-debug-fast.toml: the engine crates with optimization and all debug checks (CI-TIME); ep9_builtins, xtask, ep9_frontend, ep9_intl, ep9_temporal, ep9_bigint and ep9_rx1: the job crate tests builds and runs their tests; ep9_rt, ep9_url, ep9_http, ep9_os: the rt job; the packages are those of the test step below, so that step builds nothing again; ep9_vm/fastdiff-hits: its dev-dependency turned it on here before
+      - { name: Run cargo test --workspace --locked, run: 'cargo --config .github/ci-debug-fast.toml test --workspace --exclude ep9_builtins --exclude xtask --exclude ep9_frontend --exclude ep9_intl --exclude ep9_temporal --exclude ep9_bigint --exclude ep9_rx1 --exclude ep9_rt --exclude ep9_url --exclude ep9_http --exclude ep9_os --features ep9_vm/fastdiff-hits --locked' } # the name m0-exit and m1-exit read; the packages that are left out: the job crate tests (CI-BUILDTEST-SHARD, CI-TIME, CI-SPLIT; the depth_tests of ep9_frontend there too); ep9_rt, ep9_url, ep9_http, ep9_os: the rt job; the profile and the features: those of the build step above; what still runs at opt-level 0: the list in the job crate tests
       # Spike B's native entry (plan M0 month 2, D21): the ep9_vm `spike-native` tests run
       # native code on every target, Windows x64 included (crates/ep9_vm/src/tests/native.rs).
       # The feature is never in the ep9 graph (dep-guards check 11), so it gets its own build.
@@ -2110,7 +2110,7 @@ jobs:
   #               ep9_inspector (fmt, clippy, rustdoc, tests in debug and
   #               release); ep9_url (the ada-url sync, the Unicode 17.0.0 files, fmt, clippy,
   #               rustdoc, tests in debug and release; 2 wasm32 builds and twin tests on linux-x64);
-  #               ep9_http (fmt, clippy, rustdoc, tests in debug and release; R40 W4-3)
+  #               ep9_http (fmt, clippy, rustdoc, tests in debug and release; R40 W4-3); ep9_os (the same)
   #   release run  windows-x64 only: `ep9 run` in release (the other targets: in the leg release)
   # Why: in run 47824949498 the debug e2e test programs_pass_under_gc_stress took 4175 s on
   # windows-x64 (M), and the one job ran it twice (default features, then --no-default-features),
@@ -2331,6 +2331,16 @@ jobs:
           cargo rustdoc --locked -p ep9_http --lib -- -D warnings --document-private-items
           cargo test --locked -p ep9_http
           cargo test --locked -p ep9_http --release
+      # crates/ep9_os: the calls of the system (terminals, the facts of node:os), with libc and
+      # windows-sys; its tests run here only.
+      - name: ep9_os (fmt, clippy, rustdoc, tests in debug and release)
+        if: ${{ !cancelled() && matrix.leg == 'debug' }}
+        run: |
+          cargo fmt -p ep9_os --check
+          cargo clippy --locked -p ep9_os --all-targets -- -D warnings
+          cargo rustdoc --locked -p ep9_os --lib -- -D warnings --document-private-items
+          cargo test --locked -p ep9_os
+          cargo test --locked -p ep9_os --release
       # R38 phase U6c: the 369 cases of urlpatterntestdata.json (the ada-url checkout synced
       # above) on the URLPattern of ep9rt, with node 24.22.1 checking the same cases, and every
       # 37th case under --gc-stress (crates/ep9_rt/tests/urlpattern.rs). The release cargo test
