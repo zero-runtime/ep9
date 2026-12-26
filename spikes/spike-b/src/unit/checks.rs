@@ -879,8 +879,9 @@ fn scrub_stack() {
 
 // ---- (d) threads -----------------------------------------------------------------------------
 
-/// Calls of each runtime-table entry through the counting table.
-static COUNTS: [AtomicU64; 26] = [const { AtomicU64::new(0) }; 26];
+/// Calls of each runtime-table entry through the counting table. The entries 26 and 27 have a convention of
+/// their own, so they are not counted.
+static COUNTS: [AtomicU64; 29] = [const { AtomicU64::new(0) }; 29];
 
 macro_rules! counting {
     ($($name:ident = $idx:literal, $($field:ident).+, ($($a:ident: $t:ty),*);)*) => {$(
@@ -926,6 +927,7 @@ counting! {
     c_call_frame = 23, tail.call_frame, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64);
     c_access_push = 24, tail.access_push, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64);
     c_construct_frame = 25, tail.construct_frame, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64);
+    c_access_frame = 28, tail.access_frame, (cx: *mut NativeCx, fp: *mut u64, off: u32, v: u64, h: u64, o: u64);
 }
 
 /// In place of the entries 26 and 27: only T1 text of form T comes to them, with a convention of its own, so
@@ -970,6 +972,7 @@ static COUNTING: RuntimeTable = RuntimeTable {
         construct_frame: c_construct_frame,
         call_site: c_no_site,
         resume_site: c_no_site,
+        access_frame: c_access_frame,
     },
 };
 

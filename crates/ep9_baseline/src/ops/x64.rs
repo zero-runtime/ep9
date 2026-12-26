@@ -914,6 +914,19 @@ impl Ops for X64 {
         Ok(self.asm.offset())
     }
 
+    fn call_rt_case(&mut self, entry: u32) -> OpResult<u32> {
+        // T1 and T2 are the argument registers r8 and r9.
+        const { assert!(matches!((reg(R::T1), reg(R::T2)), (R8, R9))) };
+        self.call_rt_off(entry, Arg::R(R::Acc))
+    }
+
+    fn set_off_slot(&mut self, slot: i64) -> OpResult {
+        // The callee reads the low 32 bits.
+        let d = disp(slot.checked_mul(8).ok_or(OpError::Range)?)?;
+        self.put(e::mov_load(RDX, Mem::new(FP, d)));
+        Ok(())
+    }
+
     fn is_no_number(&mut self, r: R, offset: u64, l: Label) -> OpResult {
         debug_assert!(offset.is_power_of_two());
         self.put(e::mov_rr(S0, reg(r)));

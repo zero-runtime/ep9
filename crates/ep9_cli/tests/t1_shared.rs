@@ -12,7 +12,8 @@
 //! each access in 1 function: a block of the site, the routine, no in-line path),
 //! `objects/add-fields.js`, `objects/instance-of-sites.js`, each way out of a private name, an
 //! accessor, a class field initializer and a megamorphic name (`classes/private-ways.js`,
-//! `classes/field-ways.js`, `objects/accessor-ways.js`, `objects/megamorphic-ways.js`),
+//! `classes/field-ways.js`, `objects/accessor-ways.js`, `objects/accessor-throws.js`,
+//! `objects/engine-getters.js`, `objects/megamorphic-ways.js`),
 //! `arith/wide-results.js` (a result that is no int32), `functions/known-state.js` and
 //! `known-ways.js` (what a template leaves out, `templates/block.rs`, and the ways on which it must
 //! not), `misc/known-truth.js` (`!0`, `!!x`, a compare as a value), `conv/masks-and-constants.js`,
@@ -30,7 +31,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PROGRAMS: [&str; 24] = [
+const PROGRAMS: [&str; 26] = [
     "arith/bit-operands",
     "arrays/element-sites",
     "arrays/literal-elements",
@@ -45,7 +46,9 @@ const PROGRAMS: [&str; 24] = [
     "functions/many-sites-mixed",
     "functions/many-sites-operators",
     "functions/many-sites-stores",
+    "objects/accessor-throws",
     "objects/accessor-ways",
+    "objects/engine-getters",
     "objects/add-fields",
     "objects/instance-of-sites",
     "objects/megamorphic-ways",

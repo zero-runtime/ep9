@@ -107,6 +107,8 @@ pub struct RtEntries {
     pub call_site: u32,
     /// 27, `resume_site` (the code after a pad P of form T).
     pub resume_site: u32,
+    /// 28, `access_frame` (the getter or the setter of a case that form T text found).
+    pub access_frame: u32,
 }
 
 /// The Value bits that T1 code compares with or makes (`ep9_value::encoding`).
@@ -564,6 +566,8 @@ pub struct SharedFacts {
     /// The handler kind of a load of a missing property. It and `ProtoFacts::proto_load` are the 2
     /// least kinds.
     pub missing: u32,
+    /// The handler kind of a load whose holder is a prototype in dictionary mode.
+    pub dictionary_holder: u32,
     /// The handler kind of the add of a field: `ProtoFacts::holder` is its target shape and
     /// `ProtoFacts::location` the new field.
     pub add: u32,
@@ -704,16 +708,22 @@ impl StubFacts {
     }
 }
 
-/// The result 0 of `RtEntries::access_push` that pushed a frame (`ep9_vm::layout::ACCESS_*`).
+/// What `RtEntries::access_push` and `RtEntries::access_frame` give for a pushed frame
+/// (`ep9_vm::layout::ACCESS_*`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AccessFacts {
     /// `Cx.out_acc` for a pushed frame.
     pub pushed: u64,
+    /// The result of `RtEntries::access_frame` for a pushed frame of form T code (`Cx.out_pc` is the
+    /// start of the code).
+    pub entered: u64,
     /// The slots between the registers of the caller and that frame: the first one is for the text,
     /// the last one holds the value of a store.
     pub slots: u32,
     /// The runtime id of `RunClassFieldsInitializer`.
     pub initializer: u32,
+    /// The frame slot of the bytecode offset (an int32 Value).
+    pub offset_slot: i32,
 }
 
 /// The facts of `RtEntries::construct_frame` (`ep9_vm::layout::CONSTRUCT_FRAME_*`), whose operand is the

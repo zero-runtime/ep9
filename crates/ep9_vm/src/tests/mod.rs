@@ -466,3 +466,6 @@ mod return_ahead;
 mod short_steps;
 // The short call path of T0 (call_short.rs).
 mod call_short;
+
+// T1-ACCESS-FRAME: entry 28 `access_frame` against entry 24 (t1_access_frame.rs). At the file end.
+mod t1_access_frame;

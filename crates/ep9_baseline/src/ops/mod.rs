@@ -510,6 +510,11 @@ pub trait Ops {
     fn set_off(&mut self, off: u32) -> OpResult;
     /// [`Ops::call_rt`] with the offset that [`Ops::set_off`] left in its argument register.
     fn call_rt_off(&mut self, entry: u32, arg: Arg) -> OpResult<u32>;
+    /// [`Ops::call_rt_off`] with the accumulator as its value and 2 more operands, `T1` and `T2` (an
+    /// `RtFn3` entry).
+    fn call_rt_case(&mut self, entry: u32) -> OpResult<u32>;
+    /// [`Ops::set_off`] with the int32 Value in the frame slot `slot`.
+    fn set_off_slot(&mut self, slot: i64) -> OpResult;
     /// `r` is no number, else `l`. A number (an int32 or a double) is at or above `offset`, the
     /// offset of a double (a power of 2).
     fn is_no_number(&mut self, r: R, offset: u64, l: Label) -> OpResult;

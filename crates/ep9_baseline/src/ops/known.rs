@@ -231,6 +231,8 @@ impl Ops for KnownOps {
         ld_off(dst: R, base: R, off: R, f: SmiField, at: u32);
         set_off(off: u32);
         call_rt_off(entry: u32, arg: Arg) -> OpResult<u32>;
+        call_rt_case(entry: u32) -> OpResult<u32>;
+        set_off_slot(slot: i64);
         is_no_number(r: R, offset: u64, l: Label);
         kind_in(h: R, set: R, miss: Label);
         barrier(host: R, heap: u32, gc_state: u32, miss: Label);

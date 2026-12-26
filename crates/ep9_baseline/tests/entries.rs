@@ -65,7 +65,8 @@ fn the_seams_call_entries_20_and_21() {
 fn form_t_seams_call_entries_22_and_7() {
     let rt = layout().rt;
     assert_eq!((rt.unwind, rt.call_push), (7, 22));
-    assert_eq!((rt.construct_frame, rt.call_site), (25, 26));
+    assert_eq!((rt.access_push, rt.construct_frame), (24, 25));
+    assert_eq!((rt.call_site, rt.access_frame), (26, 28));
     let nested = [
         rt.call_any,
         rt.construct,

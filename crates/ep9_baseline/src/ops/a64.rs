@@ -4,8 +4,8 @@
 //! x0-x3 (the Rust ABI of the T0 handlers) and leaves with `br x16`.
 
 use ep9_masm::enc::a64::{
-    self as e, Cond, EncError, PairMode, Reg, SP, Shift, X0, X1, X2, X3, X9, X10, X11, X12, X13,
-    X16, X17, X26, X27, X28, X29, X30, XZR,
+    self as e, Cond, EncError, PairMode, Reg, SP, Shift, X0, X1, X2, X3, X4, X5, X9, X10, X11, X12,
+    X13, X16, X17, X26, X27, X28, X29, X30, XZR,
 };
 use ep9_masm::{Arch, Assembler, Form, Label, Target};
 
@@ -855,6 +855,17 @@ impl Ops for A64 {
         )?;
         self.put(e::blr(CALL))?;
         Ok(self.asm.offset())
+    }
+
+    fn call_rt_case(&mut self, entry: u32) -> OpResult<u32> {
+        self.put(e::mov(X4, reg(R::T1)))?;
+        self.put(e::mov(X5, reg(R::T2)))?;
+        self.call_rt_off(entry, Arg::R(R::Acc))
+    }
+
+    fn set_off_slot(&mut self, slot: i64) -> OpResult {
+        // The callee reads the low 32 bits.
+        self.mem(true, X2, FP, 8 * slot)
     }
 
     fn is_no_number(&mut self, r: R, offset: u64, l: Label) -> OpResult {

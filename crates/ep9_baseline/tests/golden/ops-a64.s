@@ -478,6 +478,16 @@ mov x0, x28
 mov x1, x26
 ldr x16, [x28, #2248]
 blr x16
+// op call_rt_case
+mov x4, x10
+mov x5, x11
+mov x3, x0
+mov x0, x28
+mov x1, x26
+ldr x16, [x28, #2248]
+blr x16
+// op set_off_slot
+ldur x2, [x26, #-64]
 // op is_no_number
 tst x0, #0xfffe000000000000
 b.ne .Lis_no_number

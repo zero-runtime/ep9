@@ -2056,11 +2056,12 @@ const RUNTIME_TABLE_TAIL: crate::layout::RuntimeTableTail = crate::layout::Runti
     construct_frame: rt_construct_frame,
     call_site: crate::t1_call::call_site,
     resume_site: crate::t1_call::resume_site,
+    access_frame: rt_access_frame,
 };
 
 /// The entries from 14 on in declaration order (the tail of `RuntimeTable::ENTRIES`).
 #[cfg(feature = "spike-native")]
-const TAIL_ENTRIES: [(&str, usize, &str); 14] = [
+const TAIL_ENTRIES: [(&str, usize, &str); 15] = [
     ("step1", layout::RT_STEP1, "RtFn1"),
     ("run_t0", layout::RT_RUN_T0, "RtFn1"),
     ("record_call", layout::RT_RECORD_CALL, "RtFn1"),
@@ -2075,6 +2076,7 @@ const TAIL_ENTRIES: [(&str, usize, &str); 14] = [
     ("construct_frame", layout::RT_CONSTRUCT_FRAME, "RtFn1"),
     ("call_site", layout::RT_CALL_SITE, "RtSite"),
     ("resume_site", layout::RT_RESUME_SITE, "RtSite"),
+    ("access_frame", layout::RT_ACCESS_FRAME, "RtFn3"),
 ];
 
 /// The length of `RuntimeTable::ENTRIES`: the 14 entries of its literal, then [`TAIL_ENTRIES`].
@@ -4789,4 +4791,391 @@ unsafe fn construct_frame<const LEAF: bool>(
     count_construct_frame(ConstructFrame::T0);
     cx.out_pc = fi.code;
     layout::CALL_FRAME_T0
+}
+
+// ---- T1-ACCESS-FRAME: entry 28 `access_frame` ---------------------------------------------------
+//
+// ```text
+// T1 code (form T), a named load or store --28--> rt_access_frame(cx, fp, off, acc, h, o), a leaf:
+//     `h` is a getter or a setter case of the receiver `o` whose function has form T code
+//                                 --> ACCESS_ENTERED: its frame, the code start in `out_pc`
+//     another function: a tail jump to rt_access_frame_any, the same steps, and also
+//       a getter that only reads a field (`accessor::direct_read`)      --> its value
+//       a function that runs in T0                                      --> 0, as entry 24 with a frame
+//     a setter that pushes no such frame: a tail jump to rt_access_setter, the call of T0
+//       (`slow::property::set_cached`)                                  --> the value of the store, or 0
+//     a getter that pushes no such frame: a tail jump to rt_access_getter
+//       a getter of the engine with a leaf form (`call::getter_form`)   --> its value
+//       another one: the call of T0 (`slow::property::get_cached`)      --> its value, or 0
+//     no such case, and a call that T0 polls or samples: a tail jump to rt_access_rest, entry 24 with
+//       the words of the text kept
+// ```
+//
+// The text has found the case, as `ic::front` does, so nothing is decoded and no slot is read. The tests
+// are those of [`push_accessor`], and the frame is the same one.
+//
+// Three words are for the shared text of the sites (`templates/tail.rs`), which has no register that lives
+// through the call: a result leaves the first slot above the registers of `fp` as it was (the place where
+// the site goes on) and the result in the second one (the value of a store), and a 0 leaves `off` in the
+// offset slot of `fp`. Only this entry keeps them: a site calls entry 24 itself for a plain miss.
+
+native_fns! {
+    /// [`RuntimeTableTail::access_frame`](crate::layout::RuntimeTableTail::access_frame).
+    ///
+    /// # Safety
+    /// The [`RuntimeTable`] contract for `(cx, fp, off)`: `fp` is the live top frame of form T code, and
+    /// `off` a `GetNamedProperty`, a `GetNamedPropertyStar` or a `SetNamedProperty` of its function. `h`
+    /// is undefined, or the case that the slot of this instruction has for the ShapeId of the receiver `o`, a
+    /// cell.
+    /// `acc` is the accumulator.
+    unsafe fn rt_access_frame(
+        cx: *mut NativeCx,
+        fp: *mut u64,
+        off: u32,
+        acc: u64,
+        h: u64,
+        o: u64,
+    ) -> u64 {
+        // One body for each kind: the frames of the 2 differ by the argument.
+        match crate::ic::setter::accessor_case(h) {
+            // SAFETY: caller contract, and `c` is the case `h` of that kind.
+            Some((c, false)) => unsafe { access_frame::<false>(cx, fp, off, acc, c, o) },
+            // SAFETY: as above.
+            Some((c, true)) => unsafe { access_frame::<true>(cx, fp, off, acc, c, o) },
+            // SAFETY: caller contract.
+            None => unsafe { rt_access_rest(cx, fp, off, acc) },
+        }
+    }
+
+    /// [`rt_access_push`] for an access that [`rt_access_frame`] does not do: it keeps the words of the text.
+    ///
+    /// # Safety
+    /// As [`rt_step1`], for a frame `fp` of form T code.
+    #[inline(never)]
+    unsafe fn rt_access_rest(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> u64 {
+        // SAFETY: caller contract: `fp` is the live top frame, so the slots above its registers are free.
+        let (at, place) = unsafe {
+            let at = fp.add(FrameRef(fp).info().register_count as usize);
+            (at, *at)
+        };
+        // SAFETY: caller contract.
+        let r = unsafe { rt_access_push(cx, fp, off, acc) };
+        // SAFETY: as above, and `fp` is live after a result. After a 0 the frame can be gone, but then no
+        // other frame is at its place yet.
+        unsafe {
+            if r == 0 {
+                *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32);
+                return 0;
+            }
+            // JS that ran above `fp` wrote its frames there.
+            *at = place;
+            *at.add(layout::ACCESS_SLOTS - 1) = r;
+        }
+        r
+    }
+
+    /// [`rt_access_frame`] for the accessor `f` (its bit 0: a setter) that is not in form T code with as
+    /// many parameters as arguments, or that may only read a field. A function of its own, reached by a
+    /// tail jump, so the direct call saves no register for it.
+    ///
+    /// # Safety
+    /// As [`rt_access_frame`]; `f` is a FUNCTION cell, plus 1 for a setter, and `o` an object.
+    #[inline(never)]
+    unsafe fn rt_access_frame_any(
+        native_cx: *mut NativeCx,
+        fp: *mut u64,
+        off: u32,
+        acc: u64,
+        f: u64,
+        o: u64,
+    ) -> u64 {
+        use crate::dispatch::call_word;
+        // SAFETY: caller contract, as in `call_frame`.
+        let cx = unsafe { &mut *native_cx.cast::<Cx>() };
+        let (f, set) = (f & !1, f & 1 != 0);
+        let fi = object::function_info(f);
+        if fi.vector.get() == UNDEFINED {
+            return if set {
+                // SAFETY: caller contract.
+                unsafe { rt_access_setter(native_cx, fp, off, acc, f, o) }
+            } else {
+                // SAFETY: caller contract.
+                unsafe { rt_access_getter(native_cx, fp, off, f, o) }
+            };
+        }
+        // SAFETY: a function with a vector has bytecode.
+        let reads = !set && unsafe { crate::accessor::may_read_field(fi) };
+        if reads && let Some(v) = crate::accessor::direct_read_of(cx.rt(), fi, object::cell(f), o) {
+            count_access(fp, off);
+            return v;
+        }
+        // The usual function that runs in T0.
+        if fi.slot.call_word() & !call_word::SLOPPY == u32::from(set) << 1 {
+            // SAFETY: caller contract. The word says: as many parameters as arguments, and no class
+            // constructor.
+            if unsafe { !push_fitting(cx, fp, off, acc, f, fi, o, set) } {
+                // SAFETY: caller contract; nothing changed.
+                return unsafe { rt_access_rest(native_cx, fp, off, acc) };
+            }
+            count_access(fp, off);
+            cx.out_pc = fi.code;
+            cx.tier.out_acc = layout::ACCESS_PUSHED;
+            return 0;
+        }
+        let caller = FrameRef(fp).info();
+        let pc = caller.code.wrapping_add(off as usize);
+        // Entry 24 samples the callee of the last unit.
+        let pushed = cx.budget > 1
+            // SAFETY: caller contract: `f` is a function, `o` a live Value, `pc` the instruction at `off`.
+            && unsafe { push_accessor(cx, fp, pc, caller, f, o, set.then_some(acc)) }.is_some();
+        if !pushed {
+            // SAFETY: caller contract; nothing changed.
+            return unsafe { rt_access_rest(native_cx, fp, off, acc) };
+        }
+        count_access(fp, off);
+        if is_threaded(fi) {
+            cx.out_pc = core::ptr::with_exposed_provenance(fi.slot.entry());
+            return layout::ACCESS_ENTERED;
+        }
+        0
+    }
+
+    /// [`rt_access_frame`] for a setter `f` whose call pushes no frame of the VM loop: a host function, a
+    /// bound function, a proxy, a function that has not run yet. The call of T0
+    /// (`slow::property::set_cached`): the value of the store, or the step result 0 of a throw. GC point (JS
+    /// runs).
+    ///
+    /// # Safety
+    /// As [`rt_access_frame`]; `f` is a callable and `o` an object.
+    #[inline(never)]
+    unsafe fn rt_access_setter(
+        cx: *mut NativeCx,
+        fp: *mut u64,
+        off: u32,
+        acc: u64,
+        f: u64,
+        o: u64,
+    ) -> u64 {
+        // SAFETY: caller contract, as in `call_frame`.
+        let cx = unsafe { &mut *cx.cast::<Cx>() };
+        let caller = FrameRef(fp).info();
+        let at = fp.wrapping_add(caller.register_count as usize);
+        // SAFETY: caller contract: `fp` is the live top frame, and the text wrote the word above it.
+        let place = unsafe { *at };
+        let pc = caller.code.wrapping_add(off as usize);
+        let r = slow::property::set_cached(cx, fp, pc, f, o, acc);
+        count_access(fp, off);
+        let r = if r == 0 {
+            // The exception goes to its handler (GC point), as in `access_result`.
+            cx.tier.out_acc = slow::unwind(cx, fp, pc);
+            0
+        } else {
+            // The JS of the setter can have let a debugger in.
+            crate::debug::after_step(cx, fp, pc, r)
+        };
+        // SAFETY: caller contract, and as in `rt_access_rest`.
+        unsafe {
+            if r == 0 {
+                *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32);
+            } else {
+                *at = place;
+                *at.add(layout::ACCESS_SLOTS - 1) = r;
+            }
+        }
+        r
+    }
+
+    /// [`rt_access_frame`] for a getter `f` whose call pushes no frame of the VM loop: a host function, a
+    /// bound function, a proxy, a function that has not run yet, any getter of a string, or undefined (no
+    /// getter). The value, or the step result 0 of a throw. GC point (JS runs).
+    ///
+    /// # Safety
+    /// As [`rt_access_frame`]; `f` is a callable or undefined.
+    #[inline(never)]
+    unsafe fn rt_access_getter(cx: *mut NativeCx, fp: *mut u64, off: u32, f: u64, o: u64) -> u64 {
+        // SAFETY: caller contract, as in `call_frame`.
+        let cx = unsafe { &mut *cx.cast::<Cx>() };
+        let caller = FrameRef(fp).info();
+        let at = fp.wrapping_add(caller.register_count as usize);
+        if object::is_function(f) {
+            let fi = object::function_info(f);
+            // A getter of the engine that runs no JS: its leaf form (`leaf.rs`), as in T0.
+            if fi.leaf_key == crate::leaf::GETTER
+                && let Some(v) = call::getter_form(cx, fi, at.wrapping_add(layout::ACCESS_SLOTS), o)
+            {
+                count_access(fp, off);
+                return v;
+            }
+        }
+        // SAFETY: caller contract: `fp` is the live top frame, and the text wrote the word above it.
+        let place = unsafe { *at };
+        let pc = caller.code.wrapping_add(off as usize);
+        let r = slow::property::get_cached(cx, fp, pc, f, o);
+        count_access(fp, off);
+        let r = if r == 0 {
+            // The exception goes to its handler (GC point), as in `access_result`.
+            cx.tier.out_acc = slow::unwind(cx, fp, pc);
+            0
+        } else {
+            // The JS of the getter can have let a debugger in.
+            crate::debug::after_step(cx, fp, pc, r)
+        };
+        // SAFETY: caller contract, and as in `rt_access_push`.
+        unsafe {
+            if r == 0 {
+                *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32);
+            } else {
+                *at = place;
+            }
+        }
+        r
+    }
+}
+
+/// `tier-stats`: one access that entry 28 did, at `off` of the frame `fp` ([`dsl::count_step`], as entry 24).
+///
+/// [`dsl::count_step`]: crate::interp::dsl::count_step
+#[inline(always)]
+fn count_access(fp: *mut u64, off: u32) {
+    #[cfg(feature = "tier-stats")]
+    {
+        let code = FrameRef(fp).info().code.wrapping_add(off as usize);
+        // SAFETY: the callers have an instruction start of the verified code of the live frame `fp`.
+        crate::interp::dsl::count_step(unsafe { *code });
+    }
+    #[cfg(not(feature = "tier-stats"))]
+    let _ = (fp, off);
+}
+
+/// The instructions of entry 28.
+#[cfg(debug_assertions)]
+fn is_accessor_site(o: Opcode) -> bool {
+    use Opcode as O;
+    matches!(
+        o,
+        O::GetNamedProperty | O::GetNamedPropertyStar | O::SetNamedProperty
+    )
+}
+
+/// The body of [`rt_access_frame`] for the handler cell `c` of a getter case, or with `SET` of a setter case.
+///
+/// # Safety
+/// As [`rt_access_frame`].
+#[inline(always)]
+unsafe fn access_frame<const SET: bool>(
+    native_cx: *mut NativeCx,
+    fp: *mut u64,
+    off: u32,
+    acc: u64,
+    c: ep9_heap::CellPtr,
+    o: u64,
+) -> u64 {
+    use crate::dispatch::call_word;
+    #[cfg(debug_assertions)]
+    assert!(insn_start(fp, off) && site_insn(fp, off, is_accessor_site).is_some());
+    // SAFETY: caller contract: `cx` came from `&mut Cx`, whose borrow is not used while native code
+    // runs.
+    let cx = unsafe { &mut *native_cx.cast::<Cx>() };
+    no_call_mark(cx);
+    // SAFETY: caller contract.
+    let rest = || unsafe { rt_access_rest(native_cx, fp, off, acc) };
+    let key = || {
+        #[cfg(debug_assertions)]
+        if let Some((insn, _)) = site_insn(fp, off, is_accessor_site) {
+            return FrameRef(fp).info().constant(insn.operand(1) as u32);
+        }
+        UNDEFINED
+    };
+    // The text compares ShapeIds, and a symbol and a BigInt have the one of a string (0): the case of a site
+    // with strings is not theirs.
+    let object = object::is_object(o);
+    if !object && !crate::kinds::is_string(o) {
+        return rest();
+    }
+    let Some(f) = crate::ic::setter::accessor_of::<SET>(cx.rt(), c, o, key) else {
+        return rest();
+    };
+    // A string has cases too, and a sloppy getter gets it wrapped: that is no frame of this entry.
+    if !object || !object::is_function(f) {
+        if SET {
+            if object && f != UNDEFINED {
+                // SAFETY: caller contract, and `f` is the setter of the case.
+                return unsafe { rt_access_setter(native_cx, fp, off, acc, f, o) };
+            }
+            return rest();
+        }
+        // SAFETY: caller contract, and `f` is the getter of the case.
+        return unsafe { rt_access_getter(native_cx, fp, off, f, o) };
+    }
+    let fi = object::function_info(f);
+    let argc = u32::from(SET);
+    // Form T code, no class constructor (`call_word::NEVER`), and as many parameters as arguments.
+    let word = fi.slot.call_word() & !call_word::SLOPPY;
+    let lean = fi.slot.form() == crate::dispatch::FORM_THREADED
+        && word == call_word::NATIVE | argc << 1
+        // SAFETY: the function has form T code, so it has bytecode.
+        && (SET || !unsafe { crate::accessor::may_read_field(fi) });
+    if !lean {
+        // SAFETY: caller contract, and `f` is a FUNCTION, whose bit 0 is 0.
+        return unsafe { rt_access_frame_any(native_cx, fp, off, acc, f | u64::from(SET), o) };
+    }
+    debug_assert!(is_threaded(fi));
+    // SAFETY: caller contract, and the word of `fi` has as many parameters as arguments.
+    if unsafe { !push_fitting(cx, fp, off, acc, f, fi, o, SET) } {
+        return rest();
+    }
+    count_access(fp, off);
+    cx.out_pc = core::ptr::with_exposed_provenance(fi.slot.entry());
+    layout::ACCESS_ENTERED
+}
+
+/// The frame of the accessor `f`, a function `fi` of this realm with a vector and as many parameters as
+/// arguments (0, or with `set` 1), as [`push_accessor`] makes it, and `Cx::out_fp`. False: nothing changed,
+/// for a function of another realm, a stack with no room, a call that polls or samples.
+///
+/// # Safety
+/// As [`rt_access_frame`]; `f` is a FUNCTION with the info `fi`, no class constructor, and `o` an object.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn push_fitting(
+    cx: &mut Cx,
+    fp: *mut u64,
+    off: u32,
+    acc: u64,
+    f: u64,
+    fi: &crate::unit::FunctionInfo,
+    o: u64,
+    set: bool,
+) -> bool {
+    debug_assert!(fi.is_bytecode() && fi.vector.get() != UNDEFINED);
+    let argc = u32::from(set);
+    if object::function_realm(f) != cx.realm || cx.budget <= 1 {
+        return false;
+    }
+    let base = fp.wrapping_add(FrameRef(fp).info().register_count as usize + layout::ACCESS_SLOTS);
+    let nfp = base.wrapping_add(argc as usize + 1 + HEADER);
+    let top = nfp.wrapping_add(fi.register_count as usize);
+    // Room for the last pass of `fill_frame_registers`, as in `call_frame`.
+    if top.wrapping_add(FILL).addr() > cx.stack_limit.addr() {
+        return false;
+    }
+    cx.budget -= 1;
+    cx.out_fp = nfp;
+    // SAFETY: `fp` is the live top frame, so the slots from its registers to `stack_limit` are free, and
+    // the frame of `nfp` with `FILL` more slots lies in them (the size test). The return pc is null until
+    // the text writes the marker: nothing walks the frame before (no GC point and no call lies between).
+    unsafe {
+        *fp.offset(slot::BYTECODE_OFFSET) = crate::frame::int32_bits(off as i32);
+        // The text wrote the accumulator into the slot, which is the value of a store.
+        if set {
+            *nfp.offset(slot::PARAM0) = acc;
+        } else {
+            *base.sub(1) = UNDEFINED;
+        }
+        *nfp.offset(slot::RECEIVER) = o;
+        let context = || object::function_context(f);
+        call::write_call_header::<false>(nfp, fi, f, argc, fp, core::ptr::null(), context);
+        fill_frame_registers(nfp, top);
+    }
+    true
 }

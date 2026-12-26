@@ -47,7 +47,7 @@ use crate::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, Value};
 /// The word of a stack slot that nothing wrote.
 pub(super) const MARK: u64 = 0x7FF8_0000_DEAD_BEEF;
 /// The stack words that the tests mark and read, from the top of the caller frame.
-const WORDS: usize = 64;
+pub(super) const WORDS: usize = 64;
 /// A budget with no poll and no record.
 pub(super) const QUIET: i64 = BUDGET / 2;
 
@@ -1526,7 +1526,7 @@ fn t1_frame_the_layout() {
             offset_of!(layout::RuntimeTable, tail.call_frame),
             size_of::<layout::RuntimeTable>()
         ),
-        (184, 184, 224)
+        (184, 184, 232)
     );
     let s = Site {
         off: 0,
@@ -1710,7 +1710,7 @@ fn set_record(iso: &Isolate, fp: *mut u64, slot: u32, key: u64, value: u64) {
 }
 
 /// The word index of `Cx::out_fp`, moved by `i` slots, in the words of [`State`].
-fn word_at(cx: &Cx, fp: *mut u64, i: isize) -> usize {
+pub(super) fn word_at(cx: &Cx, fp: *mut u64, i: isize) -> usize {
     let word = (cx.out_fp.addr() - top(fp).addr()) / 8;
     word.checked_add_signed(i).expect("in the frames")
 }

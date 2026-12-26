@@ -17,8 +17,14 @@ use ep9_masm::finalize_jit;
 
 /// The translation of function 1 of `src` with `own_sites` and `sites_max`.
 fn text(src: &str, arch: Arch, own_sites: u32, sites_max: u32) -> Translation {
+    text_in(Control::Nested, src, arch, own_sites, sites_max)
+}
+
+/// [`text`] in the form `control`.
+fn text_in(control: Control, src: &str, arch: Arch, own_sites: u32, sites_max: u32) -> Translation {
     let u = unit(src);
     let mut r = request(&u.functions[1], arch, DataReg::Vector);
+    r.control = control;
     r.layout.shared.own_sites = own_sites;
     r.layout.ic.sites_max = sites_max;
     translate(&r).expect("translates")
@@ -133,6 +139,25 @@ fn the_sizes_of_the_site_forms() {
         (site, forms(Arch::A64), forms(Arch::X64))
     });
     assert_eq!(got, rows, "(site, aarch64, x86-64)");
+    // Form T: the block of a named access has a table call for a miss, and 2 jumps to the shared ways of the
+    // accessors.
+    let rows: [(&str, [u32; 3], [u32; 3]); 2] = [
+        ("o.a;", [208, 152, 88], [292, 210, 114]),
+        ("o.a = v;", [244, 188, 96], [332, 243, 122]),
+    ];
+    let got = rows.map(|(site, ..)| {
+        let forms = |arch| {
+            [(1000, 1000), (0, 1000), (0, 1)].map(|(own, max)| {
+                let len = |n| {
+                    let t = text_in(Control::Threaded, &sites(site, n), arch, own, max);
+                    t.desc.text.len() as u32
+                };
+                (len(40) - len(20)) / 20
+            })
+        };
+        (site, forms(Arch::A64), forms(Arch::X64))
+    });
+    assert_eq!(got, rows, "form T: (site, aarch64, x86-64)");
 }
 
 #[test]

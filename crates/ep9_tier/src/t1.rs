@@ -344,6 +344,7 @@ pub(crate) fn layout() -> VmLayout {
             construct_frame: rt(layout::RT_CONSTRUCT_FRAME),
             call_site: rt(layout::RT_CALL_SITE),
             resume_site: rt(layout::RT_RESUME_SITE),
+            access_frame: rt(layout::RT_ACCESS_FRAME),
         },
         values: ValueBits {
             undefined: Value::UNDEFINED.to_bits(),
@@ -441,8 +442,10 @@ pub(crate) fn layout() -> VmLayout {
         },
         access: ep9_baseline::AccessFacts {
             pushed: layout::ACCESS_PUSHED,
+            entered: layout::ACCESS_ENTERED,
             slots: layout::ACCESS_SLOTS as u32,
             initializer: ep9_bytecode::RuntimeId::RunClassFieldsInitializer as u32,
+            offset_slot: (layout::FP_BYTECODE_OFFSET / 8) as i32,
         },
         construct: ep9_baseline::ConstructFacts {
             slot: layout::CONSTRUCT_FRAME_SLOT,
@@ -473,6 +476,7 @@ pub(crate) fn layout() -> VmLayout {
             own_sites: OWN_SITES,
             kind_poly: layout::KIND_POLY_IC,
             missing: layout::IC_HANDLER_MISSING as u32,
+            dictionary_holder: layout::IC_HANDLER_PROTO_DICT_LOAD as u32,
             add: layout::IC_HANDLER_ADD as u32,
             slots_capacity: layout::SLOTS_CAPACITY,
             slots_data: layout::SLOTS_DATA,

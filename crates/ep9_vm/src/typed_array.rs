@@ -92,6 +92,28 @@ pub(crate) fn fixed_length(o: u64) -> Option<u64> {
     Some(v.as_number().expect("a view's length") as u64)
 }
 
+/// `length` of the value `o` as a Value, if `o` is a TypedArray: TypedArrayLength, and 0 for a view that
+/// is out of bounds. No JS, not a GC point.
+#[inline(always)]
+pub(crate) fn length_of(rt: &Runtime, o: u64) -> Option<u64> {
+    if !kinds::is_object(o) {
+        return None;
+    }
+    // Only views have these 2 elements kinds.
+    match crate::elements::kind_of(o) {
+        // The word that the view keeps, which is 0 after a detach ([`detach_view`]).
+        ek::TYPED_FIXED => Some(rd(cell(o), layout::VIEW_LENGTH as usize)),
+        ek::TYPED_VARIABLE => Some(buffer_length_of(rt, o)),
+        _ => None,
+    }
+}
+
+/// [`length_of`] of the TypedArray `o` whose length depends on its buffer.
+#[inline(never)]
+fn buffer_length_of(rt: &Runtime, o: u64) -> u64 {
+    length_value(length(rt, o).unwrap_or(0))
+}
+
 /// The Value of a length or offset field.
 fn length_value(n: u64) -> u64 {
     match i32::try_from(n) {

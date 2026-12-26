@@ -662,6 +662,17 @@ pub struct RuntimeTableTail {
     /// Entry 27, the code after each pad P of form T: the native record, then the direct pad after the
     /// marker (`t1_call.rs`). A jump of the text reaches it, with the handler arguments.
     pub resume_site: RtSite,
+    /// Entry 28, a named access of form T that is no field of its receiver: `(cx, fp, off, v, h, o)`
+    /// for the `GetNamedProperty`, `GetNamedPropertyStar` or `SetNamedProperty` at `off`, with the
+    /// receiver `o`, the case `h` that the site has for its shape (a handler cell; undefined: none) and
+    /// the accumulator `v`. It does what entry 24 does, and gives its results. One is new, for a getter or a
+    /// setter with form T code whose call T0 makes with no poll and no sample: [`ACCESS_ENTERED`], with the
+    /// frame in `Cx::out_fp` and the start of the code in `Cx::out_pc`; the text writes the return pc before
+    /// a GC point can come. The text writes both [`ACCESS_SLOTS`] before it asks: a native word, and `v` (the
+    /// value of a store). After a value the first one has that word and the last one the value; after a 0 the
+    /// offset slot of `fp` has `off`. Above a frame that ends at the end of the VM stack they lie in its
+    /// `SITE_ROOM` slots.
+    pub access_frame: RtFn3,
 }
 
 /// VM_LAYOUT. Entry 14 (T1 S4b): the step entry `step1` (class S).
@@ -1020,3 +1031,14 @@ const _: () = {
     let limit = crate::function_info::push_word::limit(5);
     assert!(limit == 5 << CALL_SITE_ARGC_SHIFT | CALL_SITE_LOW_BITS);
 };
+
+// ---- the direct call of a getter or a setter from T1 text: entry 28 ----
+// Appended at the end, so no line above moves: 1 more field at the end of [`RuntimeTableTail`], an
+// H13 index (H13-Q3), and 1 result of it; no version moves (C-18).
+/// VM_LAYOUT. Entry 28: the direct accessor call of form T `access_frame`.
+pub const RT_ACCESS_FRAME: usize = offset_of!(RuntimeTable, tail.access_frame);
+/// The result of entry 28 for a pushed frame whose callee has form T code: no Value has these bits.
+pub const ACCESS_ENTERED: u64 = 3;
+/// IC_LAYOUT. IC_HANDLER cell [`IC_HANDLER_KIND`]: a load whose property is in the table of a prototype in
+/// dictionary mode (`ic::hk::PROTO_DICT_LOAD`), so no field and no accessor. A fact that exists already.
+pub const IC_HANDLER_PROTO_DICT_LOAD: i32 = crate::ic::hk::PROTO_DICT_LOAD;
