@@ -384,6 +384,7 @@ name = "ep9_tier"
 version = "0.0.0"
 dependencies = [
  "ep9_baseline",
+ "ep9_builtins",
  "ep9_bytecode",
  "ep9_frontend",
  "ep9_masm",

@@ -64,7 +64,7 @@ The first weekly check (MODES-CHECK-w13, plan v9 rule 29) found no broken mode r
 | L-A build capability | link time | which code **producers** exist | Cargo features `jit` (runtime codegen) and `aot` (unit emission) (P02:184; P08:116-119) | `jit` forwards to `ep9_platform` (`crates/ep9_vm/Cargo.toml:28`). Since M5-P0 (C-23) `ep9_vm` reads it only to pick its presets: the `jit` preset needs it (`crates/ep9_vm/src/exec.rs:75-77`) and it makes `jit` the default preset (`crates/ep9_vm/src/exec.rs:148-154`); no code producer exists yet |
 | L-P process permit (new, F13) | before the first isolate | which producers may **run** in this process; bounded by L-A | one process-wide setting; workers inherit it | none. One 128 MiB code range serves every isolate (H07:52; H22:40), so W^X is a process property |
 | L-B isolate policy | isolate creation | which code kinds may be **installed**, their rank, accepted lowering classes, thresholds, run-time fact inputs, load policy; bounded by L-P | new `ExecOptions` (opaque) passed to a new entry point `Isolate::new_with(IsolateConfig, ExecOptions)` (proposal, section 1.2) | `IsolateConfig` has 8 public fields (`crates/ep9_vm/src/isolate.rs:52-74`), among them `feedback_threshold` and `compiler: Option<&'static CompilerHooks>`. It is a core `embed:` line of the Frozen H20 core (golden:622; `crates/ep9_vm/tests/h20_core.rs:33-34`; H20:88). `--jitless` and `--unit` are named in `crates/ep9_cli/src/main.rs:2` but not parsed. Since M5-P0 (P0-VM5, C-23) `Isolate::new_with(IsolateConfig, ExecOptions)` exists (`crates/ep9_vm/src/isolate.rs:277`) with the opaque `ExecOptions` of `crates/ep9_vm/src/exec.rs` (presets `jit` and `jitless`, the `feedback` setter); its golden lines are `embed (not core)` (golden:435; orchestrator decision M5-P0-ORCH-1: FREEZE-M1 decides on the core). M5-P0 stored the options. Since M5-P3 (PROFILE6) the feedback mode is read: `Isolate::new_with` picks the `ics_only` T0 handler table per `Cx` (`Dispatch::table`), and `profile::records` reads the mode on the cold paths, at polls and at the match-loop entry (the `exec.rs` module doc; the PROFILE6 H16 rewrite row of 2026-10-29); the preset is read only by the M-R6 check of `new_with` |
-| L-C function state | run time | which code a function **has** and **runs** | code set + dispatch slot (section 3) | one slot `{kind, entry}` per FunctionInfo (H14:69; `crates/ep9_vm/src/function_info.rs:68`) |
+| L-C function state | run time | which code a function **has** and **runs** | code set + dispatch slot (section 3) | one slot `{kind, entry}` per FunctionInfo (H14:69; `crates/ep9_vm/src/function_info.rs:69`) |
 
 Rules:
 
@@ -190,7 +190,7 @@ The layering of P02:236-259 stays. Compilers sit above `ep9_vm` (P02:245-249).
 | Seam | Shape (proposal) | Why | Today |
 |---|---|---|---|
 | S-1 CompileRequest / CodeDesc | Both compilers take one request value and return one code description. Both finalizers take a CodeDesc | One deopt reader, one dependency list and one install path for JIT code and unit code | `ep9_masm` with `finalize_jit` and `finalize_unit` is planned (H34:9, H34:27-28) but does not exist yet (H34:62) [2026-11-07, M7-P2 integration fixer (A2-MASM need 3): built in M7-P2 A2-MASM: `crates/ep9_masm` has `finalize_jit` (feature `jit`) and `finalize_unit` (feature `aot`), and each takes one `CodeDesc` (the H34 fill row of 2026-11-07); no compiler makes a `CodeDesc` yet] |
-| S-2 TierHooks | A struct of function pointers inside `ExecOptions` (never in `IsolateConfig`, section 1.2): `on_hot(fn, reason)`, `on_osr(fn, offset)`, `on_invalidate(code)`. A missing hook is a no-op | `ep9_vm` cannot link the compilers. This is the `CompilerHooks` pattern (`crates/ep9_vm/src/compiler.rs:43-56`). [2026-10-29, M5-P1 fixer; MC-w18-8:] `ExecOptions` derives `Copy, PartialEq, Eq` (an H20 golden line), so a hook field is `Copy` data behind a `&'static` type with its own equality: `derive(PartialEq)` over a fn-pointer field fails under `-D warnings` (`unpredictable_function_pointer_comparisons`); REPRL2's fuzz-hook seat follows this (`FuzzHooks`). `Runtime::exec` is a `pub` `Cell` set after `builtins::prepare` (`Isolate::new_with`), so code that reaches the `Runtime` could change it; "fixed at creation" is a rule of the callers until FREEZE-M1 B3 decides the core | none: no hook from `ep9_vm` to a compiler, no hotness counter after the vector exists (`crates/ep9_vm/src/function_info.rs:88-90`) |
+| S-2 TierHooks | A struct of function pointers inside `ExecOptions` (never in `IsolateConfig`, section 1.2): `on_hot(fn, reason)`, `on_osr(fn, offset)`, `on_invalidate(code)`. A missing hook is a no-op | `ep9_vm` cannot link the compilers. This is the `CompilerHooks` pattern (`crates/ep9_vm/src/compiler.rs:43-56`). [2026-10-29, M5-P1 fixer; MC-w18-8:] `ExecOptions` derives `Copy, PartialEq, Eq` (an H20 golden line), so a hook field is `Copy` data behind a `&'static` type with its own equality: `derive(PartialEq)` over a fn-pointer field fails under `-D warnings` (`unpredictable_function_pointer_comparisons`); REPRL2's fuzz-hook seat follows this (`FuzzHooks`). `Runtime::exec` is a `pub` `Cell` set after `builtins::prepare` (`Isolate::new_with`), so code that reaches the `Runtime` could change it; "fixed at creation" is a rule of the callers until FREEZE-M1 B3 decides the core | none: no hook from `ep9_vm` to a compiler, no hotness counter after the vector exists (`crates/ep9_vm/src/function_info.rs:89-91`) |
 | S-3 one merge | `ep9_facts::merge(sources) -> FactSet`, used by the JIT and by `ep9_aot` | P04:239-242 draws two merge boxes today. `ep9_facts` depends on `ep9_bytecode` only (H16:98), so both sides can call it | none |
 
 A jitless build installs no TierHooks. Its tier manager still does unit load, PIN, deopt and fuse swaps. This keeps H27 true: the jitless build keeps the loader and the deoptimizer (P02:184; P08:117). [2026-12-16, lane L3, the T1 producer PR, route MC-w72-1:] The jitless jobs live in ep9_vm in every build: unit load in unit_loader.rs, PIN in the code set of select.rs, deopt in deopt.rs, fuse swaps in fuse.rs. ep9_tier (the T1 tier manager) has exec_options in every build, and the code space, the publish and the hook tables behind jit; ep9_cli and ep9_test262 take it with default-features = false and forward jit (dep-guards checks 9 and 29).
@@ -256,10 +256,10 @@ Rules:
 ### 3.1 Objects
 
 ```
- FunctionInfo (per isolate, shared by realms; repr(C); "New fields go at the end", crates/ep9_vm/src/function_info.rs:64-65)
+ FunctionInfo (per isolate, shared by realms; repr(C); "New fields go at the end", crates/ep9_vm/src/function_info.rs:65-66)
  +--------------------------------------------+
  | slot: DispatchSlot @0                       |  kind u8 @0; bytes 1-7 are Rust padding today; entry @8
- |   ... existing fields (:59-80) ...          |  (crates/ep9_vm/src/dispatch.rs:77-86, asserted crates/ep9_vm/src/dispatch.rs:126-129)
+ |   ... existing fields (:59-80) ...          |  (crates/ep9_vm/src/dispatch.rs:77-86, asserted crates/ep9_vm/src/dispatch.rs:127-130)
  | + code_set: *const CodeSet   (new, at end)  |  null while the function has only bytecode [2026-11-09, M7-P4 A2-LOADER: as built, the last field `code_set: OnceCell<Box<UnitCode>>` (`crates/ep9_vm/src/unit_loader.rs`): empty unless a unit gave the function a code set; no T0 path reads it (MC-w29-7)]
  | + hotness: Cell<u32>         (new, at end)  |  H23 budget units after the vector exists
  +--------------------------------------------+
@@ -280,7 +280,7 @@ Rules:
 
 - The slot stays the only hot read. A call reads one slot, and no code patches a call site (H14:69).
 - Slot bytes 1-7 are Rust padding (`kind: Cell<u8>` then `entry: Cell<usize>`, `crates/ep9_vm/src/dispatch.rs:77-82`). This design does not reserve them. A field put there later moves no offset (`KIND_OFFSET` 0, `ENTRY_OFFSET` 8, `crates/ep9_vm/src/dispatch.rs:85-86`), so the room exists without a contract change now. [2026-12-25, lane t0-steps, at the line end so no line moves:] As built: byte 1 holds the code form since 2026-12-16 and bytes 4 to 7 the call word since this date (H14:69); bytes 2 and 3 are padding. The 2 offsets are the same.
-- `CodeEntry` has no metadata handle today (`crates/ep9_vm/src/dispatch.rs:133-142`). The deoptimizer needs pc -> code object -> exit record -> exit counter. The handle comes with `DEOPT_META_VERSION` 1.
+- `CodeEntry` has no metadata handle today (`crates/ep9_vm/src/dispatch.rs:134-143`). The deoptimizer needs pc -> code object -> exit record -> exit counter. The handle comes with `DEOPT_META_VERSION` 1.
 - Bytecode life: M-R7 (section 1.1).
 - Cost: two words per FunctionInfo, plus a CodeSet only for functions that ever get native code or a breakpoint (est.).
 - Contradiction C6: the spikes install unit code in an Opt slot (SCP:26; H14:67). Production rule: the loader installs AotBaseline or AotOpt (H35:73), never Opt. The Opt marker stays spike-only.
@@ -297,7 +297,7 @@ Rules:
                  obj.deps intact (per isolate, section 3.5), obj.variant.cpu bits present:
        return obj
    return Interp(debug copy if session.connected and f has one, else normal)    -- or Lazy, once H04-Q1 builds it [2026-12-17: built for eval code]
- every event ends with:  f.slot := select(f, policy, session)   (one slot write, crates/ep9_vm/src/dispatch.rs:120-123)
+ every event ends with:  f.slot := select(f, policy, session)   (one slot write, crates/ep9_vm/src/dispatch.rs:121-124)
 ```
 
 - `select()` is a pure function. It can be tested with fake code objects and no codegen (C-15).

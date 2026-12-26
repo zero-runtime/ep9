@@ -210,7 +210,7 @@ impl Ops for KnownOps {
         marker();
         addr(dst: R, l: Label);
         pad_jc();
-        enter_record_t(resume: bool) -> OpResult<Vec<UnwindRow>>;
+        enter_record_t() -> OpResult<Vec<UnwindRow>>;
         leave_t(pc: R, fp: R, table: u32) -> OpResult<Vec<UnwindRow>>;
         is_kind(r: R, off: u32, kind: u8, miss: Label);
         ld_elem(dst: R, base: R, key: R, at: u32);
@@ -255,5 +255,11 @@ impl Ops for KnownOps {
         f_to_int32(dst: R, f: F, tag: u64, miss: Label);
         stub_case(h: R, id: R, name: R, s: StubCase, miss: Label);
         stub_victim(h: R, id: R, name: R, s: StubCase, miss: Label);
+        lea_slot(dst: R, slots: i64);
+        ld_pair(lo: R, hi: R, base: Base, disp: i64);
+        st_pair(lo: R, hi: R, base: Base, disp: i64);
+        call_site(word: u32, limit: u32) -> OpResult<u32>;
+        jmp_site();
+        pad_resume(word: u32) -> OpResult<Vec<UnwindRow>>;
     }
 }

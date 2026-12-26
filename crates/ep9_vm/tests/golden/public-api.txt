@@ -2412,6 +2412,8 @@ ep9_vm::layout::CALL_FRAME_RECEIVER :: const CALL_FRAME_RECEIVER: u32
 ep9_vm::layout::CALL_FRAME_RECEIVER_BIAS :: const CALL_FRAME_RECEIVER_BIAS: i16
 ep9_vm::layout::CALL_FRAME_REGISTERS :: const CALL_FRAME_REGISTERS: u32
 ep9_vm::layout::CALL_FRAME_T0 :: const CALL_FRAME_T0: u64
+ep9_vm::layout::CALL_SITE_ARGC_SHIFT :: const CALL_SITE_ARGC_SHIFT: u32
+ep9_vm::layout::CALL_SITE_LOW_BITS :: const CALL_SITE_LOW_BITS: u32
 ep9_vm::layout::COMPARE_HINT_ATOM :: const COMPARE_HINT_ATOM: u32
 ep9_vm::layout::COMPARE_HINT_BOOLEAN :: const COMPARE_HINT_BOOLEAN: u32
 ep9_vm::layout::COMPARE_HINT_NULLISH :: const COMPARE_HINT_NULLISH: u32
@@ -2447,6 +2449,7 @@ ep9_vm::layout::DEFINE_PRIVATE_FLAGS :: const DEFINE_PRIVATE_FLAGS: u8
 ep9_vm::layout::DESCRIPTORS_DETAILS :: const DESCRIPTORS_DETAILS: u32
 ep9_vm::layout::DESCRIPTOR_SIZE_LOG2 :: const DESCRIPTOR_SIZE_LOG2: u32
 ep9_vm::layout::DETAILS_REP_SHIFT :: const DETAILS_REP_SHIFT: u32
+ep9_vm::layout::DIRECT_ENTRY :: const DIRECT_ENTRY: u32
 ep9_vm::layout::DUMP_BYTES :: const DUMP_BYTES: u32
 ep9_vm::layout::ELEMENTS_CAPACITY :: const ELEMENTS_CAPACITY: u32
 ep9_vm::layout::ELEMENTS_DATA :: const ELEMENTS_DATA: u32
@@ -2564,12 +2567,14 @@ ep9_vm::layout::REALM_GLOBAL_LEXICAL :: const REALM_GLOBAL_LEXICAL: u32
 ep9_vm::layout::REPS_HEAP :: const REPS_HEAP: u32
 ep9_vm::layout::REPS_INT32 :: const REPS_INT32: u32
 ep9_vm::layout::REPS_NUMBER :: const REPS_NUMBER: u32
+ep9_vm::layout::RESUME_DIRECT :: const RESUME_DIRECT: u32
 ep9_vm::layout::RT_ACCESS_PUSH :: const RT_ACCESS_PUSH: usize
 ep9_vm::layout::RT_ADD :: const RT_ADD: usize
 ep9_vm::layout::RT_ALLOC_SITE :: const RT_ALLOC_SITE: usize
 ep9_vm::layout::RT_CALL_ANY :: const RT_CALL_ANY: usize
 ep9_vm::layout::RT_CALL_FRAME :: const RT_CALL_FRAME: usize
 ep9_vm::layout::RT_CALL_PUSH :: const RT_CALL_PUSH: usize
+ep9_vm::layout::RT_CALL_SITE :: const RT_CALL_SITE: usize
 ep9_vm::layout::RT_CLONE_WIDEN :: const RT_CLONE_WIDEN: usize
 ep9_vm::layout::RT_COMPARE :: const RT_COMPARE: usize
 ep9_vm::layout::RT_CONSTRUCT :: const RT_CONSTRUCT: usize
@@ -2584,6 +2589,7 @@ ep9_vm::layout::RT_LOAD_GLOBAL :: const RT_LOAD_GLOBAL: usize
 ep9_vm::layout::RT_POLL :: const RT_POLL: usize
 ep9_vm::layout::RT_POLL_LOOP :: const RT_POLL_LOOP: usize
 ep9_vm::layout::RT_RECORD_CALL :: const RT_RECORD_CALL: usize
+ep9_vm::layout::RT_RESUME_SITE :: const RT_RESUME_SITE: usize
 ep9_vm::layout::RT_RUN_T0 :: const RT_RUN_T0: usize
 ep9_vm::layout::RT_SET_KEYED :: const RT_SET_KEYED: usize
 ep9_vm::layout::RT_STACK_OVERFLOW :: const RT_STACK_OVERFLOW: usize
@@ -2596,6 +2602,7 @@ ep9_vm::layout::RtFn0 :: type RtFn0 = unsafe extern "SysV64" fn(*mut NativeCx, *
 ep9_vm::layout::RtFn1 :: type RtFn1 = unsafe extern "SysV64" fn(*mut NativeCx, *mut u64, u32, u64) -> u64
 ep9_vm::layout::RtFn2 :: type RtFn2 = unsafe extern "SysV64" fn(*mut NativeCx, *mut u64, u32, u64, u64) -> u64
 ep9_vm::layout::RtFn3 :: type RtFn3 = unsafe extern "SysV64" fn(*mut NativeCx, *mut u64, u32, u64, u64, u64) -> u64
+ep9_vm::layout::RtSite :: type RtSite = unsafe extern "SysV64" fn()
 ep9_vm::layout::RuntimeTable :: #[repr(c)] struct RuntimeTable {}
 ep9_vm::layout::RuntimeTable :: field add: RtFn2
 ep9_vm::layout::RuntimeTable :: field alloc_site: RtFn2
@@ -2619,12 +2626,14 @@ ep9_vm::layout::RuntimeTableTail :: #[repr(c)] struct RuntimeTableTail {}
 ep9_vm::layout::RuntimeTableTail :: field access_push: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field call_frame: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field call_push: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field call_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field construct: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field construct_frame: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_access: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field family_number: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field poll_loop: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field record_call: RtFn1
+ep9_vm::layout::RuntimeTableTail :: field resume_site: RtSite
 ep9_vm::layout::RuntimeTableTail :: field run_t0: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field step1: RtFn1
 ep9_vm::layout::RuntimeTableTail :: field unwind_frame: RtFn0
@@ -2643,6 +2652,7 @@ ep9_vm::layout::SHAPE_FLAG_FROZEN :: const SHAPE_FLAG_FROZEN: i32
 ep9_vm::layout::SHAPE_FLAG_SEALED :: const SHAPE_FLAG_SEALED: i32
 ep9_vm::layout::SHAPE_ID_BYTE :: const SHAPE_ID_BYTE: u32
 ep9_vm::layout::SHAPE_PROTO :: const SHAPE_PROTO: u32
+ep9_vm::layout::SITE_JUMP :: const SITE_JUMP: u32
 ep9_vm::layout::SLOTS_CAPACITY :: const SLOTS_CAPACITY: u32
 ep9_vm::layout::SLOTS_DATA :: const SLOTS_DATA: u32
 ep9_vm::layout::SLOT_FORM_THREADED :: const SLOT_FORM_THREADED: u8

@@ -306,7 +306,7 @@ pub(crate) fn begin_file(u: &LoadedUnit) {
 pub(crate) fn mark_stubs(u: &LoadedUnit, first: usize) {
     for (info, f) in u.infos.iter().zip(&u.unit.functions).skip(first) {
         if is_stub(f) {
-            info.slot.mark_lazy();
+            info.mark_lazy();
         }
     }
 }
@@ -373,7 +373,7 @@ fn compile(cx: &mut Cx, stub: &FunctionInfo) -> Res<*const FunctionInfo> {
         Ok((unit, function)) => {
             let units = rt.units.borrow();
             let info = &units[unit as usize].infos[function];
-            stub.slot.set_compiled(info);
+            stub.set_compiled(info);
             Ok(info)
         }
         Err(e) => {

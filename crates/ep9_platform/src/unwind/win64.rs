@@ -11,7 +11,7 @@
 //! `ret` by their bytes.
 //!
 //! The codes hold for 1 prologue, at `begin`. A text that a jump can enter at more places, each with
-//! the same prologue, needs more entries ([`function_table`]).
+//! the state of the entry, needs more entries ([`function_table`]).
 
 use std::ops::Range;
 
@@ -152,12 +152,13 @@ pub fn data_len(info: &[u8], pads: &[Range<u32>]) -> usize {
 }
 
 /// The function table of 1 text of `text_len` bytes, and the unwind data for the place behind it, at the
-/// next multiple of 4. `info` is the UNWIND_INFO of the prologue at offset 0. Each of `pads` is the
-/// same prologue once more: a jump from outside enters there with the state of the entry.
+/// next multiple of 4. `info` is the UNWIND_INFO of the prologue at offset 0. A jump from outside enters
+/// each of `pads` with the state of the entry, and the codes of `info` hold at the same distance from
+/// its start: it is the prologue again, or a shorter text for which they say the truth.
 ///
 /// ```text
 ///  0 .. P1           info        the prologue, then text with the whole frame
-///  P1 .. Q1          info        the prologue again: exact between its instructions too
+///  P1 .. Q1          info        a pad: exact between its instructions too
 ///  Q1 .. P2          chained     text with the whole frame: all codes of the first entry
 ///  P2 .. Q2          info
 ///  Q2 .. text_len    chained
@@ -165,7 +166,7 @@ pub fn data_len(info: &[u8], pads: &[Range<u32>]) -> usize {
 ///
 /// A chained entry is a part of the first one, so a jump between them is no end of a function for the
 /// unwinder. A jump into a pad would be one: no return address may stand in front of it.
-/// `None` if the pads are not in text order, overlap, leave the text or do not have the length of the
+/// `None` if the pads are not in text order, overlap, leave the text, are empty or longer than the
 /// prologue, or if an offset has no 32 bits.
 pub fn function_table(
     text_len: usize,
@@ -185,7 +186,8 @@ pub fn function_table(
     for (i, pad) in pads.iter().enumerate() {
         let next = pads.get(i + 1).map_or(end, |p| p.start);
         let prologue = u32::from(*info.get(1)?);
-        if pad.start == 0 || pad.end > next || pad.end.checked_sub(pad.start) != Some(prologue) {
+        let len = pad.end.checked_sub(pad.start)?;
+        if pad.start == 0 || pad.end > next || len == 0 || len > prologue {
             return None;
         }
         entries.push(part(pad.start, pad.end, own));

@@ -12,6 +12,8 @@ pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:412	crates/ep9_vm/src/symbol.rs	^
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:418	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn prototype\(	0
 pin	H34-relocation-kinds.md	docs/adr/H07-address-space-and-code-range.md:88	docs/adr/H07-address-space-and-code-range.md	^\| H07-Q2 \|	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/local.rs:147	crates/ep9_vm/src/abi/local.rs	^pub struct Local<'s, T = JsValue> \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/native.rs:803	crates/ep9_vm/src/native.rs	fi\.install\(kind, code\.start, crate::dispatch::FORM_NESTED\);	0
+pin	H35-aot-unit-format.md	crates/ep9_vm/src/native.rs:803	crates/ep9_vm/src/native.rs	fi\.install\(kind, code\.start, crate::dispatch::FORM_NESTED\);	0
 history	H06-value-encoding.md	tools/xtask/src/m0_exit.rs:1270-1306	Checked at 0c4c70e	0c4c70e	^        Ok\(text\) => \{$
 history	H36-fp-semantics.md	crates/ep9_builtins/tests/table.rs:169	Row added for 077d1fe	077d1fe	^fn clippy_toml_repeats_the_root_bans\(
 history	H25-sandbox-readiness.md	crates/ep9_vm/src/object.rs:703	Checked at bfd5cd8	375d953	init\(f, fun::INFO, native_of\(info\)\);
@@ -703,4 +705,4 @@ pin	H15-interpreter-dispatch.md	tools/xtask/src/disasm.rs:199	tools/xtask/src/di
 # DEBUGGER (2026-12-25): the last line of the cold arm of JumpLoop changed in place; doc 13:842 still means that arm (pin).
 pin	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:2002-2010	crates/ep9_vm/src/interp/ops.rs	^op\!\(JumpLoop\(st\, target\: Back	0	^    Done\:\:Jump\(crate\:\:debug\:\:pc_after_poll\(st\.cx\, st\.fp\, st\.back\(target\)\)\)$	0
 # DEBUGGER: H29:287 names the attribute over `impl NativeCx` by a line number that it had at an older commit too, for another line.
-pin	H29-deopt-contract.md	crates/ep9_vm/src/native.rs:1417	crates/ep9_vm/src/native.rs	^/// The deopt part of the spike API \(M5\-P1 SPIKEC\-5\)	-1
+pin	H29-deopt-contract.md	crates/ep9_vm/src/native.rs:1416	crates/ep9_vm/src/native.rs	^/// The deopt part of the spike API \(M5\-P1 SPIKEC\-5\)	-1

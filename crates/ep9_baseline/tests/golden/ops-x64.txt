@@ -608,3 +608,22 @@ f2 41 0f 2a d3 ; cvtsi2sd xmm2, r11d
 49 83 fb 10 ; cmp r11, 0x10
 0f 82 00 00 00 00 ; jb 0xa32 <.text+0xa32>
 49 01 d2 ; add r10, rdx
+4d 8d 45 70 ; lea r8, [r13 + 0x70]
+4d 8d 85 c0 12 00 00 ; lea r8, [r13 + 0x12c0]
+4d 8b 45 c0 ; mov r8, qword ptr [r13 - 0x40]
+4d 8b 55 c8 ; mov r10, qword ptr [r13 - 0x38]
+4d 8b 50 c8 ; mov r10, qword ptr [r8 - 0x38]
+4d 8b 40 c0 ; mov r8, qword ptr [r8 - 0x40]
+4d 8b 95 00 04 00 00 ; mov r10, qword ptr [r13 + 0x400]
+4d 8b 8d 08 04 00 00 ; mov r9, qword ptr [r13 + 0x408]
+4d 8b 90 08 04 00 00 ; mov r10, qword ptr [r8 + 0x408]
+4d 8b 80 00 04 00 00 ; mov r8, qword ptr [r8 + 0x400]
+4d 89 48 a8 ; mov qword ptr [r8 - 0x58], r9
+4d 89 50 b0 ; mov qword ptr [r8 - 0x50], r10
+4d 89 88 f8 fd ff ff ; mov qword ptr [r8 - 0x208], r9
+4d 89 90 00 fe ff ff ; mov qword ptr [r8 - 0x200], r10
+b9 0b 00 00 00 ; mov ecx, 0xb
+41 ff 97 60 09 00 00 ; call qword ptr [r15 + 0x960]
+41 ff e3 ; jmp r11
+f3 0f 1e fa ; endbr64
+ff a7 68 09 00 00 ; jmp qword ptr [rdi + 0x968]

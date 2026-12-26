@@ -10,9 +10,10 @@
 //!
 //! Win64 unwind of form T: rbp is the frame register of the text. The unwinder never reads the
 //! prologue: it takes the codes at each pc behind it, and the record has 1 form there. A pad P is the
-//! same prologue again, so it is a function-table entry of its own with the same codes, and the text
-//! behind it is a part of the first entry ([`UnwindRow::Pad`]). No call is in a pad: only something that
-//! stops the thread at any instruction (a debugger, a sampler) starts a walk there.
+//! way in of a resume and has the state of the entry, so it is a function-table entry of its own with
+//! the same codes, and the text behind it is a part of the first entry ([`UnwindRow::Pad`]). No call is
+//! in a pad: only something that stops the thread at any instruction (a debugger, a sampler) starts a
+//! walk there.
 
 use ep9_masm::enc::x64::{
     self as e, Cond, EncError, Insn, Mem, R8, R9, R10, R11, R13, R14, R15, RAX, RBP, RCX, RDI, RDX,
@@ -77,7 +78,8 @@ fn disp(d: i64) -> Result<i32, OpError> {
 }
 
 /// `xor edx, edx`, `idiv r11d` ([`S0`]) and `xorps xmm, xmm` of [`F::F0`] and [`F::F1`]: `ep9_masm`
-/// has no encoder for them. `tests/ops_golden.rs` holds them against `llvm-mc`.
+/// has no encoder for them (nor for the call and the jump through memory of [`Ops::call_site`] and
+/// [`Ops::pad_resume`]). `tests/ops_golden.rs` holds them against `llvm-mc`.
 const XOR_EDX_EDX: [u8; 2] = [0x31, 0xd2];
 const IDIV_R11D: [u8; 3] = [0x41, 0xf7, 0xfb];
 const CLEAR_F0: [u8; 3] = [0x0f, 0x57, 0xc0];
@@ -531,7 +533,7 @@ impl Ops for X64 {
     }
 
     fn enter_record(&mut self) -> OpResult<Vec<UnwindRow>> {
-        let rows = self.push_record(Win64::Pushes)?;
+        let rows = self.push_record(false)?;
         self.put(e::mov_rr(CX, RDI));
         self.put(e::mov_rr(FP, RSI));
         Ok(rows)
@@ -564,33 +566,8 @@ impl Ops for X64 {
         Ok(())
     }
 
-    fn enter_record_t(&mut self, resume: bool) -> OpResult<Vec<UnwindRow>> {
-        let mut rows = Vec::new();
-        // The end of the pad (`pad_jc`: 4 bytes).
-        let at = self.asm.offset();
-        if resume {
-            // The handler of 0xFB jumps here with the entry state: no record, the CFA at rsp + 8.
-            rows.push(UnwindRow::Cfa {
-                at,
-                reg: UnwindReg::Rsp,
-                off: 8,
-            });
-            for r in [
-                UnwindReg::Rbp,
-                UnwindReg::R13,
-                UnwindReg::R14,
-                UnwindReg::R15,
-            ] {
-                rows.push(UnwindRow::Restored { at, reg: r });
-            }
-        }
-        // The Win64 codes of a pad P are those of the entry.
-        rows.extend(self.push_record(if resume { Win64::No } else { Win64::Frame })?);
-        if resume {
-            let end = self.asm.offset();
-            let at = at.checked_sub(4).ok_or(OpError::Range)?;
-            rows.insert(0, UnwindRow::Pad { at, end });
-        }
+    fn enter_record_t(&mut self) -> OpResult<Vec<UnwindRow>> {
+        let rows = self.push_record(true)?;
         self.put(e::mov_rr(CX, RDI));
         self.put(e::mov_rr(FP, RDX));
         self.put(e::mov_rr(RAX, RCX));
@@ -1036,18 +1013,18 @@ impl Ops for X64 {
 
     fn direct_entry_off(&self, limit: u32) -> u32 {
         // The pad 4, the record 14, the arguments 9, the stack check 12 bytes and the
-        // displacement of the limit.
+        // displacement of the limit, the info 4 + 5, undefined 7 bytes.
         let disp = match limit {
             0 => 0,
             1..=127 => 1,
             _ => 4,
         };
-        4 + 14 + 9 + 12 + disp
+        4 + 14 + 9 + 12 + disp + 9 + 7
     }
 
     fn resume_direct_off(&self) -> u32 {
-        // The marker 1, the pad 4, the record 14, the arguments 9 bytes.
-        1 + 4 + 14 + 9
+        // The marker 1, the pad 4, the jump through the table 6 bytes.
+        1 + 4 + 6
     }
 
     fn near_call(&mut self, l: Label) -> OpResult {
@@ -1219,6 +1196,70 @@ impl Ops for X64 {
         self.jcc(Cc::Lo, l)
     }
 
+    fn lea_slot(&mut self, dst: R, slots: i64) -> OpResult {
+        let d = slots.checked_mul(8).ok_or(OpError::Range)?;
+        self.put(e::lea(reg(dst), Mem::new(FP, disp(d)?)));
+        Ok(())
+    }
+
+    fn ld_pair(&mut self, lo: R, hi: R, base: Base, disp: i64) -> OpResult {
+        if base == Base::R(lo) {
+            self.ld(hi, base, disp + 8)?;
+            return self.ld(lo, base, disp);
+        }
+        self.ld(lo, base, disp)?;
+        self.ld(hi, base, disp + 8)
+    }
+
+    fn st_pair(&mut self, lo: R, hi: R, base: Base, disp: i64) -> OpResult {
+        self.st(lo, base, disp)?;
+        self.st(hi, base, disp + 8)
+    }
+
+    fn call_site(&mut self, word: u32, limit: u32) -> OpResult<u32> {
+        self.put(e::mov_r32_imm(RCX, limit));
+        // `call qword ptr [r15 + disp32]`.
+        let [a, b, c, d] = small(u64::from(word))?.to_le_bytes();
+        self.asm.put(&[0x41, 0xff, 0x97, a, b, c, d]);
+        Ok(self.asm.offset())
+    }
+
+    fn jmp_site(&mut self) -> OpResult {
+        self.put(e::jmp_r(S0));
+        Ok(())
+    }
+
+    fn pad_resume(&mut self, word: u32) -> OpResult<Vec<UnwindRow>> {
+        // The handler of 0xFB jumps here with the entry state: no record, the CFA at rsp + 8.
+        let at = self.asm.offset();
+        let mut rows = vec![
+            UnwindRow::Remember { at },
+            UnwindRow::Cfa {
+                at,
+                reg: UnwindReg::Rsp,
+                off: 8,
+            },
+        ];
+        for reg in [
+            UnwindReg::Rbp,
+            UnwindReg::R13,
+            UnwindReg::R14,
+            UnwindReg::R15,
+        ] {
+            rows.push(UnwindRow::Restored { at, reg });
+        }
+        self.pad_jc()?;
+        // `jmp qword ptr [rdi + disp32]`.
+        let [a, b, c, d] = small(u64::from(word))?.to_le_bytes();
+        self.asm.put(&[0xff, 0xa7, a, b, c, d]);
+        let end = self.asm.offset();
+        rows.push(UnwindRow::RestoreState { at: end });
+        // The state of the entry holds in all of it: the first code of the entry is behind its pad and
+        // its push, 1 byte after the start of this jump.
+        rows.insert(0, UnwindRow::Pad { at, end });
+        Ok(rows)
+    }
+
     fn bits32(&mut self, dst: R, src: R, from: u32, width: u32) -> OpResult {
         if width == 0 || from + width > 32 {
             return Err(OpError::Range);
@@ -1271,31 +1312,18 @@ impl X64 {
     }
 }
 
-/// The Win64 prolog codes among the rows of [`X64::push_record`].
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Win64 {
-    /// None: this record is not at the entry of the text ([`UnwindRow::Pad`] covers it).
-    No,
-    /// The pushes and the allocation (form N).
-    Pushes,
-    /// These, and rbp as the frame register (form T).
-    Frame,
-}
-
 impl X64 {
-    /// Saves the native frame record and the 3 fixed registers. Gives the unwind rows, with
-    /// the Win64 prolog codes that `win64` asks for.
-    fn push_record(&mut self, win64: Win64) -> OpResult<Vec<UnwindRow>> {
-        let prolog = win64 != Win64::No;
+    /// Saves the native frame record and the 3 fixed registers. Gives the unwind rows, with the
+    /// Win64 prolog codes: the pushes and the allocation, and with `frame` (form T) rbp as the
+    /// frame register.
+    fn push_record(&mut self, frame: bool) -> OpResult<Vec<UnwindRow>> {
         let mut rows = Vec::new();
         self.put(e::push(RBP));
         let at = self.asm.offset();
-        if prolog {
-            rows.push(UnwindRow::Push {
-                at,
-                reg: UnwindReg::Rbp,
-            });
-        }
+        rows.push(UnwindRow::Push {
+            at,
+            reg: UnwindReg::Rbp,
+        });
         rows.push(UnwindRow::Cfa {
             at,
             reg: UnwindReg::Rsp,
@@ -1308,7 +1336,7 @@ impl X64 {
         });
         self.put(e::mov_rr(RBP, RSP));
         let at = self.asm.offset();
-        if win64 == Win64::Frame {
+        if frame {
             rows.push(UnwindRow::Frame {
                 at,
                 reg: UnwindReg::Rbp,
@@ -1327,18 +1355,14 @@ impl X64 {
         ] {
             self.put(e::push(r));
             let at = self.asm.offset();
-            if prolog {
-                rows.push(UnwindRow::Push { at, reg: u });
-            }
+            rows.push(UnwindRow::Push { at, reg: u });
             rows.push(UnwindRow::Saved { at, reg: u, off });
         }
         self.put(e::sub_ri(RSP, 8));
-        if prolog {
-            rows.push(UnwindRow::Alloc {
-                at: self.asm.offset(),
-                size: 8,
-            });
-        }
+        rows.push(UnwindRow::Alloc {
+            at: self.asm.offset(),
+            size: 8,
+        });
         Ok(rows)
     }
 

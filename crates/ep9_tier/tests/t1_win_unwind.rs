@@ -15,7 +15,7 @@
 //! | Test | Places |
 //! |---|---|
 //! | `the_unwind_info_is_the_record_with_rbp_as_its_base` | the bytes behind each text |
-//! | `each_place_of_the_entry_and_of_a_pad_unwinds` | the 8 places between the instructions of the record of the entry seam, and the same of each resume pad P |
+//! | `each_place_of_the_entry_and_of_a_pad_unwinds` | the 8 places between the instructions of the record of the entry seam, and the 2 of each resume pad P |
 //! | `each_call_of_the_text_unwinds` | each table call: its return address and the call itself, in the main text, in the cold blocks and behind a resume pad P |
 //! | `each_place_of_a_leave_unwinds` | the 6 places of the epilogue of each leave |
 //! | `a_shared_routine_unwinds` | the start of the routines (rsp is 8 lower) and a `ret`; with the codes of form N, which have no frame register, the same step gives another address |
@@ -252,7 +252,9 @@ fn each_place_of_the_entry_and_of_a_pad_unwinds() {
             framed(14, 32),
             framed(18, 40),
         ];
-        for at in places {
+        // A pad P is `endbr64` and a jump to entry 27, which has unwind info of its own.
+        let n = if p == 0 { places.len() } else { 2 };
+        for at in places.into_iter().take(n) {
             assert_eq!(step(at), stack.caller(), "{} P {p} {at:x?}", x.what);
         }
         seen += 1;
@@ -294,6 +296,11 @@ fn each_place_of_a_leave_unwinds() {
             let UnwindRow::RestoreState { at: end } = *row else {
                 continue;
             };
+            // The end of a pad P restores the state too.
+            let pad = |r: &UnwindRow| matches!(*r, UnwindRow::Pad { end: p, .. } if p == end);
+            if x.t.unwind.iter().any(pad) {
+                continue;
+            }
             // add rsp, 8; pop r15; pop r14; pop r13; pop rbp; jmp r11.
             let from = x.at + end as usize - 14;
             let mut at = stack.body(from);

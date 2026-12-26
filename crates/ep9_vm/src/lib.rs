@@ -124,6 +124,7 @@ mod slack;
 mod string;
 mod stub_cache;
 mod symbol;
+mod t1_call;
 mod unit;
 mod unit_loader;
 mod validity;

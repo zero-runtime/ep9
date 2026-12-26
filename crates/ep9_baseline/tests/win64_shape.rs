@@ -5,7 +5,7 @@
 //! | Test | Rule |
 //! |---|---|
 //! | `the_codes_are_the_record_of_the_entry` | the codes of form T: rbp is the frame register from the end of `mov rbp, rsp` on; those of form N: no frame register. Both name each push and the allocation, in text order |
-//! | `each_pad_is_the_prologue_of_the_entry` | the pads P of form T hold the instructions of the entry, so they can have its codes; form N has none |
+//! | `each_pad_has_the_state_of_the_entry` | a pad P of form T is 1 jump that starts before the place of the first code of the entry, so it can have the codes of the entry; form N has none |
 //! | `each_leave_is_an_epilogue` | each leave of form T is `add rsp, 8`, 4 pops and `jmp r11`; on Windows the jump has REX.W, and no other jump of the text has it |
 //! | `no_return_address_looks_like_an_epilogue` | the unwinder reads the bytes at a return address before it reads the codes, so behind no table call is something that it takes for the end of a function; no table call is the last instruction, and none returns to a pad P |
 
@@ -54,6 +54,9 @@ const RECORD: [u8; 18] = [
     0xec, 0x08,
 ];
 
+/// The start of a pad P: `endbr64`, and the opcode of `jmp qword ptr [rdi + disp32]`.
+const PAD: [u8; 6] = [0xf3, 0x0f, 0x1e, 0xfa, 0xff, 0xa7];
+
 #[test]
 fn the_codes_are_the_record_of_the_entry() {
     use UnwindReg::*;
@@ -99,7 +102,7 @@ fn the_codes_are_the_record_of_the_entry() {
 }
 
 #[test]
-fn each_pad_is_the_prologue_of_the_entry() {
+fn each_pad_has_the_state_of_the_entry() {
     each_text(Control::Nested, |what, t, _| {
         assert_eq!(pads(t), [], "{what}");
     });
@@ -111,7 +114,10 @@ fn each_pad_is_the_prologue_of_the_entry() {
             // The marker R is right before it.
             assert!(p.start > before, "{what}: {p:?}");
             assert_eq!(text[p.start - 1], STUB_RESUME, "{what}: {p:?}");
-            assert_eq!(text[p.clone()], RECORD, "{what}: {p:?}");
+            // `endbr64`; `jmp [rdi + disp32]` to entry 27: at 0 and at 4 no code of the entry holds
+            // yet, because the first one is at 5.
+            assert_eq!(text[p.start..p.start + 6], PAD, "{what}: {p:?}");
+            assert_eq!(p.len(), 10, "{what}: {p:?}");
             before = p.end;
         }
         assert!(before < text.len(), "{what}");
@@ -126,7 +132,7 @@ fn each_pad_is_the_prologue_of_the_entry() {
                 reg: UnwindReg::R15,
             }) =>
             {
-                Some(at as usize - 4)
+                Some(at as usize)
             }
             _ => None,
         });
@@ -168,6 +174,10 @@ fn each_leave_is_an_epilogue() {
             })
             .collect();
         assert!(!ends.is_empty(), "{what}");
+        let ends = ends
+            .into_iter()
+            .filter(|e| !pads.iter().any(|p| p.end == *e));
+        let ends: Vec<usize> = ends.collect();
         for &end in &ends {
             assert_eq!(text[end - LEAVE.len()..end], LEAVE, "{what}: {end}");
             // Each place of it, but on Linux and macOS, where the jump is no end of a function.
@@ -196,7 +206,12 @@ fn no_return_address_looks_like_an_epilogue() {
             let pads = pads(t);
             for c in &t.calls {
                 let ret = c.ret as usize;
-                assert_eq!(text[ret - 3..ret], [0x41, 0xff, 0xd3], "{what}: call r11");
+                // `call r11`, or the call of entry 26: `call qword ptr [r15 + disp32]`.
+                assert!(
+                    text[ret - 3..ret] == [0x41, 0xff, 0xd3]
+                        || text[ret - 7..ret - 4] == [0x41, 0xff, 0x97],
+                    "{what}: a call"
+                );
                 assert!(ret < text.len(), "{what}: a call at the end of the text");
                 assert!(!ends_here(text, &pads, ret), "{what} {control:?}: {ret}");
                 assert!(!pads.iter().any(|p| p.contains(&ret)), "{what}: {ret}");

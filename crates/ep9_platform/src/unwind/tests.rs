@@ -157,8 +157,8 @@ fn win64_unwind_info() {
     );
 }
 
-/// The function table of a text with no pad, with 2 pads, and with a pad that ends at the next one or
-/// at the end of the text; and the pads that it refuses.
+/// The function table of a text with no pad, with 2 pads, with a pad that is shorter than the prologue,
+/// and with one that ends at the next one or at the end of the text; and the pads that it refuses.
 #[test]
 fn win64_function_table() {
     let mut b = UnwindInfoBuilder::new();
@@ -199,14 +199,20 @@ fn win64_function_table() {
     let chained = [0x21, 0, 0, 5,  0, 0, 0, 0,  40, 0, 0, 0,  100, 0, 0, 0];
     assert_eq!(data[8..], chained);
 
+    // A pad with the first instruction of the prologue only.
+    assert_eq!(
+        table(48, &[(40, 41)]).expect("a table").0,
+        [entry(0, 40, 48), entry(40, 41, 48), entry(41, 48, 56)]
+    );
+
     // No empty entry.
     assert_eq!(
         table(48, &[(40, 44), (44, 48)]).expect("a table").0,
         [entry(0, 40, 48), entry(40, 44, 48), entry(44, 48, 48)]
     );
 
-    // A pad at the entry, 3 with another length than the prologue, 2 that overlap, a wrong order, one
-    // that leaves the text.
+    // A pad at the entry, an empty one, one longer than the prologue, one that ends before its start, 2
+    // that overlap, a wrong order, one that leaves the text.
     for pads in [
         &[(0, 4)][..],
         &[(8, 8)],

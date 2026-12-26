@@ -262,6 +262,7 @@ pub(crate) fn create(cx: &mut Cx) -> conv::Res<u64> {
     let rt = cx.rt();
     let saved = cx.realm;
     debug_assert!(saved == rt.root(Root::Realm));
+    crate::t1_call::more_realms(cx);
     // GC point: the install list; the current realm is still in its roots.
     builtins::begin_realm_install(rt);
     rt.clear_realm_roots();

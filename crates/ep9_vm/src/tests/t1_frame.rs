@@ -45,19 +45,19 @@ use crate::tier::CodeForm;
 use crate::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, Value};
 
 /// The word of a stack slot that nothing wrote.
-const MARK: u64 = 0x7FF8_0000_DEAD_BEEF;
+pub(super) const MARK: u64 = 0x7FF8_0000_DEAD_BEEF;
 /// The stack words that the tests mark and read, from the top of the caller frame.
 const WORDS: usize = 64;
 /// A budget with no poll and no record.
-const QUIET: i64 = BUDGET / 2;
+pub(super) const QUIET: i64 = BUDGET / 2;
 
 /// A resume marker: its first byte is the RESUME stub.
-static MARKER: [u8; 4] = [crate::interp::OP_RESUME_NATIVE; 4];
+pub(super) static MARKER: [u8; 4] = [crate::interp::OP_RESUME_NATIVE; 4];
 /// Fake code starts: no test here calls the code.
-static TEXT: [u8; 16] = [0; 16];
+pub(super) static TEXT: [u8; 16] = [0; 16];
 
 /// The callees: the name (`s<n>` is sloppy and `t<n>` strict), the formals `n`, the registers.
-const CALLEES: [(&str, bool, u32, u32); 8] = [
+pub(super) const CALLEES: [(&str, bool, u32, u32); 8] = [
     ("s0", false, 0, 0),
     ("s1", false, 1, 1),
     ("s2", false, 2, 2),
@@ -70,7 +70,7 @@ const CALLEES: [(&str, bool, u32, u32); 8] = [
 
 /// The callees, `cold` (a function that stays in T0), `nested` and `bare` (as `cold`; a test gives them
 /// code), the class constructor `C`, and `caller` with a call of each kind.
-fn program() -> VerifiedUnit {
+pub(super) fn program() -> VerifiedUnit {
     let mut fns: Vec<(&str, FunctionCode)> = Vec::new();
     for (name, strict, formals, registers) in CALLEES {
         let mut m = meta(name, formals, 0, 0, 0);
@@ -136,13 +136,13 @@ fn program() -> VerifiedUnit {
 
 /// A call instruction of `caller`, as T1 text passes it to entry 23.
 #[derive(Clone, Debug)]
-struct Site {
-    off: u32,
-    op: Opcode,
-    callee: isize,
-    receiver: Option<isize>,
-    args: Vec<isize>,
-    registers: u32,
+pub(super) struct Site {
+    pub off: u32,
+    pub op: Opcode,
+    pub callee: isize,
+    pub receiver: Option<isize>,
+    pub args: Vec<isize>,
+    pub registers: u32,
 }
 
 impl Site {
@@ -159,7 +159,7 @@ impl Site {
 }
 
 /// The calls of the bytecode of frame `fp`, by `call::decode_call`'s rule.
-fn sites(fp: *mut u64) -> Vec<Site> {
+pub(super) fn sites(fp: *mut u64) -> Vec<Site> {
     let fi = FrameRef(fp).info();
     // SAFETY: the code of a bytecode FunctionInfo is `code_len` bytes of verified bytecode.
     let code = unsafe { core::slice::from_raw_parts(fi.code, fi.code_len as usize) };
@@ -192,14 +192,14 @@ fn sites(fp: *mut u64) -> Vec<Site> {
 }
 
 /// The raw bits of the global `name`.
-fn global(iso: &Isolate, name: &str) -> u64 {
+pub(super) fn global(iso: &Isolate, name: &str) -> u64 {
     iso.global_raw(name).unwrap().to_bits()
 }
 
 /// An isolate with [`program`], a vector for each function, and a live frame of `caller` at the
 /// stack base; with `code`, form T code (a fake range) for [`CALLEES`]. `None` on a target with
 /// no form T.
-fn setup(full: bool, code: bool) -> Option<(Isolate, *mut u64)> {
+pub(super) fn setup(full: bool, code: bool) -> Option<(Isolate, *mut u64)> {
     setup_with(full, code, None)
 }
 
@@ -209,11 +209,23 @@ fn setup_with(
     code: bool,
     builtins: Option<&'static crate::BuiltinTable>,
 ) -> Option<(Isolate, *mut u64)> {
+    setup_in(Dispatch::DEFAULT, full, code, builtins)
+}
+
+/// [`setup_with`] in the dispatch `dispatch`. A test whose calls run a callee to its end from Rust
+/// (another realm, `apply` as a host call) takes the match loop, which runs the bytecode of a
+/// function with form T code: the other loops would jump into the fake range.
+pub(super) fn setup_in(
+    dispatch: Dispatch,
+    full: bool,
+    code: bool,
+    builtins: Option<&'static crate::BuiltinTable>,
+) -> Option<(Isolate, *mut u64)> {
     form_ok(DispatchKind::Baseline, CodeForm::Threaded).ok()?;
     let c = IsolateConfig {
         feedback_threshold: 0,
         builtins,
-        ..config(Dispatch::DEFAULT, false)
+        ..config(dispatch, false)
     };
     let mode = if full {
         Feedback::FULL
@@ -275,21 +287,21 @@ fn setup_with(
 
 /// What a call can change, but the heap.
 #[derive(Clone, Debug, PartialEq)]
-struct State {
-    budget: i64,
-    out_fp: usize,
-    out_pc: usize,
-    offset: u64,
+pub(super) struct State {
+    pub budget: i64,
+    pub out_fp: usize,
+    pub out_pc: usize,
+    pub offset: u64,
     /// The stack from the top of the caller frame.
-    words: Vec<u64>,
+    pub words: Vec<u64>,
 }
 
 /// The first free slot above the frame `fp`.
-fn top(fp: *mut u64) -> *mut u64 {
+pub(super) fn top(fp: *mut u64) -> *mut u64 {
     fp.wrapping_add(FrameRef(fp).info().register_count as usize)
 }
 
-fn state(cx: &Cx, fp: *mut u64) -> State {
+pub(super) fn state(cx: &Cx, fp: *mut u64) -> State {
     State {
         budget: cx.budget,
         out_fp: cx.out_fp.addr(),
@@ -305,7 +317,7 @@ fn state(cx: &Cx, fp: *mut u64) -> State {
 
 /// Marks the words of [`State`] and sets the registers of the site: the callee, the receiver,
 /// and the arguments 100, 101, ..
-fn prepare(cx: &mut Cx, fp: *mut u64, s: &Site, callee: u64, this: u64, budget: i64) {
+pub(super) fn prepare(cx: &mut Cx, fp: *mut u64, s: &Site, callee: u64, this: u64, budget: i64) {
     // SAFETY: as in `state`; the registers of the site are slots of the live frame `fp`.
     unsafe {
         for i in 0..WORDS {
@@ -346,7 +358,7 @@ fn call_frame(cx: &mut Cx, fp: *mut u64, s: &Site) -> u64 {
 }
 
 /// The T0 call path of `s`: entry 22 with [`MARKER`].
-fn call_push(cx: &mut Cx, fp: *mut u64, s: &Site) -> u64 {
+pub(super) fn call_push(cx: &mut Cx, fp: *mut u64, s: &Site) -> u64 {
     let resume = MARKER.as_ptr().addr() + crate::interp::MARKER_LEN;
     entry(cx, layout::RT_CALL_PUSH, fp, s.off, resume as u64)
 }
@@ -867,7 +879,7 @@ fn t1_frame_the_switch_leaves_these_calls_to_entry_22() {
 }
 
 /// The count in the Call slot of the instruction at `off` of frame `fp`.
-fn call_count(fp: *mut u64, off: u32) -> i32 {
+pub(super) fn call_count(fp: *mut u64, off: u32) -> i32 {
     let fi = FrameRef(fp).info();
     let v = crate::feedback::vector(fi).expect("a vector");
     // SAFETY: as in `sites`.
@@ -1037,6 +1049,8 @@ enum Way {
     /// Entry 23, which gives 0 for a host callee, then entry 22: the way of the T1 text. The value:
     /// entry 23 makes the call.
     Direct(bool),
+    /// Entry 26, as a site of T1 text calls it.
+    Site,
 }
 
 /// The call of `s` on one [`Way`].
@@ -1050,6 +1064,9 @@ fn host_call(iso: &mut Isolate, fp: *mut u64, s: &Site, way: Way) -> HostCall {
     crate::feedback::set_slot(&iso.rt, v, slot, UNDEFINED, UNDEFINED);
     let cx = &mut iso.cx;
     let r = counted(s.op, || {
+        if way == Way::Site {
+            return super::t1_site::site(cx, fp, s).0;
+        }
         if way != Way::Table {
             if let Way::Direct(runs) = way {
                 let (r, on) = crate::call::with_all_fast_paths_on(|| call_frame(cx, fp, s));
@@ -1144,7 +1161,7 @@ fn t1_frame_a_host_method_is_the_t0_call() {
                             let want = host_call(&mut iso, fp, &s, Way::Table);
                             // Not a poll or a call that T0 records.
                             let runs = (1..=BUDGET - CALL_WINDOW).contains(&budget);
-                            for way in [Way::Push, Way::Direct(runs)] {
+                            for way in [Way::Push, Way::Direct(runs), Way::Site] {
                                 prepare(&mut iso.cx, fp, &s, f, this, budget);
                                 let got = host_call(&mut iso, fp, &s, way);
                                 assert_eq!(got, want, "{way:?} {what}");
@@ -1286,6 +1303,13 @@ fn t1_frame_a_leaf_form_is_the_t0_call() {
                 let (want, table) = call(Way::Table, None);
                 let (got, direct) = call(Way::Direct(true), None);
                 assert_eq!(got, want, "{what}");
+                let (got, site) = call(Way::Site, None);
+                let mut whole = want.clone();
+                if site > table {
+                    // A form for a list call: nothing reads the offset slot.
+                    whole.2.offset = 0;
+                }
+                assert_eq!(got, whole, "{what}: a site");
                 // The last host frame that fits, and 1 slot too few: the RangeError.
                 let size = s.args.len() + 1 + HEADER;
                 for room in [size, size - 1] {
@@ -1295,10 +1319,16 @@ fn t1_frame_a_leaf_form_is_the_t0_call() {
                         room < size || want.4.is_some(),
                         "{what}"
                     );
-                    let got = call(Way::Direct(true), Some(room)).0;
-                    assert_eq!(got, want, "{what}: {room} slots");
+                    for way in [Way::Direct(true), Way::Site] {
+                        let (got, hits) = call(way, Some(room));
+                        let mut want = want.clone();
+                        if hits > table {
+                            want.2.offset = 0;
+                        }
+                        assert_eq!(got, want, "{what}: {way:?}: {room} slots");
+                    }
                 }
-                // A form is for the opcodes with no list.
+                // In T0 and in entry 23 a form is for the opcodes with no list, in entry 26 for each call.
                 let short = ![
                     Opcode::CallProperty,
                     Opcode::CallAnyReceiver,
@@ -1311,6 +1341,8 @@ fn t1_frame_a_leaf_form_is_the_t0_call() {
                     (u64::from(takes), u64::from(takes)),
                     "{what}"
                 );
+                let takes_list = leaf && s.receiver.is_some();
+                assert_eq!(site, u64::from(takes_list), "{what}: a site");
                 runs[usize::from(takes)] += 1;
             }
         }
@@ -1494,7 +1526,7 @@ fn t1_frame_the_layout() {
             offset_of!(layout::RuntimeTable, tail.call_frame),
             size_of::<layout::RuntimeTable>()
         ),
-        (184, 184, 208)
+        (184, 184, 224)
     );
     let s = Site {
         off: 0,

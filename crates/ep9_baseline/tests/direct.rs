@@ -2,16 +2,16 @@
 //! another function jumps to are at the same distance in every function.
 //!
 //! ```text
-//! entry:  pad, record, stack check            from T0 (the stub 0xFD)
+//! entry:  pad, record, stack check, the info  from T0 (the stub 0xFD)
 //! DE:     pad, data register, body            entry + direct_entry_off(limit)
 //!
 //! R:      marker 0xFB                         the return pc of a call
-//! P:      pad, record                         from T0 (the stub 0xFB)
+//! P:      pad, jump to entry 27               from T0 (the stub 0xFB)
 //! DP:     pad, data register, next            R + resume_direct_off(), from a return exit
 //! ```
 //!
-//! The call site of a `Call*` opcode: entry 23 with the site word, the arguments and R in the
-//! new frame, the jump to DE (`the_direct_call`).
+//! The call site of a `Call*` opcode: the arguments above the frame, entry 26, the jump to the address
+//! that it gives (`the_call_of_a_site`).
 
 mod common;
 
@@ -73,6 +73,11 @@ fn push_tail(t: &Translation) -> usize {
     usize::from(t.calls.iter().any(|c| c.entry == entry))
 }
 
+/// The number of table calls of `t` to `entry`.
+fn count(t: &Translation, entry: u32) -> usize {
+    t.calls.iter().filter(|c| c.entry == entry).count()
+}
+
 /// Every resume marker R of every function has the pad P after it and the direct pad DP at
 /// `resume_direct_off`, and a function has 1 marker for each call site of form T, and 1 for its
 /// accessors ([`push_tail`]).
@@ -85,13 +90,13 @@ fn the_direct_pad_is_at_one_distance() {
             Arch::X64 => &[0xfb],
         };
         let r = [marker, &pad(arch)].concat();
-        let call_push = layout().rt.call_push;
+        let rt = layout().rt;
         let mut sites = 0;
         each_text(arch, |what, _, t, text| {
             let at: Vec<usize> = (0..text.len() - r.len())
                 .filter(|&i| text[i..].starts_with(&r))
                 .collect();
-            let calls = t.calls.iter().filter(|c| c.entry == call_push).count();
+            let calls = count(t, rt.call_site) + count(t, rt.call_push);
             assert_eq!(at.len(), calls + push_tail(t), "{what}: the markers");
             for i in at {
                 assert_eq!(text[i + c..i + c + 4], pad(arch), "{what}: DP of R at {i}");
@@ -100,6 +105,28 @@ fn the_direct_pad_is_at_one_distance() {
         });
         assert!(sites > 40, "{arch:?}: {sites} call sites");
     }
+}
+
+/// The distances that entries 26 and 27 of `ep9_vm` jump over are those of the text of this target, and
+/// so is the length of the jump between the return address of entry 26 and R.
+#[test]
+fn the_distances_are_those_of_the_entries() {
+    use ep9_vm::layout as l;
+    let arch = if cfg!(target_arch = "x86_64") {
+        Arch::X64
+    } else {
+        Arch::A64
+    };
+    let mut o = ep9_baseline::ops::new(arch);
+    let limit = layout().cx_native_limit;
+    assert_eq!(o.direct_entry_off(limit), l::DIRECT_ENTRY);
+    assert_eq!(o.resume_direct_off(), l::RESUME_DIRECT);
+    let ret = o
+        .call_site(layout().rt_word(layout().rt.call_site), 3)
+        .expect("the call");
+    assert_eq!(ret, o.asm().offset());
+    o.jmp_site().expect("the jump");
+    assert_eq!(o.asm().offset() - ret, l::SITE_JUMP);
 }
 
 /// The text of the ops of `emit`.
@@ -123,46 +150,36 @@ fn places(text: &[u8], what: &[u8]) -> usize {
     text.windows(what.len()).filter(|w| *w == what).count()
 }
 
-/// Each call site has 1 jump to the direct entry of a callee that `call_push` pushed, and 1 to
-/// that of a callee that `call_frame` or `construct_frame` pushed. The shared way of the accessors has 1 as the first one.
+/// A function jumps to the direct entry of a callee at 1 place for all callees that `call_push` pushed,
+/// at 1 for those of `construct_frame`, and at 1 for its accessors. The call sites have no such
+/// place: entry 26 gives them the address.
 #[test]
 fn a_pushed_callee_is_entered_directly() {
     for arch in [Arch::A64, Arch::X64] {
         let de = ep9_baseline::ops::new(arch).direct_entry_off(layout().cx_native_limit);
         let rt = layout().rt;
-        // A site with a direct way has 1 call of its entry.
-        let direct = [rt.call_frame, rt.construct_frame];
-        for (entries, at) in [(&[rt.call_push][..], R::T0), (&direct[..], R::Acc)] {
-            let jump = jump_at(arch, at, de);
-            let mut sites = 0;
-            each_text(arch, |what, _, t, text| {
-                let calls = t.calls.iter().filter(|c| entries.contains(&c.entry));
-                let calls = calls.count();
-                let shared = if entries == [rt.call_push] {
-                    push_tail(t)
-                } else {
-                    0
-                };
-                assert_eq!(
-                    places(text, &jump),
-                    calls + shared,
-                    "{what}: the jumps to DE"
-                );
-                sites += calls;
-            });
-            assert!(sites > 40, "{arch:?} {entries:?}: {sites} call sites");
-        }
+        let jump = jump_at(arch, R::T0, de);
+        let mut sites = 0;
+        each_text(arch, |what, _, t, text| {
+            let shared = [rt.call_push, rt.construct_frame].map(|e| usize::from(count(t, e) > 0));
+            let want = shared[0] + shared[1] + push_tail(t);
+            assert_eq!(places(text, &jump), want, "{what}: the jumps to DE");
+            sites += want;
+        });
+        assert!(sites > 10, "{arch:?}: {sites} places");
     }
 }
 
 /// Each function has 1 return exit, and a `Return` at the end of the function runs into it with
 /// no jump. It is the text of this list of ops, with 2 jumps to a direct pad: from the return pc
-/// of the frame, and from that of a construct stub frame.
+/// of the frame, and from that of a construct stub frame. A function with a direct construct has the
+/// start of its callees before the last op.
 #[test]
 fn the_return_exit() {
     let l = layout();
-    let (ret, caller) = (i64::from(l.fp_return_pc), i64::from(l.fp_caller_fp));
-    for (arch, calls) in [
+    let (caller, info) = (i64::from(l.fp_caller_fp), i64::from(l.fp_function_info));
+    let native = l.native_word_offset;
+    for (arch, constructs) in [
         (Arch::A64, false),
         (Arch::A64, true),
         (Arch::X64, false),
@@ -170,20 +187,23 @@ fn the_return_exit() {
     ] {
         let mut o = ep9_baseline::ops::new(arch);
         let dp = o.resume_direct_off();
-        let [other, take, object, exit] = [(); 4].map(|()| o.asm().new_label());
-        let mut emit = || -> ep9_baseline::ops::OpResult {
-            for (frame, miss) in [(Base::Fp, other), (Base::R(R::T1), exit)] {
-                o.ld(R::T0, frame, ret)?;
-                o.untag_native(R::T0, l.native_word_offset)?;
-                o.ld(R::T1, frame, caller)?;
-                o.untag_native(R::T1, l.native_word_offset)?;
+        let [other, take, object, last, exit] = [(); 5].map(|()| o.asm().new_label());
+        let mut ends = 0;
+        let mut emit = || -> OpResult {
+            for (frame, miss) in [(Base::Fp, other), (Base::R(R::T1), last)] {
+                o.ld_pair(R::T1, R::T0, frame, caller)?;
+                o.untag_native(R::T0, native)?;
                 o.is_kind(R::T0, 0, 0xfb, miss)?;
+                o.untag_native(R::T1, native)?;
                 o.set_fp(R::T1)?;
+                o.ld(R::T2, Base::Fp, info)?;
+                o.untag_native(R::T2, native)?;
                 o.jmp_at(R::T0, dp)?;
                 if miss == other {
                     // The result of a construct: an object, else the receiver of the stub
                     // frame T1; the hole goes to T0 with the state as it is.
                     o.bind(other)?;
+                    o.untag_native(R::T1, native)?;
                     o.is_kind(R::T0, 0, 0xfe, exit)?;
                     o.is_cell(R::Acc, l.values.not_cell_mask, take)?;
                     o.kind_outside(
@@ -202,24 +222,36 @@ fn the_return_exit() {
                     o.bind(object)?;
                 }
             }
-            if calls {
-                // The leave to a callee in T0, when the function has a direct call.
-                o.ld(R::T0, Base::Cx, i64::from(l.cx_out_pc))?;
-                o.ld(R::T1, Base::Cx, i64::from(l.cx_out_fp))?;
+            if constructs {
+                // The start of a constructor: DE, or the leave to T0.
+                let to_t0 = o.asm().new_label();
+                let de = o.direct_entry_off(l.cx_native_limit);
+                o.mov(R::T0, R::Acc)?;
                 o.mov_imm(R::Acc, l.values.undefined)?;
+                o.cmp_imm(R::T0, l.call_frame.t0)?;
+                o.jcc(Cc::Eq, to_t0)?;
+                o.set_fp(R::T1)?;
+                o.ld(R::T2, Base::Fp, info)?;
+                o.untag_native(R::T2, native)?;
+                o.jmp_at(R::T0, de)?;
+                o.bind(to_t0)?;
+                o.ld(R::T0, Base::Cx, i64::from(l.cx_out_pc))?;
+                o.jmp(exit)?;
             }
+            o.bind(last)?;
+            o.untag_native(R::T1, native)?;
             o.bind(exit)?;
+            ends = o.asm().offset() as usize;
             o.pad_jc() // the shared exit comes here
         };
         emit().expect("the ops");
         let desc = o.into_asm().finish().expect("finish");
         let code = finalize_unit(&desc, &Unit).expect("finalize");
-        let exit = &code.text()[..code.text().len() - 4];
+        let exit = &code.text()[..ends];
         let jump = jump_at(arch, R::T0, dp);
         let mut returns = 0;
         each_text(arch, |what, bytecode, t, text| {
-            let direct = [l.rt.call_frame, l.rt.construct_frame];
-            if t.calls.iter().any(|c| direct.contains(&c.entry)) != calls {
+            if (count(t, l.rt.construct_frame) > 0) != constructs {
                 return;
             }
             let at = place(text, exit, what);
@@ -236,8 +268,8 @@ fn the_return_exit() {
             assert_eq!(places(text, &jump), 2, "{what}: the jumps to DP");
         });
         assert!(
-            returns > 10,
-            "{arch:?} {calls}: {returns} functions end with a Return"
+            returns > if constructs { 2 } else { 10 },
+            "{arch:?} {constructs}: {returns} functions end with a Return"
         );
     }
 }
@@ -286,7 +318,7 @@ const CALLS: &[Call] = &[
     ),
     (Opcode::CallProperty, &[4, 5, 4], 9, 4, Some(5), &[6, 7, 8]),
     (Opcode::CallAnyReceiver, &[4, 5, 1], 9, 4, Some(5), &[]),
-    // The last values that the fields of the word hold.
+    // Far registers.
     (
         Opcode::CallProperty1,
         &[-32760, 32766, 32767],
@@ -305,16 +337,13 @@ const CALLS: &[Call] = &[
     ),
 ];
 
-/// Calls with no room in the site word, or with no receiver in the list.
+/// Calls with too many arguments, or with no receiver in the list.
 const SLOW_CALLS: &[(Opcode, &[i32], u32)] = &[
     (Opcode::CallProperty, &[4, 5, 0], 9),
+    (Opcode::CallProperty, &[4, 5, 257], 300),
     (Opcode::CallAnyReceiver, &[4, 5, 0], 9),
-    (Opcode::CallProperty0, &[32768, 5], 9),
-    (Opcode::CallProperty0, &[-32761, 5], 9),
-    (Opcode::CallProperty0, &[4, 32767], 9),
-    (Opcode::CallProperty0, &[4, -32762], 9),
-    (Opcode::CallUndefinedReceiver, &[4, 5, 256], 9),
-    (Opcode::CallUndefinedReceiver0, &[4], 65536),
+    (Opcode::CallAnyReceiver, &[4, 5, 257], 300),
+    (Opcode::CallUndefinedReceiver, &[4, 5, 256], 300),
 ];
 
 /// The form T translation and text of `op` with `operands` and slot 0 (an `ExtraWide`
@@ -350,89 +379,71 @@ fn place(text: &[u8], what: &[u8], name: &str) -> usize {
     text.windows(what.len()).position(|w| w == what).unwrap()
 }
 
-/// The call site of each `Call*` opcode: entry 23 gets the site word, the text stores the
-/// arguments at the parameter registers of the new frame and the resume marker R at its return
-/// pc, then jumps to the direct entry of the callee, or for a callee in T0 (the result 1) to the
-/// leave. A call that the word has no room for has only the entry 22.
+/// The call site of each `Call*` opcode: the arguments at the parameter registers of a new frame with no
+/// missing argument, the callee and the receiver in their registers, entry 26 with the offset and the
+/// limit, the jump, R, P and DP; and the site has no cold block. A call that entry 26 does not take has
+/// only the entry 22.
 #[test]
-fn the_direct_call() {
+fn the_call_of_a_site() {
     let l = layout();
     for arch in [Arch::A64, Arch::X64] {
-        let de = ep9_baseline::ops::new(arch).direct_entry_off(l.cx_native_limit);
         for &(op, operands, registers, callee, receiver, args) in CALLS {
             let what = format!("{arch:?} {op:?} {operands:?}");
             let (t, text) = call_text(arch, op, operands, registers);
             // The instruction is at offset 0, as the overflow block and its throw.
             let calls: Vec<_> = t.calls.iter().map(|c| (c.off, c.entry)).collect();
-            let want = [l.rt.call_frame, l.rt.stack_overflow, l.rt.unwind];
-            let want = [&want[..], &[l.rt.call_push]].concat();
-            let want: Vec<_> = want.into_iter().map(|e| (0, e)).collect();
+            let want = [l.rt.call_site, l.rt.stack_overflow, l.rt.unwind].map(|e| (0, e));
             assert_eq!(calls, want, "{what}");
-            let receiver = receiver.map_or(0, |r| (r + 1) as u16);
-            let word = u64::from(callee as u16)
-                | u64::from(receiver) << 16
-                | (args.len() as u64) << 32
-                | u64::from(registers) << 40;
-            let call = text_of(arch, |o| {
-                o.call_rt(l.rt.call_frame, 0, Arg::Imm(word)).map(|_| ())
-            });
-            let copies = text_of(arch, |o| {
-                o.ld(R::T1, Base::Cx, i64::from(l.cx_out_fp))?;
-                for (i, &a) in (0..).zip(args) {
-                    o.ld(R::T0, Base::Fp, 8 * a)?;
-                    o.st(R::T0, Base::R(R::T1), -80 - 8 * i)?;
+            let argc = args.len() as i64;
+            let mut ret = 0;
+            let site = text_of(arch, |o| {
+                o.lea_slot(R::T1, i64::from(registers) + argc + 9)?;
+                for (i, pair) in (0..).zip(args.chunks(2)) {
+                    let low = -80 - 16 * i;
+                    match *pair {
+                        [a, b] if b == a + 1 => o.ld_pair(R::T0, R::T2, Base::Fp, 8 * a)?,
+                        [a, b] => {
+                            o.ld_slot(R::T0, a)?;
+                            o.ld_slot(R::T2, b)?;
+                        }
+                        [a] => {
+                            o.ld_slot(R::T0, a)?;
+                            o.st(R::T0, Base::R(R::T1), low)?;
+                            continue;
+                        }
+                        _ => unreachable!(),
+                    }
+                    o.st_pair(R::T2, R::T0, Base::R(R::T1), low - 8)?;
                 }
-                Ok(())
-            });
-            let jump = text_of(arch, |o| {
-                o.untag_native(R::T0, l.native_word_offset)?;
-                o.st(R::T0, Base::R(R::T1), i64::from(l.fp_return_pc))?;
-                o.cmp_imm(R::Acc, 1)
-            });
-            let enter = text_of(arch, |o| {
-                o.set_fp(R::T1)?;
-                o.jmp_at(R::Acc, de)
-            });
-            // The bytes between the pieces: the branch of a result 0, the address of R, and the
-            // branch to the leave for a callee in T0.
-            let (slow, adr, to_t0) = match arch {
-                Arch::A64 => (4, 4, 4),
-                Arch::X64 => (9, 7, 6),
-            };
-            let copies_at = place(&text, &call, &what) + call.len() + slow;
-            let jump_at = copies_at + copies.len() + adr;
-            let enter_at = jump_at + jump.len() + to_t0;
-            let enter_len = enter.len();
-            for (at, piece) in [(copies_at, copies), (jump_at, jump), (enter_at, enter)] {
-                assert!(text[at..].starts_with(&piece), "{what}: the piece at {at}");
-            }
-            let w = u32::from_le_bytes(text[jump_at - 4..jump_at].try_into().unwrap());
-            let r = match arch {
-                // adr x9, r
-                Arch::A64 => {
-                    assert_eq!(w & 0x9f00_001f, 0x1000_0009, "{what}: adr");
-                    let disp = (w >> 5 & 0x7_ffff) << 2 | w >> 29 & 3;
-                    jump_at - 4 + disp as usize
+                o.ld_slot(R::T3, callee)?;
+                match receiver {
+                    Some(r) => o.ld_slot(R::Acc, r)?,
+                    None => o.mov_imm(R::Acc, l.values.undefined)?,
                 }
-                // lea r10, [rip + disp32]
-                Arch::X64 => jump_at + w as usize,
-            };
-            let marker = text_of(arch, |o| {
+                o.set_off(0)?;
+                ret = o.call_site(l.rt_word(l.rt.call_site), 4 * argc as u32 + 3)?;
+                o.jmp_site()?;
                 o.marker()?;
-                o.pad_jc()
+                o.pad_resume(l.rt_word(l.rt.resume_site))?;
+                o.pad_jc()?;
+                o.ld_data(Base::R(R::T2), i64::from(l.fi_vector))
             });
-            assert_eq!(r, place(&text, &marker, &what), "{what}: R is the marker");
-            assert_eq!(r, enter_at + enter_len, "{what}: R is after the jump");
+            let at = place(&text, &site, &what);
+            assert_eq!(
+                t.calls[0].ret,
+                at as u32 + ret,
+                "{what}: the return address"
+            );
+            if argc < 3 && registers < 20 {
+                // The aim of the site: 90 bytes.
+                assert!(site.len() <= 90, "{what}: {} bytes", site.len());
+            }
         }
         for &(op, operands, registers) in SLOW_CALLS {
             let what = format!("{arch:?} {op:?} {operands:?} {registers}");
             let (t, _) = call_text(arch, op, operands, registers);
-            let count = |entry| t.calls.iter().filter(|c| c.entry == entry).count();
-            assert_eq!(
-                (count(l.rt.call_frame), count(l.rt.call_push)),
-                (0, 1),
-                "{what}"
-            );
+            let counts = (count(&t, l.rt.call_site), count(&t, l.rt.call_push));
+            assert_eq!(counts, (0, 1), "{what}");
         }
     }
 }
@@ -452,7 +463,6 @@ fn the_direct_construct() {
         ([32767, 0, 1, 7], 65535),
     ];
     for arch in [Arch::A64, Arch::X64] {
-        let de = ep9_baseline::ops::new(arch).direct_entry_off(l.cx_native_limit);
         for &(operands, registers) in sites {
             let what = format!("{arch:?} {operands:?} {registers}");
             let (t, text) = call_text(arch, Opcode::Construct, &operands, registers);
@@ -487,23 +497,21 @@ fn the_direct_construct() {
             let stub = 8 * (i64::from(registers) + 9);
             let ret = text_of(arch, |o| {
                 o.untag_native(R::T0, l.native_word_offset)?;
-                o.st(R::T0, Base::Fp, stub + i64::from(l.fp_return_pc))?;
-                o.cmp_imm(R::Acc, 1)
+                o.st(R::T0, Base::Fp, stub + i64::from(l.fp_return_pc))
             });
-            let enter = text_of(arch, |o| {
-                o.set_fp(R::T1)?;
-                o.jmp_at(R::Acc, de)?;
+            let back = text_of(arch, |o| {
                 o.marker()?;
-                o.pad_jc()
+                o.pad_resume(l.rt_word(l.rt.resume_site)).map(|_| ())
             });
-            let (slow, adr, to_t0) = match arch {
+            // The branch of a result 0, the address of R, and the jump to the start of the constructor.
+            let (slow, adr, jump) = match arch {
                 Arch::A64 => (4, 4, 4),
-                Arch::X64 => (9, 7, 6),
+                Arch::X64 => (9, 7, 5),
             };
             let copies_at = place(&text, &call, &what) + call.len() + slow;
             let ret_at = copies_at + copies.len() + adr;
-            let enter_at = ret_at + ret.len() + to_t0;
-            for (at, piece) in [(copies_at, copies), (ret_at, ret), (enter_at, enter)] {
+            let back_at = ret_at + ret.len() + jump;
+            for (at, piece) in [(copies_at, copies), (ret_at, ret), (back_at, back)] {
                 assert!(text[at..].starts_with(&piece), "{what}: the piece at {at}");
             }
         }
@@ -517,9 +525,8 @@ fn the_direct_construct() {
             ([4, 5, 0, 3], 65536),
         ] {
             let (t, _) = call_text(arch, Opcode::Construct, &operands, registers);
-            let count = |entry| t.calls.iter().filter(|c| c.entry == entry).count();
             assert_eq!(
-                (count(l.rt.construct_frame), count(l.rt.call_push)),
+                (count(&t, l.rt.construct_frame), count(&t, l.rt.call_push)),
                 (0, 1),
                 "{arch:?} {operands:?} {registers}"
             );
@@ -548,9 +555,8 @@ fn oversized_register_list_falls_back_to_entry_22() {
         for &(op, operands, registers) in &cases {
             let what = format!("{arch:?} {op:?} {operands:?} {registers}");
             let (t, _) = call_text(arch, op, operands, registers);
-            let count = |entry| t.calls.iter().filter(|c| c.entry == entry).count();
             assert_eq!(
-                (count(l.rt.call_frame), count(l.rt.call_push)),
+                (count(&t, l.rt.call_site), count(&t, l.rt.call_push)),
                 (0, 1),
                 "{what}"
             );
@@ -578,7 +584,8 @@ fn leave_or_enter_checks_slot_form() {
     let l = layout();
     for arch in [Arch::A64, Arch::X64] {
         let de = ep9_baseline::ops::new(arch).direct_entry_off(l.cx_native_limit);
-        let (_, text) = call_text(arch, Opcode::CallUndefinedReceiver0, &[4], 9);
+        // A call with no receiver in its list goes through `call_push`.
+        let (_, text) = call_text(arch, Opcode::CallProperty, &[4, 5, 0], 9);
         let branch_len = match arch {
             Arch::A64 => 4,
             Arch::X64 => 6,

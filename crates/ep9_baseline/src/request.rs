@@ -99,12 +99,14 @@ pub struct RtEntries {
     pub unwind_frame: u32,
     /// 22, `call_push` (the call and construct seams of form T).
     pub call_push: u32,
-    /// 23, `call_frame` (the direct call of form T).
-    pub call_frame: u32,
     /// 24, `access_push` (the access entry of form T).
     pub access_push: u32,
     /// 25, `construct_frame` (the direct construct of form T).
     pub construct_frame: u32,
+    /// 26, `call_site` (the call of form T).
+    pub call_site: u32,
+    /// 27, `resume_site` (the code after a pad P of form T).
+    pub resume_site: u32,
 }
 
 /// The Value bits that T1 code compares with or makes (`ep9_value::encoding`).
@@ -224,6 +226,8 @@ pub struct VmLayout {
     pub cx_unit_data: u32,
     /// `Cx::table`: the 256 handler addresses of the dispatch (form T leaves through it).
     pub cx_table: u32,
+    /// `Cx.tier.rt_inline`: the inline copy of the RuntimeTable ([`VmLayout::rt_word`]).
+    pub cx_rt_inline: u32,
     /// `Cx.tier.tier_ops` (4 u64 counters: class I, F, S, T0).
     pub cx_tier_ops: u32,
     /// The byte offset from fp of the FunctionInfo native word (header slot -4).
@@ -269,8 +273,10 @@ pub struct VmLayout {
     pub length: LengthFacts,
     /// The facts of the inline named store of T1 S6 head 3b.
     pub store: StoreFacts,
-    /// The site word of `RtEntries::call_frame`.
+    /// The site word of `RtEntries::construct_frame`.
     pub call_frame: CallFrameFacts,
+    /// The operand of `RtEntries::call_site`.
+    pub call_site: CallSiteFacts,
     /// The cell facts of `SwitchOnGeneratorState`.
     pub generator: GeneratorFacts,
     /// The cell facts of `LdaModuleVariable`.
@@ -281,6 +287,13 @@ pub struct VmLayout {
     pub access: AccessFacts,
     /// What the direct construct needs besides [`CallFrameFacts`].
     pub construct: ConstructFacts,
+}
+
+impl VmLayout {
+    /// The `Cx` word with the address of the RuntimeTable entry `entry`.
+    pub const fn rt_word(&self, entry: u32) -> u32 {
+        self.cx_rt_inline + 8 * entry
+    }
 }
 
 /// The test controls of a request (none in production code).
@@ -493,22 +506,27 @@ pub struct NumberFacts {
     pub overflow_hint: u32,
 }
 
-/// The site word of the direct call (T1 S6 head 3): the operand of `RtEntries::call_frame`
-/// (VM_LAYOUT in `ep9_vm::layout`, `CALL_FRAME_*`).
+/// The limit of a call site: the operand of `RtEntries::call_site` (VM_LAYOUT in `ep9_vm::layout`,
+/// `CALL_SITE_*`): the argument count above bits that are set in every limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CallSiteFacts {
+    /// The first bit of the argument count.
+    pub argc_shift: u32,
+    /// The bits below it.
+    pub low_bits: u32,
+}
+
+/// The site word of a direct construct, but for its Call slot ([`ConstructFacts`]): the operand of
+/// `RtEntries::construct_frame` (VM_LAYOUT in `ep9_vm::layout`, `CALL_FRAME_*`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CallFrameFacts {
     /// The first bit of the frame slot of the callee (an i16).
     pub callee: u32,
-    /// The first bit of the frame slot of the receiver plus `receiver_bias` (an i16); 0: the
-    /// receiver is undefined.
-    pub receiver: u32,
     /// The first bit of the argument count (8 bits).
     pub argc: u32,
     /// The first bit of the register count of the caller (16 bits).
     pub registers: u32,
-    /// What the receiver field adds to the frame slot.
-    pub receiver_bias: i16,
-    /// The result of `RtEntries::call_frame` for a callee that runs in T0.
+    /// The result of `RtEntries::construct_frame` for a constructor that runs in T0.
     pub t0: u64,
 }
 
@@ -699,7 +717,7 @@ pub struct AccessFacts {
 }
 
 /// The facts of `RtEntries::construct_frame` (`ep9_vm::layout::CONSTRUCT_FRAME_*`), whose operand is the
-/// site word of [`CallFrameFacts`] with the Call slot of the site in place of the receiver, and of the
+/// site word of [`CallFrameFacts`] with the Call slot of the site, and of the
 /// opcodes around a `super(...)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ConstructFacts {

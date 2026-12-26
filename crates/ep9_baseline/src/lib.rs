@@ -38,9 +38,9 @@ pub mod translate;
 
 pub use classes::{Class, Family, Miss, Seam, class_of};
 pub use request::{
-    AccessFacts, Arch, CallFrameFacts, CompileRequest, ConstructFacts, Control, DataReg,
-    GeneratorFacts, HeapFacts, IcFacts, InstanceFacts, LengthFacts, ModuleFacts, NumberFacts,
-    ProtoFacts, Refusal, RepSets, RtEntries, SharedFacts, StoreFacts, StringFacts, StubFacts,
-    TestControls, ValueBits, VmLayout,
+    AccessFacts, Arch, CallFrameFacts, CallSiteFacts, CompileRequest, ConstructFacts, Control,
+    DataReg, GeneratorFacts, HeapFacts, IcFacts, InstanceFacts, LengthFacts, ModuleFacts,
+    NumberFacts, ProtoFacts, Refusal, RepSets, RtEntries, SharedFacts, StoreFacts, StringFacts,
+    StubFacts, TestControls, ValueBits, VmLayout,
 };
 pub use translate::{CallSite, OFF_IN_REGISTER, Share, TextClass, Translation, translate};

@@ -2081,10 +2081,12 @@ print(spin(1));
 /// builtin gets its breakpoints at its next poll.)
 #[test]
 fn a_session_that_starts_above_a_running_loop() {
-    const CALLS: u32 = 13;
+    const CALLS: u32 = 15;
     // `top` waits; each way of a call into it: plain, a method, a getter, a constructor, a builtin
     // that calls back, a spread, the constructors that run with no frame of a default one
-    // (`push_construct_at`), and a constructor in Rust that calls back (`default_fields`).
+    // (`push_construct_at`), and a constructor in Rust that calls back (`default_fields`). In the last 2
+    // the text does the next statement with no call of the runtime, and `spend` ends the units after a poll
+    // in which another entry makes the call (`profile::CALL_WINDOW`).
     const TEXT: &str = "\
 var wait = false, go = false;
 function top(x) { while (wait) go = true; return x; }
@@ -2094,7 +2096,7 @@ const o = {
   get got() { return top(5); },
   set put(v) { top(v); },
 };
-class Base { constructor(x) { this.x = top(x); } }
+class Base { constructor(x) { this.x = top(x); } } const each = Function.prototype.call.bind([].forEach); function spend() { for (let i = 0; i < 200; i++); }
 class C extends Base { field = top(1); constructor(x) { super(x); this.y = 1; } } class D extends Base {} class E extends D { f = 1 } class P extends Promise { f = 3 }
 const calls = [
   function plain(n) { let local = 'l'; let r = o.method(n); r += 1; return local + r; },
@@ -2110,6 +2112,8 @@ const calls = [
   function bound(n) { let local = 'l'; let r = new (D.bind(null, n))().x; r += 1; return local + r; },
   function many(n) { let local = 'l'; let r = new D(...[n, 2]).x; r += 1; return local + r; },
   function host(n) { let local = 'l'; let r = new P((ok) => ok(top(n))).f; r += 1; return local + r; },
+  function dropped(n) { let local = 'l'; let r = n; spend(); [n].forEach(o.next); r += 1; return local + r; },
+  function uncurried(n) { let local = 'l'; let r = n; spend(); each([n], o.next); r += 1; return local + r; },
 ];
 for (const f of calls) f(3);
 for (const f of calls) { wait = true; print(f.name, f(3)); }
@@ -2129,7 +2133,9 @@ print(calls.map((f) => f(3)).join());
         "bound w4",
         "many w4",
         "host w4",
-        "l4,l6,l3,l4,l4,l4,l5,l4,l4,l4,l4,l4,l4",
+        "dropped w4",
+        "uncurried w4",
+        "l4,l6,l3,l4,l4,l4,l5,l4,l4,l4,l4,l4,l4,l4,l4",
     ];
     let t1 = connect_modes().into_iter().filter(|m| m.forced_t1);
     for (i, mode) in t1.enumerate() {
