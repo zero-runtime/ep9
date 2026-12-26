@@ -24,10 +24,8 @@ ep9_hints = { path = "../ep9_hints" } # the hint join (hints.rs, H37 A1h item 3)
 # The constants of TypeScript enums are the numbers of the VM (H36); zero-dep crates.
 ep9_math = { path = "../ep9_math" }
 ep9_value = { path = "../ep9_value" } # ToInt32
-
-[dev-dependencies]
-# T-RED (l1.rs tests): the stack bounds of the test thread. Test code only: the crate keeps its
-# dependency list (oxc, ep9_bytecode, ep9_hints, ep9_math and ep9_value).
+# The advice for huge pages (buffers.rs, `long_room`); ep9_value already pulls it in. The tests of l1.rs
+# also take the stack bounds of their thread from it.
 ep9_platform = { path = "../ep9_platform" }
 
 [lints]

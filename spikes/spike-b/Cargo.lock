@@ -156,6 +156,7 @@ dependencies = [
  "ep9_bytecode",
  "ep9_hints",
  "ep9_math",
+ "ep9_platform",
  "ep9_value",
  "oxc_allocator",
  "oxc_ast",

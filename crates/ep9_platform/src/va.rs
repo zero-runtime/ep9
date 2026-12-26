@@ -926,6 +926,40 @@ fn default_seed() -> u64 {
     z ^ (z >> 31)
 }
 
+/// The size of a huge page: x86-64, and aarch64 with pages of 4 KiB.
+pub const HUGE_PAGE: usize = 2 << 20;
+
+/// Tells the OS that the buffer of `v`, which the caller is about to fill from its start, is worth huge pages
+/// ([`Reservation::advise_huge`]). Room that nobody writes takes no memory, but the end of the written part can
+/// take up to one huge page more than it needs.
+///
+/// The advice is for each page of the buffer, also for the ends that hold no whole huge page. For a part of a
+/// mapping Linux would split it, and `mremap` moves only a whole one: `realloc` would copy the buffer.
+pub fn advise_huge_room<T>(v: &mut Vec<T>) {
+    let page = page_size();
+    let start = v.as_ptr().addr() / page * page;
+    let end = (v.as_ptr().addr() + v.capacity() * size_of::<T>()).next_multiple_of(page);
+    if end - start >= HUGE_PAGE {
+        // SAFETY: each page of the range has a byte of the allocation of `v`, so it is mapped. The advice
+        // changes no content and no access, so the other bytes of the first and the last page may be anyone's.
+        unsafe { sys::advise_huge(start, end - start) };
+    }
+}
+
+/// True if the OS gives huge pages for an advice (Linux: the setting is not "never"). It asks once.
+pub fn has_huge_pages() -> bool {
+    #[cfg(all(target_os = "linux", not(miri)))]
+    {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled")
+                .is_ok_and(|modes| !modes.contains("[never]"))
+        })
+    }
+    #[cfg(not(all(target_os = "linux", not(miri))))]
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

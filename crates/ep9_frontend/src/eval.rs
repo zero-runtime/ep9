@@ -122,6 +122,7 @@ pub(crate) fn compile_lazy_at(
     {
         return unit.map(|unit| (unit, false));
     }
+    buffers::long_room(source);
     let made = compile_text(source, ctx, options, stack, lazy);
     buffers::make_room(source.len(), true);
     made
