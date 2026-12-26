@@ -1,8 +1,9 @@
 //! `console` (lane L5 design section 8, stage 3: Rust): `log`, `info`, `debug` to stdout;
 //! `error`, `warn` to stderr; `dir` and `assert`. The text is node's `util.format`
 //! (`format_with`, node's `formatWithOptionsInternal`; `util.format` and
-//! `util.formatWithOptions` call it too) on `inspect.rs`. node's console passes the options
-//! `{}` (no colors: ep9_rt's stdout is not a TTY), the same as none. Each write is sync.
+//! `util.formatWithOptions` call it too) on `inspect.rs`. On a terminal, or with FORCE_COLOR, the
+//! values have colors (`colored`). A write goes to the file at once if no program can see a
+//! difference, else through `process.stdout` or `process.stderr` (`stdio.rs`).
 //! `table`, `time`, `count`, `group` and `trace` are in `console_state.rs`. Not here yet: the
 //! `Console` class.
 #![deny(
@@ -66,12 +67,29 @@ pub(super) fn write_line(cx: &mut Cx<'_>, fd: i32, mut text: String) -> JsResult
         text = format!("{spaces}{}", text.replace('\n', &format!("\n{spaces}")));
     }
     text.push('\n');
-    if fd == STDERR {
-        rt.out.print_err(text.as_bytes());
-    } else {
-        rt.out.print(text.as_bytes());
+    // (to the file at once, or through the stream that the program has in `process`)
+    super::stdio::print(cx, &rt, fd, &text)
+}
+
+/// node's `kGetInspectOptions`: `{ colors: true }` if the stream `fd` shows colors (a terminal, or
+/// FORCE_COLOR). `None` too for the arguments from `from` on that are one string, which gets no color.
+/// `quiet`: see [`super::stdio::colors`].
+pub(super) fn colored<'s>(
+    cx: &mut Cx<'s>,
+    fd: i32,
+    args: &Args<'s>,
+    from: usize,
+    quiet: bool,
+) -> JsResult<Option<Local<'s, JsObject>>> {
+    let one = args.len() <= from + 1;
+    if (one && (args.len() <= from || args.get(from).is_string()))
+        || !super::stdio::colors(cx, fd, quiet)?
+    {
+        return Ok(None);
     }
-    Ok(())
+    let o = cx.new_object();
+    cx.create_data_property_or_throw(o, "colors", Local::boolean(true))?;
+    Ok(Some(o))
 }
 
 fn log<'s>(
@@ -81,8 +99,14 @@ fn log<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let fd = cx.closure_data(args.callee()).as_int32().unwrap_or(STDOUT);
-    let text = format_with(cx, None, &args, 0)?;
-    write_line(cx, fd, text)?;
+    // (the text of values that are no objects runs no JS code)
+    let quiet = (0..args.len()).all(|i| !args.get(i).is_object());
+    let opts = colored(cx, fd, &args, 0, quiet)?;
+    let text = format_with(cx, opts, &args, 0);
+    if text.is_err() {
+        shared(cx)?.stdio.forget();
+    }
+    write_line(cx, fd, text?)?;
     crate::inspect::console(cx, &args, 0);
     Ok(Local::undefined())
 }
@@ -97,6 +121,9 @@ fn dir<'s>(
 ) -> JsResult<Local<'s>> {
     let opts = cx.new_object();
     cx.create_data_property_or_throw(opts, "customInspect", Local::boolean(false))?;
+    if super::stdio::colors(cx, STDOUT, false)? {
+        cx.create_data_property_or_throw(opts, "colors", Local::boolean(true))?;
+    }
     let given = args.get(1);
     if !given.is_undefined_or_null() {
         let from = cx.to_object(given)?;
@@ -120,12 +147,13 @@ fn assert<'s>(
     if cx.to_boolean(args.get(0)) {
         return Ok(Local::undefined());
     }
+    let opts = colored(cx, STDERR, &args, 1, false)?;
     let text = if args.len() < 2 {
         "Assertion failed".to_string()
     } else if args.get(1).is_string() {
-        format!("Assertion failed: {}", format_with(cx, None, &args, 1)?)
+        format!("Assertion failed: {}", format_with(cx, opts, &args, 1)?)
     } else {
-        format!("Assertion failed {}", format_with(cx, None, &args, 1)?)
+        format!("Assertion failed {}", format_with(cx, opts, &args, 1)?)
     };
     write_line(cx, STDERR, text)?;
     crate::inspect::console(cx, &args, 1);

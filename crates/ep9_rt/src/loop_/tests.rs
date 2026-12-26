@@ -91,6 +91,10 @@ impl TurnHost for Rec {
                 self.log.push(format!("drain@{now}"));
                 return Turn::Continue;
             }
+            Task::Stream => {
+                self.log.push(format!("stream@{now}"));
+                return Turn::Continue;
+            }
             Task::Io { handle, token } => {
                 self.log.push(format!("io {handle} {token}@{now}"));
                 return Turn::Continue;
@@ -430,6 +434,38 @@ fn h2_an_op_runs_in_poll_and_the_op_that_it_starts_in_the_next_one() {
     let steps = [a, b].map(|n| format!("completion {n} Ok(0)")).join(" ");
     assert_eq!(log(&r), format!("{steps} i@0 j@0 completion {c} Ok(0) t@1"));
     assert!(!r.lp.alive());
+}
+
+/// A read of stdin or a write to a full pipe holds the loop; its task ends the wait of POLL.
+#[test]
+fn a_hold_keeps_the_loop_alive_and_its_task_ends_the_wait() {
+    let mut r = Rec::new();
+    assert!(!r.lp.alive());
+    r.lp.hold();
+    r.lp.hold();
+    for text in ["stream@0", "stream@0 stream@0"] {
+        let waker = r.lp.waker();
+        let poster = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            waker.post(Task::Stream);
+        });
+        assert_eq!(r.run(RunMode::Once), Stop::Alive);
+        poster.join().unwrap();
+        assert_eq!(log(&r), text);
+    }
+    r.lp.release();
+    assert!(r.lp.alive());
+    r.lp.release();
+    assert!(!r.lp.alive());
+    // One release too many changes nothing.
+    r.lp.release();
+    r.lp.hold();
+    assert!(r.lp.alive());
+    r.lp.release();
+    // A task that waits is no reason to run on.
+    r.lp.waker().post(Task::Stream);
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "stream@0 stream@0");
 }
 
 #[test]

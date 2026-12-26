@@ -1,0 +1,61 @@
+TypeError ERR_INVALID_ARG_TYPE The "directory" argument must be of type string. Received type number (5) code
+TypeError ERR_INVALID_ARG_TYPE The "directory" argument must be of type string. Received undefined code
+ENOENT chdir true no such folder ENOENT: no such file or directory, chdir 'CWD' -> 'no such folder' errno,code,syscall,path,dest
+true
+true wrappedCwd wrappedChdir wrappedUmask
+TypeError ERR_INVALID_ARG_VALUE The argument 'mask' must be a 32-bit unsigned integer or an octal string. Received '9' code
+TypeError ERR_INVALID_ARG_TYPE The "mask" argument must be of type number. Received an instance of Object code
+RangeError ERR_OUT_OF_RANGE The value of "mask" is out of range. It must be >= 0 && <= 4294967295. Received -1 code
+TypeError ERR_INVALID_ARG_TYPE The "time" argument must be an instance of Array. Received type number (1) code
+RangeError ERR_OUT_OF_RANGE The value of "time" is out of range. It must be 2. Received 1 code
+2
+user,system true user,system
+TypeError ERR_INVALID_ARG_TYPE The "prevValue" argument must be of type object. Received type number (1) code
+TypeError ERR_INVALID_ARG_TYPE The "prevValue.user" property must be of type number. Received type string ('a') code
+RangeError ERR_INVALID_ARG_VALUE The property 'prevValue.user' is invalid. Received -1 code
+RangeError ERR_INVALID_ARG_VALUE The property 'prevValue.system' is invalid. Received Infinity code
+TypeError ERR_INVALID_ARG_TYPE The "prevValue.system" property must be of type number. Received null code
+user,system
+rss,heapTotal,heapUsed,external,arrayBuffers true true true true
+userCPUTime,systemCPUTime,maxRSS,sharedMemorySize,unsharedDataSize,unsharedStackSize,minorPageFault,majorPageFault,swappedOut,fsRead,fsWrite,ipcSent,ipcReceived,signalsCount,voluntaryContextSwitches,involuntaryContextSwitches true
+true true true
+TypeError ERR_INVALID_ARG_TYPE The "pid" argument must be of type number. Received type string ('a') code
+TypeError ERR_INVALID_ARG_TYPE The "pid" argument must be of type number. Received undefined code
+TypeError ERR_UNKNOWN_SIGNAL Unknown signal: SIGNOTHING code
+TypeError ERR_UNKNOWN_SIGNAL Unknown signal: {} code
+true
+Error ESRCH kill ESRCH kill true errno,code,syscall
+true
+true
+undefined
+TypeError ERR_INVALID_ARG_TYPE The "id" argument must be of type string. Received type number (1) code
+false
+TypeError ERR_INVALID_ARG_TYPE The "fn" argument must be of type function or null. Received type number (1) code
+Error ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET `process.setupUncaughtExceptionCapture()` was called while a capture callback was already active code
+true
+true true true 9229 undefined
+ep9 test
+version false true true
+versions false true true
+arch false true true
+platform false true true
+pid false true true
+release false true true
+true 137 string
+node Krypton name,lts,sourceUrl,headersUrl
+string true boolean
+true string 137
+true [object process] [object process]
+true false
+ref,symbol false
+number number true true
+TypeError ERR_INVALID_ARG_TYPE The "id" argument must be one of type number or string. Received an instance of Object code
+Error ERR_UNKNOWN_CREDENTIAL User identifier does not exist: no such user code
+Error ERR_UNKNOWN_CREDENTIAL Group identifier does not exist: no such group code
+undefined
+1 EPERM setuid EPERM, Operation not permitted
+1 EPERM setgroups EPERM, Operation not permitted
+ENOENT chdir true true true
+true process
+captured of a timer
+false

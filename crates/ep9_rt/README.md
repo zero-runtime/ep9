@@ -498,6 +498,25 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   the section of M4 exit 3 below.
 - A rejection that no handler took in the drain goes to the `unhandledRejection` listeners, else to
   those of `uncaughtException` with the origin `unhandledRejection` (`turn.rs`).
+- Signals: `process.kill` sends them. A listener (`process.on('SIGINT', f)`) is taken but not called yet: the
+  signal does what it does by default. So the event `resize` of a terminal does not come by itself either, and
+  a signal that ends a program in raw mode leaves the terminal in raw mode (node gives its first mode back).
+- A write to a pipe never waits (Linux, macOS): what does not fit goes to a thread, and the callback comes
+  later, as in node. One difference: at the end of the process (`process.exit()`, an uncaught error, the
+  event `exit`) ep9 writes what still waits, also in the stream, as long as the reader takes it (it gives up
+  after 10 seconds in which the reader takes nothing); node drops it. The callbacks of these writes do not run,
+  as in node. The text of an uncaught error and of a warning comes behind what waits; one of `fs.writeSync(1, s)`
+  does not (node gives EAGAIN there).
+- `process.env.TZ = 'Asia/Tokyo'` changes the zone of `Date`, as in node. Not on Windows: its C library
+  does not know such names, so there the zone stays (node reads it from its own data).
+- `console` writes to the file at once while nobody can see a difference; if the program has changed the
+  stream (its own `write`, a listener, another object in `process.stdout`), through the stream.
+- Not in `process`: these throw and name themselves: `dlopen`, `execve`, `binding`,
+  `setSourceMapsEnabled(true)`, and `true` for `report.reportOnFatalError`, `report.reportOnSignal` and
+  `report.reportOnUncaughtException`. `memoryUsage().heapUsed` is `heapTotal` (ep9 counts the live bytes only in a collection);
+  `allowedNodeEnvironmentFlags` is empty (ep9 reads no `NODE_OPTIONS`); `process.config` has no list of
+  node's source files; `process.env` is a Proxy; `getActiveResourcesInfo()` does not count the timer that
+  runs.
 - `console` (`console.rs`, `console_state.rs`): the output functions, `assert`, `count`, `group`,
   `table`, `time`, `trace`.
 - Timers (`src/node/timers.rs`): `setTimeout` and `setInterval` give node's `Timeout`, `setImmediate` its
@@ -534,6 +553,9 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`; `startupSnapshot.isBuildingSnapshot` |
 | `node:worker_threads` | `worker_threads.rs`, `lib/worker_io.js`, `lib/worker_threads.js` | all but the Worker (its section below) |
 | the globals `AbortController`, `AbortSignal` | `abort.rs`, `lib/abort_controller.js` | all but the transfer to another thread |
+| `node:tty`, `process.stdin`, `process.stdout`, `process.stderr` | `stdio.rs`, `lib/tty.js`, `lib/colors.js` | all of `node:tty`; a stream of the class that node gives for a terminal, a file and a pipe. Of `net.Socket` only what these streams use: `connect` and `resetAndDestroy` throw and name themselves |
+| `node:os` | `sys.rs`, `os.rs`, `lib/os.js` | all |
+| `node:process`, the global `process` | `process.rs`, `signals.rs`, `sys.rs`, `lib/process.js`, `lib/process_more.js`, `lib/uv.js` | all but the parts below |
 
 - Each is made at its first use, so the start of a program does not pay for them.
 - Memory of `Buffer`: a number from the script becomes a place only after it is cut to the length
@@ -553,7 +575,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - A `Hash` is no stream. It keeps up to 1 MiB of the bytes, in at most 1,024 pieces, and gives them to
   the hash in one call.
 - The pool of the small Buffers cannot be transferred away (it has a detach key).
-- Gaps: `readable.setEncoding` (it needs `node:string_decoder`), `process.stdin`, `{ bigint: true }`
+- Gaps: `readable.setEncoding`, also of `process.stdin` (it needs `node:string_decoder`), `{ bigint: true }`
   of the stat functions, a path of bytes that are no UTF-8 on Windows (each throws); `console.log` of
   a Buffer above 1 MiB does not show keys that a program added.
 

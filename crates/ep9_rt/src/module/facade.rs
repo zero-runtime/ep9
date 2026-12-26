@@ -9,7 +9,10 @@
 //!          One text is compiled for some numbers of names ([`Template`]); a file gets a copy of the
 //!          next larger one with its own strings, which takes a tenth of a compile. A place with no
 //!          name exports undefined as a second `default`; the first one counts.
-//!  import of a built-in module    export default and a const for each of its names
+//!  import of a built-in module    export default and a const for each of its names. If a module takes
+//!                                 the default export only (`import process from "process"`), it gets a
+//!                                 second module with nothing else: no other property is read, so what
+//!                                 is made at its first read (process.stdout) is not made
 //!  require() of an ES module      with a default export and no __esModule: its exports and
 //!                                 `__esModule = true`, so that the output of a compiler takes the
 //!                                 default from it
@@ -25,8 +28,9 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use ep9_bytecode::{StringId, UnitString, VerifiedUnit};
+use ep9_bytecode::{ImportEntry, ImportName, StringId, UnitString, VerifiedUnit};
 
+use super::builtin::{self, Builtin};
 use super::{Format, Kind, Loader, ModuleId, names};
 
 /// What the loader found in a file before its turn to run came: no second read, no second compile.
@@ -75,6 +79,9 @@ pub(crate) struct Facades {
     /// one if the file gets another list before the module runs.
     lists: Vec<NameSet>,
     kept: HashMap<ModuleId, Kept>,
+    /// (a module, a specifier in it): the next resolution, that of its static import, gives the module with
+    /// only the default export ([`defaults_only`]). One of `import()` comes later, when the module runs.
+    pub(crate) short: HashSet<(String, String)>,
     /// The template for each number of places.
     templates: HashMap<usize, Template>,
 }
@@ -324,6 +331,58 @@ pub(crate) fn builtin(id: ModuleId, names: &[&str]) -> String {
         s.push_str(&format!("export const {list};\n"));
     }
     s
+}
+
+// ---- a built-in module of which only the default export is taken -------------------------------
+
+/// Behind the name of a built-in module: the name of its module with only the default export. No
+/// specifier resolves to such a name.
+const DEFAULT_ONLY: &str = "?default";
+
+/// The name of the module with only the default export of the built-in module `name`.
+pub(crate) fn default_only(name: &str) -> String {
+    format!("{name}{DEFAULT_ONLY}")
+}
+
+/// The built-in module of which `name` has only the default export, if [`default_only`] made `name`.
+pub(crate) fn whole(name: &str) -> Option<&str> {
+    name.strip_suffix(DEFAULT_ONLY)
+        .filter(|n| n.starts_with("node:"))
+}
+
+/// The specifiers of the built-in modules of which the module `unit` takes only the default export, by
+/// static imports with no attribute.
+pub(crate) fn defaults_only(unit: &VerifiedUnit) -> Vec<String> {
+    let Some(m) = &unit.module_records else {
+        return Vec::new();
+    };
+    let text = |id: StringId| match unit.strings.get(id.index()) {
+        // (the names of all built-in modules are ASCII)
+        Some(UnitString::Latin1(s)) => std::str::from_utf8(s).ok(),
+        _ => None,
+    };
+    let mut found = Vec::new();
+    for (i, request) in (0u32..).zip(&m.requested_modules) {
+        let mut taken = m.import_entries.iter().filter(|e| e.module_request == i);
+        let only = |e: &ImportEntry| match e.import_name {
+            ImportName::Name(name) => text(name) == Some("default"),
+            ImportName::Namespace => false,
+        };
+        if request.attributes.is_empty()
+            && taken.clone().next().is_some()
+            && taken.all(only)
+            && !m.star_export_entries.contains(&i)
+            && !m
+                .indirect_export_entries
+                .iter()
+                .any(|e| e.module_request == i)
+            && let Some(specifier) = text(request.specifier)
+            && let Builtin::Known(_) = builtin::lookup(specifier)
+        {
+            found.push(specifier.to_string());
+        }
+    }
+    found
 }
 
 // ---- require() of an ES module -----------------------------------------------------------------

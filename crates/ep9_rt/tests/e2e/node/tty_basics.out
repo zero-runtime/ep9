@@ -1,0 +1,22 @@
+isatty,ReadStream,WriteStream 1 2 1
+false,false,false,false,false,false,false,false
+isTTY,getColorDepth,hasColors,_refreshSize,cursorTo,moveCursor,clearLine,clearScreenDown,getWindowSize true
+setRawMode
+RangeError ERR_INVALID_FD "fd" must be a positive integer: -1
+RangeError ERR_INVALID_FD "fd" must be a positive integer: 1.5
+RangeError ERR_INVALID_FD "fd" must be a positive integer: a
+{"FORCE_COLOR":""} 4
+{"FORCE_COLOR":"0"} 1
+{"FORCE_COLOR":"1"} 4
+{"FORCE_COLOR":"true"} 4
+{"FORCE_COLOR":"2"} 8
+{"FORCE_COLOR":"3"} 24
+{"FORCE_COLOR":"x"} 1
+{"NO_COLOR":"1"} 1
+{"NODE_DISABLE_COLORS":"1"} 1
+{"TERM":"dumb"} 1
+24,8,24,1,1,4,4,24,24,24,8,24,8,24,4,4,1
+true false true
+TypeError ERR_INVALID_ARG_TYPE The "count" argument must be of type number. Received type string ('a')
+RangeError ERR_OUT_OF_RANGE The value of "count" is out of range. It must be >= 2 && <= 9007199254740991. Received 1
+RangeError ERR_OUT_OF_RANGE The value of "count" is out of range. It must be an integer. Received 2.5

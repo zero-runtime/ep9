@@ -7,6 +7,7 @@
 //! drop removes it (HH-8, a host data slot on the isolate, would replace this thread-local).
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -62,6 +63,8 @@ pub(crate) struct Shared {
     pub(crate) refused: RefCell<Option<String>>,
     /// The entry, while no one has its module object (`module/cjs.rs`).
     pub(crate) late_main: RefCell<Option<crate::module::cjs::LateMain>>,
+    /// The standard streams (`node/stdio.rs`).
+    pub(crate) stdio: crate::node::stdio::State,
     /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
     pub(crate) units: crate::load::Units,
     /// The debugger endpoint of `--inspect` (`inspect/`): empty with no such flag.
@@ -75,10 +78,53 @@ pub(crate) struct ProcInfo {
     pub(crate) argv: Vec<String>,
     /// `process.execPath`.
     pub(crate) exec_path: String,
-    /// `process.cwd()`: `RuntimeOptions::cwd` (absolute), or the current directory at start.
-    pub(crate) cwd: PathBuf,
+    /// `process.cwd()`: `RuntimeOptions::cwd` (absolute), or the current directory at start; then what
+    /// `process.chdir` set.
+    pub(crate) cwd: Cwd,
+    /// `process.title`, if the program set one.
+    pub(crate) title: RefCell<Option<String>>,
     /// The time origin of `process.hrtime`.
     pub(crate) start: Instant,
+}
+
+/// The current directory of a runtime: a `PathBuf` that [`Cwd::set`] changes. Each different value stays in
+/// memory until the process ends, once, so a borrow of an old one is good after a change.
+pub(crate) struct Cwd {
+    now: Cell<&'static PathBuf>,
+    /// Every value of [`Cwd::set`].
+    known: RefCell<BTreeSet<&'static PathBuf>>,
+}
+
+impl Cwd {
+    pub(crate) fn new(dir: PathBuf) -> Cwd {
+        Cwd {
+            now: Cell::new(Box::leak(Box::new(dir))),
+            known: RefCell::default(),
+        }
+    }
+
+    pub(crate) fn set(&self, dir: PathBuf) {
+        let mut known = self.known.borrow_mut();
+        let dir = known.get(&dir).copied().unwrap_or_else(|| {
+            let new: &'static PathBuf = Box::leak(Box::new(dir));
+            known.insert(new);
+            new
+        });
+        self.now.set(dir);
+    }
+}
+
+impl std::ops::Deref for Cwd {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        self.now.get()
+    }
+}
+
+impl PartialEq<Cwd> for PathBuf {
+    fn eq(&self, other: &Cwd) -> bool {
+        self == other.now.get()
+    }
 }
 
 /// The exit codes of a run. `exit_code` is `process.exitCode`; `stop` is the code of a
@@ -153,7 +199,12 @@ impl Out {
     pub(crate) fn print(&self, bytes: &[u8]) {
         match self {
             Out::Inherit => {
-                let _ = std::io::stdout().lock().write_all(bytes);
+                let mut out = std::io::stdout().lock();
+                let _ = out.write_all(bytes);
+                // (std keeps a line that has no end yet; node writes it at once)
+                if bytes.last() != Some(&b'\n') {
+                    let _ = out.flush();
+                }
             }
             Out::Capture(buf) => buf
                 .lock()

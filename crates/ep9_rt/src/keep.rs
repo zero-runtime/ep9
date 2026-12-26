@@ -12,6 +12,8 @@
 //!                                           table holds each one that waits (`node/timers.rs`). No
 //!                                           number key: with one, each read of a name of K (K.ticks in
 //!                                           each turn) looks for exotic keys first, 4% of a tick
+//!    K.console                              `consoleState` of `node/lib/process.js`, which `console` asks
+//!                                           before a write (set when `process` is made)
 //!    K.cb     id ─► [callback, ...args]     steps of file operations
 //!    K.ticks  [[fn, ...args], ...]          the nextTick list (process.nextTick is stage 3)
 //!    K.main   the promise of a module entry
@@ -497,6 +499,25 @@ pub(crate) fn set_timers<'s>(
 /// `K.timers`: any value (`node/timers.rs` checks it).
 pub(crate) fn timers<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     cx.get(k, "timers")
+}
+
+/// `K.console = f`: `consoleState` of `node/lib/process.js` (`process` is made). A name and no number, as
+/// `K.timers`.
+pub(crate) fn set_console_fn<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    f: Local<'s>,
+) -> JsResult<()> {
+    cx.create_data_property_or_throw(k, "console", f)
+}
+
+/// `K.console`, a function.
+pub(crate) fn console_fn<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    let f = cx.get(k, "console")?;
+    if !f.is_callable() {
+        return type_error(cx, "K.console is not a function");
+    }
+    Ok(f)
 }
 
 /// `K.json`, a function (`JSON.parse` of the bootstrap).

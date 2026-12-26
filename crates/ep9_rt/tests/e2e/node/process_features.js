@@ -1,4 +1,4 @@
-// stress-every: 3
+// stress-every: 7
 // process.features: the keys and their kinds of node 24, in its order (mocha reads require_module and
 // typescript). The values say what ep9 has, so only those are here that both have.
 const d = Object.getOwnPropertyDescriptor(process, 'features');

@@ -1,0 +1,806 @@
+//! The standard streams of a whole process: what the programs of tests/e2e cannot test, because their
+//! harness has one kind of file for each stream.
+//!
+//! ```text
+//!  the parent (this file)                          the child: ep9rt -e <text>
+//!    a pipe, a file, nothing, a closed end    ─►     process.stdin, process.stdout, process.stderr
+//!    a slow reader, one that never reads      ◄─     write, console.log, the end of the process
+//!    terminal.py: a terminal                  ◄─►    node:tty, colors, raw mode, ctrl+c, the window size
+//! ```
+//!
+//! Every expected text is what node 24.22.1 gives; where ep9 differs the test says so.
+
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const EP9RT: &str = env!("CARGO_BIN_EXE_ep9rt");
+
+/// `ep9rt -e text`, with no variable that changes colors.
+fn ep9rt(text: &str) -> Command {
+    let mut c = Command::new(EP9RT);
+    c.args(["-e", text]);
+    for v in ["FORCE_COLOR", "NO_COLOR", "NODE_DISABLE_COLORS", "TERM"] {
+        c.env_remove(v);
+    }
+    c
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).replace("\r\n", "\n")
+}
+
+fn lines(o: &Output) -> String {
+    text(&o.stdout).trim_end().replace('\n', "|")
+}
+
+/// The end of `child`; a child that runs for more than 60 seconds fails the test.
+fn end_of(mut child: Child) -> Output {
+    let start = Instant::now();
+    while child.try_wait().expect("a state").is_none() {
+        if start.elapsed() > Duration::from_secs(60) {
+            child.kill().expect("a kill");
+            panic!("the child did not end: {:?}", child.wait_with_output());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    child.wait_with_output().expect("an output")
+}
+
+struct TempFile(PathBuf);
+
+impl TempFile {
+    fn new(name: &str) -> TempFile {
+        let name = format!("ep9-rt-stdio-{name}-{}", std::process::id());
+        TempFile(std::env::temp_dir().join(name))
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[test]
+fn the_class_of_each_stream() {
+    const SHOW: &str = "const t = (s) => `${s.constructor.name} ${s._type} ${s.isTTY} ${s.fd}`;
+        process.stderr.write([process.stdin, process.stdout].map(t).join() + '\\n')";
+    let run = |stdin: Stdio, stdout: Stdio| {
+        let mut c = ep9rt(SHOW);
+        let c = c.stdin(stdin).stdout(stdout).stderr(Stdio::piped());
+        let o = end_of(c.spawn().expect("a child"));
+        assert!(o.status.success(), "{o:?}");
+        text(&o.stderr)
+    };
+    assert_eq!(
+        run(Stdio::piped(), Stdio::piped()),
+        "Socket undefined undefined 0,Socket pipe undefined 1\n"
+    );
+    let file = TempFile::new("class");
+    let out = File::create(&file.0).expect("a file");
+    let input = File::open(&file.0).expect("a file");
+    let want = "ReadStream undefined undefined 0,SyncWriteStream fs undefined 1\n";
+    assert_eq!(run(input.into(), out.into()), want);
+    assert_eq!(run(Stdio::null(), Stdio::null()), want);
+}
+
+/// A program that prints what comes from stdin.
+const READ: &str = "const { stdin } = process;
+    stdin.on('data', (d) => console.log('data', String(d).trim()));
+    stdin.on('end', () => console.log('end'));
+    stdin.on('close', () => console.log('close'));";
+
+#[test]
+fn stdin_gives_its_parts_then_the_end() {
+    let mut c = ep9rt(READ);
+    let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped());
+    c = c.stderr(Stdio::piped());
+    let mut child = c.spawn().expect("a child");
+    let mut to = child.stdin.take().expect("stdin");
+    let mut from = BufReader::new(child.stdout.take().expect("stdout"));
+    for part in ["one", "two", "three"] {
+        // (one write: two of them can be two events)
+        let bytes = format!("{part}\n");
+        to.write_all(bytes.as_bytes()).expect("a write");
+        let mut line = String::new();
+        from.read_line(&mut line).expect("a line");
+        assert_eq!(line.trim_end(), format!("data {part}"));
+    }
+    drop(to);
+    let mut rest = String::new();
+    from.read_to_string(&mut rest).expect("the rest");
+    assert_eq!(rest.replace("\r\n", "\n"), "end\nclose\n");
+    assert!(end_of(child).status.success());
+
+    // A file has the same events, and no 'close' (the file number stays open).
+    let file = TempFile::new("input");
+    std::fs::write(&file.0, "all of it\n").expect("a file");
+    let mut c = ep9rt(READ);
+    let c = c.stdin(File::open(&file.0).expect("a file"));
+    assert_eq!(lines(&c.output().expect("a run")), "data all of it|end");
+    let mut c = ep9rt(READ);
+    assert_eq!(
+        lines(&c.stdin(Stdio::null()).output().expect("a run")),
+        "end"
+    );
+
+    // for await, and a large input.
+    let file = TempFile::new("large");
+    let large: Vec<u8> = (0..400_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&file.0, &large).expect("a file");
+    for as_pipe in [false, true] {
+        let mut c = ep9rt(
+            "(async () => { const all = []; for await (const c of process.stdin) all.push(c);
+             const b = Buffer.concat(all); let bad = 0;
+             for (let i = 0; i < b.length; i++) if (b[i] !== i % 251) bad++;
+             console.log(b.length, bad); })()",
+        );
+        c.stdout(Stdio::piped());
+        let child = if as_pipe {
+            let mut child = c.stdin(Stdio::piped()).spawn().expect("a child");
+            let mut to = child.stdin.take().expect("stdin");
+            to.write_all(&large).expect("a write");
+            child
+        } else {
+            let input = File::open(&file.0).expect("a file");
+            c.stdin(input).spawn().expect("a child")
+        };
+        assert_eq!(lines(&end_of(child)), "400000 0", "pipe: {as_pipe}");
+    }
+}
+
+/// Only a stream that reads and has a reference keeps the process alive.
+#[test]
+fn a_stdin_that_nobody_reads_holds_nothing() {
+    for program in [
+        "process.stdin; console.log('ends')",
+        "process.stdin.on('data', () => {}); process.stdin.unref(); console.log('ends')",
+        "process.stdin.on('data', () => {}); setTimeout(() => process.stdin.pause(), 20); console.log('ends')",
+        "process.stdin.once('data', () => {}); process.stdin.destroy(); console.log('ends')",
+        "process.stdin.resume(); setTimeout(() => { console.log('ends'); process.exit(); }, 20)",
+    ] {
+        let mut c = ep9rt(program);
+        let mut child = c
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("a child");
+        // (the pipe stays open until the child has ended)
+        let to = child.stdin.take();
+        let o = end_of(child);
+        drop(to);
+        assert_eq!(
+            (o.status.code(), &*lines(&o)),
+            (Some(0), "ends"),
+            "{program}"
+        );
+    }
+}
+
+/// A pause ends a wait for input: what comes later stays for the next reader.
+#[test]
+fn a_pause_and_a_resume_lose_nothing() {
+    let mut c = ep9rt(
+        "const got = []; const { stdin } = process;
+         stdin.on('data', (d) => { got.push(String(d).trim()); stdin.pause(); console.log('paused');
+             setTimeout(() => stdin.resume(), 30); });
+         stdin.on('end', () => console.log(got.join('').length))",
+    );
+    let c = c.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = c.spawn().expect("a child");
+    let mut to = child.stdin.take().expect("stdin");
+    let mut from = BufReader::new(child.stdout.take().expect("stdout"));
+    for _ in 0..4 {
+        to.write_all(b"12345\n").expect("a write");
+        let mut line = String::new();
+        from.read_line(&mut line).expect("a line");
+        assert_eq!(line.trim_end(), "paused");
+    }
+    drop(to);
+    let mut rest = String::new();
+    from.read_to_string(&mut rest).expect("the rest");
+    assert_eq!(rest.trim_end(), "20");
+    assert!(end_of(child).status.success());
+}
+
+/// A program that takes its input slowly: the thread that reads has more than two parts for it.
+#[test]
+fn a_slow_reader_of_stdin_gets_everything() {
+    for program in [
+        "i.on('data', (d) => { n += d.length; if (++k === 1) { i.pause(); setTimeout(() => i.resume(), 50); } })",
+        "i.on('data', (d) => { n += d.length; }); setTimeout(() => { i.pause(); setTimeout(() => i.resume(), 30); }, 1)",
+        "i.on('data', (d) => { n += d.length; i.pause(); setTimeout(() => i.resume(), 5); })",
+        "(async () => { for await (const c of i) { n += c.length; await new Promise((r) => setTimeout(r, 5)); } })()",
+        "(async () => { for await (const c of i) { n += c.length; if (++k === 1) await new Promise((r) => setTimeout(r, 50)); } })()",
+        "const { Writable } = require('stream');
+         i.pipe(new Writable({ write(c, e, done) { n += c.length; setTimeout(done, 3); } }))",
+    ] {
+        let mut c = ep9rt(&format!(
+            "let n = 0, k = 0; const i = process.stdin; {program}; process.on('exit', () => console.log(n))"
+        ));
+        let c = c.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = c.spawn().expect("a child");
+        let mut to = child.stdin.take().expect("stdin");
+        let writer = std::thread::spawn(move || to.write_all(&[b'a'; 500_000]));
+        assert_eq!(lines(&end_of(child)), "500000", "{program}");
+        writer.join().expect("the writer").expect("a write");
+    }
+}
+
+/// Writes 3 MB, and shows on stderr what the program sees of it.
+const BIG: &str = "const s = process.stdout; const log = [];
+    log.push(s.write('x'.repeat(3e6), () => log.push('written')));
+    s.on('drain', () => log.push('drain')); log.push(s.writableLength > 0);
+    setTimeout(() => { log.push('timer'); console.error('timer'); }, 1);
+    process.on('exit', () => console.error(log.join()));";
+
+#[test]
+fn a_large_write_to_a_slow_reader_does_not_stop_the_program() {
+    let mut c = ep9rt(BIG);
+    let c = c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().expect("a child");
+    let mut from = child.stdout.take().expect("stdout");
+    let mut err = BufReader::new(child.stderr.take().expect("stderr"));
+    let mut line = String::new();
+    if !cfg!(windows) {
+        // The timer runs before anybody has read a byte.
+        err.read_line(&mut line).expect("a line");
+        assert_eq!(line, "timer\n");
+    }
+    let mut all = Vec::new();
+    from.read_to_end(&mut all).expect("a read");
+    assert!(all.len() == 3_000_000 && all.iter().all(|b| *b == b'x'));
+    let mut rest = String::new();
+    err.read_to_string(&mut rest).expect("the rest");
+    assert!(end_of(child).status.success());
+    // On Windows a write to a pipe waits for the reader, in node too.
+    let want = match cfg!(windows) {
+        true => "timer\ntrue,false,written,timer\n",
+        false => "false,true,timer,drain,written\n",
+    };
+    assert_eq!(text(rest.as_bytes()), want);
+}
+
+/// What `program` writes for a reader that starts late, what it says on stderr, and its status.
+fn late_reader(program: &str) -> (Vec<u8>, String, Option<i32>) {
+    let mut c = ep9rt(program);
+    let c = c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().expect("a child");
+    let from = child.stdout.take().expect("stdout");
+    late(child, from)
+}
+
+fn late(child: Child, mut from: impl Read) -> (Vec<u8>, String, Option<i32>) {
+    std::thread::sleep(Duration::from_millis(150));
+    let mut all = Vec::new();
+    from.read_to_end(&mut all).expect("a read");
+    let o = end_of(child);
+    (all, text(&o.stderr), o.status.code())
+}
+
+/// A reader that takes 4 KB at a time, so the thread that writes has many steps.
+fn in_steps(mut from: impl Read) -> Vec<u8> {
+    let (mut all, mut part) = (Vec::new(), [0; 4096]);
+    loop {
+        let n = from.read(&mut part).expect("a read");
+        if n == 0 {
+            return all;
+        }
+        all.extend_from_slice(&part[..n]);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The end of the stream comes behind the text of the console that still waits.
+#[test]
+fn an_end_of_stdout_cuts_nothing_off() {
+    const PROGRAM: &str = "for (let i = 0; i < 20000; i++) console.log('line ' + i); console.log('x'.repeat(1e6));
+         process.stdout.on('finish', () => console.error('finish'));
+         process.stdout.end('last\\n', () => { console.error('ended'); console.log('to nobody'); })";
+    let check = |(all, err, code): (Vec<u8>, String, Option<i32>)| {
+        assert_eq!((&*err, code), ("ended\nfinish\n", Some(0)));
+        let all = text(&all);
+        let lines: Vec<&str> = all.lines().collect();
+        assert_eq!(lines.len(), 20_002);
+        assert!((0..20_000).all(|i| lines[i] == format!("line {i}")));
+        assert_eq!((lines[20_000].len(), lines[20_001]), (1_000_000, "last"));
+    };
+    check(late_reader(PROGRAM));
+    // (node gives its children a local socket: there the end is an event for the reader)
+    #[cfg(unix)]
+    {
+        let socket = |program: &str| {
+            let (from, to) = std::os::unix::net::UnixStream::pair().expect("a pair");
+            let mut c = ep9rt(program);
+            let to = std::os::fd::OwnedFd::from(to);
+            let child = c.stdout(to).stderr(Stdio::piped()).spawn();
+            // (the parent has the end that writes as long as `c` lives)
+            drop(c);
+            (child.expect("a child"), from)
+        };
+        let (child, from) = socket(PROGRAM);
+        check(late(child, from));
+        // (nothing of the stream itself waits here, only a text of the console; a fast reader takes all of it
+        // in one write of the thread)
+        let (child, from) = socket("console.log('x'.repeat(1e6)); process.stdout.end()");
+        let all = in_steps(from);
+        assert_eq!(
+            (all.len(), end_of(child).status.code()),
+            (1_000_001, Some(0))
+        );
+    }
+}
+
+/// After `setBlocking(true)`, which many command line programs call, the order stays, also with the console.
+#[test]
+fn a_blocking_write_comes_behind_what_waits() {
+    const REST: &str =
+        "process.stdout.write('one\\n'); console.log('two'); process.stdout.write('three\\n');";
+    const BLOCK: &str = "process.stdout._handle.setBlocking(true);";
+    const LARGE: &str = "console.log('x'.repeat(300000));";
+    for start in [format!("{LARGE} {BLOCK}"), format!("{BLOCK} {LARGE}")] {
+        let mut c = ep9rt(&format!("{start} {REST}"));
+        let mut child = c.stdout(Stdio::piped()).spawn().expect("a child");
+        let all = text(&in_steps(child.stdout.take().expect("stdout")));
+        assert_eq!(end_of(child).status.code(), Some(0));
+        assert_eq!(all.len(), 300_015);
+        assert_eq!(
+            all.trim_start_matches('x'),
+            "\none\ntwo\nthree\n",
+            "{start}"
+        );
+    }
+    // A blocking write comes back when its text is out: also a text of the console behind another one that
+    // waits. So nothing is lost if the process is killed right after it.
+    #[cfg(unix)]
+    {
+        let kill = "console.log('two'); process.kill(process.pid, 'SIGKILL');";
+        let mut c = ep9rt(&format!("{LARGE} console.log('one'); {BLOCK} {kill}"));
+        let mut child = c.stdout(Stdio::piped()).spawn().expect("a child");
+        let all = text(&in_steps(child.stdout.take().expect("stdout")));
+        assert_eq!(end_of(child).status.code(), None);
+        assert_eq!(all.trim_start_matches('x'), "\none\ntwo\n");
+        assert_eq!(all.len(), 300_009);
+    }
+}
+
+/// A pager that reads nothing for some seconds, then a reader of 20 KB/s: a program that has ended itself
+/// waits for them. (The limit is 10 seconds in which the reader takes nothing.)
+#[test]
+fn the_end_waits_for_a_slow_reader() {
+    let mut readers = Vec::new();
+    for program in [
+        "process.stdout.write('x'.repeat(4e5)); process.exit(5)",
+        "for (let i = 0; i < 4000; i++) console.log('x'.repeat(99)); process.exit(5)",
+        "console.log('x'.repeat(4e5 - 1)); process.exitCode = 5; throw new Error('the end')",
+    ] {
+        readers.push(std::thread::spawn(move || {
+            let mut c = ep9rt(program);
+            let c = c.stdout(Stdio::piped()).stderr(Stdio::null());
+            let mut child = c.spawn().expect("a child");
+            let mut from = child.stdout.take().expect("stdout");
+            std::thread::sleep(Duration::from_millis(5_500));
+            let mut part = [0; 2_048];
+            let mut n = 0;
+            for _ in 0..55 {
+                n += from.read(&mut part).expect("a read");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let mut rest = Vec::new();
+            from.read_to_end(&mut rest).expect("a read");
+            assert_eq!(n + rest.len(), 400_000, "{program}");
+            end_of(child).status.code()
+        }));
+    }
+    let codes = readers.into_iter().map(|r| r.join().expect("a reader"));
+    assert_eq!(codes.collect::<Vec<_>>(), [Some(5), Some(5), Some(1)]);
+}
+
+/// node drops what the reader has not taken when the process ends; ep9 waits for a reader that reads.
+#[test]
+fn the_end_of_the_process_and_the_bytes_that_wait() {
+    for program in [
+        "process.stdout.write('x'.repeat(3e6)); process.exit(5)",
+        "console.log('x'.repeat(3e6 - 1)); process.exit(5)",
+        "process.on('exit', () => { process.exitCode = 5; console.log('x'.repeat(3e6 - 1)); })",
+        "console.log('x'.repeat(3e6 - 1)); throw new Error('the end')",
+    ] {
+        let mut c = ep9rt(program);
+        let c = c.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = c.spawn().expect("a child");
+        let mut from = child.stdout.take().expect("stdout");
+        std::thread::sleep(Duration::from_millis(100));
+        let mut all = Vec::new();
+        from.read_to_end(&mut all).expect("a read");
+        assert_eq!(all.len(), 3_000_000, "{program}");
+        let code = if program.contains("throw") { 1 } else { 5 };
+        assert_eq!(end_of(child).status.code(), Some(code), "{program}");
+    }
+    // A reader that never reads does not hold the process for ever. (On Windows it does, as in node: the
+    // write itself waits.)
+    if !cfg!(windows) {
+        let mut c = ep9rt("process.stdout.write('x'.repeat(3e6)); process.exit(5)");
+        let mut child = c.stdout(Stdio::piped()).spawn().expect("a child");
+        let from = child.stdout.take();
+        assert_eq!(end_of(child).status.code(), Some(5));
+        drop(from);
+    }
+}
+
+/// A stream gives its file one write at a time: the texts behind it wait in JS, and the end of the process
+/// writes them too, in their order.
+#[test]
+fn the_end_of_the_process_and_many_writes_that_wait() {
+    const MANY: &str = "const w = () => { for (let i = 0; i < 300; i++) {
+          process.stdout.write(`${i % 10}`.repeat(9_999)); console.log(); } };";
+    for (program, code) in [
+        ("w(); process.exit(5)", 5),
+        ("w(); process.reallyExit(5)", 5),
+        ("w(); setTimeout(() => process.exit(5), 5)", 5),
+        (
+            "process.on('exit', () => { process.exitCode = 5; w(); })",
+            5,
+        ),
+        ("w(); throw new Error('the end')", 1),
+        ("w(); Promise.reject(new Error('the end'))", 1),
+        ("process.stdout.cork(); w(); process.exit(5)", 5),
+    ] {
+        let (all, _, status) = late_reader(&format!("{MANY} {program}"));
+        assert_eq!((all.len(), status), (3_000_000, Some(code)), "{program}");
+        let line = |i: usize| all[i * 10_000..][..10_000].iter();
+        let digit = |i: usize| b'0' + (i % 10) as u8;
+        assert!(
+            (0..300).all(|i| line(i).take(9_999).all(|b| *b == digit(i))),
+            "{program}"
+        );
+    }
+}
+
+/// The text of the error that ends the program, a warning and `print` come behind the text that waits, also if
+/// stdout and stderr are one pipe.
+#[cfg(unix)]
+#[test]
+fn the_last_words_come_last() {
+    for (program, last) in [
+        ("console.log(t); throw new Error('last')", "last"),
+        ("console.error(t); throw new Error('last')", "last"),
+        (
+            "process.stdout.write(t); process.stdout.write(t); throw new Error('last')",
+            "last",
+        ),
+        ("console.log(t); Promise.reject(new Error('last'))", "last"),
+        ("console.log(t); print('last')", "last"),
+        ("console.error(t); process.emitWarning('last')", "last"),
+    ] {
+        let (from, to) = std::io::pipe().expect("a pipe");
+        let mut c = ep9rt(&format!("const t = 'x'.repeat(3e5); {program}"));
+        c.stdout(to.try_clone().expect("a copy")).stderr(to);
+        let child = c.spawn().expect("a child");
+        // (the parent has the end that writes as long as `c` lives)
+        drop(c);
+        let (all, ..) = late(child, from);
+        let all = text(&all);
+        let at = all.find(last).unwrap_or_else(|| panic!("{program}"));
+        assert!(
+            all[at..].bytes().filter(|b| *b == b'x').count() < 9,
+            "{program}: at {at}"
+        );
+    }
+}
+
+/// A pipe with no reader. (A child that another test starts at this moment can have a copy of the reader for a
+/// while: then the pipe takes a byte, and the next one is tried.)
+#[cfg(unix)]
+fn closed_pipe() -> std::io::PipeWriter {
+    loop {
+        let (reader, mut writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        if std::io::Write::write(&mut writer, b"x").is_err() {
+            return writer;
+        }
+    }
+}
+
+/// The reader is gone: an error event of the stream; the console says nothing.
+#[cfg(unix)]
+#[test]
+fn a_write_with_no_reader_is_an_error_event() {
+    let run = |program: &str| {
+        let mut c = ep9rt(&format!("setTimeout(() => {{ {program} }}, 60)"));
+        let c = c.stdout(closed_pipe()).stderr(Stdio::piped());
+        let o = end_of(c.spawn().expect("a child"));
+        (o.status.code(), text(&o.stderr))
+    };
+    let (code, err) = run("console.log('a'); console.log({ b: 1 }); console.error('alive')");
+    assert_eq!((code, &*err), (Some(0), "alive\n"));
+    // The console tells the stream, whose event nobody takes: `program | head -1` ends.
+    let (code, err) = run(
+        "setInterval(() => console.log('a'), 4); setTimeout(() => console.error('never'), 9000)",
+    );
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("Error: write EPIPE") && !err.contains("never"),
+        "{err}"
+    );
+    let (code, err) =
+        run("process.stdout.write('a'); setTimeout(() => console.error('never'), 50)");
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("Error: write EPIPE") && !err.contains("never"),
+        "{err}"
+    );
+    let (code, err) = run(
+        "const s = process.stdout;
+         s.on('error', (e) => console.error(e.code, e.syscall, e.errno, e.message, Object.keys(e).join()));
+         s.on('close', () => console.error('close')); s.write('a', (e) => console.error('callback', e.code));
+         setTimeout(() => console.error(s.destroyed, s.writable), 20)",
+    );
+    let want =
+        "callback EPIPE\nEPIPE write -32 write EPIPE errno,code,syscall\nclose\nfalse true\n";
+    assert_eq!((code, &*err), (Some(0), want));
+}
+
+/// The console writes past the stream only if a program cannot see it. (The bytes are those of node.)
+#[test]
+fn the_console_takes_the_stream_if_a_program_can_see_it() {
+    let bytes = |program: &str| {
+        let o = ep9rt(program).output().expect("a run");
+        assert!(o.status.success(), "{o:?}");
+        o.stdout
+    };
+    let latin = "process.stdout.setDefaultEncoding('latin1'); console.log('\\u00e9')";
+    assert_eq!(bytes(latin), b"\xE9\n");
+    let ended = "console.log('a'); process.stdout.on('error', () => {}); process.stdout.end();
+        console.log('b'); setTimeout(() => console.log('c'), 5)";
+    // (a pipe of Windows still takes bytes after the end of the stream)
+    let want: &[u8] = if cfg!(windows) { b"a\nc\n" } else { b"a\n" };
+    assert_eq!(bytes(ended), want);
+    let replaced = "const { Writable, Duplex } = require('node:stream');
+        for (const { prototype: p } of [Writable, Duplex]) {
+          const { write } = p;
+          p.write = function (c, ...a) { return write.call(this, `[${c}]`, ...a); };
+        }
+        console.log('x')";
+    assert_eq!(bytes(replaced), b"[x\n]");
+}
+
+/// Streams that the parent closed: node opens /dev/null for them.
+#[cfg(unix)]
+#[test]
+fn closed_streams_are_files() {
+    let mut c = Command::new("sh");
+    let program = "require('fs').writeFileSync(process.argv[1], [process.stdin, process.stdout, process.stderr]
+        .map((s) => s.constructor.name).join()); console.log('to nobody'); process.stdin.resume()";
+    let file = TempFile::new("closed");
+    let c = c.args([
+        "-c",
+        "exec \"$0\" -e \"$1\" \"$2\" <&- >&- 2>&-",
+        EP9RT,
+        program,
+    ]);
+    let o = c.arg(&file.0).output().expect("a run");
+    assert!(o.status.success(), "{o:?}");
+    let got = std::fs::read_to_string(&file.0).expect("the file");
+    assert_eq!(got, "ReadStream,SyncWriteStream,SyncWriteStream");
+}
+
+/// `process.kill` of the own process with no listener, and `process.abort`.
+#[test]
+fn the_status_of_a_process_that_ends_itself() {
+    let run = |program: &str| {
+        let o = ep9rt(program).output().expect("a run");
+        (o.status, lines(&o))
+    };
+    let (status, out) =
+        run("console.log('before'); process.kill(process.pid); setInterval(() => {}, 9)");
+    assert_eq!(out, "before");
+    let (aborted, _) = run("process.abort()");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!((status.signal(), aborted.signal()), (Some(15), Some(6)));
+    }
+    #[cfg(windows)]
+    assert_eq!((status.code(), aborted.code()), (Some(1), Some(134)));
+    let (status, _) = run("process.reallyExit(7)");
+    assert_eq!(status.code(), Some(7));
+}
+
+/// The console of a program with FORCE_COLOR, on a pipe.
+#[test]
+fn force_color_and_no_color() {
+    let run = |set: &[(&str, &str)]| {
+        let mut c =
+            ep9rt("console.log('plain'); console.log({ a: 1 }, 's', 2); console.error([null])");
+        for (k, v) in set {
+            c.env(k, v);
+        }
+        let o = c.output().expect("a run");
+        (text(&o.stdout), text(&o.stderr))
+    };
+    let colored = "plain\n{ a: \u{1b}[33m1\u{1b}[39m } s \u{1b}[33m2\u{1b}[39m\n";
+    let null = "[ \u{1b}[1mnull\u{1b}[22m ]\n";
+    assert_eq!(
+        run(&[]),
+        ("plain\n{ a: 1 } s 2\n".into(), "[ null ]\n".into())
+    );
+    assert_eq!(run(&[("FORCE_COLOR", "1")]), (colored.into(), null.into()));
+    let off = run(&[("FORCE_COLOR", "0")]);
+    assert_eq!(off.0, "plain\n{ a: 1 } s 2\n");
+    let off = run(&[("NO_COLOR", "1")]);
+    assert_eq!(off.0, "plain\n{ a: 1 } s 2\n");
+    let (out, err) = run(&[("FORCE_COLOR", "1"), ("NO_COLOR", "1")]);
+    assert_eq!(out, colored);
+    let warning = "Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.";
+    assert_eq!(err.matches(warning).count(), 1, "{err}");
+}
+
+// ---- a terminal ------------------------------------------------------------------------------------
+
+/// Runs `program` through terminal.py; gives what it wrote and the last line.
+#[cfg(unix)]
+fn terminal(steps: &str, env: &[(&str, &str)], program: &str) -> (String, String) {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/terminal.py");
+    let mut c = Command::new("python3");
+    c.args([script, steps, EP9RT, "-e", program]);
+    for v in [
+        "FORCE_COLOR",
+        "NO_COLOR",
+        "NODE_DISABLE_COLORS",
+        "COLORTERM",
+        "TMUX",
+        "CI",
+        "TERM_PROGRAM",
+    ] {
+        c.env_remove(v);
+    }
+    c.env("TERM", "xterm-256color").envs(env.iter().copied());
+    let o = c.output().expect("python3, which every machine of CI has");
+    let all = text(&o.stdout);
+    let at = all.rfind("status ").unwrap_or_else(|| panic!("{o:?}"));
+    (all[..at].to_string(), all[at..].trim_end().to_string())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminal_has_a_size_and_colors() {
+    let (out, end) = terminal(
+        r#"[["size", [100, 30]]]"#,
+        &[],
+        "const o = process.stdout; const tty = require('tty');
+         o.write(`${[o.constructor.name, o.isTTY, o.columns, o.rows, o.getWindowSize(), o.getColorDepth(), o.hasColors(),
+             o.hasColors(2 ** 24), o._type, process.stdin.constructor.name, process.stdin.isTTY, process.stdin.isRaw,
+             tty.isatty(1), o instanceof tty.WriteStream].join(' ')}\\n`);
+         console.log({ a: 1, b: 'x' }, 'text'); console.table([[1]]);
+         o.on('resize', () => { o.write(`resize ${o.columns} ${o.rows}\\n`); process.exit(); });
+         setInterval(() => o._refreshSize(), 20); o.write('ready\\n');",
+    );
+    let want = "WriteStream true 80 24 80,24 8 true false tty ReadStream true false true true
+{ a: \u{1b}[33m1\u{1b}[39m, b: \u{1b}[32m'x'\u{1b}[39m } text
+┌─────────┬───┐
+│ (index) │ 0 │
+├─────────┼───┤
+│ 0       │ \u{1b}[33m1\u{1b}[39m │
+└─────────┴───┘
+ready
+resize 100 30
+";
+    assert_eq!((&*out, &*end), (want, "status 0 mode same"));
+    for (set, want) in [
+        ([("NO_COLOR", "1")], "{ a: 1 } 1\n"),
+        ([("TERM", "dumb")], "{ a: 1 } 1\n"),
+        ([("NODE_DISABLE_COLORS", "1")], "{ a: 1 } 1\n"),
+        (
+            [("COLORTERM", "truecolor")],
+            "{ a: \u{1b}[33m1\u{1b}[39m } \u{1b}[33m24\u{1b}[39m\n",
+        ),
+    ] {
+        let (out, _) = terminal(
+            "[]",
+            &set,
+            "console.log({ a: 1 }, process.stdout.getColorDepth())",
+        );
+        assert_eq!(out, want, "{set:?}");
+    }
+    let (out, _) = terminal(
+        "[]",
+        &[],
+        "const o = process.stdout; o.cursorTo(3); o.cursorTo(1, 2); o.moveCursor(-1, 2); o.clearLine(0);
+         o.clearScreenDown(() => { console.log('|'); console.clear(); })",
+    );
+    let want = "\u{1b}[4G\u{1b}[3;2H\u{1b}[1D\u{1b}[2B\u{1b}[2K\u{1b}[0J|\n\u{1b}[1;1H\u{1b}[0J";
+    assert_eq!(out, want);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_terminal_gives_lines_and_keys() {
+    // A line at a time, with the echo of the terminal; ctrl+d is the end.
+    let (out, end) = terminal(
+        r#"[["type", "hello\n"], ["eof", 0]]"#,
+        &[],
+        "process.stdin.on('data', (d) => process.stdout.write(`data ${JSON.stringify(String(d))}\\nready\\n`));
+         process.stdin.on('end', () => console.log('end')); process.stdout.write('ready\\n')",
+    );
+    assert!(
+        out.starts_with("ready\nhello\ndata \"hello\\n\"\nready\n"),
+        "{out:?}"
+    );
+    assert!(out.ends_with("end\n"), "{out:?}");
+    assert_eq!(end, "status 0 mode same");
+    // Raw mode: each key at once, no echo, ctrl+c is a key; the end of the process puts the mode back.
+    for (last, want) in [
+        (
+            "process.stdin.setRawMode(false); process.stdin.pause()",
+            "status 0 mode same",
+        ),
+        ("process.exit(3)", "status 3 mode same"),
+    ] {
+        let program = format!(
+            "const i = process.stdin; console.log(i.setRawMode(true) === i, i.isRaw);
+             i.on('data', (d) => {{ console.log(JSON.stringify(String(d))); {last}; }}); process.stdout.write('ready\\n')"
+        );
+        let (out, end) = terminal(r#"[["type", "\u0003"]]"#, &[], &program);
+        assert_eq!(
+            out,
+            "\u{1b}[33mtrue\u{1b}[39m \u{1b}[33mtrue\u{1b}[39m\nready\n\"\\u0003\"\n"
+        );
+        assert_eq!(end, want);
+    }
+    // Ctrl+c is a signal for all that read the terminal, and ends the program.
+    let program = "setInterval(() => {}, 1e6); process.stdout.write('ready\\n')";
+    let (out, end) = terminal(r#"[["type", "\u0003"]]"#, &[], program);
+    assert_eq!(end, "status -2 mode same", "{out:?}");
+}
+
+/// Windows: a program in a console of its own (`start`), whose output no pipe can take: it writes a file.
+#[cfg(windows)]
+#[test]
+fn a_console_is_a_terminal() {
+    let (program, file) = (TempFile::new("console.js"), TempFile::new("console.txt"));
+    let js = "const o = process.stdout, i = process.stdin; const tty = require('tty');
+        const r = [o.constructor.name, o.isTTY, o.columns > 0, o.rows > 0, o.getColorDepth() >= 4, o._type,
+            i.constructor.name, i.isTTY, i.setRawMode(true).isRaw, i.setRawMode(false).isRaw,
+            tty.isatty(0), tty.isatty(2), process.stderr.constructor.name];
+        console.log('é', { a: 1 }); o.write('x', () => {
+            r.push('written'); require('fs').writeFileSync(process.argv[2], r.join(' ')); process.exit(); });";
+    std::fs::write(&program.0, js).expect("a program");
+    // (the first text in quotes is the title of the window)
+    let [js, txt] = [&program.0, &file.0].map(|p| p.display().to_string());
+    let line = format!(r#"/c start "ep9rt" /wait /min "{EP9RT}" "{js}" "{txt}""#);
+    let r = std::os::windows::process::CommandExt::raw_arg(&mut Command::new("cmd"), line).status();
+    assert!(r.expect("a run").success());
+    let got = std::fs::read_to_string(&file.0).expect("the file");
+    let want = "WriteStream true true true true tty ReadStream true true false true true WriteStream written";
+    assert_eq!(got, want);
+}
+
+/// Windows: the mode of the console after the end, a character in parts, and a line that another program
+/// waits for.
+#[cfg(windows)]
+#[test]
+fn a_console_belongs_to_all_its_programs() {
+    let folder = TempFile::new("console");
+    std::fs::create_dir(&folder.0).expect("a folder");
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/console.py");
+    let mut c = Command::new("python");
+    let o = c
+        .args([script, EP9RT])
+        .arg(&folder.0)
+        .env("PYTHONUTF8", "1")
+        .output();
+    let o = o.expect("python, which every machine of CI has");
+    std::fs::remove_dir_all(&folder.0).expect("a folder");
+    assert_eq!(
+        text(&o.stdout).trim_end(),
+        "raw, exit: status 3, mode same, raw
+raw on and off: status 0, mode same, off
+parts of a character: status 0, mode same, True ab False
+a paused program: status 0, mode same, ready one paused, the other: ready two",
+        "{}",
+        text(&o.stderr)
+    );
+}

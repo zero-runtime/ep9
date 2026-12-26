@@ -1,3 +1,4 @@
+// stress-every: 11
 // node:os, the stage 3 subset.
 const os = require('os');
 // os.EOL and the separator differ by platform in node too: the lines print whether each is

@@ -307,6 +307,19 @@ impl Loader {
         {
             return Ok(name.to_string());
         }
+        // (Taken in each case: the next question for this specifier is that of an `import()`.)
+        let short = !self.facades.short.is_empty()
+            && (self.facades.short).remove(&(referrer.to_string(), specifier.to_string()));
+        let name = self.resolve_import(referrer, specifier)?;
+        let id = self.graph.id_of(&name).filter(|_| short);
+        match id.is_some_and(|id| self.is_builtin(id)) {
+            true => Ok(facade::default_only(&name)),
+            false => Ok(name),
+        }
+    }
+
+    /// [`Loader::resolve`] for a specifier in the text of a module.
+    fn resolve_import(&mut self, referrer: &str, specifier: &str) -> Result<String, ResolveError> {
         if let Some(name) = self.custom.answer(referrer, specifier) {
             return Ok(name);
         }
@@ -740,6 +753,15 @@ impl Loader {
         if facade::original(name).is_some() {
             return LoadPlan::Required;
         }
+        if let Some(whole) = facade::whole(name) {
+            let plan = self.load_plan(whole, cached);
+            // (The VM does not get the module `whole`: `syncBuiltinESMExports` may not read all its names.)
+            self.planned = None;
+            return match plan {
+                LoadPlan::Builtin(id, _) => LoadPlan::Builtin(id, &[]),
+                plan => plan,
+            };
+        }
         let Some(id) = self.graph.id_of(name) else {
             // A name this loader did not give out: read it as a path, as the ep9 CLI does.
             return LoadPlan::Read(PathBuf::from(name));
@@ -1086,8 +1108,11 @@ impl Hooks {
     /// [`Hooks::load`] with `cached`, which looks into `require.cache`.
     fn find(&self, name: &str, cached: Cached<'_>) -> CompileResult {
         let unit = self.unit(name, cached);
-        if unit.is_ok() {
+        if let Ok(unit) = &unit {
             let mut loader = self.loader.borrow_mut();
+            let short = facade::defaults_only(unit);
+            let places = short.into_iter().map(|s| (name.to_string(), s));
+            loader.facades.short.extend(places);
             let planned = loader.planned.take();
             if let Some(id) = planned.or_else(|| loader.graph.id_of(name)) {
                 loader.graph.set_loaded(id);

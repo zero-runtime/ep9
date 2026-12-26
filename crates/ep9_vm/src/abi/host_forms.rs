@@ -297,6 +297,14 @@ impl<'s> Cx<'s> {
         Ok(Self::local(string::new_string_latin1(self.rt(), bytes)))
     }
 
+    /// The bytes of memory that the heap has from the system, and the bytes outside of it that its cells
+    /// keep alive (the ArrayBuffers): `process.memoryUsage()`. The heap does not count its live bytes
+    /// between two collections, so there is no third number.
+    pub fn heap_bytes(&mut self) -> (usize, usize) {
+        let heap = &self.rt().heap;
+        (heap.stats().committed_bytes, heap.external_bytes())
+    }
+
     /// Appends `count` bytes of `buffer` (an ArrayBuffer or a SharedArrayBuffer) from byte `from`
     /// on to `out`: GetValueFromBuffer (sec-getvaluefrombuffer) of each byte with order unordered,
     /// in one copy. A TypeError if `buffer` is not a buffer or is detached; a RangeError if the
