@@ -93,6 +93,10 @@ pub fn native_of<T>(p: *const T) -> u64 {
     native(p.expose_provenance())
 }
 
+/// The bit that is set in each native word and in no address: 1 xor makes a word of an address and
+/// an address of a word. For the assembly that reads and writes frame slots (`t1_call.rs`).
+pub(crate) const NATIVE_BIT: u64 = DOUBLE_ENCODE_OFFSET;
+
 /// Decodes a native word to an address.
 #[inline(always)]
 pub fn native_addr(bits: u64) -> usize {
@@ -124,7 +128,7 @@ pub const TRUE: u64 = Value::TRUE.to_bits();
 pub const FALSE: u64 = Value::FALSE.to_bits();
 pub const HOLE: u64 = Value::EMPTY.to_bits();
 
-/// The VM register stack of one isolate: zeroed on allocation, with `GUARD` slots past `end()`
+/// The VM register stack of one isolate: zeroed on allocation, with `PAST_END` slots past `end()`
 /// that no frame owns (call.rs). The GC scans only `[base, max(top, scratch_top))`: every slot
 /// there is written at frame push or before the scratch top moves past it, before it is read.
 pub struct VmStack {
@@ -141,10 +145,11 @@ pub struct VmStack {
 }
 
 impl VmStack {
-    /// Allocates `slots` + `GUARD` words of zeroed memory (the OS commits pages on first touch).
+    /// Allocates `slots` + `PAST_END` words of zeroed memory (the OS commits pages on first touch).
     pub fn new(slots: usize) -> VmStack {
         assert!(slots >= 64, "VM stack too small");
-        let layout = std::alloc::Layout::array::<u64>(slots + Self::GUARD).expect("VM stack size");
+        let layout =
+            std::alloc::Layout::array::<u64>(slots + Self::PAST_END).expect("VM stack size");
         // SAFETY: the layout has a non-zero size (slots >= 64).
         let base = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<u64>();
         if base.is_null() {
@@ -152,7 +157,7 @@ impl VmStack {
         }
         VmStack {
             base,
-            slots: slots + Self::GUARD,
+            slots: slots + Self::PAST_END,
             fp: Cell::new(ptr::null_mut()),
             scratch_top: Cell::new(ptr::null_mut()),
         }
@@ -162,9 +167,9 @@ impl VmStack {
         self.base
     }
 
-    /// One past the last slot a frame may use (`new`'s `slots`); the `GUARD` slots lie past it.
+    /// One past the last slot a frame may use (`new`'s `slots`); the `PAST_END` slots lie past it.
     pub fn end(&self) -> *mut u64 {
-        self.base.wrapping_add(self.slots - Self::GUARD)
+        self.base.wrapping_add(self.slots - Self::PAST_END)
     }
 
     pub fn fp(&self) -> *mut u64 {

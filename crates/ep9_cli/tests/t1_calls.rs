@@ -4,7 +4,7 @@
 //!
 //! | Test | Script | It shows |
 //! |---|---|---|
-//! | `each_form_of_a_call_with_each_callee` | `t1_calls/forms.js` | 43 forms of a call, 42 kinds of callee, 8 receivers, 9 argument lists (0 to 300 arguments); the T0 log is the one of node ([`NODE_FORMS`]) |
+//! | `each_form_of_a_call_with_each_callee` | `t1_calls/forms.js` | 43 forms of a call, 44 kinds of callee, 8 receivers, 9 argument lists (0 to 300 arguments); the T0 log is the one of node ([`NODE_FORMS`]) |
 //! | `a_callee_that_throws_collects_or_changes_the_call` | `t1_calls/changes.js` | a throw with its stack lines, a GC while only the new frame holds the arguments, a callee that changes the site, the array, the list, the target of a bound function; `call`, the iterator of arrays, `get`, `size` and `next` replaced and put back |
 //! | `calls_with_wide_operands` | `t1_calls/wide.js` | calls in a function with 300 locals, whose operands are 2 bytes; the T0 log is the one of node |
 //! | `a_full_stack_in_each_form` | `t1_calls/stack.js` | the RangeError of 9 ways of a recursion, and 22 calls tried again on each frame of the way back. In a build with no optimization the 3 ways through Rust end at the limit of the native stack, so there no call must meet a full stack on them |
@@ -44,9 +44,9 @@ const SAMPLED: TierFlags = TierFlags {
 /// 1 of `STEP` calls of `forms.js` runs, and the [`digest`] of its log in node 24.
 const STEP: u32 = if cfg!(debug_assertions) { 7 } else { 1 };
 const NODE_FORMS: u64 = if cfg!(debug_assertions) {
-    0x48BF_8C43_9879_B7F7
+    0xD68F_DD7A_A38C_E393
 } else {
-    0x4F7C_F79A_0F79_948E
+    0x91F2_5F92_5D17_2202
 };
 
 /// The rounds of `marks.js`, its calls between two rounds, and the [`digest`] of its log in node 24.

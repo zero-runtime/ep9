@@ -1468,3 +1468,14 @@ abi: impl<'s> Cx<'s> :: pub fn new_object_from(&mut self, impl Into<Local<'s, Js
 abi: impl<'s> Cx<'s> :: pub fn new_template(&mut self, impl Into<Local<'s, JsObject>>, &[(Local<'s, JsKey>, Local<'s>)]) -> Local<'s, JsObject>
 abi: impl<'s> Cx<'s> :: pub fn set_field_of(&mut self, impl Into<Local<'s>>, impl Into<Local<'s, JsObject>>, usize, impl Into<Local<'s>>) -> bool
 abi: impl<'s> Cx<'s> :: pub fn private_set(&mut self, impl Into<Local<'s>>, Local<'s, JsKey>, impl Into<Local<'s>>) -> bool
+embed (not core): #[cfg(not(target_arch = "x86_64"))] pub type RtSite = unsafe extern "C" fn()
+embed (not core): #[cfg(target_arch = "x86_64")] pub type RtSite = unsafe extern "sysv64" fn()
+embed (not core): RuntimeTableTail field 12: pub call_site: RtSite
+embed (not core): RuntimeTableTail field 13: pub resume_site: RtSite
+embed (not core): pub const CALL_SITE_ARGC_SHIFT: u32
+embed (not core): pub const CALL_SITE_LOW_BITS: u32
+embed (not core): pub const DIRECT_ENTRY: u32
+embed (not core): pub const RESUME_DIRECT: u32
+embed (not core): pub const RT_CALL_SITE: usize
+embed (not core): pub const RT_RESUME_SITE: usize
+embed (not core): pub const SITE_JUMP: u32

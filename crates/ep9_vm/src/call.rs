@@ -2485,6 +2485,18 @@ impl crate::frame::VmStack {
     /// frame owns: room for the stores of [`fill_registers`] past the top of a frame that ends
     /// at the stack end (`filled` of a count is at most the count + this).
     pub(crate) const GUARD: usize = FILL_STEP - 1;
+
+    /// Slots past [`VmStack::end`](crate::frame::VmStack::end) for the stores of a call site of T1
+    /// text (`t1_call.rs`). They come before the size test of the new frame: the arguments, 255 at
+    /// most (or as many elements of the list of an `apply`), right above the registers of the caller, then
+    /// the receiver and the header. The fill of the registers there writes up to 4 slots past a frame that
+    /// fits. Any other text that writes words right above the registers before a size test (the 2 words of
+    /// an accessor call) has its room here too: these slots, and not the ones of `GUARD`, are for writes of
+    /// T1 text.
+    pub(crate) const SITE_ROOM: usize = 256 + HEADER;
+
+    /// All slots past the end that the stack allocates.
+    pub(crate) const PAST_END: usize = Self::GUARD + Self::SITE_ROOM;
 }
 
 /// The slots from `fp` on that [`fill_registers`] writes for `count` registers.
@@ -3026,6 +3038,51 @@ pub(crate) unsafe fn run_host_at(
     pc: *const u8,
     next: *const u8,
 ) -> Res<u64> {
+    // SAFETY: caller contract.
+    unsafe { run_host::<false>(cx, callee, fi, h, this, argc, arg, fp, pc, next) }
+}
+
+/// [`run_host_at`] for a call whose arguments are in the host frame already.
+///
+/// # Safety
+/// As [`run_host_at`]; argument `i` is in the slot `PARAM0 - i` of the host frame of this call, right
+/// above the registers of `fp`.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(feature = "spike-native"), allow(dead_code))]
+pub(crate) unsafe fn run_host_placed(
+    cx: &mut Cx,
+    callee: u64,
+    fi: &FunctionInfo,
+    h: crate::host::HostFn,
+    this: u64,
+    argc: u32,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+) -> Res<u64> {
+    // SAFETY: caller contract.
+    unsafe { run_host::<true>(cx, callee, fi, h, this, argc, |_| UNDEFINED, fp, pc, next) }
+}
+
+/// The body of [`run_host_at`], and of [`run_host_placed`] (`PLACED`: `arg` is not read).
+///
+/// # Safety
+/// As those.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn run_host<const PLACED: bool>(
+    cx: &mut Cx,
+    callee: u64,
+    fi: &FunctionInfo,
+    h: crate::host::HostFn,
+    this: u64,
+    argc: u32,
+    arg: impl Fn(u32) -> u64,
+    fp: *mut u64,
+    pc: *const u8,
+    next: *const u8,
+) -> Res<u64> {
     let rt = cx.rt();
     debug_assert!(rt.stack().scratch_top().is_null());
     debug_assert!(fi.parameter_count == 0 && fi.register_count == 0);
@@ -3047,8 +3104,10 @@ pub(crate) unsafe fn run_host_at(
     unsafe {
         write_call_header::<false>(hfp, fi, callee, argc, fp, next, || UNDEFINED);
         *hfp.offset(slot::RECEIVER) = this;
-        for i in 0..argc {
-            *hfp.offset(slot::PARAM0 - i as isize) = arg(i);
+        if !PLACED {
+            for i in 0..argc {
+                *hfp.offset(slot::PARAM0 - i as isize) = arg(i);
+            }
         }
     }
     rt.stack().set_fp(hfp);

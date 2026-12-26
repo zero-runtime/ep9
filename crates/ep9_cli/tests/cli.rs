@@ -913,6 +913,32 @@ fn tier_counts_a_forwarded_call_as_a_direct_one() {
     }
 }
 
+/// A builtin that T1 code runs in place through `f.call`, `f.apply` or a bound function may allocate. The GC
+/// must see the frame that makes the call, although nothing in this frame allocated before: only its registers
+/// hold `q`. Release only, not Windows: as above.
+#[cfg(all(
+    feature = "jit",
+    not(debug_assertions),
+    unix,
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+#[test]
+fn tier_a_forwarded_builtin_shows_its_frame_to_the_gc() {
+    let src = "var m = new Map([[1, 'one']]), values = m.values, bound = values.bind(m), none = [];
+        function byCall(o) { var q = o.v; o.v = null; var it = values.call(m); var y = { w: 'y' }, z = { w: 'z' }; return q.w; }
+        function byApply(o) { var q = o.v; o.v = null; var it = values.apply(m, none); var y = { w: 'y' }, z = { w: 'z' }; return q.w; }
+        function byBound(o) { var q = o.v; o.v = null; var it = bound(); var y = { w: 'y' }, z = { w: 'z' }; return q.w; }
+        var good = 0;
+        for (var i = 0; i < 400; i++) { var o = { v: { w: 'w' + i } }; if (RUN(o) === 'w' + i) good++; }
+        print(good)";
+    for run in ["byCall", "byApply", "byBound"] {
+        let src = src.replace("RUN", run);
+        let o = ep9_guarded(&["--force-tier=baseline", "--gc-stress=1", "-e", &src]);
+        assert_eq!(o.code, Some(0), "{run}: {}", o.stderr);
+        assert_eq!(o.stdout, "400\n", "{run}");
+    }
+}
+
 /// The tier flag errors are usage errors (exit 2, the usage text), in every build. With no flag
 /// (default OFF) and with `--tier=interpreter` the program runs and there is no report line, also in
 /// a build with no T1.

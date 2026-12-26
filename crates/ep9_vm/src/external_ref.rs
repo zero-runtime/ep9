@@ -39,6 +39,10 @@ impl<T> Clone for ExternalRef<T> {
 impl<T> Copy for ExternalRef<T> {}
 
 impl<T> ExternalRef<T> {
+    /// What 1 xor takes away from [`ExternalRef::to_word`] to give the address: the decode of the
+    /// assembly that reads a cell (`t1_call.rs`), as the native-code emitters have it.
+    pub(crate) const WORD_XOR: u64 = DOUBLE_ENCODE_OFFSET;
+
     /// The reference to `p`: its native word (`frame::native_of`, which exposes the
     /// provenance).
     #[inline(always)]

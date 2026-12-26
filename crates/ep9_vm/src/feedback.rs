@@ -303,9 +303,7 @@ pub(crate) fn size_forms() -> Vec<(&'static str, CellSize, ep9_heap::SizeFn)> {
 #[inline(always)]
 fn link(fi: &FunctionInfo, slot: &Slot, v: u64) {
     debug_assert_eq!(slot.bits(), v);
-    fi.feedback.set(slot);
-    fi.vector.set(v);
-    fi.slot.vector_made();
+    fi.link_vector(slot, v);
 }
 
 // ---- T1 stage S4a: the VectorMade sample (at the file end, so no line above moves) ----

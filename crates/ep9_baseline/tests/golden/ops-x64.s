@@ -846,3 +846,34 @@ cmp r11, 16
 .Lkind_below:
 # op add_off
 add r10, rdx
+
+# op lea_slot
+lea r8, [r13 + 112]
+# op lea_slot_far
+lea r8, [r13 + 4800]
+# op ld_pair
+mov r8, qword ptr [r13 - 64]
+mov r10, qword ptr [r13 - 56]
+# op ld_pair_base
+mov r10, qword ptr [r8 - 56]
+mov r8, qword ptr [r8 - 64]
+# op ld_pair_far
+mov r10, qword ptr [r13 + 1024]
+mov r9, qword ptr [r13 + 1032]
+# op ld_pair_far_base
+mov r10, qword ptr [r8 + 1032]
+mov r8, qword ptr [r8 + 1024]
+# op st_pair
+mov qword ptr [r8 - 88], r9
+mov qword ptr [r8 - 80], r10
+# op st_pair_far
+mov qword ptr [r8 - 520], r9
+mov qword ptr [r8 - 512], r10
+# op call_site
+mov ecx, 11
+call qword ptr [r15 + 2400]
+# op jmp_site
+jmp r11
+# op pad_resume
+endbr64
+{disp32} jmp qword ptr [rdi + 2408]

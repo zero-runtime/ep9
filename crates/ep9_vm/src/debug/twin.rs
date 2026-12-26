@@ -282,15 +282,10 @@ pub(super) fn reselect(d: &DebugState, info: &FunctionInfo) {
         cpu: 0,
     };
     match select::select(&set, &INTERPRETED, &session) {
-        Pick::InterpDebug => info
-            .slot
-            .set_debug_copy(twin.map_or(0, |t| t.expose_provenance())),
+        Pick::InterpDebug => info.set_debug_copy(twin.map_or(0, |t| t.expose_provenance())),
         Pick::Interp | Pick::Code(_) => {
             if info.slot.is_debug_copy() {
-                info.slot.install(
-                    crate::dispatch::DispatchKind::Interp,
-                    info.code.expose_provenance(),
-                );
+                info.install_bytecode();
             }
         }
     }

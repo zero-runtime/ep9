@@ -127,7 +127,7 @@ fn cases() -> Vec<Case> {
         ("marker", |o, _| o.marker()),
         ("addr", |o, l| o.addr(R::T0, l)),
         ("pad_jc", |o, _| o.pad_jc()),
-        ("enter_record_t", |o, _| o.enter_record_t(false).map(drop)),
+        ("enter_record_t", |o, _| o.enter_record_t().map(drop)),
         ("leave_t", |o, _| o.leave_t(R::T0, R::T1, 0).map(drop)),
         ("call_rt_call_push", |o, _| {
             o.call_rt(22, 40, Arg::R(R::T0)).map(drop)
@@ -342,6 +342,28 @@ fn cases() -> Vec<Case> {
         ("tst32_imm_long", |o, _| o.tst32_imm(R::T0, 5)),
         ("kind_below", |o, l| o.kind_below(R::Acc, 5, 16, l)),
         ("add_off", |o, _| o.add_off(R::T0)),
+        // The call of a site (entry 26) and the pad P (entry 27).
+        ("lea_slot", |o, _| o.lea_slot(R::T1, 14)),
+        ("lea_slot_far", |o, _| o.lea_slot(R::T1, 600)),
+        ("ld_pair", |o, _| o.ld_pair(R::T1, R::T0, Base::Fp, -64)),
+        ("ld_pair_base", |o, _| {
+            o.ld_pair(R::T1, R::T0, Base::R(R::T1), -64)
+        }),
+        ("ld_pair_far", |o, _| {
+            o.ld_pair(R::T0, R::T2, Base::Fp, 1024)
+        }),
+        ("ld_pair_far_base", |o, _| {
+            o.ld_pair(R::T1, R::T0, Base::R(R::T1), 1024)
+        }),
+        ("st_pair", |o, _| {
+            o.st_pair(R::T2, R::T0, Base::R(R::T1), -88)
+        }),
+        ("st_pair_far", |o, _| {
+            o.st_pair(R::T2, R::T0, Base::R(R::T1), -520)
+        }),
+        ("call_site", |o, _| o.call_site(2400, 11).map(drop)),
+        ("jmp_site", |o, _| o.jmp_site()),
+        ("pad_resume", |o, _| o.pad_resume(2408).map(drop)),
     ]
 }
 
@@ -481,15 +503,17 @@ fn the_direct_offsets_are_the_lengths_of_the_seams() {
             let mut o = ops::new(arch);
             let l = o.asm().new_label();
             o.pad_jc().expect("pad");
-            o.enter_record_t(false).expect("record");
+            o.enter_record_t().expect("record");
             o.native_stack_check(limit, l).expect("check");
+            o.ld(R::T2, Base::Fp, -32).expect("the info");
+            o.untag_native(R::T2, 1 << 49).expect("the info");
+            o.mov_imm(R::Acc, 10).expect("undefined");
             let k = o.asm().offset();
             assert_eq!(o.direct_entry_off(limit), k, "{arch:?}: DE, limit {limit}");
         }
         let mut o = ops::new(arch);
         o.marker().expect("marker");
-        o.pad_jc().expect("pad");
-        o.enter_record_t(true).expect("record");
+        o.pad_resume(2408).expect("pad");
         let c = o.asm().offset();
         assert_eq!(o.resume_direct_off(), c, "{arch:?}: DP");
         let mut o = ops::new(arch);

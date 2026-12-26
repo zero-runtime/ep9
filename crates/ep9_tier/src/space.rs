@@ -82,7 +82,7 @@ pub struct UnwindSpec {
     /// The UNWIND_INFO of the prolog.
     #[cfg(windows)]
     info: Vec<u8>,
-    /// The other places of the text with this prolog, in text order.
+    /// The pads of the text ([`UnwindSpec::win64_with_pads`]), in text order.
     #[cfg(windows)]
     pads: Vec<Range<u32>>,
 }
@@ -113,12 +113,12 @@ impl UnwindSpec {
         }
     }
 
-    /// [`UnwindSpec::win64`] for a text that a jump enters at more places, each with the prolog of
-    /// `info`: `pads`, in text order (`ep9_platform::unwind::win64::function_table`).
+    /// [`UnwindSpec::win64`] for a text that a jump enters at more places, each with the state of the
+    /// entry: `pads`, in text order (`ep9_platform::unwind::win64::function_table`).
     ///
     /// # Safety
-    /// As [`UnwindSpec::win64`], and each of `pads` holds the instructions of that prolog. Behind each
-    /// one the whole frame holds. No return address of the text stands in front of a jump to a pad.
+    /// As [`UnwindSpec::win64`], and `info` describes each of `pads` from its start on. Behind each one
+    /// the whole frame holds. No return address of the text stands in front of a jump to a pad.
     #[cfg(windows)]
     pub unsafe fn win64_with_pads(info: Vec<u8>, pads: Vec<Range<u32>>) -> UnwindSpec {
         UnwindSpec { info, pads }

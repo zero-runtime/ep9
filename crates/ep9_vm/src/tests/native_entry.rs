@@ -1676,6 +1676,8 @@ fn all_entries(t: &RuntimeTable) -> Vec<(&'static str, usize, usize, usize)> {
         e!(call_frame, RT_CALL_FRAME),
         e!(access_push, RT_ACCESS_PUSH),
         e!(construct_frame, RT_CONSTRUCT_FRAME),
+        e!(call_site, RT_CALL_SITE),
+        e!(resume_site, RT_RESUME_SITE),
     ]);
     all
 }
@@ -1745,8 +1747,11 @@ fn native_entry_run_resumed_handles_native_and_refuses_other_kinds() {
     // 3. Unsupported kind (`Opt`) is refused cleanly before pushing a frame, with no leak.
     {
         let fi = info(&iso, "af");
-        fi.slot
-            .install(DispatchKind::Opt, fi.code.expose_provenance());
+        fi.install(
+            DispatchKind::Opt,
+            fi.code.expose_provenance(),
+            crate::dispatch::FORM_NESTED,
+        );
     }
     let err = crate::call::run_resumed(&mut iso.cx, af, UNDEFINED, 1, |_| want, ctx, UNDEFINED);
     assert!(err.is_err());
@@ -1762,15 +1767,21 @@ fn native_entry_run_resumed_handles_native_and_refuses_other_kinds() {
     let ran2 = std::sync::Arc::clone(&ran);
     {
         let fi = info(&iso, "af");
-        fi.slot
-            .install(DispatchKind::Interp, fi.code.expose_provenance());
+        fi.install(
+            DispatchKind::Interp,
+            fi.code.expose_provenance(),
+            crate::dispatch::FORM_NESTED,
+        );
     }
     iso.interrupt_handle().request(Box::new(move || {
         ran2.store(true, std::sync::atomic::Ordering::SeqCst);
         // SAFETY: `fi_ptr` belongs to `iso`'s loaded unit, still live for the duration of `poll`.
         let fi = unsafe { &*(fi_ptr as *const FunctionInfo) };
-        fi.slot
-            .install(DispatchKind::Opt, fi.code.expose_provenance());
+        fi.install(
+            DispatchKind::Opt,
+            fi.code.expose_provenance(),
+            crate::dispatch::FORM_NESTED,
+        );
     }));
     iso.cx.budget = 0;
     let err = crate::call::run_resumed(&mut iso.cx, af, UNDEFINED, 1, |_| want, ctx, UNDEFINED);

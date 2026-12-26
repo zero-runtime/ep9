@@ -37,8 +37,7 @@ pub(super) fn park(d: &DebugState, unit: &LoadedUnit) {
         };
         let key = core::ptr::from_ref(info).addr();
         d.parked.borrow_mut().insert(key, slot);
-        info.slot
-            .install(DispatchKind::Interp, info.code.expose_provenance());
+        info.install_bytecode();
     }
 }
 
@@ -53,7 +52,7 @@ pub(super) fn unpark(d: &DebugState) {
         if p.kind == DispatchKind::Opt {
             crate::tier::forget(info);
         } else {
-            info.slot.install_form(p.kind, p.entry, p.form);
+            info.install(p.kind, p.entry, p.form);
         }
     }
 }

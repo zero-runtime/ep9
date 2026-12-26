@@ -653,7 +653,8 @@ pub(crate) struct CxWords {
     pub tier_ops: [u64; 4],
     /// A copy of the process RuntimeTable (`native::RUNTIME_TABLE`), entry `i` at word `i`, so
     /// a table call is 1 load from the isolate register (S4 design §2, K4). Made once, with
-    /// the `Cx`; nothing writes it later. Words past the table are 0, but the last 2: the stub cache
+    /// the `Cx`; only a second realm writes 1 word later (`t1_call::more_realms`). Words past the
+    /// table are 0, but the last 2: the stub cache
     /// entries of the loads, and of the stores and defines (`layout::CX_STUB_LOADS`).
     pub rt_inline: [usize; RT_INLINE_CAP],
 }
@@ -822,9 +823,7 @@ impl Registered<'_> {
         let form = self
             .live
             .map_or(crate::dispatch::FORM_NESTED, CodeForm::byte);
-        self.fi
-            .slot
-            .install_form(self.entry.kind, self.entry.start, form);
+        self.fi.install(self.entry.kind, self.entry.start, form);
     }
 }
 
