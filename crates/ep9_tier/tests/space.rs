@@ -80,7 +80,7 @@ fn publish_follows_the_d6_order() {
 
 /// A sink whose registry step fails: the publish stops before the profiler step and the slot
 /// write (the registry is the last step that can refuse). The object stays in the space: its
-/// bytes and its unwind registration (no free in v1, H38-Q4).
+/// bytes and its unwind registration (until the space drops, H38-Q4).
 #[test]
 fn a_failed_registry_step_writes_no_slot() {
     struct Refuse(Vec<&'static str>);
@@ -154,7 +154,7 @@ fn reserve_aligns_and_refuses() {
         .write(&[0; 3])
         .expect_err("a text of another length");
     assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
-    // Fill the space: the last reserve that fits, then a refusal (H38-Q4: kept, not freed).
+    // Fill the space: the last reserve that fits, then a refusal.
     let Stub { unwind, .. } = stub;
     let free = space.capacity() - space.used().next_multiple_of(OBJECT_ALIGN);
     #[cfg(windows)]

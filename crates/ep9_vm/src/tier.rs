@@ -1663,3 +1663,8 @@ pub(crate) fn forget(fi: &FunctionInfo) {
     fi.tier
         .set(TierWord(fi.tier.get()).with_state(TierState::Idle).0);
 }
+
+// ---- T1 code that ends (H38-Q4) -----------------------------------------------------------------
+
+mod end;
+pub use end::{CodeUse, ENDED, ENDS_MAX, Round};

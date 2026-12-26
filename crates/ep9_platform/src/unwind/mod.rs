@@ -20,6 +20,10 @@
 pub mod cfi;
 pub mod win64;
 
+// One registration for a chunk of code that gets one piece after the other.
+mod chunk;
+pub use chunk::ChunkUnwind;
+
 #[cfg(unix)]
 mod mode;
 #[cfg(unix)]

@@ -52,7 +52,9 @@ use ep9_vm::tier::{CodeForm, FunctionRef, HotReason, TierCx, TierHooks, TierStat
 use ep9_vm::{Dispatch, Value};
 
 use crate::choose::{RUNS, pays};
-use crate::exec::{CAUSES, COMPILED, LARGEST_TEXT, REFUSED, REFUSED_TEXT, TEXT, TEXT_BY_CLASS};
+use crate::exec::{
+    CAUSES, COMPILED, LARGEST_TEXT, REFUSED, REFUSED_TEXT, ROUNDS, TEXT, TEXT_BY_CLASS,
+};
 use crate::space::{Closed, UnwindSpec};
 use crate::vm::{Held, publish_form};
 
@@ -63,10 +65,10 @@ const HOST: Arch = Arch::A64;
 #[cfg(target_arch = "x86_64")]
 const HOST: Arch = Arch::X64;
 
-/// Refusal: `Held::take` failed (no code chunk: the process code range is full, or the slot
-/// holds the state of another tier manager).
+/// Refusal: the slot holds the state of another tier manager.
 pub(crate) const CAUSE_STATE: u8 = ep9_baseline::Refusal::LAST_CAUSE + 1;
-/// Refusal: the code space of the isolate is full (`IsolateTier::reserve`, H38-Q4).
+/// No refusal but a delay (`TierCx::later`): no room in the code memory of the isolate or of the
+/// process, also after a round (H38-Q4, `crate::end`).
 pub(crate) const CAUSE_SPACE: u8 = CAUSE_STATE + 1;
 /// Refusal: `finalize_jit` failed.
 pub(crate) const CAUSE_FINALIZE: u8 = CAUSE_SPACE + 1;
@@ -79,6 +81,8 @@ pub(crate) const CAUSE_PUBLISH: u8 = CAUSE_WRITE + 1;
 pub(crate) const CAUSE_PERMIT: u8 = CAUSE_PUBLISH + 1;
 
 const _: () = assert!((CAUSE_PERMIT as usize) < CAUSES && CAUSE_PERMIT <= ep9_vm::tier::CAUSE_MAX);
+// The causes from `ENDED` on count the ends of a function (`TierWord::ends`).
+const _: () = assert!(CAUSE_PERMIT < ep9_vm::tier::ENDED);
 
 // The permit has the cfg of this module (doc 13 M-R2): it names T1 and its BUILD allows T1
 // here. With the assert of the no-T1 `exec::with_hooks`, a `HAS_T1` (and so a BUILD) with
@@ -146,7 +150,9 @@ fn on_hot_sampled(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason, co
         HotReason::LoopPoll | HotReason::CallPoll | HotReason::DispatchCall
     );
     let wanted = match f.tier().state() {
-        TierState::Idle => hot && f.has_vector() && pays(f, reason, control),
+        TierState::Idle => {
+            hot && hot_again(f) && f.has_vector() && (chosen(f) || pays(f, reason, control))
+        }
         TierState::Waiting => hot,
         TierState::Installed | TierState::Refused => false,
     };
@@ -161,6 +167,16 @@ fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
     if !matches!(f.tier().state(), TierState::Idle | TierState::Waiting) || !f.has_vector() {
         return;
     }
+    if !hot_again(f) {
+        return;
+    }
+    // The memory is full and no round is due: no translate.
+    let ends = f.tier().ends();
+    if !crate::vm::asks(cx, ends) {
+        cx.later(f, false);
+        ROUNDS.later.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
     let tests = TestControls {
         context_trap: cfg!(debug_assertions),
         ..TestControls::default()
@@ -168,6 +184,14 @@ fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
     match compile(cx, f, layout(), control, false, tests) {
         Ok(()) => {
             COMPILED.fetch_add(1, Ordering::Relaxed);
+            ROUNDS
+                .again
+                .fetch_add(u64::from(ends > 0), Ordering::Relaxed);
+        }
+        // Not for ever: the function asks again when it is hot (`crate::end`).
+        Err(CAUSE_SPACE) => {
+            cx.later(f, true);
+            ROUNDS.later.fetch_add(1, Ordering::Relaxed);
         }
         Err(cause) => {
             cx.refuse(f, cause);
@@ -175,6 +199,28 @@ fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
                 n.fetch_add(1, Ordering::Relaxed);
             }
         }
+    }
+}
+
+/// True if [`pays`] said yes to `f` before: it had code or found no room. It is not asked again. It counts
+/// the samples since the end only, and the polls in the feedback go on from the start, so it would say no to
+/// a function that it said yes to (`choose::loops_run`).
+fn chosen(f: FunctionRef<'_>) -> bool {
+    f.tier().ends() > 0
+}
+
+/// False for a function whose code ended, or that found no room, until it is hot enough again.
+fn hot_again(f: FunctionRef<'_>) -> bool {
+    let word = f.tier();
+    crate::end::again(word.ends(), word.hotness())
+}
+
+/// The cause when [`Held::take`] fails: another tier manager holds the slot, or the process code range
+/// has no room for the first chunk.
+fn no_state(e: std::io::Error) -> u8 {
+    match e.kind() {
+        std::io::ErrorKind::InvalidData => CAUSE_STATE,
+        _ => CAUSE_SPACE,
     }
 }
 
@@ -211,7 +257,7 @@ pub(crate) fn compile(
         tests,
     };
     let t = translate(&req).map_err(|e| e.cause())?;
-    let mut held = Held::take(cx).map_err(|_| CAUSE_STATE)?;
+    let mut held = Held::take(cx).map_err(no_state)?;
     let r = place(&mut held, cx, f, &t, control);
     held.put_back(cx);
     r
@@ -241,6 +287,7 @@ fn place(
     // SAFETY: the rows and the text are of 1 translation, and the reserved object gets this text.
     let spec = unsafe { unwind_spec(&t.unwind) }.ok_or(CAUSE_WRITE)?;
     let len = t.desc.text.len();
+    held.make_room(cx, len, &spec, f.tier().ends());
     let reserved = held.reserve_pending(len, spec).map_err(|_| {
         REFUSED_TEXT.fetch_add(len as u64, Ordering::Relaxed);
         CAUSE_SPACE
@@ -267,7 +314,8 @@ fn place(
     // call, H38 R2). It was finalized at the address the space reserved for it. Its space is in
     // the isolate's tier state, which `compile` puts back into the slot after this call, so the
     // code stays mapped and unchanged while the isolate lives (a put back into a full slot leaks
-    // the state, so the space is never freed then either).
+    // the state, so the space is never freed then either). The one exception is a round
+    // (`IsolateTier::round`): it unmaps a chunk that nothing names any more.
     let published = unsafe { publish_form(unwound, cx, f, "ep9 t1", form, |_, _| {}) };
     held.count(&published);
     published.map_err(|_| CAUSE_PUBLISH)?;
@@ -1851,11 +1899,12 @@ mod tests {
                 crate::vm::IsolateTier::new_with_cap(cap).expect("capped tier state"),
             ));
         }
+        // The end of the used part of each chunk: a round can change the index of a chunk.
         let before_used: Vec<usize> = cx
             .state()
             .as_deref()
             .and_then(|s| s.downcast_ref::<crate::vm::IsolateTier>())
-            .map(|t| t.spaces().iter().map(|s| s.used()).collect())
+            .map(|t| t.spaces().iter().map(|s| s.base() + s.used()).collect())
             .unwrap_or_default();
         let was_idle = f.tier().state() == TierState::Idle;
         if TAG_ONLY_FN.get() == Some(f.function_id()) {
@@ -1876,7 +1925,7 @@ mod tests {
                     .spaces()
                     .iter()
                     .enumerate()
-                    .find(|&(i, s)| i >= before_used.len() || s.used() > before_used[i])
+                    .find(|(_, s)| !before_used.contains(&(s.base() + s.used())))
                     .map(|(i, _)| i)
                     .expect("newly installed function must have consumed space in a chunk");
                 SEEN_FNS.with(|v| v.borrow_mut().push((f.function_id(), placed)));
@@ -1904,9 +1953,11 @@ mod tests {
     #[test]
     fn a_full_space_refuses_and_runs_t0() {
         let _l = lock();
-        let cause = usize::from(CAUSE_SPACE);
-        // 1. Single-chunk cap: refuses once chunk 0 (CHUNK_LEN) fills and runs refused functions
-        //    in T0.
+        let later = || ROUNDS.totals()[4];
+        // Tests with no lock count refusals of other causes at the same time.
+        let space = usize::from(CAUSE_SPACE);
+        // 1. Single-chunk cap: a round never gives the newest chunk back, so the functions that ask
+        //    after chunk 0 (CHUNK_LEN) is full run in T0.
         let mut src = String::new();
         let n = 3000;
         for i in 0..n {
@@ -1924,7 +1975,7 @@ mod tests {
             guarded(move || run(ExecOptions::jit(), &src))
         };
         assert!(matches!(want, Ok(Some(_))), "T0 gives {want:?}");
-        let before = report();
+        let (before, asked) = (report(), later());
         let (got, chunks, committed) = {
             let src = src.clone();
             guarded(move || {
@@ -1948,20 +1999,24 @@ mod tests {
         assert_eq!(chunks, 1, "capped at 1 chunk");
         assert_eq!(committed, crate::vm::CHUNK_LEN);
         assert!(
-            after.refused[cause] > before.refused[cause],
-            "no refusal with cause {cause} (space full): {before} -> {after}"
+            later() > asked,
+            "each function found room: {before} -> {after}"
+        );
+        assert_eq!(
+            after.refused[space], before.refused[space],
+            "a full space is no refusal"
         );
         assert!(after.compiled > before.compiled, "{before} -> {after}");
 
         // 2. Two-chunk cap (1 MiB): grows from chunk 0 -> chunk 1, executes compiled code from
-        //    both chunks, then refuses with CAUSE_SPACE at the cap and falls back to T0.
+        //    both chunks, then finds no room at the cap and falls back to T0.
         let fat = multi_chunk_script(28, 220);
         let want = {
             let fat = fat.clone();
             guarded(move || run(ExecOptions::jit(), &fat))
         };
         assert!(matches!(want, Ok(Some(_))), "T0 gives {want:?}");
-        let before = report();
+        let (before, asked) = (report(), later());
         let (got, chunks, committed) = {
             let fat = fat.clone();
             guarded(move || {
@@ -1985,8 +2040,12 @@ mod tests {
         assert_eq!(chunks, 2, "grew to chunk 1 before hitting the 2-chunk cap");
         assert_eq!(committed, 2 * crate::vm::CHUNK_LEN);
         assert!(
-            after.refused[cause] > before.refused[cause],
-            "no refusal with cause {cause} at 2-chunk cap: {before} -> {after}"
+            later() > asked,
+            "each function found room: {before} -> {after}"
+        );
+        assert_eq!(
+            after.refused[space], before.refused[space],
+            "a full space is no refusal"
         );
         assert!(after.compiled > before.compiled, "{before} -> {after}");
     }
@@ -2389,4 +2448,7 @@ mod tests {
         assert!(out.contains("1 passed"), "{out}\n{err}");
         assert!(err.contains("child: done"), "{out}\n{err}");
     }
+
+    // The tests of the code that ends (`crate::end`): a child, for the helpers above.
+    mod code_end;
 }

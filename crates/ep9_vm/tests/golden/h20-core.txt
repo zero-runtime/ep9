@@ -342,6 +342,7 @@ embed (not core): #[derive(Clone, Debug, Default, PartialEq, Eq)] pub struct Scr
 embed (not core): #[derive(Clone, Debug, PartialEq, Eq)] pub enum Why { Start, Breakpoints(Vec<u32>), DebuggerStatement, Step, Request, Exception { uncaught: bool, rejects: bool } }
 embed (not core): #[derive(Clone, Debug, PartialEq, Eq)] pub struct Frame { one line per pub field }
 embed (not core): #[derive(Debug)] #[repr(C)] pub struct DispatchSlot { .. }
+embed (not core): #[derive(Debug)] pub struct CodeUse<'r> { .. }
 embed (not core): #[derive(Debug, Default)] pub struct RangeRegistry { .. }
 embed (not core): #[repr(C)] #[derive(Debug)] pub struct RuntimeTable { one line per pub field }
 embed (not core): #[repr(C)] pub struct NativeCx { .. }
@@ -371,6 +372,9 @@ embed (not core): RuntimeTable field 11: pub load_global: RtFn0
 embed (not core): impl CodeEntry :: pub fn contains(&self, usize) -> bool
 embed (not core): impl CodeEntry :: pub fn range(&self) -> Range<usize>
 embed (not core): impl CodeRegistry for RangeRegistry { fn register(&mut self, CodeEntry) -> Result<(), RegistryError>; fn unregister(&mut self, usize) -> Option<CodeEntry>; fn lookup(&self, usize) -> Option<CodeEntry>; fn len(&self) -> usize }
+embed (not core): impl CodeUse<'_> :: pub fn held(&self) -> bool
+embed (not core): impl CodeUse<'_> :: pub fn ran(&self) -> bool
+embed (not core): impl CodeUse<'_> :: pub fn range(&self) -> Range<usize>
 embed (not core): impl DebugHandle :: pub fn request(&self)
 embed (not core): impl Debugger<'_> :: #[doc(hidden)] pub fn copies_on_stack(&self) -> usize
 embed (not core): impl Debugger<'_> :: pub fn break_on_start(&self)
@@ -456,6 +460,9 @@ embed (not core): impl<'a> JsStr<'a> :: pub fn is_empty(&self) -> bool
 embed (not core): impl<'a> JsStr<'a> :: pub fn len(&self) -> usize
 embed (not core): impl<'a> JsStr<'a> :: pub fn to_string_lossy(self) -> String
 embed (not core): impl<'a> JsStr<'a> :: pub fn to_utf16(self) -> Vec<u16>
+embed (not core): impl<'r> Round<'r> :: pub fn end(&mut self, &CodeUse<'r>) -> bool
+embed (not core): impl<'r> Round<'r> :: pub fn unused(&self, &[Range<usize>]) -> Vec<bool>
+embed (not core): impl<'r> Round<'r> :: pub fn uses(&self, &[Range<usize>]) -> Vec<CodeUse<'r>>
 embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn cx(&mut self) -> &mut Cx<'s>
 embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn debugger(&self) -> Debugger<'_>
 embed (not core): impl<'s> DebugCx<'_, 's> :: pub fn evaluate(&mut self, &str) -> Result<Local<'s>, Local<'s>>
@@ -965,12 +972,16 @@ embed (not core): impl ExecOptions :: pub const fn tier_hooks(self, &'static tie
 embed (not core): impl Registered<'_> :: pub fn commit(mut self) -> CodeEntry
 embed (not core): impl Registered<'_> :: pub fn entry(&self) -> CodeEntry
 embed (not core): impl TierCx<'_> :: pub fn frame(&self) -> usize
+embed (not core): impl TierCx<'_> :: pub fn later(&mut self, FunctionRef<'_>, bool)
+embed (not core): impl TierCx<'_> :: pub fn look(&mut self, &[Range<usize>])
 embed (not core): impl TierCx<'_> :: pub fn offset(&self) -> u32
 embed (not core): impl TierCx<'_> :: pub fn refuse(&mut self, FunctionRef<'_>, u8)
+embed (not core): impl TierCx<'_> :: pub fn round<R>(&mut self, impl FnOnce(&mut Round<'_>) -> R) -> R
 embed (not core): impl TierCx<'_> :: pub fn state(&mut self) -> &mut Option<Box<dyn Any>>
 embed (not core): impl TierCx<'_> :: pub unsafe fn install(&mut self, FunctionRef<'_>, DispatchKind, Range<usize>) -> Result<CodeEntry, InstallRefused>
 embed (not core): impl TierWord :: pub const fn cause(self) -> u8
 embed (not core): impl TierWord :: pub const fn direct(self) -> u32
+embed (not core): impl TierWord :: pub const fn ends(self) -> u32
 embed (not core): impl TierWord :: pub const fn hotness(self) -> u32
 embed (not core): impl TierWord :: pub const fn state(self) -> TierState
 embed (not core): impl core::fmt::Debug for FunctionRef<'_> { fn fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result }
@@ -1004,9 +1015,14 @@ embed (not core): pub const HOTNESS_MAX: u32
 embed (not core): pub const IC_HANDLER_ADD: i32
 embed (not core): pub const RT_INLINE_CAP: usize
 embed (not core): pub struct Registered<'r> { .. }
+embed (not core): pub struct Round<'r> { .. }
 embed (not core): pub struct TierCx<'t> { .. }
 path: ep9_vm::tier = #[doc(hidden)] pub mod tier
+path: ep9_vm::tier::CodeUse = end::CodeUse
+path: ep9_vm::tier::ENDED = end::ENDED
+path: ep9_vm::tier::ENDS_MAX = end::ENDS_MAX
 path: ep9_vm::tier::InstallError = native::InstallError
+path: ep9_vm::tier::Round = end::Round
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)] pub enum Family { Number, Access }
 embed (not core): #[repr(C)] #[derive(Debug)] pub struct RuntimeTableTail { one line per pub field }
 embed (not core): RuntimeTable field 14: pub tail: RuntimeTableTail

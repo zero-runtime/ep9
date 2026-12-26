@@ -151,6 +151,13 @@ impl CfiProgram {
     pub fn bytes(&self) -> &[u8] {
         &self.0
     }
+
+    /// The instructions `bytes`, as another program has them.
+    #[cfg_attr(not(unix), allow(dead_code))] // the only caller: `super::chunk` on unix
+    pub(super) fn raw(&mut self, bytes: &[u8]) -> &mut Self {
+        self.0.extend_from_slice(bytes);
+        self
+    }
 }
 
 /// A common information entry: what every FDE of a section shares.
@@ -234,6 +241,17 @@ impl EhFrameSection {
         // SAFETY: `words` holds at least `len` initialized bytes; u8 has no alignment or
         // validity requirement; the slice borrows `self`.
         unsafe { std::slice::from_raw_parts(self.words.as_ptr().cast::<u8>(), self.len) }
+    }
+
+    /// Writes `bytes` over the bytes at `at`.
+    #[cfg_attr(not(unix), allow(dead_code))] // the only caller: `super::chunk` on unix
+    pub(super) fn patch(&mut self, at: usize, bytes: &[u8]) {
+        assert!(at + bytes.len() <= self.len);
+        for (i, &b) in (at..).zip(bytes) {
+            let shift = 8 * (i % 8);
+            let word = &mut self.words[i / 8];
+            *word = *word & !(0xff << shift) | u64::from(b) << shift;
+        }
     }
 
     /// Byte offset and kind (`true` = CIE) of each record before the terminator. Fails if a

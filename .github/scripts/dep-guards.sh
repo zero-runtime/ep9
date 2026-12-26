@@ -710,4 +710,14 @@ if member_exists ep9_os; then deps_within 36 ep9_os libc windows-sys; else bad "
 # 37) ep9_os is reached only from ep9_rt: the check 32 rule and controls.
 rt_only 37 ep9_os
 
+# 11, continued: the ep9_tier features `end-stress` and `small-cap` (tests of the end of T1 code) are never
+#     in the ep9 graph, default or jitless. Control: -p ep9_tier, both. At the file end, as above.
+if grep -q "ep9_cli" <<< "$members" && member_exists ep9_tier; then
+  for feat in end-stress small-cap; do
+    feature_check 11 ep9_tier "$feat" on "control: -p ep9_tier --features end-stress,small-cap" -p ep9_tier --features end-stress,small-cap
+    feature_check 11 ep9_tier "$feat" off "the default ep9 (-p ep9_cli)" -p ep9_cli
+    feature_check 11 ep9_tier "$feat" off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
+  done
+fi
+
 exit "$fail"

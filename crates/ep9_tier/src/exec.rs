@@ -235,15 +235,68 @@ pub(crate) static REFUSED_TEXT: AtomicU64 = AtomicU64::new(0);
 /// The text bytes of the largest function that T1 translated, in this process.
 pub(crate) static LARGEST_TEXT: AtomicU64 = AtomicU64::new(0);
 
-/// The lines of the T1 report about sizes and named steps (a diagnostic, as [`Report`]):
+/// What the rounds of `crate::end` did in this process.
+#[derive(Debug)]
+pub(crate) struct Rounds {
+    /// Rounds, their time in nanoseconds, the longest one, the functions that went back to T0 and the
+    /// chunks given back.
+    counts: [AtomicU64; 5],
+    /// The functions that got code again after their code ended or found no room.
+    pub again: AtomicU64,
+    /// The asks for code that found no room (`TierCx::later`).
+    pub later: AtomicU64,
+}
+
+pub(crate) static ROUNDS: Rounds = Rounds {
+    counts: [const { AtomicU64::new(0) }; 5],
+    again: AtomicU64::new(0),
+    later: AtomicU64::new(0),
+};
+
+impl Rounds {
+    /// One round took `time`, ended the code of `ended` functions and gave `chunks` chunks back.
+    #[cfg_attr(not(feature = "jit"), allow(dead_code))]
+    pub(crate) fn add(&self, time: std::time::Duration, ended: usize, chunks: usize) {
+        let ns = u64::try_from(time.as_nanos()).unwrap_or(u64::MAX);
+        let [rounds, total, longest, all_ended, all_chunks] = &self.counts;
+        rounds.fetch_add(1, Ordering::Relaxed);
+        total.fetch_add(ns, Ordering::Relaxed);
+        longest.fetch_max(ns, Ordering::Relaxed);
+        all_ended.fetch_add(ended as u64, Ordering::Relaxed);
+        all_chunks.fetch_add(chunks as u64, Ordering::Relaxed);
+    }
+
+    /// Rounds, ended functions, chunks given back, functions that got code again, asks with no room.
+    #[cfg(all(test, feature = "jit"))]
+    pub(crate) fn totals(&self) -> [u64; 5] {
+        let [rounds, _, _, ended, chunks] = &self.counts;
+        [rounds, ended, chunks, &self.again, &self.later].map(|n| n.load(Ordering::Relaxed))
+    }
+
+    /// The line `t1 ended ..` of [`detail_lines`].
+    fn line(&self) -> String {
+        let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        let [rounds, total, longest, ended, chunks] = self.counts.each_ref().map(get);
+        format!(
+            "t1 ended={ended} chunks={chunks} rounds={rounds} us={} longest_us={} again={} later={}",
+            total / 1000,
+            longest / 1000,
+            get(&self.again),
+            get(&self.later)
+        )
+    }
+}
+
+/// The lines of the T1 report about sizes, ended code and named steps (a diagnostic, as [`Report`]):
 ///
 /// ```text
 /// t1 bytes load=SITES:HIT/MISS/COLD store=.. number=.. context=.. truth=.. step=.. ..
 /// t1 refused_text=BYTES largest=BYTES
+/// t1 ended=N chunks=N rounds=N us=N longest_us=N again=N later=N     the rounds of crate::end
 /// t1 named load=N,.. store=N,.. define=N,..     the 14 states of ep9_vm::tier::named_step_counts
 /// ```
 ///
-/// The third one only with a count: a build with the `ep9_vm` feature `tier-stats`.
+/// The last one only with a count: a build with the `ep9_vm` feature `tier-stats`.
 pub fn detail_lines() -> Vec<String> {
     let get = |n: &AtomicU64| n.load(Ordering::Relaxed);
     let rows: Vec<String> = TEXT_CLASSES
@@ -261,6 +314,7 @@ pub fn detail_lines() -> Vec<String> {
             get(&REFUSED_TEXT),
             get(&LARGEST_TEXT)
         ),
+        ROUNDS.line(),
     ];
     lines.extend(named_text(&ep9_vm::tier::named_step_counts()));
     lines
@@ -463,7 +517,8 @@ mod tests {
         assert!(lines[0].starts_with("t1 bytes load="), "{lines:?}");
         assert_eq!(lines[0].split(' ').count(), 2 + TEXT_CLASSES.len());
         assert!(lines[1].starts_with("t1 refused_text="), "{lines:?}");
-        assert!(ep9_vm::tier::STATS || lines.len() == 2, "{lines:?}");
+        assert!(lines[2].starts_with("t1 ended="), "{lines:?}");
+        assert!(ep9_vm::tier::STATS || lines.len() == 3, "{lines:?}");
     }
 
     #[test]

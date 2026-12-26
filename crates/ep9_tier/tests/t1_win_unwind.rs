@@ -193,6 +193,8 @@ fn the_unwind_info_is_the_record_with_rbp_as_its_base() {
     let mut space = space();
     let texts = texts(&mut space, false);
     assert!(texts.len() > 20);
+    // One table covers the chunk, so its offsets count from the chunk, where the first text begins.
+    let chunk = texts[0].at;
     let mut with_a_pad = 0;
     for x in &texts {
         let at = (x.at + x.bytes.len()).next_multiple_of(4);
@@ -214,7 +216,13 @@ fn the_unwind_info_is_the_record_with_rbp_as_its_base() {
         with_a_pad += 1;
         // SAFETY: as above; the object of a text with a pad has 16 bytes more.
         let info = unsafe { ((at + 16) as *const [u32; 4]).read_unaligned() };
-        let want = [0x0500_0021, 0, pad as u32, (at - x.at) as u32];
+        let from = x.at - chunk;
+        let want = [
+            0x0500_0021,
+            from as u32,
+            (from + pad) as u32,
+            (at - chunk) as u32,
+        ];
         assert_eq!(info, want, "{}", x.what);
     }
     assert!(with_a_pad > 5, "{with_a_pad} texts with a pad");

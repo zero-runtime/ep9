@@ -103,6 +103,12 @@ impl EhFrameRegistration {
         &self.section
     }
 
+    /// Writes `bytes` over the bytes at `at` of the section, which the unwinder reads in place: the free
+    /// part of a program (`super::chunk`).
+    pub(super) fn patch(&mut self, at: usize, bytes: &[u8]) {
+        self.section.patch(at, bytes);
+    }
+
     /// The mode this registration used.
     pub fn mode(&self) -> RegistrationMode {
         self.mode
