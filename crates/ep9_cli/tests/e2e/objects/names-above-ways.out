@@ -1,0 +1,19 @@
+lazy global object,object,object,object
+lazy key function,function,function,function
+an array above 3,3,3,3
+a string above 4,4,4,4
+a function above object,object,object,object
+two above object,object,object,object
+a function object,object,object,object
+a string 3,3,3,3
+nobody has it undefined,undefined,undefined,undefined
+its own own,own,own,own
+nobody again undefined,undefined,undefined,undefined
+above above,above,above,above
+its own, one above own,own,own,own
+Infinity of a view undefined,undefined,undefined,undefined
+Infinity above undefined,undefined,undefined,undefined
+a view above TypeError,TypeError,TypeError,TypeError
+a proxy above 1,2,3,4
+arguments above 2,2,2,2
+one site ,,,,,,,,,,,,0,2,getter,getter,1,getter,getter,trap

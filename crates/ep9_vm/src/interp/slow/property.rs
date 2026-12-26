@@ -53,6 +53,7 @@ use crate::property;
 use crate::props;
 use crate::runtime::{Atom, ErrorKind, Root};
 use crate::shape;
+use crate::shape_cache::above::Use;
 use crate::string;
 use crate::symbol;
 
@@ -469,7 +470,7 @@ pub(crate) fn get_named_as<const FRAME: bool>(
     key: u64,
     slot: u32,
 ) -> u64 {
-    match ic::front(cx.rt(), info(fp), o, slot, key) {
+    match load_front(cx.rt(), info(fp), o, slot, key) {
         Some(ic::Front::Dictionary) if props::dict_guess_absent(cx.rt(), pc) => {
             get_named_inherited(cx, fp, pc, o, key)
         }
@@ -489,6 +490,41 @@ pub(crate) fn get_named_as<const FRAME: bool>(
             get_named_first(cx, fp, pc, o, key)
         }
         None => get_named_miss(cx, fp, pc, o, key, slot),
+    }
+}
+
+/// [`ic::front`], and at a megamorphic site [`mega_front`]: all that a named load `o.key` asks before the miss
+/// path, in T0 ([`get_named_as`]) and in the entry of T1 code (`native::push_access`). The miss path makes
+/// the entries that `mega_front` reads, so each caller of it asks here first. Not a GC point.
+#[inline(always)]
+pub(crate) fn load_front(
+    rt: &crate::runtime::Runtime,
+    fi: &crate::unit::FunctionInfo,
+    o: u64,
+    slot: u32,
+    key: u64,
+) -> Option<ic::Front> {
+    match ic::front(rt, fi, o, slot, key) {
+        None if ic::is_mega_object(fi, slot, o) => mega_front(rt, o, key),
+        front => front,
+    }
+}
+
+/// [`ic::front`] for the object `o` at a megamorphic site, whose slot has no case: an object in dictionary
+/// mode has the case `SLOW` for each name, and the getter of a prototype has its place in the cache of the
+/// names above (`shape_cache/above.rs`). `None`: the miss path. Not a GC point.
+#[inline(always)]
+fn mega_front(rt: &crate::runtime::Runtime, o: u64, key: u64) -> Option<ic::Front> {
+    let k = crate::kinds::cell_kind(o);
+    if shape::is_dictionary(shape::shape_of(o)) {
+        let stored = k != crate::kinds::ARRAY.get() && !exotic::is_hooked(k);
+        return stored.then_some(ic::Front::Dictionary);
+    }
+    match rt.shape_cache.above().get(rt, o, key, Use::Getter) {
+        Some((pair, a)) if a & attr::ACCESSOR != 0 => {
+            Some(ic::Front::Getter(accessor::getter(pair)))
+        }
+        _ => None,
     }
 }
 
@@ -578,6 +614,16 @@ fn get_named_miss(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64, sl
     let case = vector
         .filter(|&v| !ic::skip_miss(v, slot, o))
         .and_then(|_| ic::load_case(rt, o, key));
+    // The getter of a prototype gets no case at a megamorphic site: the next load finds it above.
+    if !rt.shape_cache.above().rests(Use::Getter)
+        && let Some(c) = &case
+        && let ic::Handler::Accessor { chain: Some(_), .. } = c.handler
+        && ic::is_mega_object(info(fp), slot, o)
+        && !exotic::is_hooked(crate::kinds::cell_kind(o))
+        && rt.shape_cache.above().wants(rt, o, key, Use::Getter)
+    {
+        rt.shape_cache.above().fill(rt, o, key, Use::Getter);
+    }
     let r = property::get(cx, o, key);
     if r.is_ok()
         && let (Some(v), Some(c)) = (vector, case)
@@ -611,7 +657,8 @@ fn get_named_inherited(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u6
             get_named_entry(cx, fp, pc, o, key, (v, a))
         };
     }
-    match property::stored_get_above(cx.rt(), o, key) {
+    let rt = cx.rt();
+    match rt.shape_cache.above().find(rt, o, key, Use::Name) {
         Some(hit) => stored_value(cx, fp, pc, o, hit),
         None => get_generic(cx, fp, pc, o, key),
     }
@@ -621,7 +668,8 @@ fn get_named_inherited(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u6
 /// properties of the chain, or `[[Get]]` if they do not tell. GC point.
 #[inline(never)]
 fn get_named_above(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64) -> u64 {
-    match property::stored_get_above(cx.rt(), o, key) {
+    let rt = cx.rt();
+    match rt.shape_cache.above().find(rt, o, key, Use::Name) {
         Some(hit) => stored_value(cx, fp, pc, o, hit),
         None => get_generic(cx, fp, pc, o, key),
     }
@@ -1084,6 +1132,29 @@ fn get_generic(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64) -> u6
 #[inline(never)]
 pub(crate) fn get_symbol(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, k: u64) -> u64 {
     let rt = cx.rt();
+    let above = rt.shape_cache.above();
+    if above.skips(Use::Symbol) {
+        return get_symbol_walk::<false>(cx, fp, pc, o, k);
+    }
+    // `a[Symbol.iterator]`: an entry of a fast shape also says that `o` does not have the symbol itself.
+    if !shape::is_dictionary(shape::shape_of(o))
+        && let Some(hit) = above.search(rt, o, k, Use::Symbol)
+    {
+        return stored_value(cx, fp, pc, o, hit);
+    }
+    get_symbol_walk::<true>(cx, fp, pc, o, k)
+}
+
+/// [`get_symbol`] with no entry in the cache of the names above. `KEEP`: the pair can get one. GC point.
+#[inline(never)]
+fn get_symbol_walk<const KEEP: bool>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    o: u64,
+    k: u64,
+) -> u64 {
+    let rt = cx.rt();
     if !exotic::is_hooked(crate::kinds::cell_kind(o)) {
         let hit = match props::own_value_or_proto(rt, o, k, key::Probe::Bits) {
             Ok((v, a)) => {
@@ -1096,7 +1167,12 @@ pub(crate) fn get_symbol(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, k: u6
                 (!data).then_some((v, a))
             }
             Err(NULL) => return UNDEFINED,
-            Err(p) => property::stored_get(rt, p, k),
+            Err(p) if !KEEP => property::stored_get(rt, p, k),
+            // The entry of an object in dictionary mode is read after the search of its table.
+            Err(_) if shape::is_dictionary(shape::shape_of(o)) => {
+                rt.shape_cache.above().find(rt, o, k, Use::Symbol)
+            }
+            Err(_) => rt.shape_cache.above().miss(rt, o, k, Use::Symbol),
         };
         if let Some(hit) = hit {
             return stored_value(cx, fp, pc, o, hit);

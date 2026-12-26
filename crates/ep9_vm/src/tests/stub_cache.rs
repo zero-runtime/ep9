@@ -1031,7 +1031,8 @@ fn dictionary_with_x(t: &mut T, p: u64) -> u64 {
 /// the cold-body probe and the runtime call did before M10 LEVER-12: its cold body does not
 /// probe the same entry again (`ic::get_named_cold_at`). A `Wide` one probes in its cold body
 /// and in the runtime call (twice too). A hit in either body probes once. GC does not probe,
-/// so the miss counts hold under GC stress too.
+/// so the miss counts hold under GC stress too. An object in dictionary mode has no entry to find: the
+/// first probe is the only one (`slow::property::mega_front`).
 #[test]
 fn a_megamorphic_miss_probes_the_stub_cache_twice() {
     each(|c| {
@@ -1043,7 +1044,7 @@ fn a_megamorphic_miss_probes_the_stub_cache_twice() {
         let d = dictionary_with_x(&mut t, op);
         let kept_d = t.keep(d);
         for _ in 0..3 {
-            assert_eq!(probes_of(&mut t, d, int(7)), 2);
+            assert_eq!(probes_of(&mut t, d, int(7)), 1);
         }
         // A new shape: the first load misses (two probes) and fills the entry; the next one
         // hits in the fast body (one probe).
@@ -1068,7 +1069,7 @@ fn a_megamorphic_miss_probes_the_stub_cache_twice() {
         let d = dictionary_with_x(&mut t, op);
         let kept_d = t.keep(d);
         for _ in 0..3 {
-            assert_eq!(probes_of(&mut t, d, int(7)), 2);
+            assert_eq!(probes_of(&mut t, d, int(7)), 1);
         }
         let o = object_with(t.rt(), op, &[("w", int(0)), ("x", int(5))]);
         let kept_o = t.keep(o);

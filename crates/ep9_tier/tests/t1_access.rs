@@ -420,3 +420,275 @@ fn the_stack_trace_of_an_accessor() {
         }
     });
 }
+
+// ---- the accesses above at megamorphic sites (NAMES-ABOVE through entry 24) ----
+
+/// `many(proto, n)`: n objects of n shapes above `proto`; `warm(f)`: 12 other shapes at the sites of `f`.
+const MANY: &str = "
+    function many(p, n) { const r = []; for (let i = 0; i < n; i++) { const o = Object.create(p); o['m' + i] = i; o.w = i; r.push(o); } return r; }
+    const others = []; for (let i = 0; i < 12; i++) { const o = {}; o['w' + i] = 1; others.push(o); }
+    function warm(...fs) { for (const f of fs) for (let r = 0; r < 4; r++) for (const o of others) f(o, 0); }
+";
+
+/// An isolate with the builtins of the engine; `stress`: a collection at each that many allocations.
+fn full(hooks: bool, dispatch: Dispatch, feedback: Feedback, stress: u32) -> Isolate {
+    let mut exec = ep9_vm::ExecOptions::jit().feedback(feedback);
+    if hooks {
+        exec = exec.tier_hooks(&t1::HOOKS, ep9_vm::tier::TierStart::FirstEntry);
+    }
+    let mut config = ep9_vm::IsolateConfig {
+        dispatch,
+        builtins: Some(&ep9_builtins::TABLE),
+        ..ep9_vm::IsolateConfig::default()
+    };
+    config.heap.gc_stress = stress;
+    config.heap.verify_after_gc = stress > 0;
+    Isolate::new_with(config, exec).expect("an isolate")
+}
+
+/// `same` of this file with the builtins of the engine.
+fn mega_at(src: &str, stress: u32) -> String {
+    let src = format!("{MANY}{src}");
+    plan(None);
+    let want = text(
+        &mut full(false, Dispatch::Sibling, Feedback::FULL, stress),
+        &src,
+    );
+    assert!(want.is_ok(), "{want:?}");
+    for (control, dispatch) in ARMS {
+        for feedback in [Feedback::FULL, Feedback::ICS_ONLY] {
+            if stress > 0 && feedback == Feedback::ICS_ONLY {
+                continue;
+            }
+            for own_sites in [None, Some(0)] {
+                plan(Some(Plan {
+                    own_sites,
+                    ..arm(control)
+                }));
+                let got = text(&mut full(true, dispatch, feedback, stress), &src);
+                let offers = seen();
+                plan(None);
+                assert!(offers.len() > 3, "{offers:?}");
+                assert_eq!(got, want, "{control:?} {own_sites:?}");
+            }
+        }
+    }
+    want.unwrap()
+}
+fn stopped_full(src: &'static str, control: Control, dispatch: Dispatch) {
+    guarded(move || {
+        plan(Some(arm(control)));
+        let mut iso = full(true, dispatch, Feedback::FULL, 0);
+        let handle = iso.terminate_handle();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            handle.terminate();
+        });
+        let unit =
+            ep9_frontend::compile_script_with_completion(src, ep9_frontend::Strictness::Sloppy)
+                .expect("the script compiles");
+        let r = iso.with_cx(|cx| cx.run_script(unit, "t.js").map(|_| ()));
+        plan(None);
+        stopper.join().expect("the stopper");
+        assert!(r.expect_err("terminated").terminated, "{src}");
+    });
+}
+fn mega(src: &str, stress: bool) -> String {
+    mega_at(src, if stress { 211 } else { 0 })
+}
+
+#[test]
+fn mega_getters_that_throw() {
+    guarded(|| {
+        let r = mega(
+            "let n = 0; const p = { get x() { if (++n % 3 === 0) throw new RangeError('n' + n); return n; }, get y() { return this.x + 1; } };
+             function plain(o) { return o.x; }
+             function star(o) { 'use strict'; const v = o.y; const u = o.w; return v + ':' + u; }
+             function here(o) { let r = 'none'; try { r = o.x; } catch (e) { r = e.message; } finally { r += 'f'; } return r; }
+             function inner(o) { try { try { return o.y; } finally { n += 100; } } catch (e) { return 'i' + e.message; } }
+             warm(plain, star, here, inner);
+             const os = many(p, 14), out = [];
+             for (let k = 0; k < 6; k++) for (const o of os) for (const f of [plain, star, here, inner]) { try { out.push(f(o)); } catch (e) { out.push(e.message); } }
+             out.join();",
+            false,
+        );
+        assert!(r.contains(",in4908,"), "{r}");
+    });
+}
+
+#[test]
+fn mega_getters_that_change_the_chain() {
+    guarded(|| {
+        for change in [
+            "delete p.x",
+            "Object.defineProperty(p, 'x', { get() { return 'new' + this.w; }, configurable: true })",
+            "Object.defineProperty(p, 'x', { value: 'data', configurable: true, writable: true })",
+            "Object.defineProperty(p, 'x', { set(v) {}, get: undefined, configurable: true })",
+            "Object.setPrototypeOf(this, { get x() { return 'other'; } })",
+            "Object.setPrototypeOf(p, { x: 'up' }), delete p.x",
+            "Object.setPrototypeOf(mid, null)",
+            "mid.x = 'middle'",
+            "Object.defineProperty(mid, 'x', { value: 'middle', configurable: true })",
+            "Object.defineProperty(this, 'x', { value: 'own', configurable: true })",
+            "this.extra = 1, delete this.w",
+            "delete this.extra0",
+            "Object.freeze(p)",
+            "p.q1 = 1, p.q2 = 2, delete p.q1",
+            "for (let i = 0; i < 80; i++) p['z' + i] = i",
+            "load(all[0]), load(all[5])",
+            "loop(all)",
+        ] {
+            let src = format!(
+                "let calls = 0, all = []; const p = {{ get x() {{ if (++calls === 40 || calls === 90) {{ {change}; }} return 'g' + this.w; }} }};
+                 const mid = Object.create(p); mid.m = 1;
+                 function load(o) {{ 'use strict'; return o.x; }}
+                 function star(o) {{ const v = o.x; return v + typeof o.w; }}
+                 function loop(os) {{ let r = ''; for (let i = 0; i < os.length; i++) r += os[i].x + ' '; return r; }}
+                 warm(load, star); loop(others);
+                 all = many(mid, 10); const out = [];
+                 for (let k = 0; k < 6; k++) {{ out.push(loop(all)); for (const o of all) out.push(load(o), star(o)); }}
+                 out.join();"
+            );
+            let r = mega(&src, true);
+            assert!(r.contains("g3"), "{change}: {r}");
+        }
+    });
+}
+
+#[test]
+fn mega_kinds_of_getters_and_receivers() {
+    guarded(|| {
+        let r = mega(
+            "const G = [Object.getOwnPropertyDescriptor(Map.prototype, 'size').get, Object.getOwnPropertyDescriptor(RegExp.prototype, 'global').get,
+                function () { return 'b' + this.w; }.bind({ w: 7 }), Math.floor.bind(null, 7.5), new Proxy(function () { return 'px' + this.w; }, {}),
+                class Q {}, () => 'arrow', function* () { yield 1; }, async function () { return 1; }, undefined,
+                function () { return this.w; }, function () { 'use strict'; return typeof this; }];
+             const show = v => typeof v === 'object' ? 'object' : typeof v === 'function' ? 'function' : String(v);
+             const out = [];
+             for (const g of G) {
+                 const f = function (o) { const v = o.x; return v; }, f2 = function (o) { 'use strict'; return o.x; };
+                 const p = Object.defineProperty({}, 'x', { get: g, configurable: true });
+                 warm(f, f2);
+                 const all = many(p, 7).concat([new Map([[1, 1]]), /a/g, [1], function () {}, new String('s'), new Proxy(Object.create(p), {}), new Uint8Array(2)].map(o => Object.setPrototypeOf(o, p)));
+                 Object.defineProperty(Number.prototype, 'x', { get: g, configurable: true }); Object.defineProperty(String.prototype, 'x', { get: g, configurable: true });
+                 Object.defineProperty(Symbol.prototype, 'x', { get: g, configurable: true });
+                 all.push(1, 1.5, 's', '', Symbol.iterator, null, undefined, true);
+                 for (let k = 0; k < 4; k++) for (const o of all) for (const h of [f, f2]) { let r; try { r = show(h(o)); } catch (e) { r = e.name; } out.push(r); }
+                 delete Number.prototype.x; delete String.prototype.x; delete Symbol.prototype.x;
+             }
+             out.join();",
+            false,
+        );
+        assert!(
+            r.contains("TypeError") && r.contains("b7") && r.contains("arrow"),
+            "{r}"
+        );
+    });
+}
+
+#[test]
+fn mega_shapes_that_die_at_a_megamorphic_site() {
+    guarded(|| {
+        // Each round has new prototypes and new shapes; those of the round before are garbage.
+        let r = mega(
+            "function load(o) { 'use strict'; return o.x; } function name(o, k) { return o[k]; } function gone(o) { return o.x; }
+             const S = Symbol('s'); warm(load, o => name(o, S), gone);
+             let bad = 0;
+             for (let round = 0; round < 12; round++) {
+                 const p = { get x() { return round; }, [S]: 's' + round }, os = many(p, 6);
+                 const t = Object.create({ x: 't' + round, [S]: 'u' + round }); for (let i = 0; i < 4; i++) t['f' + i] = i; delete t.f1;
+                 for (let k = 0; k < 4; k++) { for (const o of os) { if (load(o) !== round) bad++; if (name(o, S) !== 's' + round) bad++; } if (gone(t) !== 't' + round || name(t, S) !== 'u' + round) bad++; }
+             }
+             'bad ' + bad;",
+            true,
+        );
+        assert_eq!(r, "bad 0");
+    });
+}
+
+#[test]
+fn mega_another_realm_and_a_full_stack() {
+    guarded(|| {
+        let r = mega(
+            "var name = 'here'; const get = o => { 'use strict'; return o.g; };
+             warm(get); const q = other(), a = many(q, 9), b = many({ get g() { return name + this.w; } }, 9); const out = [];
+             for (let k = 0; k < 5; k++) for (let i = 0; i < 9; i++) out.push(get(a[i]), get(b[i]));
+             out.join();",
+            false,
+        );
+        assert!(r.contains("there1,here0") && r.contains("here8"), "{r}");
+        let r = mega(
+            "let deep = 0; const p = { get down() { deep++; return this.d > 0 ? make(this.d - 1).down + 1 : 0; } };
+             const shapes = many(p, 9).map(o => o.w); let turn = 0;
+             function make(d) { const o = Object.create(p); o['m' + (turn = (turn + 1) % 9)] = 1; o.w = 1; o.d = d; return o; }
+             const get = o => { 'use strict'; const v = o.down; return v; };
+             const run = d => { deep = 0; try { return get(make(d)) === d && deep > d; } catch (e) { return e.name + (deep > 100); } };
+             warm(get); for (let i = 0; i < 40; i++) if (run(20) !== true) throw 'warm';
+             [run(1e9), run(20), run(1e9), run(30)].join();",
+            false,
+        );
+        assert_eq!(r, "RangeErrortrue,true,RangeErrortrue,true");
+    });
+}
+
+#[test]
+fn mega_budget_units_and_termination() {
+    guarded(|| {
+        let r = mega(
+            "class A { get up() { return this.n + 1; } get deep() { let s = 0; for (let i = 0; i < 3; i++) s += this.up; return s; } }
+             const os = many(A.prototype, 9); os.forEach(o => { o.n = 1; });
+             function run(n) { 'use strict'; let s = 0; for (let i = 0; i < n; i++) { const o = os[i % 9]; s += o.up; s += o.deep; } return s; }
+             run(100); let t = 0; for (let k = 1; k < 9; k++) t += run(6000 + k); t;",
+            false,
+        );
+        assert_eq!(r, ((6000 * 8 + 36) * 8).to_string());
+    });
+    for src in [
+        "const os = []; const p = { get x() { if (this.n-- > 0) return 0; for (;;); } }; for (let i = 0; i < 9; i++) { const o = Object.create(p); o['k' + i] = 1; o.n = 9; os.push(o); }
+         function f(o) { return o.x; } for (let r = 0; r < 4; r++) for (const o of os) f(o); for (const o of os) for (;;) f(o);",
+        "const os = []; class A { get x() { return 1; } } for (let i = 0; i < 9; i++) { const o = new A; o['k' + i] = 1; os.push(o); }
+         function f(n) { let s = 0; for (let i = 0; i < n; i++) s += os[i % 9].x; return s; } f(20); f(200); f(Infinity);",
+    ] {
+        for (control, dispatch) in ARMS {
+            stopped_full(src, control, dispatch);
+        }
+    }
+}
+
+#[test]
+fn mega_the_stack_trace_and_the_native_stack() {
+    guarded(|| {
+        let r = mega(
+            "const p = { get g() { return new Error('get').stack; } }, os = many(p, 9);
+             function reads(o) { 'use strict'; const v = o.g; return v; } function outer(o) { return reads(o); }
+             warm(reads); let last; for (let k = 0; k < 4; k++) for (const o of os) last = outer(o); last;",
+            false,
+        );
+        assert!(r.contains("reads") && r.contains("outer"), "{r}");
+        if cfg!(windows) || cfg!(debug_assertions) {
+            return;
+        }
+        let src = format!(
+            "{MANY} const p = {{ get a() {{ return sp(this.w); }}, get b() {{ return this.a + 1; }} }}, os = many(p, 10);
+             function round(i) {{ 'use strict'; const o = os[i % 10]; sp(0); o.a; o.b; return i; }}
+             function rounds(n) {{ for (let i = 0; i < n; i++) round(i); }}
+             rounds(80); 'ok';"
+        );
+        plan(Some(arm(Control::Threaded)));
+        STACK.with(|s| s.borrow_mut().clear());
+        assert_eq!(
+            text(&mut full(true, Dispatch::Sibling, Feedback::FULL, 0), &src).as_deref(),
+            Ok("ok")
+        );
+        plan(None);
+        let seen = STACK.with(|s| s.take());
+        assert_eq!(seen.len(), 80 * 3);
+        // The base makes these calls from Rust: then the addresses differ.
+        for (i, round) in seen.chunks(3).enumerate().skip(50) {
+            assert!(
+                round.iter().all(|at| *at == round[0]),
+                "round {i}: {round:x?}"
+            );
+        }
+    });
+}

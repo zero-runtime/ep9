@@ -8,7 +8,7 @@
 //! first, as `charCodeAt` had it since M15-P1 CHARCODE and `new Array()` since LIST-FIT:
 //!
 //! ```text
-//! CallProperty0-2, CallUndefinedReceiver0-2 (cold body: interp/slow/call.rs call_fixed;
+//! CallProperty0-2, CallUndefinedReceiver0-2 (cold body: interp/slow/call.rs call_fixed, bound_answer;
 //!                                            T1: entry 23, native.rs rt_call_host)
 //!     the callee is a FUNCTION whose FunctionInfo has a leaf form for this argument count
 //!       answer: the fast paths are on, the 2 stack tests of the host call hold

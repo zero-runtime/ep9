@@ -22,6 +22,8 @@
 //! `slow::call`, whose values the caller keeps rooted: the outermost bound function is in the
 //! callee register, and everything in the chain is reachable from it.
 
+use core::cell::Cell;
+
 use ep9_value::Throw;
 
 use crate::abi::ready::{self, Form, Name};
@@ -35,6 +37,7 @@ use crate::kinds::{self, is_bound, is_function};
 use crate::object::{self, arr, attr, fixed};
 use crate::props;
 use crate::runtime::{Atom, ErrorKind, Runtime, val};
+use crate::shape;
 
 /// Fixed-field indices (`object::fixed_get` / `fixed_set`).
 mod field {
@@ -160,12 +163,23 @@ pub(crate) fn bind_plain(
     if !crate::call::human_fast_paths(rt) || !(is_function(target) || is_bound(target)) {
         return None;
     }
-    let own = |key: Atom| match props::own_get_with(rt, target, rt.atom(key), Probe::Bits) {
-        Some((v, a)) if a & attr::ACCESSOR == 0 => Some(v),
-        _ => None,
+    let binds = rt.shape_cache.binds();
+    let (length, name) = match binds.read(target) {
+        Some(at) => at,
+        None => {
+            let own = |key: Atom| match props::own_get_with(rt, target, rt.atom(key), Probe::Bits) {
+                Some((v, a)) if a & attr::ACCESSOR == 0 => Some(v),
+                _ => None,
+            };
+            let read = (own(Atom::Length)?, own(Atom::Name)?);
+            binds.note(rt, target);
+            read
+        }
     };
-    let length = val(own(Atom::Length)?).as_int32()?;
-    let name = own(Atom::Name).filter(|&n| kinds::is_string(n))?;
+    let length = val(length).as_int32()?;
+    if !kinds::is_string(name) {
+        return None;
+    }
     let proto = object::proto_of(target);
     if argc > arr::MAX_LENGTH || !kinds::is_object(proto) {
         return None;
@@ -174,9 +188,16 @@ pub(crate) fn bind_plain(
     // Rust locals (CSS), the arguments in the caller's frame.
     let kept = ready::of(rt);
     let s = kept.shape(rt, Form::Bound, proto)?;
-    let prefix = kept.name(rt, Name::BoundSpace);
-    // Too long: the steps throw the RangeError.
-    let name = crate::string::concat(rt, prefix, name)?;
+    let name = match binds.name(name) {
+        Some(bound) => bound,
+        None => {
+            let prefix = kept.name(rt, Name::BoundSpace);
+            // Too long: the steps throw the RangeError.
+            let bound = crate::string::concat(rt, prefix, name)?;
+            binds.keep_name(name, bound);
+            bound
+        }
+    };
     let list = if argc == 0 {
         UNDEFINED
     } else {
@@ -197,6 +218,83 @@ pub(crate) fn bind_plain(
     object::init(f, at(fixed::BOUND), int32_bits(length));
     object::init(f, at(fixed::BOUND + 1), name);
     Some(f.to_value().to_bits())
+}
+
+/// What [`bind_plain`] read last (BIND-KEPT). Code that Babel or TypeScript compiled for ES5 makes a
+/// bound function in each `for-of` loop, always of the same target. Empty after every collection
+/// (`shape_cache.rs`), so it keeps nothing alive and no word outlives its cell.
+///
+/// ```text
+///  shape of the target ─► the fields of its data properties `length` and `name`   (a shape says for good
+///                         where a data property is; the values are read from the target each time)
+///  the string `name`   ─► the string "bound " + name                              (a string never changes,
+///                         and no code can tell two equal strings apart)
+/// ```
+#[derive(Default)]
+pub(crate) struct BindCache {
+    /// The shape; 0: none.
+    shape: Cell<u64>,
+    /// The fields of `length` and `name`.
+    fields: Cell<[u16; 2]>,
+    /// The name of a target and the name of its bound function; 0: none.
+    names: Cell<[u64; 2]>,
+}
+
+impl BindCache {
+    /// The values of the own data properties `length` and `name` of `f`, if its shape is the kept one.
+    #[inline(always)]
+    fn read(&self, f: u64) -> Option<(u64, u64)> {
+        let s = shape::shape_of(f);
+        if s != self.shape.get() {
+            return None;
+        }
+        let [length, name] = self
+            .fields
+            .get()
+            .map(|i| props::field_get(f, s, usize::from(i)));
+        Some((length, name))
+    }
+
+    /// Keeps the fields of `f`, whose own `length` and `name` are data properties. A shape of dictionary
+    /// mode has no fields. Not a GC point.
+    fn note(&self, rt: &Runtime, f: u64) {
+        let s = shape::shape_of(f);
+        if shape::is_dictionary(s) {
+            return;
+        }
+        let at = |key: Atom| {
+            crate::shape_cache::lookup(rt, s, rt.atom(key), Probe::Bits)
+                .and_then(|f| u16::try_from(f.index).ok())
+        };
+        if let (Some(length), Some(name)) = (at(Atom::Length), at(Atom::Name)) {
+            self.fields.set([length, name]);
+            self.shape.set(s);
+        }
+    }
+
+    /// "bound " + `name`, if it is the kept one.
+    #[inline(always)]
+    fn name(&self, name: u64) -> Option<u64> {
+        let [from, to] = self.names.get();
+        (from == name).then_some(to)
+    }
+
+    /// Keeps the string `bound`, which is "bound " + `name`. No GC point lies between its making and here.
+    fn keep_name(&self, name: u64, bound: u64) {
+        self.names.set([name, bound]);
+    }
+
+    /// True if nothing is kept (tests).
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.shape.get() == 0 && self.names.get() == [0; 2]
+    }
+
+    /// Empties the cache (every collection).
+    pub(crate) fn flush(&self) {
+        self.shape.set(0);
+        self.names.set([0; 2]);
+    }
 }
 
 /// A call of a bound function after its chain is walked ([`unwrap`]).

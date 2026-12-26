@@ -4275,7 +4275,7 @@ native_fns! {
 //     a warm bytecode function of this realm, room, a budget unit
 //                                                -> its frame; 0 with ACCESS_PUSHED (the text jumps)
 //   another case that the fast body never takes (another accessor, an object in dictionary mode, a
-//   megamorphic site, which the text has asked the stub cache for already)
+//   megamorphic site: the text has asked the stub cache, and `load_front` knows no getter)
 //                                                -> the runtime call of the cold body, at once
 //   anything else -> the step (`step_lean`), as entries 14 and 19
 // ```
@@ -4389,7 +4389,7 @@ unsafe fn push_access(cx: *mut NativeCx, fp: *mut u64, off: u32, acc: u64) -> Op
         LOAD | LOAD_STAR => {
             let (o, key) = (reg(1), caller.constant(u32::from(byte(2))));
             let i = u32::from(byte(3));
-            match crate::ic::front(cx.rt(), caller, o, i, key) {
+            match slow::property::load_front(cx.rt(), caller, o, i, key) {
                 Some(crate::ic::Front::Getter(g)) => {
                     if let Some(v) = crate::accessor::direct_read(cx.rt(), g, o) {
                         crate::interp::dsl::count_step(op);

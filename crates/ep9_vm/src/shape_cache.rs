@@ -125,6 +125,10 @@ struct Side {
     traps: crate::proxy::TrapCache,
     /// Where the named loads and stores found their property in a dictionary table (DICT-GUESS).
     guesses: guess::Guesses,
+    /// What the prototypes of an object have under a name (NAMES-ABOVE).
+    above: above::Above,
+    /// What `bind` read last (BIND-KEPT, `bound.rs`).
+    binds: crate::bound::BindCache,
 }
 
 impl ShapeCache {
@@ -145,6 +149,8 @@ impl ShapeCache {
             empty(&e[..], &s.used, Cause::Gc);
             s.json.flush();
             s.traps.flush();
+            s.binds.flush();
+            s.above.flush();
         });
         ShapeCache { entries, side }
     }
@@ -159,6 +165,18 @@ impl ShapeCache {
     #[inline(always)]
     pub(crate) fn guesses(&self) -> &guess::Guesses {
         &self.side.guesses
+    }
+
+    /// What the prototypes of an object have under a name (`shape_cache/above.rs`): empty after every GC.
+    #[inline(always)]
+    pub(crate) fn above(&self) -> &above::Above {
+        &self.side.above
+    }
+
+    /// What `bind` read last (`bound.rs`): empty after every GC.
+    #[inline(always)]
+    pub(crate) fn binds(&self) -> &crate::bound::BindCache {
+        &self.side.binds
     }
 
     /// The number of entries in use (tests).
@@ -370,5 +388,6 @@ pub(crate) mod stats {
 }
 
 // JSON-KEY-FAST: a child module, so that `lib.rs` gets no new line.
+pub(crate) mod above;
 pub(crate) mod guess;
 pub(crate) mod json;

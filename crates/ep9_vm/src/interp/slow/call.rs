@@ -1276,6 +1276,9 @@ fn call_bound(
         {
             return Some(r);
         }
+        if let Some(v) = bound_answer(cx, (fp, next), func, fi, this, argc, &arg) {
+            return Some(Ok(v));
+        }
         let r =
             call::call_host_from_bytecode(cx, func, fi, h, this, argc, arg, UNDEFINED, fp, next);
         if r.is_ok() {
@@ -1291,6 +1294,44 @@ fn call_bound(
         Err(e) => return Some(Err(e)),
     };
     Some(push_forwarded(cx, fp, next, func, fi, this, argc, arg))
+}
+
+/// The answer of the leaf form of the host function `func` (its info `fi`) for a call through a bound
+/// function, with the `argc` arguments that `arg` reads after the bound ones are put first: the
+/// conditions of [`answer`]. `None`: there is no form for that count, or it declines; nothing is done.
+/// `at` is the live top frame, published with its call instruction, and the instruction after it. GC
+/// point; no JS runs.
+#[inline(always)]
+fn bound_answer(
+    cx: &mut Cx,
+    at: (*mut u64, *const u8),
+    func: u64,
+    fi: &FunctionInfo,
+    this: u64,
+    argc: u32,
+    arg: &impl Fn(u32) -> u64,
+) -> Option<u64> {
+    if argc > 2 || fi.leaf_key & !leaf::GC_BIT != leaf::key(argc) {
+        return None;
+    }
+    let form = fi.leaf?;
+    if !call::human_fast_paths(cx.rt())
+        || object::function_realm(func) != cx.realm
+        || !call::leaf_call_fits(cx, at.0, argc)
+    {
+        return None;
+    }
+    let a = if argc > 0 { arg(0) } else { UNDEFINED };
+    let b = if argc > 1 { arg(1) } else { UNDEFINED };
+    (cx.out_fp, cx.out_pc) = at;
+    let v = form(cx, this, a, b);
+    if v == leaf::DECLINE {
+        return None;
+    }
+    #[cfg(test)]
+    call::LEAF_HITS.with(|h| h.set(h.get() + 1));
+    call::fast_hit!(39);
+    Some(v)
 }
 
 /// The `CallWithSpread` arm of [`host_entry`] (CALL-SPREAD): `f(a, ...x)` with no
