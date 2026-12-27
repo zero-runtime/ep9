@@ -114,6 +114,7 @@ impl TurnHost for Host {
             Task::Wake(id) => self.kit.name(id).to_string(),
             Task::Close(id) => format!("close-{}", self.kit.name(id)),
             Task::End(id) => format!("end-{}", self.kit.name(id)),
+            Task::Signal(id) => format!("signal-{}", self.kit.name(id)),
             Task::Timer(id) | Task::Immediate(id) | Task::Completion { op: id, .. } => {
                 self.kit.names.borrow()[&id].clone()
             }
@@ -222,6 +223,126 @@ fn each_kind_of_mark_has_its_place() {
             kit.immediate("imm");
             assert_eq!(h.run(), pick(order, listed, sent), "{order:?} {sends:?}");
         }
+    }
+}
+
+/// The signals of the system: each one is an event, behind the ports and the pipes. One that waits when its
+/// handle closes is gone, and a handle with no reference keeps no loop alive.
+#[test]
+fn signals_come_behind_the_pipes() {
+    use Source::{Async, End, Pipe, Signal};
+    for order in BOTH {
+        let mut h = Host::new(order);
+        let kit = Rc::clone(&h.kit);
+        kit.open(&["s", "t", "p", "c", "d", "gone"]);
+        for (name, source) in [
+            ("s", Signal),
+            ("d", End),
+            ("t", Signal),
+            ("s", Signal),
+            ("gone", Signal),
+            ("p", Async),
+            ("c", Pipe),
+        ] {
+            kit.send_from(name, source);
+        }
+        for name in ["s", "t", "p", "c", "d", "gone"] {
+            kit.lp.set_handle_ref(kit.id(name), false);
+        }
+        std::thread::sleep(Duration::from_millis(12));
+        kit.immediate("imm");
+        kit.immediate("more");
+        // (one that a turn sends has the next POLL)
+        let mut first = true;
+        h.on("signal-t", move |k| {
+            if std::mem::take(&mut first) {
+                k.send_from("t", Signal);
+                k.close(&["gone"]);
+            }
+        });
+        h.on("more", |k| k.immediate("last"));
+        let listed = match cfg!(target_os = "macos") {
+            true => "p c end-d signal-s signal-t signal-s imm more close-gone signal-t last",
+            false => "p c signal-s end-d signal-t signal-s imm more close-gone signal-t last",
+        };
+        let want = pick(
+            order,
+            listed,
+            "signal-s end-d signal-t signal-s p c imm more close-gone signal-t last",
+        );
+        assert_eq!(h.run(), want, "{order:?}");
+
+        // Nothing but a signal: the loop ends, and does not wait for one.
+        kit.log.borrow_mut().clear();
+        kit.send_from("s", Signal);
+        assert!(!kit.lp.alive(), "{order:?}");
+        assert_eq!((h.run(), kit.clock.now_ms()), (String::new(), 0));
+    }
+}
+
+/// libuv reads its pipe of signals behind all other events, 32 at a time: if one waited at the start of the pass, a
+/// signal that a callback of the pass sends is read too, and also one that a signal sends if 32 were read at once.
+#[test]
+fn a_pass_reads_the_signals_last() {
+    use Source::{Async, Signal};
+    for order in BOTH {
+        for (n, first, listed, sent) in [
+            (1, "p", "p s t imm", "s p imm t"),
+            (0, "p", "p imm t", "p imm t"),
+            (31, "signal-s", "s*31 imm t", "s*31 imm t"),
+            (32, "signal-s", "s*32 t imm", "s*32 imm t"),
+        ] {
+            let mut h = Host::new(order);
+            let kit = Rc::clone(&h.kit);
+            kit.open(&["s", "t", "p"]);
+            (0..n).for_each(|_| kit.send_from("s", Signal));
+            if first == "p" {
+                kit.send_from("p", Async);
+            }
+            kit.immediate("imm");
+            let mut once = true;
+            h.on(first, move |k| {
+                if std::mem::take(&mut once) {
+                    k.send_from("t", Signal);
+                }
+            });
+            h.on("signal-t", |k| k.close(&["s", "t", "p"]));
+            let log = h.run().replace("signal-", "");
+            let log = log.split(" close-").next().unwrap_or_default();
+            let want = pick(order, listed, sent).replace(&format!("s*{n}"), "s ".repeat(n).trim());
+            assert_eq!(log, want, "{order:?} {n}");
+        }
+    }
+}
+
+/// The handle of a listener that goes while its signal waits closes behind the next POLL, so the signals of the others
+/// have their turn, also if nothing else keeps the loop alive.
+#[test]
+fn a_listener_with_a_signal_closes_after_the_next_poll() {
+    use Source::Signal;
+    for order in BOTH {
+        let mut h = Host::new(order);
+        let kit = Rc::clone(&h.kit);
+        kit.open(&["s", "t"]);
+        for name in ["s", "t"] {
+            kit.lp.set_handle_ref(kit.id(name), false);
+        }
+        kit.immediate("imm");
+        h.on("imm", |k| {
+            k.send_from("s", Signal);
+            k.send_from("t", Signal);
+            k.send_from("s", Signal);
+            k.close(&["s"]);
+        });
+        assert_eq!(h.run(), "imm signal-t close-s", "{order:?}");
+        assert!(!kit.lp.alive(), "{order:?}");
+        // With no signal that waits it closes at once.
+        kit.log.borrow_mut().clear();
+        kit.send_from("t", Signal);
+        kit.immediate("imm");
+        h.on("imm", |k| k.close(&["t"]));
+        assert_eq!(h.run(), "signal-t imm close-t", "{order:?}");
+        assert!(!kit.lp.alive(), "{order:?}");
     }
 }
 

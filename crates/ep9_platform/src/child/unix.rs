@@ -350,7 +350,17 @@ fn launch(plan: Plan) -> Result<libc::pid_t> {
     // SAFETY: this runs between fork and exec in the new process, which ends when it comes back; it calls
     // only what is right there.
     unsafe { command.pre_exec(move || Err(Error::from_raw_os_error(plan.enter()))) };
-    let child = command.spawn()?;
+    // A handler of this process must not run in the new one: a signal that comes there before the exec would be
+    // lost. (`Plan::enter` sets the default actions, then it blocks no signal.)
+    // SAFETY: zeros are a valid set; both live for the calls, which change the mask of this thread only.
+    let child = unsafe {
+        let (mut all, mut before): (libc::sigset_t, libc::sigset_t) = std::mem::zeroed();
+        libc::sigfillset(&raw mut all);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const all, &raw mut before);
+        let child = command.spawn();
+        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const before, std::ptr::null_mut());
+        child?
+    };
     libc::pid_t::try_from(child.id()).map_err(Error::other)
 }
 
@@ -543,14 +553,8 @@ pub(super) fn wait(pid: Watch) -> Result<()> {
 }
 
 pub(super) fn prepare() {
-    // SAFETY: SIG_DFL and SIG_IGN are no code. A function that the host of this library has there is put
-    // back.
-    unsafe {
-        let old = libc::signal(libc::SIGCHLD, libc::SIG_DFL);
-        if ![libc::SIG_DFL, libc::SIG_IGN, libc::SIG_ERR].contains(&old) {
-            libc::signal(libc::SIGCHLD, old);
-        }
-    }
+    // (A function that the host of this library or `signal::watch` has there stays, with its flags and its mask.)
+    crate::signal::never_ignore(libc::SIGCHLD);
     // As libuv: all numbers up to 15, and then up to the first one that is not open.
     for fd in 3.. {
         // SAFETY: F_GETFD and F_SETFD read no memory, and a number that is not open is an error. The

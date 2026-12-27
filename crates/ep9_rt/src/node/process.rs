@@ -11,6 +11,7 @@
 //!  hooks (the runtime calls them: turn.rs, runtime.rs)
 //!    fatal(err, origin) ─► true if an 'uncaughtException' listener took the error
 //!    beforeExit(code), exit(code)
+//!    signal(id)                    signals.rs: a signal came that the program listens to
 //!    stream(id, kind, value, data) stdio.rs: a read or a write of a standard stream ended
 //!    console(fd, text), clear()     stdio.rs: a text of the console for a stream
 //!  consoleState(fd, known) ─► K.console  stdio.rs: how the console writes now
@@ -61,7 +62,7 @@ pub(crate) fn arch() -> &'static str {
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let events = get(cx, k, "node:events")?;
     let rt = shared(cx)?;
-    let table: [(&str, u32, HostFn); 25] = [
+    let table: [(&str, u32, HostFn); 28] = [
         ("load", 1, super::host_load),
         ("loaded", 1, loaded),
         ("keepEnv", 2, keep_env),
@@ -73,6 +74,9 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         ("exiting", 0, exiting),
         ("setExiting", 1, set_exiting),
         ("setTimeZone", 1, sys::set_time_zone),
+        ("signals", 0, signals::host_table),
+        ("watchSignal", 1, signals::watch),
+        ("unwatchSignal", 1, signals::unwatch),
         ("kill", 0, signals::kill),
         ("abort", 0, signals::abort),
         ("isTTY", 1, stdio::is_tty),

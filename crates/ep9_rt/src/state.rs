@@ -77,6 +77,8 @@ pub(crate) struct Shared {
     pub(crate) children: crate::node::Children,
     /// The open folders of `node:fs` by their numbers (`node/fs/dir.rs`).
     pub(crate) dirs: crate::node::Dirs,
+    /// The signals that `process` listens to (`node/signals.rs`).
+    pub(crate) signals: crate::node::signals::State,
     /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
     pub(crate) units: crate::load::Units,
     /// The debugger endpoint of `--inspect` (`inspect/`): empty with no such flag.

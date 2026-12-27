@@ -1,5 +1,8 @@
 //! Windows: the few signals that libuv has there, by the end of a process.
 
+#[path = "windows_watch.rs"]
+pub(super) mod watch;
+
 use std::io::{Error, ErrorKind, Result};
 
 use windows_sys::Win32::Foundation::{

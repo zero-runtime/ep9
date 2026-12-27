@@ -35,14 +35,17 @@ use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, ErrorKind};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ep9_os::{FdKind, Gate, Input, Output, TtyMode, TtyModes, Wait};
+use ep9_platform::signal::{BeforeEnd, before_end};
 use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local};
 
 use super::process::chunk_bytes;
+use super::signals::EndWait;
 use super::{buffer, event_target, get, host_load, object_of, run_lib, shared, uv};
 use crate::keep;
 use crate::loop_::{Task, Waker};
@@ -54,6 +57,9 @@ pub(crate) const COLORS: &str = "ep9:colors";
 
 /// How long the end of the process waits for a reader that is there and takes nothing.
 const LAST_WAIT: Duration = Duration::from_secs(10);
+
+/// How often a wait at the end of the process looks whether a signal has made it short ([`EndWait`]).
+const LOOK: Duration = Duration::from_millis(50);
 
 /// How long the thread of a pipe waits for the next chunk before it ends.
 const KEEP: Duration = Duration::from_millis(500);
@@ -131,6 +137,8 @@ struct WriteThread {
     work: Condvar,
     /// From the thread: a step is done.
     moved: Condvar,
+    /// The end of the program has met a reader here that takes nothing: it waits for it only once.
+    gave_up: AtomicBool,
 }
 
 impl WriteThread {
@@ -242,18 +250,20 @@ impl WriteThread {
     }
 
     /// Waits until nothing waits, and calls `moved` each time that the reader has taken something. False: the
-    /// reader is there and took nothing for [`LAST_WAIT`].
-    fn settle(&self, moved: impl Fn()) -> bool {
+    /// reader is there and took nothing for [`LAST_WAIT`] (`end`: or less).
+    fn settle(&self, moved: impl Fn(), end: &EndWait) -> bool {
         let mut q = lock(&self.queue);
+        let mut since = Instant::now();
         while q.busy {
-            let seen = q.steps;
-            let r = self.moved.wait_timeout(q, LAST_WAIT);
-            let (now, time) = r.unwrap_or_else(PoisonError::into_inner);
-            q = now;
-            if q.steps != seen {
-                moved();
-            } else if time.timed_out() {
+            if since.elapsed() >= end.limit(LAST_WAIT) {
                 return false;
+            }
+            let seen = q.steps;
+            let r = self.moved.wait_timeout(q, LOOK);
+            q = r.unwrap_or_else(PoisonError::into_inner).0;
+            if q.steps != seen {
+                since = Instant::now();
+                moved();
             }
         }
         true
@@ -394,9 +404,9 @@ pub(crate) struct State {
     process: Cell<bool>,
     /// The environment of the start has FORCE_COLOR.
     forced: OnceCell<bool>,
-    /// [`settle`] has met a reader that takes nothing.
-    gave_up: Cell<bool>,
     modes: RefCell<TtyModes>,
+    /// By the number of a terminal in another mode: a SIGTERM that ends the process gives the mode back first.
+    before_end: RefCell<BTreeMap<i32, BeforeEnd>>,
 }
 
 impl State {
@@ -563,8 +573,25 @@ fn set_mode<'s>(
         _ => TtyMode::Io,
     };
     let rt = shared(cx)?;
-    let r = rt.stdio.modes.borrow_mut().set(uv::int(args.get(0)), mode);
+    let fd = uv::int(args.get(0));
+    let r = change_mode(&rt.stdio, fd, mode);
     Ok(Local::int32(r.map_or_else(|e| uv::of(&e).1, |()| 0)))
+}
+
+/// The exit of the process puts the first mode back, but a SIGTERM is no exit: so there is a guard as long as the mode
+/// is another one, from before the change until after the way back. With no guard (its error) nothing changes.
+fn change_mode(io: &State, fd: i32, mode: TtyMode) -> Result<(), Error> {
+    let mut guards = io.before_end.borrow_mut();
+    let guard = match mode == TtyMode::Normal || guards.contains_key(&fd) {
+        true => None,
+        false => Some(before_end(ep9_os::reset_ttys)?),
+    };
+    io.modes.borrow_mut().set(fd, mode)?;
+    if mode == TtyMode::Normal {
+        guards.remove(&fd);
+    }
+    guards.extend(guard.map(|guard| (fd, guard)));
+    Ok(())
 }
 
 fn prepare<'s>(
@@ -1011,12 +1038,13 @@ pub(crate) fn finish(rt: &Shared) {
 
 /// [`finish`] while a worker hangs in a call of the system: it can be a `print`, which has the lock of std's buffer.
 pub(crate) fn finish_beside(rt: &Shared) {
-    let flushed = beside(|_| {
+    let flushed = beside(&rt.signals.end_waits(), |_| {
         Out::Inherit.flush();
         true
     });
     if !flushed {
-        rt.stdio.gave_up.set(true);
+        // (that buffer is the one of stdout; stderr can have a reader)
+        rt.stdio.writer(1).gave_up.store(true, Ordering::Relaxed);
     }
     end(rt);
 }
@@ -1035,41 +1063,39 @@ fn end(rt: &Shared) {
     if !rt.workers.is_worker() {
         ep9_os::reset_ttys();
     }
+    rt.stdio.before_end.take();
 }
 
 /// Waits for the writes that wait, but not longer than [`LAST_WAIT`] for a reader that takes nothing, and only
-/// once for such a reader. The text of the error that ends the program comes behind them too. In a worker: only
-/// for those to files of its own.
+/// once for such a reader; a signal that comes now for a listener makes it short ([`EndWait`]). The text of the
+/// error that ends the program comes behind them too. In a worker: only for those to files of its own.
+///
+/// Each file has a wait of its own, so one that nobody reads takes no time from the others.
 pub(crate) fn settle(rt: &Shared) {
     let io = &rt.stdio;
-    if io.gave_up.get() {
-        return;
-    }
     let mut writers: Vec<Arc<WriteThread>> = Vec::new();
     if !rt.workers.is_worker() {
         writers.extend(io.outs.iter().filter_map(OnceCell::get).cloned());
     }
     writers.extend(io.writers.borrow().values().cloned());
-    writers.retain(|w| w.waits());
-    // (each file gets its wait, also behind one that nobody reads)
-    let all = |writers: &[Arc<WriteThread>], moved: &dyn Fn()| {
-        let mut done = true;
-        for w in writers {
-            done &= w.settle(moved);
+    writers.retain(|w| !w.gave_up.load(Ordering::Relaxed) && w.waits());
+    let end = rt.signals.end_waits();
+    for w in writers {
+        let done = match rt.workers.any() {
+            true => {
+                let (own, w) = (end.clone(), Arc::clone(&w));
+                beside(&end, move |tell| {
+                    let moved = || {
+                        let _ = tell.send(News::Moved);
+                    };
+                    w.settle(moved, &own)
+                })
+            }
+            false => w.settle(|| {}, &end),
+        };
+        if !done {
+            w.gave_up.store(true, Ordering::Relaxed);
         }
-        done
-    };
-    let done = match rt.workers.any() {
-        true if writers.is_empty() => true,
-        true => beside(move |tell| {
-            all(&writers, &|| {
-                let _ = tell.send(News::Moved);
-            })
-        }),
-        false => all(&writers, &|| {}),
-    };
-    if !done {
-        io.gave_up.set(true);
     }
 }
 
@@ -1082,19 +1108,21 @@ enum News {
 }
 
 /// Runs `work` on another thread, because a worker that hangs in a write can have the lock of its file for ever.
-/// Gives what `work` gives, or false once it has told nothing for [`LAST_WAIT`].
-fn beside(work: impl FnOnce(&Sender<News>) -> bool + Send + 'static) -> bool {
+/// Gives what `work` gives, or false once it has told nothing for [`LAST_WAIT`] (`end`: or less).
+fn beside(end: &EndWait, work: impl FnOnce(&Sender<News>) -> bool + Send + 'static) -> bool {
     let (tell, news) = channel::<News>();
     let thread = std::thread::Builder::new().spawn(move || {
         let done = work(&tell);
         let _ = tell.send(News::Done(done));
     });
     // (no thread: the system gives nothing any more, so the texts go with the program)
-    while thread.is_ok() {
-        match news.recv_timeout(LAST_WAIT) {
-            Ok(News::Moved) => {}
+    let mut since = Instant::now();
+    while thread.is_ok() && since.elapsed() < end.limit(LAST_WAIT) {
+        match news.recv_timeout(LOOK) {
+            Ok(News::Moved) => since = Instant::now(),
             Ok(News::Done(done)) => return done,
-            Err(_) => break,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
     false

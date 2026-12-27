@@ -619,9 +619,15 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
   the section of M4 exit 3 below.
 - A rejection that no handler took in the drain goes to the `unhandledRejection` listeners, else to
   those of `uncaughtException` with the origin `unhandledRejection` (`turn.rs`).
-- Signals: `process.kill` sends them. A listener (`process.on('SIGINT', f)`) is taken but not called yet: the
-  signal does what it does by default. So the event `resize` of a terminal does not come by itself either, and
-  a signal that ends a program in raw mode leaves the terminal in raw mode (node gives its first mode back).
+- Signals: `process.on('SIGINT', f)` works as in node (`node/signals.rs`). ep9 takes a signal of the process
+  only while a program listens to it (SIGINT and SIGTERM also while a terminal is in raw mode, which gets its mode
+  back before the end), and puts back what was there: the last listener goes, or the `Runtime` drops. In a worker a
+  listener is never called. Differences: a signal that the parent has switched off (`nohup`) stays off until
+  somebody has listened to it (node switches all on at its start); `SIGUSR1` with no listener ends the process
+  (node starts its debugger); a crash (a real SIGSEGV) ends the process also with a listener; a listener of
+  `SIGCHLD` can run before the event `exit` of the child; with no free file or thread for the way back to the first
+  mode, `setRawMode(true)` is an error; at the end of the program a SIGINT, SIGTERM, SIGHUP, SIGQUIT or SIGBREAK for a
+  listener makes the 10 seconds of the next point a quarter of one.
 - A write to a pipe never waits (Linux, macOS): what does not fit goes to a thread, and the callback comes
   later, as in node. One difference: at the end of the process (`process.exit()`, an uncaught error, the
   event `exit`) ep9 writes what still waits, also in the stream, as long as the reader takes it (it gives up
@@ -633,8 +639,8 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
 - `console` writes to the file at once while nobody can see a difference; if the program has changed the
   stream (its own `write`, a listener, another object in `process.stdout`), through the stream.
 - Not in `process`: these throw and name themselves: `dlopen`, `execve`, `binding`,
-  `setSourceMapsEnabled(true)`, and `true` for `report.reportOnFatalError`, `report.reportOnSignal` and
-  `report.reportOnUncaughtException`. `memoryUsage().heapUsed` is `heapTotal` (ep9 counts the live bytes only in a collection);
+  `setSourceMapsEnabled(true)`, `report.reportOnFatalError = true`, `report.reportOnUncaughtException =
+  true`. `memoryUsage().heapUsed` is `heapTotal` (ep9 counts the live bytes only in a collection);
   `allowedNodeEnvironmentFlags` is empty (ep9 reads no `NODE_OPTIONS`); `process.config` has no list of
   node's source files; `process.env` is a Proxy; `getActiveResourcesInfo()` does not count the timer that
   runs.
