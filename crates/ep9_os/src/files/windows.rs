@@ -10,8 +10,8 @@ use std::path::Path;
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER,
-    ERROR_NOT_SUPPORTED, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
@@ -19,13 +19,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FILE_TYPE_PIPE, FILE_WRITE_ATTRIBUTES, FileBasicInfo, FileDispositionInfo,
-    FileDispositionInfoEx, GetDiskFreeSpaceExW, GetDiskFreeSpaceW, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFileType, GetVolumePathNameW, MOVEFILE_REPLACE_EXISTING,
-    MoveFileExW, ReOpenFile, SetFileInformationByHandle,
+    FILE_SHARE_WRITE, FILE_TYPE_CHAR, FILE_TYPE_PIPE, FILE_WRITE_ATTRIBUTES, FileBasicInfo,
+    FileDispositionInfo, FileDispositionInfoEx, GetDiskFreeSpaceExW, GetDiskFreeSpaceW,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFileType, GetVolumePathNameW,
+    MOVEFILE_REPLACE_EXISTING, MoveFileExW, ReOpenFile, SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
-use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 
 use super::SystemStats;
 
@@ -184,31 +183,26 @@ pub(crate) fn delete(file: &File) -> Result<()> {
     r
 }
 
-/// Is it a pipe or a socket?
-pub(super) fn is_pipe(file: &File) -> bool {
-    // SAFETY: the handle is open during the call.
-    let kind = unsafe { GetFileType(file.as_raw_handle()) };
-    kind == FILE_TYPE_PIPE
+/// The kind of an open file.
+pub(super) enum Kind {
+    /// A pipe or a socket.
+    Pipe,
+    /// A console, `NUL` or another device.
+    Device,
+    Other,
 }
 
-/// Are there bytes in the pipe, or its end? (A socket or a terminal gives an error: no.)
-pub(super) fn can_read_now(file: &File) -> bool {
-    let mut count = 0;
-    // SAFETY: the handle is open during the call; there is no buffer, and `count` lives until the call ends.
-    let r = check(unsafe {
-        PeekNamedPipe(
-            file.as_raw_handle(),
-            null_mut(),
-            0,
-            null_mut(),
-            &raw mut count,
-            null_mut(),
-        )
-    });
-    match r {
-        Ok(()) => count > 0,
-        Err(e) => e.raw_os_error() == Some(ERROR_BROKEN_PIPE.cast_signed()),
+pub(super) fn kind(file: &File) -> Kind {
+    // SAFETY: the handle is open during the call.
+    match unsafe { GetFileType(handle(file)) } {
+        FILE_TYPE_PIPE => Kind::Pipe,
+        FILE_TYPE_CHAR => Kind::Device,
+        _ => Kind::Other,
     }
+}
+
+pub(super) fn handle(file: &File) -> HANDLE {
+    file.as_raw_handle()
 }
 
 /// Opens `path` (a folder too) only to ask what it is; `follow`: a link gives the file that it names.

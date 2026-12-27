@@ -284,34 +284,6 @@ pub(super) fn is_terminal(file: &File) -> bool {
     r.is_ok()
 }
 
-/// Is there something to read, or the end (`write`: is there room for some bytes)? No wait.
-pub(super) fn ready(file: &File, write: bool) -> bool {
-    let mut ask = libc::pollfd {
-        fd: file.as_raw_fd(),
-        events: if write { libc::POLLOUT } else { libc::POLLIN },
-        revents: 0,
-    };
-    let now = timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    let none = std::ptr::null::<libc::sigset_t>();
-    // SAFETY: one struct at `ask` that the call reads and writes, one time that it reads; both live until
-    // it ends. No set of signals.
-    let r = sys(|| unsafe {
-        syscall(
-            libc::SYS_ppoll,
-            &raw mut ask,
-            1 as c_long,
-            &raw const now,
-            none,
-            0 as c_long,
-        )
-    });
-    // (an error: the call on the file says what it is)
-    !matches!(r, Ok(0))
-}
-
 pub(super) fn system_stats(path: &Path) -> Result<SystemStats> {
     let path = c_path(path)?;
     let mut out = MaybeUninit::<libc::statfs>::zeroed();

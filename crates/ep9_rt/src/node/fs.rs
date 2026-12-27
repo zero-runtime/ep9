@@ -48,7 +48,6 @@ use std::ffi::{OsStr, OsString};
 use std::fs::Metadata;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use ep9_vm::{Args, Cx, ErrorKind, JsObject, JsResult, Local, Throw};
 
@@ -120,7 +119,7 @@ fn host_object<'s>(cx: &mut Cx<'s>, k: Local<'s>) -> JsResult<Local<'s, JsObject
         "readFile" 2 host_read_file;
         "readFileUtf8" 2 host_read_file_utf8;
         "writeFile" 4 host_write_file;
-        "sync" 1 host_sync;
+        "sync" 3 host_sync;
         "exists" 1 host_exists;
         "readdir" 3 host_readdir;
         "readlink" 1 ops::host_readlink;
@@ -415,11 +414,12 @@ fn host_open<'s>(
     let mode = args.get(2).as_number().unwrap_or(0.0) as u32;
     let flags = int(args.get(1));
     let made = work::by(cx, &args, 3, None, |_| {
-        files::open_waits(&path.at, flags).then(|| Call::Open {
+        let open = files::open_waits(&path.at, flags).then(|| Call::Open {
             path: path.at.clone(),
             flags,
             mode,
-        })
+        });
+        open.ok_or(By::Here)
     })?;
     let file = match made {
         By::Thread(step) => return Ok(step),
@@ -450,19 +450,14 @@ fn host_close<'s>(
     }
 }
 
-/// `n.sync(fd)`: the bytes of the file go to the disk.
+/// `n.sync(fd, step, id)`: the bytes of the file go to the disk. `step`, `id`: see `work.rs`.
 fn host_sync<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let fd = fd_of(cx, args.get(0))?;
-    let file = shared(cx)?.files.get(fd);
-    match file.and_then(|f| ep9_os::files::sync_all(&f)) {
-        Ok(()) => Ok(Local::undefined()),
-        Err(e) => Err(throw_uv(cx, uv_of(&e), "fsync", None)),
-    }
+    ops::on_file(cx, &args, 1, "fsync", ep9_os::files::sync_all)
 }
 
 /// `n.read(fd, view, offset, length, position, step, id)`: reads into the bytes `offset..offset + length`
@@ -524,25 +519,35 @@ fn read_by<'s>(
 ) -> JsResult<By<'s>> {
     let way = (fd, false);
     work::by(cx, args, step, Some(way), |rt| {
-        // (no such file: the read says it)
-        let file = rt.files.get(fd).ok().filter(|_| count > 0)?;
-        if !rt
-            .files
-            .works
-            .waits(way, &file, ep9_os::files::can_read_now)
-        {
-            return None;
+        let works = &rt.files.works;
+        // (no such file: the read says it. On Windows a call with no bytes waits too)
+        let file = rt.files.get(fd).ok();
+        let Some(file) = file.filter(|file| works.is_pipe(way, file)) else {
+            return Err(By::Here);
+        };
+        if works.can_try(way, at) {
+            let mut bytes: Vec<u8> = vec![0; count.min(files::PIECE_NO_SIZE)];
+            if let Some(read) = ep9_os::files::read_now(&file, &mut bytes) {
+                let read = files::read_result(read).map(|n| {
+                    bytes.truncate(n);
+                    Gave::Bytes(bytes)
+                });
+                return Err(By::Made(read));
+            }
         }
-        Some(Call::Read {
-            file: file.try_clone().ok()?,
+        Ok(Call::Read {
+            file,
+            fd,
             count,
             at,
-            console: files::is_console(fd),
         })
     })
 }
 
-/// The bytes of a read that a thread made.
+/// The most bytes of a write that the JS thread tries itself. (A pipe takes so many as a whole: POSIX.)
+const AT_ONCE: usize = 512;
+
+/// The bytes of a read that is made.
 fn bytes_read(gave: Gave) -> Vec<u8> {
     let none: Vec<u8> = Vec::new();
     match gave {
@@ -566,20 +571,33 @@ fn write_by<'s>(
     let fd = fd_of(cx, args.get(0))?;
     let way = (fd, true);
     let made = work::by(cx, args, step, Some(way), |rt| {
-        let file = rt.files.get(fd).ok().filter(|_| !bytes.is_empty())?;
-        let now = |file: &std::fs::File| ep9_os::files::can_write_now(file, bytes.len());
-        if !rt.files.works.waits(way, &file, now) {
-            return None;
-        }
+        let works = &rt.files.works;
+        let file = rt.files.get(fd).ok();
+        let Some(file) = file.filter(|file| works.is_pipe(way, file)) else {
+            return Err(By::Here);
+        };
         // (the text of `console.log` that waits comes first; a captured output is no file)
         if matches!(fd, 1 | 2) && !matches!(rt.out.captured(), Ok(None)) {
-            return None;
+            return Err(By::Here);
         }
-        Some(Call::Write {
-            file: file.try_clone().ok()?,
+        let mut from = 0;
+        if works.can_try(way, at)
+            && bytes.len() <= AT_ONCE
+            && let Some(written) = ep9_os::files::write_now(&file, &bytes)
+        {
+            match written {
+                Ok(n) if n < bytes.len() => from = n,
+                r => return Err(By::Made(r.map(Gave::Count))),
+            }
+        }
+        let parts = files::in_parts(&file, fd);
+        Ok(Call::Write {
+            file,
+            fd,
             bytes: std::mem::take(&mut bytes),
+            from,
             at,
-            parts: files::in_parts(&file, fd),
+            parts,
         })
     })?;
     let count = match made {
@@ -650,7 +668,7 @@ fn write_bytes<'s>(
 /// Opens the file `path` to read it as a whole.
 fn open_whole(cx: &mut Cx<'_>, path: &FsPath, flags: i32) -> JsResult<Whole> {
     match files::open(&path.at, flags, 0o666) {
-        Ok(f) => Ok(Whole::new(Rc::new(f), false)),
+        Ok(f) => Ok(Whole::new(f)),
         Err(e) => Err(path.fail(cx, &e, "open")),
     }
 }
@@ -752,11 +770,7 @@ fn host_file_size<'s>(
     let fd = fd_of(cx, args.get(0))?;
     match shared(cx)?.files.get(fd) {
         Ok(f) => {
-            let size = if files::no_size(fd) {
-                0
-            } else {
-                files::size_of(&f)
-            };
+            let size = files::size_of_open(&f);
             check_size(cx, size, false)?;
             Ok(Local::number(size as f64))
         }
@@ -1037,11 +1051,41 @@ fn numbers_at(at: &Path, link: bool) -> std::io::Result<Numbers> {
 
 /// The numbers of an open file.
 fn numbers_of(file: &std::fs::File) -> std::io::Result<Numbers> {
+    #[cfg(windows)]
+    if ep9_os::files::is_pipe(file, false) {
+        return Ok(numbers_of_a_pipe(file));
+    }
     let m = file.metadata()?;
     #[cfg(windows)]
     return Ok(numbers(&m, ep9_os::files::id(file).ok(), None));
     #[cfg(unix)]
     Ok(numbers(&m))
+}
+
+/// The numbers of an open pipe or terminal are those of libuv, which asks nothing about it. A question would wait
+/// while a thread or another program reads the pipe.
+#[cfg(windows)]
+fn numbers_of_a_pipe(file: &std::fs::File) -> Numbers {
+    use std::os::windows::io::AsRawHandle as _;
+    // (S_IFIFO and FILE_DEVICE_NAMED_PIPE, S_IFCHR and FILE_DEVICE_CONSOLE)
+    let (kind, device) = if ep9_os::files::is_pipe(file, true) {
+        (0o010_000, 0x11)
+    } else {
+        (0o020_000, 0x50)
+    };
+    let mut out: Numbers = [0; 18];
+    let known = [
+        (1, kind),
+        (2, 1),
+        (5, device << 16),
+        (7, file.as_raw_handle().addr() as i64),
+    ];
+    for (at, n) in known {
+        if let Some(place) = out.get_mut(at) {
+            *place = n;
+        }
+    }
+    out
 }
 
 /// The record of the numbers for `n.statsOf`; BigInts (64 bits with a sign, as in node) with `bigint`.

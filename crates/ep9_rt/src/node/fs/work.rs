@@ -4,9 +4,9 @@
 //!  op(work, done) of the JS files ─► step() ─► work(step, id) ─► a host function that gets `step`:
 //!    the call ends now                   ─► its result
 //!    there is more to do (rm, copyFile)  ─► [`again`]: `step(id)` runs in the next POLL phase
-//!    the call would wait for another     ─► [`by`]: a thread makes it, and posts a completion when it is
-//!      program (a pipe with no bytes), or   done: then `step(id)` runs
-//!      is long and has no steps (`copy.rs`)
+//!    the call can wait for another       ─► [`by`]: a thread makes it, and posts a completion when it is
+//!      program (a pipe, a FIFO), or is      done: then `step(id)` runs
+//!      long and has no steps (`copy.rs`)
 //!      (both give `step` itself, and `op` knows that the end comes later)
 //!  step(id) ─► work(step, id) ─► the host function takes what was kept under `id`, and goes on
 //! ```
@@ -16,8 +16,13 @@
 //!
 //! The thread is not a pool: regular files (but for a large copy) and folders stay on the JS thread. An
 //! open file has at most one thread for its reads and one for its writes, so the calls keep their order;
-//! it ends when the file is closed. It knows no JS value, only a copy of the file number and bytes. It
+//! it ends when the file is closed. It knows no JS value, only the open file and bytes. It
 //! reaches the loop through [`Waker::post`] only (H40 rule 5).
+//!
+//! An async call uses an open pipe on the JS thread only through [`ep9_os::files::read_now`] and `write_now`, which
+//! never wait. To ask if bytes are there and then to read is not enough: another reader (a worker, `process.stdin`, a
+//! child, another program) can take them between the two. And on Windows a call on a pipe, also a question about it,
+//! waits as long as another thread or program is in one.
 //!
 //! The end of the program ([`last_calls`]): a call that waits for its turn is made before the event `exit`
 //! runs, and once more behind it, because node's threads have made it by then. So `fs.unlink(lock, () => {})`
@@ -148,25 +153,21 @@ impl Works {
         }
     }
 
-    fn is_pipe(&self, way: Way, file: &File) -> bool {
+    /// May the JS thread try the next call of `way`, on a pipe, with a call that never waits? Not if the thread has
+    /// one: this one has to come behind it. (A place `at` is an error on a pipe: the usual call gives it.)
+    pub(super) fn can_try(&self, way: Way, at: Option<u64>) -> bool {
+        let busy = |line: &Line| line.under_way.get() > 0;
+        ep9_os::files::NOW && at.is_none() && !self.lines.borrow().get(&way).is_some_and(busy)
+    }
+
+    /// Can a call of `way` wait for another program?
+    pub(super) fn is_pipe(&self, way: Way, file: &File) -> bool {
         let known = self.pipes.borrow().get(&way).copied();
         known.unwrap_or_else(|| {
             let is = ep9_os::files::is_pipe(file, way.1);
             self.pipes.borrow_mut().insert(way, is);
             is
         })
-    }
-
-    /// Must a thread make the next call of `way`? `now`: would it end at once?
-    pub(super) fn waits(&self, way: Way, file: &File, now: impl FnOnce(&File) -> bool) -> bool {
-        // (an earlier call that waits comes first)
-        self.is_pipe(way, file)
-            && (self
-                .lines
-                .borrow()
-                .get(&way)
-                .is_some_and(|l| l.under_way.get() > 0)
-                || !now(file))
     }
 
     /// Gives `job` to the thread of `way`, or to one of its own; the count of the calls of that thread.
@@ -243,19 +244,24 @@ fn keep_step<'s>(cx: &mut Cx<'s>, args: &Args<'s>, at: usize) -> JsResult<u32> {
 
 // ---- threads -------------------------------------------------------------------------------------
 
+type OnFile = dyn FnOnce(&File) -> Result<()> + Send;
+
 /// A call that can wait for another program.
 pub(super) enum Call {
-    /// Reads at most `count` bytes.
+    /// Reads at most `count` bytes. `fd`: the number of the file.
     Read {
-        file: File,
+        file: Arc<File>,
+        fd: i32,
         count: usize,
         at: Option<u64>,
-        console: bool,
     },
     Write {
-        file: File,
+        file: Arc<File>,
+        fd: i32,
         bytes: Vec<u8>,
         at: Option<u64>,
+        /// So many are written already.
+        from: usize,
         /// [`write_parts`]
         parts: bool,
     },
@@ -265,6 +271,8 @@ pub(super) enum Call {
         flags: i32,
         mode: u32,
     },
+    /// Another call on an open pipe of Windows.
+    On { file: Arc<File>, call: Box<OnFile> },
     /// A copy of a large file that has no form in steps (see `copy.rs`).
     Copy {
         src: PathBuf,
@@ -289,24 +297,27 @@ impl Call {
         match self {
             Call::Read {
                 file,
+                fd,
                 count,
                 at,
-                console,
             } => {
                 let mut bytes: Vec<u8> = vec![0; count.min(MOST)];
-                let n = files::read_of(&file, console, &mut bytes, at)?;
+                let n = files::read_of(&file, fd, &mut bytes, at)?;
                 bytes.truncate(n);
                 Ok(Gave::Bytes(bytes))
             }
             Call::Write {
                 file,
+                fd,
                 bytes,
+                from,
                 at,
                 parts,
             } => {
                 let part = if parts { PART } else { usize::MAX };
-                write_parts(&file, &bytes, at, part, taken).map(Gave::Count)
+                write_parts((&file, fd), &bytes, from, at, part, taken).map(Gave::Count)
             }
+            Call::On { file, call } => call(&file).map(|()| Gave::Nothing),
             Call::Open { path, flags, mode } => files::open(&path, flags, mode).map(Gave::File),
             Call::Copy { src, dest, mode } => {
                 super::copy::copy_file(&src, &dest, mode).map(|()| Gave::Nothing)
@@ -321,7 +332,9 @@ impl Call {
                 Last::ToTheEnd
             }
             Call::Write { .. } => Last::Limited,
-            Call::Copy { .. } | Call::Read { .. } | Call::Open { .. } => Last::Never,
+            Call::Copy { .. } | Call::Read { .. } | Call::Open { .. } | Call::On { .. } => {
+                Last::Never
+            }
         }
     }
 }
@@ -329,22 +342,27 @@ impl Call {
 /// The bytes of one part: a pipe has room for so many.
 const PART: usize = 1 << 16;
 
-/// Writes `bytes` in parts, and counts them in `taken`: the end of the program sees there that a slow reader goes
-/// on. As one write of the system: an error behind the first bytes is their count.
+/// Writes `bytes` from the place `from` on in parts, and counts them in `taken`: the end of the program sees there
+/// that a slow reader goes on. The count of all that is written. As one write of the system: an error behind the
+/// first bytes is their count.
 fn write_parts(
-    file: &File,
+    (file, fd): (&File, i32),
     bytes: &[u8],
+    from: usize,
     at: Option<u64>,
     part: usize,
     taken: &AtomicUsize,
 ) -> Result<usize> {
-    let mut count = 0;
-    for part in bytes.chunks(part) {
-        match files::write_of(file, part, at.map(|at| at + count as u64)) {
+    let mut count = from;
+    // (no bytes are one call too: the system says if the place `at` is right)
+    loop {
+        let rest = bytes.get(count..).unwrap_or_default();
+        let part = rest.get(..part).unwrap_or(rest);
+        match files::write_of(file, fd, part, at.map(|at| at + count as u64)) {
             Ok(n) => {
                 count += n;
                 taken.fetch_add(1, Ordering::Relaxed);
-                if n < part.len() {
+                if n < part.len() || count >= bytes.len() {
                     break;
                 }
             }
@@ -369,7 +387,7 @@ struct Job {
 
 impl Job {
     fn run(self) {
-        // (the copy of the file number closes in `make`: before the program hears of the end)
+        // (a file that the program has closed meanwhile closes in `make`: before the program hears of the end)
         let r = self.call.make(&self.taken);
         *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
         if let Some((waker, op)) = self.end {
@@ -443,18 +461,19 @@ pub(super) enum By<'s> {
     Here,
     /// A thread, which begins now: the result of the host function.
     Thread(Local<'s>),
-    /// A thread made it.
+    /// It is made.
     Made(Result<Gave>),
 }
 
 /// Who makes the call of a host function whose arguments have `step` at the place `at` and the id behind
-/// it. `call`: the call for a thread, `None` if it does not wait. `way`: the file that is open.
+/// it. `call`: the call for a thread; else [`By::Here`] (it cannot wait), or [`By::Made`]. `way`: the file that is
+/// open.
 pub(super) fn by<'s>(
     cx: &mut Cx<'s>,
     args: &Args<'s>,
     at: usize,
     way: Option<Way>,
-    call: impl FnOnce(&Shared) -> Option<Call>,
+    call: impl FnOnce(&Shared) -> std::result::Result<Call, By<'s>>,
 ) -> JsResult<By<'s>> {
     if let Some(work) = take(cx, args, at + 1)? {
         let (answer, under_way) = match work {
@@ -480,8 +499,9 @@ pub(super) fn by<'s>(
         return Ok(By::Here);
     }
     let rt = shared(cx)?;
-    let Some(call) = call(&rt) else {
-        return Ok(By::Here);
+    let call = match call(&rt) {
+        Ok(call) => call,
+        Err(by) => return Ok(by),
     };
     let answer = Answer::default();
     let last = call.last();

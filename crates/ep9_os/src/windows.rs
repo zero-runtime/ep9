@@ -1,14 +1,16 @@
 //! Windows: the only unsafe code of the crate there. Every block is a call of the system with memory
 //! that this function owns.
 
+use std::cell::OnceCell;
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read as _, Result, Write as _};
 use std::mem::{ManuallyDrop, size_of, zeroed};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::os::windows::io::FromRawHandle as _;
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use windows_sys::Wdk::System::SystemInformation::{
     NtQuerySystemInformation, SystemProcessorPerformanceInformation,
@@ -16,8 +18,8 @@ use windows_sys::Wdk::System::SystemInformation::{
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_BROKEN_PIPE, ERROR_BUFFER_OVERFLOW, ERROR_INVALID_HANDLE,
-    ERROR_INVALID_PARAMETER, ERROR_NO_DATA, FILETIME, HANDLE, HMODULE, INVALID_HANDLE_VALUE,
-    WAIT_OBJECT_0,
+    ERROR_INVALID_PARAMETER, ERROR_IO_PENDING, ERROR_NO_DATA, FILETIME, HANDLE, HMODULE,
+    INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses,
@@ -29,7 +31,7 @@ use windows_sys::Win32::Networking::WinSock::{
 };
 use windows_sys::Win32::Security::TOKEN_READ;
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType, ReadFile,
+    FILE_TYPE_CHAR, FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType, ReadFile, WriteFile,
 };
 use windows_sys::Win32::System::Console::{
     CONSOLE_SCREEN_BUFFER_INFO, ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT,
@@ -38,7 +40,9 @@ use windows_sys::Win32::System::Console::{
     PeekConsoleInputW, ReadConsoleInputW, ReadConsoleW, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
     STD_OUTPUT_HANDLE, SetConsoleMode, SetConsoleTitleW, WriteConsoleW,
 };
-use windows_sys::Win32::System::IO::CancelSynchronousIo;
+use windows_sys::Win32::System::IO::{
+    CancelIoEx, CancelSynchronousIo, GetOverlappedResult, OVERLAPPED,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows_sys::Win32::System::ProcessStatus::{
     K32EnumProcessModules, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
@@ -54,9 +58,10 @@ use windows_sys::Win32::System::SystemInformation::{
 use windows_sys::Win32::System::Threading::{
     ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetCurrentThread,
     GetCurrentThreadId, GetPriorityClass, GetProcessIoCounters, GetProcessTimes, GetThreadTimes,
-    HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, IO_COUNTERS, NORMAL_PRIORITY_CLASS, OpenProcess,
-    OpenProcessToken, OpenThread, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
-    REALTIME_PRIORITY_CLASS, SetPriorityClass, TerminateProcess, WaitForSingleObject,
+    HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, INFINITE, IO_COUNTERS, NORMAL_PRIORITY_CLASS,
+    OpenProcess, OpenProcessToken, OpenThread, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SET_INFORMATION, REALTIME_PRIORITY_CLASS, ResetEvent, SetEvent, SetPriorityClass,
+    TerminateProcess, WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows_sys::Win32::System::WindowsProgramming::{
     GetUserNameW, SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION,
@@ -66,6 +71,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::GetUserProfileDirectoryW;
 
+use crate::pipe::event;
 use crate::{Cpu, FdKind, Interface, Memory, TtyMode, Uname, Usage, User, Wait};
 
 /// The result of a call that gives 0 and sets the last error.
@@ -127,8 +133,7 @@ fn console_mode(h: HANDLE) -> Option<u32> {
     (unsafe { GetConsoleMode(h, &raw mut mode) } != 0).then_some(mode)
 }
 
-/// (The kind stays what it was at the first question: while a thread waits in a read of a pipe, a question
-/// about the same handle would wait too.)
+/// (Asked once: the kind of an open file does not change.)
 pub(crate) fn fd_kind(fd: i32) -> FdKind {
     static KIND: [OnceLock<FdKind>; 3] = [const { OnceLock::new() }; 3];
     let place = usize::try_from(fd).ok().and_then(|i| KIND.get(i));
@@ -224,14 +229,100 @@ pub(crate) fn prepare_terminal(fd: i32) {
 
 // ---- reads and writes ----------------------------------------------------------------------------
 
-/// The standard handle as a file of std, whose reads and writes also work for a pipe that was opened for
-/// overlapped calls. It is never closed.
+/// The standard handle as a file of std. It is never closed.
 fn file(fd: i32) -> Result<ManuallyDrop<File>> {
     // SAFETY: the handle is open as far as the process knows, and `ManuallyDrop` keeps it open. A handle
     // that is not open gives errors.
     Ok(ManuallyDrop::new(unsafe {
         File::from_raw_handle(handle(fd)?)
     }))
+}
+
+thread_local! {
+    /// The event of the calls that this thread makes on pipes, one after the other. (A new one for each call would
+    /// be 2 more calls of the system for each line of `console.log`.)
+    static EVENT: OnceCell<OwnedHandle> = const { OnceCell::new() };
+}
+
+/// Makes one call on the pipe `h`: `call` gets the state of the call, which has the event of this thread. The count
+/// of bytes. `bell`: this event ends the call, if the pipe was opened for overlapped calls.
+///
+/// (A call with no state, as those of std, waits for the open file itself. If the pipe was opened for overlapped
+/// calls, the end of every other call on it ends that wait, also of one that another thread or program makes, and
+/// even of a question about the file; std then ends the process.
+///
+/// The program that gave us the pipe can have bound the same open file to its completion port: node does so with
+/// `stdio: [other.stdout]`, and with its own stdio that a child inherits. The end of a call with a state goes to that
+/// port too, and that program takes our address for one of its own, and crashes. The lowest bit of the event stops
+/// this; the system does not read it as a part of the handle.)
+fn on_pipe(
+    h: HANDLE,
+    bell: Option<HANDLE>,
+    call: impl FnOnce(*mut OVERLAPPED) -> i32,
+) -> Result<usize> {
+    let mut last = None;
+    let kept = EVENT.try_with(|kept| {
+        if kept.get().is_none() {
+            let _ = kept.set(event()?);
+        }
+        kept.get().map_or(
+            Err(Error::from(ErrorKind::Other)),
+            |e| Ok(e.as_raw_handle()),
+        )
+    });
+    let event = match kept {
+        Ok(event) => event?,
+        // (the thread is at its end, and its event is closed)
+        Err(_) => last.insert(event()?).as_raw_handle(),
+    };
+    let mut state = OVERLAPPED {
+        hEvent: event.map_addr(|a| a | 1),
+        ..OVERLAPPED::default()
+    };
+    if call(&raw mut state) == 0 {
+        let e = Error::last_os_error();
+        if e.raw_os_error() != Some(ERROR_IO_PENDING.cast_signed()) {
+            return Err(e);
+        }
+        if let Some(bell) = bell {
+            let both = [event, bell];
+            // SAFETY: the 2 handles are open for the whole call, and the list has 2 of them.
+            let r = unsafe { WaitForMultipleObjects(2, both.as_ptr(), 0, INFINITE) };
+            if r != WAIT_OBJECT_0 {
+                // SAFETY: `state` is that of the call that goes on. (An error: it has ended.)
+                unsafe { CancelIoEx(h, &raw const state) };
+            }
+        }
+    }
+    let mut n = 0;
+    // SAFETY: `state` is that of the call above, with the event of this thread, which no other call uses now. This
+    // waits for the end of the call: the system does not use its memory any more when this function comes back.
+    check(unsafe { GetOverlappedResult(h, &raw const state, &raw mut n, 1) })?;
+    Ok(n as usize)
+}
+
+/// One read of a pipe; 0: its end.
+pub(crate) fn read_pipe(h: HANDLE, buf: &mut [u8]) -> Result<usize> {
+    let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+    let to = buf.as_mut_ptr();
+    // SAFETY: the pointer and the length are those of `buf`, and `on_pipe` comes back after the end of the call.
+    let r = on_pipe(h, None, |state| unsafe {
+        ReadFile(h, to, len, null_mut(), state)
+    });
+    match r {
+        // The other end is closed: that is the end of a pipe.
+        Err(e) if e.raw_os_error() == Some(ERROR_BROKEN_PIPE.cast_signed()) => Ok(0),
+        r => r,
+    }
+}
+
+/// One write to a pipe.
+pub(crate) fn write_pipe(h: HANDLE, bytes: &[u8]) -> Result<usize> {
+    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    // SAFETY: the pointer and the length are those of `bytes`, and `on_pipe` comes back after the end of the call.
+    on_pipe(h, None, |state| unsafe {
+        WriteFile(h, bytes.as_ptr(), len, null_mut(), state)
+    })
 }
 
 /// What the last read of the console left: a high surrogate whose other half comes with the next read, and
@@ -244,19 +335,10 @@ pub(crate) struct Input {
 
 impl Input {
     pub(crate) fn read(&mut self, fd: i32, buf: &mut [u8]) -> Result<usize> {
-        if fd_kind(fd) == FdKind::Tty {
-            return self.read_console(handle(fd)?, buf);
-        }
-        loop {
-            match file(fd)?.read(buf) {
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                // The other end is closed: that is the end of a pipe.
-                Err(e) if e.raw_os_error() == Some(ERROR_BROKEN_PIPE.cast_signed()) => {
-                    return Ok(0);
-                }
-                // An empty message in a pipe of messages is not the end.
-                r => return r,
-            }
+        match fd_kind(fd) {
+            FdKind::Tty => self.read_console(handle(fd)?, buf),
+            FdKind::Pipe => read_pipe(handle(fd)?, buf),
+            _ => file(fd)?.read(buf),
         }
     }
 
@@ -312,8 +394,19 @@ impl Output {
     }
 
     pub(crate) fn write_all(&mut self, fd: i32, bytes: &[u8]) -> Result<()> {
-        if fd_kind(fd) != FdKind::Tty {
-            return file(fd)?.write_all(bytes);
+        match fd_kind(fd) {
+            FdKind::Tty => {}
+            FdKind::Pipe => {
+                let mut rest = bytes;
+                while !rest.is_empty() {
+                    match write_pipe(handle(fd)?, rest)? {
+                        0 => return Err(Error::from(ErrorKind::WriteZero)),
+                        n => rest = rest.get(n..).unwrap_or_default(),
+                    }
+                }
+                return Ok(());
+            }
+            _ => return file(fd)?.write_all(bytes),
         }
         self.left.extend_from_slice(bytes);
         let next = self
@@ -347,10 +440,15 @@ fn write_console(h: HANDLE, text: &str) -> Result<()> {
 
 pub(crate) fn shutdown_write(_fd: i32) {}
 
+/// How long [`Gate::cancel`] tries to end a read that has not begun.
+const SOON: Duration = Duration::from_millis(20);
+
 /// Waits for input on a standard handle, and another thread can end the wait.
 #[derive(Debug)]
 pub struct Gate {
     cancelled: AtomicBool,
+    /// Ends the wait for a pipe that was opened for overlapped calls.
+    bell: OwnedHandle,
     /// The thread that waits now; 0: none.
     thread: AtomicU32,
 }
@@ -359,6 +457,7 @@ impl Gate {
     pub fn new() -> Result<Gate> {
         Ok(Gate {
             cancelled: AtomicBool::new(false),
+            bell: event()?,
             thread: AtomicU32::new(0),
         })
     }
@@ -368,6 +467,8 @@ impl Gate {
     pub fn cancel(&self) {
         use windows_sys::Win32::System::Threading::THREAD_TERMINATE;
         self.cancelled.store(true, Ordering::SeqCst);
+        // SAFETY: the event is open.
+        unsafe { SetEvent(self.bell.as_raw_handle()) };
         let id = self.thread.load(Ordering::SeqCst);
         if id == 0 {
             return;
@@ -378,8 +479,11 @@ impl Gate {
             return;
         }
         let h = Owned(h);
-        // The thread may be between its check of the flag and the read: try until it saw one of them.
-        while self.thread.load(Ordering::SeqCst) == id {
+        // The thread may be between its check of the flag and the read: try until it saw one of them. But while
+        // another thread or program reads the pipe, the read does not begin, and nothing ends it before that one.
+        // Then the wait goes on: it takes no input, and gives `Cancelled` at its end.
+        let began = Instant::now();
+        while self.thread.load(Ordering::SeqCst) == id && began.elapsed() < SOON {
             // SAFETY: the handle has the right that this call needs. It ends a read of that thread, and the
             // thread makes only the reads of `wait` while its number is in `thread`.
             if unsafe { CancelSynchronousIo(h.0) } != 0 {
@@ -395,12 +499,16 @@ impl Gate {
         if kind == FdKind::Pipe {
             // SAFETY: no arguments: the number of this thread.
             let id = unsafe { GetCurrentThreadId() };
+            let (h, bell) = (handle(fd)?, self.bell.as_raw_handle());
+            // SAFETY: the event is open.
+            unsafe { ResetEvent(bell) };
             self.thread.store(id, Ordering::SeqCst);
             if !self.cancelled.load(Ordering::SeqCst) {
-                let mut n = 0;
-                // A read of 0 bytes ends when the pipe has some.
-                // SAFETY: 0 bytes, so the null buffer is not used; `n` lives for the call.
-                unsafe { ReadFile(handle(fd)?, null_mut(), 0, &raw mut n, null_mut()) };
+                // A read of 0 bytes ends when the pipe has some. (An error: the read that comes next has it too.)
+                // SAFETY: 0 bytes, so the null buffer is not used.
+                let _ = on_pipe(h, Some(bell), |state| unsafe {
+                    ReadFile(h, null_mut(), 0, null_mut(), state)
+                });
             }
             self.thread.store(0, Ordering::SeqCst);
         }
@@ -994,5 +1102,38 @@ mod tests {
             netmask(IpAddr::V6(Ipv6Addr::LOCALHOST), 64).to_string(),
             "ffff:ffff:ffff:ffff::"
         );
+    }
+
+    /// The program that gave us a pipe can have bound it to its completion port: the end of a call of ours must not
+    /// come there.
+    #[test]
+    fn a_call_on_a_pipe_tells_a_completion_port_nothing() {
+        use std::process::{Command, Stdio};
+        use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus};
+        // (the own ends of std take overlapped calls; `sort` gives back what it got)
+        let mut child = Command::new("sort")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let (to, from) = (stdin.as_raw_handle(), stdout.as_raw_handle());
+        // SAFETY: the 2 handles are open, and no call runs on them. The first call makes the port.
+        let port = Owned(unsafe { CreateIoCompletionPort(to, null_mut(), 0, 0) });
+        assert!(!port.0.is_null(), "{}", Error::last_os_error());
+        // SAFETY: as above, and the port is open.
+        let bound = unsafe { CreateIoCompletionPort(from, port.0, 0, 0) };
+        assert_eq!(bound, port.0, "{}", Error::last_os_error());
+
+        assert_eq!(write_pipe(to, b"x\r\n").unwrap(), 3);
+        drop(stdin);
+        assert!(read_pipe(from, &mut [0; 9]).unwrap() > 0);
+        assert!(child.wait().unwrap().success());
+        let (mut n, mut key, mut state) = (0, 0, null_mut());
+        // SAFETY: the port is open, and the 3 places live for the call, which does not wait.
+        let r = unsafe {
+            GetQueuedCompletionStatus(port.0, &raw mut n, &raw mut key, &raw mut state, 0)
+        };
+        assert!(r == 0 && state.is_null(), "a call of {n} bytes is there");
     }
 }

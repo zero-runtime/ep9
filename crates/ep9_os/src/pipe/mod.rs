@@ -26,6 +26,9 @@ mod sys;
 
 use std::io::Result;
 
+#[cfg(windows)]
+pub(crate) use sys::event;
+
 /// The own end of a pipe, as the system gives it.
 #[cfg(unix)]
 pub type End = std::os::fd::OwnedFd;

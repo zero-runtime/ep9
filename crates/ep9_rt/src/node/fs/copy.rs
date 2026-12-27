@@ -50,11 +50,12 @@ pub(super) fn host_copy_file<'s>(
     let (path, dest) = (path_of(cx, args.get(0))?, path_of(cx, args.get(1))?);
     let mode = int(args.get(2));
     let made = by(cx, &args, 3, None, |_| {
-        one_call(&path.at, &dest.at).then(|| Call::Copy {
+        let copy = one_call(&path.at, &dest.at).then(|| Call::Copy {
             src: path.at.clone(),
             dest: dest.at.clone(),
             mode,
-        })
+        });
+        copy.ok_or(By::Here)
     });
     let r = match made? {
         By::Thread(step) => return Ok(step),

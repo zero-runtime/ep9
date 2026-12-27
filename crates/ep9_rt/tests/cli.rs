@@ -794,9 +794,12 @@ fn the_real_path_of_a_pipe() {
 /// `input` and its end, and somebody reads stdout. The status, and what came from stdout and stderr. A
 /// program that waits for ever is killed after 30 s.
 fn with_late_input(src: &str, input: &[u8]) -> (Option<i32>, String, String) {
-    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    late_input(src, input, ep9rt_with_pipes)
+}
+
+/// `ep9rt -e src` with pipes for its standard streams, and the other end of its stdin.
+fn ep9rt_with_pipes(src: &str) -> (std::process::Child, std::process::ChildStdin) {
     use std::process::Stdio;
-    use std::time::Duration;
     let mut child = Command::new(env!("CARGO_BIN_EXE_ep9rt"))
         .args(["-e", src])
         .stdin(Stdio::piped())
@@ -804,7 +807,49 @@ fn with_late_input(src: &str, input: &[u8]) -> (Option<i32>, String, String) {
         .stderr(Stdio::piped())
         .spawn()
         .expect("run ep9rt");
-    let mut stdin = child.stdin.take().expect("stdin");
+    let stdin = child.stdin.take().expect("stdin");
+    (child, stdin)
+}
+
+/// The same with a stdin and a stdout that were opened for overlapped calls (node: `stdio: 'overlapped'`): the ends
+/// of pipes that std has for itself. Two programs that copy stand between them and the test.
+#[cfg(windows)]
+#[expect(
+    clippy::zombie_processes,
+    reason = "a copy ends with its input, and Windows has no zombies"
+)]
+fn ep9rt_with_overlapped_pipes(src: &str) -> (std::process::Child, std::process::ChildStdin) {
+    use std::os::windows::io::OwnedHandle;
+    use std::process::Stdio;
+    let copy = || {
+        let mut copy = Command::new(env!("CARGO_BIN_EXE_ep9rt"))
+            .args(["-e", "process.stdin.pipe(process.stdout)"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("run ep9rt");
+        let ends = (copy.stdin.take(), copy.stdout.take());
+        (ends.0.expect("stdin"), ends.1.expect("stdout"))
+    };
+    let ((stdin, to), (from, stdout)) = (copy(), copy());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ep9rt"))
+        .args(["-e", src])
+        .stdin(OwnedHandle::from(to))
+        .stdout(OwnedHandle::from(from))
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run ep9rt");
+    child.stdout = Some(stdout);
+    (child, stdin)
+}
+
+type Start = fn(&str) -> (std::process::Child, std::process::ChildStdin);
+
+/// See [`with_late_input`]; `start` starts the program.
+fn late_input(src: &str, input: &[u8], start: Start) -> (Option<i32>, String, String) {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::time::Duration;
+    let (mut child, mut stdin) = start(src);
     let mut err = BufReader::new(child.stderr.take().expect("stderr"));
     let (send, lines) = std::sync::mpsc::channel();
     let mut stdout = child.stdout.take().expect("stdout");
@@ -908,6 +953,247 @@ fn a_read_that_waits_does_not_stop_the_program() {
             );
         }
     }
+}
+
+/// The ways to start a program with pipes.
+fn starts() -> Vec<Start> {
+    vec![
+        ep9rt_with_pipes,
+        #[cfg(windows)]
+        ep9rt_with_overlapped_pipes,
+    ]
+}
+
+/// One call on a pipe waits for the other end. 400 ms later the program makes a second one, and a timer still has
+/// to run: the input comes only then. Windows makes the calls on one open file one after the other, also a question
+/// about the file, and the pipe of a program can be in use by its workers and children. With a pipe for overlapped
+/// calls, a second call on another thread ended the process there.
+#[test]
+fn a_second_call_on_a_pipe_does_not_stop_the_program() {
+    const HEAD: &str = "const fs = require('fs'), { spawn } = require('child_process'), { Worker } = require('worker_threads'); \
+         const log = (...a) => fs.writeSync(1, a.join(' ') + '\\n'); \
+         const read = () => fs.read(0, Buffer.alloc(2), (e, n, b) => log('read', n, b.toString('latin1', 0, n))); \
+         const stdin = () => process.stdin.on('data', (s) => log('data', s)); const done = (name) => () => log(name); \
+         const worker = () => new Worker(`require('fs').read(0, Buffer.alloc(2), () => {})`, { eval: true }); \
+         const child = () => spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: 'inherit' }); \
+         const long = () => fs.write(1, 'w'.repeat(2000000) + '\\n', () => {});";
+    let long = "w".repeat(2_000_000);
+    let long = long.as_str();
+    // (the first call, the second one, and the lines of stdout in the order of the alphabet. No lines: two readers
+    // wait, `fs` and another one, and who gets which bytes is chance)
+    let programs: &[(&str, &str, &[&str])] = &[
+        ("read()", "read()", &["read 2 he", "read 2 ll"]),
+        (
+            "read()",
+            "fs.readv(0, [Buffer.alloc(1), Buffer.alloc(1)], (e, n) => log('readv', n))",
+            &["read 2 he", "readv 2"],
+        ),
+        (
+            "read()",
+            "fs.readv(0, [Buffer.alloc(0)], (e, n) => log('empty', n))",
+            &["empty 0", "read 2 he"],
+        ),
+        (
+            "read()",
+            "fs.readFile(0, 'utf8', (e, s) => log('file', s))",
+            &["file llo", "read 2 he"],
+        ),
+        (
+            "read()",
+            "fs.createReadStream(null, { fd: 0 }).on('data', (s) => log('part', s)).on('end', done('end'))",
+            &["end", "part llo", "read 2 he"],
+        ),
+        (
+            "read()",
+            "fs.fstat(0, (e, s) => log('fstat', s.mode & 0o170000))",
+            &["fstat 4096", "read 2 he"],
+        ),
+        (
+            "read()",
+            "log('fstat', fs.fstatSync(0).mode & 0o170000)",
+            &["fstat 4096", "read 2 he"],
+        ),
+        (
+            "read()",
+            "fs.close(0, done('close'))",
+            &["close", "read 2 he"],
+        ),
+        ("read()", "log(typeof process.stdin.isTTY); stdin()", &[]),
+        (
+            "read(); setTimeout(stdin, 50)",
+            "process.stdin.pause()",
+            &["read 2 he"],
+        ),
+        (
+            "read(); setTimeout(stdin, 50)",
+            "process.stdin.destroy()",
+            &["read 2 he"],
+        ),
+        ("stdin()", "read()", &[]),
+        (
+            "stdin()",
+            "fs.fstat(0, (e, s) => log('fstat', s.mode & 0o170000))",
+            &["data hello", "fstat 4096"],
+        ),
+        ("stdin()", "process.stdin.pause()", &[]),
+        (
+            "stdin()",
+            "fs.createReadStream(null, { fd: 0 }).resume()",
+            &[],
+        ),
+        ("worker()", "read()", &[]),
+        (
+            "globalThis.w = worker()",
+            "w.terminate().then(done('terminated'))",
+            &["terminated"],
+        ),
+        ("child()", "read()", &[]),
+        (
+            "child()",
+            "fs.fstat(0, (e, s) => log('fstat', s.mode & 0o170000))",
+            &["fstat 4096"],
+        ),
+        (
+            "long()",
+            "fs.fstat(1, (e, s) => fs.write(1, String(s.mode & 0o170000), () => {}))",
+            &["4096", long],
+        ),
+        // (some of these are errors on a pipe; on Windows they wait first)
+        ("long()", "fs.fsync(1, () => {})", &[long]),
+        ("long()", "fs.fdatasync(1, () => {})", &[long]),
+        ("long()", "fs.ftruncate(1, 0, () => {})", &[long]),
+        ("long()", "fs.futimes(1, 1, 1, () => {})", &[long]),
+        ("long()", "fs.fchmod(1, 0o600, () => {})", &[long]),
+        (
+            "long()",
+            "fs.write(1, '', (e, n) => log('empty', n))",
+            &["empty 0", long],
+        ),
+        ("long()", "fs.close(1, () => {})", &[long]),
+    ];
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let bad = std::sync::Mutex::new(Vec::new());
+    let all: Vec<_> = starts()
+        .into_iter()
+        .enumerate()
+        .flat_map(|start| programs.iter().map(move |p| (start, p)))
+        .collect();
+    let some = || {
+        while let Some(((kind, start), (first, second, want))) =
+            all.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        {
+            let src = format!(
+                "{HEAD} {first}; setTimeout(() => {{ {second}; setTimeout(() => console.error('timer'), 20); }}, 400)"
+            );
+            // (`late_input` panics if the timer does not run; the list below names all such programs)
+            let ran = std::panic::catch_unwind(|| late_input(&src, b"hello", *start));
+            let good = ran.is_ok_and(|(code, out, err)| {
+                let mut lines: Vec<&str> = out.lines().collect();
+                lines.sort_unstable();
+                let good =
+                    code == Some(0) && err == "timer\n" && (want.is_empty() || lines == *want);
+                if !good {
+                    eprintln!("{code:?} {err:.300} {:.300}", lines.join("|"));
+                }
+                good
+            });
+            if !good {
+                let mut bad = bad.lock().unwrap();
+                bad.push(format!("stdin {kind}: {first}; {second}"));
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..6 {
+            s.spawn(some);
+        }
+    });
+    let mut bad = bad.into_inner().unwrap();
+    bad.sort_unstable();
+    assert!(bad.is_empty(), "{} of {}: {bad:#?}", bad.len(), all.len());
+}
+
+/// A program ends while its reads wait, and somebody holds the other end of its stdin open.
+#[test]
+fn the_end_of_a_program_with_a_stdin_that_waits() {
+    use std::time::{Duration, Instant};
+    const HEAD: &str = "const fs = require('fs'), read = () => fs.read(0, Buffer.alloc(2), () => {}), stdin = () => process.stdin.resume();";
+    for start in starts() {
+        for reads in [
+            "read()",
+            "read(); read(); read()",
+            "stdin()",
+            "read(); setTimeout(stdin, 100)",
+            "stdin(); setTimeout(read, 100)",
+        ] {
+            let src = format!("{HEAD} {reads}; setTimeout(() => process.exit(7), 200)");
+            let (mut child, stdin) = start(&src);
+            let began = Instant::now();
+            let status = loop {
+                match child.try_wait().expect("the end of ep9rt") {
+                    Some(status) => break Some(status),
+                    None if began.elapsed() < Duration::from_secs(30) => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    None => break None,
+                }
+            };
+            let _ = child.kill();
+            drop(stdin);
+            assert_eq!(status.and_then(|s| s.code()), Some(7), "{reads}");
+        }
+    }
+}
+
+/// What libuv says about a pipe of Windows, also when bytes wait in it. It asks the system nothing.
+#[cfg(windows)]
+#[test]
+fn the_numbers_of_a_pipe() {
+    let src = "const s = require('fs').fstatSync(0); delete s.ino; console.error('on'); console.log(JSON.stringify(s))";
+    let (code, out, _) = with_late_input(src, b"hello");
+    let want = "{\"dev\":0,\"mode\":4096,\"nlink\":1,\"uid\":0,\"gid\":0,\"rdev\":1114112,\"blksize\":0,\"size\":0,\
+                \"blocks\":0,\"atimeMs\":0,\"mtimeMs\":0,\"ctimeMs\":0,\"birthtimeMs\":0}\n";
+    assert_eq!((code, out.as_str()), (Some(0), want));
+}
+
+/// A pipe of unix has no places: a read or a write at one is an error, also when it need not wait.
+#[cfg(unix)]
+#[test]
+fn a_place_in_a_pipe_is_an_error() {
+    let src = "const fs = require('fs'), b = Buffer.alloc(1), out = []; console.error('on'); \
+               const end = (e) => { if (out.push(e && e.code) === 4) console.log(out.join()); }; \
+               fs.write(1, b, 0, 1, 5, end); fs.writev(1, [b], 5, end); \
+               setTimeout(() => { fs.read(0, b, 0, 1, 5, end); fs.readv(0, [b], 5, end); }, 100);";
+    let (code, out, _) = with_late_input(src, b"hello");
+    let want = "ESPIPE,ESPIPE,ESPIPE,ESPIPE\n";
+    assert_eq!((code, out.as_str()), (Some(0), want));
+}
+
+/// Many calls that wait need one open file, not one for each: the system gives a program only so many.
+#[cfg(unix)]
+#[test]
+fn many_calls_that_wait_on_a_pipe() {
+    let few_files: Start = |src| {
+        use std::process::Stdio;
+        let mut child = Command::new("sh")
+            .args(["-c", "ulimit -n 100; exec \"$0\" -e \"$1\""])
+            .args([env!("CARGO_BIN_EXE_ep9rt"), src])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run ep9rt");
+        let stdin = child.stdin.take().expect("stdin");
+        (child, stdin)
+    };
+    let src = "const fs = require('fs'), b = Buffer.alloc(1); let n = 0, bad = ''; \
+               const end = (e) => { bad += e ? e.code : ''; if (++n === 1001) fs.writeSync(2, `${n} ${bad}`); }; \
+               fs.write(1, 'w'.repeat(300000), end); \
+               for (let i = 0; i < 500; i++) { fs.read(0, b, 0, 1, null, end); fs.write(1, 'x', end); } \
+               setTimeout(() => console.error('on'), 50);";
+    let (code, out, err) = late_input(src, &[b'h'; 500], few_files);
+    assert_eq!((code, err.as_str()), (Some(0), "on\n1001 "));
+    assert_eq!(out.len(), 300_500);
 }
 
 /// An async write to a pipe that nobody reads waits, and the rest of the program goes on; the bytes come

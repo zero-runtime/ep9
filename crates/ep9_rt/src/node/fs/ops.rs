@@ -3,7 +3,8 @@
 //!
 //! They run on the JS thread, also in the async forms. What can take long there has a form in steps:
 //! `rm` (`remove.rs`) and `copyFile` (`copy.rs`). What can wait for another program (a pipe) goes to a
-//! thread (`work.rs`): `readv`, `writev` here, `read`, `write` and `open` in `fs.rs`.
+//! thread (`work.rs`): `readv`, `writev` and on Windows `fsync` and its like here, `read`, `write` and `open` in
+//! `fs.rs`.
 
 use std::fs::File;
 use std::io::{Error, ErrorKind as IoKind, Result};
@@ -16,7 +17,7 @@ use ep9_vm::{Args, Cx, ErrorKind, JsObject, JsResult, Local, Throw};
 use super::super::{host_load, k_of, shared, throw_code, timers};
 use super::error::{throw_uv, throw_uv_pair, uv, uv_of};
 use super::remove::{Failed, Removal};
-use super::work::{self, By, Work};
+use super::work::{self, By, Call, Work};
 use super::{FsPath, IO_MAX, bytes_of, fd_of, int, path_of, safe_position, view_bytes};
 
 /// Puts host functions on an object: `"name" length function;`. (A table of them would be pointers, and the
@@ -48,11 +49,11 @@ pub(super) fn host_object<'s>(cx: &mut Cx<'s>, k: Local<'s>) -> JsResult<Local<'
         "chmod" 2 host_chmod;
         "chown" 4 host_chown;
         "copyFile" 5 super::copy::host_copy_file;
-        "fchmod" 2 host_fchmod;
-        "fchown" 3 host_fchown;
-        "fdatasync" 1 host_fdatasync;
-        "ftruncate" 2 host_ftruncate;
-        "futimes" 3 host_futimes;
+        "fchmod" 4 host_fchmod;
+        "fchown" 5 host_fchown;
+        "fdatasync" 3 host_fdatasync;
+        "ftruncate" 4 host_ftruncate;
+        "futimes" 5 host_futimes;
         "isDirectory" 1 host_is_directory;
         "link" 2 host_link;
         "mkdtemp" 3 host_mkdtemp;
@@ -113,15 +114,33 @@ fn on_pair<'s>(
     })
 }
 
-/// `f` with the open file whose number is the first argument; the result of `syscall`.
-fn on_file<'s>(
+/// `f` with the open file whose number is the first argument; the result of `syscall`. `step`: the place of the
+/// argument `step`; the id is behind it (`work.rs`). A thread makes the call on a pipe or a terminal of Windows: it
+/// waits while another call on the file does, and `fsync` waits until the reader has all bytes.
+pub(super) fn on_file<'s>(
     cx: &mut Cx<'s>,
     args: &Args<'s>,
+    step: usize,
     syscall: &str,
-    f: impl FnOnce(&File) -> Result<()>,
+    f: impl FnOnce(&File) -> Result<()> + Send + 'static,
 ) -> JsResult<Local<'s>> {
     let fd = fd_of(cx, args.get(0))?;
-    let r = shared(cx)?.files.get(fd).and_then(|file| f(&file));
+    let mut f = Some(f);
+    let made = work::by(cx, args, step, Some((fd, true)), |rt| {
+        let file = rt.files.get(fd).ok();
+        let Some(file) = file.filter(|file| cfg!(windows) && files::is_pipe(file, false)) else {
+            return Err(By::Here);
+        };
+        let call = Box::new(f.take().ok_or(By::Here)?);
+        Ok(Call::On { file, call })
+    })?;
+    let r = match (made, f) {
+        (By::Thread(step), _) => return Ok(step),
+        (By::Here, Some(f)) => shared(cx)?.files.get(fd).and_then(|file| f(&file)),
+        (By::Made(r), _) => r.map(drop),
+        // (`f` is taken only for a thread)
+        (By::Here, None) => Ok(()),
+    };
     done(cx, r, |cx, e| throw_uv(cx, uv_of(e), syscall, None))
 }
 
@@ -266,7 +285,7 @@ fn host_fchmod<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let mode = mode_bits(args.get(1));
-    on_file(cx, &args, "fchmod", |file| {
+    on_file(cx, &args, 2, "fchmod", move |file| {
         #[cfg(unix)]
         return files::fchmod(file, mode);
         #[cfg(windows)]
@@ -313,7 +332,9 @@ fn host_fchown<'s>(
     #[cfg(unix)]
     {
         let (uid, gid) = (owner(args.get(1)), owner(args.get(2)));
-        on_file(cx, &args, "fchown", |file| files::fchown(file, uid, gid))
+        on_file(cx, &args, 3, "fchown", move |file| {
+            files::fchown(file, uid, gid)
+        })
     }
     #[cfg(windows)]
     {
@@ -328,7 +349,7 @@ fn host_fdatasync<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    on_file(cx, &args, "fdatasync", files::sync_data)
+    on_file(cx, &args, 1, "fdatasync", files::sync_data)
 }
 
 /// `m.closes(fd, before, cut)`: how many times the program closed a file `fd`. Another count than `before` is
@@ -359,7 +380,9 @@ fn host_ftruncate<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let size = args.get(1).as_number().unwrap_or(0.0) as u64;
-    on_file(cx, &args, "ftruncate", |file| files::set_len(file, size))
+    on_file(cx, &args, 2, "ftruncate", move |file| {
+        files::set_len(file, size)
+    })
 }
 
 fn host_futimes<'s>(
@@ -368,8 +391,9 @@ fn host_futimes<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    on_file(cx, &args, "futime", |file| {
-        files::set_file_times(file, &times_of(&args, 1)?)
+    let times = times_of(&args, 1);
+    on_file(cx, &args, 3, "futime", move |file| {
+        files::set_file_times(file, &times?)
     })
 }
 

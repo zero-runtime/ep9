@@ -27,8 +27,8 @@
 // node/fs.rs. ep9_rt has no thread pool: where node gives an operation to a thread, `op` runs it later on
 // the JS thread, in the next POLL phase of the loop, and then its callback. So the steps, their order,
 // the places where an AbortSignal is asked and the phase of each callback are node's. Only a call that
-// would wait for another program (a pipe with no bytes, a FIFO that nobody opened) and some large copies
-// go to a thread (fs/work.rs).
+// can wait for another program (on a pipe, the open of a FIFO) and some large copies go to a thread
+// (fs/work.rs).
 //
 //   readFile(path, cb):  checks now ─► POLL 1 open ─► POLL 2 size ─► POLL 3 read ─► POLL 4 close, cb
 //                                                                    └ a file above 512 KB: one POLL
@@ -437,7 +437,7 @@
       const fd = await open(path, flag, options.mode);
       const write = async () => {
         await writeFileHandle(fd, data, signal, options.encoding);
-        if (flush) await opPromise(() => n.sync(fd));
+        if (flush) await opPromise((step, id) => n.sync(fd, step, id));
       };
       return closeAfter(write(), fd);
     },

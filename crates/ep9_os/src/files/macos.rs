@@ -49,19 +49,6 @@ pub(super) fn sync(file: &File) -> Result<()> {
     check(unsafe { libc::fsync(file.as_raw_fd()) })
 }
 
-/// Is there something to read, or the end (`write`: is there room for some bytes)? No wait.
-pub(super) fn ready(file: &File, write: bool) -> bool {
-    let mut ask = libc::pollfd {
-        fd: file.as_raw_fd(),
-        events: if write { libc::POLLOUT } else { libc::POLLIN },
-        revents: 0,
-    };
-    // SAFETY: one struct at `ask`, which the call reads and writes and which lives until it ends.
-    let r = unsafe { libc::poll(&raw mut ask, 1, 0) };
-    // (an error: the call on the file says what it is)
-    r != 0
-}
-
 pub(super) fn system_stats(path: &Path) -> Result<SystemStats> {
     let path = c_path(path)?;
     let mut out = MaybeUninit::<libc::statfs>::zeroed();
