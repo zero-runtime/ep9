@@ -325,6 +325,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collection_iterator_next(&mut self, impl cor
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collection_next(&mut self, &mut CollectionCursor<'s>) -> core::option::Option<(Local<'s>, Local<'s>)>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collection_set(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn collection_size(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass) -> ep9_value::JsResult<usize>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn concat_all(&mut self, &[Local<'s, JsString>]) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn constant_prototype(&self, Local<'s, JsObject>) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn construct(&mut self, impl core::convert::Into<Local<'s>>, &[Local<'s>], impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn construct_args(&mut self, impl core::convert::Into<Local<'s>>, Rest<'s>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
@@ -472,7 +473,9 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_text_end(&mut self, JsonText) -> ep9_va
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_text_finish(&mut self, JsonText) -> ep9_value::JsResult<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_units(&self, Local<'s, FlatStr>) -> JsStr<'_>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_write_elements<T>(&mut self, Local<'s, JsObject>, u64, usize, &mut T, impl core::ops::function::Fn(&mut T) -> &mut JsonText, impl core::ops::function::FnMut(&mut Self, &mut T, u64, Local<'s>) -> ep9_value::JsResult<()>) -> ep9_value::JsResult<bool>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_write_elements_with<T>(&mut self, Local<'s, JsObject>, u64, usize, &[u8], &mut T, impl core::ops::function::Fn(&mut T) -> &mut JsonText, impl core::ops::function::FnMut(&mut Self, &mut T, u64, Local<'s>) -> ep9_value::JsResult<()>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_write_members<T>(&mut self, Local<'s, JsObject>, usize, &mut T, impl core::ops::function::Fn(&mut T) -> &mut JsonText, impl core::ops::function::FnMut(&mut Self, &mut T, Local<'s, JsKey>, core::option::Option<&[u8]>, Local<'s>, bool) -> ep9_value::JsResult<bool>) -> ep9_value::JsResult<core::option::Option<bool>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_write_members_with<T>(&mut self, Local<'s, JsObject>, usize, &[u8], &mut T, impl core::ops::function::Fn(&mut T) -> &mut JsonText, impl core::ops::function::FnMut(&mut Self, &mut T, Local<'s, JsKey>, core::option::Option<&[u8]>, Local<'s>, bool) -> ep9_value::JsResult<bool>) -> ep9_value::JsResult<core::option::Option<bool>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn key(&mut self, &str) -> Local<'s, JsKey>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn key_for(&self, Local<'s, JsSymbol>) -> core::option::Option<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn late_array(&self, u64) -> LateArray<'s>
@@ -581,6 +584,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec_direct(&mut self, impl core::con
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec_is_builtin(&mut self, impl core::convert::Into<Local<'s>>, BuiltinId) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_exec_last(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, usize) -> ep9_value::JsResult<core::option::Option<LastMatch>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_fast(&mut self, impl core::convert::Into<Local<'s>>, &RegExpIds, RegExpUse) -> core::option::Option<RegExpFast>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_has_checked_flags(&self, impl core::convert::Into<Local<'s>>, &[BuiltinId; 9]) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_has_initial_flags(&mut self, impl core::convert::Into<Local<'s>>, &[BuiltinId; 9]) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_initialize(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, impl core::convert::Into<Local<'s, JsString>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn regexp_keep_matches(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s, JsString>>, &MatchBatch) -> core::option::Option<Local<'s, JsArray>>
@@ -2300,11 +2304,16 @@ ep9_vm::internals::leaf::ARRAY_INCLUDES :: const ARRAY_INCLUDES: Leaf
 ep9_vm::internals::leaf::ARRAY_INDEX_OF :: const ARRAY_INDEX_OF: Leaf
 ep9_vm::internals::leaf::ARRAY_IS_ARRAY :: const ARRAY_IS_ARRAY: Leaf
 ep9_vm::internals::leaf::ARRAY_POP :: const ARRAY_POP: Leaf
+ep9_vm::internals::leaf::BIGINT_AS_INT_N :: const BIGINT_AS_INT_N: Leaf
+ep9_vm::internals::leaf::BIGINT_AS_UINT_N :: const BIGINT_AS_UINT_N: Leaf
 ep9_vm::internals::leaf::BOOLEAN_TO_STRING :: const BOOLEAN_TO_STRING: Leaf
 ep9_vm::internals::leaf::BOOLEAN_VALUE :: const BOOLEAN_VALUE: Leaf
 ep9_vm::internals::leaf::BUFFER_BYTE_LENGTH :: const BUFFER_BYTE_LENGTH: Leaf
 ep9_vm::internals::leaf::BUFFER_DETACHED :: const BUFFER_DETACHED: Leaf
+ep9_vm::internals::leaf::DATE_SET_TIME :: const DATE_SET_TIME: Leaf
+ep9_vm::internals::leaf::DATE_TO_PRIMITIVE :: const DATE_TO_PRIMITIVE: Leaf
 ep9_vm::internals::leaf::DATE_VALUE :: const DATE_VALUE: Leaf
+ep9_vm::internals::leaf::ERROR_IS_ERROR :: const ERROR_IS_ERROR: Leaf
 ep9_vm::internals::leaf::FUNCTION_FORWARD :: const FUNCTION_FORWARD: Leaf
 ep9_vm::internals::leaf::IS_FINITE :: const IS_FINITE: Leaf
 ep9_vm::internals::leaf::IS_NAN :: const IS_NAN: Leaf
@@ -2357,6 +2366,7 @@ ep9_vm::internals::leaf::NEW_MAP :: const NEW_MAP: Leaf
 ep9_vm::internals::leaf::NEW_SET :: const NEW_SET: Leaf
 ep9_vm::internals::leaf::NEW_WEAK_MAP :: const NEW_WEAK_MAP: Leaf
 ep9_vm::internals::leaf::NEW_WEAK_SET :: const NEW_WEAK_SET: Leaf
+ep9_vm::internals::leaf::NUMBER :: const NUMBER: Leaf
 ep9_vm::internals::leaf::NUMBER_IS_FINITE :: const NUMBER_IS_FINITE: Leaf
 ep9_vm::internals::leaf::NUMBER_IS_INTEGER :: const NUMBER_IS_INTEGER: Leaf
 ep9_vm::internals::leaf::NUMBER_IS_NAN :: const NUMBER_IS_NAN: Leaf
@@ -2428,6 +2438,9 @@ ep9_vm::internals::leaf::STRING_TRIM_END :: const STRING_TRIM_END: Leaf
 ep9_vm::internals::leaf::STRING_TRIM_START :: const STRING_TRIM_START: Leaf
 ep9_vm::internals::leaf::STRING_VALUE :: const STRING_VALUE: Leaf
 ep9_vm::internals::leaf::SYMBOL_DESCRIPTION :: const SYMBOL_DESCRIPTION: Leaf
+ep9_vm::internals::leaf::SYMBOL_FOR :: const SYMBOL_FOR: Leaf
+ep9_vm::internals::leaf::SYMBOL_KEY_FOR :: const SYMBOL_KEY_FOR: Leaf
+ep9_vm::internals::leaf::SYMBOL_TO_STRING :: const SYMBOL_TO_STRING: Leaf
 ep9_vm::internals::leaf::TYPED_BUFFER :: const TYPED_BUFFER: Leaf
 ep9_vm::internals::leaf::TYPED_BYTE_LENGTH :: const TYPED_BYTE_LENGTH: Leaf
 ep9_vm::internals::leaf::TYPED_BYTE_OFFSET :: const TYPED_BYTE_OFFSET: Leaf

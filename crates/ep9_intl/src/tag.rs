@@ -16,6 +16,7 @@
 //! No `Cx` in this module except [`canonicalize_locale_list`], so the tag code has unit tests
 //! with no isolate.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use ep9_vm::{Cx, JsResult, Local, ObjectClass};
@@ -501,10 +502,15 @@ pub fn icu_locale(data_locale: &str) -> Locale {
 /// ResolveLocale and BestAvailableLocale steps need. `tag` is canonical; the other subtags
 /// keep their case.
 pub fn remove_unicode_extension(tag: &str) -> String {
+    without_unicode_extension(tag).into_owned()
+}
+
+/// [`remove_unicode_extension`], with no copy for a tag that has none.
+pub fn without_unicode_extension(tag: &str) -> Cow<'_, str> {
     // (each format of a formatter asks) No subtag with one character: no extension.
     let mut subtags = tag.split('-').skip(1);
     if subtags.all(|p| p.len() != 1) {
-        return tag.to_string();
+        return Cow::Borrowed(tag);
     }
     let parts: Vec<&str> = tag.split('-').collect();
     let mut out: Vec<&str> = Vec::with_capacity(parts.len());
@@ -521,7 +527,7 @@ pub fn remove_unicode_extension(tag: &str) -> String {
             out.push(p);
         }
     }
-    out.join("-")
+    Cow::Owned(out.join("-"))
 }
 
 /// The Unicode extension keywords of the canonical tag `tag`, as (key, value) in tag order

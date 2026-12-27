@@ -201,8 +201,12 @@ pub fn string_to_number(units: &[u16]) -> f64 {
     {
         s = rest;
     }
-    if s.is_empty() {
+    let Some(&first) = s.first() else {
         return 0.0;
+    };
+    // (most texts that are no number: no look at the rest)
+    if !matches!(first, 0x30..=0x39 | 0x2B | 0x2D | 0x2E | 0x49) {
+        return f64::NAN;
     }
     // Every valid literal is ASCII.
     if s.iter().any(|&u| u > 0x7F) {
@@ -242,8 +246,12 @@ pub(crate) fn string_to_number_text(text: crate::string::JsStr<'_>) -> f64 {
     {
         s = rest;
     }
-    if s.is_empty() {
+    let Some(&first) = s.first() else {
         return 0.0;
+    };
+    // (most texts that are no number: no look at the rest)
+    if !matches!(first, b'0'..=b'9' | b'.' | b'+' | b'-' | b'I') {
+        return f64::NAN;
     }
     // Every valid literal is ASCII (and ASCII bytes are UTF-8).
     if !s.is_ascii() {

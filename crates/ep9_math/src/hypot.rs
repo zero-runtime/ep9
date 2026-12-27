@@ -53,9 +53,70 @@ pub fn hypot_js(values: &[f64]) -> f64 {
     sum.sqrt() * max
 }
 
+/// [`hypot_js`] of two values: the same operations but for the ones whose result is known. The larger |value| over
+/// itself is 1, the first compensation is 0, and nothing reads the second one.
+#[inline]
+pub fn hypot2_js(x: f64, y: f64) -> f64 {
+    let (x, y) = (x.abs(), y.abs());
+    let (max, min) = if x > y { (x, y) } else { (y, x) };
+    // (a NaN fails each compare)
+    if max < f64::INFINITY && min >= 0.0 {
+        if max == 0.0 {
+            return 0.0;
+        }
+        let n = min / max;
+        return (1.0 + n * n).sqrt() * max;
+    }
+    hypot_js(&[x, y])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hypot_of_two_has_the_same_bits() {
+        let special = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            5e-324,
+            1e-310,
+            1e308,
+            0.1,
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let runs = if cfg!(miri) { 200 } else { 200_000 };
+        let random: Vec<(f64, f64)> = (0..runs)
+            .map(|i| {
+                let x = f64::from_bits(next());
+                // (each second pair has the same exponent, so that both values count)
+                let y = f64::from_bits(next());
+                let near = f64::from_bits((x.to_bits() >> 52 << 52) | (y.to_bits() << 12 >> 12));
+                (x, if i % 2 == 0 { y } else { near })
+            })
+            .collect();
+        let pairs = special.iter().flat_map(|&x| special.map(|y| (x, y)));
+        for (x, y) in pairs.chain(random) {
+            let (want, got) = (hypot_js(&[x, y]), hypot2_js(x, y));
+            assert!(
+                want.to_bits() == got.to_bits() || want.is_nan() && got.is_nan(),
+                "{x} {y}: {want} {got}"
+            );
+        }
+    }
 
     #[test]
     fn hypot_special_values() {

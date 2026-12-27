@@ -55,7 +55,7 @@ use icu_normalizer::properties::{
 
 use crate::cache::{self, Service};
 use crate::locale::is_unicode_type;
-use crate::options::units;
+use crate::options::{POLL_UNITS, units};
 use crate::options::{
     coerce_options_to_object, get_boolean_option, get_locale_matcher, get_string_option,
 };
@@ -223,7 +223,12 @@ impl Packed {
 
     /// `[[Sensitivity]]`.
     pub fn sensitivity(self) -> &'static str {
-        SENSITIVITIES[(self.0 >> 1 & 3) as usize]
+        SENSITIVITIES[self.level() as usize]
+    }
+
+    /// The index of `[[Sensitivity]]` in SENSITIVITIES.
+    fn level(self) -> u32 {
+        self.0 >> 1 & 3
     }
 
     /// `[[IgnorePunctuation]]`.
@@ -515,19 +520,28 @@ struct Kept {
 }
 
 impl Kept {
-    /// [`has_root_ascii_order`] of this collator of `locale` and `options`, from its second compare on.
-    fn is_root_ascii(&self, locale: &str, options: Packed) -> bool {
-        self.compared.replace(true)
+    /// [`root_order`] of the texts `x` and `y`, if this collator of `locale` and `options` has it: from its second
+    /// compare on.
+    fn root_order(&self, locale: &str, options: Packed, x: &[u8], y: &[u8]) -> Option<Ordering> {
+        let root = self.compared.replace(true)
             && *self.root_ascii.get_or_init(|| {
-                has_root_ascii_order(&tag::remove_unicode_extension(locale), options)
-            })
+                has_root_ascii_order(&tag::without_unicode_extension(locale), options)
+            });
+        if !root {
+            return None;
+        }
+        if options.numeric() {
+            root_order::<true>(x, y, options.level())
+        } else {
+            root_order::<false>(x, y, options.level())
+        }
     }
 }
 
 /// The cached ICU4X collator of `locale` (a `[[Locale]]`) and `options` (crate::cache; the
 /// "und" data if the locale has none).
 fn collator_for(locale: &str, options: Packed) -> Option<Rc<Kept>> {
-    let data_locale = tag::remove_unicode_extension(locale);
+    let data_locale = tag::without_unicode_extension(locale);
     cache::get_or_make(Service::Collator, &data_locale, options.key(), || {
         let made = make_collator(&data_locale, options).or_else(|| make_collator("und", options));
         made.map(|collator| Kept {
@@ -583,7 +597,7 @@ fn nfd_run(c: char, run: &mut usize) -> bool {
 fn may_have_a_long_run(s: &[u16]) -> bool {
     let mut others = 0;
     s.iter().any(|&u| {
-        others = if matches!(u, 0..0x300 | 0x370..0x483 | 0x3400..0xA000 | 0xAC00..0xD7A4) {
+        others = if starts_with_a_starter(u) {
             0
         } else {
             others + 1
@@ -669,9 +683,57 @@ const LONG_PREFIX: usize = 1024;
 ///
 /// The keys are Rust vectors that live only in this call (no GC slot).
 fn icu_compare(c: &CollatorBorrowed<'_>, x: &[u16], y: &[u16]) -> Ordering {
-    let (x, y) = (stream_safe(x), stream_safe(y));
-    let prefix = x.iter().zip(y.iter()).take_while(|(a, b)| a == b).count();
+    let shared = common_prefix(x, y);
+    if shared == x.len() && shared == y.len() {
+        return Ordering::Equal;
+    }
     let shifted = c.resolved_options().alternate_handling == AlternateHandling::Shifted;
+    let from = if shifted { 0 } else { boundary(x, shared) };
+    icu_compare_all(c, shifted, &x[from..], &y[from..])
+}
+
+/// The number of code units that `x` and `y` have in common at their start.
+fn common_prefix(x: &[u16], y: &[u16]) -> usize {
+    const BLOCK: usize = 32;
+    let blocks = |s| <[u16]>::as_chunks::<BLOCK>(s).0;
+    let same = blocks(x)
+        .iter()
+        .zip(blocks(y))
+        .take_while(|(a, b)| a == b)
+        .count();
+    let at = same * BLOCK;
+    let rest = x[at..].iter().zip(&y[at..]);
+    at + rest.take_while(|(a, b)| a == b).count()
+}
+
+/// The last place in the first `shared` units of `x` where [`icu_compare`] can start: behind a SPACE and before a
+/// unit that is a starter, or is one after its decomposition, and that is in the shared part too. 0 if there is none.
+///
+/// A SPACE starts no contraction, ends none and is in no prefix rule, and it has a collation element of its own in
+/// each collation of the data. So the elements of the two texts are those of the shared part, which are the same,
+/// and then those of the rest: with no shifted variables the rest has the order of the whole, at each level. The
+/// identical-prefix step of the ICU4X compare also starts at such a place or behind it.
+fn boundary(x: &[u16], shared: usize) -> usize {
+    // (a short part is as fast from its start)
+    if shared < 8 {
+        return 0;
+    }
+    x[..shared]
+        .windows(2)
+        .rposition(|w| w[0] == 0x20 && starts_with_a_starter(w[1]) && w[1] != 0x20)
+        .map_or(0, |i| i + 1)
+}
+
+/// A unit of the most used scripts whose code point starts with a starter: Latin, Greek and Cyrillic letters, the
+/// ideographs and the Hangul syllables.
+fn starts_with_a_starter(u: u16) -> bool {
+    matches!(u, 0..0x300 | 0x370..0x483 | 0x3400..0xA000 | 0xAC00..0xD7A4)
+}
+
+/// [`icu_compare`] of the whole of `x` and `y`.
+fn icu_compare_all(c: &CollatorBorrowed<'_>, shifted: bool, x: &[u16], y: &[u16]) -> Ordering {
+    let (x, y) = (stream_safe(x), stream_safe(y));
+    let prefix = common_prefix(&x, &y);
     if prefix <= LONG_PREFIX && !(shifted && prefix > 0) {
         return c.compare_utf16(&x, &y);
     }
@@ -713,57 +775,176 @@ const ASCII_PRIMARY: [u8; 128] = {
     t
 };
 
+/// The accents of the letters U+00C0 to U+00FF in the order of the root collation: acute, grave, circumflex, ring,
+/// diaeresis, tilde, cedilla. A letter with none is before them.
+///
+/// `(letter, the forms with these accents; 0: there is none below U+0100)`, lower case. The upper case form is 0x20
+/// less.
+const ACCENTED: [(u8, [u8; 7]); 8] = [
+    (b'a', [0xE1, 0xE0, 0xE2, 0xE5, 0xE4, 0xE3, 0]),
+    (b'c', [0, 0, 0, 0, 0, 0, 0xE7]),
+    (b'e', [0xE9, 0xE8, 0xEA, 0, 0xEB, 0, 0]),
+    (b'i', [0xED, 0xEC, 0xEE, 0, 0xEF, 0, 0]),
+    (b'n', [0, 0, 0, 0, 0, 0xF1, 0]),
+    (b'o', [0xF3, 0xF2, 0xF4, 0, 0xF6, 0xF5, 0]),
+    (b'u', [0xFA, 0xF9, 0xFB, 0, 0xFC, 0, 0]),
+    (b'y', [0xFD, 0, 0, 0, 0, 0, 0]),
+];
+
+/// The weights of the characters below U+0100 that [`root_order`] knows: the primary one from bit 8 on (1 for
+/// the first), the accent in the bits 1 to 3, and 1 for an upper case letter. 0: another character.
+const WEIGHTS: [u16; 256] = {
+    let mut t = [0; 256];
+    let mut i = 0;
+    while i < ASCII_ORDER.len() {
+        let c = ASCII_ORDER[i];
+        t[c as usize] = (ASCII_PRIMARY[c as usize] as u16 + 1) << 8 | c.is_ascii_uppercase() as u16;
+        i += 1;
+    }
+    let mut l = 0;
+    while l < ACCENTED.len() {
+        let (letter, forms) = ACCENTED[l];
+        let mut a = 0;
+        while a < forms.len() {
+            if forms[a] != 0 {
+                let accent = (a as u16 + 1) << 1;
+                t[forms[a] as usize] = t[letter as usize] | accent;
+                t[forms[a] as usize - 0x20] = t[letter as usize - 0x20] | accent;
+            }
+            a += 1;
+        }
+        l += 1;
+    }
+    // (U+00FF has no upper case form below U+0100)
+    t[0xFF] = t[b'y' as usize] | 5 << 1;
+    t
+};
+
 /// Whether each byte of `s` is a printable ASCII character.
+#[inline]
 fn is_printable_ascii(s: &[u8]) -> bool {
     // No early exit: the compiler makes a vector loop of it.
     s.iter()
         .fold(true, |ok, &b| ok & (b.wrapping_sub(0x20) < 0x5F))
 }
 
-/// The order of two one-byte strings by the root collation (the options of [`ASCII_ORDER`]) if
-/// both hold printable ASCII only, else `None`.
+/// Whether [`WEIGHTS`] has each byte of `s`.
+fn all_known(s: &[u8]) -> bool {
+    s.chunks(32)
+        .all(|b| is_printable_ascii(b) || b.iter().all(|&b| WEIGHTS[usize::from(b)] != 0))
+}
+
+/// The most digits of a number in [`root_order`]. (ICU sorts more than 254 of them as several numbers.)
+const MOST_DIGITS: usize = 200;
+
+/// The order of two one-byte strings by the root collation with non-ignorable variables, no case level and no
+/// case-first, at the sensitivity `level` (an index in SENSITIVITIES), and with numbers by their value if `NUMERIC`.
+/// `None` if one has a character that [`WEIGHTS`] does not have.
 ///
 /// ```text
-/// each of these characters has one collation element of its own (the root has no contraction
-/// that starts with two of them, and none is ignorable):
+/// each of these characters has one primary weight of its own (the root has no contraction
+/// that starts with two of them, and none is ignorable), and an accented letter has the secondary
+/// weight of its accent behind it:
 ///   primary    the first two characters with other primaries decide; a string that ends first
 ///              is less
-///   secondary  all the same: no accents
+///   secondary  the first two characters with other accents decide; no accent is less
 ///   tertiary   the first two characters with other cases decide: lower case is less
+/// NUMERIC      a run of digits is one number: with no zeros at its start, more digits are greater
 /// ```
-fn root_ascii_order(x: &[u8], y: &[u8]) -> Option<Ordering> {
-    if !(is_printable_ascii(x) && is_printable_ascii(y)) {
+fn root_order<const NUMERIC: bool>(x: &[u8], y: &[u8], level: u32) -> Option<Ordering> {
+    let blocks = |s| <[u8]>::as_chunks::<32>(s).0;
+    let same = blocks(x)
+        .iter()
+        .zip(blocks(y))
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut at = 32 * same;
+    // (a number has to be read from its first digit)
+    while NUMERIC && at > 0 && x[at - 1].is_ascii_digit() {
+        at -= 1;
+    }
+    // (one look at the shared part)
+    let (all, rest) = (x, &y[at..]);
+    if !(is_printable_ascii(all) && is_printable_ascii(rest) || all_known(all) && all_known(rest)) {
         return None;
     }
-    let mut case = Ordering::Equal;
+    if !NUMERIC {
+        return Some(order_of_known(&x[at..], rest, level));
+    }
+    let (mut accent, mut case) = (Ordering::Equal, Ordering::Equal);
+    let (mut i, mut j) = (at, at);
+    let mut primary = Ordering::Equal;
+    while let (Some(&a), Some(&b)) = (x.get(i), y.get(j)) {
+        if a.is_ascii_digit() && b.is_ascii_digit() {
+            let number = |s: &[u8]| s.iter().take_while(|b| b.is_ascii_digit()).count();
+            let (m, n) = (number(&x[i..]), number(&y[j..]));
+            if m.max(n) > MOST_DIGITS {
+                return None;
+            }
+            let value = |s: &[u8]| s.iter().take_while(|&&b| b == b'0').count();
+            let (a, b) = (&x[i..i + m], &y[j..j + n]);
+            let (a, b) = (&a[value(a)..], &b[value(b)..]);
+            primary = a.len().cmp(&b.len()).then_with(|| a.cmp(b));
+            i += m;
+            j += n;
+            if primary != Ordering::Equal {
+                break;
+            }
+            continue;
+        }
+        (i, j) = (i + 1, j + 1);
+        if a == b {
+            continue;
+        }
+        let (p, q) = (WEIGHTS[usize::from(a)], WEIGHTS[usize::from(b)]);
+        primary = (p >> 8).cmp(&(q >> 8));
+        if primary != Ordering::Equal {
+            break;
+        }
+        accent = accent.then((p & 0xE).cmp(&(q & 0xE)));
+        case = case.then((p & 1).cmp(&(q & 1)));
+    }
+    // (one of the two has ended if no primary weight decided)
+    let lengths = (x.len() - i).cmp(&(y.len() - j));
+    Some(primary.then(lengths).then(at_level(level, accent, case)))
+}
+
+/// [`root_order`] of two texts of characters that [`WEIGHTS`] has, with no look at numbers.
+#[inline(always)]
+fn order_of_known(x: &[u8], y: &[u8], level: u32) -> Ordering {
+    let (mut accent, mut case) = (Ordering::Equal, Ordering::Equal);
     for (&a, &b) in x.iter().zip(y) {
         if a == b {
             continue;
         }
-        let (p, q) = (
-            ASCII_PRIMARY[a as usize & 127],
-            ASCII_PRIMARY[b as usize & 127],
-        );
-        if p != q {
-            return Some(p.cmp(&q));
+        let (p, q) = (WEIGHTS[usize::from(a)], WEIGHTS[usize::from(b)]);
+        if p >> 8 != q >> 8 {
+            return p.cmp(&q);
         }
-        if case == Ordering::Equal {
-            // The two cases of one letter: the lower case one has the higher byte.
-            case = b.cmp(&a);
-        }
+        accent = accent.then((p & 0xE).cmp(&(q & 0xE)));
+        case = case.then((p & 1).cmp(&(q & 1)));
     }
-    Some(x.len().cmp(&y.len()).then(case))
+    x.len().cmp(&y.len()).then(at_level(level, accent, case))
+}
+
+/// The secondary and the tertiary order `accent` and `case` as far as the sensitivity `level` counts them.
+#[inline(always)]
+fn at_level(level: u32, accent: Ordering, case: Ordering) -> Ordering {
+    let counts = |bit: u32, o| {
+        if level & bit != 0 { o } else { Ordering::Equal }
+    };
+    counts(1, accent).then(counts(2, case))
 }
 
 /// Whether the collator of [`make_collator`] for `data_locale` and `options` has the order of
-/// [`ASCII_ORDER`]: the options are the default ones, and the data of the locale (through the
-/// locale fallback) is the root collation. Of the bits of its metadata only bits 0-1 (the
+/// [`root_order`]: the options are the default ones, or other ones for its `level` and `NUMERIC`, and the data of
+/// the locale (through the locale fallback) is the root collation. Of the bits of its metadata only bits 0-1 (the
 /// highest variable, which matters only when variables are shifted) can be set: no tailoring, no
 /// reordering, no case-first and no shifted default.
 fn has_root_ascii_order(data_locale: &str, options: Packed) -> bool {
     use icu_collator::provider::{Baked, CollationMetadataV1};
     use icu_provider::prelude::*;
-    if options != Packed::new(false, 3, false, false, 0, 0) {
+    if options != Packed::new(false, options.level(), false, options.numeric(), 0, 0) {
         return false;
     }
     let prefs = CollatorPreferences::from(&icu_locale(data_locale));
@@ -801,7 +982,13 @@ pub fn locale_compare_ascii<'s>(
         return None;
     }
     match (cx.json_units(s), cx.json_units(that)) {
-        (JsStr::Latin1(x), JsStr::Latin1(y)) => root_ascii_order(x, y),
+        // (names: too short to look for a shared part)
+        (JsStr::Latin1(x), JsStr::Latin1(y))
+            if x.len().min(y.len()) < 32 && is_printable_ascii(x) && is_printable_ascii(y) =>
+        {
+            Some(order_of_known(x, y, 3))
+        }
+        (JsStr::Latin1(x), JsStr::Latin1(y)) => root_order::<false>(x, y, 3),
         _ => None,
     }
 }
@@ -845,17 +1032,68 @@ pub fn locale_compare<'s>(
     locales: Local<'s>,
     options: Local<'s>,
 ) -> JsResult<Ordering> {
-    if locales.is_undefined() && options.is_undefined() {
-        let c = cache::get_or_make_default(Service::Collator, || {
-            let r = default_resolved(&resolve::default_locale(cx));
-            make_collator(&r.locale, r.options).or_else(|| make_collator("und", r.options))
-        });
-        if let Some(c) = c {
-            return Ok(icu_compare(&c.as_borrowed(), s, that));
-        }
+    if locales.is_undefined()
+        && options.is_undefined()
+        && let Some(c) = default_collator(cx)
+    {
+        return Ok(icu_compare(&c.as_borrowed(), s, that));
     }
     let r = initialize(cx, locales, options)?;
     Ok(compare_strings(&r.locale, r.options, s, that))
+}
+
+/// [`locale_compare`] with `locales` and `options` undefined for two flat strings of at most [`POLL_UNITS`] units,
+/// with no copy of a two-byte text; `None` for longer ones.
+pub fn locale_compare_flat<'s>(
+    cx: &mut Cx<'s>,
+    s: Local<'s, FlatStr>,
+    that: Local<'s, FlatStr>,
+) -> Option<Ordering> {
+    let c = default_collator(cx)?;
+    compare_flat(cx, s, that, |x, y| icu_compare(&c.as_borrowed(), x, y))
+}
+
+/// The most units of a text in [`compare_flat`]: the compare polls for no interrupt.
+const FLAT_UNITS: usize = 4 * POLL_UNITS;
+
+/// `compare` with the units of two flat strings of at most [`FLAT_UNITS`] units; `None` for longer ones. No GC
+/// point.
+fn compare_flat<'s>(
+    cx: &Cx<'s>,
+    x: Local<'s, FlatStr>,
+    y: Local<'s, FlatStr>,
+    compare: impl FnOnce(&[u16], &[u16]) -> Ordering,
+) -> Option<Ordering> {
+    let (x, y) = (cx.json_units(x), cx.json_units(y));
+    if x.len() > FLAT_UNITS || y.len() > FLAT_UNITS {
+        return None;
+    }
+    let (mut a, mut b) = ([0; WIDENED], [0; WIDENED]);
+    let (a, b) = (widened(x, &mut a), widened(y, &mut b));
+    Some(compare(&a, &b))
+}
+
+/// The most units of a one-byte text that [`widened`] puts into the buffer of the caller.
+const WIDENED: usize = 64;
+
+/// The units of `text`, with those of a one-byte text in `buffer` or in a vector.
+fn widened<'a>(text: JsStr<'a>, buffer: &'a mut [u16; WIDENED]) -> Cow<'a, [u16]> {
+    match text {
+        JsStr::Utf16(u) => Cow::Borrowed(u),
+        JsStr::Latin1(t) if t.len() <= WIDENED => {
+            buffer.iter_mut().zip(t).for_each(|(u, &b)| *u = b.into());
+            Cow::Borrowed(&buffer[..t.len()])
+        }
+        JsStr::Latin1(t) => Cow::Owned(t.iter().map(|&b| b.into()).collect()),
+    }
+}
+
+/// The collator of [`locale_compare`] with `locales` and `options` undefined.
+fn default_collator(cx: &mut Cx<'_>) -> Option<Rc<Collator>> {
+    cache::get_or_make_default(Service::Collator, || {
+        let r = default_resolved(&resolve::default_locale(cx));
+        make_collator(&r.locale, r.options).or_else(|| make_collator("und", r.options))
+    })
 }
 
 /// The resolution of InitializeCollator with `locales` and `options` undefined and the
@@ -970,15 +1208,28 @@ fn compare_function<'s>(
     // 3-6. Let X be ? ToString(x); let Y be ? ToString(y).
     let x = cx.to_string(args.get(0))?;
     let y = cx.to_string(args.get(1))?;
-    let (locale, options) = read(cx, collator)?;
-    let c = collator_for(&locale, options);
-    if c.as_ref()
-        .is_some_and(|c| c.is_root_ascii(&locale, options))
-    {
-        let (x, y): (Local<'s, FlatStr>, Local<'s, FlatStr>) = (cx.flatten(x)?, cx.flatten(y)?);
-        if let (JsStr::Latin1(x), JsStr::Latin1(y)) = (cx.json_units(x), cx.json_units(y))
-            && let Some(o) = root_ascii_order(x, y)
+    let locale = cx.slot(collator, CLASS, SLOT_LOCALE)?;
+    let locale = cx.to_string(locale)?;
+    let options = cx.slot(collator, CLASS, SLOT_OPTIONS)?;
+    let options = Packed(options.as_int32().unwrap_or(0) as u32);
+    // GC points: the strings live in this frame.
+    let (flat_x, flat_y): (Local<'s, FlatStr>, Local<'s, FlatStr>) =
+        (cx.flatten(x)?, cx.flatten(y)?);
+    let locale = cx.flatten(locale)?;
+    // (a locale is ASCII text)
+    let locale = match cx.json_units(locale) {
+        JsStr::Latin1(t) => core::str::from_utf8(t).unwrap_or("und"),
+        JsStr::Utf16(_) => "und",
+    };
+    let c = collator_for(locale, options);
+    if let Some(kept) = &c {
+        if let (JsStr::Latin1(x), JsStr::Latin1(y)) = (cx.json_units(flat_x), cx.json_units(flat_y))
+            && let Some(o) = kept.root_order(locale, options, x, y)
         {
+            return Ok(Local::int32(ordering_value(o)));
+        }
+        let compare = |x: &[u16], y: &[u16]| icu_compare(&kept.collator.as_borrowed(), x, y);
+        if let Some(o) = compare_flat(cx, flat_x, flat_y, compare) {
             return Ok(Local::int32(ordering_value(o)));
         }
     }
@@ -1395,6 +1646,13 @@ mod tests {
                 want,
                 "plain long {s}"
             );
+            // The same behind a SPACE, the variable where [`boundary`] cuts the shared part of a plain collator.
+            let (x, y) = (
+                u16s("aaaaaaaaaaaa \u{ad}\u{301}b"),
+                u16s("aaaaaaaaaaaa \u{ad}b"),
+            );
+            assert_eq!(boundary(&x, common_prefix(&x, &y)), 13);
+            assert_eq!(compare_strings("en", shifted, &x, &y), Ordering::Equal);
         }
     }
 
@@ -1716,6 +1974,95 @@ mod tests {
         assert_eq!(cmp("es", base, "n", "\u{f1}"), -1);
     }
 
+    /// [`root_order`] with the options of `localeCompare`.
+    fn root_ascii_order(x: &[u8], y: &[u8]) -> Option<Ordering> {
+        root_order::<false>(x, y, 3)
+    }
+
+    /// [`root_order`] is the order of the collator for random texts of all its characters, at each sensitivity and
+    /// with numbers by their value.
+    #[test]
+    fn root_order_at_each_level() {
+        let known: Vec<u8> = (0..=255)
+            .filter(|&b| WEIGHTS[usize::from(b)] != 0)
+            .collect();
+        assert_eq!(known.len(), 95 + 53);
+        let mut r = Rng(0x51AB_7E0C_9D34_2F61);
+        let mut decided = 0;
+        for (level, numeric) in (0..4).flat_map(|l| [(l, false), (l, true)]) {
+            let options = Packed::new(false, level, false, numeric, 0, 0);
+            assert!(has_root_ascii_order("en", options));
+            let c = make_collator("en", options).unwrap();
+            for n in 0..30_000 {
+                // Few characters, so that many pairs differ at one level only.
+                let sets: [&[u8]; 4] = [
+                    b"0012 a",
+                    b"aA\xe1\xc1\xe0\xe4\xe3",
+                    b"eE\xe9n\xf1N\xd1o ",
+                    &known,
+                ];
+                let set = sets[n % 4];
+                let mut text = |shared: &[u8]| {
+                    let mut t = shared.to_vec();
+                    t.extend((0..r.below(9)).map(|_| set[r.below(set.len())]));
+                    t
+                };
+                let shared = [text(b""), text(b""), text(b"")].concat().repeat(1 + n % 5);
+                let shared = &shared[..shared.len() * (n % 3) / 2];
+                let (x, y) = (text(shared), text(shared));
+                let wide = |w: &[u8]| w.iter().map(|&b| u16::from(b)).collect::<Vec<u16>>();
+                let order = if numeric {
+                    root_order::<true>(&x, &y, level)
+                } else {
+                    root_order::<false>(&x, &y, level)
+                };
+                let icu = icu_compare_all(&c.as_borrowed(), false, &wide(&x), &wide(&y));
+                assert_eq!(order, Some(icu), "{level} {numeric} {x:x?} {y:x?}");
+                decided += usize::from(icu != Ordering::Equal);
+            }
+        }
+        assert!(decided > 100_000);
+        // More digits than ICU puts into one number.
+        let long = [b'1'; 260];
+        assert_eq!(root_order::<true>(&long, b"1", 3), None);
+        assert!(root_order::<false>(&long, b"1", 3).is_some());
+    }
+
+    /// [`icu_compare`] starts at a space of the shared part: the same order as with the whole texts, for every locale
+    /// and with accents, letter groups, lone surrogates and jamo on both sides of the space.
+    #[test]
+    fn the_shared_part_decides_nothing() {
+        let mut r = Rng(0x0DD5_71A3_66E2_9B1F);
+        let mut cut = 0;
+        for l in available::locales() {
+            for options in [
+                default_resolved(l).options,
+                Packed::new(false, 1, false, true, 0, 0),
+            ] {
+                let Some(c) = make_collator(l, options) else {
+                    continue;
+                };
+                let c = c.as_borrowed();
+                let shifted = c.resolved_options().alternate_handling == AlternateHandling::Shifted;
+                for _ in 0..40 {
+                    let mut x = random_text(&mut r, 6);
+                    x.push(0x20);
+                    x.extend(random_text(&mut r, 4));
+                    let mut y = x.clone();
+                    x.extend(random_text(&mut r, 4));
+                    y.extend(random_text(&mut r, 4));
+                    cut += usize::from(!shifted && boundary(&x, common_prefix(&x, &y)) > 0);
+                    assert_eq!(
+                        icu_compare(&c, &x, &y),
+                        icu_compare_all(&c, shifted, &x, &y),
+                        "{l} {x:x?} {y:x?}"
+                    );
+                }
+            }
+        }
+        assert!(cut > 5_000, "{cut}");
+    }
+
     /// The options of `localeCompare` with no locale and no options, for a root locale.
     fn default_options() -> Packed {
         Packed::new(false, 3, false, false, 0, 0)
@@ -1839,9 +2186,7 @@ mod tests {
         // Not with other options.
         for p in [
             Packed::new(true, 3, false, false, 0, 0),
-            Packed::new(false, 0, false, false, 0, 0),
             Packed::new(false, 3, true, false, 0, 0),
-            Packed::new(false, 3, false, true, 0, 0),
             Packed::new(false, 3, false, false, 2, 0),
             Packed::new(false, 3, false, false, 0, 1),
         ] {
@@ -1855,8 +2200,10 @@ mod tests {
             (&b"a\0"[..], &b"a"[..]),
             (b"a", b"\x7f"),
             (b"a\tb", b"a b"),
-            (b"caf\xe9", b"cafe"),
+            (b"caf\xe6", b"cafe"),
             (b"b", b"a\xad"),
+            (b"l\xb7", b"l"),
+            (b"\xdf", b"ss"),
         ] {
             assert_eq!(root_ascii_order(x, y), None);
             assert_eq!(root_ascii_order(y, x), None);

@@ -13,8 +13,8 @@
 //!               shape and the fields, the quoted key from the shape's text
 //!               (Cx::json_shape_members); else EnumerableOwnProperties and Get (or the
 //!               PropertyList); then the same member steps for each key (`member`)
-//!               no gap: a member or an element with a primitive value is written by the VM in
-//!               one step (Cx::json_write_members, Cx::json_write_elements)
+//!               no replacer function: a member or an element with a primitive value is written by the VM in
+//!               one step (Cx::json_write_members_with, Cx::json_write_elements_with)
 //! state       out: the text so far (a JsonText: one-byte until the first code unit above
 //!             0xFF, then two-byte; no Values; its buffer stays for the next call), indent depth,
 //!             the cycle stack (the objects being serialized, innermost last: the first NEAR in
@@ -71,6 +71,9 @@ struct State<'s, 'l> {
     depth: usize,
     /// `[[Gap]]`.
     gap: Vec<u16>,
+    /// The start of a line: `,`, a newline and the gap as often as [`LONGEST_LINE`] allows; `,` alone with no gap;
+    /// nothing if the gap has a unit above U+00FF ([`State::line_at`]).
+    line: &'l [u8],
     /// The key `toJSON`, made at its first use.
     to_json: Option<Local<'s, JsKey>>,
     /// The key `rawJSON`, made at its first use.
@@ -197,6 +200,13 @@ pub(super) fn stringify<'s>(
     // The stack list comes after the property list (both LIFO), and only the stack gets
     // pushes from here on.
     let stack = cx.scratch_list();
+    let mut buffer;
+    let line = if gap.is_empty() {
+        &SPACES[..1]
+    } else {
+        buffer = [0; LONGEST_LINE];
+        line_of(&gap, &mut buffer)
+    };
     let mut state = State {
         replacer_function,
         property_list: has_property_list.then_some((&property_list, property_count)),
@@ -205,6 +215,7 @@ pub(super) fn stringify<'s>(
         stack_len: 0,
         depth: 0,
         gap,
+        line,
         to_json: None,
         raw_json: None,
         out: cx.json_text_begin(),
@@ -221,12 +232,59 @@ pub(super) fn stringify<'s>(
     Ok(cx.json_text_end(state.out)?.value())
 }
 
-impl State<'_, '_> {
-    /// True with no ReplacerFunction and no gap: a member or an element with a primitive value is
-    /// its text and nothing else (`Cx::json_write_members`).
+/// The bytes of [`State::line`]: some 15 levels of a gap of 4 spaces.
+const LONGEST_LINE: usize = 64;
+
+/// The line of a gap of spaces, and the one of a gap of tabs.
+static SPACES: [u8; LONGEST_LINE] = line_with(b' ');
+static TABS: [u8; LONGEST_LINE] = line_with(b'\t');
+
+const fn line_with(unit: u8) -> [u8; LONGEST_LINE] {
+    let mut line = [unit; LONGEST_LINE];
+    line[0] = b',';
+    line[1] = b'\n';
+    line
+}
+
+/// [`State::line`] for `gap`, which is not empty; in `buffer` if it is another gap.
+fn line_of<'b>(gap: &[u16], buffer: &'b mut [u8; LONGEST_LINE]) -> &'b [u8] {
+    let only = |unit: u8| gap.iter().all(|&u| u == u16::from(unit));
+    if only(b' ') {
+        return &SPACES;
+    }
+    if only(b'\t') {
+        return &TABS;
+    }
+    *buffer = SPACES;
+    for (to, &u) in buffer[2..].iter_mut().zip(gap.iter().cycle()) {
+        let Ok(u) = u8::try_from(u) else {
+            return &[];
+        };
+        *to = u;
+    }
+    buffer
+}
+
+impl<'l> State<'_, 'l> {
+    /// `,`, and with a gap a newline and the gap `depth` times behind it. `None` for a gap that is not one-byte text,
+    /// or an indent that is too long for [`State::line`].
     #[inline(always)]
-    fn plain(&self) -> bool {
-        self.replacer_function.is_undefined() && self.gap.is_empty()
+    fn line_at(&self, depth: usize) -> Option<&'l [u8]> {
+        self.line.get(
+            ..if self.gap.is_empty() {
+                1
+            } else {
+                2 + self.gap.len() * depth
+            },
+        )
+    }
+
+    /// With no ReplacerFunction a member or an element with a primitive value is its text and nothing else
+    /// (`Cx::json_write_members`): what goes between two of them.
+    #[inline(always)]
+    fn separator(&self, depth: usize) -> Option<&'l [u8]> {
+        self.line_at(depth)
+            .filter(|_| self.replacer_function.is_undefined())
     }
 }
 
@@ -485,6 +543,10 @@ fn enter<'s>(
 
 /// A newline and `[[Indent]]` (the gap `depth` times), for a non-empty gap.
 fn newline_indent<'s>(cx: &mut Cx<'s>, state: &mut State<'s, '_>, depth: usize) -> JsResult<()> {
+    if let Some(line) = state.line_at(depth) {
+        state.out.push_ascii(&line[1..]);
+        return Ok(());
+    }
     state.out.push_ascii(b"\n");
     for _ in 0..depth {
         let gap = core::mem::take(&mut state.gap);
@@ -514,14 +576,15 @@ fn serialize_object<'s>(
     // Steps 6 and 8 from the shape (JSON-STRINGIFY-FAST and JSON-KEY-FAST,
     // `Cx::json_shape_members`): K and each Get(value, P) are read from the shape and the
     // fields of a plain object, and the quoted key from the shape's text; each member then
-    // takes the steps below (`member`). With no gap a member with a primitive value goes into the
+    // takes the steps below (`member`). A member with a primitive value goes into the
     // text with no step here (JSON-PLAIN, `Cx::json_write_members`). Not with a PropertyList (its
     // K is the list) or a ReplacerFunction (the spec steps run for each call).
     if state.property_list.is_none()
-        && state.plain()
-        && let Some(any) = cx.json_write_members(
+        && let Some(separator) = state.separator(indent)
+        && let Some(any) = cx.json_write_members_with(
             value,
             MAX_STRING_LENGTH,
+            separator,
             state,
             |state| &mut state.out,
             |cx, state, key, text, v, mut any| {
@@ -626,11 +689,15 @@ fn member<'s>(
         state.out.push_ascii(&text[usize::from(!*any)..]);
         check_length(cx, state)?;
     } else {
-        if *any {
-            state.out.push_ascii(b",");
-        }
-        if gap {
-            newline_indent(cx, state, indent)?;
+        if gap && let Some(line) = state.line_at(indent) {
+            state.out.push_ascii(&line[usize::from(!*any)..]);
+        } else {
+            if *any {
+                state.out.push_ascii(b",");
+            }
+            if gap {
+                newline_indent(cx, state, indent)?;
+            }
         }
         if let Some(text) = p.text
             && !state.overflow
@@ -687,13 +754,13 @@ fn serialize_array<'s>(
     // 6. Let len be ? LengthOfArrayLike(value).
     let len = length_of_array_like(cx, value)?;
     state.out.push_ascii(b"[");
-    // 7. Let index be 0. 8. Repeat, while index < len, (JSON-PLAIN: an Array with no gap and no
-    //    ReplacerFunction)
-    let written = state.plain()
-        && cx.json_write_elements(
+    // 7. Let index be 0. 8. Repeat, while index < len, (JSON-PLAIN: an Array with no ReplacerFunction)
+    let written = if let Some(separator) = state.separator(indent) {
+        cx.json_write_elements_with(
             value,
             len,
             MAX_STRING_LENGTH,
+            separator,
             state,
             |state| &mut state.out,
             |cx, state, index, v| {
@@ -703,7 +770,10 @@ fn serialize_array<'s>(
                 }
                 check_length(cx, state)
             },
-        )?;
+        )?
+    } else {
+        false
+    };
     for index in if written { 0..0 } else { 0..len } {
         cx.poll_interrupt()?;
         if index > 0 {

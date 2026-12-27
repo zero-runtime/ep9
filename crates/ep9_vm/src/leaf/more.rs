@@ -625,8 +625,8 @@ fn atan2(_: &mut Cx, _: u64, y: u64, x: u64) -> u64 {
     both(y, x, ep9_math::atan2)
 }
 
-fn hypot(_: &mut Cx, _: u64, x: u64, y: u64) -> u64 {
-    both(x, y, |x, y| ep9_math::hypot_js(&[x, y]))
+pub(super) fn hypot(_: &mut Cx, _: u64, x: u64, y: u64) -> u64 {
+    both(x, y, ep9_math::hypot2_js)
 }
 
 // ---- Object (§20.1.2), Array (§23.1.3) -----------------------------------------------------------

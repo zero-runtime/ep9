@@ -425,7 +425,7 @@ pub(crate) fn to_f64(b: u64) -> f64 {
 /// BigInt.asIntN (`signed`) or BigInt.asUintN of the BigInt `b` with `bits` (already
 /// ToIndex). RangeError above the size limit. Takes the budget units of `b` first. GC point.
 pub(crate) fn as_n(cx: &mut Cx, b: u64, bits: u64, signed: bool) -> Res<u64> {
-    if let Some(r) = small::as_n(cx.rt(), view(&b), bits, signed) {
+    if let Some(r) = short_as_n(cx.rt(), b, bits, signed) {
         return Ok(r);
     }
     charge(cx, view(&b).digits.len())?;
@@ -435,6 +435,15 @@ pub(crate) fn as_n(cx: &mut Cx, b: u64, bits: u64, signed: bool) -> Res<u64> {
         digits::as_uint_n(view(&b), bits)
     };
     from_result(cx, r)
+}
+
+/// [`as_n`] of a short BigInt and width (`small.rs`), and of a wider one that keeps each bit of `b`: `b` itself. `None`
+/// for the others. GC point.
+pub(crate) fn short_as_n(rt: &Runtime, b: u64, bits: u64, signed: bool) -> Option<u64> {
+    if bits > small::WIDEST {
+        return small::keeps_all(view(&b), bits, signed).then_some(b);
+    }
+    small::as_n(rt, view(&b), bits, signed)
 }
 
 /// The BigInt of `n`. GC point.

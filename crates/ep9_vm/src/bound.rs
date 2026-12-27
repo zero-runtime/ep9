@@ -248,11 +248,11 @@ impl BindCache {
         if s != self.shape.get() {
             return None;
         }
-        let [length, name] = self
-            .fields
-            .get()
-            .map(|i| props::field_get(f, s, usize::from(i)));
-        Some((length, name))
+        // (no `map` over the pair: it can stay a call of its own, 5% of the instructions of a `bind` with
+        // arguments)
+        let [length, name] = self.fields.get();
+        let at = |i: u16| props::field_get(f, s, usize::from(i));
+        Some((at(length), at(name)))
     }
 
     /// Keeps the fields of `f`, whose own `length` and `name` are data properties. A shape of dictionary

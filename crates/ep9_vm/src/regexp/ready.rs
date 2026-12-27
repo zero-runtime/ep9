@@ -1044,13 +1044,13 @@ impl<'a> Splice<'a> {
 
     /// True if a unit of the pieces is above U+00FF.
     fn has_wide(self, spans: &[(u32, u32)], end: usize) -> bool {
-        let mut all = 0;
+        let mut wide = false;
         self.each_piece(spans, end, |p| {
             if let Input::Utf16(u) = p {
-                all = u.iter().fold(all, |all, &c| all | c);
+                wide = wide || string::any_wide(u);
             }
         });
-        all > 0xFF
+        wide
     }
 
     /// Writes the pieces, which have the length of `out`.

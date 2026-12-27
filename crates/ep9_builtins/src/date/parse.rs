@@ -41,7 +41,7 @@
 //!         [GMT[±HHMM] | UTC | Z]  [(text)]   (the forms ep9 had before; Y may be negative)
 //! ```
 
-use super::math::{make_date, make_day, make_time};
+use super::math::{make_date, make_day, make_time, time_of_fields};
 
 /// A parsed date: a UTC time value, or a local time value that the caller converts with
 /// UTC(t) (§21.4.1.26). Either may be out of range; the caller applies TimeClip.
@@ -70,9 +70,11 @@ pub fn parse_plain(s: &[u8]) -> Option<Parsed> {
     if !(is(4, b'-') && is(7, b'-') && (1..=days).contains(&day)) {
         return None;
     }
-    let date = make_day(f64::from(year), f64::from(month - 1), f64::from(day));
+    let time = |[hour, minute, second, ms]: [i32; 4]| {
+        time_of_fields([year, month - 1, day, hour, minute, second, ms].map(i64::from))
+    };
     if s.len() == 10 {
-        return Some(Parsed::Utc(make_date(date, 0.0)));
+        return Some(Parsed::Utc(time([0; 4])));
     }
     let (hour, minute) = (two(11)?, two(14)?);
     let (mut at, mut second, mut ms) = (16, 0, 0);
@@ -87,13 +89,7 @@ pub fn parse_plain(s: &[u8]) -> Option<Parsed> {
     if !(is(10, b'T') && is(13, b':') && hour < 24 && minute < 60 && second < 60) {
         return None;
     }
-    let time = make_time(
-        f64::from(hour),
-        f64::from(minute),
-        f64::from(second),
-        f64::from(ms),
-    );
-    let t = make_date(date, time);
+    let t = time([hour, minute, second, ms]);
     match s.get(at..)? {
         [] => Some(Parsed::Local(t)),
         [b'Z'] => Some(Parsed::Utc(t)),
@@ -110,18 +106,22 @@ pub fn parse(s: &str) -> Option<Parsed> {
     {
         return Some(p);
     }
-    let units: Vec<u16> = if s.is_ascii() {
-        s.bytes().map(u16::from).collect()
+    let parsed = if s.is_ascii() {
+        parse_v8(s.as_bytes())
     } else {
-        s.encode_utf16().collect()
+        parse_v8(&s.encode_utf16().collect::<Vec<u16>>())
     };
-    parse_v8(&units).or_else(|| parse_legacy(s))
+    parsed.or_else(|| parse_legacy(s))
 }
 
 /// A weekday name (an optional ',' after it) and a 4-digit year 0-99 ("00YY") as the 3rd
 /// word after it: "Www, DD Mmm 00YY ..." or "Www Mmm DD 00YY ..." (the forms of format.rs).
 fn is_formatted_low_year(s: &str) -> bool {
     use super::format::DAY_NAMES;
+    // (most texts have no such word)
+    if !s.as_bytes().windows(3).any(|w| w == b" 00") {
+        return false;
+    }
     let mut words = s.split(' ').filter(|w| !w.is_empty());
     let Some(day) = words.next() else {
         return false;
@@ -182,16 +182,30 @@ const KEYWORDS: [([u8; 3], Kw, i32); 27] = [
     (*b"t\0\0", Kw::TimeSeparator, 0),
 ];
 
-/// KeywordTable::Lookup: the kind and value of a word with the prefix `pre` and `len` units.
-fn keyword(pre: &[u32; 3], len: usize) -> (Kw, i32) {
-    for (name, kind, value) in KEYWORDS {
-        if pre.iter().zip(name).all(|(&p, n)| p == u32::from(n))
-            && (len <= 3 || kind == Kw::MonthName)
-        {
-            return (kind, value);
-        }
+/// The first 3 units of a word in one number.
+const fn packed(pre: [u32; 3]) -> u64 {
+    pre[0] as u64 | (pre[1] as u64) << 21 | (pre[2] as u64) << 42
+}
+
+/// The prefixes of [`KEYWORDS`] as [`packed`] has them.
+const PREFIXES: [u64; KEYWORDS.len()] = {
+    let mut all = [0; KEYWORDS.len()];
+    let mut i = 0;
+    while i < all.len() {
+        let name = KEYWORDS[i].0;
+        all[i] = packed([name[0] as u32, name[1] as u32, name[2] as u32]);
+        i += 1;
     }
-    (Kw::Invalid, 0)
+    all
+};
+
+/// KeywordTable::Lookup: the kind and value of a word with the prefix `pre` and `len` units.
+fn keyword(pre: [u32; 3], len: usize) -> (Kw, i32) {
+    let word = packed(pre);
+    match PREFIXES.iter().position(|&p| p == word) {
+        Some(i) if len <= 3 || KEYWORDS[i].1 == Kw::MonthName => (KEYWORDS[i].1, KEYWORDS[i].2),
+        _ => (Kw::Invalid, 0),
+    }
 }
 
 /// A token (V8 DateToken).
@@ -266,14 +280,14 @@ fn is_digit(c: u32) -> bool {
 }
 
 /// V8 InputReader and DateStringTokenizer: one token of look-ahead.
-struct Scanner<'a> {
-    s: &'a [u16],
+struct Scanner<'a, T> {
+    s: &'a [T],
     i: usize,
     next: Tok,
 }
 
-impl<'a> Scanner<'a> {
-    fn new(s: &'a [u16]) -> Self {
+impl<'a, T: Copy + Into<u32>> Scanner<'a, T> {
+    fn new(s: &'a [T]) -> Self {
         let mut sc = Scanner {
             s,
             i: 0,
@@ -285,7 +299,7 @@ impl<'a> Scanner<'a> {
 
     /// The unit at the cursor; 0 at the end (a unit 0 in the string ends it too, as in V8).
     fn ch(&self) -> u32 {
-        self.s.get(self.i).map_or(0, |&u| u32::from(u))
+        self.s.get(self.i).map_or(0, |&u| u.into())
     }
 
     fn peek(&self) -> Tok {
@@ -347,7 +361,7 @@ impl<'a> Scanner<'a> {
                 len += 1;
                 self.i += 1;
             }
-            let (kind, value) = keyword(&pre, len);
+            let (kind, value) = keyword(pre, len);
             return Tok::Word(kind, value, len);
         }
         if is_white_space_or_line_end(ch) {
@@ -577,7 +591,12 @@ fn read_ms(t: Tok) -> i32 {
 
 /// V8 ParseES5DateTime: the token for the legacy loop to go on with (`Tok::End` when the
 /// whole string is an ES5 date-time, `Tok::Invalid` when it fails for good).
-fn parse_es5(sc: &mut Scanner<'_>, day: &mut Day, time: &mut Time, tz: &mut Zone) -> Tok {
+fn parse_es5<T: Copy + Into<u32>>(
+    sc: &mut Scanner<'_, T>,
+    day: &mut Day,
+    time: &mut Time,
+    tz: &mut Zone,
+) -> Tok {
     // The date: [('-'|'+')yy]yyyy['-'MM['-'DD]].
     if let Some(sign) = sc.peek().sign() {
         // Keep the sign token for the legacy loop if it is not used here.
@@ -690,8 +709,8 @@ fn parse_es5(sc: &mut Scanner<'_>, day: &mut Day, time: &mut Time, tz: &mut Zone
     Tok::End
 }
 
-/// V8 DateParser::Parse on the UTF-16 units `s`.
-fn parse_v8(s: &[u16]) -> Option<Parsed> {
+/// V8 DateParser::Parse on the units `s`: the bytes of an ASCII text, or UTF-16.
+fn parse_v8<T: Copy + Into<u32>>(s: &[T]) -> Option<Parsed> {
     let mut sc = Scanner::new(s);
     let (mut day, mut time, mut tz) = (Day::default(), Time::default(), Zone::default());
     let mut token = parse_es5(&mut sc, &mut day, &mut time, &mut tz);
@@ -796,15 +815,7 @@ fn parse_v8(s: &[u16]) -> Option<Parsed> {
     let (year, month, date) = day.write()?;
     let [hour, minute, second, ms] = time.write()?;
     let offset = tz.write()?;
-    let tv = make_date(
-        make_day(f64::from(year), f64::from(month), f64::from(date)),
-        make_time(
-            f64::from(hour),
-            f64::from(minute),
-            f64::from(second),
-            f64::from(ms),
-        ),
-    );
+    let tv = time_of_fields([year, month, date, hour, minute, second, ms].map(i64::from));
     Some(match offset {
         Some(seconds) => Parsed::Utc(tv - seconds as f64 * 1000.0),
         None => Parsed::Local(tv),

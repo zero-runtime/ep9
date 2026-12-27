@@ -328,9 +328,19 @@ pub(super) fn locale_compare<'s>(
             Ordering::Equal
         }
         None => {
-            let s = units(cx, s.into())?;
-            let that_value = units(cx, that_value.into())?;
-            ep9_intl::collator::locale_compare(cx, &s, &that_value, locales, options)?
+            let flat = if plain {
+                ep9_intl::collator::locale_compare_flat(cx, s, that_value)
+            } else {
+                None
+            };
+            match flat {
+                Some(order) => order,
+                None => {
+                    let s = units(cx, s.into())?;
+                    let that_value = units(cx, that_value.into())?;
+                    ep9_intl::collator::locale_compare(cx, &s, &that_value, locales, options)?
+                }
+            }
         }
     };
     Ok(Local::int32(match order {

@@ -42,7 +42,7 @@
 
 use ep9_value::JsResult;
 
-use crate::abi::{Args, Cx as HostCx, Local};
+use crate::abi::{Args, Cx as HostCx, Local, ready};
 use crate::atoms::Atom;
 use crate::builtins::{
     self, BuiltinDef, BuiltinModule, BuiltinTable, ConstValue, IntrinsicDef, IntrinsicId,
@@ -1395,24 +1395,30 @@ pub(crate) fn error_to_string<'s>(
         ));
     }
     let rt = cx.rt();
-    let name = property::get(cx, o, rt.atom(Atom::Name))?;
-    let name = if name == UNDEFINED {
-        "Error".to_string()
-    } else {
-        conv::to_rust_string(cx, name)?
+    // GC points: `name` and `msg` live in this frame (CSS).
+    let name = match ready::get(cx, o, rt.atom(Atom::Name))? {
+        UNDEFINED => ready::of(rt).atom_of_text(rt, "Error"),
+        name => conv::to_string(cx, name)?,
     };
-    let msg = property::get(cx, o, rt.atom(Atom::Message))?;
-    let msg = if msg == UNDEFINED {
-        String::new()
-    } else {
-        conv::to_rust_string(cx, msg)?
+    let msg = match ready::get(cx, o, rt.atom(Atom::Message))? {
+        UNDEFINED => rt.atom(Atom::Empty),
+        msg => conv::to_string(cx, msg)?,
     };
-    let s = match (name.is_empty(), msg.is_empty()) {
-        (true, _) => msg,
-        (_, true) => name,
-        _ => format!("{name}: {msg}"),
-    };
-    Ok(local(object::new_string(rt, &s)))
+    if string::str_len(name) == 0 {
+        return Ok(local(msg));
+    }
+    if string::str_len(msg) == 0 {
+        return Ok(local(name));
+    }
+    let colon = ready::of(rt).atom_of_text(rt, ": ");
+    match string::concat_all(rt, &[name, colon, msg]) {
+        Some(s) => Ok(local(s)),
+        None => Err(error::throw_error(
+            cx,
+            ErrorKind::RangeError,
+            "Invalid string length",
+        )),
+    }
 }
 
 /// The getter of `Error.prototype.stack` (error-stack-accessor, Stage 3; test262

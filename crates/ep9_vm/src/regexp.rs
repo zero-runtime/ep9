@@ -1778,6 +1778,14 @@ pub(crate) fn has_initial_flags(rt: &Runtime, rx: u64, getters: &[BuiltinId; 9])
     true
 }
 
+/// [`has_initial_flags`], known from the check of an earlier call; false if there was none. Not a GC point.
+#[inline]
+pub(crate) fn has_checked_flags(rt: &Runtime, rx: u64, getters: &[BuiltinId; 9]) -> bool {
+    is_regexp(rx)
+        && rt.regexp_programs.flag_getters.get().as_ref() == Some(getters)
+        && with_plain(rt, rx, |p| Some(p.flags)) == Some(true)
+}
+
 /// The fuse that keeps the [`has_initial_flags`] check of `%RegExp.prototype%`.
 fn prototype_fuse() -> Descriptor {
     Descriptor::ProtoChain(ep9_facts::ProtoRef::Intrinsic(

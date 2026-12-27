@@ -1057,6 +1057,66 @@ pub(crate) fn substring(rt: &Runtime, s: u64, from: usize, to: usize) -> u64 {
     c.to_value().to_bits()
 }
 
+/// The most units of a result that [`concat_all`] writes in one piece.
+const MOST_JOINED: usize = 256;
+
+/// The strings `parts` in one string, as [`concat()`] of them from the left; `None` past [`MAX_STRING_LENGTH`]. A short
+/// result is flat. GC point: the parts live in the frame of the caller.
+pub(crate) fn concat_all(rt: &Runtime, parts: &[u64]) -> Option<u64> {
+    let len: usize = parts.iter().map(|&p| str_len(p)).sum();
+    if len == 0 || len > MOST_JOINED {
+        let mut all = rt.atom(Atom::Empty);
+        for &p in parts {
+            all = concat(rt, all, p)?;
+        }
+        return Some(all);
+    }
+    // (a rope with a two-byte part has the mark, though its units may all fit one byte: then the steps)
+    if parts.iter().any(|&p| is_two_byte(p)) {
+        let mut units = [0; MOST_JOINED];
+        let mut rest = &mut units[..len];
+        for &p in parts {
+            let (to, more) = rest.split_at_mut(str_len(p));
+            write_flat(p, to);
+            rest = more;
+        }
+        return Some(new_string_utf16(rt, &units[..len]));
+    }
+    Some(new_latin1_with(rt, len, |mut rest| {
+        for &p in parts {
+            let (to, more) = core::mem::take(&mut rest).split_at_mut(str_len(p));
+            write_flat(p, to);
+            rest = more;
+        }
+    }))
+}
+
+/// True if `s` is a SEQ_LATIN1 string with the bytes `text`.
+#[inline(always)]
+pub(crate) fn is_latin1_text(s: u64, text: &[u8]) -> bool {
+    cell_kind(s) == kind::SEQ_LATIN1.get()
+        && matches!(seq_units(cell(s), false), JsStr::Latin1(b) if eq_latin1(b, text))
+}
+
+/// True if a unit of `u` is above U+00FF.
+#[inline]
+pub(crate) fn any_wide(u: &[u16]) -> bool {
+    if u.len() > WIDE_BLOCK {
+        return any_wide_of_long(u);
+    }
+    u.iter().fold(0, |all, &c| all | c) > 0xFF
+}
+
+/// The units that [`any_wide_of_long`] looks at in one vector loop.
+const WIDE_BLOCK: usize = 512;
+
+/// [`any_wide`] of a long text: it ends at the first block that has such a unit.
+#[inline(never)]
+fn any_wide_of_long(u: &[u16]) -> bool {
+    u.chunks(WIDE_BLOCK)
+        .any(|b| b.iter().fold(0, |all, &c| all | c) > 0xFF)
+}
+
 // ---- thin strings (H19-Q4; used by atoms.rs) -------------------------------------------------
 
 /// The atom that `b` forwards to, if `b` is a THIN cell. Not a GC point.

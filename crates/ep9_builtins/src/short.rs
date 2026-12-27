@@ -368,6 +368,16 @@ pub(crate) fn regexp_source<'s>(
     crate::regexp::plain_source(cx, this)
 }
 
+/// get RegExp.prototype.flags of an unmodified RegExp.
+pub(crate) fn regexp_flags<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    _: Local<'s>,
+    _: Local<'s>,
+) -> Answer<'s> {
+    crate::regexp::plain_flags(cx, this)
+}
+
 // ---- TypedArray, ArrayBuffer (§23.2, §25.1) --------------------------------------------------------
 
 /// The receiver as a TypedArray that is in bounds, with its length.

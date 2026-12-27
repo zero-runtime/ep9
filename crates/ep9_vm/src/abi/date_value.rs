@@ -18,9 +18,17 @@ use crate::{call, object, shape};
 pub const DATE_IDS: [BuiltinId; 2] = [BuiltinId::new(12, 49), BuiltinId::new(12, 42)];
 
 /// The time value (a Number) of `b` if the guards hold. Not a GC point; runs no JS.
-#[inline]
+#[inline(always)]
 pub(crate) fn of_plain_date(rt: &Runtime, b: u64) -> Option<u64> {
-    if object::slot_class(b) != Some(ObjectClass::Date.id()) || !call::human_fast_paths(rt) {
+    if object::slot_class(b) != Some(ObjectClass::Date.id()) {
+        return None;
+    }
+    of_date(rt, b)
+}
+
+/// [`of_plain_date`] of a Date.
+fn of_date(rt: &Runtime, b: u64) -> Option<u64> {
+    if !call::human_fast_paths(rt) {
         return None;
     }
     let s = shape::shape_of(b);

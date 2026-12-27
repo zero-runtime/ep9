@@ -1,7 +1,9 @@
 //! `%RegExp.prototype%` methods and accessors (§22.2.6): exec, test, toString, flags, source
 //! and the eight flag accessors (RegExpHasFlag, §22.2.6.4.1).
 
-use ep9_vm::{Args, Cx, IntrinsicId, JsObject, JsResult, Local, ObjectClass, RegExpUse};
+use ep9_vm::{
+    Args, Cx, FlatStr, IntrinsicId, JsObject, JsResult, JsStr, Local, ObjectClass, RegExpUse,
+};
 
 use super::exec::{self, flag, is_regexp_object, slot};
 use super::fast;
@@ -104,12 +106,23 @@ pub(super) fn to_string<'s>(
     let flags = cx.get(r, "flags")?;
     let flags = cx.to_string(flags)?;
     // 5. Let result be the string-concatenation of "/", pattern, "/", and flags.
-    let mut result = vec![u16::from(b'/')];
-    result.extend(crate::string::units(cx, pattern)?);
-    result.push(u16::from(b'/'));
-    result.extend(crate::string::units(cx, flags)?);
+    let slash = cx.key("/").value().as_string().expect("the key is a text");
     // 6. Return result.
-    Ok(cx.new_string_utf16(&result)?.value())
+    Ok(cx.concat_all(&[slash, pattern, slash, flags])?.value())
+}
+
+/// [`flags`] of an unmodified RegExp whose `[[OriginalFlags]]` has the letters in the order of the getter: that string.
+/// `None` before the first call of [`flags`], which makes the check of the prototype. No GC point, no JS.
+pub(crate) fn plain_flags<'s>(cx: &mut Cx<'s>, r: Local<'s>) -> Option<Local<'s>> {
+    let o = r.as_object()?;
+    if !cx.regexp_has_checked_flags(o, &FLAG_GETTERS) {
+        return None;
+    }
+    let text = cx.slot(o, ObjectClass::RegExp, slot::FLAGS).ok()?;
+    let JsStr::Latin1(letters) = cx.json_units(text.downcast::<FlatStr>()?) else {
+        return None;
+    };
+    letters.is_sorted().then_some(text)
 }
 
 /// get RegExp.prototype.flags (§22.2.6.4).
@@ -239,6 +252,24 @@ pub(super) fn escape<'s>(
     let Some(s) = args.get(0).as_string() else {
         return Err(cx.throw_type_error("RegExp.escape requires a string"));
     };
+    let flat = cx.flatten(s)?;
+    if let JsStr::Latin1(text) = cx.json_units(flat)
+        && text.len() <= MOST_ESCAPED
+        && text.is_ascii()
+    {
+        // (each character gives at most 4)
+        let (mut few, mut more) = ([0; FEW_ESCAPED], Vec::new());
+        let room = text.len() * 4;
+        let out = match few.get_mut(..room) {
+            Some(out) => out,
+            None => {
+                more.resize(room, 0);
+                &mut more[..]
+            }
+        };
+        let n = escape_ascii(text, out);
+        return Ok(cx.new_string_latin1(&out[..n])?.value());
+    }
     let units = crate::string::units(cx, s)?;
     // The longest string the VM makes is checked before the buffer grows (the rule of the
     // string builders, `crate::string::MAX_LENGTH`; Codex M5-P2 r1 regexp2 2).
@@ -246,6 +277,66 @@ pub(super) fn escape<'s>(
         return Err(cx.throw_range_error("Invalid string length"));
     };
     Ok(cx.new_string_utf16(&escaped)?.value())
+}
+
+/// The longest text of [`escape_ascii`], and the room for a result on the stack.
+const MOST_ESCAPED: usize = 1 << 14;
+const FEW_ESCAPED: usize = 256;
+
+/// How RegExp.escape writes an ASCII character (`encode_for_regexp_escape`): 0 for itself, the letter behind a `\`, or
+/// [`HEX_ESCAPE`] for `\xHH`.
+const ESCAPES: [u8; 128] = {
+    let mut t = [0; 128];
+    let hex = b",-=<>#&!%:;@~'`\" ";
+    let mut i = 0;
+    while i < hex.len() {
+        t[hex[i] as usize] = HEX_ESCAPE;
+        i += 1;
+    }
+    let syntax = b"^$\\.*+?()[]{}|/";
+    i = 0;
+    while i < syntax.len() {
+        t[syntax[i] as usize] = syntax[i];
+        i += 1;
+    }
+    t[0x09] = b't';
+    t[0x0A] = b'n';
+    t[0x0B] = b'v';
+    t[0x0C] = b'f';
+    t[0x0D] = b'r';
+    t
+};
+const HEX_ESCAPE: u8 = 1;
+
+/// [`escape_units`] of an ASCII text in `out`, which has room for 4 bytes for each character: the length.
+fn escape_ascii(text: &[u8], out: &mut [u8]) -> usize {
+    let hex = |c: u8| {
+        let digit = |d: u8| b"0123456789abcdef"[usize::from(d)];
+        [b'\\', b'x', digit(c >> 4), digit(c & 15)]
+    };
+    let mut n = 0;
+    for (i, &c) in text.iter().enumerate() {
+        let to = &mut out[n..n + 4];
+        n += match ESCAPES[usize::from(c)] {
+            _ if i == 0 && c.is_ascii_alphanumeric() => {
+                to.copy_from_slice(&hex(c));
+                4
+            }
+            HEX_ESCAPE => {
+                to.copy_from_slice(&hex(c));
+                4
+            }
+            0 => {
+                to[0] = c;
+                1
+            }
+            letter => {
+                to[..2].copy_from_slice(&[b'\\', letter]);
+                2
+            }
+        };
+    }
+    n
 }
 
 /// Steps 2-5 of RegExp.escape (§22.2.5.1) on the code units of S, or `None` if the result

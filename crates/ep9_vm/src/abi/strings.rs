@@ -206,6 +206,33 @@ impl<'s> Cx<'s> {
         Ok(())
     }
 
+    /// The strings `parts` in one string. RangeError "Invalid string length" past the length limit. No JS. A GC
+    /// point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let r = iso
+    ///     .with_cx(|cx| {
+    ///         let (a, b) = (cx.new_string("a")?, cx.new_string("\u{4e2d}")?);
+    ///         let r = cx.concat_all(&[a, b, a])?;
+    ///         cx.to_rust_string(r)
+    ///     })
+    ///     .unwrap();
+    /// assert_eq!(r, "a\u{4e2d}a");
+    /// ```
+    pub fn concat_all(&mut self, parts: &[Local<'s, JsString>]) -> JsResult<Local<'s, JsString>> {
+        const MOST: usize = 8;
+        assert!(parts.len() <= MOST);
+        // GC point: the strings live in the frame of the caller, and here.
+        let mut bits = [0; MOST];
+        bits.iter_mut().zip(parts).for_each(|(b, p)| *b = p.bits());
+        match string::concat_all(self.rt(), &bits[..parts.len()]) {
+            Some(s) => Ok(Self::local(s)),
+            None => Err(self.throw_range_error("Invalid string length")),
+        }
+    }
+
     /// `s` with each span of `spans` (UTF-16 code units; in order, none starts before the end of
     /// the one before it) replaced by a string: `with[i]` for span `i`, or `with[0]` for all if
     /// `with` has one string. RangeError "Invalid string length" past the length limit. One
@@ -230,6 +257,27 @@ impl<'s> Cx<'s> {
         spans: &[(u32, u32)],
         with: &[Local<'s, JsString>],
     ) -> JsResult<Local<'s, JsString>> {
+        /// Up to here the parts of a result with a two-byte part go through a buffer: one walk over them, not two.
+        const FEW_UNITS: usize = 64;
+        /// Gives `put` the parts of the result in order: `s` with `with(i)` in the place of the span `i`.
+        fn each_part<'a>(
+            s: JsStr<'a>,
+            spans: &[(u32, u32)],
+            with: impl Fn(usize) -> JsStr<'a>,
+            mut put: impl FnMut(JsStr<'a>),
+        ) {
+            let part = |from: usize, to: usize| match s {
+                JsStr::Latin1(b) => JsStr::Latin1(&b[from..to]),
+                JsStr::Utf16(u) => JsStr::Utf16(&u[from..to]),
+            };
+            let mut last = 0;
+            for (i, &(from, to)) in spans.iter().enumerate() {
+                put(part(last, from as usize));
+                put(with(i));
+                last = to as usize;
+            }
+            put(part(last, s.len()));
+        }
         let s = s.into().bits();
         if spans.is_empty() {
             return Ok(Self::local(s));
@@ -260,9 +308,23 @@ impl<'s> Cx<'s> {
             latin1 &= matches!(string::view(self.cx, w), JsStr::Latin1(_));
         }
         let rt = self.rt();
-        if latin1 && len != 0 && crate::call::human_fast_paths(rt) {
+        let fast = crate::call::human_fast_paths(rt);
+        let view = |b: u64| string::view(self.cx, b);
+        let new_view = |i: usize| view(new_text(i));
+        // Writes the parts of the result.
+        let fill = |mut out: &mut [u16]| {
+            each_part(view(s), spans, new_view, |p| {
+                let (to, rest) = core::mem::take(&mut out).split_at_mut(p.len());
+                match p {
+                    JsStr::Latin1(b) => to.iter_mut().zip(b).for_each(|(t, &c)| *t = c.into()),
+                    JsStr::Utf16(u) => to.copy_from_slice(u),
+                }
+                out = rest;
+            });
+        };
+        if fast && latin1 && len != 0 {
             crate::call::fast_hit!(34);
-            let bytes = |b: u64| match string::view(self.cx, b) {
+            let bytes = |b: u64| match view(b) {
                 JsStr::Latin1(b) => b,
                 JsStr::Utf16(_) => unreachable!("checked above"),
             };
@@ -282,18 +344,44 @@ impl<'s> Cx<'s> {
             });
             return Ok(Self::local(made));
         }
-        let mut out = JsonText::new();
-        let mut put = |b: u64, from: usize, to: usize| match string::view(self.cx, b) {
-            JsStr::Latin1(b) => out.push_ascii(&b[from..to]),
-            JsStr::Utf16(u) => out.push_units(&u[from..to]),
-        };
-        let mut last = 0;
-        for (i, &(from, to)) in spans.iter().enumerate() {
-            put(s, last, from as usize);
-            put(new_text(i), 0, string::str_len(new_text(i)));
-            last = to as usize;
+        if fast && len != 0 {
+            crate::call::fast_hit!(34);
+            // (a result with no unit above U+00FF is a one-byte string)
+            let made = if len <= FEW_UNITS {
+                let mut units = [0; FEW_UNITS];
+                fill(&mut units[..len]);
+                string::new_string_utf16(rt, &units[..len])
+            } else {
+                let mut wide = false;
+                each_part(view(s), spans, new_view, |p| {
+                    if let JsStr::Utf16(u) = p {
+                        wide = wide || string::any_wide(u);
+                    }
+                });
+                if wide {
+                    string::new_utf16_with(rt, len, fill)
+                } else {
+                    string::new_latin1_with(rt, len, |mut out| {
+                        each_part(view(s), spans, new_view, |p| {
+                            let (to, rest) = core::mem::take(&mut out).split_at_mut(p.len());
+                            match p {
+                                JsStr::Latin1(b) => string::copy_bytes(to, b),
+                                JsStr::Utf16(u) => {
+                                    to.iter_mut().zip(u).for_each(|(t, &c)| *t = c as u8);
+                                }
+                            }
+                            out = rest;
+                        });
+                    })
+                }
+            };
+            return Ok(Self::local(made));
         }
-        put(s, last, n);
+        let mut out = JsonText::new();
+        each_part(view(s), spans, new_view, |p| match p {
+            JsStr::Latin1(b) => out.push_ascii(b),
+            JsStr::Utf16(u) => out.push_units(u),
+        });
         self.json_text_finish(out)
     }
 

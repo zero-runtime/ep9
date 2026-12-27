@@ -367,27 +367,60 @@ const PLAIN_STRING: usize = 1024;
 /// The elements between two looks at the poll budget.
 const POLLS: u32 = 32;
 
+/// What goes before the text of a value: the separator and the key of a member.
+trait Before {
+    fn push(&self, out: &mut JsonText);
+}
+
+impl Before for &[u8] {
+    #[inline(always)]
+    fn push(&self, out: &mut JsonText) {
+        out.push_ascii(self);
+    }
+}
+
+/// A line of an indented text: the separator (`,`, a newline and the indent), then the quoted key and its colon.
+struct Line<'a> {
+    separator: &'a [u8],
+    key: &'a [u8],
+}
+
+impl Before for Line<'_> {
+    #[inline(always)]
+    fn push(&self, out: &mut JsonText) {
+        out.push_ascii(self.separator);
+        out.push_ascii(self.key);
+        out.push_ascii(b" ");
+    }
+}
+
 /// Appends `before` and the JSON text of `v` if `v` is null, a Boolean, a Number or a flat string of
 /// at most [`PLAIN_STRING`] units; else appends nothing and gives false. Not a GC point.
 #[inline(always)]
-fn push_plain(rt: &Runtime, kernel: Kernel, before: &[u8], v: u64, out: &mut JsonText) -> bool {
+fn push_plain(
+    rt: &Runtime,
+    kernel: Kernel,
+    before: impl Before,
+    v: u64,
+    out: &mut JsonText,
+) -> bool {
     if kinds::is_string(v) {
         // A string made with `+` is flat from its first use on.
         if !(string::is_seq(v) || string::is_flat(v)) || string::str_len(v) > PLAIN_STRING {
             return false;
         }
         call::fast_hit!(8);
-        out.push_ascii(before);
+        before.push(out);
         string::json_quote(kernel, v, out);
         return true;
     }
     let l: Local<'_> = Local::from_bits(v);
     if let Some(i) = l.as_int32() {
         call::fast_hit!(24);
-        out.push_ascii(before);
+        before.push(out);
         out.push_int(i);
     } else if let Some(d) = l.as_number() {
-        out.push_ascii(before);
+        before.push(out);
         if d.is_finite() {
             call::fast_hit!(24);
             shape_cache::json::push_double(rt, d, out);
@@ -395,10 +428,10 @@ fn push_plain(rt: &Runtime, kernel: Kernel, before: &[u8], v: u64, out: &mut Jso
             out.push_ascii(b"null");
         }
     } else if let Some(b) = l.as_bool() {
-        out.push_ascii(before);
+        before.push(out);
         out.push_ascii(if b { b"true" } else { b"false" });
     } else if l.is_null() {
-        out.push_ascii(before);
+        before.push(out);
         out.push_ascii(b"null");
     } else {
         return false;
@@ -439,6 +472,53 @@ impl<'s> Cx<'s> {
         &mut self,
         o: Local<'s, JsObject>,
         limit: usize,
+        state: &mut T,
+        out: impl Fn(&mut T) -> &mut JsonText,
+        other: impl FnMut(
+            &mut Self,
+            &mut T,
+            Local<'s, JsKey>,
+            Option<&[u8]>,
+            Local<'s>,
+            bool,
+        ) -> JsResult<bool>,
+    ) -> JsResult<Option<bool>> {
+        self.json_write_members_with(o, limit, b",", state, out, other)
+    }
+
+    /// [`Cx::json_write_members`] for a text with a gap: `separator` goes between two members. It is `,`, a newline and
+    /// the indent. The part behind the `,` also goes before the first member, and a space follows each key. With `,`
+    /// alone there is no gap. GC point.
+    pub fn json_write_members_with<T>(
+        &mut self,
+        o: Local<'s, JsObject>,
+        limit: usize,
+        separator: &[u8],
+        state: &mut T,
+        out: impl Fn(&mut T) -> &mut JsonText,
+        other: impl FnMut(
+            &mut Self,
+            &mut T,
+            Local<'s, JsKey>,
+            Option<&[u8]>,
+            Local<'s>,
+            bool,
+        ) -> JsResult<bool>,
+    ) -> JsResult<Option<bool>> {
+        // (a loop of its own for each: a member with no gap is one copy)
+        if separator.len() == 1 {
+            self.write_members::<T, false>(o, limit, separator, state, out, other)
+        } else {
+            self.write_members::<T, true>(o, limit, separator, state, out, other)
+        }
+    }
+
+    /// [`Cx::json_write_members_with`]; `GAP`: `separator` is more than the `,`.
+    fn write_members<T, const GAP: bool>(
+        &mut self,
+        o: Local<'s, JsObject>,
+        limit: usize,
+        separator: &[u8],
         state: &mut T,
         out: impl Fn(&mut T) -> &mut JsonText,
         mut other: impl FnMut(
@@ -493,9 +573,18 @@ impl<'s> Cx<'s> {
             };
             let bytes = text.of(key);
             let to = out(state);
+            let skip = usize::from(!any);
             if let Some(bytes) = bytes
                 && to.len() <= limit
-                && push_plain(self.rt(), kernel, &bytes[usize::from(!any)..], v, to)
+                && if GAP {
+                    let line = Line {
+                        separator: &separator[skip..],
+                        key: &bytes[1..],
+                    };
+                    push_plain(self.rt(), kernel, line, v, to)
+                } else {
+                    push_plain(self.rt(), kernel, &bytes[skip..], v, to)
+                }
             {
                 any = true;
                 continue;
@@ -521,6 +610,41 @@ impl<'s> Cx<'s> {
         limit: usize,
         state: &mut T,
         out: impl Fn(&mut T) -> &mut JsonText,
+        other: impl FnMut(&mut Self, &mut T, u64, Local<'s>) -> JsResult<()>,
+    ) -> JsResult<bool> {
+        self.json_write_elements_with(a, len, limit, b",", state, out, other)
+    }
+
+    /// [`Cx::json_write_elements`] for a text with a gap: `separator` as in [`Cx::json_write_members_with`]. GC point.
+    #[allow(clippy::too_many_arguments)]
+    pub fn json_write_elements_with<T>(
+        &mut self,
+        a: Local<'s, JsObject>,
+        len: u64,
+        limit: usize,
+        separator: &[u8],
+        state: &mut T,
+        out: impl Fn(&mut T) -> &mut JsonText,
+        other: impl FnMut(&mut Self, &mut T, u64, Local<'s>) -> JsResult<()>,
+    ) -> JsResult<bool> {
+        // (a loop of its own for each, as for the members)
+        if separator.len() == 1 {
+            self.write_elements::<T, false>(a, len, limit, separator, state, out, other)
+        } else {
+            self.write_elements::<T, true>(a, len, limit, separator, state, out, other)
+        }
+    }
+
+    /// [`Cx::json_write_elements_with`]; `GAP`: `separator` is more than the `,`.
+    #[allow(clippy::too_many_arguments)]
+    fn write_elements<T, const GAP: bool>(
+        &mut self,
+        a: Local<'s, JsObject>,
+        len: u64,
+        limit: usize,
+        separator: &[u8],
+        state: &mut T,
+        out: impl Fn(&mut T) -> &mut JsonText,
         mut other: impl FnMut(&mut Self, &mut T, u64, Local<'s>) -> JsResult<()>,
     ) -> JsResult<bool> {
         let ab = a.bits();
@@ -538,7 +662,11 @@ impl<'s> Cx<'s> {
                 Some(v) => v,
                 None => property::get_index(self.cx, ab, i)?,
             };
-            let before: &[u8] = if i > 0 { b"," } else { b"" };
+            let before: &[u8] = match (GAP, i) {
+                (false, 0) => b"",
+                (false, _) => b",",
+                (true, _) => &separator[usize::from(i == 0)..],
+            };
             let to = out(state);
             if to.len() <= limit && push_plain(self.rt(), kernel, before, v, to) {
                 continue;
