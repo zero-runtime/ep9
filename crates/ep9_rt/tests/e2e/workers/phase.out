@@ -1,0 +1,7 @@
+text: immediate, timer; all: immediate,its immediate,message,stat,timer; exit 0
+CommonJS file: immediate, timer; all: immediate,its immediate,message,stat,timer; exit 0
+module: immediate, timer; all: immediate,its immediate,message,stat,timer; exit 0
+[ 'exit 3' ]
+[ 'exit 4' ]
+[ 'immediate', 'close', 'timer', 'exit 0' ]
+[ [ 0, true, 1 ], 'exit 0' ]

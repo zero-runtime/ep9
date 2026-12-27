@@ -1,7 +1,6 @@
-//! `node:worker_threads` without the Worker: MessageChannel, MessagePort, BroadcastChannel (also the
-//! lazy globals of these names), `receiveMessageOnPort`, the marks of `markAsUntransferable` and
-//! `markAsUncloneable`, the environment data and the constants of the main thread. `new Worker(..)`
-//! throws an error that says so.
+//! `node:worker_threads`: MessageChannel, MessagePort, BroadcastChannel (also the lazy globals of these
+//! names), `receiveMessageOnPort`, and the marks of `markAsUntransferable` and `markAsUncloneable`. The
+//! class Worker and what a worker knows of itself are in `node/worker.rs`.
 //!
 //! ```text
 //!  K.mods["ep9:worker_io"]         lib/worker_io.js (a port of node's lib/internal/worker/io.js) on
@@ -133,6 +132,19 @@ struct Port {
 }
 
 impl State {
+    /// The state of a runtime that shares the groups `names`.
+    pub(crate) fn new(names: GroupNames) -> State {
+        State {
+            names,
+            ..State::default()
+        }
+    }
+
+    /// The groups of BroadcastChannel, for a runtime that shares them.
+    pub(super) fn names(&self) -> GroupNames {
+        self.names.clone()
+    }
+
     fn end(&self, id: u32) -> Option<Arc<End>> {
         self.ports.borrow().get(&id).and_then(|p| p.end.clone())
     }
@@ -751,6 +763,44 @@ pub(crate) fn next(rt: &Shared, id: u32) -> Option<Arc<Message>> {
     }
 }
 
+/// [`next`] for a port that need not receive (node's `MessagePort::Drain`).
+pub(super) fn next_forced(rt: &Shared, id: u32) -> Option<Arc<Message>> {
+    let end = rt.threads.end(id)?;
+    match end.take(false)? {
+        Letter::Message(m) => Some(m),
+        Letter::Close => {
+            rt.lp.close_handle(id);
+            None
+        }
+    }
+}
+
+/// The handle id of the port `v`; `None` for any other value.
+pub(super) fn id_of<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    v: Local<'s>,
+) -> JsResult<Option<u32>> {
+    let Some(inner) = inner_of_k(cx, k)? else {
+        return Err(broken(cx));
+    };
+    let name = brand(cx, inner)?;
+    Ok(port_id(cx, name, v))
+}
+
+/// The value of the message `m`, with its ports and buffers made in this runtime.
+pub(super) fn read_message<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    m: &Message,
+) -> JsResult<Local<'s>> {
+    get(cx, k, RECORD)?;
+    let Some(inner) = inner_of_k(cx, k)? else {
+        return Err(broken(cx));
+    };
+    Ok(open(cx, inner, m)?.0)
+}
+
 /// The rest of the messages of the port `id` comes in the next POLL (`TriggerAsync`).
 pub(crate) fn again(rt: &Shared, id: u32) {
     if let Some(p) = rt.threads.ports.borrow().get(&id)
@@ -953,7 +1003,7 @@ fn is_marked_untransferable<'s>(
 // ---- the records -------------------------------------------------------------------------------------
 
 /// Makes `K.mods["ep9:worker_io"]`: `{ MessagePort, MessageChannel, BroadcastChannel,
-/// receiveMessageOnPort, isOpen, inner }`.
+/// receiveMessageOnPort, setupPortReferencing, isOpen, inner }`.
 pub(crate) fn make_io<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let inner: Local<'s, JsObject> = cx.new_array().into();
     let put = |cx: &mut Cx<'s>, at: Slot, v: Local<'s>| {
@@ -1022,7 +1072,11 @@ pub(crate) fn make_io<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<L
     let record = cx.new_object();
     cx.create_data_property_or_throw(record, "MessagePort", port_class)?;
     cx.create_data_property_or_throw(record, "MessageChannel", channel_class)?;
-    for name in ["BroadcastChannel", "receiveMessageOnPort"] {
+    for name in [
+        "BroadcastChannel",
+        "receiveMessageOnPort",
+        "setupPortReferencing",
+    ] {
         let v = cx.get_v(made, name)?;
         cx.create_data_property_or_throw(record, name, v)?;
     }
@@ -1065,7 +1119,7 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     let table: [(&str, u32, HostFn); 6] = [
         ("load", 1, host_load),
         ("errors", 0, event_target::host_errors),
-        ("process", 0, event_target::host_process),
+        ("self", 0, super::worker::host_self),
         ("markAsUntransferable", 1, mark_untransferable),
         ("markAsUncloneable", 1, mark_uncloneable),
         ("isMarkedAsUntransferable", 1, is_marked_untransferable),

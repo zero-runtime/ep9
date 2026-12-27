@@ -1,0 +1,24 @@
+error in a job: online | message job | error Error: x | exit 1
+exit in the job behind it: online | error Error: x | exit 3
+two errors in jobs: online | message job | error Error: x | exit 1
+exit event: online | message exit event 1 | message job | error Error: x | exit 1
+listener throws: online | message job | error Error: second | exit 1
+promise: online | message job | error Error: x | exit 1
+error of the entry: online | message tick | error Error: x | exit 1
+a tick throws first: online | error Error: tick | exit 1
+a tick exits first: online | exit 9
+exitCode of a tick: online | error Error: x | exit 1
+the error is taken: online | message tick | message x | message job | message immediate | exit 0
+exit in the entry: online | exit 2
+error in an immediate: online | error Error: x | exit 1
+job of exit: online | message job | exit 0
+async listener of exit: online | message a | message b | exit 5
+job of exit throws: online | message job | error Error: in a job | exit 0
+job of exit exits: online | exit 8
+async listener of exit throws: online | error Error: in exit | exit 0
+rejection in exit is taken: online | message ["taken",1] | exit 0
+listener of exit throws: online | error Error: in exit | exit 0
+listener of exit throws, exitCode: online | error Error: in exit | exit 4
+error in a listener is taken: online | message in exit | exit 0
+exit() and jobs: online | exit 2
+error and jobs: online | error Error: x | exit 1

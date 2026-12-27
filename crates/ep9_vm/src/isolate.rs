@@ -1304,3 +1304,14 @@ pub(crate) fn margin_for(stack_size: usize, debug: bool) -> usize {
         margin
     }
 }
+
+impl TerminateHandle {
+    /// [`Self::terminate`], and a loop of long host calls ends after the call that runs: a host call
+    /// that ends with this request there uses up the interrupt budget ([`InterruptHandle`]), so the next
+    /// back edge or function entry polls. With `terminate` such a loop goes on until its budget is out,
+    /// because a host call takes no unit.
+    pub fn terminate_promptly(&self) {
+        self.0
+            .fetch_or(crate::interp::interrupt::STOP, Ordering::Release);
+    }
+}

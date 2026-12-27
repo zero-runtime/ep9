@@ -72,6 +72,10 @@ impl Kit {
         }
     }
 
+    fn send_from(&self, name: &str, source: Source) {
+        self.signals.borrow()[name].1.send_from(source);
+    }
+
     fn close(&self, names: &[&str]) {
         for name in names {
             self.lp.close_handle(self.id(name));
@@ -109,6 +113,7 @@ impl TurnHost for Host {
         let text = match task {
             Task::Wake(id) => self.kit.name(id).to_string(),
             Task::Close(id) => format!("close-{}", self.kit.name(id)),
+            Task::End(id) => format!("end-{}", self.kit.name(id)),
             Task::Timer(id) | Task::Immediate(id) | Task::Completion { op: id, .. } => {
                 self.kit.names.borrow()[&id].clone()
             }
@@ -156,6 +161,123 @@ fn marks_go_in_the_order_of_the_system() {
         let want = pick(order, "b c d imm a b c t", "d c b imm a c d t");
         assert_eq!(h.run(), want, "{order:?}");
         assert!(!kit.lp.alive());
+    }
+}
+
+/// The marks of children (`c`, `d`) and of the end of a worker (`w`) beside those of two ports, in a loop that
+/// was busy: all of them come before the immediate, as in node.
+#[test]
+fn each_kind_of_mark_has_its_place() {
+    use Source::{Async, End, First, Pipe};
+    let marks = [
+        (
+            &[
+                ("p", Async),
+                ("c", Pipe),
+                ("c", End),
+                ("q", Async),
+                ("w", First),
+            ][..],
+            ["w p q c end-c imm", "p c end-c q w imm"],
+        ),
+        (
+            &[
+                ("d", Pipe),
+                ("c", Pipe),
+                ("d", End),
+                ("q", Async),
+                ("c", End),
+                ("p", Async),
+            ],
+            ["d c p q end-c end-d imm", "d c end-d q end-c p imm"],
+        ),
+        // (the word of a worker that waits comes with its end)
+        (
+            &[("w", Async), ("q", Async), ("w", First), ("p", Async)],
+            ["w p q imm close-w", "w q p imm close-w"],
+        ),
+        (
+            &[("w", First), ("w", Async), ("d", End), ("p", Async)],
+            ["w p end-d imm close-w", "w end-d p imm close-w"],
+        ),
+    ];
+    for order in BOTH {
+        for (sends, [listed, sent]) in marks {
+            let mut h = Host::new(order);
+            let kit = Rc::clone(&h.kit);
+            kit.open(&["c", "p", "d", "w", "q"]);
+            let closes = sends[0].0 == "w";
+            h.on("w", move |k| {
+                if closes {
+                    k.close(&["w"])
+                }
+            });
+            for (name, source) in sends {
+                kit.send_from(name, *source);
+            }
+            for name in ["c", "p", "d", "w", "q"] {
+                kit.lp.set_handle_ref(kit.id(name), false);
+            }
+            std::thread::sleep(Duration::from_millis(12));
+            kit.immediate("imm");
+            assert_eq!(h.run(), pick(order, listed, sent), "{order:?} {sends:?}");
+        }
+    }
+}
+
+/// The end of a child that came just now waits for the pass behind the CLOSE of its streams; with nothing of
+/// the child before it, it does not wait.
+#[test]
+fn the_end_of_a_child_comes_behind_its_streams() {
+    for order in BOTH {
+        let mut h = Host::new(order);
+        let kit = Rc::clone(&h.kit);
+        kit.open(&["c", "stream", "d", "p"]);
+        kit.send_from("c", Source::Pipe);
+        kit.send_from("d", Source::End);
+        kit.send_from("c", Source::End);
+        kit.send(&["p"]);
+        kit.immediate("imm");
+        h.on("c", |k| k.close(&["stream"]));
+        h.on("imm", |k| k.send(&["p"]));
+        h.on("end-c", |k| k.close(&["c", "d", "p"]));
+        let want = pick(
+            order,
+            "c p end-d imm close-stream p end-c close-p close-d close-c",
+            "c end-d p imm close-stream end-c close-p close-d close-c",
+        );
+        assert_eq!(h.run(), want, "{order:?}");
+
+        // A loop that has waited for the last bytes: the same, however late it wakes.
+        let mut handles = Handles::new(order);
+        let waker = Reactor::waker(&ParkReactor::new());
+        let (id, signal) = handles.open(|| waker).expect("a handle");
+        signal.send_from(Source::Pipe);
+        signal.send_from(Source::End);
+        std::thread::sleep(Duration::from_millis(12));
+        // (Listed: the end of the pipes puts it off once more, and a process that writes on does not)
+        use Source::{End, Pipe};
+        let passes: &[&[Source]] = match order {
+            Order::Listed => &[&[Pipe], &[Pipe], &[Pipe, End]],
+            Order::Sent => &[&[Pipe], &[End, Pipe]],
+        };
+        for (i, want) in passes.iter().enumerate() {
+            assert!(handles.ready());
+            let mut sweep = handles.start_sweep(i == 0).expect("a mark");
+            for source in *want {
+                assert_eq!(
+                    handles.next(&mut sweep),
+                    Some((id, *source)),
+                    "{order:?} {i}"
+                );
+            }
+            assert_eq!(handles.next(&mut sweep), None);
+            handles.end_sweep();
+            if i + 1 < passes.len() {
+                signal.send_from(Pipe);
+            }
+        }
+        assert!(!handles.ready());
     }
 }
 
@@ -425,7 +547,7 @@ fn random_passes_have_the_order_of_libuv() {
             };
             steps(&mut m, &mut h);
             let marked = m.list.iter().any(|h| h.1);
-            let mut sweep = h.start_sweep();
+            let mut sweep = h.start_sweep(false);
             // (also for the mark of a handle that closes)
             assert!(sweep.is_some() || !marked);
             std::mem::swap(&mut m.list, &mut m.queue);
@@ -435,7 +557,7 @@ fn random_passes_have_the_order_of_libuv() {
             }
             if let Some(sweep) = &mut sweep {
                 loop {
-                    let id = h.next(sweep);
+                    let id = h.next(sweep).map(|(id, _)| id);
                     assert_eq!(id, m.next());
                     if id.is_none() {
                         break;
@@ -470,8 +592,8 @@ fn a_new_handle_moves_few_others() {
         let mut want: VecDeque<u32> = (2..=1001).collect::<VecDeque<u32>>();
         for _ in 0..passes {
             first.send();
-            let mut sweep = h.start_sweep().expect("a mark");
-            assert_eq!(h.next(&mut sweep), Some(1));
+            let mut sweep = h.start_sweep(false).expect("a mark");
+            assert_eq!(h.next(&mut sweep), Some((1, Source::Async)));
             let new: Vec<u32> = (0..each)
                 .map(|_| h.open(|| waker.clone()).expect("a handle").0)
                 .collect::<Vec<u32>>();

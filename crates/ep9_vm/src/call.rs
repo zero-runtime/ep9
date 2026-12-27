@@ -1339,6 +1339,7 @@ fn host_return(cx: &mut Cx, r: Res<u64>, caller_fp: *mut u64, saved: *mut u64) -
     let rt = cx.rt();
     rt.stack().set_fp(caller_fp);
     restore_scratch(rt, saved);
+    spend_budget_if_asked(cx);
     r
 }
 
@@ -3146,4 +3147,18 @@ fn call_twin_from_rust(
     let caller = rt.stack().fp();
     let fi = crate::debug::twin(rt, function_info(f));
     call_bytecode(cx, f, fi, this, argc, arg, new_target, caller)
+}
+
+/// A prompt termination (`TerminateHandle::terminate_promptly`) that came by the end of a host call uses
+/// up the interrupt budget: the next loop back edge or call polls. The call itself takes no unit, and it
+/// can take long, so a loop of such calls would come to its poll after 10,000 of them.
+#[inline(always)]
+fn spend_budget_if_asked(cx: &mut Cx) {
+    // SAFETY: `cx.interrupt` points at the interrupt word of the runtime, which outlives the Cx (as in
+    // `slow::interrupt`).
+    let word = unsafe { &*cx.interrupt };
+    if word.load(core::sync::atomic::Ordering::Relaxed) & crate::interp::interrupt::PROMPT != 0 {
+        core::hint::cold_path();
+        cx.budget = cx.budget.min(0);
+    }
 }

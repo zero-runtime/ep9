@@ -89,6 +89,13 @@ fn make<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
         "now",
         PropertyDescriptor::data(now.into(), true, true, true),
     )?;
+    let elu = crate::node::event_loop_utilization;
+    let elu = cx.new_builtin_closure(elu, "eventLoopUtilization", 2, Local::undefined());
+    cx.define_property_or_throw(
+        proto,
+        "eventLoopUtilization",
+        PropertyDescriptor::data(elu.into(), true, false, true),
+    )?;
     let tag = cx.new_string("Performance")?;
     let sym = cx.well_known_symbol(WellKnownSymbol::TO_STRING_TAG);
     cx.define_property_or_throw(

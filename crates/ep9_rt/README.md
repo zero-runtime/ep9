@@ -52,6 +52,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the V8 stack API shim (map M4 W16 piece S1: `Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
 | MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, lib/fetch.js), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-73 (tests/hono/) | no |
 | M4 W6 P3 PORT | `node:worker_threads` without the Worker: MessageChannel, MessagePort, BroadcastChannel (`src/port.rs`, `src/node/worker_threads.rs`; the section below) | no |
+| M4 W6 WORKER | `new Worker()` of `node:worker_threads` (`src/node/worker.rs`, `lib/worker.js`; its section below) | no |
 | MVP W4-4 SERVE | `Ep9.serve` (lazy; src/serve.rs, lib/serve.js) on src/net/http.rs and `ep9_http`; `ep9rt --port` (the default-export rule) | no |
 
 ## Stage 1 rules
@@ -552,8 +553,8 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:child_process` | `child.rs`, `child/`, `lib/child_process.js` | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
 | `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` | all |
 | `node:readline` | `stream.rs`, `lib/readline.js` | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
-| `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`; `startupSnapshot.isBuildingSnapshot` |
-| `node:worker_threads` | `worker_threads.rs`, `lib/worker_io.js`, `lib/worker_threads.js` | all but the Worker (its section below) |
+| `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
+| `node:worker_threads` | `worker_threads.rs`, `worker.rs`, `lib/worker_io.js`, `lib/worker_threads.js`, `lib/worker.js` | the ports and the Worker (their sections below) |
 | the globals `AbortController`, `AbortSignal` | `abort.rs`, `lib/abort_controller.js` | all but the transfer to another thread |
 | `node:tty`, `process.stdin`, `process.stdout`, `process.stderr` | `stdio.rs`, `lib/tty.js`, `lib/colors.js` | all of `node:tty`; a stream of the class that node gives for a terminal, a file and a pipe. Of `net.Socket` only what these streams use: `connect` and `resetAndDestroy` throw and name themselves |
 | `node:os` | `sys.rs`, `os.rs`, `lib/os.js` | all |
@@ -732,16 +733,76 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   copied out and in again, two copies (`structuredClone` in one isolate copies nothing), a SharedArrayBuffer goes
   as its shared store, a port as its queue.
 - `src/port.rs` and `loop_/handles.rs` hold no JS value and work from any thread (the test
-  `two_loops_on_two_threads_talk`). For a Worker these are still missing: the start and the end of a
-  runtime on a second thread, and the table of the BroadcastChannel names of the first one
-  (`port::GroupNames`, a clone is the same table). The class goes into `makeWorker` of
-  `lib/worker_threads.js`.
-- Gaps: `new Worker()`, `moveMessagePortToContext` and the functions of `locks` throw an error that
-  names them. `postMessageToThread` finds no other thread. The property `prototype` of MessagePort and
+  `two_loops_on_two_threads_talk`).
+- Gaps: `moveMessagePortToContext` and the functions of `locks` throw an error that names them, and so
+  does `postMessageToThread` while there is another thread. The property `prototype` of MessagePort and
   MessageChannel is not writable, and their source text starts with `class`. A closed port in
   `structuredClone` gives a DataCloneError, and `receiveMessageOnPort` of a port that was moved in the
   same tick gives undefined; node 24.22.1 ends with a segmentation fault in both.
 - Tests: `loop_/handles_tests.rs`, the unit tests of `port.rs`, `tests/e2e/threads/`.
+
+## node:worker_threads: the Worker
+
+```text
+ the thread of the parent                          the thread "ep9-worker-<id>"
+ new Worker(entry, options)  lib/worker.js
+   n.open()   a loop handle, a Link
+   n.start()  the start record, cloned ──────────► a Runtime of its own: isolate, loop, loader
+ 'online'  ◄── the loop handle ◄── Link ◄───────── before the entry runs
+ 'message' ◄── the public port ◄────────────────── parentPort.postMessage()
+ 'error'   ◄── Link: serializeError(e), cloned ◄── an uncaught error
+ terminate()  Link::stop ────────────────────────► TerminateHandle + Waker
+ 'exit'    ◄── Link: the code; the thread is joined
+```
+
+- One worker is one OS thread with one `Runtime` (`src/node/worker.rs`). No JS value and no object of
+  an isolate crosses: only the queues of the ports, the `Link` (Rust data) and the shared blocks of
+  SharedArrayBuffers. A program that loads no `node:worker_threads` runs no code of this file but one
+  test at its end.
+- The entry is a file (also without its extension), a folder as `require` takes it, a file: or data: URL,
+  or a text (`eval: true`). It runs in a callback of the poll phase, as in node: its immediates come
+  first, then its timers, then what comes from outside.
+  `process` of a worker is node's: no `chdir`, no `abort`, an own copy of `env`, a `stdin` that has
+  ended. `process.exit()` ends the worker only. An exit code is any int32.
+- The end of a runtime (the last turn, `process.exit()`, an uncaught error, a termination) stops its
+  workers and joins them, for at most 2 s: a call into the system that does not return would hold it.
+  Then the main thread ends the process beside such a worker (node 24.22.1 on macOS waits without an end
+  if a worker reads a pipe that has no writer). A text of a worker that nobody reads is output of the
+  program: the end waits for its reader as it does for a text of the main thread, 10 s (node drops it).
+- `terminate()` ends JS code, `Atomics.wait`, a RegExp and the wait of a loop at their next look. A
+  loop of long calls of builtins ends after the call that runs (`ep9_vm`: `call::host_return`). One long
+  step of the engine is finished first: `<` on two strings of 16 MB, a long rope as a key, `toUpperCase`
+  of 8 MB, `eval` of a large text, a spread of a large object.
+- What the threads of a program share besides the ports: the current folder (`process.chdir()` of the
+  main thread is seen by every worker at its next read), the writes that wait for stdout and stderr (one
+  queue for each, so a line of one thread is never cut by another one), and on Windows the numbers of
+  open files. `process.title` and `process.env.TZ` of a worker change only what the worker itself reads.
+- A child process of a worker outlives it, as in node; a blocking call (`spawnSync`) of a worker that is
+  terminated kills its child and ends (node waits for the child). One waiting thread stays for each child
+  that still runs.
+- If a loop comes back late and several events wait, they come in node's order: the ends of workers and
+  the ports, the streams of children, the ends of children, then the immediates (`loop_/handles.rs`). One
+  thing is not copied: on Linux and macOS what node read in the pass just before keeps its place in front.
+- `process.hrtime()`, `process.uptime()` and `performance.now()` count from the start of the program in
+  every thread. On Windows the threads take the numbers of their files from one set.
+- At the end of a worker still run: the promise jobs behind an error, those that an `exit` listener
+  queues, and the ticks behind an error of the entry. One difference: an `exit` listener that throws
+  in `process.exit()` runs once, in node twice.
+- A worker writes to the stdout and stderr of the process at once. In node the text goes through the
+  parent's loop, so two threads that write can give another order. On Windows such a write to a pipe
+  waits for the reader, so `write` never gives `false` there. A pipe with no reader: in node the main
+  thread gets the error `EPIPE`, which ends the program; here the worker that writes gets it (the console
+  drops it, as that of the main thread does).
+- glibc: from the first worker on, freed blocks above 128 KB go back to the system
+  (`ep9_os::return_big_blocks`): 70 MB in place of 320 after 160 workers, but 1 MiB moved to a worker and
+  back takes 0.63 ms in place of 0.14.
+- The stack of a worker is `resourceLimits.stackSizeMb` (default: that of the main thread, reserved,
+  not used memory). The other three limits are shown and not enforced.
+- Gaps, each throws an error that names it: the options `stdin`, `stdout`, `stderr`, `env: SHARE_ENV`
+  and `trackUnmanagedFds: false`, `worker.stdout`, `worker.stderr`, `getHeapSnapshot`,
+  `getHeapStatistics`, `cpuUsage`, `startCpuProfile`, `startHeapProfile`. The names in `execArgv` are
+  not checked. A file number of one thread is not open in another one.
+- Tests: `node/worker/tests.rs`, `tests/e2e/workers/`.
 
 ## node:vm (map M4 W8)
 

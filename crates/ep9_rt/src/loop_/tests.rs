@@ -79,7 +79,11 @@ impl TurnHost for Rec {
         let immediate = matches!(task, Task::Immediate(_));
         self.owes = false;
         let id = match task {
-            Task::Timer(id) | Task::Immediate(id) | Task::Wake(id) | Task::Close(id) => id,
+            Task::Timer(id)
+            | Task::Immediate(id)
+            | Task::Wake(id)
+            | Task::Close(id)
+            | Task::End(id) => id,
             Task::Completion { op, result } => {
                 self.log.push(format!("completion {op} {result:?}"));
                 if let Some(f) = self.actions.get_mut(&op) {
@@ -290,6 +294,46 @@ fn f_an_unrefd_timer_does_not_keep_the_loop_alive() {
     r.run(RunMode::Default);
     assert_eq!(log(&r), "unref@10");
     assert!(!r.lp.set_timer_ref(u, false), "the timer ran: not live");
+}
+
+/// [`Loop::start_in_poll`]: the caller was in POLL, so the run goes on with CHECK and CLOSE, then the
+/// timers, and only the first run does.
+#[test]
+fn a_run_that_starts_in_poll_goes_on_with_check() {
+    let mut r = Rec::new();
+    r.lp.start_in_poll();
+    // (handles have ids of their own, 1 and 2 here: the tasks take others, so each has its own action)
+    while r.lp.next_id() < 10 {}
+    r.timer("timer", 0);
+    let (closes, _) = r.lp.open_handle().expect("a handle");
+    r.names.insert(closes, "close".into());
+    r.lp.close_handle(closes);
+    let (woken, signal) = r.lp.open_handle().expect("a handle");
+    r.names.insert(woken, "wake".into());
+    signal.send();
+    r.on(woken, move |lp| lp.close_handle(woken));
+    let outer = r.immediate("immediate");
+    r.names.insert(1_000, "inner".into());
+    r.on(outer, |lp| lp.add_immediate(1_000));
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "immediate@0 close@0 timer@0 wake@0 inner@0 wake@0");
+    // The next run is a common one.
+    r.log.clear();
+    r.immediate("immediate");
+    r.timer("timer", 0);
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "timer@0 immediate@0");
+}
+
+/// With nothing alive, such a run ends after the timers that are due, also those with no reference.
+#[test]
+fn a_run_that_starts_in_poll_with_nothing_alive() {
+    let mut r = Rec::new();
+    r.lp.start_in_poll();
+    let id = r.timer("timer", 0);
+    r.lp.set_timer_ref(id, false);
+    assert_eq!(r.run(RunMode::Default), Stop::Done);
+    assert_eq!(log(&r), "timer@0");
 }
 
 #[test]

@@ -7,8 +7,10 @@
 //!                behind the text that `console.log` left in std's buffer, straight to the system: its
 //!                error is the error of the call (EPIPE). A captured output gets the bytes instead
 //!  other fds     a `File` that `open` made. unix: the number of the system. Windows: the smallest
-//!                free number from 3 on, as the C runtime of node ([`Numbers`])
-//!  a number that is not here: EBADF (also one that the parent process left open: a gap)
+//!                free number from 3 on, as the C runtime of node ([`Numbers`]). All threads of a program
+//!                take from one set
+//!  a number that is not here: EBADF (also one that the parent process left open, or a file of
+//!                another thread: gaps)
 //!
 //!  a whole file, sync     [`Whole`]: up to the size that it has at the open; utf8 text and a file with
 //!                         no size: to the end
@@ -29,19 +31,32 @@ use std::io::{Error, ErrorKind, Read as _, Result, Write as _};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::PoisonError;
+#[cfg(any(not(unix), test))]
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::state::Out;
 
 /// The open files.
-#[derive(Default)]
 pub(crate) struct Files {
     /// `None`: a stream of the process that the program closed.
     open: RefCell<BTreeMap<i32, Option<Rc<File>>>>,
-    #[cfg(not(unix))]
-    numbers: RefCell<Numbers>,
+    numbers: SharedNumbers,
     /// The whole files that come in pieces, by an id. `lib/fs_async.js` ends each one.
     pieces: RefCell<BTreeMap<i32, Pieces>>,
     last_id: Cell<i32>,
+}
+
+/// The `Numbers` of a program: its runtimes, one on each thread, share them. So a number of one thread
+/// never names a file of another one there, as on unix, where the system gives the numbers.
+#[derive(Clone, Default)]
+pub(crate) struct SharedNumbers(#[cfg(any(not(unix), test))] Arc<Mutex<Numbers>>);
+
+#[cfg(any(not(unix), test))]
+impl SharedNumbers {
+    fn lock(&self) -> MutexGuard<'_, Numbers> {
+        // A panic on another thread leaves the numbers whole.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// The numbers of the open files where the system gives none (Windows): always the smallest free one
@@ -132,13 +147,39 @@ fn no_file() -> Error {
     Error::from_raw_os_error(if cfg!(windows) { 6 } else { 9 })
 }
 
+/// The numbers of the files that the program left open are free again (unix: the system knows it).
+#[cfg(not(unix))]
+impl Drop for Files {
+    fn drop(&mut self) {
+        let mut numbers = self.numbers.lock();
+        for (fd, _) in self.open.get_mut().iter().filter(|(fd, _)| **fd > 2) {
+            numbers.give_back(*fd);
+        }
+    }
+}
+
 impl Files {
+    /// The open files of a runtime that takes its numbers from `numbers`.
+    pub(crate) fn new(numbers: SharedNumbers) -> Files {
+        Files {
+            open: RefCell::default(),
+            numbers,
+            pieces: RefCell::default(),
+            last_id: Cell::default(),
+        }
+    }
+
+    /// The numbers, for a runtime on another thread of the program.
+    pub(crate) fn numbers(&self) -> SharedNumbers {
+        self.numbers.clone()
+    }
+
     /// Keeps `file`; its number.
     pub(super) fn add(&self, file: File) -> i32 {
         #[cfg(unix)]
         let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
         #[cfg(not(unix))]
-        let fd = self.numbers.borrow_mut().take();
+        let fd = self.numbers.lock().take();
         self.open.borrow_mut().insert(fd, Some(Rc::new(file)));
         fd
     }
@@ -155,7 +196,7 @@ impl Files {
         let old = self.open.borrow_mut().remove(&fd);
         #[cfg(not(unix))]
         if old.is_some() {
-            self.numbers.borrow_mut().give_back(fd);
+            self.numbers.lock().give_back(fd);
         }
         old.map(drop).ok_or_else(no_file)
     }
@@ -562,6 +603,22 @@ mod tests {
             open.extend([a, b]);
         }
         assert_eq!(numbers.take(), 50_003);
+    }
+
+    /// Two threads of a program: no number is given twice.
+    #[test]
+    fn the_threads_of_a_program_share_the_numbers() {
+        let mine = SharedNumbers::default();
+        let theirs = mine.clone();
+        assert_eq!(mine.lock().take(), 3);
+        let other = std::thread::spawn(move || {
+            let n = theirs.lock().take();
+            theirs.lock().give_back(n);
+            n
+        });
+        assert_eq!(other.join().ok(), Some(4));
+        assert_eq!(mine.lock().take(), 4);
+        assert_eq!(SharedNumbers::default().lock().take(), 3);
     }
 
     /// The pieces of a file: at most 512 KB, up to the size; 64 KB up to the end with no size.

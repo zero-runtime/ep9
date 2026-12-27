@@ -1,0 +1,8 @@
+ids: online | message [1,[2,false]] | exit 0
+the inner one ends with the outer one: online | exit 3
+terminate reaches the inner one: online | message inner runs | exit 1
+error of the inner one: online | error Error: inner | exit 1
+broadcast x: online | exit 0
+broadcast y: online | exit 0
+broadcast z: online | exit 0
+[ 'from x', 'from y', 'from z' ]

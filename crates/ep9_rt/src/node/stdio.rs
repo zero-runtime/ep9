@@ -18,6 +18,9 @@
 //!                   no ─► a direct write    yes, or the direct write failed ─► hooks.console: the stream
 //! ```
 //!
+//! All threads of a program write stdout and stderr through one [`Queue`] for each ([`Outs`]), so no text cuts
+//! the text of another thread, and what a worker wrote goes out also after the end of the worker.
+//!
 //! The end of the process waits for the writes that wait ([`finish`]), as long as the reader takes some of
 //! them: node drops them at `process.exit()` and after the event `exit`.
 #![deny(
@@ -32,6 +35,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Error, ErrorKind};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -83,6 +87,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// A write that waits for the reader.
+struct Item {
+    /// The stream and the token of its write. The stream 0 is the console, which waits for no answer.
+    of: (u32, u32),
+    work: Work,
+    /// The runtime that gets the answer.
+    inbox: Inbox,
+}
+
 /// What waits for the reader of a file.
 enum Work {
     /// The bytes from a place on.
@@ -94,14 +107,15 @@ enum Work {
 /// The writes to one file.
 #[derive(Default)]
 struct Queue {
-    /// (stream, token, work). The stream 0 is the console, which waits for no answer.
-    list: VecDeque<(u32, u32, Work)>,
+    list: VecDeque<Item>,
     /// The thread has work, or gets it now: nobody else writes to the file.
     busy: bool,
     /// There is a thread.
     thread: bool,
     /// A write waits for the reader (`setBlocking`, a file).
     blocking: bool,
+    /// More than one thread of the program can write.
+    shared: bool,
     /// So many bytes of the next [`write()`] are written already ([`fast_write`]).
     early: usize,
     /// How often the reader has taken something of the work of the thread.
@@ -133,10 +147,10 @@ impl WriteThread {
     }
 
     /// The thread: does the work of the list, and ends if there is none for a while.
-    fn run(&self, fd: i32, inbox: &Inbox) {
+    fn run(&self, fd: i32) {
         let mut q = lock(&self.queue);
         loop {
-            let Some((id, token, work)) = q.list.pop_front() else {
+            let Some(item) = q.list.pop_front() else {
                 q.busy = false;
                 self.moved.notify_all();
                 let r = self.work.wait_timeout_while(q, KEEP, |q| !q.busy);
@@ -149,7 +163,7 @@ impl WriteThread {
             };
             let mut out = std::mem::take(&mut q.out);
             drop(q);
-            let r = match work {
+            let r = match item.work {
                 Work::Bytes(bytes, from) => {
                     self.write(fd, &mut out, bytes.get(from..).unwrap_or_default())
                 }
@@ -159,7 +173,8 @@ impl WriteThread {
                 }
             };
             let errno = r.map_or_else(|e| uv::of(&e).1, |()| 0);
-            inbox.post(Event::Wrote(id, token, errno));
+            let (id, token) = item.of;
+            item.inbox.post(Event::Wrote(id, token, errno));
             q = lock(&self.queue);
             q.out = out;
         }
@@ -171,18 +186,20 @@ impl WriteThread {
         rt: &Shared,
         mut q: MutexGuard<'_, Queue>,
         fd: i32,
-        work: (u32, u32, Work),
+        of: (u32, u32),
+        work: Work,
     ) -> Result<(), Error> {
         if !q.thread {
-            let (own, inbox) = (Arc::clone(self), rt.stdio.inbox(rt));
+            let own = Arc::clone(self);
             std::thread::Builder::new()
                 .name("ep9-stdout".into())
                 .stack_size(256 << 10)
-                .spawn(move || own.run(fd, &inbox))?;
+                .spawn(move || own.run(fd))?;
             q.thread = true;
         }
         rt.lp.hold();
-        q.list.push_back(work);
+        let inbox = rt.stdio.inbox(rt);
+        q.list.push_back(Item { of, work, inbox });
         q.busy = true;
         self.work.notify_one();
         Ok(())
@@ -196,7 +213,11 @@ impl WriteThread {
         // (after `setBlocking` a write comes back when its text is out)
         let blocking = q.blocking;
         match q.list.back_mut() {
-            Some((0, 0, Work::Bytes(b, 0))) if !blocking && b.len() + text.len() <= WHOLE => {
+            Some(Item {
+                of: (0, 0),
+                work: Work::Bytes(b, 0),
+                ..
+            }) if !blocking && b.len() + text.len() <= WHOLE => {
                 b.extend_from_slice(text);
                 true
             }
@@ -209,7 +230,39 @@ impl WriteThread {
         let r = self.moved.wait_while(q, |q| q.busy);
         r.unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// Something waits, or another thread writes now.
+    fn waits(&self) -> bool {
+        use std::sync::TryLockError::{Poisoned, WouldBlock};
+        match self.queue.try_lock() {
+            Ok(q) => q.busy,
+            Err(Poisoned(q)) => q.get_ref().busy,
+            Err(WouldBlock) => true,
+        }
+    }
+
+    /// Waits until nothing waits, and calls `moved` each time that the reader has taken something. False: the
+    /// reader is there and took nothing for [`LAST_WAIT`].
+    fn settle(&self, moved: impl Fn()) -> bool {
+        let mut q = lock(&self.queue);
+        while q.busy {
+            let seen = q.steps;
+            let r = self.moved.wait_timeout(q, LAST_WAIT);
+            let (now, time) = r.unwrap_or_else(PoisonError::into_inner);
+            q = now;
+            if q.steps != seen {
+                moved();
+            } else if time.timed_out() {
+                return false;
+            }
+        }
+        true
+    }
 }
+
+/// The writes to stdout and stderr of a program: its runtimes, one on each thread, share them.
+#[derive(Clone)]
+pub(crate) struct Outs([Arc<WriteThread>; 2]);
 
 /// What the thread of a reader and JS tell each other.
 #[derive(Default)]
@@ -347,6 +400,26 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// The streams of a runtime; `outs`: those of the program, for a worker.
+    pub(crate) fn new(outs: Option<Outs>) -> State {
+        State {
+            outs: match outs {
+                Some(Outs(outs)) => outs.map(OnceCell::from),
+                None => Default::default(),
+            },
+            ..State::default()
+        }
+    }
+
+    /// stdout and stderr, for a worker of this runtime.
+    pub(super) fn outs(&self) -> Outs {
+        Outs([1, 2].map(|fd| {
+            let writer = self.writer(fd);
+            lock(&writer.queue).shared = true;
+            writer
+        }))
+    }
+
     /// No write followed the answer of [`colors`].
     pub(super) fn forget(&self) {
         self.asked.set(None);
@@ -357,10 +430,11 @@ impl State {
         self.process.set(true);
     }
 
-    fn forced(&self) -> bool {
-        *self
-            .forced
-            .get_or_init(|| std::env::var_os("FORCE_COLOR").is_some())
+    fn forced(&self, rt: &Shared) -> bool {
+        *self.forced.get_or_init(|| match rt.workers.env() {
+            Some(pairs) => pairs.iter().any(|(name, _)| name == "FORCE_COLOR"),
+            None => std::env::var_os("FORCE_COLOR").is_some(),
+        })
     }
 }
 
@@ -397,6 +471,8 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     };
     cx.create_data_property_or_throw(n, "EPIPE", Local::int32(epipe))?;
     cx.create_data_property_or_throw(n, "EINVAL", Local::int32(einval))?;
+    let worker = Local::boolean(shared(cx)?.workers.is_worker());
+    cx.create_data_property_or_throw(n, "worker", worker)?;
     let f = run_lib(cx, "node:tty", include_str!("lib/tty.js"))?;
     cx.call(f, Local::undefined(), &[process, n.into(), errors])
 }
@@ -704,7 +780,7 @@ fn write_pipe(
         Cow::Owned(bytes) => Work::Bytes(bytes, from),
         Cow::Borrowed(bytes) => Work::Bytes(bytes.get(from..).unwrap_or_default().to_vec(), 0),
     };
-    writer.add(rt, q, fd, (id, token, work))?;
+    writer.add(rt, q, fd, (id, token), work)?;
     Ok(false)
 }
 
@@ -837,6 +913,9 @@ fn write_whole(rt: &Shared, fd: i32, bytes: &[u8]) -> bool {
     let done = if q.blocking {
         q = writer.idle(q);
         q.out.write_all(fd, bytes).is_ok()
+    } else if q.shared {
+        // (a part could not wait for its rest: another thread may write between this and the next `write`)
+        false
     } else {
         let n = match q.busy {
             true => 0,
@@ -865,7 +944,7 @@ fn shutdown<'s>(
         rt.out.flush();
         let writer = rt.stdio.writer(fd);
         let q = lock(&writer.queue);
-        if q.busy && writer.add(&rt, q, fd, (id, token, Work::End)).is_ok() {
+        if q.busy && writer.add(&rt, q, fd, (id, token), Work::End).is_ok() {
             return Ok(Local::undefined());
         }
         ep9_os::shutdown_write(fd);
@@ -910,8 +989,10 @@ pub(crate) fn hand_over<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult
 
 /// Bytes of the runtime itself (`print`, a warning) for stdout (1) or stderr (2): behind what waits there.
 pub(crate) fn print_behind(rt: &Shared, fd: i32, bytes: &[u8]) {
-    let waits = |w: &Arc<WriteThread>| lock(&w.queue).busy;
-    if place(&rt.stdio.outs, fd).get().is_some_and(waits) {
+    // (the lock stays for the write: it does not come into the middle of one of another thread)
+    let q = place(&rt.stdio.outs, fd).get().map(|w| lock(&w.queue));
+    if q.as_ref().is_some_and(|q| q.busy) {
+        drop(q);
         // (an error is the end of the reader: nobody misses the bytes)
         let _ = write_direct(rt, fd, bytes);
     } else if fd == 2 {
@@ -922,8 +1003,25 @@ pub(crate) fn print_behind(rt: &Shared, fd: i32, bytes: &[u8]) {
 }
 
 /// The end of the run: ends the threads that read, and waits for the writes that wait ([`settle`]). Then the
-/// terminal gets its first mode back.
+/// terminal gets its first mode back. The end of a worker leaves stdout, stderr and the terminal to the program.
 pub(crate) fn finish(rt: &Shared) {
+    rt.out.flush();
+    end(rt);
+}
+
+/// [`finish`] while a worker hangs in a call of the system: it can be a `print`, which has the lock of std's buffer.
+pub(crate) fn finish_beside(rt: &Shared) {
+    let flushed = beside(|_| {
+        Out::Inherit.flush();
+        true
+    });
+    if !flushed {
+        rt.stdio.gave_up.set(true);
+    }
+    end(rt);
+}
+
+fn end(rt: &Shared) {
     for r in rt
         .stdio
         .streams
@@ -934,31 +1032,72 @@ pub(crate) fn finish(rt: &Shared) {
         r.close();
     }
     settle(rt);
-    ep9_os::reset_ttys();
+    if !rt.workers.is_worker() {
+        ep9_os::reset_ttys();
+    }
 }
 
 /// Waits for the writes that wait, but not longer than [`LAST_WAIT`] for a reader that takes nothing, and only
-/// once for such a reader. The text of the error that ends the program comes behind them too.
+/// once for such a reader. The text of the error that ends the program comes behind them too. In a worker: only
+/// for those to files of its own.
 pub(crate) fn settle(rt: &Shared) {
     let io = &rt.stdio;
     if io.gave_up.get() {
         return;
     }
-    let writers = io.writers.borrow();
-    let outs = io.outs.iter().filter_map(OnceCell::get);
-    for w in outs.chain(writers.values()) {
-        let mut q = lock(&w.queue);
-        while q.busy {
-            let seen = q.steps;
-            let r = w.moved.wait_timeout(q, LAST_WAIT);
-            let (now, time) = r.unwrap_or_else(PoisonError::into_inner);
-            q = now;
-            if time.timed_out() && q.steps == seen {
-                io.gave_up.set(true);
-                break;
-            }
+    let mut writers: Vec<Arc<WriteThread>> = Vec::new();
+    if !rt.workers.is_worker() {
+        writers.extend(io.outs.iter().filter_map(OnceCell::get).cloned());
+    }
+    writers.extend(io.writers.borrow().values().cloned());
+    writers.retain(|w| w.waits());
+    // (each file gets its wait, also behind one that nobody reads)
+    let all = |writers: &[Arc<WriteThread>], moved: &dyn Fn()| {
+        let mut done = true;
+        for w in writers {
+            done &= w.settle(moved);
+        }
+        done
+    };
+    let done = match rt.workers.any() {
+        true if writers.is_empty() => true,
+        true => beside(move |tell| {
+            all(&writers, &|| {
+                let _ = tell.send(News::Moved);
+            })
+        }),
+        false => all(&writers, &|| {}),
+    };
+    if !done {
+        io.gave_up.set(true);
+    }
+}
+
+/// What the thread of [`beside`] tells.
+enum News {
+    /// The reader has taken something.
+    Moved,
+    /// All is done; false: the reader takes nothing.
+    Done(bool),
+}
+
+/// Runs `work` on another thread, because a worker that hangs in a write can have the lock of its file for ever.
+/// Gives what `work` gives, or false once it has told nothing for [`LAST_WAIT`].
+fn beside(work: impl FnOnce(&Sender<News>) -> bool + Send + 'static) -> bool {
+    let (tell, news) = channel::<News>();
+    let thread = std::thread::Builder::new().spawn(move || {
+        let done = work(&tell);
+        let _ = tell.send(News::Done(done));
+    });
+    // (no thread: the system gives nothing any more, so the texts go with the program)
+    while thread.is_ok() {
+        match news.recv_timeout(LAST_WAIT) {
+            Ok(News::Moved) => {}
+            Ok(News::Done(done)) => return done,
+            Err(_) => break,
         }
     }
+    false
 }
 
 // ---- events ----------------------------------------------------------------------------------------
@@ -1049,13 +1188,19 @@ fn write_direct(rt: &Shared, fd: i32, bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// The stream of `fd` is one of a terminal (never in a worker: node).
+fn is_terminal(rt: &Shared, fd: i32) -> bool {
+    kind_of(rt, fd) == FdKind::Tty && !rt.workers.is_worker()
+}
+
 /// How the console writes to `fd` now ([`DIRECT`], [`COLORED`]).
 fn console_state(cx: &mut Cx<'_>, rt: &Shared, fd: i32) -> JsResult<u8> {
     let io = &rt.stdio;
+    let tty = is_terminal(rt, fd);
     // (no program has touched `process`: the streams and the environment are those of the start)
     if !io.process.get() {
         place(&io.bound, fd).set(Bound::Own);
-        if !io.forced() && kind_of(rt, fd) != FdKind::Tty {
+        if !io.forced(rt) && !tty {
             return Ok(DIRECT);
         }
     }
@@ -1065,7 +1210,7 @@ fn console_state(cx: &mut Cx<'_>, rt: &Shared, fd: i32) -> JsResult<u8> {
     }
     let f = keep::console_fn(cx, k)?;
     let own = place(&io.bound, fd).get() == Bound::Own;
-    let known = i32::from(own) + 2 * i32::from(kind_of(rt, fd) == FdKind::Tty);
+    let known = i32::from(own) + 2 * i32::from(tty);
     let args = [Local::int32(fd), Local::int32(known)];
     let r = cx.call(f, Local::undefined(), &args)?;
     let bits = uv::int(r) as u8;
@@ -1082,7 +1227,7 @@ pub(super) fn clear(cx: &mut Cx<'_>) -> JsResult<()> {
     console_state(cx, &rt, 1)?;
     // (a program can write `isTTY` of a stream that it has)
     let own = place(&rt.stdio.bound, 1).get() == Bound::Own;
-    if own && place(&rt.stdio.made, 1).get().is_none() && kind_of(&rt, 1) != FdKind::Tty {
+    if own && place(&rt.stdio.made, 1).get().is_none() && !is_terminal(&rt, 1) {
         return Ok(());
     }
     let k = keep::of_global(cx)?;

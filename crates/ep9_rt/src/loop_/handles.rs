@@ -10,6 +10,9 @@
 //!     Order::Sent      the marks that were there when POLL had its tasks, in the order of the sends
 //!                      (the completion port of Windows)
 //!     A handle that the tasks of this POLL open waits for the next one.
+//!  Signal::send_from(..) ─► a mark of another kind ([`Source`]): Order::Listed serves the end of a worker
+//!     before the list, then the pipes of the children (before the list, if their mark is older than all of
+//!     the list), and the ends of the children last. Order::Sent knows no kinds
 //!  Loop::close_handle(id) ─► CLOSE of this iteration, the last one closed first ─► Task::Close
 //!     Order::Listed    one that a close callback closes: the next iteration
 //!     Order::Sent      the same phase; a handle with a mark closes after the POLL that takes the mark
@@ -31,12 +34,46 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
+use std::time::{Duration, Instant};
 
 use super::Waker;
 
+/// What a mark comes from. In libuv of Linux and macOS all `uv_async_t` of a loop share one descriptor, each
+/// pipe has its own, and the signals (SIGCHLD) wait until all descriptors are served.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// uv_async_send: a message port, a word of a worker.
+    Async,
+    /// The end of a worker: in node a callback of the first `uv_async_t` of the loop. It comes once.
+    First,
+    /// A pipe of a child process.
+    Pipe,
+    /// The end of a child process: [`super::Task::End`]. It comes once.
+    End,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Mark {
+    id: u32,
+    source: Source,
+    /// The time of the send of a [`Source::End`].
+    at: Option<Instant>,
+    /// How many passes have put it off ([`PUT_OFF`]).
+    put_off: u8,
+}
+
+/// The end of a child comes in the pass that serves its last bytes only if it is at least so old: the loop
+/// was busy when the child ended. Else the program hears of the end in the next pass, behind the CLOSE of its
+/// streams: a loop of node that waits wakes for the pipe before the system sends SIGCHLD.
+const BUSY: Duration = Duration::from_millis(10);
+
+/// The most passes that put the end of a child off: one for its last bytes and one for the end of its pipes. (A
+/// process that the child left behind can write on for ever.)
+const PUT_OFF: u8 = 2;
+
 /// The marks of all handles of one loop, in the order of the sends.
 struct Inbox {
-    sent: Mutex<Vec<u32>>,
+    sent: Mutex<Vec<Mark>>,
     waker: Waker,
     /// The thread of the loop: POLL looks at the marks before it waits, so a send from there needs
     /// no wake.
@@ -44,7 +81,7 @@ struct Inbox {
 }
 
 impl Inbox {
-    fn lock(&self) -> MutexGuard<'_, Vec<u32>> {
+    fn lock(&self) -> MutexGuard<'_, Vec<Mark>> {
         self.sent.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -61,10 +98,27 @@ pub(crate) struct Signal {
 impl Signal {
     /// The loop looks at the handle in its next POLL.
     pub(crate) fn send(&self) {
-        if self.sent.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        self.inbox.lock().push(self.id);
+        self.send_from(Source::Async);
+    }
+
+    /// [`Signal::send`] of a mark of the kind `source`.
+    pub(crate) fn send_from(&self, source: Source) {
+        let at = match source {
+            Source::Async | Source::Pipe => {
+                if self.sent.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                None
+            }
+            Source::First => None,
+            Source::End => Some(Instant::now()),
+        };
+        self.inbox.lock().push(Mark {
+            id: self.id,
+            source,
+            at,
+            put_off: 0,
+        });
         if std::thread::current().id() != self.inbox.home {
             self.inbox.waker.wake();
         }
@@ -96,11 +150,20 @@ struct Handle {
 }
 
 /// One pass over the marked handles.
+#[derive(Default)]
 pub(super) struct Sweep {
     /// The newest handle at its start.
     last: u32,
-    /// [`Order::Sent`]: the marks at its start.
-    list: VecDeque<u32>,
+    /// The marks at its start that it serves before the list: [`Order::Sent`] has all of them here.
+    before: VecDeque<Mark>,
+    /// Those behind the list.
+    behind: VecDeque<Mark>,
+    /// The pass is past the list.
+    past_list: bool,
+    /// POLL has waited for its work.
+    waited: bool,
+    /// The children whose pipes it has served.
+    pipes: Vec<u32>,
 }
 
 /// Where a pass is ([`Order::Listed`]): two places, 0 before the first handle.
@@ -142,6 +205,8 @@ pub(super) struct Handles {
     late: usize,
     list: List,
     inbox: Option<Arc<Inbox>>,
+    /// The marks for the next pass that the inbox does not have any more.
+    later: Vec<Mark>,
     order: Order,
 }
 
@@ -155,6 +220,7 @@ impl Handles {
             late: 0,
             list: List::default(),
             inbox: None,
+            later: Vec::new(),
             order,
         }
     }
@@ -323,6 +389,7 @@ impl Handles {
     pub(super) fn ready(&self) -> bool {
         self.closes()
             || !self.list.marked.is_empty()
+            || !self.later.is_empty()
             || self.inbox.as_ref().is_some_and(|i| !i.lock().is_empty())
     }
 
@@ -347,38 +414,66 @@ impl Handles {
         Some(id)
     }
 
-    fn take_inbox(&self) -> Vec<u32> {
+    fn take_inbox(&self) -> Vec<Mark> {
         match &self.inbox {
             Some(i) => std::mem::take(&mut *i.lock()),
             None => Vec::new(),
         }
     }
 
-    /// Puts the marks of the inbox into the list ([`Order::Listed`]).
+    /// Puts the marks of the inbox into the list ([`Order::Listed`]); those of another kind wait for the next
+    /// pass.
     fn look(&mut self) {
-        for id in self.take_inbox() {
-            if let Some(h) = self.open.get(&id) {
-                self.list.marked.insert(h.place, id);
+        for mark in self.take_inbox() {
+            if mark.source != Source::Async {
+                self.later.push(mark);
+            } else if let Some(h) = self.open.get(&mark.id) {
+                self.list.marked.insert(h.place, mark.id);
             }
         }
     }
 
     /// POLL has its tasks: a pass over the marked handles, for after them. `None` if there is no mark.
-    pub(super) fn start_sweep(&mut self) -> Option<Sweep> {
+    /// `waited`: this POLL has waited for them.
+    pub(super) fn start_sweep(&mut self, waited: bool) -> Option<Sweep> {
         // (a program with no port: nothing to do in each iteration)
         self.inbox.as_ref()?;
-        let list = match self.order {
-            Order::Listed => {
-                self.look();
-                VecDeque::new()
-            }
-            Order::Sent => VecDeque::from(self.take_inbox()),
+        let mut marks = std::mem::take(&mut self.later);
+        marks.append(&mut self.take_inbox());
+        let mut s = Sweep {
+            last: self.last,
+            waited,
+            ..Sweep::default()
         };
-        if self.list.marked.is_empty() && list.is_empty() {
-            return None;
+        if self.order == Order::Sent {
+            s.before = VecDeque::from(marks);
+            return (!s.before.is_empty()).then_some(s);
         }
-        let last = self.last;
-        Some(Sweep { last, list })
+        let mut list = !self.list.marked.is_empty();
+        let (mut firsts, mut ends): (Vec<Mark>, Vec<Mark>) = Default::default();
+        for mark in marks {
+            match mark.source {
+                Source::Async => {
+                    list = true;
+                    if let Some(h) = self.open.get(&mark.id) {
+                        self.list.marked.insert(h.place, mark.id);
+                    }
+                }
+                Source::First => {
+                    list = true;
+                    firsts.push(mark);
+                }
+                Source::Pipe if !list => s.before.push_back(mark),
+                Source::Pipe => s.behind.push_back(mark),
+                Source::End => ends.push(mark),
+            }
+        }
+        s.before.extend(firsts);
+        // (one SIGCHLD for all: libuv looks at its children in the order of their creation)
+        ends.sort_by_key(|m| m.id);
+        s.behind.extend(ends);
+        let any = list || !s.before.is_empty() || !s.behind.is_empty();
+        any.then_some(s)
     }
 
     /// A completion of the thread pool runs now. On Linux and macOS this is the first handle of the
@@ -388,47 +483,92 @@ impl Handles {
             let last = self.last;
             sweep.get_or_insert_with(|| Sweep {
                 last,
-                list: VecDeque::new(),
+                ..Sweep::default()
             });
-            self.list.at = Some(At {
-                running: 0,
-                newest: 0,
-            });
+            self.start_list();
         }
     }
 
-    /// The next marked handle of the pass `s`. Its mark is off: a send from now on is a new one.
-    pub(super) fn next(&mut self, s: &mut Sweep) -> Option<u32> {
+    /// The first handle of the list runs: what it opens comes before all others.
+    fn start_list(&mut self) {
+        self.list.at = Some(At {
+            running: 0,
+            newest: 0,
+        });
+    }
+
+    /// The next marked handle of the list ([`Order::Listed`]).
+    fn next_listed(&mut self, s: &mut Sweep) -> Option<Mark> {
+        if s.past_list || self.order == Order::Sent {
+            return None;
+        }
+        self.look();
+        let running = self.list.at.map_or(0, |at| at.running);
+        let mut marks = self.list.marked.range(running + 1..);
+        let Some((&place, &id)) = marks.find(|(_, id)| **id <= s.last) else {
+            // (a handle that a pipe or the end of a child opens comes at the end of the list)
+            s.past_list = true;
+            self.list.at = None;
+            return None;
+        };
+        self.list.marked.remove(&place);
+        self.list.at = Some(At {
+            running: place,
+            newest: place,
+        });
+        Some(Mark {
+            id,
+            source: Source::Async,
+            at: None,
+            put_off: 0,
+        })
+    }
+
+    /// The next marked handle of the pass `s`, and what the mark comes from. Its mark is off: a send from now
+    /// on is a new one.
+    pub(super) fn next(&mut self, s: &mut Sweep) -> Option<(u32, Source)> {
         loop {
-            let id = match self.order {
-                Order::Sent => s.list.pop_front()?,
-                Order::Listed => {
-                    self.look();
-                    let running = self.list.at.map_or(0, |at| at.running);
-                    let (&place, &id) = self
-                        .list
-                        .marked
-                        .range(running + 1..)
-                        .find(|(_, id)| **id <= s.last)?;
-                    self.list.marked.remove(&place);
-                    self.list.at = Some(At {
-                        running: place,
-                        newest: place,
-                    });
-                    id
-                }
-            };
+            let mark = (s.before.pop_front())
+                .or_else(|| self.next_listed(s))
+                .or_else(|| s.behind.pop_front())?;
+            let Mark { id, source, .. } = mark;
             let Some(h) = self.open.get(&id) else {
                 continue;
             };
-            if !h.closing {
-                h.sent.store(false, Ordering::Release);
-                return Some(id);
+            match source {
+                Source::First | Source::End if h.closing => continue,
+                Source::First => {
+                    if self.order == Order::Listed && self.list.at.is_none() {
+                        self.start_list();
+                    }
+                }
+                Source::End => {
+                    let young = mark.at.is_none_or(|at| at.elapsed() < BUSY);
+                    let put_off = match mark.put_off {
+                        0 => s.waited || young,
+                        n => n < PUT_OFF,
+                    };
+                    if put_off && s.pipes.contains(&id) {
+                        let put_off = mark.put_off + 1;
+                        self.later.push(Mark { put_off, ..mark });
+                        continue;
+                    }
+                }
+                Source::Async | Source::Pipe if h.closing => {
+                    if self.order == Order::Sent {
+                        self.late -= 1;
+                        self.closing.push(id);
+                    }
+                    continue;
+                }
+                Source::Async | Source::Pipe => {
+                    h.sent.store(false, Ordering::Release);
+                    if source == Source::Pipe {
+                        s.pipes.push(id);
+                    }
+                }
             }
-            if self.order == Order::Sent {
-                self.late -= 1;
-                self.closing.push(id);
-            }
+            return Some((id, source));
         }
     }
 

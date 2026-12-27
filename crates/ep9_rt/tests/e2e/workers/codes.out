@@ -1,0 +1,16 @@
+end: online | exit 0
+exit(3): online | message a | message exit event 3 | exit 3
+exit(256): online | exit 256
+exit(-1): online | exit -1
+exitCode: online | exit 300
+exitCode in exit: online | exit 9
+exitCode after an error: online | error Error: x | exit 9
+error: online | error TypeError: x | exit 1
+rejection: online | error RangeError: r | exit 1
+rejection of a number: online | error UnhandledPromiseRejection: This error originated either by throwing inside of an async function without a catch block, or by rejecting a promise which was not handled with .catch(). The promise rejected with the reason "5". (ERR_UNHANDLED_REJECTION) | exit 1
+error in a timer: online | message ["exit event",1,1] | error TypeError: Cannot read properties of null (reading 'x') | exit 1
+listener: online | message ["taken","uncaughtException"] | message goes on | exit 0
+rejection listener: online | message ["taken",1] | exit 0
+listener throws: online | error RangeError: second | exit 1
+exit listener throws: online | error Error: first | exit 1
+beforeExit: online | message beforeExit 0 | message more | message beforeExit 0 | message more | message beforeExit 0 | exit 0

@@ -1,0 +1,31 @@
+number 5
+undefined undefined
+null null
+text 'text'
+symbol Symbol(q)
+registered symbol true
+function '[Function: foo]'
+object {
+  a: [ 1, { b: Map(1) { 1 => 2 } } ]
+}
+object with a function '{ a: [Function: a] }'
+own inspect mine
+class [
+  true,             'TypeError',
+  'TypeError',      'm',
+  1,                false,
+  false,            1,
+  5,                [ 'x', 'o' ],
+  '[object Error]'
+]
+cause [ true, 'b', 5, [], true ]
+cause that nobody clones string
+itself as cause [Circular object]
+aggregate [ 1, 'i', 'Error' ]
+getter that throws [ 'a', false ]
+property that nobody clones object
+null prototype { a: 1 }
+proxy string
+syntax error [ true, 'SyntaxError', "Unexpected token ';'" ]
+exit 1
+parent: no listener uncaughtException

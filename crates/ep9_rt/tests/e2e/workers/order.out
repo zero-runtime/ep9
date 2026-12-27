@@ -1,0 +1,12 @@
+steps: online | message entry | message tick | message job | message immediate | message exit event | exit 0
+messages wait for the worker: online | message 1 | message 2 | message 3 | exit 0
+busy parent: message 1 | message 2 | online | error Error: e | exit 1
+busy parent, no error: message 1 | online | exit 0
+message a
+message b
+online
+exit
+tick of exit
+job a
+job b
+job of exit

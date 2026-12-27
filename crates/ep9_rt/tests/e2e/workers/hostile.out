@@ -1,0 +1,21 @@
+DataCloneError 25 () => 1 could not be cloned.
+RangeError undefined getter
+DataCloneError 25 Symbol(s) could not be cloned.
+DataCloneError 25 Object that needs transfer was found in message but not listed in transferList
+DataCloneError 25 Transfer list contains duplicate MessagePort
+DataCloneError 25 Found invalid value in transferList.
+DataCloneError 25 Found invalid value in transferList.
+DataCloneError 25 Transfer list contains duplicate ArrayBuffer
+the buffer stays 4
+Error undefined env
+no error
+Error undefined argv
+TypeError undefined Class constructor Worker cannot be invoked without 'new'
+DataCloneError 25 MessagePort in transfer list is already detached
+10,000 messages: online | message 10000 | exit 0
+5,000 messages before the end 5000
+uncaught in online
+uncaught in message 1
+uncaught in message 2
+uncaught in exit
+patched parent

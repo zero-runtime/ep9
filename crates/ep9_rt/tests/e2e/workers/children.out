@@ -1,0 +1,9 @@
+events: online | message [0,null] | message [0,null,"got one\nend\n"] | exit 0
+blocking: online | message [0,"got all\nend\n"] | exit 0
+the child
+the worker
+streams of the process: online | exit 0
+terminate: online | message runs | exit 1
+exit: online | exit 7
+error: online | error TypeError: of the worker | exit 1
+unref: online | exit 0

@@ -258,6 +258,10 @@ pub(super) fn set_time_zone<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    if shared(cx)?.workers.is_worker() {
+        // node: `process.env` of a worker is a copy, and the zone belongs to the process.
+        return Ok(Local::undefined());
+    }
     let zone = match args.get(0).as_string() {
         Some(s) => Some(cx.to_rust_string(s)?),
         None => None,

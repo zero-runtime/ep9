@@ -1,0 +1,24 @@
+CommonJS file: online | message [1,true,["x"],true] | exit 0
+path: online | message [2,true,[],true] | exit 0
+module file: online | message [3,true,"undefined"] | exit 0
+no extension: online | message found by its extension | exit 0
+folder with a main: online | message ["<lib>/folder","<lib>/folder/lib/start.js",true] | exit 0
+folder with an index: online | message ["<lib>/index","<lib>/index/index.js",true] | exit 0
+text that is a module: online | message ["undefined","[eval1]"] | exit 0
+missing: online | error Error: Cannot find module '<lib>/nope.js' (MODULE_NOT_FOUND) | exit 1
+missing URL: online | error Error: Cannot find module '<lib>/nope.mjs' (MODULE_NOT_FOUND) | exit 1
+module with a syntax error: online | error SyntaxError: Unexpected token ';' | exit 1
+CommonJS with a syntax error: online | error SyntaxError: Unexpected token ';' | exit 1
+module that imports a missing name: online | error SyntaxError: The requested module './entry_js.mjs' does not provide an export named 'nope' | exit 1
+bare name: throws TypeError: The worker script or module filename must be an absolute path or a relative path starting with './' or '../'. Received "fs" (ERR_WORKER_PATH)
+empty: throws TypeError: The worker script or module filename must be an absolute path or a relative path starting with './' or '../'. Received "" (ERR_WORKER_PATH)
+number: throws TypeError: The "filename" argument must be of type string or an instance of URL. Received type number (5) (ERR_INVALID_ARG_TYPE)
+nothing: throws TypeError: The "filename" argument must be of type string or an instance of URL. Received undefined (ERR_INVALID_ARG_TYPE)
+text of a data: URL: throws TypeError: The worker script or module filename must be an absolute path or a relative path starting with './' or '../'. Wrap data: URLs with `new URL`. Received "data:text/javascript,1" (ERR_WORKER_PATH)
+text of a file: URL: throws TypeError: The worker script or module filename must be an absolute path or a relative path starting with './' or '../'. Wrap file:// URLs with `new URL`. Received "file:///x.js" (ERR_WORKER_PATH)
+http: throws TypeError: The URL must be of scheme file (ERR_INVALID_URL_SCHEME)
+eval with a URL: throws TypeError: The property 'options.eval' must be false when 'filename' is not a string. Received true (ERR_INVALID_ARG_VALUE)
+{"argv":1}: throws TypeError: The "options.argv" property must be an instance of Array. Received type number (1) (ERR_INVALID_ARG_TYPE)
+{"execArgv":"x"}: throws TypeError: The "options.execArgv" property must be an instance of Array. Received type string ('x') (ERR_INVALID_ARG_TYPE)
+{"env":5}: throws TypeError: The "options.env" property must be of type object or one of undefined, null, or worker_threads.SHARE_ENV. Received type number (5) (ERR_INVALID_ARG_TYPE)
+{"name":5}: throws TypeError: The "options.name" property must be of type string. Received type number (5) (ERR_INVALID_ARG_TYPE)

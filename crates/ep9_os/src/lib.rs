@@ -333,6 +333,12 @@ pub fn set_current_dir(dir: &Path) -> io::Result<()> {
     sys::set_current_dir(dir)
 }
 
+/// Big blocks that `free` gets go back to the system also when the program has many threads. glibc keeps
+/// them in the arena of each thread otherwise (about 9 MiB per worker of ep9_rt).
+pub fn return_big_blocks() {
+    sys::return_big_blocks();
+}
+
 /// Ends the process now with `status`: no destructor and no exit handler runs, and no other thread can
 /// hold it up (Windows waits for the locks of a normal exit). A terminal gets its first mode back. The caller
 /// has flushed its own output.

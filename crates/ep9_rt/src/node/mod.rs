@@ -20,7 +20,7 @@
 //! | `node:string_decoder` | `lib/string_decoder.js` (a port of node's, MIT) | first use |
 //! | `node:perf_hooks`, `node:v8` | Rust (`perf_hooks.rs`): `performance`, `startupSnapshot.isBuildingSnapshot` | first use |
 //! | (the globals `AbortController`, `AbortSignal`) | `abort.rs` + `lib/abort_controller.js` (a port of node's, MIT), cached as `K.mods["ep9:abort_controller"]` | first use |
-//! | `node:worker_threads` (and the globals `MessageChannel`, `MessagePort`, `BroadcastChannel`) | `worker_threads.rs` on `crate::port` + `lib/worker_io.js`, `lib/worker_threads.js` (ports of node's, MIT), cached as `K.mods["ep9:worker_io"]`; no Worker | first use |
+//! | `node:worker_threads` (and the globals `MessageChannel`, `MessagePort`, `BroadcastChannel`) | `worker_threads.rs` on `crate::port` + `lib/worker_io.js`, `lib/worker_threads.js` (ports of node's, MIT), cached as `K.mods["ep9:worker_io"]`; `worker.rs` + `lib/worker.js`, `lib/error_serdes.js` (ports of node's, MIT), `lib/worker_process.js`: the class Worker, its threads and `process` in one | first use |
 //! | `node:events` | embedded JS (`lib/events.js`, a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
 //! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | `event_target.rs` + `lib/errors.js`, `lib/event_target.js` (ports of node's, MIT) and `lib/message_event.js` (a port of undici's, MIT), cached as `K.mods["ep9:errors" \| "ep9:event_target" \| "ep9:message_event"]` | first use |
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
@@ -80,6 +80,7 @@ pub(crate) mod timers;
 mod util;
 mod uv;
 pub(crate) mod vm;
+pub(crate) mod worker;
 pub(crate) mod worker_threads;
 
 /// The children that run beside the program (`Shared::children`).
@@ -91,7 +92,7 @@ pub(crate) use event_target::lazy_names;
 /// The lazy-global steps of the EventTarget globals, for the fetch globals of `web/fetch/`.
 pub(crate) use event_target::{global_value, set_lazy};
 /// The open files (`Shared::files`).
-pub(crate) use fs::Files;
+pub(crate) use fs::{Files, SharedNumbers};
 /// The define of a lazy global as a data property (also for `crate::clone`).
 pub(crate) use lazy_global::settle;
 /// The older half of `node:url`, for the object that `web/url.rs` makes.
@@ -99,6 +100,8 @@ pub(crate) use more::older_url;
 /// The builtins of `path.posix.resolve` and `path.win32.resolve` for `web/lib/url.js` (its
 /// `n.resolvePosix`, `n.resolveWin32`: node's pathToFileURL resolves the path first).
 pub(crate) use path::resolve as path_resolve;
+/// `performance.eventLoopUtilization` of `web/performance.rs`.
+pub(crate) use perf_hooks::event_loop_utilization;
 /// The builtin of `util.inspect` for `web/lib/url.js` (its `n.inspect`: node's URL code calls its
 /// own `inspect`, not one that a caller passes).
 pub(crate) use util::util_inspect;
@@ -901,6 +904,9 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:worker_threads" => worker_threads::make(cx, k)?,
         // Not a module id: the classes of the message ports.
         worker_threads::RECORD => worker_threads::make_io(cx, k)?,
+        // Not module ids: the class Worker, and the form of an uncaught error of a worker.
+        worker::RECORD => worker::make(cx, k)?,
+        worker::ERRORS => worker::make_errors(cx, k)?,
         // Not a module id: the record of the fetch classes (R40 W2-1), made at the first read
         // of one of their lazy globals.
         crate::web::FETCH_RECORD => crate::web::make_fetch(cx, k)?,
