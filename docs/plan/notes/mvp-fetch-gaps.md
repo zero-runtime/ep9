@@ -3,7 +3,8 @@
 Status: the gap ledger of the first cut of the fetch classes and the small globals in
 `crates/ep9_rt` (R40 W2-1, W2-2; the HONO-SET programs 1-73 of W2-3). One row per known
 difference from node v24.22.1 (undici 7.30.1). Paths only (no line cites). The DL rows are
-FETCH-CUT-1 (G1 to G20), HONO-SET-1 (G21 to G29) and SERVE-CUT-1 (G30 to G46).
+FETCH-CUT-1 (G1 to G20), HONO-SET-1 (G21 to G29), SERVE-CUT-1 (G30 to G46) and SR-FETCH (G47,
+G48; the classes in Rust, 2026-12-27).
 
 ## Differences
 
@@ -18,15 +19,15 @@ FETCH-CUT-1 (G1 to G20), HONO-SET-1 (G21 to G29) and SERVE-CUT-1 (G30 to G46).
 | G7 | the body stream | a ReadableStream (`getReader`, `tee`, `pipeTo`, async iteration); a stream or an async iterable as a body | a handle object (`[object ReadableStream]`, `locked`, `cancel`); its other stream methods and an async-iterable body throw `ep9_rt: ReadableStream is not in the MVP`; no `ReadableStream` global | O-4, M6 |
 | G8 | the time of a body read | settles after some jobs (a stream read) | settles at once | none (programs must not print job order; the twin rules) |
 | G9 | brand checks | prototype-based (`Symbol.hasInstance` of the class) | the private field: `Object.create(Headers.prototype)` is a wrong receiver at once (node: later, another error) | none |
-| G10 | the record form of HeadersInit for a Proxy | `Reflect.ownKeys` and the enumerable test | own names then own symbols, as for any object | none |
+| G10 | the record form of HeadersInit for a Proxy | `Reflect.ownKeys` and the enumerable test | the same traps in the same order (since SR-FETCH). Left: when the Proxy gives an index key after another key and both pairs are wrong, node names the pair of the index key, ep9 the first one | none |
 | G11 | `cause` of "Failed to parse URL from X" and of the referrer error | the URL error | no `cause` | none |
 | G12 | the lowercase `patch` method | a warning `UNDICI-FETCH-patch` on stderr | no warning | none |
 | G13 | `fetch()`; `performance.timeOrigin`, `toJSON`, `mark`, `measure`; the `Performance` global | present | absent | O-4, M6 |
 | G14 | `atob`, `btoa` | plain functions with an own `prototype` | host functions with no own `prototype` | O-7 |
-| G15 | the built-ins of `lib/fetch.js` | undici is lazy too; it takes its built-ins at its load | taken at the first read of a fetch global, after user code: a patch of a taken built-in before that read reaches the lib (the lib uses host functions, not `TextEncoder`, `TextDecoder` or `URL`) | none |
+| G15 | built-ins that a program replaces | undici is lazy too; it takes some of its built-ins at its load, and reads the others at each use | the classes are Rust: `JSON.parse`, `JSON.stringify` and `Headers.prototype.entries` are read at each use, as undici does; a patch of another built-in that undici uses for itself is not seen, at no time (nor one of `TextEncoder`, `TextDecoder` or `URL`) | none |
 | G16 | `Response.json(data, null)` | V8's TypeError of `init.status` on null | a TypeError with V8's text | none |
 | G17 | the HONO-SET pin | R40 names `third_party/npm-pins.txt` | hono 5.0.3 vendored (`crates/ep9_rt/tests/hono/VENDOR.md`) | O-5 |
-| G18 | 6 WPT fetch files (the WPT table below) | the node counts | lower counts, or the run stops with exit 1 | the causes under the WPT table (`crates/ep9_rt/tests/wpt_fetch.rs` prints the failed tests); the 4 files that stop with exit 1: not read (the run drops stderr) |
+| G18 | 5 WPT fetch files (the WPT table below) | the node counts | lower counts, or the run stops with exit 1 | the causes under the WPT table (`crates/ep9_rt/tests/wpt_fetch.rs` prints the failed tests); the 4 files that stop with exit 1: not read (the run drops stderr) |
 | G19 | `bodyUsed` of a record that shares its body with a record that is then cloned (`a = new Response(r.body)`, then `r.clone()` and a read of either branch) | the clone tees the stream; a read of a branch reads the old stream, so `a.bodyUsed` turns true | the clone moves `r` and the clone to new handles and locks the old one; a read of a branch does not mark the old handle, so `a.bodyUsed` stays false (`text()` and `clone()` of `a` still throw, as in node) | none (codex review r1, F3: no use seen; hono drops the old response when it wraps one). Fix sketch: each branch keeps a link to the old handle state, and a read marks it |
 | G20 | a detached or out-of-bounds DataView as the body of a Request or Response | the body converter reads only the view's `buffer`; the init keys after `body` are read, then (Request) the GET/HEAD check; the copy then reads the bounds and throws V8's TypeError | the body converter reads the bounds, so the TypeError of `DataView.prototype.byteOffset` comes before the later init keys are read and before the GET/HEAD check (a GET with such a body gets that error, not node's GET/HEAD one); a detached TypedArray or ArrayBuffer body gives 0 bytes, as in node | none (codex review r1, F4: no use seen). Fix sketch: read the bounds only at the copy |
 | G21 | body-limit of hono on a body with no `Content-Length` header | reads the body through `getReader` and counts the bytes | the request answers 500 (`getReader`, G7) | with G7. A chunked request of a server has no `Content-Length` |
@@ -55,6 +56,8 @@ FETCH-CUT-1 (G1 to G20), HONO-SET-1 (G21 to G29) and SERVE-CUT-1 (G30 to G46).
 | G44 | one Response object as the answer to 2 requests | sent again if it was made after `serve()` ran; for one that was made before, the second answer is a 500 | the second answer is a 500 with a report, in both cases | none |
 | G45 | a `Date` header of the handler | sent as it is | dropped; the server writes its own | none |
 | G46 | a handler that throws | a 500 with an empty body and no report; a 504 for an error with the name `TimeoutError` | a 500 with the body `Internal Server Error` and one report on stderr, also for a `TimeoutError` | none |
+| G47 | (SR-FETCH) a program puts an accessor with no setter for the index 0 or 1 on `Array.prototype`, then gives pairs to `new Headers` | undici pushes to Arrays of its own, so the constructor throws `Cannot set property 1 of [object Array] which has only a getter` | no error: a list has own elements only | none (no use seen) |
+| G48 | (SR-FETCH) `Response.json` when a `JSON.stringify` of the program gives no string and not undefined | an AssertionError with the code `ERR_ASSERTION` | a TypeError with that code and text | the lane that moves `node:assert` to Rust |
 
 ## WPT (information, not a gate)
 
@@ -64,7 +67,8 @@ FETCH-CUT-1 (G1 to G20), HONO-SET-1 (G21 to G29) and SERVE-CUT-1 (G30 to G46).
 
 Counts (seen on the arm64 VM, release, at head 28094809, after the fix of review A-F1; WPT at
 the pin of `third_party/wpt-fetch.commit`; one test file is one row; "exit 1" = the run stopped
-with exit code 1 before the end):
+with exit code 1 before the end; since SR-FETCH `headers-record.any.js` has 13, and a run of all files on
+linux-x64 gives the other counts of this table again):
 
 | File (under `fetch/api/`) | ep9 pass/total | node pass/total | Same as node |
 |---|---|---|---|
@@ -73,7 +77,7 @@ with exit code 1 before the end):
 | `headers/headers-combine.any.js` | 6/6 | 6/6 | yes |
 | `headers/headers-errors.any.js` | 18/18 | 18/18 | yes |
 | `headers/headers-normalize.any.js` | 3/3 | 3/3 | yes |
-| `headers/headers-record.any.js` | 4/13 | 13/13 | no (G18) |
+| `headers/headers-record.any.js` | 13/13 | 13/13 | yes (4/13 before SR-FETCH) |
 | `headers/headers-structure.any.js` | 8/8 | 8/8 | yes |
 | `headers/header-values-normalize.any.js` | 0/0, exit 1 | 0/0, exit 1 | yes (the file does not run in either) |
 | `headers/header-setcookie.any.js` | 23/24 | 23/24 | yes |
@@ -91,15 +95,14 @@ with exit code 1 before the end):
 | `response/response-error.any.js` | 10/10 | 10/10 | yes |
 | `response/response-static-json.any.js` | 16/16 | 16/16 | yes |
 | `response/response-clone.any.js` | 3/21 | 5/21 | no (G18) |
-| total | 147/242 | 178/284 | 15 of 21 files the same (3 of them pass no test in either) |
+| total | 156/242 | 178/284 | 16 of 21 files the same (3 of them pass no test in either) |
 
 G18, the causes seen in the failed tests of that run:
 
 - `request-constructor-init-body-override.any.js`: was 1/2 at the first count; the cause was
   review A-F1 (a Request as the init threw at its `signal`); 2/2 after the fix.
-- `headers-record.any.js`: G10. The tests read the traps of a Proxy record: node calls
-  `getOwnPropertyDescriptor` for each key after `ownKeys`; ep9 calls `ownKeys` only and keeps a
-  non-enumerable symbol key.
+- `headers-record.any.js`: was 4/13; the tests read the traps of a Proxy record (G10). 13/13 since
+  SR-FETCH.
 - `response-clone.any.js`: G7 and G13 (`ReadableStream`, `fetch`).
 - `request-init-002`, `request-consume-empty`, `response-init-002`, `response-consume-empty`:
   the ep9 run stops with exit 1 (cause not read: the run drops stderr; candidates: G4, G7).

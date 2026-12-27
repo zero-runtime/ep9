@@ -1,5 +1,5 @@
-// Each way of new Response and new Headers: the ways that src/web/fetch/class.rs has, and each one
-// out of them to the steps of lib/fetch.js. ways.txt has what the steps print (as node 24.22.1, but
+// Each way of new Response and new Headers: the short ways of src/web/fetch/init.rs and response.rs, and
+// each one out of them to the steps. ways.txt has what the steps print (as node 24.22.1, but
 // for the reads that its bundle does twice).
 const log = [];
 const show = (v) => JSON.stringify(v);

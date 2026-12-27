@@ -1628,3 +1628,4 @@ embed (not core): impl FarJumps :: pub const REALMS: usize
 embed (not core): impl FarJumps :: pub const RESUME: usize
 embed (not core): pub const CX_LEAVE_SITE: usize
 embed (not core): pub const CX_SITE_REALMS: usize
+abi: impl<'s> Cx<'s> :: pub fn own_is_as(&self, impl Into<Local<'s, JsObject>>, Local<'s, JsKey>, impl Into<Local<'s>>, bool) -> bool

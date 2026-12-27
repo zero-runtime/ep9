@@ -50,10 +50,10 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | R38 U4 URL | URL (src/web/url.rs, lib/url.js, on the ada-url port crates/ep9_url) | no |
 | R38 U4b node:url | `node:url`, its WHATWG part (src/web/url.rs, lib/url.js) | no |
 | R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the stack trace API of V8 (`Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
-| MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, lib/fetch.js), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-73 (tests/hono/) | no |
+| MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, in Rust), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-73 (tests/hono/) | no |
 | M4 W6 P3 PORT | `node:worker_threads` without the Worker: MessageChannel, MessagePort, BroadcastChannel (`src/port.rs`, `src/node/worker_threads.rs`; the section below) | no |
 | M4 W6 WORKER | `new Worker()` of `node:worker_threads` (`src/node/worker.rs`, `lib/worker.js`; its section below) | no |
-| MVP W4-4 SERVE | `Ep9.serve` (lazy; src/serve.rs, lib/serve.js) on src/net/http.rs and `ep9_http`; `ep9rt --port` (the default-export rule) | no |
+| MVP W4-4 SERVE | `Ep9.serve` (lazy; src/serve.rs, src/serve/ep9.rs) on src/net/http.rs and `ep9_http`; `ep9rt --port` (the default-export rule) | no |
 
 ## Stage 1 rules
 
@@ -61,7 +61,8 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   module host `Cx::with_module_text_host` (rule 10).
 - A JS value that lives across turns is in the keep table `K` (`globalThis[Symbol.for("ep9.rt")]`);
   Rust holds `u32` ids (rule 4). User code can reach `K`, so every read of it is checked: a bad
-  value throws a `TypeError`, never a panic (rule 9).
+  value throws a `TypeError`, never a panic (rule 9). What Rust code needs and a program must not be able
+  to take away is in the private record of the realm (`src/keep.rs`, `Own`).
 - Uncaught errors follow node with no `uncaughtException` listener: a throw in a callback or a
   job ends the run with status 1 (or the code that an `exit` listener sets, below). A throw of
   the entry script still runs the jobs it queued (one drain), as the ep9 CLI does. An
@@ -306,38 +307,47 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 
 - `Headers`, `Request` and `Response` are lazy globals in the form of the EventTarget globals:
   accessors (`get X`/`set X`, not enumerable) from the bootstrap, so the boot compiles no JS for
-  them. The first read of one of them runs `lib/fetch.js` and keeps its record in
+  them. The first read of one of them makes the 3 classes (Rust, no JS) and their record
   `K.mods["ep9:fetch"]`; that global becomes node's data property (writable, not enumerable,
-  configurable). A write first keeps the written value (the lib does not run). node has data
+  configurable). A write first keeps the written value (the classes are not made). node has data
   properties from the start (an owner call: row G1 of `docs/plan/notes/mvp-fetch-gaps.md`; the
   switch is one function, `src/web/fetch/mod.rs` `install`).
 
   ```text
-  first read ─► node::get(K, "ep9:fetch") ─► fetch::make: run lib/fetch.js with n
-  n.headerName, n.headerValue, n.isToken   src/web/fetch/headers.rs (a header name, a value,
-                                           a method; the input string itself when it is normal)
-  n.wideAt                                 src/web/fetch/headers.rs (the ByteString step: the
-                                           first char above 0xFF)
-  n.headersMethods(env), n.copyList(list)  src/web/fetch/headers.rs (append, delete, get, has, set
-                                           and forEach of Headers on its flat list)
-  n.headerRecord(v, type)                  src/web/fetch/list.rs (the list of a plain record of
-                                           strings, checked; undefined: the JS steps run)
-  n.sortedList(list)                       src/web/fetch/list.rs (the sort-and-combine view)
-  n.textSource(s), n.sourceText(src),      src/web/fetch/body.rs (a string body, the text of a
-  n.bufferSource(v, copy)                  body, the bytes of a BufferSource)
-  n.requestUrl(s, any)                     src/web/fetch/request.rs (over crates/ep9_url)
-  n.encode                                 src/web/encoding.rs (the UTF-8 bytes of a string)
-  n.isURLSearchParams                      the brand check of the record of lib/url.js
+  first read ─► node::get(K, "ep9:fetch") ─► fetch::make ─► fetch::lib: the classes, made once
+                                                           (class::make: tables of host functions)
+  src/web/fetch/class.rs      the record of the classes, the model objects, the brand check
+                webidl.rs     the conversions of undici's webidl and their errors
+                init.rs       the reads of an init object; a HeadersInit as a header list
+                headers.rs    Headers and its iterator, the checks of a name and of a value
+                list.rs       a header list: search, copy, sort and combine
+                body.rs       the body of a Request and of a Response, the stream of `.body`
+                request.rs, response.rs
   ```
 
-- `lib/fetch.js` is own code; the error texts, the init read order and the conversion steps
-  follow undici 7.30.1 as bundled in node v24.22.1 (MIT; THIRD-PARTY-LICENSE, "undici"). Each
-  class has one private field `#s` (a record of one shape); a wrong receiver is node's TypeError
-  `Illegal invocation` (code `ERR_INVALID_THIS`). The lib takes its built-ins at its start and
-  uses host functions, not `TextEncoder`, `TextDecoder` or `URL`, so a patch of those does not
-  change it.
+  ```text
+  an object        private fields of the object itself (as a class with `#fields`), all made at once
+  a member         1 test of the shape is the brand check, then a field is 1 load
+  a subclass       its object holds an object of the class in 1 private field
+  a changed object (more properties, frozen, another prototype): the private names, one by one
+  ```
+
+- The error texts, the order of the reads and of the conversions follow undici 7.30.1 as bundled in
+  node v24.22.1 (MIT; THIRD-PARTY-LICENSE, "undici"). A wrong receiver is node's TypeError
+  `Illegal invocation` (code `ERR_INVALID_THIS`). `error.stack` has the line of the function that the
+  program called, as node (`at new Headers (node:internal/deps/undici/undici)`), and no line of a
+  helper. `JSON.parse`, `JSON.stringify` and `Headers.prototype.entries` are read at each use, as
+  undici does; a patch of another built-in, or of `TextEncoder`, `TextDecoder` or `URL`, does not
+  change a step.
+- Rust code takes the classes from the private record of the realm (`src/keep.rs`, `Own`), which no
+  program reaches, and never from `K.mods`. So a program that deletes or replaces an export there
+  changes nothing for `Ep9.serve` or for a class that it has.
+- A header list is an Array that only Rust writes, and no program reaches it: `[name, value, ..]`.
+  2 objects can share one; the first change makes a copy.
 - Bodies: a string, or a copy of the bytes of a BufferSource (made at construction); a
-  URLSearchParams body is its text. `text`, `json`, `arrayBuffer` and `bytes` give a settled
+  URLSearchParams body is what its `toString()` gives, with no conversion: a string, or the bytes of
+  a Uint8Array (for any other value the body has no end, as in undici: its promise never settles, and
+  `Ep9.serve` answers 500). `text`, `json`, `arrayBuffer` and `bytes` give a settled
   promise (node reads through a stream: its promise settles some jobs later). `res.body` is a
   handle object (`[object ReadableStream]`, `locked`, `cancel`) made at its first read; `new
   Response(res.body, res)` shares its state, as hono does, so a read of one sets `bodyUsed` on
@@ -1204,18 +1214,17 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 
 ```text
  POLL   net/http.rs  HttpHandler: ep9_http::Conn parses; 1 complete request ─► Task::Io
- turn   serve.rs     dispatch ─► lib/serve.js ─► fetch(req) ─► a Response, or a promise
+ turn   serve/ep9.rs dispatch ─► fetch(req) ─► a Response, or a promise
  drain               a fulfilled promise: the answer now; a pending one: in its own turn
  flush               1 write for all answers of the task (at most 16 pipelined requests, and
                      none starts after 64 KiB of answers)
 ```
 
-- A request turn looks up no name in Rust: the keep table `K` has the functions `dispatch` and
-  `settle` of `lib/serve.js` at `K[0]` and `K[1]`, and the turn reads the nextTick list only after
-  a `process.nextTick`. So an entry that code writes to `K.ticks` itself in a handler runs at the
-  next turn of another kind (`K` is internal: debt KEEP-SYM).
-- `Ep9.serve` binds `fetch` to the options once. A Proxy, or a getter of `name` or `length`, sees
-  the reads of `bind`; when one throws, each request calls `fetch` with `Reflect.apply`.
+- A request turn looks up no name: the state of the servers is in the private record of the realm
+  (`src/keep.rs`, `Own`), which no program reaches. The turn stays in Rust up to the call of `fetch`,
+  and it reads the nextTick list only after a `process.nextTick`. So an entry that code writes to
+  `K.ticks` itself in a handler runs at the next turn of another kind (`K` is internal: debt KEEP-SYM).
+- `Ep9.serve` reads `fetch` of the options once, and each request calls it with the options as `this`.
 - `Ep9.serve({ fetch, port, hostname, maxBodyBytes, headerTimeoutMs, idleTimeoutMs })` gives
   `{ port, hostname, stop() }`. Defaults: 127.0.0.1, 1 MiB, 60 s (the head and the body), 5 s.
   `hostname` is an IP address or `localhost`.
@@ -1223,7 +1232,8 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   one that is half read, gets its answer with `Connection: close`; a request behind it gets no
   answer. An answer that was made before `stop()` does not have this line, and its connection
   closes too. A stopped server with no connection left is dropped from the table of
-  `lib/serve.js` by the next sweep (the timer of the servers), so its options can be collected.
+  `serve/ep9.rs` by the next sweep (the timer of the servers), so its options can be collected. A new
+  server can have its id: no code of a program runs while the sweep drops the old ones.
 - A slow client: the next pipelined request starts only when the answers before it left the
   process, and the idle timer starts then. So a client that does not read holds at most the
   answers of one task. A client that stops reading keeps its connection, and so the process after

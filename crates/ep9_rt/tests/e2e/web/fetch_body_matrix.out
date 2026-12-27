@@ -1,0 +1,347 @@
+undefined, text promise 
+undefined, json SyntaxError
+undefined, arrayBuffer promise ArrayBuffer 
+undefined, bytes promise Uint8Array 
+undefined, type value []
+undefined, own type value [["content-type","x/y"]]
+undefined, other header value [["a","b"]]
+undefined, Request promise []false
+undefined, GET value GET
+null, text promise 
+null, json SyntaxError
+null, arrayBuffer promise ArrayBuffer 
+null, bytes promise Uint8Array 
+null, type value []
+null, own type value [["content-type","x/y"]]
+null, other header value [["a","b"]]
+null, Request promise []false
+null, GET value GET
+text, text promise aé😀
+text, json SyntaxError
+text, arrayBuffer promise ArrayBuffer 97,195,169,240,159,152,128
+text, bytes promise Uint8Array 97,195,169,240,159,152,128
+text, type value [["content-type","text/plain;charset=UTF-8"]]
+text, own type value [["content-type","x/y"]]
+text, other header value [["a","b"],["content-type","text/plain;charset=UTF-8"]]
+text, Request promise [["content-type","text/plain;charset=UTF-8"]]aé😀true
+text, GET TypeError: Request with GET/HEAD method cannot have body.
+empty text, text promise 
+empty text, json SyntaxError
+empty text, arrayBuffer promise ArrayBuffer 
+empty text, bytes promise Uint8Array 
+empty text, type value [["content-type","text/plain;charset=UTF-8"]]
+empty text, own type value [["content-type","x/y"]]
+empty text, other header value [["a","b"],["content-type","text/plain;charset=UTF-8"]]
+empty text, Request promise [["content-type","text/plain;charset=UTF-8"]]true
+empty text, GET TypeError: Request with GET/HEAD method cannot have body.
+lone surrogates, text promise a�b�
+lone surrogates, json SyntaxError
+lone surrogates, arrayBuffer promise ArrayBuffer 97,239,191,189,98,239,191,189
+lone surrogates, bytes promise Uint8Array 97,239,191,189,98,239,191,189
+lone surrogates, type value [["content-type","text/plain;charset=UTF-8"]]
+lone surrogates, own type value [["content-type","x/y"]]
+lone surrogates, other header value [["a","b"],["content-type","text/plain;charset=UTF-8"]]
+lone surrogates, Request promise [["content-type","text/plain;charset=UTF-8"]]a�b�true
+lone surrogates, GET TypeError: Request with GET/HEAD method cannot have body.
+byte order mark, text promise x
+byte order mark, json SyntaxError
+byte order mark, arrayBuffer promise ArrayBuffer 239,187,191,120
+byte order mark, bytes promise Uint8Array 239,187,191,120
+byte order mark, type value [["content-type","text/plain;charset=UTF-8"]]
+byte order mark, own type value [["content-type","x/y"]]
+byte order mark, other header value [["a","b"],["content-type","text/plain;charset=UTF-8"]]
+byte order mark, Request promise [["content-type","text/plain;charset=UTF-8"]]xtrue
+byte order mark, GET TypeError: Request with GET/HEAD method cannot have body.
+2 marks, text promise x
+2 marks, json SyntaxError
+2 marks, arrayBuffer promise ArrayBuffer 239,187,191,239,187,191,120
+2 marks, bytes promise Uint8Array 239,187,191,239,187,191,120
+2 marks, type value [["content-type","text/plain;charset=UTF-8"]]
+2 marks, own type value [["content-type","x/y"]]
+2 marks, other header value [["a","b"],["content-type","text/plain;charset=UTF-8"]]
+2 marks, Request promise [["content-type","text/plain;charset=UTF-8"]]xtrue
+2 marks, GET TypeError: Request with GET/HEAD method cannot have body.
+Latin-1, text promise ÿ
+Latin-1, json SyntaxError
+Latin-1, arrayBuffer promise ArrayBuffer 195,191
+Latin-1, bytes promise Uint8Array 195,191
+Latin-1, type value [["content-type","text/plain;charset=UTF-8"]]
+Latin-1, own type value [["content-type","x/y"]]
+Latin-1, other header value [["a","b"],["content-type","text/plain;charset=UTF-8"]]
+Latin-1, Request promise [["content-type","text/plain;charset=UTF-8"]]ÿtrue
+Latin-1, GET TypeError: Request with GET/HEAD method cannot have body.
+number, text promise 5
+number, json promise number 5
+number, arrayBuffer promise ArrayBuffer 53
+number, bytes promise Uint8Array 53
+number, type value [["content-type","text/plain;charset=UTF-8"]]
+number, own type value [["content-type","x/y"]]
+number, other header value [["a","b"],["content-type","text/plain;charset=UTF-8"]]
+number, Request promise [["content-type","text/plain;charset=UTF-8"]]5true
+number, GET TypeError: Request with GET/HEAD method cannot have body.
+object, text promise [object Object]
+object, json SyntaxError
+object, arrayBuffer promise ArrayBuffer 91,111,98,106,101,99,116,32,79,98,106,101,99,116,93
+object, bytes promise Uint8Array 91,111,98,106,101,99,116,32,79,98,106,101,99,116,93
+object, type value [["content-type","text/plain;charset=UTF-8"]]
+object, own type value [["content-type","x/y"]]
+object, other header value [["a","b"],["content-type","text/plain;charset=UTF-8"]]
+object, Request promise [["content-type","text/plain;charset=UTF-8"]][object Object]true
+object, GET TypeError: Request with GET/HEAD method cannot have body.
+bigint, text promise 5
+bigint, json promise number 5
+bigint, arrayBuffer promise ArrayBuffer 53
+bigint, bytes promise Uint8Array 53
+bigint, type value [["content-type","text/plain;charset=UTF-8"]]
+bigint, own type value [["content-type","x/y"]]
+bigint, other header value [["a","b"],["content-type","text/plain;charset=UTF-8"]]
+bigint, Request promise [["content-type","text/plain;charset=UTF-8"]]5true
+bigint, GET TypeError: Request with GET/HEAD method cannot have body.
+false, text promise false
+false, json promise boolean false
+false, arrayBuffer promise ArrayBuffer 102,97,108,115,101
+false, bytes promise Uint8Array 102,97,108,115,101
+false, type value [["content-type","text/plain;charset=UTF-8"]]
+false, own type value [["content-type","x/y"]]
+false, other header value [["a","b"],["content-type","text/plain;charset=UTF-8"]]
+false, Request promise [["content-type","text/plain;charset=UTF-8"]]falsetrue
+false, GET TypeError: Request with GET/HEAD method cannot have body.
+array, text promise 1,2
+array, json SyntaxError
+array, arrayBuffer promise ArrayBuffer 49,44,50
+array, bytes promise Uint8Array 49,44,50
+array, type value [["content-type","text/plain;charset=UTF-8"]]
+array, own type value [["content-type","x/y"]]
+array, other header value [["a","b"],["content-type","text/plain;charset=UTF-8"]]
+array, Request promise [["content-type","text/plain;charset=UTF-8"]]1,2true
+array, GET TypeError: Request with GET/HEAD method cannot have body.
+function, text promise function () {}
+function, json SyntaxError
+function, arrayBuffer promise ArrayBuffer 102,117,110,99,116,105,111,110,32,40,41,32,123,125
+function, bytes promise Uint8Array 102,117,110,99,116,105,111,110,32,40,41,32,123,125
+function, type value [["content-type","text/plain;charset=UTF-8"]]
+function, own type value [["content-type","x/y"]]
+function, other header value [["a","b"],["content-type","text/plain;charset=UTF-8"]]
+function, Request promise [["content-type","text/plain;charset=UTF-8"]]function () {}true
+function, GET TypeError: Request with GET/HEAD method cannot have body.
+symbol, text TypeError: Response: body is a symbol, which cannot be converted to a DOMString.
+symbol, json TypeError: Response: body is a symbol, which cannot be converted to a DOMString.
+symbol, arrayBuffer TypeError: Response: body is a symbol, which cannot be converted to a DOMString.
+symbol, bytes TypeError: Response: body is a symbol, which cannot be converted to a DOMString.
+symbol, type TypeError: Response: body is a symbol, which cannot be converted to a DOMString.
+symbol, own type TypeError: Response: body is a symbol, which cannot be converted to a DOMString.
+symbol, other header TypeError: Response: body is a symbol, which cannot be converted to a DOMString.
+symbol, Request TypeError: undefined: undefined.body is a symbol, which cannot be converted to a DOMString.
+symbol, GET TypeError: undefined: undefined.body is a symbol, which cannot be converted to a DOMString.
+toPrimitive, text promise string
+toPrimitive, json SyntaxError
+toPrimitive, arrayBuffer promise ArrayBuffer 115,116,114,105,110,103
+toPrimitive, bytes promise Uint8Array 115,116,114,105,110,103
+toPrimitive, type value [["content-type","text/plain;charset=UTF-8"]]
+toPrimitive, own type value [["content-type","x/y"]]
+toPrimitive, other header value [["a","b"],["content-type","text/plain;charset=UTF-8"]]
+toPrimitive, Request promise [["content-type","text/plain;charset=UTF-8"]]stringtrue
+toPrimitive, GET TypeError: Request with GET/HEAD method cannot have body.
+URLSearchParams, text promise a=1&b=%C3%A9
+URLSearchParams, json SyntaxError
+URLSearchParams, arrayBuffer promise ArrayBuffer 97,61,49,38,98,61,37,67,51,37,65,57
+URLSearchParams, bytes promise Uint8Array 97,61,49,38,98,61,37,67,51,37,65,57
+URLSearchParams, type value [["content-type","application/x-www-form-urlencoded;charset=UTF-8"]]
+URLSearchParams, own type value [["content-type","x/y"]]
+URLSearchParams, other header value [["a","b"],["content-type","application/x-www-form-urlencoded;charset=UTF-8"]]
+URLSearchParams, Request promise [["content-type","application/x-www-form-urlencoded;charset=UTF-8"]]a=1&b=%C3%A9true
+URLSearchParams, GET TypeError: Request with GET/HEAD method cannot have body.
+bytes, text promise �
+bytes, json SyntaxError
+bytes, arrayBuffer promise ArrayBuffer 1,2,255
+bytes, bytes promise Uint8Array 1,2,255
+bytes, type value []
+bytes, own type value [["content-type","x/y"]]
+bytes, other header value [["a","b"]]
+bytes, Request promise []�true
+bytes, GET TypeError: Request with GET/HEAD method cannot have body.
+bytes with a mark, text promise a
+bytes with a mark, json SyntaxError
+bytes with a mark, arrayBuffer promise ArrayBuffer 239,187,191,97
+bytes with a mark, bytes promise Uint8Array 239,187,191,97
+bytes with a mark, type value []
+bytes with a mark, own type value [["content-type","x/y"]]
+bytes with a mark, other header value [["a","b"]]
+bytes with a mark, Request promise []atrue
+bytes with a mark, GET TypeError: Request with GET/HEAD method cannot have body.
+bytes with 2 marks, text promise a
+bytes with 2 marks, json SyntaxError
+bytes with 2 marks, arrayBuffer promise ArrayBuffer 239,187,191,239,187,191,97
+bytes with 2 marks, bytes promise Uint8Array 239,187,191,239,187,191,97
+bytes with 2 marks, type value []
+bytes with 2 marks, own type value [["content-type","x/y"]]
+bytes with 2 marks, other header value [["a","b"]]
+bytes with 2 marks, Request promise []atrue
+bytes with 2 marks, GET TypeError: Request with GET/HEAD method cannot have body.
+ArrayBuffer, text promise AB
+ArrayBuffer, json SyntaxError
+ArrayBuffer, arrayBuffer promise ArrayBuffer 65,66
+ArrayBuffer, bytes promise Uint8Array 65,66
+ArrayBuffer, type value []
+ArrayBuffer, own type value [["content-type","x/y"]]
+ArrayBuffer, other header value [["a","b"]]
+ArrayBuffer, Request promise []ABtrue
+ArrayBuffer, GET TypeError: Request with GET/HEAD method cannot have body.
+DataView, text promise BC
+DataView, json SyntaxError
+DataView, arrayBuffer promise ArrayBuffer 66,67
+DataView, bytes promise Uint8Array 66,67
+DataView, type value []
+DataView, own type value [["content-type","x/y"]]
+DataView, other header value [["a","b"]]
+DataView, Request promise []BCtrue
+DataView, GET TypeError: Request with GET/HEAD method cannot have body.
+subarray, text promise BC
+subarray, json SyntaxError
+subarray, arrayBuffer promise ArrayBuffer 66,67
+subarray, bytes promise Uint8Array 66,67
+subarray, type value []
+subarray, own type value [["content-type","x/y"]]
+subarray, other header value [["a","b"]]
+subarray, Request promise []BCtrue
+subarray, GET TypeError: Request with GET/HEAD method cannot have body.
+Float64Array, text promise       �?
+Float64Array, json SyntaxError
+Float64Array, arrayBuffer promise ArrayBuffer 0,0,0,0,0,0,240,63
+Float64Array, bytes promise Uint8Array 0,0,0,0,0,0,240,63
+Float64Array, type value []
+Float64Array, own type value [["content-type","x/y"]]
+Float64Array, other header value [["a","b"]]
+Float64Array, Request promise []      �?true
+Float64Array, GET TypeError: Request with GET/HEAD method cannot have body.
+shared bytes, text promise 
+shared bytes, json SyntaxError
+shared bytes, arrayBuffer promise ArrayBuffer 1
+shared bytes, bytes promise Uint8Array 1
+shared bytes, type value []
+shared bytes, own type value [["content-type","x/y"]]
+shared bytes, other header value [["a","b"]]
+shared bytes, Request promise []true
+shared bytes, GET TypeError: Request with GET/HEAD method cannot have body.
+JSON, text promise {"a":[1,2]}
+JSON, json promise object {"a":[1,2]}
+JSON, arrayBuffer promise ArrayBuffer 123,34,97,34,58,91,49,44,50,93,125
+JSON, bytes promise Uint8Array 123,34,97,34,58,91,49,44,50,93,125
+JSON, type value [["content-type","text/plain;charset=UTF-8"]]
+JSON, own type value [["content-type","x/y"]]
+JSON, other header value [["a","b"],["content-type","text/plain;charset=UTF-8"]]
+JSON, Request promise [["content-type","text/plain;charset=UTF-8"]]{"a":[1,2]}true
+JSON, GET TypeError: Request with GET/HEAD method cannot have body.
+detached buffer, text promise 
+detached buffer, json SyntaxError
+detached buffer, arrayBuffer promise ArrayBuffer 
+detached buffer, bytes promise Uint8Array 
+detached buffer, type value []
+detached buffer, own type value [["content-type","x/y"]]
+detached buffer, other header value [["a","b"]]
+detached buffer, Request promise []true
+detached buffer, GET TypeError: Request with GET/HEAD method cannot have body.
+the type list is no shared state value [["content-type","text/plain;charset=UTF-8"],["q","1"]][["content-type","text/plain;charset=UTF-8"]][["content-type","text/plain;charset=UTF-8"]]
+2 reads promise object [false,true,"TypeError: Body is unusable: Body has already been read","TypeError: Response.clone: Body has already been consumed.","TypeError: Response body object should not be disturbed or locked"]
+2 reads, no body promise object [false,"",null]
+2 reads, Request promise object ["TypeError: Body is unusable: Body has already been read","TypeError: unusable","TypeError: Cannot construct a Request with a Request object that has already been used.","POST"]
+clone promise object [201,"s","[[\"content-type\",\"text/plain;charset=UTF-8\"],[\"q\",\"2\"]]","[[\"content-type\",\"text/plain;charset=UTF-8\"],[\"q\",\"1\"],[\"z\",\"3\"]]","a","a",true,true]
+clone after headers value object ["[[\"content-type\",\"text/plain;charset=UTF-8\"],[\"q\",\"9\"]]","[[\"content-type\",\"text/plain;charset=UTF-8\"],[\"q\",\"1\"],[\"w\",\"1\"]]",true]
+clone after body value object [true,false,false,false,false]
+body value object [true,false,null]
+body after a read promise object [true,true]
+body, then a read promise object [true,true,"a"]
+cancel promise object [null,true,false,"TypeError: Body is unusable: Body has already been read"]
+cancel, locked TypeError: Invalid state: ReadableStream is locked
+a stream as the body promise object [true,"[]",false,"ab",true]
+a locked stream TypeError: Response body object should not be disturbed or locked
+a stream, no duplex TypeError: RequestInit: duplex option is required when sending a body.
+a stream, duplex promise q
+a stream, keepalive TypeError: keepalive
+a stream, no-cors TypeError: If request is made from ReadableStream, mode should be "same-origin" or "cors"
+a stream, clone promise object ["q","q"]
+a Request of a Request promise object [true,"http://a/","POST","same-origin","reload","omit","error","about:client","","i",true,false,"[[\"content-type\",\"text/plain;charset=UTF-8\"],[\"x\",\"1\"]]","q"]
+a Request of a Request and an init promise object [false,"PUT","[[\"content-type\",\"text/plain;charset=UTF-8\"],[\"y\",\"2\"]]","w","q"]
+a Request with a body as GET TypeError: Request with GET/HEAD method cannot have body.
+a Request as the init value object ["http://b/","POST","[[\"content-type\",\"text/plain;charset=UTF-8\"],[\"x\",\"1\"]]"]
+a Response as the init value object [201,"S","[[\"content-type\",\"text/plain;charset=UTF-8\"],[\"e\",\"\"],[\"x\",\"2\"]]","[[\"content-type\",\"text/plain;charset=UTF-8\"],[\"e\",\"\"],[\"x\",\"1\"]]"]
+the clone of a subclass value object [false,true]
+a subclass promise object [201,true,"[[\"b\",\"1\"],[\"content-type\",\"text/plain;charset=UTF-8\"]]",false,"a12",true,["extra"]]
+a subclass of Request TypeError: keepalive
+mode navigate TypeError: Request constructor: invalid request mode navigate.
+mode x TypeError: undefined: x is not an accepted type. Expected one of navigate, same-origin, no-cors, cors.
+mode 5 TypeError: undefined: 5 is not an accepted type. Expected one of navigate, same-origin, no-cors, cors.
+cache only-if-cached TypeError: 'only-if-cached' can be set only with 'same-origin' mode
+cache x TypeError: undefined: x is not an accepted type. Expected one of default, no-store, reload, no-cache, force-cache, only-if-cached.
+credentials x TypeError: undefined: x is not an accepted type. Expected one of omit, same-origin, include.
+redirect x TypeError: undefined: x is not an accepted type. Expected one of follow, manual, error.
+referrer no url TypeError: Referrer "no url" is not a valid URL.
+referrer  value object ["http://a/","GET","cors","default","same-origin","follow","","","",false,false]
+referrer http://u:p@h/ value object ["http://a/","GET","cors","default","same-origin","follow","http://u:p@h/","","",false,false]
+referrer about:client value object ["http://a/","GET","cors","default","same-origin","follow","about:client","","",false,false]
+referrerPolicy x TypeError: undefined: x is not an accepted type. Expected one of , no-referrer, no-referrer-when-downgrade, same-origin, origin, strict-origin, origin-when-cross-origin, strict-origin-when-cross-origin, unsafe-url.
+duplex full TypeError: undefined: full is not an accepted type. Expected one of half.
+priority x TypeError: undefined: x is not an accepted type. Expected one of high, low, auto.
+priority null TypeError: undefined: null is not an accepted type. Expected one of high, low, auto.
+window [object Object] TypeError: 'window' option 'client' must be null
+window null value object ["http://a/","GET","cors","default","same-origin","follow","about:client","","",false,false]
+integrity Symbol(i) TypeError: undefined: undefined.integrity is a symbol, which cannot be converted to a DOMString.
+keepalive 0 value object ["http://a/","GET","cors","default","same-origin","follow","about:client","","",false,false]
+keepalive a value object ["http://a/","GET","cors","default","same-origin","follow","about:client","","",true,false]
+signal null value object ["http://a/","GET","cors","default","same-origin","follow","about:client","","",false,false]
+mode null TypeError: undefined: null is not an accepted type. Expected one of navigate, same-origin, no-cors, cors.
+mode no-cors value object ["http://a/","GET","no-cors","default","same-origin","follow","about:client","","",false,false]
+only-if-cached value only-if-cached
+no-cors PUT TypeError: 'PUT is unsupported in no-cors mode.
+Response.json TypeError: Response.json: 1 argument required, but 0 found.
+Response.json TypeError: Value is not JSON serializable
+Response.json promise object [200,"[[\"content-type\",\"application/json\"]]","null"]
+Response.json promise object [200,"[[\"content-type\",\"application/json\"]]","{\"a\":1}"]
+Response.json promise object [200,"[[\"content-type\",\"application/json\"]]","\"s\""]
+Response.json promise object [201,"[[\"content-type\",\"q\"]]","{\"a\":1}"]
+Response.json TypeError: Response constructor: Invalid response status code 204
+Response.json promise object [200,"[[\"content-type\",\"application/json\"]]","5"]
+Response.json TypeError: Value is not JSON serializable
+Response.json TypeError: Value is not JSON serializable
+Response.json TypeError: Cannot read properties of null (reading 'status')
+Response.json promise object [200,"[[\"b\",\"1\"],[\"content-type\",\"application/json\"]]","{\"a\":1}"]
+Response.json TypeError: undefined: Expected 5 to be one of: Null, Undefined, Object.
+Response text, wrong this TypeError: Illegal invocation
+Response json, wrong this TypeError: Illegal invocation
+Response arrayBuffer, wrong this TypeError: Illegal invocation
+Response bytes, wrong this TypeError: Illegal invocation
+Response clone, wrong this TypeError: Illegal invocation
+Response type, wrong this TypeError: Illegal invocation
+Response url, wrong this TypeError: Illegal invocation
+Response redirected, wrong this TypeError: Illegal invocation
+Response status, wrong this TypeError: Illegal invocation
+Response ok, wrong this TypeError: Illegal invocation
+Response statusText, wrong this TypeError: Illegal invocation
+Response headers, wrong this TypeError: Illegal invocation
+Response body, wrong this TypeError: Illegal invocation
+Response bodyUsed, wrong this TypeError: Illegal invocation
+Request text, wrong this TypeError: Illegal invocation
+Request json, wrong this TypeError: Illegal invocation
+Request arrayBuffer, wrong this TypeError: Illegal invocation
+Request bytes, wrong this TypeError: Illegal invocation
+Request clone, wrong this TypeError: Illegal invocation
+Request method, wrong this TypeError: Illegal invocation
+Request url, wrong this TypeError: Illegal invocation
+Request headers, wrong this TypeError: Illegal invocation
+Request destination, wrong this TypeError: Illegal invocation
+Request referrer, wrong this TypeError: Illegal invocation
+Request referrerPolicy, wrong this TypeError: Illegal invocation
+Request mode, wrong this TypeError: Illegal invocation
+Request credentials, wrong this TypeError: Illegal invocation
+Request cache, wrong this TypeError: Illegal invocation
+Request redirect, wrong this TypeError: Illegal invocation
+Request integrity, wrong this TypeError: Illegal invocation
+Request keepalive, wrong this TypeError: Illegal invocation
+Request isReloadNavigation, wrong this TypeError: Illegal invocation
+Request isHistoryNavigation, wrong this TypeError: Illegal invocation
+Request body, wrong this TypeError: Illegal invocation
+Request bodyUsed, wrong this TypeError: Illegal invocation
+Request duplex, wrong this TypeError: Illegal invocation
+a thenable from JSON promise object ["then"]
+a body that throws RangeError: t
+a large body promise number 200003

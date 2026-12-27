@@ -469,11 +469,14 @@ fn a_stopping_server_drains() {
         b.http.closed(id);
     }
     assert!(b.http.least_timeout().is_none(), "the server left");
+    assert!(b.http.has_gone());
     assert_eq!(b.http.take_gone(), [b.sid]);
-    assert!(b.http.take_gone().is_empty());
+    assert!(!b.http.has_gone() && b.http.take_gone().is_empty());
     assert_eq!(b.http.add_server(options(Limits::default())), b.sid);
     b.http.stop_server(b.sid, &mut |_| {});
+    assert!(b.http.has_gone());
     assert_eq!(b.http.add_server(options(Limits::default())), b.sid);
+    assert!(!b.http.has_gone(), "a new server has the id");
     assert!(b.http.take_gone().is_empty(), "a new server has the id");
 }
 

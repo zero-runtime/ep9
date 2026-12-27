@@ -1,0 +1,94 @@
+  toString body
+  get init headers
+  get headers Symbol(Symbol.iterator)
+  ownKeys headers 
+  getOwnPropertyDescriptor headers a
+  get headers a
+  toString a
+  getOwnPropertyDescriptor headers Symbol(Symbol.toStringTag)
+Response, a symbol key TypeError | undefined: undefined.headers is a symbol, which cannot be converted to a ByteString. | undefined
+  toString body
+  get init headers
+  get headers Symbol(Symbol.iterator)
+  ownKeys headers 
+  getOwnPropertyDescriptor headers b
+  get headers b
+  toString b
+  getOwnPropertyDescriptor headers A
+  get headers A
+  toString a
+  get init status
+  valueOf status
+  get init statusText
+  toString text
+Response ok "[[\"a\",\"2\"],[\"b\",\"1\"],[\"content-type\",\"text/plain;charset=UTF-8\"]] 201 T"
+  toString url
+  get init body
+  toString body
+  get init cache
+  toString cache
+  get init credentials
+  get init dispatcher
+  get init duplex
+  get init headers
+  get headers Symbol(Symbol.iterator)
+  ownKeys headers 
+  getOwnPropertyDescriptor headers x
+  get headers x
+  get init integrity
+  toString integrity
+  get init keepalive
+  get init method
+  toString method
+  get init mode
+  get init priority
+  toString priority
+  get init redirect
+  get init referrer
+  toString referrer
+  get init referrerPolicy
+  get init signal
+  get init window
+Request ok "POST,http://a/,reload,omit,I,true,same-origin,error,http://r/,origin,half, [[\"content-type\",\"text/plain;charset=UTF-8\"],[\"x\",\"1\"]]"
+  get init body
+  get init cache
+  get init credentials
+  get init dispatcher
+  get init duplex
+  get init headers
+  get init integrity
+  get init keepalive
+  get init method
+  get init mode
+  get init priority
+  get init redirect
+  get init referrer
+  get init referrerPolicy
+  get init signal
+  get init window
+Request, no member ok "GET,http://a/,default,same-origin,,false,cors,follow,about:client,,half,"
+  get record Symbol(Symbol.iterator)
+  ownKeys record 
+  getOwnPropertyDescriptor record a
+  get record a
+  getOwnPropertyDescriptor record h
+  getOwnPropertyDescriptor record Symbol(x)
+a record TypeError | Headers constructor: init is a symbol, which cannot be converted to a ByteString. | undefined
+a record, its descriptor ok "[[\"b\",\"2\"]]"
+status changes the rest ok "202later"
+a header value changes the rest ok "207X[[\"a\",\"1\"]]"
+the body changes the rest ok "PUT[[\"content-type\",\"text/plain;charset=UTF-8\"],[\"z\",\"9\"]]"
+a getter changes the headers ok "[[\"a\",\"1\"]][[\"a\",\"1\"],[\"b\",\"2\"]]"
+a getter deletes a member ok 200
+a value changes its record ok "[[\"a\",\"1\"],[\"b\",\"undefined\"]]"
+a value changes its pairs ok "[[\"a\",\"1\"],[\"b\",\"new\"],[\"z\",\"9\"]]"
+a value empties its pairs ok "[[\"a\",\"1\"]]"
+inherited ok "206z"
+null prototype ok 206
+class ok "206q"
+private name ok "206p1"
+function ok 207
+array ok 208
+Response ok "201s[[\"b\",\"1\"],[\"content-type\",\"text/plain;charset=UTF-8\"]]"
+Response with a member ok 299
+Request ok "http://b/PUT[[\"x\",\"1\"]]"

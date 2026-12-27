@@ -25,6 +25,7 @@
 //! Cx::memo_get, Cx::memo_put   a small table in an Array: a key to what the host made of it
 //! Cx::reads_undefined     whether a [[Get]] gives undefined and runs no code
 //! Cx::own_is              whether an own property is still the function that the host gave it
+//! Cx::own_is_as           the same, and whether it is still the same kind: a value or a getter
 //! Cx::clear_dead_stack    no old word on the native stack holds what the host is done with
 //! ```
 //!
@@ -822,6 +823,39 @@ impl<'s> Cx<'s> {
         }
     }
 
+    /// [`Cx::own_is`] for one kind of property: with `getter`, `o` has the accessor `key` with the getter
+    /// `f`; else the data property `key` with the value `f`. A fast path that stands for a read asks this
+    /// one: a read of an accessor calls `f`, and a read of a data property gives it. Not a GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{IntrinsicId, Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let p = cx.intrinsic(IntrinsicId::ArrayPrototype);
+    ///     let values = cx.key("values");
+    ///     let f = cx.get(p, values)?;
+    ///     assert!(cx.own_is_as(p, values, f, false) && !cx.own_is_as(p, values, f, true));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn own_is_as(
+        &self,
+        o: impl Into<Local<'s, JsObject>>,
+        key: Local<'s, JsKey>,
+        f: impl Into<Local<'s>>,
+        getter: bool,
+    ) -> bool {
+        let (o, key, f) = (o.into().bits(), key.bits(), f.into().bits());
+        match props::own_get_with(self.rt(), o, key, key::probe(key)) {
+            Some((pair, attrs)) if attrs & attr::ACCESSOR != 0 => {
+                getter && accessor::getter(pair) == f
+            }
+            Some((v, _)) => !getter && v == f,
+            None => false,
+        }
+    }
+
     /// The pending error of a byte copy (ABI rule R4).
     fn bytes_result<T>(&mut self, r: Result<T, Fail>) -> JsResult<T> {
         r.map_err(|f| match f {
@@ -1363,9 +1397,13 @@ mod tests {
             };
             cx.define_property_or_throw(o, b, get).unwrap();
             assert!(cx.own_is(o, a, f) && cx.own_is(o, b, f));
+            assert!(cx.own_is_as(o, a, f, false) && !cx.own_is_as(o, a, f, true));
+            assert!(cx.own_is_as(o, b, f, true) && !cx.own_is_as(o, b, f, false));
+            assert!(!cx.own_is_as(o, a, g, false) && !cx.own_is_as(o, b, g, true));
+            assert!(!cx.own_is_as(o, x, f, false) && !cx.own_is_as(o, x, f, true));
             assert!(!cx.own_is(o, a, g) && !cx.own_is(o, b, g) && !cx.own_is(o, x, f));
             let child = cx.new_object_with_proto(o);
-            assert!(!cx.own_is(child, a, f));
+            assert!(!cx.own_is(child, a, f) && !cx.own_is_as(child, a, f, false));
             cx.set(o, a, g, true).unwrap();
             assert!(!cx.own_is(o, a, f));
         });

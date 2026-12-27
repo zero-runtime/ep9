@@ -1,0 +1,26 @@
+JSON.parse {"a":1} parse
+JSON.parse of a Request [1] parse
+JSON.stringify "{\"a\":1}" stringify
+JSON.stringify gives no string "TypeErrorValue is not JSON serializable" 
+JSON.stringify gives a value that is no string ["ERR_ASSERTION","ERR_ASSERTION","ERR_ASSERTION","ERR_ASSERTION","ERR_ASSERTION"] 
+JSON deleted ["ReferenceError: JSON is not defined","ReferenceError: JSON is not defined"] 
+entries "a,1" 
+entries, record "a,1" 
+entries, array "a,1" 
+@@iterator "a,1" Symbol(Symbol.iterator)
+own @@iterator "z,9" 
+own entries "a,1" 
+Array @@iterator "a,1;b,2" Symbol(Symbol.iterator),Symbol(Symbol.iterator),Symbol(Symbol.iterator)
+Array iterator next "a,1;b,2" next,next,next,next,next,next,next,next,next
+@@iterator getter of an array, once "z,9" 
+@@iterator getter that changes the init 202 
+pair @@iterator "x,y" 
+get true 
+append "a,1" 
+status of an init 1 status
+headers of an init with an own @@iterator "201 z,9" own
+headers of an init with a member "a,2;content-type,text/plain;charset=UTF-8 a,1;content-type,text/plain;charset=UTF-8" 
+headers of an init after a change ["a,1;b,3;content-type,text/plain;charset=UTF-8","a,2;content-type,text/plain;charset=UTF-8","a,2;content-type,text/plain;charset=UTF-8","a,2;content-type,text/plain;charset=UTF-8"] 
+toString of a URLSearchParams "zz" 
+Object.prototype.status [209,200,209] 
+Promise.resolve "a" 

@@ -95,9 +95,11 @@ const PROGRAMS: [(&str, &str, &[&str]); 8] = [
         &["L", "L", "L", "536870888", "536870889", "L", "L"],
     ),
     (
-        "a long header value",
-        "show(() => new Headers({ a: '\\n x\\n' + S.slice(10) }));",
-        &["L"],
+        "a long text for fetch",
+        "show(() => new Headers({ a: '\\n x\\n' + S.slice(10) }));
+         show(() => new Headers({ [S.slice(1) + ' ']: 'a' }));
+         show(() => new Request('no scheme' + S.slice(9)));",
+        &["L", "L", "L"],
     ),
 ];
 

@@ -1,36 +1,34 @@
-//! The flat header lists of `lib/fetch.js` that one host call makes (R40 W2-1), after undici
-//! 7.30.1 (node v24.22.1): the record form of a HeadersInit (webidl
-//! `record<ByteString, ByteString>`, then `fill` and `appendHeader` of lib/web/fetch/headers.js)
-//! and `headersListSortAndCombine`.
+//! The flat header lists of the fetch classes, after undici 7.30.1 (node v24.22.1): the record form of a
+//! HeadersInit (webidl `record<ByteString, ByteString>`, then `fill` and `appendHeader` of
+//! lib/web/fetch/headers.js) and `headersListSortAndCombine`; MIT.
 //!
 //! ```text
 //!  { 'Content-Type': 'a', 'X-Id': 'b' }
-//!     │ n.headerRecord(v, type)     only for a plain object of data properties with primitives
-//!     ▼                             (Cx::own_data_fields): the steps would run no code
+//!     │ header_record        only for a plain object of data properties with primitives
+//!     ▼                      (Cx::own_data_fields): the steps would run no code
 //!  ['content-type', 'a', 'x-id', 'b']      each name and value checked and in its normal form;
-//!     │                                    with a `type`, a list with no content-type gets one
-//!     │ n.sortedList(list)
+//!     │                                    with a content type, a list that has none gets it
+//!     │ sorted
 //!     ▼
 //!  ['content-type', 'a', 'x-id', 'b']      a new list, sorted by name; the values of a name are
 //!                                          joined, each set-cookie value stays a pair
 //! ```
 //!
-//! `undefined` in place of a list says "take the steps in JS": no code of the user ran, so the
-//! steps give what they gave without this call. For `n.headerRecord` that is also the way of each
-//! input that must throw (a bad name or value), so the errors and their order are those of the lib.
-//! The way back of `n.sortedList` is a list with an item that is no string (a hole that a getter of
-//! `Array.prototype` fills) or with more than [`PAIRS`] pairs.
+//! `None` of [`header_record`] says "take the steps" (`init.rs`): no code of the program ran, so the
+//! steps give what they give without this call. That is also the way of each input that must throw, so
+//! there is one place for the errors and their order. A list has strings only, and no hole.
 
 use core::cmp::Ordering;
+use core::ops::Range;
 
 use ep9_vm::{
-    Args, Cx, FlatStr, JsArray, JsObject, JsResult, JsStr, JsString, Local, WellKnownSymbol,
+    Cx, FlatStr, JsArray, JsObject, JsResult, JsStr, JsString, Local, Throw, WellKnownSymbol,
 };
 
-use super::headers::{Names, Normal, normal_name, normal_value};
+use super::headers::{LowerNames, NameTarget, Normal, matches_target, normal_value, poll_units};
 
 /// The items that a [`ListBuilder`] has on the Rust stack.
-const FEW: usize = 32;
+pub(super) const FEW: usize = 32;
 
 /// Makes an array item by item: the first [`FEW`] items wait on the Rust stack, so a short list is
 /// one array of its exact size. No JS runs: the elements are own data properties.
@@ -80,13 +78,18 @@ impl<'s> ListBuilder<'s> {
     }
 }
 
-/// The most fields of a record that `n.headerRecord` takes.
+/// The most fields of a record that [`header_record`] takes.
 const FIELDS: usize = 16;
 
-/// The most pairs of a list that `n.sortedList` takes.
+/// The most pairs of a list that [`sorted`] sorts on the Rust stack.
 const PAIRS: usize = 32;
 
-const CONTENT_TYPE: &str = "content-type";
+/// How many items of a list a scan or a copy has on the Rust stack at once (few: a list is short,
+/// and each slot is written before the read).
+const CHUNK: usize = 8;
+
+pub(super) const CONTENT_TYPE: &str = "content-type";
+pub(super) const SET_COOKIE: &str = "set-cookie";
 const PROTO: &str = "__proto__";
 
 /// Whether `s` is `text` (ASCII).
@@ -98,22 +101,8 @@ pub(super) fn is_text<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>, text: &str) -
     Ok(cmp_units(cx.json_units(flat), JsStr::Latin1(text.as_bytes())).is_eq())
 }
 
-/// `n.headerRecord(v, type)`: `type` is a string, or null for none.
-pub(super) fn host_header_record<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let list = match args.get(0).as_object() {
-        Some(record) => header_record(cx, None, record, args.get(1).as_string())?,
-        None => None,
-    };
-    Ok(list.map_or(Local::undefined(), Into::into))
-}
-
 /// ToString of a primitive that is no string, which runs no code; `None` for an object, and for a
-/// symbol, which has the TypeError of the lib.
+/// symbol, which has a TypeError.
 #[cold]
 #[inline(never)]
 fn text_of_primitive<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<Local<'s, JsString>>> {
@@ -124,10 +113,10 @@ fn text_of_primitive<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<Local
 }
 
 /// The header list of `record`, with the content type `content_type` if it has none; `None`: the
-/// lib takes the steps. `names`: the lower-case names of the program.
+/// steps. `names`: the lower-case names of the program.
 pub(super) fn header_record<'s>(
     cx: &mut Cx<'s>,
-    names: Option<Names<'s>>,
+    names: Option<LowerNames<'s>>,
     record: Local<'s, JsObject>,
     mut content_type: Option<Local<'s, JsString>>,
 ) -> JsResult<Option<Local<'s, JsArray>>> {
@@ -157,14 +146,11 @@ pub(super) fn header_record<'s>(
                 None => return Ok(None),
             },
         };
-        let name = match names {
-            Some(names) => names.normal(cx, name)?,
-            None => normal_name(cx, name)?,
-        };
+        let name = LowerNames::normal(names, cx, name)?;
         let (Normal::Text(name), Normal::Text(value)) = (name, normal_value(cx, value)?) else {
             return Ok(None);
         };
-        // An empty value is a flag of the list, and "__proto__" is no pair: the lib has the steps.
+        // An empty value is a flag of the list, and "__proto__" is no pair: the steps.
         if cx.string_len(value) == 0 || is_text(cx, name, PROTO)? {
             return Ok(None);
         }
@@ -193,62 +179,380 @@ fn cmp_units(a: JsStr<'_>, b: JsStr<'_>) -> Ordering {
 }
 
 /// `a`, then the separator of the values of `name`, then `b`.
-fn join<'s>(
+fn join_strings<'s>(
     cx: &mut Cx<'s>,
-    name: Local<'s, FlatStr>,
+    name: Local<'s, JsString>,
     a: Local<'s, JsString>,
     b: Local<'s, JsString>,
 ) -> JsResult<Local<'s, JsString>> {
-    let sep = if is_text(cx, name.into(), "cookie")? {
+    let sep = if is_text(cx, name, "cookie")? {
         "; "
     } else {
         ", "
     };
     let sep = cx.new_string(sep)?;
-    let left = cx.string_concat(a, sep)?;
-    cx.string_concat(left, b)
+    cx.concat_all(&[a, sep, b])
 }
 
-/// `n.sortedList(list)`.
-pub(super) fn host_sorted_list<'s>(
+/// The same for items of a list.
+pub(super) fn join<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
+    name: Local<'s>,
+    a: Local<'s>,
+    b: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let Some(list) = args.get(0).as_array() else {
-        return Err(cx.throw_type_error("ep9_rt: n.sortedList needs an array"));
-    };
-    let sorted = sorted_list(cx, list)?;
-    Ok(sorted.map_or(Local::undefined(), Into::into))
+    match (name.as_string(), a.as_string(), b.as_string()) {
+        (Some(name), Some(a), Some(b)) => Ok(join_strings(cx, name, a, b)?.into()),
+        _ => Err(no_string(cx)),
+    }
 }
 
-/// The sort-and-combine view of `list`; `None`: the lib takes the steps.
-pub(super) fn sorted_list<'s>(
+#[cold]
+fn no_string(cx: &mut Cx<'_>) -> Throw {
+    cx.throw_type_error("ep9_rt: a header list has strings only")
+}
+
+// ---- a list -------------------------------------------------------------------------------------------
+
+/// The length of `list`, which is even.
+pub(super) fn len<'s>(cx: &Cx<'s>, list: Local<'s, JsArray>) -> u64 {
+    cx.array_length(list).unwrap_or_default()
+}
+
+/// The pair at `i`.
+#[inline(always)]
+pub(super) fn pair<'s>(
     cx: &mut Cx<'s>,
     list: Local<'s, JsArray>,
-) -> JsResult<Option<Local<'s, JsArray>>> {
-    let len = cx.array_length(list).unwrap_or(0) as usize;
-    if len > 2 * PAIRS || !len.is_multiple_of(2) {
-        return Ok(None);
+    i: u64,
+) -> JsResult<[Local<'s>; 2]> {
+    super::slots(cx, list, i)
+}
+
+/// Adds `pair` at the end of `list`, in place.
+pub(super) fn push<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s, JsArray>,
+    [name, value]: [Local<'s>; 2],
+) -> JsResult<()> {
+    let end = len(cx, list);
+    cx.create_data_property_index_or_throw(list, end, name)?;
+    cx.create_data_property_index_or_throw(list, end + 1, value)
+}
+
+/// A new list with the items of `list`, then `more`.
+pub(super) fn copy<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s, JsArray>,
+    more: &[Local<'s>],
+) -> JsResult<Local<'s, JsArray>> {
+    let end = len(cx, list);
+    let mut out = ListBuilder::new();
+    let mut items = [Local::undefined(); CHUNK];
+    let mut from = 0;
+    while from < end {
+        cx.poll_interrupt()?;
+        let count = cx.dense_items(list, from, &mut items);
+        if count == 0 {
+            // (the human fast paths are off)
+            let item = cx.get_index(list, from)?;
+            out.extend(cx, &[item])?;
+            from += 1;
+            continue;
+        }
+        out.extend(cx, items.get(..count).unwrap_or_default())?;
+        from += count as u64;
     }
+    out.extend(cx, more)?;
+    out.finish(cx)
+}
+
+/// A search for the pairs with one name, from the start of a list to its end. The list does not change
+/// while it runs.
+pub(super) struct Search<'a, 's, 'b> {
+    list: Local<'s, JsArray>,
+    target: &'a NameTarget<'s, 'b>,
+    /// The index of the next pair.
+    at: u64,
+    /// Once a name of the list is not interned, [`Cx::find_key`] does not go on: the texts are compared.
+    texts: Option<Texts<'s>>,
+}
+
+/// Items of the list of a [`Search`], and the pairs of them that it did not look at yet.
+struct Texts<'s> {
+    items: [Local<'s>; CHUNK],
+    pairs: Range<usize>,
+}
+
+impl<'a, 's, 'b> Search<'a, 's, 'b> {
+    #[inline(always)]
+    pub(super) fn new(
+        list: Local<'s, JsArray>,
+        target: &'a NameTarget<'s, 'b>,
+    ) -> Search<'a, 's, 'b> {
+        Search {
+            list,
+            target,
+            at: 0,
+            texts: None,
+        }
+    }
+
+    /// The index of the next pair of the name.
+    #[inline(always)]
+    pub(super) fn next(&mut self, cx: &mut Cx<'s>) -> JsResult<Option<u64>> {
+        if self.texts.is_none()
+            && let NameTarget::Key(_, key) = self.target
+            && let Some(found) = cx.find_key(self.list, self.at, *key)
+        {
+            self.at = found.map_or(u64::MAX, |at| at + 2);
+            return Ok(found);
+        }
+        self.next_text(cx)
+    }
+
+    #[inline(never)]
+    fn next_text(&mut self, cx: &mut Cx<'s>) -> JsResult<Option<u64>> {
+        let texts = self.texts.get_or_insert_with(|| Texts {
+            items: [Local::undefined(); CHUNK],
+            pairs: 0..0,
+        });
+        let len = self.target.len(cx);
+        loop {
+            for i in texts.pairs.by_ref() {
+                let at = self.at;
+                self.at += 2;
+                if let Some(&[name, _]) = texts.items.as_chunks::<2>().0.get(i)
+                    && let Some(name) = name.as_string()
+                    && cx.string_len(name) == len
+                    && matches_target(cx, name, self.target)?
+                {
+                    return Ok(Some(at));
+                }
+            }
+            if self.at >= self::len(cx, self.list) {
+                return Ok(None);
+            }
+            cx.poll_interrupt()?;
+            let mut count = cx.dense_items(self.list, self.at, &mut texts.items);
+            if count < 2 {
+                // (the human fast paths are off)
+                let one = pair(cx, self.list, self.at)?;
+                for (slot, v) in texts.items.iter_mut().zip(one) {
+                    *slot = v;
+                }
+                count = 2;
+            }
+            texts.pairs = 0..count / 2;
+        }
+    }
+}
+
+/// The index of the first pair of `list` with the name `target`.
+pub(super) fn find<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s, JsArray>,
+    target: &NameTarget<'s, '_>,
+) -> JsResult<Option<u64>> {
+    Search::new(list, target).next(cx)
+}
+
+/// Whether a value of `list` is empty.
+pub(super) fn has_empty_value<'s>(cx: &mut Cx<'s>, list: Local<'s, JsArray>) -> JsResult<bool> {
+    let mut i = 0;
+    while i < len(cx, list) {
+        cx.poll_interrupt()?;
+        let [_, value] = pair(cx, list, i)?;
+        if value.as_string().is_some_and(|v| cx.string_len(v) == 0) {
+            return Ok(true);
+        }
+        i += 2;
+    }
+    Ok(false)
+}
+
+/// undici `HeadersList.entriesList` of `list`: a new list with one pair per name and its values joined, in
+/// the order of the first pair of each name; each set-cookie value its own pair.
+pub(super) fn combined<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s, JsArray>,
+) -> JsResult<Local<'s, JsArray>> {
+    let order = order_of(cx, list)?;
+    // Where each pair goes: `heads[i]` is the first pair of the name of pair `i`.
+    let mut heads: Vec<u32> = (0..order.len() as u32).collect::<Vec<u32>>();
+    let mut run: Option<u32> = None;
+    for &at in &order {
+        cx.poll_interrupt()?;
+        let same = match run {
+            Some(head) => {
+                let [a, _] = pair(cx, list, 2 * u64::from(head))?;
+                let [b, _] = pair(cx, list, 2 * u64::from(at))?;
+                let cookie = b
+                    .as_string()
+                    .map(|b| is_text(cx, b, SET_COOKIE))
+                    .transpose()?;
+                cx.is_strictly_equal(a, b) && cookie != Some(true)
+            }
+            None => false,
+        };
+        match run {
+            Some(head) if same => {
+                if let Some(slot) = heads.get_mut(at as usize) {
+                    *slot = head;
+                }
+            }
+            _ => run = Some(at),
+        }
+    }
+    let out = cx.new_array();
+    // The place of the pair with the head `i` in `out`.
+    let mut places: Vec<u64> = vec![0; heads.len()];
+    for (i, &head) in heads.iter().enumerate() {
+        cx.poll_interrupt()?;
+        let [name, value] = pair(cx, list, 2 * i as u64)?;
+        if head as usize == i {
+            if let Some(place) = places.get_mut(i) {
+                *place = len(cx, out);
+            }
+            push(cx, out, [name, value])?;
+            continue;
+        }
+        let place = places.get(head as usize).copied().unwrap_or_default();
+        let [_, before] = pair(cx, out, place)?;
+        let all = join(cx, name, before, value)?;
+        super::put_slot(cx, out, place + 1, all)?;
+    }
+    Ok(out)
+}
+
+/// The pairs of `list` in the order of their names; pairs with one name keep their order.
+fn order_of<'s>(cx: &mut Cx<'s>, list: Local<'s, JsArray>) -> JsResult<Vec<u32>> {
+    let count = (len(cx, list) / 2) as u32;
+    let mut order: Vec<u32> = (0..count).collect::<Vec<u32>>();
+    let mut spare: Vec<u32> = Vec::with_capacity(order.len());
+    sort_names(cx, list, &mut order, &mut spare)?;
+    Ok(order)
+}
+
+/// Puts the pairs `order` in order: a merge sort, and not the one of the standard library. A program can make
+/// a list with no limit and with long names, so each comparison takes its part of the interrupt budget, and a
+/// termination ends the sort.
+fn sort_names<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s, JsArray>,
+    order: &mut [u32],
+    spare: &mut Vec<u32>,
+) -> JsResult<()> {
+    if order.len() < 2 {
+        return Ok(());
+    }
+    let (a, b) = order.split_at_mut(order.len() / 2);
+    sort_names(cx, list, a, spare)?;
+    sort_names(cx, list, b, spare)?;
+    let (mut a, mut b) = (&*a, &*b);
+    if let (Some(&last), Some(&first)) = (a.last(), b.first())
+        && order_of_names(cx, list, last, first)?.is_le()
+    {
+        // In order as they are: a sorted list takes 1 comparison for each pair.
+        return Ok(());
+    }
+    spare.clear();
+    while let (Some((&first, rest_a)), Some((&second, rest_b))) = (a.split_first(), b.split_first())
+    {
+        if order_of_names(cx, list, first, second)?.is_gt() {
+            spare.push(second);
+            b = rest_b;
+        } else {
+            spare.push(first);
+            a = rest_a;
+        }
+    }
+    spare.extend_from_slice(a);
+    spare.extend_from_slice(b);
+    order.copy_from_slice(spare);
+    Ok(())
+}
+
+/// The order of the names of the pairs `a` and `b`.
+fn order_of_names<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s, JsArray>,
+    a: u32,
+    b: u32,
+) -> JsResult<Ordering> {
+    let (a, b) = (flat_name(cx, list, a)?, flat_name(cx, list, b)?);
+    cx.poll_interrupt()?;
+    poll_units(cx, cx.string_len(a).min(cx.string_len(b)))?;
+    Ok(cmp_units(cx.json_units(a), cx.json_units(b)))
+}
+
+/// The name of the pair `i`, flat.
+fn flat_name<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s, JsArray>,
+    i: u32,
+) -> JsResult<Local<'s, FlatStr>> {
+    let name = super::slot(cx, list, 2 * u64::from(i))?;
+    match name.as_string() {
+        Some(name) => cx.flatten(name),
+        None => Err(no_string(cx)),
+    }
+}
+
+/// undici `headersListSortAndCombine` of `list`: a new list.
+pub(super) fn sorted<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s, JsArray>,
+) -> JsResult<Local<'s, JsArray>> {
+    let count = (len(cx, list) / 2) as usize;
+    if count <= PAIRS {
+        return sorted_few(cx, list, count);
+    }
+    let mut out = ListBuilder::new();
+    let mut last: Option<[Local<'s>; 2]> = None;
+    for at in order_of(cx, list)? {
+        cx.poll_interrupt()?;
+        let [name, value] = pair(cx, list, 2 * u64::from(at))?;
+        if let Some([before, all]) = last {
+            let cookie = name
+                .as_string()
+                .map(|s| is_text(cx, s, SET_COOKIE))
+                .transpose()?;
+            if cx.is_strictly_equal(before, name) && cookie != Some(true) {
+                last = Some([before, join(cx, name, all, value)?]);
+                continue;
+            }
+            out.extend(cx, &[before, all])?;
+        }
+        last = Some([name, value]);
+    }
+    out.extend(cx, last.as_ref().map_or(&[], |pair| pair.as_slice()))?;
+    out.finish(cx)
+}
+
+/// [`sorted`] of at most [`PAIRS`] pairs.
+fn sorted_few<'s>(
+    cx: &mut Cx<'s>,
+    list: Local<'s, JsArray>,
+    pairs: usize,
+) -> JsResult<Local<'s, JsArray>> {
     // The pairs in order: `names[i]` with `values[i]`.
     let empty = cx.new_string("")?;
     let empty = cx.flatten(empty)?;
     let mut names = [empty; PAIRS];
     let mut values = [Local::<'s, JsString>::from(empty); PAIRS];
     let mut count = 0usize;
-    for pair in 0..(len / 2) as u64 {
-        let name = cx.get_index(list, 2 * pair)?;
-        let value = cx.get_index(list, 2 * pair + 1)?;
-        let (Some(name), Some(value)) = (name.as_string(), value.as_string()) else {
-            return Ok(None);
+    for i in 0..pairs as u32 {
+        let name = flat_name(cx, list, i)?;
+        let Some(value) = super::slot(cx, list, 2 * u64::from(i) + 1)?.as_string() else {
+            return Err(no_string(cx));
         };
-        let name = cx.flatten(name)?;
         // The place after the last name that is not above `name`: equal names keep their order.
+        let units = cx.string_len(name);
         let mut at = count;
         let mut same = false;
         while let Some(&before) = at.checked_sub(1).and_then(|i| names.get(i)) {
+            poll_units(cx, units)?;
             match cmp_units(cx.json_units(before), cx.json_units(name)) {
                 Ordering::Greater => at -= 1,
                 order => {
@@ -257,9 +561,9 @@ pub(super) fn sorted_list<'s>(
                 }
             }
         }
-        if same && !is_text(cx, name.into(), "set-cookie")? {
+        if same && !is_text(cx, name.into(), SET_COOKIE)? {
             if let Some(slot) = at.checked_sub(1).and_then(|i| values.get_mut(i)) {
-                *slot = join(cx, name, *slot, value)?;
+                *slot = join_strings(cx, name.into(), *slot, value)?;
             }
             continue;
         }
@@ -279,7 +583,5 @@ pub(super) fn sorted_list<'s>(
     for (slots, (name, value)) in pairs.zip(names.iter().zip(&values)) {
         *slots = [(*name).into(), (*value).into()];
     }
-    Ok(Some(
-        cx.new_record(out.get(..2 * count).unwrap_or_default()),
-    ))
+    Ok(cx.new_record(out.get(..2 * count).unwrap_or_default()))
 }
