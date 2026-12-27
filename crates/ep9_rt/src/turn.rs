@@ -447,9 +447,9 @@ impl<'a> VmHost<'a> {
             let mut load = |n: &str| hooks.load(n);
             let mut text = |n: &str, t: &str| hooks.text(n, t);
             cx.with_module_text_host(&mut resolve, &mut load, &mut text, |cx| {
-                if let Some(p) = serve::dispatch(cx, k, &shared, handle, token)? {
+                if let Some(p) = serve::dispatch(cx, &shared, handle, token)? {
                     drain(cx, k, Ticks::Pushed, maybe, &threw)?;
-                    serve::settle_after_drain(cx, k, &shared, handle, token, p)?;
+                    serve::settle_after_drain(cx, &shared, handle, token, p)?;
                 }
                 drain(cx, k, Ticks::Pushed, maybe, &threw)
             })
@@ -776,11 +776,10 @@ impl TurnHost for VmHost<'_> {
             // The timer of the HTTP servers: Rust only, so no drain. Only a server that ended
             // since the last one needs a turn.
             Task::Timer(id) if self.shared.serve.is_sweep(id) => {
-                let gone = serve::sweep(&self.shared);
-                if gone.is_empty() {
+                if !serve::sweep(&self.shared) {
                     return Turn::Continue;
                 }
-                self.turn(|cx, k| serve::forget(cx, k, &gone))
+                self.turn(|cx, _| serve::forget(cx))
             }
             Task::Timer(id) => self.turn(|cx, k| timers::run_timer(cx, k, id)),
             Task::Immediate(id) if id & SLOT == 0 => self.turn(|_, _| Ok(())),

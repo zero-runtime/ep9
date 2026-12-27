@@ -1,0 +1,168 @@
+Headers undefined: []
+Response undefined: []
+Request undefined: []
+Headers null: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Response null: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Request null: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Headers number: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Response number: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Request number: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Headers string: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Response string: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Request string: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Headers boolean: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Response boolean: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Request boolean: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Headers bigint: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Response bigint: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Request bigint: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Headers symbol: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Response symbol: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Request symbol: TypeError | Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>. | undefined true
+Headers function: [["length","0"],["name","function"]]
+Response function: [["length","0"],["name","function"]]
+Request function: [["length","0"],["name","function"]]
+Headers date: []
+Response date: []
+Request date: []
+Headers wrapper: TypeError | Headers constructor: init[0] ("a") is not iterable. | undefined true
+Response wrapper: TypeError | undefined: undefined.headers[0] ("a") is not iterable. | undefined true
+Request wrapper: TypeError | undefined: undefined.headers[0] ("a") is not iterable. | undefined true
+Headers no pair: []
+Response no pair: []
+Request no pair: []
+Headers pairs: [["a","1, 3"],["b","2"]]
+Response pairs: [["a","1, 3"],["b","2"]]
+Request pairs: [["a","1, 3"],["b","2"]]
+Headers pair of 1: TypeError | Headers constructor: expected name/value pair to be length 2, found 1. | undefined true
+Response pair of 1: TypeError | Headers constructor: expected name/value pair to be length 2, found 1. | undefined true
+Request pair of 1: TypeError | Headers constructor: expected name/value pair to be length 2, found 1. | undefined true
+Headers pair of 3: TypeError | Headers constructor: expected name/value pair to be length 2, found 3. | undefined true
+Response pair of 3: TypeError | Headers constructor: expected name/value pair to be length 2, found 3. | undefined true
+Request pair of 3: TypeError | Headers constructor: expected name/value pair to be length 2, found 3. | undefined true
+Headers pair of 0: TypeError | Headers constructor: expected name/value pair to be length 2, found 0. | undefined true
+Response pair of 0: TypeError | Headers constructor: expected name/value pair to be length 2, found 0. | undefined true
+Request pair of 0: TypeError | Headers constructor: expected name/value pair to be length 2, found 0. | undefined true
+Headers pair is a string: TypeError | Headers constructor: init[0] ("ab") is not iterable. | undefined true
+Response pair is a string: TypeError | undefined: undefined.headers[0] ("ab") is not iterable. | undefined true
+Request pair is a string: TypeError | undefined: undefined.headers[0] ("ab") is not iterable. | undefined true
+Headers pair is a number: TypeError | Headers constructor: init[0] (1) is not iterable. | undefined true
+Response pair is a number: TypeError | undefined: undefined.headers[0] (1) is not iterable. | undefined true
+Request pair is a number: TypeError | undefined: undefined.headers[0] (1) is not iterable. | undefined true
+Headers pair is null: TypeError | Headers constructor: init[0] (null) is not iterable. | undefined true
+Response pair is null: TypeError | undefined: undefined.headers[0] (null) is not iterable. | undefined true
+Request pair is null: TypeError | undefined: undefined.headers[0] (null) is not iterable. | undefined true
+Headers hole: TypeError | Headers constructor: init[0] (undefined) is not iterable. | undefined true
+Response hole: TypeError | undefined: undefined.headers[0] (undefined) is not iterable. | undefined true
+Request hole: TypeError | undefined: undefined.headers[0] (undefined) is not iterable. | undefined true
+Headers hole in a pair: [["undefined","a"]]
+Response hole in a pair: [["undefined","a"]]
+Request hole in a pair: [["undefined","a"]]
+Headers nested pair: [["a","b"]]
+Response nested pair: [["a","b"]]
+Request nested pair: [["a","b"]]
+Headers pair is a record: TypeError | Headers constructor: init[0] is not iterable. | undefined true
+Response pair is a record: TypeError | undefined: undefined.headers[0] is not iterable. | undefined true
+Request pair is a record: TypeError | undefined: undefined.headers[0] is not iterable. | undefined true
+Headers Set: [["a","1"]]
+Response Set: [["a","1"]]
+Request Set: [["a","1"]]
+Headers Map: [["a","1"],["b","x"]]
+Response Map: [["a","1"],["b","x"]]
+Request Map: [["a","1"],["b","x"]]
+Headers Map in a Set: [["b","2"]]
+Response Map in a Set: [["b","2"]]
+Request Map in a Set: [["b","2"]]
+Headers URLSearchParams: [["a","1"],["b","2"]]
+Response URLSearchParams: [["a","1"],["b","2"]]
+Request URLSearchParams: [["a","1"],["b","2"]]
+Headers Headers: [["a","2"],["b","1"]]
+Response Headers: [["a","2"],["b","1"]]
+Request Headers: [["a","2"],["b","1"]]
+Headers symbol value: TypeError | Headers constructor: init[0][1] is a symbol, which cannot be converted to a ByteString. | undefined true
+Response symbol value: TypeError | undefined: undefined.headers[0][1] is a symbol, which cannot be converted to a ByteString. | undefined true
+Request symbol value: TypeError | undefined: undefined.headers[0][1] is a symbol, which cannot be converted to a ByteString. | undefined true
+Headers symbol name: TypeError | Headers constructor: init[0][0] is a symbol, which cannot be converted to a ByteString. | undefined true
+Response symbol name: TypeError | undefined: undefined.headers[0][0] is a symbol, which cannot be converted to a ByteString. | undefined true
+Request symbol name: TypeError | undefined: undefined.headers[0][0] is a symbol, which cannot be converted to a ByteString. | undefined true
+Headers wide name: TypeError | Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255. | undefined true
+Response wide name: TypeError | Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255. | undefined true
+Request wide name: TypeError | Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255. | undefined true
+Headers wide value: TypeError | Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255. | undefined true
+Response wide value: TypeError | Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255. | undefined true
+Request wide value: TypeError | Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255. | undefined true
+Headers bad name: TypeError | Headers.append: "a b" is an invalid header name. | undefined true
+Response bad name: TypeError | Headers.append: "a b" is an invalid header name. | undefined true
+Request bad name: TypeError | Headers.append: "a b" is an invalid header name. | undefined true
+Headers empty name: TypeError | Headers.append: "" is an invalid header name. | undefined true
+Response empty name: TypeError | Headers.append: "" is an invalid header name. | undefined true
+Request empty name: TypeError | Headers.append: "" is an invalid header name. | undefined true
+Headers bad value: TypeError | Headers.append: "x
+y" is an invalid header value. | undefined true
+Response bad value: TypeError | Headers.append: "x
+y" is an invalid header value. | undefined true
+Request bad value: TypeError | Headers.append: "x
+y" is an invalid header value. | undefined true
+Headers trimmed: [["a","x"]]
+Response trimmed: [["a","x"]]
+Request trimmed: [["a","x"]]
+Headers empty value: [["a",", 2"],["b","1"]]
+Response empty value: [["a",", 2"],["b","1"]]
+Request empty value: [["a",", 2"],["b","1"]]
+Headers cookies: [["cookie","1; 2"],["set-cookie","a"],["set-cookie","b"]]
+Response cookies: [["cookie","1; 2"],["set-cookie","a"],["set-cookie","b"]]
+Request cookies: [["cookie","1; 2"],["set-cookie","a"],["set-cookie","b"]]
+Headers record: [["a","null"],["b","1"],["c","undefined"]]
+Response record: [["a","null"],["b","1"],["c","undefined"]]
+Request record: [["a","null"],["b","1"],["c","undefined"]]
+Headers symbol key: TypeError | Headers constructor: Key Symbol(k) in init is a symbol, which cannot be converted to a ByteString. | undefined true
+Response symbol key: TypeError | undefined: Key Symbol(k) in undefined.headers is a symbol, which cannot be converted to a ByteString. | undefined true
+Request symbol key: TypeError | undefined: Key Symbol(k) in undefined.headers is a symbol, which cannot be converted to a ByteString. | undefined true
+Headers symbol key, not enumerable: TypeError | Headers constructor: Key Symbol(k) in init is a symbol, which cannot be converted to a ByteString. | undefined true
+Response symbol key, not enumerable: TypeError | undefined: Key Symbol(k) in undefined.headers is a symbol, which cannot be converted to a ByteString. | undefined true
+Request symbol key, not enumerable: TypeError | undefined: Key Symbol(k) in undefined.headers is a symbol, which cannot be converted to a ByteString. | undefined true
+Headers record, symbol value: TypeError | Headers constructor: init["a"] is a symbol, which cannot be converted to a ByteString. | undefined true
+Response record, symbol value: TypeError | undefined: undefined.headers["a"] is a symbol, which cannot be converted to a ByteString. | undefined true
+Request record, symbol value: TypeError | undefined: undefined.headers["a"] is a symbol, which cannot be converted to a ByteString. | undefined true
+Headers record, bad name: TypeError | Headers.append: "a b" is an invalid header name. | undefined true
+Response record, bad name: TypeError | Headers.append: "a b" is an invalid header name. | undefined true
+Request record, bad name: TypeError | Headers.append: "a b" is an invalid header name. | undefined true
+Headers record, wide value: TypeError | Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255. | undefined true
+Response record, wide value: TypeError | Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255. | undefined true
+Request record, wide value: TypeError | Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255. | undefined true
+Headers record, index keys: [["0","b"],["1","a"],["z","c"]]
+Response record, index keys: [["0","b"],["1","a"],["z","c"]]
+Request record, index keys: [["0","b"],["1","a"],["z","c"]]
+Headers iterator null: TypeError | Headers constructor: Key Symbol(Symbol.iterator) in init is a symbol, which cannot be converted to a ByteString. | undefined true
+Response iterator null: TypeError | undefined: Key Symbol(Symbol.iterator) in undefined.headers is a symbol, which cannot be converted to a ByteString. | undefined true
+Request iterator null: TypeError | undefined: Key Symbol(Symbol.iterator) in undefined.headers is a symbol, which cannot be converted to a ByteString. | undefined true
+Headers iterator 5: TypeError | Headers constructor: Key Symbol(Symbol.iterator) in init is a symbol, which cannot be converted to a ByteString. | undefined true
+Response iterator 5: TypeError | undefined: Key Symbol(Symbol.iterator) in undefined.headers is a symbol, which cannot be converted to a ByteString. | undefined true
+Request iterator 5: TypeError | undefined: Key Symbol(Symbol.iterator) in undefined.headers is a symbol, which cannot be converted to a ByteString. | undefined true
+Headers iterator gives undefined: TypeError | Headers constructor: init is not iterable. | undefined true
+Response iterator gives undefined: TypeError | undefined: undefined.headers is not iterable. | undefined true
+Request iterator gives undefined: TypeError | undefined: undefined.headers is not iterable. | undefined true
+Headers iterator with no next: TypeError | Headers constructor: init is not iterable. | undefined true
+Response iterator with no next: TypeError | undefined: undefined.headers is not iterable. | undefined true
+Request iterator with no next: TypeError | undefined: undefined.headers is not iterable. | undefined true
+Headers iterator gives null: TypeError | Cannot read properties of null (reading 'next') | undefined true
+Response iterator gives null: TypeError | Cannot read properties of null (reading 'next') | undefined true
+Request iterator gives null: TypeError | Cannot read properties of null (reading 'next') | undefined true
+Headers next gives 5: TypeError | Headers constructor: init[0] (undefined) is not iterable. | undefined true
+Response next gives 5: TypeError | undefined: undefined.headers[0] (undefined) is not iterable. | undefined true
+Request next gives 5: TypeError | undefined: undefined.headers[0] (undefined) is not iterable. | undefined true
+Headers next gives undefined: TypeError | Cannot destructure property 'done' of 'method.next(...)' as it is undefined. | undefined true
+Response next gives undefined: TypeError | Cannot destructure property 'done' of 'method.next(...)' as it is undefined. | undefined true
+Request next gives undefined: TypeError | Cannot destructure property 'done' of 'method.next(...)' as it is undefined. | undefined true
+Headers next gives a pair: [["q","r"]]
+Response next gives a pair: [["q","r"]]
+Request next gives a pair: [["q","r"]]
+generator [["a","1"],["b","2"]]
+  end
+generator, its end TypeError | Headers.append: "a b" is an invalid header name. | undefined true
+subclass of Array [["s","t"]]
+subclass, entries [["a","1"]]
+  iterator
+subclass, iterator [["s","1"]]
+  iterator
+subclass, Response [["s","1"]]

@@ -540,6 +540,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_data_fields(&self, impl core::convert::I
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_enumerable(&mut self, impl core::convert::Into<Local<'s, JsObject>>, OwnKind) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_enumerable_fields(&self, impl core::convert::Into<Local<'s, JsObject>>, &mut [(Local<'s, JsKey>, Local<'s>)]) -> core::option::Option<usize>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_is(&self, impl core::convert::Into<Local<'s, JsObject>>, Local<'s, JsKey>, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_is_as(&self, impl core::convert::Into<Local<'s, JsObject>>, Local<'s, JsKey>, impl core::convert::Into<Local<'s>>, bool) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_names(&mut self, impl core::convert::Into<Local<'s, JsObject>>, bool) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn own_property_keys(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn perform_microtask_checkpoint(&mut self) -> ep9_value::JsResult<()>

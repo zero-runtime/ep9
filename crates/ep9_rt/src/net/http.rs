@@ -316,10 +316,20 @@ impl Http {
         }
     }
 
+    /// Whether the id `sid` is free: its server left, and no new one has it.
+    fn is_free(&self, sid: u32) -> bool {
+        matches!(self.servers.get(sid as usize), Some(None))
+    }
+
+    /// Whether [`Http::take_gone`] gives an id.
+    pub(crate) fn has_gone(&self) -> bool {
+        self.gone.iter().any(|&sid| self.is_free(sid))
+    }
+
     /// The ids of the servers that left since the last call and that no new server has.
     pub(crate) fn take_gone(&mut self) -> Vec<u32> {
         let mut gone = std::mem::take(&mut self.gone);
-        gone.retain(|&sid| matches!(self.servers.get(sid as usize), Some(None)));
+        gone.retain(|&sid| self.is_free(sid));
         gone
     }
 

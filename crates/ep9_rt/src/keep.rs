@@ -6,8 +6,8 @@
 //!  globalThis[Symbol.for("ep9.rt")] = K     not writable, not enumerable, not configurable
 //!  %AsyncFromSyncIteratorPrototype%[@@unscopables] = K   the same; the first read of `of_global`:
 //!                                           no name is hashed. No JS code gets this object
-//!    K[0], K[1]                             the functions `dispatch` and `settle` of a request turn
-//!                                           (serve.rs; set when `Ep9` is made)
+//!  %AsyncFromSyncIteratorPrototype%[@@search] = the private record ([`Own`]), an Array. It is no part
+//!                                           of `K`: no JS code gets it
 //!    K.timers                               the record of the timers and immediates, an Array: its
 //!                                           table holds each one that waits (`node/timers.rs`). No
 //!                                           number key: with one, each read of a name of K (K.ticks in
@@ -38,6 +38,9 @@
 //! User code can reach `K` (debt KEEP-SYM) and write every slot of it, so each read here is a
 //! read of untrusted data (rule G-9; H40 rule 9): a wrong type or a missing entry throws a
 //! `TypeError`, never a panic (the lints below hold that). Only this file reads `K`.
+//!
+//! A value that Rust code needs to go on, and that a program must not be able to take away, is an item of
+//! the private record ([`own`]), and not an entry of `K` or an export in `K.mods`.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -73,12 +76,21 @@ const MAX_TICKS: u64 = 1 << 20;
 const HIDDEN: IntrinsicId = IntrinsicId::AsyncFromSyncIteratorPrototype;
 const HIDDEN_KEY: WellKnownSymbol = WellKnownSymbol::UNSCOPABLES;
 
-/// A function of `lib/serve.js` that a request turn calls, at its number key of `K`.
+/// The key of the private record at that object.
+const OWN_KEY: WellKnownSymbol = WellKnownSymbol::SEARCH;
+
+/// An item of the private record: undefined until its module has put it there.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum ServeFn {
-    Dispatch = 0,
-    Settle = 1,
+pub(crate) enum Own {
+    /// The brand check of a URLSearchParams (`web/fetch/mod.rs` puts it there at the bootstrap).
+    IsParams,
+    /// The record behind the functions of the fetch classes (`web/fetch/class.rs`).
+    Fetch,
+    /// The record of `Ep9.serve` (`serve/ep9.rs`).
+    Serve,
 }
+
+const OWN: usize = Own::Serve as usize + 1;
 
 /// Makes `K` and defines it on the global object (bootstrap; no user code ran yet).
 pub(crate) fn install<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
@@ -108,14 +120,42 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsObject>> {
     Ok(k)
 }
 
-/// Puts `K` at the hidden place of the current realm. A `node:vm` context has it there only: the loader finds
-/// it, and no JS code does.
+/// Puts `K` and a new private record at the hidden places of the current realm. A `node:vm` context has `K`
+/// there only: the loader finds it, and no JS code does.
 pub(crate) fn hide<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
-    let fixed = PropertyDescriptor::data(k.into(), false, false, false);
-    let hidden = cx.intrinsic(HIDDEN);
-    let sym = cx.well_known_symbol(HIDDEN_KEY);
-    cx.define_property_or_throw(hidden, sym, fixed)?;
+    let own = cx.new_record(&[Local::undefined(); OWN]);
+    for (key, v) in [(HIDDEN_KEY, k.into()), (OWN_KEY, own.into())] {
+        let fixed = PropertyDescriptor::data(v, false, false, false);
+        let hidden = cx.intrinsic(HIDDEN);
+        let sym = cx.well_known_symbol(key);
+        cx.define_property_or_throw(hidden, sym, fixed)?;
+    }
     Ok(())
+}
+
+/// The private record of the current realm. No code of a program runs, and none can change what is there.
+fn own_record<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s, JsArray>> {
+    let hidden = cx.intrinsic(HIDDEN);
+    let sym = cx.well_known_symbol(OWN_KEY);
+    // (the own property: a program can put this symbol on `Object.prototype`)
+    let own = cx.get_own_property(hidden, sym)?.and_then(|d| d.value);
+    match own.and_then(|own| own.as_array()) {
+        Some(record) => Ok(record),
+        None => type_error(cx, "the realm has no private record"),
+    }
+}
+
+/// The item `item` of the private record.
+pub(crate) fn own<'s>(cx: &mut Cx<'s>, item: Own) -> JsResult<Local<'s>> {
+    let record = own_record(cx)?;
+    let v = cx.dense_element(record, item as u64);
+    Ok(v.unwrap_or(Local::undefined()))
+}
+
+/// Puts `v` into the item `item` of the private record.
+pub(crate) fn set_own<'s>(cx: &mut Cx<'s>, item: Own, v: impl Into<Local<'s>>) -> JsResult<()> {
+    let (record, v) = (own_record(cx)?, v.into());
+    cx.create_data_property_index_or_throw(record, item as u64, v)
 }
 
 /// Is the current realm a `node:vm` context? Its global object has no `K`.
@@ -481,29 +521,6 @@ pub(crate) fn set_serve_main<'s>(
     Ok(())
 }
 
-/// `K[f] = v` (`Ep9` is made, or made again after user code broke its record).
-pub(crate) fn set_serve_fn<'s>(
-    cx: &mut Cx<'s>,
-    k: Local<'s, JsObject>,
-    f: ServeFn,
-    v: Local<'s>,
-) -> JsResult<()> {
-    cx.create_data_property_index_or_throw(k, f as u64, v)
-}
-
-/// `K[f]`, a function.
-pub(crate) fn serve_fn<'s>(
-    cx: &mut Cx<'s>,
-    k: Local<'s, JsObject>,
-    f: ServeFn,
-) -> JsResult<Local<'s>> {
-    let v = cx.get_index(k, f as u64)?;
-    if !v.is_callable() {
-        return type_error(cx, &format!("K[{}] ({f:?}) is not a function", f as u64));
-    }
-    Ok(v)
-}
-
 /// `K.timers = r`: the record of the timers and immediates (the bootstrap).
 pub(crate) fn set_timers<'s>(
     cx: &mut Cx<'s>,
@@ -643,9 +660,9 @@ pub(crate) fn hook<'s>(
 mod tests {
     #![allow(clippy::panic, clippy::expect_used)]
 
-    use ep9_vm::{JsResult, PropertyDescriptor};
+    use ep9_vm::{IntrinsicId, JsResult, PropertyDescriptor};
 
-    use super::{HIDDEN, HIDDEN_KEY, KEY, of_global};
+    use super::{HIDDEN, HIDDEN_KEY, KEY, OWN, OWN_KEY, Own, hide, of_global, own, set_own};
     use crate::options::RuntimeOptions;
     use crate::runtime::Runtime;
 
@@ -667,6 +684,28 @@ mod tests {
             assert!(!cx.set(hidden, place, other, false)?);
             assert!(!cx.delete(hidden, place)?);
             assert!(of_global(cx)?.is_same_bits(&k));
+
+            // The private record: not in K, and no write moves it. Each realm that has K has one.
+            assert!(own(cx, Own::Serve)?.is_undefined());
+            set_own(cx, Own::Serve, other)?;
+            assert!(own(cx, Own::Serve)?.is_same_bits(&other));
+            assert!(own(cx, Own::Fetch)?.is_undefined());
+            let place = cx.well_known_symbol(OWN_KEY);
+            assert!(!cx.has_property(k, place)? && !cx.has_property(global, place)?);
+            assert!(!cx.set(hidden, place, other, false)?);
+            assert!(!cx.delete(hidden, place)?);
+            assert!(own(cx, Own::Serve)?.is_same_bits(&other));
+            let context = cx.create_realm()?;
+            cx.with_realm(context, |cx| {
+                // What a program puts on a prototype is no record.
+                let proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
+                let forged = cx.new_record(&[other.into(); OWN]);
+                assert!(cx.set(proto, place, forged, true)?);
+                assert!(own(cx, Own::Serve).is_err_and(|t| cx.catch_exception(t).is_ok()));
+                hide(cx, k)?;
+                assert!(own(cx, Own::Serve)?.is_undefined());
+                Ok(())
+            })?;
 
             let realm = cx.create_realm()?;
             let none = cx.with_realm(realm, |cx| match of_global(cx) {

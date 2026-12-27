@@ -1,82 +1,82 @@
-//! The fetch classes (R40 W2-1): `lib/fetch.js` (own code; the error texts, the init read order
-//! and the conversion steps of undici 7.30.1 as bundled in node v24.22.1, MIT) on a few host
-//! functions. The classes are lazy globals in the form of the EventTarget globals
-//! (`node/event_target.rs`): no JS compile at the bootstrap.
+// MIT License
+//
+// Copyright (c) Matteo Collina and Undici contributors
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+//! The fetch classes (R40 W2-1) `Headers`, `Request` and `Response` in Rust, after undici 7.30.1 as
+//! bundled in node v24.22.1 (MIT, the notice above, for each file of this folder; THIRD-PARTY-LICENSE,
+//! "undici"): its order of reads, its steps and its error texts. The classes are
+//! lazy globals: nothing of them is made at the bootstrap.
 //!
 //! ```text
 //!  bootstrap ─► install: globalThis.Headers, .Request, .Response: accessors (not enumerable,
 //!               configurable)
-//!  first read of one of them ─► global_value ─► node::get(K, "ep9:fetch") ─► make:
-//!      run lib/fetch.js with n ─► K.mods["ep9:fetch"] = { Headers, Request, Response,
-//!      serveRequest, takeResponse }  (the last 2 are for Ep9.serve: src/serve.rs)
+//!  first read of one of them ─► global_value ─► node::get(K, "ep9:fetch") ─► make ─► lib: once,
+//!      class::make: the class tables (ep9_vm::HostTable), kept in the private record (keep::Own)
+//!      ─► K.mods["ep9:fetch"] = { Headers, Request, Response }
 //!      ─► the global becomes node's data property (writable, not enumerable, configurable)
-//!  a write first ─► set_lazy: the data property with the written value (the lib may never run)
+//!  a write first ─► set_lazy: the data property with the written value (no class is made)
 //!
-//!  n.headerName, n.headerValue, n.isToken   headers.rs (the checks of a header name, a value,
-//!                                           a method name)
-//!  n.wideAt                                 headers.rs (the ByteString step of a string)
-//!  n.headersMethods, n.copyList             headers.rs (builtin Headers.prototype methods with
-//!                                           direct index scans and CoW detach; dense list copy)
-//!  n.fetchClasses, n.record                 class.rs (the constructors of Headers and Response, and
-//!                                           the other objects that Rust makes)
-//!  n.wellFormed                             headers.rs (the USVString step of a string)
-//!  n.headerRecord, n.sortedList             list.rs (a header list from a plain record, and the
-//!                                           sort-and-combine view of a list)
-//!  n.requestUrl                             request.rs (the URL of a Request, over ep9_url)
-//!  n.textSource, n.sourceText,              body.rs (a string body, the text of a body, the
-//!  n.bufferSource                           bytes of a BufferSource)
-//!  n.encode                                 encoding.rs (the UTF-8 bytes of a string)
-//!  n.requestHeaders                         src/serve.rs (the header list of a request of
-//!                                           Ep9.serve; R40 W4-4)
-//!  n.isURLSearchParams                      the brand check of the record of lib/url.js (a
-//!                                           URLSearchParams body), read from K.mods["ep9:url"]
+//!  class.rs     the record behind each function, the model objects, the access to the private fields
+//!  webidl.rs    the conversions and the error texts
+//!  init.rs      the reads of an init object, a HeadersInit as a header list
+//!  headers.rs   Headers and its iterator; the checks of a name and a value
+//!  list.rs      a flat header list: search, copy, join, the sort-and-combine view
+//!  body.rs      the body of a Request and of a Response, the ReadableStream of `.body`
+//!  response.rs, request.rs     the two classes; the entries for Ep9.serve (src/serve.rs)
 //! ```
 //!
-//! The state of each object is in JS (a private field); Rust keeps no JS value (H40 rule 3).
-//! Every read of `K.mods` checks its value: a broken entry is a `TypeError` (H40 rule 9).
+//! The state of each object is in its private fields; Rust keeps no JS value (H40 rule 3). No borrow
+//! and no view of a string lives across a call into JS.
+//! Rust code gets the classes from [`lib`] and never from `K.mods`: a program can delete or replace what is
+//! there.
 
 mod body;
 mod class;
 mod headers;
+mod init;
 mod list;
 mod request;
+mod response;
 #[cfg(test)]
 mod tests;
+mod webidl;
 
 use ep9_vm::{Args, Cx, HostFn, JsArray, JsObject, JsResult, Local, PropertyDescriptor};
 
-pub(crate) use self::class::{ServeParts, request_state, serve_parts, take_response};
+use self::class::Item;
+pub(crate) use self::class::Lib;
 pub(super) use self::headers::well_formed;
 pub(crate) use self::list::ListBuilder;
-use crate::keep;
-use crate::node::{global_value, object_of, run_lib, set_lazy};
+pub(crate) use self::request::serve_request;
+#[cfg(test)]
+pub(crate) use self::response::forged_response;
+pub(crate) use self::response::{Take, Taken, take_response};
+use crate::keep::{self, Own};
+use crate::node::{global_value, set_lazy};
 
-/// The key of the record of `lib/fetch.js` in `K.mods` (not a module id).
+/// The key of the record of the classes in `K.mods` (not a module id).
 pub(crate) const RECORD: &str = "ep9:fetch";
 
-/// The host functions of `lib/fetch.js`: name, `length`, function.
-const TABLE: [(&str, u32, HostFn); 17] = [
-    ("headerName", 1, headers::host_header_name),
-    ("headerValue", 1, headers::host_header_value),
-    ("wideAt", 1, headers::host_wide_at),
-    ("isToken", 1, headers::host_is_token),
-    ("wellFormed", 1, headers::host_well_formed),
-    ("headersMethods", 1, headers::host_headers_methods),
-    ("copyList", 1, headers::host_copy_list),
-    ("fetchClasses", 1, class::host_fetch_classes),
-    ("record", 0, class::host_record),
-    ("headerRecord", 2, list::host_header_record),
-    ("sortedList", 1, list::host_sorted_list),
-    ("requestUrl", 2, request::host_request_url),
-    ("textSource", 1, body::host_text_source),
-    ("sourceText", 1, body::host_source_text),
-    ("bufferSource", 2, body::host_buffer_source),
-    ("encode", 1, super::encoding::host_encode),
-    ("requestHeaders", 1, crate::serve::host_request_headers),
-];
-
-/// The `N` items of the Array `a` from index `from` on: a state, or another Array that only the lib and
-/// Rust write. It has no hole, so no JS runs. A `TypeError` when `a` is no Array.
+/// The `N` items of the Array `a` from index `from` on: a header list, or another Array that only
+/// Rust writes. It has no hole, so no JS runs. A `TypeError` when `a` is no Array.
 pub(crate) fn slots<'s, const N: usize>(
     cx: &mut Cx<'s>,
     a: impl Into<Local<'s>>,
@@ -118,35 +118,45 @@ pub(crate) fn put_slot<'s>(
     cx.create_data_property_index_or_throw(a, i, v)
 }
 
-/// Runs `lib/fetch.js` with its host functions and gives its record (`node/mod.rs` keeps it in
-/// `K.mods["ep9:fetch"]`).
-pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let n = object_of(cx, &TABLE, k.into())?;
-    // The brand check of a URLSearchParams body: the record of lib/url.js, read from K (user
-    // code can write it, so a broken entry is a TypeError).
-    let url_record = keep::mods_get(cx, k, super::url::RECORD)?.and_then(|r| r.as_object());
-    let Some(url_record) = url_record else {
-        return Err(super::url::broken_record(cx));
-    };
-    let is_usp = cx.get(url_record, "isURLSearchParams")?;
-    if !cx.is_callable(is_usp) {
-        return Err(super::url::broken_record(cx));
+/// The classes of the runtime: made at the first call.
+pub(crate) fn lib<'s>(cx: &mut Cx<'s>) -> JsResult<Lib<'s>> {
+    let kept = keep::own(cx, Own::Fetch)?;
+    if let Some(lib) = Lib::from(kept) {
+        return Ok(lib);
     }
-    cx.create_data_property_or_throw(n, "isURLSearchParams", is_usp)?;
-    let f = run_lib(
-        cx,
-        "node:internal/deps/undici/undici",
-        include_str!("../lib/fetch.js"),
-    )?;
-    let record = cx.call(f, Local::undefined(), &[n.into()])?;
-    if record.as_object().is_none() {
-        return Err(cx.throw_type_error("ep9_rt: lib/fetch.js gave no record"));
-    }
-    Ok(record)
+    let is_params = keep::own(cx, Own::IsParams)?;
+    let lib = class::make(cx, is_params)?;
+    keep::set_own(cx, Own::Fetch, lib.value())?;
+    Ok(lib)
 }
 
-/// Defines the lazy globals `Headers`, `Request` and `Response` (the bootstrap).
+/// The record `{ Headers, Request, Response }` (`node/mod.rs` keeps it in `K.mods["ep9:fetch"]`).
+pub(crate) fn make<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
+    let lib = lib(cx)?;
+    let out = cx.new_object_with_proto(Local::null());
+    for (name, class) in [
+        ("Headers", Item::HeadersClass),
+        ("Request", Item::RequestClass),
+        ("Response", Item::ResponseClass),
+    ] {
+        let class = lib.item(cx, class);
+        cx.create_data_property_or_throw(out, name, class)?;
+    }
+    Ok(out.into())
+}
+
+/// Keeps the brand check of a URLSearchParams, and defines the lazy globals `Headers`, `Request` and
+/// `Response` (the bootstrap: the record of the URL classes is there, and no code of a program ran).
 pub(super) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
+    let urls = keep::mods_get(cx, k, super::url::RECORD)?.and_then(|r| r.as_object());
+    let is_params = match urls {
+        Some(urls) => cx.get(urls, "isURLSearchParams")?,
+        None => Local::undefined(),
+    };
+    if !cx.is_callable(is_params) {
+        return Err(super::url::broken_record(cx));
+    }
+    keep::set_own(cx, Own::IsParams, is_params)?;
     define_lazy(cx, k, "Headers", global_headers)?;
     define_lazy(cx, k, "Request", global_request)?;
     define_lazy(cx, k, "Response", global_response)
