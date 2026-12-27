@@ -14,6 +14,7 @@ pin	H34-relocation-kinds.md	docs/adr/H07-address-space-and-code-range.md:88	docs
 pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/local.rs:147	crates/ep9_vm/src/abi/local.rs	^pub struct Local<'s, T = JsValue> \{	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/native.rs:803	crates/ep9_vm/src/native.rs	fi\.install\(kind, code\.start, crate::dispatch::FORM_NESTED\);	0
 pin	H35-aot-unit-format.md	crates/ep9_vm/src/native.rs:803	crates/ep9_vm/src/native.rs	fi\.install\(kind, code\.start, crate::dispatch::FORM_NESTED\);	0
+pin	12-governance.md	.github/workflows/ci.yml:65-66	.github/workflows/ci.yml	^\# A push or a pull request has 	0	^\# it fails when this line is wrong or wh	0
 history	H06-value-encoding.md	tools/xtask/src/m0_exit.rs:1270-1306	Checked at 0c4c70e	0c4c70e	^        Ok\(text\) => \{$
 history	H36-fp-semantics.md	crates/ep9_builtins/tests/table.rs:169	Row added for 077d1fe	077d1fe	^fn clippy_toml_repeats_the_root_bans\(
 history	H25-sandbox-readiness.md	crates/ep9_vm/src/object.rs:703	Checked at bfd5cd8	375d953	init\(f, fun::INFO, native_of\(info\)\);
