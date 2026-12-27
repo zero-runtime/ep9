@@ -46,6 +46,8 @@
 //! - **1 read of the frame.** A routine reads no register and no argument of the frame: a site gives
 //!   it each value in a machine register. Only the function word of the header is the same at every
 //!   site and has no writer in the text, so the routine of a megamorphic site reads the name through it.
+//!   The routines of the generator steps (`templates/generator.rs`) are leaves too, but they copy the
+//!   registers and the parameters: that is the work of their instructions.
 //! - **The text of a function depends on its bytecode only**, as before: a routine is there when a
 //!   site can call it.
 //!
@@ -400,7 +402,7 @@ impl Emitter<'_, '_> {
     }
 
     /// The 2 returns of a routine.
-    fn returns(&mut self, done: Label, miss: Label) -> Result<(), Refusal> {
+    pub(super) fn returns(&mut self, done: Label, miss: Label) -> Result<(), Refusal> {
         self.ops.bind(done)?;
         self.ops.near_ret(true)?;
         self.ops.bind(miss)?;

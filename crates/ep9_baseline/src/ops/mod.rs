@@ -40,7 +40,7 @@
 //! | call target | x16 | r11 |
 //! | table arguments `(cx, fp, off, v)` | x0, x1, w2, x3 | rdi, rsi, edx, rcx |
 //! | handler arguments `(cx, pc, fp, acc)` (form T) | x0, x1, x2, x3 | rdi, rsi, rdx, rcx |
-//! | the jump target of `leave_t` | x16 | r11 |
+//! | the jump target of `leave_t` | x16 (the T0 handler: x16, or x17 for the shared jump) | r11 |
 //!
 //! The byte load, the table jump and the register jump of the S4 design section 8 (`ld8`,
 //! `jump_table`, `br_reg`) are parts of `leave_t` (the CALL car): the table load must come before
@@ -441,10 +441,10 @@ pub trait Ops {
     fn enter_record_t(&mut self) -> OpResult<Vec<UnwindRow>>;
     /// Form T: leaves by a jump. The handler arguments are (cx, `pc`, `fp`, the accumulator);
     /// the target is the handler address at `[cx + table + 8 * byte at pc]`; then the record
-    /// is restored (as [`Ops::leave_record`]) and the code jumps to the target. `pc` and `fp`
-    /// are temps (not the accumulator). Gives the unwind rows (between a remember and a
-    /// restore).
-    fn leave_t(&mut self, pc: R, fp: R, table: u32) -> OpResult<Vec<UnwindRow>>;
+    /// is restored (as [`Ops::leave_record`]) and the code jumps to the target. If `far` is not 0,
+    /// aarch64 code jumps to the address in `[cx + far]`, with the target in x17. `pc` and `fp` are
+    /// temps (not the accumulator). Gives the unwind rows (between a remember and a restore).
+    fn leave_t(&mut self, pc: R, fp: R, table: u32, far: u32) -> OpResult<Vec<UnwindRow>>;
     /// Jumps to `miss` unless the cell in `r` has the kind id `kind` (the byte at `off`).
     fn is_kind(&mut self, r: R, off: u32, kind: u8, miss: Label) -> OpResult;
     /// `dst = [base + at + 8 * i]`, `i` the int32 in `key` (not negative).

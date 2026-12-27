@@ -143,3 +143,37 @@ fn a_getter_between_the_choice_and_the_entry_of_a_constructor() {
         false,
     );
 }
+
+/// Rounds come while the code of generators and async functions is on the stack: below a `yield*` chain, in a
+/// `finally` that a `return()` runs, and in a getter that is a generator function. That code stays. The code of
+/// the ones that wait ends, and they go on in T0.
+#[test]
+fn generators_run_and_wait_while_code_ends() {
+    check(
+        "let out = 0;
+         const add = (v) => { out = (out * 7 + v) | 0; };
+         const make = (k) => (0, eval)(`({
+           *leaf(n) { let s = ${k}; try { for (let i = 0; i < n; i++) { s = (s + churn(${k === 1 ? 300 : 1})) | 0; const v = yield s; s = (s * 3 + (v | 0)) | 0; } } finally { s = (s + churn(120)) | 0; add(s); } return s; },
+           *over(n) { const r = yield* this.leaf(n); yield r ^ ${k}; },
+           async wait(n) { let s = ${k}; for (let i = 0; i < n; i++) s = (s + churn(60) + (await s)) | 0; return s; },
+           async *both(n) { let s = 0; for await (const v of this.over(n)) { s = (s + v + churn(20)) | 0; yield s; } },
+         })`);
+         const all = [];
+         for (let k = 0; k < 4; k++) { churn(40); all.push(make(k)); }
+         const its = all.flatMap((o) => [o.leaf(4), o.over(4), o.leaf(4)]);
+         for (const it of its) add(it.next().value);
+         add(churn(700));
+         const got = Object.defineProperty({}, 'x', { get: all[1].leaf });
+         for (let i = 0; i < 3; i++) for (const it of its) add(it.next(i).value | 0);
+         for (const it of its) add(it.return(5).value);
+         try { add(got.x.next().value); } catch (e) { add(e.message.length); }
+         (async () => {
+           const w = all.map((o) => o.wait(5)), b = all.map((o) => o.both(3));
+           for (let i = 0; i < 5; i++) for (const it of b) add((await it.next()).value | 0);
+           for (const v of await Promise.all(w)) add(v);
+           print('out', out);
+         })();",
+        // They end soon after their code does, so none is hot again.
+        false,
+    );
+}

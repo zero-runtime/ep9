@@ -79,6 +79,16 @@ mod t1;
 ))]
 #[doc(hidden)]
 pub use t1::unwind_spec;
+// 1 jump out of the code range for all T1 text: the cfg of `t1`.
+#[cfg(all(
+    feature = "jit",
+    any(
+        all(unix, any(target_arch = "aarch64", target_arch = "x86_64")),
+        all(windows, target_arch = "x86_64")
+    )
+))]
+#[allow(unsafe_code)]
+mod far;
 // The choice of the sampled tier: the cfg of `t1`.
 #[cfg(all(
     feature = "jit",

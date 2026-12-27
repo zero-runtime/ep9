@@ -119,6 +119,7 @@ pub struct ExecOptions {
     fuzz: FuzzHooks,
     policy: Option<crate::select::Policy>,
     tier: crate::tier::TierSeat,
+    far_jumps: Option<&'static crate::tier::FarJumps>,
 }
 
 impl ExecOptions {
@@ -140,6 +141,7 @@ impl ExecOptions {
             fuzz: FuzzHooks::NONE,
             policy: Some(crate::select::Policy::JITLESS),
             tier: crate::tier::TierSeat::NONE,
+            far_jumps: None,
         }
     }
 
@@ -198,6 +200,21 @@ impl ExecOptions {
             tier: crate::tier::TierSeat::new(hooks, start),
             ..self
         }
+    }
+
+    /// The same options with `jumps`: the table calls and the exits of T1 text go through them, not to the
+    /// program text at once.
+    #[must_use]
+    pub const fn far_jumps(self, jumps: Option<&'static crate::tier::FarJumps>) -> ExecOptions {
+        ExecOptions {
+            far_jumps: jumps,
+            ..self
+        }
+    }
+
+    /// The value of [`ExecOptions::far_jumps`].
+    pub(crate) const fn jumps(&self) -> Option<&'static crate::tier::FarJumps> {
+        self.far_jumps
     }
 
     /// The tier hook table of these options, if one is set (the one null test of a sample).

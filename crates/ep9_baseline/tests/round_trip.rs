@@ -360,7 +360,7 @@ fn form_t_call_sequence_checks() {
 /// Form T text leaves by jumps only (the S4 design :166): each epilogue (a remember row to a
 /// restore row) ends in the exit jump (`br x16` / `jmp r11`, on Windows with REX.W), or in the jump of a pad P to entry
 /// 27 (`br x16` / `jmp [rdi + disp32]`), and no aarch64 word outside the shared
-/// routines, whose caller is the text itself, is a `ret`.
+/// routines and the ones of the generator steps, whose caller is the text itself, is a `ret`.
 #[test]
 fn form_t_never_returns_by_ret() {
     for arch in [Arch::A64, Arch::X64] {
@@ -390,8 +390,7 @@ fn form_t_never_returns_by_ret() {
             );
         }
         if arch == Arch::A64 {
-            let [start, end] = t.share.routines.map(|at| at as usize);
-            let near = start..end;
+            let near = t.share.routines[0] as usize..t.share.generator_routines[1] as usize;
             for (i, w) in text.chunks(4).enumerate() {
                 let w = u32::from_le_bytes(w.try_into().expect("a word"));
                 let ret = w & 0xffff_fc1f == 0xd65f_0000;

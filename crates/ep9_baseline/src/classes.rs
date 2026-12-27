@@ -20,6 +20,7 @@
 //! | constants and moves | I |
 //! | jumps, `JumpLoop` (budget + poll) | I; `JumpIfToBooleanTrue`/`False` have no miss (`templates/value.rs`) |
 //! | `SwitchOnSmi`, `SwitchOnGeneratorState` | I with a `step1` miss (decision tree up to 256 entries; larger tables keep S) |
+//! | `SuspendGenerator`, `ResumeGenerator`; `CallRuntime` with `GeneratorGetResumeMode` | I with a `step1` miss (`templates/generator.rs`; a list of more than 64 registers keeps S) |
 //! | `Return`, `Throw`, `ReThrow` | seams (`ReThrow`: the step form of the throw seam) |
 //! | the Spike B set `Add`, `AddSmi`, `Inc`, `TestLessThan` on int32; since S6 also `Sub`, `SubSmi`, `Dec`, the logic operators, the shifts by a constant, and the other compares | I, the miss is the number family entry |
 //! | `Mul`, `Div`, the shifts by a register, `Negate` | I, miss F (number family) |
@@ -109,6 +110,10 @@ impl Class {
         }
     }
 }
+
+/// The longest register list of a `SuspendGenerator` or a `ResumeGenerator` with inline text: a longer one
+/// is a step, as T0 copies it faster than this text (`ep9_vm::generator::HOT_LIST`).
+pub const GENERATOR_LIST_MAX: i64 = 64;
 
 /// The class of `op` (rule T-1: no wildcard arm).
 pub const fn class_of(op: Opcode) -> Class {
@@ -260,9 +265,8 @@ pub const fn class_of(op: Opcode) -> Class {
         O::ThrowSuperNotCalledIfHole
         | O::ThrowSuperAlreadyCalledIfNotHole
         | O::GetSuperConstructor => I(Miss::Step),
-        // ---- async / generators (sync and async generators stay refused; async functions compile) and the debugger ----
-        O::SwitchOnGeneratorState => I(Miss::Step),
-        O::SuspendGenerator | O::ResumeGenerator => S,
+        // ---- generators and async functions, and the debugger ----
+        O::SwitchOnGeneratorState | O::SuspendGenerator | O::ResumeGenerator => I(Miss::Step),
         O::Debugger => S,
     }
 }

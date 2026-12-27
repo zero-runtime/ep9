@@ -540,18 +540,22 @@ impl Ops for A64 {
         Ok(rows)
     }
 
-    fn leave_t(&mut self, pc: R, fp: R, table: u32) -> OpResult<Vec<UnwindRow>> {
+    fn leave_t(&mut self, pc: R, fp: R, table: u32, far: u32) -> OpResult<Vec<UnwindRow>> {
         debug_assert!(pc != R::Acc && fp != R::Acc && pc != fp);
         // The arguments (cx, pc, fp, acc); the accumulator x0 first.
         self.put(e::mov(X3, ACC))?;
         self.put(e::mov(X1, reg(pc)))?;
         self.put(e::mov(X2, reg(fp)))?;
         self.put(e::mov(X0, CX))?;
-        // x16 = [cx + table + 8 * byte at pc].
+        // The T0 handler [cx + table + 8 * byte at pc]: in x16, or in x17 for the shared jump.
+        let to = if far == 0 { CALL } else { S0 };
         self.put(e::ldrb(S0, X1, 0))?;
-        self.put(e::add(CALL, X0, S0, Shift::Lsl(3)))?;
-        self.mem(true, CALL, CALL, i64::from(table))?;
+        self.put(e::add(to, X0, S0, Shift::Lsl(3)))?;
+        self.mem(true, to, to, i64::from(table))?;
         let mut rows = self.pop_record()?;
+        if far != 0 {
+            self.mem(true, CALL, X0, i64::from(far))?;
+        }
         self.put(e::br(CALL))?;
         rows.push(UnwindRow::RestoreState {
             at: self.asm.offset(),

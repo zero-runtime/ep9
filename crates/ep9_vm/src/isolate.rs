@@ -326,6 +326,7 @@ impl Isolate {
             realm: rt.root(Root::Realm),
             unit_data: 0,
         });
+        crate::t1_call::way_in(&mut cx);
         realm::install(&mut cx).map_err(IsolateError::BuiltinTable)?;
         rt.jobs.set_tracker(config.promise_rejection_tracker);
         // From here on a budget GC waits for an interrupt poll (`interp::stack_clear`).

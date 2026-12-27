@@ -873,6 +873,7 @@ ep9_vm::Exception :: impl core::marker::Sync for Exception (auto)
 ep9_vm::Exception :: struct Exception {}
 ep9_vm::ExecOptions :: impl ExecOptions
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn build_default() -> ExecOptions
+ep9_vm::ExecOptions :: impl ExecOptions :: const fn far_jumps(self, core::option::Option<&'static FarJumps>) -> ExecOptions
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn feedback(self, Feedback) -> ExecOptions
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn feedback_mode(&self) -> Feedback
 ep9_vm::ExecOptions :: impl ExecOptions :: const fn jit() -> ExecOptions
@@ -2579,9 +2580,11 @@ ep9_vm::layout::CONTEXT_PREVIOUS :: const CONTEXT_PREVIOUS: u32
 ep9_vm::layout::CONTEXT_SCOPE :: const CONTEXT_SCOPE: u32
 ep9_vm::layout::CONTEXT_SLOTS :: const CONTEXT_SLOTS: u32
 ep9_vm::layout::CX_BUDGET :: const CX_BUDGET: usize
+ep9_vm::layout::CX_FAR_EXIT :: const CX_FAR_EXIT: usize
 ep9_vm::layout::CX_GLOBAL_THIS :: const CX_GLOBAL_THIS: usize
 ep9_vm::layout::CX_HEAP :: const CX_HEAP: usize
 ep9_vm::layout::CX_INTERRUPT :: const CX_INTERRUPT: usize
+ep9_vm::layout::CX_LEAVE_SITE :: const CX_LEAVE_SITE: usize
 ep9_vm::layout::CX_NATIVE_LIMIT :: const CX_NATIVE_LIMIT: usize
 ep9_vm::layout::CX_OUT_ACC :: const CX_OUT_ACC: usize
 ep9_vm::layout::CX_OUT_FP :: const CX_OUT_FP: usize
@@ -2589,6 +2592,7 @@ ep9_vm::layout::CX_OUT_PC :: const CX_OUT_PC: usize
 ep9_vm::layout::CX_REALM :: const CX_REALM: usize
 ep9_vm::layout::CX_RT_INLINE :: const CX_RT_INLINE: usize
 ep9_vm::layout::CX_RUNTIME_TABLE :: const CX_RUNTIME_TABLE: usize
+ep9_vm::layout::CX_SITE_REALMS :: const CX_SITE_REALMS: usize
 ep9_vm::layout::CX_STACK_LIMIT :: const CX_STACK_LIMIT: usize
 ep9_vm::layout::CX_STUB_LOADS :: const CX_STUB_LOADS: usize
 ep9_vm::layout::CX_STUB_STORES :: const CX_STUB_STORES: usize
@@ -2649,6 +2653,13 @@ ep9_vm::layout::FUSE_ENTRY_SIZE :: const FUSE_ENTRY_SIZE: u32
 ep9_vm::layout::FUSE_INTACT :: const FUSE_INTACT: u32
 ep9_vm::layout::FUSE_SIZE :: const FUSE_SIZE: u32
 ep9_vm::layout::GC_STATE_BYTE :: const GC_STATE_BYTE: u32
+ep9_vm::layout::GEN_ASYNC :: const GEN_ASYNC: u32
+ep9_vm::layout::GEN_CONTEXT :: const GEN_CONTEXT: u32
+ep9_vm::layout::GEN_FUNCTION :: const GEN_FUNCTION: u32
+ep9_vm::layout::GEN_MODE :: const GEN_MODE: u32
+ep9_vm::layout::GEN_MODE_ASYNC_FUNCTION :: const GEN_MODE_ASYNC_FUNCTION: i32
+ep9_vm::layout::GEN_REGS :: const GEN_REGS: u32
+ep9_vm::layout::GEN_RESUME_MODE :: const GEN_RESUME_MODE: u32
 ep9_vm::layout::GEN_STATE :: const GEN_STATE: u32
 ep9_vm::layout::GEN_STATE_EXECUTING :: const GEN_STATE_EXECUTING: i32
 ep9_vm::layout::HEAP_BARRIER_THRESHOLD :: const HEAP_BARRIER_THRESHOLD: usize
@@ -2884,6 +2895,22 @@ ep9_vm::tier::Family :: impl core::marker::StructuralPartialEq for Family
 ep9_vm::tier::Family :: impl core::marker::Sync for Family (auto)
 ep9_vm::tier::Family :: variant Access
 ep9_vm::tier::Family :: variant Number
+ep9_vm::tier::FarJumps :: impl FarJumps
+ep9_vm::tier::FarJumps :: impl FarJumps :: const ENTRIES: usize
+ep9_vm::tier::FarJumps :: impl FarJumps :: const LEAVE: usize
+ep9_vm::tier::FarJumps :: impl FarJumps :: const LEN: usize
+ep9_vm::tier::FarJumps :: impl FarJumps :: const REALMS: usize
+ep9_vm::tier::FarJumps :: impl FarJumps :: const RESUME: usize
+ep9_vm::tier::FarJumps :: impl FarJumps :: const STUB_LEN: usize
+ep9_vm::tier::FarJumps :: impl FarJumps :: const unsafe fn new(usize) -> FarJumps
+ep9_vm::tier::FarJumps :: impl FarJumps :: fn site_text() -> [&'static [u32]; 2]
+ep9_vm::tier::FarJumps :: impl core::cmp::Eq for FarJumps
+ep9_vm::tier::FarJumps :: impl core::cmp::PartialEq for FarJumps
+ep9_vm::tier::FarJumps :: impl core::fmt::Debug for FarJumps
+ep9_vm::tier::FarJumps :: impl core::marker::Send for FarJumps (auto)
+ep9_vm::tier::FarJumps :: impl core::marker::StructuralPartialEq for FarJumps
+ep9_vm::tier::FarJumps :: impl core::marker::Sync for FarJumps (auto)
+ep9_vm::tier::FarJumps :: struct FarJumps { .. }
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_>
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn accessor_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn loop_polls(self, &ep9_bytecode::decode::Instruction<'_>) -> u32
@@ -3000,6 +3027,7 @@ ep9_vm::tier::SiteUse :: variant Plain
 ep9_vm::tier::SiteUse :: variant Step
 ep9_vm::tier::SiteUse :: variant Unused
 ep9_vm::tier::TierCx :: impl TierCx<'_>
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn far_jumps(&self) -> bool
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn frame(&self) -> usize
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn later(&mut self, FunctionRef<'_>, bool)
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn look(&mut self, &[core::ops::range::Range<usize>])

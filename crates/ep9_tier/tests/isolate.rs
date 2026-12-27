@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `the_vm_sink_publishes_in_the_d6_order` | the D6 steps through the real `TierCx`: the profiler closure runs 1 time, after the registry step (the word says Installed); the publish reaches the slot: a JS call then enters the code. Also with a profiler whose writes fail (advisory) |
 //! | `a_profiler_panic_leaves_no_slot_write` | the sink's step mapping: the closure panics at the profiler step (the hook catches it). The word said Installed there (the registry step is `TierCx::register`), and after it the word is as before and a call runs T0: the registry step wrote no slot (the slot write is the slot step, `Registered::commit`), and the dropped sink took the registration back |
-//! | `a_registry_refusal_leaves_the_function_in_t0` | a generator: the registry step refuses (`PublishError::Refused`), the closure does not run, the word is as before, the call runs T0; the object stays in the space |
+//! | `a_registry_refusal_changes_nothing` | a function that has code: the registry step refuses (`PublishError::Refused`), the closure does not run, the word is as before, the call runs the first code; the object stays in the space |
 //! | `an_isolate_with_installed_code_drops_clean` | an isolate drops with code in a slot, and the next isolate works |
 //! | `two_isolates_share_no_chunk` | 2 live isolates: 2 disjoint chunks, each runs its own code |
 //!
@@ -22,7 +22,7 @@
 
 mod common;
 
-use common::hook::{F, PROFILER_PANIC, Plan, Profiler, isolate, plan, run, seen};
+use common::hook::{F, PROFILER_PANIC, Plan, Profiler, isolate, plan, publish_before, run, seen};
 use ep9_tier::{CHUNK_LEN, Counts};
 use ep9_vm::tier::{HotReason, TierState};
 
@@ -120,21 +120,21 @@ fn a_profiler_panic_leaves_no_slot_write() {
 }
 
 #[test]
-fn a_registry_refusal_leaves_the_function_in_t0() {
+fn a_registry_refusal_changes_nothing() {
     let mut iso = isolate();
+    publish_before(41);
     plan(Plan {
         value: 42,
         profiler: Profiler::Good,
     });
-    let src = "function* g() { yield 1; }\ng().next().value;";
-    assert_eq!(run(&mut iso, src), Some(1));
+    assert_eq!(run(&mut iso, F), Some(1));
     let s = seen();
-    assert_eq!(s.len(), 1, "the sample offers the generator");
+    assert_eq!(s.len(), 1, "1 offer");
     let s = &s[0];
-    // `Refused`, not `Sink`: the text of the sink's io::Error names Generator too.
+    // `Refused`, not `Sink`: the text of the sink's io::Error names AlreadyNative too.
     assert_eq!(
         s.result,
-        Err("Refused(Install(Generator))".to_owned()),
+        Err("Refused(Install(AlreadyNative))".to_owned()),
         "the VM's refusal, kept by the sink"
     );
     assert!(
@@ -149,12 +149,11 @@ fn a_registry_refusal_leaves_the_function_in_t0() {
             refused: 1
         }
     );
-    assert_eq!(s.registrations, 1, "the object stays in the space (H38-Q4)");
     assert_eq!(
-        run(&mut iso, "g().next().value;"),
-        Some(1),
-        "T0 still runs g"
+        s.registrations, 2,
+        "both objects stay in the space (H38-Q4)"
     );
+    assert_eq!(run(&mut iso, "f();"), Some(41), "f runs its first code");
 }
 
 #[test]

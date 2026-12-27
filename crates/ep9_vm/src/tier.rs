@@ -636,7 +636,14 @@ fn sample_slow(
 pub const RT_INLINE_CAP: usize = 128;
 
 const RT_ENTRIES: usize = size_of::<RuntimeTable>() / size_of::<usize>();
-const _: () = assert!(RT_ENTRIES <= RT_INLINE_CAP - 2);
+/// The words of the inline copy after the entries, from the end: the 2 of the stub cache, the exit of
+/// [`FarJumps`], `t1_call::leave_site` (or its copy), `t1_call::call_site_realms`, and with [`FarJumps`] the
+/// handler of stub 0xFD that every other isolate has (`t1_call::way_in`).
+const EXIT_WORD: usize = RT_INLINE_CAP - 3;
+pub(crate) const LEAVE_WORD: usize = RT_INLINE_CAP - 4;
+pub(crate) const REALMS_WORD: usize = RT_INLINE_CAP - 5;
+pub(crate) const ENTER_WORD: usize = RT_INLINE_CAP - 6;
+const _: () = assert!(RT_ENTRIES <= ENTER_WORD);
 const _: () = assert!(size_of::<RuntimeTable>() == RT_ENTRIES * size_of::<usize>());
 
 /// The last field of `Cx` (VM_LAYOUT 2, S4 design §11 row 1): the words that T1 code reads
@@ -654,8 +661,9 @@ pub(crate) struct CxWords {
     /// A copy of the process RuntimeTable (`native::RUNTIME_TABLE`), entry `i` at word `i`, so
     /// a table call is 1 load from the isolate register (S4 design §2, K4). Made once, with
     /// the `Cx`; only a second realm writes 1 word later (`t1_call::more_realms`). Words past the
-    /// table are 0, but the last 2: the stub cache
-    /// entries of the loads, and of the stores and defines (`layout::CX_STUB_LOADS`).
+    /// table are 0, but the last 6: [`ENTER_WORD`] to [`EXIT_WORD`], and the stub cache entries of
+    /// the loads, and of the stores and defines (`layout::CX_STUB_LOADS`). With [`FarJumps`] each
+    /// entry is a stub that goes to it.
     pub rt_inline: [usize; RT_INLINE_CAP],
 }
 
@@ -670,6 +678,10 @@ impl CxWords {
         let words = unsafe { core::slice::from_raw_parts(table.cast::<usize>(), RT_ENTRIES) };
         rt_inline[..RT_ENTRIES].copy_from_slice(words);
         rt_inline[RT_INLINE_CAP - 2..].copy_from_slice(&rt.stub_cache.tables());
+        [rt_inline[REALMS_WORD], rt_inline[LEAVE_WORD]] = crate::t1_call::site_words();
+        if let Some(jumps) = rt.exec.get().jumps() {
+            jumps.write(&mut rt_inline);
+        }
         CxWords {
             out_acc: UNDEFINED,
             heap: core::ptr::from_ref(heap).cast(),
@@ -1668,3 +1680,78 @@ pub(crate) fn forget(fi: &FunctionInfo) {
 
 mod end;
 pub use end::{CodeUse, ENDED, ENDS_MAX, Round};
+
+// ---- the jumps out of the code range (`ep9_tier` `far.rs`) ------------------------------------
+// At the end of the file, so no line above moves.
+
+/// A text next to T1 text, which goes on to the program text through 1 branch: the table calls, the exits
+/// and the leaves of T1 text take it in an isolate with
+/// [`ExecOptions::far_jumps`](crate::ExecOptions::far_jumps).
+///
+/// | At | Text |
+/// |---|---|
+/// | 0 | the exit: the 1 branch |
+/// | [`STUB_LEN`](Self::STUB_LEN) `* (1 + i)` | a stub for table entry `i` |
+/// | [`REALMS`](Self::REALMS) | a stub for the entry of a site in an isolate with more realms |
+/// | [`LEAVE`](Self::LEAVE), [`RESUME`](Self::RESUME) | the 2 routines of a site that jump (`t1_call.rs`) |
+#[derive(Debug, PartialEq, Eq)]
+pub struct FarJumps {
+    text: usize,
+}
+
+impl FarJumps {
+    /// The entries of the RuntimeTable.
+    pub const ENTRIES: usize = RT_ENTRIES;
+    /// The bytes of the exit, and of each stub.
+    pub const STUB_LEN: usize = 16;
+    /// The place of the stub for `layout::CX_SITE_REALMS`.
+    pub const REALMS: usize = Self::STUB_LEN * (1 + RT_ENTRIES);
+    /// The place of the leave of a site to T0.
+    pub const LEAVE: usize = Self::REALMS + Self::STUB_LEN;
+    /// The place of the code of a pad P.
+    pub const RESUME: usize = Self::LEAVE + 4 * Self::STUB_LEN;
+    /// The bytes of the text.
+    pub const LEN: usize = Self::RESUME + 4 * Self::STUB_LEN;
+
+    /// The table with the text at `text`.
+    ///
+    /// # Safety
+    /// The exit jumps to the address in x17. Stub `i` jumps to entry `i` of the table at
+    /// `layout::CX_RUNTIME_TABLE` of the isolate register, and the stub at [`REALMS`](Self::REALMS) to the
+    /// address in the word `layout::CX_SITE_REALMS`; both change x17 only, and not the stack. The other 2 are
+    /// the texts of [`FarJumps::site_text`]: the first one ends with a jump to the address in x16 that changes
+    /// x17 only, the second one with `br x16`. The text stays mapped and unchanged for as long as the process
+    /// runs.
+    pub const unsafe fn new(text: usize) -> FarJumps {
+        FarJumps { text }
+    }
+
+    /// The texts for [`LEAVE`](Self::LEAVE) and [`RESUME`](Self::RESUME), without the jumps at their ends;
+    /// empty but on aarch64.
+    pub fn site_text() -> [&'static [u32]; 2] {
+        crate::t1_call::site_text()
+    }
+
+    /// The stub that the sites call in an isolate with more realms.
+    pub(crate) const fn realms(&self) -> usize {
+        self.text + Self::REALMS
+    }
+
+    /// Puts the addresses of this text into the words of [`CxWords::rt_inline`].
+    fn write(&self, words: &mut [usize; RT_INLINE_CAP]) {
+        for (i, word) in words[..RT_ENTRIES].iter_mut().enumerate() {
+            *word = self.text + Self::STUB_LEN * (1 + i);
+        }
+        words[crate::layout::RT_RESUME_SITE / 8] = self.text + Self::RESUME;
+        words[LEAVE_WORD] = self.text + Self::LEAVE;
+        words[EXIT_WORD] = self.text;
+    }
+}
+
+impl TierCx<'_> {
+    /// True if the isolate has [`FarJumps`]: then an exit of T1 text goes through the word
+    /// `layout::CX_FAR_EXIT`. (The options of an isolate are written once, before its `Cx` is made.)
+    pub fn far_jumps(&self) -> bool {
+        self.rt.exec.get().jumps().is_some()
+    }
+}

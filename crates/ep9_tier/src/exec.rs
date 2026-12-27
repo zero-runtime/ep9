@@ -127,7 +127,7 @@ fn with_hooks(
     } else {
         TierStart::Sampled
     };
-    Ok(base.tier_hooks(hooks, start))
+    Ok(base.tier_hooks(hooks, start).far_jumps(crate::far::jumps()))
 }
 
 /// No T1 in this build.
@@ -443,7 +443,9 @@ mod tests {
                 );
             }
             // Equal by the table's address and the start: the form N tables for the match loop
-            // and on Windows, the form T tables for a threaded dispatch.
+            // and on Windows, the form T tables for a threaded dispatch. On an Apple M1 the options
+            // have the far jumps too.
+            let base = ExecOptions::jit().far_jumps(crate::far::jumps());
             use crate::t1::{FORCED, FORCED_T, SAMPLED, SAMPLED_T};
             let threaded = if cfg!(windows) {
                 (&FORCED, &SAMPLED)
@@ -456,12 +458,12 @@ mod tests {
             ] {
                 assert_eq!(
                     exec_options_for(Preset::JIT, force, dispatch),
-                    Ok(ExecOptions::jit().tier_hooks(f, TierStart::FirstEntry)),
+                    Ok(base.tier_hooks(f, TierStart::FirstEntry)),
                     "{dispatch:?}"
                 );
                 assert_eq!(
                     exec_options_for(Preset::JIT, t1, dispatch),
-                    Ok(ExecOptions::jit().tier_hooks(s, TierStart::Sampled)),
+                    Ok(base.tier_hooks(s, TierStart::Sampled)),
                     "{dispatch:?}"
                 );
             }

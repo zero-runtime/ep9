@@ -885,3 +885,18 @@ jmp r11
 # op pad_resume
 endbr64
 {disp32} jmp qword ptr [rdi + 2408]
+# op leave_t_far
+mov rcx, rax
+mov rsi, r10
+mov rdx, r8
+mov rdi, r15
+movzx r11, byte ptr [rsi]
+shl r11, 3
+add r11, rdi
+mov r11, qword ptr [r11]
+add rsp, 8
+pop r15
+pop r14
+pop r13
+pop rbp
+jmp r11

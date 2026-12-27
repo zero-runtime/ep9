@@ -1186,6 +1186,13 @@ embed (not core): pub const KIND_OBJECT_LAST: u8
 embed (not core): pub const KIND_POLY_IC: u8
 embed (not core): pub const SLOT_FORM_THREADED: u8
 embed (not core): impl<'t> FunctionRef<'t> :: pub fn constants(self) -> &'t [ep9_bytecode::Constant]
+embed (not core): pub const GEN_ASYNC: u32
+embed (not core): pub const GEN_CONTEXT: u32
+embed (not core): pub const GEN_FUNCTION: u32
+embed (not core): pub const GEN_MODE: u32
+embed (not core): pub const GEN_MODE_ASYNC_FUNCTION: i32
+embed (not core): pub const GEN_REGS: u32
+embed (not core): pub const GEN_RESUME_MODE: u32
 embed (not core): pub const GEN_STATE: u32
 embed (not core): pub const GEN_STATE_EXECUTING: i32
 embed (not core): pub const KIND_GENERATOR: u8
@@ -1607,3 +1614,17 @@ path: ep9_vm::abi::HostMember
 path: ep9_vm::abi::HostTable
 path: ep9_vm::abi::HostTableFn
 tables: impl BuiltinTable :: #[doc(hidden)] pub const fn checked_by_a_test(mut self) -> BuiltinTable
+embed (not core): #[derive(Debug, PartialEq, Eq)] pub struct FarJumps { .. }
+embed (not core): impl ExecOptions :: pub const fn far_jumps(self, Option<&'static tier::FarJumps>) -> ExecOptions
+embed (not core): impl FarJumps :: pub const STUB_LEN: usize
+embed (not core): impl FarJumps :: pub const unsafe fn new(usize) -> FarJumps
+embed (not core): impl TierCx<'_> :: pub fn far_jumps(&self) -> bool
+embed (not core): pub const CX_FAR_EXIT: usize
+embed (not core): impl FarJumps :: pub fn site_text() -> [&'static [u32]; 2]
+embed (not core): impl FarJumps :: pub const ENTRIES: usize
+embed (not core): impl FarJumps :: pub const LEAVE: usize
+embed (not core): impl FarJumps :: pub const LEN: usize
+embed (not core): impl FarJumps :: pub const REALMS: usize
+embed (not core): impl FarJumps :: pub const RESUME: usize
+embed (not core): pub const CX_LEAVE_SITE: usize
+embed (not core): pub const CX_SITE_REALMS: usize

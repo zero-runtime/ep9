@@ -28,18 +28,23 @@ fn r10_a_function_without_a_vector_is_refused() {
 fn the_function_causes() {
     let f = first_function();
     let base = request(&f, Arch::A64, DataReg::Vector);
-    for (bits, want) in [
-        (flags::GENERATOR, Refusal::Generator),
-        (flags::ASYNC_GENERATOR, Refusal::Generator),
-    ] {
+    // Unit text of a generator function: `ep9_vm` installs none (H14).
+    for bits in [flags::GENERATOR, flags::ASYNC_GENERATOR] {
         let r = ep9_baseline::CompileRequest {
             flags: bits,
+            data: DataReg::UnitRw { slot: 0 },
             ..base
         };
-        assert_eq!(translate(&r).err(), Some(want), "flags {bits}");
+        let want = Some(Refusal::Generator);
+        assert_eq!(translate(&r).err(), want, "flags {bits}");
     }
-    // Async functions and class constructors are no longer refused.
-    for bits in [flags::ASYNC, flags::CLASS_CONSTRUCTOR] {
+    // JIT text of a generator, an async function and a class constructor.
+    for bits in [
+        flags::GENERATOR,
+        flags::ASYNC_GENERATOR,
+        flags::ASYNC,
+        flags::CLASS_CONSTRUCTOR,
+    ] {
         let r = ep9_baseline::CompileRequest {
             flags: bits,
             ..base

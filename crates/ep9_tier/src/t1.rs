@@ -181,7 +181,11 @@ fn offer(cx: &mut TierCx<'_>, f: FunctionRef<'_>, control: Control) {
         context_trap: cfg!(debug_assertions),
         ..TestControls::default()
     };
-    match compile(cx, f, layout(), control, false, tests) {
+    let mut facts = layout();
+    if cx.far_jumps() {
+        facts.cx_far_exit = layout::CX_FAR_EXIT as u32;
+    }
+    match compile(cx, f, facts, control, false, tests) {
         Ok(()) => {
             COMPILED.fetch_add(1, Ordering::Relaxed);
             ROUNDS
@@ -359,6 +363,7 @@ pub(crate) fn layout() -> VmLayout {
         cx_unit_data: layout::CX_UNIT_DATA as u32,
         cx_table: layout::CX_TABLE as u32,
         cx_rt_inline: layout::CX_RT_INLINE as u32,
+        cx_far_exit: 0,
         cx_tier_ops: layout::CX_TIER_OPS as u32,
         fp_function_info: layout::FP_FUNCTION_INFO as i32,
         fp_callee: layout::FP_CALLEE as i32,
@@ -514,6 +519,14 @@ pub(crate) fn layout() -> VmLayout {
             kind: layout::KIND_GENERATOR,
             state_off: layout::GEN_STATE,
             executing: Value::int32(layout::GEN_STATE_EXECUTING).to_bits(),
+            mode_off: layout::GEN_MODE,
+            async_function: Value::int32(layout::GEN_MODE_ASYNC_FUNCTION).to_bits(),
+            function_off: layout::GEN_FUNCTION,
+            context_off: layout::GEN_CONTEXT,
+            regs_off: layout::GEN_REGS,
+            resume_mode_off: layout::GEN_RESUME_MODE,
+            async_off: layout::GEN_ASYNC,
+            regs_data: layout::ELEMENTS_DATA,
         },
         module: ModuleFacts {
             kind: layout::KIND_MODULE,
@@ -855,6 +868,17 @@ mod tests {
         // Recursion.
         "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
          let r = 0; for (let k = 0; k < 3; k++) r = r + fib(12); r;",
+        // Generators: a value in, a throw in, a return with `finally`, `yield*`.
+        "function* in1(n) { let s = 0; for (let i = 0; i < n; i++) { try { s = s + (yield s + i); } catch (e) { s = s + e; } } return s; }
+         function* in2(n) { try { return (yield* in1(n)) + 1; } finally { r = r + 1000; } }
+         let r = 0; for (let k = 0; k < 4; k++) {
+             const g = in2(6); g.next(); for (let i = 0; i < 3; i++) r = r + g.next(i).value;
+             r = r + g.throw(7).value; r = r + (k % 2 ? g.return(5).value : g.next(1).value); for (const x of in1(5)) r = r + (x | 0);
+         } r;",
+        // Accessors and a class field.
+        "class A { q = 2; get p() { return this.q + 1; } set p(v) { this.q = v; } }
+         function acc(a, n) { for (let i = 0; i < n; i++) a.p = a.p + i; return a.p; }
+         let r = 0; for (let k = 0; k < 4; k++) r = r + acc(new A(), 9); r;",
     ];
 
     /// Each script gives its T0 result under the forced tier, and each one gets T1 code (its
@@ -877,6 +901,31 @@ mod tests {
                 after.text - before.text > 64 * n,
                 "{src}: each function has text ({before} -> {after})"
             );
+        }
+    }
+
+    /// The same with [`crate::far`] on every processor: each table call and each exit goes through the stubs,
+    /// in both forms.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn the_far_jumps_give_the_t0_results() {
+        let _l = lock();
+        for dispatch in [Dispatch::Sibling, Dispatch::Match] {
+            let exec = exec_options_for(Preset::JIT, FORCE, dispatch).expect("T1 in this build");
+            let exec = exec.far_jumps(Some(crate::far::made()));
+            for src in SCRIPTS {
+                let before = report().compiled;
+                let (want, got) = guarded(move || {
+                    let t0 = run_under(dispatch, ExecOptions::jit(), src);
+                    (t0, run_under(dispatch, exec, src))
+                });
+                assert!(matches!(want, Ok(Some(_))), "{src}: T0 gives {want:?}");
+                assert_eq!(got, want, "{dispatch:?}, {src}");
+                assert!(
+                    report().compiled > before,
+                    "{dispatch:?}, {src}: no T1 code"
+                );
+            }
         }
     }
 
@@ -1818,21 +1867,19 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_is_counted_by_cause() {
+    fn a_generator_gets_code() {
         let _l = lock();
         let src = "function* g() { yield 1; yield 2; }
                    let r = 0; for (let k = 0; k < 3; k++) { for (const v of g()) r = r + v; } r;";
-        let cause = usize::from(ep9_baseline::Refusal::Generator.cause());
-        assert_eq!(cause, 2);
-        let before = report().refused[cause];
+        let before = report();
         let (want, got) = t0_and(FORCE, src);
-        let after = report().refused[cause];
+        let after = report();
         assert_eq!(want, Ok(Some(9)));
         assert_eq!(got, want);
-        assert!(
-            after > before,
-            "no refusal with cause {cause} ({before} -> {after})"
-        );
+        // The script and `g`. (The counts are those of the process: other tests add to them.)
+        assert!(after.compiled >= before.compiled + 2, "{before} -> {after}");
+        let cause = usize::from(ep9_baseline::Refusal::Generator.cause());
+        assert_eq!(after.refused[cause], before.refused[cause], "{after}");
     }
 
     /// Generates a script with `count` functions `f0..f{count-1}`, each carrying `loads` cold
@@ -2373,9 +2420,7 @@ mod tests {
             }
         }
         // The library hooks without exec_options (on purpose): every compile refuses with
-        // CAUSE_PERMIT, and the functions run in T0. `f` and `h` would compile. The translator
-        // refuses the generator `g` with its own cause, so a permit check after translate
-        // counts that cause here.
+        // CAUSE_PERMIT, and the functions run in T0. Each of them would compile.
         let exec = ExecOptions::jit().tier_hooks(&FORCED, TierStart::FirstEntry);
         let src = "function f(x) { return x + 1; } function h(x) { return x * 2; }
                    function* g() { yield 1; yield 2; }

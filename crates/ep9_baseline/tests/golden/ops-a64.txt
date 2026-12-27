@@ -541,3 +541,15 @@ d61f0200 ; br x16
 d50324df ; bti jc
 f944b410 ; ldr x16, [x0, #0x968]
 d61f0200 ; br x16
+aa0003e3 ; mov x3, x0
+aa0903e1 ; mov x1, x9
+aa0a03e2 ; mov x2, x10
+aa1c03e0 ; mov x0, x28
+39400031 ; ldrb w17, [x1]
+8b110c11 ; add x17, x0, x17, lsl #3
+f9400231 ; ldr x17, [x17]
+a9416ffa ; ldp x26, x27, [sp, #0x10]
+f94013fc ; ldr x28, [sp, #0x20]
+a8c37bfd ; ldp x29, x30, [sp], #0x30
+f945dc10 ; ldr x16, [x0, #0xbb8]
+d61f0200 ; br x16

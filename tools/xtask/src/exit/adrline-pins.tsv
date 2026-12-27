@@ -10,6 +10,7 @@ pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:181	crates/
 pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:388	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:412	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:418	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn prototype\(	0
+pin	H29-deopt-contract.md	docs/adr/H14-frames-and-dispatch.md:65-66	docs/adr/H14-frames-and-dispatch.md	^\*\*JIT frames \(Spike B, D21 placement \(a\); feature 	0	^\*\*JIT frames, placement \(b\) \(Spike B; 	0
 pin	H34-relocation-kinds.md	docs/adr/H07-address-space-and-code-range.md:88	docs/adr/H07-address-space-and-code-range.md	^\| H07-Q2 \|	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/local.rs:147	crates/ep9_vm/src/abi/local.rs	^pub struct Local<'s, T = JsValue> \{	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/native.rs:803	crates/ep9_vm/src/native.rs	fi\.install\(kind, code\.start, crate::dispatch::FORM_NESTED\);	0
