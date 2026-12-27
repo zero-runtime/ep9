@@ -225,9 +225,10 @@ bash infra/fuzz/shard.sh modes         # the modes; the table at the top of that
 
 - **Modes.** The shards of a system take the modes in turn. All run the coverage build with debug
   assertions and overflow checks: T0 as the month-end runs have it (`t0-gc`: GC stress 16), T0 as
-  `ep9 <file>` runs it (`t0`), lazy files and lazy eval (`lazy`), sampled T1 (`t1`; most random
-  programs are too short for a sample, so 2% to 3% get T1 code), and T1 from the first call, with GC
-  stress and with the other call form (`t1-force`, `t1-force-gc`, `t1-nested`).
+  `ep9 <file>` runs it (`t0`), lazy files and lazy eval (`lazy`), sampled T1 (`t1`), and T1 from the
+  first call, with GC stress and with the other call form (`t1-force`, `t1-force-gc`, `t1-nested`).
+  `t1` runs a build of its own, with the feature `tier-stress` (`build-ep9.sh --tier-stress`), which the
+  plan asks for only with this mode: most random programs end before a normal build takes a sample.
   The RegExp code generator is on in every `t1` mode.
 - **Settings of the child** that the modes use, forwarded by the profile as those above:
   `EP9_REPRL_TIER` (`interpreter`, `baseline`, `force`: as `--tier` and `--force-tier`; not set: T0
@@ -274,7 +275,7 @@ openssl cms -decrypt -inform DER -in sealed/program-<sha256>.p7m -recip fuzz/cra
   -inkey <private key> -out crash.js
 shasum -a 256 crash.js                 # must be the hash in the name
 bash scripts/sync-fuzzilli.sh          # prints the REPRLRun path (needs Swift >= 6.3)
-bash infra/fuzz/build-ep9.sh           # prints the ep9 path
+bash infra/fuzz/build-ep9.sh           # prints the ep9 path (mode t1: build-ep9.sh --tier-stress)
 printf ':load %s\n' "$PWD/crash.js" | <REPRLRun> /usr/bin/env RUST_BACKTRACE=1 \
   $(bash infra/fuzz/shard.sh env t1-force) <ep9> --reprl      # the mode of the shard
 ```
