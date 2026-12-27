@@ -6,7 +6,7 @@
 //!          K.mods["node:process"] = process; K.hooks = hooks
 //!  n.reallyExit(code)   ExitState.stop = code (RT call C1), then terminate the isolate now
 //!  n.nextTick(f, ...a)  K.ticks.push([f, ...a])                       (the turn's drain runs it)
-//!  n.errors()           the record of lib/errors.js (K.mods["ep9:errors"]): node's
+//!  n.errors()           the record of errors/ (K.mods["ep9:errors"]): node's
 //!                       ERR_INVALID_ARG_TYPE for a bad argument of emitWarning
 //!  hooks (the runtime calls them: turn.rs, runtime.rs)
 //!    fatal(err, origin) ─► true if an 'uncaughtException' listener took the error

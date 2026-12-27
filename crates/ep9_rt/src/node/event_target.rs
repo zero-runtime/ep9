@@ -9,7 +9,7 @@
 //!           the global object keeps a fast shape (lazy_global.rs `settle`)
 //!    set ─► the receiver is the global: the same data property, with the value; another
 //!           receiver: node's [[Set]] of a writable data property on it (set_lazy)
-//!  K.mods["ep9:errors"]         lib/errors.js (node's NodeError codes and validators)
+//!  K.mods["ep9:errors"]         errors/ (node's NodeError codes and validators)
 //!  K.mods["ep9:event_target"]   lib/event_target.js (a port of node's
 //!                               lib/internal/event_target.js) on node:events and ep9:errors
 //!  K.mods["ep9:message_event"]  lib/message_event.js (a port of undici's MessageEvent, node's
@@ -38,7 +38,7 @@ use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDes
 
 use super::{get, inspect, k_of, object_of, run_lib, settle, shared};
 
-/// The `K.mods` key of the error codes and validators (`lib/errors.js`).
+/// The `K.mods` key of the error codes and validators (`errors/`).
 pub(crate) const ERRORS: &str = "ep9:errors";
 /// The `K.mods` key of the record of `lib/event_target.js`.
 pub(crate) const EVENT_TARGET: &str = "ep9:event_target";
@@ -51,16 +51,7 @@ const MAX_INSPECT_DEPTH: f64 = 1000.0;
 /// Makes the internal record `name` (one of the 3 keys above).
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> JsResult<Local<'s>> {
     match name {
-        ERRORS => {
-            let table: [(&str, u32, HostFn); 3] = [
-                ("inspect", 2, host_inspect),
-                ("mark", 1, super::stack::host_mark),
-                ("captureStackTrace", 2, super::stack::capture_stack_trace),
-            ];
-            let n = object_of(cx, &table, k.into())?;
-            let f = run_lib(cx, "node:internal/errors", include_str!("lib/errors.js"))?;
-            cx.call(f, Local::undefined(), &[n.into()])
-        }
+        ERRORS => Ok(super::errors::make(cx)?.into()),
         EVENT_TARGET => {
             let events = get(cx, k, "node:events")?;
             let errors = get(cx, k, ERRORS)?;
@@ -332,7 +323,7 @@ pub(super) fn host_event_target<'s>(
     get(cx, k, EVENT_TARGET)
 }
 
-/// `n.errors()`: the record of `lib/errors.js` (also in the `n` of `lib/process.js`).
+/// `n.errors()`: the record of `errors/classes.rs` (also in the `n` of `lib/process.js`).
 pub(super) fn host_errors<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,

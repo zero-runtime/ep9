@@ -1,5 +1,5 @@
 //! `node:assert` and `node:assert/strict`: `lib/assert.js` (a port of node's, MIT) on
-//! `lib/comparisons.js`, `lib/errors.js` and `util.inspect`.
+//! `lib/comparisons.js`, `errors/` and `util.inspect`.
 //!
 //! ```text
 //!  assert.ok(x === 1) fails ─► the caller's place (a CallSite) ─► n.sourceLine(file, line)

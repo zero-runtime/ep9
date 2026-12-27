@@ -35,7 +35,8 @@ setImmediate(() => {
   const { moveMessagePortToContext: move } = require('worker_threads');
   const vm = require('vm');
   const { port1, port2 } = new MessageChannel();
-  const t = (...a) => { try { move(...a); } catch (e) { console.log(e.name, e.code, e.message, e.constructor.name); } };
+  const helpers = (e) => e.stack.split('\n').filter((line) => line.includes('(node:worker_threads') && !line.includes('moveMessagePortToContext')).length;
+  const t = (...a) => { try { move(...a); } catch (e) { console.log(e.name, e.code, e.message, e.constructor.name, Reflect.ownKeys(e).join(), ...(e instanceof TypeError ? [e.stack.split('\n')[0], helpers(e)] : [])); } };
   t(); t(5); t({}, {}); t(MessagePort.prototype, vm.createContext()); t(Object.create(port1), vm.createContext()); t(port2); t(port2, 5); t(port2, {});
   port1.close();
   t(port1, {}); t(port1, vm.createContext());

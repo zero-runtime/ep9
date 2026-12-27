@@ -15,7 +15,7 @@
 
 use ep9_bytecode::{CompiledUnit, FunctionId};
 
-use super::{Cx, HostFn, JsFunction, JsObject, JsResult, Local};
+use super::{Cx, HostFn, JsFunction, JsObject, JsResult, JsString, Local};
 use crate::frame::UNDEFINED;
 use crate::kinds;
 use crate::stack_frames::{self, Frame, Memo, Skip, State, flag};
@@ -145,6 +145,21 @@ impl<'s> Cx<'s> {
     pub fn stack_text(&mut self, e: Local<'s, JsObject>) -> Option<String> {
         let state = stack_frames::state(self.rt(), e.bits())?;
         stack_frames::text_for_report(self.cx, e.bits(), state)
+    }
+
+    /// [`Cx::new_error_object`] for an error that a host function throws: also a constructor that runs has
+    /// its line in `stack`, as for the errors of [`Cx::throw_error`]. GC point.
+    pub fn new_thrown_error(
+        &mut self,
+        proto: Local<'s, JsObject>,
+        message: Option<Local<'s, JsString>>,
+    ) -> Local<'s, JsObject> {
+        let message = message.map(|m| m.bits());
+        Self::local(crate::error::new_error_value(
+            self.cx,
+            proto.bits(),
+            message,
+        ))
     }
 
     /// The names of the files of the running code, from the top frame, until `each` gives false.

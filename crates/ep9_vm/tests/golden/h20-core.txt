@@ -184,6 +184,7 @@ abi: impl<'s> Cx<'s> :: pub fn new_builtin_closure(&mut self, HostFn, &str, u32,
 abi: impl<'s> Cx<'s> :: pub fn new_collection(&mut self, impl Into<Local<'s>>, ObjectClass) -> Local<'s, JsObject>
 abi: impl<'s> Cx<'s> :: pub fn new_collection_iterator(&mut self, impl Into<Local<'s>>, ObjectClass, bool, bool) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn new_error_object(&mut self, impl Into<Local<'s, JsObject>>, Option<Local<'s, JsString>>) -> Local<'s, JsObject>
+abi: impl<'s> Cx<'s> :: pub fn new_thrown_error(&mut self, Local<'s, JsObject>, Option<Local<'s, JsString>>) -> Local<'s, JsObject>
 abi: impl<'s> Cx<'s> :: pub fn new_finalization_registry(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Local<'s, JsObject>
 abi: impl<'s> Cx<'s> :: pub fn new_object(&mut self) -> Local<'s, JsObject>
 abi: impl<'s> Cx<'s> :: pub fn new_object_with_proto(&mut self, impl Into<Local<'s>>) -> Local<'s, JsObject>

@@ -37,15 +37,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ep9_vm::{
-    Args, Cx, ErrorKind, HostFn, IntrinsicId, Isolate, JsObject, JsResult, Local, TerminateHandle,
-};
+use ep9_vm::{Args, Cx, ErrorKind, HostFn, Isolate, JsObject, JsResult, Local, TerminateHandle};
 
 use super::stdio::Outs;
 use super::worker_threads as ports;
-use super::{
-    SharedNumbers, event_target, get, host_load, object_of, perf_hooks, run_lib, shared, util,
-};
+use super::{SharedNumbers, event_target, get, host_load, object_of, perf_hooks, run_lib, shared};
 use crate::clone::{self, Wire};
 use crate::keep;
 use crate::loop_::{Idle, Signal, Source, Waker};
@@ -57,7 +53,7 @@ use crate::state::{self, Cwd, Folder, Shared};
 
 /// The `K.mods` key of the record of `lib/worker.js`. Not a module id.
 pub(super) const RECORD: &str = "ep9:worker";
-/// The `K.mods` key of the record of `lib/error_serdes.js`. Not a module id.
+/// The `K.mods` key of the record of `errors/serdes.rs`. Not a module id.
 pub(super) const ERRORS: &str = "ep9:error_serdes";
 
 /// The file name of the text of a worker with `eval: true` (node's name).
@@ -85,7 +81,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 enum Event {
     /// The runtime is made; the entry runs now.
     Online,
-    /// An uncaught error: the value of `serializeError` (`lib/error_serdes.js`).
+    /// An uncaught error: the value of `serializeError` (`errors/serdes.rs`).
     Error(Wire),
     /// An uncaught error that nobody could write.
     Unserializable,
@@ -964,39 +960,6 @@ pub(super) fn host_self<'s>(
     Ok(o.into())
 }
 
-/// `n.serialize(v)` of `lib/error_serdes.js` (node: `v8.serialize`): the bytes in an ArrayBuffer.
-fn host_serialize<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = keep::of_callee(cx, &args)?;
-    let wire = clone::serialize(cx, k, args.get(0), None, None)?.wire;
-    if !wire.sabs.is_empty() {
-        let text = clone::cannot_clone("#<SharedArrayBuffer>");
-        return Err(clone::data_clone_error(cx, k, &text));
-    }
-    let proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
-    let buffer = cx.allocate_array_buffer(proto, wire.bytes.len() as u64, None)?;
-    cx.write_buffer_bytes(buffer, 0, &wire.bytes)?;
-    Ok(buffer.into())
-}
-
-/// `n.deserialize(buffer)`.
-fn host_deserialize<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = keep::of_callee(cx, &args)?;
-    let len = cx.array_buffer_byte_length(args.get(0))?;
-    let mut bytes: Vec<u8> = Vec::new();
-    cx.read_buffer_bytes(args.get(0), 0, len, &mut bytes)?;
-    clone::read(cx, k, &bytes, &[], None, None)
-}
-
 /// Makes `K.mods["ep9:worker"]`.
 pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let table: [(&str, u32, HostFn); 12] = [
@@ -1017,23 +980,6 @@ pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     let io = get(cx, k, ports::RECORD)?;
     let f = run_lib(cx, "node:internal/worker", include_str!("lib/worker.js"))?;
     cx.call(f, Local::undefined(), &[io, n.into()])
-}
-
-/// Makes `K.mods["ep9:error_serdes"]`.
-pub(super) fn make_errors<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let table: [(&str, u32, HostFn); 2] = [
-        ("serialize", 1, host_serialize),
-        ("deserialize", 1, host_deserialize),
-    ];
-    let n = object_of(cx, &table, k.into())?;
-    let inspect = cx.new_builtin_closure(util::util_inspect, "inspect", 2, Local::undefined());
-    cx.create_data_property_or_throw(n, "inspect", inspect)?;
-    let f = run_lib(
-        cx,
-        "node:internal/error_serdes",
-        include_str!("lib/error_serdes.js"),
-    )?;
-    cx.call(f, Local::undefined(), &[n.into()])
 }
 
 // ---- process in a worker ---------------------------------------------------------------------------------------
