@@ -21,6 +21,10 @@ utf8 readFile AbortError | ABORT_ERR | in the middle | The operation was aborted
 utf8 promise AbortError | ABORT_ERR | in the middle | The operation was aborted | code,name
 10 TypeError |  | - | Cannot perform Construct on a detached ArrayBuffer |  0
 2000000 TypeError |  | - | Cannot perform Construct on a detached ArrayBuffer |  0
+writev 14 14
+h.writev 14 14
+readv 5 first
+h.readv 5 first
 undefined 600002
 AbortError | ABORT_ERR | at b | The operation was aborted | code,name ab
 Error | EBADF | - | EBADF: bad file descriptor, write | errno,syscall,code

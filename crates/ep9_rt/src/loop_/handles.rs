@@ -44,7 +44,8 @@ use super::Waker;
 pub(crate) enum Source {
     /// uv_async_send: a message port, a word of a worker.
     Async,
-    /// The end of a worker: in node a callback of the first `uv_async_t` of the loop. It comes once.
+    /// The end of a worker: in node a callback of the first `uv_async_t` of the loop behind the one of the thread
+    /// pool. It comes once.
     First,
     /// A pipe of a child process.
     Pipe,
@@ -158,6 +159,8 @@ pub(super) struct Sweep {
     before: VecDeque<Mark>,
     /// Those behind the list.
     behind: VecDeque<Mark>,
+    /// A completion of the thread pool has run in it, and no other handle yet.
+    pool: bool,
     /// The pass is past the list.
     past_list: bool,
     /// POLL has waited for its work.
@@ -422,13 +425,17 @@ impl Handles {
     }
 
     /// Puts the marks of the inbox into the list ([`Order::Listed`]); those of another kind wait for the next
-    /// pass.
-    fn look(&mut self) {
+    /// pass. `firsts`: the pass still comes to the handle of [`Source::First`].
+    fn look(&mut self, mut firsts: Option<&mut VecDeque<Mark>>) {
         for mark in self.take_inbox() {
-            if mark.source != Source::Async {
-                self.later.push(mark);
-            } else if let Some(h) = self.open.get(&mark.id) {
-                self.list.marked.insert(h.place, mark.id);
+            match (mark.source, &mut firsts) {
+                (Source::Async, _) => {
+                    if let Some(h) = self.open.get(&mark.id) {
+                        self.list.marked.insert(h.place, mark.id);
+                    }
+                }
+                (Source::First, Some(firsts)) => firsts.push_back(mark),
+                _ => self.later.push(mark),
             }
         }
     }
@@ -481,10 +488,11 @@ impl Handles {
     pub(super) fn completion(&mut self, sweep: &mut Option<Sweep>) {
         if self.order == Order::Listed && self.list.at.is_none() {
             let last = self.last;
-            sweep.get_or_insert_with(|| Sweep {
+            let sweep = sweep.get_or_insert_with(|| Sweep {
                 last,
                 ..Sweep::default()
             });
+            sweep.pool = true;
             self.start_list();
         }
     }
@@ -502,7 +510,7 @@ impl Handles {
         if s.past_list || self.order == Order::Sent {
             return None;
         }
-        self.look();
+        self.look(None);
         let running = self.list.at.map_or(0, |at| at.running);
         let mut marks = self.list.marked.range(running + 1..);
         let Some((&place, &id)) = marks.find(|(_, id)| **id <= s.last) else {
@@ -527,6 +535,9 @@ impl Handles {
     /// The next marked handle of the pass `s`, and what the mark comes from. Its mark is off: a send from now
     /// on is a new one.
     pub(super) fn next(&mut self, s: &mut Sweep) -> Option<(u32, Source)> {
+        if std::mem::take(&mut s.pool) {
+            self.look(Some(&mut s.before));
+        }
         loop {
             let mark = (s.before.pop_front())
                 .or_else(|| self.next_listed(s))

@@ -34,6 +34,7 @@ use std::sync::PoisonError;
 #[cfg(any(not(unix), test))]
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use super::work::Works;
 use crate::state::Out;
 
 /// The open files.
@@ -44,6 +45,10 @@ pub(crate) struct Files {
     /// The whole files that come in pieces, by an id. `lib/fs_async.js` ends each one.
     pieces: RefCell<BTreeMap<i32, Pieces>>,
     last_id: Cell<i32>,
+    /// The async calls that do not end in one step.
+    pub(super) works: Works,
+    /// How many times each number was closed.
+    closes: RefCell<BTreeMap<i32, u32>>,
 }
 
 /// The `Numbers` of a program: its runtimes, one on each thread, share them. So a number of one thread
@@ -97,7 +102,7 @@ impl Numbers {
 /// The most bytes of one read of the async forms: node's `kReadFileBufferLength`, and its
 /// `kReadFileUnknownBufferLength` for a file with no size (a pipe, `/proc`).
 const PIECE: usize = 512 * 1024;
-const PIECE_NO_SIZE: usize = 64 * 1024;
+pub(super) const PIECE_NO_SIZE: usize = 64 * 1024;
 
 /// A whole file on its way: the bytes that came.
 struct Pieces {
@@ -136,6 +141,14 @@ impl Pieces {
         Ok(n == 0 || self.have == self.size)
     }
 
+    /// Adds a piece that a thread read; true at the end.
+    fn add(&mut self, piece: &[u8]) -> bool {
+        self.bytes.truncate(self.have);
+        self.bytes.extend_from_slice(piece);
+        self.have = self.bytes.len();
+        piece.is_empty()
+    }
+
     fn end(mut self) -> Vec<u8> {
         self.bytes.truncate(self.have);
         self.bytes
@@ -166,6 +179,8 @@ impl Files {
             numbers,
             pieces: RefCell::default(),
             last_id: Cell::default(),
+            works: Works::default(),
+            closes: RefCell::default(),
         }
     }
 
@@ -186,6 +201,9 @@ impl Files {
 
     /// Closes `fd`.
     pub(super) fn close(&self, fd: i32) -> Result<()> {
+        self.works.close(fd);
+        let closes = self.closes(fd).wrapping_add(1);
+        self.closes.borrow_mut().insert(fd, closes);
         if (0..3).contains(&fd) {
             self.get(fd)?;
             // (the borrow ends before the drop of the file)
@@ -199,6 +217,11 @@ impl Files {
             self.numbers.lock().give_back(fd);
         }
         old.map(drop).ok_or_else(no_file)
+    }
+
+    /// How many times `fd` was closed: another count is another file.
+    pub(super) fn closes(&self, fd: i32) -> u32 {
+        self.closes.borrow().get(&fd).copied().unwrap_or(0)
     }
 
     /// The file `fd`.
@@ -217,11 +240,7 @@ impl Files {
 
     /// Reads into `buf` at `at`, or at the place of the file; the count of bytes (0: the end).
     pub(super) fn read(&self, fd: i32, buf: &mut [u8], at: Option<u64>) -> Result<usize> {
-        let file = self.get(fd)?;
-        match at {
-            Some(at) => read_result(again(|| read_at(&file, buf, at))),
-            None => read_next(&file, is_console(fd), buf),
-        }
+        read_of(&*self.get(fd)?, is_console(fd), buf, at)
     }
 
     /// The file `fd`, to be read as a whole from its place on.
@@ -249,6 +268,12 @@ impl Files {
         let end = pieces.next(|buf| self.read(fd, buf, None))?;
         self.pieces.borrow_mut().insert(id, pieces);
         Ok(end)
+    }
+
+    /// Adds a piece of `id` that a thread read; true at the end.
+    pub(super) fn add_piece(&self, id: i32, piece: &[u8]) -> bool {
+        let mut pieces = self.pieces.borrow_mut();
+        pieces.get_mut(&id).is_none_or(|pieces| pieces.add(piece))
     }
 
     /// Ends `id`; its bytes.
@@ -284,11 +309,45 @@ impl Files {
                 return r.map_err(write_error);
             }
         }
-        let r = again(|| match at {
-            Some(at) => write_at(&file, bytes, at),
-            None => (&*file).write(bytes),
-        });
-        r.map_err(write_error)
+        write_of(&file, bytes, at)
+    }
+}
+
+/// One read of the system from `file` at `at`, or at its place. `console`: it is the terminal of Windows.
+pub(super) fn read_of(
+    file: &File,
+    console: bool,
+    buf: &mut [u8],
+    at: Option<u64>,
+) -> Result<usize> {
+    match at {
+        Some(at) => read_result(again(|| read_at(file, buf, at))),
+        None => read_next(file, console, buf),
+    }
+}
+
+/// One write of the system to `file` at `at`, or at its place.
+pub(super) fn write_of(mut file: &File, bytes: &[u8], at: Option<u64>) -> Result<usize> {
+    let r = again(|| match at {
+        Some(at) => write_at(file, bytes, at),
+        None => file.write(bytes),
+    });
+    r.map_err(write_error)
+}
+
+/// May the bytes of one write to the pipe `file` go to the system in parts? Not to a socket or a named pipe of
+/// Windows: there one write can be one message.
+pub(super) fn in_parts(file: &File, fd: i32) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt as _;
+        let _ = fd;
+        file.metadata().is_ok_and(|m| m.file_type().is_fifo())
+    }
+    #[cfg(windows)]
+    {
+        let _ = file;
+        matches!(fd, 1 | 2)
     }
 }
 
@@ -304,7 +363,7 @@ fn again(mut f: impl FnMut() -> Result<usize>) -> Result<usize> {
 
 /// True for a stream of the process that is a terminal of Windows: std gives the system the text in
 /// the form that it wants (UTF-16).
-fn is_console(fd: i32) -> bool {
+pub(super) fn is_console(fd: i32) -> bool {
     use std::io::IsTerminal as _;
     cfg!(windows)
         && match fd {
@@ -535,6 +594,25 @@ pub(super) const FLAGS: Flags = if cfg!(target_os = "macos") {
         sync: 0o4010000,
     }
 };
+
+/// Would [`open`] wait for another program? A FIFO opens when its other end does.
+pub(super) fn open_waits(path: &Path, flags: i32) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt as _;
+        let no_wait = if cfg!(target_os = "linux") { 0o4000 } else { 4 };
+        // (a file that must be new is no FIFO)
+        let new = FLAGS.creat | FLAGS.excl;
+        flags & no_wait == 0
+            && flags & new != new
+            && std::fs::metadata(path).is_ok_and(|m| m.file_type().is_fifo())
+    }
+    #[cfg(windows)]
+    {
+        let _ = (path, flags);
+        false
+    }
+}
 
 /// Opens `path` as libuv does for the numeric `flags`; `mode` is the mode of a new file (on
 /// Windows only: can it be written?).

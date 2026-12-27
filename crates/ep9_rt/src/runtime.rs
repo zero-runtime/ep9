@@ -224,6 +224,7 @@ impl Runtime {
             serve: crate::serve::State::default(),
             timers: crate::node::timers::State::default(),
             files,
+            dirs: crate::node::Dirs::default(),
             stdio,
             children: crate::node::Children::default(),
             units: load::Units::new(opts.load_stats),
@@ -278,9 +279,11 @@ impl Runtime {
             }
         };
         self.shared.units.print_stats(&self.shared.out);
-        if self.shared.workers.ends_itself() {
+        let exited = self.shared.exit.stop.get().is_some() && !self.shared.workers.is_worker();
+        if exited || self.shared.workers.ends_itself() {
             // Jobs still run in a worker behind the error that ends it, and behind its 'exit' event: what they
-            // wrote can wait in a stream.
+            // wrote can wait in a stream, and their calls of `node:fs` for a turn. And a `process.exit()` at the
+            // end of the stack had no room for this.
             VmHost::new(&mut self.isolate, Rc::clone(&self.shared)).hand_over();
         }
         // No thread of the program lives longer than its main thread, also one with `unref()`. What the

@@ -27,7 +27,7 @@
 
 use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
 
-use super::{get, k_of, object_of, shared, signals, stdio, sys, uv};
+use super::{fs, get, k_of, object_of, shared, signals, stdio, sys, uv};
 use crate::keep;
 
 /// The node version that `process.version` shows: the node that the e2e programs are checked
@@ -320,6 +320,11 @@ fn set_exiting<'s>(
 ) -> JsResult<Local<'s>> {
     let on = cx.to_boolean(args.get(0));
     shared(cx)?.exit.exit_emitted.set(on);
+    if on {
+        // (`process.exit`: the event `exit` comes next)
+        let k = k_of(cx, &args)?;
+        fs::last_calls(cx, k)?;
+    }
     Ok(Local::undefined())
 }
 
@@ -366,13 +371,14 @@ pub(crate) fn before_exit<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, code: i32
     Ok(())
 }
 
-/// Emits `exit` with `code`, once per run (only if `process` is made).
+/// Emits `exit` with `code`, once per run (only if `process` is made), then makes the calls of `node:fs` that
+/// wait for their turn.
 pub(crate) fn exit_event<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, code: i32) -> JsResult<()> {
     if let Some(f) = keep::hook(cx, k, "exit")? {
         cx.call(f, Local::undefined(), &[Local::int32(code)])?;
         stdio::hand_over(cx, k)?;
     }
-    Ok(())
+    fs::last_calls(cx, k)
 }
 
 /// True if `process` is made (its hooks are in `K.hooks`).
@@ -457,11 +463,15 @@ fn set_exit_code<'s>(
 fn start_exit<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
-    _args: Args<'s>,
+    args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let rt = shared(cx)?;
     let first = !rt.exit.exit_emitted.replace(true);
+    if first {
+        let k = k_of(cx, &args)?;
+        fs::last_calls(cx, k)?;
+    }
     Ok(Local::boolean(first))
 }
 
@@ -482,7 +492,8 @@ fn really_exit<'s>(
 ) -> JsResult<Local<'s>> {
     let rt = shared(cx)?;
     let k = k_of(cx, &args)?;
-    // (its error, a full stack, stops no exit)
+    // (an error, a full stack, stops no exit: `run_main` does both again)
+    let _ = fs::last_calls(cx, k);
     let _ = stdio::hand_over(cx, k);
     rt.exit.stop.set(Some(code_of(args.get(0)).unwrap_or(0)));
     rt.terminate.terminate();

@@ -1,0 +1,25 @@
+[f:d:true:false, s:d:false:true] <dir>/d Dir true
+end => null
+close => undefined
+close again threw Error | ERR_DIR_CLOSED | - | - | - | Directory handle was closed
+read closed threw Error | ERR_DIR_CLOSED | - | - | - | Directory handle was closed
+read closed rejected Error | ERR_DIR_CLOSED | - | - | - | Directory handle was closed
+close closed rejected Error | ERR_DIR_CLOSED | - | - | - | Directory handle was closed
+[f:d:true:false, g:d/s:true:false, s:d:false:true, t:d/s:false:true]
+[f:d:true:false, g:d/s:true:false, s:d:false:true, t:d/s:false:true]
+[true, true]
+string
+closed by break rejected Error | ERR_DIR_CLOSED | - | - | - | Directory handle was closed
+encoding rejected TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'encoding' is invalid encoding. Received 'xx'
+none rejected Error | ENOENT | opendir | <dir>/zz | - | ENOENT: no such file or directory, opendir '<dir>/zz'
+bufferSize threw RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "options.bufferSize" is out of range. It must be >= 1 && <= 4294967295. Received 0
+none => [ENOENT, opendir]
+readSync beside threw Error | ERR_DIR_CONCURRENT_OPERATION | - | - | - | Cannot do synchronous work on directory handle with concurrent asynchronous operations
+[f, null, s]
+opendir null Dir {}
+read null string
+close null
+close Error | ERR_DIR_CLOSED | - | - | - | Directory handle was closed
+new Dir threw TypeError | ERR_MISSING_ARGS | - | - | - | The "handle" argument must be specified
+Dir {}
+Dir {}

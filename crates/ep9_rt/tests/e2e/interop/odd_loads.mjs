@@ -62,12 +62,13 @@ for (const load of [(name) => import(name), require]) {
 }
 
 // A file that threw, and that a module of the same graph rewrites after its scan: the text of the scan runs.
-const file = path.join(dir, `odd-${process.pid}`);
+// (not beside this file: tests/e2e.rs takes each file there for a program)
+const file = path.join(dir, 'odd', `tmp-${process.pid}`);
 globalThis.rewrite = () => fs.writeFileSync(`${file}.cjs`, 'exports.next = 2;\n');
 fs.writeFileSync(`${file}.cjs`, "exports.old = 1; if (!globalThis.threw) { globalThis.threw = true; throw new Error('first'); }\n");
-fs.writeFileSync(`${file}.mjs`, `import './odd/rewrite.mjs';\nexport { old } from './${path.basename(file)}.cjs';\n`);
+fs.writeFileSync(`${file}.mjs`, `import './rewrite.mjs';\nexport { old } from './${path.basename(file)}.cjs';\n`);
 await show('throws', () => require(`${file}.cjs`));
-const { old } = await import(`./${path.basename(file)}.mjs`);
+const { old } = await import(`./odd/${path.basename(file)}.mjs`);
 console.log('old', old);
 fs.unlinkSync(`${file}.cjs`);
 fs.unlinkSync(`${file}.mjs`);

@@ -1,0 +1,46 @@
+true true
+writeFile -> undefined
+appendFile -> undefined
+appendFile options -> undefined
+readFile -> one two
+appendFile none rejected Error | ENOENT | open | <dir>/zz/x | - | ENOENT: no such file or directory, open '<dir>/zz/x'
+writeFile iterator -> xy
+writeFile array -> 12
+access -> undefined
+access mode -> undefined
+access none rejected Error | ENOENT | access | <dir>/zz | - | ENOENT: no such file or directory, access '<dir>/zz'
+copyFile -> undefined
+copyFile excl rejected Error | EEXIST | copyfile | <dir>/a | <dir>/b | EEXIST: file already exists, copyfile '<dir>/a' -> '<dir>/b'
+copyFile none rejected Error | ENOENT | copyfile | <dir>/zz | <dir>/b | ENOENT: no such file or directory, copyfile '<dir>/zz' -> '<dir>/b'
+rename -> undefined
+rename none rejected Error | ENOENT | rename | <dir>/b | <dir>/c | ENOENT: no such file or directory, rename '<dir>/b' -> '<dir>/c'
+link -> undefined
+symlink -> undefined
+symlink bad rejected TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'type' must be one of: 'dir', 'file', 'junction', null, undefined. Received 'q'
+readlink -> a
+readlink Buffer -> Buffer a
+realpath -> <dir>/a
+realpath options -> Buffer <dir>/a
+realpath none rejected Error | ENOENT | realpath | <dir>/zz | - | ENOENT: no such file or directory, realpath '<dir>/zz'
+mkdtemp -> [8, true]
+mkdtempDisposable -> [path,remove, true, false]
+truncate -> on
+truncate none rejected Error | ENOENT | open | <dir>/zz | - | ENOENT: no such file or directory, open '<dir>/zz'
+utimes -> 2000
+lutimes -> 3000
+chmod -> undefined
+chown -> undefined
+lchown -> undefined
+stat bigint -> 7n
+lstat bigint -> true
+statfs -> type,bsize,frsize,blocks,bfree,bavail,files,ffree
+unlink -> undefined
+unlink none rejected Error | ENOENT | unlink | <dir>/l | - | ENOENT: no such file or directory, unlink '<dir>/l'
+rm none rejected Error | ENOENT | lstat | <dir>/zz | - | ENOENT: no such file or directory, lstat '<dir>/zz'
+rm force -> undefined
+rm folder rejected SystemError | ERR_FS_EISDIR | rm | <dir>/d | - | Path is a directory: rm returned EISDIR (is a directory) <dir>/d
+rmdir -> undefined
+rmdir none rejected Error | ENOENT | rmdir | <dir>/d | - | ENOENT: no such file or directory, rmdir '<dir>/d'
+rm recursive -> false
+[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+a,c,it,n,s

@@ -5,6 +5,7 @@
 //!  the usual call of a sync function: a path that is a string, no option but the usual ones ─► here
 //!  any other call ─► the function of lib/fs.js, with node's checks, steps and errors
 //!  a callback form, a promise ─► lib/fs_async.js     fs.Stats, fs.Dirent, a stat ─► lib/fs_stats.js
+//!  each other function ─► more.rs
 //! ```
 //!
 //! Each JS file runs at its first use: a program that reads and writes files with the usual calls runs
@@ -19,53 +20,34 @@ use ep9_vm::{Args, Cx, HostFn, JsArray, JsObject, JsResult, Local, PropertyDescr
 
 use super::super::buffer::{self, Enc};
 use super::super::{process, run_lib};
-use super::{FsPath, NameForm, files};
+use super::ops::functions;
+use super::{FsPath, NameForm, files, more};
 use crate::web::slots;
 
 /// The slots of the record, the data of each function here.
 const K: u64 = 0;
-/// The record of `lib/fs_stats.js`: `statsOf`, `direntsOf`, `Stats`, `Dirent` (undefined: not made).
+/// The parts of `lib/fs_stats.js`: `statsOf`, `direntsOf`, `Stats`, `Dirent` (undefined: not made). A class
+/// that the program read before its file ran is the function of `lib/fs_light.js` that stands for it.
 const STATS: u64 = 1;
 /// The functions of [`JS`], in its order (undefined: their file did not run yet).
 const FUNCTIONS: u64 = STATS + STATS_KEYS.len() as u64;
 /// `n` and the checks of `lib/fs.js`, for `lib/fs_async.js`.
-const SHARED: u64 = FUNCTIONS + JS.len() as u64;
-const SLOTS: usize = SHARED as usize + 2;
+const SHARED: u64 = FUNCTIONS + (SYNC + CALLBACKS + PROMISES) as u64;
+/// The record of `more.rs`.
+const MORE: u64 = SHARED + 2;
+/// What `lib/fs_stats.js` gave (undefined: it did not run).
+const STATS_MADE: u64 = MORE + 1;
+const SLOTS: usize = STATS_MADE as usize + 1;
 
 const STATS_KEYS: [&str; 4] = ["statsOf", "direntsOf", "Stats", "Dirent"];
 
 /// The functions of the JS files: the sync ones of `lib/fs.js` first, then the callback forms and the
 /// promises of `lib/fs_async.js`.
-const JS: [&str; SYNC + CALLBACKS + PROMISES] = [
-    "appendFileSync",
-    "existsSync",
-    "fstatSync",
-    "lstatSync",
-    "mkdirSync",
-    "openSync",
-    "readdirSync",
-    "readFileSync",
-    "readSync",
-    "realpathNative",
-    "realpathSync",
-    "rmSync",
-    "statSync",
-    "unlinkSync",
-    "writeFileSync",
-    "writeSync",
-    // the callback forms
-    "lstat",
-    "readdir",
-    "readFile",
-    "stat",
-    // the promises
-    "lstat",
-    "mkdir",
-    "readdir",
-    "readFile",
-    "stat",
-    "writeFile",
-];
+const JS: &str = "\
+appendFileSync existsSync fstatSync lstatSync mkdirSync openSync readdirSync readFileSync \
+readSync realpathNative realpathSync rmSync statSync unlinkSync writeFileSync writeSync \
+lstat readdir readFile stat \
+lstat mkdir readdir readFile stat writeFile";
 const SYNC: usize = 16;
 const CALLBACKS: usize = 4;
 const PROMISES: usize = 6;
@@ -73,29 +55,34 @@ const PROMISES: usize = 6;
 /// The place in [`JS`] of the function `name`, from `from` on.
 const fn place(from: usize, name: &str) -> usize {
     let name = name.as_bytes();
-    let mut i = from;
+    let mut rest = JS.as_bytes();
+    let mut i = 0;
     loop {
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "a constant: checked when it compiles"
-        )]
-        let row = JS[i].as_bytes();
-        let mut same = row.len() == name.len();
-        let mut at = 0;
-        while same && at < name.len() {
-            #[expect(
-                clippy::indexing_slicing,
-                reason = "a constant: checked when it compiles"
-            )]
-            if row[at] != name[at] {
+        // (the first word of `rest`: is it `name`?)
+        let mut len = 0;
+        let mut same = true;
+        while let Some((_, tail)) = rest.split_at_checked(len) {
+            let [byte, ..] = tail else { break };
+            if *byte == b' ' {
+                break;
+            }
+            if len >= name.len() || *byte != byte_at(name, len) {
                 same = false;
             }
-            at += 1;
+            len += 1;
         }
-        if same {
+        if same && len == name.len() && i >= from {
             return i;
         }
+        // (a name that is not there ends the build here)
+        rest = rest.split_at(len + 1).1;
         i += 1;
+    }
+}
+const fn byte_at(bytes: &[u8], at: usize) -> u8 {
+    match bytes.split_at(at).1 {
+        [byte, ..] => *byte,
+        [] => 0,
     }
 }
 const fn sync(name: &str) -> usize {
@@ -108,40 +95,6 @@ const fn promise(name: &str) -> usize {
     place(SYNC + CALLBACKS, name)
 }
 
-/// The functions of the exports: name, `length`, body.
-const EXPORTS: [(&str, u32, HostFn); 20] = [
-    ("appendFileSync", 3, write_file_sync::<true>),
-    ("closeSync", 1, super::host_close),
-    ("existsSync", 1, exists_sync),
-    ("fstatSync", 1, forward::<{ sync("fstatSync") }>),
-    ("lstat", 1, forward::<{ callback("lstat") }>),
-    ("lstatSync", 1, stat_sync::<true>),
-    ("mkdirSync", 2, mkdir_sync),
-    ("openSync", 3, forward::<{ sync("openSync") }>),
-    ("readdir", 3, forward::<{ callback("readdir") }>),
-    ("readdirSync", 2, readdir_sync),
-    ("readFile", 3, forward::<{ callback("readFile") }>),
-    ("readFileSync", 2, read_file_sync),
-    ("readSync", 5, forward::<{ sync("readSync") }>),
-    ("realpathSync", 2, realpath_sync),
-    ("rmSync", 2, forward::<{ sync("rmSync") }>),
-    ("stat", 1, forward::<{ callback("stat") }>),
-    ("statSync", 1, stat_sync::<false>),
-    ("unlinkSync", 1, unlink_sync),
-    ("writeFileSync", 3, write_file_sync::<false>),
-    ("writeSync", 5, write_sync),
-];
-
-/// The functions of `node:fs/promises`.
-const PROMISE_EXPORTS: [(&str, u32, HostFn); PROMISES] = [
-    ("lstat", 1, forward::<{ promise("lstat") }>),
-    ("mkdir", 2, forward::<{ promise("mkdir") }>),
-    ("readdir", 2, forward::<{ promise("readdir") }>),
-    ("readFile", 2, forward::<{ promise("readFile") }>),
-    ("stat", 1, forward::<{ promise("stat") }>),
-    ("writeFile", 3, forward::<{ promise("writeFile") }>),
-];
-
 /// Makes the exports of `node:fs` and of `node:fs/promises`.
 pub(super) fn make<'s>(
     cx: &mut Cx<'s>,
@@ -152,7 +105,29 @@ pub(super) fn make<'s>(
         *slot = k.into();
     }
     let record = cx.new_record(&items);
-    let exports = super::object_of(cx, &EXPORTS, record.into())?;
+    let exports = cx.new_object();
+    functions! { cx, exports, record,
+        "appendFileSync" 3 write_file_sync::<true>;
+        "closeSync" 1 super::host_close;
+        "existsSync" 1 exists_sync;
+        "fstatSync" 1 forward::<{ sync("fstatSync") }>;
+        "lstat" 1 forward::<{ callback("lstat") }>;
+        "lstatSync" 1 stat_sync::<true>;
+        "mkdirSync" 2 mkdir_sync;
+        "openSync" 3 forward::<{ sync("openSync") }>;
+        "readdir" 3 forward::<{ callback("readdir") }>;
+        "readdirSync" 2 readdir_sync;
+        "readFile" 3 forward::<{ callback("readFile") }>;
+        "readFileSync" 2 read_file_sync;
+        "readSync" 5 forward::<{ sync("readSync") }>;
+        "realpathSync" 2 realpath_sync;
+        "rmSync" 2 forward::<{ sync("rmSync") }>;
+        "stat" 1 forward::<{ callback("stat") }>;
+        "statSync" 1 stat_sync::<false>;
+        "unlinkSync" 1 unlink_sync;
+        "writeFileSync" 3 write_file_sync::<false>;
+        "writeSync" 5 write_sync;
+    }
     let native = cx.new_builtin_closure(forward::<{ sync("realpathNative") }>, "", 2, record);
     if let Some(realpath) = cx.get(exports, "realpathSync")?.as_object() {
         cx.create_data_property_or_throw(realpath, "native", native)?;
@@ -166,8 +141,18 @@ pub(super) fn make<'s>(
         set_class::<3>,
     )?;
     class(cx, exports, record, "Stats", get_class::<2>, set_class::<2>)?;
-    let promises = super::object_of(cx, &PROMISE_EXPORTS, record.into())?;
+    let promises = cx.new_object();
+    functions! { cx, promises, record,
+        "lstat" 1 forward::<{ promise("lstat") }>;
+        "mkdir" 2 forward::<{ promise("mkdir") }>;
+        "readdir" 2 forward::<{ promise("readdir") }>;
+        "readFile" 2 promise_read_file;
+        "stat" 1 forward::<{ promise("stat") }>;
+        "writeFile" 3 promise_write_file;
+    }
     cx.create_data_property_or_throw(exports, "promises", promises)?;
+    let more = more::add(cx, exports, promises, record)?;
+    cx.set_dense_item(record, MORE, more);
     Ok((exports, promises))
 }
 
@@ -204,7 +189,30 @@ fn get_class<'s, const I: usize>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let record = cx.closure_data(args.callee());
-    stats_part(cx, record, I)
+    let at = STATS + I as u64;
+    let [class] = slots(cx, record, at)?;
+    if !class.is_undefined() {
+        return Ok(class);
+    }
+    // `import 'node:fs'` reads every export: the class stays out until its first use.
+    let [more] = slots(cx, record, MORE)?;
+    let load = cx.new_builtin_closure(load_class::<I>, "", 0, record);
+    let (name, length) = if I == 2 { ("Stats", 14) } else { ("Dirent", 3) };
+    let light = more::light(cx, more, name, length, load.into())?;
+    cx.set_dense_item(record, at, light);
+    Ok(light)
+}
+
+/// The class of the file.
+fn load_class<'s, const I: usize>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let record = cx.closure_data(args.callee());
+    let made = run_stats(cx, record)?;
+    cx.get_v(made, STATS_KEYS.get(I).copied().unwrap_or_default())
 }
 
 /// A write to `fs.Stats` or `fs.Dirent`: a data property of the receiver from now on.
@@ -223,25 +231,38 @@ fn set_class<'s, const I: usize>(
 
 // ---- the JS files --------------------------------------------------------------------------------
 
-/// The part `i` of [`STATS_KEYS`]; runs `lib/fs_stats.js` at the first use.
+/// The part `i` of [`STATS_KEYS`] that is no class; runs `lib/fs_stats.js` at the first use.
 fn stats_part<'s>(cx: &mut Cx<'s>, record: Local<'s>, i: usize) -> JsResult<Local<'s>> {
     let at = STATS + i as u64;
     let [part] = slots(cx, record, at)?;
     if !part.is_undefined() {
         return Ok(part);
     }
-    let f = run_lib(
-        cx,
-        "node:internal/fs/utils",
-        include_str!("../lib/fs_stats.js"),
-    )?;
-    let made = cx.call(f, Local::undefined(), &[Local::boolean(cfg!(windows))])?;
-    for (i, key) in (STATS..).zip(STATS_KEYS) {
-        let v = cx.get_v(made, key)?;
-        cx.set_dense_item(record, i, v);
-    }
+    run_stats(cx, record)?;
     let [part] = slots(cx, record, at)?;
     Ok(part)
+}
+
+/// What `lib/fs_stats.js` gave; it runs at the first use.
+fn run_stats<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s>> {
+    let [made] = slots(cx, record, STATS_MADE)?;
+    if !made.is_undefined() {
+        return Ok(made);
+    }
+    let text = include_str!("../lib/fs_stats.js");
+    let f = run_lib(cx, "node:internal/fs/utils", text)?;
+    let made = cx.call(f, Local::undefined(), &[Local::boolean(cfg!(windows))])?;
+    cx.set_dense_item(record, STATS_MADE, made);
+    for (i, key) in (STATS..).zip(STATS_KEYS) {
+        let [light] = slots(cx, record, i)?;
+        if light.is_undefined() {
+            let v = cx.get_v(made, key)?;
+            cx.set_dense_item(record, i, v);
+        } else {
+            more::link(cx, light)?;
+        }
+    }
+    Ok(made)
 }
 
 /// `n.statsOf(numbers)` and `n.direntsOf(list, path)`: a call of the part `I` of [`STATS_KEYS`].
@@ -276,18 +297,14 @@ fn js_function<'s>(cx: &mut Cx<'s>, record: Local<'s>, i: usize) -> JsResult<Loc
 fn run_sync<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<()> {
     let [k] = slots(cx, record, K)?;
     let n = super::host_object(cx, k)?;
-    let stats: [(&str, u32, HostFn); 2] = [
-        ("statsOf", 1, host_stats::<0>),
-        ("direntsOf", 2, host_stats::<1>),
-    ];
-    for (name, length, f) in stats {
-        let f = cx.new_builtin_closure(f, name, length, record);
-        cx.create_data_property_or_throw(n, name, f)?;
+    functions! { cx, n, record,
+        "statsOf" 1 host_stats::<0>;
+        "direntsOf" 2 host_stats::<1>;
     }
     let f = run_lib(cx, "node:fs", include_str!("../lib/fs.js"))?;
     let made = cx.call(f, Local::undefined(), &[n.into()])?;
-    for (i, name) in (FUNCTIONS..).zip(JS.iter().take(SYNC)) {
-        let v = cx.get_v(made, *name)?;
+    for (i, name) in (FUNCTIONS..).zip(JS.split(' ').take(SYNC)) {
+        let v = cx.get_v(made, name)?;
         cx.set_dense_item(record, i, v);
     }
     let checks = cx.get_v(made, "checks")?;
@@ -308,9 +325,9 @@ fn run_async<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<()> {
     let made = cx.call(f, Local::undefined(), &[n, checks])?;
     let promises = cx.get_v(made, "promises")?;
     let first = FUNCTIONS + SYNC as u64;
-    for (i, name) in (0..).zip(JS.iter().skip(SYNC)) {
+    for (i, name) in (0..).zip(JS.split(' ').skip(SYNC)) {
         let from = if i < CALLBACKS { made } else { promises };
-        let v = cx.get_v(from, *name)?;
+        let v = cx.get_v(from, name)?;
         cx.set_dense_item(record, first + i as u64, v);
     }
     Ok(())
@@ -323,13 +340,71 @@ fn forward<'s, const I: usize>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    call_js(cx, &args, I)
+}
+
+fn call_js<'s>(cx: &mut Cx<'s>, args: &Args<'s>, i: usize) -> JsResult<Local<'s>> {
     let record = cx.closure_data(args.callee());
-    let f = js_function(cx, record, I)?;
+    let f = js_function(cx, record, i)?;
+    call_with(cx, f, args)
+}
+
+/// Calls `f` with the arguments `args`.
+pub(super) fn call_with<'s>(cx: &mut Cx<'s>, f: Local<'s>, args: &Args<'s>) -> JsResult<Local<'s>> {
     let mut list = cx.args_builder();
     for v in args.iter() {
         list.push(cx, v)?;
     }
     cx.call_built(f, Local::undefined(), list)
+}
+
+/// The keep table of the record.
+pub(super) fn keep_table<'s>(cx: &mut Cx<'s>, record: Local<'s>) -> JsResult<Local<'s>> {
+    let [k] = slots(cx, record, K)?;
+    Ok(k)
+}
+
+/// `n` and the checks of `lib/fs.js`, after `lib/fs_async.js` too with `promises`.
+pub(super) fn shared_parts<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    promises: bool,
+) -> JsResult<[Local<'s>; 2]> {
+    js_function(cx, record, if promises { SYNC } else { 0 })?;
+    slots(cx, record, SHARED)
+}
+
+/// `promises.readFile`: a FileHandle can be there only if `lib/fs_handle.js` ran, and then its function
+/// looks for one.
+fn promise_read_file<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    with_handles(cx, &args, "readFile", promise("readFile"))
+}
+
+/// `promises.writeFile` (see [`promise_read_file`]).
+pub(super) fn promise_write_file<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    with_handles(cx, &args, "writeFile", promise("writeFile"))
+}
+
+fn with_handles<'s>(cx: &mut Cx<'s>, args: &Args<'s>, name: &str, i: usize) -> JsResult<Local<'s>> {
+    let record = cx.closure_data(args.callee());
+    let [more] = slots(cx, record, MORE)?;
+    match more::handles(cx, more)? {
+        Some(handles) => {
+            let f = cx.get_v(handles, name)?;
+            call_with(cx, f, args)
+        }
+        None => call_js(cx, args, i),
+    }
 }
 
 // ---- the usual arguments -------------------------------------------------------------------------
@@ -467,7 +542,7 @@ fn stat_sync<'s, const LINK: bool>(
     if let Some(no_throw) = no_throw
         && let Some(path) = usual_path(cx, args.get(0))?
     {
-        let Some(numbers) = super::stat_numbers(cx, &path, LINK, no_throw)? else {
+        let Some(numbers) = super::stat_numbers(cx, &path, LINK, no_throw, false)? else {
             return Ok(Local::undefined());
         };
         let record = cx.closure_data(args.callee());

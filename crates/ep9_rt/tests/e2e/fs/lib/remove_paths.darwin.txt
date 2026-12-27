@@ -1,0 +1,270 @@
+rm, sync, w/d: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/d: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/d: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/d/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/d/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/d/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/d//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/d//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/d//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/d/.: EINVAL rm: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/d/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/d/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/d/..: ok: out/ out/in/ out/in/u= out/z= v= w/
+rm, callback, w/d/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/d/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/..: ok: 
+rm, callback, w/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/link: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/lost->
+rm, callback, w/link: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/lost->
+rm, promise, w/link: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/lost->
+rm, sync, w/link/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/link/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/link/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/link//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/link//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/link//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/link/.: EINVAL rm: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/link/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/link/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/far/: ok: v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/far/: ok: v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/far/: ok: v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/far/in/..: ok: out/ v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/far/in/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/far/in/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/lost: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link->
+rm, callback, w/lost: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link->
+rm, promise, w/lost: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link->
+rm, sync, w/lost/: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/lost/: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/lost/: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/empty/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/far-> w/file= w/link-> w/lost->
+rm, callback, w/empty/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/far-> w/file= w/link-> w/lost->
+rm, promise, w/empty/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/far-> w/file= w/link-> w/lost->
+rm, sync, w/empty/.: EINVAL rm: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/empty/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/empty/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/file: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/link-> w/lost->
+rm, callback, w/file: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/link-> w/lost->
+rm, promise, w/file: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/link-> w/lost->
+rm, sync, w/file/: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/file/: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/file/: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/file/.: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/file/.: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/file/.: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/none: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/none: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/none: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/none/: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/none/: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/none/: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, sync, w/none/..: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, callback, w/none/..: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm, promise, w/none/..: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/d: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/d: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/d: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/d/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/d/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/d/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/d//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/d//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/d//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/d/.: EINVAL rm: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/d/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/d/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/d/..: ok: out/ out/in/ out/in/u= out/z= v= w/
+rm force, callback, w/d/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/d/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/..: ok: 
+rm force, callback, w/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/link: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/lost->
+rm force, callback, w/link: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/lost->
+rm force, promise, w/link: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/lost->
+rm force, sync, w/link/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/link/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/link/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/link//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/link//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/link//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/link/.: EINVAL rm: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/link/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/link/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/far/: ok: v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/far/: ok: v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/far/: ok: v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/far/in/..: ok: out/ v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/far/in/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/far/in/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/lost: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link->
+rm force, callback, w/lost: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link->
+rm force, promise, w/lost: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link->
+rm force, sync, w/lost/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/lost/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/lost/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/empty/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/empty/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/empty/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/empty/.: EINVAL rm: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/empty/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/empty/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/file: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/link-> w/lost->
+rm force, callback, w/file: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/link-> w/lost->
+rm force, promise, w/file: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/link-> w/lost->
+rm force, sync, w/file/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/file/: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/file/: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/file/.: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/file/.: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/file/.: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/none: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/none: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/none: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/none/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/none/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/none/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, sync, w/none/..: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, callback, w/none/..: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rm force, promise, w/none/..: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/d: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/d: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/d: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/d/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/d/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/d/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/d//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/d//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/d//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/d/.: EINVAL rm: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/d/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/d/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/d/..: ok: out/ out/in/ out/in/u= out/z= v= w/
+rmdir, callback, w/d/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/d/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/..: ok: 
+rmdir, callback, w/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/link: ENOTDIR rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/link: ENOTDIR rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/link: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/lost->
+rmdir, sync, w/link/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/link/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/link/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/link//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/link//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/link//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/link/.: EINVAL rm: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/link/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/link/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/far/: ok: v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/far/: ok: v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/far/: ok: v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/far/in/..: ok: out/ v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/far/in/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/far/in/..: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/lost: ENOTDIR rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/lost: ENOTDIR rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/lost: ENOENT stat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/lost/: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/lost/: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/lost/: ENOENT stat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/empty/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/empty/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/empty/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/empty/.: EINVAL rm: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/empty/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/empty/.: EINVAL rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/file: ENOTDIR rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/file: ENOTDIR rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/file: ENOTDIR rmdir: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/file/: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/file/: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/file/: ENOTDIR stat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/file/.: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/file/.: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/file/.: ENOTDIR stat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/none: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/none: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/none: ENOENT stat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/none/: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/none/: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/none/: ENOENT stat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, sync, w/none/..: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, callback, w/none/..: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+rmdir, promise, w/none/..: ENOENT stat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, sync, w/d: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, callback, w/d: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, promise, w/d: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, sync, w/d/: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, callback, w/d/: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, promise, w/d/: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, sync, w/d//: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, callback, w/d//: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, promise, w/d//: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, sync, w/link: ok: new-> out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, callback, w/link: ok: new-> out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, promise, w/link: ok: new-> out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, sync, w/link/: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, callback, w/link/: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, promise, w/link/: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, sync, w/link//: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, callback, w/link//: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, promise, w/link//: ok: new/ new/e/ new/e/y= new/x= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, sync, w/far/: ok: new/ new/in/ new/in/u= new/z= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, callback, w/far/: ok: new/ new/in/ new/in/u= new/z= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, promise, w/far/: ok: new/ new/in/ new/in/u= new/z= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, sync, w/empty/: ok: new/ out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, callback, w/empty/: ok: new/ out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, promise, w/empty/: ok: new/ out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, sync, w/file: ok: new= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, callback, w/file: ok: new= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, promise, w/file: ok: new= out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, sync, w/file/: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, callback, w/file/: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, promise, w/file/: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, sync, w/none: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, callback, w/none: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, promise, w/none: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, sync, w/none/: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, callback, w/none/: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp from, promise, w/none/: ENOENT lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, sync, w/d: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, callback, w/d: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, promise, w/d: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, sync, w/d/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, callback, w/d/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, promise, w/d/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, sync, w/d//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, callback, w/d//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, promise, w/d//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, sync, w/link: ERR_FS_CP_DIR_TO_NON_DIR -: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, callback, w/link: ERR_FS_CP_DIR_TO_NON_DIR cp: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, promise, w/link: ERR_FS_CP_DIR_TO_NON_DIR cp: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, sync, w/link/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, callback, w/link/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, promise, w/link/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, sync, w/link//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, callback, w/link//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, promise, w/link//: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/in/ w/d/in/u= w/d/x= w/d/z= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, sync, w/far/: ERR_FS_CP_EINVAL -: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, callback, w/far/: ERR_FS_CP_EINVAL cp: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, promise, w/far/: ERR_FS_CP_EINVAL cp: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, sync, w/empty/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/empty/in/ w/empty/in/u= w/empty/z= w/far-> w/file= w/link-> w/lost->
+cp to, callback, w/empty/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/empty/in/ w/empty/in/u= w/empty/z= w/far-> w/file= w/link-> w/lost->
+cp to, promise, w/empty/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/empty/in/ w/empty/in/u= w/empty/z= w/far-> w/file= w/link-> w/lost->
+cp to, sync, w/file: ERR_FS_CP_DIR_TO_NON_DIR -: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, callback, w/file: ERR_FS_CP_DIR_TO_NON_DIR cp: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, promise, w/file: ERR_FS_CP_DIR_TO_NON_DIR cp: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, sync, w/file/: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, callback, w/file/: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, promise, w/file/: ENOTDIR lstat: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost->
+cp to, sync, w/none: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost-> w/none/ w/none/in/ w/none/in/u= w/none/z=
+cp to, callback, w/none: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost-> w/none/ w/none/in/ w/none/in/u= w/none/z=
+cp to, promise, w/none: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost-> w/none/ w/none/in/ w/none/in/u= w/none/z=
+cp to, sync, w/none/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost-> w/none/ w/none/in/ w/none/in/u= w/none/z=
+cp to, callback, w/none/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost-> w/none/ w/none/in/ w/none/in/u= w/none/z=
+cp to, promise, w/none/: ok: out/ out/in/ out/in/u= out/z= v= w/ w/d/ w/d/e/ w/d/e/y= w/d/x= w/empty/ w/far-> w/file= w/link-> w/lost-> w/none/ w/none/in/ w/none/in/u= w/none/z=

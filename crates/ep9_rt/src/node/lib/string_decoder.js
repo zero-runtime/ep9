@@ -53,7 +53,11 @@
 
   function normalizeEncoding(encoding) {
     if (encoding == null || encoding === '') return 'utf8';
+    // (node asks the length first: a symbol or ['utf8'] is no name)
+    const { length } = encoding;
+    if (typeof length !== 'number') return undefined;
     const name = `${encoding}`.toLowerCase();
+    if (name.length !== length) return undefined;
     switch (name) {
       case 'utf-8': return 'utf8';
       case 'ucs2':
@@ -118,6 +122,8 @@
   }
 
   function decode(state, view) {
+    // (also a view whose buffer was transferred)
+    if (view.byteLength === 0) return '';
     let data = Buffer.from(view.buffer, view.byteOffset, view.byteLength);
     const encoding = nameOf(state);
     if (encoding === 'ascii' || encoding === 'latin1' || encoding === 'hex') return data.toString(encoding);

@@ -26,7 +26,9 @@
 // ep9 changes: no primordials and no internal modules; the bindings are the host functions of
 // node/fs.rs. ep9_rt has no thread pool: where node gives an operation to a thread, `op` runs it later on
 // the JS thread, in the next POLL phase of the loop, and then its callback. So the steps, their order,
-// the places where an AbortSignal is asked and the phase of each callback are node's.
+// the places where an AbortSignal is asked and the phase of each callback are node's. Only a call that
+// would wait for another program (a pipe with no bytes, a FIFO that nobody opened) and some large copies
+// go to a thread (fs/work.rs).
 //
 //   readFile(path, cb):  checks now ─► POLL 1 open ─► POLL 2 size ─► POLL 3 read ─► POLL 4 close, cb
 //                                                                    └ a file above 512 KB: one POLL
@@ -43,6 +45,7 @@
   'use strict';
 
   const {
+    atCall,
     below,
     copyObject,
     errors,
@@ -55,10 +58,10 @@
     kExact,
     lazyBuffer,
     nameIn,
+    noRoom,
     parseFileMode,
     readdirRecursive,
     readEntries,
-    refuseBigInt,
     stringToFlags,
     validateBoolean,
     validateStringAfterArrayBufferView,
@@ -67,18 +70,30 @@
   const kReadFileBufferLength = 512 * 1024;
   const kWriteFileMaxChunkSize = 512 * 1024;
 
-  // `work()` in the next POLL phase, then `done(err, result)`. An error of `done` is not one of `work`.
+  // `work()` in the next POLL phase, then `done(err, result)`. An error of `done` is not one of `work`. A
+  // host function that got `step` and gives it back did not end: `step(id)` comes in a later phase
+  // (node/fs/work.rs). `early`: the program ends (`last_calls` there), so the call is made now; what it gave
+  // waits for its turn.
   function op(work, done) {
-    n.later(() => {
-      let err = null;
-      let result;
-      try {
-        result = work();
-      } catch (e) {
-        err = e;
+    work = atCall(work);
+    let made = false;
+    let err = null;
+    let result;
+    const step = (id, early = false) => {
+      if (!made) {
+        try {
+          result = work(step, id);
+        } catch (e) {
+          if (early && noRoom(e)) throw e;
+          // (an earlier step gave `step`)
+          result = undefined;
+          err = e;
+        }
       }
-      done(err, result);
-    });
+      made = early && result !== step;
+      if (!early && result !== step) done(err, result);
+    };
+    n.later(step);
   }
 
   // `work()` in the next POLL phase: a promise of its result.
@@ -137,7 +152,8 @@
       // (a file with no size, or a text that Rust makes: Rust gathers the bytes)
       const id = n.beginPieces(size);
       return {
-        next: () => n.nextPiece(id, fd),
+        // (a pipe has no size; a file with one never waits for another program)
+        next: size === 0 ? (step, stepId) => n.nextPiece(id, fd, step, stepId) : () => n.nextPiece(id, fd),
         result() {
           const data = n.endPieces(id, isUtf8);
           return encoding && !isUtf8 ? data.toString(encoding) : data;
@@ -209,14 +225,14 @@
       return;
     const flags = stringToFlags(options.flag);
     path = getValidatedPath(path);
-    op(() => n.open(path, flags, 0o666), (err, fd) => {
+    op((step, id) => n.open(path, flags, 0o666, step, id), (err, fd) => {
       if (err) callback(err);
       else afterOpen(fd);
     });
   }
 
-  function statAfter(path, link, noThrow, callback) {
-    op(() => n.stat(path, link, noThrow), (err, stats) => {
+  function statAfter(path, link, noThrow, bigint, callback) {
+    op(() => n.stat(path, link, noThrow, !!bigint), (err, stats) => {
       if (err) callback(err);
       else callback(null, stats === undefined ? undefined : n.statsOf(stats));
     });
@@ -234,11 +250,10 @@
 
     callback = makeCallback(callback);
     path = getValidatedPath(path);
-    refuseBigInt(options);
 
     if (checkAborted(options.signal, callback)) return;
 
-    statAfter(path, false, options.throwIfNoEntry === false, callback);
+    statAfter(path, false, options.throwIfNoEntry === false, options.bigint, callback);
   }
 
   function lstat(path, options = kEmptyObject, callback) {
@@ -248,9 +263,8 @@
     }
     callback = makeCallback(callback);
     path = getValidatedPath(path);
-    refuseBigInt(options);
     // (node: throwIfNoEntry is an option of lstatSync only)
-    statAfter(path, true, false, callback);
+    statAfter(path, true, false, options.bigint, callback);
   }
 
   function readdir(given, options, callback) {
@@ -290,7 +304,7 @@
     path = getValidatedPath(path);
     const flags = stringToFlags(flag);
     mode = parseFileMode(mode, 'mode', 0o666);
-    return opPromise(() => n.open(path, flags, mode));
+    return opPromise((step, id) => n.open(path, flags, mode, step, id));
   }
 
   async function readFileHandle(fd, { encoding, signal }) {
@@ -314,7 +328,7 @@
     while (remaining > 0) {
       if (!isChunk) throwIfAborted(signal);
       const length = remaining < kWriteFileMaxChunkSize ? remaining : kWriteFileMaxChunkSize;
-      const bytesWritten = await opPromise(() => n.write(fd, data, 0, length, null));
+      const bytesWritten = await opPromise((step, id) => n.write(fd, data, 0, length, null, step, id));
       remaining -= bytesWritten;
       if (isChunk) throwIfAborted(signal);
       data = new Uint8Array(data.buffer, data.byteOffset + bytesWritten, data.byteLength - bytesWritten);
@@ -363,8 +377,8 @@
   const promises = {
     async lstat(path, options = kEmptyObject) {
       path = getValidatedPath(path);
-      refuseBigInt(options);
-      return n.statsOf(await opPromise(() => n.stat(path, true, false)));
+      const bigint = !!options.bigint;
+      return n.statsOf(await opPromise(() => n.stat(path, true, false, bigint)));
     },
 
     async mkdir(path, options) {
@@ -378,7 +392,7 @@
       path = getValidatedPath(path);
       validateBoolean(recursive, 'options.recursive');
       const bits = parseFileMode(mode, 'mode', 0o777);
-      return opPromise(() => n.mkdir(path, bits, recursive));
+      return opPromise(() => n.mkdir(path, bits, recursive, true));
     },
 
     async readdir(given, options) {
@@ -400,9 +414,9 @@
 
     async stat(path, options = kEmptyObject) {
       path = getValidatedPath(path);
-      refuseBigInt(options);
       const noThrow = options.throwIfNoEntry === false;
-      const stats = await opPromise(() => n.stat(path, false, noThrow));
+      const bigint = !!options.bigint;
+      const stats = await opPromise(() => n.stat(path, false, noThrow, bigint));
       return stats === undefined ? undefined : n.statsOf(stats);
     },
 
@@ -430,5 +444,9 @@
     },
   };
 
+  // For fs_handle.js and fs_cp.js: the promises, and the parts of readFile and writeFile that a
+  // FileHandle needs.
+  n.promises = promises;
+  n.whole = { isCustomIterable, readFileHandle, refuseUserBuffer, writeFileHandle };
   return { lstat, readdir, readFile, stat, promises };
 })

@@ -458,6 +458,40 @@ fn a_mark_of_a_completion() {
     }
 }
 
+/// A worker ends while the callback of a completion runs: its end comes in that pass, before the ports. While
+/// the callback of a port runs, it comes in the next one (libuv's list has it behind the thread pool).
+#[test]
+fn a_worker_that_ends_in_a_completion() {
+    for (from, order, want) in [
+        ("fs", Order::Listed, "fs w p imm end-c"),
+        ("fs", Order::Sent, "fs imm p w end-c"),
+        ("q", Order::Listed, "q p imm w end-c"),
+        ("q", Order::Sent, "q imm p w end-c"),
+    ] {
+        let mut h = Host::new(order);
+        let kit = Rc::clone(&h.kit);
+        kit.open(&["q", "p", "w", "c"]);
+        for name in ["q", "p", "w", "c"] {
+            kit.lp.set_handle_ref(kit.id(name), false);
+        }
+        h.on(from, |k| {
+            k.send(&["p"]);
+            k.send_from("w", Source::First);
+            k.send_from("c", Source::End);
+            k.immediate("imm");
+            k.timer("keep", 5);
+        });
+        if from == "fs" {
+            kit.op("fs");
+        } else {
+            kit.send(&["q"]);
+            kit.immediate("first");
+        }
+        let got = h.run().replace("first ", "").replace(" keep", "");
+        assert_eq!(got, want, "{from} {order:?}");
+    }
+}
+
 /// uv_run runs the timers at the end of an iteration, and then it ends if nothing is alive. Only the
 /// timers before the first iteration have a POLL behind them.
 #[test]

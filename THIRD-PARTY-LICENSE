@@ -768,12 +768,18 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           For the tools that start programs, read the same way:
           lib/crypto.js (hash and the random functions of node:crypto, the
           class Crypto); lib/child_process.js (node:child_process);
-          lib/string_decoder.js (node:string_decoder); and the parser of
+          lib/string_decoder.js (node:string_decoder, also of
+          src/string_decoder.cc); and the parser of
           src/node_dotenv.cc in Rust (crates/ep9_rt/src/node/dotenv.rs).
           crates/ep9_rt/src/node/child/windows.rs follows the rules of
           libuv's src/win/process.c (libuv, below).
+          The rest of node:fs, read the same way: crates/ep9_rt/src/node/lib/
+          fs_more.js, fs_handle.js, fs_dir.js, fs_streams.js, fs_watch.js (its
+          poll: libuv, below), fs_cp.js (lib/internal/fs/cp, modified versions of
+          fs-extra's copy: its entry is below), and the steps of src/node_file.cc
+          in Rust (crates/ep9_rt/src/node/fs/cp.rs, ops.rs).
 Copyright: the header of lib/events.js, lib/path.js, lib/vm.js, lib/buffer.js,
-          lib/fs.js, lib/crypto.js, lib/module*.js, lib/url.js,
+          lib/fs.js, lib/string_decoder.js, lib/crypto.js, lib/module*.js, lib/url.js,
           lib/querystring.js, the lib/internal/streams files and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
@@ -907,6 +913,33 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+----------------------------------------------------------------------
+
+fs-extra (MIT)
+--------------
+
+Project:  fs-extra, the jprichardson/node-fs-extra repository on GitHub
+Ported:   crates/ep9_rt/src/node/lib/fs_cp.js, from node's lib/internal/fs/cp/cp.js
+          and cp-sync.js (v24.22.1), which are modified versions of the copy and
+          copySync of fs-extra. No recorded source commit: ep9 read node's files.
+Copyright: "Copyright (c) 2011-2024 JP Richardson"
+
+----------------------------------------------------------------------
+(The MIT License)
+
+Copyright (c) 2011-2024 JP Richardson
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files
+(the 'Software'), to deal in the Software without restriction, including without limitation the rights to use, copy, modify,
+ merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+ furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
+OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ----------------------------------------------------------------------
 
 ada-url (MIT)

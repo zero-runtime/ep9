@@ -57,7 +57,7 @@ use crate::keep;
 use crate::loop_::{SLOT, Stop, Task, Turn, TurnHost};
 use crate::module::{BOOT_NAME, EVAL_NAME, Hooks, ModuleId, WRAP_NAME, cjs};
 use crate::net::http::Next;
-use crate::node::{process, timers, worker, worker_threads};
+use crate::node::{last_calls, process, timers, worker, worker_threads};
 use crate::serve;
 use crate::state::ExitState;
 use crate::state::{self, Shared};
@@ -115,6 +115,7 @@ fn guard<'s>(
             Ok(())
         }
         Ok(false) => {
+            last_calls(cx, k)?;
             worker::uncaught(cx, k, e)?;
             Err(cx.throw(e))
         }
@@ -140,6 +141,7 @@ fn listener_threw<'s>(
     t: ep9_vm::Throw,
 ) -> JsResult<ep9_vm::Throw> {
     let e = cx.catch_exception(t)?;
+    last_calls(cx, k)?;
     worker::uncaught(cx, k, e)?;
     Ok(cx.throw(e))
 }
@@ -297,12 +299,17 @@ impl<'a> VmHost<'a> {
         crate::inspect::thrown(e);
     }
 
-    /// The texts that wait in the streams of the program go to the lists of the files ([`stdio::hand_over`]).
+    /// The calls of `node:fs` that still wait are made ([`last_calls`]), and the texts that wait in the streams of
+    /// the program go to the lists of the files ([`stdio::hand_over`]).
     ///
     /// [`stdio::hand_over`]: crate::node::stdio::hand_over
     pub(crate) fn hand_over(&mut self) {
         let _ = self.iso.with_cx(|cx| {
             let k = keep::of_global(cx)?;
+            // (its error stops no text)
+            if let Err(t) = last_calls(cx, k) {
+                cx.catch_exception(t)?;
+            }
             crate::node::stdio::hand_over(cx, k)
         });
     }
@@ -605,6 +612,7 @@ impl<'a> VmHost<'a> {
                     match process::fatal(cx, k, error, "unhandledRejection") {
                         Ok(true) => after_caught(),
                         Ok(false) => {
+                            last_calls(cx, k)?;
                             worker::uncaught(cx, k, error)?;
                             return Err(cx.throw(reason));
                         }
@@ -639,7 +647,7 @@ impl<'a> VmHost<'a> {
                 shared.exit.exit_code.set(Some(1));
                 process::exit_event(cx, k, 1)?;
             }
-            Ok(())
+            last_calls(cx, k)
         });
         if let Err(e) = r
             && e.terminated

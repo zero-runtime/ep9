@@ -57,7 +57,7 @@ pub(super) fn host_unref<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let k = k_of(cx, &args)?;
-    timers::unref_from(cx, k, args.get(0))?;
+    timers::set_ref_from(cx, k, args.get(0), false)?;
     Ok(Local::undefined())
 }
 

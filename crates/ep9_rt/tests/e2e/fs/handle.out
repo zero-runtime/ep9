@@ -1,0 +1,38 @@
+FileHandle number appendFile,chmod,chown,constructor,createReadStream,createWriteStream,datasync,fd,getAsyncId,read,readFile,readLines,readableWebStream,readv,stat,sync,truncate,utimes,write,writeFile,writev
+read -> [5, Buffer hello, bytesRead,buffer]
+read all -> [27, 16384]
+read options -> [3, Buffer ell]
+read offset rejected RangeError | ERR_OUT_OF_RANGE | - | - | - | The value of "length" is out of range. It must be >= 0. Received -6
+read empty -> undefined {bytesRead,buffer}
+readv -> [4, [Buffer he, Buffer ll]]
+write -> [2, XY]
+write Buffer -> [2, bytesWritten,buffer]
+writev -> [2, 2]
+readFile -> 
+stat -> 27
+stat bigint -> 27n
+truncate -> undefined
+chmod -> undefined
+chown -> undefined
+utimes -> undefined
+sync -> undefined
+datasync -> undefined
+writeFile -> undefined
+appendFile -> undefined
+"XYbc/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000/u0000zz++"
+the event close
+close -> undefined
+close again -> undefined
+read closed rejected Error | EBADF | read | - | - | file closed
+-1
+open flag rejected TypeError | ERR_INVALID_ARG_VALUE | - | - | - | The argument 'flags' is invalid. Received 'zz'
+open none rejected Error | ENOENT | open | <dir>/zz | - | ENOENT: no such file or directory, open '<dir>/zz'
+number
+["one","two","three","","five"] -1
+"e/ntwo/r/n" -1
+finish
+ab -1
+true
+abWA
+aborted rejected AbortError | ABORT_ERR | - | - | - | The operation was aborted
+aborted rejected AbortError | ABORT_ERR | - | - | - | The operation was aborted

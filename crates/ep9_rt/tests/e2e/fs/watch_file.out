@@ -1,0 +1,6 @@
+StatWatcher true
+change 2 1
+not there 0n 0n false
+no listener threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "listener" argument must be of type function. Received undefined
+no path threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "path" argument must be of type string or an instance of Buffer or URL. Received undefined
+the end
