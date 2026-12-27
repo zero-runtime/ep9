@@ -449,6 +449,31 @@ fn dispatch_slots_and_code_registry() {
     assert!(rt.construct_stub.slot.kind().is_none());
 }
 
+/// Two loads of one unit run the same code: its ranges are in the registry once, with the function of the
+/// first load. Each load has function infos of its own, and a frame names them.
+#[test]
+fn a_unit_that_is_loaded_twice_has_its_ranges_once() {
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let mut f = Asm::new(meta("f", 0, 0, 0, 0));
+    f.b.lda_smi(1).return_();
+    let mut s = Asm::script(0);
+    s.b.lda_undefined().return_();
+    let u = unit("", vec![s.finish(), f.finish()]);
+    for name in ["a.js", "b.js"] {
+        let u = u.clone();
+        iso.with_cx_checkpoint(|cx| cx.run_script(u, name).map(|_| ()))
+            .unwrap();
+    }
+    let units = iso.rt.units.borrow();
+    let reg = iso.rt.registry.borrow();
+    assert_eq!((units.len(), reg.len()), (2, units[0].infos.len()));
+    for (a, b) in units[0].infos.iter().zip(&units[1].infos) {
+        assert!(!core::ptr::eq(a, b) && core::ptr::eq(a.code, b.code));
+        let e = reg.lookup(b.code.addr()).unwrap();
+        assert_eq!(e.function, core::ptr::from_ref(a).addr());
+    }
+}
+
 #[test]
 fn random_verified_units_never_misbehave() {
     // Every verified unit runs to a value or an exception: no panic, no UB, a valid heap.

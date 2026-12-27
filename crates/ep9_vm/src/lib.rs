@@ -237,6 +237,13 @@ pub mod internals {
     /// The internal slots of a RegExp String Iterator: the builtin and its leaf forms share them.
     #[doc(hidden)]
     pub use crate::regexp::match_all::iterator as regexp_iterator;
+    /// The addresses of the VM stack of `iso`: its slots and then the ones past its end that a call
+    /// site may write. For the test that puts a page with no access there
+    /// (`crates/ep9_tier/tests/t1_stack_end.rs`).
+    #[doc(hidden)]
+    pub fn vm_stack_addresses(iso: &crate::Isolate) -> core::ops::Range<usize> {
+        iso.rt.stack().addresses()
+    }
 }
 
 // The eval cache (route EVAL-LAZY-CACHE): `eval_cache.rs`. Declared here, after the cited lines

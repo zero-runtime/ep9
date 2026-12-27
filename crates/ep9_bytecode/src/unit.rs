@@ -954,19 +954,26 @@ impl CompiledUnit {
 }
 
 /// A unit that passed [`crate::verify()`]. The VM accepts only this type; ADR H02 lists what it
-/// may assume.
+/// may assume. A clone is the same unit, not a copy of it: nothing changes it, so isolates on more
+/// than one thread run one unit.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct VerifiedUnit(pub(crate) CompiledUnit);
+pub struct VerifiedUnit(Arc<CompiledUnit>);
 
 impl VerifiedUnit {
+    /// `unit`, which passed every check of [`crate::verify()`].
+    pub(crate) fn passed(unit: CompiledUnit) -> VerifiedUnit {
+        VerifiedUnit(Arc::new(unit))
+    }
+
     /// The unit.
     pub fn unit(&self) -> &CompiledUnit {
         &self.0
     }
 
-    /// The unit, for changes. The result is not verified any more.
+    /// The unit, for changes: a copy, if there is a clone of this one. The result is not verified any
+    /// more.
     pub fn into_inner(self) -> CompiledUnit {
-        self.0
+        Arc::unwrap_or_clone(self.0)
     }
 }
 

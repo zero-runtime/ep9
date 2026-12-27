@@ -199,7 +199,7 @@ type Source = Arc<Mutex<Box<dyn UnitSource>>>;
 /// has nothing else to do:
 ///
 /// ```text
-///  main thread      the folder ─► the JS files of the runtime ([`HostAhead`]) ─┐
+///  main thread      the folder ─► the JS files of the runtime ([`HostUnits`]) ─┐
 ///                     ─► the entry's unit ─────────────────────────────────────┼─┐
 ///                     ─► the units of its static imports ──────────────────────┼─┼───────────────┐┐┐
 ///  isolate thread   the isolate ─► its globals run the files of the runtime ───┘ │               │││
@@ -308,7 +308,7 @@ impl AheadWork {
         ep9_vm::prepare_process();
         let host = move || {
             if let Some(units) = HOST_UNITS.get() {
-                HOST_AHEAD.open(units, self.file, self.serve_main);
+                units.open_for_start(self.file, self.serve_main);
             }
         };
         match self.files {
@@ -931,76 +931,65 @@ pub struct HostUnit {
     pub bytes: &'static [u8],
 }
 
-static HOST_UNITS: OnceLock<Vec<HostUnit>> = OnceLock::new();
+/// The compiled JS files of the runtime. All runtimes of the process share them: a unit never changes,
+/// so its bytes are decoded, hashed and verified once, at its first use.
+///
+/// ```text
+///  the thread that started the first isolate thread ([`AheadWork`]) ─┐ each unit: the thread that comes
+///  the isolate thread, then each worker                             ─┘ first opens it, and another one
+///                                                                      waits only while it is half done
+/// ```
+struct HostUnits(Vec<(HostUnit, Mutex<Option<VerifiedUnit>>)>);
+
+static HOST_UNITS: OnceLock<HostUnits> = OnceLock::new();
 
 /// Gives the process the compiled JS files of the runtime, before the first runtime; a second call
 /// changes nothing. A binary that never calls it (`ep9rt`) compiles the texts.
 pub fn set_host_units(units: Vec<HostUnit>) {
-    let _ = HOST_UNITS.set(units);
+    let _ = HOST_UNITS.set(HostUnits::new(units));
 }
 
 /// The unit of the embedded text `source`, equal to the one that a compile gives; `None`: compile
-/// it. The unit passes every check of a unit from outside: its content hash and structure, the
+/// it. The unit passed every check of a unit from outside: its content hash and structure, the
 /// source hash against `source`, and the verifier.
 pub(crate) fn host_unit(source: &str) -> Option<VerifiedUnit> {
-    let units = HOST_UNITS.get()?;
-    HOST_AHEAD.take(source).or_else(|| unit_in(units, source))
+    HOST_UNITS.get()?.open(source)
 }
 
-/// The units of the JS files that the start of a runtime needs, opened by the thread that started
-/// the isolate thread ([`AheadWork`]). They serve the first runtime of a process.
-static HOST_AHEAD: HostAhead = HostAhead([const { Mutex::new(Slot::Free) }; 6]);
-
-/// One slot for each text of [`HostAhead::texts`]. Each text is opened once, by the thread that comes
-/// first; the isolate thread waits only for a unit that is half done.
-struct HostAhead([Mutex<Slot>; 6]);
-
-enum Slot {
-    /// Nobody came yet.
-    Free,
-    /// The other thread opened the unit.
-    Open(Box<VerifiedUnit>),
-    /// The runtime took the unit or opens it itself, or there is no unit for the text.
-    Gone,
-}
-
-impl HostAhead {
-    /// In the order in which a runtime asks for them.
-    fn texts() -> [&'static str; 6] {
-        let [encoding, url, url_pattern] = crate::web::START_SOURCES;
-        let boot = crate::runtime::BOOT_SOURCE;
-        let wrap = crate::module::wrap_source;
-        [encoding, url, url_pattern, boot, wrap(false), wrap(true)]
+impl HostUnits {
+    fn new(units: Vec<HostUnit>) -> HostUnits {
+        HostUnits(units.into_iter().map(|u| (u, Mutex::default())).collect())
     }
 
-    /// Opens the units that the runtime needs and has not asked for yet. `file`: the entry is a file,
-    /// so the boot script and the entry wrapper may run; `serve_main`: which wrapper.
-    fn open(&self, units: &[HostUnit], file: bool, serve_main: bool) {
-        let needed = [
-            true,
-            true,
-            true,
-            file,
-            file && !serve_main,
-            file && serve_main,
-        ];
-        let texts = Self::texts().into_iter().zip(needed);
-        for ((text, needed), slot) in texts.zip(&self.0) {
-            let mut slot = lock(slot);
-            if needed && matches!(*slot, Slot::Free) {
-                *slot = unit_in(units, text).map_or(Slot::Gone, |u| Slot::Open(Box::new(u)));
+    /// [`host_unit`] in this table.
+    fn open(&self, source: &str) -> Option<VerifiedUnit> {
+        // More than one file can have this length.
+        let same_length = |(u, _): &&(HostUnit, _)| u.source_len == source.len();
+        self.0.iter().filter(same_length).find_map(|(u, opened)| {
+            let mut opened = lock(opened);
+            match &*opened {
+                Some(unit) => (unit.source.as_deref() == Some(source)).then(|| unit.clone()),
+                None => {
+                    let mut unit = ep9_bytecode::decode_unit(u.bytes).ok()?;
+                    unit.source = Some(source.into());
+                    *opened = Some(ep9_bytecode::verify(unit).ok()?);
+                    opened.clone()
+                }
             }
-        }
+        })
     }
 
-    /// The unit of `source`, if the other thread opened it; from now on it does not.
-    fn take(&self, source: &str) -> Option<VerifiedUnit> {
-        let same = |t: &&str| t.len() == source.len() && (std::ptr::eq(*t, source) || *t == source);
-        let i = Self::texts().iter().position(same)?;
-        let mut slot = lock(&self.0[i]);
-        match std::mem::replace(&mut *slot, Slot::Gone) {
-            Slot::Open(unit) => Some(*unit),
-            Slot::Free | Slot::Gone => None,
+    /// Opens the units that the first runtime needs, in the order in which it asks for them. `file`: the
+    /// entry is a file, so the boot script and the entry wrapper may run; `serve_main`: which wrapper.
+    fn open_for_start(&self, file: bool, serve_main: bool) {
+        let boot = file.then_some(crate::runtime::BOOT_SOURCE);
+        let wrap = file.then(|| crate::module::wrap_source(serve_main));
+        for text in crate::web::START_SOURCES
+            .into_iter()
+            .chain(boot)
+            .chain(wrap)
+        {
+            self.open(text);
         }
     }
 }
@@ -1015,16 +1004,6 @@ pub(crate) fn host_code<E>(
     }
     count(Compile::Host);
     compile(source)
-}
-
-/// [`host_unit`] in the table `units`.
-fn unit_in(units: &[HostUnit], source: &str) -> Option<VerifiedUnit> {
-    let same_length = |u: &&HostUnit| u.source_len == source.len();
-    units.iter().filter(same_length).find_map(|u| {
-        let mut unit = ep9_bytecode::decode_unit(u.bytes).ok()?;
-        unit.source = Some(source.into());
-        ep9_bytecode::verify(unit).ok()
-    })
 }
 
 #[cfg(test)]
