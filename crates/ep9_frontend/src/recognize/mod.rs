@@ -7,7 +7,7 @@
 //!                  +--> Recognized: per skipped body its range, its "use strict", its free names
 //!                          |
 //!                          v
-//!              skeleton::with: the text with spaces for the skipped bodies (same length)
+//!              skeleton::with_short: the text with blanks for the skipped bodies
 //!                          |
 //!                          v
 //!              oxc_parser, scope pass (+ the facts, scope/collect.rs inject_facts),
