@@ -23,13 +23,13 @@ use std::path::{Path, PathBuf};
 use ep9_frontend::Strictness;
 use ep9_vm::{Args, Cx, HostFn, JsObject, JsResult, Local};
 
-use super::{event_target, host_load, k_of, object_of, run_lib, shared, string_arg};
+use super::{event_target, fs, host_load, k_of, object_of, run_lib, shared, string_arg};
 use crate::keep;
-use crate::load::{self, Compile};
+use crate::load::{self, Compile, EnableError, Enabled};
 use crate::module::class::{self, Class};
 use crate::module::{ModuleId, builtin, cjs, custom, error, plain};
 
-const HOST: [(&str, u32, HostFn); 20] = [
+const HOST: [(&str, u32, HostFn); 21] = [
     ("errors", 0, event_target::host_errors),
     ("load", 1, host_load),
     ("part", 1, part),
@@ -50,6 +50,7 @@ const HOST: [(&str, u32, HostFn); 20] = [
     ("makeRequire", 2, make_require),
     ("createRequire", 1, create_require),
     ("syncBuiltins", 0, sync_builtins),
+    ("compileCache", 1, compile_cache),
 ];
 
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
@@ -185,6 +186,66 @@ fn node_module_paths<'s>(
 ) -> JsResult<Local<'s>> {
     let from = string_arg(cx, args.get(0), "from")?;
     Ok(class::paths_of(cx, &from)?.into())
+}
+
+// ---- the compile cache -------------------------------------------------------------------------
+
+/// `n.compileCache(directory)`: switches the code cache of the binary on (`load.rs`); `[status, message,
+/// directory]` as the binding of node. `n.compileCache(true)` waits until it is written, and
+/// `n.compileCache()` gives the folder of its entries, or undefined.
+fn compile_cache<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let cache = load::code_cache();
+    let folder = || {
+        cache
+            .and_then(|c| c.folder())
+            .map(|f| f.display().to_string())
+    };
+    if args.get(0).as_string().is_none() {
+        if let Some(cache) = cache.filter(|_| args.get(0).as_bool() == Some(true)) {
+            cache.flush();
+        }
+        return match folder() {
+            Some(folder) => Ok(cx.new_string(&folder)?.into()),
+            None => Ok(Local::undefined()),
+        };
+    }
+    let directory = string_arg(cx, args.get(0), "directory")?;
+    let enabled = match cache {
+        Some(cache) => cache.enable(Path::new(&directory)),
+        None => Enabled::Disabled("ep9 has no compile cache on disk"),
+    };
+    // The numbers of `compileCacheStatus`.
+    let (status, message, directory) = match enabled {
+        Enabled::Failed(EnableError::Io(e)) => {
+            let text = fs::text_of(&e);
+            (
+                0,
+                Some(format!("Cannot create cache directory: {text}")),
+                None,
+            )
+        }
+        Enabled::Failed(EnableError::Unsafe(why)) => {
+            (0, Some(format!("Cannot use cache directory: {why}")), None)
+        }
+        Enabled::Now => (1, None, Some(directory)),
+        Enabled::Already => (2, None, folder()),
+        Enabled::Disabled(why) => (3, Some(why.to_string()), None),
+    };
+    let list = cx.new_array();
+    cx.create_data_property_index_or_throw(list, 0, Local::number(f64::from(status)))?;
+    for (i, text) in [(1, message), (2, directory)] {
+        let text = match text {
+            Some(text) => cx.new_string(&text)?.into(),
+            None => Local::undefined(),
+        };
+        cx.create_data_property_index_or_throw(list, i, text)?;
+    }
+    Ok(list.into())
 }
 
 // ---- the loader --------------------------------------------------------------------------------

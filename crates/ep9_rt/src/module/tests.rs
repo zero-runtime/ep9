@@ -568,9 +568,9 @@ fn the_commonjs_wrapper_keeps_the_lines() {
         format!("{}///usr/bin/env node\nx;\n}})", cjs::WRAP_HEAD)
     );
     // A line comment at the end stays closed.
-    assert!(cjs::compile("x = 1; // end").is_ok());
+    assert!(cjs::compile("", "x = 1; // end", None).is_ok());
     // A top-level return is legal.
-    assert!(cjs::compile("return;").is_ok());
+    assert!(cjs::compile("", "return;", None).is_ok());
     let head = u32::try_from(cjs::WRAP_HEAD.len()).expect("small");
     assert_eq!(cjs::source_column(1, head + 5), 5);
     assert_eq!(cjs::source_column(2, 5), 5);

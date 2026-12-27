@@ -123,10 +123,10 @@ The checks 2, 5 and 6 repeat key fields on purpose (D): a key bug or a moved fil
 
 - Path: `<root>/cc1/<build id hex>/<first 2 hex of key>/<key hex>.ep9cc`. A new engine build never opens an old entry.
 - Write: a temp file in the same directory, then a rename. A reader sees a whole file or none. Two writers of one key write equal bytes.
-- Not stored: a text under the floor of 4,096 B (G: the read costs more than the compile); a unit above the u32 limits of `to_bytes` (it panics above 4 GiB, serialize.rs:463-464, M); any compile error.
+- Not stored: a text under the floor of 4,096 B (G: the read costs more than the compile); a unit above the u32 limits of `to_bytes` (it panics above 4 GiB, serialize.rs:463-464, M); any compile error. [2026-12-27, CODE-CACHE: built with a floor of 1,024 B, where a hit saves more than a store costs after 1 to 4 runs. Not stored too: a unit with a function that is not compiled.]
 - The floor is a field of the cache config (`min_len`). In `ep9` the test variable `EP9_CODE_CACHE_MIN=<bytes>` sets it (0 = store every file text). It changes what is stored, never a key. Reason: 0 of the 342 e2e program files reaches 4,096 B (the largest is 3,782 B, M), so a test with the default floor stores nothing.
-- A store failure (read-only directory, full disk, no home directory) turns the cache off for the process. It never changes the exit status.
-- Sweep: at most once per process, and only after a store: remove build directories not written for 30 days; above the cap (512 MiB, G) remove the oldest files. A hit writes nothing.
+- A store failure (read-only directory, full disk, no home directory) turns the cache off for the process. It never changes the exit status. [2026-12-27, CODE-CACHE: it ends the stores only; the hits of a folder that was filled before go on.]
+- Sweep: at most once per process, and only after a store: remove build directories not written for 30 days; above the cap (512 MiB, G) remove the oldest files. A hit writes nothing. [2026-12-27, CODE-CACHE: built with a small log in the place of a walk by each process that stores; a sweep comes once a day, or when the sum of the log is over 512 MiB, and the end of a program stops it after 50 ms.]
 - Root: `--code-cache=<dir>`, else `EP9_CODE_CACHE=<dir>`, else the user cache directory of the OS (std only, no new dependency). `--no-code-cache` and `EP9_CODE_CACHE=off` win.
 - Default: **OFF** in `ep9` (section 9). `ep9 -e` never touches the cache, so M4 exit 1 does not move.
 

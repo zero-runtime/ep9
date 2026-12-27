@@ -39,7 +39,7 @@ E10 | Two source trees built with one EP9_BUILD_ID override | cache is off under
 F1 | --gc-stress, --dispatch, feedback threshold, stack size, --verify-heap | KEEP | KEEP | inv_f1_runtime_flags | ep9_cli
 F2 | A new CLI flag | must have a row "in key" or "neutral" | same | inv_f2_flag_ledger | ep9_cli
 F3 | A debugger, coverage or profile session | KEEP (no session changes bytecode) | KEEP | inv_f3_sessions | ep9_cli later:C2-b
-F4 | L1 lazy compile on or off | KEEP: an entry and a unit are always eager units | KEEP | inv_f4_lazy_equal | later:C3-b
+F4 | L1 lazy compile on or off | KEEP: an entry and a unit are always eager units | KEEP | inv_f4_lazy_equal | ep9_cli
 D1 | New, other or no startup snapshot | KEEP | N/A | inv_d1_snapshot | ep9_unit later:C1-b
 D2 | An imported module changed | KEEP for the importer, MISS for the import | same per module | inv_d2_import_changed | ep9_cli
 D3 | package.json type or the extension changes the module kind (the runtime half: step S6, lane L5) | MISS (kind) | stale | inv_d3_module_kind | ep9_unit
@@ -50,6 +50,6 @@ X3 | Each envelope and header field changed, hash made right again | DROP, by re
 X4 | A good hash on a unit that fails the verifier | DROP | LOAD ERROR | inv_x4_verifier | ep9_unit
 X5 | An entry under another key's name | DROP (check 2) | n/a | inv_x5_renamed_entry | ep9_unit
 X6 | Sections that do not agree: build id, flags, source hash, a second source copy | DROP (checks 3, 5, 6) | LOAD ERROR | inv_x6_cross_sections | ep9_unit
-X7 | Read-only directory, full disk, no permission | cache off for the run; same exit status and output | ep9c exit 2 | inv_x7_io_errors | ep9_cli
+X7 | Read-only directory, full disk, no permission | no store for the rest of the run; same exit status and output | ep9c exit 2 | inv_x7_io_errors | ep9_cli
 X8 | 8 threads store and read one key | each read is a hit with an equal unit, or a miss | n/a | inv_x8_concurrent | ep9_unit
 X9 | A text or unit above the size limits | not stored, no panic | ep9c exit 1 | inv_x9_size_guard | ep9_unit

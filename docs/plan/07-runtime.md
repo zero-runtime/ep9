@@ -124,7 +124,7 @@ A1 is the first AOT product. It holds bytecode only, as the V8 code cache does [
 
 | Command | Mode or binary | What it does | Stage | Milestone |
 |---|---|---|---|---|
-| `ep9 run file` | JIT mode (JIT build) | Runs T0 -> T1 -> T2. Reads and writes the code cache | n/a | M4 (cache); tiers M5, M7 |
+| `ep9 run file` | JIT mode (JIT build) | Runs T0 -> T1 -> T2. Reads and writes the code cache [2026-12-27, CODE-CACHE: built; off until a flag, an environment variable or the program switches it on] | n/a | M4 (cache); tiers M5, M7 |
 | `ep9 run --jitless file` | Either build | T0 only, no runtime codegen. Same test262 pass set as the jitless build | n/a | M5 |
 | `ep9 run --unit app.ep9u file` | Hybrid (JIT build) or AOT-jitless (jitless build) | Loads the unit. Bytecode always; native code per mode and gate | A1, A3, A4 | M4; A3 gate; M8 |
 | `ep9 run --profile-out app.ep9prof file` | JIT build | Writes FactSnapshots, call counts and source hashes (H16) | A3 | With or after M5 |

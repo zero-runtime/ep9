@@ -11,7 +11,8 @@
 //!                    (pipe::Bell), a write that never waits      poll, eventfd; overlapped, CancelIoEx
 //!         random     random::fill                      getrandom, getentropy, BCryptGenRandom
 //!         files      access, statfs, a clone, rename, chmod ..       libc::syscall on Linux, libc,
-//!         folder     open folders: what a removal goes through       windows-sys
+//!         folder     an open folder: names, files and removals   windows-sys
+//!                    in it, never by a path
 //! ```
 //!
 //! The rules of this crate: unsafe blocks only in `unix.rs`, `windows.rs`, `random.rs` and the files of

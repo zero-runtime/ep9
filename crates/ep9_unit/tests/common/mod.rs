@@ -278,8 +278,10 @@ impl Rng {
     }
 }
 
+/// (`crates/ep9_cli/tests/store.rs` runs tests of this folder too.)
 fn golden_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .with_file_name("ep9_unit")
         .join("tests")
         .join("golden")
         .join(name)

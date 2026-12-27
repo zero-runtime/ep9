@@ -53,6 +53,7 @@ use std::rc::Rc;
 use ep9_vm::{Args, Cx, ErrorKind, JsObject, JsResult, Local, Throw};
 
 pub(crate) use self::dir::Dirs;
+pub(crate) use self::error::text_of;
 use self::error::{throw_uv, uv, uv_of};
 use self::files::Whole;
 pub(crate) use self::files::{Files, SharedNumbers};

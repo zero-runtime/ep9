@@ -15,6 +15,21 @@
 //! (its compile is of the wrapper text with a completion value: no unit has that form), the
 //! facades, the boot script, the entry wrapper, `node:vm`, eval and `-e` text.
 //!
+//! The second source of a unit is the code cache on disk ([`CodeCache`]), for each text of a file, of a
+//! CommonJS module too. The binary gives it in the same way (`crates/ep9_cli/src/code_cache.rs`); it is
+//! off until a flag, an env var or `module.enableCompileCache()` switches it on:
+//!
+//! ```text
+//!  the text of a file, as the front end gets it ─► file_code(name, code, compile)
+//!    off ─► compile
+//!    on  ─► look(code) ─ hit ─► the unit
+//!                      └ miss ─► compile ─► `name` is a regular file? ─► keep(code, unit)
+//! ```
+//!
+//! That one question keeps every text out of the folder that is no file: a `data:` URL, a virtual module
+//! of a hook, a pipe. Eval, the Function family, `node:vm`, `-e` and the texts of the binary do not come
+//! here at all. What a hook, or `module._compile`, gives for a file is stored under the key of what it gave.
+//!
 //! The counts and the names are plain data in a thread-local (no JS value, rule G-1). The bare
 //! engine of `ep9 <file>` uses the same counts and the same text.
 
@@ -23,9 +38,10 @@ use std::collections::hash_map::Entry as Place;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use ep9_bytecode::{UnitString, VerifiedUnit};
+use ep9_bytecode::{TsFlags, UnitString, VerifiedUnit};
+use ep9_frontend::CodegenError;
 
 use crate::error::RtError;
 use crate::options::{Entry, RuntimeOptions};
@@ -135,14 +151,7 @@ impl Asked {
     /// static `import` or `export` statement (BytecodeGen writes the entries for those only), so it
     /// is an ES module by node's syntax detection too: it never compiles as CommonJS.
     pub(crate) fn proves_module(&self) -> bool {
-        let records = self.unit.as_ref().map(|u| &u.unit().module_records);
-        records.and_then(Option::as_ref).is_some_and(|m| {
-            !(m.requested_modules.is_empty()
-                && m.import_entries.is_empty()
-                && m.local_export_entries.is_empty()
-                && m.indirect_export_entries.is_empty()
-                && m.star_export_entries.is_empty())
-        })
+        self.unit.as_ref().is_some_and(proves_module)
     }
 
     /// True when the unit can be used.
@@ -162,6 +171,16 @@ impl Asked {
     pub(crate) fn refuse(self) {
         not_a_module(self.file).take();
     }
+}
+
+fn proves_module(unit: &VerifiedUnit) -> bool {
+    unit.unit().module_records.as_ref().is_some_and(|m| {
+        !(m.requested_modules.is_empty()
+            && m.import_entries.is_empty()
+            && m.local_export_entries.is_empty()
+            && m.indirect_export_entries.is_empty()
+            && m.star_export_entries.is_empty())
+    })
 }
 
 fn not_a_module(file: String) -> Asked {
@@ -493,6 +512,203 @@ pub(crate) fn refuse(path: &Path) {
     }
 }
 
+// ---- the code cache ------------------------------------------------------------------------------
+
+/// Open folders and the user of the process, for the code cache of the binary: `ep9_os` has this crate as its
+/// only user.
+#[cfg(unix)]
+pub use ep9_os::{folder, ids::effective_uid};
+
+/// How the front end compiles the text of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    Script {
+        strict: bool,
+    },
+    Module,
+    /// The text is the wrapper text (`module/cjs.rs`), compiled with its completion value.
+    CommonJs,
+}
+
+/// The whole input of the compile of a file: two equal values give equal units.
+#[derive(Clone, Copy, Debug)]
+pub struct FileCode<'a> {
+    pub form: Form,
+    /// The flags of a TypeScript text.
+    pub types: Option<TsFlags>,
+    /// The text that the front end gets.
+    pub text: &'a str,
+}
+
+/// The answer of [`CodeCache::look`].
+#[derive(Debug)]
+pub enum Look {
+    Hit(Box<VerifiedUnit>),
+    /// Compile it. With the SHA-256 of the text, [`CodeCache::keep`] wants the unit; with none, the text
+    /// is too short for an entry.
+    Miss(Option<[u8; 32]>),
+}
+
+/// The code cache of the binary, for all threads of the process. Its errors change no result: a run
+/// with a folder that cannot be read or written is a run with no cache.
+pub trait CodeCache: Sync {
+    /// Whether it is on. Each compile of a file asks.
+    fn is_on(&self) -> bool;
+
+    fn look(&self, code: &FileCode<'_>) -> Look;
+
+    /// Whether [`CodeCache::keep`] can store something: not after a store that failed.
+    fn stores(&self) -> bool;
+
+    /// Counts a file that is compiled. `short`: its text is too short for an entry.
+    fn missed(&self, short: bool);
+
+    /// Stores `unit`, the compile of `code`, whose text has the SHA-256 `text`, now or later.
+    fn keep(&self, code: &FileCode<'_>, text: &[u8; 32], unit: &VerifiedUnit);
+
+    /// Waits until each unit of [`CodeCache::keep`] is in the folder. (Also asked for with the cache off.)
+    fn flush(&self);
+
+    /// [`CodeCache::flush`] at the end of a run. It waits a short time too for what else the cache has to do.
+    fn finish(&self);
+
+    /// `module.enableCompileCache()`: switches the cache on, with its folder in `dir`.
+    fn enable(&self, dir: &Path) -> Enabled;
+
+    /// The folder of the entries, if the cache is on.
+    fn folder(&self) -> Option<PathBuf>;
+
+    /// Its lines of the `--load-stats` block; none if nobody asked for a cache.
+    fn stats(&self) -> Vec<String>;
+}
+
+/// The results of [`CodeCache::enable`], as `module.constants.compileCacheStatus`.
+#[derive(Debug)]
+pub enum Enabled {
+    Failed(EnableError),
+    Now,
+    Already,
+    Disabled(&'static str),
+}
+
+/// Why the folder cannot be used.
+#[derive(Debug)]
+pub enum EnableError {
+    Io(std::io::Error),
+    /// Not a folder that only this user can write.
+    Unsafe(String),
+}
+
+static CODE_CACHE: OnceLock<&'static dyn CodeCache> = OnceLock::new();
+
+/// Gives the process its code cache, before the first runtime; a second call changes nothing.
+pub fn set_code_cache(cache: &'static dyn CodeCache) {
+    let _ = CODE_CACHE.set(cache);
+}
+
+/// The code cache of the binary, on or off. `None`: the binary has none (`ep9rt`).
+pub(crate) fn code_cache() -> Option<&'static dyn CodeCache> {
+    CODE_CACHE.get().copied()
+}
+
+/// Whether the code cache is on: [`file_code`] then wants the absolute path of the file as its name.
+#[inline]
+pub fn code_cache_is_on() -> bool {
+    code_cache().is_some_and(CodeCache::is_on)
+}
+
+/// The unit of the file `name`: from the code cache, or from `compile`, which is counted.
+#[cold]
+pub fn file_code(
+    name: &str,
+    code: FileCode<'_>,
+    compile: impl FnOnce() -> Result<VerifiedUnit, CodegenError>,
+) -> Result<VerifiedUnit, CodegenError> {
+    match code_cache().filter(|c| c.is_on()) {
+        Some(cache) => match cache.look(&code) {
+            Look::Hit(unit) => Ok(*unit),
+            Look::Miss(text) => compile_and_keep(cache, name, &code, text, compile),
+        },
+        None => {
+            count(Compile::File);
+            compile()
+        }
+    }
+}
+
+/// Why a file is not a CommonJS module.
+pub(crate) enum NotCommonJs {
+    Error(CodegenError),
+    /// The code cache has its text as an ES module with an import or an export.
+    Module(Box<VerifiedUnit>),
+}
+
+impl From<CodegenError> for NotCommonJs {
+    fn from(e: CodegenError) -> NotCommonJs {
+        NotCommonJs::Error(e)
+    }
+}
+
+/// [`file_code`] of a file that is the CommonJS module `code`, or else the ES module `module`: a file
+/// that was found to be an ES module once needs no compile that fails.
+#[cold]
+pub(crate) fn detected_code(
+    name: &str,
+    code: FileCode<'_>,
+    module: FileCode<'_>,
+    compile: impl FnOnce() -> Result<VerifiedUnit, CodegenError>,
+) -> Result<VerifiedUnit, NotCommonJs> {
+    let Some(cache) = code_cache().filter(|c| c.is_on()) else {
+        return Ok(file_code(name, code, compile)?);
+    };
+    match cache.look(&code) {
+        Look::Hit(unit) => Ok(*unit),
+        Look::Miss(text) => match cache.look(&module) {
+            Look::Hit(unit) if proves_module(&unit) => Err(NotCommonJs::Module(unit)),
+            _ => Ok(compile_and_keep(cache, name, &code, text, compile)?),
+        },
+    }
+}
+
+fn compile_and_keep(
+    cache: &'static dyn CodeCache,
+    name: &str,
+    code: &FileCode<'_>,
+    text: Option<[u8; 32]>,
+    compile: impl FnOnce() -> Result<VerifiedUnit, CodegenError>,
+) -> Result<VerifiedUnit, CodegenError> {
+    count(Compile::File);
+    cache.missed(text.is_none());
+    let stores = |_: &[u8; 32]| cache.stores() && is_regular_file(&crate::module::file_of(name));
+    let text = text.filter(stores);
+    // An entry has the code of every function (`--lazy-files`).
+    let unit = ep9_frontend::compile_whole_if(|| text.is_some(), compile)?;
+    if let Some(text) = text {
+        cache.keep(code, &text, &unit);
+    }
+    Ok(unit)
+}
+
+/// Is `name`, the name of a module, the path of a regular file? The texts of other names stay out of the
+/// code cache: a program can keep them from every file with a purpose.
+fn is_regular_file(name: &str) -> bool {
+    let path = Path::new(name);
+    path.is_absolute() && !is_device(path) && std::fs::metadata(path).is_ok_and(|m| m.is_file())
+}
+
+/// Is `path` a name of the system for something that is open (`/dev/stdin`, `/proc/self/fd/0`)? Behind it
+/// can be a regular file too, if the shell opened one.
+pub(crate) fn is_device(path: &Path) -> bool {
+    cfg!(unix) && ["/dev", "/proc"].iter().any(|dir| path.starts_with(dir))
+}
+
+/// The end of the program, not of a worker: waits until its units are in the code cache.
+pub fn finish_code_cache() {
+    if let Some(cache) = code_cache() {
+        cache.finish();
+    }
+}
+
 // ---- the counts ----------------------------------------------------------------------------------
 
 /// What a run of the front end reads.
@@ -598,6 +814,9 @@ pub fn stats_text(host: bool) -> String {
         }
         lines.push(units_line(l.units.len()));
         lines.extend(l.units.iter().map(|(n, o)| unit_line(n, *o)));
+        if let Some(cache) = code_cache() {
+            lines.extend(cache.stats());
+        }
         lines.join("\n")
     })
 }
@@ -616,6 +835,8 @@ pub(crate) struct Units {
     stats: bool,
     /// The counts that the last block showed; `None` before the first one.
     shown: Cell<Option<(Counts, usize)>>,
+    /// The lines of the code cache in that block.
+    shown_cache: RefCell<Vec<String>>,
 }
 
 impl Units {
@@ -690,7 +911,10 @@ impl Units {
             let l = l.borrow();
             (l.counts, l.units.len())
         });
-        if self.shown.replace(Some(now)) != Some(now) {
+        let cache = code_cache().map(CodeCache::stats).unwrap_or_default();
+        let cache_changed = *self.shown_cache.borrow() != cache;
+        self.shown_cache.replace(cache);
+        if self.shown.replace(Some(now)) != Some(now) || cache_changed {
             out.error_line(&stats_text(true));
         }
     }
@@ -707,7 +931,7 @@ pub struct HostUnit {
     pub bytes: &'static [u8],
 }
 
-static HOST_UNITS: std::sync::OnceLock<Vec<HostUnit>> = std::sync::OnceLock::new();
+static HOST_UNITS: OnceLock<Vec<HostUnit>> = OnceLock::new();
 
 /// Gives the process the compiled JS files of the runtime, before the first runtime; a second call
 /// changes nothing. A binary that never calls it (`ep9rt`) compiles the texts.

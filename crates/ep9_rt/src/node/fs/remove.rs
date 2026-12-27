@@ -287,8 +287,7 @@ impl Level {
     fn top(top: &Path, info: &std::fs::Metadata) -> Result<Level> {
         use std::os::unix::fs::MetadataExt as _;
         let level = Level::new(Folder::open(top)?)?;
-        // (a device number has 32 bits with a sign)
-        if level.id != (info.dev() & u64::from(u32::MAX), info.ino()) {
+        if level.id != (info.dev(), info.ino()) {
             return Err(Error::from_raw_os_error(16));
         }
         Ok(level)

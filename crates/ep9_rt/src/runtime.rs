@@ -31,12 +31,14 @@ use ep9_vm::{ErrorKind, Isolate, IsolateConfig};
 
 use crate::error::{EXIT_INTERNAL, EXIT_JS_ERROR, EXIT_OK, RtError};
 use crate::hooks::{COMPILER, lazy_hooks};
-use crate::load::{self, Ahead, Asked, Compile, EntryFile, UnitFolder};
+use crate::load::{
+    self, Ahead, Asked, Compile, EntryFile, FileCode, Form, NotCommonJs, UnitFolder,
+};
 use crate::loop_::{
     Clock, LoopState, MonotonicClock, ParkReactor, RunMode, Stop, TestClock, Waker,
 };
-use crate::module::typescript;
-use crate::module::{EVAL_NAME, Format, Loader, cjs, detect, file_url, wrap_source};
+use crate::module::typescript::{self, Found};
+use crate::module::{EVAL_NAME, Format, Loader, cjs, compile_file, detect, file_url, wrap_source};
 use crate::node::{process, worker, worker_threads};
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions};
 use crate::state::{self, ExitState, Out, ProcInfo, Shared};
@@ -297,6 +299,12 @@ impl Runtime {
         } else {
             crate::node::stdio::finish_beside(&self.shared);
         }
+        // The end of the code cache, which is one for the process: not at the end of a worker. It comes behind the
+        // workers, which can still fill it, and behind the output: nobody who reads that waits for the cache.
+        if !self.shared.workers.is_worker() {
+            load::finish_code_cache();
+            self.shared.units.print_stats(&self.shared.out);
+        }
         if let Some(inspector) = self.shared.inspect.get() {
             inspector.end(&self.shared);
         }
@@ -507,6 +515,10 @@ impl Runtime {
         let name = real
             .as_ref()
             .map_or_else(|| file.clone(), |c| c.display().to_string());
+        // The name for the code cache: none for the text of stdin (`/dev/stdin`), whose real path can be
+        // that of a file.
+        let device = path.as_ref().is_some_and(|p| load::is_device(p));
+        let cache_name = if device { String::new() } else { name.clone() };
         // The bytecode unit of an ES module file (`load.rs`); `-e` code has no path.
         let mut asked: Option<Asked> = None;
         if let Some(p) = &real {
@@ -524,17 +536,22 @@ impl Runtime {
         } else {
             Compile::Text
         };
+        // The unit of a module that the code cache knew before the format was clear.
+        let mut known: Option<Box<ep9_bytecode::VerifiedUnit>> = None;
         // TypeScript (`module/typescript.rs`): a CommonJS entry ends here, a module goes on.
         let goal = if matches!(goal, Goal::Detect | Goal::Cjs(_)) && typescript::is(&name) {
             if let Some(a) = asked.take() {
                 a.refuse();
             }
             let flags = self.shared.loader.borrow_mut().typescript.for_entry(&name);
-            match typescript::commonjs_entry(&source, flags, goal == Goal::Detect) {
-                Ok(Some(unit)) => {
-                    return Ok(self.cjs_entry(&name, real, Format::Cjs, Some(unit)));
+            match typescript::commonjs_entry(&cache_name, &source, flags, goal == Goal::Detect) {
+                Ok(Found::CommonJs(unit)) => {
+                    return Ok(self.cjs_entry(&name, real, Format::Cjs, Some(*unit)));
                 }
-                Ok(None) => Goal::Module,
+                Ok(Found::Module(unit)) => {
+                    known = unit;
+                    Goal::Module
+                }
                 Err(e) => return Err(self.entry_compile_error(&name, &e, true)),
             }
         } else {
@@ -545,20 +562,24 @@ impl Runtime {
         // and has an import or export entry needs no check.
         let goal = match goal {
             Goal::Detect if asked.as_ref().is_some_and(Asked::proves_module) => Goal::Module,
-            Goal::Detect => match cjs::compile(&source) {
+            Goal::Detect => match cjs::compile_or_module(&cache_name, &source, None) {
                 Ok(unit) => {
                     if let Some(a) = asked {
                         a.refuse();
                     }
                     return Ok(self.cjs_entry(&name, real, Format::Cjs, Some(unit)));
                 }
-                Err(e)
+                Err(NotCommonJs::Module(unit)) => {
+                    known = Some(unit);
+                    Goal::Module
+                }
+                Err(NotCommonJs::Error(e))
                     if is_syntax(&e)
                         && (detect::module_ok(&source, what) || detect::is_module_syntax(&e)) =>
                 {
                     Goal::Module
                 }
-                Err(e) => {
+                Err(NotCommonJs::Error(e)) => {
                     // No code runs, but the unit of the file was asked for: its line, its warning.
                     if let Some(a) = asked {
                         a.take();
@@ -599,9 +620,19 @@ impl Runtime {
         match goal {
             // Eval and Detect became another goal above.
             Goal::Script | Goal::Eval | Goal::Detect => {
-                load::count(what);
-                let unit = ep9_frontend::compile_file(&source, FileKind::Script)
-                    .map_err(|e| self.entry_compile_error(&file, &e, false))?;
+                let compile = || ep9_frontend::compile_file(&source, FileKind::Script);
+                let unit = if path.is_some() {
+                    let code = FileCode {
+                        form: Form::Script { strict: false },
+                        types: None,
+                        text: &source,
+                    };
+                    load::file_code(&cache_name, code, compile)
+                } else {
+                    load::count(what);
+                    compile()
+                };
+                let unit = unit.map_err(|e| self.entry_compile_error(&file, &e, false))?;
                 Ok(EntryJob::Script { unit, file })
             }
             Goal::Cjs(format) => {
@@ -609,7 +640,7 @@ impl Runtime {
                     None
                 } else {
                     Some(
-                        cjs::compile(&source)
+                        cjs::compile(&cache_name, &source, None)
                             .map_err(|e| self.entry_compile_error(&name, &e, true))?,
                     )
                 };
@@ -618,9 +649,11 @@ impl Runtime {
             Goal::Module => {
                 let unit = match asked.and_then(Asked::take) {
                     Some(unit) => unit,
-                    None if typescript::is(&name) => {
-                        let flags = self.shared.loader.borrow_mut().typescript.for_entry(&name);
-                        typescript::compile_module(&source, flags)
+                    None if let Some(unit) = known => *unit,
+                    None if path.is_some() => {
+                        let types = typescript::is(&name)
+                            .then(|| self.shared.loader.borrow_mut().typescript.for_entry(&name));
+                        compile_file(&cache_name, &source, types)
                             .map_err(|e| self.entry_compile_error(&file, &e, false))?
                     }
                     None => {

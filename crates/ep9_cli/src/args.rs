@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use ep9_frontend::LazyEval;
 use ep9_vm::{Dispatch, IsolateConfig};
 
-use crate::units;
+use crate::{code_cache, units};
 
 pub const VERSION_LINE: &str = concat!("ep9 ", env!("CARGO_PKG_VERSION"));
 
@@ -70,6 +70,7 @@ pub struct Options {
     /// `--eval-recognizer`: `ep9_frontend::set_eval_recognizer`.
     pub eval_recognizer: bool,
     pub unit: units::Flags, // `--unit`, `--unit-strict`, `--load-stats`
+    pub code_cache: code_cache::Flag,
     /// `--debug-stress` (a test mode, not in the usage text): `Isolate::debug_stress`.
     pub debug_stress: bool,
 }
@@ -141,6 +142,7 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
         lazy_files: LazyEval::FILES,
         eval_recognizer: true,
         unit: units::Flags::default(),
+        code_cache: code_cache::Flag::default(),
         debug_stress: false,
     };
     let mut tier = Tier::default();
@@ -241,10 +243,13 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             a if a.starts_with("--feedback-threshold=") => {
                 opts.feedback_threshold = feedback_threshold(&a["--feedback-threshold=".len()..])?;
             }
-            a if a.starts_with('-') && a != "-" => match parse_tier_flag(a, &mut it, &mut tier) {
-                Some(res) => res?,
-                None => return Err(format!("unknown flag {a:?}")),
-            },
+            a if a.starts_with('-') && a != "-" => {
+                let known = parse_tier_flag(a, &mut it, &mut tier);
+                match known.or_else(|| opts.code_cache.take(a)) {
+                    Some(res) => res?,
+                    None => return Err(format!("unknown flag {a:?}")),
+                }
+            }
             file => set_source(&mut source, Source::File(PathBuf::from(file)))?,
         }
     }

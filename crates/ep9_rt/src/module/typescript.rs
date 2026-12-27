@@ -24,11 +24,11 @@
 use std::path::Path;
 
 use ep9_bytecode::{TsFlags, VerifiedUnit};
-use ep9_frontend::{CodegenError, CompileError, CompileOptions, Goal};
+use ep9_frontend::{CodegenError, CompileError, Goal};
 use oxc_resolver::{CompilerOptions, ResolveOptions, Resolver, TsconfigDiscovery};
 
 use super::cjs;
-use crate::load::{self, Compile};
+use crate::load::{self, Compile, NotCommonJs};
 
 /// Is `name` the name of a TypeScript file?
 pub(crate) fn is(name: &str) -> bool {
@@ -117,20 +117,6 @@ fn flags_of(options: &CompilerOptions) -> TsFlags {
     }
 }
 
-/// The unit of the ES module `source`.
-pub(crate) fn compile_module(source: &str, flags: TsFlags) -> Result<VerifiedUnit, CodegenError> {
-    load::count(Compile::File);
-    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let options = CompileOptions::default();
-    ep9_frontend::compile_typescript(source, Goal::Module, flags, options)
-}
-
-/// The unit of the CommonJS module `source`: `cjs::compile` of a TypeScript text.
-pub(crate) fn compile_commonjs(source: &str, flags: TsFlags) -> Result<VerifiedUnit, CodegenError> {
-    load::count(Compile::File);
-    ep9_frontend::compile_typescript_wrapper(&cjs::wrap(source), flags)
-}
-
 /// True if `source` compiles as a module (a CommonJS compile failed already).
 pub(crate) fn module_ok(source: &str) -> bool {
     load::count(Compile::File);
@@ -146,20 +132,35 @@ pub(crate) fn esm_syntax(source: &str) -> bool {
     matches!(commonjs, Err(CompileError::Syntax(_))) && module_ok(source)
 }
 
-/// The unit of the entry `source`, which is CommonJS. With `detect`, `None`: it is an ES module by
-/// node's syntax detection. The positions of an error are those of the wrapper text.
+/// What a text is.
+pub(crate) enum Found {
+    CommonJs(Box<VerifiedUnit>),
+    /// An ES module, with its unit if the code cache has it.
+    Module(Option<Box<VerifiedUnit>>),
+}
+
+/// The unit of the entry `source`, the text of the file `name`, which is CommonJS. With `detect`, it is
+/// an ES module if node's syntax detection says so. The positions of an error are those of the wrapper
+/// text.
 pub(crate) fn commonjs_entry(
+    name: &str,
     source: &str,
     flags: TsFlags,
     detect: bool,
-) -> Result<Option<VerifiedUnit>, CodegenError> {
-    match compile_commonjs(source, flags) {
-        Err(e @ CodegenError::Compile(CompileError::Syntax(_)))
-            if detect && (module_ok(source) || super::detect::is_module_syntax(&e)) =>
+) -> Result<Found, CodegenError> {
+    if !detect {
+        let unit = cjs::compile(name, source, Some(flags))?;
+        return Ok(Found::CommonJs(Box::new(unit)));
+    }
+    match cjs::compile_or_module(name, source, Some(flags)) {
+        Ok(unit) => Ok(Found::CommonJs(Box::new(unit))),
+        Err(NotCommonJs::Module(unit)) => Ok(Found::Module(Some(unit))),
+        Err(NotCommonJs::Error(e @ CodegenError::Compile(CompileError::Syntax(_))))
+            if module_ok(source) || super::detect::is_module_syntax(&e) =>
         {
-            Ok(None)
+            Ok(Found::Module(None))
         }
-        compiled => compiled.map(Some),
+        Err(NotCommonJs::Error(e)) => Err(e),
     }
 }
 

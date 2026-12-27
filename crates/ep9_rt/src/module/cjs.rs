@@ -45,6 +45,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
+use ep9_bytecode::TsFlags;
 use ep9_bytecode::{Instructions, Opcode, VerifiedUnit};
 use ep9_frontend::{CodegenError, FileKind};
 use ep9_vm::{
@@ -58,7 +59,7 @@ use super::facade::{self, Kept};
 use super::units::{self, UnitKey, UnitKind};
 use super::{Detected, Format, Loader, ModuleId, ResolveError, builtin, typescript};
 use crate::keep;
-use crate::load::{self, Compile};
+use crate::load::{self, Compile, FileCode, Form, NotCommonJs};
 use crate::state::{self, Shared};
 
 /// The text before the source of a CommonJS module (one line).
@@ -100,10 +101,47 @@ pub(crate) fn unwrapped(text: &str) -> &str {
     unwrap(text).unwrap_or(text)
 }
 
-/// Compiles a CommonJS source: a sloppy script whose completion value is the wrapper function.
-pub(crate) fn compile(source: &str) -> Result<VerifiedUnit, CodegenError> {
-    load::count(Compile::File);
-    ep9_frontend::compile_file(&wrap(source), FileKind::CompletionScript)
+/// (Each load comes here with the code cache off, so the way through it is a cold one.)
+#[inline]
+fn compile_wrapped(text: &str, types: Option<TsFlags>) -> Result<VerifiedUnit, CodegenError> {
+    match types {
+        Some(flags) => ep9_frontend::compile_typescript_wrapper(text, flags),
+        None => ep9_frontend::compile_file(text, FileKind::CompletionScript),
+    }
+}
+
+/// The unit of the CommonJS source of the file `name`: a sloppy script whose completion value is the
+/// wrapper function. `types`: it is TypeScript.
+pub(crate) fn compile(
+    name: &str,
+    source: &str,
+    types: Option<TsFlags>,
+) -> Result<VerifiedUnit, CodegenError> {
+    let text = &wrap(source);
+    if !load::code_cache_is_on() {
+        load::count(Compile::File);
+        return compile_wrapped(text, types);
+    }
+    let form = Form::CommonJs;
+    let code = FileCode { form, types, text };
+    load::file_code(name, code, || compile_wrapped(text, types))
+}
+
+/// [`compile`] for a file that can be an ES module (node's syntax detection).
+pub(crate) fn compile_or_module(
+    name: &str,
+    source: &str,
+    types: Option<TsFlags>,
+) -> Result<VerifiedUnit, NotCommonJs> {
+    let text = &wrap(source);
+    if !load::code_cache_is_on() {
+        load::count(Compile::File);
+        return Ok(compile_wrapped(text, types)?);
+    }
+    let form = Form::CommonJs;
+    let code = FileCode { form, types, text };
+    let module = super::module_code(source, types);
+    load::detected_code(name, code, module, || compile_wrapped(text, types))
 }
 
 /// [`compile`] through the unit cache of the runtime: a module that `require` runs again (its
@@ -113,15 +151,29 @@ pub(super) fn compile_cached(
     name: &str,
     source: &str,
 ) -> Result<VerifiedUnit, CodegenError> {
+    cached_with(loader, name, source, compile)
+}
+
+/// [`compile_or_module`] through the unit cache of the runtime.
+pub(super) fn cached_or_module(
+    loader: &Rc<RefCell<Loader>>,
+    name: &str,
+    source: &str,
+) -> Result<VerifiedUnit, NotCommonJs> {
+    cached_with(loader, name, source, compile_or_module)
+}
+
+fn cached_with<E>(
+    loader: &Rc<RefCell<Loader>>,
+    name: &str,
+    source: &str,
+    compile: fn(&str, &str, Option<TsFlags>) -> Result<VerifiedUnit, E>,
+) -> Result<VerifiedUnit, E> {
     let key = UnitKey::file(UnitKind::CommonJs, name, source);
     units::compile_cached(loader, &key, || {
         let file = super::custom::file_of(name);
-        if typescript::is(&file) {
-            let flags = loader.borrow_mut().typescript.flags(&file);
-            typescript::compile_commonjs(source, flags)
-        } else {
-            compile(source)
-        }
+        let types = typescript::is(&file).then(|| loader.borrow_mut().typescript.flags(&file));
+        compile(name, source, types)
     })
 }
 
@@ -382,21 +434,23 @@ fn require_of<'s>(
 }
 
 /// The unit of the CommonJS text `source` of the file `name` that `node/lib/module.js` gives; `types`: it is
-/// TypeScript, whatever the name says.
+/// TypeScript, whatever the name says. With `detect`, it can be an ES module.
 pub(super) fn unit_of(
     rt: &Shared,
     name: &str,
     source: &str,
     types: bool,
-) -> Result<VerifiedUnit, CodegenError> {
-    if types == typescript::is(name) {
-        compile_cached(&rt.loader, name, source)
-    } else if types {
-        let flags = rt.loader.borrow_mut().typescript.flags(name);
-        typescript::compile_commonjs(source, flags)
-    } else {
-        // (A compiler hook gives JavaScript for the name of a TypeScript file.)
-        compile(source)
+    detect: bool,
+) -> Result<VerifiedUnit, NotCommonJs> {
+    let same = types == typescript::is(name);
+    // (Not the same: a compiler hook gives JavaScript for the name of a TypeScript file.)
+    let flags = types && !same;
+    let flags = flags.then(|| rt.loader.borrow_mut().typescript.flags(name));
+    match (same, detect) {
+        (true, true) => cached_or_module(&rt.loader, name, source),
+        (true, false) => Ok(compile_cached(&rt.loader, name, source)?),
+        (false, true) => compile_or_module(name, source, flags),
+        (false, false) => Ok(compile(name, source, flags)?),
     }
 }
 
@@ -411,21 +465,22 @@ pub(crate) fn compile_text<'s>(
     detect: bool,
 ) -> JsResult<Local<'s>> {
     let rt = shared(cx)?;
-    let unit = unit_of(&rt, name, source, types);
+    let unit = unit_of(&rt, name, source, types, detect);
     let is_module = |types: bool| match types {
         true => typescript::module_ok(source),
         false => super::detect::module_ok(source, Compile::File),
     };
     match unit {
         Ok(unit) => cx.run_script_in_wrapper(unit, name, HEAD),
-        Err(e)
+        Err(NotCommonJs::Module(_)) => Ok(Local::undefined()),
+        Err(NotCommonJs::Error(e))
             if detect
                 && super::is_syntax(&e)
                 && (super::detect::is_module_syntax(&e) || is_module(types)) =>
         {
             Ok(Local::undefined())
         }
-        Err(e) => Err(throw_compile(cx, name, source, types, &e)),
+        Err(NotCommonJs::Error(e)) => Err(throw_compile(cx, name, source, types, &e)),
     }
 }
 

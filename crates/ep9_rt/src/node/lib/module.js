@@ -1250,31 +1250,34 @@
   });
   Module.constants = Object.freeze({ __proto__: null, compileCacheStatus });
 
-  // The place where a compile cache on disk plugs in: enable(directory, portable) -> [status, message,
-  // directory], flush() and directory() as in node's binding.
-  const compileCache = {
-    enable: () => [compileCacheStatus.DISABLED, 'ep9 has no compile cache on disk'],
-    flush() {},
-    directory: () => undefined,
-  };
+  // The code cache of the binary (load.rs), in the form of node's binding.
+  function wrongType(message) {
+    return Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_TYPE' });
+  }
+
+  function enableCodeCache(directory) {
+    if (typeof directory !== 'string') { throw wrongType('cacheDir should be a string'); }
+    if (lazyProcess().env.NODE_DISABLE_COMPILE_CACHE !== undefined) {
+      return [compileCacheStatus.DISABLED, 'Disabled by NODE_DISABLE_COMPILE_CACHE'];
+    }
+    return n.compileCache(path.resolve(directory));
+  }
 
   Module.enableCompileCache = function enableCompileCache(options) {
-    let portable;
     let directory;
     const { env } = lazyProcess();
 
     if (typeof options === 'object' && options !== null) {
-      ({ directory, portable } = options);
+      // (An entry of ep9 names no path, so each one is portable.)
+      ({ directory } = options);
+      void options.portable;
     } else {
       directory = options;
     }
     if (directory === undefined) {
       directory = env.NODE_COMPILE_CACHE || path.join(n.load('node:os').tmpdir(), 'node-compile-cache');
     }
-    if (portable === undefined) {
-      portable = env.NODE_COMPILE_CACHE_PORTABLE === '1';
-    }
-    const [status, message, used] = compileCache.enable(directory, portable);
+    const [status, message, used] = enableCodeCache(directory);
     const result = { status };
     if (message) {
       result.message = message;
@@ -1289,12 +1292,17 @@
     return lazyResolve().findPackageJSON(arguments.length, specifier, base);
   };
 
-  Module.flushCompileCache = function flushCompileCache() {
-    compileCache.flush();
+  // (An arrow function: as the native function of node it has no `prototype`.)
+  const flushCompileCache = (...options) => {
+    if (options[0] !== undefined && typeof options[0] !== 'boolean') {
+      throw wrongType('keepDeserializedCache should be a boolean');
+    }
+    n.compileCache(true);
   };
+  Module.flushCompileCache = flushCompileCache;
 
   Module.getCompileCacheDir = function getCompileCacheDir() {
-    return compileCache.directory() || undefined;
+    return n.compileCache();
   };
 
   Module.stripTypeScriptTypes = function stripTypeScriptTypes(code, options = kEmptyObject) {

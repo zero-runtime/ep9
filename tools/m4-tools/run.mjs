@@ -17,6 +17,7 @@
 //   --out <file>        the report (JSON; the form "1" that `cargo xtask m4-exit --tools` reads)
 //   --no-jitless        no run of node --jitless (node_jitless_ms is null)
 //   --minutes <n>       the limit of one run (default 10)
+//   --code-cache <dir>  the folder of the code cache of ep9 (default off: each run compiles, whatever ran before)
 // The node that runs this script is the reference: it must be 24.22.1.
 // Status: 0 = every run is equal to node, 1 = a run differs, 2 = usage or a missing input.
 // Network: none.
@@ -48,7 +49,7 @@ function options() {
     ({ values } = parseArgs({
       options: {
         ep9: { type: 'string' }, out: { type: 'string' }, gate: str('tsc,prettier'), mode: str('T0'),
-        target: { type: 'string' }, work: str(join(root, 'target', 'm4-tools')), minutes: str('10'),
+        target: { type: 'string' }, work: str(join(root, 'target', 'm4-tools')), minutes: str('10'), 'code-cache': str('off'),
         'no-jitless': { type: 'boolean', default: false },
       },
     }));
@@ -65,6 +66,7 @@ function options() {
     modes: values.mode.split(','),
     target: values.target ?? `${os}-${process.arch}`,
     limit: Number(values.minutes) * 60_000,
+    cache: values['code-cache'] === 'off' ? 'off' : resolve(values['code-cache']),
   };
 }
 
@@ -171,7 +173,7 @@ function run(gate, name, command) {
   const args = [...command.slice(1), ...g.args(work, out)];
   const at = process.hrtime.bigint();
   // The variables of a CI change what the programs print (colors) or do.
-  const env = { ...process.env };
+  const env = { ...process.env, EP9_CODE_CACHE: opt.cache };
   for (const key of ['CI', 'NODE_OPTIONS', 'NODE_ENV', 'FORCE_COLOR', 'NO_COLOR', 'GITHUB_ACTIONS']) delete env[key];
   const r = spawnSync(command[0], args, {
     cwd: g.cwd(work, out), env, encoding: 'utf8', timeout: opt.limit, maxBuffer: 1 << 26,
