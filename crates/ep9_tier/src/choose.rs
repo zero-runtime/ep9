@@ -27,6 +27,9 @@
 //!          a getter or a setter with bytecode                     - ACCESSOR  - STEP
 //!            before the hotness ACCESSOR_HOT                      - STEP      - STEP
 //!          the class field initializer                            + FIELDS    - STEP
+//!          a suspend with its resume (`SUSPEND`)                  + SUSPEND   - 2 steps
+//!            and each register that it saves                      + SAVED     0
+//!            with more registers than the text copies             - 2 steps   - 2 steps
 //!          construct                                              - STEP      - CALL_N
 //!          call of a host function                                - HOST      - CALL_N
 //!          another call                                           - CALL      - CALL_N
@@ -38,6 +41,7 @@
 //!                           last ones too (DIRECT)
 //!                           a loop poll before the 8th call: 1 call runs thousands of passes
 //!        gain >= DISPATCH   each other sample (form N: DISPATCH_N); at a loop poll DISPATCH_LOOP
+//!        gain >= GENERATOR  the same for a generator function (form N: it stays in T0)
 //!        gain >= EARLY      a call from T0 before the hotness FIRST_CALLS
 //! ```
 //!
@@ -94,7 +98,8 @@
 //! thread to other requests, and nothing ends there: a look adds up the parts of requests until the next
 //! answer. So more functions get code there, up to the choice of a host with no requests.
 
-use ep9_baseline::{Class, Control, Miss, Seam, class_of};
+use ep9_baseline::request::flags;
+use ep9_baseline::{Class, Control, GENERATOR_LIST_MAX, Miss, Seam, class_of};
 use ep9_bytecode::{Constant, Instruction, Opcode, OpcodeFlags as F, OperandScale, RuntimeId};
 use ep9_vm::IsolateConfig;
 use ep9_vm::tier::{FunctionRef, HOTNESS_MAX, HotReason, SiteUse, is_lean_step};
@@ -150,6 +155,20 @@ const DISPATCH_LOOP: i64 = 500;
 /// The same in form N, where Rust makes the call: 2 times its cost from T0. The T0 that gave it
 /// (`--dispatch=match`) is slower than the T0 of the hosts that need form N.
 const DISPATCH_N: i64 = 1000;
+/// A suspend and the resume after it, with their switch and with the entry from Rust that the resume is: the
+/// 3 inline steps save more than the entry costs. (In T0 a `next()` of a small generator takes 960
+/// instructions on aarch64 and 63 ns on x86-64, in T1 863 and 50.) In form T only: see [`GENERATOR`].
+const SUSPEND: i64 = if X64 { 150 } else { 50 };
+/// Each register that a suspend saves and a resume puts back.
+const SAVED: i64 = 8;
+/// The bound of a generator function. Its gain counts the entry of each resume already ([`SUSPEND`]), so
+/// only the call that makes the generator has to pay. (With the bounds of the other functions, 2 programs
+/// with many small generators took 3% to 5% more time.)
+///
+/// In form N a generator function gets no code, and the suspends of an async function count as steps. The
+/// entry of a resume costs more there than the text gains: with this bound and [`SUSPEND`] in form N, a
+/// tokenizer took 1.3 times its time and a program of short generators 1.6 times.
+const GENERATOR: i64 = 100;
 /// The hotness of the first question at a call from T0 (a loop poll, a direct call: 2). Each sample is
 /// about 10,000 calls, so the text of a function pays for its compile and for its place in the
 /// caches only if the function stays hot.
@@ -202,10 +221,14 @@ pub(crate) fn pays(f: FunctionRef<'_>, reason: HotReason, control: Control) -> b
         return false;
     };
     let few_calls = f.calls() < IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD;
+    let generator = f.flags() & (flags::GENERATOR | flags::ASYNC_GENERATOR) != 0;
     let bound = match control {
+        // No gain is enough.
+        Control::Nested if generator => i64::MAX,
         _ if ask == Ask::Direct => 0,
         _ if reason == HotReason::LoopPoll && few_calls => 0,
         _ if ask == Ask::Early => EARLY,
+        _ if generator => GENERATOR,
         Control::Threaded if reason == HotReason::LoopPoll => DISPATCH_LOOP,
         Control::Threaded => DISPATCH,
         Control::Nested => DISPATCH_N,
@@ -381,6 +404,7 @@ impl<'t> Code<'t> {
     /// The most that the gain can be: each instruction with the best weight of its opcode in [`blocks`].
     fn most(&self) -> i64 {
         let best = |s: &Step| match class_of(s.opcode) {
+            _ if s.opcode == Opcode::SuspendGenerator => SUSPEND + SAVED * GENERATOR_LIST_MAX,
             Class::Inline(Miss::None) => no_miss(s.opcode),
             Class::Inline(_) => INLINE,
             Class::Step if s.opcode == Opcode::CallRuntime => FIELDS,
@@ -444,6 +468,7 @@ fn blocks(f: FunctionRef<'_>, control: Control, code: &Code<'_>) -> Vec<Block> {
         };
         let used = f.site_use(&insn);
         let weight = match (class_of(insn.opcode), used) {
+            _ if generator_step(&insn) => generator_gain(&insn, control),
             // The text has the add of a private name only (the flags are part of the opcode's class).
             (Class::Inline(_), _) if insn.opcode == Opcode::DefineKeyedOwnProperty => {
                 if insn.operand(2) == PRIVATE_FLAGS && f.private_site(&insn) {
@@ -769,6 +794,29 @@ fn runs_initializer(insn: &Instruction<'_>) -> bool {
         && insn.operand(0) == RuntimeId::RunClassFieldsInitializer as i64
 }
 
+/// One of the 3 steps of a `yield` or an `await`, which have templates of their own (`ep9_baseline`
+/// `templates/generator.rs`).
+fn generator_step(insn: &Instruction<'_>) -> bool {
+    match insn.opcode {
+        Opcode::SuspendGenerator | Opcode::ResumeGenerator => true,
+        Opcode::CallRuntime => insn.operand(0) == RuntimeId::GeneratorGetResumeMode as i64,
+        _ => false,
+    }
+}
+
+/// The weight of a [`generator_step`]. The way out and the way back in come in pairs, so the suspend has the
+/// weight of both.
+fn generator_gain(insn: &Instruction<'_>, control: Control) -> i64 {
+    match (insn.opcode, control) {
+        (_, Control::Nested) => -step(insn.opcode),
+        (Opcode::CallRuntime, _) => INLINE,
+        // The text runs the T0 step for a longer list.
+        _ if insn.operand(2) > GENERATOR_LIST_MAX => -step(insn.opcode),
+        (Opcode::SuspendGenerator, _) => SUSPEND + SAVED * insn.operand(2),
+        _ => 0,
+    }
+}
+
 /// A basic block: its gain, what its sites say about its runs, and where it goes.
 #[derive(Default)]
 struct Block {
@@ -835,16 +883,16 @@ impl Block {
 mod tests {
     use std::cell::{Cell, RefCell};
 
-    use ep9_baseline::Control;
+    use ep9_baseline::{Control, GENERATOR_LIST_MAX};
     use ep9_vm::tier::{
         FunctionRef, HOTNESS_MAX, HotReason, TierCx, TierHooks, TierStart, TierState, TierWord,
     };
     use ep9_vm::{Dispatch, ExecOptions, Isolate, IsolateConfig, Local};
 
     use super::{
-        Ask, Block, CHAR, Code, DISPATCH, DISPATCH_N, EARLY, FIRST_CALLS, HOST, INLINE, LEAN,
-        LEAN_COLD, MOVE, RUNS, STEP, Targets, Ways, asks, gain, gain_from, leave_loops, loops_run,
-        never_run,
+        Ask, Block, CHAR, Code, DISPATCH, DISPATCH_N, EARLY, FIRST_CALLS, GENERATOR, HOST, INLINE,
+        LEAN, LEAN_COLD, MOVE, RUNS, STEP, Targets, Ways, asks, gain, gain_from, leave_loops,
+        loops_run, never_run,
     };
 
     /// One sample: the name of the function, the reason, its gain, its state after the hook, and its tier
@@ -1693,7 +1741,6 @@ mod tests {
         ) else {
             return;
         };
-        // (T1 has no text of a generator: the first yes ends in a refusal, and the count starts again.)
         let walk = of(&s, "walk");
         let first = walk.iter().find(|s| s.2 > 0);
         assert!(
@@ -2151,6 +2198,119 @@ mod tests {
             assert!(has_code(&s, "large"), "{control:?}: {s:?}");
             assert!(!has_code(&s, "huge"), "{control:?}: {s:?}");
             assert!(of(&s, "huge").iter().any(|s| s.2 >= DISPATCH_N), "{s:?}");
+        }
+    }
+
+    /// A small generator gets code in form T: the bound of the other functions is far above its gain. One that
+    /// suspends once and makes table calls gets none. In form N a suspend is a loss, and no generator gets code,
+    /// whatever its gain.
+    #[test]
+    fn a_small_generator_gets_code_in_form_t() {
+        for control in FORMS {
+            let Some(s) = samples(
+                control,
+                "function* two(a) { yield a; yield a + 1; }
+                 function* steps(o) {
+                     delete o.a; delete o.b; delete o.c; delete o.d;
+                     delete o.e; delete o.f; delete o.g; delete o.h; yield o;
+                 }
+                 function* loop(n) {
+                     let s = 0;
+                     for (let i = 0; i < n; i++) {
+                         s = (((s ^ i) + (s >> 1)) ^ (i << 2)) & 1023;
+                         s = (((s ^ i) + (s >> 1)) ^ (i << 2)) & 1023;
+                     }
+                     yield s;
+                 }
+                 let r = 0;
+                 for (const v of loop(50000)) r += v;
+                 for (let k = 0; k < 20000; k++) {
+                     for (const v of two(4)) r += v;
+                     for (const v of steps({})) r += 1;
+                 }
+                 r & 1023;",
+            ) else {
+                continue;
+            };
+            let form_t = control == Control::Threaded;
+            for name in ["two", "loop"] {
+                assert_eq!(has_code(&s, name), form_t, "{control:?} {name}: {s:?}");
+            }
+            assert!(!has_code(&s, "steps"), "{control:?}: {s:?}");
+            let most = |name| of(&s, name).iter().map(|s| s.2).max().expect("a gain");
+            if form_t {
+                assert!((GENERATOR..DISPATCH).contains(&most("two")), "{s:?}");
+            } else {
+                assert!(most("two") < 0, "{s:?}");
+                assert!(most("loop") >= DISPATCH_N, "{s:?}");
+            }
+        }
+    }
+
+    /// Most of the gain of a wide generator is in the registers that it saves, and the first bound of the
+    /// question knows them (`Code::most`; [`ends`] compares it with the whole gain at each sample).
+    #[test]
+    fn the_first_bound_knows_the_saved_registers() {
+        let vars: Vec<_> = (0..60).map(|i| format!("v{i}")).collect();
+        let Some(s) = samples(
+            Control::Threaded,
+            &format!(
+                "function* wide(o) {{ var {}; yield o; yield o; yield o; }}
+                 function next(k) {{ return k + 1; }}
+                 let r = 0;
+                 for (let k = 0; k < 20000; k = next(k)) for (const v of wide(k)) r = (r + v) & 1023;
+                 r;",
+                vars.join(", ")
+            ),
+        ) else {
+            return;
+        };
+        assert!(has_code(&s, "wide"), "{s:?}");
+    }
+
+    /// A suspend that saves more registers than the text copies is a T0 step, and no gain.
+    #[test]
+    fn a_long_register_list_is_no_gain() {
+        let names = |n: usize| (0..n).map(|i| format!("v{i}")).collect::<Vec<_>>();
+        let steps = "delete o.a; ".repeat(12);
+        let Some(s) = samples(
+            Control::Threaded,
+            &format!(
+                "function* short(o) {{ var {}; {steps} yield o; }}
+                 function* long(o) {{ var {}; {steps} yield o; }}
+                 let r = 0;
+                 for (let k = 0; k < 20000; k++) {{
+                     for (const v of short({{}})) r += 1;
+                     for (const v of long({{}})) r += 1;
+                 }}
+                 r & 1023;",
+                names(50).join(", "),
+                names(GENERATOR_LIST_MAX as usize + 1).join(", "),
+            ),
+        ) else {
+            return;
+        };
+        assert!(has_code(&s, "short"), "{s:?}");
+        assert!(loses(&s, "long"), "{s:?}");
+    }
+
+    /// A resume is no run of its own in a look of a server. A generator that goes on often in 1 call does so
+    /// in a loop, also in a `yield*`, and the passes count.
+    #[test]
+    fn the_passes_of_a_generator_count_in_a_request() {
+        const TURNS: Turns = &[(4_000, FEW, true), (3_000, MANY_RUNS, true)];
+        let Some(p) = samples_of_turns(
+            Control::Threaded,
+            "function* inner(n) { for (let i = 0; i < n; i++) yield (i ^ (i >> 1)) & 1023; }
+             function* outer(n) { yield* inner(n); }
+             function turn(n) { let s = 0; for (const v of outer(n)) s = (s ^ v) & 1023; return s; } 0;",
+            TURNS,
+        ) else {
+            return;
+        };
+        for name in ["inner", "outer"] {
+            assert!(!has_code(&p[1], name), "{name}: {:?}", of(&p[1], name));
+            assert!(has_code(&p[2], name), "{name}: {:?}", of(&p[2], name));
         }
     }
 

@@ -633,3 +633,17 @@ b9 0b 00 00 00 ; mov ecx, 0xb
 41 ff e3 ; jmp r11
 f3 0f 1e fa ; endbr64
 ff a7 68 09 00 00 ; jmp qword ptr [rdi + 0x968]
+48 89 c1 ; mov rcx, rax
+4c 89 d6 ; mov rsi, r10
+4c 89 c2 ; mov rdx, r8
+4c 89 ff ; mov rdi, r15
+4c 0f b6 1e ; movzx r11, byte ptr [rsi]
+49 c1 e3 03 ; shl r11, 0x3
+49 01 fb ; add r11, rdi
+4d 8b 1b ; mov r11, qword ptr [r11]
+48 83 c4 08 ; add rsp, 0x8
+41 5f ; pop r15
+41 5e ; pop r14
+41 5d ; pop r13
+5d ; pop rbp
+41 ff e3 ; jmp r11

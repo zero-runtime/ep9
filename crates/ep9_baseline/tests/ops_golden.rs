@@ -128,7 +128,7 @@ fn cases() -> Vec<Case> {
         ("addr", |o, l| o.addr(R::T0, l)),
         ("pad_jc", |o, _| o.pad_jc()),
         ("enter_record_t", |o, _| o.enter_record_t().map(drop)),
-        ("leave_t", |o, _| o.leave_t(R::T0, R::T1, 0).map(drop)),
+        ("leave_t", |o, _| o.leave_t(R::T0, R::T1, 0, 0).map(drop)),
         ("call_rt_call_push", |o, _| {
             o.call_rt(22, 40, Arg::R(R::T0)).map(drop)
         }),
@@ -366,6 +366,10 @@ fn cases() -> Vec<Case> {
         ("call_site", |o, _| o.call_site(2400, 11).map(drop)),
         ("jmp_site", |o, _| o.jmp_site()),
         ("pad_resume", |o, _| o.pad_resume(2408).map(drop)),
+        // The exit through the shared jump out of the code range (aarch64).
+        ("leave_t_far", |o, _| {
+            o.leave_t(R::T0, R::T1, 0, 3000).map(drop)
+        }),
     ]
 }
 
@@ -465,7 +469,7 @@ fn check(arch: Arch, s: &str, txt: &str) {
     for ((name, lines), (_, case)) in groups.iter().zip(&cases) {
         let mut want: Vec<u8> = enc[at..at + lines.len()].concat();
         at += lines.len();
-        if cfg!(windows) && arch == Arch::X64 && name == "leave_t" {
+        if cfg!(windows) && arch == Arch::X64 && name.starts_with("leave_t") {
             // The jump of the leave has REX.W there (`ops/x64.rs`): 49 for 41, and nothing else.
             let rex = want.len() - 3;
             assert_eq!(want[rex..], [0x41, 0xff, 0xe3]);

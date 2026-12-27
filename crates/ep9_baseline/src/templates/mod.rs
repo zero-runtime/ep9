@@ -4,7 +4,8 @@
 //!  text    enter seam   pad, the native record, the stack check, the data register, acc = undefined
 //!          body         per instruction: its label, its site, [leave_at], [count], its template
 //!          return seam  the shared epilogue (leave_record)
-//!          routines     per function: the parts of the inline paths that its sites share
+//!          routines     per function: the parts of the inline paths that its sites share, then the
+//!                       generator steps (`templates/generator.rs`)
 //!          cold blocks  per site: an inline miss, a step result 0, a poll, a throw, the overflow
 //!          tail         per function: the end of each step result 0
 //! ```
@@ -35,7 +36,7 @@
 //! | Block | Form N | Form T |
 //! |---|---|---|
 //! | enter seam | `bti c`, `enter_record` with `(cx, fp)` | `bti jc` / `endbr64`, `enter_record_t` with `(cx, pc, fp, acc)`, T2 = the FunctionInfo; then DE, where a direct call comes in: the pad, the data register through T2 |
-//! | the shared exit (`epilogue`) | `leave_record`: return the accumulator | `leave_t`: jump to `cx.table[*pc]` with (cx, pc = T0, fp = T1, acc) |
+//! | the shared exit (`epilogue`) | `leave_record`: return the accumulator | `leave_t`: jump to `cx.table[*pc]` with (cx, pc = T0, fp = T1, acc); with `VmLayout::cx_far_exit` through the shared jump there |
 //! | return seam | jump to the exit | T0 = the frame's return pc, T1 = its caller fp, jump to the exit |
 //! | the leave seam | `acc = run_t0(off, acc)`, then the exit | T0 = `Cx.out_pc`, T1 = `Cx.out_fp`, jump to the exit |
 //! | throw seam | `unwind_frame(off)`, then the leave | `unwind(off)` (the full walk: the caller is a VM frame), then the leave |
@@ -49,6 +50,7 @@
 mod block;
 mod construct;
 mod elements;
+mod generator;
 mod ic;
 mod inline;
 mod number;
@@ -72,6 +74,7 @@ use crate::ops::{
 use crate::request::{CompileRequest, Control, DataReg, Refusal};
 use crate::translate::{CallSite, Share, TextClass};
 use block::{Block, Facts};
+use generator::Generators;
 use number::{NumberOp, Wide};
 use shared::Near;
 
@@ -306,6 +309,8 @@ pub(crate) struct Emitter<'r, 'a> {
     last: Option<Opcode>,
     /// The shared routines that a site calls, with their labels (`templates/shared.rs`).
     near: Vec<(Near, Label)>,
+    /// The routines of the generator steps (`templates/generator.rs`).
+    generators: Generators,
     /// What the bytecode says about each instruction (`templates/block.rs`), and about this one.
     block: Block,
     facts: Facts,
@@ -357,6 +362,7 @@ impl<'r, 'a> Emitter<'r, 'a> {
             own_sites: [0; 4],
             last: None,
             near: Vec::new(),
+            generators: Generators::default(),
             block: Block::new(req),
             facts: Facts::default(),
             known,
@@ -691,7 +697,8 @@ impl<'r, 'a> Emitter<'r, 'a> {
         let epilogue = self.epilogue;
         self.ops.bind(epilogue)?;
         let rows = if self.threaded() {
-            self.ops.leave_t(R::T0, R::T1, self.req.layout.cx_table)?
+            let l = self.req.layout;
+            self.ops.leave_t(R::T0, R::T1, l.cx_table, l.cx_far_exit)?
         } else {
             self.ops.leave_record()?
         };
@@ -702,6 +709,9 @@ impl<'r, 'a> Emitter<'r, 'a> {
         let start = self.ops.asm().offset();
         self.routines(&cold)?;
         self.share.routines = [start, self.ops.asm().offset()];
+        let start = self.ops.asm().offset();
+        self.generator_routines()?;
+        self.share.generator_routines = [start, self.ops.asm().offset()];
         from = self.text_since(from, TextClass::Other, 2);
         let mut falls = false;
         for (c, class) in cold.into_iter().zip(text) {
@@ -922,6 +932,10 @@ impl<'r, 'a> Emitter<'r, 'a> {
             Opcode::SwitchOnSmi | Opcode::SwitchOnGeneratorState if !self.switch_inline(insn) => {
                 Class::Step
             }
+            Opcode::SuspendGenerator | Opcode::ResumeGenerator if !self.generator_inline(insn) => {
+                Class::Step
+            }
+            Opcode::CallRuntime if Self::is_resume_mode(insn) => Class::Inline(Miss::Step),
             op => class_of(op),
         })
     }

@@ -73,7 +73,7 @@ A cite with no mark is M (read in the file).
 | 7. A hook PR adds entry points only; `crates/ep9_vm/tests/golden/h20-core.txt` gets added lines only | `tests/h20_core.rs` | each HH PR |
 | 8. A hook PR changes 0 of the `ep9h__` handlers and merges only in a window after a gate read | the R-C job (redesign §3.1) | each HH PR |
 | 9. Every Rust read of the keep table tests the value before use. A wrong type or a missing entry throws a `TypeError`; it never panics (a release build aborts on a panic) | `ep9_rt` test T1.2 (g): programs that overwrite `K.ticks` and `K.cb` end with status 1, never 70 and never a signal | stage 1, until HH-1 |
-| 10. Every turn sets the 3-hook module host. `ep9_rt` never calls the 2-hook `Isolate::with_module_host`, which sets no text hook (`crates/ep9_vm/src/isolate.rs:510`) | grep in the `rt` job (0 hits); test T1.3 (e): a JSON and a text `import()` in a timer callback and in a later job | stage 1 |
+| 10. Every turn sets the 3-hook module host. `ep9_rt` never calls the 2-hook `Isolate::with_module_host`, which sets no text hook (`crates/ep9_vm/src/isolate.rs:511`) | grep in the `rt` job (0 hits); test T1.3 (e): a JSON and a text `import()` in a timer callback and in a later job | stage 1 |
 | 11. An `Atomics.waitAsync` waiter does not keep the loop alive (node's form: node exits with a waiter pending). While something else keeps the loop alive, the poll phase waits at most 5 ms while a waiter is pending, then runs a drain turn, so a waiter that a notify ended resolves. HH-6 (a wake) can replace the 5 ms wait | `ep9_rt` loop tests `a_waiter_alone_does_not_keep_the_loop_alive`, `waiters_get_a_drain_turn_per_slice_while_a_timer_keeps_the_loop_alive`; turn test `r3_a_waiter_does_not_keep_the_run_alive`; e2e twins `turn/waiter_does_not_keep_the_run_alive.js`, `turn/waiter_notified_by_a_timer.js` against node 24.22.1 | stage 2 |
 
 ## Consequences
@@ -93,7 +93,7 @@ A cite with no mark is M (read in the file).
 | [code] | The checkpoint runs promise jobs, ClearKeptObjects and FinalizationRegistry cleanup; a throwing job leaves the rest queued | `crates/ep9_vm/src/abi/jobs.rs:191`, `:201-202` |
 | [code] | `ep9_vm` exports no `Global` type; `ep9_heap` has the handle table | `crates/ep9_vm/src/lib.rs:155-182`; `crates/ep9_heap/src/heap.rs:1667` |
 | [code] | `import.meta` has no host hook | `crates/ep9_vm/src/module.rs:330-341` |
-| [code] | The 2-hook module host sets `text: None`; then a JSON import throws the not-implemented `Error` and a text import a `TypeError`. The 3-hook form exists, and the CLI uses it | `crates/ep9_vm/src/isolate.rs:510`, `:1082-1083`, `:1110-1124`; `crates/ep9_cli/src/run.rs:279-282` |
+| [code] | The 2-hook module host sets `text: None`; then a JSON import throws the not-implemented `Error` and a text import a `TypeError`. The 3-hook form exists, and the CLI uses it | `crates/ep9_vm/src/isolate.rs:511`, `:1083-1084`, `:1111-1125`; `crates/ep9_cli/src/run.rs:279-282` |
 | [V8] | The embedder picks the checkpoint policy; `Global`, synthetic modules and `CompileFunction` are embedder API | `E:v8/include/v8-microtask.h:28`; `E:v8/include/v8-persistent-handle.h:353`; `E:v8/include/v8-script.h:371`, `:983` |
 | [QJS] | The shell loop: run all jobs, check rejections, poll | `E:quickjs/quickjs-libc.c:4395-4416` |
 | [JSC] | The shell gives resolve, fetch and import-meta hooks | `E:webkit/Source/JavaScriptCore/jsc.cpp:1040-1042` |

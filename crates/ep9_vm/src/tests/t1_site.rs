@@ -13,6 +13,7 @@
 //! | `t1_site_a_second_realm_brings_its_test` | the table word before and after the second realm, a callee of each realm and bound functions of them |
 //! | `t1_site_the_push_word_follows_the_slot` | the push word after each install (form N code has none), each uninstall and the vector |
 //! | `t1_site_the_unwinder_of_windows_knows_the_entries` | Windows: the unwinder finds the caller of T1 text from each place of the entries 26 and 27 where the native stack moves |
+//! | `t1_site_the_unwinder_of_linux_knows_the_entries` | Linux: each piece of the assembly has unwind data of its own, also the way in through 1 jump (`tier::FarJumps`) |
 //! | (`t1_frame.rs`) | the host functions, the leaf forms and the bound functions with arguments also run through [`site`] |
 
 use super::t1_frame::{
@@ -978,6 +979,24 @@ fn t1_site_the_push_word_follows_the_slot() {
         assert!((push_word::NEVER >> 32) as u32 > push_word::limit(255));
         let _ = fp;
     });
+}
+
+/// A sampled stack can start in any of the assembly. Without unwind data of its own a piece ends the walk.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn t1_site_the_unwinder_of_linux_knows_the_entries() {
+    unsafe extern "C" {
+        /// libgcc: the unwind data of the function at `pc`, or null. The last word of `bases` gets the start
+        /// of that function.
+        fn _Unwind_Find_FDE(pc: usize, bases: *mut [usize; 3]) -> *const u8;
+    }
+    for (name, at) in crate::t1_call::texts() {
+        let mut bases = [0; 3];
+        // SAFETY: `bases` has the 3 words that the function writes; `pc` is only compared.
+        let data = unsafe { _Unwind_Find_FDE(at, &raw mut bases) };
+        assert!(!data.is_null(), "{name} has no unwind data");
+        assert_eq!(bases[2], at, "{name}");
+    }
 }
 
 /// The unwind info of the assembly on Windows. The text of these 4 functions is the same in each build.

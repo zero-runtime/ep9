@@ -211,7 +211,7 @@ impl Ops for KnownOps {
         addr(dst: R, l: Label);
         pad_jc();
         enter_record_t() -> OpResult<Vec<UnwindRow>>;
-        leave_t(pc: R, fp: R, table: u32) -> OpResult<Vec<UnwindRow>>;
+        leave_t(pc: R, fp: R, table: u32, far: u32) -> OpResult<Vec<UnwindRow>>;
         is_kind(r: R, off: u32, kind: u8, miss: Label);
         ld_elem(dst: R, base: R, key: R, at: u32);
         st_elem(src: R, base: R, key: R, at: u32);

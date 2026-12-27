@@ -789,3 +789,16 @@ br x16
 bti jc
 ldr x16, [x0, #2408]
 br x16
+// op leave_t_far
+mov x3, x0
+mov x1, x9
+mov x2, x10
+mov x0, x28
+ldrb w17, [x1]
+add x17, x0, x17, lsl #3
+ldr x17, [x17]
+ldp x26, x27, [sp, #16]
+ldr x28, [sp, #32]
+ldp x29, x30, [sp], #48
+ldr x16, [x0, #3000]
+br x16

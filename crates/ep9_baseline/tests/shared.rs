@@ -3,6 +3,7 @@
 //! | Test | It shows |
 //! |---|---|
 //! | `a_routine_is_a_leaf` | aarch64, for each function of the corpus: a routine has no call (it would lose the return address), no access through the data register, none through the frame pointer but the read of the function word, and ends in `ret` |
+//! | `a_routine_of_the_generator_steps_is_a_leaf` | the same for the routines of `templates/generator.rs`, but these copy registers and parameters of the frame |
 //! | `each_routine_is_there_one_time` | 100 sites of 1 kind in 1 function have the routine text of 20 sites |
 //! | `the_sizes_of_the_site_forms` | the text bytes of a site with a block of its own, of one that calls the routine, and of a named access past the site cap |
 //! | `a_function_of_more_than_1_mib_finalizes` | text of more than 1 MiB, with a routine call in the body, in the cold blocks, and in both: each call reaches its routine (aarch64: `adr` reaches 1 MiB) |
@@ -36,6 +37,16 @@ fn routines(t: &Translation) -> std::ops::Range<usize> {
     start..end
 }
 
+/// `blr`, `bl`.
+fn is_call(w: u32) -> bool {
+    w & 0xffff_fc1f == 0xd63f_0000 || w >> 26 == 0b10_0101
+}
+
+/// A load or a store (bits 25 to 27 = x100 or x110) whose base (bits 5 to 9) is one of `bases`.
+fn is_access(w: u32, bases: &[u32]) -> bool {
+    w >> 25 & 0b101 == 0b100 && bases.contains(&(w >> 5 & 31))
+}
+
 /// `function f(o, v) { ...; }` with `n` copies of the statement `site`.
 fn sites(site: &str, n: usize) -> String {
     format!("function f(o, v) {{ {} }}", site.repeat(n))
@@ -63,18 +74,10 @@ fn a_routine_is_a_leaf() {
                 };
                 for at in near.clone().step_by(4) {
                     let w = word(at);
-                    // `blr`, `bl`.
-                    let call = w & 0xffff_fc1f == 0xd63f_0000 || w >> 26 == 0b10_0101;
-                    assert!(!call, "a call at {at}: {w:#x}");
-                    // A load or a store (bits 25 to 27 = x100 or x110): the base is in bits 5 to 9.
-                    let memory = w >> 25 & 0b101 == 0b100;
-                    let base = w >> 5 & 31;
+                    assert!(!is_call(w), "a call at {at}: {w:#x}");
                     let read = w & !31 == function;
                     reads += u32::from(read);
-                    assert!(
-                        !memory || read || ![26, 27, 31].contains(&base),
-                        "{at}: {w:#x}"
-                    );
+                    assert!(read || !is_access(w, &[26, 27, 31]), "{at}: {w:#x}");
                 }
                 if !near.is_empty() {
                     assert_eq!(word(near.end - 4), 0xd65f_03c0, "the last word is `ret`");
@@ -84,6 +87,30 @@ fn a_routine_is_a_leaf() {
     }
     assert!(words > 10_000, "{words} words of routines");
     assert!(reads > 0, "no routine reads the name of a megamorphic site");
+}
+
+#[test]
+fn a_routine_of_the_generator_steps_is_a_leaf() {
+    for src in [
+        "function* f(a, b) { let c = a; for (;;) { c += yield c; yield* b; } }",
+        "async function f(a, b) { for (const x of a) b += await x; return b; }",
+        "async function* f(a) { for await (const x of a) yield x; }",
+    ] {
+        for control in [Control::Nested, Control::Threaded] {
+            let t = text_in(control, src, Arch::A64, OWN_SITES, 256);
+            let [start, end] = t.share.generator_routines.map(|at| at as usize);
+            assert_eq!(start, routines(&t).end, "{src}");
+            let words: Vec<u32> = t.desc.text[start..end]
+                .chunks(4)
+                .map(|w| u32::from_le_bytes(w.try_into().expect("a word")))
+                .collect();
+            for w in &words {
+                assert!(!is_call(*w) && !is_access(*w, &[27, 31]), "{src}: {w:#x}");
+            }
+            assert!(words.iter().any(|w| is_access(*w, &[26])), "{src}");
+            assert_eq!(words.last(), Some(&0xd65f_03c0), "the last word is `ret`");
+        }
+    }
 }
 
 #[test]

@@ -244,14 +244,10 @@ fn same_text(got: &Result<String, String>, want: &Result<String, String>, what: 
     panic!("{what}: T1 gives {got:?}, T0 gives {want:?}");
 }
 
-/// Each function of `offers` got code (but the script, and a generator, which T1 refuses:
-/// `Refusal::Generator`). Class constructors compile since route T1-CLASS-CTOR.
+/// Each function of `offers` got code (but the script). Class constructors compile since route
+/// T1-CLASS-CTOR.
 fn all_compiled(offers: &[t1::Seen], what: &str) {
-    let refused = |s: &t1::Seen| matches!(&s.result, Err(e) if e == "refused Generator");
-    let functions: Vec<_> = offers
-        .iter()
-        .filter(|s| s.function_id != 0 && !refused(s))
-        .collect();
+    let functions: Vec<_> = offers.iter().filter(|s| s.function_id != 0).collect();
     assert!(!functions.is_empty(), "{what}: no function got an offer");
     for s in functions {
         assert!(s.result.is_ok(), "{what}: no code: {s:?}");

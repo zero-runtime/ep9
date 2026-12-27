@@ -36,7 +36,7 @@ pub mod request;
 mod templates;
 pub mod translate;
 
-pub use classes::{Class, Family, Miss, Seam, class_of};
+pub use classes::{Class, Family, GENERATOR_LIST_MAX, Miss, Seam, class_of};
 pub use request::{
     AccessFacts, Arch, CallFrameFacts, CallSiteFacts, CompileRequest, ConstructFacts, Control,
     DataReg, GeneratorFacts, HeapFacts, IcFacts, InstanceFacts, LengthFacts, ModuleFacts,

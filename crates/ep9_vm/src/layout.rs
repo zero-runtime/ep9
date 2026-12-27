@@ -1042,3 +1042,32 @@ pub const ACCESS_ENTERED: u64 = 3;
 /// IC_LAYOUT. IC_HANDLER cell [`IC_HANDLER_KIND`]: a load whose property is in the table of a prototype in
 /// dictionary mode (`ic::hk::PROTO_DICT_LOAD`), so no field and no accessor. A fact that exists already.
 pub const IC_HANDLER_PROTO_DICT_LOAD: i32 = crate::ic::hk::PROTO_DICT_LOAD;
+
+// ---- the generator steps in T1 text ----
+// Appended at the end, so no line above moves. Facts that exist already: no version moves.
+/// OBJECT_LAYOUT. GENERATOR cell: its mode (`object::genf::MODE`, an int32 Value).
+pub const GEN_MODE: u32 = crate::object::genf::MODE as u32;
+/// OBJECT_LAYOUT. [`GEN_MODE`] of an async function (`object::genf::MODE_ASYNC_FUNCTION`).
+pub const GEN_MODE_ASYNC_FUNCTION: i32 = crate::object::genf::MODE_ASYNC_FUNCTION;
+/// OBJECT_LAYOUT. GENERATOR cell: its function (`object::genf::FUNCTION`).
+pub const GEN_FUNCTION: u32 = crate::object::genf::FUNCTION as u32;
+/// OBJECT_LAYOUT. GENERATOR cell: the context of the suspended frame (`object::genf::CONTEXT`).
+pub const GEN_CONTEXT: u32 = crate::object::genf::CONTEXT as u32;
+/// OBJECT_LAYOUT. GENERATOR cell: its REGS cell, or undefined (`object::genf::REGS`): an ELEMENTS cell
+/// with the input at [`ELEMENTS_DATA`], then the parameters, then the registers.
+pub const GEN_REGS: u32 = crate::object::genf::REGS as u32;
+/// OBJECT_LAYOUT. GENERATOR cell: how it was resumed (`object::genf::RESUME_MODE`, an int32 Value).
+pub const GEN_RESUME_MODE: u32 = crate::object::genf::RESUME_MODE as u32;
+/// OBJECT_LAYOUT. GENERATOR cell: the promise of an async function (`object::genf::ASYNC`).
+pub const GEN_ASYNC: u32 = crate::object::genf::ASYNC as u32;
+const _: () = assert!(crate::object::genf::REGS_INPUT == 0);
+
+// ---- the jumps out of the code range (`tier::FarJumps`) ----
+// Appended at the end, so no line above moves. The 3 words held 0 before, so no version moves.
+/// VM_LAYOUT. `Cx` word: where an exit of T1 text goes with the address of the T0 handler in x17; 0 in an
+/// isolate with no `tier::FarJumps`.
+pub const CX_FAR_EXIT: usize = CX_STUB_LOADS - 8;
+/// VM_LAYOUT. `Cx` word: where a site of T1 text goes to leave to T0 (`t1_call.rs`).
+pub const CX_LEAVE_SITE: usize = CX_STUB_LOADS - 16;
+/// VM_LAYOUT. `Cx` word: the entry of a site in an isolate with more than 1 realm (`t1_call.rs`).
+pub const CX_SITE_REALMS: usize = CX_STUB_LOADS - 24;

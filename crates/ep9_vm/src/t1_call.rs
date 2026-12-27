@@ -214,12 +214,7 @@ macro_rules! push_site {
                 "ret",
                 "4:",
                 "mov x9, x16",
-                #[cfg(target_vendor = "apple")]
-                "adrp x16, {leave}@PAGE
-                 add x16, x16, {leave}@PAGEOFF",
-                #[cfg(not(target_vendor = "apple"))]
-                "adrp x16, {leave}
-                 add x16, x16, :lo12:{leave}",
+                "ldr x16, [x28, #{leave}]",
                 "ret",
                 // Missing arguments (or no push): the frame goes up by the missing ones.
                 "5:",
@@ -289,7 +284,7 @@ macro_rules! push_site {
                 undefined = const UNDEFINED,
                 jump = const layout::SITE_JUMP,
                 direct = const layout::DIRECT_ENTRY,
-                leave = sym leave_site,
+                leave = const layout::CX_LEAVE_SITE,
                 bound = sym $bound,
                 placed = sym $placed,
                 other = sym $other,
@@ -1254,11 +1249,141 @@ pub(crate) fn stack_users() -> [usize; 4] {
     ]
 }
 
+/// The assembly of this file, with the names for a failed test.
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+pub(crate) fn texts() -> Vec<(&'static str, usize)> {
+    vec![
+        ("call_site", call_site as *const () as usize),
+        ("bound_site", bound_site as *const () as usize),
+        ("call_site_realms", call_site_realms as *const () as usize),
+        ("placed_site", placed_site as *const () as usize),
+        ("other_site", other_site as *const () as usize),
+        ("leave_site", leave_address()),
+        ("resume_site", resume_site as *const () as usize),
+        #[cfg(target_arch = "aarch64")]
+        ("enter_far", enter_far as *const () as usize),
+        #[cfg(target_arch = "aarch64")]
+        ("resume_far", resume_far as *const () as usize),
+        #[cfg(target_arch = "aarch64")]
+        ("into_text", into_text as *const () as usize),
+    ]
+}
+
 /// The isolate of `cx` gets a second realm: from now on entry 26 tests the realm of a callee. Before
 /// the first function of the new realm.
 pub(crate) fn more_realms(cx: &mut Cx) {
     let i = (layout::RT_CALL_SITE - layout::RT_POLL) / size_of::<usize>();
-    cx.tier.rt_inline[i] = call_site_realms as *const () as usize;
+    cx.tier.rt_inline[i] = match cx.rt().exec.get().jumps() {
+        Some(jumps) => jumps.realms(),
+        None => cx.tier.rt_inline[crate::tier::REALMS_WORD],
+    };
+}
+
+/// The addresses in the 2 words before the exit of `tier::FarJumps`: [`call_site_realms`] and [`leave_site`].
+pub(crate) fn site_words() -> [usize; 2] {
+    [
+        call_site_realms as *const () as usize,
+        leave_site as *const () as usize,
+    ]
+}
+
+/// The handler of stub 0xFD in an isolate with `tier::FarJumps` (`native::enter_target`): T1 code of form T
+/// starts through [`into_text`]. Every other state is for the usual handler: code that ended, unit code.
+///
+/// # Safety
+/// As the handler `enter_native`.
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+unsafe extern "C" fn enter_far() {
+    core::arch::naked_asm!(
+        ".cfi_startproc",
+        "ldur x16, [x2, #-32]",
+        "eor x16, x16, #{native}",
+        // The kind byte and the form byte of the slot.
+        "ldrh w17, [x16, #{kind}]",
+        "cmp w17, #{threaded}",
+        "b.ne 1f",
+        "ldr x16, [x16, #{entry}]",
+        "b {jump}",
+        "1:",
+        "ldr x16, [x0, #{usual}]",
+        "br x16",
+        ".cfi_endproc",
+        native = const NATIVE_BIT,
+        kind = const layout::FI_SLOT_KIND,
+        threaded = const {
+            assert!(layout::FI_SLOT_FORM == layout::FI_SLOT_KIND + 1);
+            (layout::SLOT_FORM_THREADED as u16) << 8 | crate::dispatch::DispatchKind::Baseline as u16
+        },
+        entry = const layout::FI_SLOT_ENTRY,
+        usual = const layout::CX_RT_INLINE + 8 * crate::tier::ENTER_WORD,
+        jump = sym into_text,
+    )
+}
+
+/// The handler of stub 0xFB in an isolate with `tier::FarJumps` (`native::resume_target`): the pad P behind
+/// the resume marker, through [`into_text`].
+///
+/// # Safety
+/// As the handler `resume_native`.
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+unsafe extern "C" fn resume_far() {
+    core::arch::naked_asm!(
+        ".cfi_startproc",
+        "add x1, x1, #{marker}",
+        "mov x16, x1",
+        "b {jump}",
+        ".cfi_endproc",
+        marker = const MARKER_LEN,
+        jump = sym into_text,
+    )
+}
+
+/// The 1 jump of the 2 handlers above.
+///
+/// # Safety
+/// Only they go here, with the address in x16.
+#[cfg(target_arch = "aarch64")]
+#[unsafe(naked)]
+unsafe extern "C" fn into_text() {
+    core::arch::naked_asm!(".cfi_startproc", "br x16", ".cfi_endproc")
+}
+
+/// The way from T0 into T1 text in the new isolate of `cx`: with `tier::FarJumps` the 2 handlers above.
+pub(crate) fn way_in(cx: &mut Cx) {
+    #[cfg(target_arch = "aarch64")]
+    if cx.rt().exec.get().jumps().is_some() {
+        use crate::interp::{Handler, OP_ENTER_NATIVE, OP_RESUME_NATIVE};
+        // SAFETY: function pointers of the same size; the 2 functions take the arguments of a handler in the
+        // registers where T1 text, which is entered as a handler too, takes them.
+        let [enter, resume] = unsafe {
+            core::mem::transmute::<[unsafe extern "C" fn(); 2], [Handler; 2]>([
+                enter_far, resume_far,
+            ])
+        };
+        cx.tier.rt_inline[crate::tier::ENTER_WORD] = cx.table[OP_ENTER_NATIVE as usize] as usize;
+        cx.table[OP_ENTER_NATIVE as usize] = enter;
+        cx.table[OP_RESUME_NATIVE as usize] = resume;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    let _ = cx;
+}
+
+/// The text of [`leave_site`] and of [`resume_site`], each without the `br x16` at its end. No word of them
+/// depends on its place, so a copy of them runs (`tier::FarJumps`). Only aarch64 has such a copy.
+pub(crate) fn site_text() -> [&'static [u32]; 2] {
+    #[cfg(target_arch = "aarch64")]
+    return [leave_site as *const u32, resume_site as *const u32].map(|text| {
+        const BR_X16: u32 = 0xd61f_0200;
+        // SAFETY: the text of a naked function: whole words up to its one `br x16`, mapped for ever.
+        unsafe {
+            let len = (0..).take_while(|&i| *text.add(i) != BR_X16).count();
+            core::slice::from_raw_parts(text, len)
+        }
+    });
+    #[cfg(not(target_arch = "aarch64"))]
+    [&[], &[]]
 }
 
 /// Defines functions with the ABI of the runtime table that the assembly above calls.
@@ -1974,7 +2099,7 @@ unsafe fn bound_frame(
     if (fi.push.get() >> 32) as u32 & push_word::T0 != 0 {
         native::count_call_frame(CallFrame::T0);
         cx.out_pc = fi.code;
-        return Target::leave();
+        return Target::leave(cx);
     }
     native::count_call_frame(CallFrame::Direct);
     Target::entry(fi)
@@ -2023,7 +2148,7 @@ impl Target {
                 return Target::entry(fi);
             }
         }
-        Target::leave()
+        Target::leave(cx)
     }
 
     /// The direct entry of the form T code of `fi`.
@@ -2036,11 +2161,11 @@ impl Target {
         }
     }
 
-    /// The leave to T0.
+    /// The leave to T0: [`leave_site`], or its copy next to T1 text (`tier::FarJumps`).
     #[inline(always)]
-    fn leave() -> Target {
+    fn leave(cx: &Cx) -> Target {
         Target {
-            code: leave_site as *const () as usize,
+            code: cx.tier.rt_inline[crate::tier::LEAVE_WORD],
             word: 0,
         }
     }

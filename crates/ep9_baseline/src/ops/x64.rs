@@ -574,7 +574,7 @@ impl Ops for X64 {
         Ok(rows)
     }
 
-    fn leave_t(&mut self, pc: R, fp: R, table: u32) -> OpResult<Vec<UnwindRow>> {
+    fn leave_t(&mut self, pc: R, fp: R, table: u32, _: u32) -> OpResult<Vec<UnwindRow>> {
         debug_assert!(pc != R::Acc && fp != R::Acc && pc != fp);
         // The arguments (cx, pc, fp, acc).
         self.put(e::mov_rr(RCX, RAX));

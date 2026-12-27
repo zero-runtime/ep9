@@ -543,8 +543,8 @@ fn vm_layout_2_appends_and_moves_nothing() {
     assert!(size_of::<crate::layout::RuntimeTable>() <= 8 * layout::RT_INLINE_CAP);
 }
 
-/// `Cx` words of a new isolate: the heap's address, the process RuntimeTable word by word, the 2 stub
-/// cache tables at its end, UNDEFINED in `out_acc`, 0 counters.
+/// `Cx` words of a new isolate: the heap's address, the process RuntimeTable word by word, the 2 words of
+/// the sites, 0 for no far jumps and the 2 stub cache tables at its end, UNDEFINED in `out_acc`, 0 counters.
 #[test]
 fn the_cx_words_hold_the_heap_and_the_runtime_table() {
     let iso = Isolate::new_with(IsolateConfig::default(), ExecOptions::jitless()).unwrap();
@@ -556,9 +556,11 @@ fn the_cx_words_hold_the_heap_and_the_runtime_table() {
     // SAFETY: the table is `repr(C)` function pointers, one word each.
     let words = unsafe { core::slice::from_raw_parts(table.cast::<usize>(), n) };
     assert_eq!(&w.rt_inline[..n], words);
-    let (free, stub) = w.rt_inline[n..].split_at(layout::RT_INLINE_CAP - 2 - n);
+    let (free, last) = w.rt_inline[n..].split_at(layout::RT_INLINE_CAP - 5 - n);
     assert!(free.iter().all(|&x| x == 0));
-    assert_eq!(stub, iso.rt.stub_cache.tables());
+    assert_eq!(last[..2], crate::t1_call::site_words());
+    assert_eq!(last[2], 0);
+    assert_eq!(last[3..], iso.rt.stub_cache.tables());
     // Through the exports, as T1 code reads them.
     let base = core::ptr::from_ref::<Cx>(&iso.cx).cast::<u8>();
     // SAFETY: the offsets are fields of the live `Cx`.
@@ -567,6 +569,45 @@ fn the_cx_words_hold_the_heap_and_the_runtime_table() {
         let rt1 = *base.add(layout::CX_RT_INLINE + 8).cast::<usize>();
         assert_eq!(rt1, words[1]);
     }
+}
+
+/// With [`crate::tier::FarJumps`] each table word is the stub of its entry, but entry 27 and the leave of a
+/// site are the texts there, and the exit is in the word that is 0 without them. A second realm gives the
+/// sites their other stub. The other words stay, and so does the dispatch table but for the stubs 0xFB and
+/// 0xFD on aarch64.
+#[test]
+fn the_cx_words_hold_the_far_jumps() {
+    use crate::tier::FarJumps;
+    // SAFETY: no machine code runs in this isolate, so nothing jumps there.
+    let jumps = unsafe { FarJumps::new(0x1000) };
+    let exec = ExecOptions::jitless().far_jumps(Some(Box::leak(Box::new(jumps))));
+    let mut iso = Isolate::new_with(IsolateConfig::default(), exec).unwrap();
+    let at = |word: usize| (word - layout::CX_RT_INLINE) / 8;
+    let mut want = [0; layout::RT_INLINE_CAP];
+    for (i, word) in want.iter_mut().enumerate().take(FarJumps::ENTRIES) {
+        *word = 0x1000 + FarJumps::STUB_LEN * (1 + i);
+    }
+    want[layout::RT_RESUME_SITE / 8] = 0x1000 + FarJumps::RESUME;
+    want[at(layout::CX_FAR_EXIT)] = 0x1000;
+    want[at(layout::CX_LEAVE_SITE)] = 0x1000 + FarJumps::LEAVE;
+    want[at(layout::CX_SITE_REALMS)] = crate::t1_call::site_words()[0];
+    want[at(layout::CX_STUB_LOADS)..].copy_from_slice(&iso.rt.stub_cache.tables());
+    let base = IsolateConfig::default()
+        .dispatch
+        .table(crate::exec::feedback_mode(&iso.rt));
+    let other: Vec<usize> = (0..256)
+        .filter(|&op| iso.cx.table[op] as usize != base[op] as usize)
+        .collect();
+    if cfg!(target_arch = "aarch64") {
+        assert_eq!(other, [0xfb, 0xfd]);
+        want[crate::tier::ENTER_WORD] = base[0xfd] as usize;
+    } else {
+        assert_eq!(other, []);
+    }
+    assert_eq!(iso.cx.tier.rt_inline, want);
+    iso.with_cx(|cx| cx.create_realm().map(drop)).unwrap();
+    want[layout::RT_CALL_SITE / 8] = 0x1000 + FarJumps::REALMS;
+    assert_eq!(iso.cx.tier.rt_inline, want);
 }
 
 // ---- the setter ------------------------------------------------------------------------------
