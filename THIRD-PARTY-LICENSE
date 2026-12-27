@@ -725,8 +725,12 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           file comments name the source files and the parts that differ):
           crates/ep9_rt/src/node/buffer/ (node:buffer in Rust, with the rules of
           src/string_bytes.cc and src/base64-inl.h);
-          crates/ep9_rt/src/node/lib/fs.js (node:fs and
-          node:fs/promises; the texts of its errors: libuv, below);
+          crates/ep9_rt/src/node/lib/fs_async.js (the
+          callback forms and the promises of node:fs) and, in Rust,
+          crates/ep9_rt/src/node/fs/front.rs, checks.rs, stats.rs, realpath.rs
+          and system_error.rs (its sync functions and classes, from lib/fs.js,
+          lib/internal/fs/utils.js, lib/internal/validators.js and
+          lib/internal/errors.js; the texts of its errors: libuv, below);
           lib/assert.js (node:assert; the file keeps the narwhal.js header of
           node's lib/assert.js); lib/stream.js (node:stream; its part
           end-of-stream is by Mathias Buus); lib/readline.js (node:readline);

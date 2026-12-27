@@ -1,0 +1,100 @@
+== openSync
+readFileSync => Buffer(3) | true "DIR/a", "r", 438
+readFileSync latin1 => "abc" | true "DIR/a", "r+", 438
+readFileSync empty => Buffer(0) | true "DIR/empty", "r", 438
+readFileSync none => Error ENOENT ENOENT: no such file or directory, open 'DIR/none' | true "DIR/none", "r", 438
+writeFileSync view => undefined | true "DIR/a", "w", 384
+writeFileSync latin1 => undefined | true "DIR/a", "w", 438
+writeFileSync flush => undefined | true "DIR/a", "w", undefined
+writeFileSync none => Error ENOENT ENOENT: no such file or directory, open 'DIR/none/a' | true "DIR/none/a", "w", 438
+writeFileSync empty => undefined | true "DIR/a", "w", 438
+appendFileSync view => undefined | true "DIR/a", "a", "600"
+appendFileSync latin1 => undefined | true "DIR/a", "a", 438
+== readSync
+readFileSync => Buffer(3) | true fd, Buffer(3), 0, 3
+readFileSync latin1 => "xyz" | true fd, Buffer(3), 0, 3
+readFileSync empty => Buffer(0) | true fd, Buffer(8192), 0, 8192
+readFileSync fd => Buffer(3) | true fd, Buffer(3), 0, 3
+== writeSync
+writeFileSync view => undefined | true fd, Buffer(5), 0, 5
+writeFileSync latin1 => undefined | true fd, Buffer(4), 0, 4
+writeFileSync flush => undefined | true fd, Buffer(2), 0, 2
+appendFileSync view => undefined | true fd, Buffer(1), 0, 1
+appendFileSync latin1 => undefined | true fd, Buffer(1), 0, 1
+== closeSync
+readFileSync => Buffer(3) | true fd
+readFileSync latin1 => "xyz" | true fd
+readFileSync empty => Buffer(0) | true fd
+writeFileSync view => undefined | true fd
+writeFileSync latin1 => undefined | true fd
+writeFileSync flush => undefined | true fd
+writeFileSync empty => undefined | true fd
+appendFileSync view => undefined | true fd
+appendFileSync latin1 => undefined | true fd
+== fsyncSync
+writeFileSync flush => undefined | true fd
+== writeFileSync
+writeFileSync text => undefined | true "DIR/a", "abcd"
+writeFileSync view => undefined | true "DIR/a", Buffer(5), { mode: 384 }
+writeFileSync latin1 => undefined | true "DIR/a", "abcd", "latin1"
+writeFileSync flush => undefined | true "DIR/a", Buffer(2), { flush: true }
+writeFileSync none => Error ENOENT ENOENT: no such file or directory, open 'DIR/none/a' | true "DIR/none/a", Buffer(2)
+writeFileSync empty => undefined | true "DIR/a", Buffer(0)
+appendFileSync => undefined | true "DIR/a", "x", { encoding: "utf8", mode: 438, flag: "a" }
+appendFileSync view => undefined | true "DIR/a", Buffer(1), { mode: "600", other: 1, flag: "a" }
+appendFileSync latin1 => undefined | true "DIR/a", "z", { encoding: "latin1", mode: 438, flag: "a" }
+== lstatSync
+rmSync => undefined | true "DIR/d", { throwIfNoEntry: true }
+rmSync force => undefined | true "DIR/none", { throwIfNoEntry: false }
+== statSync
+== fstatSync
+== existsSync
+existsSync => true | true "DIR/a"
+== mkdirSync
+rmSync => undefined | true "DIR/d"
+readSync Error undefined mine number
+readSync Buffer(0) number
+readSync "AAA" number
+openSync TypeError ERR_INVALID_ARG_TYPE The "fd" argument must be of type number. Received type string ('x') 
+openSync TypeError undefined fs.openSync is not a function 
+openSync Error EBADF EBADF: bad file descriptor, fstat 
+writeSync Error undefined mine number
+writeSync undefined number
+closeSync Error undefined mine 
+lstatSync undefined 
+lstatSync SystemError ERR_FS_EISDIR Path is a directory: rm returned EISDIR (is a directory) DIR/a 
+writeFileSync undefined 
+true 100000 true 40000 true 120000
+false true
+7
+true false
+false true
+false false
+TypeError this._checkModeProperty is not a function
+Error ENOENT ENOENT: no such file or directory, lstat 'DIR/a'
+nothing false undefined gone false
+nothing false {"force":true} gone false
+nothing false {"recursive":true} gone false
+nothing true undefined code Error ERR_FS_EISDIR Path is a directory: DIR/there true
+nothing true {"force":true} code Error ERR_FS_EISDIR Path is a directory: DIR/there true
+nothing true {"recursive":true} gone false
+a file false undefined gone false
+a file false {"force":true} gone false
+a file false {"recursive":true} gone false
+a file true undefined code Error ERR_FS_EISDIR Path is a directory: DIR/there true
+a file true {"force":true} code Error ERR_FS_EISDIR Path is a directory: DIR/there true
+a file true {"recursive":true} gone false
+a folder false undefined code,info,errno,syscall,path SystemError ERR_FS_EISDIR Path is a directory: rm returned EISDIR (is a directory) DIR/there true
+a folder false {"force":true} code,info,errno,syscall,path SystemError ERR_FS_EISDIR Path is a directory: rm returned EISDIR (is a directory) DIR/there true
+a folder false {"recursive":true} gone false
+a folder true undefined code,info,errno,syscall,path SystemError ERR_FS_EISDIR Path is a directory: rm returned EISDIR (is a directory) DIR/there true
+a folder true {"force":true} code,info,errno,syscall,path SystemError ERR_FS_EISDIR Path is a directory: rm returned EISDIR (is a directory) DIR/there true
+a folder true {"recursive":true} gone false
+swapped false undefined code Error ERR_FS_EISDIR Path is a directory: DIR/there true
+swapped false {"force":true} code Error ERR_FS_EISDIR Path is a directory: DIR/there true
+swapped false {"recursive":true} gone false
+lstatSync TypeError undefined lazyLoadFs(...).lstatSync is not a function 
+Error ENOENT ENOENT: no such file or directory, scandir 'DIR/none' 1
+true
+warning Passing invalid argument types to fs.existsSync is deprecated DeprecationWarning DEP0187
+false false false false

@@ -246,7 +246,9 @@ fn throw_with(
     path: Option<&str>,
     rest: [(&str, Option<&str>); 3],
 ) -> Throw {
-    let mut msg = format!("{code}: {text}, {syscall}");
+    let shown = path.map_or(0, str::len);
+    let mut msg = String::with_capacity(code.len() + text.len() + syscall.len() + shown + 8);
+    msg.extend([code, ": ", text, ", ", syscall]);
     if let Some(p) = path {
         msg.extend([" '", p, "'"]);
     }

@@ -714,7 +714,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | Module | Files | What is here |
 |---|---|---|
 | `node:buffer`, the global `Buffer` | `src/node/buffer/` | `from`, `alloc`, `allocUnsafe`, `concat`, `byteLength`, `isBuffer`, `isEncoding`, `compare`, `equals`, `toString`, `write`, `copy`, `fill`, `slice`, `subarray`, `indexOf`, `lastIndexOf`, `includes`, `toJSON`; utf8, utf16le, latin1, ascii, hex, base64, base64url; node's pool |
-| `node:fs`, `node:fs/promises` | `fs.rs`, `fs/`, `lib/fs.js`, `lib/fs_async.js`, `lib/fs_stats.js`; the section below | all but the functions named below |
+| `node:fs`, `node:fs/promises` | `fs.rs`, `fs/`, `lib/fs_async.js`; the section below | all but the functions named below |
 | `node:string_decoder` | `string_decoder.rs` | all |
 | `node:assert`, `node:assert/strict` | `assert.rs`, `lib/assert.js` | all but `CallTracker` |
 | `node:stream`, `node:stream/consumers` | `stream.rs`, `lib/stream.js` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `addAbortSignal`; `text` |
@@ -733,9 +733,21 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - Memory of `Buffer`: a number from the script becomes a place only after it is cut to the length
   that the view has at that moment, and the engine checks the range again. A view on a detached or
   shrunk buffer has 0 bytes (`tests/e2e/buffer/memory.js`).
-- `node:fs`: the usual calls of the sync functions (a string path, no option but the usual ones) run
-  in Rust (`fs/front.rs`); every other call opens one of the 3 JS files. So a program that reads and
-  writes files does not pay for them at its start.
+- `node:fs`: the sync functions and the classes `Stats` and `Dirent` are Rust (`fs/front.rs`, `fs/checks.rs`,
+  `fs/stats.rs`): node's steps, one by one, with each read of an option of the program in node's order. The
+  first callback form or promise runs `lib/fs_async.js`, which gets the same checks from `fs/parts.rs`.
+- A step of a sync function that is a function of `fs` in node (`fs.openSync` in `fs.readFileSync`) is one here
+  too: the usual call takes it in Rust, and a program that put its own function there sees it called
+  (`tests/e2e/fs/sync_replaced.js`).
+- A sync function that takes away, moves or overwrites something asks the system what the path is, in the call that
+  does it. What a program's own `fs.lstatSync` or `Stats` says never decides it (but in `rmdirSync` with
+  `recursive`, as in node): `rm_at` in `fs.rs` looks itself, and without `recursive` it takes no folder
+  (`tests/e2e/fs/sync_deletes.js`). A relative path belongs to the folder of that call, also when a getter of an
+  option called `process.chdir` (`tests/e2e/fs/sync_order.js`).
+- That call comes behind every step of node that can throw or run code of the program: each check, each getter of
+  an option, a path or a URL. A short way is only for values that run no code (`tests/e2e/fs/sync_first.js`). Gaps:
+  a program's own `Buffer.isEncoding` is not asked; `lib/fs_more.js` and `lib/fs_cp.js` (rename, link, copy, rmdir)
+  read the bytes of a Buffer path before the last getter.
 - The async forms check the arguments at the call. Then each step that node gives to a thread (open,
   size, read, close) runs in the calling thread, in the next POLL phase of the loop. There is no thread
   pool. One read takes 512 KB at most, as in node, so timers run and an abort counts between two

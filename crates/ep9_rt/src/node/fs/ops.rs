@@ -485,7 +485,7 @@ pub(super) fn make_link(target: &Path, link: &Path, flags: i32) -> Result<()> {
 
 /// `m.readlink(path, raw)`: the text of the link, or a Buffer of its bytes. No link: EINVAL, also on
 /// Windows (libuv: a rule of this call only; elsewhere the code 4390 has no name).
-pub(super) fn host_readlink<'s>(
+fn host_readlink<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,

@@ -44,6 +44,7 @@
     atCall,
     copyObject,
     errors,
+    fs,
     getOptions,
     getValidatedPath,
     isArrayBufferView,
@@ -664,12 +665,13 @@
       });
     });
   };
-  sync.truncateSync = (file, len) => {
-    const fd = checks.openSync(file, 'r+');
+  // (`fs`: the exports. A function that a program put there is the step, as in node: it can refuse the call.)
+  sync.truncateSync = (file, len = 0) => {
+    const fd = fs.openSync(file, 'r+');
     try {
-      sync.ftruncateSync(fd, len);
+      fs.ftruncateSync(fd, len);
     } finally {
-      n.close(fd);
+      fs.closeSync(fd);
     }
   };
   promises.truncate = async (file, len = 0) => {
@@ -713,11 +715,11 @@
     });
   };
   sync.lchmodSync = (file, mode) => {
-    const fd = openLink(file)();
+    const fd = fs.openSync(file, n.O_WRONLY | O_SYMLINK);
     try {
-      m.fchmod(fd, parseFileMode(mode, 'mode'));
+      fs.fchmodSync(fd, mode);
     } finally {
-      n.close(fd);
+      fs.closeSync(fd);
     }
   };
   promises.lchmod = async (file, mode) => {
@@ -937,8 +939,9 @@
     options = validateRmdirOptions({ ...options, force: false }, defaultRmOptions);
     op(() => n.stat(file, true, false), (err, stats) => {
       if (err) cb(err);
-      else if (isFolder(stats)) rimraf(file, options, cb);
-      else op(() => m.rmdir(file), cb);
+      else if (!isFolder(stats)) op(() => m.rmdir(file), cb);
+      else if (!options.recursive) cb(isDirectoryError(file));
+      else rimraf(file, options, cb);
     });
   };
   sync.rmdirSync = (file, options) => {
@@ -949,9 +952,11 @@
       return;
     }
     emitRecursiveRmdirWarning();
+    // (the copy has no `recursive` that is hidden or comes from a prototype)
     options = validateRmdirOptions({ ...options, force: false }, defaultRmOptions);
-    if (isFolder(n.stat(file, true, false))) n.rm(file, true, options.maxRetries, options.retryDelay);
-    else m.rmdir(file);
+    if (!fs.lstatSync(file, { throwIfNoEntry: true })?.isDirectory()) m.rmdir(file);
+    else if (!options.recursive) throw isDirectoryError(file);
+    else n.rm(file, true, options.maxRetries, options.retryDelay);
   };
   promises.rmdir = async (file, options) => {
     file = getValidatedPath(file);

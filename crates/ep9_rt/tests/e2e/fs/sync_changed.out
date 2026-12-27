@@ -1,0 +1,49 @@
+1000000 1000000 3 14 14 true
+0100000
+0000000
+0000000
+1000000
+1000000
+3
+o[k] is not a function
+1000000
+0100000
+x true
+1000000
+1000000
+0000001
+mine mine
+1000000
+this._checkModeProperty is not a function
+1000000
+7
+1000000
+0100000
+0100000
+0100000
+1000000
+1000000
+true
+Dirent {
+  name: '',
+  parentPath: '',
+  Symbol(type): 2
+}
+14 undefined
+Cannot read properties of undefined (reading 'Symbol(type)')
+Cannot read properties of undefined (reading '_checkModeProperty')
+Cannot read properties of null (reading 'Symbol(type)')
+Cannot read properties of null (reading '_checkModeProperty')
+false
+this._checkModeProperty is not a function
+false
+this._checkModeProperty is not a function
+false
+this._checkModeProperty is not a function
+false
+this._checkModeProperty is not a function
+false
+this._checkModeProperty is not a function
+function 0 true this._checkModeProperty is not a function
+e.isFile is not a constructor
+1000000 true true 2 33188

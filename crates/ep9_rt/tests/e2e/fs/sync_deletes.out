@@ -1,0 +1,196 @@
+rmSync folder, the truth: error ERR_FS_EISDIR all is there
+rmSync folder, a file: error ERR_FS_EISDIR all is there
+rmSync folder, a folder: error ERR_FS_EISDIR all is there
+rmSync folder, nothing: error ERR_FS_EISDIR all is there
+rmSync folder force, the truth: error ERR_FS_EISDIR all is there
+rmSync folder force, a file: error ERR_FS_EISDIR all is there
+rmSync folder force, a folder: error ERR_FS_EISDIR all is there
+rmSync folder force, nothing: error ERR_FS_EISDIR all is there
+rmSync empty, the truth: error ERR_FS_EISDIR all is there
+rmSync empty, a file: error ERR_FS_EISDIR all is there
+rmSync empty, a folder: error ERR_FS_EISDIR all is there
+rmSync empty, nothing: error ERR_FS_EISDIR all is there
+rmSync file, the truth: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+rmSync file, a file: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+rmSync file, a folder: error ERR_FS_EISDIR all is there
+rmSync file, nothing: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+rmSync file recursive, the truth: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+rmSync file recursive, a file: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+rmSync file recursive, a folder: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+rmSync file recursive, nothing: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+rmSync link, the truth: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 other=other
+rmSync link, a file: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 other=other
+rmSync link, a folder: error ERR_FS_EISDIR all is there
+rmSync link, nothing: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 other=other
+rmSync link recursive, the truth: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 other=other
+rmSync link recursive, a file: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 other=other
+rmSync link recursive, a folder: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 other=other
+rmSync link recursive, nothing: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 other=other
+rmSync folder recursive, the truth: ok empty/ file=file full/ full/z=3 link@ other=other
+rmSync folder recursive, a file: ok empty/ file=file full/ full/z=3 link@ other=other
+rmSync folder recursive, a folder: ok empty/ file=file full/ full/z=3 link@ other=other
+rmSync folder recursive, nothing: ok empty/ file=file full/ full/z=3 link@ other=other
+rmSync none, the truth: ok all is there
+rmSync none, a file: ok all is there
+rmSync none, a folder: ok all is there
+rmSync none, nothing: ok all is there
+rmdirSync folder, the truth: error all is there
+rmdirSync folder, a file: error all is there
+rmdirSync folder, a folder: error all is there
+rmdirSync folder, nothing: error all is there
+rmdirSync empty, the truth: ok file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+rmdirSync empty, a file: ok file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+rmdirSync empty, a folder: ok file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+rmdirSync empty, nothing: ok file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+rmdirSync file, the truth: error all is there
+rmdirSync file, a file: error all is there
+rmdirSync file, a folder: error all is there
+rmdirSync file, nothing: error all is there
+unlinkSync folder, the truth: error all is there
+unlinkSync folder, a file: error all is there
+unlinkSync folder, a folder: error all is there
+unlinkSync folder, nothing: error all is there
+unlinkSync empty, the truth: error all is there
+unlinkSync empty, a file: error all is there
+unlinkSync empty, a folder: error all is there
+unlinkSync empty, nothing: error all is there
+unlinkSync link, the truth: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 other=other
+unlinkSync link, a file: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 other=other
+unlinkSync link, a folder: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 other=other
+unlinkSync link, nothing: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 other=other
+unlinkSync file, the truth: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+unlinkSync file, a file: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+unlinkSync file, a folder: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+unlinkSync file, nothing: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+renameSync file folder, the truth: error all is there
+renameSync file folder, a file: error all is there
+renameSync file folder, a folder: error all is there
+renameSync file folder, nothing: error all is there
+renameSync folder full, the truth: error all is there
+renameSync folder full, a file: error all is there
+renameSync folder full, a folder: error all is there
+renameSync folder full, nothing: error all is there
+renameSync file other, the truth: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=file
+renameSync file other, a file: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=file
+renameSync file other, a folder: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=file
+renameSync file other, nothing: ok empty/ folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=file
+renameSync link none, the truth: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 none@ other=other
+renameSync link none, a file: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 none@ other=other
+renameSync link none, a folder: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 none@ other=other
+renameSync link none, nothing: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 none@ other=other
+copyFileSync file folder, the truth: error all is there
+copyFileSync file folder, a file: error all is there
+copyFileSync file folder, a folder: error all is there
+copyFileSync file folder, nothing: error all is there
+copyFileSync file link, the truth: error all is there
+copyFileSync file link, a file: error all is there
+copyFileSync file link, a folder: error all is there
+copyFileSync file link, nothing: error all is there
+copyFileSync file other, the truth: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=file
+copyFileSync file other, a file: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=file
+copyFileSync file other, a folder: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=file
+copyFileSync file other, nothing: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=file
+copyFileSync file other new, the truth: error all is there
+copyFileSync file other new, a file: error all is there
+copyFileSync file other new, a folder: error all is there
+copyFileSync file other new, nothing: error all is there
+cpSync file folder, the truth: error all is there
+cpSync file folder, a file: error all is there
+cpSync file folder, a folder: error all is there
+cpSync file folder, nothing: error all is there
+cpSync folder file, the truth: error all is there
+cpSync folder file, a file: error all is there
+cpSync folder file, a folder: error all is there
+cpSync folder file, nothing: error all is there
+cpSync file other, the truth: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=file
+cpSync file other, a file: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=file
+cpSync file other, a folder: error all is there
+cpSync file other, nothing: error all is there
+cpSync file other keep, the truth: ok all is there
+cpSync file other keep, a file: ok all is there
+cpSync file other keep, a folder: error all is there
+cpSync file other keep, nothing: error all is there
+cpSync folder full, the truth: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/in/ full/in/y=2 full/x=1 full/z=3 link@ other=other
+cpSync folder full, a file: error all is there
+cpSync folder full, a folder: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/in/ full/in/y=2 full/x=1 full/z=3 link@ other=other
+cpSync folder full, nothing: error all is there
+truncateSync folder, the truth: error all is there
+truncateSync folder, a file: error all is there
+truncateSync folder, a folder: error all is there
+truncateSync folder, nothing: error all is there
+truncateSync file, the truth: ok empty/ file=fi folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+truncateSync file, a file: ok empty/ file=fi folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+truncateSync file, a folder: ok empty/ file=fi folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+truncateSync file, nothing: ok empty/ file=fi folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+truncateSync none, the truth: error all is there
+truncateSync none, a file: error all is there
+truncateSync none, a folder: error all is there
+truncateSync none, nothing: error all is there
+writeFileSync folder, the truth: error all is there
+writeFileSync folder, a file: error all is there
+writeFileSync folder, a folder: error all is there
+writeFileSync folder, nothing: error all is there
+writeFileSync link, the truth: error all is there
+writeFileSync link, a file: error all is there
+writeFileSync link, a folder: error all is there
+writeFileSync link, nothing: error all is there
+writeFileSync file, the truth: ok empty/ file=new folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+writeFileSync file, a file: ok empty/ file=new folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+writeFileSync file, a folder: ok empty/ file=new folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+writeFileSync file, nothing: ok empty/ file=new folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+writeFileSync file wx, the truth: error all is there
+writeFileSync file wx, a file: error all is there
+writeFileSync file wx, a folder: error all is there
+writeFileSync file wx, nothing: error all is there
+writeFileSync file wx view, the truth: error all is there
+writeFileSync file wx view, a file: error all is there
+writeFileSync file wx view, a folder: error all is there
+writeFileSync file wx view, nothing: error all is there
+writeFileSync file ax, the truth: error all is there
+writeFileSync file ax, a file: error all is there
+writeFileSync file ax, a folder: error all is there
+writeFileSync file ax, nothing: error all is there
+writeFileSync file r+, the truth: ok empty/ file=newe folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+writeFileSync file r+, a file: ok empty/ file=newe folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+writeFileSync file r+, a folder: ok empty/ file=newe folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+writeFileSync file r+, nothing: ok empty/ file=newe folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+writeFileSync none r+, the truth: error all is there
+writeFileSync none r+, a file: error all is there
+writeFileSync none r+, a folder: error all is there
+writeFileSync none r+, nothing: error all is there
+appendFileSync folder, the truth: error all is there
+appendFileSync folder, a file: error all is there
+appendFileSync folder, a folder: error all is there
+appendFileSync folder, nothing: error all is there
+appendFileSync file, the truth: ok empty/ file=filenew folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+appendFileSync file, a file: ok empty/ file=filenew folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+appendFileSync file, a folder: ok empty/ file=filenew folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+appendFileSync file, nothing: ok empty/ file=filenew folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+openSync file wx+, the truth: error all is there
+openSync file wx+, a file: error all is there
+openSync file wx+, a folder: error all is there
+openSync file wx+, nothing: error all is there
+openSync folder w, the truth: error all is there
+openSync folder w, a file: error all is there
+openSync folder w, a folder: error all is there
+openSync folder w, nothing: error all is there
+openSync file w, the truth: ok empty/ file= folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+openSync file w, a file: ok empty/ file= folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+openSync file w, a folder: ok empty/ file= folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+openSync file w, nothing: ok empty/ file= folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ other=other
+mkdirSync file, the truth: error all is there
+mkdirSync file, a file: error all is there
+mkdirSync file, a folder: error all is there
+mkdirSync file, nothing: error all is there
+mkdirSync folder, the truth: error all is there
+mkdirSync folder, a file: error all is there
+mkdirSync folder, a folder: error all is there
+mkdirSync folder, nothing: error all is there
+mkdtempSync, the truth: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ none/ other=other
+mkdtempSync, a file: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ none/ other=other
+mkdtempSync, a folder: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ none/ other=other
+mkdtempSync, nothing: ok empty/ file=file folder/ folder/in/ folder/in/y=2 folder/x=1 full/ full/z=3 link@ none/ other=other
+mkdtempDisposableSync, the truth: ok all is there
+mkdtempDisposableSync, a file: ok all is there
+mkdtempDisposableSync, a folder: ok all is there
+mkdtempDisposableSync, nothing: ok all is there
