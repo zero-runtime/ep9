@@ -969,6 +969,9 @@ pub(crate) fn set_title(title: &str) {
     unsafe { SetConsoleTitleW(title.as_ptr()) };
 }
 
+/// Nothing: only glibc needs it.
+pub(crate) fn return_big_blocks() {}
+
 pub(crate) fn exit_now(status: i32) -> ! {
     reset_ttys();
     // SAFETY: the handle of this process needs no close and has every right; the call takes numbers.

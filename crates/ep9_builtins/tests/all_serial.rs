@@ -23,6 +23,8 @@ mod eval;
 mod fastpath_diff;
 #[path = "host_leaf.rs"]
 mod host_leaf;
+#[path = "host_stop.rs"]
+mod host_stop;
 #[path = "iter_result.rs"]
 mod iter_result;
 #[path = "json_parse_fast.rs"]

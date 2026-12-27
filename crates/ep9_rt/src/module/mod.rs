@@ -101,6 +101,17 @@ pub(crate) enum Kind {
     Require,
 }
 
+/// The file that `require` finds for the absolute path `path`, with no loader (the entry of a worker).
+pub(crate) fn required_file(path: &str) -> Option<PathBuf> {
+    let dir = Path::new(path).parent()?.to_path_buf();
+    let mut graph = ModuleGraph::default();
+    let from = graph.intern(EVAL_NAME, None, Format::Script);
+    match NodeResolver::new(dir).resolve(graph.node(from)?, path, Kind::Require) {
+        Ok(found) => Some(found.path),
+        Err(e) => e.found,
+    }
+}
+
 /// The loader of one runtime.
 pub(crate) struct Loader {
     graph: ModuleGraph,

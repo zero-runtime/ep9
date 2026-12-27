@@ -1,0 +1,68 @@
+kinds: online | message stdin,ReadableWorkerStdio,getStdin,true,,,,undefined,true | message stdout,WritableWorkerStdio,getStdout,true,,,,undefined,true | message stderr,WritableWorkerStdio,getStderr,true,,,,undefined,true | message the end of stdin | exit 0
+a text
+a buffer
+hex
+bytes
+the end
+write: online | message ["sync","written","ended"] | message ["sync","written","ended","close","ERR_STREAM_WRITE_AFTER_END"] | exit 0
+the main thread writes on
+first
+[second 2]
+[┌─────────┬───┐
+│ (index) │ 0 │
+├─────────┼───┤
+│ 0       │ 1 │
+└─────────┴───┘]
+[third]
+console: online | exit 0
+the console of the main thread is its own
+{ a: 1 } undefined
+no color: online | exit 0
+{ a: [33m1[39m } [90mundefined[39m
+colors: online | exit 0
+{ a: [33m1[39m } [90mundefined[39m
+colors, set by the worker: online | exit 0
+before
+in the exit event
+exit: online | exit 3
+line 0
+line 1
+line 2
+line 3
+line 4
+line 5
+line 6
+line 7
+line 8
+line 9
+line 10
+line 11
+line 12
+line 13
+line 14
+line 15
+line 16
+line 17
+line 18
+line 19
+line 20
+line 21
+line 22
+line 23
+line 24
+line 25
+line 26
+line 27
+line 28
+line 29
+line 30
+line 31
+line 32
+line 33
+line 34
+line 35
+line 36
+line 37
+line 38
+line 39
+many: online | exit 0

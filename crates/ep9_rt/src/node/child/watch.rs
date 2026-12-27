@@ -5,15 +5,17 @@
 //!  a write to stdin          what the pipe takes goes out in the call, as in node
 //!  a thread for its rest     ─► Written                           ┐
 //!  a thread per output pipe  read ─► Data(i, bytes) .. Closed(i)  ├─► Inbox ─► the signal of the handle
-//!  a thread for the end      Watch::wait ─► Ended                 ┘
+//!  a thread for the end      Watch::wait ─► Source::End           ┘
 //!  Task::Wake(handle) ─► each event that is there ─► one call of lib/child_process.js, with its drain
+//!  Task::End(handle)  ─► the end: one more call. The loop knows its place (`loop_/handles.rs`): behind all
+//!                        that waits, or after the CLOSE of the streams if the loop was not busy
 //! ```
 //!
 //! | Rule | |
 //! |---|---|
-//! | The status | Only the thread of the loop takes it, at `Ended`. So a signal before that can hit no other process, and no child stays as a zombie |
+//! | The status | Only the thread of the loop takes it, at `Task::End`. So a signal before that can hit no other process, and no child stays as a zombie |
 //! | A pipe | Its reader stops while the stream wants nothing, and has at most [`AHEAD`] parts on their way. The bell of the child ends a read or a write that waits, so a closed stream has no thread and no descriptor, also if a process that the child left behind holds the other end |
-//! | The order | What a child wrote before its end comes before `Ended`, as in node: the thread for the end first waits for the readers, at most [`LAST`] (a process that the child left behind can hold the pipes) |
+//! | The order | What a child wrote before its end comes before the end, as in node: the thread for the end first waits for the readers, at most [`LAST`] (a process that the child left behind can hold the pipes) |
 //! | A child that did not start | Its streams end like those of a child that wrote nothing |
 //! | The loop | The handle keeps it alive while the child runs (`unref` ends that), a stream reads, or a write is on its way |
 
@@ -29,7 +31,7 @@ use ep9_os::pipe::{Bell, PipeReader, PipeWriter};
 use ep9_platform::child::{Child, Started, Watch};
 
 use super::run::{self, End, Options, READ, kill, thread};
-use crate::loop_::{Loop, Signal};
+use crate::loop_::{Loop, Signal, Source};
 
 /// The most parts of one pipe that wait for the program.
 const AHEAD: usize = 4;
@@ -46,8 +48,6 @@ pub(super) enum Event {
     Closed(usize, Result<()>),
     /// A write to stdin is done: the writer comes back from its thread.
     Written(Result<()>, Option<PipeWriter>),
-    /// The child has ended (its status: [`Children::take_end`]).
-    Ended,
 }
 
 /// The events of one child.
@@ -63,7 +63,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Inbox {
     fn send(&self, event: Event) {
         lock(&self.events).push_back(event);
-        self.signal.send();
+        self.signal.send_from(Source::Pipe);
     }
 }
 
@@ -325,7 +325,7 @@ impl ChildState {
                     let until = Instant::now() + LAST;
                     out.last(until);
                     err.last(until);
-                    to.send(Event::Ended);
+                    to.signal.send_from(Source::End);
                 })?;
             }
             Ok(outputs)
@@ -470,22 +470,37 @@ impl Children {
         Some(r)
     }
 
-    /// How many events of the child `id` this pass of the loop takes. The end of the child waits for the
-    /// next pass if there are others before it: node hears of it after the ends of the pipes too, when
-    /// their streams have closed.
+    /// How many events of the child `id` this pass of the loop takes. On Linux and macOS the end of a pipe
+    /// waits for the next pass if bytes of the pipe come in this one, as in node: libuv finds the end with
+    /// its next read.
     pub(crate) fn events(&self, id: u32) -> usize {
         let all = self.running.borrow();
         let Some(r) = all.get(&id) else {
             return 0;
         };
-        let events = lock(&r.inbox.events);
-        match events.iter().position(|e| matches!(e, Event::Ended)) {
-            Some(before @ 1..) => {
-                r.inbox.signal.send();
-                before
-            }
-            _ => events.len(),
+        let mut events = lock(&r.inbox.events);
+        let wrote = |i: usize| {
+            let mut all = events.iter();
+            all.any(|e| matches!(e, Event::Data(n, _) if *n == i))
+        };
+        let wrote = [wrote(1), wrote(2)];
+        if cfg!(windows) || wrote == [false; 2] {
+            return events.len();
         }
+        let waits = |e: &Event| {
+            matches!(
+                (e, wrote),
+                (Event::Closed(1, _), [true, _]) | (Event::Closed(2, _), [_, true])
+            )
+        };
+        let (ends, now): (VecDeque<Event>, VecDeque<Event>) = events.drain(..).partition(waits);
+        let count = now.len();
+        *events = now;
+        if !ends.is_empty() {
+            events.extend(ends);
+            r.inbox.signal.send_from(Source::Pipe);
+        }
+        count
     }
 
     /// The stream that the handle `id` closes: its child and its number.
@@ -509,7 +524,6 @@ impl Children {
                     }
                 }
                 Event::Written(_, writer) => r.input.written(writer.take()),
-                Event::Ended => {}
             }
             Some(event)
         })?

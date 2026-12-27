@@ -176,8 +176,8 @@ pub(crate) fn interrupt(cx: &mut Cx, _fp: *mut u64) -> u64 {
     {
         cx.budget = 1;
     }
-    let bit = crate::interp::interrupt::TERMINATE;
-    if rt.terminating.get() || word.fetch_and(!bit, Ordering::AcqRel) & bit != 0 {
+    let bits = crate::interp::interrupt::STOP;
+    if rt.terminating.get() || word.fetch_and(!bits, Ordering::AcqRel) & bits != 0 {
         rt.terminating.set(true);
         return rt.throw_value(UNDEFINED);
     }

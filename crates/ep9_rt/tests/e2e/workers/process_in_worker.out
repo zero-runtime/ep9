@@ -1,0 +1,10 @@
+[ 'folder', true, true, true ]
+[ 'title', 'of the worker' ]
+[ 'env', 'worker', undefined, undefined, 'worker,' ]
+[ 'zone', true ]
+ERR_WORKER_UNSUPPORTED_OPERATION process.chdir() is not supported in workers
+ERR_WORKER_UNSUPPORTED_OPERATION Setting process.umask() is not supported in workers
+ERR_WORKER_UNSUPPORTED_OPERATION process.abort() is not supported in workers
+[ true, 'function', true ]
+exit 0 of the program main main false
+true

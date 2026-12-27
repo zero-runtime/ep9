@@ -1,0 +1,8 @@
+the last turn message 50 | exit 0
+true
+exit message 50 | exit 0
+true
+error message 50 | error 1 | exit 1
+true
+terminate message 50 | exit 1
+true

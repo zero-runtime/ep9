@@ -738,7 +738,12 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           process); lib/tty.js (node:tty and the standard streams, with parts
           of node's lib/net.js); lib/colors.js (getColorDepth, hasColors);
           lib/os.js (node:os); lib/uv.js (the errors of system calls); and
-          lib/node_config.json (process.config).
+          lib/node_config.json (process.config);
+          lib/worker.js and lib/error_serdes.js (the class Worker and the form of
+          an uncaught error of a worker: from node's lib/internal/worker.js and
+          lib/internal/error_serdes.js); the error texts of
+          lib/worker_process.js are those of
+          lib/internal/process/worker_thread_only.js.
           The modules that the plugins of Rolldown load, read the same way:
           crates/ep9_rt/src/node/lib/querystring.js (node:querystring);
           lib/url_legacy.js (url.parse, url.format, url.resolve, Url,

@@ -15,7 +15,8 @@
 //!           (node; `VmHost::immediate_turn`)
 //!  Task::Io (an HTTP request: serve.rs) = the fetch handler, then the drain; a promise of the
 //!           handler ─► after the drain its answer, then one more drain (both: Ticks::Pushed)
-//!  Task::Wake (a message port) = one turn for each message (`VmHost::messages`)
+//!  Task::Wake (a message port) = one turn for each message (`VmHost::messages`); of a worker: one turn
+//!           for each of its events (`VmHost::worker_events`)
 //!  after a Task::Io or a turn that gave an answer: Isolate::request_ended, once for all its answers
 //!           (the sampled tier asks how often a function runs in 1 request)
 //!  guard(throw) = K.hooks.fatal(error, "uncaughtException") (node/process.rs):
@@ -56,7 +57,7 @@ use crate::keep;
 use crate::loop_::{SLOT, Stop, Task, Turn, TurnHost};
 use crate::module::{BOOT_NAME, EVAL_NAME, Hooks, ModuleId, WRAP_NAME, cjs};
 use crate::net::http::Next;
-use crate::node::{process, timers, worker_threads};
+use crate::node::{process, timers, worker, worker_threads};
 use crate::serve;
 use crate::state::ExitState;
 use crate::state::{self, Shared};
@@ -113,10 +114,13 @@ fn guard<'s>(
             after_caught();
             Ok(())
         }
-        Ok(false) => Err(cx.throw(e)),
+        Ok(false) => {
+            worker::uncaught(cx, k, e)?;
+            Err(cx.throw(e))
+        }
         Err(t) => {
             threw.set(true);
-            Err(t)
+            Err(listener_threw(cx, k, t)?)
         }
     }
 }
@@ -129,11 +133,25 @@ fn after_caught() {
     }
 }
 
+/// An `uncaughtException` listener threw `t`: in a worker its error goes to the parent.
+fn listener_threw<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    t: ep9_vm::Throw,
+) -> JsResult<ep9_vm::Throw> {
+    let e = cx.catch_exception(t)?;
+    worker::uncaught(cx, k, e)?;
+    Ok(cx.throw(e))
+}
+
 /// The drain: the nextTick list (each batch, until it stays empty), then a microtask
 /// checkpoint (promise jobs, ClearKeptObjects, FinalizationRegistry cleanup: one VM call),
 /// again until both are empty. A throw goes to [`guard`]; if a listener takes it, the ticks
 /// and jobs behind it still run. The only checkpoint call of `ep9_rt`. With [`Ticks::Pushed`] it
 /// does not read the list while `maybe` (`Shared::ticks_maybe`) is false.
+///
+/// In a worker the other jobs run also behind an error that ends it, with no tick (in node the main
+/// thread ends inside the job, and a worker at the end of the checkpoint). Their errors are lost.
 fn drain<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -141,9 +159,15 @@ fn drain<'s>(
     maybe: &Cell<bool>,
     threw: &Cell<bool>,
 ) -> JsResult<()> {
-    let read = || ticks == Ticks::All || maybe.get();
+    let read = || match ticks {
+        Ticks::All => true,
+        Ticks::Pushed => maybe.get(),
+        Ticks::Jobs => false,
+    };
+    // The error that ends this worker.
+    let mut last: Option<Local<'s>> = None;
     loop {
-        while read() {
+        while last.is_none() && read() {
             match keep::run_ticks(cx, k, maybe) {
                 Ok(true) => {}
                 Ok(false) => break,
@@ -156,8 +180,19 @@ fn drain<'s>(
             }
         }
         if let Err(t) = cx.perform_microtask_checkpoint() {
-            guard(cx, k, t, threw)?;
+            if last.is_some() {
+                cx.catch_exception(t)?;
+            } else if let Err(t) = guard(cx, k, t, threw) {
+                if !state::current().is_some_and(|rt| rt.workers.is_worker()) {
+                    return Err(t);
+                }
+                // (a termination goes on at once)
+                last = Some(cx.catch_exception(t)?);
+            }
             continue;
+        }
+        if let Some(e) = last {
+            return Err(cx.throw(e));
         }
         if !read() || !keep::ticks_pending(cx, k)? {
             return Ok(());
@@ -247,15 +282,29 @@ impl<'a> VmHost<'a> {
         })
     }
 
-    /// The text of the error that ends the program, behind all that the program wrote before.
+    /// The text of the error that ends the program, behind all that the program wrote before. (The parent
+    /// of a worker has its error already: `worker::uncaught`.)
     fn report(&mut self, e: &Exception) {
+        if self.shared.workers.is_worker() {
+            return;
+        }
+        // (no JS of the program runs on this thread any more. On Windows a write can wait 9 s for a
+        // processor while 30 workers spin)
+        worker::ask_all(&self.shared);
+        self.hand_over();
+        crate::node::stdio::settle(&self.shared);
+        self.shared.out.error_line(&uncaught_text(e));
+        crate::inspect::thrown(e);
+    }
+
+    /// The texts that wait in the streams of the program go to the lists of the files ([`stdio::hand_over`]).
+    ///
+    /// [`stdio::hand_over`]: crate::node::stdio::hand_over
+    pub(crate) fn hand_over(&mut self) {
         let _ = self.iso.with_cx(|cx| {
             let k = keep::of_global(cx)?;
             crate::node::stdio::hand_over(cx, k)
         });
-        crate::node::stdio::settle(&self.shared);
-        self.shared.out.error_line(&uncaught_text(e));
-        crate::inspect::thrown(e);
     }
 
     /// A turn that serves the client of the debugger, with no JS on the stack.
@@ -275,6 +324,9 @@ impl<'a> VmHost<'a> {
             return Turn::Exit(ExitState::status(code));
         }
         self.report(e);
+        if threw {
+            worker::listener_threw(&self.shared);
+        }
         Turn::Exit(if threw {
             EXIT_HANDLER_THREW
         } else if node && !e.terminated {
@@ -454,13 +506,30 @@ impl<'a> VmHost<'a> {
         Turn::Continue
     }
 
-    /// The last turn of a run: `f` (the `exit` event), guarded, with no drain after it.
+    /// The events of the worker with the handle `id`: a turn for each.
+    fn worker_events(&mut self, id: u32) -> Turn {
+        for work in worker::take(&self.shared, id) {
+            if self.terminated() {
+                return Turn::Continue;
+            }
+            let turn = self.turn(|cx, k| worker::deliver(cx, k, id, &work));
+            if turn != Turn::Continue {
+                return turn;
+            }
+        }
+        Turn::Continue
+    }
+
+    /// The last turn of a run: `f` (the `exit` event), guarded, with no drain after it. In a worker the
+    /// jobs run, but no tick, and a rejection with no handler goes to the parent (node).
     pub(crate) fn last_turn(
         &mut self,
         f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
     ) -> Turn {
         let threw = Cell::new(false);
-        match self.host_with(true, None, &threw, f) {
+        let jobs = self.shared.workers.is_worker().then_some(Ticks::Jobs);
+        match self.host_with(true, jobs, &threw, f) {
+            Ok(()) if jobs.is_some() => self.after_drain(true),
             Ok(()) => Turn::Continue,
             Err(e) => self.failed(&e, threw.get(), true),
         }
@@ -502,9 +571,14 @@ impl<'a> VmHost<'a> {
     /// One step is not node's: after a listener that throws, the rejections behind it come at
     /// once. node keeps them for its next callback, and drops them if none comes.
     fn offer_rejections(&mut self, made: &Cell<bool>, threw: &Cell<bool>) -> Result<(), Exception> {
+        let worker = self.shared.workers.is_worker();
         self.host(false, threw, |cx, k| {
             if !process::made(cx, k)? {
-                return Ok(());
+                if !worker {
+                    return Ok(());
+                }
+                // (the parent of a worker gets the error in the same way as from a throw)
+                crate::node::get(cx, k, "node:process")?;
             }
             made.set(true);
             let list = cx.take_rejected_promises()?;
@@ -530,10 +604,13 @@ impl<'a> VmHost<'a> {
                     let Some(error) = error else { continue };
                     match process::fatal(cx, k, error, "unhandledRejection") {
                         Ok(true) => after_caught(),
-                        Ok(false) => return Err(cx.throw(reason)),
+                        Ok(false) => {
+                            worker::uncaught(cx, k, error)?;
+                            return Err(cx.throw(reason));
+                        }
                         Err(t) => {
                             threw.set(true);
-                            return Err(t);
+                            return Err(listener_threw(cx, k, t)?);
                         }
                     }
                 }
@@ -609,12 +686,22 @@ impl<'a> VmHost<'a> {
                 cx.run_script(unit, &file)?;
                 Ok(())
             }),
-            EntryJob::Eval { unit, id, cwd } => self.turn(|cx, k| {
-                cjs::install_eval(cx, k, id, &cwd)?;
-                cx.run_script(unit, EVAL_NAME)?;
-                Ok(())
+            EntryJob::Eval { unit, id, cwd } => {
+                let worker = self.shared.workers.is_worker();
+                self.turn(|cx, k| {
+                    cjs::install_eval(cx, k, id, &cwd)?;
+                    if worker {
+                        worker::name_eval(cx, &cwd)?;
+                    }
+                    let name = if worker { worker::EVAL_NAME } else { EVAL_NAME };
+                    let r = cx.run_script(unit, name);
+                    worker::entry_ran(cx, k, r.map(|_| ()))
+                })
+            }
+            EntryJob::Cjs { id, unit } => self.turn(|cx, k| {
+                let r = cjs::run_main(cx, k, id, unit);
+                worker::entry_ran(cx, k, r)
             }),
-            EntryJob::Cjs { id, unit } => self.turn(|cx, k| cjs::run_main(cx, k, id, unit)),
             EntryJob::Module { boot } => self.turn(|cx, k| {
                 let f = cx.run_script(boot, BOOT_NAME)?;
                 let s = cx.new_string(WRAP_NAME)?;
@@ -633,6 +720,8 @@ enum Ticks {
     /// The entries of `process.nextTick` (a request turn): the list is read only after a push
     /// (`Shared::ticks_maybe`).
     Pushed,
+    /// No entry: only the jobs run.
+    Jobs,
 }
 
 impl TurnHost for VmHost<'_> {
@@ -659,6 +748,12 @@ impl TurnHost for VmHost<'_> {
             }
             // A step of an operation of `node:fs` (`lib/fs_async.js`).
             Task::Completion { op, .. } => self.turn(|cx, k| keep::call(cx, k, op, true)),
+            // (a worker, a port, a child and its streams have handles; no number is used twice)
+            Task::Wake(id) if self.shared.workers.has(id) => self.worker_events(id),
+            Task::Close(id) if self.shared.workers.has(id) => {
+                worker::closed(&self.shared, id);
+                Turn::Continue
+            }
             // The events of a child process, each in a turn of its own; else the messages of a port.
             Task::Wake(id) => {
                 let shared = Rc::clone(&self.shared);
@@ -674,7 +769,11 @@ impl TurnHost for VmHost<'_> {
                 }
                 Turn::Continue
             }
-            // (a child and its streams have handles too: only a port may get to `closed`)
+            Task::End(id) => {
+                let shared = Rc::clone(&self.shared);
+                self.turn(|cx, k| crate::node::child::end_turn(cx, k, &shared, id))
+            }
+            // (only a port may get to `closed`)
             Task::Close(id) => {
                 let shared = Rc::clone(&self.shared);
                 if worker_threads::end_port(&shared, id) {

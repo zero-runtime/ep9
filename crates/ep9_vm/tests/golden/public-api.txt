@@ -1815,6 +1815,7 @@ ep9_vm::SourceLocation :: impl core::marker::Sync for SourceLocation (auto)
 ep9_vm::SourceLocation :: struct SourceLocation {}
 ep9_vm::TerminateHandle :: impl TerminateHandle
 ep9_vm::TerminateHandle :: impl TerminateHandle :: fn terminate(&self)
+ep9_vm::TerminateHandle :: impl TerminateHandle :: fn terminate_promptly(&self)
 ep9_vm::TerminateHandle :: impl core::clone::Clone for TerminateHandle
 ep9_vm::TerminateHandle :: impl core::fmt::Debug for TerminateHandle
 ep9_vm::TerminateHandle :: impl core::marker::Send for TerminateHandle (auto)

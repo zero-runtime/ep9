@@ -430,6 +430,163 @@ fn the_end_of_the_process_and_the_bytes_that_wait() {
     }
 }
 
+/// Five threads write to one stdout whose reader starts late: every line stays whole, and those of one thread stay
+/// in their order. `write` and the console of a thread share one queue with the other threads.
+#[test]
+fn the_lines_of_all_threads_stay_whole() {
+    const PROGRAM: &str = r"const { Worker, isMainThread } = require('worker_threads');
+        const code = `const n = require('worker_threads').threadId;
+          for (let i = 0; i < 30; i++) {
+            const line = n + ' ' + i + ' ' + String(n).repeat(9000);
+            i % 2 ? console.log(line) : process.stdout.write(line + '\\n');
+          }`;
+        for (let i = 0; i < 4; i++) new Worker(code, { eval: true });
+        eval(code);";
+    let (all, err, status) = late_reader(PROGRAM);
+    assert_eq!((err.as_str(), status), ("", Some(0)));
+    let all = text(&all);
+    let mut next = [0; 5];
+    for line in all.lines() {
+        let parts: Vec<&str> = line.split(' ').collect();
+        let [n, i, body] = parts[..] else {
+            panic!("a line with {} parts", parts.len());
+        };
+        let thread: usize = n.parse().expect("a thread");
+        assert_eq!(i.parse(), Ok(next[thread]), "thread {n}");
+        assert_eq!(body, n.repeat(9_000), "thread {n}, line {i}");
+        next[thread] += 1;
+    }
+    assert_eq!(next, [30; 5]);
+}
+
+/// A worker ends while its text still waits for the reader, a part of it in the stream: however it ends, all of the
+/// text comes, and before the word of the end.
+#[test]
+fn a_worker_that_ends_loses_no_text() {
+    const TEXT: &str = "w(big); w('A\\n'); console.log('B');";
+    let thrown = format!("process.on('exit', () => w('L\\n')); {TEXT} throw new Error('no')");
+    let rejected = format!("{TEXT} Promise.reject(new Error('no'))");
+    let listener = "process.on('uncaughtException', () => { w('U\\n'); throw new Error('no'); });";
+    let listener = format!("{listener} {TEXT} setTimeout(() => {{ throw 1; }})");
+    let jobs =
+        "process.on('exit', () => { w(big); w('A\\n'); Promise.resolve().then(() => w('J\\n')); })";
+    for (code, rest, end) in [
+        (&*format!("{TEXT} process.exit(3)"), "A,B", "exit 3"),
+        (&thrown, "A,B,L", "error no,exit 1"),
+        (&rejected, "A,B", "error no,exit 1"),
+        (&listener, "A,B,U", "error no,exit 1"),
+        (jobs, "A,J", "exit 0"),
+    ] {
+        let start = "const big = 'x'.repeat(299999) + '\\n', w = (t) => process.stdout.write(t);";
+        let worker = format!("{start} {code}");
+        let (all, err, status) = late_reader(&format!(
+            "new (require('worker_threads').Worker)({worker:?}, {{ eval: true }})
+               .on('error', (e) => console.error('error', e.message))
+               .on('exit', (c) => console.error('exit', c));"
+        ));
+        let all = text(&all);
+        let lines = all.trim_start_matches('x');
+        assert_eq!(all.len() - lines.len(), 299_999, "{code}");
+        assert_eq!(lines.trim().replace('\n', ","), rest, "{code}");
+        let err = err.trim_end().replace('\n', ",");
+        assert_eq!((err.as_str(), status), (end, Some(0)), "{code}");
+    }
+}
+
+/// `new Worker` with the text `code` and what the main thread does 300 ms after its start, when it has written `now`
+/// to stderr.
+fn beside_a_worker(code: &str, then: &str) -> Command {
+    let worker = format!("require('worker_threads').parentPort.postMessage(1); {code}");
+    let mut c = ep9rt(&format!(
+        "const {{ Worker }} = require('worker_threads');\n\
+         const w = new Worker({worker:?}, {{ eval: true }});\n\
+         w.on('message', () => setTimeout(() => {{ console.error('now'); {then} }}, 300));"
+    ));
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    c
+}
+
+/// A pipe with no writer: a read of it does not return.
+#[cfg(unix)]
+fn fifo(name: &str) -> (TempFile, String) {
+    let fifo = TempFile::new(name);
+    let made = Command::new("mkfifo").arg(&fifo.0).status();
+    assert!(made.expect("mkfifo").success());
+    let read = format!("require('fs').readFileSync({:?})", fifo.0);
+    (fifo, read)
+}
+
+/// A worker in a call of the system that does not return: an end of the main thread ends the program after the
+/// 2 seconds of `node/worker.rs`. The file is a pipe with no writer (node 24.22.1 on macOS waits there without an
+/// end), or stdout, which nobody reads. A text that waits behind the program is another case: it has the 10 seconds of
+/// every reader, once (node drops it).
+#[test]
+fn a_worker_that_hangs_does_not_hold_the_end() {
+    const EXIT: (&str, i32) = ("process.exit(3)", 3);
+    const THROW: (&str, i32) = ("throw new Error('the end')", 1);
+    let mut cases: Vec<(String, (&str, i32), u64)> = Vec::new();
+    for end in [EXIT, THROW] {
+        for (hangs, limit) in [
+            ("require('fs').writeSync(1, 'x'.repeat(1 << 20))", 9),
+            ("console.log('x'.repeat(1 << 20))", 16),
+            ("process.stdout.write('x'.repeat(1 << 20))", 16),
+        ] {
+            cases.push((hangs.into(), end, limit));
+        }
+    }
+    #[cfg(unix)]
+    let (_file, read) = fifo("fifo");
+    #[cfg(unix)]
+    cases.extend([
+        (read.clone(), EXIT, 9),
+        (read.clone(), THROW, 9),
+        (read, ("console.log('x'.repeat(1 << 20)); throw 1", 1), 16),
+    ]);
+    let ends = cases.into_iter().map(|(hangs, (then, code), limit)| {
+        std::thread::spawn(move || {
+            let mut child = beside_a_worker(&hangs, then).spawn().expect("a child");
+            let nobody_reads = child.stdout.take();
+            let mut now = String::new();
+            let err = child.stderr.as_mut().expect("stderr");
+            BufReader::new(err).read_line(&mut now).expect("a line");
+            assert_eq!(now.trim_end(), "now", "{hangs}");
+            let start = Instant::now();
+            assert_eq!(end_of(child).status.code(), Some(code), "{hangs} {then}");
+            let took = start.elapsed();
+            assert!(
+                took < Duration::from_secs(limit),
+                "{hangs} {then}: {took:?}"
+            );
+            drop(nobody_reads);
+        })
+    });
+    for end in ends.collect::<Vec<_>>() {
+        end.join().expect("an end");
+    }
+}
+
+/// [`the_end_waits_for_a_slow_reader`] beside a worker that hangs: the limit is there too 10 seconds in which the reader
+/// takes nothing, however long all of it takes.
+#[cfg(unix)]
+#[test]
+fn a_slow_reader_beside_a_worker_that_hangs() {
+    let (_file, read) = fifo("slow");
+    let then = "process.stdout.write('x'.repeat(4e5)); process.exit(5)";
+    let mut child = (beside_a_worker(&read, then).stderr(Stdio::null()).spawn()).expect("a child");
+    let mut from = child.stdout.take().expect("stdout");
+    std::thread::sleep(Duration::from_millis(6_000));
+    let mut part = [0; 2_048];
+    let mut n = 0;
+    for _ in 0..80 {
+        n += from.read(&mut part).expect("a read");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let mut rest = Vec::new();
+    from.read_to_end(&mut rest).expect("a read");
+    assert_eq!(n + rest.len(), 400_000);
+    assert_eq!(end_of(child).status.code(), Some(5));
+}
+
 /// A stream gives its file one write at a time: the texts behind it wait in JS, and the end of the process
 /// writes them too, in their order.
 #[test]

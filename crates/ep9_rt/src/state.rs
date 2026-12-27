@@ -11,7 +11,8 @@ use std::collections::BTreeSet;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use ep9_vm::TerminateHandle;
@@ -43,6 +44,8 @@ pub(crate) struct Shared {
     pub(crate) tick_threw: Cell<bool>,
     /// The message ports (`node/worker_threads.rs`).
     pub(crate) threads: crate::node::worker_threads::State,
+    /// The worker threads of this runtime, and what it is itself if it is one (`node/worker.rs`).
+    pub(crate) workers: crate::node::worker::State,
     /// The compiled units of `vm.Script` objects (`node/vm.rs`; Rust data by id, rule G-8).
     pub(crate) vm: RefCell<crate::node::vm::Units>,
     /// The URLPatterns (`web/url_pattern.rs`; Rust data by id, rule G-8: the slab of research
@@ -89,43 +92,86 @@ pub(crate) struct ProcInfo {
     pub(crate) start: Instant,
 }
 
-/// The current directory of a runtime: a `PathBuf` that [`Cwd::set`] changes. Each different value stays in
-/// memory until the process ends, once, so a borrow of an old one is good after a change.
+/// The current directory of a runtime: a `PathBuf` that [`Cwd::set`] changes, also for the workers of the
+/// runtime. Each different value stays in memory until the process ends, once, so a borrow of an old one is good
+/// after a change.
 pub(crate) struct Cwd {
+    /// The value that this thread has seen, and its number.
     now: Cell<&'static PathBuf>,
-    /// Every value of [`Cwd::set`].
-    known: RefCell<BTreeSet<&'static PathBuf>>,
+    seen: Cell<u32>,
+    folder: Arc<Folder>,
+}
+
+/// The current directory of a program: its runtimes, one on each thread, share it.
+pub(crate) struct Folder {
+    /// The number of the value: it grows with each change.
+    changes: AtomicU32,
+    /// The value, and every value of [`Cwd::set`].
+    values: Mutex<(&'static PathBuf, BTreeSet<&'static PathBuf>)>,
+}
+
+impl Folder {
+    fn lock(&self) -> MutexGuard<'_, (&'static PathBuf, BTreeSet<&'static PathBuf>)> {
+        // A panic on another thread leaves the values whole.
+        self.values.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Cwd {
     pub(crate) fn new(dir: PathBuf) -> Cwd {
+        let dir: &'static PathBuf = Box::leak(Box::new(dir));
+        Cwd::of(Arc::new(Folder {
+            changes: AtomicU32::new(0),
+            values: Mutex::new((dir, BTreeSet::new())),
+        }))
+    }
+
+    /// The directory of a worker.
+    pub(crate) fn of(folder: Arc<Folder>) -> Cwd {
+        let (now, seen) = {
+            let values = folder.lock();
+            (values.0, folder.changes.load(Ordering::Acquire))
+        };
         Cwd {
-            now: Cell::new(Box::leak(Box::new(dir))),
-            known: RefCell::default(),
+            now: Cell::new(now),
+            seen: Cell::new(seen),
+            folder,
         }
     }
 
+    /// For [`Cwd::of`] on another thread.
+    pub(crate) fn folder(&self) -> Arc<Folder> {
+        Arc::clone(&self.folder)
+    }
+
     pub(crate) fn set(&self, dir: PathBuf) {
-        let mut known = self.known.borrow_mut();
-        let dir = known.get(&dir).copied().unwrap_or_else(|| {
+        let mut values = self.folder.lock();
+        let dir = values.1.get(&dir).copied().unwrap_or_else(|| {
             let new: &'static PathBuf = Box::leak(Box::new(dir));
-            known.insert(new);
+            values.1.insert(new);
             new
         });
-        self.now.set(dir);
+        values.0 = dir;
+        self.folder.changes.fetch_add(1, Ordering::Release);
     }
 }
 
 impl std::ops::Deref for Cwd {
     type Target = PathBuf;
     fn deref(&self) -> &PathBuf {
+        let changes = self.folder.changes.load(Ordering::Acquire);
+        if changes != self.seen.get() {
+            // (a change behind this read has a larger number: the next read sees it)
+            self.now.set(self.folder.lock().0);
+            self.seen.set(changes);
+        }
         self.now.get()
     }
 }
 
 impl PartialEq<Cwd> for PathBuf {
     fn eq(&self, other: &Cwd) -> bool {
-        self == other.now.get()
+        self == &**other
     }
 }
 
@@ -235,7 +281,10 @@ impl Out {
         match self {
             Out::Inherit => {
                 let _ = std::io::stdout().flush();
-                let _ = writeln!(std::io::stderr().lock(), "{text}");
+                // (one write: a line of another thread does not come before the line end)
+                let _ = std::io::stderr()
+                    .lock()
+                    .write_all(format!("{text}\n").as_bytes());
             }
             Out::Capture(buf) => {
                 let mut b = buf.lock().unwrap_or_else(PoisonError::into_inner);

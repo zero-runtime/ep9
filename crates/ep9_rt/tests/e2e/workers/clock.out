@@ -1,0 +1,7 @@
+hrtime.bigint true
+hrtime true
+uptime true
+performance.now true
+timeStamp true
+hrtime(time of the parent) true
+nested: online | message true | exit 0

@@ -4,11 +4,11 @@
 // (the e2e reference node). MIT (THIRD-PARTY-LICENSE, "Node.js").
 // ep9 changes: no primordials and no internal modules; the native half (node's MessagePort and
 // MessageChannel of src/node_messaging.cc) is node/worker_threads.rs; the streams for the stdio
-// of a Worker are not here (ep9 has no Worker yet); the file is one function expression.
+// of a Worker are not here (lib/worker_process.js); the file is one function expression.
 //
-// The completion value is a function (n) -> { BroadcastChannel, receiveMessageOnPort, init, emit,
-// closed, warn }. node/worker_threads.rs calls it once, at the first use of node:worker_threads or
-// of one of the 3 lazy globals. n holds:
+// The completion value is a function (n) -> { BroadcastChannel, receiveMessageOnPort,
+// setupPortReferencing, init, emit, closed, warn }. node/worker_threads.rs calls it once, at the first
+// use of node:worker_threads or of one of the 3 lazy globals. n holds:
 //   MessagePort                       the native class: its prototype has postMessage and start
 //   ref() unref() hasRef() close()    native methods, called with a port as `this`; hasRef gives
 //                                     undefined for a closed port
@@ -352,6 +352,7 @@
     __proto__: null,
     BroadcastChannel,
     receiveMessageOnPort,
+    setupPortReferencing,
     init(port) {
       ReflectApply(oninit, port, []);
     },

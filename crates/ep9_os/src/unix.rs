@@ -1344,6 +1344,16 @@ pub(crate) fn set_title(title: &str) {
     let _ = title;
 }
 
+/// See [`crate::return_big_blocks`]: 128 KiB is the first value of glibc, which grows at the first `free`
+/// of a bigger block unless it is set.
+pub(crate) fn return_big_blocks() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: the call takes two numbers; glibc has a lock for it, so any thread can make it at any time.
+    unsafe {
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024);
+    }
+}
+
 pub(crate) fn exit_now(status: i32) -> ! {
     reset_ttys();
     // SAFETY: the call takes a number and does not come back.

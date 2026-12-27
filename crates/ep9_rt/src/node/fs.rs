@@ -44,8 +44,8 @@ use std::rc::Rc;
 use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, Throw};
 
 use self::error::{throw_uv, uv, uv_of};
-pub(crate) use self::files::Files;
 use self::files::Whole;
+pub(crate) use self::files::{Files, SharedNumbers};
 use super::{buffer, event_target, get, k_of, object_of, process, shared, throw_code};
 use crate::keep;
 use crate::web::buffer_source;

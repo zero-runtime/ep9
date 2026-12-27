@@ -362,16 +362,23 @@ pub(crate) fn turn<'s>(
         }
         Event::Closed(i, r) => (CLOSED, Local::int32(i as i32), error(cx, r)?),
         Event::Written(r, _) => (WRITTEN, error(cx, r)?, none),
-        Event::Ended => match rt.children.take_end(&rt.lp, id) {
-            Ok(end) => {
-                let (code, signal) = end_values(cx, end)?;
-                (ENDED, code, signal)
-            }
-            // (nobody knows how it ended: an error, and never the exit code 0)
-            Err(e) => (ENDED, error_pair(cx, &e)?, none),
-        },
     };
     dispatch(cx, k, id, [Local::int32(kind), a, b])
+}
+
+/// The turn of the end of the child `id`.
+pub(crate) fn end_turn<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    rt: &Shared,
+    id: u32,
+) -> JsResult<()> {
+    let (a, b) = match rt.children.take_end(&rt.lp, id) {
+        Ok(end) => end_values(cx, end)?,
+        // (nobody knows how it ended: an error, and never the exit code 0)
+        Err(e) => (error_pair(cx, &e)?, Local::undefined()),
+    };
+    dispatch(cx, k, id, [Local::int32(ENDED), a, b])
 }
 
 /// The turn of a handle that closed: a stream of a child may have it.

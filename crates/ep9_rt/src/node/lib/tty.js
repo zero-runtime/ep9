@@ -682,7 +682,54 @@
     }
   }
 
+  // The handle that a stream of a worker writes with.
+  const workerHandles = new WeakMap();
+
+  // process.stdout and process.stderr of a worker (node: lib/internal/worker/io.js): no number of a file and
+  // no terminal. The bytes go to the file of the process at once; in node the main thread writes them, in its
+  // loop.
+  class WritableWorkerStdio extends Writable {
+    constructor() {
+      super({ decodeStrings: false });
+    }
+
+    _write(chunk, encoding, cb) {
+      const handle = workerHandles.get(this);
+      if (handle === undefined) return cb();
+      const done = (errno) => cb(errno === 0 ? null : new ErrnoException(errno, 'write'));
+      const r = handle.write(bytesOf(chunk, encoding), done);
+      if (r !== undefined) done(r);
+    }
+  }
+
+  function makeWorkerOutput(fd) {
+    const s = new WritableWorkerStdio();
+    const kind = n.kind(fd);
+    if (kind !== 'UNKNOWN') {
+      const handle = new Pipe(fd);
+      if (kind !== 'PIPE' || isWindows) handle.setBlocking(true);
+      // (no handle of the program: process._getActiveHandles)
+      handle.unref();
+      workerHandles.set(s, handle);
+      fastWrites.set(s, n.fast(fd));
+    }
+    n.madeStream(fd);
+    return s;
+  }
+
+  // process.stdin of a worker has ended: the bytes of the process are those of the main thread.
+  class ReadableWorkerStdio extends Readable {
+    _read() {}
+  }
+
+  function makeWorkerInput() {
+    const s = new ReadableWorkerStdio();
+    s.push(null);
+    return s;
+  }
+
   function makeOutput(fd) {
+    if (n.worker) return makeWorkerOutput(fd);
     let s;
     const kind = n.kind(fd);
     switch (kind) {
@@ -719,6 +766,7 @@
   }
 
   function makeInput() {
+    if (n.worker) return makeWorkerInput();
     const fd = 0;
     let stdin;
     switch (n.kind(fd)) {
@@ -783,7 +831,8 @@
   function handOver(s) {
     for (const { chunk, encoding } of fastWrites.rest(s)) {
       const data = bytesOf(chunk, encoding);
-      if (s._handle) s._handle.write(data, noop);
+      const handle = s._handle ?? workerHandles.get(s);
+      if (handle) handle.write(data, noop);
       else n.writeFile(s.fd, data);
     }
   }

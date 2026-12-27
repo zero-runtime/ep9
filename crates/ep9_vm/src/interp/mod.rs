@@ -186,6 +186,14 @@ pub(crate) mod interrupt {
     /// `debug::to_serve`): the poll of a builtin runs no JS, and asks for the next one of these. A new
     /// request sets `REQUEST` too, which a match of a regular expression looks for.
     pub const DEBUG: u32 = 4;
+    /// Only with `TERMINATE` ([`STOP`]): the end of a host call uses up the budget (`call::host_return`).
+    pub const PROMPT: u32 = 8;
+    /// `TerminateHandle::terminate_promptly`; the poll clears both.
+    pub const STOP: u32 = TERMINATE | PROMPT;
+    const _: () = assert!(
+        (TERMINATE | REQUEST | DEBUG | PROMPT).count_ones() == 4,
+        "each request has a bit of its own"
+    );
 }
 
 const _: () = assert!(core::mem::offset_of!(Cx, table) == 0);

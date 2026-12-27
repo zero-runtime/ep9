@@ -124,6 +124,7 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     let console = cx.get(r, "consoleState")?;
     keep::set_console_fn(cx, k, console)?;
     rt.stdio.process_made();
+    super::worker::set_process(cx, k, process)?;
     Ok(process)
 }
 
@@ -280,8 +281,12 @@ fn set_title<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let title = cx.to_rust_string(args.get(0))?;
-    ep9_os::set_title(&title);
-    *shared(cx)?.proc.title.borrow_mut() = Some(title);
+    let rt = shared(cx)?;
+    // (node: the title of a worker is a value of its own)
+    if !rt.workers.is_worker() {
+        ep9_os::set_title(&title);
+    }
+    *rt.proc.title.borrow_mut() = Some(title);
     Ok(Local::undefined())
 }
 
@@ -384,6 +389,15 @@ fn env<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let o = cx.new_object();
+    let rt = shared(cx)?;
+    if let Some(pairs) = rt.workers.env() {
+        // A worker: the pairs that its parent gave it.
+        for (key, value) in pairs {
+            let v = cx.new_string(value)?;
+            cx.create_data_property_or_throw(o, key.as_str(), v)?;
+        }
+        return Ok(o.into());
+    }
     for (key, value) in std::env::vars_os() {
         let (key, value) = (key.to_string_lossy(), value.to_string_lossy());
         // (Windows keeps the current folder of each drive in names like `=C:`: node does not list them)

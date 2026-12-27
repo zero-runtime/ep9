@@ -27,7 +27,7 @@ use std::time::Instant;
 use ep9_frontend::{
     CodegenError, CompileError, CompileOptions, FileKind, Position, SourceOpts, Strictness,
 };
-use ep9_vm::{Isolate, IsolateConfig};
+use ep9_vm::{ErrorKind, Isolate, IsolateConfig};
 
 use crate::error::{EXIT_INTERNAL, EXIT_JS_ERROR, EXIT_OK, RtError};
 use crate::hooks::{COMPILER, lazy_hooks};
@@ -37,7 +37,7 @@ use crate::loop_::{
 };
 use crate::module::typescript;
 use crate::module::{EVAL_NAME, Format, Loader, cjs, detect, file_url, wrap_source};
-use crate::node::process;
+use crate::node::{process, worker, worker_threads};
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions};
 use crate::state::{self, ExitState, Out, ProcInfo, Shared};
 use crate::turn::{EntryJob, VmHost};
@@ -102,10 +102,20 @@ impl Runtime {
     /// Makes the isolate with `opts.exec` (`Isolate::new_with`), its globals and the loop.
     /// [`RtError::ThreadTaken`] if this thread has a runtime.
     pub fn new(opts: RuntimeOptions) -> Result<Runtime, RtError> {
+        Runtime::make(opts, None)
+    }
+
+    /// The runtime of a worker, on its thread (`node/worker.rs`).
+    pub(crate) fn new_worker(opts: RuntimeOptions, me: worker::Me) -> Result<Runtime, RtError> {
+        Runtime::make(opts, Some(me))
+    }
+
+    fn make(opts: RuntimeOptions, me: Option<worker::Me>) -> Result<Runtime, RtError> {
         if state::taken() {
             return Err(RtError::ThreadTaken);
         }
         load::reset();
+        let workers = worker::State::new(&opts, me);
         let mut trace = Trace::new();
         ep9_frontend::set_lazy_files(opts.files_mode());
         let config = IsolateConfig {
@@ -171,13 +181,22 @@ impl Runtime {
                 Some(d) => d.join(p),
                 None => p.clone(),
             }),
+            // (node: a worker shows the name of its text; none for a data: URL)
+            Entry::Eval { kind, .. } if workers.is_worker() && *kind == EntryKind::Auto => {
+                argv.push(worker::EVAL_NAME.to_string());
+                None
+            }
             Entry::Eval { .. } => None,
         };
         if let Some(p) = entry_path {
+            // (a worker: the path that its parent gave, with no search for the file)
+            let p = workers.file().map_or(p, Path::to_path_buf);
             let abs = std::path::absolute(&p).unwrap_or(p);
             argv.push(abs.display().to_string());
         }
         argv.extend(opts.argv.iter().cloned());
+        let files = crate::node::Files::new(workers.files());
+        let stdio = crate::node::stdio::State::new(workers.outs());
         let shared = Rc::new(Shared {
             lp: crate::loop_::Loop::new(clock, Box::new(ParkReactor::new())),
             loader: Rc::new(RefCell::new(Loader::new(base.clone()))),
@@ -185,15 +204,16 @@ impl Runtime {
             proc: ProcInfo {
                 argv,
                 exec_path,
-                cwd: state::Cwd::new(base.clone()),
+                cwd: workers.cwd(&base),
                 title: Default::default(),
-                start: Instant::now(),
+                start: workers.start(),
             },
             exit: ExitState::default(),
             terminate: isolate.terminate_handle(),
             ticks_maybe: Cell::new(false),
             tick_threw: Cell::new(false),
-            threads: Default::default(),
+            threads: worker_threads::State::new(workers.names()),
+            workers,
             module_class: Cell::new(false),
             module_hooks: Cell::new(false),
             refused: RefCell::default(),
@@ -203,8 +223,8 @@ impl Runtime {
             patterns: RefCell::default(),
             serve: crate::serve::State::default(),
             timers: crate::node::timers::State::default(),
-            files: crate::node::Files::default(),
-            stdio: Default::default(),
+            files,
+            stdio,
             children: crate::node::Children::default(),
             units: load::Units::new(opts.load_stats),
             inspect: Default::default(),
@@ -239,17 +259,46 @@ impl Runtime {
         let status = match entry {
             Ok(()) => self.run_rest(),
             Err(RtError::Js(s)) => s,
+            // (a worker with no entry file: node's error comes from its CommonJS loader)
+            Err(e) if self.shared.workers.is_worker() => {
+                match self.shared.proc.argv.get(1) {
+                    Some(file) if matches!(e, RtError::Io(_)) && !Path::new(file).is_file() => {
+                        worker::no_file(&mut self.isolate, file);
+                    }
+                    _ => {
+                        let text = e.to_string();
+                        worker::no_entry(&mut self.isolate, ErrorKind::Error, &text, None);
+                    }
+                }
+                EXIT_JS_ERROR
+            }
             Err(e) => {
                 self.shared.out.error_line(&format!("ep9rt: {e}"));
                 e.exit_status()
             }
         };
         self.shared.units.print_stats(&self.shared.out);
-        self.shared.out.flush();
+        if self.shared.workers.ends_itself() {
+            // Jobs still run in a worker behind the error that ends it, and behind its 'exit' event: what they
+            // wrote can wait in a stream.
+            VmHost::new(&mut self.isolate, Rc::clone(&self.shared)).hand_over();
+        }
+        // No thread of the program lives longer than its main thread, also one with `unref()`. What the
+        // workers wrote waits in the list of the program by then.
+        let all = worker::stop_all(&self.shared) || self.shared.workers.is_worker();
         // (the output of the program goes out before the end of the debugger)
-        crate::node::stdio::finish(&self.shared);
+        if all {
+            crate::node::stdio::finish(&self.shared);
+        } else {
+            crate::node::stdio::finish_beside(&self.shared);
+        }
         if let Some(inspector) = self.shared.inspect.get() {
             inspector.end(&self.shared);
+        }
+        if !all {
+            // A worker hangs in a call of the system: a common exit could wait for it, or run handlers
+            // beside it.
+            ep9_os::exit_now(i32::from(status));
         }
         status
     }
@@ -302,6 +351,8 @@ impl Runtime {
         let t = VmHost::new(&mut self.isolate, Rc::clone(&self.shared))
             .last_turn(|cx, k| process::exit_event(cx, k, code));
         let status = match t {
+            // (node: an error of an 'exit' listener does not change the code of a worker)
+            crate::loop_::Turn::Exit(_) if self.shared.workers.is_worker() => EXIT_OK,
             crate::loop_::Turn::Exit(s) => s,
             crate::loop_::Turn::Continue => {
                 ExitState::status(self.shared.exit.exit_code.get().unwrap_or(EXIT_OK.into()))
@@ -354,9 +405,23 @@ impl Runtime {
     /// Reports a compile error of the entry `file` and ends the run (status 1, or 70 for an
     /// internal error). `cjs`: the source is in the CommonJS wrapper (line 1 columns move).
     fn entry_compile_error(&mut self, file: &str, e: &CodegenError, cjs: bool) -> RtError {
-        self.shared
-            .out
-            .error_line(&compile_error_text(file, e, cjs));
+        if self.shared.workers.is_worker() {
+            let file = match file {
+                EVAL_NAME => worker::EVAL_NAME,
+                file => file,
+            };
+            let (at, kind, message) = compile_error_parts(file, e, cjs);
+            worker::no_entry(
+                &mut self.isolate,
+                kind,
+                &message,
+                Some(at.trim_end_matches(": ")),
+            );
+        } else {
+            self.shared
+                .out
+                .error_line(&compile_error_text(file, e, cjs));
+        }
         let status = if matches!(e, CodegenError::Internal(_)) {
             EXIT_INTERNAL
         } else {
@@ -398,6 +463,11 @@ impl Runtime {
                     // node's syntax detection (rule R4, stage 3): decided at the compile below.
                     Ok(Format::Detect) => Goal::Detect,
                     Ok(f) => Goal::Cjs(f),
+                    Err(e) if self.shared.workers.is_worker() => {
+                        worker::no_entry(&mut self.isolate, ErrorKind::Error, &e.text(), None);
+                        self.status = Some(EXIT_JS_ERROR);
+                        return Err(RtError::Js(EXIT_JS_ERROR));
+                    }
                     Err(e) => {
                         self.shared
                             .out
@@ -637,8 +707,7 @@ impl Runtime {
         &mut self.isolate
     }
 
-    /// The state that the host functions share (tests of the crate read the loader).
-    #[cfg(test)]
+    /// The state that the host functions share.
     pub(crate) fn shared(&self) -> &Rc<Shared> {
         &self.shared
     }
@@ -653,6 +722,7 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        worker::stop_all(&self.shared);
         state::uninstall();
     }
 }
@@ -703,22 +773,32 @@ fn at(file: &str, p: Option<Position>, cjs: bool) -> String {
 
 /// The text of a compile error of the entry (the form of the ep9 CLI, `run.rs`).
 fn compile_error_text(file: &str, e: &CodegenError, cjs: bool) -> String {
+    let (at, kind, message) = compile_error_parts(file, e, cjs);
+    match (e, kind) {
+        (CodegenError::Internal(_), _) => format!("{at}internal BytecodeGen error: {message}"),
+        (_, ErrorKind::RangeError) => format!("{at}RangeError: {message}"),
+        _ => format!("{at}SyntaxError: {message}"),
+    }
+}
+
+/// The place (`file:line:col: `), the kind and the message of a compile error of the entry.
+fn compile_error_parts(file: &str, e: &CodegenError, cjs: bool) -> (String, ErrorKind, String) {
     let at = |p| at(file, p, cjs);
     match e {
         CodegenError::Compile(CompileError::Syntax(errors)) => {
             let first = errors.first();
-            format!("{}SyntaxError: {}", at(first.position), first.message)
+            let message = first.message.to_string();
+            (at(first.position), ErrorKind::SyntaxError, message)
         }
         CodegenError::Compile(CompileError::Range(r)) => {
-            format!("{}RangeError: {}", at(r.position), r.message)
+            (at(r.position), ErrorKind::RangeError, r.message.to_string())
         }
-        CodegenError::Unsupported(u) => format!(
-            "{}SyntaxError: ep9 BytecodeGen v0 does not support {} yet",
-            at(Some(u.position)),
-            u.feature
-        ),
-        CodegenError::Limit(m) => format!("{}RangeError: {m}", at(None)),
-        CodegenError::Internal(m) => format!("{}internal BytecodeGen error: {m}", at(None)),
+        CodegenError::Unsupported(u) => {
+            let message = format!("ep9 BytecodeGen v0 does not support {} yet", u.feature);
+            (at(Some(u.position)), ErrorKind::SyntaxError, message)
+        }
+        CodegenError::Limit(m) => (at(None), ErrorKind::RangeError, m.to_string()),
+        CodegenError::Internal(m) => (at(None), ErrorKind::Error, m.to_string()),
     }
 }
 
