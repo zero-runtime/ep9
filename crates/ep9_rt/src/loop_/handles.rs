@@ -12,10 +12,14 @@
 //!     A handle that the tasks of this POLL open waits for the next one.
 //!  Signal::send_from(..) ─► a mark of another kind ([`Source`]): Order::Listed serves the end of a worker
 //!     before the list, then the pipes of the children (before the list, if their mark is older than all of
-//!     the list), and the ends of the children last. Order::Sent knows no kinds
+//!     the list), then the ends of the children and the signals of the system: on Linux as they came, on macOS
+//!     the ends first. If a signal (Linux: or an end) waited at the start of the pass, the signals that a callback
+//!     of the pass sends come in it too (libuv reads its pipe of signals last). Order::Sent knows no kinds
 //!  Loop::close_handle(id) ─► CLOSE of this iteration, the last one closed first ─► Task::Close
 //!     Order::Listed    one that a close callback closes: the next iteration
 //!     Order::Sent      the same phase; a handle with a mark closes after the POLL that takes the mark
+//!     Both: a listener of a signal closes after the POLL that takes its last signal. So the loop is alive for one
+//!     more POLL, which the signals of the other listeners have too
 //!  alive: a handle with a reference, or one that closes
 //! ```
 //!
@@ -31,7 +35,7 @@
 //! ```
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -49,6 +53,9 @@ pub(crate) enum Source {
     First,
     /// A pipe of a child process.
     Pipe,
+    /// A signal of the system that the program listens to: [`super::Task::Signal`]. Each one is an event, so a
+    /// handle can have more than one mark of it.
+    Signal,
     /// The end of a child process: [`super::Task::End`]. It comes once.
     End,
 }
@@ -91,9 +98,17 @@ impl Inbox {
 #[derive(Clone)]
 pub(crate) struct Signal {
     id: u32,
-    /// The handle has a mark, or it closes: a send does nothing.
-    sent: Arc<AtomicBool>,
+    sent: Arc<Sent>,
     inbox: Arc<Inbox>,
+}
+
+/// What the sends to a handle leave there.
+#[derive(Default)]
+struct Sent {
+    /// The handle has a mark, or it closes: a send does nothing.
+    mark: AtomicBool,
+    /// The marks of [`Source::Signal`] that no pass has taken.
+    signals: AtomicU32,
 }
 
 impl Signal {
@@ -106,9 +121,13 @@ impl Signal {
     pub(crate) fn send_from(&self, source: Source) {
         let at = match source {
             Source::Async | Source::Pipe => {
-                if self.sent.swap(true, Ordering::AcqRel) {
+                if self.sent.mark.swap(true, Ordering::AcqRel) {
                     return;
                 }
+                None
+            }
+            Source::Signal => {
+                self.sent.signals.fetch_add(1, Ordering::AcqRel);
                 None
             }
             Source::First => None,
@@ -145,9 +164,11 @@ impl Order {
 struct Handle {
     refed: bool,
     closing: bool,
+    /// It closes when a pass has taken the last of its signals.
+    waits: bool,
     /// Its place in [`List`] ([`Order::Listed`]).
     place: u64,
-    sent: Arc<AtomicBool>,
+    sent: Arc<Sent>,
 }
 
 /// One pass over the marked handles.
@@ -157,8 +178,14 @@ pub(super) struct Sweep {
     last: u32,
     /// The marks at its start that it serves before the list: [`Order::Sent`] has all of them here.
     before: VecDeque<Mark>,
-    /// Those behind the list.
+    /// Those behind the list: the pipes.
     behind: VecDeque<Mark>,
+    /// The signals of the system, behind all others ([`Handles::next_signal`]). Linux: also the ends of the children.
+    signals: VecDeque<Mark>,
+    /// `signals` get those that came since the start of the pass, when `left` is 0.
+    read: bool,
+    /// How many of `signals` come before the next look at `read`.
+    left: usize,
     /// A completion of the thread pool has run in it, and no other handle yet.
     pool: bool,
     /// The pass is past the list.
@@ -193,6 +220,9 @@ struct List {
     moves: u64,
 }
 
+/// libuv reads so many signals at a time. If there were so many, it reads again.
+const READ: usize = 32;
+
 /// The room before a handle at the end of the list.
 const ROOM: u64 = 1 << 32;
 
@@ -204,7 +234,7 @@ pub(super) struct Handles {
     refed: usize,
     /// The handles that CLOSE takes, from the end.
     closing: Vec<u32>,
-    /// The handles that close once POLL has taken their mark ([`Order::Sent`]).
+    /// The handles that close once POLL has taken their mark ([`Order::Sent`]) or their signals.
     late: usize,
     list: List,
     inbox: Option<Arc<Inbox>>,
@@ -232,7 +262,7 @@ impl Handles {
     /// ids is the order of creation, so none is given twice.
     pub(super) fn open(&mut self, waker: impl FnOnce() -> Waker) -> Option<(u32, Signal)> {
         self.last = self.last.checked_add(1)?;
-        let sent = Arc::new(AtomicBool::new(false));
+        let sent = Arc::<Sent>::default();
         let place = match self.order {
             Order::Listed => self.new_place(),
             Order::Sent => 0,
@@ -240,6 +270,7 @@ impl Handles {
         let handle = Handle {
             refed: true,
             closing: false,
+            waits: false,
             place,
             sent: Arc::clone(&sent),
         };
@@ -370,8 +401,9 @@ impl Handles {
             self.refed -= 1;
         }
         // (from now on a send does nothing)
-        let marked = h.sent.swap(true, Ordering::AcqRel);
-        if marked && self.order == Order::Sent {
+        let marked = h.sent.mark.swap(true, Ordering::AcqRel);
+        h.waits = h.sent.signals.load(Ordering::Acquire) > 0;
+        if h.waits || marked && self.order == Order::Sent {
             self.late += 1;
         } else {
             self.closing.push(id);
@@ -457,7 +489,10 @@ impl Handles {
             return (!s.before.is_empty()).then_some(s);
         }
         let mut list = !self.list.marked.is_empty();
-        let (mut firsts, mut ends): (Vec<Mark>, Vec<Mark>) = Default::default();
+        let (mut firsts, mut signals, mut ends): (Vec<Mark>, Vec<Mark>, Vec<Mark>) =
+            Default::default();
+        // The signals that come before the ends.
+        let mut first_end = 0;
         for mark in marks {
             match mark.source {
                 Source::Async => {
@@ -472,14 +507,31 @@ impl Handles {
                 }
                 Source::Pipe if !list => s.before.push_back(mark),
                 Source::Pipe => s.behind.push_back(mark),
-                Source::End => ends.push(mark),
+                Source::Signal => signals.push(mark),
+                Source::End => {
+                    // (macOS: libuv hears of the end of a child by an event of the kernel, before it looks at
+                    // its signals; Linux: by a signal, so it has its place among the others)
+                    if ends.is_empty() {
+                        first_end = signals.len();
+                    }
+                    ends.push(mark);
+                }
             }
         }
         s.before.extend(firsts);
         // (one SIGCHLD for all: libuv looks at its children in the order of their creation)
         ends.sort_by_key(|m| m.id);
-        s.behind.extend(ends);
-        let any = list || !s.before.is_empty() || !s.behind.is_empty();
+        if cfg!(target_os = "macos") {
+            s.behind.extend(ends);
+            s.signals.extend(signals);
+        } else {
+            let after = signals.split_off(first_end);
+            s.signals.extend(signals);
+            s.signals.extend(ends);
+            s.signals.extend(after);
+        }
+        s.read = !s.signals.is_empty();
+        let any = list || !s.before.is_empty() || !s.behind.is_empty() || s.read;
         any.then_some(s)
     }
 
@@ -532,6 +584,23 @@ impl Handles {
         })
     }
 
+    /// The next signal of the pass `s` (Linux: or the end of a child), behind all other marks ([`Order::Listed`]).
+    fn next_signal(&mut self, s: &mut Sweep) -> Option<Mark> {
+        if s.left == 0 {
+            if !std::mem::take(&mut s.read) {
+                return None;
+            }
+            ep9_platform::signal::dispatch();
+            self.look(None);
+            let new = self.later.extract_if(.., |m| m.source == Source::Signal);
+            s.signals.extend(new);
+            s.left = s.signals.len().min(READ);
+            s.read = s.left == READ;
+        }
+        s.left = s.left.checked_sub(1)?;
+        s.signals.pop_front()
+    }
+
     /// The next marked handle of the pass `s`, and what the mark comes from. Its mark is off: a send from now
     /// on is a new one.
     pub(super) fn next(&mut self, s: &mut Sweep) -> Option<(u32, Source)> {
@@ -541,13 +610,24 @@ impl Handles {
         loop {
             let mark = (s.before.pop_front())
                 .or_else(|| self.next_listed(s))
-                .or_else(|| s.behind.pop_front())?;
+                .or_else(|| s.behind.pop_front())
+                .or_else(|| self.next_signal(s))?;
             let Mark { id, source, .. } = mark;
-            let Some(h) = self.open.get(&id) else {
+            let Some(h) = self.open.get_mut(&id) else {
                 continue;
             };
             match source {
                 Source::First | Source::End if h.closing => continue,
+                Source::Signal => {
+                    let last = h.sent.signals.fetch_sub(1, Ordering::AcqRel) == 1;
+                    if h.closing {
+                        if last && std::mem::take(&mut h.waits) {
+                            self.late -= 1;
+                            self.closing.push(id);
+                        }
+                        continue;
+                    }
+                }
                 Source::First => {
                     if self.order == Order::Listed && self.list.at.is_none() {
                         self.start_list();
@@ -573,7 +653,7 @@ impl Handles {
                     continue;
                 }
                 Source::Async | Source::Pipe => {
-                    h.sent.store(false, Ordering::Release);
+                    h.sent.mark.store(false, Ordering::Release);
                     if source == Source::Pipe {
                         s.pipes.push(id);
                     }

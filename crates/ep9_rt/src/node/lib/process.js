@@ -252,7 +252,32 @@
   accessor('stdin', getStdin);
   accessor('stderr', getStderr);
 
-  // (a listener of a signal is not called yet: the signal does what it does by default)
+  // Signals (node's lib/internal/process/signal.js): the first listener of a signal starts a watch
+  // (node/signals.rs), and the end of the last one gives the default action back. No watch keeps the loop
+  // alive.
+  let signals;
+  // The name of a signal -> { id, run }.
+  const watches = new Map();
+  const signalNumber = (type) =>
+    (typeof type === 'string' && type.startsWith('SIG') ? (signals ??= n.signals())[type] : undefined);
+
+  function startListeningIfSignal(type) {
+    const number = signalNumber(type);
+    if (number === undefined || watches.has(type)) return;
+    // (0: this is a worker, which gets no signal)
+    const id = n.watchSignal(number);
+    if (id < 0) throw new (n.load('ep9:uv').ErrnoException)(id, 'uv_signal_start');
+    watches.set(type, { id, run: process.emit.bind(process, type, type, number) });
+  }
+
+  function stopListeningIfSignal(type) {
+    const watch = watches.get(type);
+    if (watch !== undefined && process.listenerCount(type) === 0) {
+      n.unwatchSignal(watch.id);
+      watches.delete(type);
+    }
+  }
+
   process._kill = n.kill;
   process.abort = n.abort;
   process.getBuiltinModule = function getBuiltinModule(id) {
@@ -317,6 +342,8 @@
   process.emitWarning = function emitWarning(warning, type, code, ctor) {
     more().emitWarning(warning, type, code, ctor);
   };
+  process.on('newListener', startListeningIfSignal);
+  process.on('removeListener', stopListeningIfSignal);
   process.on('warning', (warning) => more().onWarning(warning));
 
   // (a program may put its own functions into process.emit and process.reallyExit)
@@ -366,6 +393,12 @@
     },
     exit(code) {
       if (n.startExit()) process.emit('exit', code);
+    },
+    // A signal came for the watch `id` (it may have ended since).
+    signal(id) {
+      for (const watch of watches.values()) {
+        if (watch.id === id) return watch.run();
+      }
     },
     // An event of a stream (node/stdio.rs).
     stream(id, kind, value, data) {

@@ -592,6 +592,15 @@
     return name;
   }
 
+  function signalHandler(sig) {
+    write(sig, 'Signal', undefined, undefined);
+  }
+
+  function watchSignal() {
+    process.removeListener(settings.signal, signalHandler);
+    if (settings.reportOnSignal) process.on(settings.signal, signalHandler);
+  }
+
   const report = {
     writeReport(file, err) {
       if (typeof file === 'object' && file !== null) {
@@ -639,9 +648,11 @@
       const capitals = signals[sig.toUpperCase()] !== undefined ? ' (signals must use all capital letters)' : '';
       throw new uv.ERR_UNKNOWN_SIGNAL(`${sig}${capitals}`);
     }
+    process.removeListener(settings.signal, signalHandler);
     settings.signal = sig;
+    watchSignal();
   });
-  // (they need a report from the end of the process, or from a signal: not built)
+  // (these two need a report from the end of the process: not built)
   function notYet(name) {
     setting(name, (trigger) => {
       validateBoolean(trigger, 'trigger');
@@ -650,7 +661,11 @@
     });
   }
   notYet('reportOnFatalError');
-  notYet('reportOnSignal');
+  setting('reportOnSignal', (trigger) => {
+    validateBoolean(trigger, 'trigger');
+    settings.reportOnSignal = trigger;
+    watchSignal();
+  });
   notYet('reportOnUncaughtException');
   setting('excludeEnv', (value) => {
     validateBoolean(value, 'excludeEnv');

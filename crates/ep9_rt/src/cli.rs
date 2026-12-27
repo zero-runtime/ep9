@@ -303,6 +303,8 @@ fn run_opts_traced(front: &Front, opts: RuntimeOptions, mut trace: Trace) -> Exi
     let after_run = front.after_run;
     trace.mark("args");
     std::panic::set_hook(Box::new(move |info| internal_error(program, info)));
+    // There is no host here whose handlers of signals must come back.
+    ep9_platform::signal::own_process();
     let worker = spawn(opts, move |start| {
         trace.mark("thread start");
         // Test hook (tests/cli.rs): a panic on the isolate thread.
