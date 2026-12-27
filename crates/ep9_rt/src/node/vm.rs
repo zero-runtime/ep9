@@ -204,7 +204,7 @@ fn place<'s>(
 /// Makes `node:vm`: the host functions, then `lib/vm.js` with them.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let table: [(&str, u32, HostFn); 8] = [
-        ("mark", 1, super::stack::host_mark),
+        ("errors", 0, super::event_target::host_errors),
         ("place", 1, place),
         ("makeContext", 1, make_context),
         ("compile", 6, compile),

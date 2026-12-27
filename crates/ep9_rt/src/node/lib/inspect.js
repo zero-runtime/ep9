@@ -39,15 +39,11 @@
 //                      inspect.colors at each call, as node does)
 //   crossStylize(f)    node's stylize wrapper for a value that is not an instance of this
 //                      realm's Object: calls f, gives its text or the value
-//   errors             node's error builders (lib/internal/errors.js): invalidArgType
-//                      (ERR_INVALID_ARG_TYPE), invalidArgValue (ERR_INVALID_ARG_VALUE),
-//                      outOfRange (ERR_OUT_OF_RANGE), codeError(Base, code, message, before)
+//   errors             n.errors, the makers of node's errors (node/errors/classes.rs): invalidArgType,
+//                      invalidArgValue, outOfRange, codeError
 // Captured when the file runs (RT-PRIMORDIALS): Object.assign, Object.defineProperty,
-// Object.seal, Object.setPrototypeOf, Array.isArray, Array.prototype.includes, .join, .push,
-// .slice, .indexOf, .splice, String.prototype.endsWith, .includes, .slice, .startsWith,
-// .indexOf, .toLowerCase, RegExp.prototype.exec, JSON.stringify, Number.isInteger,
-// Math.abs, String; each is called through `call` (Function.prototype.call, bound). Also
-// taken for node/inspect.rs: Array.prototype.sort, Object.prototype.toString.
+// Object.seal, Object.setPrototypeOf. Also taken for node/inspect.rs and node/console.rs: JSON.stringify,
+// Number.parseInt, Number.parseFloat, Array.prototype.sort, Object.prototype.toString.
 (function (n) {
   'use strict';
 
@@ -55,245 +51,13 @@
   const ObjectDefineProperty = Object.defineProperty;
   const ObjectSeal = Object.seal;
   const ObjectSetPrototypeOf = Object.setPrototypeOf;
-  const ArrayIsArray = Array.isArray;
-  const ArrayPrototypeIncludes = Array.prototype.includes;
-  const ArrayPrototypeIndexOf = Array.prototype.indexOf;
-  const ArrayPrototypeJoin = Array.prototype.join;
-  const ArrayPrototypePush = Array.prototype.push;
-  const ArrayPrototypeSlice = Array.prototype.slice;
-  const ArrayPrototypeSplice = Array.prototype.splice;
-  const StringPrototypeEndsWith = String.prototype.endsWith;
-  const StringPrototypeIncludes = String.prototype.includes;
-  const StringPrototypeIndexOf = String.prototype.indexOf;
-  const StringPrototypeSlice = String.prototype.slice;
-  const StringPrototypeStartsWith = String.prototype.startsWith;
-  const StringPrototypeToLowerCase = String.prototype.toLowerCase;
-  const RegExpPrototypeExec = RegExp.prototype.exec;
   const JSONStringify = JSON.stringify;
   const NumberParseInt = Number.parseInt;
   const NumberParseFloat = Number.parseFloat;
   const ArrayPrototypeSort = Array.prototype.sort;
   const ObjectPrototypeToString = Object.prototype.toString;
-  const NumberIsInteger = Number.isInteger;
-  const MathAbs = Math.abs;
-  const StringCtor = String;
-  const TypeErrorCtor = TypeError;
-  const RangeErrorCtor = RangeError;
-  const call = Function.prototype.call.bind(Function.prototype.call);
 
-  const { inspect, mark } = n;
-
-  // ---- node's error builders (lib/internal/errors.js) ----------------------------------------
-
-  // An error with node's code: `code` (enumerable), the code in String(e) and in the first line
-  // of the stack (node: "TypeError [ERR_INVALID_ARG_TYPE]: ..."; kIsNodeError is `mark` here).
-  // node v24 sets `code` as a class field (before the message), and `before(e)`, if given,
-  // runs after it (node's message function sets keys then, as ERR_FALSY_VALUE_REJECTION sets
-  // `reason`). ep9: toString is an own property (node: a method of the error class).
-  function codeError(Base, code, message, before) {
-    const e = new Base(message);
-    e.code = code;
-    if (before !== undefined) before(e);
-    ObjectDefineProperty(e, 'toString', {
-      __proto__: null,
-      value() {
-        return `${this.name} [${code}]: ${this.message}`;
-      },
-      writable: true,
-      enumerable: false,
-      configurable: true,
-    });
-    return mark(e);
-  }
-
-  const classRegExp = /^[A-Z][a-zA-Z0-9]*$/;
-
-  // Sorted by a rough estimate on most frequently used entries.
-  const kTypes = [
-    'string',
-    'function',
-    'number',
-    'object',
-    // Accept 'Function' and 'Object' as alternative to the lower cased version.
-    'Function',
-    'Object',
-    'boolean',
-    'bigint',
-    'symbol',
-  ];
-
-  function formatList(array, type = 'and') {
-    switch (array.length) {
-      case 0: return '';
-      case 1: return `${array[0]}`;
-      case 2: return `${array[0]} ${type} ${array[1]}`;
-      case 3: return `${array[0]}, ${array[1]}, ${type} ${array[2]}`;
-      default:
-        return `${call(ArrayPrototypeJoin, call(ArrayPrototypeSlice, array, 0, -1), ', ')}, ${type} ${array[array.length - 1]}`;
-    }
-  }
-
-  function addNumericalSeparator(val) {
-    let res = '';
-    let i = val.length;
-    const start = val[0] === '-' ? 1 : 0;
-    for (; i >= start + 4; i -= 3) {
-      res = `_${call(StringPrototypeSlice, val, i - 3, i)}${res}`;
-    }
-    return `${call(StringPrototypeSlice, val, 0, i)}${res}`;
-  }
-
-  function determineSpecificType(value) {
-    if (value === null) {
-      return 'null';
-    } else if (value === undefined) {
-      return 'undefined';
-    }
-
-    const type = typeof value;
-
-    switch (type) {
-      case 'bigint':
-        return `type bigint (${value}n)`;
-      case 'number':
-        if (value === 0) {
-          return 1 / value === -Infinity ? 'type number (-0)' : 'type number (0)';
-        } else if (value !== value) { // eslint-disable-line no-self-compare
-          return 'type number (NaN)';
-        } else if (value === Infinity) {
-          return 'type number (Infinity)';
-        } else if (value === -Infinity) {
-          return 'type number (-Infinity)';
-        }
-        return `type number (${value})`;
-      case 'boolean':
-        return value ? 'type boolean (true)' : 'type boolean (false)';
-      case 'symbol':
-        return `type symbol (${StringCtor(value)})`;
-      case 'function':
-        return `function ${value.name}`;
-      case 'object': {
-        // `constructor` may be user-controlled: it need not be an object, and
-        // its `name` need not be a non-empty string. Reading either can invoke
-        // an accessor, so read each one once.
-        const name = value.constructor?.name;
-        if (typeof name === 'string' && name !== '') {
-          return `an instance of ${name}`;
-        }
-        return `${inspect(value, { depth: -1 })}`;
-      }
-      case 'string':
-        value.length > 28 && (value = `${call(StringPrototypeSlice, value, 0, 25)}...`);
-        if (call(StringPrototypeIndexOf, value, "'") === -1) {
-          return `type string ('${value}')`;
-        }
-        return `type string (${JSONStringify(value)})`;
-      default:
-        value = inspect(value, { colors: false });
-        if (value.length > 28) {
-          value = `${call(StringPrototypeSlice, value, 0, 25)}...`;
-        }
-
-        return `type ${type} (${value})`;
-    }
-  }
-
-  // ERR_INVALID_ARG_TYPE (a TypeError).
-  function invalidArgType(name, expected, actual) {
-    if (!ArrayIsArray(expected)) {
-      expected = [expected];
-    }
-
-    let msg = 'The ';
-    if (call(StringPrototypeEndsWith, name, ' argument')) {
-      // For cases like 'first argument'
-      msg += `${name} `;
-    } else {
-      const type = call(StringPrototypeIncludes, name, '.') ? 'property' : 'argument';
-      msg += `"${name}" ${type} `;
-    }
-    msg += 'must be ';
-
-    const types = [];
-    const instances = [];
-    const other = [];
-
-    for (const value of expected) {
-      if (call(ArrayPrototypeIncludes, kTypes, value)) {
-        call(ArrayPrototypePush, types, call(StringPrototypeToLowerCase, value));
-      } else if (call(RegExpPrototypeExec, classRegExp, value) !== null) {
-        call(ArrayPrototypePush, instances, value);
-      } else {
-        call(ArrayPrototypePush, other, value);
-      }
-    }
-
-    // Special handle `object` in case other instances are allowed to outline
-    // the differences between each other.
-    if (instances.length > 0) {
-      const pos = call(ArrayPrototypeIndexOf, types, 'object');
-      if (pos !== -1) {
-        call(ArrayPrototypeSplice, types, pos, 1);
-        call(ArrayPrototypePush, instances, 'Object');
-      }
-    }
-
-    if (types.length > 0) {
-      msg += `${types.length > 1 ? 'one of type' : 'of type'} ${formatList(types, 'or')}`;
-      if (instances.length > 0 || other.length > 0)
-        msg += ' or ';
-    }
-
-    if (instances.length > 0) {
-      msg += `an instance of ${formatList(instances, 'or')}`;
-      if (other.length > 0)
-        msg += ' or ';
-    }
-
-    if (other.length > 0) {
-      if (other.length > 1) {
-        msg += `one of ${formatList(other, 'or')}`;
-      } else {
-        if (call(StringPrototypeToLowerCase, other[0]) !== other[0])
-          msg += 'an ';
-        msg += `${other[0]}`;
-      }
-    }
-
-    msg += `. Received ${determineSpecificType(actual)}`;
-
-    return codeError(TypeErrorCtor, 'ERR_INVALID_ARG_TYPE', msg);
-  }
-
-  // ERR_INVALID_ARG_VALUE (a TypeError, or a RangeError with Base).
-  function invalidArgValue(name, value, reason = 'is invalid', Base = TypeErrorCtor) {
-    let inspected = inspect(value);
-    if (inspected.length > 128) {
-      inspected = `${call(StringPrototypeSlice, inspected, 0, 128)}...`;
-    }
-    const type = call(StringPrototypeIncludes, name, '.') ? 'property' : 'argument';
-    return codeError(Base, 'ERR_INVALID_ARG_VALUE', `The ${type} '${name}' ${reason}. Received ${inspected}`);
-  }
-
-  // ERR_OUT_OF_RANGE (a RangeError).
-  function outOfRange(str, range, input, replaceDefaultBoolean = false) {
-    let msg = replaceDefaultBoolean ? str :
-      `The value of "${str}" is out of range.`;
-    let received;
-    if (NumberIsInteger(input) && MathAbs(input) > 2 ** 32) {
-      received = addNumericalSeparator(StringCtor(input));
-    } else if (typeof input === 'bigint') {
-      received = StringCtor(input);
-      if (input > 2n ** 32n || input < -(2n ** 32n)) {
-        received = addNumericalSeparator(received);
-      }
-      received += 'n';
-    } else {
-      received = inspect(input);
-    }
-    msg += ` It must be ${range}. Received ${received}`;
-    return codeError(RangeErrorCtor, 'ERR_OUT_OF_RANGE', msg);
-  }
+  const { inspect, errors } = n;
 
   const inspectDefaultOptions = ObjectSeal({
     showHidden: false,
@@ -320,7 +84,7 @@
     set(options) {
       // node's validateObject(options, 'options'): an object, not null and not an array.
       if (options === null || typeof options !== 'object' || Array.isArray(options)) {
-        throw invalidArgType('options', 'Object', options);
+        throw errors.invalidArgType('options', 'Object', options);
       }
       return ObjectAssign(inspectDefaultOptions, options);
     },
@@ -463,7 +227,7 @@
     stylizeNoColor,
     stylizeWithColor,
     crossStylize,
-    errors: { __proto__: null, invalidArgType, invalidArgValue, outOfRange, codeError },
+    errors,
     // The built-ins that node's formatWithOptions (%i, %f, %j) and formatValue (the sorted
     // option, formatError) call as primordials, taken when this file runs; node/console.rs
     // and node/inspect.rs call them.

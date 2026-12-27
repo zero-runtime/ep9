@@ -21,23 +21,17 @@
 
 // Ported for ep9 from Node.js lib/vm.js (the option checks of Script, createContext,
 // compileFunction and the runIn* functions, in node's order; getContextOptions as
-// contextArgs), lib/internal/errors.js (the ERR_INVALID_ARG_TYPE builder with kTypes and
-// formatList as list, the ERR_OUT_OF_RANGE and ERR_INVALID_ARG_VALUE builders,
-// addNumericalSeparator as grouped, determineSpecificType as describe) and
-// lib/internal/validators.js (validateObject, validateInt32, validateUint32, validateOneOf
-// and the other checks). MIT (THIRD-PARTY-LICENSE, "Node.js"). Checked against the sources in
-// the node v24.22.2 binary; `describe` has the form of v24.11.1 and older (`'name' in
-// value.constructor`). The e2e reference node is v24.22.1. The port has no recorded source
-// commit.
-// ep9 changes: no primordials and no internal modules (plain built-ins, local error objects
-// with node's codes and texts); a context is a realm, joined to its sandbox by the sync below
+// contextArgs). MIT (THIRD-PARTY-LICENSE, "Node.js"). Checked against the sources in the node
+// v24.22.2 binary. The e2e reference node is v24.22.1. The port has no recorded source commit.
+// ep9 changes: no primordials and no internal modules (plain built-ins; the errors and the checks
+// are those of node/errors, `n.errors()`); a context is a realm, joined to its sandbox by the sync below
 // in place of V8's interceptors; the file is one function expression. The sandbox sync, the
 // arrow lines and the compileFunction wrapper are ep9's own code.
 //
 // The node:vm module of ep9_rt (map M4 W8; lane L5 design section 8, "later: vm").
 //
 // The completion value is a function (n) -> the exports; node/vm.rs calls it once, at the first
-// use of node:vm. n holds the host functions of node/vm.rs: makeContext, compile, run,
+// use of node:vm. n holds the host functions of node/vm.rs: errors, makeContext, compile, run,
 // evaluate, release, isProxy.
 //
 // A context is a realm. Its global object G is not the sandbox S that the program gives to
@@ -84,187 +78,33 @@
   const ReflectOwnKeys = Reflect.ownKeys;
   const ReflectDeleteProperty = Reflect.deleteProperty;
   const ReflectDefineProperty = Reflect.defineProperty;
-  const ArrayIsArray = Array.isArray;
   const NumberIsInteger = Number.isInteger;
-  const isView = ArrayBuffer.isView;
   const ProxyCtor = Proxy;
   const TypeErrorCtor = TypeError;
-  const RangeErrorCtor = RangeError;
   const SyntaxErrorCtor = SyntaxError;
 
-  // ---- node's error forms ------------------------------------------------------------------
+  // ---- node's errors and checks (node/errors) ------------------------------------------------
 
-  // An error with node's code: `code` (enumerable) and the code in String(e) and in the first
-  // line of the stack (node: "TypeError [ERR_INVALID_ARG_TYPE]: ...").
-  function codeError(Base, code, message) {
-    const e = new Base(message);
-    defineProperty(e, 'toString', {
-      value() {
-        return `${this.name} [${code}]: ${this.message}`;
-      },
-      writable: true,
-      enumerable: false,
-      configurable: true,
-    });
-    e.code = code;
-    return n.mark(e);
-  }
-
-  // node's text of a value in an ERR_INVALID_ARG_TYPE message.
-  function describe(v) {
-    if (v === null) return 'null';
-    if (v === undefined) return 'undefined';
-    switch (typeof v) {
-      case 'bigint':
-        return `type bigint (${v}n)`;
-      case 'number':
-        if (v === 0) return 1 / v === -Infinity ? 'type number (-0)' : 'type number (0)';
-        return `type number (${v})`;
-      case 'boolean':
-        return `type boolean (${v})`;
-      case 'symbol':
-        return `type symbol (${String(v)})`;
-      case 'function':
-        return `function ${v.name}`;
-      case 'object':
-        if (v.constructor && 'name' in v.constructor) return `an instance of ${v.constructor.name}`;
-        return ReflectOwnKeys(v).length === 0 ? '[Object: null prototype] {}' : '[Object: null prototype]';
-      case 'string': {
-        const s = v.length > 28 ? `${v.slice(0, 25)}...` : v;
-        return s.includes("'") ? `type string (${JSON.stringify(s)})` : `type string ('${s}')`;
-      }
-      default:
-        return `type ${typeof v}`;
-    }
-  }
-
-  // node's util.inspect text of a primitive (ERR_OUT_OF_RANGE, ERR_INVALID_ARG_VALUE).
-  function inspect(v) {
-    if (typeof v === 'string') {
-      if (!v.includes("'")) return `'${v}'`;
-      if (!v.includes('"')) return `"${v}"`;
-      return `\`${v}\``;
-    }
-    if (typeof v === 'number') return is(v, -0) ? '-0' : String(v);
-    if (typeof v === 'bigint') return `${v}n`;
-    if (v !== null && (typeof v === 'object' || typeof v === 'function')) return describe(v);
-    return String(v);
-  }
-
-  const kTypes = ['string', 'function', 'number', 'object', 'Function', 'Object', 'boolean', 'bigint', 'symbol'];
-  const classRe = /^([A-Z][a-z0-9]*)+$/;
-
-  function list(items, joiner) {
-    if (items.length > 2) return `${items.slice(0, -1).join(', ')}, or ${items[items.length - 1]}`;
-    return items.join(joiner);
-  }
-
-  function invalidArgType(name, expected, actual) {
-    const kind = name.includes('.') ? 'property' : 'argument';
-    let msg = `The "${name}" ${kind} must be `;
-    const types = [];
-    const instances = [];
-    const other = [];
-    for (const e of ArrayIsArray(expected) ? expected : [expected]) {
-      if (kTypes.includes(e)) types.push(e.toLowerCase());
-      else if (classRe.test(e)) instances.push(e);
-      else other.push(e);
-    }
-    if (instances.length > 0 && types.includes('object')) {
-      types.splice(types.indexOf('object'), 1);
-      instances.push('Object');
-    }
-    if (types.length > 0) {
-      msg += types.length > 1 ? `one of type ${list(types, ' or ')}` : `of type ${types[0]}`;
-      if (instances.length > 0 || other.length > 0) msg += ' or ';
-    }
-    if (instances.length > 0) {
-      msg += `an instance of ${list(instances, ' or ')}`;
-      if (other.length > 0) msg += ' or ';
-    }
-    if (other.length > 0) {
-      if (other.length > 1) msg += `one of ${list(other, ' or ')}`;
-      else msg += `${other[0].toLowerCase() !== other[0] ? 'an ' : ''}${other[0]}`;
-    }
-    return codeError(TypeErrorCtor, 'ERR_INVALID_ARG_TYPE', `${msg}. Received ${describe(actual)}`);
-  }
-
-  // node's 1_000_000 form of a large integer.
-  function grouped(text) {
-    let res = '';
-    let i = text.length;
-    const start = text[0] === '-' ? 1 : 0;
-    for (; i >= start + 4; i -= 3) res = `_${text.slice(i - 3, i)}${res}`;
-    return `${text.slice(0, i)}${res}`;
-  }
-
-  function outOfRange(name, range, input) {
-    const received = NumberIsInteger(input) && Math.abs(input) > 2 ** 32 ? grouped(String(input)) : inspect(input);
-    return codeError(RangeErrorCtor, 'ERR_OUT_OF_RANGE', `The value of "${name}" is out of range. It must be ${range}. Received ${received}`);
-  }
-
-  function invalidArgValue(name, value, reason) {
-    let shown = inspect(value);
-    if (shown.length > 128) shown = `${shown.slice(0, 128)}...`;
-    const kind = name.includes('.') ? 'property' : 'argument';
-    return codeError(TypeErrorCtor, 'ERR_INVALID_ARG_VALUE', `The ${kind} '${name}' ${reason}. Received ${shown}`);
-  }
+  const {
+    invalidArgType,
+    invalidArgValue,
+    validateArray,
+    validateBoolean,
+    validateBuffer,
+    validateInt32,
+    validateObject,
+    validateOneOf,
+    validateString,
+    validateUint32,
+  } = n.errors();
+  // node's kValidateObjectAllowNullable and kValidateObjectAllowArray.
+  const kAllowNull = 1;
+  const kAllowArray = 2;
 
   // An option value that asks for a feature ep9_rt does not have: refused before any code runs,
   // never dropped (Codex rt-vm finding 2).
   function unsupported(name, value) {
     return invalidArgValue(name, value, 'is not supported by ep9_rt');
-  }
-
-  // ---- node's argument checks ----------------------------------------------------------------
-
-  const kAllowNull = 1;
-  const kAllowArray = 2;
-
-  function validateObject(v, name, flags = 0) {
-    if (v === null) {
-      if (flags & kAllowNull) return;
-      throw invalidArgType(name, 'Object', v);
-    }
-    if (typeof v !== 'object' || (!(flags & kAllowArray) && ArrayIsArray(v))) {
-      throw invalidArgType(name, 'Object', v);
-    }
-  }
-
-  function validateString(v, name) {
-    if (typeof v !== 'string') throw invalidArgType(name, 'string', v);
-  }
-
-  function validateBoolean(v, name) {
-    if (typeof v !== 'boolean') throw invalidArgType(name, 'boolean', v);
-  }
-
-  function validateInt32(v, name) {
-    if (typeof v !== 'number') throw invalidArgType(name, 'number', v);
-    if (!NumberIsInteger(v)) throw outOfRange(name, 'an integer', v);
-    if (v < -2147483648 || v > 2147483647) throw outOfRange(name, '>= -2147483648 && <= 2147483647', v);
-  }
-
-  function validateUint32(v, name, positive) {
-    if (typeof v !== 'number') throw invalidArgType(name, 'number', v);
-    if (!NumberIsInteger(v)) throw outOfRange(name, 'an integer', v);
-    const min = positive ? 1 : 0;
-    if (v < min || v > 4294967295) throw outOfRange(name, `>= ${min} && <= 4294967295`, v);
-  }
-
-  function validateArray(v, name) {
-    if (!ArrayIsArray(v)) throw invalidArgType(name, 'Array', v);
-  }
-
-  function validateBuffer(v, name) {
-    if (!isView(v)) throw invalidArgType(name, ['Buffer', 'TypedArray', 'DataView'], v);
-  }
-
-  function validateOneOf(v, name, allowed) {
-    if (!allowed.includes(v)) {
-      const text = allowed.map((a) => (typeof a === 'string' ? `'${a}'` : String(a))).join(', ');
-      throw invalidArgValue(name, v, `must be one of: ${text}`);
-    }
   }
 
   // ---- contexts ------------------------------------------------------------------------------
@@ -346,7 +186,7 @@
   }
 
   function isContext(object) {
-    validateObject(object, 'object', kAllowArray);
+    if (object === null || typeof object !== 'object') validateObject(object, 'object', kAllowArray);
     return contexts.has(object);
   }
 

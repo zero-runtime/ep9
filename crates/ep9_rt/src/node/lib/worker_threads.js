@@ -14,6 +14,7 @@
 
   const errors = n.errors();
   const {
+    codedTypeError,
     makeNodeErrorWithCode,
     validateNumber,
   } = errors;
@@ -26,7 +27,6 @@
 
   const ERR_METHOD_NOT_IMPLEMENTED = makeNodeErrorWithCode(Error, 'ERR_METHOD_NOT_IMPLEMENTED',
     (name) => `The ${name} method is not implemented`);
-  const INVALID_ARG = makeNodeErrorWithCode(TypeError, 'ERR_INVALID_ARG_TYPE', (text) => text);
   const ERR_CLOSED_MESSAGE_PORT = makeNodeErrorWithCode(Error, 'ERR_CLOSED_MESSAGE_PORT',
     () => 'Cannot send data on closed MessagePort');
   const ERR_WORKER_MESSAGING_FAILED = makeNodeErrorWithCode(Error, 'ERR_WORKER_MESSAGING_FAILED',
@@ -73,11 +73,12 @@
   function moveMessagePortToContext() {
     const { 0: port, 1: contextifiedSandbox } = arguments;
     const open = io.isOpen(port);
-    if (open === undefined) throw new INVALID_ARG('The "port" argument must be a MessagePort instance');
+    // (C++ makes this error in node: no code in its head)
+    if (open === undefined) throw codedTypeError('The "port" argument must be a MessagePort instance', 'ERR_INVALID_ARG_TYPE');
     if (!open) throw new ERR_CLOSED_MESSAGE_PORT();
     if (contextifiedSandbox === null || typeof contextifiedSandbox !== 'object' ||
         !n.load('node:vm').isContext(contextifiedSandbox)) {
-      throw new INVALID_ARG('Invalid context argument');
+      throw codedTypeError('Invalid context argument', 'ERR_INVALID_ARG_TYPE');
     }
     throw new ERR_METHOD_NOT_IMPLEMENTED('moveMessagePortToContext()');
   }
