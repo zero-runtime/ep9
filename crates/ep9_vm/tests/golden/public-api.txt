@@ -331,6 +331,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn construct(&mut self, impl core::convert::Int
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn construct_args(&mut self, impl core::convert::Into<Local<'s>>, Rest<'s>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn construct_built(&mut self, impl core::convert::Into<Local<'s>>, ArgsBuilder<'s>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn construct_promise(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn construct_super(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &[Local<'s>], Local<'s>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn copy_buffer_bytes(&mut self, impl core::convert::Into<Local<'s>>, u64, impl core::convert::Into<Local<'s>>, u64, u64) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn create_array_from_list(&mut self, &[Local<'s>]) -> ep9_value::JsResult<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn create_array_iterator(&mut self, impl core::convert::Into<Local<'s, JsObject>>, ArrayIterKind) -> Local<'s, JsObject>
@@ -352,6 +353,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn debug_hold(&mut self, impl core::convert::In
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn debug_poll(&mut self) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn debugger(&self) -> core::option::Option<Debugger<'_>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn default_locale(&mut self) -> core::option::Option<alloc::string::String>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn define_host_members(&mut self, impl core::convert::Into<Local<'s, JsObject>>, HostTableFn, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn define_own_property(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>, PropertyDescriptor<'s>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn define_property_or_throw(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>, PropertyDescriptor<'s>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn delete(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl IntoKey<'s>) -> ep9_value::JsResult<bool>
@@ -499,6 +501,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_collection_iterator(&mut self, impl core
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_data_view(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, u64, core::option::Option<u64>) -> ep9_value::JsResult<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_error_object(&mut self, impl core::convert::Into<Local<'s, JsObject>>, core::option::Option<Local<'s, JsString>>) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_finalization_registry(&mut self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> Local<'s, JsObject>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_host_class(&mut self, HostTableFn, impl core::convert::Into<Local<'s>>, core::option::Option<Local<'s, JsFunction>>) -> ep9_value::JsResult<Local<'s, JsFunction>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object(&mut self) -> Local<'s, JsObject>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_from(&mut self, impl core::convert::Into<Local<'s, JsObject>>, &[Local<'s>]) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn new_object_like(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsObject>>
@@ -570,6 +573,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn proxy_parts(&self, impl core::convert::Into<
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn proxy_revoke(&mut self, impl core::convert::Into<Local<'s>>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn push_code_units(&self, Local<'s, FlatStr>, usize, usize, &mut alloc::vec::Vec<u16>)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn push_substrings(&mut self, Local<'s, JsArray>, impl core::convert::Into<Local<'s, JsString>>, &[(u32, u32)]) -> ep9_value::JsResult<()>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn put(&mut self, impl core::convert::Into<Local<'s>>, impl IntoKey<'s>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn put_element(&mut self, impl core::convert::Into<Local<'s, JsArray>>, u64, Local<'s>, u64) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn put_late(&mut self, &mut LateArray<'s>, u64, Local<'s>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn put_own(&mut self, Local<'s, JsObject>, Local<'s, JsKey>, Local<'s>) -> ep9_value::JsResult<()>
@@ -905,6 +909,51 @@ ep9_vm::FlatStr :: impl core::marker::Send for FlatStr (auto)
 ep9_vm::FlatStr :: impl core::marker::Sync for FlatStr (auto)
 ep9_vm::HostCx :: type HostCx<'s> = Cx<'s>
 ep9_vm::HostFn :: type HostFn = for<'s> fn(&mut Cx<'s>, Local<'s>, Args<'s>, Local<'s>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::HostForm :: fn answer<'s>(&mut Cx<'s>, Local<'s>, Local<'s>, Local<'s>) -> core::option::Option<Local<'s>>
+ep9_vm::HostForm :: trait HostForm
+ep9_vm::HostKey :: enum HostKey
+ep9_vm::HostKey :: impl core::clone::Clone for HostKey
+ep9_vm::HostKey :: impl core::clone::TrivialClone for HostKey
+ep9_vm::HostKey :: impl core::convert::From<&'static str> for HostKey
+ep9_vm::HostKey :: impl core::convert::From<WellKnownSymbol> for HostKey
+ep9_vm::HostKey :: impl core::fmt::Debug for HostKey
+ep9_vm::HostKey :: impl core::marker::Copy for HostKey
+ep9_vm::HostKey :: impl core::marker::Send for HostKey (auto)
+ep9_vm::HostKey :: impl core::marker::Sync for HostKey (auto)
+ep9_vm::HostKey :: variant For(&'static str)
+ep9_vm::HostKey :: variant Item(u32)
+ep9_vm::HostKey :: variant Symbol(WellKnownSymbol)
+ep9_vm::HostKey :: variant Text(&'static str)
+ep9_vm::HostMember :: impl HostMember
+ep9_vm::HostMember :: impl HostMember :: fn attrs(&mut self, PropAttrs) -> &mut HostMember
+ep9_vm::HostMember :: impl HostMember :: fn constructs(&mut self) -> &mut HostMember
+ep9_vm::HostMember :: impl HostMember :: fn enumerable(&mut self) -> &mut HostMember
+ep9_vm::HostMember :: impl HostMember :: fn named(&mut self, &'static str) -> &mut HostMember
+ep9_vm::HostMember :: impl HostMember :: fn short<F: HostForm>(&mut self, u32) -> &mut HostMember
+ep9_vm::HostMember :: impl HostMember :: fn short_getter<F: HostForm>(&mut self) -> &mut HostMember
+ep9_vm::HostMember :: impl core::marker::Send for HostMember (auto)
+ep9_vm::HostMember :: impl core::marker::Sync for HostMember (auto)
+ep9_vm::HostMember :: struct HostMember { .. }
+ep9_vm::HostTable :: impl HostTable
+ep9_vm::HostTable :: impl HostTable :: fn accessor(&mut self, impl core::convert::Into<HostKey>, HostFn, HostFn) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn boolean(&mut self, impl core::convert::Into<HostKey>, bool) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn class(&mut self, &'static str, u32, HostFn)
+ep9_vm::HostTable :: impl HostTable :: fn constructor(&mut self) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn file(&mut self, &'static str)
+ep9_vm::HostTable :: impl HostTable :: fn function_class(&mut self, &'static str, u32, HostFn)
+ep9_vm::HostTable :: impl HostTable :: fn getter(&mut self, impl core::convert::Into<HostKey>, HostFn) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn item(&mut self, impl core::convert::Into<HostKey>, u32) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn method(&mut self, impl core::convert::Into<HostKey>, u32, HostFn) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn number(&mut self, impl core::convert::Into<HostKey>, f64) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn on_class(&mut self)
+ep9_vm::HostTable :: impl HostTable :: fn on_prototype(&mut self)
+ep9_vm::HostTable :: impl HostTable :: fn same(&mut self, impl core::convert::Into<HostKey>, &'static str) -> &mut HostMember
+ep9_vm::HostTable :: impl HostTable :: fn text(&mut self, impl core::convert::Into<HostKey>, &'static str) -> &mut HostMember
+ep9_vm::HostTable :: impl core::default::Default for HostTable
+ep9_vm::HostTable :: impl core::marker::Send for HostTable (auto)
+ep9_vm::HostTable :: impl core::marker::Sync for HostTable (auto)
+ep9_vm::HostTable :: struct HostTable { .. }
+ep9_vm::HostTableFn :: type HostTableFn = fn(&mut HostTable)
 ep9_vm::InterruptHandle :: impl InterruptHandle
 ep9_vm::InterruptHandle :: impl InterruptHandle :: fn request(&self, alloc::boxed::Box<dyn core::ops::function::FnOnce() + core::marker::Send>)
 ep9_vm::InterruptHandle :: impl core::clone::Clone for InterruptHandle
@@ -1983,6 +2032,11 @@ ep9_vm::abi::DenseShift :: enum DenseShift<'s>
 ep9_vm::abi::Downcast :: trait Downcast: Sealed
 ep9_vm::abi::FlatStr :: enum FlatStr
 ep9_vm::abi::HostFn :: type HostFn = for<'s> fn(&mut Cx<'s>, Local<'s>, Args<'s>, Local<'s>) -> ep9_value::JsResult<Local<'s>>
+ep9_vm::abi::HostForm :: trait HostForm
+ep9_vm::abi::HostKey :: enum HostKey
+ep9_vm::abi::HostMember :: struct HostMember { .. }
+ep9_vm::abi::HostTable :: struct HostTable { .. }
+ep9_vm::abi::HostTableFn :: type HostTableFn = fn(&mut HostTable)
 ep9_vm::abi::IntoKey :: trait IntoKey<'s>
 ep9_vm::abi::IteratorRecord :: struct IteratorRecord<'s> { .. }
 ep9_vm::abi::JsArray :: enum JsArray

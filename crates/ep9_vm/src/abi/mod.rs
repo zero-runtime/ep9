@@ -1811,10 +1811,14 @@ impl<'s> Cx<'s> {
                 let units = crate::unit::with_lone_units(text, start, lone);
                 self.new_string_utf16(&units).map(Some)
             }
-            None => match self.rt().host_classes.text(info) {
-                Some(text) => self.new_string(&text).map(Some),
-                None => Ok(None),
-            },
+            None => {
+                let rt = self.rt();
+                let text = rt.host_classes.text(info);
+                match text.or_else(|| rt.host_tables.text(info)) {
+                    Some(text) => self.new_string(&text).map(Some),
+                    None => Ok(None),
+                }
+            }
         }
     }
 
@@ -1942,3 +1946,7 @@ pub(crate) use self::script::{EVAL_FILE, FUNCTION_FILE};
 // HOST-OBJECTS (H20 part 2; H40 HH-10): objects of one form (a `Timeout`, an `Immediate`): a copy of
 // the first one with other values, and its fields behind one test of the shape.
 mod host_objects;
+// HOST-CLASS (H20 part 2; H40 HH-10): the table form of a class, an object or a module whose functions
+// are all host functions.
+pub(crate) mod host_class;
+pub use self::host_class::{HostForm, HostKey, HostMember, HostTable, HostTableFn};

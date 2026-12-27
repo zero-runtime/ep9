@@ -1562,3 +1562,44 @@ path: ep9_vm::StackFrame = abi::StackFrame
 path: ep9_vm::StackHooks = abi::StackHooks
 path: ep9_vm::abi::StackFrame
 path: ep9_vm::abi::StackHooks
+abi: #[derive(Clone, Copy, Debug)] pub enum HostKey { Text(&'static str), Symbol(WellKnownSymbol), For(&'static str), Item(u32) }
+abi: #[derive(Default)] pub struct HostTable { .. }
+abi: impl From<&'static str> for HostKey
+abi: impl From<WellKnownSymbol> for HostKey
+abi: impl HostMember :: pub fn attrs(&mut self, PropAttrs) -> &mut HostMember
+abi: impl HostMember :: pub fn constructs(&mut self) -> &mut HostMember
+abi: impl HostMember :: pub fn enumerable(&mut self) -> &mut HostMember
+abi: impl HostMember :: pub fn named(&mut self, &'static str) -> &mut HostMember
+abi: impl HostMember :: pub fn short<F: HostForm>(&mut self, u32) -> &mut HostMember
+abi: impl HostMember :: pub fn short_getter<F: HostForm>(&mut self) -> &mut HostMember
+abi: impl HostTable :: pub fn accessor(&mut self, impl Into<HostKey>, HostFn, HostFn) -> &mut HostMember
+abi: impl HostTable :: pub fn boolean(&mut self, impl Into<HostKey>, bool) -> &mut HostMember
+abi: impl HostTable :: pub fn class(&mut self, &'static str, u32, HostFn)
+abi: impl HostTable :: pub fn constructor(&mut self) -> &mut HostMember
+abi: impl HostTable :: pub fn file(&mut self, &'static str)
+abi: impl HostTable :: pub fn function_class(&mut self, &'static str, u32, HostFn)
+abi: impl HostTable :: pub fn getter(&mut self, impl Into<HostKey>, HostFn) -> &mut HostMember
+abi: impl HostTable :: pub fn item(&mut self, impl Into<HostKey>, u32) -> &mut HostMember
+abi: impl HostTable :: pub fn method(&mut self, impl Into<HostKey>, u32, HostFn) -> &mut HostMember
+abi: impl HostTable :: pub fn number(&mut self, impl Into<HostKey>, f64) -> &mut HostMember
+abi: impl HostTable :: pub fn on_class(&mut self)
+abi: impl HostTable :: pub fn on_prototype(&mut self)
+abi: impl HostTable :: pub fn same(&mut self, impl Into<HostKey>, &'static str) -> &mut HostMember
+abi: impl HostTable :: pub fn text(&mut self, impl Into<HostKey>, &'static str) -> &mut HostMember
+abi: impl<'s> Cx<'s> :: pub fn construct_super(&mut self, impl Into<Local<'s, JsObject>>, &[Local<'s>], Local<'s>) -> JsResult<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn define_host_members(&mut self, impl Into<Local<'s, JsObject>>, HostTableFn, impl Into<Local<'s>>) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn new_host_class(&mut self, HostTableFn, impl Into<Local<'s>>, Option<Local<'s, JsFunction>>) -> JsResult<Local<'s, JsFunction>>
+abi: impl<'s> Cx<'s> :: pub fn put(&mut self, impl Into<Local<'s>>, impl IntoKey<'s>, impl Into<Local<'s>>) -> JsResult<()>
+abi: pub struct HostMember { .. }
+abi: pub trait HostForm { fn answer<'s>(&mut Cx<'s>, Local<'s>, Local<'s>, Local<'s>) -> Option<Local<'s>> }
+abi: pub type HostTableFn = fn(&mut HostTable)
+path: ep9_vm::HostForm = abi::HostForm
+path: ep9_vm::HostKey = abi::HostKey
+path: ep9_vm::HostMember = abi::HostMember
+path: ep9_vm::HostTable = abi::HostTable
+path: ep9_vm::HostTableFn = abi::HostTableFn
+path: ep9_vm::abi::HostForm
+path: ep9_vm::abi::HostKey
+path: ep9_vm::abi::HostMember
+path: ep9_vm::abi::HostTable
+path: ep9_vm::abi::HostTableFn

@@ -296,3 +296,6 @@ pub fn regexp_code_made(iso: &Isolate) -> Option<u32> {
         None
     }
 }
+
+// The table form of a class or a module of host functions (HH-10, `abi/host_class.rs`).
+pub use abi::{HostForm, HostKey, HostMember, HostTable, HostTableFn};

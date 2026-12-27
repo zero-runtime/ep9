@@ -290,6 +290,8 @@ pub(crate) struct Runtime {
     pub jobs: crate::jobs::JobState,
     /// The FunctionInfos of the host constructors (`Cx::new_builtin_constructor`, `abi/host_forms.rs`).
     pub(crate) host_classes: crate::abi::host_forms::HostClasses,
+    /// The FunctionInfos of the host tables that the isolate used (`Cx::new_host_class`, `abi/host_class.rs`).
+    pub(crate) host_tables: crate::abi::host_class::HostTables,
     /// A number that no other runtime of the process gets ([`NEXT_ID`]): the key of the
     /// isolate's module hosts (`module::host_key`). An address can come again after a drop;
     /// this number does not.
@@ -409,6 +411,7 @@ impl Runtime {
             // The fields that register a heap source come before `heap` moves in.
             jobs: crate::jobs::JobState::new(&heap),
             host_classes: crate::abi::host_forms::HostClasses::default(),
+            host_tables: crate::abi::host_class::HostTables::default(),
             stub_cache: crate::stub_cache::StubCache::new(&heap),
             shape_cache: crate::shape_cache::ShapeCache::new(&heap),
             for_in_cache: crate::property::ForInCache::new(&heap),
