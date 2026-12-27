@@ -704,7 +704,7 @@ pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:104	crates/ep9_vm/src/built
 pin	13-execution-modes.md	crates/ep9_vm/src/construct_ic.rs:27-28	crates/ep9_vm/src/construct_ic.rs	^//! \- The count of a handler counts the constructs of the cold path \(saturating\); a hit writes nothing$	0	^//!   \(V9\-D6\)\. The count of a site with no handler counts every construct, 	0
 pin	13-execution-modes.md	crates/ep9_vm/src/construct_ic.rs:29-31	crates/ep9_vm/src/construct_ic.rs	^//!   body or T1 text makes, so it does not depend on the way\. The key and the initial shape are weak$	0	^//!   construct records again\.$	0
 # X64-DEP: H15:217 names `rustc_cmd` by a line number that it had at an older commit too, for another line.
-pin	H15-interpreter-dispatch.md	tools/xtask/src/disasm.rs:199	tools/xtask/src/disasm.rs	^fn rustc_cmd\(toolchain	0
+pin	H15-interpreter-dispatch.md	tools/xtask/src/disasm.rs:203	tools/xtask/src/disasm.rs	^fn rustc_cmd\(toolchain	0
 # DEBUGGER (2026-12-25): the last line of the cold arm of JumpLoop changed in place; doc 13:842 still means that arm (pin).
 pin	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:2002-2010	crates/ep9_vm/src/interp/ops.rs	^op\!\(JumpLoop\(st\, target\: Back	0	^    Done\:\:Jump\(crate\:\:debug\:\:pc_after_poll\(st\.cx\, st\.fp\, st\.back\(target\)\)\)$	0
 # DEBUGGER: H29:287 names the attribute over `impl NativeCx` by a line number that it had at an older commit too, for another line.
@@ -721,3 +721,6 @@ history	H17-object-layout.md	crates/ep9_vm/src/wrapper.rs:31	Checked at 9b41bc3 
 pin	H19-strings.md	`:189`	crates/ep9_vm/src/conv.rs	^pub\(crate\) fn to_number\(cx: &mut Cx, b: u64\) -> Res<f64> \{	0
 # START-CHECK: the line of the table of the VM that H20:74 names is now two lines, with the mark `checked_by_a_test`.
 pin	H20-builtin-abi.md	crates/ep9_vm/src/natives.rs:744	crates/ep9_vm/src/natives.rs	^pub\(crate\) static VM_TABLE: BuiltinTable =$	0
+# ARM-ALIGN: the review rows of the x86-64 alignment name 2 lines that changed in place: the list of targets and `align_column`.
+pin	H15-interpreter-dispatch.md	tools/xtask/src/disasm.rs:63	tools/xtask/src/disasm.rs	^const ALIGN_TARGETS: \[&str; 3\] = \[$	0
+pin	H15-interpreter-dispatch.md	tools/xtask/src/disasm.rs:2205	tools/xtask/src/disasm.rs	^fn align_column\(target: &str\) \-> bool \{$	0

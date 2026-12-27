@@ -10,7 +10,7 @@
 //! | tail exits | A `tail` handler has 0 returns, 0 indirect calls, 0 calls to handlers, and at least one tail exit (indirect jump, or a direct jump to another handler). A direct jump to a symbol that is not a handler is followed: that code counts as part of the handler, and a target that cannot be disassembled fails. An `exit` handler has 0 indirect calls and 0 calls to handlers. |
 //! | handler args | Every handler in the LLVM IR has at most 4 parameters (`--max-args`), and none is passed in memory (sret, byval, inalloca, preallocated). |
 //! | match loop (`--match-loop`) | For SP-Dispatch, whose 20-opcode x86-64 match loop LLVM threads (`ep9loop__<expansion>__<fn>`). On x86-64 it has an indirect (dispatch) jump for at least half of the fast `tail` handlers, so LLVM copied the dispatch into the arms (threaded code), and it touches the stack only next to a call, in the entry block or in an exit sequence. On aarch64 the shape is printed only. T0 (`ep9_vm`) releases sibling calls on every target (H15 ADR, 2026-10-21), so for T0 the loop line is a report, not a gate. |
-//! | frames (`--frames GOLDEN`) | Plan rule 81 (no new entry save on a hot x86 handler; docs/plan/10-quality.md, 2026-11-16 note). Its own check and CI step: it builds like the default mode and runs only this check. Every hot handler (every handler whose name does not end in `_cold`, and on x86-64 also the `HOT_COLD` list: `Wide_cold` and `ExtraWide_cold`, which run the `ops::prefix_set` fast bodies there through `interp::tails::wide`, M9-P1 X86-WIDE-FAST; MC-w43-2; and `CallProperty0_cold`..`CallProperty2_cold`, which run the host call of `slow::call_property` there, M9 OXC-W2-HOSTCALL; MC-w44-4) is scanned. The ones that build a frame on entry (the first instruction saves a register or grows the stack) or save a callee-saved register on entry (a red-zone `mov` save too; M9-P1-WPRE-3), with the callee-saved registers each one saves on entry (the leading prologue, where a push of another register, a stack alignment push, counts 0, then each callee-saved register that the entry code saves before its first conditional branch, call, return or tail jump, with an unconditional jump inside the handler followed; a store of a callee-saved register in a form that the check does not know fails it; `entry_saves`), must equal the golden file: one `<expansion> <handler> <saves>` row per handler and a `target` line. A new row, a lost row or a changed count fails; a change that is meant updates the golden in the same PR (`--bless` writes it). Report only: an `any-path` line per hot handler that stores a callee-saved register on any path of its block (a shrink-wrapped save too; `any_path_saves`). x86-64 alignment column (H15 x64 function alignment, M10-P1 X86-ALIGN; M10-PRE-ALIGN-FORM; the 2 triples of `ALIGN_TARGETS`, x86-64 macOS is frame-only): one `align64 <expansion> <aligned>/<total>` line per expansion in the golden; each hot handler must start on a 64-byte line: the alignment of its section is 64 or more and its offset in that section is a multiple of 64 (`llvm-readobj --sections --symbols`: ELF `sh_addralign`, COFF `IMAGE_SCN_ALIGN_*`; the staticlib holds relocatable objects, so the symbol value alone is 0 with and without the flag; `align_rows`). A handler that does not fails, and so does a line that differs from the golden. The root `.cargo/config.toml` x86-64 `[target]` rustflags set the alignment. The column reads the built archive, not the flag text: it fails when a checked hot handler does not start on a 64-byte line, whatever the source of the flags (cargo joins and replaces flag sources by its own precedence rules: `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` in the environment replaces the config rustflags, and other sources, such as `--rustc-arg`, can add flags). aarch64 goldens have no `align64` line. |
+//! | frames (`--frames GOLDEN`) | Plan rule 81 (no new entry save on a hot x86 handler; docs/plan/10-quality.md, 2026-11-16 note). Its own check and CI step: it builds like the default mode and runs only this check. Every hot handler (every handler whose name does not end in `_cold`, and on x86-64 also the `HOT_COLD` list: `Wide_cold` and `ExtraWide_cold`, which run the `ops::prefix_set` fast bodies there through `interp::tails::wide`, M9-P1 X86-WIDE-FAST; MC-w43-2; and `CallProperty0_cold`..`CallProperty2_cold`, which run the host call of `slow::call_property` there, M9 OXC-W2-HOSTCALL; MC-w44-4) is scanned. The ones that build a frame on entry (the first instruction saves a register or grows the stack) or save a callee-saved register on entry (a red-zone `mov` save too; M9-P1-WPRE-3), with the callee-saved registers each one saves on entry (the leading prologue, where a push of another register, a stack alignment push, counts 0, then each callee-saved register that the entry code saves before its first conditional branch, call, return or tail jump, with an unconditional jump inside the handler followed; a store of a callee-saved register in a form that the check does not know fails it; `entry_saves`), must equal the golden file: one `<expansion> <handler> <saves>` row per handler and a `target` line. A new row, a lost row or a changed count fails; a change that is meant updates the golden in the same PR (`--bless` writes it). Report only: an `any-path` line per hot handler that stores a callee-saved register on any path of its block (a shrink-wrapped save too; `any_path_saves`). Alignment column (H15 function alignment, M10-P1 X86-ALIGN; M10-PRE-ALIGN-FORM, ARM-ALIGN; the 3 triples of `ALIGN_TARGETS`, macOS is frame-only): one `align64 <expansion> <aligned>/<total>` line per expansion in the golden; each hot handler must start on a 64-byte line: the alignment of its section is 64 or more and its offset in that section is a multiple of 64 (`llvm-readobj --sections --symbols`: ELF `sh_addralign`, COFF `IMAGE_SCN_ALIGN_*`; the staticlib holds relocatable objects, so the symbol value alone is 0 with and without the flag; `align_rows`). A handler that does not fails, and so does a line that differs from the golden. The root `.cargo/config.toml` `[target]` rustflags set the alignment. The column reads the built archive, not the flag text: it fails when a checked hot handler does not start on a 64-byte line, whatever the source of the flags (cargo joins and replaces flag sources by its own precedence rules: `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` in the environment replaces the config rustflags, and other sources, such as `--rustc-arg`, can add flags). The golden of macOS has no `align64` line. |
 //! | conversions (x86-64) | No hot handler (`is_hot`) has a conversion that may wait for a value it does not use: `cvtsi2sd`, `sqrtsd` and the others of `PART_WRITES` write the low part of their register and keep the rest, so they wait for its last writer, which can be a division in the handler before. LLVM compiles each handler alone and does not see that writer. In front of each such instruction, with no jump target and no call between, the handler clears the register or loads all of it, or the register is the source too (`open_conversions`). |
 //! | Mach-O data in code | x86-64 Mach-O keeps jump tables in `__text` (LC_DATA_IN_CODE). The check drops what `llvm-objdump -d` decodes from those bytes, so table data never counts as jumps, calls, returns or stack accesses, and decodes the code after each table again from the table end, so a decode that ran across the table end cannot hide an instruction there. |
 //!
@@ -41,7 +41,7 @@ usage: cargo xtask disasm-check [options]
   --match-loop          also check the match loop (ep9loop__* symbols; rule on x86-64 only)
   --frames GOLDEN       only the frame check: the hot handlers that build a frame on entry and
                         their entry register saves must equal GOLDEN (one target, no --binary);
-                        on x86-64 Linux and Windows also every hot handler starts on a
+                        on Linux and Windows also every hot handler starts on a
                         64-byte line (align64)
   --bless               with --frames: write GOLDEN from this build instead of checking it
   --objdump PATH, --nm PATH   tools (default: rustup llvm-tools, then PATH)
@@ -56,11 +56,15 @@ pub(crate) const ALL_TARGETS: &[&str] = &[
     "x86_64-pc-windows-msvc",
 ];
 
-/// The x86-64 targets of the alignment column of `--frames` ([`align_column`]): the 2
+/// The targets of the alignment column of `--frames` ([`align_column`]): the 3
 /// `[target]` rustflags tables of the root `.cargo/config.toml` that set
-/// `-C llvm-args=-align-all-functions=6` (H15:39). x86-64 macOS has no table, so its frame
+/// `-C llvm-args=-align-all-functions=6` (H15:39). macOS has no table, so its frame
 /// check has no column.
-const ALIGN_TARGETS: [&str; 2] = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"];
+const ALIGN_TARGETS: [&str; 3] = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-unknown-linux-gnu",
+];
 
 const PREFIX: &str = "ep9h__";
 const LOOP_PREFIX: &str = "ep9loop__";
@@ -1609,18 +1613,18 @@ struct FrameRow {
     saves: usize,
 }
 
-/// The comment of the x86-64 alignment column in a frame golden (after [`FRAMES_HEAD`]; only a
-/// golden with `align64` lines has it, so the aarch64 goldens keep their text).
+/// The comment of the alignment column in a frame golden (after [`FRAMES_HEAD`]; only a
+/// golden with `align64` lines has it, so the macOS golden keeps its text).
 const ALIGN_HEAD: &str = "\
-# x86-64 alignment column (H15 x64 function alignment; M10-PRE-ALIGN-FORM): one
+# Alignment column (H15 function alignment; M10-PRE-ALIGN-FORM, ARM-ALIGN): one
 # `align64 <expansion> <aligned>/<total>` line. Of the <total> hot handlers, <aligned> start on a
 # 64-byte line: the alignment of the handler's section is 64 or more and its offset in that section
-# is a multiple of 64. A handler that does not fails the check (the x86-64 rustflags of the root
+# is a multiple of 64. A handler that does not fails the check (the [target] rustflags of the root
 # .cargo/config.toml are lost: RUSTFLAGS in the environment replaces them), and so does a line that
 # differs from this file.
 ";
 
-/// One `align64` line of the frame golden (x86-64 only; [`align_rows`]): of the `total` hot
+/// One `align64` line of the frame golden ([`ALIGN_TARGETS`]; [`align_rows`]): of the `total` hot
 /// handlers of expansion `exp`, `aligned` start on a 64-byte line.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct AlignRow {
@@ -2134,7 +2138,7 @@ fn parse_frames(text: &str) -> Result<Golden, String> {
 /// The differences between the `align64` lines `align` and the rows `got` of this build of
 /// `target` and the golden `text`; empty if they are equal. Every difference fails: a new frame
 /// or more saves breaks rule 81, and a lost frame or fewer saves leaves a stale golden that would
-/// hide a later return. An `align64` line that is new, lost or changed fails too (an aarch64
+/// hide a later return. An `align64` line that is new, lost or changed fails too (a macOS
 /// build has none).
 fn frames_verdict(
     target: &str,
@@ -2196,11 +2200,10 @@ fn frames_verdict(
     Ok(p)
 }
 
-/// True if the frame check of `target` (with code of `arch`) has the alignment column: an
-/// x86-64 target of [`ALIGN_TARGETS`]. Every other target (aarch64, x86-64 macOS) has frame rows
-/// only.
-fn align_column(arch: Arch, target: &str) -> bool {
-    arch == Arch::X64 && ALIGN_TARGETS.contains(&target)
+/// True if the frame check of `target` has the alignment column: a target of [`ALIGN_TARGETS`].
+/// Every other target (macOS) has frame rows only.
+fn align_column(target: &str) -> bool {
+    ALIGN_TARGETS.contains(&target)
 }
 
 /// The alignment column of one frame check ([`check_frames`]): on an [`align_column`] target,
@@ -2213,7 +2216,7 @@ fn frames_align(
     handlers: &[Handler],
     mut readobj: impl FnMut(&str) -> Result<String, String>,
 ) -> Result<(Vec<AlignRow>, Vec<String>), String> {
-    if !align_column(arch, target) {
+    if !align_column(target) {
         return Ok((Vec::new(), Vec::new()));
     }
     let mut places = BTreeMap::new();
@@ -2225,7 +2228,7 @@ fn frames_align(
             places.insert((m.to_string(), name), ps);
         }
     }
-    align_rows(handlers, &places)
+    align_rows(arch, handlers, &places)
 }
 
 /// The frame check (`--frames`) of one built file: compares the frame rows (and on the
@@ -2249,7 +2252,7 @@ fn check_frames(
     };
     let rows = frame_rows(l.arch, &l.handlers, &l.blocks)?;
     println!("== {target} ({}, {}): {}", l.abi, l.format, file.display());
-    let column = align_column(l.arch, target);
+    let column = align_column(target);
     let mut readobj = None;
     let (align, misaligned) = frames_align(l.arch, target, &l.handlers, |m| {
         let r = match readobj.clone() {
@@ -2285,8 +2288,8 @@ fn check_frames(
     }
     if !misaligned.is_empty() {
         println!(
-            "   A hot x86-64 handler does not start on a 64-byte line (H15 x64 function alignment). \
-             The x86-64 [target] rustflags of the root .cargo/config.toml set it \
+            "   A hot handler does not start on a 64-byte line (H15 function alignment). \
+             The [target] rustflags of the root .cargo/config.toml set it \
              (-C llvm-args=-align-all-functions=6); RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS in the \
              environment replaces them. Build without them. --bless writes no golden then."
         );
@@ -2406,7 +2409,7 @@ fn print_any_path(
     Ok(())
 }
 
-/// The x86-64 start alignment that the frame check holds (H15 x64 function alignment; the
+/// The start alignment that the frame check holds (H15 function alignment; the
 /// `-C llvm-args=-align-all-functions=6` rustflags of the root `.cargo/config.toml`).
 const START_ALIGN: u64 = 64;
 
@@ -2432,7 +2435,7 @@ fn readobj_num(s: &str) -> Option<u64> {
 /// the symbol value minus the section address (0 in a relocatable object). The staticlib holds
 /// relocatable objects with one section per function, so a handler symbol value is 0 with and
 /// without the alignment flag: only the section alignment shows the flag. Other formats (Mach-O)
-/// are an error: no x86-64 golden is for them.
+/// are an error: no golden with the column is for them.
 fn parse_places(out: &str) -> Result<BTreeMap<String, Vec<Place>>, String> {
     let format = out
         .lines()
@@ -2537,13 +2540,14 @@ fn parse_places(out: &str) -> Result<BTreeMap<String, Vec<Place>>, String> {
     Ok(places)
 }
 
-/// The x86-64 alignment column of the frame check (H15 x64 function alignment; M10-P1
+/// The alignment column of the frame check (H15 function alignment; M10-P1
 /// X86-ALIGN, M10-PRE-ALIGN-FORM): per expansion, the hot handlers ([`is_hot`]) that start on a
 /// 64-byte line and all hot handlers, and one FAIL line per expansion with a handler that does
 /// not. A handler starts on a 64-byte line when each of its places (`places`, keyed by archive
 /// member and symbol name; [`parse_places`]) is in a section with an alignment of 64 or more, at
 /// an offset that is a multiple of 64. A hot handler with no place is an error.
 fn align_rows(
+    arch: Arch,
     handlers: &[Handler],
     places: &BTreeMap<(String, String), Vec<Place>>,
 ) -> Result<(Vec<AlignRow>, Vec<String>), String> {
@@ -2551,7 +2555,7 @@ fn align_rows(
     let mut hot: BTreeMap<(String, String), &[Place]> = BTreeMap::new();
     for h in handlers {
         let op = h.name.rsplit("__").next().unwrap_or(&h.name);
-        if !is_hot(Arch::X64, op) {
+        if !is_hot(arch, op) {
             continue;
         }
         let ps = places
@@ -2590,7 +2594,7 @@ fn align_rows(
                 String::new()
             };
             fails.push(format!(
-                "x86-64 alignment: {exp} {aligned}/{total} hot handlers start on a 64-byte line; not: {}{more}",
+                "alignment: {exp} {aligned}/{total} hot handlers start on a 64-byte line; not: {}{more}",
                 bad[..bad.len().min(3)].join(", ")
             ));
         }
@@ -3705,7 +3709,7 @@ Section
             .into_iter()
             .map(|(n, p)| ((String::new(), n), p))
             .collect();
-        align_rows(&handlers, &places).unwrap()
+        align_rows(Arch::X64, &handlers, &places).unwrap()
     }
 
     /// The handlers of a `llvm-readobj` fixture: its symbols with a handler name, in member "".
@@ -3782,7 +3786,7 @@ Section
         assert_eq!(
             fails,
             [
-                "x86-64 alignment: sib 2/4 hot handlers start on a 64-byte line; not: \
+                "alignment: sib 2/4 hot handlers start on a 64-byte line; not: \
                  ep9h__sib__tail__Mov (section alignment 64, offset 0x20), \
                  ep9h__sib__tail__Star (section alignment 16, offset 0x0)"
             ]
@@ -3804,7 +3808,7 @@ Section
         assert_eq!(
             fails,
             [
-                "x86-64 alignment: ics 1/3 hot handlers start on a 64-byte line; not: \
+                "alignment: ics 1/3 hot handlers start on a 64-byte line; not: \
                  ep9h__ics__tail__Add (section alignment 16, offset 0x0), \
                  ep9h__ics__tail__Star (section alignment 16, offset 0x0)"
             ]
@@ -3825,14 +3829,14 @@ Section
             addr: 0,
         };
         assert!(
-            align_rows(&[handler], &BTreeMap::new())
+            align_rows(Arch::X64, &[handler], &BTreeMap::new())
                 .unwrap_err()
                 .contains("no section")
         );
     }
 
-    /// The column is on the x86-64 targets of the 2 `[target]` tables of the root
-    /// `.cargo/config.toml` that set the alignment flag, and on no other target: x86-64 macOS
+    /// The column is on the targets of the 3 `[target]` tables of the root
+    /// `.cargo/config.toml` that set the alignment flag, and on no other target: macOS
     /// keeps the frame-only check (Codex r1 F3).
     #[test]
     fn align_targets_are_the_config_tables() {
@@ -3854,11 +3858,10 @@ Section
         }
         assert_eq!(tables, ALIGN_TARGETS.into_iter().collect::<BTreeSet<_>>());
         for t in ALIGN_TARGETS {
-            assert!(align_column(Arch::X64, t), "{t}");
+            assert!(align_column(t), "{t}");
         }
-        assert!(!align_column(Arch::X64, "x86_64-apple-darwin"));
-        assert!(!align_column(Arch::A64, "aarch64-unknown-linux-gnu"));
-        assert!(!align_column(Arch::A64, "aarch64-apple-darwin"));
+        assert!(!align_column("x86_64-apple-darwin"));
+        assert!(!align_column("aarch64-apple-darwin"));
     }
 
     /// The golden form of the column: a new, lost or changed `align64` line fails, and a bad
@@ -3879,7 +3882,7 @@ Section
             .unwrap(),
             ["new align64 line: ics 2/2", "new align64 line: sib 4/4"]
         );
-        // A build with no column (aarch64) against a golden with one fails.
+        // A build with no column (macOS) against a golden with one fails.
         let with = frames_text(FRAMES_TARGET, &[arow("sib", 4, 4)], &rows);
         assert_eq!(
             frames_verdict(FRAMES_TARGET, &with, &[], &rows).unwrap(),
@@ -3904,7 +3907,8 @@ Section
     /// resolves `host-tuple`, but the column and the golden would see the raw string.
     #[test]
     fn frames_target_is_canonical() {
-        let list = "aarch64-apple-darwin\nx86_64-pc-windows-msvc\nx86_64-unknown-linux-gnu\n";
+        let list = "aarch64-apple-darwin\naarch64-unknown-linux-gnu\nx86_64-pc-windows-msvc\n\
+                    x86_64-unknown-linux-gnu\n";
         for t in ALIGN_TARGETS {
             assert_eq!(frames_target(t, list).unwrap(), t);
         }
@@ -3956,14 +3960,15 @@ Section
     /// off): `frames_align`, which `check_frames` calls, on the ELF fixtures.
     #[test]
     fn frames_align_call_site() {
-        let run = |target: &str, name: &str| {
+        let run_on = |arch: Arch, target: &str, name: &str| {
             let ps = parse_places(&frames_fixture(name)).unwrap();
-            frames_align(Arch::X64, target, &fixture_handlers(&ps), |m| {
+            frames_align(arch, target, &fixture_handlers(&ps), |m| {
                 assert_eq!(m, "");
                 Ok(frames_fixture(name))
             })
             .unwrap()
         };
+        let run = |target: &str, name: &str| run_on(Arch::X64, target, name);
         let rows = fixture_rows("base.txt");
         let (align, fails) = run(FRAMES_TARGET, "align-x64-elf.txt");
         assert_eq!(align, [arow("sib", 4, 4)]);
@@ -3977,7 +3982,14 @@ Section
             frames_verdict(FRAMES_TARGET, &golden, &bad, &rows).unwrap(),
             ["align64 changed: sib 4/4 -> 2/4"]
         );
-        // x86-64 macOS is frame-only: no rows, and readobj is not called.
+        // aarch64 Linux has the column too: the reader takes sections and symbols of any ELF file.
+        let a64 = "aarch64-unknown-linux-gnu";
+        let (align, fails) = run_on(Arch::A64, a64, "align-x64-elf.txt");
+        assert_eq!(align, [arow("sib", 4, 4)]);
+        assert!(fails.is_empty());
+        let (bad, fails) = run_on(Arch::A64, a64, "align-x64-elf-misaligned.txt");
+        assert_eq!((bad, fails.len()), (vec![arow("sib", 2, 4)], 1));
+        // macOS is frame-only: no rows, and readobj is not called.
         let ps = parse_places(&frames_fixture("align-x64-elf.txt")).unwrap();
         let none = frames_align(
             Arch::X64,
