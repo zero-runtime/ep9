@@ -1489,3 +1489,39 @@ print(sum, sum2, names, f7(1).again(), f399.name, String(f399).length);
 "##,
     ["80200 80200 400 50 f399 87"]
 );
+
+/// `Isolate::off_heap_bytes`: the tables and the texts of the units. A text counts once, also when functions
+/// of it compile later, each as a unit of its own. No garbage collection frees them.
+#[test]
+fn the_code_of_an_isolate_counts_outside_of_its_heap() {
+    common::on_big_stack(|| {
+        let mut iso = Isolate::new(IsolateConfig {
+            builtins: Some(&ep9_builtins::TABLE),
+            compiler: Some(&HOOKS),
+            ..IsolateConfig::default()
+        })
+        .expect("an isolate");
+        iso.set_lazy_eval_hooks(Some(&LAZY_FORCE));
+        // How much the code grows by a run of `src`.
+        let mut grows = |src: &str| {
+            let before = iso.off_heap_bytes();
+            let options = SourceOpts::script(Strictness::Sloppy);
+            let unit = ep9_frontend::compile(src, options, CompileOptions::default());
+            let unit = unit.expect("the test script compiles");
+            iso.with_cx(|cx| cx.run_script(unit, "test.js").map(|_| ()))
+                .expect("no exception");
+            iso.collect_garbage();
+            iso.off_heap_bytes() - before
+        };
+        let small = grows("1");
+        assert!((1..10_000).contains(&small), "{small}");
+        let text = grows(
+            "var t = ' '.repeat(1e6); for (var i = 0; i < 50; i++) t += \
+             'function f' + i + '(a) { return a + ' + i + ' }'; (0, eval)(t);",
+        );
+        assert!((1_000_000..1_100_000).contains(&text), "{text}");
+        let calls = grows("for (var i = 0; i < 50; i++) globalThis['f' + i](1)");
+        assert!((10_000..500_000).contains(&calls), "{calls}");
+        assert_eq!(grows("1"), small);
+    });
+}

@@ -265,7 +265,7 @@ fn find<T: Send + 'static>(
     #[cfg(test)]
     PARSED.set(PARSED.get() + text.len());
     let job = move || {
-        crate::buffers::with(|arena, _| {
+        crate::buffers::with(text.len(), |arena, _| {
             let program = crate::parse(arena, &text, opts).ok()?;
             look(&program, at)
         })

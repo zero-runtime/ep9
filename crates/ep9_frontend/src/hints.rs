@@ -755,7 +755,6 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use ep9_hints::{Expect, FileEntry, Header, Repr};
-    use oxc_allocator::Allocator;
     use oxc_parser::Parser;
     use oxc_span::SourceType;
 
@@ -816,7 +815,7 @@ mod tests {
 
     /// The node keys of a TS parse on the test thread (no layer-1 limit: the default parser).
     fn ts_nodes(src: &str) -> Vec<Key> {
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(src.len());
         let parsed = Parser::new(&allocator, src, SourceType::ts()).parse();
         assert!(!parsed.diagnostics.has_errors(), "{src}");
         let mut nodes = walk(&parsed.program).expect("no limit here").nodes;
@@ -1495,7 +1494,7 @@ mod tests {
     fn the_walk_stops_at_the_stack_limit() {
         let src = format!("{}0{}", "[".repeat(3_000), "]".repeat(3_000));
         let (stopped, full) = crate::worker::run(crate::stack::WORKER_STACK_BYTES, move || {
-            let allocator = Allocator::default();
+            let allocator = crate::buffers::arena(src.len());
             let parsed = Parser::new(&allocator, &src, SourceType::script()).parse();
             assert!(!parsed.diagnostics.has_errors());
             let stopped = {
@@ -1665,7 +1664,7 @@ mod tests {
             };
             let (a, b) = tj_linear(|n| {
                 let src = (form.build)(n);
-                let allocator = Allocator::default();
+                let allocator = crate::buffers::arena(src.len());
                 let program =
                     crate::l1::with_limit(2 << 20, || crate::parse(&allocator, &src, opts))
                         .expect("small instances parse");

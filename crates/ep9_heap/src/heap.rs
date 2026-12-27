@@ -1348,6 +1348,9 @@ impl Heap {
         ep9_platform::with_spilled_registers(|regs| self.collect_at(regs.sp(), req));
         #[cfg(miri)]
         self.collect_phased(Scan::Stack(0), req);
+        // The free blocks that no job of the process took since the GC before go back to the system. So they
+        // are not there beside a heap that grows.
+        ep9_mem::trim_unused();
     }
 
     #[cfg_attr(miri, allow(dead_code))]
@@ -1621,6 +1624,11 @@ impl Heap {
             .count();
         s.large_cells = inner.mem.large_heads().count();
         s
+    }
+
+    /// [`GcStats::allocated_bytes`] alone: a load, where [`Heap::stats`] walks the pages.
+    pub fn allocated_bytes(&self) -> u64 {
+        self.inner.borrow().stats.allocated_bytes
     }
 
     /// Cells that the last conservative scan marked first (only with

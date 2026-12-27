@@ -8,7 +8,6 @@ use crate::{
     AST_CAP, CompileError, DepthLayer, PRESCAN_CAP, RangeErrorKind, SourceOpts, Strictness,
     check_early_errors, depth, parse,
 };
-use oxc_allocator::Allocator;
 
 fn form(name: &str) -> &'static Form {
     FORMS
@@ -29,7 +28,7 @@ fn opts(form: &Form) -> SourceOpts {
 /// limit on this thread (l1.rs); a test thread has at least 2 MiB.
 fn ast_depth(form: &Form, n: usize) -> u32 {
     let src = (form.build)(n);
-    let allocator = Allocator::default();
+    let allocator = crate::buffers::arena(src.len());
     let program = crate::l1::with_limit(2 << 20, || parse(&allocator, &src, opts(form)))
         .expect("small instances parse");
     depth::check_ast_depth(&program, u32::MAX).expect("no cap")
@@ -975,7 +974,7 @@ fn passes_stop_on_a_small_stack() {
     let src = chain.clone();
     let kinds = crate::worker::run(crate::stack::WORKER_STACK_BYTES, move || {
         let opts = SourceOpts::script(Strictness::Sloppy);
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(src.len());
         let program = parse(&allocator, &src, opts).expect("parses on the real worker");
         // The layer-2 walk itself (review V9): its backstop stops it (`stack_limit`). Through
         // `check_depth` the run-time budget check gives the same word without the backstop.
@@ -1569,7 +1568,7 @@ fn with_chain<R>(case: usize, n: usize, f: impl FnOnce(&oxc_ast::ast::Program<'_
     use oxc_parser::Parser;
     use oxc_span::SourceType;
 
-    let allocator = Allocator::default();
+    let allocator = crate::buffers::arena(0);
     let (src, source_type) = match case {
         0..=2 => (type_name_chain(case, n), SourceType::ts()),
         3 => (format!("<a{} />", ".a".repeat(n)), SourceType::jsx()),
@@ -1692,7 +1691,7 @@ fn a_deep_type_name_chain_is_too_deep() {
     if let Some(i) = l1_child(TEST) {
         let w = crate::worker::run(crate::stack::WORKER_STACK_BYTES, move || {
             let src = format!("let x: {};", &type_name_chain(0, sizes[i])[5..]);
-            let allocator = Allocator::default();
+            let allocator = crate::buffers::arena(src.len());
             let parsed = oxc_parser::Parser::new(&allocator, &src, oxc_span::SourceType::ts())
                 .with_config(crate::l1::L1Config::unlimited())
                 .parse();
@@ -1780,7 +1779,7 @@ fn chain_walk_cost() {
             }
             let bytes = per_level(&|n| {
                 let src = format!("a{}", ".a".repeat(n));
-                let allocator = Allocator::default();
+                let allocator = crate::buffers::arena(src.len());
                 let parsed =
                     oxc_parser::Parser::new(&allocator, &src, oxc_span::SourceType::script())
                         .parse();

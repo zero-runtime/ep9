@@ -696,3 +696,54 @@ fn sp_va_has_huge_pages() {
         on && small && cfg!(target_os = "linux")
     );
 }
+
+/// A counted reservation is as each other one, but Linux refuses a commit that is larger than the machine.
+#[test]
+fn sp_va_reserve_counted() {
+    let small = Reservation::reserve_counted(1 << 20).unwrap();
+    small.commit(0, 1 << 20).unwrap();
+    // SAFETY: the page is committed.
+    assert_eq!(unsafe { (small.base() as *const u64).read_volatile() }, 0);
+    // Only on Linux, which puts the range at the top. macOS puts it at the slots of the cages, and the tests
+    // for these slots run at the same time.
+    #[cfg(target_os = "linux")]
+    if let Ok(large) = Reservation::reserve_counted(1 << 45) {
+        let r = large.commit(0, 1 << 45);
+        println!("32 TiB: {r:?}");
+        assert!(r.is_err());
+    }
+}
+
+/// Linux: a decommit in a counted reservation keeps the count. Half of the memory of the machine is committed and
+/// goes back (no page is touched); then more than all of it is still an error.
+#[test]
+#[cfg(target_os = "linux")]
+fn sp_va_a_decommit_keeps_the_count() {
+    let info = std::fs::read_to_string("/proc/meminfo").unwrap();
+    let kib = |name: &str| -> usize {
+        let line = info.lines().find(|line| line.starts_with(name)).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    };
+    let quarter = ((kib("MemTotal:") + kib("SwapTotal:")) << 10).next_multiple_of(4 << 20) / 4;
+    let r = Reservation::reserve_counted(8 * quarter).unwrap();
+    assert!(r.commit(0, 5 * quarter).is_err());
+    r.commit(0, 2 * quarter).unwrap();
+    // SAFETY: nothing uses the range.
+    unsafe { r.decommit(0, 2 * quarter) }.unwrap();
+    assert!(r.commit(0, 5 * quarter).is_err());
+}
+
+/// The advice for small pages takes a range that has no access yet, and changes nothing that a program sees.
+#[test]
+fn sp_va_advise_small() {
+    let len = 4 << 20;
+    let r = Reservation::reserve(len).unwrap();
+    r.advise_small(0, len);
+    r.commit(0, len).unwrap();
+    // SAFETY: the range is committed, and nothing else uses it.
+    unsafe { (r.base() as *mut u8).write_bytes(1, len) };
+    #[cfg(target_os = "linux")]
+    assert_eq!(huge_bytes(r.base(), r.base() + len), 0);
+    // Outside of the reservation: nothing happens.
+    r.advise_small(0, 2 * len);
+}

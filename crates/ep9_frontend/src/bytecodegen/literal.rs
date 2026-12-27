@@ -235,14 +235,13 @@ mod tests {
     fn js_text_equals_js_string() {
         // PREALLOC K4: the `as_str` path gives the `UnitString` of the `u16` path, for ASCII,
         // Latin-1, BMP, astral and lone-surrogate literals and template cooked strings.
-        use oxc_allocator::Allocator;
         use oxc_ast::ast::{Expression, Statement};
         use oxc_parser::Parser;
         use oxc_span::SourceType;
         // `0;` first: a string statement at the start would be a directive, not a literal.
         let src = r#"0; "abc"; ""; "caf\xe9"; "\u20ac"; "\u{1F600}"; "a\uD800"; "\uDC00\xff";
             `t\u00e9${0}\u{1F600}${1}\uD83D`; `plain`;"#;
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(src.len());
         let parsed = Parser::new(&allocator, src, SourceType::script()).parse();
         assert!(!parsed.diagnostics.has_errors(), "{src}");
         let (mut n, mut lone) = (0, 0);

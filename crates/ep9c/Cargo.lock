@@ -123,6 +123,7 @@ dependencies = [
  "ep9_bytecode",
  "ep9_hints",
  "ep9_math",
+ "ep9_mem",
  "ep9_platform",
  "ep9_value",
  "oxc_allocator",
@@ -139,6 +140,7 @@ dependencies = [
 name = "ep9_heap"
 version = "0.0.0"
 dependencies = [
+ "ep9_mem",
  "ep9_platform",
  "ep9_value",
 ]
@@ -150,6 +152,15 @@ version = "0.0.0"
 [[package]]
 name = "ep9_math"
 version = "0.0.0"
+
+[[package]]
+name = "ep9_mem"
+version = "0.0.0"
+dependencies = [
+ "allocator-api2",
+ "ep9_platform",
+ "hashbrown",
+]
 
 [[package]]
 name = "ep9_platform"
@@ -169,6 +180,9 @@ dependencies = [
 [[package]]
 name = "ep9_rx1"
 version = "0.0.0"
+dependencies = [
+ "ep9_mem",
+]
 
 [[package]]
 name = "ep9_unit"
@@ -194,6 +208,7 @@ dependencies = [
  "ep9_facts",
  "ep9_heap",
  "ep9_math",
+ "ep9_mem",
  "ep9_platform",
  "ep9_regexp",
  "ep9_rx1",

@@ -1,0 +1,184 @@
+# H41: Engine memory outside of the GC heap
+
+<!-- Draft of 2026-12-27 by the lane mem-pool, from the plan of the lane family "mem" (6 lanes). All numbers are measured. -->
+
+| Field | Value |
+|---|---|
+| Status | Draft (2026-12-27; lane mem-pool: the crate, the pool, the parser arenas). Accept is planned with the lane that moves the unit tables |
+| Fix by | The Accept: when the tables of a unit live in `Kept` blocks (lane mem-units) |
+| Freeze point | None yet; the Accept names one |
+| Origin | The owner's order of 2026-12-27: an allocator of our own around the allocator API of Rust, not tuning for glibc or Windows |
+| Crates | `ep9_mem` (new); users: `ep9_frontend`, `ep9_heap`, `ep9_vm`, `ep9_rx1`. `ep9_platform` keeps reserve and commit (H28) |
+| Owner (plan role) | GC lead, with the front end lead for the arenas of a compile |
+| Validated by | The table under Evidence; the model test and Miri of `ep9_mem`; dep-guards 38 |
+| Plan sources | [02 §6 H28](../plan/02-architecture.md), [08 §2](../plan/08-repo.md), [H40](H40-runtime-host-contract.md) HH-15 |
+
+## Context
+
+- A compile, a RegExp compile, a JSON text and the tables of a unit take memory outside of the GC heap (H7 has the heap). They took it
+  from malloc. For blocks of megabytes each system does something else: glibc maps and unmaps them, so each compile pays for each page
+  again; Windows frees them slowly. The answer so far was one special case per place (`mallopt`, kept buffers, own ranges).
+- Rust 1.100 has `core::alloc::Allocator` on stable for `Vec` and `Box`. So the type of a `Vec` can say where its memory comes from.
+- Depends on H28 (the calls to the system) and H22 (isolates). H23 (limits) does not change.
+
+## Decision
+
+1. **One crate, `ep9_mem`.** It has the only `unsafe` code of this decision. A call site picks one of four kinds by the type of its
+   `Vec` or `Box`; everything else stays on the global allocator of the process.
+
+   | Type | For | Bytes | `Send` / `Sync` |
+   |---|---|---|---|
+   | `Blocks`, `HugeBlocks` | one large table, the chunks of a parser arena; below 64 KiB: the global allocator | 0 | yes / yes |
+   | `&Arena` | all memory of one job, freed as one | 8 | no / no |
+   | `Kept` | data that dies with its unit or its isolate, never scratch data | 0 | yes / yes |
+   | `Room` | one buffer that grows to an unknown size with no copy | 32 | yes / no |
+
+2. **One pool of blocks for the process**, over `ep9_platform::Reservation`, with one lock:
+
+   ```text
+    small side   64 KiB x 2^k, below 2 MiB; never huge pages
+    big side     2 MiB x 2^k, up to 64 MiB; huge pages only for a caller that asks (HugeBlocks)
+    larger       a range of its own; room to grow in place to 4 times its size; goes back at the free
+
+         take                      free                     (1) above the keep limit
+      cold ------> in use ------------------> warm ------>  (2) a request above the keep limit
+       ^             ^                         |            (3) idle time   (4) not used between two GCs in a row
+       |             +------------ take -------+            (5) a host calls trim
+       +---------------------------------------------------------+
+   ```
+
+   Regions are 1 GiB of addresses, at most 64; when none is left the global allocator answers. Where Linux has huge pages "always", each
+   block of the big side can have them, so the last one goes back as a whole. If the pool has no memory for a shrink, the block stays.
+3. **The keep limit is 32 MiB** of free blocks with their pages, for the whole process. A block above the limit never stays. A request
+   above the limit first sends all warm blocks back: none of them can serve it, so beside it they would only raise the peak. With 16 MiB
+   the blocks for many texts of 256 to 510 KB, each of another size, do not all stay: a program that compiles them took 7 to 13% more
+   time than with malloc. With 8 MiB the same holds for a text of 200 to 600 KB again and again. After 5 s with no work a process holds
+   what it holds with malloc (at most 5 MB more, macOS; Evidence).
+4. **The parser arenas of the front end take their chunks from the pool** (`buffers.rs`, `arena`). A text of 64 KiB or more has an
+   arena of its own, so the small arena that a thread keeps stays small. From 512 KiB on that arena asks for huge pages. A parse has no
+   error for "no memory": the parser ends the process then, and JS picks the size of its text. So `Limits::max_bytes` does not hold for
+   these chunks: above it they are blocks of the global allocator, `Stats::in_use` shows them, and they do not count for the limit.
+5. **Who gives memory back:** `Isolate::trim_idle` (the event loop calls it after 1 s with no work) empties the pool; the end of each GC, minor
+   or major, gives back what nobody took since the GC before (of any isolate). So free blocks do not lie beside a heap that grows. When
+   nothing is free this only takes the lock once. There is no thread for it. `Isolate::idle_trim_due` says yes for the pool only if
+   the isolate worked since its last trim, so an idle isolate does not wake up for the blocks that other isolates free. After such
+   an answer the next `trim_idle` leaves the heap alone, unless the heap is due by then (H20:113: else the call is a full GC).
+6. **What a host sees and sets** (H40, HH-15): `ep9_mem::{stats, limits, set_limits, trim}` and `Isolate::off_heap_bytes`. A host with a good
+   allocator of its own sets `Source::Host`: each block is then one block of its allocator and nothing is kept here.
+
+## Rules
+
+| Rule | Check | From |
+|---|---|---|
+| No method of an allocator panics, unwinds or runs a GC. No memory is an `Err`; `Vec::push` then ends the process, as with malloc | `ep9_mem` tests (sizes of 2^26 to 2^62 against malloc, a system that gives nothing); reviews | the crate |
+| A size that JS controls goes through `try_reserve` and gives the error of its caller | the test of each caller (long texts, the job queue, RegExp) | each lane |
+| No library crate sets a global allocator | dep-guards 38 | the crate |
+| No library crate sets an option of malloc | review; the one call that is left (`mallopt` at the first Worker) goes with the lane mem-vm | mem-vm |
+| `Kept` holds only what dies with its unit or its isolate | review | mem-units |
+| The owner of memory reports it to the GC, never an allocator | review | the crate |
+| `Limits::max_bytes` ends no parse: what is above it comes from the global allocator | `crates/ep9_frontend/tests/pool.rs` (limits of 0 and 3 MiB), `the_maximum` in `ep9_mem` | mem-pool |
+| A block has one owner at a time; no cell of the heap holds the address of a block but as an `ExternalRef` (H25) | review; the model test for the first half | the crate |
+| The sizes, the keep limit and the ways back are tuning: a change needs a new table, no rewrite | the kit of the lane | mem-pool |
+
+What finds a block that is used after it went back:
+
+| Build | What it does |
+|---|---|
+| debug | a freed block has no access and waits in a line of 64; a unit with no access lies behind each block below 2 MiB; freed small bytes are 0xDD |
+| Miri, or the feature `check` (ASan, fuzzing) | each block of each type is one block of the global allocator |
+| release | a free of something that is no block in use ends the process |
+
+## Consequences
+
+- **Gains.** Table under Evidence. A long compile takes about a third fewer page faults on Linux, where huge pages are on request
+  (`madvise`). Where they are always on or off the time is as before: malloc gets the same pages then.
+- **Costs.** Up to 32 MiB of free blocks between two jobs, until the loop is idle for 1 s or two GCs in a row find them unused. A program
+  that loads one file of 300 KB and then makes 200,000 objects has a peak of 43 MB in place of 36 (Windows, commit: 57 in place of 41), with
+  400,000 objects 69 in place of 62: there is no second GC before the peak. With 800,000 it is 110 in place of 116. The last huge page of a block is there as a whole, up to 6 MB for one text: a peak
+  of 49 MB in place of 43 for one module of 700 KB, 77 in place of 72 for 1.2 MB, 3% for the eval of 3 MB. From 256 KiB on (not 512) a
+  module of 300 KB would take 26 MB in place of 21. A process with a good allocator of its own holds two pools until it sets `Source::Host`.
+- `Rc`, `Arc`, `String`, `VecDeque` and the maps of std have no allocator on stable Rust 1.100. They stay on the global allocator.
+- **Follow-ups.** mem-text (JSON texts), mem-regexp, mem-vm (tables of the GC), mem-units and mem-compile (tables of a unit and of a compile;
+  the kept buffers of the front end go then).
+
+## Evidence
+
+The lane against its parent (the crate without a user), base and new in turn on the same machine, T0, 15 to 150 runs, 2026-12-27.
+x64 = EPYC 7763 (3 machines), arm64 = Neoverse-N2 (2). Goal in brackets. This table is from the first form (keep limit 16 MiB, a trim at
+a major GC only); the next one is from the form that is here.
+
+| New / base | linux-x64 | linux-arm64 | windows-x64 | macos-arm64 |
+|---|---|---|---|---|
+| eval of 3 MB, time (0.90, 0.93, 1.01, 1.03) | **0.91, 0.89, 0.91** | **0.91, 0.91** | 0.99 | 1.04; 1.00, 1.01 |
+| `tsc -p`, time (1.01, 0.98, 1.01, 1.03) | 0.99, 1.00, 0.99 | 0.99, 0.98 | 1.01 | 1.03 |
+| page faults, eval / tsc (0.70 / 0.75) | 0.64 / 0.70 | 0.64 / 0.70 | 1.00 / 1.00 | 1.05 / 1.00 |
+| instructions of the eval, kernel / user (0.70 / 1.00) | not counted there | 0.66 / 1.00 | | |
+| evals of 100 KB, time | 1.01, 1.01, 1.02 | 1.00, 1.00 | 1.01 | 1.06; 1.05, 1.00 |
+| peak, eval / tsc (1.03) | 1.03 / 1.00 | 1.03 / 1.00 | commit 1.00 / 1.00 | |
+| peak, the other 4 programs | 0.99 to 1.01 | 0.99 to 1.01 | commit 1.00 | |
+| memory 5 s after the end, 6 programs (+2 MB) | -0.6 to +2.5 MB | -0.6 to +3.4 MB | -0.6 to +0.3 MB | level, but the eval of 3 MB is not steady: 45 to 52 MB, new 47 to 57 |
+| start of an empty program (1.01, mac 1.02) | 1.00, 1.01, 1.00 | 1.00, 1.01 | 1.00 | 0.97, 1.01 |
+| T0 scores, 34 programs | -0.1% | +0.4% | +0.1% | +0.3% |
+
+The form that is here (keep limit 32 MiB, a trim at each GC) against its parent, 2026-12-28, 15 to 30 runs. x64 = EPYC 9V74, and the rows
+with (X) Xeon 6973P-C; arm64 = Neoverse-N2. Windows and macOS ran with the trim at a major GC only.
+
+| New / base | linux-x64 | linux-arm64 | windows-x64 | macos-arm64 |
+|---|---|---|---|---|
+| 30 evals of texts of 256 to 510 KB, each of another size, time; with 16 MiB kept | 0.98; 1.12 | 0.99; 1.07 | 0.90; 1.00 | 0.90; 0.90 |
+| one text of 300 KB / 600 KB again and again (`node:vm`), time | 0.98 / 0.94 | 0.99 / 0.97 | | |
+| eval of 3 MB, time | 0.96 (X) | 0.90 | 1.00 | 0.95 |
+| `tsc -p`, time | 0.98 | 0.99 | 1.00 | 0.97 |
+| evals of 100 KB, time | 1.00 (X) | 0.99 | 1.02 | 1.03 |
+| 40 workers, time / peak | 0.97 / 0.91 (X) | 0.95 / 1.02 | 0.96 / commit 0.96 | 0.98 / not read |
+| 40 workers, memory after 5 s, base and new, MB | 467, 437 | 461, 433 | commit 834, 798 | 519, 465 |
+| a file of 700 KB and then a growing heap, time / peak | 0.92 / 1.00 | 0.96 / 1.00 | | |
+| T0 scores, 34 programs (with the trim at each GC on all 4 systems) | -0.1% | 0.0% | +0.3% | -0.8%, inside its noise |
+
+- **The trim at each GC** against one at a major GC only: peak of the last row 1.00 in place of 1.05, a file of 300 KB with 800,000 objects 0.95 in
+  place of 1.01, with 200,000 and 400,000 the same 1.18 and 1.11 (Costs). Programs that compile one text again and again have the same page
+  faults with both forms, and the time differs by no more than from one machine to the next: a text of 600 KB 0.94 and 0.95 against 0.93 and 0.91 (x64), 0.97 with both (arm64). The eval of 3 MB with 1, 8 and 32 isolates: 0.85,
+  0.86, 0.90 against 0.85, 0.86, 0.89 (x64) and 0.90, 0.91, 0.90 against 0.88, 0.90, 0.89 (arm64).
+- **Eval of 3 MB on other processors**: EPYC 9V45 0.85 to 0.89, Neoverse-V3 0.91, Xeon 6973P-C 0.94 to 0.96. With 8 MiB kept: Xeon 8370C and 8573C
+  0.92, 9V74 0.88.
+- `Source::Host`: eval of 3 MB 0.99 to 1.01. **Huge pages always on / off**: eval of 3 MB 0.99 / 0.99, tsc 1.02 / 1.00, peaks at most 1.01 (EPYC 9V74).
+- **1, 8 and 32 isolates in one process**: eval of 3 MB 0.92, 0.91, 0.90 (x64) and 0.90, 0.87, 0.91 (arm64), peaks 0.92 to 1.01. Other programs:
+  time 0.96 to 1.04, peaks 0.96 to 1.03, but for two rows that are not steady. Evals of 100 KB, 32 isolates: peak 0.96 to 1.13 on five machines (the base
+  alone: 943 to 1,218 MB). Many small evals on Neoverse-N2: time 1.02 to 1.13, and 1.01 to 1.03 with the arena on malloc.
+- **First iteration** of octane-code-load, json-stringify, first-inspector-code-load and validatorjs: 0.97 to 1.02 on Linux and Windows (8 machines),
+  but for one where validatorjs read 1.06; the other seven read 1.00 to 1.01.
+- **Ordinary programs** (17: `Function`, `node:vm`, one module of 90 KB to 2.5 MB, many modules, workers): time 0.84 to 1.01. Peaks 0.86 to 1.02, but
+  1.05 to 1.15 with a text above 512 KiB and 1.21 for the file with a growing heap (Costs).
+- **The keep limit** 0, 2, 4, 8, 16, 32 MiB gives the same time for the first table, but for 0 (evals of 100 KB 1.01 to 1.03). Programs that compile
+  texts of 200 to 600 KB again and again decide it: 1.06 to 1.15 with 8, 0.93 to 1.01 with 16, 0.94 to 1.00 with 32. The 30 evals of
+  texts of another size each decide between 16 and 32: on EPYC 9V74, Xeon 8573C and Neoverse-N2 1.06 to 1.13 with 16, 1.01 to 1.02 with
+  24, 0.98 to 0.99 with 32, and tsc 0.99 to 1.01 with each.
+
+## Validation
+
+- `ep9_mem`: 1 million random steps for each type against a map of the blocks in use, with little memory and with pages of 64 KiB; threads;
+  child processes that must die at a freed block; the same steps under Miri (`scripts/miri.sh`, lane `mem`) and ASan. `tests/stress.rs`:
+  threads that give their blocks to each other while the limits change and trims run, also under TSan.
+- `crates/ep9_frontend/tests/pool.rs`: the units are equal for each limit and each source, and each compile gives its blocks back.
+- `crates/ep9_heap/tests/pool_trim.rs`: the trim at a GC, for each order of minor and major. `crates/ep9_vm/tests/pool_trim.rs`: the idle trim.
+
+## Open questions
+
+| ID | Question | Needed by | Proposed default |
+|---|---|---|---|
+| H41-Q1 | Do the tables of units and the memory of a compile count for the heap limit of an isolate (H23)? Today only `Isolate::off_heap_bytes` reports the units | when a unit can be freed | report only |
+| H41-Q2 | `VecDeque`, `Rc` and `Arc` with an allocator, when Rust has them on stable | that release | move the job queue |
+| H41-Q3 | A kernel with pages of 64 KiB: each size is a multiple of it, and a test runs the pool so, but no machine of ours has one | a user with one | none |
+
+## Reopens if
+
+- A program of the table under Evidence has a peak more than 5% above the one with malloc, or another one costs more than the bytes
+  under Costs.
+- Rust changes the stable form of `core::alloc::Allocator`.
+
+## Change log
+
+| Date | Change kind | Change | By |
+|---|---|---|---|
+| 2026-12-27 | draft | First text, with the crate `ep9_mem` and the parser arenas on it | the builder of the lane mem-pool (Claude, Opus) |
+| 2026-12-28 | draft | After the second reading: keep limit 32 MiB (was 16), a trim at each GC (was: a major one), `max_bytes` ends no parse, 6 repairs with a test each. New numbers on the parent with oxc 0.164.0 | the fix step of the lane mem-pool (Claude, Opus) |

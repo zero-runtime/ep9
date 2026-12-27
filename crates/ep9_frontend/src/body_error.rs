@@ -10,7 +10,6 @@
 //!
 //! So the host asks here, after a compile that failed. This parse has the text alone.
 
-use oxc_allocator::Allocator;
 use oxc_span::SourceType;
 
 use crate::regex_check::{self, Literals};
@@ -30,7 +29,7 @@ pub fn body_error(source: &str, typescript: bool) -> Option<CodegenError> {
             true => SourceType::ts().with_commonjs(true),
             false => SourceType::cjs(),
         };
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(owned.len());
         let parsed = regex_check::parse_with(&allocator, &owned, source_type, Literals::Unknown);
         match parsed {
             Ok(p) if p.diagnostics.has_errors() => {

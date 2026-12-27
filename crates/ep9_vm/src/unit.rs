@@ -20,7 +20,9 @@ use core::cell::{Cell, OnceCell};
 use core::ops::Range;
 use core::ptr::NonNull;
 
-use ep9_bytecode::{Constant, EvalContext, LineTable, Oddball, Scope, VerifiedUnit};
+use ep9_bytecode::{
+    Constant, EvalContext, Function, Latin1, LineTable, Oddball, Scope, UnitString, VerifiedUnit,
+};
 use ep9_heap::{RootStrength, Slot};
 use ep9_value::Value;
 
@@ -331,6 +333,50 @@ impl LoadedUnit {
             return Some((1, lc.column.saturating_sub(self.head.get()).max(1)));
         }
         Some((lc.line, lc.column))
+    }
+
+    /// The bytes of this unit and of its tables, without its text ([`crate::Isolate::off_heap_bytes`]). It
+    /// leaves out what few units have and what is small: the import and export records, the hints of
+    /// types, the record of lazy eval code.
+    pub fn table_bytes(&self) -> usize {
+        fn table<T>(v: &Vec<T>) -> usize {
+            v.capacity() * size_of::<T>()
+        }
+        let string = |s: &UnitString| match s {
+            // A short one lies in the table of the strings.
+            UnitString::Latin1(s) if s.len() <= Latin1::SHORT => 0,
+            UnitString::Latin1(s) => s.len(),
+            UnitString::Utf16(s) => size_of_val(&**s),
+        };
+        let constant = |c: &Constant| match c {
+            Constant::BigInt(c) => size_of_val(&*c.limbs),
+            Constant::JumpTable(t) => size_of_val(&**t),
+            Constant::ArrayBoilerplate(t) => size_of_val(&**t),
+            Constant::ObjectBoilerplate(t) => size_of_val(&**t),
+            Constant::TemplateObject(t) => size_of_val(&**t),
+            _ => 0,
+        };
+        let function = |f: &Function| {
+            f.bytecode.capacity()
+                + table(&f.constants)
+                + f.constants.iter().map(constant).sum::<usize>()
+                + table(&f.feedback_slots)
+                + table(&f.handlers)
+                + f.positions.heap_bytes()
+        };
+        let unit = &self.unit;
+        size_of::<LoadedUnit>()
+            + self.file.capacity()
+            + table(&unit.strings)
+            + unit.strings.iter().map(string).sum::<usize>()
+            + table(&unit.scopes)
+            + unit.scopes.iter().map(|s| table(&s.slots)).sum::<usize>()
+            + table(&unit.functions)
+            + unit.functions.iter().map(function).sum::<usize>()
+            + size_of_val(&*self.infos)
+            + size_of_val(&*self.context_scopes)
+            + size_of_val(&*self.slots)
+            + self.lines.get().map_or(0, LineTable::heap_bytes)
     }
 
     /// Whether [`Self::line_column`] has built the line table (tests of ERR-STACK-LINES).

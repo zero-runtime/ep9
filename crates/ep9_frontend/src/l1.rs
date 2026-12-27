@@ -416,7 +416,7 @@ mod tests {
     #[test]
     fn a_thread_with_no_limit_stops_at_the_first_site() {
         assert_eq!(thread_limit(), 0, "a test thread has no limit");
-        let allocator = oxc_allocator::Allocator::default();
+        let allocator = crate::buffers::arena(0);
         let result = crate::regex_check::parse(&allocator, "[[0]]", oxc_span::SourceType::script());
         assert!(
             matches!(result, Err(crate::regex_check::Stopped::StackLimit(_))),
@@ -562,7 +562,7 @@ mod tests {
                 // Paint from here down to 256 KiB above the end (the guard pages lie below).
                 let bytes = stack_address() - (low + (256 << 10));
                 let (deepest, result) = crate::probe::deepest_point(bytes, || {
-                    let allocator = oxc_allocator::Allocator::default();
+                    let allocator = crate::buffers::arena(deep.len());
                     crate::parse(&allocator, &deep, SourceOpts::script(Strictness::Sloppy))
                         .map(|_| ())
                 });
@@ -611,7 +611,7 @@ mod tests {
         assert_eq!(inline_limit(room + RED, 0), Some(RED));
         // A thread with the fail-closed limit: its first site stops, a backstop fires.
         let _scope = LimitScope::set(thread_limit_at(1_000, WORKER_STACK_BYTES));
-        let allocator = oxc_allocator::Allocator::default();
+        let allocator = crate::buffers::arena(0);
         let result = crate::regex_check::parse(&allocator, "[[0]]", oxc_span::SourceType::script());
         assert!(
             matches!(result, Err(crate::regex_check::Stopped::StackLimit(_))),

@@ -35,6 +35,9 @@ opt-level = 1
 [profile.dev.package.ep9_math]
 opt-level = 1
 
+[profile.dev.package.ep9_mem]
+opt-level = 1
+
 [profile.dev.package.ep9_temporal]
 opt-level = 1
 

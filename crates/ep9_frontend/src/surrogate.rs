@@ -214,7 +214,7 @@ impl Shim {
         }
         let literals = crate::regex_check::literals_of(text, parsed);
         let diagnostics = &mut parsed.diagnostics;
-        let mut scratch = Allocator::default();
+        let mut scratch = crate::buffers::arena(0);
         for (start, end) in literals {
             if self.within(start, end).is_empty() {
                 continue;
@@ -561,7 +561,7 @@ impl<'a> Patcher<'_, 'a, '_> {
         source: &str,
         take: impl for<'b> FnOnce(&Expression<'b>, &'a Allocator) -> Option<R>,
     ) -> Option<R> {
-        let scratch = Allocator::default();
+        let scratch = crate::buffers::arena(source.len());
         let script = format!("({source})");
         let parsed = Parser::new(&scratch, &script, SourceType::script())
             .with_config(L1Config::for_this_thread(false))

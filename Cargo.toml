@@ -76,6 +76,12 @@ icu_calendar = { version = "=2.4.0", default-features = false, features = ["comp
 icu_time = { version = "=2.4.0", default-features = false, features = ["compiled_data", "alloc"] }
 icu_datetime = { version = "=2.4.0", default-features = false, features = ["compiled_data", "unstable"] }
 icu_provider = { version = "=2.4.0", default-features = false, features = ["baked"] }
+# The collections of ep9_mem (H41), exact pins. Stable Rust opens only Vec and Box to an allocator, so a map in
+# an arena is a hashbrown map, and that takes the trait of allocator-api2. Both were in the graph through
+# oxc_allocator, with these versions and features: when an oxc bump moves them, move them here too. Only ep9_mem
+# imports them, and gives them to the other crates (dep-guards check 38).
+allocator-api2 = { version = "=0.2.21", default-features = false, features = ["alloc"] }
+hashbrown = { version = "=0.17.2", default-features = false, features = ["allocator-api2", "inline-more"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

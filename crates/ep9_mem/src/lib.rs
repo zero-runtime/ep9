@@ -1,0 +1,62 @@
+//! The memory of the engine outside of the GC heap (H41). A call site picks one of four kinds by the type of
+//! its `Vec` or `Box`; all of them are allocators of `core::alloc::Allocator`.
+//!
+//! ```text
+//!  Vec<T, Kept>  Vec<T, &Arena>  AMap      Vec<u8, Room>    Vec<T, Blocks>  parser arena (&BLOCKS)
+//!       |              |          |              |                |               |
+//!       |          chunks 64 KiB to 2 MiB   own range           blocks          chunks       all others:
+//!       |              +----------+--------------|----------------+---------------+          the global
+//!       |                         |              |                                           allocator of
+//!       v                         v              v                                           the process
+//!  (slabs, later)      pool of blocks (1 for the process)  -->  ep9_platform::Reservation
+//! ```
+//!
+//! | Type | For | Size | `Send` | `Sync` |
+//! |---|---|---|---|---|
+//! | [`Blocks`], [`HugeBlocks`] | one large table; below 64 KiB it is the global allocator | 0 | yes | yes |
+//! | `&`[`Arena`] | all memory of one job, freed as one | 8 | no | no |
+//! | [`Kept`] | data that dies with its unit or its isolate, never scratch data | 0 | yes | yes |
+//! | [`Room`] | one buffer that grows to an unknown size with no copy | 32 | yes | no |
+//!
+//! Rules (H41):
+//! - No method of an allocator panics, unwinds or runs a GC. No memory is an `Err`; `Vec::try_reserve` gives
+//!   it to the caller, `Vec::push` ends the process, as with malloc. So a size that JS controls goes through
+//!   `try_reserve`.
+//! - No library crate sets a global allocator, or an option of malloc.
+//! - `Rc`, `Arc`, `String`, `VecDeque` and the maps of std have no allocator on stable Rust 1.100. They stay
+//!   on the global allocator.
+//! - The owner of memory reports it to the GC, never an allocator.
+//!
+//! What finds a mistake (a block that is used after it went back):
+//!
+//! | Build | What it does |
+//! |---|---|
+//! | debug | a freed block of the pool has no access and waits in a line of 64; a unit with no access lies behind each block below 2 MiB; the bytes of a reset arena and of a freed block of `Kept` are 0xDD |
+//! | Miri, or the feature `check` (for ASan and valgrind) | each block of each type is one block of the global allocator |
+//! | release | nothing but a check that a freed block was in use |
+
+pub use allocator_api2;
+pub use hashbrown;
+
+mod arena;
+mod blocks;
+mod kept;
+#[cfg(test)]
+mod model;
+mod pool;
+mod raw;
+mod room;
+mod stats;
+#[cfg(test)]
+mod tests;
+
+pub use arena::{AMap, AVec, Arena};
+pub use blocks::{BLOCKS, Blocks, HUGE_BLOCKS, HugeBlocks};
+pub use kept::{CollectKept, KBox, KVec, Kept, kvec, kvec_from};
+pub use room::Room;
+pub use stats::{
+    Huge, Limits, Source, Stats, limits, set_limits, stats, trim, trim_bytes, trim_unused,
+};
+
+/// Each block is one block of the global allocator, so that a checking tool sees its bounds and its end.
+pub(crate) const ALONE: bool = cfg!(any(miri, feature = "check"));

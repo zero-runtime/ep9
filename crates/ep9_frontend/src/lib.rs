@@ -419,7 +419,7 @@ where
     }
     let owned: ep9_bytecode::SourceText = source.into();
     let job = move || {
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(owned.len());
         let program = parse(&allocator, &owned, opts)?;
         let semantic = semantic(&owned, &program)?;
         consumer(&FrontEnd {

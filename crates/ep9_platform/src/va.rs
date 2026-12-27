@@ -96,8 +96,10 @@ pub struct Reservation {
 /// How the range was mapped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    /// Inaccessible until committed (every reservation except the one below).
+    /// Inaccessible until committed (every reservation except the last one).
     Plain,
+    /// The same from [`Reservation::reserve_counted`]: a decommit keeps the count.
+    Counted,
     /// macOS arm64 code range: one `MAP_JIT` mapping, RWX from the start (see the module doc).
     MapJit,
 }
@@ -111,6 +113,19 @@ impl Reservation {
             base,
             size,
             kind: Kind::Plain,
+        })
+    }
+
+    /// [`Reservation::reserve`] for one large buffer: Linux counts what is committed of it as it counts the
+    /// memory of `malloc`. So a commit of more than the machine has is an error there, and not a fault at the
+    /// first use. The same as `reserve` on other systems.
+    pub fn reserve_counted(size: usize) -> io::Result<Self> {
+        check_size(size)?;
+        let base = sys::reserve_counted(size)?;
+        Ok(Self {
+            base,
+            size,
+            kind: Kind::Counted,
         })
     }
 
@@ -241,7 +256,12 @@ impl Reservation {
         self.check_plain()?;
         // SAFETY: the range is inside this reservation (`subrange`), and the caller guarantees
         // nothing still uses it.
-        unsafe { sys::decommit(addr, len) }
+        unsafe {
+            match self.kind {
+                Kind::Counted => sys::decommit_counted(addr, len),
+                _ => sys::decommit(addr, len),
+            }
+        }
     }
 
     /// Drops the pages of a committed range, which stays committed and then reads as zero (Linux; an
@@ -257,6 +277,31 @@ impl Reservation {
         // SAFETY: the range is inside this reservation (`subrange`), and the caller guarantees that
         // nothing still uses it.
         unsafe { sys::discard(addr, len) }
+    }
+
+    /// Gives the pages of a committed range to the OS, which takes them when it wants. The range stays
+    /// committed, but its bytes are unknown from now on: a page reads as before or as zero (that is the
+    /// difference to [`Reservation::discard`]). Call [`Reservation::reuse`] before the next use. macOS:
+    /// `MADV_FREE_REUSABLE`, no new mapping, and the pages leave the footprint of the process at once. An
+    /// error on other systems.
+    ///
+    /// # Safety
+    /// As [`Reservation::decommit`].
+    pub unsafe fn discard_lazy(&self, offset: usize, len: usize) -> io::Result<()> {
+        let addr = self.subrange(offset, len)?;
+        self.check_plain()?;
+        // SAFETY: the range is inside this reservation (`subrange`), and the caller guarantees that
+        // nothing still uses it.
+        unsafe { sys::discard_lazy(addr, len) }
+    }
+
+    /// The range of a [`Reservation::discard_lazy`] is used again: its pages count for the process from now
+    /// on. macOS: `MADV_FREE_REUSE`; nothing on other systems. It changes no byte and no access.
+    pub fn reuse(&self, offset: usize, len: usize) {
+        if let Ok(addr) = self.subrange(offset, len) {
+            // SAFETY: `subrange` checked that the range lies inside this reservation.
+            unsafe { sys::reuse(addr, len) };
+        }
     }
 
     /// Splits the huge page around the page at `offset`, if there is one ([`Reservation::advise_huge`]).

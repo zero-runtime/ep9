@@ -27,6 +27,7 @@
 //! (stop the script) and [`InterruptHandle`] (run a callback on the isolate thread at the
 //! next interrupt poll).
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, PoisonError};
 
@@ -248,7 +249,14 @@ pub struct Isolate {
     // Drop order: `cx` points into `rt`, so it goes first.
     pub(crate) cx: Box<Cx>,
     pub(crate) rt: Box<Runtime>,
+    /// [`Isolate::pool_trim_due`]: the bytes that the heap had given out at the last [`Isolate::trim_idle`].
+    trimmed_at: u64,
+    /// The last answer of [`Isolate::idle_trim_due`] was true, and only for the pool.
+    pool_only: Cell<bool>,
 }
+
+/// Less than this of free blocks is not worth a wake-up ([`Isolate::idle_trim_due`]).
+const IDLE_POOL: usize = 1 << 20;
 
 /// Native stack kept free below the lowest JS entry or host call (debug frames are big).
 fn native_margin(stack_size: usize) -> usize {
@@ -331,7 +339,12 @@ impl Isolate {
         rt.jobs.set_tracker(config.promise_rejection_tracker);
         // From here on a budget GC waits for an interrupt poll (`interp::stack_clear`).
         rt.heap.set_gc_at_polls(true);
-        Ok(Isolate { cx, rt })
+        Ok(Isolate {
+            cx,
+            rt,
+            trimmed_at: 0,
+            pool_only: Cell::new(false),
+        })
     }
 
     /// Makes a new realm (H22-Q3) with the isolate's builtin tables, and runs `f` in it: its
@@ -652,15 +665,56 @@ impl Isolate {
     }
 
     /// The host has nothing to do. True if [`Isolate::trim_idle`] would be short now and give memory
-    /// back to the system (`ep9_heap` `Heap::idle_trim_due`).
+    /// back to the system: memory of the heap (`ep9_heap` `Heap::idle_trim_due`), or free blocks of the pool
+    /// of the process (`ep9_mem`).
     pub fn idle_trim_due(&self) -> bool {
-        self.rt.heap.idle_trim_due()
+        let heap = self.rt.heap.idle_trim_due();
+        let pool_only = !heap && self.pool_trim_due();
+        self.pool_only.set(pool_only);
+        heap || pool_only
     }
 
-    /// Gives free memory back to the system at once: by a full garbage collection, or only the memory of
-    /// large dead cells when a collection would be long (`ep9_heap` `Heap::trim_idle`).
+    /// The pool belongs to all isolates of the process. While this one waits, another one may free blocks all
+    /// the time. So this is true at most once for each time that this isolate worked, and working takes memory
+    /// from its heap.
+    fn pool_trim_due(&self) -> bool {
+        ep9_mem::trim_bytes() >= IDLE_POOL && self.rt.heap.allocated_bytes() != self.trimmed_at
+    }
+
+    /// Gives free memory back to the system at once: the free blocks of the pool of the process (`ep9_mem`),
+    /// and memory of the heap by a full garbage collection, or only that of large dead cells when a collection
+    /// would be long (`ep9_heap` `Heap::trim_idle`). If the last answer of [`Isolate::idle_trim_due`] was true for
+    /// the pool only, the next call leaves the heap as it is, unless the heap is due by then. This holds however
+    /// old the answer is: a host that wants a collection calls [`Isolate::collect_garbage`].
     pub fn trim_idle(&mut self) {
-        self.rt.heap.trim_idle();
+        // The answer, and not the pool of now: since then another thread can have taken its free blocks.
+        if !self.pool_only.take() || self.rt.heap.idle_trim_due() {
+            self.rt.heap.trim_idle();
+        }
+        ep9_mem::trim(0);
+        self.trimmed_at = self.rt.heap.allocated_bytes();
+    }
+
+    /// The bytes that the code of this isolate takes outside of its heap: the tables and the texts of its
+    /// units, which live as long as the isolate. The heap limit does not count them (H23), and no garbage
+    /// collection frees them. The memory of a compile and the free blocks are not in it: they belong to the
+    /// process (`ep9_mem::stats`).
+    ///
+    /// It reads each function of each unit: for a report, not for each turn.
+    ///
+    /// ```
+    /// use ep9_vm::{Isolate, IsolateConfig};
+    /// let iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// assert!(iso.off_heap_bytes() < 1 << 20);
+    /// ```
+    pub fn off_heap_bytes(&self) -> usize {
+        let units = self.rt.units.borrow();
+        let tables: usize = units.iter().map(|unit| unit.table_bytes()).sum();
+        // Units can share a text: a lazy unit and the parts of it that were compiled later.
+        let texts = units.iter().filter_map(|unit| unit.unit.source.as_deref());
+        let texts: std::collections::HashMap<_, _> =
+            texts.map(|text| (text.as_ptr(), text.len())).collect();
+        tables + texts.values().sum::<usize>()
     }
 
     /// Runs the heap verifier.

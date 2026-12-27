@@ -181,7 +181,7 @@ fn parse_listed<'a>(
     };
     #[cfg(debug_assertions)]
     {
-        let scratch = Allocator::default();
+        let scratch = crate::buffers::arena(source.len());
         let first = Parser::new(&scratch, source, source_type)
             .with_options(options)
             .with_config(L1Config::for_this_thread(false))
@@ -242,7 +242,7 @@ fn listed_literals(tokens: &[Token]) -> impl Iterator<Item = (u32, u32)> {
 /// Debug builds: no literal of `source`, whose literals are [`Literals::Checked`], has an error.
 #[cfg(debug_assertions)]
 fn check_again(source: &str, source_type: SourceType, options: ParseOptions) {
-    let scratch = Allocator::default();
+    let scratch = crate::buffers::arena(source.len());
     let parsed = Parser::new(&scratch, source, source_type)
         .with_options(options)
         .with_config(L1Config::for_this_thread(true))
@@ -307,7 +307,7 @@ fn check_each(
         if !crate::l1::regex_fits(nesting(literal)) {
             return Err(start);
         }
-        let allocator = scratch.get_or_insert_with(Allocator::default);
+        let allocator = scratch.get_or_insert_with(|| crate::buffers::arena(0));
         if let Some(error) = check_literal(allocator, source, start, end) {
             diagnostics.push(error);
         }
@@ -902,7 +902,7 @@ mod tests {
 
     fn has_error(literal: &str) -> bool {
         let end = literal.len() as u32;
-        check_literal(&Allocator::default(), literal, 0, end).is_some()
+        check_literal(&crate::buffers::arena(literal.len()), literal, 0, end).is_some()
     }
 
     #[test]
@@ -1017,7 +1017,7 @@ mod tests {
             "for (const r of [/a/, /b/]) r; `${/c/}`",
             "class C { static #r = /d/; m(x = /e/) { return x; } }",
         ] {
-            let allocator = Allocator::default();
+            let allocator = crate::buffers::arena(src.len());
             let parsed = Parser::new(&allocator, src, SourceType::script())
                 .with_options(ParseOptions::default())
                 .with_config(TokensParserConfig)
@@ -1033,7 +1033,7 @@ mod tests {
     /// The errors of the regex literals, and of the others, of a script. `listed`: with a token list.
     fn errors(src: &str, listed: bool) -> Vec<String> {
         crate::l1::with_limit(crate::stack::WORKER_STACK_BYTES, || {
-            let allocator = Allocator::default();
+            let allocator = crate::buffers::arena(src.len());
             let script = SourceType::script();
             let parsed = parse_listed(&allocator, src, script, Literals::Unknown, listed);
             let errors = match &parsed {
@@ -1093,14 +1093,14 @@ mod tests {
             "/\\u{1F600}/u; /\\u{1F600}/",
             "/[\\q{abc}]/v; /[\\q{abc}]/u",
         ] {
-            let old_allocator = Allocator::default();
+            let old_allocator = crate::buffers::arena(src.len());
             let old = Parser::new(&old_allocator, src, SourceType::script())
                 .with_options(ParseOptions {
                     parse_regular_expression: true,
                     ..ParseOptions::default()
                 })
                 .parse();
-            let allocator = Allocator::default();
+            let allocator = crate::buffers::arena(src.len());
             let parsed = Parser::new(&allocator, src, SourceType::script())
                 .with_config(TokensParserConfig)
                 .parse();

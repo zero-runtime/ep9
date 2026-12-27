@@ -21,6 +21,8 @@ libfuzzer-sys = "=0.4.13"
 ep9_bytecode = { path = "../crates/ep9_bytecode" }
 ep9_frontend = { path = "../crates/ep9_frontend" }
 ep9_http = { path = "../crates/ep9_http" }
+# `check`: each block of the pool is one malloc block, so ASan sees its end and its free (H41).
+ep9_mem = { path = "../crates/ep9_mem", features = ["check"] }
 ep9_regexp = { path = "../crates/ep9_regexp" }
 ep9_rx1 = { path = "../crates/ep9_rx1" }
 ep9_unit = { path = "../crates/ep9_unit" }

@@ -270,14 +270,13 @@ pub(crate) const fn layer0_off() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use oxc_allocator::Allocator;
     use oxc_parser::Parser;
     use oxc_span::SourceType;
 
     use super::*;
 
     fn depth(src: &str, cap: u32) -> Result<u32, TooDeep> {
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(src.len());
         let parsed = Parser::new(&allocator, src, SourceType::script())
             .with_config(crate::l1::L1Config::unlimited())
             .parse();

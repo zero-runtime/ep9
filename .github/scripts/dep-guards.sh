@@ -710,6 +710,33 @@ if member_exists ep9_os; then deps_within 36 ep9_os libc windows-sys; else bad "
 # 37) ep9_os is reached only from ep9_rt: the check 32 rule and controls.
 rt_only 37 ep9_os
 
+# 38) ep9_mem (the memory outside of the GC heap; H41) has no normal or build dependency but ep9_platform, which
+#     talks to the system, and the 2 crates for its map. No other member takes those 2 by itself, so 1 crate pins
+#     them. Its feature `check` (a build for ASan or valgrind) is never in the ep9 graph; control: -p ep9_mem.
+#     No crate sets a global allocator outside of its tests and examples: that is for the host. At the file end,
+#     as above.
+if member_exists ep9_mem; then
+  deps_within 38 ep9_mem ep9_platform allocator-api2 hashbrown
+  for dep in allocator-api2 hashbrown; do
+    users="$(dependents_of "$dep" "$meta" | paste -sd ' ' -)"
+    if [ "$users" = ep9_mem ]; then ok "(38) only ep9_mem depends on $dep"; else bad "(38) $dep must have ep9_mem as its only dependent; it has: ${users:-none}"; fi
+  done
+  feature_check 38 ep9_mem check on "control: -p ep9_mem --features check" -p ep9_mem --features check
+  feature_check 38 ep9_mem check off "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 38 ep9_mem check off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
+else
+  bad "(38) ep9_mem is no root member"
+fi
+# global_allocators <dir>: the files below it that set one, without the folders tests and examples.
+global_allocators() { grep -rlE '^[[:space:]]*#\[global_allocator\]' "$1" --include='*.rs' | grep -vE '/(tests|examples)/' || true; }
+sample38="$(mktemp -d)"
+mkdir "$sample38/src" "$sample38/tests"
+printf '#[global_allocator]\n' | tee "$sample38/src/a.rs" > "$sample38/tests/b.rs"
+if [ "$(global_allocators "$sample38")" != "$sample38/src/a.rs" ]; then bad "(38) control: the search does not find the one global allocator of a sample"; fi
+rm -r "$sample38"
+hits38="$(global_allocators crates | paste -sd ' ' -)"
+if [ -z "$hits38" ]; then ok "(38) no crate sets a global allocator"; else bad "(38) a crate sets a global allocator (H41): $hits38"; fi
+
 # 11, continued: the ep9_tier features `end-stress` and `small-cap` (tests of the end of T1 code) are never
 #     in the ep9 graph, default or jitless. Control: -p ep9_tier, both. At the file end, as above.
 if grep -q "ep9_cli" <<< "$members" && member_exists ep9_tier; then
