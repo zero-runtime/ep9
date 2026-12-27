@@ -128,12 +128,78 @@ pub const TRUE: u64 = Value::TRUE.to_bits();
 pub const FALSE: u64 = Value::FALSE.to_bits();
 pub const HOLE: u64 = Value::EMPTY.to_bits();
 
+/// The memory of a [`VmStack`]: pages of the system that nobody used before, so they read as zero
+/// and nothing writes the zeros. The allocators of Linux and macOS do not promise that: they keep a
+/// block of this size when an isolate ends (glibc: from the second one on), give it to a later isolate
+/// of the thread, and `alloc_zeroed` then writes all of it, 8 MiB.
+#[cfg(not(any(windows, miri)))]
+struct Memory(ep9_platform::Reservation);
+
+#[cfg(not(any(windows, miri)))]
+impl Memory {
+    /// At least `slots` slots. The end of the process if the system has no room, as for any other
+    /// memory of the runtime.
+    fn new(slots: usize) -> Memory {
+        let layout = std::alloc::Layout::array::<u64>(slots).expect("VM stack size");
+        let size = layout
+            .size()
+            .next_multiple_of(ep9_platform::allocation_granularity());
+        let pages = ep9_platform::Reservation::reserve(size);
+        match pages.and_then(|pages| pages.commit(0, size).map(|()| pages)) {
+            Ok(pages) => {
+                // Most programs use a few pages of the 8 MiB. A Linux system that gives huge pages to every
+                // program would give 2 MiB at the first push. A program with a deep stack still gets them for
+                // the rest.
+                pages.advise_small(0, size.min(256 << 10));
+                Memory(pages)
+            }
+            Err(_) => std::alloc::handle_alloc_error(layout),
+        }
+    }
+
+    fn base(&self) -> *mut u64 {
+        ptr::with_exposed_provenance_mut(self.0.base())
+    }
+}
+
+/// The allocator of Windows gives new pages for a block of this size each time, and takes them back in
+/// less time than two calls of the system. Miri has no pages of the system.
+#[cfg(any(windows, miri))]
+struct Memory(*mut u64, std::alloc::Layout);
+
+#[cfg(any(windows, miri))]
+impl Memory {
+    fn new(slots: usize) -> Memory {
+        let layout = std::alloc::Layout::array::<u64>(slots).expect("VM stack size");
+        // SAFETY: the layout has a non-zero size (`VmStack::new`).
+        let base = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<u64>();
+        if base.is_null() {
+            std::alloc::handle_alloc_error(layout);
+        }
+        Memory(base, layout)
+    }
+
+    fn base(&self) -> *mut u64 {
+        self.0
+    }
+}
+
+#[cfg(any(windows, miri))]
+impl Drop for Memory {
+    fn drop(&mut self) {
+        // SAFETY: the block came from `alloc_zeroed` with this layout and is freed once.
+        unsafe { std::alloc::dealloc(self.0.cast(), self.1) };
+    }
+}
+
 /// The VM register stack of one isolate: zeroed on allocation, with `PAST_END` slots past `end()`
 /// that no frame owns (call.rs). The GC scans only `[base, max(top, scratch_top))`: every slot
 /// there is written at frame push or before the scratch top moves past it, before it is read.
 pub struct VmStack {
     base: *mut u64,
     slots: usize,
+    /// Owns `[base, base + slots)`.
+    _memory: Memory,
     /// The topmost frame at the last runtime entry, host call or entry from Rust; null when no
     /// frame is live. The GC root source reads it. Interpreter code writes it before every GC
     /// point (`Runtime::enter`).
@@ -148,16 +214,12 @@ impl VmStack {
     /// Allocates `slots` + `PAST_END` words of zeroed memory (the OS commits pages on first touch).
     pub fn new(slots: usize) -> VmStack {
         assert!(slots >= 64, "VM stack too small");
-        let layout =
-            std::alloc::Layout::array::<u64>(slots + Self::PAST_END).expect("VM stack size");
-        // SAFETY: the layout has a non-zero size (slots >= 64).
-        let base = unsafe { std::alloc::alloc_zeroed(layout) }.cast::<u64>();
-        if base.is_null() {
-            std::alloc::handle_alloc_error(layout);
-        }
+        let slots = slots + Self::PAST_END;
+        let memory = Memory::new(slots);
         VmStack {
-            base,
-            slots: slots + Self::PAST_END,
+            base: memory.base(),
+            slots,
+            _memory: memory,
             fp: Cell::new(ptr::null_mut()),
             scratch_top: Cell::new(ptr::null_mut()),
         }
@@ -170,6 +232,12 @@ impl VmStack {
     /// One past the last slot a frame may use (`new`'s `slots`); the `PAST_END` slots lie past it.
     pub fn end(&self) -> *mut u64 {
         self.base.wrapping_add(self.slots - Self::PAST_END)
+    }
+
+    /// The addresses of all its slots, with the `PAST_END` ones.
+    pub fn addresses(&self) -> core::ops::Range<usize> {
+        let base = self.base.addr();
+        base..base + self.slots * size_of::<u64>()
     }
 
     pub fn fp(&self) -> *mut u64 {
@@ -200,17 +268,24 @@ impl VmStack {
     }
 }
 
-impl Drop for VmStack {
-    fn drop(&mut self) {
-        let layout = std::alloc::Layout::array::<u64>(self.slots).expect("VM stack size");
-        // SAFETY: `base` came from `alloc_zeroed` with this layout and is freed once.
-        unsafe { std::alloc::dealloc(self.base.cast(), layout) };
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stack reads as zero, also where the one before it, of the same size, was full.
+    #[test]
+    fn a_new_stack_is_zero() {
+        for _ in 0..4 {
+            let stack = VmStack::new(5000);
+            assert_eq!(stack.addresses().len(), 8 * (5000 + VmStack::PAST_END));
+            assert_eq!(stack.end().addr(), stack.addresses().start + 8 * 5000);
+            for i in 0..5000 + VmStack::PAST_END {
+                // SAFETY: a slot of the stack, which this test owns.
+                let old = unsafe { stack.base().add(i).replace(!0) };
+                assert_eq!(old, 0, "slot {i}");
+            }
+        }
+    }
 
     #[test]
     fn native_words_are_valid_non_cell_values() {

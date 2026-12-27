@@ -510,25 +510,38 @@ fn a_host_unit_serves_its_own_text_only() {
         Box::leak(unit.to_bytes().into_boxed_slice())
     };
     let (one, two, other) = ("(() => 1)", "(() => 2)", "(() => 3)");
-    let units = [one, two].map(|text| HostUnit {
-        source_len: text.len(),
-        bytes: bytes_of(text),
-    });
-    assert_eq!(unit_in(&units, one), Some(compile(one)));
-    assert_eq!(unit_in(&units, two), Some(compile(two)));
-    assert_eq!(unit_in(&units, other), None);
-    assert_eq!(unit_in(&units, "(() => 10)"), None);
-    assert_eq!(unit_in(&[], one), None);
-    let good = units[0].bytes;
+    let table = |texts: &[&str]| {
+        let unit = |text: &&str| HostUnit {
+            source_len: text.len(),
+            bytes: bytes_of(text),
+        };
+        HostUnits::new(texts.iter().map(unit).collect())
+    };
+    // In each order: a unit that is open answers for its own text only, and a text that found the wrong
+    // unit first leaves it closed for the right one.
+    for texts in [
+        [one, two, other, one, two],
+        [two, one, two, other, one],
+        [other, two, two, one, other],
+    ] {
+        let units = table(&[one, two]);
+        for text in texts {
+            let want = (text != other).then(|| compile(text));
+            assert_eq!(units.open(text), want, "{text} in {texts:?}");
+        }
+        assert_eq!(units.open("(() => 10)"), None);
+    }
+    assert_eq!(table(&[]).open(one), None);
+    let good = bytes_of(one);
     for at in 0..good.len() {
         let mut bad = good.to_vec();
         bad[at] ^= 0x40;
-        let bad = [HostUnit {
+        let bad = HostUnits::new(vec![HostUnit {
             source_len: one.len(),
             bytes: Box::leak(bad.into_boxed_slice()),
-        }];
+        }]);
         // The content hash leaves out the build id, a label that the runtime does not read here.
-        if let Some(unit) = unit_in(&bad, one) {
+        if let Some(unit) = bad.open(one) {
             let mut unit = unit.into_inner();
             unit.header.engine_build_id = [0; 16];
             assert_eq!(unit, compile(one).into_inner(), "byte {at}");
@@ -536,10 +549,10 @@ fn a_host_unit_serves_its_own_text_only() {
     }
 }
 
-/// Each unit of the start is opened by the thread that comes first, and once: the runtime gets it from
-/// the other thread, or gets nothing and opens it itself.
+/// Each unit of the runtime is opened once in a process: the threads that ask for it get the same one, also
+/// when they ask at one time. The thread ahead opens the ones that the start needs.
 #[test]
-fn the_units_of_the_start_are_opened_once() {
+fn a_host_unit_is_opened_once_for_all_threads() {
     let compile = |text: &str| {
         let module = text == wrap_source(false) || text == wrap_source(true);
         if module {
@@ -549,46 +562,59 @@ fn the_units_of_the_start_are_opened_once() {
         }
         .expect("it compiles")
     };
-    let texts = HostAhead::texts();
-    let units: Vec<HostUnit> = texts
-        .iter()
-        .map(|text| {
-            let mut unit = compile(text).into_inner();
-            unit.source = None;
-            HostUnit {
-                source_len: text.len(),
-                bytes: Box::leak(unit.to_bytes().into_boxed_slice()),
-            }
-        })
-        .collect();
-    let new = || HostAhead([const { Mutex::new(Slot::Free) }; 6]);
+    let [encoding, url, url_pattern] = crate::web::START_SOURCES;
+    let boot = crate::runtime::BOOT_SOURCE;
+    let texts = [
+        encoding,
+        url,
+        url_pattern,
+        boot,
+        wrap_source(false),
+        wrap_source(true),
+    ];
+    let bytes = texts.map(|text| -> &'static [u8] {
+        let mut unit = compile(text).into_inner();
+        unit.source = None;
+        Box::leak(unit.to_bytes().into_boxed_slice())
+    });
+    let new = || {
+        let units = texts.iter().zip(bytes).map(|(text, bytes)| HostUnit {
+            source_len: text.len(),
+            bytes,
+        });
+        HostUnits::new(units.collect())
+    };
     // (the entry is a file, with the port rule) -> the texts that are opened
     for (file, serve_main, opened) in [
         (true, false, [true, true, true, true, true, false]),
         (true, true, [true, true, true, true, false, true]),
         (false, true, [true, true, true, false, false, false]),
     ] {
-        let ahead = new();
-        // The runtime comes first for the second text.
-        assert_eq!(ahead.take(texts[1]), None);
-        ahead.open(&units, file, serve_main);
-        for (i, text) in texts.into_iter().enumerate() {
-            // The text can be at another place.
-            let unit = ahead.take(&String::from(text));
-            let expected = (opened[i] && i != 1).then(|| unit_in(&units, text).expect("a unit"));
-            assert_eq!(unit, expected, "text {i}");
-            assert_eq!(ahead.take(text), None, "text {i}, the second time");
-        }
-        // A second runtime opens its own.
-        ahead.open(&units, file, serve_main);
-        assert!(texts.iter().all(|text| ahead.take(text).is_none()));
+        let units = new();
+        units.open_for_start(file, serve_main);
+        let is_open = |i: usize| lock(&units.0[i].1).is_some();
+        assert_eq!([0, 1, 2, 3, 4, 5].map(is_open), opened);
     }
-    // A text with no unit, and one that no start needs.
-    let ahead = new();
-    ahead.open(&units[..1], true, false);
-    assert!(ahead.take(texts[0]).is_some());
-    assert_eq!(ahead.take(texts[2]), None);
-    assert_eq!(ahead.take("(() => 1)"), None);
+    let units = new();
+    let all: Vec<Vec<VerifiedUnit>> = std::thread::scope(|s| {
+        let ahead = s.spawn(|| units.open_for_start(true, false));
+        let ask = || {
+            // The text can be at another place.
+            let open = |text: &&str| units.open(&String::from(*text)).expect("a unit");
+            texts.iter().map(open).collect()
+        };
+        let threads = [(); 4].map(|()| s.spawn(ask));
+        ahead.join().expect("the thread ahead");
+        threads
+            .map(|t| t.join().expect("a thread that asks"))
+            .into()
+    });
+    for (i, text) in texts.into_iter().enumerate() {
+        assert_eq!(all[0][i], compile(text), "text {i}");
+        let same = |units: &Vec<VerifiedUnit>| std::ptr::eq(units[i].unit(), all[0][i].unit());
+        assert!(all.iter().all(same), "text {i}");
+    }
+    assert_eq!(units.open("(() => 1)"), None);
 }
 
 /// The units of static imports are opened on the other thread, in the order of the loader, and each kind

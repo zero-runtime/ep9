@@ -463,3 +463,18 @@ pub(crate) fn raise_open_files() {
         }
     }
 }
+
+/// Asks for no huge page in the range ([`crate::Reservation::advise_small`]).
+///
+/// # Safety
+/// `[addr, addr + size)` is page-aligned and inside a reservation of this process.
+pub(crate) unsafe fn advise_small(addr: usize, size: usize) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: the caller guarantees the range. This advice changes no content and no protection.
+    unsafe {
+        // An error (a kernel without huge pages) changes nothing: the pages are small there.
+        libc::madvise(addr as *mut c_void, size, libc::MADV_NOHUGEPAGE);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (addr, size);
+}

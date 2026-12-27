@@ -3,16 +3,17 @@
 //! entry 26 tests the size of the new frame. So the call with the most arguments (255), from a frame that
 //! ends exactly at the end of the VM stack, writes the most slots past it.
 //!
-//! The allocator of this test program puts the VM stack in front of a page that no code can write:
+//! A run takes a stack of so many slots that the `open` slots past its end stop at the end of a page, and
+//! then takes the access from the next page, which is the last one of the memory of the stack:
 //!
 //! ```text
-//!   [ the slots of the stack ............ ] end [ `open` slots past it ][ the protected page ]
+//!   [ the slots of the stack ............ ] end [ `open` slots past it ][ the protected page: the rest ]
 //!     start(..) | down | down | .. | down ]     [ 255 arguments ][ this ]
 //! ```
 //!
 //! | Test | It shows |
 //! |---|---|
-//! | `a_call_at_the_end_of_the_stack_stays_in_the_allocation` | with all slots of the allocation open, each kind of call ends with a RangeError, and the process lives |
+//! | `a_call_at_the_end_of_the_stack_stays_in_its_memory` | with all slots of the stack open but the last one, each kind of call ends with a RangeError, and the process lives |
 //! | `one_slot_less_is_a_fault` | with exactly the slots of the call open too: 255, and 1 more for the receiver of a call that the assembly leaves to Rust (`f.apply` with a list of 255: 1 more again); with 1 slot less the process dies at the store, so the program reaches the exact end, and a site that writes 1 slot too many is seen |
 //!
 //! Each run is a child process. Not Windows: the VM refuses form T there (`native::form_ok`). Nothing in a
@@ -27,85 +28,41 @@
 #[path = "common/t1.rs"]
 mod t1;
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use ep9_baseline::Control;
 use ep9_vm::tier::TierStart;
 use ep9_vm::{Args, Cx, Dispatch, ExecOptions, Isolate, IsolateConfig, JsResult, Local};
 use t1::{Plan, plan, seen, sibling_is_a_tail_call};
 
-/// The slots of the VM stack of a run: a number that no other allocation has.
-const SLOTS: usize = 3001;
-/// More slots than the VM adds to them.
-const MOST_PAST: usize = 600;
+/// The slots of the VM stack of a run and the `open` ones past its end: whole pages on each system.
+const TO_THE_FENCE: usize = 8192;
 
-/// The system allocator, but for 1 allocation of a run: the VM stack.
-struct Fenced;
-
-/// The open slots past the end of the next VM stack, plus 1; `usize::MAX`: all of the allocation. 0: the
-/// system allocator takes it.
-static OPEN: AtomicUsize = AtomicUsize::new(0);
-/// The address of the VM stack that this allocator made, or 0.
-static STACK: AtomicUsize = AtomicUsize::new(0);
-
-// SAFETY: every request goes to `System` as it came, but for 1 that `fenced` answers with zeroed memory of
-// its own, which is never given back. A child may ask for less than the size of the request: a write into
-// the rest is a fault, and that is what the test looks for.
-unsafe impl GlobalAlloc for Fenced {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: the contract of the caller.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let slots = layout.size() / 8;
-        if (SLOTS..SLOTS + MOST_PAST).contains(&slots) && layout.align() == 8 {
-            let open = OPEN.swap(0, Relaxed);
-            if open != 0 {
-                return fenced((open - 1).min(slots - SLOTS));
-            }
-        }
-        // SAFETY: the contract of the caller.
-        unsafe { System.alloc_zeroed(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if ptr.addr() != STACK.load(Relaxed) {
-            // SAFETY: the contract of the caller: `System` made it.
-            unsafe { System.dealloc(ptr, layout) }
-        }
-    }
+/// Takes the access from the page behind the slots of the VM stack of `iso` and `open` more.
+fn fence(iso: &Isolate, open: usize) {
+    let stack = ep9_vm::internals::vm_stack_addresses(iso);
+    let page = ep9_platform::page_size();
+    let fence = stack.start + 8 * TO_THE_FENCE;
+    assert!(fence.is_multiple_of(page), "the stack begins at a page");
+    assert!(
+        fence < stack.end,
+        "{open} slots: the page belongs to the stack"
+    );
+    // SAFETY: a whole page of the memory of the stack, which `iso` owns and nothing has used yet.
+    let r = unsafe {
+        let fence = core::ptr::with_exposed_provenance_mut(fence);
+        libc::mprotect(fence, page, libc::PROT_NONE)
+    };
+    assert_eq!(r, 0, "the fence");
 }
 
-#[global_allocator]
-static ALLOC: Fenced = Fenced;
-
-/// Zeroed memory for the `SLOTS` slots of a VM stack and `open` more, right before a page with no access.
-fn fenced(open: usize) -> *mut u8 {
-    // SAFETY: plain system calls. The mapping is new, and the protected page is its last one.
-    unsafe {
-        let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
-        let len = 8 * (SLOTS + open);
-        let all = len.next_multiple_of(page) + page;
-        let (rw, private) = (
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_ANON,
-        );
-        let map = libc::mmap(core::ptr::null_mut(), all, rw, private, -1, 0);
-        if map == libc::MAP_FAILED {
-            return core::ptr::null_mut();
-        }
-        let fence = map.cast::<u8>().add(all - page);
-        if libc::mprotect(fence.cast(), page, libc::PROT_NONE) != 0 {
-            return core::ptr::null_mut();
-        }
-        let stack = fence.sub(len);
-        STACK.store(stack.addr(), Relaxed);
-        stack
-    }
+/// The slots past the end of a VM stack.
+fn past_end() -> usize {
+    let config = IsolateConfig::default();
+    let slots = config.vm_stack_slots;
+    let iso = Isolate::new(config).expect("an isolate");
+    ep9_vm::internals::vm_stack_addresses(&iso).len() / 8 - slots
 }
 
 /// A kind of call: its name, the call of 255 arguments `@`, and the slots past the end that it writes.
@@ -199,18 +156,14 @@ fn child_run() {
         ..Plan::default()
     }));
     let config = IsolateConfig {
-        vm_stack_slots: SLOTS,
+        vm_stack_slots: TO_THE_FENCE - open,
         builtins: Some(&ep9_builtins::TABLE),
         dispatch: Dispatch::Sibling,
         ..IsolateConfig::default()
     };
     let exec = ExecOptions::jit().tier_hooks(&t1::HOOKS, TierStart::FirstEntry);
-    OPEN.store(open.saturating_add(1), Relaxed);
     let mut iso = Isolate::new_with(config, exec).expect("an isolate");
-    assert!(
-        OPEN.load(Relaxed) == 0 && STACK.load(Relaxed) != 0,
-        "this allocator made the stack"
-    );
+    fence(&iso, open);
     iso.register_host_function("host", 0, host);
     let r = iso
         .with_cx(|cx| cx.run_script(unit, "t.js").map(|v| v.as_int32()))
@@ -245,12 +198,12 @@ fn passes(kind: usize, open: usize) {
 }
 
 #[test]
-fn a_call_at_the_end_of_the_stack_stays_in_the_allocation() {
+fn a_call_at_the_end_of_the_stack_stays_in_its_memory() {
     if !sibling_is_a_tail_call() {
         return;
     }
     for kind in 0..KINDS.len() {
-        passes(kind, usize::MAX - 1);
+        passes(kind, past_end() - 1);
     }
 }
 

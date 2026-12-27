@@ -202,8 +202,10 @@ impl RangeRegistry {
         RangeRegistry::default()
     }
 
-    /// [`CodeRegistry::register`] for the bytecode ranges of one unit. The unit owns the code, so
-    /// the ranges overlap no other one; a range that does is not added, and nobody hears of it.
+    /// [`CodeRegistry::register`] for the bytecode ranges of one unit. A range that is there already is
+    /// not added again, and nobody hears of it: the clones of a unit share its code, and an isolate can load
+    /// more than one (a hit of the eval cache, a module that a second realm loads too). So for such code the
+    /// registry names the function that was loaded first. A T0 frame names its own one in its header.
     pub(crate) fn register_unit(&mut self, entries: impl Iterator<Item = CodeEntry>) {
         let later = self.later.get_mut();
         let none = (usize::MAX, 0);
