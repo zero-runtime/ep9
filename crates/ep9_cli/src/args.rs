@@ -34,7 +34,7 @@ options:
   --facts-out <file>   after the run, write the feedback facts of the script (or of the entry
                        module) to <file> as an encoded FactSnapshot v0 (H16)
   --stack-size <MiB>   native stack of the isolate thread (default 64; RegExp needs 2 or more)
-  --reprl              Fuzzilli REPRL mode (not built yet: exits 2)
+  --reprl              Fuzzilli REPRL mode (needs a REPRL parent: exits 2 without one)
   -h, --help           print this text
   --version            print the version
 
@@ -161,10 +161,10 @@ fn parse_script(argv: &[String]) -> Result<Command, String> {
             }
             "--version" | "-v" => return Ok(Command::Version),
             "--reprl" => {
-                // REPRL makes its isolates from EP9_REPRL_PRESET only: a tier flag before or
-                // after `--reprl` would be dropped, so it is an error (M-R6).
+                // REPRL reads its settings from the environment only (reprl.rs): a tier flag before
+                // or after `--reprl` would be dropped, so it is an error (M-R6).
                 if argv.iter().any(|a| is_tier_flag(a)) {
-                    return Err("--reprl takes no tier flag (T1 in REPRL is not built)".into());
+                    return Err("--reprl takes no tier flag (set EP9_REPRL_TIER)".into());
                 }
                 return Ok(Command::Reprl);
             }
@@ -733,7 +733,7 @@ mod tests {
         }
     }
 
-    /// `--reprl` with a tier flag before or after it is a usage error (REPRL has no T1, M-R6);
+    /// `--reprl` with a tier flag before or after it is a usage error (EP9_REPRL_TIER, M-R6);
     /// `--reprl` still ignores the other flags.
     #[test]
     fn reprl_takes_no_tier_flag() {

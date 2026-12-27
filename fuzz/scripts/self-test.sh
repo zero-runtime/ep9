@@ -342,6 +342,8 @@ for v in "" 00 05 61 1x; do
 done
 echo "fuzz self-test: the Fuzzilli CPU-h are the child-seconds of the REPRL children seen (at most JOBS each; none seen: counted false; a sample gap credits 2 intervals only, exact; interval 1..60)"
 echo "fuzz self-test: Fuzzilli record ok (triage group ids, campaign id, no program text)"
+# The shards of fuzz.yml (tool fuzzilli): the plan, a sealed crash, a cut run, the summary.
+bash "$infra/self-test.sh" || fail "infra/fuzz/self-test.sh exit $?"
 
 # 3. A slow unit is listed but is not a crash. A stub `cargo`, first on PATH, writes a
 # `slow-unit-*` file where libFuzzer would (no fuzzer runs); run.sh must exit 0 with 0 crash
