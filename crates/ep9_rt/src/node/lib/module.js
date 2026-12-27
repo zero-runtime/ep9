@@ -967,6 +967,8 @@
     if (id === '') {
       throw new ERR_INVALID_ARG_VALUE('id', id, 'must be a non-empty string');
     }
+    // The label of the trace (`wrapModuleLoad`) comes first: a RangeError for a request at the longest string.
+    if (id.length > 2 ** 28) void `[${this.id}] [${id}]`;
     return Module._load(id, this, /* isMain */ false);
   });
 

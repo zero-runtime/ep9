@@ -727,7 +727,9 @@ fn on_worker<R>(
     }
     drop(allowed);
     // W3: the walk can only fail at `arguments` with that flag and at a private name.
-    if allow.in_class_field_init || has_private_name(&tokens) {
+    // (A text with no token list: the walk looks.)
+    let private = !regex_check::is_listed(source) || has_private_name(&tokens);
+    if allow.in_class_field_init || private {
         post_checks(source, &program, allow)?;
     } else {
         check_skip(|| !PrivateNode::any(&program) && post_checks(source, &program, allow).is_ok());

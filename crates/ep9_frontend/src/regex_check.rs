@@ -162,8 +162,7 @@ pub(crate) fn parse_with<'a>(
     source_type: SourceType,
     literals: Literals,
 ) -> Result<ParserReturn<'a>, Stopped> {
-    let listed = source.len() < LISTED;
-    parse_listed(allocator, source, source_type, literals, listed)
+    parse_listed(allocator, source, source_type, literals, is_listed(source))
 }
 
 /// [`parse_with`]. `listed`: the parse can have a token list.
@@ -220,9 +219,14 @@ fn parse_listed<'a>(
     Ok(parsed)
 }
 
+/// Does a parse of `source` with [`Literals::Unknown`] give its token list?
+pub(crate) fn is_listed(source: &str) -> bool {
+    source.len() < LISTED
+}
+
 /// Where the regex literals of `parsed`, a parse of `source` with [`Literals::Unknown`], are.
 pub(crate) fn literals_of(source: &str, parsed: &ParserReturn<'_>) -> Vec<(u32, u32)> {
-    if source.len() < LISTED {
+    if is_listed(source) {
         listed_literals(&parsed.tokens).collect()
     } else {
         crate::depth::regex_literals(&parsed.program)

@@ -29,7 +29,7 @@ const TOO_LONG: &str =
 const LENGTH: &str = "RangeError undefined Invalid string length";
 
 /// The name, the program, its lines (`L`: [`LENGTH`], `T`: [`TOO_LONG`]).
-const PROGRAMS: [(&str, &str, &[&str]); 7] = [
+const PROGRAMS: [(&str, &str, &[&str]); 8] = [
     (
         "the text of an error",
         "show(() => String(new Error(S)));
@@ -45,8 +45,10 @@ const PROGRAMS: [(&str, &str, &[&str]); 7] = [
          show(() => run(long + '/a(b)/.exec(\"ab\")[1] + 6 / 3'));
          show(() => { try { run(long + '(a = /(/) => a'); } catch (e) { return e.name; } });
          show(() => new Function('a', long + 'return /b/.test(a)')('ab'));
-         show(() => run('(function f() {' + long + 'return 7 })')());",
-        &["b2", "SyntaxError", "true", "7"],
+         show(() => run('(function f() {' + long + 'return 7 })')());
+         show(() => new Function(' '.repeat(M - 27)).length);
+         show(() => new Function(S, S, S, S).length);",
+        &["b2", "SyntaxError", "true", "7", "L", "L"],
     ),
     (
         "long literals",
@@ -65,6 +67,13 @@ const PROGRAMS: [(&str, &str, &[&str]); 7] = [
         &["T", "T", "T", "T"],
     ),
     (
+        "a syntax error in a long line",
+        "fs.writeFileSync(path.join(__dirname, 'd.mjs'), '/*' + 'x'.repeat(2 ** 28) + '*/ a b');
+         show(() => new (require('node:vm').Script)('/*' + 'x'.repeat(2 ** 28) + '*/ a b'));
+         wait(import('./d.mjs'));",
+        &["SyntaxError undefined Unexpected identifier 'b'"; 2],
+    ),
+    (
         "a long data: URL",
         "const json = { with: { type: 'json' } };
          wait(import('data:application/json,\"' + S.slice(24) + '\"', json))
@@ -76,8 +85,14 @@ const PROGRAMS: [(&str, &str, &[&str]); 7] = [
         "show(() => require('./' + S.slice(2)));
          show(() => require('node:' + S.slice(5)));
          show(() => require.resolve('./' + S.slice(2)));
-         wait(import(S));",
-        &["L", "L", "L", "L"],
+         const Module = module.constructor;
+         Module._resolveFilename = (name) => name.length;
+         show(() => require.resolve(S));
+         module.require = (name) => name.length + 1;
+         show(() => require(S));
+         fs.writeFileSync(path.join(__dirname, 'm.mjs'), 'export default (s) => import.meta.resolve(s)');
+         wait(import(S).catch((e) => (console.log(e.name, e.code, e.message), import('./m.mjs'))).then((m) => m.default(S)));",
+        &["L", "L", "L", "536870888", "536870889", "L", "L"],
     ),
     (
         "a long header value",

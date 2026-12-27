@@ -238,7 +238,14 @@ impl BadText {
         let t = cx.throw_error(self.kind, &self.message);
         let Some(head) = &self.head else { return t };
         let noted = cx.catch_exception(t).and_then(|e| {
-            let head = cx.new_string(head)?;
+            let head = match cx.new_string(head) {
+                Ok(head) => head,
+                // (The line and the marks under it are above the longest string: the error has no note.)
+                Err(t) => {
+                    cx.catch_exception(t)?;
+                    return Ok(e);
+                }
+            };
             if let Some(o) = e.as_object() {
                 match self.types {
                     true => cx.drop_stack_frames(o),
