@@ -1396,6 +1396,7 @@ abi: impl<'s> Cx<'s> :: pub fn own_is(&self, impl Into<Local<'s, JsObject>>, Loc
 abi: impl<'s> Cx<'s> :: pub fn private_get(&self, impl Into<Local<'s>>, Local<'s, JsKey>) -> Option<Local<'s>>
 abi: impl<'s> Cx<'s> :: pub fn private_name(&self, impl Into<Local<'s, JsObject>>) -> Option<Local<'s, JsKey>>
 abi: impl<'s> Cx<'s> :: pub fn promise_combinator(&mut self, impl Into<Local<'s>>, impl Into<Local<'s>>, PromiseCombinator) -> JsResult<PromiseCombination<'s>>
+abi: impl<'s> Cx<'s> :: pub fn prototype_changes(&self) -> Option<u32>
 abi: impl<'s> Cx<'s> :: pub fn reads_undefined(&self, impl Into<Local<'s, JsObject>>, Local<'s, JsKey>) -> bool
 abi: impl<'s> Cx<'s> :: pub fn set_dense_item(&mut self, impl Into<Local<'s>>, u64, impl Into<Local<'s>>) -> bool
 abi: impl JsonObjects<'_> :: pub fn buffers(&mut self) -> (&mut Vec<u8>, &mut Vec<u16>)

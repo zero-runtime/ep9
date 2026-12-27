@@ -1,0 +1,310 @@
+readFileSync {} => Buffer abc
+    get encoding, get encoding, get signal, get buffer, get buffer, get encoding, get encoding, get flag, get encoding
+readFileSync {"encoding":"utf8"} => abc
+    get encoding, get encoding, get signal, get buffer, get buffer, get encoding, get flag
+readFileSync {"encoding":"utf-8"} => abc
+    get encoding, get encoding, get signal, get buffer, get buffer, get encoding, get encoding, get flag
+readFileSync {"encoding":"hex"} => 616263
+    get encoding, get encoding, get signal, get buffer, get buffer, get encoding, get encoding, get flag, get encoding, get encoding
+readFileSync {"encoding":"no"} => TypeError ERR_INVALID_ARG_VALUE The argument 'encoding' is invalid encoding. Received 'no'
+    get encoding, get encoding
+readFileSync {"flag":"r"} => Buffer abc
+    get encoding, get encoding, get signal, get buffer, get buffer, get encoding, get encoding, get flag, get encoding
+readFileSync {"flag":"no"} => TypeError ERR_INVALID_ARG_VALUE The argument 'flags' is invalid. Received 'no'
+    get encoding, get encoding, get signal, get buffer, get buffer, get encoding, get encoding, get flag
+readFileSync {"encoding":"latin1","flag":"r+"} => abc
+    get encoding, get encoding, get signal, get buffer, get buffer, get encoding, get encoding, get flag, get encoding, get encoding
+readFileSync {"encoding":"buffer"} => TypeError ERR_UNKNOWN_ENCODING Unknown encoding: buffer
+    get encoding, get signal, get buffer, get buffer, get encoding, get encoding, get flag, get encoding, get encoding
+readFileSync {"signal":1} => TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+    get encoding, get encoding, get signal, get signal
+readFileSync {"signal":{}} => Buffer abc
+    get encoding, get encoding, get signal, get signal, get buffer, get buffer, get encoding, get encoding, get flag, get encoding
+writeFileSync {} => undefined
+    get encoding, get encoding, get signal, get flush, get flag, get encoding, get encoding, get encoding, get mode
+writeFileSync view {} => undefined
+    get encoding, get encoding, get signal, get flush, get flag, get mode
+appendFileSync {} => undefined
+    get encoding, get encoding, get signal, ownKeys, proto
+writeFileSync {"flag":"w","mode":384} => undefined
+    get encoding, get encoding, get signal, get flush, get flag, get encoding, get encoding, get encoding, get mode
+writeFileSync view {"flag":"w","mode":384} => undefined
+    get encoding, get encoding, get signal, get flush, get flag, get mode
+appendFileSync {"flag":"w","mode":384} => undefined
+    get encoding, get encoding, get signal, ownKeys, proto, own flag, get flag, own mode, get mode
+writeFileSync {"encoding":"hex"} => undefined
+    get encoding, get encoding, get signal, get flush, get flag, get encoding, get encoding, get encoding, get mode
+writeFileSync view {"encoding":"hex"} => undefined
+    get encoding, get encoding, get signal, get flush, get flag, get mode
+appendFileSync {"encoding":"hex"} => undefined
+    get encoding, get encoding, get signal, ownKeys, proto, own encoding, get encoding
+writeFileSync {"flush":1} => TypeError ERR_INVALID_ARG_TYPE The "options.flush" property must be of type boolean. Received type number (1)
+    get encoding, get encoding, get signal, get flush
+writeFileSync view {"flush":1} => TypeError ERR_INVALID_ARG_TYPE The "options.flush" property must be of type boolean. Received type number (1)
+    get encoding, get encoding, get signal, get flush
+appendFileSync {"flush":1} => TypeError ERR_INVALID_ARG_TYPE The "options.flush" property must be of type boolean. Received type number (1)
+    get encoding, get encoding, get signal, ownKeys, proto, own flush, get flush
+writeFileSync {"flush":true} => undefined
+    get encoding, get encoding, get signal, get flush, get flag, get encoding, get encoding, get encoding, get mode
+writeFileSync view {"flush":true} => undefined
+    get encoding, get encoding, get signal, get flush, get flag, get mode
+appendFileSync {"flush":true} => undefined
+    get encoding, get encoding, get signal, ownKeys, proto, own flush, get flush
+writeFileSync {"flag":"no"} => TypeError ERR_INVALID_ARG_VALUE The argument 'flags' is invalid. Received 'no'
+    get encoding, get encoding, get signal, get flush, get flag, get encoding, get encoding, get encoding, get mode
+writeFileSync view {"flag":"no"} => TypeError ERR_INVALID_ARG_VALUE The argument 'flags' is invalid. Received 'no'
+    get encoding, get encoding, get signal, get flush, get flag, get mode
+appendFileSync {"flag":"no"} => TypeError ERR_INVALID_ARG_VALUE The argument 'flags' is invalid. Received 'no'
+    get encoding, get encoding, get signal, ownKeys, proto, own flag, get flag
+writeFileSync {"mode":"x"} => TypeError ERR_INVALID_ARG_VALUE The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received 'x'
+    get encoding, get encoding, get signal, get flush, get flag, get encoding, get encoding, get encoding, get mode
+writeFileSync view {"mode":"x"} => TypeError ERR_INVALID_ARG_VALUE The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received 'x'
+    get encoding, get encoding, get signal, get flush, get flag, get mode
+appendFileSync {"mode":"x"} => TypeError ERR_INVALID_ARG_VALUE The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received 'x'
+    get encoding, get encoding, get signal, ownKeys, proto, own mode, get mode
+writeFileSync {"mode":"644"} => undefined
+    get encoding, get encoding, get signal, get flush, get flag, get encoding, get encoding, get encoding, get mode
+writeFileSync view {"mode":"644"} => undefined
+    get encoding, get encoding, get signal, get flush, get flag, get mode
+appendFileSync {"mode":"644"} => undefined
+    get encoding, get encoding, get signal, ownKeys, proto, own mode, get mode
+statSync {} => number
+    get bigint, get throwIfNoEntry
+lstatSync {} => number
+    get bigint, get throwIfNoEntry
+statSync none {} => Error ENOENT ENOENT: no such file or directory, stat 'DIR/ax'
+    get bigint, get throwIfNoEntry
+fstatSync {} => number
+    get bigint
+statSync {"bigint":true} => bigint
+    get bigint, get throwIfNoEntry
+lstatSync {"bigint":true} => bigint
+    get bigint, get throwIfNoEntry
+statSync none {"bigint":true} => Error ENOENT ENOENT: no such file or directory, stat 'DIR/ax'
+    get bigint, get throwIfNoEntry
+fstatSync {"bigint":true} => bigint
+    get bigint
+statSync {"bigint":1} => number
+    get bigint, get throwIfNoEntry
+lstatSync {"bigint":1} => number
+    get bigint, get throwIfNoEntry
+statSync none {"bigint":1} => Error ENOENT ENOENT: no such file or directory, stat 'DIR/ax'
+    get bigint, get throwIfNoEntry
+fstatSync {"bigint":1} => number
+    get bigint
+statSync {"throwIfNoEntry":false} => number
+    get bigint, get throwIfNoEntry
+lstatSync {"throwIfNoEntry":false} => number
+    get bigint, get throwIfNoEntry
+statSync none {"throwIfNoEntry":false} => undefined
+    get bigint, get throwIfNoEntry
+fstatSync {"throwIfNoEntry":false} => number
+    get bigint
+statSync {"throwIfNoEntry":0} => number
+    get bigint, get throwIfNoEntry
+lstatSync {"throwIfNoEntry":0} => number
+    get bigint, get throwIfNoEntry
+statSync none {"throwIfNoEntry":0} => Error ENOENT ENOENT: no such file or directory, stat 'DIR/ax'
+    get bigint, get throwIfNoEntry
+fstatSync {"throwIfNoEntry":0} => number
+    get bigint
+readdirSync {} => 1
+    get encoding, get encoding, get signal, get recursive, get recursive, get encoding, get withFileTypes, get withFileTypes
+readdirSync {"withFileTypes":true} => 1
+    get encoding, get encoding, get signal, get recursive, get recursive, get encoding, get withFileTypes, get withFileTypes
+readdirSync {"withFileTypes":1} => 1
+    get encoding, get encoding, get signal, get recursive, get recursive, get encoding, get withFileTypes, get withFileTypes
+readdirSync {"recursive":true} => 1
+    get encoding, get encoding, get signal, get recursive, get recursive, get recursive, get withFileTypes, get encoding
+readdirSync {"recursive":null} => 1
+    get encoding, get encoding, get signal, get recursive, get recursive, get encoding, get withFileTypes, get withFileTypes
+readdirSync {"recursive":1} => TypeError ERR_INVALID_ARG_TYPE The "options.recursive" property must be of type boolean. Received type number (1)
+    get encoding, get encoding, get signal, get recursive, get recursive
+readdirSync {"encoding":"hex"} => 1
+    get encoding, get encoding, get signal, get recursive, get recursive, get encoding, get withFileTypes, get withFileTypes
+readdirSync {"encoding":"buffer","withFileTypes":true} => 1
+    get encoding, get signal, get recursive, get recursive, get encoding, get withFileTypes, get withFileTypes
+mkdirSync {} => undefined
+    get recursive, get mode
+mkdirSync {"recursive":true} => d
+    get recursive, get recursive, get mode
+mkdirSync {"recursive":1} => TypeError ERR_INVALID_ARG_TYPE The "options.recursive" property must be of type boolean. Received type number (1)
+    get recursive, get recursive
+mkdirSync {"recursive":true,"mode":"755"} => d
+    get recursive, get recursive, get mode, get mode
+mkdirSync {"mode":null} => TypeError ERR_INVALID_ARG_TYPE The "options.mode" property must be of type number. Received undefined
+    get recursive, get mode, get mode
+mkdirSync {"recursive":null} => TypeError ERR_INVALID_ARG_TYPE The "options.recursive" property must be of type boolean. Received null
+    get recursive, get recursive
+mkdirSync {"mode":"z"} => TypeError ERR_INVALID_ARG_VALUE The property 'options.mode' must be a 32-bit unsigned integer or an octal string. Received 'z'
+    get recursive, get mode, get mode
+rmSync none {} => Error ENOENT ENOENT: no such file or directory, lstat 'DIR/none'
+    ownKeys
+rmSync folder {} => SystemError ERR_FS_EISDIR Path is a directory: rm returned EISDIR (is a directory) DIR/e
+    ownKeys
+rmSync none {"force":true} => undefined
+    ownKeys, own force, get force
+rmSync folder {"force":true} => SystemError ERR_FS_EISDIR Path is a directory: rm returned EISDIR (is a directory) DIR/e
+    ownKeys, own force, get force
+rmSync none {"force":1} => TypeError ERR_INVALID_ARG_TYPE The "options.force" property must be of type boolean. Received type number (1)
+    ownKeys, own force, get force
+rmSync folder {"force":1} => TypeError ERR_INVALID_ARG_TYPE The "options.force" property must be of type boolean. Received type number (1)
+    ownKeys, own force, get force
+rmSync none {"recursive":true,"force":true} => undefined
+    ownKeys, own recursive, get recursive, own force, get force
+rmSync folder {"recursive":true,"force":true} => undefined
+    ownKeys, own recursive, get recursive, own force, get force
+rmSync none {"recursive":true} => Error ENOENT ENOENT: no such file or directory, lstat 'DIR/none'
+    ownKeys, own recursive, get recursive
+rmSync folder {"recursive":true} => undefined
+    ownKeys, own recursive, get recursive
+rmSync none {"recursive":1} => TypeError ERR_INVALID_ARG_TYPE The "options.recursive" property must be of type boolean. Received type number (1)
+    ownKeys, own recursive, get recursive
+rmSync folder {"recursive":1} => TypeError ERR_INVALID_ARG_TYPE The "options.recursive" property must be of type boolean. Received type number (1)
+    ownKeys, own recursive, get recursive
+rmSync none {"maxRetries":-1} => RangeError ERR_OUT_OF_RANGE The value of "options.maxRetries" is out of range. It must be >= 0 && <= 4294967295. Received -1
+    ownKeys, own maxRetries, get maxRetries
+rmSync folder {"maxRetries":-1} => RangeError ERR_OUT_OF_RANGE The value of "options.maxRetries" is out of range. It must be >= 0 && <= 4294967295. Received -1
+    ownKeys, own maxRetries, get maxRetries
+rmSync none {"retryDelay":1.5} => RangeError ERR_OUT_OF_RANGE The value of "options.retryDelay" is out of range. It must be an integer. Received 1.5
+    ownKeys, own retryDelay, get retryDelay
+rmSync folder {"retryDelay":1.5} => RangeError ERR_OUT_OF_RANGE The value of "options.retryDelay" is out of range. It must be an integer. Received 1.5
+    ownKeys, own retryDelay, get retryDelay
+rmSync none {"retryDelay":1,"maxRetries":2} => Error ENOENT ENOENT: no such file or directory, lstat 'DIR/none'
+    ownKeys, own retryDelay, get retryDelay, own maxRetries, get maxRetries
+rmSync folder {"retryDelay":1,"maxRetries":2} => SystemError ERR_FS_EISDIR Path is a directory: rm returned EISDIR (is a directory) DIR/e
+    ownKeys, own retryDelay, get retryDelay, own maxRetries, get maxRetries
+realpathSync {} => string
+    get encoding, get encoding, get signal, get encoding
+realpathSync.native {} => string
+    get encoding, get encoding, get signal, get encoding
+realpathSync {"encoding":"utf8"} => string
+    get encoding, get encoding, get signal, get encoding, get encoding
+realpathSync.native {"encoding":"utf8"} => string
+    get encoding, get encoding, get signal, get encoding
+realpathSync {"encoding":"hex"} => string
+    get encoding, get encoding, get signal, get encoding, get encoding, get encoding, get encoding
+realpathSync.native {"encoding":"hex"} => string
+    get encoding, get encoding, get signal, get encoding
+realpathSync {"encoding":"buffer"} => object
+    get encoding, get signal, get encoding, get encoding, get encoding
+realpathSync.native {"encoding":"buffer"} => object
+    get encoding, get signal, get encoding
+realpathSync {"encoding":"x"} => TypeError ERR_INVALID_ARG_VALUE The argument 'encoding' is invalid encoding. Received 'x'
+    get encoding, get encoding
+realpathSync.native {"encoding":"x"} => TypeError ERR_INVALID_ARG_VALUE The argument 'encoding' is invalid encoding. Received 'x'
+    get encoding, get encoding
+writeSync {} => 10
+    get offset, get length, get position
+readSync {} => 0
+    get offset, get length, get position
+writeSync {"offset":1} => 9
+    get offset, get length, get position
+readSync {"offset":1} => 0
+    get offset, get length, get position
+writeSync {"offset":1,"length":2} => 2
+    get offset, get length, get position
+readSync {"offset":1,"length":2} => 0
+    get offset, get length, get position
+writeSync {"offset":1,"length":2,"position":0} => 2
+    get offset, get length, get position
+readSync {"offset":1,"length":2,"position":0} => 2
+    get offset, get length, get position
+writeSync {"position":"3n"} => 10
+    get offset, get length, get position
+readSync {"position":"3n"} => 10
+    get offset, get length, get position
+writeSync {"position":null} => 10
+    get offset, get length, get position
+readSync {"position":null} => 0
+    get offset, get length, get position
+writeSync {"offset":"a"} => TypeError ERR_INVALID_ARG_TYPE The "offset" argument must be of type number. Received type string ('a')
+    get offset, get length, get position
+readSync {"offset":"a"} => TypeError ERR_INVALID_ARG_TYPE The "offset" argument must be of type number. Received type string ('a')
+    get offset, get length, get position
+writeSync {"length":11} => RangeError ERR_OUT_OF_RANGE The value of "length" is out of range. It must be <= 10. Received 11
+    get offset, get length, get position
+readSync {"length":11} => RangeError ERR_OUT_OF_RANGE The value of "length" is out of range. It must be <= 10. Received 11
+    get offset, get length, get position
+writeSync {"length":-1} => RangeError ERR_OUT_OF_RANGE The value of "length" is out of range. It must be >= 0. Received -1
+    get offset, get length, get position
+readSync {"length":-1} => RangeError ERR_OUT_OF_RANGE The value of "length" is out of range. It must be >= 0. Received -1
+    get offset, get length, get position
+writeSync {"length":1.5} => RangeError ERR_OUT_OF_RANGE The value of "length" is out of range. It must be an integer. Received 1.5
+    get offset, get length, get position
+readSync {"length":1.5} => 0
+    get offset, get length, get position
+writeSync {"position":"a"} => 10
+    get offset, get length, get position
+readSync {"position":"a"} => TypeError ERR_INVALID_ARG_TYPE The "position" argument must be of type bigint or integer. Received type string ('a')
+    get offset, get length, get position
+writeSync {"offset":11} => RangeError ERR_OUT_OF_RANGE The value of "offset" is out of range. It must be <= 10. Received 11
+    get offset, get length, get position
+readSync {"offset":11} => RangeError ERR_OUT_OF_RANGE The value of "length" is out of range. It must be >= 0. Received -1
+    get offset, get length, get position
+writeSync {"length":null} => 10
+    get offset, get length, get position
+readSync {"length":null} => 0
+    get offset, get length, get position
+writeSync {"offset":null} => 10
+    get offset, get length, get position
+readSync {"offset":null} => TypeError ERR_INVALID_ARG_TYPE The "offset" argument must be of type number. Received null
+    get offset, get length, get position
+encoding
+encoding
+encoding
+encoding
+encoding
+encoding
+12234567891234567891201234567890123456789012345678901234567890123456789
+string [ 'a', 'e' ]
+readFileSync TypeError undefined Cannot convert a Symbol value to a number
+readFileSync TypeError undefined Cannot mix BigInt and other types, use explicit conversions
+readFileSync TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1.5)
+readFileSync TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received type boolean (true)
+valueOf
+readFileSync TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+readFileSync utf8 TypeError undefined Cannot convert a Symbol value to a number
+readFileSync utf8 TypeError undefined Cannot mix BigInt and other types, use explicit conversions
+readFileSync utf8 TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1.5)
+readFileSync utf8 TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received type boolean (true)
+valueOf
+readFileSync utf8 TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+writeFileSync TypeError undefined Cannot convert a Symbol value to a number
+writeFileSync TypeError undefined Cannot mix BigInt and other types, use explicit conversions
+writeFileSync TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1.5)
+writeFileSync TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received type boolean (true)
+valueOf
+writeFileSync TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+writeFileSync view TypeError undefined Cannot convert a Symbol value to a number
+writeFileSync view TypeError undefined Cannot mix BigInt and other types, use explicit conversions
+writeFileSync view TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1.5)
+writeFileSync view TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received type boolean (true)
+valueOf
+writeFileSync view TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+appendFileSync TypeError undefined Cannot convert a Symbol value to a number
+appendFileSync TypeError undefined Cannot mix BigInt and other types, use explicit conversions
+appendFileSync TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received type number (1.5)
+appendFileSync TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received type boolean (true)
+valueOf
+appendFileSync TypeError ERR_INVALID_ARG_TYPE The "path" argument must be of type string or an instance of Buffer or URL. Received an instance of Object
+writeFileSync null TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received null
+writeFileSync null TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received null
+writeFileSync null TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received null
+writeFileSync null TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received null
+writeFileSync null TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received null
+appendFileSync null TypeError undefined Cannot convert a Symbol value to a number
+appendFileSync null TypeError undefined Cannot mix BigInt and other types, use explicit conversions
+appendFileSync null TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received null
+appendFileSync null TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received null
+valueOf
+appendFileSync null TypeError ERR_INVALID_ARG_TYPE The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received null
+realpathSync TypeError undefined Cannot convert a Symbol value to a string
+realpathSync Error ENOENT ENOENT: no such file or directory, lstat '..'
+realpathSync Error ENOENT ENOENT: no such file or directory, lstat '..'
+realpathSync Error ENOENT ENOENT: no such file or directory, lstat '..'
+valueOf
+realpathSync Error ENOENT ENOENT: no such file or directory, lstat '..'
+realpathSync Error ENOENT ENOENT: no such file or directory, lstat '..'
+realpathSync Error ENOENT ENOENT: no such file or directory, lstat '..'
+realpathSync Error ENOENT ENOENT: no such file or directory, lstat '..'

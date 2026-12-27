@@ -14,7 +14,7 @@
 //! Cx::private_name        the private name of an object that a class of the host's own JS made
 //! Cx::private_get         o.#x, or None: then the caller has the step for a wrong receiver
 //! Cx::own_enumerable_fields  the enumerable own data fields of a plain object, in one step
-//! Cx::has_no_names        true: the own keys of an Array are its indices and `length`
+//! Cx::has_no_names        true: the own keys of an Array are its indices and `length`, of a TypedArray its indices
 //! Cx::may_have_private    false: the object has no private element, so it is of no class with a brand
 //! Cx::new_private_object  the object that the constructor of a class with the field #x makes
 //! Cx::new_object_like     the same from another object of the class, for less
@@ -27,6 +27,7 @@
 //! Cx::known_instance      `instanceof`, or None when it could run code
 //! Cx::own_is              whether an own property is still the function that the host gave it
 //! Cx::own_is_as           the same, and whether it is still the same kind: a value or a getter
+//! Cx::prototype_changes   whether what the host saw on a prototype chain is still true
 //! Cx::clear_dead_stack    no old word on the native stack holds what the host is done with
 //! ```
 //!
@@ -201,8 +202,9 @@ impl<'s> Cx<'s> {
         Some(n)
     }
 
-    /// True if the own keys of the Array `a` are its indices and `length`, so a walk over its names has
-    /// nothing to do. False says nothing, and for any other Value. Not a GC point.
+    /// True if the own keys of the Array `a` are its indices and `length`, or those of the TypedArray `a` its
+    /// indices, so a walk over its names has nothing to do. False says nothing, and for any other Value. Not a
+    /// GC point.
     ///
     /// ```
     /// # use ep9_vm::{Isolate, IsolateConfig, Local};
@@ -218,7 +220,7 @@ impl<'s> Cx<'s> {
     /// ```
     pub fn has_no_names(&self, a: impl Into<Local<'s>>) -> bool {
         let a = a.into().bits();
-        if !kinds::is_array(a) {
+        if !kinds::is_array(a) && !kinds::is_view(a) {
             return false;
         }
         let s = shape::shape_of(a);
@@ -889,6 +891,40 @@ impl<'s> Cx<'s> {
         }
     }
 
+    /// How often an object that is a prototype was changed so far: a property that it got, lost or that was
+    /// defined again (a new getter too), another prototype, a freeze. A write of a value does not count. Between
+    /// two equal answers no such change happened, so what a host function saw on a prototype chain is still true,
+    /// and one compare is the whole check. `None`, which is equal to no answer: too many changes to count, or the
+    /// human fast paths are off ([`Cx::set_human_fast_paths`]). Runs no code. Not a GC point.
+    ///
+    /// An object is a prototype from the first object below it on. The prototype of a primitive value can have none
+    /// (`String.prototype`): make one ([`Cx::new_object_with_proto`]) before the first answer that is kept.
+    ///
+    /// ```
+    /// # use ep9_vm::{IntrinsicId, Isolate, IsolateConfig, Local, PropertyDescriptor};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let (p, o) = (cx.intrinsic(IntrinsicId::ObjectPrototype), cx.new_object());
+    ///     let seen = cx.prototype_changes();
+    ///     cx.set(o, "x", Local::int32(1), true)?;
+    ///     assert!(seen.is_some() && cx.prototype_changes() == seen);
+    ///     cx.set(p, "x", Local::int32(1), true)?;
+    ///     let now = cx.prototype_changes();
+    ///     assert!(now != seen);
+    ///     cx.set(p, "x", Local::int32(2), true)?;
+    ///     assert!(cx.prototype_changes() == now);
+    ///     cx.define_property_or_throw(p, "x", PropertyDescriptor::data(o.into(), false, false, true))?;
+    ///     assert!(cx.prototype_changes() != now);
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    #[inline]
+    pub fn prototype_changes(&self) -> Option<u32> {
+        let n = self.rt().shapes.proto_epoch.get();
+        (n != shape::EPOCH_SATURATED && call::human_fast_paths(self.rt())).then_some(n)
+    }
+
     /// The pending error of a byte copy (ABI rule R4).
     fn bytes_result<T>(&mut self, r: Result<T, Fail>) -> JsResult<T> {
         r.map_err(|f| match f {
@@ -1473,6 +1509,93 @@ mod tests {
             let length = cx.key("length");
             assert!(!cx.reads_undefined(text, length));
             assert!(cx.reads_undefined(text, sym.into()));
+        });
+    }
+
+    /// The indices of a TypedArray are no names; a property and a dictionary of properties are.
+    #[test]
+    fn has_no_names_of_a_typed_array() {
+        with_cx(|cx, _rt| {
+            let b = cx.allocate_array_buffer(Local::null(), 8, None).unwrap();
+            for element in 0..crate::kinds::VIEW_KINDS {
+                let v = cx.new_typed_array(Local::null(), element, b, 0, None);
+                let v = v.unwrap();
+                assert!(cx.has_no_names(v));
+                cx.set(v, "x", Local::int32(1), true).unwrap();
+                assert!(!cx.has_no_names(v));
+                assert!(cx.delete(v, "x").unwrap());
+                for i in 0..200 {
+                    let key = format!("k{i}");
+                    cx.set(v, key.as_str(), Local::int32(i), true).unwrap();
+                }
+                assert!(cx.delete(v, "k7").unwrap() && !cx.has_no_names(v));
+            }
+            let view = cx.new_data_view(Local::null(), b, 0, None).unwrap();
+            assert!(!cx.has_no_names(view) && !cx.has_no_names(b));
+        });
+    }
+
+    /// `prototype_changes` counts each change that can give a `[[Get]]` or a `[[Set]]` another way, also of a
+    /// prototype in dictionary mode, and nothing that another object or a plain write does.
+    #[test]
+    fn prototype_changes_counts_each_change() {
+        with_cx(|cx, rt| {
+            let (a, x) = (cx.key("a"), cx.key("x"));
+            let base = plain(cx);
+            let o = cx.new_object_with_proto(base);
+            let one = Local::int32(1);
+            let mut last = cx.prototype_changes();
+            let mut step = |cx: &mut Cx<'_>, changes: bool, what: &str| {
+                let now = cx.prototype_changes();
+                assert!(now.is_some(), "{what}");
+                assert_eq!(now != last, changes, "{what}");
+                last = now;
+            };
+            cx.set(o, x, one, true).unwrap();
+            step(cx, false, "a property of another object");
+            cx.set(base, a, one, true).unwrap();
+            step(cx, false, "a value");
+            for round in ["fast", "dictionary"] {
+                cx.set(base, x, one, true).unwrap();
+                step(cx, true, round);
+                let get = |f| PropertyDescriptor {
+                    get: Some(f),
+                    configurable: Some(true),
+                    ..PropertyDescriptor::default()
+                };
+                let nop: HostFn = |_, _, _, _| Ok(Local::undefined());
+                let f = cx.new_builtin_closure(nop, "f", 0, Local::undefined());
+                cx.define_property_or_throw(base, x, get(Local::undefined()))
+                    .unwrap();
+                step(cx, true, "an accessor");
+                cx.define_property_or_throw(base, x, get(f.into())).unwrap();
+                step(cx, true, "another getter");
+                cx.define_property_or_throw(
+                    base,
+                    x,
+                    PropertyDescriptor::data(one, false, false, true),
+                )
+                .unwrap();
+                step(cx, true, "read only");
+                // (the first delete of a key that is not the last one gives the next round its dictionary)
+                assert!(cx.delete(base, x).unwrap());
+                step(cx, true, "a delete");
+                for i in 0..200 {
+                    cx.set(base, format!("k{i}").as_str(), one, true).unwrap();
+                }
+                assert!(cx.delete(base, "k7").unwrap());
+                step(cx, true, "many keys");
+            }
+            let above = cx.new_object();
+            assert!(cx.set_prototype_of(base, above).unwrap());
+            step(cx, true, "another prototype");
+            cx.set(above, x, one, true).unwrap();
+            step(cx, true, "a property of the new one");
+            assert!(cx.prevent_extensions(base).unwrap());
+            step(cx, true, "not extensible");
+            let n = rt.shapes.proto_epoch.replace(shape::EPOCH_SATURATED);
+            assert_eq!(cx.prototype_changes(), None, "the count is full");
+            rt.shapes.proto_epoch.set(n);
         });
     }
 }

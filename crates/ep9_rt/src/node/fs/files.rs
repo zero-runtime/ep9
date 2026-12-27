@@ -49,7 +49,12 @@ pub(crate) struct Files {
     pub(super) works: Works,
     /// How many times each number was closed.
     closes: RefCell<BTreeMap<i32, u32>>,
+    /// (see [`Files::room`])
+    room: Cell<Vec<u8>>,
 }
+
+/// The most bytes that [`Files::keep_room`] keeps.
+const MOST_ROOM: usize = 16 * 1024;
 
 /// The `Numbers` of a program: its runtimes, one on each thread, share them. So a number of one thread
 /// never names a file of another one there, as on unix, where the system gives the numbers.
@@ -181,6 +186,21 @@ impl Files {
             last_id: Cell::default(),
             works: Works::default(),
             closes: RefCell::default(),
+            room: Cell::default(),
+        }
+    }
+
+    /// An empty list for the bytes of one write, with the room of the last one: a program that writes line by line
+    /// asks the system's allocator once. [`Files::keep_room`] gives it back.
+    pub(super) fn room(&self) -> Vec<u8> {
+        self.room.take()
+    }
+
+    /// (see [`Files::room`])
+    pub(super) fn keep_room(&self, mut room: Vec<u8>) {
+        if room.capacity() <= MOST_ROOM {
+            room.clear();
+            self.room.set(room);
         }
     }
 
@@ -560,7 +580,7 @@ fn write_at(f: &File, bytes: &[u8], at: u64) -> Result<usize> {
 }
 
 /// The bits of node's open flags. A numeric flag of a program has the values of its system, and so
-/// has the number that `lib/fs.js` makes of a text.
+/// has the number that `checks::flags` makes of a text.
 pub(super) struct Flags {
     pub(super) wronly: i32,
     pub(super) rdwr: i32,
@@ -670,6 +690,28 @@ pub(super) fn open(path: &Path, flags: i32, mode: u32) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The room of a write is kept, with none of its bytes; that of a big one is not.
+    #[test]
+    fn the_room_of_a_write() {
+        let files = Files::new(SharedNumbers::default());
+        for (n, is_kept) in [
+            (100, true),
+            (MOST_ROOM, true),
+            (MOST_ROOM + 1, false),
+            (3, true),
+        ] {
+            let mut room = files.room();
+            assert!(room.is_empty());
+            room.reserve_exact(n);
+            room.resize(n, 7);
+            files.keep_room(room);
+            let room = files.room();
+            assert_eq!((room.len(), room.capacity() >= n), (0, is_kept));
+            // (while one is out, another call gets a new one)
+            assert_eq!(files.room().capacity(), 0);
+        }
+    }
 
     /// Always the smallest free number from 3 on, with a search in no list of the open files.
     #[test]
