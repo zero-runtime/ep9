@@ -64,6 +64,7 @@ use oxc_span::{GetSpan, SPAN, SourceType, Span};
 use crate::bytecodegen::{
     self, CodegenError, CompileOptions, EVAL_RESULT, Lazy, LazyEval, LazyMode,
 };
+use crate::recognize::skeleton::Cuts;
 use crate::recognize::{self, Code, Skipped};
 use crate::regex_check::{self, Literals};
 use crate::scope::{self, EvalKind, PrivateKind};
@@ -322,8 +323,8 @@ pub(crate) fn skeleton_unit(
         let parsed = bytecodegen::Parsed { shared, ..parsed };
         bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, Some(lazy))
     };
-    let made = recognize::skeleton::with(text, &facts, |skeleton| {
-        on_skeleton(skeleton, &skipped, of, codegen)
+    let made = recognize::skeleton::with_short(text, &facts, |skeleton, cuts| {
+        on_skeleton((skeleton, cuts), &skipped, of, codegen)
     });
     // One function: that unit is of the skeleton, so it is no eager unit of the text.
     let unit = made.ok().filter(|&(_, stubs)| stubs)?.0;
@@ -559,7 +560,7 @@ enum NoUnit {
 /// ([`rewritten_depth`]).
 const SKELETON_HEIGHT: u32 = recognize::MAX_HEIGHT + 4;
 
-/// [`on_worker`] for the skeleton `source` of a text that the recognizer took. The text has no
+/// [`on_worker`] for the skeleton of a text that the recognizer took. The text has no
 /// error, so `oxc_semantic` has none to find: it does not run, and the walk of the scope pass gives
 /// the nodes their ids (as in `one.rs`, F6). Debug builds run it (`check_skip`).
 ///
@@ -570,10 +571,10 @@ const SKELETON_HEIGHT: u32 = recognize::MAX_HEIGHT + 4;
 /// | oxc_parser | the stack check of layer 1 at each recursion |
 /// | the regex parser | does not run: the recognizer has read the literals ([`Literals::Checked`]) |
 /// | [`rewrite_completion`], the scope pass, BytecodeGen | their own backstops (l1.rs) |
-/// | the walks of `check_skip` | none, so they start only with the room for [`SKELETON_HEIGHT`] levels |
+/// | the spans ([`Cuts::restore`]), the walks of `check_skip` | none, so they start only with the room for [`SKELETON_HEIGHT`] levels |
 /// | the end of the AST | no walk: its nodes have no drop code |
 fn on_skeleton<R>(
-    source: &str,
+    (skeleton, cuts): (&str, &Cuts),
     skipped: &Skipped<'_>,
     of: TextOf,
     codegen: impl FnOnce(bytecodegen::Parsed<'_>, &scope::ScopeAnalysis) -> Result<R, CodegenError>,
@@ -590,11 +591,14 @@ fn on_skeleton<R>(
                 (SourceOpts::script(Strictness::Sloppy), SourceType::script())
             }
         };
-        let mut parsed = regex_check::parse_with(allocator, source, source_type, Literals::Checked)
-            .map_err(|_| NoUnit::Parse)?;
+        let parsed = regex_check::parse_with(allocator, skeleton, source_type, Literals::Checked);
+        let mut parsed = parsed.map_err(|_| NoUnit::Parse)?;
         if parsed.fatal_error || parsed.diagnostics.has_errors() {
             return Err(NoUnit::Parse);
         }
+        // From here on every offset is one of the text.
+        let source = skipped.text;
+        cuts.restore(&mut parsed.program, source);
         #[cfg(test)]
         let _limit = no_stack_at(NoUnit::Rewrite);
         if matches!(of, TextOf::Eval | TextOf::Completion)
@@ -618,7 +622,7 @@ fn on_skeleton<R>(
             return Err(NoUnit::Bodies);
         }
         let parsed = bytecodegen::Parsed {
-            source: skipped.text,
+            source,
             shared: None,
             opts,
             program,
@@ -1583,14 +1587,14 @@ pub(crate) fn analyzed<R>(
 
 /// Test only, the T-PASS columns of `probe::measure_forms`: the 4 walks of the eval path after
 /// layer 2 on the shim text `source`, in the order of `on_worker` (`Allowed::collect`,
-/// `Shim::patch`, `rewrite_completion`, `post_checks`), each one run by `measure`, which gives
-/// the stack bytes that it used. Give `source` a lone surrogate (shim text), else `Shim::patch`
+/// `Shim::patch`, `rewrite_completion`, `post_checks`), and the one of a skeleton
+/// ([`Cuts::restore`]), each one run by `measure`, which gives the stack bytes that it used. Give `source` a lone surrogate (shim text), else `Shim::patch`
 /// does not walk. `None` if the text has an error (it is no eval code).
 #[cfg(test)]
 pub(crate) fn measure_walks(
     source: &str,
     measure: &mut dyn FnMut(&mut dyn FnMut()) -> usize,
-) -> Option<[usize; 4]> {
+) -> Option<[usize; 5]> {
     let (text, mut shim) = crate::surrogate::decode(source);
     let text: &str = &text;
     let allocator = Allocator::default();
@@ -1602,6 +1606,8 @@ pub(crate) fn measure_walks(
     let collect = measure(&mut || {
         std::hint::black_box(Allowed::collect(&parsed.program, &allow));
     });
+    let cuts = Cuts::one();
+    let restore = measure(&mut || cuts.restore(&mut parsed.program, text));
     let mut patched = Ok(());
     let patch = measure(&mut || patched = shim.patch(&allocator, text, &mut parsed.program));
     let ast = AstBuilder::new(&allocator);
@@ -1609,7 +1615,8 @@ pub(crate) fn measure_walks(
     let rewrite = measure(&mut || rewritten = rewrite_completion(&ast, &mut parsed.program));
     let mut checked = Ok(());
     let post = measure(&mut || checked = post_checks(text, &parsed.program, &allow));
-    (patched.is_ok() && rewritten && checked.is_ok()).then_some([collect, patch, rewrite, post])
+    let used = [collect, patch, rewrite, post, restore];
+    (patched.is_ok() && rewritten && checked.is_ok()).then_some(used)
 }
 
 #[cfg(test)]
@@ -2585,19 +2592,23 @@ mod tests {
         }
         on_big_stack(|| {
             let facts = recognize::recognize("1", Code::Script).expect("valid");
-            let skipped = || Skipped::new("1", &facts);
+            let skipped = |text| Skipped::new(text, &facts);
+            let whole = Cuts::default();
             let between: [&dyn Fn(); 4] = [
                 &|| (),
                 &|| assert!(from_skeleton("function f() { return }}").is_none()),
                 &|| {
-                    let made = on_skeleton("(", &skipped(), TextOf::Eval, |_, _| Ok(()));
+                    let made =
+                        on_skeleton(("(", &whole), &skipped("("), TextOf::Eval, |_, _| Ok(()));
                     assert_eq!(made, Err(NoUnit::Parse));
                 },
                 &|| {
                     let stop = |_: bytecodegen::Parsed<'_>, _: &scope::ScopeAnalysis| {
                         std::panic::resume_unwind(Box::new("a test"))
                     };
-                    let job = || on_skeleton::<()>("a; b; c", &skipped(), TextOf::Eval, stop);
+                    let text = "a; b; c";
+                    let job =
+                        || on_skeleton::<()>((text, &whole), &skipped(text), TextOf::Eval, stop);
                     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                     assert!(made.is_err());
                     assert_eq!(buffers::kept_bytes(), None);
@@ -2615,7 +2626,8 @@ mod tests {
             }
             // A compile inside the codegen of another text.
             let mut inside = None;
-            let made = on_skeleton("a; b", &skipped(), TextOf::Eval, |parsed, analysis| {
+            let (text, of) = ("a; b", TextOf::Eval);
+            let made = on_skeleton((text, &whole), &skipped(text), of, |parsed, analysis| {
                 inside = from_skeleton(&texts[9]);
                 let names = analysis.references().iter().map(|r| analysis.name(r.name));
                 assert!(names.eq(["a", EVAL_RESULT, "b"]));
@@ -2694,7 +2706,7 @@ mod tests {
         let run = |text: &str, skeleton: &str| {
             let facts = recognize::recognize(text, Code::Script).expect("valid");
             on_skeleton(
-                skeleton,
+                (skeleton, &Cuts::default()),
                 &Skipped::new(text, &facts),
                 TextOf::Eval,
                 |_, _| Ok(()),
@@ -2720,11 +2732,28 @@ mod tests {
             }
             assert_eq!(run(function, "1"), Err(NoUnit::Bodies));
             let facts = recognize::recognize("1", Code::Script).expect("valid");
-            let made = on_skeleton("1", &Skipped::new("1", &facts), TextOf::Eval, |_, _| {
+            let (skeleton, skipped) = (("1", &Cuts::default()), Skipped::new("1", &facts));
+            let made = on_skeleton(skeleton, &skipped, TextOf::Eval, |_, _| {
                 Err::<(), _>(CodegenError::Internal("a test".into()))
             });
             assert_eq!(made, Err(NoUnit::Code));
         });
+    }
+
+    /// S4 of `skeleton.rs`: `oxc_semantic` (`check_skip`) reads a string literal of strict code by its
+    /// span, so the program of a short skeleton has the text of these spans. In the first text the
+    /// string stands behind the end of the skeleton. In the second one the skeleton has `\1\` at its
+    /// place, which strict code cannot have.
+    #[test]
+    fn a_long_text_with_strings_in_strict_code() {
+        let long = format!("function f() {{{}}}", "z;".repeat(150_000));
+        let behind = format!("{long} class A {{ a = 'b'; }}");
+        let (short, string) = ("z;".repeat(50), r"\\1".repeat(100));
+        let other =
+            format!("'use strict'; function g() {{{short}  }} h = '{string}'; {short} {long}");
+        for text in [behind, other] {
+            assert!(on_big_stack(|| from_skeleton(&text)).is_some());
+        }
     }
 
     /// The check of the test builds that `oxc_semantic` finds nothing.
@@ -2733,9 +2762,10 @@ mod tests {
     fn a_skeleton_with_an_early_error_is_found() {
         on_big_stack(|| {
             let facts = recognize::recognize("1", Code::Script).expect("valid");
+            let text = "let a; let a";
             let _ = on_skeleton(
-                "let a; let a",
-                &Skipped::new("1", &facts),
+                (text, &Cuts::default()),
+                &Skipped::new(text, &facts),
                 TextOf::Eval,
                 |_, _| Ok(()),
             );
