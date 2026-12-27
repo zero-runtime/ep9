@@ -81,7 +81,7 @@ use crate::frame::{HOLE, NULL, UNDEFINED, int32_bits};
 use crate::key::Probe;
 use crate::object::{self, delems, elems, obj};
 use crate::runtime::{Atom, Root, Runtime};
-use crate::{accessor, call, conv, elements, interp, kinds, props, shape, string, symbol};
+use crate::{accessor, call, conv, elements, interp, kinds, props, shape, string, symbol, words};
 
 mod late;
 mod scan;
@@ -919,6 +919,10 @@ unsafe fn copy_block(src: (CellPtr, usize), dst: (CellPtr, usize), n: usize) {
             dst.0.field::<AtomicU64>(dst.1),
         )
     };
+    if n > words::LONG {
+        // SAFETY: caller contract.
+        return unsafe { words::up(src, dst, n) };
+    }
     // Each use below has `i` below `n`. A word is 8-byte aligned, and every access of it is a
     // Relaxed atomic.
     // SAFETY: the word `i` is inside a range of a live cell (the contract).
@@ -991,6 +995,10 @@ unsafe fn move_block(c: CellPtr, from: usize, to: usize, n: usize) {
     }
     // SAFETY: both offsets are inside the live cell (the contract, with `n` above 0).
     let (src, dst) = unsafe { (c.field::<AtomicU64>(from), c.field::<AtomicU64>(to)) };
+    if n > words::LONG {
+        // SAFETY: the contract, and `to` is above `from`.
+        return unsafe { words::down(src, dst, n) };
+    }
     // SAFETY: each `i` below is below `n`, so the word is inside a range of the live cell (the
     // contract). It is 8-byte aligned, and every access of it is a Relaxed atomic.
     let get = |i: usize| unsafe { (*src.add(i)).load(Relaxed) };
@@ -1552,13 +1560,7 @@ impl<'s> Cx<'s> {
     /// ArrayCreate(`length`) (§10.4.2.2) with %Array.prototype% of the current realm. GC point;
     /// runs no JS.
     pub fn new_array_of_length(&mut self, length: u32) -> Local<'s, JsArray> {
-        let rt = self.rt();
-        let a = object::new_array(rt, 0);
-        if length > 0 {
-            // GC point: `a` lives in a Rust local (CSS).
-            object::array_set_length(rt, a, length);
-        }
-        Self::local(a)
+        Self::local(crate::natives::new_array_of_holes(self.rt(), length))
     }
 
     /// True if ArraySpeciesCreate(`o`, n) (§10.4.2.3) is ArrayCreate(n) with no JS run and
@@ -1747,6 +1749,7 @@ pub(crate) fn room_for(rt: &Runtime, a: u64, n: u32) -> CellPtr {
 // |---|---|
 // | the guards of `dense_shift` (module docs) | each Set and each Delete of an own element succeeds and runs no JS |
 // | no hole in `start..length` | HasProperty and Get of each moved index stop at the own element |
+// | as many items as deleted elements: no hole among these only | no loop of the steps runs, so no other index is read or written |
 // | with more items than deleted elements: no prototype has an index key (`shape::store_walks`) | the Set of an index at or past the old `length` finds no setter and no read-only property |
 // | the new `length` is at most the dense limit | the Array stays dense |
 // | the interrupt units of the loops (one per moved and per deleted index) come off first, with their polls | the move has no poll in it; after the last poll the guards are read again, once. A run that must stop at a poll leaves the Array as it was |
@@ -1902,7 +1905,7 @@ struct Replace {
     len: u32,
     new_len: u32,
     start: u32,
-    /// The first index after the deleted elements, and how many elements come from it on.
+    /// The first index after the deleted elements, and how many elements move from it on.
     from: u32,
     tail: u32,
 }
@@ -1915,6 +1918,22 @@ impl Replace {
         let len = object::array_len_dense(a);
         let from = start.checked_add(delete).filter(|&f| f <= u64::from(len))?;
         let new_len = (u64::from(len) - delete).checked_add(items as u64)?;
+        if new_len == u64::from(len) {
+            // As many items as deleted elements: no element moves, so only the indices that get an item
+            // must hold an element.
+            if from > u64::from(store.end)
+                || store.full(start as u32, delete as u32) < delete as u32
+            {
+                return None;
+            }
+            return Some(Replace {
+                len,
+                new_len: len,
+                start: start as u32,
+                from: from as u32,
+                tail: 0,
+            });
+        }
         // The store holds an element at each index of `start..len`.
         if store.end != len
             || is_past_limit(a, new_len)
@@ -1954,7 +1973,9 @@ impl Replace {
         let count = items.len() as u32;
         let to = self.start + count;
         let mut store = Store::of(a).expect("a dense Array");
-        if self.new_len > store.capacity() {
+        if self.new_len == self.len {
+            // (no element moves)
+        } else if self.new_len > store.capacity() {
             // The old cell lives in this frame over the GC point of the new one.
             store = self.grow(rt, a, &store, to);
         } else {

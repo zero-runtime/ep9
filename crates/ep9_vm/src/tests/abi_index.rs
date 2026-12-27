@@ -11,7 +11,7 @@ use crate::{
 
 /// Runs `f` with a builtin-ABI context of a fresh isolate. `stress`: a collection before
 /// every allocation, then the heap verifier.
-fn with_cx<R>(stress: bool, f: impl FnOnce(&mut Cx<'_>, &Runtime) -> R) -> R {
+pub(super) fn with_cx<R>(stress: bool, f: impl FnOnce(&mut Cx<'_>, &Runtime) -> R) -> R {
     let mut iso = isolate(config(Dispatch::DEFAULT, stress));
     let out = {
         let iso: &mut Isolate = &mut iso;
@@ -47,7 +47,7 @@ fn host_fn<'s>(rt: &Runtime, f: HostFn, name: &str) -> Local<'s> {
 }
 
 /// A new array of `len` elements `0, 1, ..`, then holes up to `holes_to` (its length).
-fn number_array<'s>(rt: &Runtime, len: u32, holes_to: u32) -> Local<'s, JsObject> {
+pub(super) fn number_array<'s>(rt: &Runtime, len: u32, holes_to: u32) -> Local<'s, JsObject> {
     let a = object::new_array(rt, 0);
     for i in 0..len {
         object::array_set(rt, a, i, crate::conv::num(f64::from(i)));
@@ -1084,7 +1084,7 @@ const POLL_LEN: u32 = 20_000;
 
 /// The budget after `units` calls of `Cx::poll_interrupt` from the budget `b0`: what the spec
 /// loops of the four builtins take, one unit per index.
-fn budget_after_spec_units(cx: &mut Cx<'_>, b0: i64, units: u64) -> i64 {
+pub(super) fn budget_after_spec_units(cx: &mut Cx<'_>, b0: i64, units: u64) -> i64 {
     cx.inner().budget = b0;
     for _ in 0..units {
         cx.poll_interrupt().expect("no termination");
@@ -1426,8 +1426,8 @@ fn replace<'s>(
     Some(REPLACED.with(core::cell::Cell::get))
 }
 
-/// `Cx::dense_replace` takes one budget unit per index that moves or goes, from any start budget
-/// and across polls, before it writes; and the elements are those of `splice`.
+/// `Cx::dense_replace` takes one budget unit per index that moves or goes (none if as many elements come as go), from
+/// any start budget and across polls, before it writes; and the elements are those of `splice`.
 #[test]
 fn dense_replace_takes_its_units_and_moves_the_elements() {
     with_cx(false, |cx, rt| {
@@ -1440,7 +1440,12 @@ fn dense_replace_takes_its_units_and_moves_the_elements() {
                 let x = item.then(|| Local::int32(-7));
                 let moved = u64::from(n - start - delete);
                 let units = moved + u64::from(delete.saturating_sub(u32::from(item)));
-                let want_budget = budget_after_spec_units(cx, b0, units);
+                // (with as many items as deleted elements no loop runs, and no poll)
+                let want_budget = if delete == u32::from(item) {
+                    b0
+                } else {
+                    budget_after_spec_units(cx, b0, units)
+                };
                 let new_len = u64::from(n - delete + u32::from(item));
                 let got = replace(cx, rt, a, (start, delete, b0), x);
                 let what = format!("splice({start}, {delete}) from budget {b0}");

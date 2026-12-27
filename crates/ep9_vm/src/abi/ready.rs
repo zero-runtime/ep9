@@ -359,6 +359,8 @@ pub(crate) struct Ready {
     /// The shapes of [`Ready::view_shape`] and [`Ready::slot_shape`].
     views: [Kept; kinds::VIEW_KINDS as usize],
     slots: [Kept; SLOT_SHAPES],
+    /// The shape of [`Ready::iterator_shape`].
+    iterator: Kept,
     /// The strings (0: none) of [`Ready::atom_of`], each with its atom.
     atoms: [(Cell<u64>, Cell<u64>); ATOMS],
     /// The constructors (0: none) of [`Ready::prototype_of`], each with its `prototype`.
@@ -405,6 +407,7 @@ impl Default for Ready {
             assigns: Default::default(),
             views: Default::default(),
             slots: Default::default(),
+            iterator: Default::default(),
             constructors: Default::default(),
             atoms: Default::default(),
         }
@@ -428,6 +431,7 @@ impl Ready {
             .chain(&self.arrays)
             .chain(&self.views)
             .chain(&self.slots)
+            .chain([&self.iterator])
         {
             k.shape.set(0);
             k.refused.set(false);
@@ -553,6 +557,14 @@ impl Ready {
         let kept = &self.slots[Self::place(proto, SLOT_SHAPES)];
         self.kept_shape(kept, proto, || {
             shape::initial_shape(rt, proto, kinds::SLOT_OBJECT, 0)
+        })
+    }
+
+    /// The first shape of an ITERATOR cell under the prototype `proto`, that of the iterators of the Arrays.
+    #[inline(always)]
+    pub(crate) fn iterator_shape(&self, rt: &Runtime, proto: u64) -> u64 {
+        self.kept_shape(&self.iterator, proto, || {
+            shape::initial_shape(rt, proto, kinds::ITERATOR, 0)
         })
     }
 

@@ -768,8 +768,8 @@ fn each_way_out_takes_no_form() {
 #[test]
 fn each_form_of_the_other_functions_takes_its_calls() {
     let objects = "var o = { a: 1, b: 'x' }, t = { c: 1 };";
-    let arrays =
-        "var a = [1, 2, 3], b = [i0(), 2.5], u = ['x', 'y']; function i0() { return 0.5; }";
+    let arrays = "var a = [1, 2, 3], b = [i0(), 2.5], u = ['x', 'y']; function i0() { return 0.5; } \
+         var its = []; for (var j = 0; j < 400; j++) its.push(new Set(a).values());";
     let views = "var y = new Uint8Array([1, 2, 3, 4]), f = new Float64Array([0.5, 1.5]), \
                  v = new DataView(new ArrayBuffer(16)), g = new DataView(new ArrayBuffer(8, { maxByteLength: 16 }));";
     let date = "var d = new Date(2024, 1, 29, 12, 30, 15, 250);";
@@ -894,6 +894,7 @@ fn each_form_of_the_other_functions_takes_its_calls() {
                 "a.toSpliced(1, 1)",
                 "a.with(0, 5)",
                 "Array.from(a)",
+                "Array.from(its[i])",
             ],
         ),
         (
@@ -933,6 +934,15 @@ fn each_form_of_the_other_functions_takes_its_calls() {
                 "f.indexOf(0.5)",
                 "y.set(y)",
                 "y.set(y, 0)",
+                "y.set([1, 2])",
+                "y.set([1, 2], 2)",
+                "f.set([0.5, 2], 0)",
+                "y.set([1, '2', null, true])",
+                "y.set([1, , 3], 1)",
+                "f.set(['1.5', undefined])",
+                "Uint8Array.from([1, 2])",
+                "Uint8Array.from([1, '2', , 4])",
+                "Uint8Array.of(1, 2)",
                 "y.slice(1)",
                 "f.slice(0, 1)",
                 "y.subarray(1, 3)",
@@ -996,7 +1006,27 @@ fn each_way_out_of_the_other_functions_takes_no_form() {
         ),
         ("var o = Object.freeze({ a: 1 });", "Object.isFrozen(o)"),
         ("var o = Object.seal({ a: 1 });", "Object.isSealed(o)"),
-        ("var y = new Uint8Array(4);", "y.set([1, 2], 1)"),
+        (
+            "var y = new Uint8Array(4);",
+            "y.set([1, { valueOf() { return 7; } }], 1)",
+        ),
+        (
+            "var y = new Uint8Array(4); Array.prototype[1] = '7';",
+            "y.set([1, , 3])",
+        ),
+        ("", "Uint8Array.from([1, 2, {}])"),
+        ("", "Uint8Array.of(1, '2')"),
+        ("", "BigInt64Array.from([1n])"),
+        ("var y = new Uint8Array(4);", "y.set([1], '1')"),
+        ("var y = new BigInt64Array(4);", "y.set([1n])"),
+        (
+            "var y = new Uint8Array(200), l = []; for (var j = 0; j < 129; j++) l.push(j);",
+            "y.set(l)",
+        ),
+        (
+            "var y = new Uint8Array(2); function no(f) { try { return f(); } catch (e) { return e.name; } }",
+            "no(() => y.set([1, 2], 1))",
+        ),
         ("var o = { get a() { return 1; } };", "Object.values(o)"),
         ("var o = { get a() { return 1; } };", "Object.entries(o)"),
         ("var o = { get a() { return 1; } };", "Object.assign({}, o)"),

@@ -105,7 +105,8 @@ fn splice_range<'a, 's>(args: &'a [Local<'s>], len: u64) -> Option<(u64, u64, &'
 pub(crate) fn array_splice<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: &[Local<'s>]) -> Answer<'s> {
     let (o, len) = an_array(cx, this)?;
     let (from, count, items) = splice_range(args, len)?;
-    if !cx.has_units(2 * len) {
+    // (one unit for each element that goes out, and one for each that moves or comes in)
+    if !cx.has_units(len - from + items.len() as u64 + count) {
         return None;
     }
     let gone = cx.dense_slice(o, from, count, array::SPECIES).ok()??;
@@ -163,21 +164,39 @@ pub(crate) fn array_unshift<'s>(
     cx.dense_replace_one(o, 0, 0, Some(item)).ok()?.map(number)
 }
 
-/// Array.from ( items ) of an Array that iterates as it was made.
+/// Array.from ( items ) of an Array, a Set, a Map, an iterator of the last two, a TypedArray or a string that
+/// iterates as it was made.
 pub(crate) fn array_from<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     items: Local<'s>,
     map: Local<'s>,
 ) -> Answer<'s> {
-    let (o, len) = an_array(cx, items)?;
-    if !map.is_undefined() || !cx.is_intrinsic(this, IntrinsicId::Array) || !cx.has_units(len) {
+    if !map.is_undefined() || !cx.is_intrinsic(this, IntrinsicId::Array) {
+        return None;
+    }
+    let Some((o, len)) = an_array(cx, items) else {
+        return array_from_walk(cx, items);
+    };
+    if !cx.has_units(len) {
         return None;
     }
     cx.walk(items, &crate::collections::WALK)?;
     cx.dense_rebuild(o, len, core::iter::empty(), (0, 0), false)
         .ok()?
         .map(|a| a.value())
+}
+
+/// [`array_from`] of the others: a function of its own, so that an Array pays nothing for it.
+#[inline(never)]
+fn array_from_walk<'s>(cx: &mut Cx<'s>, items: Local<'s>) -> Answer<'s> {
+    let walk = cx.walk(items, &crate::collections::WALK)?;
+    let len = cx.walk_count(&walk);
+    // (a step for each value, and the one that finds the end)
+    if !cx.has_units(len + 1) {
+        return None;
+    }
+    cx.walk_to_array(walk).ok().map(|a| a.value())
 }
 
 /// Array.prototype.with ( index, value ).
@@ -393,16 +412,42 @@ pub(crate) fn typed_subarray<'s>(
     typed_array::part_of(cx, o, from, count).map(|a| a.value())
 }
 
-/// %TypedArray%.prototype.set ( source ) for a source of the same type that fits.
+/// %TypedArray%.from ( items ) of a short Array of values that convert with no JS and no error.
+pub(crate) fn typed_from<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    items: Local<'s>,
+    map: Local<'s>,
+) -> Answer<'s> {
+    if !map.is_undefined() {
+        return None;
+    }
+    typed_array::from_numbers(cx, this, items).map(|a| a.value())
+}
+
+/// %TypedArray%.of ( ...items ) with Numbers.
+pub(crate) fn typed_of<'s>(cx: &mut Cx<'s>, this: Local<'s>, items: &[Local<'s>]) -> Answer<'s> {
+    typed_array::of_numbers(cx, this, items).map(|a| a.value())
+}
+
+/// %TypedArray%.prototype.set ( source ) for a source that fits: a TypedArray of the same type, or a short Array
+/// of values that convert with no JS and no error ([`typed_array::store_list`]).
 pub(crate) fn typed_set<'s>(
     cx: &mut Cx<'s>,
     this: Local<'s>,
     source: Local<'s>,
     to: Local<'s>,
 ) -> Answer<'s> {
-    a_view(cx, this)?;
-    let (source, n) = a_view(cx, source)?;
+    let (_, len) = a_view(cx, this)?;
     let to = u64::try_from(if to.is_undefined() { 0 } else { to.as_int32()? }).ok()?;
+    if let Some((source, n)) = an_array(cx, source) {
+        if n > typed_array::AT_ONCE || to + n > len || !cx.has_units(n) {
+            return None;
+        }
+        typed_array::store_list(cx, this, to, source, n)?;
+        return Some(Local::undefined());
+    }
+    let (source, n) = a_view(cx, source)?;
     cx.typed_move(this, to, source, 0, n).then(Local::undefined)
 }
 
@@ -472,4 +517,43 @@ pub(crate) fn is_view<'s>(cx: &mut Cx<'s>, _: Local<'s>, v: Local<'s>, _: Local<
             cx.object_class(o) == Some(ObjectClass::DataView) && cx.is_data_view(o)
         });
     Some(Local::boolean(is))
+}
+
+// ---- Atomics (§25.4) ---------------------------------------------------------------------------
+
+/// The function with the op `OP` of [`Cx::typed_atomic`]; a missing argument is undefined.
+#[inline(always)]
+fn atomic<'s, const OP: u8>(cx: &mut Cx<'s>, args: &[Local<'s>]) -> Answer<'s> {
+    let arg = |i: usize| args.get(i).copied().unwrap_or(Local::undefined());
+    cx.typed_atomic(arg(0), arg(1), OP, arg(2), arg(3))
+}
+
+macro_rules! atomics {
+    ($($(#[$doc:meta])* $name:ident = $op:literal;)*) => {$(
+        $(#[$doc])*
+        pub(crate) fn $name<'s>(cx: &mut Cx<'s>, _: Local<'s>, args: &[Local<'s>]) -> Answer<'s> {
+            atomic::<$op>(cx, args)
+        }
+    )*};
+}
+
+atomics! {
+    /// Atomics.add ( typedArray, index, value ).
+    atomics_add = 0;
+    /// Atomics.and ( typedArray, index, value ).
+    atomics_and = 1;
+    /// Atomics.exchange ( typedArray, index, value ).
+    atomics_exchange = 2;
+    /// Atomics.or ( typedArray, index, value ).
+    atomics_or = 3;
+    /// Atomics.sub ( typedArray, index, value ).
+    atomics_sub = 4;
+    /// Atomics.xor ( typedArray, index, value ).
+    atomics_xor = 5;
+    /// Atomics.load ( typedArray, index ).
+    atomics_load = 6;
+    /// Atomics.store ( typedArray, index, value ).
+    atomics_store = 7;
+    /// Atomics.compareExchange ( typedArray, index, expectedValue, replacementValue ).
+    atomics_compare_exchange = 8;
 }

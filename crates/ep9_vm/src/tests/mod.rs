@@ -28,6 +28,7 @@ mod accessors;
 mod arguments;
 mod async_fn;
 mod async_gen;
+mod at_once;
 mod basic;
 mod bigint;
 mod builtins;

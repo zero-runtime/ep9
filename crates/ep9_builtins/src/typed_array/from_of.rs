@@ -20,10 +20,10 @@
 //! ignored). No buffer byte is read or written here except through that `[[Set]]`.
 
 use ep9_vm::abi::JsObject;
-use ep9_vm::{Args, Cx, JsResult, Local};
+use ep9_vm::{Args, Cx, JsResult, Local, WellKnownSymbol};
 
 use super::VIEWS;
-use super::ctor::{allocate, plain_array_length, store_numbers};
+use super::ctor::{allocate, is_bigint_row, plain_array_length, store_numbers};
 
 /// The TypeError text of a `this` value that is not a constructor.
 const NOT_A_CONSTRUCTOR: &str = "this is not a constructor";
@@ -70,6 +70,102 @@ pub(crate) fn typed_array_create_from_constructor<'s>(
     Ok(new)
 }
 
+/// The row of the type whose constructor in the current realm is `c`.
+fn row_of<'s>(cx: &Cx<'s>, c: Local<'s>) -> Option<u8> {
+    VIEWS
+        .iter()
+        .position(|v| cx.is_intrinsic(c, v.0))
+        .map(|r| r as u8)
+}
+
+/// TypedArrayCreateFromConstructor(`c`, « `length` ») for the constructor `c` of a type of the current realm. Its
+/// `prototype` is a constant, so no step runs JS. `None`: another `c`.
+#[inline]
+fn create_plain<'s>(
+    cx: &mut Cx<'s>,
+    c: Local<'s>,
+    length: u64,
+) -> Option<JsResult<Local<'s, JsObject>>> {
+    let row = row_of(cx, c)?;
+    let proto = cx.intrinsic(VIEWS[usize::from(row)].1);
+    Some(allocate(cx, proto, row, length))
+}
+
+/// The most elements of a form of `short.rs`: `Cx::typed_store_numbers` takes them at once.
+pub(crate) const AT_ONCE: u64 = 128;
+
+/// The Sets of the first `n` elements of the Array `a` to `o` from the index `to` on, where `o` has room for them. The
+/// Numbers go in at once; then a hole, undefined, null, a Boolean, a String: ToNumber of them runs no JS and throws
+/// nothing. `None` at another element, for a BigInt type and for a hole that a prototype may fill: the elements before
+/// it are set, and the caller sets them again to the same values (no JS ran). One interrupt unit for each element, no
+/// poll: the caller has asked `Cx::has_units`.
+pub(crate) fn store_list<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s>,
+    to: u64,
+    a: Local<'s, JsObject>,
+    n: u64,
+) -> Option<()> {
+    let mut k = cx.typed_store_numbers(o, to, a, 0, n);
+    if k < n && is_bigint_row(cx.typed_array_element(o)?) {
+        return None;
+    }
+    let mut numbers = 0;
+    while k < n {
+        let v = cx.dense_slot(a, k)?.unwrap_or(Local::undefined());
+        if !(v.is_undefined_or_null() || v.is_string() || v.is_bool() || v.is_number()) {
+            return None;
+        }
+        cx.typed_put(o.as_object()?, to + k, v).ok()?;
+        k += 1;
+        // (a few Numbers are not worth the call)
+        numbers = if v.is_number() { numbers + 1 } else { 0 };
+        if numbers == 4 {
+            k += cx.typed_store_numbers(o, to + k, a, k, n);
+            numbers = 0;
+        }
+    }
+    cx.typed_poll(n).ok()
+}
+
+/// `from ( items )` of a short Array that iterates as it was made, for the constructor of a type: its elements are
+/// those that [`store_list`] takes.
+pub(crate) fn from_numbers<'s>(
+    cx: &mut Cx<'s>,
+    c: Local<'s>,
+    items: Local<'s>,
+) -> Option<Local<'s, JsObject>> {
+    let len = plain_array_length(cx, items).filter(|&n| n <= AT_ONCE && cx.has_units(n))?;
+    // (before anything is made: the builtin would make it again)
+    if len > 0 && is_bigint_row(row_of(cx, c)?) {
+        return None;
+    }
+    let made = create_plain(cx, c, len)?.ok()?;
+    store_list(cx, made.value(), 0, items.as_object()?, len)?;
+    Some(made)
+}
+
+/// `of ( ...items )` with Numbers, for the constructor of a type that takes them.
+pub(crate) fn of_numbers<'s>(
+    cx: &mut Cx<'s>,
+    c: Local<'s>,
+    items: &[Local<'s>],
+) -> Option<Local<'s, JsObject>> {
+    let len = items.len() as u64;
+    if len > AT_ONCE || !items.iter().all(|v| v.is_number()) || !cx.has_units(len) {
+        return None;
+    }
+    if len > 0 && is_bigint_row(row_of(cx, c)?) {
+        return None;
+    }
+    let made = create_plain(cx, c, len)?.ok()?;
+    for (k, &v) in items.iter().enumerate() {
+        cx.typed_put(made, k as u64, v).ok()?;
+    }
+    cx.typed_poll(len).ok()?;
+    Some(made)
+}
+
 /// `%TypedArray%.from ( source [ , mapper [ , thisArg ] ] )` (§23.2.2.1).
 pub(super) fn from<'s>(
     cx: &mut Cx<'s>,
@@ -95,10 +191,9 @@ pub(super) fn from<'s>(
     // realm: steps 5 and 6 read no more than the elements)
     if !mapping
         && let Some(len) = plain_array_length(cx, source)
-        && let Some(r) = VIEWS.iter().position(|v| cx.is_intrinsic(c, v.0))
+        && let Some(target) = create_plain(cx, c, len)
     {
-        let proto = cx.intrinsic(VIEWS[r].1);
-        let target = allocate(cx, proto, r as u8, len)?;
+        let target = target?;
         if store_numbers(cx, target, source, len)? {
             return Ok(target.value());
         }
@@ -109,7 +204,7 @@ pub(super) fn from<'s>(
     if source.is_undefined_or_null() {
         return Err(cx.throw_not_iterable(source));
     }
-    let key = crate::string::well_known(cx, "iterator")?;
+    let key = cx.well_known_symbol(WellKnownSymbol::ITERATOR);
     let using_iterator = cx.get_v(source, key)?;
     // 6. If usingIterator is not undefined, then
     if !using_iterator.is_undefined_or_null() {
@@ -190,7 +285,10 @@ pub(super) fn of<'s>(
         return Err(cx.throw_type_error(NOT_A_CONSTRUCTOR));
     }
     // 4. Let newObj be ? TypedArrayCreateFromConstructor(C, « 𝔽(len) »).
-    let new_obj = typed_array_create_from_constructor(cx, c, len as u64)?;
+    let new_obj = match create_plain(cx, c, len as u64) {
+        Some(new) => new?,
+        None => typed_array_create_from_constructor(cx, c, len as u64)?,
+    };
     // 5-6. For each k < len: Let kValue be items[k]; Perform ? Set(newObj, Pk, kValue, true).
     //      A Number runs no JS, so the loop polls.
     for k in 0..len {

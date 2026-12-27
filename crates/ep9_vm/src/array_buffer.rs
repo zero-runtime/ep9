@@ -269,57 +269,122 @@ impl Store {
     }
 }
 
-/// One table entry: a buffer (held weakly), its off-heap store and its views (held weakly).
+/// One table entry: a buffer (held weakly), its off-heap store and its views (held weakly). Most
+/// buffers have their bytes in a BYTES cell and at most one view: 3 words for each of them, and the rest
+/// in memory of its own ([`More`]), since each `new Uint8Array(n)` makes an entry and each GC reads all.
 #[derive(Debug)]
 struct Entry {
     /// The buffer's Value bits; UNDEFINED for a free entry.
     owner: u64,
+    /// The first of the live views (TypedArrays and DataViews) on the buffer, as of the last GC plus
+    /// the ones made since; UNDEFINED: none, and then `more` has none. Not a cache: the list never
+    /// refuses work (design §5.1).
+    first: u64,
+    more: Option<Box<More>>,
+}
+
+/// What few buffers have.
+#[derive(Debug)]
+struct More {
+    /// The views after the first one: the next few in their place (UNDEFINED: none, and no view comes
+    /// after it), so that a buffer with some views needs one block of memory.
+    near: [u64; NEAR],
+    far: Vec<u64>,
     store: Option<Store>,
     /// The external bytes this entry reported to the heap (`Heap::add_external_bytes`).
     external: usize,
-    /// The live views (TypedArrays and DataViews) on the buffer, as of the last GC plus the
-    /// ones made since. Not a cache: the list never refuses work (design §5.1).
-    views: Views,
 }
 
-/// The views of a buffer: the first one in its place, so that a buffer with one view (each
-/// `new Uint8Array(n)`) has no list of its own.
-#[derive(Debug)]
-struct Views {
-    /// UNDEFINED: none, and then `more` is empty.
-    first: u64,
-    more: Vec<u64>,
-}
+const NEAR: usize = 3;
 
-impl Views {
-    const NONE: Views = Views {
+impl Entry {
+    const FREE: Entry = Entry {
+        owner: UNDEFINED,
         first: UNDEFINED,
-        more: Vec::new(),
+        more: None,
     };
 
-    fn push(&mut self, v: u64) {
+    fn store(&self) -> Option<&Store> {
+        self.more.as_ref()?.store.as_ref()
+    }
+
+    fn more(&mut self) -> &mut More {
+        self.more.get_or_insert_with(|| {
+            Box::new(More {
+                near: [UNDEFINED; NEAR],
+                far: Vec::new(),
+                store: None,
+                external: 0,
+            })
+        })
+    }
+
+    #[inline(always)]
+    fn push_view(&mut self, v: u64) {
         if self.first == UNDEFINED {
             self.first = v;
-        } else {
-            self.more.push(v);
+            return;
+        }
+        let more = self.more();
+        match more.near.iter_mut().find(|p| **p == UNDEFINED) {
+            Some(place) => *place = v,
+            None => more.far.push(v),
         }
     }
 
     /// Keeps the views with `keep`, in their order.
-    fn retain(&mut self, keep: impl Fn(u64) -> bool) {
-        self.more.retain(|&v| keep(v));
-        if self.first != UNDEFINED && !keep(self.first) {
-            self.first = if self.more.is_empty() {
-                UNDEFINED
-            } else {
-                self.more.remove(0)
-            };
+    fn retain_views(&mut self, keep: impl Fn(u64) -> bool) {
+        let keep = |v: u64| v != UNDEFINED && keep(v);
+        let Some(more) = &mut self.more else {
+            if !keep(self.first) {
+                self.first = UNDEFINED;
+            }
+            return;
+        };
+        more.far.retain(|&v| keep(v));
+        // The places before `far`, filled again from the front.
+        let [a, b, c] = more.near;
+        let mut places = [self.first, a, b, c];
+        let mut n = 0;
+        for i in 0..places.len() {
+            if keep(places[i]) {
+                places[n] = places[i];
+                n += 1;
+            }
         }
+        let free = (places.len() - n).min(more.far.len());
+        for v in more.far.drain(..free) {
+            places[n] = v;
+            n += 1;
+        }
+        places[n..].fill(UNDEFINED);
+        self.first = places[0];
+        more.near.copy_from_slice(&places[1..]);
     }
 
-    fn iter(&self) -> impl Iterator<Item = u64> + '_ {
-        let first = Some(self.first).filter(|&v| v != UNDEFINED);
-        first.into_iter().chain(self.more.iter().copied())
+    fn views(&self) -> impl Iterator<Item = u64> + '_ {
+        let more = self.more.iter().flat_map(|m| m.near.iter().chain(&m.far));
+        let all = core::iter::once(&self.first).chain(more);
+        all.copied().filter(|&v| v != UNDEFINED)
+    }
+
+    /// Takes the views out.
+    fn take_views(&mut self) -> Vec<u64> {
+        let views = self.views().collect();
+        self.first = UNDEFINED;
+        if let Some(more) = &mut self.more {
+            more.near = [UNDEFINED; NEAR];
+            more.far = Vec::new();
+        }
+        views
+    }
+
+    /// Takes the store and the count of its external bytes out.
+    fn take_store(&mut self) -> (Option<Store>, usize) {
+        match &mut self.more {
+            Some(more) => (more.store.take(), core::mem::take(&mut more.external)),
+            None => (None, 0),
+        }
     }
 }
 
@@ -357,26 +422,20 @@ impl BufferTable {
                     continue;
                 }
                 if w.is_live(val(e.owner)) {
-                    e.views.retain(|v| w.is_live(val(v)));
+                    e.retain_views(|v| w.is_live(val(v)));
                     continue;
                 }
-                if e.external > 0 {
+                let (store, external) = e.take_store();
+                if external > 0 {
                     let h = heap_ptr.get();
                     assert!(!h.is_null(), "external bytes with no heap");
                     // SAFETY: the heap owns this weak source and runs it only while it is
                     // alive; `h` is the address of the `Runtime`'s heap (boxed, never moved).
                     // `remove_external_bytes` takes no heap borrow, so it may run in a GC.
-                    unsafe { &*h }.remove_external_bytes(e.external);
+                    unsafe { &*h }.remove_external_bytes(external);
                 }
-                if let Some(s) = e.store.take() {
-                    t.dead.push(s);
-                }
-                *e = Entry {
-                    owner: UNDEFINED,
-                    store: None,
-                    external: 0,
-                    views: Views::NONE,
-                };
+                t.dead.extend(store);
+                *e = Entry::FREE;
                 t.free.push(i as u32);
             }
         });
@@ -396,13 +455,12 @@ impl BufferTable {
     /// A new entry for `owner` (no store, no views); its index. Not a GC point. The only
     /// writer of an owner: its callers are the makers of this file, right after they allocate
     /// `owner`.
-    fn insert(&self, owner: u64, store: Option<Store>, external: usize) -> i32 {
+    #[inline(always)]
+    fn insert(&self, owner: u64) -> i32 {
         let mut t = self.inner.borrow_mut();
         let e = Entry {
             owner,
-            store,
-            external,
-            views: Views::NONE,
+            ..Entry::FREE
         };
         let i = match t.free.pop() {
             Some(i) => {
@@ -421,10 +479,10 @@ impl BufferTable {
     /// owner's birth). Not a GC point.
     fn set_store(&self, i: usize, store: Option<Store>, external: usize) {
         let mut t = self.inner.borrow_mut();
-        let e = &mut t.entries[i];
-        debug_assert!(e.store.is_none() && e.external == 0);
-        e.store = store;
-        e.external = external;
+        let more = t.entries[i].more();
+        debug_assert!(more.store.is_none() && more.external == 0);
+        more.store = store;
+        more.external = external;
     }
 
     /// True if entry `i` exists and `o` is its owner (the brand). Not a GC point.
@@ -452,7 +510,7 @@ impl BufferTable {
     #[cfg(test)]
     pub(crate) fn views_of(&self, buffer: u64) -> Vec<u64> {
         match entry_index(buffer) {
-            Some(i) => self.inner.borrow().entries[i].views.iter().collect(),
+            Some(i) => self.inner.borrow().entries[i].views().collect(),
             None => Vec::new(),
         }
     }
@@ -605,7 +663,7 @@ fn number_slot(b: u64, i: usize) -> u64 {
 pub(crate) fn byte_length(rt: &Runtime, b: u64) -> usize {
     if is_shared(b) {
         let i = entry_index(b).expect("a SharedArrayBuffer has an entry");
-        return match &rt.buffers.inner.borrow().entries[i].store {
+        return match rt.buffers.inner.borrow().entries[i].store() {
             Some(Store::Shared(block)) => block.byte_length(),
             _ => panic!("a SharedArrayBuffer without its block"),
         };
@@ -622,7 +680,7 @@ pub(crate) fn max_byte_length(b: u64) -> Option<u64> {
 /// The block of the SharedArrayBuffer `b`.
 fn shared_block(rt: &Runtime, b: u64) -> Arc<SharedBlock> {
     let i = entry_index(b).expect("a SharedArrayBuffer has an entry");
-    match &rt.buffers.inner.borrow().entries[i].store {
+    match rt.buffers.inner.borrow().entries[i].store() {
         Some(Store::Shared(block)) => Arc::clone(block),
         _ => panic!("a SharedArrayBuffer without its block"),
     }
@@ -638,7 +696,7 @@ pub(crate) fn data_base(rt: &Runtime, b: u64) -> *mut u8 {
         return bytes_data(s);
     }
     let t = rt.buffers.inner.borrow();
-    match &t.entries[int32_of(s) as usize].store {
+    match t.entries[int32_of(s) as usize].store() {
         Some(st) => st.base(),
         None => core::ptr::null_mut(),
     }
@@ -655,7 +713,7 @@ fn new_buffer_object(
 ) -> u64 {
     let o = object::new_slot_object(rt, proto, class.id(), slot::COUNT);
     // The brand: `o` owns its entry from birth (no GC point since the allocation).
-    let i = rt.buffers.insert(o, None, 0);
+    let i = rt.buffers.insert(o);
     object::engine_slot_set(rt, o, slot::TABLE, int32_bits(i));
     let fl = if max.is_some() { flag::RESIZABLE } else { 0 };
     object::engine_slot_set(rt, o, slot::BYTE_LENGTH, crate::conv::num(len as f64));
@@ -731,9 +789,9 @@ pub(crate) fn allocate_for_view(
 /// [`add_view`] of the first view `v` on the buffer whose entry `i` is new. Not a GC point.
 #[inline]
 pub(crate) fn first_view(rt: &Runtime, i: usize, v: u64) {
-    let views = &mut rt.buffers.inner.borrow_mut().entries[i].views;
-    debug_assert!(views.first == UNDEFINED);
-    views.first = v;
+    let first = &mut rt.buffers.inner.borrow_mut().entries[i].first;
+    debug_assert!(*first == UNDEFINED);
+    *first = v;
 }
 
 /// The bytes, then the buffer with all its slots. GC point.
@@ -747,12 +805,12 @@ fn allocate_fixed(rt: &Runtime, proto: u64, len: usize) -> BufResult<(u64, usize
     };
     let mut v = [UNDEFINED; slot::COUNT];
     v[slot::STORE] = bytes;
-    v[slot::BYTE_LENGTH] = crate::conv::num(len as f64);
+    v[slot::BYTE_LENGTH] = index_value(len as u64);
     v[slot::FLAGS] = int32_bits(0);
     let b = object::new_slot_object_from(rt, s, class.id(), v);
     // The brand: `b` owns its entry from birth (no GC point since the allocation).
-    let i = rt.buffers.insert(b, None, 0);
-    object::engine_slot_set(rt, b, slot::TABLE, int32_bits(i));
+    let i = rt.buffers.insert(b);
+    set_table_slot(b, slot::TABLE, i);
     let base = if len == 0 {
         core::ptr::null()
     } else {
@@ -773,6 +831,23 @@ pub(crate) fn allocate_with(rt: &Runtime, proto: u64, data: &[u8]) -> BufResult<
         object::engine_slot_set(rt, b, slot::STORE, bytes);
     }
     Ok(b)
+}
+
+/// The Number of a length or an offset.
+#[inline(always)]
+pub(crate) fn index_value(n: u64) -> u64 {
+    match i32::try_from(n) {
+        Ok(i) => int32_bits(i),
+        Err(_) => crate::conv::num(n as f64),
+    }
+}
+
+/// Writes the index `i` of the entry of the new buffer or DataView `o` into its slot `at`: the brand. E1: an int32
+/// is no cell, so no barrier. Not a GC point.
+#[inline(always)]
+fn set_table_slot(o: u64, at: usize, i: i32) {
+    let slots = cell(rd(cell(o), slot_obj::SLOTS));
+    init(slots, elems::DATA + 8 * at, int32_bits(i));
 }
 
 /// AllocateSharedArrayBuffer (§25.2.2.1): a new SharedArrayBuffer with prototype `proto` and
@@ -839,8 +914,9 @@ pub(crate) fn fixed_facts(rt: &Runtime, b: u64) -> Option<(u64, *const u8, usize
 }
 
 /// [`add_view`] for the entry `i`. Not a GC point.
+#[inline]
 pub(crate) fn add_view_at(rt: &Runtime, i: usize, v: u64) {
-    rt.buffers.inner.borrow_mut().entries[i].views.push(v);
+    rt.buffers.inner.borrow_mut().entries[i].push_view(v);
 }
 
 /// Adds the view `v` (a TypedArray or a DataView) to the view list of the buffer `b` (its
@@ -848,7 +924,7 @@ pub(crate) fn add_view_at(rt: &Runtime, i: usize, v: u64) {
 pub(crate) fn add_view(rt: &Runtime, b: u64, v: u64) {
     rt.buffers.drain_dead();
     let i = entry_index(b).expect("an engine buffer has its entry");
-    rt.buffers.inner.borrow_mut().entries[i].views.push(v);
+    rt.buffers.inner.borrow_mut().entries[i].push_view(v);
 }
 
 /// The data word of a view at `byte_offset` of a store whose byte 0 is at `base`.
@@ -906,11 +982,8 @@ fn detach_unchecked(rt: &Runtime, b: u64) {
     rt.buffers.drain_dead();
     let i = entry_index(b);
     if let Some(i) = i {
-        let views = core::mem::replace(
-            &mut rt.buffers.inner.borrow_mut().entries[i].views,
-            Views::NONE,
-        );
-        views.iter().for_each(|v| zero_view(rt, v));
+        let views = rt.buffers.inner.borrow_mut().entries[i].take_views();
+        views.into_iter().for_each(|v| zero_view(rt, v));
     }
     object::engine_slot_set(rt, b, slot::FLAGS, int32_bits(flags(b) | flag::DETACHED));
     object::engine_slot_set(rt, b, slot::BYTE_LENGTH, int32_bits(0));
@@ -1000,9 +1073,7 @@ pub(crate) fn copy_and_detach(
             // The grow failed (its external bytes or its commit; `resize` took back what it
             // added): the store and its count go back to `b`, which stays as it was.
             let (store, external) = take_store(rt, j);
-            let mut t = rt.buffers.inner.borrow_mut();
-            t.entries[i].store = store;
-            t.entries[i].external = external;
+            rt.buffers.set_store(i, store, external);
             return Err(e);
         }
         detach_unchecked(rt, b);
@@ -1025,9 +1096,7 @@ pub(crate) fn copy_and_detach(
 /// Takes the store and the external byte count out of table entry `i` (they move to another
 /// entry, or the store drops). Not a GC point.
 fn take_store(rt: &Runtime, i: usize) -> (Option<Store>, usize) {
-    let mut t = rt.buffers.inner.borrow_mut();
-    let e = &mut t.entries[i];
-    (e.store.take(), core::mem::take(&mut e.external))
+    rt.buffers.inner.borrow_mut().entries[i].take_store()
 }
 
 /// The resize of `ArrayBuffer.prototype.resize` (§25.1.6.6) after its ToIndex step. GC point
@@ -1048,7 +1117,7 @@ pub(crate) fn resize(rt: &Runtime, b: u64, new_len: u64) -> BufResult<()> {
     let old_len = byte_length(rt, b);
     let new_len = new_len as usize;
     let want = new_len.next_multiple_of(page_size());
-    let have = match &rt.buffers.inner.borrow().entries[i].store {
+    let have = match rt.buffers.inner.borrow().entries[i].store() {
         Some(Store::Resizable { committed, .. }) => *committed,
         _ => panic!("a resizable buffer without its store"),
     };
@@ -1056,7 +1125,7 @@ pub(crate) fn resize(rt: &Runtime, b: u64, new_len: u64) -> BufResult<()> {
         // Needs N1: the add (a GC point) with no table borrow, then the commit.
         add_external(rt, want - have)?;
         let mut t = rt.buffers.inner.borrow_mut();
-        let e = &mut t.entries[i];
+        let e = t.entries[i].more();
         let Some(Store::Resizable { mem, committed }) = &mut e.store else {
             unreachable!("checked above")
         };
@@ -1069,7 +1138,7 @@ pub(crate) fn resize(rt: &Runtime, b: u64, new_len: u64) -> BufResult<()> {
         e.external += want - have;
     } else if new_len < old_len {
         let mut t = rt.buffers.inner.borrow_mut();
-        let e = &mut t.entries[i];
+        let e = t.entries[i].more();
         let Some(Store::Resizable { mem, committed }) = &mut e.store else {
             unreachable!("checked above")
         };
@@ -1142,7 +1211,7 @@ pub(crate) fn grow_shared(rt: &Runtime, b: u64, new_len: u64) -> BufResult<()> {
     drop(committed);
     if extra > 0 {
         let i = entry_index(b).expect("a SAB has an entry");
-        rt.buffers.inner.borrow_mut().entries[i].external += extra;
+        rt.buffers.inner.borrow_mut().entries[i].more().external += extra;
     }
     Ok(())
 }
@@ -1445,6 +1514,20 @@ pub(crate) fn atomic_store(rt: &Runtime, b: u64, index: u64, t: u8, v: u64) -> B
     Ok(())
 }
 
+/// The op `op` of `Cx::atomic_read_modify_write`.
+#[inline(always)]
+pub(crate) fn rmw_op(op: u8) -> Option<shared_mem::Rmw> {
+    Some(match op {
+        0 => shared_mem::Rmw::Add,
+        1 => shared_mem::Rmw::And,
+        2 => shared_mem::Rmw::Exchange,
+        3 => shared_mem::Rmw::Or,
+        4 => shared_mem::Rmw::Sub,
+        5 => shared_mem::Rmw::Xor,
+        _ => return None,
+    })
+}
+
 /// GetModifySetValueInBuffer (§25.1.3.19), seq-cst, with the op of `Cx::atomic_read_modify_write`
 /// (0 add, 1 and, 2 exchange, 3 or, 4 sub, 5 xor): the old element. GC point (a BigInt).
 pub(crate) fn atomic_rmw(
@@ -1456,15 +1539,7 @@ pub(crate) fn atomic_rmw(
     v: u64,
 ) -> BufResult<u64> {
     let x = value_to_raw(t, v).ok_or(WRONG_TYPE)?;
-    let op = match op {
-        0 => shared_mem::Rmw::Add,
-        1 => shared_mem::Rmw::And,
-        2 => shared_mem::Rmw::Exchange,
-        3 => shared_mem::Rmw::Or,
-        4 => shared_mem::Rmw::Sub,
-        5 => shared_mem::Rmw::Xor,
-        _ => return Err(Fail::Type("Unknown Atomics operation")),
-    };
+    let op = rmw_op(op).ok_or(Fail::Type("Unknown Atomics operation"))?;
     let p = atomic_range(rt, b, index, t)?;
     // SAFETY: aligned and checked (`atomic_range`).
     let old = unsafe { shared_mem::rmw(p, elem_size(t), op, x) };
@@ -1601,6 +1676,9 @@ pub(crate) fn new_data_view(
     offset: u64,
     len: Option<u64>,
 ) -> BufResult<u64> {
+    if let Some(v) = data_view_of_fixed(rt, proto, b, offset, len) {
+        return Ok(v);
+    }
     if buffer_class(rt, b).is_none() {
         return Err(Fail::Type(
             "First argument to DataView constructor must be an ArrayBuffer",
@@ -1623,22 +1701,53 @@ pub(crate) fn new_data_view(
         None if !is_resizable(b) => Some(buf_len - offset),
         l => l,
     };
-    // GC points: `proto`, `b` and `s` live in Rust locals (CSS). The store of `b` does not move.
+    let entry = entry_index(b).expect("an engine buffer has its entry");
+    let data = view_data(rt, b, offset as usize);
+    Ok(data_view_at(rt, proto, (b, entry), offset, len, data))
+}
+
+/// [`new_data_view`] on an ArrayBuffer with a fixed length, with each fact of it read once. `None`: another buffer,
+/// or a range that throws. GC point.
+#[inline]
+pub(crate) fn data_view_of_fixed(
+    rt: &Runtime,
+    proto: u64,
+    b: u64,
+    offset: u64,
+    len: Option<u64>,
+) -> Option<u64> {
+    let (bytes, base, entry) = fixed_facts(rt, b)?;
+    let rest = bytes.checked_sub(offset)?;
+    let n = len.unwrap_or(rest);
+    if n > rest {
+        return None;
+    }
+    let data = data_at(base.cast_mut(), offset as usize);
+    Some(data_view_at(rt, proto, (b, entry), offset, Some(n), data))
+}
+
+/// The DataView on the buffer `b.0`, whose entry is `b.1`, with the address `data` of its first byte: its range is
+/// checked. GC point: `proto`, `b` and `s` live in Rust locals (CSS); the store of `b` does not move.
+#[inline(always)]
+fn data_view_at(
+    rt: &Runtime,
+    proto: u64,
+    b: (u64, usize),
+    offset: u64,
+    len: Option<u64>,
+    data: *const u8,
+) -> u64 {
     let s = ready::of(rt).slot_shape(rt, proto);
     let mut slots = [UNDEFINED; dv_slot::COUNT];
-    slots[dv_slot::BUFFER] = b;
-    slots[dv_slot::BYTE_OFFSET] = crate::conv::num(offset as f64);
-    slots[dv_slot::BYTE_LENGTH] = len.map_or(int32_bits(layout::VIEW_LENGTH_AUTO), |n| {
-        crate::conv::num(n as f64)
-    });
-    slots[dv_slot::DATA] =
-        ExternalRef::to_word(ExternalRef::new(view_data(rt, b, offset as usize)));
+    slots[dv_slot::BUFFER] = b.0;
+    slots[dv_slot::BYTE_OFFSET] = index_value(offset);
+    slots[dv_slot::BYTE_LENGTH] = len.map_or(int32_bits(layout::VIEW_LENGTH_AUTO), index_value);
+    slots[dv_slot::DATA] = ExternalRef::to_word(ExternalRef::new(data));
     let v = object::new_slot_object_from(rt, s, ObjectClass::DataView.id(), slots);
     // The brand: `v` owns its entry from birth (no GC point since the allocation).
-    let j = rt.buffers.insert(v, None, 0);
-    object::engine_slot_set(rt, v, dv_slot::TABLE, int32_bits(j));
-    add_view(rt, b, v);
-    Ok(v)
+    set_table_slot(v, dv_slot::TABLE, rt.buffers.insert(v));
+    add_view_at(rt, b.1, v);
+    v
 }
 
 // ---- TA-2 TA-BUFFERS: the DataView reads and the DataView get and set (§25.3) ---------------
@@ -2066,4 +2175,32 @@ pub(crate) fn fill_bytes<R>(
     // `Runtime` (the caller holds the `Cx`), so it runs no JS and no GC, and only this thread uses a
     // store that is not shared.
     Ok(f(unsafe { core::slice::from_raw_parts_mut(dst, n) }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The views of an entry against a list, for each length and each set of views that a GC keeps.
+    #[test]
+    fn the_views_keep_their_order() {
+        for n in 0..=8u32 {
+            for kept in 0..1u64 << n {
+                let mut e = Entry::FREE;
+                let mut want: Vec<u64> = (0..n).map(|i| int32_bits(i as i32)).collect();
+                want.iter().for_each(|&v| e.push_view(v));
+                assert!(e.views().eq(want.iter().copied()));
+                let keep = |v: u64| kept >> int32_of(v) & 1 != 0;
+                e.retain_views(keep);
+                want.retain(|&v| keep(v));
+                assert!(e.views().eq(want.iter().copied()), "{kept:b} of {n}");
+                assert_eq!(e.first == UNDEFINED, want.is_empty());
+                // The next one comes last.
+                e.push_view(int32_bits(9));
+                want.push(int32_bits(9));
+                assert_eq!(e.take_views(), want);
+                assert_eq!(e.views().count(), 0);
+            }
+        }
+    }
 }

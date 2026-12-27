@@ -39,6 +39,7 @@
 //! Ids are append-only: definition `i` of [`DEFS`] is `BuiltinId::new(BLOCK, i)`, pinned by
 //! `tests/golden/ids-iterator.txt`.
 
+use ep9_vm::SlotsOf;
 use ep9_vm::abi::{JsObject, ObjectClass};
 
 use crate::string::{push_units, units};
@@ -371,7 +372,7 @@ fn this_object<'s>(cx: &mut Cx<'s>, this: Local<'s>, name: &str) -> JsResult<Loc
 fn get_iterator_direct<'s>(cx: &mut Cx<'s>, obj: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     // 1. Let nextMethod be ? Get(obj, "next").
     // 2-3. The record { obj, nextMethod, false }.
-    cx.get(obj, "next")
+    cx.next_method(obj)
 }
 
 /// IteratorStepValue ( iteratorRecord ) (§7.4.10): the next value, or `None` once done. A
@@ -382,7 +383,43 @@ fn step_value<'s>(
     iterator: Local<'s, JsObject>,
     next: Local<'s>,
 ) -> JsResult<Option<Local<'s>>> {
-    cx.step_value(iterator, next)
+    match helper_of(cx, iterator, next) {
+        Some(s) => step_helper(cx, &s),
+        None => cx.step_value(iterator, next),
+    }
+}
+
+/// IteratorStep ( iteratorRecord ) (§7.4.9), as [`step_value`]: false once done. It does not read `value`.
+fn step_only<'s>(
+    cx: &mut Cx<'s>,
+    iterator: Local<'s, JsObject>,
+    next: Local<'s>,
+) -> JsResult<bool> {
+    match helper_of(cx, iterator, next) {
+        // (the result object of a helper has a data property `value`)
+        Some(s) => Ok(step_helper(cx, &s)?.is_some()),
+        None => cx.step_only(iterator, next),
+    }
+}
+
+/// The slots of `iterator` if it is a helper and `next` is `%IteratorHelperPrototype%.next` of this realm: a chain
+/// such as `values().map(f).filter(g)`.
+#[inline]
+fn helper_of<'s>(
+    cx: &Cx<'s>,
+    iterator: Local<'s, JsObject>,
+    next: Local<'s>,
+) -> Option<SlotsOf<'s>> {
+    let s = cx.slots(iterator, CLASS)?;
+    (state_of(&s) & kind::MASK != kind::WRAP && cx.runs_host(next, helper_next)).then_some(s)
+}
+
+/// [`step_value`] of a helper with its own `next`: the steps of [`helper_next`] with no call and no object for the
+/// result, which nobody would see. (A stack text shows no frame of a builtin.)
+fn step_helper<'s>(cx: &mut Cx<'s>, s: &SlotsOf<'s>) -> JsResult<Option<Local<'s>>> {
+    cx.poll_interrupt()?;
+    cx.check_native_stack()?;
+    advance(cx, s)
 }
 
 /// Call(`f`, undefined, `args`): one call of the callback of a helper.
@@ -456,16 +493,25 @@ fn not_callable_close<'s, T>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, f: Local<'
     close(cx, o, error)
 }
 
-/// The state slot of `o`, which is an object of [`CLASS`].
-fn state_of<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<i32> {
-    Ok(cx
-        .slot(o, CLASS, slot::STATE)?
+/// The state slot of an object of [`CLASS`].
+#[inline(always)]
+fn state_of(s: &SlotsOf<'_>) -> i32 {
+    s.get(slot::STATE)
         .as_int32()
-        .expect("the state is an int32"))
+        .expect("the state is an int32")
 }
 
-fn set_state<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, bits: i32) -> JsResult<()> {
-    cx.set_slot(o, CLASS, slot::STATE, Local::int32(bits))
+#[inline(always)]
+fn set_state<'s>(cx: &mut Cx<'s>, s: &SlotsOf<'s>, bits: i32) {
+    cx.put_slot(s, slot::STATE, Local::int32(bits));
+}
+
+/// `[[UnderlyingIterator]].[[Iterator]]` of a helper of one iterator.
+#[inline(always)]
+fn underlying<'s>(s: &SlotsOf<'s>) -> Local<'s, JsObject> {
+    s.get(slot::ITERATOR)
+        .as_object()
+        .expect("[[Iterator]] is an object")
 }
 
 /// CreateIteratorFromClosure ( closure, "Iterator Helper", %IteratorHelperPrototype%,
@@ -500,34 +546,30 @@ fn new_helper_object<'s>(
     };
     let proto = cx.intrinsic(IntrinsicId::IteratorHelperPrototype);
     let o = cx.new_object_with_slots(proto, CLASS, n);
-    cx.set_slot(o, CLASS, slot::STATE, Local::int32(kind | state::START))?;
-    cx.set_slot(o, CLASS, slot::ITERATOR, a)?;
-    cx.set_slot(o, CLASS, slot::NEXT, b)?;
-    cx.set_slot(o, CLASS, slot::FUNC, c)?;
-    cx.set_slot(o, CLASS, slot::COUNT, Local::number(count))?;
+    let s = cx.slots(o, CLASS).expect("a new helper");
+    set_state(cx, &s, kind | state::START);
+    cx.put_slot(&s, slot::ITERATOR, a);
+    cx.put_slot(&s, slot::NEXT, b);
+    cx.put_slot(&s, slot::FUNC, c);
+    cx.put_slot(&s, slot::COUNT, Local::number(count));
     Ok(o)
 }
 
 /// A slot that holds a Number, as an f64.
-fn number_slot<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, i: usize) -> JsResult<f64> {
-    let v = cx.slot(o, CLASS, i)?;
-    Ok(v.as_number().expect("the slot holds a Number"))
+#[inline(always)]
+fn number_slot(s: &SlotsOf<'_>, i: usize) -> f64 {
+    s.get(i).as_number().expect("the slot holds a Number")
 }
 
 /// A slot that holds a list (an array that only the helper sees).
-fn list_slot<'s>(
-    cx: &mut Cx<'s>,
-    o: Local<'s, JsObject>,
-    i: usize,
-) -> JsResult<Local<'s, JsObject>> {
-    let v = cx.slot(o, CLASS, i)?;
-    Ok(v.as_object().expect("the slot holds a list"))
+fn list_slot<'s>(s: &SlotsOf<'s>, i: usize) -> Local<'s, JsObject> {
+    s.get(i).as_object().expect("the slot holds a list")
 }
 
 /// A count slot as an f64 (an integral Number or +∞).
-fn count_of<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<f64> {
-    let v = cx.slot(o, CLASS, slot::COUNT)?;
-    Ok(v.as_number().expect("the count is a Number"))
+#[inline(always)]
+fn count_of(s: &SlotsOf<'_>) -> f64 {
+    number_slot(s, slot::COUNT)
 }
 
 // ---- Iterator ---------------------------------------------------------------------------------
@@ -569,6 +611,9 @@ fn get_iterator_flattenable<'s>(
         let shown = cx.shown(obj);
         let msg = format!("{shown} is not an object");
         return Err(cx.throw_type_error(&msg));
+    }
+    if let Some(found) = cx.array_iterator_of(obj) {
+        return Ok(found);
     }
     // 2. Let method be ? GetMethod(obj, %Symbol.iterator%).
     let key = well_known(cx, "iterator")?;
@@ -633,21 +678,21 @@ fn from<'s>(
     // 4. Let wrapper be OrdinaryObjectCreate(%WrapForValidIteratorPrototype%, « [[Iterated]] »).
     let proto = cx.intrinsic(IntrinsicId::WrapForValidIteratorPrototype);
     let wrapper = cx.new_object_with_slots(proto, CLASS, slot::WRAP_COUNT);
-    cx.set_slot(wrapper, CLASS, slot::STATE, Local::int32(kind::WRAP))?;
+    let s = cx.slots(wrapper, CLASS).expect("a new wrapper");
+    set_state(cx, &s, kind::WRAP);
     // 5. Set wrapper.[[Iterated]] to iteratorRecord.
-    cx.set_slot(wrapper, CLASS, slot::ITERATOR, iterator)?;
-    cx.set_slot(wrapper, CLASS, slot::NEXT, next)?;
+    cx.put_slot(&s, slot::ITERATOR, iterator);
+    cx.put_slot(&s, slot::NEXT, next);
     // 6. Return wrapper.
     Ok(wrapper.value())
 }
 
-/// The wrapper `this` (`RequireInternalSlot(O, [[Iterated]])`), else a TypeError.
-fn this_wrapper<'s>(cx: &mut Cx<'s>, this: Local<'s>, name: &str) -> JsResult<Local<'s, JsObject>> {
-    if let Some(o) = this.as_object()
-        && cx.object_class(o) == Some(CLASS)
-        && state_of(cx, o)? & kind::MASK == kind::WRAP
+/// The slots of the wrapper `this` (`RequireInternalSlot(O, [[Iterated]])`), else a TypeError.
+fn this_wrapper<'s>(cx: &mut Cx<'s>, this: Local<'s>, name: &str) -> JsResult<SlotsOf<'s>> {
+    if let Some(s) = cx.slots(this, CLASS)
+        && state_of(&s) & kind::MASK == kind::WRAP
     {
-        return Ok(o);
+        return Ok(s);
     }
     let shown = cx.shown(this);
     let msg =
@@ -664,10 +709,10 @@ fn wrap_next<'s>(
 ) -> JsResult<Local<'s>> {
     // 1. Let O be this value.
     // 2. Perform ? RequireInternalSlot(O, [[Iterated]]).
-    let o = this_wrapper(cx, this, "next")?;
+    let s = this_wrapper(cx, this, "next")?;
     // 3. Let iteratorRecord be O.[[Iterated]].
-    let iterator = cx.slot(o, CLASS, slot::ITERATOR)?;
-    let next = cx.slot(o, CLASS, slot::NEXT)?;
+    let iterator = s.get(slot::ITERATOR);
+    let next = s.get(slot::NEXT);
     // 4. Return ? Call(iteratorRecord.[[NextMethod]], iteratorRecord.[[Iterator]]).
     cx.call(next, iterator, &[])
 }
@@ -681,11 +726,10 @@ fn wrap_return<'s>(
 ) -> JsResult<Local<'s>> {
     // 1. Let O be this value.
     // 2. Perform ? RequireInternalSlot(O, [[Iterated]]).
-    let o = this_wrapper(cx, this, "return")?;
+    let s = this_wrapper(cx, this, "return")?;
     // 3. Let iterator be O.[[Iterated]].[[Iterator]].
-    let iterator = cx.slot(o, CLASS, slot::ITERATOR)?;
-    let iterator = iterator.as_object().expect("[[Iterator]] is an object");
     // 4. Assert: iterator is an Object.
+    let iterator = underlying(&s);
     // 5. Let returnMethod be ? GetMethod(iterator, "return").
     // 6. If returnMethod is undefined, then
     //    a. Return CreateIteratorResultObject(undefined, true).
@@ -881,20 +925,13 @@ fn drop<'s>(
     new_helper(cx, kind::DROP, o, next, Local::undefined(), limit)
 }
 
-/// The helper `this` (GeneratorValidate with the brand "Iterator Helper", or
+/// The slots of the helper `this` (GeneratorValidate with the brand "Iterator Helper", or
 /// `RequireInternalSlot(O, [[UnderlyingIterator]])`), else a TypeError.
-fn this_helper<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    name: &str,
-) -> JsResult<(Local<'s, JsObject>, i32)> {
-    if let Some(o) = this.as_object()
-        && cx.object_class(o) == Some(CLASS)
+fn this_helper<'s>(cx: &mut Cx<'s>, this: Local<'s>, name: &str) -> JsResult<SlotsOf<'s>> {
+    if let Some(s) = cx.slots(this, CLASS)
+        && state_of(&s) & kind::MASK != kind::WRAP
     {
-        let bits = state_of(cx, o)?;
-        if bits & kind::MASK != kind::WRAP {
-            return Ok((o, bits));
-        }
+        return Ok(s);
     }
     let shown = cx.shown(this);
     let msg = format!("%IteratorHelperPrototype%.{name} called on incompatible receiver {shown}");
@@ -909,23 +946,34 @@ fn helper_next<'s>(
     _args: Args<'s>,
     _new_target: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    // GeneratorValidate: the brand, and not executing.
-    let (o, bits) = this_helper(cx, this, "next")?;
+    // GeneratorValidate: the brand.
+    let s = this_helper(cx, this, "next")?;
+    // CreateIteratorResultObject(value, false), or (undefined, true).
+    let v = advance(cx, &s)?;
+    let done = v.is_none();
+    let v = v.unwrap_or(Local::undefined());
+    Ok(cx.create_iterator_result(v, done).value())
+}
+
+/// GeneratorResume of the helper with the slots `s`: the value of its next Yield, or `None` once it is completed.
+fn advance<'s>(cx: &mut Cx<'s>, s: &SlotsOf<'s>) -> JsResult<Option<Local<'s>>> {
+    // GeneratorValidate: not executing.
+    let bits = state_of(s);
     match bits & state::MASK {
         state::RUNNING => return Err(cx.throw_type_error("Generator is already running")),
-        // GeneratorState completed: CreateIteratorResultObject(undefined, true).
-        state::DONE => return Ok(cx.create_iterator_result(Local::undefined(), true).value()),
+        // GeneratorState completed.
+        state::DONE => return Ok(None),
         _ => {}
     }
     let kind = bits & kind::MASK;
     // After its last Yield the closure returns (chunks and windows).
     if bits & state::LAST != 0 {
-        set_state(cx, o, kind | state::DONE)?;
-        release(cx, o, kind)?;
-        return Ok(cx.create_iterator_result(Local::undefined(), true).value());
+        set_state(cx, s, kind | state::DONE);
+        release(cx, s, kind);
+        return Ok(None);
     }
-    set_state(cx, o, kind | state::RUNNING)?;
-    let r = resume(cx, o, kind);
+    set_state(cx, s, kind | state::RUNNING);
+    let r = resume(cx, s, kind);
     // The closure stops at a Yield (suspended-yield), or it ends: a return or an abrupt
     // completion (completed).
     let after = match r {
@@ -933,63 +981,60 @@ fn helper_next<'s>(
         Ok(Resumed::Last(_)) => state::YIELD | state::LAST,
         _ => state::DONE,
     };
-    set_state(cx, o, kind | after)?;
+    set_state(cx, s, kind | after);
     if after == state::DONE {
-        release(cx, o, kind)?;
+        release(cx, s, kind);
     }
-    match r? {
-        Resumed::Yield(v) | Resumed::Last(v) => Ok(cx.create_iterator_result(v, false).value()),
-        Resumed::Return => Ok(cx.create_iterator_result(Local::undefined(), true).value()),
-    }
+    Ok(match r? {
+        Resumed::Yield(v) | Resumed::Last(v) => Some(v),
+        Resumed::Return => None,
+    })
 }
 
 /// A helper of `kind` is completed: it drops the values that only its closure used (the
 /// callback, flatMap's inner iterator, the lists of concat, zip and windows), as a completed
 /// generator keeps no closure values (Codex r1 SPEC-ITER 2). The underlying iterator of a
 /// one-iterator helper stays: `return` reads the state only once the helper is completed.
-fn release<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, kind: i32) -> JsResult<()> {
+fn release<'s>(cx: &mut Cx<'s>, s: &SlotsOf<'s>, kind: i32) {
     let undefined = Local::undefined();
     match kind {
-        kind::MAP | kind::FILTER => cx.set_slot(o, CLASS, slot::FUNC, undefined)?,
+        kind::MAP | kind::FILTER => cx.put_slot(s, slot::FUNC, undefined),
         kind::FLAT_MAP => {
-            cx.set_slot(o, CLASS, slot::FUNC, undefined)?;
-            cx.set_slot(o, CLASS, slot::INNER, undefined)?;
-            cx.set_slot(o, CLASS, slot::INNER_NEXT, undefined)?;
+            cx.put_slot(s, slot::FUNC, undefined);
+            cx.put_slot(s, slot::INNER, undefined);
+            cx.put_slot(s, slot::INNER_NEXT, undefined);
         }
         kind::CONCAT => {
-            cx.set_slot(o, CLASS, slot::ITERATOR, undefined)?;
-            cx.set_slot(o, CLASS, slot::NEXT, undefined)?;
-            cx.set_slot(o, CLASS, slot::ITEMS, undefined)?;
+            cx.put_slot(s, slot::ITERATOR, undefined);
+            cx.put_slot(s, slot::NEXT, undefined);
+            cx.put_slot(s, slot::ITEMS, undefined);
         }
         kind::ZIP | kind::ZIP_KEYED => {
-            cx.set_slot(o, CLASS, slot::ITERS, undefined)?;
-            cx.set_slot(o, CLASS, slot::PADDING, undefined)?;
-            cx.set_slot(o, CLASS, slot::KEYS, undefined)?;
+            cx.put_slot(s, slot::ITERS, undefined);
+            cx.put_slot(s, slot::PADDING, undefined);
+            cx.put_slot(s, slot::KEYS, undefined);
         }
-        kind::WINDOWS => cx.set_slot(o, CLASS, slot::BUFFER, undefined)?,
+        kind::WINDOWS => cx.put_slot(s, slot::BUFFER, undefined),
         _ => {}
     }
-    Ok(())
 }
 
 /// One run of the closure of a helper of `kind` up to its next Yield, or to its end.
-fn resume<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, kind: i32) -> JsResult<Resumed<'s>> {
+fn resume<'s>(cx: &mut Cx<'s>, s: &SlotsOf<'s>, kind: i32) -> JsResult<Resumed<'s>> {
     match kind {
-        kind::CONCAT => return resume_concat(cx, o),
-        kind::ZIP | kind::ZIP_KEYED => return resume_zip(cx, o, kind == kind::ZIP_KEYED),
+        kind::CONCAT => return resume_concat(cx, s),
+        kind::ZIP | kind::ZIP_KEYED => return resume_zip(cx, s, kind == kind::ZIP_KEYED),
         _ => {}
     }
-    let iterator = cx.slot(o, CLASS, slot::ITERATOR)?;
-    let iterator = iterator.as_object().expect("[[Iterator]] is an object");
-    let next = cx.slot(o, CLASS, slot::NEXT)?;
+    let (iterator, next) = (underlying(s), s.get(slot::NEXT));
     let r = match kind {
-        kind::MAP => resume_map(cx, o, iterator, next),
-        kind::FILTER => resume_filter(cx, o, iterator, next),
-        kind::TAKE => resume_take(cx, o, iterator, next),
-        kind::DROP => resume_drop(cx, o, iterator, next),
-        kind::FLAT_MAP => resume_flat_map(cx, o, iterator, next),
-        kind::CHUNKS => return resume_chunks(cx, o, iterator, next),
-        kind::WINDOWS => return resume_windows(cx, o, iterator, next),
+        kind::MAP => resume_map(cx, s, iterator, next),
+        kind::FILTER => resume_filter(cx, s, iterator, next),
+        kind::TAKE => resume_take(cx, s, iterator, next),
+        kind::DROP => resume_drop(cx, s, iterator, next),
+        kind::FLAT_MAP => resume_flat_map(cx, s, iterator, next),
+        kind::CHUNKS => return resume_chunks(cx, s, iterator, next),
+        kind::WINDOWS => return resume_windows(cx, s, iterator, next),
         _ => unreachable!("helper kind {kind}"),
     };
     r.map(Resumed::from)
@@ -998,7 +1043,7 @@ fn resume<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, kind: i32) -> JsResult<Re
 /// map step 6.b (the closure): one value of the underlying iterator, mapped.
 fn resume_map<'s>(
     cx: &mut Cx<'s>,
-    o: Local<'s, JsObject>,
+    s: &SlotsOf<'s>,
     iterator: Local<'s, JsObject>,
     next: Local<'s>,
 ) -> JsResult<Option<Local<'s>>> {
@@ -1008,13 +1053,13 @@ fn resume_map<'s>(
         return Ok(None);
     };
     // iii. Let mapped be Completion(Call(mapper, undefined, « value, 𝔽(counter) »)).
-    let mapper = cx.slot(o, CLASS, slot::FUNC)?;
-    let counter = count_of(cx, o)?;
+    let mapper = s.get(slot::FUNC);
+    let counter = count_of(s);
     let mapped = call_one(cx, mapper, [value, Local::number(counter)]);
     // iv. IfAbruptCloseIterator(mapped, iterated).
     let mapped = close_if_abrupt(cx, iterator, mapped)?;
     // vii. Set counter to counter + 1 (after the Yield; no JS sees the order).
-    cx.set_slot(o, CLASS, slot::COUNT, Local::number(counter + 1.0))?;
+    cx.put_slot(s, slot::COUNT, Local::number(counter + 1.0));
     // v. Let completion be Completion(Yield(mapped)).
     Ok(Some(mapped))
 }
@@ -1023,11 +1068,11 @@ fn resume_map<'s>(
 /// predicate selects.
 fn resume_filter<'s>(
     cx: &mut Cx<'s>,
-    o: Local<'s, JsObject>,
+    s: &SlotsOf<'s>,
     iterator: Local<'s, JsObject>,
     next: Local<'s>,
 ) -> JsResult<Option<Local<'s>>> {
-    let predicate = cx.slot(o, CLASS, slot::FUNC)?;
+    let predicate = cx.callback(s.get(slot::FUNC), Local::undefined());
     loop {
         // i. Let value be ? IteratorStepValue(iterated).
         // ii. If value is done, return ReturnCompletion(undefined).
@@ -1035,12 +1080,12 @@ fn resume_filter<'s>(
             return Ok(None);
         };
         // iii. Let selected be Completion(Call(predicate, undefined, « value, 𝔽(counter) »)).
-        let counter = count_of(cx, o)?;
-        let selected = call_one(cx, predicate, [value, Local::number(counter)]);
+        let counter = count_of(s);
+        let selected = cx.call_back(&predicate, [value, Local::number(counter)]);
         // iv. IfAbruptCloseIterator(selected, iterated).
         let selected = close_if_abrupt(cx, iterator, selected)?;
         // vi. Set counter to counter + 1.
-        cx.set_slot(o, CLASS, slot::COUNT, Local::number(counter + 1.0))?;
+        cx.put_slot(s, slot::COUNT, Local::number(counter + 1.0));
         // v. If ToBoolean(selected) is true, then
         //    1. Let completion be Completion(Yield(value)).
         if cx.to_boolean(selected) {
@@ -1052,11 +1097,11 @@ fn resume_filter<'s>(
 /// take step 11 (the closure): the next value while the remaining count is above 0.
 fn resume_take<'s>(
     cx: &mut Cx<'s>,
-    o: Local<'s, JsObject>,
+    s: &SlotsOf<'s>,
     iterator: Local<'s, JsObject>,
     next: Local<'s>,
 ) -> JsResult<Option<Local<'s>>> {
-    let remaining = count_of(cx, o)?;
+    let remaining = count_of(s);
     // i. If remaining = 0, then
     //    1. Return ? IteratorClose(iterated, ReturnCompletion(undefined)).
     if remaining == 0.0 {
@@ -1065,7 +1110,7 @@ fn resume_take<'s>(
     // ii. If remaining ≠ +∞, then
     //     1. Set remaining to remaining - 1.
     if remaining != f64::INFINITY {
-        cx.set_slot(o, CLASS, slot::COUNT, Local::number(remaining - 1.0))?;
+        cx.put_slot(s, slot::COUNT, Local::number(remaining - 1.0));
     }
     // iii. Let value be ? IteratorStepValue(iterated).
     // iv. If value is done, return ReturnCompletion(undefined).
@@ -1076,12 +1121,12 @@ fn resume_take<'s>(
 /// drop step 11 (the closure): skip the remaining count, then the next value.
 fn resume_drop<'s>(
     cx: &mut Cx<'s>,
-    o: Local<'s, JsObject>,
+    s: &SlotsOf<'s>,
     iterator: Local<'s, JsObject>,
     next: Local<'s>,
 ) -> JsResult<Option<Local<'s>>> {
     // b. Repeat, while remaining > 0,
-    let mut remaining = count_of(cx, o)?;
+    let mut remaining = count_of(s);
     if remaining > 0.0 {
         while remaining > 0.0 {
             // i. If remaining ≠ +∞, then
@@ -1091,11 +1136,11 @@ fn resume_drop<'s>(
             }
             // ii. Let next be ? IteratorStep(iterated).
             // iii. If next is done, return ReturnCompletion(undefined).
-            if !cx.step_only(iterator, next)? {
+            if !step_only(cx, iterator, next)? {
                 return Ok(None);
             }
         }
-        cx.set_slot(o, CLASS, slot::COUNT, Local::number(0.0))?;
+        cx.put_slot(s, slot::COUNT, Local::number(0.0));
     }
     // c. Repeat,
     //    i. Let value be ? IteratorStepValue(iterated).
@@ -1108,15 +1153,15 @@ fn resume_drop<'s>(
 /// iterator moves on to the next mapped value of the underlying iterator.
 fn resume_flat_map<'s>(
     cx: &mut Cx<'s>,
-    o: Local<'s, JsObject>,
+    s: &SlotsOf<'s>,
     iterator: Local<'s, JsObject>,
     next: Local<'s>,
 ) -> JsResult<Option<Local<'s>>> {
     loop {
         // viii. Repeat, while innerAlive is true,
-        let inner = cx.slot(o, CLASS, slot::INNER)?;
+        let inner = s.get(slot::INNER);
         if let Some(inner) = inner.as_object() {
-            let inner_next = cx.slot(o, CLASS, slot::INNER_NEXT)?;
+            let inner_next = s.get(slot::INNER_NEXT);
             // 1. Let innerValue be Completion(IteratorStepValue(innerIterator)).
             let inner_value = step_value(cx, inner, inner_next);
             // 2. IfAbruptCloseIterator(innerValue, iterated).
@@ -1125,11 +1170,11 @@ fn resume_flat_map<'s>(
                 Some(v) => return Ok(Some(v)),
                 // 3. If innerValue is done, then a. Set innerAlive to false.
                 None => {
-                    cx.set_slot(o, CLASS, slot::INNER, Local::undefined())?;
-                    cx.set_slot(o, CLASS, slot::INNER_NEXT, Local::undefined())?;
+                    cx.put_slot(s, slot::INNER, Local::undefined());
+                    cx.put_slot(s, slot::INNER_NEXT, Local::undefined());
                     // ix. Set counter to counter + 1.
-                    let counter = count_of(cx, o)?;
-                    cx.set_slot(o, CLASS, slot::COUNT, Local::number(counter + 1.0))?;
+                    let counter = count_of(s);
+                    cx.put_slot(s, slot::COUNT, Local::number(counter + 1.0));
                 }
             }
         }
@@ -1139,8 +1184,8 @@ fn resume_flat_map<'s>(
             return Ok(None);
         };
         // iii. Let mapped be Completion(Call(mapper, undefined, « value, 𝔽(counter) »)).
-        let mapper = cx.slot(o, CLASS, slot::FUNC)?;
-        let counter = count_of(cx, o)?;
+        let mapper = s.get(slot::FUNC);
+        let counter = count_of(s);
         let mapped = call_one(cx, mapper, [value, Local::number(counter)]);
         // iv. IfAbruptCloseIterator(mapped, iterated).
         let mapped = close_if_abrupt(cx, iterator, mapped)?;
@@ -1150,8 +1195,8 @@ fn resume_flat_map<'s>(
         // vi. IfAbruptCloseIterator(innerIterator, iterated).
         let (inner, inner_next) = close_if_abrupt(cx, iterator, inner)?;
         // vii. Let innerAlive be true.
-        cx.set_slot(o, CLASS, slot::INNER, inner)?;
-        cx.set_slot(o, CLASS, slot::INNER_NEXT, inner_next)?;
+        cx.put_slot(s, slot::INNER, inner);
+        cx.put_slot(s, slot::INNER_NEXT, inner_next);
     }
 }
 
@@ -1166,7 +1211,8 @@ fn helper_return<'s>(
     // 1. Let O be this value.
     // 2. Perform ? RequireInternalSlot(O, [[UnderlyingIterators]]).
     // 3. Assert: O has a [[GeneratorState]] slot.
-    let (o, bits) = this_helper(cx, this, "return")?;
+    let s = &this_helper(cx, this, "return")?;
+    let bits = state_of(s);
     let kind = bits & kind::MASK;
     match bits & state::MASK {
         // 4. If O.[[GeneratorState]] is suspended-start, then
@@ -1175,17 +1221,17 @@ fn helper_return<'s>(
             // list of zip).
             let underlying = match kind {
                 kind::CONCAT => Local::undefined(),
-                kind::ZIP | kind::ZIP_KEYED => cx.slot(o, CLASS, slot::ITERS)?,
-                _ => cx.slot(o, CLASS, slot::ITERATOR)?,
+                kind::ZIP | kind::ZIP_KEYED => s.get(slot::ITERS),
+                _ => s.get(slot::ITERATOR),
             };
             let count = if matches!(kind, kind::ZIP | kind::ZIP_KEYED) {
-                number_slot(cx, o, slot::ITER_COUNT)? as u64
+                number_slot(s, slot::ITER_COUNT) as u64
             } else {
                 0
             };
             // a. Set O.[[GeneratorState]] to completed.
-            set_state(cx, o, kind | state::DONE)?;
-            release(cx, o, kind)?;
+            set_state(cx, s, kind | state::DONE);
+            release(cx, s, kind);
             // c. Perform ? IteratorCloseAll(O.[[UnderlyingIterators]], NormalCompletion(unused)).
             match kind {
                 // concat: [[UnderlyingIterators]] is empty.
@@ -1209,15 +1255,15 @@ fn helper_return<'s>(
         state::DONE => Ok(cx.create_iterator_result(Local::undefined(), true).value()),
         // suspended-yield: the closure resumes with the return completion at its Yield.
         _ => {
-            set_state(cx, o, kind | state::RUNNING)?;
+            set_state(cx, s, kind | state::RUNNING);
             // At its last Yield the closure ignores the completion and returns.
             let r = if bits & state::LAST != 0 {
                 Ok(())
             } else {
-                return_at_yield(cx, o, kind)
+                return_at_yield(cx, s, kind)
             };
-            set_state(cx, o, kind | state::DONE)?;
-            release(cx, o, kind)?;
+            set_state(cx, s, kind | state::DONE);
+            release(cx, s, kind);
             r?;
             Ok(cx.create_iterator_result(Local::undefined(), true).value())
         }
@@ -1228,26 +1274,25 @@ fn helper_return<'s>(
 /// iterated); for flatMap, first IteratorClose(innerIterator, completion) (flatMap step
 /// 6.b.viii.4.b); concat: IteratorClose of the inner iterator (step 3.a.v.3.b); zip:
 /// IteratorCloseAll(openIters, completion) (IteratorZip step 3.b.vi).
-fn return_at_yield<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, kind: i32) -> JsResult<()> {
+fn return_at_yield<'s>(cx: &mut Cx<'s>, s: &SlotsOf<'s>, kind: i32) -> JsResult<()> {
     match kind {
         kind::CONCAT => {
-            let inner = cx.slot(o, CLASS, slot::ITERATOR)?;
+            let inner = s.get(slot::ITERATOR);
             let inner = inner
                 .as_object()
                 .expect("a Yield of concat has an inner iterator");
             return close(cx, inner, Ok(()));
         }
         kind::ZIP | kind::ZIP_KEYED => {
-            let iters = list_slot(cx, o, slot::ITERS)?;
-            let count = number_slot(cx, o, slot::ITER_COUNT)? as u64;
+            let iters = list_slot(s, slot::ITERS);
+            let count = number_slot(s, slot::ITER_COUNT) as u64;
             return close_all(cx, iters, count, None, Ok(()));
         }
         _ => {}
     }
-    let iterator = cx.slot(o, CLASS, slot::ITERATOR)?;
-    let iterator = iterator.as_object().expect("[[Iterator]] is an object");
+    let iterator = underlying(s);
     if kind == kind::FLAT_MAP {
-        let inner = cx.slot(o, CLASS, slot::INNER)?;
+        let inner = s.get(slot::INNER);
         if let Some(inner) = inner.as_object() {
             // i. Let backupCompletion be Completion(IteratorClose(innerIterator, completion)).
             let backup = close(cx, inner, Ok(()));
@@ -1284,6 +1329,7 @@ fn reduce<'s>(
         // 7. Else, a. Let accumulator be initialValue. b. Let counter be 0.
         (args.get(1), 0.0)
     };
+    let callback = cx.callback(reducer, Local::undefined());
     // 8. Repeat,
     loop {
         // a. Let value be ? IteratorStepValue(iterated).
@@ -1293,7 +1339,7 @@ fn reduce<'s>(
         };
         // c. Let result be Completion(Call(reducer, undefined, « accumulator, value,
         //    𝔽(counter) »)).
-        let result = call_one(cx, reducer, [accumulator, value, Local::number(counter)]);
+        let result = cx.call_back(&callback, [accumulator, value, Local::number(counter)]);
         // d. IfAbruptCloseIterator(result, iterated).
         // e. Set accumulator to result.
         accumulator = close_if_abrupt(cx, o, result)?;
@@ -1312,6 +1358,14 @@ fn to_array<'s>(
     // 1. Let O be the this value.
     // 2. If O is not an Object, throw a TypeError exception.
     let o = this_object(cx, this, "toArray")?;
+    // (a Map or Set Iterator with the `next` of its class: all that it has left at once)
+    if matches!(
+        cx.object_class(o),
+        Some(ObjectClass::MapIterator | ObjectClass::SetIterator)
+    ) && let Some(walk) = cx.walk(o, &crate::collections::WALK)
+    {
+        return cx.walk_to_array(walk).map(|a| a.value());
+    }
     // 3. Let iterated be ? GetIteratorDirect(O).
     let next = get_iterator_direct(cx, o)?;
     // 4. Let items be a new empty List (a JS array: the list holds Values).
@@ -1322,7 +1376,7 @@ fn to_array<'s>(
     //    b. If value is done, return CreateArrayFromList(items).
     //    c. Append value to items.
     while let Some(value) = step_value(cx, o, next)? {
-        cx.create_data_property_index_or_throw(items, n, value)?;
+        cx.put_element(items, n, value, 0)?;
         n += 1;
     }
     Ok(items.value())
@@ -1337,6 +1391,7 @@ fn for_each<'s>(
 ) -> JsResult<Local<'s>> {
     let procedure = args.get(0);
     let (o, next) = begin_with_callback(cx, this, procedure, "forEach")?;
+    let callback = cx.callback(procedure, Local::undefined());
     // 6. Let counter be 0.
     let mut counter = 0.0;
     // 7. Repeat,
@@ -1344,7 +1399,7 @@ fn for_each<'s>(
     //    b. If value is done, return undefined.
     while let Some(value) = step_value(cx, o, next)? {
         // c. Let result be Completion(Call(procedure, undefined, « value, 𝔽(counter) »)).
-        let result = call_one(cx, procedure, [value, Local::number(counter)]);
+        let result = cx.call_back(&callback, [value, Local::number(counter)]);
         // d. IfAbruptCloseIterator(result, iterated).
         close_if_abrupt(cx, o, result)?;
         // e. Set counter to counter + 1.
@@ -1376,6 +1431,7 @@ fn search<'s>(
         Search::Find => "find",
     };
     let (o, next) = begin_with_callback(cx, this, predicate, name)?;
+    let callback = cx.callback(predicate, Local::undefined());
     // 6. Let counter be 0.
     let mut counter = 0.0;
     // 7. Repeat,
@@ -1383,7 +1439,7 @@ fn search<'s>(
     //    b. If value is done, return false (some), true (every) or undefined (find).
     while let Some(value) = step_value(cx, o, next)? {
         // c. Let result be Completion(Call(predicate, undefined, « value, 𝔽(counter) »)).
-        let result = call_one(cx, predicate, [value, Local::number(counter)]);
+        let result = cx.call_back(&callback, [value, Local::number(counter)]);
         // d. IfAbruptCloseIterator(result, iterated).
         let result = close_if_abrupt(cx, o, result)?;
         let selected = cx.to_boolean(result);
@@ -1538,38 +1594,39 @@ fn concat<'s>(
     //      a new empty List.
     let undefined = Local::undefined();
     let o = new_helper_object(cx, kind::CONCAT, undefined, undefined, items.value(), 0.0)?;
-    cx.set_slot(o, CLASS, slot::ITEM_COUNT, Local::number((n / 2) as f64))?;
+    let s = cx.slots(o, CLASS).expect("a new helper");
+    cx.put_slot(&s, slot::ITEM_COUNT, Local::number((n / 2) as f64));
     Ok(o.value())
 }
 
 /// concat step 3 (the closure): the next value of the inner iterator; a done inner iterator
 /// moves on to the next Record.
-fn resume_concat<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<Resumed<'s>> {
+fn resume_concat<'s>(cx: &mut Cx<'s>, s: &SlotsOf<'s>) -> JsResult<Resumed<'s>> {
     loop {
         // v. Repeat, while innerAlive is true,
-        let inner = cx.slot(o, CLASS, slot::ITERATOR)?;
+        let inner = s.get(slot::ITERATOR);
         if let Some(inner) = inner.as_object() {
-            let inner_next = cx.slot(o, CLASS, slot::NEXT)?;
+            let inner_next = s.get(slot::NEXT);
             // 1. Let innerValue be ? IteratorStepValue(iteratorRecord).
             match step_value(cx, inner, inner_next)? {
                 // 3. Else, a. Let completion be Completion(Yield(innerValue)).
                 Some(v) => return Ok(Resumed::Yield(v)),
                 // 2. If innerValue is done, then a. Set innerAlive to false.
                 None => {
-                    cx.set_slot(o, CLASS, slot::ITERATOR, Local::undefined())?;
-                    cx.set_slot(o, CLASS, slot::NEXT, Local::undefined())?;
+                    cx.put_slot(s, slot::ITERATOR, Local::undefined());
+                    cx.put_slot(s, slot::NEXT, Local::undefined());
                 }
             }
         }
         // a. For each Record iterable of iterables, do
-        let index = number_slot(cx, o, slot::ITEM_INDEX)?;
-        let count = number_slot(cx, o, slot::ITEM_COUNT)?;
+        let index = number_slot(s, slot::ITEM_INDEX);
+        let count = number_slot(s, slot::ITEM_COUNT);
         // b. Return ReturnCompletion(undefined).
         if index >= count {
             return Ok(Resumed::Return);
         }
-        cx.set_slot(o, CLASS, slot::ITEM_INDEX, Local::number(index + 1.0))?;
-        let items = list_slot(cx, o, slot::ITEMS)?;
+        cx.put_slot(s, slot::ITEM_INDEX, Local::number(index + 1.0));
+        let items = list_slot(s, slot::ITEMS);
         let i = index as u64;
         let method = cx.get_index(items, 2 * i)?;
         let iterable = cx.get_index(items, 2 * i + 1)?;
@@ -1584,8 +1641,8 @@ fn resume_concat<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<Resume
         // iii. Let iteratorRecord be ? GetIteratorDirect(iter).
         let next = get_iterator_direct(cx, iter)?;
         // iv. Let innerAlive be true.
-        cx.set_slot(o, CLASS, slot::ITERATOR, iter)?;
-        cx.set_slot(o, CLASS, slot::NEXT, next)?;
+        cx.put_slot(s, slot::ITERATOR, iter);
+        cx.put_slot(s, slot::NEXT, next);
     }
 }
 
@@ -1892,10 +1949,11 @@ fn iterator_zip<'s>(
 ) -> JsResult<Local<'s>> {
     let undefined = Local::undefined();
     let o = new_helper_object(cx, kind, undefined, undefined, iters.value(), 0.0)?;
-    cx.set_slot(o, CLASS, slot::MODE, Local::int32(mode))?;
-    cx.set_slot(o, CLASS, slot::PADDING, padding)?;
-    cx.set_slot(o, CLASS, slot::KEYS, keys)?;
-    cx.set_slot(o, CLASS, slot::ITER_COUNT, Local::number(count as f64))?;
+    let s = &cx.slots(o, CLASS).expect("a new helper");
+    cx.put_slot(s, slot::MODE, Local::int32(mode));
+    cx.put_slot(s, slot::PADDING, padding);
+    cx.put_slot(s, slot::KEYS, keys);
+    cx.put_slot(s, slot::ITER_COUNT, Local::number(count as f64));
     Ok(o.value())
 }
 
@@ -1922,14 +1980,14 @@ fn open_count<'s>(cx: &mut Cx<'s>, iters: Local<'s, JsObject>, count: u64) -> Js
 
 /// IteratorZip step 3 (the closure): one result of the zip (an array, or a null-prototype
 /// object for zipKeyed), or the end.
-fn resume_zip<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, keyed: bool) -> JsResult<Resumed<'s>> {
-    let count = number_slot(cx, o, slot::ITER_COUNT)? as u64;
+fn resume_zip<'s>(cx: &mut Cx<'s>, s: &SlotsOf<'s>, keyed: bool) -> JsResult<Resumed<'s>> {
+    let count = number_slot(s, slot::ITER_COUNT) as u64;
     // a. If iterCount = 0, return ReturnCompletion(undefined).
     if count == 0 {
         return Ok(Resumed::Return);
     }
-    let iters = list_slot(cx, o, slot::ITERS)?;
-    let mode = cx.slot(o, CLASS, slot::MODE)?;
+    let iters = list_slot(s, slot::ITERS);
+    let mode = s.get(slot::MODE);
     let mode = mode.as_int32().expect("the mode is an int32");
     // b. Repeat,
     //    i. Let results be a new empty List (here the result object itself: no JS sees it
@@ -1953,7 +2011,7 @@ fn resume_zip<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, keyed: bool) -> JsRes
             None => {
                 // No step: one budget unit (H23).
                 cx.poll_interrupt()?;
-                let padding = list_slot(cx, o, slot::PADDING)?;
+                let padding = list_slot(s, slot::PADDING);
                 cx.get_index(padding, i)?
             }
             // 3. Else,
@@ -1994,7 +2052,7 @@ fn resume_zip<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, keyed: bool) -> JsRes
                                 if left == 0 {
                                     return Ok(Resumed::Return);
                                 }
-                                let padding = list_slot(cx, o, slot::PADDING)?;
+                                let padding = list_slot(s, slot::PADDING);
                                 cx.get_index(padding, i)?
                             }
                         }
@@ -2005,7 +2063,7 @@ fn resume_zip<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, keyed: bool) -> JsRes
         // 4. Append result to results.
         if keyed {
             // finishResults: ! CreateDataPropertyOrThrow(obj, keys[i], results[i]).
-            let keys = list_slot(cx, o, slot::KEYS)?;
+            let keys = list_slot(s, slot::KEYS);
             let key = cx.get_index(keys, i)?;
             let key = cx.to_property_key(key)?;
             cx.create_data_property_or_throw(results, key, result)?;
@@ -2116,14 +2174,14 @@ fn chunks<'s>(
 /// the end.
 fn resume_chunks<'s>(
     cx: &mut Cx<'s>,
-    o: Local<'s, JsObject>,
+    s: &SlotsOf<'s>,
     iterator: Local<'s, JsObject>,
     next: Local<'s>,
 ) -> JsResult<Resumed<'s>> {
-    let size = count_of(cx, o)? as u64;
+    let size = count_of(s) as u64;
     // a. Let buffer be a new empty List (here the chunk array itself: no JS sees it before
     //    the Yield, CreateArrayFromList(buffer)).
-    let buffer: Local<'s, JsObject> = cx.new_array().into();
+    let buffer = cx.new_array();
     let mut n = 0;
     // b. Repeat,
     loop {
@@ -2136,7 +2194,11 @@ fn resume_chunks<'s>(
             None if n > 0 => return Ok(Resumed::Last(buffer.value())),
             None => return Ok(Resumed::Return),
             // iii. Append value to buffer.
-            Some(v) => list_push(cx, buffer, &mut n, v)?,
+            Some(v) => {
+                // (room for a small chunk at once; a large size may be more than what is there)
+                cx.put_element(buffer, n, v, size.min(64))?;
+                n += 1;
+            }
         }
         // iv. If the number of elements in buffer is ℝ(chunkSize), then
         //     1. Let completion be Completion(Yield(CreateArrayFromList(buffer))).
@@ -2181,9 +2243,10 @@ fn windows<'s>(
     // 8-11. The closure, CreateIteratorFromClosure, [[UnderlyingIterators]] = « iterated ».
     let buffer = cx.new_array();
     let h = new_helper_object(cx, kind::WINDOWS, o.value(), next, buffer.value(), size)?;
-    cx.set_slot(h, CLASS, slot::START, Local::number(0.0))?;
-    cx.set_slot(h, CLASS, slot::LEN, Local::number(0.0))?;
-    cx.set_slot(h, CLASS, slot::PARTIAL, Local::boolean(partial))?;
+    let s = cx.slots(h, CLASS).expect("a new helper");
+    cx.put_slot(&s, slot::START, Local::number(0.0));
+    cx.put_slot(&s, slot::LEN, Local::number(0.0));
+    cx.put_slot(&s, slot::PARTIAL, Local::boolean(partial));
     Ok(h.value())
 }
 
@@ -2196,12 +2259,11 @@ fn ring_array<'s>(
     start: u64,
     len: u64,
 ) -> JsResult<Local<'s>> {
-    let out: Local<'s, JsObject> = cx.new_array().into();
-    let mut n = 0;
+    let out = cx.new_array();
     for j in 0..len {
         cx.poll_interrupt()?;
         let v = cx.get_index(buffer, (start + j) % size)?;
-        list_push(cx, out, &mut n, v)?;
+        cx.put_element(out, j, v, len)?;
     }
     Ok(out.value())
 }
@@ -2210,14 +2272,14 @@ fn ring_array<'s>(
 /// ("allow-partial"), or the end.
 fn resume_windows<'s>(
     cx: &mut Cx<'s>,
-    o: Local<'s, JsObject>,
+    s: &SlotsOf<'s>,
     iterator: Local<'s, JsObject>,
     next: Local<'s>,
 ) -> JsResult<Resumed<'s>> {
-    let size = count_of(cx, o)? as u64;
-    let buffer = list_slot(cx, o, slot::BUFFER)?;
-    let mut start = number_slot(cx, o, slot::START)? as u64;
-    let mut len = number_slot(cx, o, slot::LEN)? as u64;
+    let size = count_of(s) as u64;
+    let buffer = list_slot(s, slot::BUFFER);
+    let mut start = number_slot(s, slot::START) as u64;
+    let mut len = number_slot(s, slot::LEN) as u64;
     // b. Repeat,
     loop {
         // i. Let value be ? IteratorStepValue(iterated).
@@ -2227,7 +2289,7 @@ fn resume_windows<'s>(
             //        of elements in buffer < ℝ(windowSize), then
             //        a. Perform Completion(Yield(CreateArrayFromList(buffer))).
             //     2. Return ReturnCompletion(undefined).
-            let partial = cx.slot(o, CLASS, slot::PARTIAL)?;
+            let partial = s.get(slot::PARTIAL);
             if partial.as_bool() == Some(true) && len > 0 && len < size {
                 return ring_array(cx, buffer, size, start, len).map(Resumed::Last);
             }
@@ -2239,12 +2301,12 @@ fn resume_windows<'s>(
             // iv. Append value to buffer.
             cx.set_index(buffer, start, value, true)?;
             start = (start + 1) % size;
-            cx.set_slot(o, CLASS, slot::START, Local::number(start as f64))?;
+            cx.put_slot(s, slot::START, Local::number(start as f64));
         } else {
             // iv. Append value to buffer (start is 0 until the ring is full).
             cx.create_data_property_index_or_throw(buffer, len, value)?;
             len += 1;
-            cx.set_slot(o, CLASS, slot::LEN, Local::number(len as f64))?;
+            cx.put_slot(s, slot::LEN, Local::number(len as f64));
         }
         // v. If the number of elements in buffer is ℝ(windowSize), then
         //    1. Let completion be Completion(Yield(CreateArrayFromList(buffer))).

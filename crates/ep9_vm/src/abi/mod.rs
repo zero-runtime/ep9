@@ -746,7 +746,19 @@ impl<'s> Cx<'s> {
     /// An intrinsic object of the current realm (§6.1.7.4). A lazy group's intrinsic installs
     /// its group first (INTL-I1-D8), a GC point then. Panics if no table made it (a table names
     /// only existing intrinsics: `builtins::check_tables`) or `id` is `IntrinsicId::RealmFuses`.
+    #[inline]
     pub fn intrinsic(&self, id: IntrinsicId) -> Local<'s, JsObject> {
+        let v = builtins::intrinsic(self.rt(), id);
+        if kinds::is_object(v) && id != IntrinsicId::RealmFuses {
+            return Self::local(v);
+        }
+        self.lazy_intrinsic(id)
+    }
+
+    /// [`Cx::intrinsic`] of a lazy group that is not installed.
+    #[cold]
+    #[inline(never)]
+    fn lazy_intrinsic(&self, id: IntrinsicId) -> Local<'s, JsObject> {
         assert!(id != IntrinsicId::RealmFuses, "RealmFuses is VM-internal");
         let rt = self.rt();
         // A lazy group's intrinsic installs its group first (INTL-I1-D8; a GC point then).
@@ -1885,6 +1897,7 @@ mod typed_bulk;
 pub use typed_bulk::TypedFind;
 mod set_ops;
 pub use set_ops::{SetIds, SetOp};
+pub use slots::SlotsOf;
 pub(crate) mod date_value;
 pub(crate) mod tag;
 pub(crate) use self::dense::{copy_elements, copy_plain, room_for};

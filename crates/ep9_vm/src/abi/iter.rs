@@ -42,8 +42,10 @@
 use ep9_value::{JsResult, Throw};
 
 use super::callback::form_of_no_argument;
-use super::{Args, Cx, JsObject, Local};
-use crate::builtins::{self, BuiltinId};
+use super::ready::{self, At, Builtin};
+use super::walk::COLLECTION_IDS;
+use super::{Args, Cx, HostFn, JsObject, Local, ObjectClass};
+use crate::builtins::BuiltinId;
 use crate::conv::describe;
 use crate::frame::{UNDEFINED, int32_bits};
 use crate::runtime::{Atom, Root, Runtime};
@@ -103,8 +105,19 @@ impl<'s> Cx<'s> {
         if obj.is_undefined_or_null() {
             return Err(self.not_iterable(obj));
         }
-        let key = symbol::well_known(self.rt(), WellKnownSymbol::Iterator);
-        let method: Local<'s> = Self::local(property::get(self.cx, obj.bits(), key)?);
+        let rt = self.rt();
+        let known = if obj.is_object() && call::human_fast_paths(rt) {
+            ready::of(rt).iterator_above(rt, obj.bits())
+        } else {
+            None
+        };
+        let method: Local<'s> = Self::local(match known {
+            Some(m) => m,
+            None => {
+                let key = symbol::well_known(rt, WellKnownSymbol::Iterator);
+                property::get(self.cx, obj.bits(), key)?
+            }
+        });
         // 3. If method is undefined, throw a TypeError exception. (GetMethod step 3: a
         // non-callable method is a TypeError too.)
         if !method.is_callable() {
@@ -228,14 +241,88 @@ impl<'s> Cx<'s> {
         self.step_result(iterator, next)
     }
 
+    /// True if `it` is a Map Iterator or a Set Iterator, and `next` the `next` of its class in the current realm.
+    #[inline(always)]
+    fn is_collection_step(&self, it: u64, next: u64) -> bool {
+        let class = object::slot_class(it);
+        let (kept, id) = if class == Some(ObjectClass::SetIterator.id()) {
+            (Builtin::SetNext, COLLECTION_IDS.set_next)
+        } else if class == Some(ObjectClass::MapIterator.id()) {
+            (Builtin::MapNext, COLLECTION_IDS.map_next)
+        } else {
+            return false;
+        };
+        let rt = self.rt();
+        call::human_fast_paths(rt) && ready::of(rt).builtin(rt, kept, id) == Some(next)
+    }
+
+    /// GetIteratorDirect(`obj`) (§7.4.2): Get(`obj`, "next"). GC point; may run JS.
+    pub fn next_method(&mut self, obj: impl Into<Local<'s, JsObject>>) -> JsResult<Local<'s>> {
+        let next = self.atom(Atom::Next);
+        self.get(obj.into(), next)
+    }
+
+    /// GetIterator(`obj`, sync) (§7.4.4) of an object whose `@@iterator` is the realm's
+    /// `%Array.prototype.values%`, found with no JS run: the new iterator and its `next`. `None` (nothing is done)
+    /// for any other value. GC point; runs no JS.
+    pub fn array_iterator_of(
+        &mut self,
+        obj: impl Into<Local<'s>>,
+    ) -> Option<(Local<'s, JsObject>, Local<'s>)> {
+        let (rt, obj) = (self.rt(), obj.into().bits());
+        if !kinds::is_object(obj) || !call::human_fast_paths(rt) {
+            return None;
+        }
+        let ready = ready::of(rt);
+        let method = ready.iterator_above(rt, obj)?;
+        if !is_vm_function(rt, method, natives::vm::ARRAY_VALUES) {
+            return None;
+        }
+        let proto = rt.root(Root::ArrayIteratorPrototype);
+        let (next, false) = ready.own(rt, At::ArrayNext, proto, rt.atom(Atom::Next))? else {
+            return None;
+        };
+        // GC point: `next` lives in a Rust local (CSS).
+        let it = natives::new_array_iterator(rt, obj);
+        Some((Self::local(it), Self::local(next)))
+    }
+
+    /// True if `f` is a function of the current realm that runs the host function `h`, so the steps of `h` in this
+    /// realm are those of a call of `f`. False with the human fast paths off. Not a GC point.
+    #[inline(always)]
+    pub fn runs_host(&self, f: impl Into<Local<'s>>, h: HostFn) -> bool {
+        let f = f.into().bits();
+        kinds::is_function(f)
+            && object::function_info(f)
+                .host
+                .is_some_and(|g| core::ptr::fn_addr_eq(g, h))
+            && object::function_realm(f) == self.cx.realm
+            && call::human_fast_paths(self.rt())
+    }
+
     /// IteratorStep (§7.4.9) of the same record: false at the end. `value` of the result is not read.
     pub fn step_only(
         &mut self,
         iterator: impl Into<Local<'s, JsObject>>,
         next: impl Into<Local<'s>>,
     ) -> JsResult<bool> {
+        let (iterator, next) = (iterator.into(), next.into());
         self.poll_interrupt()?;
-        let result = self.next_result(iterator.into(), next.into())?;
+        let (it, f) = (iterator.bits(), next.bits());
+        // (an own data property `value`, which nothing reads, is no difference)
+        if is_array_iterator(it)
+            && is_vm_function(self.rt(), f, natives::vm::ITERATOR_NEXT)
+            && let Some(v) = direct_step(it)
+        {
+            return Ok(v.is_some());
+        }
+        if self.is_collection_step(it, f) {
+            return Ok(self.iterator_step(it)?.is_some());
+        }
+        let result = self.next_result(iterator, next)?;
+        if let Some((_, done)) = object::iter_result_parts(self.rt(), result.bits()) {
+            return Ok(!done);
+        }
         self.is_a_step(result)
     }
 
@@ -245,6 +332,10 @@ impl<'s> Cx<'s> {
         iterator: Local<'s, JsObject>,
         next: Local<'s>,
     ) -> JsResult<Option<Local<'s>>> {
+        if self.is_collection_step(iterator.bits(), next.bits()) {
+            // The steps of `next` on this iterator, with no object for the result.
+            return self.iterator_step(iterator.bits());
+        }
         let result = self.next_result(iterator, next)?;
         // An object as the engine makes it: two data properties.
         if let Some((value, done)) = object::iter_result_parts(self.rt(), result.bits()) {
@@ -347,9 +438,8 @@ impl<'s> Cx<'s> {
         let rt = self.rt();
         // 1-2. The closure and CreateIteratorFromClosure(closure, "%ArrayIteratorPrototype%",
         //      %ArrayIteratorPrototype%): one ITERATOR cell with the object, index 0 and kind
-        //      (`object::new_iterator_of_kind`). `o` lives in a Rust local (the stack scan).
-        let proto = rt.root(Root::ArrayIteratorPrototype);
-        Self::local(object::new_iterator_of_kind(rt, proto, o, k))
+        //      (`natives::new_array_iterator_of_kind`). `o` lives in a Rust local (the stack scan).
+        Self::local(natives::new_array_iterator_of_kind(rt, o, k))
     }
 
     /// CreateIteratorResultObject(value, done) (§7.4.14): a new ordinary object of the current
@@ -418,9 +508,15 @@ pub(crate) fn step_builtin(rt: &Runtime, it: u64, next: u64) -> Option<(u64, boo
 
 /// True if `f` is the function object of VM builtin `index` in this realm and the human fast paths
 /// are on. Not a GC point.
+#[inline(always)]
 fn is_vm_function(rt: &Runtime, f: u64, index: u16) -> bool {
+    let kept = match index {
+        natives::vm::ARRAY_VALUES => Builtin::ArrayValues,
+        natives::vm::ITERATOR_NEXT => Builtin::ArrayNext,
+        _ => unreachable!("a builtin of the array iterators"),
+    };
     call::human_fast_paths(rt)
-        && builtins::existing_function(rt, BuiltinId::new(natives::VM_BLOCK, index)) == Some(f)
+        && ready::of(rt).builtin(rt, kept, BuiltinId::new(natives::VM_BLOCK, index)) == Some(f)
 }
 
 /// True if `it` is an ITERATOR cell of an array iterator (a string iterator holds a string).

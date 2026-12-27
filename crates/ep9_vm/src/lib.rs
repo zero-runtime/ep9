@@ -130,6 +130,7 @@ mod unit_loader;
 mod validity;
 pub mod versions;
 mod weakref;
+mod words;
 mod wrapper;
 
 // Month-6 modules (M6-P0 VM6, plan v11 §2.4 step 0; V11-A21), stubs that their owners fill:
@@ -266,8 +267,8 @@ pub use abi::NO_SPAN;
 // The calls, the walks and the own keys of the builtin loops (H20 part 2, `abi/callback.rs`,
 // `abi/walk.rs`, `abi/own.rs`).
 pub use abi::{
-    COLLECTION_IDS, Callback, DATE_IDS, DenseRead, LateArray, OwnKind, SetIds, SetOp, TypedFind,
-    Walk, WalkIds,
+    COLLECTION_IDS, Callback, DATE_IDS, DenseRead, LateArray, OwnKind, SetIds, SetOp, SlotsOf,
+    TypedFind, Walk, WalkIds,
 };
 // The process state of the first isolate, for an embedder that hashes before it (`set_arm_init.rs`).
 pub use set_arm_init::prepare_process;

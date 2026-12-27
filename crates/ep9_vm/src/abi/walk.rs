@@ -40,9 +40,10 @@ use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::frame::UNDEFINED;
 use crate::key::Probe;
 use crate::natives::{VM_BLOCK, vm};
+use crate::ordered_table::{self, Class};
 use crate::runtime::{Atom, Root, Runtime};
 use crate::symbol::{self, WellKnownSymbol};
-use crate::{call, conv, interp, kinds, object, ordered_table, property, props, shape, string};
+use crate::{call, conv, elements, interp, kinds, object, property, props, shape, string};
 
 /// The builtins of Map and Set that a walk stands for (they live in the table of the builtin
 /// crate): the module that owns them names them.
@@ -343,9 +344,39 @@ impl<'s> Cx<'s> {
                     return Ok(Some(k));
                 }
                 // CreateMapIterator with key+value: a new Array [key, value].
-                Ok(Some(self.create_array_from_list(&[k, v])?.value()))
+                Ok(Some(self.entry_array(k.bits(), v.bits())))
             }
             Source::Iterator(it, class) => self.collection_iterator_next(*it, *class),
+        }
+    }
+
+    /// The steps of the walk `w` over an Array, each with an insert of its value into the Set `o`, whose adder is
+    /// its own ([`Cx::has_builtin_adder`]), as long as no step runs JS or throws and no poll is due. Nothing for
+    /// another walk. The caller goes on from there with [`Cx::walk_next`]: a hole that a prototype may fill, a full
+    /// table, the next poll, the end. One interrupt unit per value. GC point.
+    pub fn walk_into_set(&mut self, w: &mut Walk<'s>, o: impl Into<Local<'s, JsObject>>) {
+        let Source::Array(a, at) = &mut w.0 else {
+            return;
+        };
+        let (rt, a, o) = (self.cx.rt(), a.bits(), o.into().bits());
+        while self.cx.budget > 1 && *at < object::array_len(a) {
+            let v = match object::array_get(a, *at) {
+                Some(v) => v,
+                None if elements::kind_of(a) < elements::kind::DICTIONARY
+                    && !shape::proto_index_keys(rt) =>
+                {
+                    UNDEFINED
+                }
+                None => return,
+            };
+            // GC point in the second form: `a`, `o` and `v` live in Rust locals (CSS).
+            if !ordered_table::put_in_place(rt, o, Class::SET, v, UNDEFINED)
+                && ordered_table::put(rt, o, Class::SET, v, UNDEFINED).is_none_or(|r| r.is_err())
+            {
+                return;
+            }
+            *at += 1;
+            self.cx.budget -= 1;
         }
     }
 
@@ -360,6 +391,14 @@ impl<'s> Cx<'s> {
             Source::Collection(_, true, cursor) => self.collection_next(cursor),
             _ => None,
         })
+    }
+
+    /// How many values the new walk `w` gives if no JS runs. Not a GC point.
+    pub fn walk_count(&self, w: &Walk<'s>) -> u64 {
+        (match &w.0 {
+            Source::Iterator(it, _) => self.left_of_iterator(*it),
+            _ => w.guess(),
+        }) as u64
     }
 
     /// True if `w` walks over a Map.
@@ -432,8 +471,8 @@ impl<'s> Cx<'s> {
     /// §23.1.2.1 with no mapper and %Array% as the constructor). GC point.
     pub fn walk_to_array(&mut self, mut w: Walk<'s>) -> JsResult<Local<'s, JsArray>> {
         let copied = match &w.0 {
-            Source::Collection(_, false, cursor) => self.array_of_cursor(cursor),
-            Source::Iterator(it, class) => self.array_of_iterator(*it, *class),
+            Source::Collection(_, pairs, cursor) => self.array_of_cursor(cursor, *pairs)?,
+            Source::Iterator(it, class) => self.array_of_iterator(*it, *class)?,
             Source::Typed(a, 0) => self.typed_to_array(*a),
             Source::Array(a, 0) => {
                 let (a, n) = (*a, u64::from(object::array_len(a.bits())));
@@ -532,6 +571,7 @@ impl<'s> Cx<'s> {
 
     /// True if `v` is the intrinsic `id` of the current realm. Makes nothing (an intrinsic of a
     /// lazy group that is not installed is no Value yet). Not a GC point.
+    #[inline]
     pub fn is_intrinsic(&self, v: impl Into<Local<'s>>, id: IntrinsicId) -> bool {
         let v = v.into().bits();
         kinds::is_object(v) && builtins::intrinsic(self.rt(), id) == v
@@ -586,10 +626,21 @@ impl<'s> Cx<'s> {
             && own_is(rt, p, key, ready.builtin(rt, b, id))
     }
 
+    /// GetPrototypeFromConstructor(`nt`) (§10.1.14) when it runs no JS and always gives this object: the
+    /// `prototype` of a builtin constructor or a class, which no step can change. `None`: the caller does the
+    /// steps. Not a GC point.
+    #[inline]
+    pub fn constant_prototype(&self, nt: Local<'s, JsObject>) -> Option<Local<'s, JsObject>> {
+        ready::of(self.rt())
+            .prototype_of(self.rt(), nt.bits())
+            .map(Self::local)
+    }
+
     /// GetPrototypeFromConstructor(`nt`, `default`) (§10.1.14) when `nt` is the constructor
     /// `ctor` of the current realm, whose `prototype` is a constant ({w: false, e: false, c:
     /// false}): the intrinsic `default`. Any other `nt` takes the steps
     /// ([`Cx::get_prototype_from_constructor`]).
+    #[inline]
     pub fn prototype_of_new(
         &mut self,
         nt: Local<'s, JsObject>,

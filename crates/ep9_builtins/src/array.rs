@@ -564,15 +564,71 @@ fn find_via_predicate<'s>(
     Ok((-1.0, Local::undefined()))
 }
 
+/// The target of FlattenIntoArray, and whether it is `plain`: a new %Array% that no JS can reach ([`result_array`]).
+#[derive(Clone, Copy)]
+struct FlatTarget<'s> {
+    a: Local<'s, JsObject>,
+    plain: bool,
+}
+
+impl<'s> FlatTarget<'s> {
+    /// Steps 4.c.vi.1-2 of FlattenIntoArray: `element` at `index`.
+    #[inline(always)]
+    fn put(self, cx: &mut Cx<'s>, index: u64, element: Local<'s>) -> JsResult<()> {
+        if self.plain
+            && let Some(a) = self.a.value().as_array()
+        {
+            return cx.put_element(a, index, element, 0);
+        }
+        // 1. If targetIndex ≥ 2^53 - 1, throw a TypeError exception.
+        if index >= MAX_SAFE_INTEGER {
+            return Err(cx.throw_type_error("the flattened array is too long"));
+        }
+        // 2. Perform ? CreateDataPropertyOrThrow(target, ! ToString(𝔽(targetIndex)), element).
+        create_index(cx, self.a, index, element)
+    }
+}
+
+/// The first steps of FlattenIntoArray(`target`, `source`, `len`, `index`, 0) from the index `k` of `source` on while
+/// they run no JS: the next index of `source` and the next one of the target. (With depth 0 no element is opened.)
+fn flatten_run<'s>(
+    cx: &mut Cx<'s>,
+    target: FlatTarget<'s>,
+    source: Local<'s, JsObject>,
+    len: u64,
+    (mut k, mut index): (u64, u64),
+) -> JsResult<(u64, u64)> {
+    if k == 0 && len > 8 && target.plain {
+        // (up to a hole)
+        k = cx.dense_copy(target.a, index, source, 0, len, len)?;
+        index += k;
+    }
+    let mut seen = DenseRead::default();
+    while k < len {
+        cx.poll_interrupt()?;
+        let Some(slot) = cx.dense_read(&mut seen, source, k) else {
+            break;
+        };
+        if let Some(element) = slot {
+            target.put(cx, index, element)?;
+            index += 1;
+        }
+        k += 1;
+    }
+    Ok((k, index))
+}
+
 /// FlattenIntoArray ( target, source, sourceLen, start, depth [ , mapperFunction [ ,
-/// thisArg ] ] ) (§23.1.3.13.1): the next target index. `level` counts the recursion.
+/// thisArg ] ] ) (§23.1.3.13.1): the next target index. `start`: the index in `source` that comes
+/// next (0, or the elements before it are done) and the one in the target. `level` counts the
+/// recursion.
 #[allow(clippy::too_many_arguments)]
 fn flatten_into_array<'s>(
     cx: &mut Cx<'s>,
-    target: Local<'s, JsObject>,
+    target: FlatTarget<'s>,
     source: Local<'s, JsObject>,
     source_len: u64,
-    start: u64,
+    start: (u64, u64),
     depth: f64,
     mapper: Option<(Local<'s>, Local<'s>)>,
     level: u32,
@@ -584,9 +640,11 @@ fn flatten_into_array<'s>(
     }
     // 1. Assert: If mapperFunction is present, ... and depth is 1.
     // 2. Let targetIndex be start.
-    let mut target_index = start;
     // 3. Let sourceIndex be +0𝔽.
-    let (mut source_index, mut reads) = (0, Reads::default());
+    let ((mut source_index, mut target_index), mut reads) = (start, Reads::default());
+    if depth <= 0.0 && mapper.is_none() {
+        (source_index, target_index) = flatten_run(cx, target, source, source_len, start)?;
+    }
     let mapper = mapper.map(|(f, this_arg)| cx.callback(f, this_arg));
     // 4. Repeat, while ℝ(sourceIndex) < sourceLen,
     while source_index < source_len {
@@ -624,20 +682,14 @@ fn flatten_into_array<'s>(
                     target,
                     element,
                     element_len,
-                    target_index,
+                    (0, target_index),
                     new_depth,
                     None,
                     level + 1,
                 )?;
             } else {
-                // vi. Else,
-                // 1. If targetIndex ≥ 2^53 - 1, throw a TypeError exception.
-                if target_index >= MAX_SAFE_INTEGER {
-                    return Err(cx.throw_type_error("the flattened array is too long"));
-                }
-                // 2. Perform ? CreateDataPropertyOrThrow(target, ! ToString(𝔽(targetIndex)),
-                //    element).
-                create_index(cx, target, target_index, element)?;
+                // vi. Else, 1-2.
+                target.put(cx, target_index, element)?;
                 // 3. Set targetIndex to targetIndex + 1.
                 target_index += 1;
             }
@@ -1718,9 +1770,28 @@ fn flat<'s>(
         cx.to_integer_or_infinity(depth)?.max(0.0)
     };
     // 5. Let A be ? ArraySpeciesCreate(O, 0).
-    let a = array_species_create(cx, o, 0)?;
+    // (the elements of an Array up to a hole or a Proxy go in at once. `depth` can have run JS)
+    let front = cx.dense_flat(o, source_len, depth_num as u32, MODULE.id(def::SPECIES))?;
+    let (target, start) = match front {
+        Some((a, done)) => {
+            if done == source_len {
+                return Ok(a.value());
+            }
+            let index = cx.array_length(a).expect("an Array");
+            let target = FlatTarget {
+                a: a.into(),
+                plain: true,
+            };
+            (target, (done, index))
+        }
+        None => {
+            let (a, plain) = result_array(cx, o, 0)?;
+            (FlatTarget { a, plain }, (0, 0))
+        }
+    };
+    let a = target.a;
     // 6. Perform ? FlattenIntoArray(A, O, sourceLen, 0, depthNum).
-    flatten_into_array(cx, a, o, source_len, 0, depth_num, None, 0)?;
+    flatten_into_array(cx, target, o, source_len, start, depth_num, None, 0)?;
     // 7. Return A.
     Ok(a.value())
 }
@@ -1739,9 +1810,11 @@ fn flat_map<'s>(
     // 3. If IsCallable(mapperFunction) is false, throw a TypeError exception.
     let mapper = callback(cx, args.get(0), "flatMap")?;
     // 4. Let A be ? ArraySpeciesCreate(O, 0).
-    let a = array_species_create(cx, o, 0)?;
+    let (a, plain) = result_array(cx, o, 0)?;
     // 5. Perform ? FlattenIntoArray(A, O, sourceLen, 0, 1, mapperFunction, thisArg).
-    flatten_into_array(cx, a, o, source_len, 0, 1.0, Some((mapper, args.get(1))), 0)?;
+    let target = FlatTarget { a, plain };
+    let mapper = Some((mapper, args.get(1)));
+    flatten_into_array(cx, target, o, source_len, (0, 0), 1.0, mapper, 0)?;
     // 6. Return A.
     Ok(a.value())
 }

@@ -476,7 +476,14 @@ fn add_from_walk<'s>(
         cx.walk_fit(target);
         return Ok(());
     }
-    while let Some(next) = cx.walk_next(&mut walk)? {
+    let values = how == Adder::Values && class == ObjectClass::Set;
+    loop {
+        if values {
+            cx.walk_into_set(&mut walk, target);
+        }
+        let Some(next) = cx.walk_next(&mut walk)? else {
+            break;
+        };
         let added = match how {
             Adder::Values => cx.collection_set(target, class, next, Local::undefined()),
             Adder::Entries => {

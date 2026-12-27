@@ -603,3 +603,41 @@ fn the_native_intrinsic_read_installs_a_lazy_group() {
         assert_eq!(v, intrinsic(rt, IntrinsicId::TemporalDuration));
     });
 }
+
+/// A constructor whose `[[Prototype]]` is another constructor is born under it (`builtins::PARENTS`), with a fast shape:
+/// its keys, their order, values and attributes are those of a constructor under %Function.prototype%.
+#[test]
+fn a_linked_constructor_has_a_fast_shape() {
+    use crate::runtime::Atom;
+    use crate::{props, shape};
+    let iso = super::isolate(super::config(Dispatch::DEFAULT, false));
+    let rt = &iso.rt;
+    let own = |o: u64| -> Vec<(u64, i32)> {
+        (0..shape::count(shape::shape_of(o)))
+            .map(|i| (props::own_entry(o, i).0, props::own_entry(o, i).2))
+            .collect()
+    };
+    let error = builtins::intrinsic(rt, IntrinsicId::Error);
+    let mut shapes = Vec::new();
+    for id in [
+        IntrinsicId::EvalError,
+        IntrinsicId::RangeError,
+        IntrinsicId::ReferenceError,
+        IntrinsicId::SyntaxError,
+        IntrinsicId::TypeError,
+        IntrinsicId::UriError,
+    ] {
+        let c = builtins::intrinsic(rt, id);
+        assert!(!shape::is_dictionary(shape::shape_of(c)), "{}", id.name());
+        assert_eq!(object::proto_of(c), error, "{}", id.name());
+        assert_eq!(own(c), own(error)[..own(c).len()], "{}", id.name());
+        let name = object::own_get(c, rt.atom(Atom::Name)).expect("a name").0;
+        assert_eq!(
+            format!("%{}%", crate::string::to_rust_string(name)),
+            id.name()
+        );
+        shapes.push(shape::shape_of(c));
+    }
+    shapes.dedup();
+    assert_eq!(shapes.len(), 1, "one shape for all of them");
+}

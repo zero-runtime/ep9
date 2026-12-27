@@ -112,6 +112,23 @@ pub(crate) fn part_of<'s>(
     is_plain(cx, o).then(|| cx.typed_part(o, start, length))?
 }
 
+/// [`typed_array_species_create`], and whether no JS code can have the result: then nobody sees when its elements
+/// are set before the builtin returns it.
+pub(super) fn typed_array_species_create_hidden<'s>(
+    cx: &mut Cx<'s>,
+    exemplar: Local<'s, JsObject>,
+    length: u64,
+) -> JsResult<(Local<'s, JsObject>, bool)> {
+    // (the constructor is the one of the type of `exemplar`: AllocateTypedArray of that type)
+    if is_plain(cx, exemplar) {
+        return Ok((typed_array_create_same_type(cx, exemplar, length)?, true));
+    }
+    Ok((
+        typed_array_species_create_by_steps(cx, exemplar, length)?,
+        false,
+    ))
+}
+
 /// TypedArraySpeciesCreate ( exemplar, « 𝔽(length) » ) (`sec-typedarray-species-create`), the
 /// form of `filter`, `map` and `slice`.
 pub(super) fn typed_array_species_create<'s>(
@@ -119,10 +136,15 @@ pub(super) fn typed_array_species_create<'s>(
     exemplar: Local<'s, JsObject>,
     length: u64,
 ) -> JsResult<Local<'s, JsObject>> {
-    // (the constructor is the one of the type of `exemplar`: AllocateTypedArray of that type)
-    if is_plain(cx, exemplar) {
-        return typed_array_create_same_type(cx, exemplar, length);
-    }
+    Ok(typed_array_species_create_hidden(cx, exemplar, length)?.0)
+}
+
+/// The steps of [`typed_array_species_create`].
+fn typed_array_species_create_by_steps<'s>(
+    cx: &mut Cx<'s>,
+    exemplar: Local<'s, JsObject>,
+    length: u64,
+) -> JsResult<Local<'s, JsObject>> {
     // 1-2. defaultConstructor, constructor.
     let constructor = species_of(cx, exemplar)?;
     // 3. Let result be ? TypedArrayCreateFromConstructor(constructor, argumentList): Construct,

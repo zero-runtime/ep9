@@ -23,7 +23,7 @@
 //! `[[Set]]`), which check the range again and use atomic access on shared bytes.
 
 use ep9_vm::abi::{COLLECTION_IDS, JsObject};
-use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local};
+use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local, WellKnownSymbol};
 
 use super::VIEWS;
 use crate::array_buffer::{incompatible, requires_new, to_index};
@@ -210,6 +210,13 @@ fn construct<'s>(
     // 6.b.i. Let O be ? AllocateTypedArray(constructorName, NewTarget, proto): its step 1,
     //        GetPrototypeFromConstructor (a `prototype` getter runs here, first).
     let proto = cx.get_prototype_from_constructor(nt, default_proto)?;
+    // (an Array of Numbers whose iteration runs no JS: no list)
+    if let Some(len) = plain_array_length(cx, first) {
+        let o = allocate(cx, proto, row, len)?;
+        if store_numbers(cx, o, first, len)? {
+            return Ok(o.value());
+        }
+    }
     let o = if cx.typed_array_element(first).is_some() {
         // ii. ? InitializeTypedArrayFromTypedArray(O, firstArgument).
         from_typed_array(cx, proto, row, first)?
@@ -219,7 +226,7 @@ fn construct<'s>(
         from_array_buffer(cx, proto, row, first, args.get(1), args.get(2))?
     } else {
         // iv.2. Let usingIterator be ? GetMethod(firstArgument, %Symbol.iterator%).
-        let key = crate::string::well_known(cx, "iterator")?;
+        let key = cx.well_known_symbol(WellKnownSymbol::ITERATOR);
         let using_iterator = cx.get(first_obj, key)?;
         if using_iterator.is_undefined_or_null() {
             // iv.4. ? InitializeTypedArrayFromArrayLike(O, firstArgument).
@@ -261,55 +268,47 @@ fn from_typed_array<'s>(
         ));
     };
     // 10. Let byteLength be elementSize × elementLength.
-    let byte_length = size * length;
-    let ab_proto = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
-    let data = if src_row == row {
-        // 11.a. Let data be ? CloneArrayBuffer(srcData, srcByteOffset, byteLength): a new
-        //       %ArrayBuffer%, then CopyDataBlockBytes (byte copies on shared bytes).
-        let data = cx.allocate_array_buffer(ab_proto, byte_length, None)?;
-        cx.copy_buffer_bytes(data, 0, src_data, src_offset, byte_length)?;
-        data
-    } else {
-        // 12.a. Let data be ? AllocateArrayBuffer(%ArrayBuffer%, byteLength).
-        let data = cx.allocate_array_buffer(ab_proto, byte_length, None)?;
-        // 12.b. If srcArray.[[ContentType]] is not O.[[ContentType]], throw a TypeError.
-        if is_bigint_row(src_row) != is_bigint_row(row) {
-            return Err(
-                cx.throw_type_error("Cannot mix BigInt and other types, use explicit conversions")
-            );
+    // 11.a. Let data be ? CloneArrayBuffer(srcData, srcByteOffset, byteLength): a new %ArrayBuffer%, then
+    //       CopyDataBlockBytes (byte copies on shared bytes).
+    // 12.a. Else, let data be ? AllocateArrayBuffer(%ArrayBuffer%, byteLength).
+    // 13-17. [[ViewedArrayBuffer]] data, [[ByteLength]] byteLength, [[ByteOffset]] 0, [[ArrayLength]]
+    //        elementLength. (The view is made first: nothing else can see it or its bytes yet.)
+    let o = allocate(cx, proto, row, length)?;
+    // 12.b. If srcArray.[[ContentType]] is not O.[[ContentType]], throw a TypeError.
+    if is_bigint_row(src_row) != is_bigint_row(row) {
+        return Err(
+            cx.throw_type_error("Cannot mix BigInt and other types, use explicit conversions")
+        );
+    }
+    // 12.c-g. For each element: GetValueFromBuffer(srcData, srcByteIndex, srcType, true, unordered), then
+    //         SetValueInBuffer(data, targetByteIndex, elementType, value, true, unordered). No JS runs in the
+    //         loop, which takes many elements at once.
+    let mut done = 0;
+    while done < length {
+        let n = cx.typed_copy(o, done, src, done, length);
+        if n == 0 {
+            break;
         }
-        // 12.c-g. For each element: GetValueFromBuffer(srcData, srcByteIndex, srcType, true,
-        //         unordered), then SetValueInBuffer(data, targetByteIndex, elementType, value,
-        //         true, unordered). No JS runs in the loop.
-        // (in pieces through the new TypedArray, whose elements nothing else can see yet)
-        let o = cx.new_typed_array(proto, row, data, 0, Some(length))?;
-        let mut done = 0;
-        while done < length {
-            let n = cx.typed_copy(o, done, src, done, length);
-            if n == 0 {
-                break;
-            }
-            done += n;
-            cx.typed_poll(n)?;
-        }
-        if done == length {
-            return Ok(o);
-        }
-        for k in done..length {
-            cx.poll_interrupt()?;
-            let value = cx.get_value_from_buffer(
-                src_data,
-                src_offset + k * src_size,
-                src_row,
-                LITTLE_ENDIAN,
-            )?;
-            cx.set_value_in_buffer(data, k * size, row, value, LITTLE_ENDIAN)?;
-        }
-        data
-    };
-    // 13-17. [[ViewedArrayBuffer]] data, [[ByteLength]] byteLength, [[ByteOffset]] 0,
-    //        [[ArrayLength]] elementLength.
-    cx.new_typed_array(proto, row, data, 0, Some(length))
+        done += n;
+        cx.typed_poll(n)?;
+    }
+    if done == length {
+        return Ok(o);
+    }
+    // (a poll runs no JS, so the source stays as it is)
+    let data = cx.typed_array_buffer(o)?;
+    if src_row == row {
+        let (at, rest) = (done * size, (length - done) * size);
+        cx.copy_buffer_bytes(data, at, src_data, src_offset + at, rest)?;
+        return Ok(o);
+    }
+    for k in done..length {
+        cx.poll_interrupt()?;
+        let value =
+            cx.get_value_from_buffer(src_data, src_offset + k * src_size, src_row, LITTLE_ENDIAN)?;
+        cx.set_value_in_buffer(data, k * size, row, value, LITTLE_ENDIAN)?;
+    }
+    Ok(o)
 }
 
 /// InitializeTypedArrayFromArrayBuffer ( O, buffer, byteOffset, length ) (§23.2.5.1.3) for a
@@ -322,6 +321,10 @@ fn from_array_buffer<'s>(
     byte_offset: Local<'s>,
     length: Local<'s>,
 ) -> JsResult<Local<'s, JsObject>> {
+    // (`new Uint8Array(buffer, 4, 8)`: no step converts a value, throws or runs JS)
+    if let Some(o) = cx.typed_view_in_place(proto, row, buffer, byte_offset, length) {
+        return Ok(o);
+    }
     let name = VIEWS[usize::from(row)].2;
     // 1. Let elementSize be TypedArrayElementSize(O).
     let size = element_size(row);
@@ -420,13 +423,6 @@ fn from_iterable<'s>(
     items: Local<'s>,
     method: Local<'s>,
 ) -> JsResult<Local<'s, JsObject>> {
-    // (an Array of Numbers whose iteration runs no JS: no list)
-    if let Some(len) = plain_array_length(cx, items) {
-        let o = allocate(cx, proto, row, len)?;
-        if store_numbers(cx, o, items, len)? {
-            return Ok(o);
-        }
-    }
     // IteratorToList: 1. Let values be a new empty List. 2. Repeat: a. Let next be ?
     // IteratorStepValue(iteratorRecord); b. if next is done, return values; c. append next.
     let mut record = cx.get_iterator_from_method(items, method)?;

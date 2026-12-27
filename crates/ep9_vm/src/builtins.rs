@@ -38,6 +38,7 @@ use ep9_value::Value;
 use crate::abi::HostFn;
 use crate::atoms::{self, Atom};
 use crate::conv::num;
+use crate::external_ref::ExternalRef;
 use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED};
 use crate::function_info::{FnName, FunctionInfo};
 use crate::kinds::{is_object, is_symbol};
@@ -1135,19 +1136,48 @@ impl IntrinsicId {
 
 /// The intrinsic `id` of the current realm, a raw read: an object, or undefined if no table made
 /// it, until symbols exist (`%Symbol.prototype%`) or until its lazy group installs (INTL-I1-D8).
+#[inline(always)]
 pub(crate) fn intrinsic(rt: &Runtime, id: IntrinsicId) -> u64 {
-    match (id.root(), id.slot()) {
-        (Some(r), _) => rt.root(r),
-        (None, Some(i)) => rt.builtins.intrinsics[i].bits(),
+    match PLACES[id as usize] {
+        Place::Root(r) => rt.root(r),
+        Place::Slot(i) => rt.builtins.intrinsics[usize::from(i)].bits(),
         // %Symbol.prototype% lives in symbol.rs.
-        (None, None) => symbol::prototype(rt),
+        Place::Symbol => symbol::prototype(rt),
     }
 }
+
+/// Where an intrinsic is: [`IntrinsicId::root`] and [`IntrinsicId::slot`] in one word.
+#[derive(Clone, Copy)]
+enum Place {
+    Root(Root),
+    Slot(u8),
+    Symbol,
+}
+
+/// The [`Place`] of each intrinsic, by id: one read in place of two long matches.
+const PLACES: [Place; IntrinsicId::ALL.len()] = {
+    let mut all = [Place::Symbol; IntrinsicId::ALL.len()];
+    let mut i = 0;
+    while i < all.len() {
+        let id = IntrinsicId::ALL[i];
+        assert!(id as usize == i, "the ids are the indices of ALL");
+        all[i] = match (id.root(), id.slot()) {
+            (Some(r), _) => Place::Root(r),
+            (None, Some(s)) => {
+                assert!(s < 256);
+                Place::Slot(s as u8)
+            }
+            (None, None) => Place::Symbol,
+        };
+        i += 1;
+    }
+    all
+};
 
 /// Makes `v` the intrinsic `id` of the current realm (a table made it), in its root or slot
 /// and in the intrinsics list of the current REALM record, so the record stays a copy of the
 /// roots (`realm::switch` reads it back). Not a GC point.
-fn set_intrinsic(rt: &Runtime, id: IntrinsicId, v: u64) {
+pub(crate) fn set_intrinsic(rt: &Runtime, id: IntrinsicId, v: u64) {
     match (id.root(), id.slot()) {
         (Some(_), _) | (None, Some(_)) => load_intrinsic(rt, id, v),
         (None, None) => unreachable!("{} is not made by a table", id.name()),
@@ -1526,6 +1556,15 @@ impl BuiltinModule {
     /// The id of definition `index`.
     pub const fn id(&self, index: u16) -> BuiltinId {
         BuiltinId::new(self.block, index)
+    }
+
+    /// The definition whose function object is the intrinsic `id`, if this module makes it.
+    fn maker_of(&self, id: IntrinsicId) -> Option<BuiltinId> {
+        let of = |d: &IntrinsicDef| match d.value {
+            IntrinsicValue::Builtin(i) if d.id == id => Some(self.id(i)),
+            _ => None,
+        };
+        self.intrinsics.iter().find_map(of)
     }
 
     /// The id golden of this module: one line per definition (id, kind, length, name, where
@@ -2135,18 +2174,51 @@ fn lookup(rt: &Runtime, id: BuiltinId) -> Option<(Home, *const FunctionInfo, u64
 /// The function object of builtin `id` in the realm being installed (the current realm), made
 /// on first use (a GC point then). Panics if no installed module has `id`.
 pub(crate) fn function_object(rt: &Runtime, id: BuiltinId) -> u64 {
+    made_function(rt, id, |info| object::new_function(rt, info, UNDEFINED))
+}
+
+/// [`function_object`], made by `make` on first use.
+#[inline(always)]
+fn made_function(rt: &Runtime, id: BuiltinId, make: impl Fn(*const FunctionInfo) -> u64) -> u64 {
     let (home, info, f) = lookup(rt, id).unwrap_or_else(|| panic!("no builtin {id}"));
     if f != UNDEFINED {
         return f;
     }
     // GC point; no borrow is held (W4-GC-RULES). The install list is a root.
-    let f = object::new_function(rt, info, UNDEFINED);
+    let f = make(info);
     match home {
         // E3: a store into a root slot takes no barrier.
         Home::Slot(m, i) => rt.builtins.modules.borrow()[m].functions[i].init(val(f)),
         Home::List(list, at) => object::list_set(rt, list, at, f),
     }
     f
+}
+
+/// [`object::new_function`] for the named builtin of `info` with the `[[Prototype]]` `proto`:
+/// CreateBuiltinFunction (§10.3.4) with its argument `prototype`. GC point: `proto`, the name and
+/// the shape live in Rust locals (CSS).
+fn new_function_under(rt: &Runtime, info: *const FunctionInfo, proto: u64) -> u64 {
+    use crate::object::{fun, init, obj};
+    use crate::{kinds, shape};
+    // SAFETY: function infos outlive the isolate's cells (as in `object::new_function`).
+    let fi = unsafe { &*info };
+    let name = atoms::intern_str(rt, &fi.name);
+    // The first shapes of a function (`shape::function_shape`), under `proto`.
+    let mut s = shape::initial_shape(rt, proto, kinds::FUNCTION, fun::CAPACITY);
+    for a in [Atom::Length, Atom::Name] {
+        match shape::add(rt, s, rt.atom(a), attr::CONFIGURABLE) {
+            shape::Added::Shape(child) => s = child,
+            shape::Added::Dictionary => unreachable!("a root shape takes two properties"),
+        }
+    }
+    let f = object::alloc_from_shape(rt, kinds::FUNCTION, s);
+    // E2: `f` is the newest cell.
+    init(f, fun::INFO, ExternalRef::new(info).to_word());
+    init(f, fun::REALM, rt.root(Root::Realm));
+    let slots = obj::FIXED + 8 * fun::FIXED;
+    init(f, slots, num(f64::from(fi.length)));
+    init(f, slots + 8, name);
+    f.to_value().to_bits()
 }
 
 /// The function object of builtin `id` if it was made and belongs to the current realm (no
@@ -2161,7 +2233,7 @@ pub(crate) fn existing_function(rt: &Runtime, id: BuiltinId) -> Option<u64> {
 }
 
 /// Installs the tables that [`prepare`] registered into the current realm: (1) the function
-/// object of every definition, (2) the intrinsics the modules make, then the `[[Prototype]]`
+/// object of every definition (those of [`PARENTS`] first), (2) the intrinsics the modules make, then the `[[Prototype]]`
 /// links of [`PROTO_LINKS`] whose child the pass made, then the `[[Prototype]]` of
 /// %GeneratorFunction%, %AsyncFunction% and %AsyncGeneratorFunction% (%Function%) and of the
 /// native errors (%Error%), (3) the properties. Walk order: VM table, then the embedder's;
@@ -2198,6 +2270,19 @@ fn install_pass(rt: &Runtime, pass: Pass) -> Result<(), String> {
         Pass::Eager => g.is_none(),
         Pass::Group(x) => g == Some(x),
     };
+    // The constructors under another constructor come first: they have it from their birth.
+    let here = || modules.iter().filter(|(_, g)| wanted(*g)).map(|(m, _)| m);
+    let maker = |id| here().find_map(|m| m.maker_of(id));
+    for m in here() {
+        for d in m.intrinsics {
+            if let (Some(parent), IntrinsicValue::Builtin(i)) = (PARENTS[d.id as usize], d.value)
+                && let Some(parent) = maker(parent)
+            {
+                let proto = function_object(rt, parent);
+                made_function(rt, m.id(i), |info| new_function_under(rt, info, proto));
+            }
+        }
+    }
     for &(m, g) in &modules {
         if wanted(g) {
             for i in 0..m.defs.len() {
@@ -2546,6 +2631,32 @@ const PROTO_LINKS: [(IntrinsicId, IntrinsicId); 12] = [
     (IntrinsicId::Float32Array, IntrinsicId::TypedArray),
     (IntrinsicId::Float64Array, IntrinsicId::TypedArray),
 ];
+
+/// The constructor that is the `[[Prototype]]` of each constructor from its birth, by id
+/// ([`install_pass`]): the links of [`PROTO_LINKS`], [`fixed_prototypes`] and `realm.rs`, which then
+/// find it there. A link that is set later makes a dictionary (OM-10), where no inline cache finds
+/// what the constructor inherits (`Uint8Array.from`) or has (`TypeError.prototype`).
+const PARENTS: [Option<IntrinsicId>; IntrinsicId::ALL.len()] = {
+    use IntrinsicId as Id;
+    let mut all = [None; IntrinsicId::ALL.len()];
+    let mut i = 0;
+    while i < PROTO_LINKS.len() {
+        all[PROTO_LINKS[i].0 as usize] = Some(PROTO_LINKS[i].1);
+        i += 1;
+    }
+    let mut i = 0;
+    while i < FIXED_PROTOTYPES.len() {
+        all[FIXED_PROTOTYPES[i] as usize] = match FIXED_PROTOTYPES[i] {
+            Id::Function | Id::Error => None,
+            Id::GeneratorFunction | Id::AsyncFunction | Id::AsyncGeneratorFunction => {
+                Some(Id::Function)
+            }
+            _ => Some(Id::Error),
+        };
+        i += 1;
+    }
+    all
+};
 
 /// The link check of [`check_tables`] for `links` ([`PROTO_LINKS`] in a real check): for each
 /// link whose child a module of `modules` makes, a module or realm init makes the parent too,
