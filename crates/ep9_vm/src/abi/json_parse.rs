@@ -149,7 +149,7 @@ impl<'s> Cx<'s> {
     }
 
     /// CreateDataProperty(`o`, `key`, `v`) (§7.3.5) when `o` is a plain object (kind OBJECT)
-    /// with a tree shape S (not dictionary, not unique, not a prototype) that has a transition
+    /// with a tree shape S (extensible, not dictionary, not unique, not a prototype) that has a transition
     /// for `key` with the attributes {writable, enumerable, configurable}: `o` gets the child
     /// shape and `v` in the new field, and the call gives true. Else false, and nothing
     /// changed: the caller runs CreateDataProperty. Also false when the human fast paths are
@@ -159,7 +159,7 @@ impl<'s> Cx<'s> {
     /// has no property `key` (`shape::add_with`), and a plain object's only own properties
     /// with a string key that is not an array index are those of its shape (an index key never
     /// has a transition: it goes to the elements or to dictionary mode). So OrdinaryGetOwnProperty
-    /// gives undefined, the object is extensible (a tree shape always is), and
+    /// gives undefined, the object is extensible (its shape says so), and
     /// ValidateAndApplyPropertyDescriptor adds the property: the same steps as `props::own_add`
     /// after `shape::add_with` found the transition (`props::own_add_on`).
     ///
@@ -179,7 +179,7 @@ impl<'s> Cx<'s> {
         }
         let s = shape::shape_of(ob);
         let not_tree = shape::flag::DICTIONARY | shape::flag::UNIQUE | shape::flag::PROTOTYPE;
-        if shape::flags(s) & not_tree != 0 {
+        if shape::flags(s) & (not_tree | shape::flag::EXTENSIBLE) != shape::flag::EXTENSIBLE {
             return false;
         }
         debug_assert!(

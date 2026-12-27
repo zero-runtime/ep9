@@ -385,8 +385,98 @@ fn the_first_shape_follows_a_constructor_in_dictionary_mode() {
     });
 }
 
+/// The same for constructors that change and stay fast (`props/refit.rs`): 300 functions, each with 24
+/// changes in a pseudo random order (a new property, a deleted one, one that is not writable, a new
+/// `[[Prototype]]`, a new `prototype`, a `prototype` that is fixed, a freeze, a GC). After each one an
+/// entry and the handler of a site have the prototype that the function has now, and so has a new
+/// object.
+#[test]
+fn the_first_shape_follows_a_constructor_that_stays_fast() {
+    use crate::object::attr;
+    on_big_stack(|| {
+        let mut iso = isolate(config(Dispatch::DEFAULT, false));
+        iso.with_cx_checkpoint(|cx| cx.run_script(monomorphic().0, "test.js").map(|_| ()))
+            .unwrap();
+        let point = iso.global_raw("P").unwrap().to_bits();
+        let info: *const _ = object::function_info(point);
+        let context = object::function_context(point);
+        let prototype = iso.rt.atom(crate::runtime::Atom::Prototype);
+        let atom = |iso: &Isolate, text: &str| crate::atoms::intern_str(&iso.rt, text);
+        let mut n = 11u32;
+        let mut random = move |below: u32| {
+            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (n >> 16) % below
+        };
+        // Before the first read of `prototype` too, a delete of `length` ends the fast mode: the table of
+        // the first shapes reads `prototype` out of line only.
+        let f = object::new_function(&iso.rt, info, context);
+        assert!(crate::exotic::lazy_prototype_key(&iso.rt, f).is_some());
+        assert!(crate::props::own_delete(&iso.rt, f, atom(&iso, "length")).is_some());
+        assert!(shape::is_dictionary(shape::shape_of(f)));
+        crate::call::construct_receiver(&mut iso.cx, f, f).unwrap();
+        assert!(iso.rt.first_shapes.get(&iso.rt, f).is_some());
+        let (mut hits, mut changed, mut locked) = (0, 0, 0);
+        for round in 0..300 {
+            let f = object::new_function(&iso.rt, info, context);
+            crate::call::construct_receiver(&mut iso.cx, f, f).unwrap();
+            for step in 0..24 {
+                let rt = &iso.rt;
+                let was = shape::shape_of(f);
+                let name = atom(&iso, &format!("p{}", random(5)));
+                let (now, attrs) = object::own_get(f, prototype).unwrap();
+                let open = crate::property::is_extensible(f);
+                match random(16) {
+                    0..=4 if open => {
+                        crate::props::own_define(rt, f, name, int32_bits(step), attr::DEFAULT);
+                    }
+                    5 if open => crate::props::own_define(rt, f, name, now, attr::CONFIGURABLE),
+                    6..=8 if open => {
+                        crate::props::own_delete(rt, f, name);
+                    }
+                    9 => {
+                        let parent = object::new_plain_object(rt);
+                        assert_eq!(crate::property::set_prototype_of(rt, f, parent), open);
+                    }
+                    10..=12 if attrs & attr::WRITABLE != 0 => {
+                        let new = object::new_plain_object(rt);
+                        assert!(crate::props::own_replace(rt, f, prototype, new));
+                    }
+                    13 if random(4) == 0 => {
+                        crate::props::own_define(rt, f, prototype, now, 0);
+                    }
+                    14 if random(6) == 0 => {
+                        assert!(crate::props::refit::set_integrity(rt, f, random(2) == 0));
+                    }
+                    15 if random(9) == 0 => iso.collect_garbage(),
+                    _ => {}
+                }
+                let s = shape::shape_of(f);
+                if shape::is_dictionary(s) {
+                    break;
+                }
+                changed += u32::from(s != was);
+                locked += u32::from(!shape::is_extensible(s));
+                let now = object::own_get(f, prototype).unwrap().0;
+                if let Some(e) = iso.rt.first_shapes.get(&iso.rt, f) {
+                    assert_eq!(shape::proto(e.shape()), now, "round {round}, step {step}");
+                    hits += 1;
+                }
+                let o = crate::call::construct_receiver(&mut iso.cx, f, f).unwrap();
+                assert_eq!(object::proto_of(o), now, "round {round}, step {step}");
+            }
+        }
+        assert!(
+            hits > 200 && changed > 1000 && locked > 200,
+            "{hits} {changed} {locked}"
+        );
+        iso.collect_garbage();
+        iso.verify_heap().unwrap();
+    });
+}
+
 /// A `prototype` that is not writable never changes, so the entry of a plain function with one needs no
-/// test: it stays while a delete moves `prototype` in the property table.
+/// test: it stays while the function gets another shape, and while a delete moves `prototype` in the
+/// property table.
 #[test]
 fn the_first_shape_of_a_constructor_with_a_constant_prototype() {
     on_big_stack(|| {
@@ -400,12 +490,18 @@ fn the_first_shape_of_a_constructor_with_a_constant_prototype() {
         assert_eq!(attrs, object::attr::WRITABLE);
         // As `Object.defineProperty(P, "prototype", { writable: false })`.
         crate::props::own_define(rt, f, key, p, 0);
-        assert!(shape::is_dictionary(shape::shape_of(f)));
+        assert!(!shape::is_dictionary(shape::shape_of(f)));
         iso.collect_garbage();
         let o = crate::call::construct_receiver(&mut iso.cx, f, f).unwrap();
         assert_eq!(object::proto_of(o), p);
+        assert!(iso.rt.first_shapes.get(&iso.rt, f).is_some());
+        let parent = object::new_plain_object(&iso.rt);
+        assert!(crate::property::set_prototype_of(&iso.rt, f, parent));
+        assert!(!shape::is_dictionary(shape::shape_of(f)));
+        assert!(iso.rt.first_shapes.get(&iso.rt, f).is_some());
         let length = crate::atoms::intern_str(&iso.rt, "length");
         assert!(crate::props::own_delete(&iso.rt, f, length).is_some());
+        assert!(shape::is_dictionary(shape::shape_of(f)));
         let e = iso.rt.first_shapes.get(&iso.rt, f).expect("the entry");
         assert_eq!(shape::proto(e.shape()), p);
     });

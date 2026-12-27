@@ -610,7 +610,7 @@ impl<'s> Cx<'s> {
     }
 
     /// CreateDataPropertyOrThrow(`o`, `key`, `v`) (§7.3.7). For a plain object that has no such key it is an
-    /// add with no descriptor: a fast shape says that the object is extensible, and a `key` that is no index
+    /// add with no descriptor: its shape says that it is extensible, and a `key` that is no index
     /// goes to no hook. GC point; runs JS only for a proxy.
     pub fn put_own(
         &mut self,
@@ -620,7 +620,7 @@ impl<'s> Cx<'s> {
     ) -> JsResult<()> {
         let (rt, b, k) = (self.rt(), o.bits(), key.bits());
         if kinds::cell_kind(b) == kinds::OBJECT.get()
-            && !shape::is_dictionary(shape::shape_of(b))
+            && shape::refit::takes_adds(shape::shape_of(b))
             && key::probe(k) == Probe::Bits
             && key::array_index_of(k).is_none()
             && props::own_get_with(rt, b, k, Probe::Bits).is_none()
@@ -644,5 +644,26 @@ impl<'s> Cx<'s> {
             self.poll_interrupt()?;
         }
         Ok(true)
+    }
+}
+
+// ---- SetIntegrityLevel in one step (OBJECTS-FAST) ----------------------------------------------
+
+impl<'s> Cx<'s> {
+    /// SetIntegrityLevel(`o`, sealed, or frozen if `frozen`) (§7.3.15) of an ordinary object or a
+    /// function in one step. `Ok(false)`: nothing ran, and the caller takes the steps of the spec. One
+    /// interrupt budget unit per own key, as those steps. GC point; runs no JS. `Err` if the isolate
+    /// must stop.
+    pub fn set_own_integrity(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        frozen: bool,
+    ) -> JsResult<bool> {
+        let o = o.into().bits();
+        if !call::human_fast_paths(self.rt()) || crate::exotic::is_hooked(kinds::cell_kind(o)) {
+            return Ok(false);
+        }
+        self.own_units(props::own_count(o))?;
+        Ok(props::refit::set_integrity(self.rt(), o, frozen))
     }
 }

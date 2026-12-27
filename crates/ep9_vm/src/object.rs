@@ -852,7 +852,9 @@ pub(crate) fn set_proto(rt: &Runtime, o: u64, p: u64) -> bool {
     let s = shape::shape_of(o);
     if !shape::is_dictionary(s) && shape::flags(s) & shape::flag::UNIQUE == 0 && shape::count(s) > 0
     {
-        // OM-10: an object with properties in a shared fast shape goes to dictionary mode.
+        if crate::props::refit::prototype(rt, o, s, p) {
+            return true;
+        }
         crate::props::to_dictionary(rt, o);
     }
     crate::fuse::note_initial_set_proto(rt, o); // GC point below: `o` and `p` are Rust locals.

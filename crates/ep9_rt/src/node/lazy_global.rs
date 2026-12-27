@@ -2,8 +2,10 @@
 //! property, with the global object still in a fast shape.
 //!
 //! ```text
-//!  a define of a data property over the accessor ─► the engine moves the object to dictionary
-//!        mode, and each later read of any global is a slow read (no inline cache)
+//!  a define of a data property over the accessor ─► the engine makes a new shape for each key
+//!        behind it (`ep9_vm` `props/refit.rs`). With more than 64 keys, or after many such defines,
+//!        it moves the object to dictionary mode, and each later read of any global is a slow read
+//!        (no inline cache)
 //!  settle ─► take off the keys behind the accessor, last one first, then the accessor
 //!            (each is the last property then: the object goes back to its parent shape)
 //!         ─► add the data property, then the same keys again, in the same order
@@ -26,7 +28,7 @@ mod tests;
 use ep9_vm::{Cx, JsArray, JsObject, JsResult, Local, PropertyDescriptor};
 
 /// The most keys behind the lazy global that [`settle`] takes off and adds again. A global with
-/// more gets the plain define (correct, but slow later), so the first read stays cheap.
+/// more gets the plain define (correct, but the later reads are slow), so the first read stays cheap.
 const MAX_TAIL: u64 = 256;
 
 /// The keys behind a lazy global: `keys[first..end]` in property order, and an object with the

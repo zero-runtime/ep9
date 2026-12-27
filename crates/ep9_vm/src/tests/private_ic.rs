@@ -604,6 +604,7 @@ fn receivers_and_adds_with_no_case() {
         let dict = p.object(3);
         let p0 = key(p.rt(), "p0");
         assert!(props::own_delete(p.rt(), dict, p0).is_some());
+        props::to_dictionary(p.rt(), dict);
         assert!(shape::is_dictionary(shape::shape_of(dict)));
         for o in [px, dict] {
             let from = shape::shape_of(o);
@@ -717,7 +718,8 @@ fn private_and_named_operations_have_their_own_entries() {
 }
 
 /// U11: a non-extensible object takes no private element, also with an entry for the shape it
-/// had before; its present elements still read and write.
+/// had before; its present elements still read and write. Those of a locked fast shape have entries,
+/// those of a dictionary (an Array) none.
 #[test]
 fn a_non_extensible_object_throws_as_before() {
     each(|p| {
@@ -739,10 +741,17 @@ fn a_non_extensible_object_throws_as_before() {
                 p.throws("def", &[late, k, int(1)], FIXED);
                 p.has(late, k, false, MISS);
                 p.throws("def", &[o, k, int(1)], TWICE);
-                p.set(o, k, int(i), MISS);
-                p.get(o, k, int(i), MISS);
+                let how = match (array, i) {
+                    (true, _) => MISS,
+                    (_, 0) => FILL,
+                    _ => HIT,
+                };
+                p.set(o, k, int(i), how);
+                p.get(o, k, int(i), how);
             }
-            p.no_entry(shape::shape_of(o), k);
+            if array {
+                p.no_entry(shape::shape_of(o), k);
+            }
             p.no_entry(shape::shape_of(late), k);
         }
     });
@@ -1023,6 +1032,7 @@ fn a_public_symbol_has_a_case_only_as_an_own_data_property() {
             let accessor = with(p, pair, attr::ACCESSOR | attr::CONFIGURABLE);
             let dictionary = with(p, int(2), attr::DEFAULT);
             props::own_delete(p.rt(), dictionary, key(p.rt(), "p0"));
+            props::to_dictionary(p.rt(), dictionary);
             assert!(shape::is_dictionary(shape::shape_of(dictionary)));
             for (x, want) in [
                 (below, int(1)),
@@ -1075,8 +1085,8 @@ fn an_atom_key_has_a_case_as_an_own_data_property() {
             let pair = crate::accessor::new_pair(p.rt(), UNDEFINED, UNDEFINED);
             let accessor = with(p, pair, attr::ACCESSOR | attr::CONFIGURABLE);
             let dictionary = with(p, int(2), attr::DEFAULT);
+            props::to_dictionary(p.rt(), dictionary);
             props::own_delete(p.rt(), dictionary, key(p.rt(), "p0"));
-            assert!(shape::is_dictionary(shape::shape_of(dictionary)));
             let array = object::new_array(p.rt(), 0);
             assert!(object::array_set(p.rt(), array, 0, int(5)));
             let (length, zero) = (key(p.rt(), "length"), key(p.rt(), "0"));
@@ -1210,8 +1220,8 @@ fn an_atom_key_has_a_case_on_the_prototype_chain() {
             );
             let table = p.object(2);
             add(p, table, name, int(6));
+            props::to_dictionary(p.rt(), table);
             props::own_delete(p.rt(), table, key(p.rt(), "p0"));
-            assert!(shape::is_dictionary(shape::shape_of(table)));
             let array = object::new_array(p.rt(), 0);
             for (x, k, want) in [
                 (object::new_object(p.rt(), getter), name, UNDEFINED),

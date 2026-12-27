@@ -1826,6 +1826,7 @@ fn the_trap_cache_keeps_own_fields_and_missing_traps_until_a_collection() {
         cx.set(slow, "a", f, true).unwrap();
         cx.set(slow, "get", f, true).unwrap();
         assert!(property::delete(cx.inner(), slow.bits(), atom(rt, "a"), true).unwrap());
+        crate::props::to_dictionary(rt, slow.bits());
         assert!(shape::is_dictionary(shape::shape_of(slow.bits())));
         let child = cx.new_object_with_proto(h);
         let through = new_proxy(cx, h);

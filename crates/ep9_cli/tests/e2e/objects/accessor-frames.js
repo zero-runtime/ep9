@@ -129,5 +129,7 @@ const args = () => Object.defineProperty({
 }, 'r', { get: function (...l) { return l.length; }, set: function (...l) { this.c = l; } });
 {
   const usual = args(), table = args(); delete table.z;
+  for (let i = 0; i < 40; i++) table['t' + i] = i;
+  for (let i = 0; i < 40; i++) delete table['t' + i];
   for (const o of [usual, table]) last((i) => { o.p = i; o.q = i; o.r = i; return [o.p, o.q, o.r, o.a, o.b, o.c]; });
 }

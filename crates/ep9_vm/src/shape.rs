@@ -34,9 +34,9 @@
 //!   made from another one keeps its elements kind (a child, a unique copy, the dictionary
 //!   shape, a new prototype's root); only [`with_elements_kind`] changes it, and the roots and
 //!   dictionary shapes of a PROTO_INFO are kept per elements kind.
-//! - **flags** (int32): [`flag`]. A fast shape is always extensible; a non-extensible object
-//!   is in dictionary mode (OM-10). Bits 4 and 5 ([`level`], M7-P3) are the integrity level of
-//!   a non-extensible Array with dense elements; bits 6-7 are unused ([`flag::SLACK_SHIFT`]).
+//! - **flags** (int32): [`flag`]. A fast shape without [`flag::EXTENSIBLE`] (one of the locked tree, or
+//!   that of a prototype: `shape/refit.rs`) takes no add. Bits 4 and 5 ([`level`], M7-P3): the integrity
+//!   level of a non-extensible Array with dense elements; bits 6-7 are unused ([`flag::SLACK_SHIFT`]).
 //! - **details** (int32, [`Details`]): attributes in bits 0-3 (writable, enumerable,
 //!   configurable, [`ACCESSOR`]), representation in bits 4-6 and const in bit 7 (OBJECT_LAYOUT
 //!   5 names the values, [`rep`] and [`DETAILS_CONST`]; M5-P2 CONSTREP writes them, the rules
@@ -158,7 +158,8 @@ mod pif {
 
 /// Shape flag bits (int32 at +56).
 pub(crate) mod flag {
-    /// The object may get new properties. Fast shapes always have it (OM-10).
+    /// The object may get new properties. A fast shape without it is one of the locked tree, or the
+    /// unique one of a prototype (`shape/refit.rs`).
     pub const EXTENSIBLE: i32 = 1;
     /// Properties live in the object's PROPS table; the shape has none and no transitions.
     pub const DICTIONARY: i32 = 2;
@@ -1361,7 +1362,7 @@ fn root_shape_for_kind(
     debug_assert!(is_object_kind(object_kind));
     let want = pack_counts_ek(0, capacity, object_kind.get(), ek_bits(ek));
     if let Some(s) = find_in_info(proto_info, |s| {
-        flags(s) & flag::DICTIONARY == 0 && rd(cell(s), shf::COUNTS) == want
+        flags(s) == flag::EXTENSIBLE && rd(cell(s), shf::COUNTS) == want
     }) {
         return s;
     }
@@ -1692,8 +1693,8 @@ pub(crate) fn dictionary_shape_of(rt: &Runtime, shape: u64, extensible: bool) ->
 /// `[[Prototype]]` becomes `p`. `p` goes into prototype mode first on every path, so a later
 /// change to it bumps the epoch (OM-8). A unique shape is copied with the new prototype; any
 /// other shape becomes the matching root or dictionary shape of `p` (`capacity`: the
-/// object's in-object slots). An object with properties in a shared fast shape goes to
-/// dictionary mode first (OM-10), so it never reaches here. GC point.
+/// object's in-object slots). An object with properties in a shared fast shape gets its shape
+/// from [`refit`] or goes to dictionary mode first, so it never reaches here. GC point.
 pub(crate) fn with_proto(rt: &Runtime, shape: u64, p: u64, capacity: u8) -> u64 {
     let k = KindId::new(object_kind(shape)).expect("an object kind");
     let fl = flags(shape);
@@ -1772,8 +1773,8 @@ pub(crate) fn with_elements_kind(rt: &Runtime, shape: u64, ek: u8) -> Option<u64
 /// lowest free bits; V11-D5, V11-D6): the integrity level of a non-extensible Array whose
 /// elements kind is dense (0-5), beside the elements-kind lattice. NONEXTENSIBLE is
 /// [`flag::EXTENSIBLE`] clear, the level below them; the levels are one-way, in the order
-/// NONEXTENSIBLE, SEALED, FROZEN. The bits sit only on a dictionary shape (OM-10: a
-/// non-extensible object is in dictionary mode; `check` asserts it in tests). Every shape made from
+/// NONEXTENSIBLE, SEALED, FROZEN. The bits sit only on a dictionary shape (a
+/// non-extensible Array is in dictionary mode; `check` asserts it in tests). Every shape made from
 /// a level shape keeps them ([`dictionary_shape_of`], [`with_proto`], [`with_elements_kind`],
 /// [`proto_info_for`], one shared dictionary shape per flags), except a move to DICTIONARY
 /// elements (`elements::to_dictionary` writes the level into each entry).
@@ -2535,3 +2536,7 @@ pub(crate) fn new_array_shape(rt: &Runtime, ek: u8) -> u64 {
     let info = proto_info_for(rt, rt.root(Root::ArrayPrototype));
     root_shape_for_kind(rt, info, kind::ARRAY, 0, ek)
 }
+
+// ---- refits (OBJECTS-FAST) ---------------------------------------------------------------------
+
+pub(crate) mod refit;

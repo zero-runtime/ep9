@@ -647,7 +647,7 @@ fn stringify_reads_plain_objects_from_the_shape_and_others_by_the_spec_steps() {
             "a toJSON that makes a later key non-enumerable",
             r#"var o = {a: {toJSON: function () { Object.defineProperty(o, 'b', {enumerable: false}); return 1; }}, b: 2}; print(JSON.stringify(o), JSON.stringify(o));"#,
             &["{\"a\":1,\"b\":2} {\"a\":1}"],
-            1,
+            2,
         ),
         (
             "a getter that adds and deletes a key (the same shape again)",
@@ -662,8 +662,14 @@ fn stringify_reads_plain_objects_from_the_shape_and_others_by_the_spec_steps() {
             2,
         ),
         (
-            "a deleted property that is not the last (dictionary mode)",
+            "a deleted property that is not the last",
             r#"var o = {a: 1, b: 2, c: 3}; delete o.b; print(JSON.stringify(o));"#,
+            &["{\"a\":1,\"c\":3}"],
+            1,
+        ),
+        (
+            "an object in dictionary mode (it had an index that the elements store refuses)",
+            r#"var o = {a: 1, b: 2, c: 3}; o[5000] = 1; delete o[5000]; delete o.b; print(JSON.stringify(o));"#,
             &["{\"a\":1,\"c\":3}"],
             0,
         ),
@@ -677,7 +683,7 @@ fn stringify_reads_plain_objects_from_the_shape_and_others_by_the_spec_steps() {
             "frozen, sealed and non-extensible objects",
             r#"print(JSON.stringify(Object.freeze({a: 1})), JSON.stringify(Object.seal({b: 2})), JSON.stringify(Object.preventExtensions({c: 3})));"#,
             &["{\"a\":1} {\"b\":2} {\"c\":3}"],
-            0,
+            3,
         ),
         (
             "a toJSON on the object",

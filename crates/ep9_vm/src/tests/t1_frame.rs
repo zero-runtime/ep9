@@ -22,7 +22,7 @@
 //! | `t1_frame_the_layout` | the site word fields and the stub bytes |
 //! | `t1_frame_a_construct_is_the_2_frames_of_the_t0_push` | entry 25 for callees with form T code and in T0, 0 to 3 arguments, a site with a handler and a megamorphic one: each word but the receiver, the argument slots and the return pc of the stub frame is the word of entry 22; the receivers have 1 shape; the budget, the offset slot, `Cx::out_fp`, `Cx::out_pc` too; 1 slot too few |
 //! | `t1_frame_a_construct_that_t0_must_make_changes_nothing` | each reason of a result 0: the last budget unit, a poll, a site with no record, with a count, with another key, another realm, a host function, a function that is no constructor, a derived class with a wrong new.target |
-//! | `t1_frame_a_construct_in_dictionary_mode` | a constructor in dictionary mode is direct, until its `prototype` changes |
+//! | `t1_frame_a_construct_of_a_function_with_a_new_parent` | a constructor with a new `[[Prototype]]`, fast or in dictionary mode, is direct, until its `prototype` changes |
 //! | `t1_frame_the_reason_of_a_sample_names_the_caller` | the reason of a call sample, for the callee and for the function that polls: form T code, T0, Rust, a construct of a class and of a plain function, and the function itself as the caller |
 //! | `t1_frame_a_cold_step_sees_the_return_pc_of_its_form` | `native::step_cold`: the cold body of a step runs with the `Exit` stub as the return pc in a frame with no form T code, and with the own return pc in a form T frame |
 
@@ -1887,40 +1887,51 @@ fn t1_frame_a_construct_that_t0_must_make_changes_nothing() {
     });
 }
 
+/// A constructor with a new `[[Prototype]]` (ES5 classes): it keeps a fast shape (`props/refit.rs`), or
+/// is in dictionary mode.
 #[test]
-fn t1_frame_a_construct_in_dictionary_mode() {
-    guarded_for(60, || {
-        let Some((mut iso, fp)) = setup(false, true) else {
-            return;
-        };
-        let (f, object) = (global(&iso, "s2"), global(&iso, "O"));
-        crate::call::construct_receiver(&mut iso.cx, f, f).unwrap();
-        // As `Object.setPrototypeOf(f, O)`.
-        assert!(crate::object::set_proto(&iso.rt, f, object));
-        assert!(crate::shape::is_dictionary(crate::shape::shape_of(f)));
-        iso.collect_garbage();
-        let (s, slot) = construct_sites(fp).swap_remove(2);
-        let run = |iso: &mut Isolate| {
-            prepare_construct(&mut iso.cx, fp, &s, f, f, QUIET);
-            construct_frame(&mut iso.cx, fp, &s, slot)
-        };
-        let t0 = |iso: &mut Isolate| {
-            prepare_construct(&mut iso.cx, fp, &s, f, f, QUIET);
-            assert_eq!(call_push(&mut iso.cx, fp, &s), 0);
-        };
-        assert_eq!(run(&mut iso), 0, "no record");
-        t0(&mut iso);
-        assert_ne!(run(&mut iso), 0, "after 1 construct of T0");
-        // Another object as `prototype`: T0 makes the constructs until the table replaces the entry.
-        let key = iso.rt.atom(crate::runtime::Atom::Prototype);
-        assert!(crate::props::own_replace(&iso.rt, f, key, object));
-        assert_eq!(run(&mut iso), 0, "the old first shape");
-        for _ in 0..520 {
+fn t1_frame_a_construct_of_a_function_with_a_new_parent() {
+    for table in [false, true] {
+        guarded_for(60, move || {
+            let Some((mut iso, fp)) = setup(false, true) else {
+                return;
+            };
+            let (f, object) = (global(&iso, "s2"), global(&iso, "O"));
+            crate::call::construct_receiver(&mut iso.cx, f, f).unwrap();
+            // As `Object.setPrototypeOf(f, O)`.
+            assert!(crate::object::set_proto(&iso.rt, f, object));
+            if table {
+                crate::props::to_dictionary(&iso.rt, f);
+            }
+            assert_eq!(
+                crate::shape::is_dictionary(crate::shape::shape_of(f)),
+                table
+            );
+            iso.collect_garbage();
+            let (s, slot) = construct_sites(fp).swap_remove(2);
+            let run = |iso: &mut Isolate| {
+                prepare_construct(&mut iso.cx, fp, &s, f, f, QUIET);
+                construct_frame(&mut iso.cx, fp, &s, slot)
+            };
+            let t0 = |iso: &mut Isolate| {
+                prepare_construct(&mut iso.cx, fp, &s, f, f, QUIET);
+                assert_eq!(call_push(&mut iso.cx, fp, &s), 0);
+            };
+            assert_eq!(run(&mut iso), 0, "no record");
             t0(&mut iso);
-        }
-        assert_ne!(run(&mut iso), 0, "the new first shape");
-        let this = layout::CONSTRUCT_FRAME_STUB as isize + slot::RECEIVER;
-        let this = state(&iso.cx, fp).words[this as usize];
-        assert_eq!(crate::object::proto_of(this), object);
-    });
+            assert_ne!(run(&mut iso), 0, "after 1 construct of T0");
+            // Another object as `prototype`: T0 makes the next construct. For a function in fast mode
+            // the handler of the site has the new shape then; else the table must replace its entry.
+            let key = iso.rt.atom(crate::runtime::Atom::Prototype);
+            assert!(crate::props::own_replace(&iso.rt, f, key, object));
+            assert_eq!(run(&mut iso), 0, "the old first shape");
+            for _ in 0..if table { 520 } else { 1 } {
+                t0(&mut iso);
+            }
+            assert_ne!(run(&mut iso), 0, "the new first shape");
+            let this = layout::CONSTRUCT_FRAME_STUB as isize + slot::RECEIVER;
+            let this = state(&iso.cx, fp).words[this as usize];
+            assert_eq!(crate::object::proto_of(this), object);
+        });
+    }
 }

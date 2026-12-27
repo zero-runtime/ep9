@@ -211,7 +211,7 @@ var gets = 0, a = read('acc'), ta = type('acc');
 Object.defineProperty(globalThis, 'acc', { configurable: true, get() { return ++gets; } }); print(all(a), all(ta), gets);
 Object.defineProperty(globalThis, 'acc', { configurable: true, get() { return 'other ' + ++gets; } }); print(all(a));
 evalScript("const acc = 'const';"); print(all(a), all(ta), gets);
-globalThis.x1 = 1; globalThis.x2 = 2; delete globalThis.x1;
+for (var i = 0; i < 40; i++) globalThis['x' + i] = i; for (i = 0; i < 39; i++) delete globalThis['x' + i];
 var d = read('dict'), td = type('dict');
 print(all(d), all(td)); globalThis.dict = 1; print(all(d), all(td)); dict = 'two'; print(all(d), all(td));
 delete globalThis.dict; print(all(d), all(td)); globalThis.dict = 3; print(all(d)); print(all(r), all(a));

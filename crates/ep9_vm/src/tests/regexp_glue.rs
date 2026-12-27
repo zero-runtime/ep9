@@ -324,12 +324,13 @@ fn last_index_is_read_and_written_in_place() {
             let o = cx.new_object();
             assert!(cx.regexp_set_last_index(r, o));
             assert_eq!(cx.regexp_last_index(r).unwrap().bits(), o.bits());
-            // Dictionary mode: a delete that is not the last property.
+            // Dictionary mode.
             for i in 0..12 {
                 cx.set(r, format!("p{i}").as_str(), Local::int32(i), true)
                     .unwrap();
             }
             cx.delete(r, "p3").unwrap();
+            crate::props::to_dictionary(rt, r.bits());
             assert!(shape::is_dictionary(shape::shape_of(r.bits())));
             assert!(cx.regexp_set_last_index(r, Local::int32(7)));
             let v = cx.regexp_last_index(r).unwrap();
@@ -444,7 +445,7 @@ fn a_match_result_has_the_spec_properties() {
             let v = cx.get(a, "index").unwrap();
             assert_eq!(text(cx, v), "1");
             cx.delete(b, "input").unwrap();
-            assert!(shape::is_dictionary(shape::shape_of(b.bits())));
+            assert!(!shape::is_dictionary(shape::shape_of(b.bits())));
             let v = cx.get(b, "index").unwrap();
             assert_eq!(text(cx, v), "1");
             assert_eq!(cx.get(b, "indices").unwrap().bits(), ix.bits());

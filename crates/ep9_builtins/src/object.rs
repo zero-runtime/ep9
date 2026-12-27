@@ -843,6 +843,10 @@ fn set_integrity_level<'s>(
     o: Local<'s, JsObject>,
     level: Level,
 ) -> JsResult<bool> {
+    // All steps at once for an ordinary object: they run no JS.
+    if cx.set_own_integrity(o, level == Level::Frozen)? {
+        return Ok(true);
+    }
     // 1. Let status be ? O.[[PreventExtensions]]().
     // 2. If status is false, return false.
     if !cx.prevent_extensions(o)? {

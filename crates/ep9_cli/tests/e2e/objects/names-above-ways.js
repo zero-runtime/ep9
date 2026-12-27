@@ -3,7 +3,9 @@
 // made yet, a name that no storage has, an object with hooks, a table with its own symbol. Each site sees 12
 // shapes first, so the next load asks the cache at once.
 var out = [];
-function table(proto) { var o = Object.create(proto); for (var i = 0; i < 6; i++) o["own" + i] = i; delete o.own2; return o; }
+// To dictionary mode: more deletes than the fast mode takes.
+function slow(o) { for (var i = 0; i < 40; i++) o["t" + i] = i; for (i = 0; i < 40; i++) delete o["t" + i]; return o; }
+function table(proto) { var o = Object.create(proto); for (var i = 0; i < 6; i++) o["own" + i] = i; delete o.own2; return slow(o); }
 var shapes = [];
 for (var i = 0; i < 12; i++) { var o = {}; o["k" + i] = 1; shapes.push(o); }
 function four(what, f, o) {
@@ -24,8 +26,8 @@ four("two above", function (o) { return typeof o.prototype; }, table(table(funct
 // The same names of the receiver itself, in dictionary mode.
 {
   const f = function () {}, s = new String("xyz");
-  delete f.length; Object.setPrototypeOf(f, { z: 1 });
-  s.a = 1; s.b = 1; delete s.a; Object.setPrototypeOf(s, { z: 1 });
+  delete f.length; Object.setPrototypeOf(slow(f), { z: 1 });
+  Object.setPrototypeOf(slow(s), { z: 1 });
   four("a function", function (o) { return typeof o.prototype; }, f);
   four("a string", function (o) { return o.length; }, s);
 }
@@ -41,7 +43,7 @@ four("two above", function (o) { return typeof o.prototype; }, table(table(funct
 
 // Objects with hooks: the receiver, and one above it.
 {
-  const view = new Uint8Array(3); view.a = 1; view.b = 1; delete view.a;
+  const view = slow(new Uint8Array(3));
   const infinity = function (o) { return String(o.Infinity); };
   Object.prototype.Infinity = "named";
   four("Infinity of a view", infinity, view); four("Infinity above", infinity, table(new Uint8Array(3)));

@@ -35,6 +35,8 @@ mod json_stringify_fast;
 mod lazy_force;
 #[path = "noelem_scoped.rs"]
 mod noelem_scoped;
+#[path = "object_refits.rs"]
+mod object_refits;
 #[path = "promise.rs"]
 mod promise;
 #[path = "promise_all_fast.rs"]

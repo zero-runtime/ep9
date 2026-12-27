@@ -578,13 +578,13 @@ fn array_store(rt: &Runtime, a: u64, i: u32, v: u64) -> bool {
 }
 
 /// [`array_store`] for an object `o` of an `elements::plain_elements_kind` (H18-Q3): a missing
-/// element is added to the elements store only if `o` has a fast shape (extensible, no stored
+/// element is added to the elements store only if `o` is extensible with a fast shape (no stored
 /// index key: one makes a dictionary, OM-10) and no object above `o` has an index key. False if
 /// it stored nothing (also an index too far for the elements store, `object::element_set`): the
 /// caller takes the key path. GC point.
 fn plain_store(rt: &Runtime, o: u64, i: u32, v: u64) -> bool {
     if object::element_get(o, i).is_none()
-        && (shape::is_dictionary(shape::shape_of(o)) || shape::store_walks(rt, o))
+        && (!shape::refit::takes_adds(shape::shape_of(o)) || shape::store_walks(rt, o))
     {
         return false;
     }
@@ -595,7 +595,7 @@ fn plain_store(rt: &Runtime, o: u64, i: u32, v: u64) -> bool {
 /// CreateDataProperty (no chain walk): only if `o` has a fast shape (extensible, no stored
 /// index key). False if it stored nothing: the caller takes the key path. GC point.
 fn plain_define(rt: &Runtime, o: u64, i: u32, v: u64) -> bool {
-    if object::element_get(o, i).is_none() && shape::is_dictionary(shape::shape_of(o)) {
+    if object::element_get(o, i).is_none() && !shape::refit::takes_adds(shape::shape_of(o)) {
         return false;
     }
     object::element_set(rt, o, i, v)
@@ -1982,7 +1982,7 @@ pub(crate) fn try_is_extensible(cx: &mut Cx, o: u64) -> Res<bool> {
 }
 
 /// `o.[[PreventExtensions]]()` (§10.1.4.1). Always succeeds for ordinary objects. The
-/// object moves to a non-extensible dictionary shape (OM-10). Not for a proxy (a debug
+/// object gets a shape that is not extensible (`props::prevent_extensions`). Not for a proxy (a debug
 /// assert; [`try_prevent_extensions`] takes one). GC point.
 pub(crate) fn prevent_extensions(rt: &Runtime, o: u64) -> bool {
     if is_extensible(o) {
@@ -2147,7 +2147,7 @@ pub(crate) fn ordinary_define_own_property(cx: &mut Cx, o: u64, key: u64, desc: 
     }
     let rt = cx.rt();
     match slot {
-        // New attributes move a fast object to dictionary mode (OM-10, props.rs).
+        // New attributes give a fast object another shape, or dictionary mode (`props/refit.rs`).
         OwnSlot::Storage => props::own_define(rt, o, key, v, attrs),
         // An Array element: a data value with the attributes of the dense array's level stays in
         // place; anything else is a DICTIONARY entry (H18-Q2; M5-P2 ELEM2; M7-P3 ELEMKINDS).

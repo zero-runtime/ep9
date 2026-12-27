@@ -4,12 +4,17 @@
 const out = [];
 const show = (name, v) => out.push(name + " " + (typeof v === "function" ? "function" : String(v)));
 
-// Objects in dictionary mode: a delete that is not the last property.
+// Objects in dictionary mode: more deletes than the fast mode takes.
+function slow(o) {
+  for (let i = 0; i < 40; i++) o["t" + i] = i;
+  for (let i = 0; i < 40; i++) delete o["t" + i];
+  return o;
+}
 function table(proto, n) {
   const o = Object.create(proto);
   for (let i = 0; i < n; i++) o["own" + i] = i;
   delete o.own0;
-  return o;
+  return slow(o);
 }
 const named = (o) => o.gone;
 const keyed = (o, k) => o[k];
@@ -45,7 +50,7 @@ for (const n of [3, 40]) {
   Object.setPrototypeOf(middle, top); both("the first top", o);
   Object.setPrototypeOf(o, far); both("another prototype", o); both("not for the other", other);
   // A holder in dictionary mode.
-  const holder = { a: 1, b: 2, gone: "in a table" }; delete holder.a;
+  const holder = { a: 1, b: 2, gone: "in a table" }; delete holder.a; slow(holder);
   Object.setPrototypeOf(o, holder); both("a table holds it", o);
   holder.gone = "changed"; both("a table changes it", o);
   delete holder.gone; both("a table loses it", o);
