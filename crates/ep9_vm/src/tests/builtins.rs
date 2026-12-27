@@ -622,6 +622,30 @@ fn table_error(table: &'static BuiltinTable) -> String {
     }
 }
 
+/// The table of an embedder is checked at its first use, in a debug and in a release build. Only the
+/// mark [`BuiltinTable::checked_by_a_test`] takes the check out of a release build; a debug build
+/// checks a marked table too.
+#[test]
+fn a_table_with_no_mark_is_checked_in_every_build() {
+    // Wrong only beside the VM's table: block 0 is the VM's.
+    const OWN: &[BuiltinModule] = &[BuiltinModule::empty("own", crate::natives::VM_BLOCK)];
+    static PLAIN: BuiltinTable = BuiltinTable::new("plain", OWN);
+    static MARKED: BuiltinTable = BuiltinTable::new("marked", OWN).checked_by_a_test();
+    let e = table_error(&PLAIN);
+    assert!(
+        e.contains("`own`: block 0 is out of range or used twice"),
+        "{e}"
+    );
+    // The answer is kept, also a bad one: no later isolate gets the table.
+    assert_eq!(table_error(&PLAIN), e);
+    let want = if cfg!(debug_assertions) {
+        Err(e)
+    } else {
+        Ok(())
+    };
+    assert_eq!(builtins::check(Some(&MARKED)), want);
+}
+
 /// Install adds keys in table order, and a key added to a constructor first makes its lazy
 /// `prototype` (`props::own_add`). `EPSILON` before `prototype` passed the checks, then
 /// install met `prototype` twice: a panic in debug builds, a dictionary-mode `%Number%` in

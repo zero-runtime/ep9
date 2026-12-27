@@ -22,6 +22,8 @@ fn read_golden(module: &str) -> String {
         .replace("\r\n", "\n")
 }
 
+/// A release build does not check `TABLE` at a start (`BuiltinTable::checked_by_a_test`), so this test
+/// is the check. It runs in the debug and in the release profile.
 #[test]
 fn the_table_passes_the_checks() {
     assert_eq!(check_tables(&[VM_BUILTINS, &TABLE]), Ok(()));
