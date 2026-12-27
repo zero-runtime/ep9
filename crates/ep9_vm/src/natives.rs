@@ -740,7 +740,9 @@ pub(crate) const VM_MODULE: BuiltinModule = BuiltinModule {
 };
 
 /// The VM's own table; realm init walks it before `IsolateConfig::builtins`.
-pub(crate) static VM_TABLE: BuiltinTable = BuiltinTable::new("vm", &[VM_MODULE]);
+/// (`tests/builtin_ids.rs` `the_vm_table_passes_the_checks` checks it.)
+pub(crate) static VM_TABLE: BuiltinTable =
+    BuiltinTable::new("vm", &[VM_MODULE]).checked_by_a_test();
 
 // ---- functions ---------------------------------------------------------------------------------
 

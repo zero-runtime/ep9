@@ -410,7 +410,7 @@ history	H13-snapshot-stable-indices.md	crates/ep9_vm/src/realm.rs:266	4 Data (M7
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1454	crates/ep9_vm/src/builtins.rs	^pub struct PropDef \{	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1534	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinModule \{	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1622	crates/ep9_vm/src/builtins.rs	^pub struct BuiltinTable \{	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1804	crates/ep9_vm/src/builtins.rs	^pub fn check_tables\(	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:1821	crates/ep9_vm/src/builtins.rs	^pub fn check_tables\(	0
 # M7-P3 A2-ENTRY (C-10): `mod native` and `Cx::runtime_table` are no longer behind `spike-native`;
 # these rows say where 18492a40 (tag m7-p2) put the lines they name.
 history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/lib.rs:102-103	| Failed deopt (2026-10-29) |	18492a40	^#\[cfg\(feature \= \"spike\-native\"\)\]$
@@ -718,3 +718,5 @@ pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:247	crates/ep
 # line number that it had at an older commit too, for another line.
 history	H17-object-layout.md	crates/ep9_vm/src/wrapper.rs:31	Checked at 9b41bc3 (an addendum to row 3 above	146817afd	^    let o = object::new_object_with_fields\(rt, kind::PRIMITIVE_WRAPPER, proto, fixed::WRAPPER\);$
 pin	H19-strings.md	`:189`	crates/ep9_vm/src/conv.rs	^pub\(crate\) fn to_number\(cx: &mut Cx, b: u64\) -> Res<f64> \{	0
+# START-CHECK: the line of the table of the VM that H20:74 names is now two lines, with the mark `checked_by_a_test`.
+pin	H20-builtin-abi.md	crates/ep9_vm/src/natives.rs:744	crates/ep9_vm/src/natives.rs	^pub\(crate\) static VM_TABLE: BuiltinTable =$	0
