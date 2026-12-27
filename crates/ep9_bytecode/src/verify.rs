@@ -156,7 +156,7 @@ fn unit_err<T>(kind: VerifyErrorKind) -> Result<T, VerifyError> {
 /// Verifies `unit` and wraps it as a [`VerifiedUnit`].
 pub fn verify(unit: CompiledUnit) -> Result<VerifiedUnit, VerifyError> {
     verify_ref(&unit)?;
-    Ok(VerifiedUnit(unit))
+    Ok(VerifiedUnit::passed(unit))
 }
 
 /// Verifies `unit` in place.

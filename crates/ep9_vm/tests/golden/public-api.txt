@@ -2541,6 +2541,7 @@ ep9_vm::internals::regexp_iterator::RUNNING :: const RUNNING: i32
 ep9_vm::internals::regexp_iterator::STATE :: const STATE: usize
 ep9_vm::internals::regexp_iterator::STRING :: const STRING: usize
 ep9_vm::internals::regexp_iterator::UNICODE :: const UNICODE: i32
+ep9_vm::internals::vm_stack_addresses :: #[doc(hidden)] fn vm_stack_addresses(&Isolate) -> core::ops::range::Range<usize>
 ep9_vm::json_vector :: fn json_vector() -> bool
 ep9_vm::layout :: #[doc(hidden)] mod layout
 ep9_vm::layout::ACCESS_ENTERED :: const ACCESS_ENTERED: u64

@@ -946,6 +946,19 @@ pub fn advise_huge_room<T>(v: &mut Vec<T>) {
     }
 }
 
+impl Reservation {
+    /// Tells the OS to use no huge page in the range, for memory that most programs use a few pages of. A
+    /// Linux system can give huge pages to every program with no advice (`transparent_hugepage/enabled` is
+    /// `always`): then the first touch takes 2 MiB. (`MADV_NOHUGEPAGE`; nothing on other systems.) A huge page
+    /// that holds a part of the range is not used either. Advice only, as [`Reservation::advise_huge`].
+    pub fn advise_small(&self, offset: usize, len: usize) {
+        if let Ok(addr) = self.subrange(offset, len) {
+            // SAFETY: `subrange` checked that the range lies inside this reservation.
+            unsafe { sys::advise_small(addr, len) };
+        }
+    }
+}
+
 /// True if the OS gives huge pages of [`HUGE_PAGE`] bytes for an advice. Linux: the setting is not "never", and a
 /// page has 4 KiB (with pages of 64 KiB the setting is there too, but a huge page has 512 MiB). It asks once.
 pub fn has_huge_pages() -> bool {

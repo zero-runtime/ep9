@@ -186,6 +186,12 @@ pub(crate) unsafe fn commit(addr: usize, size: usize) -> io::Result<()> {
 /// None. (The unix form has a contract.)
 pub(crate) unsafe fn advise_huge(_addr: usize, _size: usize) {}
 
+/// Nothing: Windows gives no large page by itself ([`crate::Reservation::advise_small`]).
+///
+/// # Safety
+/// None. (The unix form has a contract.)
+pub(crate) unsafe fn advise_small(_addr: usize, _size: usize) {}
+
 /// Nothing: Windows has no such call ([`crate::Reservation::populate`]).
 ///
 /// # Safety
