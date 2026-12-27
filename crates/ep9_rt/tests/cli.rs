@@ -176,6 +176,65 @@ fn a_forged_place_of_a_timer_is_none() {
     assert_eq!(got, (Some(0), "last\n"), "{}", out.stderr);
 }
 
+/// A view can lose its bytes in the last conversion before a random fill, and a program can give it a length
+/// that it does not have. node ends the process there (a CHECK), so no `.out` of node shows it: here it is a
+/// RangeError, no byte is written and no callback runs.
+#[test]
+fn a_random_fill_stays_in_its_view() {
+    let src = "const c = require('crypto');
+        const over = (...lengths) => {
+            const b = new Uint8Array(new ArrayBuffer(64), 16, 32);
+            Object.defineProperty(b, 'byteLength', { get: () => lengths.length > 1 ? lengths.shift() : lengths[0] });
+            return [b, () => {}];
+        };
+        const lose = (f, ...place) => {
+            const buffer = new ArrayBuffer(64, { maxByteLength: 128 });
+            return [new Uint8Array(buffer, ...place), () => f(buffer)];
+        };
+        const cases = {
+            detached: () => lose((b) => structuredClone(b, { transfer: [b] })),
+            'a short buffer': () => lose((b) => b.resize(10)),
+            'a view out of bounds': () => lose((b) => b.resize(60), 0, 64),
+            'a length above the view': () => over(1000),
+            'a length below the offset': () => over(32, 1),
+            'a length with a fraction': () => over(32, 4.5),
+            'a length that is no number': () => over(32, NaN),
+        };
+        for (const [name, make] of Object.entries(cases)) {
+            for (const form of [c.randomFillSync, c.randomFill]) {
+                const [b, change] = make();
+                let count = 0;
+                const last = name.startsWith('a length') ? 1 : 2;
+                const element = { valueOf() { if (++count === last) change(); return 1; } };
+                Object.defineProperty(b, 'BYTES_PER_ELEMENT', { value: element });
+                try {
+                    form(b, 2, last === 1 ? undefined : 20, () => print(name, 'called'));
+                    print(name, 'no error');
+                } catch (e) {
+                    const { buffer } = b;
+                    print(name, e.name, count, buffer.detached || new Uint8Array(buffer).every((x) => x === 0));
+                }
+            }
+        }";
+    let want: String = [
+        ("detached", 2),
+        ("a short buffer", 2),
+        ("a view out of bounds", 2),
+        ("a length above the view", 1),
+        ("a length below the offset", 1),
+        ("a length with a fraction", 1),
+        ("a length that is no number", 1),
+    ]
+    .iter()
+    .map(|(name, count)| format!("{name} RangeError {count} true\n").repeat(2))
+    .collect();
+    for args in [&["-e", src][..], &["--gc-stress", "-e", src]] {
+        let out = ep9rt(args, &[]);
+        assert_eq!(out.stdout, want, "{}", out.stderr);
+        assert_eq!(out.code, Some(0), "{}", out.stderr);
+    }
+}
+
 #[test]
 fn t1_7_the_startup_trace_has_every_phase() {
     let out = ep9rt(&["-e", "0"], &[("EP9_RT_TRACE", "startup")]);

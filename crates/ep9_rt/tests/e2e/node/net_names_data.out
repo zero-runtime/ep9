@@ -1,0 +1,102 @@
+{
+  '100': 'Continue',
+  '101': 'Switching Protocols',
+  '102': 'Processing',
+  '103': 'Early Hints',
+  '200': 'OK',
+  '201': 'Created',
+  '202': 'Accepted',
+  '203': 'Non-Authoritative Information',
+  '204': 'No Content',
+  '205': 'Reset Content',
+  '206': 'Partial Content',
+  '207': 'Multi-Status',
+  '208': 'Already Reported',
+  '226': 'IM Used',
+  '300': 'Multiple Choices',
+  '301': 'Moved Permanently',
+  '302': 'Found',
+  '303': 'See Other',
+  '304': 'Not Modified',
+  '305': 'Use Proxy',
+  '307': 'Temporary Redirect',
+  '308': 'Permanent Redirect',
+  '400': 'Bad Request',
+  '401': 'Unauthorized',
+  '402': 'Payment Required',
+  '403': 'Forbidden',
+  '404': 'Not Found',
+  '405': 'Method Not Allowed',
+  '406': 'Not Acceptable',
+  '407': 'Proxy Authentication Required',
+  '408': 'Request Timeout',
+  '409': 'Conflict',
+  '410': 'Gone',
+  '411': 'Length Required',
+  '412': 'Precondition Failed',
+  '413': 'Payload Too Large',
+  '414': 'URI Too Long',
+  '415': 'Unsupported Media Type',
+  '416': 'Range Not Satisfiable',
+  '417': 'Expectation Failed',
+  '418': "I'm a Teapot",
+  '421': 'Misdirected Request',
+  '422': 'Unprocessable Entity',
+  '423': 'Locked',
+  '424': 'Failed Dependency',
+  '425': 'Too Early',
+  '426': 'Upgrade Required',
+  '428': 'Precondition Required',
+  '429': 'Too Many Requests',
+  '431': 'Request Header Fields Too Large',
+  '451': 'Unavailable For Legal Reasons',
+  '500': 'Internal Server Error',
+  '501': 'Not Implemented',
+  '502': 'Bad Gateway',
+  '503': 'Service Unavailable',
+  '504': 'Gateway Timeout',
+  '505': 'HTTP Version Not Supported',
+  '506': 'Variant Also Negotiates',
+  '507': 'Insufficient Storage',
+  '508': 'Loop Detected',
+  '509': 'Bandwidth Limit Exceeded',
+  '510': 'Not Extended',
+  '511': 'Network Authentication Required'
+} ACL,BIND,CHECKOUT,CONNECT,COPY,DELETE,GET,HEAD,LINK,LOCK,M-SEARCH,MERGE,MKACTIVITY,MKCALENDAR,MKCOL,MOVE,NOTIFY,OPTIONS,PATCH,POST,PROPFIND,PROPPATCH,PURGE,PUT,QUERY,REBIND,REPORT,SEARCH,SOURCE,SUBSCRIBE,TRACE,UNBIND,UNLINK,UNLOCK,UNSUBSCRIBE 35 16384
+enumerable,configurable accessor get true MessageEvent
+symbol 3 600 auto TLSv1.2 TLSv1.3
+true NODATA=ENODATA FORMERR=EFORMERR SERVFAIL=ESERVFAIL NOTFOUND=ENOTFOUND NOTIMP=ENOTIMP REFUSED=EREFUSED BADQUERY=EBADQUERY BADNAME=EBADNAME BADFAMILY=EBADFAMILY BADRESP=EBADRESP CONNREFUSED=ECONNREFUSED TIMEOUT=ETIMEOUT EOF=EOF FILE=EFILE NOMEM=ENOMEM DESTRUCTION=EDESTRUCTION BADSTR=EBADSTR BADFLAGS=EBADFLAGS NONAME=ENONAME BADHINTS=EBADHINTS NOTINITIALIZED=ENOTINITIALIZED LOADIPHLPAPI=ELOADIPHLPAPI ADDRGETNETWORKPARAMS=EADDRGETNETWORKPARAMS CANCELLED=ECANCELLED
+NODATA=ENODATA FORMERR=EFORMERR SERVFAIL=ESERVFAIL NOTFOUND=ENOTFOUND NOTIMP=ENOTIMP REFUSED=EREFUSED BADQUERY=EBADQUERY BADNAME=EBADNAME BADFAMILY=EBADFAMILY BADRESP=EBADRESP CONNREFUSED=ECONNREFUSED TIMEOUT=ETIMEOUT EOF=EOF FILE=EFILE NOMEM=ENOMEM DESTRUCTION=EDESTRUCTION BADSTR=EBADSTR BADFLAGS=EBADFLAGS NONAME=ENONAME BADHINTS=EBADHINTS NOTINITIALIZED=ENOTINITIALIZED LOADIPHLPAPI=ELOADIPHLPAPI ADDRGETNETWORKPARAMS=EADDRGETNETWORKPARAMS CANCELLED=ECANCELLED
+lookup,lookupService,Resolver,getDefaultResultOrder,setDefaultResultOrder,setServers,NODATA,FORMERR,SERVFAIL,NOTFOUND,NOTIMP,REFUSED,BADQUERY,BADNAME,BADFAMILY,BADRESP,CONNREFUSED,TIMEOUT,EOF,FILE,NOMEM,DESTRUCTION,BADSTR,BADFLAGS,NONAME,BADHINTS,NOTINITIALIZED,LOADIPHLPAPI,ADDRGETNETWORKPARAMS,CANCELLED,getServers,resolve,resolve4,resolve6,resolveAny,resolveCaa,resolveCname,resolveMx,resolveNaptr,resolveNs,resolvePtr,resolveSoa,resolveSrv,resolveTlsa,resolveTxt,reverse false
+{
+  '0': 'Z_OK',
+  '1': 'Z_STREAM_END',
+  '2': 'Z_NEED_DICT',
+  Z_OK: 0,
+  Z_STREAM_END: 1,
+  Z_NEED_DICT: 2,
+  Z_ERRNO: -1,
+  Z_STREAM_ERROR: -2,
+  Z_DATA_ERROR: -3,
+  Z_MEM_ERROR: -4,
+  Z_BUF_ERROR: -5,
+  Z_VERSION_ERROR: -6,
+  '-1': 'Z_ERRNO',
+  '-2': 'Z_STREAM_ERROR',
+  '-3': 'Z_DATA_ERROR',
+  '-4': 'Z_MEM_ERROR',
+  '-5': 'Z_BUF_ERROR',
+  '-6': 'Z_VERSION_ERROR'
+} true 0,1,2,Z_OK,Z_STREAM_END,Z_NEED_DICT,Z_ERRNO,Z_STREAM_ERROR,Z_DATA_ERROR,Z_MEM_ERROR,Z_BUF_ERROR,Z_VERSION_ERROR,-1,-2,-3,-4,-5,-6
+null 171 fc83f3ca0150890431c60aff32668506bd0ffed9 Infinity
+null { enumerable: 56, 'enumerable,configurable accessor': 1 } { enumerable: 171 } { enumerable: 18 } { 'writable,enumerable,configurable': 63 } true
+get 0 set 1 true writable,enumerable,configurable writable,enumerable,configurable 5
+79a68da6a180ce1985648de01aef37e18cb26a55 writable,enumerable,configurable
+107 true enumerable enumerable enumerable,configurable writable,enumerable,configurable
+0 1113 05c1e3736eba53f6206480bd21b3b44882b21efe
+4 35 124b2e9848eddb77f22e6a3f8608687797099daa
+6 403 ab5003ed65d833ecb49a64f3a9fc8c015e3a86cb
+0 0 6 2 4 3 false 4 TypeError: Cannot convert a Symbol value to a string TypeError: mine
+isIP 1 object writable,enumerable,configurable
+isIPv4 1 object writable,enumerable,configurable
+isIPv6 1 object writable,enumerable,configurable

@@ -15,7 +15,7 @@
 //! | `node:buffer` (and the global `Buffer`) | Rust (`buffer/`, a port of node's, MIT) | first use |
 //! | `node:assert`, `node:assert/strict` | `lib/assert.js` (a port of node's, MIT) on `lib/comparisons.js`; `assert.rs` reads the source line of a failed `assert.ok` | first use |
 //! | `node:stream`, `node:stream/consumers`, `node:readline` | `lib/stream.js`, `lib/readline.js` (ports of parts of node's, MIT; `stream.rs`) | first use |
-//! | `node:crypto` and the global `crypto` | Rust (`crypto.rs`, `crypto/`: hash functions, random values) + `lib/crypto.js` (a port of parts of node's, MIT) | first use |
+//! | `node:crypto` and the global `crypto` | Rust (`crypto.rs`, `crypto/`: hash functions, random values; a port of parts of node's, MIT) | first use |
 //! | `node:child_process` | Rust (`child.rs`, `child/`: `ep9_platform::child`, threads that wait, a handle of the loop) + `lib/child_process.js` (a port of node's, MIT) | first use |
 //! | `node:string_decoder` | Rust (`string_decoder.rs`, a port of node's, MIT) | first use |
 //! | `node:perf_hooks`, `node:v8` | Rust (`perf_hooks.rs`): `performance`, `startupSnapshot.isBuildingSnapshot` | first use |
@@ -39,7 +39,7 @@
 //! | (the globals `DOMException`, `structuredClone`) | `crate::clone` (Rust) + `lib/domexception.js` (a port of node's, MIT), cached as `K.mods["ep9:domexception"]` | first use |
 //! | `node:url` | the WHATWG part (research 38 phase U4b): functions and classes of the record `K.mods["ep9:url"]` (`web/url.rs`, `web/lib/url.js`, which the bootstrap runs for the globals `URL` and `URLSearchParams`); the older half (`url.parse`): `more.rs` + `lib/url_legacy.js` (a port of node's, MIT) | first use; `lib/url_legacy.js` at the first call of an older function |
 //! | `node:querystring`, `node:timers/promises`, `node:stream/promises` | `more.rs` + `lib/querystring.js`, `lib/timers_promises.js`, `lib/stream_more.js` (also `stream.pipeline` and `Readable.from`): ports of node's, MIT | first use |
-//! | `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | only the names (`net_names.rs`, `lib/net_names.js`): a program that imports them starts; a call throws an error that names the function | first use |
+//! | `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | only the names (`net_names.rs`): a program that imports them starts; a call throws an error that names the function | first use |
 //!
 //! Rule 2 of design section 8 (made at first use) holds for all but `node:timers`, whose object
 //! holds the 6 timer functions that the bootstrap makes anyway. Every other id of the built-in
@@ -212,7 +212,7 @@ const CHILD_PROCESS: &[&str] = &[
     "spawnSync",
 ];
 
-/// The named exports of `node:crypto` (own keys that `lib/crypto.js` sets).
+/// The named exports of `node:crypto` (own keys that `crypto.rs` sets).
 const CRYPTO: &[&str] = &[
     "argon2",
     "argon2Sync",

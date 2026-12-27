@@ -571,6 +571,15 @@ pub(crate) fn bytes_text<'s>(cx: &mut Cx<'s>, bytes: Vec<u8>, enc: Enc) -> JsRes
     })
 }
 
+/// The bytes of a string in `enc`: those of `Buffer.from(s, enc)`, with no call of it.
+pub(crate) fn text_bytes<'s>(
+    cx: &mut Cx<'s>,
+    s: Local<'s, ep9_vm::JsString>,
+    enc: Enc,
+) -> JsResult<Vec<u8>> {
+    with_text(cx, s, |t| codec::encode(t, enc, codec::byte_len(t, enc)))
+}
+
 /// The UTF-8 bytes of a string.
 pub(crate) fn utf8_bytes<'s>(cx: &mut Cx<'s>, s: Local<'s, ep9_vm::JsString>) -> JsResult<Vec<u8>> {
     with_text(cx, s, |t| codec::encode(t, Enc::Utf8, usize::MAX))

@@ -1,0 +1,140 @@
+handle, update that records true 2,true,2,true
+handle, update as a getter true get,get
+handle, update that says no Error ERR_CRYPTO_HASH_UPDATE_FAILED: Hash update failed 
+handle, update that throws RangeError undefined: mine 
+handle, update that is none TypeError undefined: this[kHandle].update is not a function 
+handle, update that is digest d41d8cd98f00b204e9800998ecf8427e 
+handle, digest that records true hex,true
+handle, digest with another value [ 5, 'ERR_CRYPTO_HASH_FINALIZED' ] 
+handle, digest that throws [ 'mine', 'd41d8cd98f00b204e9800998ecf8427e' ] 
+handle, the first digest as a getter TypeError undefined: this[kHandle].digest is not a function 
+handle, digest that comes with the text true 
+handle, _transform false a,utf8,0
+handle, _flush undefined 0,mine,done
+handle, a copy 0cc175b9c0f1b6a831c399e269772661 
+handle, hash() true 
+prototype, update that records true 2,true,2,true
+prototype, update as a getter true get,get
+prototype, update that says no Error ERR_CRYPTO_HASH_UPDATE_FAILED: Hash update failed 
+prototype, update that throws RangeError undefined: mine 
+prototype, update that is none TypeError undefined: this[kHandle].update is not a function 
+prototype, update that is digest d41d8cd98f00b204e9800998ecf8427e 
+prototype, digest that records true hex,true
+prototype, digest with another value [ 5, 'ERR_CRYPTO_HASH_FINALIZED' ] 
+prototype, digest that throws [ 'mine', 'd41d8cd98f00b204e9800998ecf8427e' ] 
+prototype, the first digest as a getter TypeError undefined: this[kHandle].digest is not a function 
+prototype, digest that comes with the text true 
+prototype, _transform false a,utf8,0
+prototype, _flush undefined 0,mine,done
+prototype, a copy mine 
+prototype, hash() true 
+no update TypeError undefined: this[kHandle].update is not a function 
+the first one again true 
+another prototype mine 
+no prototype TypeError undefined: this[kHandle].update is not a function 
+an heir of the handle TypeError undefined: Illegal invocation 
+a proxy of the handle TypeError undefined: Illegal invocation update
+sync, 1, then 2: bytes 1 to 41 element number,element number
+sync, 2, then 1: bytes 20 to 40 element number,element number
+sync, no size: bytes 20 to 40 element number,length number,length number
+sync, the order: bytes 0 to 8 BYTES_PER_ELEMENT,byteLength,BYTES_PER_ELEMENT number,byteLength number,byteLength,BYTES_PER_ELEMENT number,byteLength number
+sync, a wrong offset: TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received type string ('a') none 
+sync, a wrong size: TypeError ERR_INVALID_ARG_TYPE: The "size" argument must be of type number. Received type string ('a') none element number,length number
+sync, the text of the length: RangeError ERR_OUT_OF_RANGE: The value of "size + offset" is out of range. It must be <= text. Received 68 none length number,length number,length string
+sync, a length that shrinks: RangeError ERR_OUT_OF_RANGE: The value of "size + offset" is out of range. It must be <= 20. Received 30 none length number,length number,length string
+sync, element 2: TypeError undefined: Cannot mix BigInt and other types, use explicit conversions none 
+sync, element Symbol(x): TypeError undefined: Cannot convert a Symbol value to a number none 
+sync, element 2: bytes 4 to 44 
+sync, element true: bytes 2 to 22 
+sync, element null: bytes 2 to 22 
+sync, element NaN: bytes 2 to 22 
+sync, element 0.5: bytes 1 to 11 
+sync, element -1: RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 && <= 64. Received -2 none 
+sync, element [object Object]: RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 && <= 64. Received NaN none 
+sync, length 64: TypeError undefined: Cannot convert a BigInt value to a number none 
+sync, length 64: TypeError undefined: Cannot convert a BigInt value to a number none 
+sync, length Symbol(x): TypeError undefined: Cannot convert a Symbol value to a number none 
+sync, length Symbol(x): TypeError undefined: Cannot convert a Symbol value to a number none 
+sync, length 64: bytes 2 to 22 
+sync, length 64: bytes 2 to 64 
+sync, length null: RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 && <= 0. Received 2 none 
+sync, length null: RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 && <= 0. Received 2 none 
+sync, length 8: RangeError ERR_OUT_OF_RANGE: The value of "size + offset" is out of range. It must be <= 8. Received 22 none 
+sync, a BigInt as the 2nd length: bytes 2 to 10 length number,length number
+sync, a BigInt as the 2nd length: RangeError ERR_OUT_OF_RANGE: The value of "size + offset" is out of range. It must be <= 64. Received 66 none length number,length number,length string
+sync, an offset above 2 ** 32: bytes 5 to 15 
+sync, fewer bytes 30 true true
+sync, more bytes 100 true true
+async, 1, then 2: bytes 1 to 41 element number,element number
+async, 2, then 1: bytes 20 to 40 element number,element number
+async, no size: bytes 20 to 40 element number,length number,length number
+async, the order: bytes 0 to 8 BYTES_PER_ELEMENT,byteLength,BYTES_PER_ELEMENT number,byteLength number,byteLength,BYTES_PER_ELEMENT number,byteLength number
+async, a wrong offset: TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received type string ('a') none 
+async, a wrong size: TypeError ERR_INVALID_ARG_TYPE: The "size" argument must be of type number. Received type string ('a') none element number,length number
+async, the text of the length: RangeError ERR_OUT_OF_RANGE: The value of "size + offset" is out of range. It must be <= text. Received 68 none length number,length number,length string
+async, a length that shrinks: RangeError ERR_OUT_OF_RANGE: The value of "size + offset" is out of range. It must be <= 20. Received 30 none length number,length number,length string
+async, element 2: TypeError undefined: Cannot mix BigInt and other types, use explicit conversions none 
+async, element Symbol(x): TypeError undefined: Cannot convert a Symbol value to a number none 
+async, element 2: bytes 4 to 44 
+async, element true: bytes 2 to 22 
+async, element null: bytes 2 to 22 
+async, element NaN: bytes 2 to 22 
+async, element 0.5: bytes 1 to 11 
+async, element -1: RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 && <= 64. Received -2 none 
+async, element [object Object]: RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 && <= 64. Received NaN none 
+async, length 64: TypeError undefined: Cannot convert a BigInt value to a number none 
+async, length 64: TypeError undefined: Cannot convert a BigInt value to a number none 
+async, length Symbol(x): TypeError undefined: Cannot convert a Symbol value to a number none 
+async, length Symbol(x): TypeError undefined: Cannot convert a Symbol value to a number none 
+async, length 64: bytes 2 to 22 
+async, length 64: bytes 2 to 64 
+async, length null: RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 && <= 0. Received 2 none 
+async, length null: RangeError ERR_OUT_OF_RANGE: The value of "offset" is out of range. It must be >= 0 && <= 0. Received 2 none 
+async, length 8: RangeError ERR_OUT_OF_RANGE: The value of "size + offset" is out of range. It must be <= 8. Received 22 none 
+async, a BigInt as the 2nd length: bytes 2 to 10 length number,length number
+async, a BigInt as the 2nd length: RangeError ERR_OUT_OF_RANGE: The value of "size + offset" is out of range. It must be <= 64. Received 66 none length number,length number,length string
+async, an offset above 2 ** 32: bytes 5 to 15 
+async, fewer bytes 30 true true
+async, more bytes 100 true true
+no size, length 64, offset number: TypeError undefined: Cannot mix BigInt and other types, use explicit conversions none 
+no size, length 64, offset bigint: TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received type bigint (2n) none 
+no size, length 64, offset string: TypeError undefined: Cannot mix BigInt and other types, use explicit conversions none 
+no size, length 64, offset function: TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received an instance of Object none offset number
+no size, length Symbol(x), offset number: TypeError undefined: Cannot convert a Symbol value to a number none 
+no size, length Symbol(x), offset bigint: TypeError undefined: Cannot convert a Symbol value to a number none 
+no size, length Symbol(x), offset string: TypeError undefined: Cannot convert a Symbol value to a number none 
+no size, length Symbol(x), offset function: TypeError undefined: Cannot convert a Symbol value to a number none 
+no size, length 64, offset number: bytes 2 to 64 
+no size, length 64, offset bigint: TypeError undefined: Cannot mix BigInt and other types, use explicit conversions none 
+no size, length 64, offset string: TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received type string ('2') none 
+no size, length 64, offset function: TypeError undefined: Cannot mix BigInt and other types, use explicit conversions none offset number
+no size, length null, offset number: bytes 2 to 64 
+no size, length null, offset bigint: TypeError undefined: Cannot mix BigInt and other types, use explicit conversions none 
+no size, length null, offset string: TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received type string ('2') none 
+no size, length null, offset function: TypeError undefined: Cannot mix BigInt and other types, use explicit conversions none offset number
+no size, length undefined, offset number: bytes 2 to 64 
+no size, length undefined, offset bigint: TypeError undefined: Cannot mix BigInt and other types, use explicit conversions none 
+no size, length undefined, offset string: TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received type string ('2') none 
+no size, length undefined, offset function: TypeError undefined: Cannot mix BigInt and other types, use explicit conversions none offset number
+no size, length {}, offset number: RangeError ERR_OUT_OF_RANGE: The value of "size" is out of range. It must be >= 0 && <= 2147483647. Received NaN none 
+no size, length {}, offset bigint: TypeError undefined: Cannot mix BigInt and other types, use explicit conversions none 
+no size, length {}, offset string: TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received type string ('2') none 
+no size, length {}, offset function: TypeError undefined: Cannot mix BigInt and other types, use explicit conversions none offset number
+no size, length 20, offset number: bytes 2 to 20 
+no size, length 20, offset bigint: TypeError undefined: Cannot mix BigInt and other types, use explicit conversions none 
+no size, length 20, offset string: TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received type string ('2') none 
+no size, length 20, offset function: TypeError undefined: Cannot mix BigInt and other types, use explicit conversions none offset number
+no size, 2 conversions: TypeError ERR_INVALID_ARG_TYPE: The "offset" argument must be of type number. Received an instance of Object none length number,offset number
+getRandomValues true byteLength,byteLength number,BYTES_PER_ELEMENT,byteLength,BYTES_PER_ELEMENT number,byteLength number,byteLength,byteLength number
+getRandomValues 64 TypeError undefined: Cannot convert a BigInt value to a number 
+getRandomValues 70000 QuotaExceededError 22: The requested length exceeds 65,536 bytes 
+getRandomValues Symbol(x) TypeError undefined: Cannot convert a Symbol value to a number 
+getRandomValues 70000 QuotaExceededError 22: The requested length exceeds 65,536 bytes 
+getRandomValues 64 true 
+isIP 6 text string,text string
+isIPv4 false text string
+isIPv6 false text string
+randomInt TypeError ERR_INVALID_ARG_TYPE: The "max" argument must be a safe integer. Received an instance of Object 
+randomInt TypeError ERR_INVALID_ARG_TYPE: The "min" argument must be a safe integer. Received an instance of Object 
+randomBytes TypeError ERR_INVALID_ARG_TYPE: The "size" argument must be of type number. Received an instance of Object 
+digest 1B2M2Y8AsgTpgAmY7PhCfg== text string

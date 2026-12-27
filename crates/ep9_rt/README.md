@@ -718,7 +718,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:string_decoder` | `string_decoder.rs` | all |
 | `node:assert`, `node:assert/strict` | `assert.rs`, `lib/assert.js` | all but `CallTracker` |
 | `node:stream`, `node:stream/consumers` | `stream.rs`, `lib/stream.js` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `addAbortSignal`; `text` |
-| `node:crypto`, the global `crypto` | `crypto.rs`, `crypto/`, `lib/crypto.js` | `createHash`, `hash`, `getHashes` with md5, sha1, sha224, sha256, sha384, sha512; `randomBytes`, `randomFill`, `randomFillSync`, `randomInt`, `randomUUID`, `randomUUIDv7`, `getRandomValues`, `timingSafeEqual`, `constants`. Each other function throws an error with its name |
+| `node:crypto`, the global `crypto` | `crypto.rs`, `crypto/` (Rust only) | `createHash`, `hash`, `getHashes` with md5, sha1, sha224, sha256, sha384, sha512; `randomBytes`, `randomFill`, `randomFillSync`, `randomInt`, `randomUUID`, `randomUUIDv7`, `getRandomValues`, `timingSafeEqual`, `constants`. Each other function throws an error with its name |
 | `node:child_process` | `child.rs`, `child/`, `lib/child_process.js` | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
 | `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` | all |
 | `node:readline` | `stream.rs`, `lib/readline.js` | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
@@ -748,7 +748,9 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - A failed `assert.ok(x)` shows the expression, as node does. ep9 reads the source line from the
   file again; for code with no file (`eval`) the message is `0 == true`.
 - A `Hash` becomes a stream at the first use of a name of a stream (node: LazyTransform). It keeps up to
-  1 MiB of the strings, in at most 1,024 pieces, and gives them to the hash in one call; a view goes there at once (its owner can write into it before `digest()`).
+  1 MiB of the strings, in at most 1,024 pieces, and gives them to the hash in one call. A view goes there
+  at once (its owner can write into it before `digest()`), and so do more than 4 KiB of decoded text; a
+  string of more than 128 units goes there before a `copy()`.
 - Random bytes come from the system (`ep9_os`: getrandom, getentropy, BCryptGenRandom). The small ones
   come from a store of 4 KiB per thread, and each byte leaves it once.
 - The hash functions run on the instructions of the processor where it has them: sha1 and sha256 on
@@ -830,7 +832,7 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 | `node:url` | `more.rs` (the older functions and `Url`, as host functions), `lib/url_legacy.js` (their code: it opens at the first call of one), `web/lib/url.js` | all: `parse`, `format`, `resolve`, `resolveObject`, `Url`, `fileURLToPathBuffer` beside the WHATWG part |
 | `node:timers/promises` | `more.rs`, `lib/timers_promises.js` | all. `timers.promises` has accessors until the first read or write of one of its 4 properties, because `import 'node:timers'` reads it |
 | `node:stream/promises`, `stream.pipeline`, `Readable.from` | `more.rs`, `lib/stream_more.js` | all but the parts of a pipeline that need `Duplex.from`, which throw |
-| `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | `net_names.rs`, `lib/net_names.js` | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data and `net.isIP` are real |
+| `node:http`, `node:https`, `node:http2`, `node:net`, `node:tls`, `node:dns`, `node:zlib` | `net_names.rs` (Rust only) | only the names, so that `vite` loads (the vite plugins import it); each function and class throws `ERR_METHOD_NOT_IMPLEMENTED` with its name; the plain data and `net.isIP` are real. `http.MessageEvent` is a getter, as in node, so `require('http')` does not make the class |
 
 ## node:util (map M4 S4 RT-NODE-B, the util part)
 

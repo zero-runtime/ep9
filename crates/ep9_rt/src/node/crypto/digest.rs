@@ -14,7 +14,7 @@
 use ep9_bytecode::sha256;
 use ep9_platform::digest::{sha1_blocks, sha512_blocks};
 
-/// A hash function; `lib/crypto.js` gives its number.
+/// A hash function; its number is in the state of a `Hash`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Alg {
     Md5,
@@ -91,7 +91,7 @@ impl Alg {
     }
 
     /// The bytes of a digest.
-    fn size(self) -> usize {
+    pub(super) fn size(self) -> usize {
         match self {
             Alg::Md5 => 16,
             Alg::Sha1 => 20,
@@ -157,6 +157,8 @@ impl Sum {
         }
     }
 
+    /// (One copy: the engine is built so that each caller gets one.)
+    #[inline(never)]
     pub(super) fn update(&mut self, mut data: &[u8]) {
         let block = self.alg.block();
         let have = (self.count % block as u64) as usize;
@@ -224,6 +226,7 @@ impl Sum {
         (out, self.alg.size())
     }
 
+    #[inline(never)]
     pub(super) fn save(&self) -> [u8; STATE] {
         let mut out = [0u8; STATE];
         let words = match self.words {

@@ -730,7 +730,6 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           lib/assert.js (node:assert; the file keeps the narwhal.js header of
           node's lib/assert.js); lib/stream.js (node:stream; its part
           end-of-stream is by Mathias Buus); lib/readline.js (node:readline);
-          lib/crypto.js (the class Hash of node:crypto);
           lib/abort_controller.js (AbortController and AbortSignal);
           lib/worker_io.js and lib/worker_threads.js (node:worker_threads:
           from node's lib/internal/worker/io.js, lib/worker_threads.js,
@@ -752,9 +751,15 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           lib/timers_promises.js
           (node:timers/promises); lib/stream_more.js (stream.pipeline and
           Readable.from of lib/internal/streams, and node:stream/promises; the
-          pipeline is by Mathias Buus); and lib/net_names.js (the names and
-          the constants of node:http, https, http2, net, tls, dns and zlib,
-          and net.isIP of lib/internal/net.js).
+          pipeline is by Mathias Buus).
+          In Rust, read the same way: crates/ep9_rt/src/node/net_names.rs (the
+          names and the constants of node:http, https, http2, net, tls, dns
+          and zlib, and net.isIP of lib/internal/net.js);
+          crates/ep9_rt/src/node/crypto.rs and the files of
+          crates/ep9_rt/src/node/crypto/ (node:crypto: the class Hash of
+          lib/internal/crypto/hash.js, the random functions, the class
+          Crypto, LazyTransform of lib/internal/streams/lazy_transform.js, and
+          the constants).
           crates/ep9_rt/src/node/timers.rs (the timer functions and the classes
           Timeout and Immediate): lib/timers.js and lib/internal/timers.js in
           Rust, read from the sources in the node v24.22.1 binary; no recorded
@@ -766,8 +771,7 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           SourceMap.js with node's changes; it keeps V8's header). The programs
           of crates/ep9_rt/tests/e2e/module are ep9's own.
           For the tools that start programs, read the same way:
-          lib/crypto.js (hash and the random functions of node:crypto, the
-          class Crypto); lib/child_process.js (node:child_process);
+          lib/child_process.js (node:child_process);
           crates/ep9_rt/src/node/string_decoder.rs (node:string_decoder in Rust,
           also of src/string_decoder.cc); and the parser of
           src/node_dotenv.cc in Rust (crates/ep9_rt/src/node/dotenv.rs).
@@ -779,7 +783,7 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           fs-extra's copy: its entry is below), and the steps of src/node_file.cc
           in Rust (crates/ep9_rt/src/node/fs/cp.rs, ops.rs).
 Copyright: the header of lib/events.js, lib/path.js, lib/vm.js, buffer/class.rs,
-          buffer/methods.rs, lib/fs.js, string_decoder.rs, lib/crypto.js, lib/module*.js, lib/url.js,
+          buffer/methods.rs, lib/fs.js, string_decoder.rs, crypto.rs, lib/module*.js, lib/url.js,
           lib/querystring.js, the lib/internal/streams files and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each

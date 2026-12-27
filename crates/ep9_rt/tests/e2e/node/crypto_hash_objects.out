@@ -1,0 +1,217 @@
+Hash {
+  _options: undefined,
+  Symbol(kHandle): Hash {},
+  Symbol(kState): { Symbol(kFinalized): false }
+} [ '_options', Symbol(kHandle), Symbol(kState) ] [
+  'writable,enumerable,configurable',
+  'writable,enumerable,configurable',
+  'writable,enumerable,configurable'
+]
+Symbol(kFinalized) true writable,enumerable,configurable
+[] true [
+  'update writable,enumerable,configurable update 0',
+  'digest writable,enumerable,configurable digest 0',
+  'constructor writable,configurable Hash 0'
+]
+true true false
+another receiver TypeError Illegal invocation
+[ 'length', 'name', 'prototype' ] writable Hash 2
+constructor writable,configurable Hash 2 length,name,prototype writable
+copy writable,enumerable,configurable copy 1 length,name,prototype writable
+_transform writable,enumerable,configurable _transform 3 length,name,prototype writable
+_flush writable,enumerable,configurable _flush 1 length,name,prototype writable
+update writable,enumerable,configurable update 2 length,name,prototype writable
+digest writable,enumerable,configurable digest 1 length,name,prototype writable
+update of {} TypeError: Cannot read properties of undefined (reading 'Symbol(kFinalized)') undefined message,stack
+update of undefined TypeError: Cannot read properties of undefined (reading 'Symbol(kState)') undefined message,stack
+digest of {} TypeError: Cannot read properties of undefined (reading 'Symbol(kFinalized)') undefined message,stack
+copy of {} TypeError: Cannot read properties of undefined (reading 'Symbol(kFinalized)') undefined message,stack
+no new [ false, true, 0 ]
+new createHash true
+new randomUUID [ 'object', true ]
+new hash true
+new.target true
+subclass [ '_options,count,Symbol(kHandle),Symbol(kState)', true, 1, 1, true ]
+copy of a subclass [ false, true, true ]
+more properties [ true, true ]
+frozen true
+frozen state TypeError: Cannot assign to read only property 'Symbol(kFinalized)' of object '#<Object>' undefined message,stack
+frozen handle true
+another state [ true, { Symbol(kFinalized): true } ]
+a state that is done Error: Digest already called ERR_CRYPTO_HASH_FINALIZED code,message,stack
+open again true
+another handle [ [ [ 'a', 'x' ] ], [ 'y' ] ]
+a handle that is full Error: Hash update failed ERR_CRYPTO_HASH_UPDATE_FAILED code,message,stack
+no handle TypeError
+new Hash(handle) true
+a proxy of a hash [
+  true,
+  'update,Symbol(kState),Symbol(kHandle),digest,Symbol(kState),Symbol(kHandle)'
+]
+a setter for _options [ undefined, 5 ] 2 true false
+a setter for kHandle [ 'object,object', false, false ]
+a setter for kHandle [ 'object,object', false, false ]
+a setter for kHandle [ 'object,object', false, false ]
+a read-only kHandle TypeError: Cannot assign to read only property 'Symbol(kHandle)' of object '#<Hash>' undefined message,stack
+a setter for kState [ 'object,object', false, false ]
+a setter for kState [ 'object,object', false, false ]
+a setter for kState [ 'object,object', false, false ]
+a read-only kState TypeError: Cannot assign to read only property 'Symbol(kState)' of object '#<Hash>' undefined message,stack
+the order of digest() [ 'hex', 'read,text' ]
+a handle with no function [ 'this[kHandle].digest is not a function', 'text' ]
+no handle at all [ "Cannot read properties of null (reading 'digest')", '' ]
+another handle in it [ '0cc175b9c0f1b6a831c399e269772661', 'text' ]
+another function in it [ 'first', 'text' ]
+update in it [ '187ef4436122d1cc2f40dc2b92f0eba0', 'text' ]
+copy, length Error: error:030000B2:digital envelope routines::not XOF or invalid length ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH code,library,message,reason,stack
+copy [ true, true, true ]
+copy with many pieces [ '8c424c6b', 'b2caf887', '8c424c6b' ]
+copy, no options 5
+copy, options [ 'outputLength' ]
+copy after digest Error: Digest already called ERR_CRYPTO_HASH_FINALIZED code,message,stack
+copy of a read handle Error: error:030000BC:digital envelope routines::final error ERR_OSSL_EVP_FINAL_ERROR code,library,message,reason,stack
+options outputLength,functionName,customization
+options, no such hash outputLength,functionName,customization,Digest method not supported
+options of hash outputLength,outputEncoding,functionName,customization
+options true
+options true
+options true
+options true
+options true
+options true
+length 0 Error: error:030000B2:digital envelope routines::not XOF or invalid length ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH code,library,message,reason,stack
+length 0 Error: Output length 0 is invalid for md5, which does not support XOF undefined message,stack
+length 0 Error: error:030000B2:digital envelope routines::not XOF or invalid length ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH code,library,message,reason,stack
+length 0 Error: Output length 0 is invalid for md5, which does not support XOF undefined message,stack
+length 16 d41d8cd98f00b204e9800998ecf8427e
+length 16 0cc175b9c0f1b6a831c399e269772661
+length 17 Error: error:030000B2:digital envelope routines::not XOF or invalid length ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH code,library,message,reason,stack
+length 17 Error: Output length 17 is invalid for md5, which does not support XOF undefined message,stack
+length 1.5 RangeError: The value of "options.outputLength" is out of range. It must be an integer. Received 1.5 ERR_OUT_OF_RANGE code,message,stack
+length 1.5 RangeError: The value of "outputLength" is out of range. It must be an integer. Received 1.5 ERR_OUT_OF_RANGE code,message,stack
+length -1 RangeError: The value of "options.outputLength" is out of range. It must be >= 0 && <= 4294967295. Received -1 ERR_OUT_OF_RANGE code,message,stack
+length -1 RangeError: The value of "outputLength" is out of range. It must be >= 0 && <= 4294967295. Received -1 ERR_OUT_OF_RANGE code,message,stack
+length 4294967296 RangeError: The value of "options.outputLength" is out of range. It must be >= 0 && <= 4294967295. Received 4294967296 ERR_OUT_OF_RANGE code,message,stack
+length 4294967296 RangeError: The value of "outputLength" is out of range. It must be >= 0 && <= 4294967295. Received 4294967296 ERR_OUT_OF_RANGE code,message,stack
+length a TypeError: The "options.outputLength" property must be of type number. Received type string ('a') ERR_INVALID_ARG_TYPE code,message,stack
+length a TypeError: The "outputLength" argument must be of type number. Received type string ('a') ERR_INVALID_ARG_TYPE code,message,stack
+length null TypeError: The "options.outputLength" property must be of type number. Received null ERR_INVALID_ARG_TYPE code,message,stack
+length null TypeError: The "outputLength" argument must be of type number. Received null ERR_INVALID_ARG_TYPE code,message,stack
+functionName TypeError: The "options.functionName" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (5) ERR_INVALID_ARG_TYPE code,message,stack
+customization TypeError: The "options.customization" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (5) ERR_INVALID_ARG_TYPE code,message,stack
+customization TypeError: The "options.customization" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received type number (5) ERR_INVALID_ARG_TYPE code,message,stack
+functionName TypeError: The "options.functionName" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received null ERR_INVALID_ARG_TYPE code,message,stack
+customization TypeError: The "options.customization" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received null ERR_INVALID_ARG_TYPE code,message,stack
+customization TypeError: The "options.customization" property must be of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView. Received null ERR_INVALID_ARG_TYPE code,message,stack
+functionName Error: Digest method not supported undefined message,stack
+customization Error: Digest method not supported undefined message,stack
+customization Error: Digest options are not supported undefined message,stack
+functionName Error: Digest method not supported undefined message,stack
+customization Error: Digest method not supported undefined message,stack
+customization Error: Digest options are not supported undefined message,stack
+functionName TypeError: The property 'options.functionName' must not contain NUL bytes. Received <Buffer 61 00> ERR_INVALID_ARG_VALUE code,message,stack
+customization TypeError: The property 'options.customization' must not contain NUL bytes. Received <Buffer 61 00> ERR_INVALID_ARG_VALUE code,message,stack
+customization TypeError: The property 'options.customization' must not contain NUL bytes. Received <Buffer 61 00> ERR_INVALID_ARG_VALUE code,message,stack
+functionName TypeError: The property 'options.functionName' must not contain NUL bytes. Received Uint8Array(2) [ 0, 0 ] ERR_INVALID_ARG_VALUE code,message,stack
+customization TypeError: The property 'options.customization' must not contain NUL bytes. Received Uint8Array(2) [ 0, 0 ] ERR_INVALID_ARG_VALUE code,message,stack
+customization TypeError: The property 'options.customization' must not contain NUL bytes. Received Uint8Array(2) [ 0, 0 ] ERR_INVALID_ARG_VALUE code,message,stack
+functionName Error: Digest method not supported undefined message,stack
+customization Error: Digest method not supported undefined message,stack
+customization Error: Digest options are not supported undefined message,stack
+digest(Symbol) TypeError: Cannot convert a Symbol value to a string undefined message,stack
+digest after it true
+update(s, utf8) e9820a4f,6aaba9a1,7be7ad8c,75a392a6
+update(s, UTF-8) e9820a4f,6aaba9a1,7be7ad8c,75a392a6
+update(s, latin1) e1fbb0f6,6aaba9a1,7be7ad8c,d6057b38
+update(s, binary) e1fbb0f6,6aaba9a1,7be7ad8c,d6057b38
+update(s, ascii) e1fbb0f6,6aaba9a1,7be7ad8c,d6057b38
+update(s, ucs2) b99645b5,3294c6d6,ac5fd43c,ed4af9bd
+update(s, utf-16LE) b99645b5,3294c6d6,ac5fd43c,ed4af9bd
+update(s, base64) 74e5bb6f,871b897a,187ef443,d41d8cd9
+update(s, base64url) 74e5bb6f,871b897a,187ef443,d41d8cd9
+update(s, hex) 0cc175b9,187ef443,d41d8cd9,d41d8cd9
+update(s, HEX) 0cc175b9,187ef443,d41d8cd9,d41d8cd9
+update(s, buffer) e9820a4f,6aaba9a1,7be7ad8c,75a392a6
+update(s, none) e9820a4f,6aaba9a1,7be7ad8c,75a392a6
+update(s, ) e9820a4f,6aaba9a1,7be7ad8c,75a392a6
+update(s, null) e9820a4f,6aaba9a1,7be7ad8c,75a392a6
+update(s, 0) e9820a4f,6aaba9a1,7be7ad8c,75a392a6
+update(s, 5) e9820a4f,6aaba9a1,7be7ad8c,75a392a6
+update(s, hex) e9820a4f,6aaba9a1,7be7ad8c,75a392a6
+update(s, [object Object]) e9820a4f,6aaba9a1,7be7ad8c,75a392a6
+digest(utf8) �u���1Ù�iw&a
+digest(UTF-8) �u���1Ù�iw&a
+digest(latin1) Áu¹Àñ¶¨1Ãâiw&a
+digest(binary) Áu¹Àñ¶¨1Ãâiw&a
+digest(ascii) Au9@q6(1Cbiw&a
+digest(ucs2) 섌륵ꢶ쌱睩愦
+digest(utf-16LE) 섌륵ꢶ쌱睩愦
+digest(base64) DMF1ucDxtqgxw5niaXcmYQ==
+digest(base64url) DMF1ucDxtqgxw5niaXcmYQ
+digest(hex) 0cc175b9c0f1b6a831c399e269772661
+digest(HEX) 0cc175b9c0f1b6a831c399e269772661
+digest(buffer) <Buffer 0c c1 75 b9 c0 f1 b6 a8 31 c3 99 e2 69 77 26 61>
+digest(none) <Buffer 0c c1 75 b9 c0 f1 b6 a8 31 c3 99 e2 69 77 26 61>
+digest() <Buffer 0c c1 75 b9 c0 f1 b6 a8 31 c3 99 e2 69 77 26 61>
+digest(null) <Buffer 0c c1 75 b9 c0 f1 b6 a8 31 c3 99 e2 69 77 26 61>
+digest(0) <Buffer 0c c1 75 b9 c0 f1 b6 a8 31 c3 99 e2 69 77 26 61>
+digest(5) <Buffer 0c c1 75 b9 c0 f1 b6 a8 31 c3 99 e2 69 77 26 61>
+digest(hex) 0cc175b9c0f1b6a831c399e269772661
+digest([object Object]) <Buffer 0c c1 75 b9 c0 f1 b6 a8 31 c3 99 e2 69 77 26 61>
+digest(undefined) <Buffer 0c c1 75 b9 c0 f1 b6 a8 31 c3 99 e2 69 77 26 61>
+digest(true) <Buffer 0c c1 75 b9 c0 f1 b6 a8 31 c3 99 e2 69 77 26 61>
+odd hex TypeError: The argument 'encoding' is invalid for data of length 3. Received [String: 'hex'] ERR_INVALID_ARG_VALUE code,message,stack
+odd hex 90015098
+odd hex TypeError: The argument 'encoding' is invalid for data of length 3. Received { length: 3, toString: [Function: toString] } ERR_INVALID_ARG_VALUE code,message,stack
+odd hex 90015098
+odd hex TypeError: The argument 'encoding' is invalid for data of length 3. Received 'hex' ERR_INVALID_ARG_VALUE code,message,stack
+odd hex TypeError: The argument 'encoding' is invalid for data of length 3. Received 'Hex' ERR_INVALID_ARG_VALUE code,message,stack
+the reads of an encoding [ 'length', 'Symbol(Symbol.toPrimitive)' ]
+a Buffer.from of the program true,true,true,true,true,true
+a Buffer of the program true,true,true,true,true,true
+many decoded pieces [ true, true ]
+pieces up to the limits true,true true,true true,true true,true true,true true,true true,true true,true true,true true,true true,true
+long decoded pieces in turn true,true true,true true,true true,true
+a long decoded piece after the end false
+a long decoded piece true
+update TypeError: The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received undefined ERR_INVALID_ARG_TYPE code,message,stack
+update TypeError: The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received null ERR_INVALID_ARG_TYPE code,message,stack
+update TypeError: The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type number (5) ERR_INVALID_ARG_TYPE code,message,stack
+update TypeError: The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Object ERR_INVALID_ARG_TYPE code,message,stack
+update TypeError: The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of Array ERR_INVALID_ARG_TYPE code,message,stack
+update TypeError: The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer ERR_INVALID_ARG_TYPE code,message,stack
+update TypeError: The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received type symbol (Symbol(x)) ERR_INVALID_ARG_TYPE code,message,stack
+views true
+_transform [ undefined, [ [] ], false ]
+_flush [ undefined, [ true, [], 'ERR_CRYPTO_HASH_UPDATE_FAILED' ], true ]
+_transform, no callback TypeError: callback is not a function undefined message,stack
+_flush, no callback TypeError: callback is not a function undefined message,stack
+_transform, no callback TypeError: callback is not a function undefined message,stack
+_flush, no callback TypeError: callback is not a function undefined message,stack
+_transform, no callback TypeError: callback is not a function undefined message,stack
+_flush, no callback TypeError: callback is not a function undefined message,stack
+_transform, no callback TypeError: callback is not a function undefined message,stack
+_flush, no callback TypeError: callback is not a function undefined message,stack
+_transform, no callback for the error TypeError: callback is not a function undefined message,stack
+_flush, no push TypeError: this.push is not a function undefined message,stack
+_flush, no push TypeError: this.push is not a function undefined message,stack
+_flush, no push TypeError: this.push is not a function undefined message,stack
+a handle with no update TypeError: this[kHandle].update is not a function undefined message,stack
+a handle with no digest TypeError: this[kHandle].digest is not a function undefined message,stack
+a handle with no update TypeError: this[kHandle].update is not a function undefined message,stack
+a handle with no digest TypeError: this[kHandle].digest is not a function undefined message,stack
+the arguments for a handle [ [ 'a', undefined ], [], [ 'a', undefined ], [ undefined ] ]
+a stream true
+LazyTransform 1 true true true
+constructor writable,configurable ["LazyTransform",null]
+_readableState enumerable,configurable accessor ["",""]
+_writableState enumerable,configurable accessor ["",""]
+_writableState = 5 [ 'writable,enumerable,configurable', 5, true ]
+no bytes after _flush [ true, true ]
+no bytes after _flush [ true, true ]
+no bytes after _flush [ true, true ]
+no bytes for such a handle [ true, true, true, true, [ 0 ] ]
+no bytes after a stream [ true, true ]
+the handle itself [ true, true, false, true, true ]
+update of such a copy Error: Hash update failed ERR_CRYPTO_HASH_UPDATE_FAILED code,message,stack
+open again Error: Hash update failed ERR_CRYPTO_HASH_UPDATE_FAILED code,message,stack
