@@ -411,20 +411,44 @@ fn none_if_full(r: Result<usize>) -> Result<usize> {
 }
 
 /// One write that never waits, by a flag for this one call. `None`: this file or this kernel does not know
-/// the flag, and nothing is written.
+/// the flag (a pipe has it since Linux 6.4), and nothing is written.
 #[cfg(target_os = "linux")]
-fn write_with_flag(fd: i32, bytes: &[u8]) -> Option<Result<usize>> {
+pub(crate) fn write_with_flag(fd: i32, bytes: &[u8]) -> Option<Result<usize>> {
     let part = libc::iovec {
         iov_base: bytes.as_ptr().cast_mut().cast(),
         iov_len: bytes.len(),
     };
+    // SAFETY: the memory of `bytes`, which lives for the call; a write only reads from it.
+    unsafe { with_flag(fd, part, false) }
+}
+
+/// One read of the same kind: the error `WouldBlock` if nothing is there.
+#[cfg(target_os = "linux")]
+pub(crate) fn read_with_flag(fd: i32, buf: &mut [u8]) -> Option<Result<usize>> {
+    let part = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    // SAFETY: the memory of `buf`, which lives for the call.
+    unsafe { with_flag(fd, part, true) }
+}
+
+/// # Safety
+/// The memory `part` is good for a read, and if `read` is true also for a write.
+#[cfg(target_os = "linux")]
+unsafe fn with_flag(fd: i32, part: libc::iovec, read: bool) -> Option<Result<usize>> {
+    let number = if read {
+        libc::SYS_preadv2
+    } else {
+        libc::SYS_pwritev2
+    };
     // (glibc has pwritev2 since 2.26 only, so this is the call of the kernel, with the offset in 2 halves)
-    // SAFETY: one iovec over `bytes`, which lives for the call; the kernel only reads from it. The offset
-    // -1 means the place of the file itself.
+    // SAFETY: one iovec, whose memory is good for the call (the caller). The offset -1 means the place of the
+    // file itself.
     let r = retry(|| unsafe {
         let (one, place, high) = (1_i64, -1_i64, 0_i64);
         libc::syscall(
-            libc::SYS_pwritev2,
+            number,
             i64::from(fd),
             &raw const part,
             one,
@@ -437,9 +461,15 @@ fn write_with_flag(fd: i32, bytes: &[u8]) -> Option<Result<usize>> {
         Err(Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL | libc::ESPIPE)) => {}
         _ => return Some(r),
     }
-    // SAFETY: send reads at most `bytes.len()` bytes of `bytes`, which lives for the call.
-    let r =
-        retry(|| unsafe { libc::send(fd, bytes.as_ptr().cast(), bytes.len(), libc::MSG_DONTWAIT) });
+    let flag = libc::MSG_DONTWAIT;
+    // SAFETY: both use at most the memory `part` (the caller).
+    let r = retry(|| unsafe {
+        if read {
+            libc::recv(fd, part.iov_base, part.iov_len, flag)
+        } else {
+            libc::send(fd, part.iov_base, part.iov_len, flag)
+        }
+    });
     match r.as_ref().map_err(Error::raw_os_error) {
         Err(Some(libc::ENOTSOCK)) => None,
         _ => Some(r),

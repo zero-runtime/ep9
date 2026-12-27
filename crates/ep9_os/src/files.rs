@@ -79,7 +79,7 @@ pub fn system_stats(path: &Path) -> io::Result<SystemStats> {
     sys::system_stats(path)
 }
 
-/// Is the file a terminal?
+/// Is the file a terminal? (On Windows std asks a pipe for its name: only for a file that is none.)
 fn is_terminal(file: &File) -> bool {
     #[cfg(target_os = "linux")]
     return sys::is_terminal(file);
@@ -88,7 +88,8 @@ fn is_terminal(file: &File) -> bool {
 }
 
 /// Can a call on this file wait for another program: is it a pipe, a socket or (`write`: not) a terminal?
-/// It stays so as long as the file is open.
+/// It stays so as long as the file is open. (This question itself never waits. On Windows nearly every other
+/// one does, while any thread or program reads or writes the same open file.)
 pub fn is_pipe(file: &File, write: bool) -> bool {
     #[cfg(unix)]
     {
@@ -100,33 +101,68 @@ pub fn is_pipe(file: &File, write: bool) -> bool {
     }
     #[cfg(windows)]
     {
-        sys::is_pipe(file) || (!write && is_terminal(file))
+        match sys::kind(file) {
+            sys::Kind::Pipe => true,
+            sys::Kind::Device => !write && is_terminal(file),
+            sys::Kind::Other => false,
+        }
     }
 }
 
-/// The most bytes that a pipe takes at once if it takes any (POSIX: at least 512).
-#[cfg(unix)]
-const AT_ONCE: usize = 512;
+/// Has this system calls on a pipe that never wait ([`read_now`], [`write_now`])? (A question before a usual call is
+/// not enough: another thread or program can take the bytes, or the room, between the two.)
+pub const NOW: bool = cfg!(target_os = "linux");
 
-/// `file` is a pipe ([`is_pipe`]): will a read end now, because bytes or the end are there?
-/// (False for a terminal: it is asked nothing.)
-pub fn can_read_now(file: &File) -> bool {
-    #[cfg(unix)]
-    return !is_terminal(file) && sys::ready(file, false);
-    #[cfg(windows)]
-    sys::can_read_now(file)
+/// One read of the open pipe `pipe` that never waits. `None`: there is nothing now, or the system cannot say it
+/// (not [`NOW`], a terminal, a pipe before Linux 6.4). Then a thread has to make the read.
+pub fn read_now(pipe: &File, buf: &mut [u8]) -> Option<io::Result<usize>> {
+    #[cfg(target_os = "linux")]
+    if !is_terminal(pipe) {
+        let fd = std::os::fd::AsRawFd::as_raw_fd(pipe);
+        return none_if_waits(crate::sys::read_with_flag(fd, buf)?);
+    }
+    let _ = (pipe, buf);
+    None
 }
 
-/// `file` is a pipe ([`is_pipe`]): will a write of `count` bytes end now, because there is room? (Windows
-/// has no question for it: false.)
-pub fn can_write_now(file: &File, count: usize) -> bool {
-    #[cfg(unix)]
-    return count <= AT_ONCE && sys::ready(file, true);
-    #[cfg(windows)]
+/// One write to the open pipe `pipe` that never waits. `None`: there is no room now, or the system cannot say it
+/// ([`read_now`]). A socket can take a part of the bytes.
+pub fn write_now(pipe: &File, bytes: &[u8]) -> Option<io::Result<usize>> {
+    #[cfg(target_os = "linux")]
     {
-        let _ = (file, count);
-        false
+        let fd = std::os::fd::AsRawFd::as_raw_fd(pipe);
+        none_if_waits(crate::sys::write_with_flag(fd, bytes)?)
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pipe, bytes);
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn none_if_waits(r: io::Result<usize>) -> Option<io::Result<usize>> {
+    let waits = r
+        .as_ref()
+        .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock);
+    (!waits).then_some(r)
+}
+
+/// One read of the open pipe `pipe`: the count of bytes, 0 at the end. (On Windows std can end the process if
+/// two threads use a pipe that was opened for overlapped calls: `on_pipe` in `windows.rs`.)
+pub fn read_pipe(pipe: &File, buf: &mut [u8]) -> io::Result<usize> {
+    #[cfg(unix)]
+    return io::Read::read(&mut &*pipe, buf);
+    #[cfg(windows)]
+    crate::sys::read_pipe(sys::handle(pipe), buf)
+}
+
+/// One write to the open pipe `pipe` (see [`read_pipe`]); the count of bytes.
+pub fn write_pipe(pipe: &File, bytes: &[u8]) -> io::Result<usize> {
+    #[cfg(unix)]
+    return io::Write::write(&mut &*pipe, bytes);
+    #[cfg(windows)]
+    crate::sys::write_pipe(sys::handle(pipe), bytes)
 }
 
 /// Copies at most `most` bytes with one read; their count, 0 at the end.
@@ -373,7 +409,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
-    fn a_pipe_says_if_a_call_would_wait() {
+    fn a_call_on_a_pipe_that_does_not_wait() {
         #[cfg(unix)]
         type Owned = std::os::fd::OwnedFd;
         #[cfg(windows)]
@@ -384,15 +420,16 @@ mod tests {
             File::from(Owned::from(write)),
         );
         assert!(is_pipe(&read, false) && is_pipe(&write, true));
-        assert!(!can_read_now(&read), "no bytes yet");
-        assert_eq!(can_write_now(&write, 9), cfg!(unix));
-        assert!(!can_write_now(&write, 100_000));
-        std::io::Write::write_all(&mut &write, b"x").unwrap();
-        assert!(can_read_now(&read));
-        std::io::Read::read_exact(&mut &read, &mut [0]).unwrap();
-        assert!(!can_read_now(&read));
-        drop(write);
-        assert!(can_read_now(&read), "the end");
+        // (no wait; before Linux 6.4 the answer is always `None`)
+        let mut buf = [0; 4];
+        let mut read_4 = || read_now(&read, &mut buf).map(|r| r.unwrap());
+        assert_eq!(read_4(), None, "no bytes yet");
+        let all = vec![b'x'; 1 << 20];
+        if NOW && let Some(count) = write_now(&write, &all) {
+            assert!(count.unwrap() < all.len(), "no wait for the rest");
+            assert!(write_now(&write, b"x").is_none(), "no room");
+            assert_eq!(read_4(), Some(4));
+        }
         let path = temp("no-pipe");
         std::fs::write(&path, "x").unwrap();
         assert!(!is_pipe(&File::open(&path).unwrap(), false));

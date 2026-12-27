@@ -293,37 +293,37 @@
       mode = parseFileMode(mode, 'mode');
       mid();
       fd = m.fd(fd);
-      return () => m.fchmod(fd, mode);
+      return (step, id) => m.fchmod(fd, mode, step, id);
     },
     fchown(mid, fd, uid, gid) {
       checkOwner(uid, gid);
       mid();
       fd = m.fd(fd);
-      return () => m.fchown(fd, uid, gid);
+      return (step, id) => m.fchown(fd, uid, gid, step, id);
     },
     fdatasync(mid, fd) {
       mid();
       fd = m.fd(fd);
-      return () => m.fdatasync(fd);
+      return (step, id) => m.fdatasync(fd, step, id);
     },
     fsync(mid, fd) {
       mid();
       fd = m.fd(fd);
-      return () => n.sync(fd);
+      return (step, id) => n.sync(fd, step, id);
     },
     ftruncate(mid, fd, len = 0) {
       validateInteger(len, 'len');
       len = Math.max(0, len);
       mid();
       fd = m.fd(fd);
-      return sameFile(fd, () => m.ftruncate(fd, len), true);
+      return sameFile(fd, (step, id) => m.ftruncate(fd, len, step, id), true);
     },
     futimes(mid, fd, atime, mtime) {
       atime = toUnixTimestamp(atime, 'atime');
       mtime = toUnixTimestamp(mtime, 'mtime');
       mid();
       fd = m.fd(fd);
-      return () => m.futimes(fd, atime, mtime);
+      return (step, id) => m.futimes(fd, atime, mtime, step, id);
     },
     lchown(mid, file, uid, gid) {
       file = getValidatedPath(file);
@@ -659,7 +659,7 @@
     validateFunction(cb);
     callback.open(file, 'r+', (err, fd) => {
       if (err) return cb(err);
-      op(() => m.ftruncate(fd, len), (err) => {
+      op((step, id) => m.ftruncate(fd, len, step, id), (err) => {
         callback.close(fd, (closeErr) => cb(aggregateTwoErrors(closeErr, err)));
       });
     });
@@ -758,7 +758,7 @@
     op(sameFile(fd, work, false, closes), (err, written) => {
       if (err) end(err);
       else if (written !== length) writeAll(fd, isUserFd, view, offset + written, signal, flush, cb, closes);
-      else if (flush) op(() => n.sync(fd), end);
+      else if (flush) op((step, id) => n.sync(fd, step, id), end);
       else end(null);
     });
   }

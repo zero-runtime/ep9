@@ -29,18 +29,18 @@ use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Read as _, Result, Write as _};
 use std::path::Path;
-use std::rc::Rc;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 #[cfg(any(not(unix), test))]
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 
 use super::work::Works;
 use crate::state::Out;
 
 /// The open files.
 pub(crate) struct Files {
-    /// `None`: a stream of the process that the program closed.
-    open: RefCell<BTreeMap<i32, Option<Rc<File>>>>,
+    /// `None`: a stream of the process that the program closed. (A thread that makes a call on a file holds it too:
+    /// a file that closes meanwhile closes after the call.)
+    open: RefCell<BTreeMap<i32, Option<Arc<File>>>>,
     numbers: SharedNumbers,
     /// The whole files that come in pieces, by an id. `lib/fs_async.js` ends each one.
     pieces: RefCell<BTreeMap<i32, Pieces>>,
@@ -195,7 +195,7 @@ impl Files {
         let fd = std::os::fd::AsRawFd::as_raw_fd(&file);
         #[cfg(not(unix))]
         let fd = self.numbers.lock().take();
-        self.open.borrow_mut().insert(fd, Some(Rc::new(file)));
+        self.open.borrow_mut().insert(fd, Some(Arc::new(file)));
         fd
     }
 
@@ -225,13 +225,13 @@ impl Files {
     }
 
     /// The file `fd`.
-    pub(super) fn get(&self, fd: i32) -> Result<Rc<File>> {
+    pub(super) fn get(&self, fd: i32) -> Result<Arc<File>> {
         let known = self.open.borrow().get(&fd).cloned();
         match known {
             Some(file) => file.ok_or_else(no_file),
             None if (0..3).contains(&fd) => {
-                let file = Rc::new(std_file(fd)?);
-                self.open.borrow_mut().insert(fd, Some(Rc::clone(&file)));
+                let file = Arc::new(std_file(fd)?);
+                self.open.borrow_mut().insert(fd, Some(Arc::clone(&file)));
                 Ok(file)
             }
             None => Err(no_file()),
@@ -240,16 +240,14 @@ impl Files {
 
     /// Reads into `buf` at `at`, or at the place of the file; the count of bytes (0: the end).
     pub(super) fn read(&self, fd: i32, buf: &mut [u8], at: Option<u64>) -> Result<usize> {
-        read_of(&*self.get(fd)?, is_console(fd), buf, at)
+        read_of(&*self.get(fd)?, fd, buf, at)
     }
 
     /// The file `fd`, to be read as a whole from its place on.
     pub(super) fn whole(&self, fd: i32) -> Result<Whole> {
-        let mut whole = Whole::new(self.get(fd)?, is_console(fd));
-        if no_size(fd) {
-            whole.size = 0;
-        }
-        Ok(whole)
+        let file = self.get(fd)?;
+        let size = size_of_open(&file);
+        Ok(Whole { file, fd, size })
     }
 
     /// Begins a whole file of `size` bytes (0: not known) that comes in pieces; its id.
@@ -309,26 +307,22 @@ impl Files {
                 return r.map_err(write_error);
             }
         }
-        write_of(&file, bytes, at)
+        write_of(&file, fd, bytes, at)
     }
 }
 
-/// One read of the system from `file` at `at`, or at its place. `console`: it is the terminal of Windows.
-pub(super) fn read_of(
-    file: &File,
-    console: bool,
-    buf: &mut [u8],
-    at: Option<u64>,
-) -> Result<usize> {
+/// One read of the system from `file`, whose number is `fd`, at `at` or at its place.
+pub(super) fn read_of(file: &File, fd: i32, buf: &mut [u8], at: Option<u64>) -> Result<usize> {
     match at {
-        Some(at) => read_result(again(|| read_at(file, buf, at))),
-        None => read_next(file, console, buf),
+        Some(at) if !is_std_pipe(fd) => read_result(again(|| read_at(file, buf, at))),
+        _ => read_next(file, fd, buf),
     }
 }
 
-/// One write of the system to `file` at `at`, or at its place.
-pub(super) fn write_of(mut file: &File, bytes: &[u8], at: Option<u64>) -> Result<usize> {
+/// One write of the system to `file`, whose number is `fd`, at `at` or at its place.
+pub(super) fn write_of(mut file: &File, fd: i32, bytes: &[u8], at: Option<u64>) -> Result<usize> {
     let r = again(|| match at {
+        _ if is_std_pipe(fd) => ep9_os::files::write_pipe(file, bytes),
         Some(at) => write_at(file, bytes, at),
         None => file.write(bytes),
     });
@@ -362,16 +356,16 @@ fn again(mut f: impl FnMut() -> Result<usize>) -> Result<usize> {
 }
 
 /// True for a stream of the process that is a terminal of Windows: std gives the system the text in
-/// the form that it wants (UTF-16).
-pub(super) fn is_console(fd: i32) -> bool {
-    use std::io::IsTerminal as _;
-    cfg!(windows)
-        && match fd {
-            0 => std::io::stdin().is_terminal(),
-            1 => std::io::stdout().is_terminal(),
-            2 => std::io::stderr().is_terminal(),
-            _ => false,
-        }
+/// the form that it wants (UTF-16). (Not `is_terminal` of std: that asks for the name of a pipe, and waits while a
+/// thread reads it.)
+fn is_console(fd: i32) -> bool {
+    cfg!(windows) && ep9_os::fd_kind(fd) == ep9_os::FdKind::Tty
+}
+
+/// True for a stream of the process that is a pipe of Windows. The program that started this one opened it, maybe
+/// for overlapped calls ([`ep9_os::files::read_pipe`]); it has no places.
+fn is_std_pipe(fd: i32) -> bool {
+    cfg!(windows) && ep9_os::fd_kind(fd) == ep9_os::FdKind::Pipe
 }
 
 /// The size of a regular file; 0 for any other kind (the end of its reads says where it ends).
@@ -382,17 +376,22 @@ pub(super) fn size_of(file: &File) -> u64 {
     }
 }
 
-/// Whether the size of the open file `fd` says nothing. Windows: a pipe says that it is a file, with the
-/// bytes that wait in it now as its size, and a child process has pipes there.
-pub(super) fn no_size(fd: i32) -> bool {
-    cfg!(windows) && (0..3).contains(&fd)
+/// The size of a file that a program has opened. Windows: a pipe says that it is a file, with the bytes that wait
+/// in it now as its size, and it waits with the answer while a thread reads it.
+pub(super) fn size_of_open(file: &File) -> u64 {
+    if cfg!(windows) && ep9_os::files::is_pipe(file, false) {
+        return 0;
+    }
+    size_of(file)
 }
 
-/// One read of the system from the place of `file` on. `console`: it is the terminal of Windows.
-fn read_next(mut file: &File, console: bool, buf: &mut [u8]) -> Result<usize> {
+/// One read of the system from the place of `file`, whose number is `fd`, on.
+fn read_next(mut file: &File, fd: i32, buf: &mut [u8]) -> Result<usize> {
     read_result(again(|| {
-        if console {
+        if is_console(fd) {
             std::io::stdin().lock().read(buf)
+        } else if is_std_pipe(fd) {
+            ep9_os::files::read_pipe(file, buf)
         } else {
             file.read(buf)
         }
@@ -401,17 +400,18 @@ fn read_next(mut file: &File, console: bool, buf: &mut [u8]) -> Result<usize> {
 
 /// An open file that is read as a whole, from its place on.
 pub(super) struct Whole {
-    file: Rc<File>,
-    console: bool,
+    file: Arc<File>,
+    /// Its number; -1: it has none.
+    fd: i32,
     size: u64,
 }
 
 impl Whole {
-    pub(super) fn new(file: Rc<File>, console: bool) -> Whole {
+    pub(super) fn new(file: File) -> Whole {
         let size = size_of(&file);
         Whole {
-            file,
-            console,
+            file: Arc::new(file),
+            fd: -1,
             size,
         }
     }
@@ -426,7 +426,7 @@ impl Whole {
     pub(super) fn fill(&self, buf: &mut [u8]) -> Result<usize> {
         let mut have = 0;
         while let Some(room) = buf.get_mut(have..).filter(|r| !r.is_empty()) {
-            match read_next(&self.file, self.console, room)? {
+            match read_next(&self.file, self.fd, room)? {
                 0 => break,
                 n => have += n,
             }
@@ -449,20 +449,29 @@ impl Whole {
     /// a text in utf8 so.
     pub(super) fn to_end(&self) -> Result<Vec<u8>> {
         let mut out: Vec<u8> = Vec::new();
-        if self.console {
-            return read_result(std::io::stdin().lock().read_to_end(&mut out)).map(|_| out);
+        if is_console(self.fd) || is_std_pipe(self.fd) {
+            return Reads(self).read_to_end(&mut out).map(|_| out);
         }
         let size = usize::try_from(self.size).unwrap_or(0);
         if size > 0 {
             // (one byte more: a full buffer says that the file is longer than its size)
             out = vec![0; size + 1];
-            let n = read_next(&self.file, false, &mut out)?;
+            let n = read_next(&self.file, self.fd, &mut out)?;
             out.truncate(n);
             if n == size {
                 return Ok(out);
             }
         }
         read_result((&*self.file).read_to_end(&mut out)).map(|_| out)
+    }
+}
+
+/// The reads of a stream of the process (see [`read_next`]).
+struct Reads<'a>(&'a Whole);
+
+impl std::io::Read for Reads<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+        read_next(&self.0.file, self.0.fd, buf)
     }
 }
 

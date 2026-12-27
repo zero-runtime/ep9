@@ -14,7 +14,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 /// A new event, which stays on until a call resets it.
-fn event() -> Result<OwnedHandle> {
+pub(crate) fn event() -> Result<OwnedHandle> {
     // SAFETY: the 2 pointers may be null: no access rules and no name.
     let handle = unsafe { CreateEventW(null(), 1, 0, null()) };
     if handle.is_null() {
