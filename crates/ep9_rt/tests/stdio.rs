@@ -828,10 +828,10 @@ fn force_color_and_no_color() {
 // ---- a terminal ------------------------------------------------------------------------------------
 
 /// Runs `program` through terminal.py; gives what it wrote and the last line.
-#[cfg(unix)]
 fn terminal(steps: &str, env: &[(&str, &str)], program: &str) -> (String, String) {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/terminal.py");
-    let mut c = Command::new("python3");
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let mut c = Command::new(python);
     c.args([script, steps, EP9RT, "-e", program]);
     for v in [
         "FORCE_COLOR",
@@ -853,7 +853,7 @@ fn terminal(steps: &str, env: &[(&str, &str)], program: &str) -> (String, String
 
 #[cfg(unix)]
 #[test]
-fn a_terminal_has_a_size_and_colors() {
+fn a_terminal_has_a_size_colors_and_an_event() {
     let (out, end) = terminal(
         r#"[["size", [100, 30]]]"#,
         &[],
@@ -863,7 +863,7 @@ fn a_terminal_has_a_size_and_colors() {
              tty.isatty(1), o instanceof tty.WriteStream].join(' ')}\\n`);
          console.log({ a: 1, b: 'x' }, 'text'); console.table([[1]]);
          o.on('resize', () => { o.write(`resize ${o.columns} ${o.rows}\\n`); process.exit(); });
-         setInterval(() => o._refreshSize(), 20); o.write('ready\\n');",
+         setTimeout(() => {}, 30000); o.write('ready\\n');",
     );
     let want = "WriteStream true 80 24 80,24 8 true false tty ReadStream true false true true
 { a: \u{1b}[33m1\u{1b}[39m, b: \u{1b}[32m'x'\u{1b}[39m } text
@@ -904,7 +904,7 @@ resize 100 30
 
 #[cfg(unix)]
 #[test]
-fn a_terminal_gives_lines_and_keys() {
+fn a_terminal_gives_lines_keys_and_ctrl_c() {
     // A line at a time, with the echo of the terminal; ctrl+d is the end.
     let (out, end) = terminal(
         r#"[["type", "hello\n"], ["eof", 0]]"#,
@@ -925,6 +925,10 @@ fn a_terminal_gives_lines_and_keys() {
             "status 0 mode same",
         ),
         ("process.exit(3)", "status 3 mode same"),
+        (
+            "process.kill(process.pid, 'SIGTERM')",
+            "status -15 mode same",
+        ),
     ] {
         let program = format!(
             "const i = process.stdin; console.log(i.setRawMode(true) === i, i.isRaw);
@@ -937,10 +941,66 @@ fn a_terminal_gives_lines_and_keys() {
         );
         assert_eq!(end, want);
     }
-    // Ctrl+c is a signal for all that read the terminal, and ends the program.
-    let program = "setInterval(() => {}, 1e6); process.stdout.write('ready\\n')";
-    let (out, end) = terminal(r#"[["type", "\u0003"]]"#, &[], program);
-    assert_eq!(end, "status -2 mode same", "{out:?}");
+    // A signal of another process: with no listener it gives the mode back too, and with one the program decides.
+    for (listener, status) in [
+        ("", "status -15"),
+        (
+            "process.on('SIGTERM', () => { process.stdin.setRawMode(false); process.exit(4); });",
+            "status 4",
+        ),
+        (
+            "process.on('SIGTERM', () => {}); process.removeAllListeners('SIGTERM');",
+            "status -15",
+        ),
+    ] {
+        let program = format!(
+            "{listener} process.stdin.setRawMode(true); process.stdin.resume(); process.stdout.write('ready\\n')"
+        );
+        let (_, end) = terminal(r#"[["send", 15]]"#, &[], &program);
+        assert_eq!(end, format!("{status} mode same"), "{listener}");
+    }
+    // The same in the background, where a change of the terminal can stop a program: it ends.
+    let program = "process.stdin.setRawMode(true); process.stdin.resume(); console.log('ready')";
+    let (out, end) = terminal(r#"[["background", 15]]"#, &[], program);
+    assert_eq!((&*out, &*end), ("raw True\n", "status -15 mode same"));
+    // Ctrl+c is a signal for all that read the terminal: a listener takes it, else it ends the program.
+    for (listener, status) in [
+        (
+            "process.on('SIGINT', (s, n) => { process.stdout.write(`got ${s} ${n}\\n`); process.exit(4); });",
+            "status 4",
+        ),
+        ("", "status -2"),
+    ] {
+        let program =
+            format!("{listener} setInterval(() => {{}}, 1e6); process.stdout.write('ready\\n')");
+        let (out, end) = terminal(r#"[["type", "\u0003"]]"#, &[], &program);
+        assert_eq!(end, format!("{status} mode same"), "{out:?}");
+        assert_eq!(
+            out.contains("got SIGINT 2"),
+            !listener.is_empty(),
+            "{out:?}"
+        );
+    }
+}
+
+/// Windows: ctrl+break is SIGBREAK for a listener; else it ends the program.
+#[cfg(windows)]
+#[test]
+fn ctrl_break_is_a_signal() {
+    let program =
+        "let i = 0; process.on('SIGBREAK', (s, n) => { console.log('ready', s, n); if (++i === 3) process.exit(4); });
+        setInterval(() => {}, 1e6); console.log('ready')";
+    let (out, end) = terminal(
+        r#"[["break", 0], ["break", 0], ["break", 0]]"#,
+        &[],
+        program,
+    );
+    let want = format!("ready\n{}", "ready SIGBREAK 21\n".repeat(3));
+    assert_eq!((&*out, &*end), (&*want, "status 4"));
+    let program = "setInterval(() => {}, 1e6); console.log('ready')";
+    let (out, end) = terminal(r#"[["break", 0]]"#, &[], program);
+    // STATUS_CONTROL_C_EXIT
+    assert_eq!((&*out, &*end), ("ready\n", "status 3221225786"));
 }
 
 /// Windows: a program in a console of its own (`start`), whose output no pipe can take: it writes a file.
@@ -965,8 +1025,8 @@ fn a_console_is_a_terminal() {
     assert_eq!(got, want);
 }
 
-/// Windows: the mode of the console after the end, a character in parts, and a line that another program
-/// waits for.
+/// Windows: the mode of the console after the end, a character in parts, a line that another program waits for,
+/// ctrl+c, and another size.
 #[cfg(windows)]
 #[test]
 fn a_console_belongs_to_all_its_programs() {
@@ -986,7 +1046,10 @@ fn a_console_belongs_to_all_its_programs() {
         "raw, exit: status 3, mode same, raw
 raw on and off: status 0, mode same, off
 parts of a character: status 0, mode same, True ab False
-a paused program: status 0, mode same, ready one paused, the other: ready two",
+a paused program: status 0, mode same, ready one paused, the other: ready two
+ctrl+c, a listener: status 4, mode same, ready SIGINT2
+ctrl+c, a listener that is gone: status 3221225786, mode same, ready
+another size: status 0, mode same, ready 133",
         "{}",
         text(&o.stderr)
     );

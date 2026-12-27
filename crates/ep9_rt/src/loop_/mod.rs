@@ -21,6 +21,8 @@
 //!               (no limit while only ops, handles or open sockets keep the loop alive;
 //!               0 if a handle has a signal or closes)
 //!               no work for IDLE_TRIM_MS: the host may give free memory back, once
+//!               before the wait: the signals of the system that wait in ep9_platform mark the
+//!               handles of their listeners
 //!    4 CHECK    the immediates queued when the phase began ─► one turn each
 //!               (one that threw leaves its drain to the next one: owes_drain)
 //!    5 CLOSE    the handles that close, the last one closed first ─► one turn each
@@ -117,6 +119,8 @@ pub(crate) enum Task {
         handle: u32,
         token: u32,
     },
+    /// A signal of the system came for the listener with this handle ([`Source::Signal`]).
+    Signal(u32),
     /// A standard stream has an event: the next one of its list (`node/stdio.rs`).
     Stream,
     /// No callback: only the drain (the `Atomics.waitAsync` waiters that ended; a checkpoint
@@ -171,8 +175,8 @@ pub(crate) trait TurnHost {
     fn terminated(&mut self) -> bool {
         false
     }
-    /// True after an immediate that threw, if the run goes on: its drain did not run yet. node runs the
-    /// next immediate first.
+    /// True after an immediate or a signal that threw, if the run goes on: its drain did not run yet. node runs the
+    /// next callback first.
     fn owes_drain(&self) -> bool {
         false
     }
@@ -665,6 +669,8 @@ impl Loop {
     /// are pending.
     fn poll(&self, host: &mut dyn TurnHost, mode: RunMode) -> Option<Stop> {
         let waiters = host.waiters();
+        // One that the program sent to itself is at its handle now, before the immediates of this iteration.
+        ep9_platform::signal::dispatch();
         self.update_now();
         // The last timer that counts can have run in TIMERS: an unref'd timer is no reason to wait
         // (libuv's uv_backend_timeout).
@@ -815,6 +821,7 @@ impl Loop {
             };
             let task = match source {
                 Source::End => Task::End(id),
+                Source::Signal => Task::Signal(id),
                 Source::First | Source::Async | Source::Pipe => Task::Wake(id),
             };
             if let Some(s) = self.task(host, task) {
@@ -867,8 +874,14 @@ impl Loop {
     ///
     /// After a throw that a listener took, node queues an empty immediate (here the host does it) and
     /// calls `processImmediate` again: it runs the rest of the phase, or if that was the last one, those
-    /// that wait by then (at least the empty one).
+    /// that wait by then (at least the empty one). A drain that the last signal of POLL owes comes first: node has a
+    /// callback with nothing in it before the phase.
     fn run_immediates(&self, host: &mut dyn TurnHost) -> Option<Stop> {
+        if host.owes_drain()
+            && let Some(s) = self.task(host, Task::Drain)
+        {
+            return Some(s);
+        }
         self.core.borrow_mut().live_immediates.begin_phase();
         loop {
             let id = {

@@ -231,6 +231,7 @@ impl Runtime {
             dirs: crate::node::Dirs::default(),
             stdio,
             children: crate::node::Children::default(),
+            signals: Default::default(),
             units: load::Units::new(opts.load_stats),
             inspect: Default::default(),
         });
@@ -760,6 +761,8 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        // (the host has its handlers of signals again)
+        self.shared.signals.end();
         worker::stop_all(&self.shared);
         state::uninstall();
     }

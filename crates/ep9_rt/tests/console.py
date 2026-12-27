@@ -1,4 +1,4 @@
-"""Runs four programs in a console of their own, for tests/stdio.rs (Windows; std can type no keys there).
+"""Runs programs in a console of their own, for tests/stdio.rs (Windows; std can type no keys there).
 
   python console.py <ep9rt> <folder>
 
@@ -39,6 +39,8 @@ k.CreateFileW.restype = w.HANDLE
 k.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE]
 k.WriteConsoleInputW.argtypes = [w.HANDLE, ctypes.POINTER(Event), w.DWORD, ctypes.POINTER(w.DWORD)]
 k.ReadConsoleOutputCharacterW.argtypes = [w.HANDLE, w.LPWSTR, w.DWORD, Place, ctypes.POINTER(w.DWORD)]
+k.SetConsoleScreenBufferSize.argtypes = [w.HANDLE, Place]
+k.SetConsoleCtrlHandler.argtypes = [ctypes.c_void_p, w.BOOL]
 k.GetConsoleMode.argtypes = [w.HANDLE, ctypes.POINTER(w.DWORD)]
 keys, screen = (k.CreateFileW(n, 0xC0000000, 3, None, 3, 0, None) for n in ("CONIN$", "CONOUT$"))
 
@@ -85,7 +87,7 @@ def run(name, program, acts=lambda: None, show=log):
     acts()
     status = p.wait(30)
     with open(RESULT, "a", encoding="utf8") as f:
-        f.write(f"{name}: status {status}, mode {'same' if mode() == first else 'changed'}, {show().strip()}\n")
+        f.write(f"{name}: status {status & 0xffffffff}, mode {'same' if mode() == first else 'changed'}, {show().strip()}\n")
 
 
 def another_program():
@@ -119,3 +121,24 @@ run(
     another_program,
     lambda: f"{log().strip()}, the other: {' '.join(log(OTHER).split())}",
 )
+
+
+def ctrl_c():
+    """All programs of the console get it; this one takes it and does nothing."""
+    wait("ready")
+    k.GenerateConsoleCtrlEvent(0, 0)
+
+
+def wider():
+    wait("ready")
+    k.SetConsoleScreenBufferSize(screen, Place(133, 300))
+
+
+ALIVE = "setInterval(() => {}, 1e6); log('ready');"
+# (the parent may have switched ctrl+c off for its children: on again, for this program and its own)
+k.SetConsoleCtrlHandler(None, 0)
+ignore = ctypes.WINFUNCTYPE(w.BOOL, w.DWORD)(lambda event: 1)
+k.SetConsoleCtrlHandler(ignore, 1)
+run("ctrl+c, a listener", "process.on('SIGINT', (s, n) => { log(s + n); process.exit(4); });" + ALIVE, ctrl_c)
+run("ctrl+c, a listener that is gone", "process.once('SIGINT', () => {}); process.removeAllListeners('SIGINT');" + ALIVE, ctrl_c)
+run("another size", "process.stdout.on('resize', () => { log(process.stdout.columns); process.exit(); });" + ALIVE, wider)

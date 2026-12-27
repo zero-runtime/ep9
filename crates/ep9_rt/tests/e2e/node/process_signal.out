@@ -1,0 +1,7 @@
+1 true
+true 0
+SIGINT true,term,term 2,tick,job
+0 1
+plain 4
+Error EINVAL uv_signal_start EINVAL uv_signal_start true errno,code,syscall 0
+exit 0

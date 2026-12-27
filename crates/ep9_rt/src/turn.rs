@@ -11,7 +11,7 @@
 //!         then: unhandled rejections ─► the `unhandledRejection` listeners, else guard, and a
 //!               drain, until none is left; with no `process`: one more drain (its error
 //!               dropped), report the first
-//!  Task::Immediate: after a throw that a listener took, the drain comes after the next immediate
+//!  Task::Immediate, Task::Signal: after a throw that a listener took, the drain comes after the next callback
 //!           (node; `VmHost::immediate_turn`)
 //!  Task::Io (an HTTP request: serve.rs) = the fetch handler, then the drain; a promise of the
 //!           handler ─► after the drain its answer, then one more drain (both: Ticks::Pushed)
@@ -381,8 +381,8 @@ impl<'a> VmHost<'a> {
             .map_or(EXIT_JS_ERROR, ExitState::status)
     }
 
-    /// The turn of an immediate: as [`VmHost::turn`], but after a throw that a listener took, the drain
-    /// waits for the next immediate, as in node.
+    /// The turn of an immediate or of a signal: as [`VmHost::turn`], but after a throw that a listener took, the
+    /// drain waits for the next callback, as in node.
     fn immediate_turn(
         &mut self,
         f: impl for<'s> FnOnce(&mut Cx<'s>, Local<'s, JsObject>) -> JsResult<()>,
@@ -819,6 +819,8 @@ impl TurnHost for VmHost<'_> {
                 let shared = Rc::clone(&self.shared);
                 self.turn(|cx, k| crate::node::child::end_turn(cx, k, &shared, id))
             }
+            // (node calls nothing at the end of the handle of a signal)
+            Task::Close(id) if self.shared.signals.closed(id) => Turn::Continue,
             // (only a port may get to `closed`)
             Task::Close(id) => {
                 let shared = Rc::clone(&self.shared);
@@ -827,6 +829,10 @@ impl TurnHost for VmHost<'_> {
                 } else {
                     self.turn(|cx, k| crate::node::child::close_turn(cx, k, &shared, id))
                 }
+            }
+            Task::Signal(id) => {
+                self.shared.signals.taken(id);
+                self.immediate_turn(|cx, k| crate::node::signals::deliver(cx, k, id))
             }
             Task::Stream => match crate::node::stdio::take_event(&self.shared) {
                 Some(e) => self.turn(|cx, k| crate::node::stdio::deliver(cx, k, e)),

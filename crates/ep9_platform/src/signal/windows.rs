@@ -1,5 +1,8 @@
 //! Windows: the few signals that libuv has there, by the end of a process.
 
+#[path = "windows_watch.rs"]
+pub(super) mod watch;
+
 use std::io::{Error, ErrorKind, Result};
 
 use windows_sys::Win32::Foundation::{
@@ -72,6 +75,10 @@ pub(super) fn kill(pid: i32, sig: i32) -> Result<()> {
         }
         _ => Err(Error::from(ErrorKind::Unsupported)),
     }
+}
+
+pub(super) fn kill_process(sig: i32) {
+    let _ = kill(0, sig);
 }
 
 /// "Invalid parameter" of OpenProcess means that there is no such process.

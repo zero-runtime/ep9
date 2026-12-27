@@ -83,6 +83,7 @@ impl TurnHost for Rec {
             | Task::Immediate(id)
             | Task::Wake(id)
             | Task::Close(id)
+            | Task::Signal(id)
             | Task::End(id) => id,
             Task::Completion { op, result } => {
                 self.log.push(format!("completion {op} {result:?}"));

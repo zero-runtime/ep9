@@ -1,5 +1,8 @@
 //! Linux and macOS: signals by the calls of the system.
 
+#[path = "unix_watch.rs"]
+pub(super) mod watch;
+
 use std::io;
 
 #[cfg(not(miri))]
@@ -7,7 +10,9 @@ pub(super) fn kill(pid: i32, sig: i32) -> io::Result<()> {
     let own = sig > 0 && u32::try_from(pid) == Ok(std::process::id());
     // The handler of Rust's std for these two (the text of a stack overflow) takes the first one, sets the
     // default action and returns: a second one ends the process.
-    let times = match own && matches!(sig, libc::SIGSEGV | libc::SIGBUS) {
+    // (Not the handler of `watch`: for it each signal is an event.)
+    let std = || matches!(sig, libc::SIGSEGV | libc::SIGBUS) && !super::watched(sig);
+    let times = match own && std() {
         true => 2,
         false => 1,
     };
@@ -54,6 +59,16 @@ fn send(pid: i32, sig: i32, own: bool) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Sends `sig` to this process: a thread that does not block it takes it.
+#[cfg(not(miri))]
+pub(super) fn kill_process(sig: i32) {
+    // (it fails only for a number that is no signal)
+    let _ = send(std::process::id().cast_signed(), sig, false);
+}
+
+#[cfg(miri)]
+pub(super) fn kill_process(_sig: i32) {}
 
 #[cfg(miri)]
 pub(super) fn kill(_pid: i32, _sig: i32) -> io::Result<()> {

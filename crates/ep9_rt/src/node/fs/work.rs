@@ -41,6 +41,7 @@ use std::time::{Duration, Instant};
 
 use ep9_vm::{Args, Cx, JsObject, JsResult, Local};
 
+use super::super::signals::EndWait;
 use super::super::{k_of, shared};
 use super::copy::FileCopy;
 use super::files;
@@ -122,7 +123,7 @@ impl Works {
     }
 
     /// Waits as long as `last` says. True: `answer` is there.
-    fn wait(&self, answer: &Answer, last: Last) -> bool {
+    fn wait(&self, answer: &Answer, last: Last, end: &EndWait) -> bool {
         let taken = || self.taken.load(Ordering::Relaxed);
         let (mut seen, mut since) = (taken(), Instant::now());
         loop {
@@ -137,7 +138,7 @@ impl Works {
                 Last::Never => return false,
                 Last::Limited if self.late.get() => return false,
                 Last::Limited if taken() != seen => (seen, since) = (taken(), Instant::now()),
-                Last::Limited if since.elapsed() >= LAST_WAIT => self.late.set(true),
+                Last::Limited if since.elapsed() >= end.limit(LAST_WAIT) => self.late.set(true),
                 Last::Limited | Last::ToTheEnd => std::thread::sleep(Duration::from_millis(1)),
             }
         }
@@ -199,7 +200,7 @@ impl Drop for Works {
                     last: Last::ToTheEnd,
                     ..
                 } => {
-                    self.wait(&answer, Last::ToTheEnd);
+                    self.wait(&answer, Last::ToTheEnd, &EndWait::default());
                 }
                 #[cfg(unix)]
                 Work::Copy(mut copy) => while let Ok(false) = copy.step() {},
@@ -415,7 +416,7 @@ pub(crate) fn last_calls<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResul
             _ => None,
         };
         if let Some((answer, last)) = begun {
-            works.wait(&answer, last);
+            works.wait(&answer, last, &rt.signals.end_waits());
         }
     }
     let r = ops.into_iter().try_for_each(|id| {
@@ -517,7 +518,7 @@ pub(super) fn by<'s>(
             end: None,
         };
         let under_way = works.give(way, job);
-        works.wait(&answer, last);
+        works.wait(&answer, last, &rt.signals.end_waits());
         under_way.set(under_way.get().saturating_sub(1));
         let r = answer.lock().unwrap_or_else(PoisonError::into_inner).take();
         let late = || Err(Error::from(ErrorKind::TimedOut));

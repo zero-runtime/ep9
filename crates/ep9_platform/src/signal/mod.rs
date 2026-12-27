@@ -10,7 +10,9 @@
 //!  SIGNALS          the names and numbers of this system, in node's order
 //! ```
 //!
-//! There is no handler here: a signal does what it does by default.
+//! The handlers for `process.on("SIGINT", f)` are in `watch.rs` ([`watch()`]): ep9 sets one only while somebody
+//! watches a signal, or while a terminal has to get its mode back before the end ([`before_end`]: SIGINT and SIGTERM),
+//! and puts back what was there. Another signal does what it did before.
 
 #[cfg(unix)]
 #[path = "unix.rs"]
@@ -19,12 +21,19 @@ mod sys;
 #[path = "windows.rs"]
 mod sys;
 
+mod watch;
+
 use std::io;
 
 pub use sys::SIGNALS;
+pub use watch::{Action, BeforeEnd, Watch, before_end, dispatch, own_process, watch, watched};
 
 /// Sends the signal `sig` to the process `pid`; 0 only asks if the process is there.
 pub fn kill(pid: i32, sig: i32) -> io::Result<()> {
+    if u32::try_from(pid) == Ok(std::process::id()) {
+        // (the process ends before this returns, with no step of another thread)
+        watch::prepare_end(sig);
+    }
     sys::kill(pid, sig)
 }
 
