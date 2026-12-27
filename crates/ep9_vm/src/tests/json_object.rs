@@ -13,7 +13,7 @@ use crate::string::JsStr;
 use crate::string::json_quote::{LONG_FROM, OWN_ROOM, testing};
 use crate::{
     Cx, Dispatch, Isolate, JsKey, JsObject, JsonNode, JsonObjects, JsonValues, Local, kinds, shape,
-    shape_cache,
+    shape_cache, string,
 };
 
 /// Runs `f` with a builtin-ABI context of a fresh isolate, then collects and verifies the heap.
@@ -434,6 +434,44 @@ fn a_key_of_two_byte_units_is_no_one_byte_text() {
                 let m = path(cx, &mut t, &[plain]).unwrap();
                 assert_ne!(m, n);
                 assert_eq!(path(cx, &mut t, &[wide]), Some(n));
+            }
+        });
+    }
+}
+
+/// The expected key is seen in the text of each width, whatever cell its atom is: also a two-byte cell
+/// with one-byte units only (a name joined from parts of a two-byte text).
+#[test]
+fn a_key_is_the_expected_one_whatever_cell_its_atom_is() {
+    for stress in [false, true] {
+        with_cx(stress, |cx, rt| {
+            for len in [1, 8, 9, 16, 17, 40, 256] {
+                for wide in [false, true] {
+                    let name = format!("{}{}", if wide { "w" } else { "n" }, "k".repeat(len - 1));
+                    let units: Vec<u16> = name.encode_utf16().collect();
+                    let cell = if wide {
+                        string::testing::new_utf16_cell(rt, &units)
+                    } else {
+                        string::new_string_latin1(rt, name.as_bytes())
+                    };
+                    let key = cx.intern(Local::from_bits(cell));
+                    let mut t = cx.json_objects();
+                    let n = cx.json_add_key(&mut t, JsonNode::ROOT, JsonNode::ROOT, key);
+                    let n = n.expect("a new key");
+                    // The same text, and one that differs in the unit before the last 8.
+                    for (at, seen) in [(None, true), (len.checked_sub(9), len < 9)] {
+                        let mut text = format!("{name}\":1}}").into_bytes();
+                        if let Some(at) = at {
+                            text[at] = b'-';
+                        }
+                        let two: Vec<u16> = text.iter().map(|&b| b.into()).collect();
+                        let want = seen.then_some((n, len + 1));
+                        for text in [JsStr::Latin1(&text), JsStr::Utf16(&two)] {
+                            assert_eq!(t.first_key(JsonNode::ROOT, text, 0), want, "{len} {wide}");
+                        }
+                    }
+                    cx.json_objects_keep(t);
+                }
             }
         });
     }
