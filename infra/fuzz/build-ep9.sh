@@ -3,14 +3,17 @@
 # (trace-pc-guard; the callbacks are in crates/ep9_cli/src/reprl.rs), on the stable toolchain of
 # rust-toolchain.toml (probe P-SANCOV: `-Cpasses=sancov-module` and `-Cllvm-args` are stable).
 #
-#   infra/fuzz/build-ep9.sh [--jitless] [<target triple>]     default: the host triple
+#   infra/fuzz/build-ep9.sh [--jitless | --tier-stress] [<target triple>]     default: the host triple
 #
 # Two builds (plan v10 §3.6, MC-w15-13): the default one has ep9_cli's default features (`jit`;
 # `ep9 --version` line 2 "features jit; preset jit") and goes to target/sancov; --jitless builds
 # `-p ep9_cli --no-default-features` (no `jit` feature, H27; "features none; preset jitless")
 # and goes to target/sancov-jitless, so the two never share a target dir or a binary path.
 # Line 2 may also name `rx1` (RX1 as the RegExp backend, H27): "features jit,rx1; preset jit",
-# "features rx1; preset jitless".
+# "features rx1; preset jitless". A third one, --tier-stress (target/sancov-tier-stress), is the default
+# one with the ep9_vm feature `tier-stress`: a budget poll each 300 units, and each function that asks for
+# T1 code at a sample gets it. Random programs are short, so with the polls of a normal build
+# EP9_REPRL_TIER=baseline compiles next to nothing.
 #
 # The profile is release with debug assertions and overflow checks on (the fuzz build should
 # catch what a release build lets pass, Fuzzilli Targets/README.md), thin local LTO off and 16
@@ -19,8 +22,8 @@
 # RUSTFLAGS off the host artifacts, so build scripts and proc macros (oxc) are not instrumented
 # (an instrumented proc macro would need the callbacks inside rustc).
 #
-# Output dir: target/sancov or target/sancov-jitless (their own, so the instrumented build never
-# mixes with the normal one).
+# Output dir: target/sancov, target/sancov-jitless or target/sancov-tier-stress (their own, so the
+# instrumented build never mixes with the normal one).
 # Environment: CARGO_BUILD_CMD (default "build"; "zigbuild" for a cross build with
 # cargo-zigbuild, as the x86-sandbox README does). Prints the binary path on the last line.
 # Linker: a native aarch64 Linux build links with the rust-lld of the toolchain (the block after
@@ -33,8 +36,12 @@ if [ "${1:-}" = --jitless ]; then
   features=(--no-default-features)
   out="$root/target/sancov-jitless"
   shift
+elif [ "${1:-}" = --tier-stress ]; then
+  features=(--features ep9_vm/tier-stress)
+  out="$root/target/sancov-tier-stress"
+  shift
 fi
-case "${1:-}" in -*) echo "usage: infra/fuzz/build-ep9.sh [--jitless] [<target triple>]" >&2; exit 2 ;; esac
+case "${1:-}" in -*) echo "usage: infra/fuzz/build-ep9.sh [--jitless | --tier-stress] [<target triple>]" >&2; exit 2 ;; esac
 triple="${1:-$(rustc -vV | sed -n 's/^host: //p')}"
 [ -n "$triple" ] || { echo "build-ep9: cannot read the host triple from rustc -vV" >&2; exit 2; }
 export RUSTFLAGS="${RUSTFLAGS:-} -Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=3 -Cllvm-args=-sanitizer-coverage-trace-pc-guard"

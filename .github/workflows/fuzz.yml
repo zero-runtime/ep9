@@ -28,8 +28,8 @@
 #
 #   fuzzilli-plan ─▶ fuzzilli-build ─────────▶ fuzzilli-shard ─────────────▶ fuzzilli-summary
 #   the inputs,      for each system: ep9      up to 100 machines: a          hours, programs,
-#   the matrix       (sancov, debug asserts)   planted crash (self-test),     crash ids once,
-#                    and Fuzzilli, once        then the campaign, then seal   PASS / CRASH / FAIL
+#   the matrix       (sancov, debug asserts;   planted crash (self-test),     crash ids once,
+#                    t1: one more), Fuzzilli   then the campaign, then seal   PASS / CRASH / FAIL
 #
 # The output rule above holds for it too: infra/fuzz/shard.sh keeps the Fuzzilli log, the corpus and
 # each plain crash program on the machine, and reads every file of the upload folder before the upload.
@@ -249,6 +249,7 @@ jobs:
     outputs:
       plan: ${{ steps.plan.outputs.plan }}
       systems: ${{ steps.plan.outputs.systems }}
+      parts: ${{ steps.plan.outputs.parts }}
       minutes: ${{ steps.plan.outputs.minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -267,6 +268,8 @@ jobs:
           {
             echo "plan=$plan"
             echo "systems=$(jq -c '[.shards[] | {system, runner}] | unique' <<< "$plan")"
+            # The third build only for a plan with mode t1: no other campaign waits for it or fails with it.
+            echo "parts=$(jq -c '["ep9", "fuzzilli"] + (if any(.shards[]; .mode == "t1") then ["ep9-tier-stress"] else [] end)' <<< "$plan")"
             echo "minutes=$(jq '.seconds / 60' <<< "$plan")"
           } >> "$GITHUB_OUTPUT"
           jq -r '"commit \(.commit), \(.seconds) s, \(.jobs) jobs, counted \(.counted)", (.shards[] | "\(.system)-\(.shard) \(.mode)")' <<< "$plan"
@@ -290,7 +293,7 @@ jobs:
       fail-fast: false
       matrix:
         target: ${{ fromJSON(needs.fuzzilli-plan.outputs.systems) }}
-        part: [ep9, fuzzilli]
+        part: ${{ fromJSON(needs.fuzzilli-plan.outputs.parts) }}
     runs-on: ${{ matrix.target.runner }}
     timeout-minutes: 45
     steps:
@@ -299,16 +302,19 @@ jobs:
         if: ${{ matrix.part != 'fuzzilli' }}
       - name: Build ep9 (coverage, debug assertions, overflow checks)
         if: ${{ matrix.part != 'fuzzilli' }}
+        env:
+          PART: ${{ matrix.part }}
+          FORM: ${{ matrix.part == 'ep9-tier-stress' && '--tier-stress' || '' }}
         run: |
           before="$(git status --porcelain --untracked-files=no)"
-          bin="$(bash infra/fuzz/build-ep9.sh | tail -n 1)"
+          bin="$(bash infra/fuzz/build-ep9.sh ${FORM:+"$FORM"} | tail -n 1)"
           dirty=false
           [ -z "$before$(git status --porcelain --untracked-files=no)" ] || dirty=true
           mkdir -p "$RUNNER_TEMP/build"
-          cp "$bin" "$RUNNER_TEMP/build/ep9"
-          printf 'commit=%s\ndirty=%s\n' "$(git rev-parse HEAD)" "$dirty" | tee "$RUNNER_TEMP/build/SOURCE"
-          "$RUNNER_TEMP/build/ep9" --version
-          sha256sum "$RUNNER_TEMP/build/ep9" | cut -c1-64
+          cp "$bin" "$RUNNER_TEMP/build/$PART"
+          printf 'commit=%s\ndirty=%s\n' "$(git rev-parse HEAD)" "$dirty" | tee "$RUNNER_TEMP/build/SOURCE-$PART"
+          "$RUNNER_TEMP/build/$PART" --version
+          sha256sum "$RUNNER_TEMP/build/$PART" | cut -c1-64
       - name: Build Fuzzilli (the swift image by its sha256, the Swift packages by commit)
         if: ${{ matrix.part == 'fuzzilli' }}
         run: |
@@ -335,7 +341,7 @@ jobs:
     env:
       EP9: ${{ github.workspace }}/fuzz-build/ep9
       FUZZILLI: ${{ github.workspace }}/fuzz-build/FuzzilliCli
-      EP9_SOURCE: ${{ github.workspace }}/fuzz-build/SOURCE
+      EP9_SOURCE: ${{ github.workspace }}/fuzz-build/SOURCE-ep9${{ matrix.mode == 't1' && '-tier-stress' || '' }}
       MODE: ${{ matrix.mode }}
       JOBS: ${{ inputs.jobs }}
       COUNTED: ${{ inputs.counted }}
@@ -352,7 +358,7 @@ jobs:
           pattern: fuzz-build-*-${{ matrix.system }}
           path: fuzz-build
           merge-multiple: true
-      - run: chmod +x "$EP9" "$FUZZILLI"
+      - run: chmod +x fuzz-build/ep9* "$FUZZILLI"
       - name: Output rule self-test (a planted crash comes out sealed only)
         run: bash infra/fuzz/shard.sh self-test "$RUNNER_TEMP/fz-self-test" "$RUNNER_TEMP/fz-up"
       - name: Campaign
