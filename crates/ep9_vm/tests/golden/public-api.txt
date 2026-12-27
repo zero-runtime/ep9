@@ -188,6 +188,7 @@ ep9_vm::BuiltinModule :: struct BuiltinModule {}
 ep9_vm::BuiltinTable :: field modules: &'static [BuiltinModule]
 ep9_vm::BuiltinTable :: field name: &'static str
 ep9_vm::BuiltinTable :: impl BuiltinTable
+ep9_vm::BuiltinTable :: impl BuiltinTable :: #[doc(hidden)] const fn checked_by_a_test(self) -> BuiltinTable
 ep9_vm::BuiltinTable :: impl BuiltinTable :: #[doc(hidden)] const fn with_leaves(self, &'static [(BuiltinId, Leaf)]) -> BuiltinTable
 ep9_vm::BuiltinTable :: impl BuiltinTable :: const fn new(&'static str, &'static [BuiltinModule]) -> BuiltinTable
 ep9_vm::BuiltinTable :: impl core::fmt::Debug for BuiltinTable

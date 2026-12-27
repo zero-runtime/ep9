@@ -1629,6 +1629,8 @@ pub struct BuiltinTable {
     lazy: OnceLock<LazyGroups>,
     /// The leaf forms of builtins of `modules` ([`BuiltinTable::with_leaves`]).
     leaves: &'static [(BuiltinId, crate::leaf::Leaf)],
+    /// [`BuiltinTable::checked_by_a_test`].
+    tested: bool,
 }
 
 impl BuiltinTable {
@@ -1639,7 +1641,18 @@ impl BuiltinTable {
             checked: OnceLock::new(),
             lazy: OnceLock::new(),
             leaves: &[],
+            tested: false,
         }
+    }
+
+    /// The table with the mark that a test of its crate runs [`check_tables`] on it, after the VM's, in the
+    /// debug and in the release profile: a release build does not check it again ([`check`]). Only for a
+    /// table with that test. With none, a wrong table gets into a release isolate: a wrong builtin, a
+    /// panic, or an object in a root where the VM keeps an internal cell.
+    #[doc(hidden)]
+    pub const fn checked_by_a_test(mut self) -> BuiltinTable {
+        self.tested = true;
+        self
     }
 
     /// The table with the leaf forms `leaves` (`ep9_vm::internals::leaf`): a call instruction
@@ -1675,9 +1688,13 @@ impl core::fmt::Debug for BuiltinTable {
 // ---- checks -------------------------------------------------------------------------------------
 
 /// Checks the VM table followed by `embedder` (once per process and table): see
-/// [`check_tables`].
+/// [`check_tables`]. A release build checks only a table that no test checks
+/// ([`BuiltinTable::checked_by_a_test`]); a debug build checks each one.
 pub(crate) fn check(embedder: Option<&'static BuiltinTable>) -> Result<(), String> {
     let vm = &crate::natives::VM_TABLE;
+    if !cfg!(debug_assertions) && embedder.unwrap_or(vm).tested {
+        return Ok(());
+    }
     match embedder {
         None => vm.checked.get_or_init(|| check_tables(&[vm])).clone(),
         Some(t) => t.checked.get_or_init(|| check_tables(&[vm, t])).clone(),

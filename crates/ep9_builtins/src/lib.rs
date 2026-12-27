@@ -152,8 +152,10 @@ pub const MODULES: &[BuiltinModule] = &[
 ];
 
 /// The engine's builtin table: `IsolateConfig { builtins: Some(&ep9_builtins::TABLE), .. }`.
-pub static TABLE: BuiltinTable =
-    BuiltinTable::new("ep9_builtins", MODULES).with_leaves(leaves::LEAVES);
+/// (`tests/table.rs` `the_table_passes_the_checks` checks it.)
+pub static TABLE: BuiltinTable = BuiltinTable::new("ep9_builtins", MODULES)
+    .with_leaves(leaves::LEAVES)
+    .checked_by_a_test();
 
 /// The code blocks of `TEMPLATES.md` run as doctests, so the guide follows the ABI.
 #[cfg(doctest)]

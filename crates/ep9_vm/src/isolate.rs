@@ -257,9 +257,9 @@ fn native_margin(stack_size: usize) -> usize {
 
 impl Isolate {
     /// Creates an isolate on the current thread: the heap, the VM stack, and a realm with the
-    /// VM's builtins and those of `config.builtins` (checked first, once per table). It runs
-    /// the default options of the build ([`ExecOptions::default`]); [`Isolate::new_with`]
-    /// takes others.
+    /// VM's builtins and those of `config.builtins` (checked first, once per table; a release
+    /// build does not check the engine's own again, which a test checks). It runs the default
+    /// options of the build ([`ExecOptions::default`]); [`Isolate::new_with`] takes others.
     pub fn new(config: IsolateConfig) -> Result<Isolate, IsolateError> {
         Isolate::new_with(config, ExecOptions::default())
     }

@@ -1606,3 +1606,4 @@ path: ep9_vm::abi::HostKey
 path: ep9_vm::abi::HostMember
 path: ep9_vm::abi::HostTable
 path: ep9_vm::abi::HostTableFn
+tables: impl BuiltinTable :: #[doc(hidden)] pub const fn checked_by_a_test(mut self) -> BuiltinTable
