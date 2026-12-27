@@ -46,11 +46,12 @@ use oxc_ast::ast::{
 use oxc_ast_visit::VisitMut;
 use oxc_diagnostics::OxcDiagnostic;
 use oxc_parser::{Parser, ParserReturn};
-use oxc_regular_expression::{LiteralParser, Options};
+use oxc_regular_expression::Options;
 use oxc_span::{SourceType, Span};
 
 use crate::bytecodegen::CodegenError;
 use crate::l1::L1Config;
+use crate::regex_check::pattern_error;
 
 /// The escape of the shim text (a noncharacter: Unicode keeps it for internal use).
 pub(crate) const ESC: char = '\u{FDD0}';
@@ -230,16 +231,14 @@ impl Shim {
                 flags_span_offset: pattern_end + 1,
             };
             let fffd = &text[start as usize + 1..pattern_end as usize];
-            if let Err(e) = LiteralParser::new(&scratch, fffd, Some(flags), options).parse()
+            if let Some(e) = pattern_error(&scratch, fffd, flags, options)
                 && let Some(i) = diagnostics.iter().position(|d| *d == e)
             {
                 let _dropped = diagnostics.remove(i);
             }
             let unicode = flags.contains('u') || flags.contains('v');
             let escaped = self.escaped_pattern(text, start + 1, pattern_end, unicode);
-            if let Err(e) =
-                LiteralParser::new(&scratch, &escaped, Some(flags), Options::default()).parse()
-            {
+            if let Some(e) = pattern_error(&scratch, &escaped, flags, Options::default()) {
                 let message = e.message.to_string();
                 diagnostics.push(OxcDiagnostic::error(message).with_label(Span::new(start, end)));
             }

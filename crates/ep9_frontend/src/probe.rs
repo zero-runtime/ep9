@@ -724,6 +724,7 @@ fn scanner_matches_oxc_on_corpus() {
                 let (used, parsed, full) = measure_or_full(paint, || {
                     oxc_parser::Parser::new(&allocator, &src, source_type)
                         .with_options(options)
+                        .with_config(crate::l1::L1Config::unlimited())
                         .parse()
                 });
                 assert!(!full, "{}: painted region too small", path.display());

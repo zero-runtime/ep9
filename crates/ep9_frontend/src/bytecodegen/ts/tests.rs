@@ -495,19 +495,108 @@ fn a_mistake_in_a_type_is_no_error() {
             ("a<1>.b", "a   .b"),
             ("type A<string> = 1; a()", "                    a()"),
             ("type string = 1; a()", "                 a()"),
+            ("a<b,>()", "a    ()"),
+            ("let a: B<c,> = new B<c,>", "let a        = new B    "),
+            ("class A extends B<c,> {}", "class A extends B     {}"),
+            (
+                "interface A extends B, {} a()",
+                "                          a()",
+            ),
+            (
+                "class A implements this { a = 1 }",
+                "class A                 { a = 1 }",
+            ),
+            (
+                "class A implements B, null, B<c,> {}",
+                "class A                           {}",
+            ),
+            ("a as b = 1", "a      = 1"),
+            (
+                "let c = a.b satisfies d += 1",
+                "let c = a.b             += 1",
+            ),
+            (
+                "(a) as b ??= c as d = <e>f = 1",
+                "(a)      ??= c      =    f = 1",
+            ),
+            (
+                "[a as b = 1, { c: d as e = 1 }] = f",
+                "[a      = 1, { c: d      = 1 }] = f",
+            ),
         ],
     );
+    // The name of a member that is a number in a string: node runs it.
+    for source in [
+        "enum A { '1', b }",
+        "enum A { ['1'] = 1, [`-1`] = 2 }",
+        "declare enum A { '1' }",
+    ] {
+        check_typescript(source, Goal::Script).expect(source);
+    }
     // What the parser cannot read stays an error.
     for source in [
         "type A = ;",
         "let a: 1 2",
         "class A { private abstract }}",
         "f(a?: 1, b: 2)",
+        // As in node 24.
+        "enum A { 1 }",
+        "enum A { [1] = 1 }",
+        "a() as b = 1",
+        "a + b as c = 1",
+        "[a] as b = 1",
+        "({ a } as b) = 1",
+        "a?.b as c = 1",
+        "function f(a = 1): void; function f(a) {}",
+        "interface A { a(b = 1): void }",
+        "type A = (b = 1) => void",
+        "class A { declare #a: 1 }",
+        "interface A<out in T> {}",
     ] {
         assert!(
             check_typescript(source, Goal::Script).is_err(),
             "{source:?}"
         );
+    }
+}
+
+/// The parser sees the wrapper function of a CommonJS module, so it takes every import and export for
+/// one that is not at the top level. What has no value goes away, and the messages for the rest are
+/// those of JavaScript.
+#[test]
+fn a_commonjs_module_has_imports_of_types() {
+    let compile = |text: &str| {
+        let source = format!("(function (exports, require, module) {{ {text}\n}})");
+        super::compile_typescript_wrapper(&source, TsFlags::DEFAULT).map(|_| ())
+    };
+    for text in [
+        "import type a from 'm'; let b: a = 1;",
+        "import type { a } from 'm'; module.exports = 1;",
+        "import type * as a from 'm';",
+        "export type a = 1; export interface b {} export type { a as c };",
+        "export declare const a: 1;",
+        "import a = require('m'); export = a;",
+        "import a = b.c; export import d = require('m');",
+    ] {
+        compile(text).expect(text);
+    }
+    for (text, message) in [
+        (
+            "import a from 'm';",
+            "Cannot use import statement outside a module",
+        ),
+        (
+            "import 'm';",
+            "Cannot use import statement outside a module",
+        ),
+        ("export const a = 1;", "Unexpected token 'export'"),
+        ("export default 1;", "Unexpected token 'export'"),
+        ("export {};", "Unexpected token 'export'"),
+        // An error that stops the parser comes first.
+        ("import a from 'm'; let b = ;", "Unexpected token ';'"),
+    ] {
+        let error = compile(text).expect_err(text).to_string();
+        assert!(error.contains(message), "{text}: {error}");
     }
 }
 

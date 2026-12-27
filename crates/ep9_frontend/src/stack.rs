@@ -20,7 +20,7 @@
 //! | Bytes per unit | debug | release | worst form |
 //! |---|---|---|---|
 //! | oxc_parser, per pre-scan unit | 9,552 | 2,752 | debug: `spread-args` (macOS arm64, Linux arm64); release: `async-call-args` (Windows x86-64); T-A of CI run 45816832883 (the worker parse call) |
-//! | oxc regex parser, per group | 20,320 | 1,472 | `regex-group` (debug: macOS arm64; release: Windows x86-64); weighted 4 units, `prescan::REGEX_WEIGHT` |
+//! | oxc regex parser, per group | 21,840 | 1,472 | `regex-group` (debug: macOS and Linux arm64, oxc 0.164.0 with Rust 1.100.1, was 20,320; release: Windows x86-64); weighted 4 units, `prescan::REGEX_WEIGHT` |
 //! | layer-2 depth pass, per AST level | 992 | 112 | debug: `bracket-array`; release: `class-heritage` (Windows x86-64); these 2 values are of the walk with the backstop at the cap `u32::MAX` (oxc 0.158.0, CI runs 45405314681 and 45432455679, before a05476aa). T-A now measures the walk with no backstop at `AST_CAP` (oxc 0.160.0, Windows x86-64: 992 / 96 B), so the row is high or equal, which is safe. The chains of review R2 A2-1 cost less per level (`depth_tests::chain_walk_cost`, macOS arm64: 224-368 B debug, 31-80 B release) |
 //! | oxc_semantic, per AST level | 1,616 | 368 | debug: `bracket-array`; release: `class-heritage` (Windows x86-64) |
 //! | scope pass (`scope::analyze`), per AST level | 3,584 | 528 | `class-heritage` (debug: macOS arm64, Linux arm64; release: Windows x86-64) |
@@ -56,10 +56,10 @@ pub(crate) const SAFETY_DEN: usize = 2;
 pub(crate) const RED: usize = 1 << 20;
 
 /// oxc_regular_expression stack per group or class level (the table above: the worst regex row
-/// of the 4 targets, 20,320 B debug, 1,472 B release): the per-literal budget check of layer 1
+/// of the 4 targets, 21,840 B debug, 1,472 B release): the per-literal budget check of layer 1
 /// (`regex_check`). The regex parse has no check of its own.
 #[cfg(debug_assertions)]
-pub(crate) const REGEX_PER_GROUP: usize = 20_320;
+pub(crate) const REGEX_PER_GROUP: usize = 21_840;
 #[cfg(not(debug_assertions))]
 pub(crate) const REGEX_PER_GROUP: usize = 1_472;
 

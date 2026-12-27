@@ -103,7 +103,7 @@
 //!
 //! Exit codes: 0 no cycle; 1 a cycle, a loop that is missing or recursive, a fn of an impl of a
 //! trait of another crate that reaches a site, a call of `may_recurse` that is not a site form,
-//! or an ALLOW entry that leaves out no edge;
+//! an ALLOW entry that leaves out no edge, or a missing file of the `NOT_RUN` list;
 //! 2 usage error, a file that does not parse,
 //! a macro call that does not expand, or a form that the graph cannot see (the list above).
 //! Paths print relative to the source dir, with `/`.
@@ -183,6 +183,27 @@ const LOOPS: &[(&str, &str)] = &[
     (
         "ParserImpl::jsx_member_expression_eq",
         "B5: the compare of 2 JSX member name chains",
+    ),
+];
+
+/// The files that no parse of ep9 runs (oxc 0.164.0), so the graph does not read them: (file,
+/// reason). Each is a walk over the built AST that recurses once per level with no check. Patch
+/// 0002 does not call them with `ParserConfig::CHECKS_RECURSION = true`, and its test
+/// `chains_use_no_stack_per_member` overflows a small stack when one of them runs. A file that is
+/// missing is a finding: a bump reads this list again.
+const NOT_RUN: &[(&str, &str)] = &[
+    (
+        "check_pointers.rs",
+        "the check of every pointer of the AST (debug assertions only)",
+    ),
+    (
+        "generated/check_pointers.rs",
+        "the check of every pointer of the AST (debug assertions only)",
+    ),
+    (
+        "comment_attachment/walker.rs",
+        "the search for the node that owns a comment (`ParserImpl::ASSIGNS_COMMENTS`); it recurses \
+         through the `Visit` trait of oxc_ast_visit, which this graph does not see",
     ),
 ];
 
@@ -401,6 +422,8 @@ pub(crate) struct Report {
     pub(crate) files: usize,
     /// The files of the `#[cfg(test)]` modules, not read (see [`test_mods`]), sorted.
     pub(crate) test_files: Vec<String>,
+    /// The files of [`NOT_RUN`], not read: (file, found).
+    pub(crate) not_run: Vec<(&'static str, bool)>,
     pub(crate) funcs: usize,
     /// The statics and consts with an initializer.
     pub(crate) data: usize,
@@ -431,6 +454,7 @@ impl Report {
             && self.implicit.is_empty()
             && self.bad_checks.is_empty()
             && self.unused_allow.is_empty()
+            && self.not_run.iter().all(|f| f.1)
     }
 }
 
@@ -479,7 +503,14 @@ pub fn main(args: &[String]) -> Result<bool, String> {
         let text = fs::read_to_string(f).map_err(|e| format!("{rel}: {e}"))?;
         sources.push((rel, text));
     }
-    let r = run(&sources, &assume, ALLOW)?;
+    let mut not_run = Vec::new();
+    for &(file, _) in NOT_RUN {
+        let n = sources.len();
+        sources.retain(|(rel, _)| rel != file);
+        not_run.push((file, sources.len() < n));
+    }
+    let mut r = run(&sources, &assume, ALLOW)?;
+    r.not_run = not_run;
     print_report(&r, &src, explain);
     for name in &show {
         let found: Vec<&String> = r
@@ -512,6 +543,14 @@ fn print_report(r: &Report, src: &Path, explain: bool) {
             "oxc-sites: test code, not read (the file of a `#[cfg(test)] mod`): {}",
             r.test_files.join(", ")
         );
+    }
+    for (file, found) in &r.not_run {
+        let state = if *found {
+            "not read (no parse of ep9 runs it)"
+        } else {
+            "MISSING (a NOT_RUN entry: read the list again)"
+        };
+        println!("oxc-sites: {file}: {state}");
     }
     println!("| # | Site | Function at | Check at |");
     println!("|---|---|---|---|");
@@ -946,6 +985,7 @@ pub(crate) fn run(
     Ok(Report {
         files,
         test_files,
+        not_run: Vec::new(),
         funcs: funcs.len() - data,
         data,
         sites,

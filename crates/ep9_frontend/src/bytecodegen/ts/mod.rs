@@ -29,9 +29,8 @@ use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Declaration, Expression, ModuleExportName, Program, Statement, TSInstantiationExpression,
 };
-use oxc_ast::builder::AstBuilder;
 use oxc_ast_visit::VisitJsMut;
-use oxc_diagnostics::OxcDiagnostic;
+use oxc_diagnostics::{Diagnostics, OxcDiagnostic};
 use oxc_span::{GetSpan, SourceType, Span};
 
 use super::func::{FnGen, Gen};
@@ -197,18 +196,25 @@ fn lowered<'a>(
     } else {
         SourceType::ts().with_script(true)
     };
-    let parsed = regex_check::parse(allocator, source, source_type)
-        .map_err(|stopped| stopped.into_error(source))?;
-    if parsed.diagnostics.has_errors() {
-        let all = parsed.fatal_error;
-        let errors = parsed.diagnostics.errors();
-        let mut errors = errors.filter(|it| all || !is_type_mistake(it)).peekable();
-        if errors.peek().is_some() {
-            return Err(crate::early_errors(source, errors).into());
+    let parsed = regex_check::parse(allocator, source, source_type).map_err(|stopped| {
+        #[cfg(debug_assertions)]
+        if let regex_check::Stopped::Fatal(found) = &stopped
+            && let Some(error) = error_in(source, found, true)
+        {
+            return error;
         }
+        stopped.into_error(source)
+    })?;
+    if parsed.diagnostics.has_errors()
+        && let Some(error) = error_in(source, &parsed.diagnostics, parsed.fatal_error)
+    {
+        return Err(error);
     }
     let mut program = parsed.program;
-    let b = build::Build { arena: allocator };
+    let b = build::Build {
+        arena: allocator,
+        ids: program.next_node_id,
+    };
     let how = erase::How {
         module,
         wrapped: form == Form::Wrapper,
@@ -245,7 +251,7 @@ fn lowered<'a>(
         deeper = true;
     }
     if form == Form::Wrapper {
-        if !crate::eval::rewrite_completion(&AstBuilder::new(allocator), &mut program) {
+        if !crate::eval::rewrite_completion(&b.ast(), &mut program) {
             return Err(RangeError::stack_limit(source, None).into());
         }
         deeper = true;
@@ -267,18 +273,44 @@ fn lowered<'a>(
     Ok(program)
 }
 
+/// The error of a text in which the parser `found` errors. `None`: the program runs. `stopped`: the last
+/// one stopped the parser.
+fn error_in(source: &str, found: &Diagnostics, stopped: bool) -> Option<CompileError> {
+    let errors = found.errors().filter(|it| !is_place_of_a_module(it));
+    let mut errors = errors
+        .filter(|it| stopped || !is_type_mistake(it))
+        .peekable();
+    errors.peek()?;
+    Some(crate::early_errors(source, errors).into())
+}
+
 /// Is `error` a mistake in what has no meaning at run time? The program runs, as in node 24 and as
 /// the output of tsc does; tsrs reports it. (The parser goes on after each of them.)
 fn is_type_mistake(error: &OxcDiagnostic) -> bool {
     let number = error.code.number.as_deref();
     let known = error.code.scope.as_deref() == Some("TS")
         && number.is_some_and(|number| TYPE_MISTAKES.contains(&number));
-    // `set a(b = 1)`, TS1052. The parser gives it no number, and JavaScript does not have it.
-    known || error.message == "A 'set' accessor cannot have an initializer."
+    // The parser gives these two no number, and JavaScript has neither: `set a(b = 1)`, TS1052, and
+    // `a as T = 1` with no parentheses around `a as T`. After every other use of the second text the
+    // parser stops.
+    known
+        || error.message == "A 'set' accessor cannot have an initializer."
+        || error.message == "Cannot assign to this expression"
+}
+
+/// An `import` or `export` that is not at the top level of the text. `erase.rs` has the rule for the
+/// places (`Place`): a CommonJS module can have `import type`, and the parser sees only its wrapper
+/// function around it. The messages of `erase.rs` are those of JavaScript, which the module
+/// detection of `ep9_rt` reads.
+fn is_place_of_a_module(error: &OxcDiagnostic) -> bool {
+    error
+        .message
+        .ends_with("declaration can only be used at the top level of a module")
 }
 
 /// The numbers of tsc.
 const TYPE_MISTAKES: &[&str] = &[
+    "1009", // a<b,>(), interface A extends B, {}
     "1016", // (a?: T, b: T)
     "1268", "1337", // an index signature with another type of key
     "1036", "1039", "1221",
@@ -291,6 +323,8 @@ const TYPE_MISTAKES: &[&str] = &[
     "1363", "1392", // import type a, { b }; import type a = b
     "1477", // a<T>.b
     "2368", "2431", "2457", // a type parameter, an enum or a type with the name `string`
+    "2452", // enum A { '1' }. The parser stops at a number as the name: that stays an error
+    "2500", // class A implements this
 ];
 
 /// Two exports of one name. The parser leaves that check out in TypeScript, where a type and a value
@@ -298,11 +332,10 @@ const TYPE_MISTAKES: &[&str] = &[
 /// JavaScript.
 fn same_exports(program: &Program<'_>, source: &str) -> Vec<(String, Option<ByteSpan>)> {
     let mut names: Vec<(&str, Span)> = Vec::new();
-    // The exports with the name `default`: those of this module, then those of other modules.
-    let (mut defaults, mut others) = (Vec::new(), Vec::new());
+    // The exports with the name `default`.
+    let mut defaults = Vec::new();
     for statement in &program.body {
         let at = names.len();
-        let mut own = true;
         match statement {
             Statement::ExportDeclaration(it) => match &it.declaration {
                 Declaration::VariableDeclaration(it) => {
@@ -319,11 +352,9 @@ fn same_exports(program: &Program<'_>, source: &str) -> Vec<(String, Option<Byte
                 names.extend(it.specifiers.iter().map(|it| export_name(&it.exported)));
             }
             Statement::ExportFromDeclaration(it) => {
-                own = false;
                 names.extend(it.specifiers.iter().map(|it| export_name(&it.exported)));
             }
             Statement::ExportAllDeclaration(it) => {
-                own = false;
                 names.extend(it.exported.as_ref().map(export_name));
             }
             Statement::ExportDefaultDeclaration(it) => {
@@ -332,8 +363,8 @@ fn same_exports(program: &Program<'_>, source: &str) -> Vec<(String, Option<Byte
             }
             _ => {}
         }
-        let new = names[at..].iter().filter(|(name, _)| *name == "default");
-        if own { &mut defaults } else { &mut others }.extend(new.map(|(_, span)| *span));
+        let new = names.extract_if(at.., |(name, _)| *name == "default");
+        defaults.extend(new.map(|(_, span)| span));
     }
     let mut errors = Vec::new();
     let mut known = HashMap::new();
@@ -343,7 +374,6 @@ fn same_exports(program: &Program<'_>, source: &str) -> Vec<(String, Option<Byte
             errors.push((message, Some(ByteSpan::of(first))));
         }
     }
-    defaults.append(&mut others);
     if defaults.len() > 1 {
         let message = "A module cannot have multiple default exports.";
         errors.push((message.to_owned(), Some(ByteSpan::of(defaults[0]))));

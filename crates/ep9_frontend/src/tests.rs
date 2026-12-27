@@ -399,6 +399,20 @@ fn shim_regex_literals() {
         P::U(0xDBFF),
         P::T("]/")
     ])));
+    // U+FFFD > U+E000, so only the second parse sees the rest of the pattern: it checks all that the first one
+    // does (`regex_check::pattern_error`).
+    for (rest, node) in [
+        ("]/u", true),
+        ("]\\p{sc=Latn}/u", true),
+        ("]\\p{sc=Jurc}/u", false),
+        ("]\\A/u", false),
+        ("]a{99999999999999999999}/", true),
+        ("](/", false),
+    ] {
+        let made = eval_shim(&[P::T("/["), P::U(0xD800), P::T("-\u{E000}"), P::T(rest)]);
+        assert_eq!(made.is_ok(), node, "{rest}: {made:?}");
+        assert!(node || is_syntax(&made), "{rest}: {made:?}");
+    }
     // A lone surrogate is never a group name character, also before an escaped trail.
     for flags in ["", "u"] {
         let name = eval_shim(&[P::T("/(?<a"), P::U(0xD801), P::T(">.)/"), P::T(flags)]);
@@ -761,7 +775,7 @@ fn shim_script_with_completion_decodes() {
 }
 
 /// FE-RX-BUFBOUND, FE-RX-BIGQUANT: the regex literal verdicts of node v26.13.0
-/// (`x = <literal>;`), with one row where ECMA-262 and node differ. oxc_regular_expression 0.163 takes `\A`, `\z`, `\Z` and `[\c]` in
+/// (`x = <literal>;`), with one row where ECMA-262 and node differ. oxc_regular_expression 0.164 takes `\A`, `\z`, `\Z` and `[\c]` in
 /// Unicode mode, and refuses a braced quantifier number above 2^53 - 1.
 #[test]
 fn regex_literals_follow_node_on_escapes_and_big_quantifiers() {
@@ -814,11 +828,37 @@ fn regex_literals_follow_node_on_escapes_and_big_quantifiers() {
         (r"/\A[]{9007199254740992,}/u", false),
         (r"/\z|a{99999999999999999999}/v", false),
         (r"/[\c]a{99999999999999999999}/u", false),
+        // The scripts of Unicode 18.0.0 (oxc_regular_expression 0.164 takes them).
+        (r"/\p{sc=Jurc}/u", false),
+        (r"/\P{Script=Jurchen}/u", false),
+        (r"/[\p{scx=Pcun}]/v", false),
+        (r"/a\p{Script_Extensions=Proto_Cuneiform}/u", false),
+        (r"/\p{sc=Latn}\p{sc=Seal}/v", false),
+        (r"/\p{sc=Sidt}/u", true),
+        (r"/\p{sc=Jurc}/", true),
+        (r"/\p{L}Seal/u", true),
+        (r"/\p{L}=Seal/u", true),
     ];
     for &(literal, node) in cases {
         let src = format!("x = {literal};");
         assert_eq!(ok(&src, SLOPPY), node, "{literal}");
     }
+}
+
+/// The error of a script of Unicode 18.0.0 is the one that oxc 0.163 gave, at the name.
+#[test]
+fn regex_unicode_18_script_error_has_a_span() {
+    let src = r"x = /ab[\P{sc=Seal}]/v;";
+    let errors = syntax_errors(src, SLOPPY);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let e = errors.first();
+    assert!(
+        e.message.ends_with("Invalid unicode property name"),
+        "{e:?}"
+    );
+    let start = u32::try_from(src.find("Seal").expect("a name")).expect("small");
+    let end = start + 4;
+    assert_eq!(e.span, Some(ByteSpan { start, end }));
 }
 
 /// The new escape error is a SyntaxError at the escape (FE-RX-BUFBOUND).

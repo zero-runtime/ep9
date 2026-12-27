@@ -33,7 +33,7 @@ ep9/
 │  ├─ bench-jetstream.commit # WebKit/JetStream branch JetStream3.0
 │  ├─ shells.toml            # reference shells: version, asset and sha256 per platform (sync-shells.sh)
 │  ├─ regress.commit     # base of the RX0 fork
-│  ├─ oxc.commit         # only while ep9 carries oxc patches (commit of the 0.155.0 release) [2026-11-25, M12-P1 L1-STACK-CHECK: present since M12-P1 (the vcs commit of the oxc_parser 0.158.0 package); its patches are third_party/patches/oxc (0001 manifest, 0002 layer 1; 01-front-end section 7)] [2026-12-08, DEPS-BUMP-3: the vcs commit of the oxc_parser 0.160.0 package (87e38f32); its patches are the pin folder third_party/patches/oxc/87e38f32.../ (0001, 0002, README.md); the 2 files of the 0.158.0 set stay] [2026-12-24, DEPS-BUMP-4: the vcs commit of the oxc_parser 0.163.0 package (fb1f146b), with the pin folder third_party/patches/oxc/fb1f146b.../]
+│  ├─ oxc.commit         # only while ep9 carries oxc patches (commit of the 0.155.0 release) [2026-11-25, M12-P1 L1-STACK-CHECK: present since M12-P1 (the vcs commit of the oxc_parser 0.158.0 package); its patches are third_party/patches/oxc (0001 manifest, 0002 layer 1; 01-front-end section 7)] [2026-12-08, DEPS-BUMP-3: the vcs commit of the oxc_parser 0.160.0 package (87e38f32); its patches are the pin folder third_party/patches/oxc/87e38f32.../ (0001, 0002, README.md); the 2 files of the 0.158.0 set stay] [2026-12-24, DEPS-BUMP-4: the vcs commit of the oxc_parser 0.163.0 package (fb1f146b), with the pin folder third_party/patches/oxc/fb1f146b.../] [2026-12-27, DEPS-OXC-164: that of the oxc_parser 0.164.0 package (949033f3), with the pin folder third_party/patches/oxc/949033f3.../ (0001 to 0003)]
 │  └─ patches/<name>/NNNN-*.patch   # <name> = the pin name: tsrs, oxc, regress, bench-jetstream, ...
 ├─ scripts/
 │  ├─ sync-lib.sh        # shared: fetch pin, reset, apply patches in order, write stamp
@@ -106,7 +106,7 @@ The 4 new expectation files pin HINT-SET, TYPED-KERNELS, SHORT-RUN and JITLESS-S
  |   `jit`:  ep9_masm, ep9_baseline, ep9_opt       |   | tools/ep9-typecheck (own [workspace])       |
  | ep9c -> ep9_aot -> ep9_baseline, ep9_opt        |   |   tsrs crates (path) + ep9_hints (path)     |
  |   `aot`:  ep9_masm unit finalize, unit writer   |   |   -------------> binary `ep9-typecheck`     |
- | ep9_frontend -> oxc_* =0.155.0, ep9_hints       |   +---------------------------------------------+ [2026-12-14: oxc_* =0.160.0 since DEPS-BUMP-3] [2026-12-24: oxc_* =0.163.0 since DEPS-BUMP-4] [2026-12-25: ep9_frontend -> ep9_math, ep9_value too, for the constants of TS enums (H36)]
+ | ep9_frontend -> oxc_* =0.155.0, ep9_hints       |   +---------------------------------------------+ [2026-12-14: oxc_* =0.160.0 since DEPS-BUMP-3] [2026-12-24: oxc_* =0.163.0 since DEPS-BUMP-4] [2026-12-27: oxc_* =0.164.0 since DEPS-OXC-164] [2026-12-25: ep9_frontend -> ep9_math, ep9_value too, for the constants of TS enums (H36)]
  +-------------------------------------------------+
  ep9 check --spawn--> tsrs                 ep9c build --hints --spawn--> ep9-typecheck --> .ep9h
 ```

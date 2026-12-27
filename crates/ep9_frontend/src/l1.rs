@@ -244,7 +244,7 @@ pub(crate) struct L1Config {
 }
 
 impl Default for L1Config {
-    /// Fails closed: the first site stops. oxc 0.163 builds no default config, but a later
+    /// Fails closed: the first site stops. oxc 0.164 builds no default config, but a later
     /// release may.
     fn default() -> Self {
         Self {
@@ -339,6 +339,19 @@ where
                 return Ok(job());
             }
             worker::run(WORKER_STACK_BYTES, job)
+        }
+    }
+}
+
+#[cfg(test)]
+impl L1Config {
+    /// A config that checks and never stops, for a test that gives oxc alone a deep chain: with
+    /// the check on, oxc runs no walk over the built AST (patch 0002). Each of them recurses once
+    /// per level.
+    pub(crate) fn unlimited() -> Self {
+        Self {
+            limit: Cell::new(1),
+            lexer: RuntimeLexerConfig::new(false),
         }
     }
 }
@@ -636,7 +649,7 @@ mod tests {
 
     /// Review V1: T-HOLES D5 (a regex whose groups the pre-scan does not see, so the regex budget
     /// check of layer 1 is its only bound) at the edge of that check on the real worker:
-    /// N = (BUDGET_BYTES - 64 KiB) / (1.5 x REGEX_PER_GROUP) groups (13,078 debug, 47,659
+    /// N = (BUDGET_BYTES - 64 KiB) / (1.5 x REGEX_PER_GROUP) groups (12,168 debug, 47,659
     /// release). The check passes (the regex parse then must fit) or stops: Ok or StackLimit,
     /// never an abort. A child process runs it, so an abort fails only the child and the parent
     /// names it. The size depends on the units of the profile, so this test is here and not in

@@ -29,7 +29,7 @@
 //! | # | Decision | Why |
 //! |---|---|---|
 //! | E1 | No wrapper parse: the text is parsed as a Script. A recoverable oxc error whose label span equals an allowed node is dropped | OXC-VERIFY: oxc builds the whole AST for the 4 rows (docs/upstream/oxc-eval-parse-options.md); a wrapper accepts `return 1` |
-//! | E2 | The label spans (oxc 0.163, `SemanticBuilder::new_compiler()`): `new.target` = the NewTarget node (parser error); `super.x`, `super[x]` = the Super node; `super()` = the whole CallExpression; `#x` = the PrivateIdentifier (`#x`, with the `#`). Only the error of the node's kind (`AllowKind`, matched by oxc's message) is dropped, and a Super counts only as the object of a non-optional `super.x` / `super[x]`: `super?.x`, `(super).x` and a bare `super` keep their errors | Measured, the table in `tests` and the oxc doc |
+//! | E2 | The label spans (oxc 0.164, `SemanticBuilder::new_compiler()`): `new.target` = the NewTarget node (parser error); `super.x`, `super[x]` = the Super node; `super()` = the whole CallExpression; `#x` = the PrivateIdentifier (`#x`, with the `#`). Only the error of the node's kind (`AllowKind`, matched by oxc's message) is dropped, and a Super counts only as the object of a non-optional `super.x` / `super[x]`: `super?.x`, `(super).x` and a bare `super` keep their errors | Measured, the table in `tests` and the oxc doc |
 //! | E3 | `new.target` and `super` are allowed only at the eval code's own function level (also inside arrows), never inside a function, method, field initializer or static block of the eval code | Those have their own `new.target` and home object; oxc reports nothing there when they are valid |
 //! | E4 | For indirect eval the context flags and `private_names` are ignored (treated as false and empty) | PerformEval: indirect eval is global code |
 //! | E5 | The completion value comes from an AST rewrite before oxc_semantic: value-producing statements store into the synthetic root binding `.result` (V8 `Rewriter`, src/parsing/rewriter.cc, ported statement by statement), and function 0 returns it. A function or class value is stored through a one-element sequence, so it gets no name. (INTL W4 EVALSCRIPT) A Script from `compile_script_with_completion` (for `$262.evalScript`) gets the same rewrite (`with_script_completion`); its `.result` is a register of function 0, never a global binding | The statement generators (stmt.rs) have no completion register; the rewrite keeps the change inside this file. `eval("(function(){})").name` is `""` (node 24) |
@@ -602,10 +602,11 @@ fn on_skeleton<R>(
         cuts.restore(&mut parsed.program, source);
         #[cfg(test)]
         let _limit = no_stack_at(NoUnit::Rewrite);
-        if matches!(of, TextOf::Eval | TextOf::Completion)
-            && !rewrite_completion(&AstBuilder::new(allocator), &mut parsed.program)
-        {
-            return Err(NoUnit::Rewrite);
+        if matches!(of, TextOf::Eval | TextOf::Completion) {
+            let ast = AstBuilder::from_program(allocator, &parsed.program);
+            if !rewrite_completion(&ast, &mut parsed.program) {
+                return Err(NoUnit::Rewrite);
+            }
         }
         let program = &parsed.program;
         check_skip(|| {
@@ -698,7 +699,7 @@ fn on_worker<R>(
     // E8, 07 §7 steps 4-5: the literals get the real code units (after layer 2: it walks).
     shim.patch(&allocator, source, &mut parsed.program)?;
 
-    let ast = AstBuilder::new(&allocator);
+    let ast = AstBuilder::from_program(&allocator, &parsed.program);
     if !rewrite_completion(&ast, &mut parsed.program) {
         return Err(stack_limit(source));
     }
@@ -1236,7 +1237,8 @@ where
             shim.patch(&allocator, &owned, &mut program)?;
             program
         };
-        if !rewrite_completion(&AstBuilder::new(&allocator), &mut program) {
+        let ast = AstBuilder::from_program(&allocator, &program);
+        if !rewrite_completion(&ast, &mut program) {
             return Err(stack_limit(&owned));
         }
         if strictness == Strictness::Strict {
@@ -1613,7 +1615,7 @@ pub(crate) fn measure_walks(
     let restore = measure(&mut || cuts.restore(&mut parsed.program, text));
     let mut patched = Ok(());
     let patch = measure(&mut || patched = shim.patch(&allocator, text, &mut parsed.program));
-    let ast = AstBuilder::new(&allocator);
+    let ast = AstBuilder::from_program(&allocator, &parsed.program);
     let mut rewritten = true;
     let rewrite = measure(&mut || rewritten = rewrite_completion(&ast, &mut parsed.program));
     let mut checked = Ok(());
@@ -1636,7 +1638,7 @@ mod tests {
             let allocator = Allocator::default();
             let mut parsed = Parser::new(&allocator, &src, SourceType::script()).parse();
             assert!(!parsed.diagnostics.has_errors());
-            let ast = AstBuilder::new(&allocator);
+            let ast = AstBuilder::from_program(&allocator, &parsed.program);
             let stopped = {
                 let _tight = crate::l1::LimitScope::room(32 << 10);
                 !rewrite_completion(&ast, &mut parsed.program)
@@ -2035,7 +2037,7 @@ mod tests {
             let mut parsed = Parser::new(&allocator, src, SourceType::script()).parse();
             assert!(!parsed.diagnostics.has_errors(), "{src}");
             let before = crate::depth::check_ast_depth(&parsed.program, AST_CAP).expect(src);
-            let ast = AstBuilder::new(&allocator);
+            let ast = AstBuilder::from_program(&allocator, &parsed.program);
             assert!(rewrite_completion(&ast, &mut parsed.program), "{src}");
             crate::force_strict(&allocator, &mut parsed.program);
             let after = crate::depth::check_ast_depth(&parsed.program, AST_CAP).expect(src);
@@ -2359,7 +2361,7 @@ mod tests {
         let allocator = Allocator::default();
         let mut parsed = Parser::new(&allocator, src, SourceType::script()).parse();
         assert!(!parsed.diagnostics.has_errors(), "{src}");
-        let ast = AstBuilder::new(&allocator);
+        let ast = AstBuilder::from_program(&allocator, &parsed.program);
         // A test thread has no layer-1 limit: the backstop never stops the rewrite here.
         assert!(rewrite_completion(&ast, &mut parsed.program), "{src}");
         let mut out = String::new();
@@ -2513,7 +2515,7 @@ mod tests {
                 let mut parsed = Parser::new(&allocator, &src, SourceType::script()).parse();
                 let depth = |p: &Program<'_>| crate::depth::check_ast_depth(p, u32::MAX).unwrap();
                 let before = depth(&parsed.program);
-                let ast = AstBuilder::new(&allocator);
+                let ast = AstBuilder::from_program(&allocator, &parsed.program);
                 assert!(rewrite_completion(&ast, &mut parsed.program));
                 (before, depth(&parsed.program))
             };
