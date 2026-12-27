@@ -49,8 +49,8 @@ use ep9_bytecode::TsFlags;
 use ep9_bytecode::{Instructions, Opcode, VerifiedUnit};
 use ep9_frontend::{CodegenError, FileKind};
 use ep9_vm::{
-    Args, Cx, ErrorKind, JsArray, JsObject, JsResult, Local, PropertyDescriptor, RequiredModule,
-    Throw,
+    Args, Cx, ErrorKind, JsArray, JsObject, JsResult, JsString, Local, PropertyDescriptor,
+    RequiredModule, Throw,
 };
 
 use super::class::{self, Atom, Class, Hook, Made, Origin};
@@ -60,6 +60,7 @@ use super::units::{self, UnitKey, UnitKind};
 use super::{Detected, Format, Loader, ModuleId, ResolveError, builtin, typescript};
 use crate::keep;
 use crate::load::{self, Compile, FileCode, Form, NotCommonJs};
+use crate::node::buffer::MAX_STRING;
 use crate::state::{self, Shared};
 
 /// The text before the source of a CommonJS module (one line).
@@ -896,6 +897,38 @@ fn text_of<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<String>> {
     }
 }
 
+/// RangeError "Invalid string length" for a request that is too long for the key that node makes of it first
+/// (`Module._load`: the folder of the module `id` that asks, a NUL, the request).
+#[inline(always)]
+fn check_request<'s>(
+    cx: &mut Cx<'s>,
+    rt: &Shared,
+    id: ModuleId,
+    request: Local<'s>,
+) -> JsResult<()> {
+    match request.as_string() {
+        Some(text) if cx.string_len(text) > MAX_STRING / 2 => long_request(cx, rt, id, text),
+        _ => Ok(()),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn long_request<'s>(
+    cx: &mut Cx<'s>,
+    rt: &Shared,
+    id: ModuleId,
+    request: Local<'s, JsString>,
+) -> JsResult<()> {
+    let asks = rt.loader.borrow().module(id).and_then(|(_, path, _)| path);
+    let folder = asks.as_deref().and_then(Path::parent);
+    let folder = folder.map_or(0, |f| f.to_string_lossy().encode_utf16().count());
+    if cx.string_len(request) + 1 + folder > MAX_STRING {
+        return Err(cx.throw_range_error("Invalid string length"));
+    }
+    Ok(())
+}
+
 /// The answer of a `require` function that got `specifier` more than once before, as node gives it
 /// (`relativeResolveCache` of `Module._load`: the same module and the same specifier give the same file while
 /// that is in `Module._cache`, whatever changed on the disk, in `module.paths` or in the extensions). `None`:
@@ -963,6 +996,7 @@ fn require<'s>(
     let given = args.get(0);
     let k = data.k;
     let mut class = data.class(cx)?;
+    check_request(cx, &rt, data.id, given)?;
     let text = text_of(cx, given)?;
     if let Some(text) = &text
         && let Some(exports) = again(cx, &rt, &data, &class, (given, text))?
@@ -1017,6 +1051,7 @@ fn require_resolve<'s>(
     let mut class = data.class(cx)?;
     let asks = data.asks(cx, &class)?;
     let (given, options) = (args.get(0), args.get(1));
+    check_request(cx, &rt, data.id, given)?;
     let text = text_of(cx, given)?;
     // (A `node:` id that is no module is a file that is not there, for this function only.)
     let unknown = text.as_deref().is_some_and(|text| {

@@ -1,0 +1,9 @@
+45 72 72 6f 72 3a 20 d800
+dc00 61 3a 20 4e2d d83d
+d83d
+de00
+52 61 6e 67 65 45 72 72 6f 72 3a 20 d83d de00
+Error|Error: m|N|N|m||null: 0|a long name of an error: and a long message for it
+N: m get name, name, get message, message
+throws TypeError 4
+throws TypeError throws TypeError throws TypeError

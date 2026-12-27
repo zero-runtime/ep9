@@ -531,6 +531,37 @@ fn a_text_module_record_holds_its_text() {
     }
 }
 
+/// A host text above the string limit is a RangeError (the assert of `alloc_string` ended the process), and
+/// no record is made. Release only: 512 MiB of text take seconds in a debug build.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: slow in debug")]
+fn a_text_module_above_the_string_limit_is_a_range_error() {
+    use crate::compiler::{CompileFailure, CompileResult};
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    let cx: &mut crate::interp::Cx = &mut iso.cx;
+    let key = module::host_key(cx.rt());
+    let mut resolve = |_: &str, s: &str| -> Result<String, String> { Ok(s.into()) };
+    let mut load = |_: &str| -> CompileResult { Err(CompileFailure::Internal("none".into())) };
+    let asked = core::cell::Cell::new(0);
+    let mut text = |_: &str, _: &str| -> Result<String, String> {
+        asked.set(asked.get() + 1);
+        Ok(" ".repeat(crate::string::MAX_STRING_LENGTH + 1))
+    };
+    let mut host = module::Host {
+        resolve: &mut resolve,
+        load: &mut load,
+        text: Some(&mut text),
+    };
+    module::with_host(key, &mut host, || {
+        for ty in [module::ModuleType::Json, module::ModuleType::Text] {
+            let r = module::synthetic_module(cx, cx.realm, "a", ty);
+            assert!(r.is_err());
+            assert_eq!(take_error(cx), "RangeError: Invalid string length");
+        }
+        assert_eq!(asked.get(), 2);
+    });
+}
+
 /// The import.meta hook table (RT S5 HH-2; the form of `the_compile_strings_hook_is_per_isolate`
 /// in `tests/eval.rs`): one entry per isolate with a hook; `None` removes the entry; the entry
 /// of a dropped isolate goes at the next set; the compile-strings table does not change. The

@@ -34,6 +34,7 @@ use super::{Format, Loader, ModuleId, ResolveError, builtin, file_url, file_url_
 use super::{cjs, class};
 use crate::keep;
 use crate::load::Compile;
+use crate::node::buffer::MAX_STRING;
 use crate::node::{shared, string_arg};
 use crate::state::Shared;
 
@@ -762,6 +763,11 @@ pub(crate) fn import_hook(
         let mut loader = rt.loader.borrow_mut();
         loader.walks();
         loader.custom.import = None;
+    }
+    // node makes a key of the specifier first: with "::" behind it.
+    const MOST: usize = MAX_STRING - 2;
+    if specifier.len() > MOST && specifier.encode_utf16().count() > MOST {
+        return Err(cx.throw_range_error("Invalid string length"));
     }
     // No hook was ever there, or `node:vm` refuses the imports of this script.
     if !rt.module_hooks.get() || rt.refused.borrow().as_deref() == Some(referrer) {

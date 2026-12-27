@@ -39,7 +39,7 @@ use crate::loop_::{
 };
 use crate::module::typescript::{self, Found};
 use crate::module::{EVAL_NAME, Format, Loader, cjs, compile_file, detect, file_url, wrap_source};
-use crate::node::{process, worker, worker_threads};
+use crate::node::{buffer, process, worker, worker_threads};
 use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions};
 use crate::state::{self, ExitState, Out, ProcInfo, Shared};
 use crate::turn::{EntryJob, VmHost};
@@ -789,6 +789,10 @@ fn is_syntax(e: &CodegenError) -> bool {
 pub(crate) fn read_entry(path: &Path) -> Result<String, RtError> {
     let bytes = std::fs::read(path)
         .map_err(|e| RtError::Io(format!("cannot read {}: {e}", path.display())))?;
+    if bytes.len() > buffer::MAX_STRING {
+        let text = buffer::too_long_text();
+        return Err(RtError::Io(format!("{}: {text}", path.display())));
+    }
     String::from_utf8(bytes)
         .map_err(|_| RtError::Io(format!("{}: the file is not valid UTF-8", path.display())))
 }

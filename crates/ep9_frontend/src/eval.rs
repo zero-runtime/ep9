@@ -661,7 +661,7 @@ fn on_worker<R>(
         Err(stopped) => return Err(stopped.into_error(source).into()),
     };
     // E8, 07 §7 step 5: a regex literal with a lone surrogate is checked again.
-    shim.check_regex_literals(source, &parsed.tokens, &mut parsed.diagnostics);
+    shim.check_regex_literals(source, &mut parsed);
     let has_parse_errors = parsed.diagnostics.has_errors();
     if parsed.fatal_error {
         return Err(syntax(source, parsed.diagnostics.errors()));

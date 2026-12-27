@@ -120,6 +120,7 @@ use crate::key::{Probe, is_symbol_key, key_eq};
 use crate::kinds as kind;
 use crate::object::{self, attr, genf, init, modf, nsf, realmf};
 use crate::runtime::{ErrorKind, Root, Runtime, val};
+use crate::string::MAX_STRING_LENGTH;
 use crate::unit::{FunctionInfo, LoadedUnit};
 use crate::{atoms, conv, generator, jobs, property, string, symbol};
 
@@ -694,6 +695,7 @@ fn host_resolve(cx: &mut Cx, referrer: &str, specifier: &str) -> Res<String> {
 /// host's `load(name)` (the thrown error of a failed load). A JSON or text module comes from
 /// [`synthetic_module`]; its map key has the type ([`map_key`]). GC point.
 fn host_module(cx: &mut Cx, realm: u64, name: &str, ty: ModuleType) -> Res<u64> {
+    check_length(cx, name, MAX_STRING_LENGTH - KEY_SUFFIX)?;
     if ty != ModuleType::JavaScript {
         return synthetic_module(cx, realm, name, ty);
     }
@@ -2661,6 +2663,23 @@ fn map_key(rt: &Runtime, name: &str, ty: ModuleType) -> u64 {
     }
 }
 
+/// The most code units that [`map_key`] adds to a name.
+const KEY_SUFFIX: usize = "\0json".len();
+
+/// RangeError "Invalid string length" for a text of the host with more than `max` code units: a program
+/// gives the length of a file, and of the name of a `data:` URL. GC point.
+fn check_length(cx: &mut Cx, text: &str, max: usize) -> Res<()> {
+    // (No text has more code units than bytes.)
+    if text.len() <= max || text.encode_utf16().count() <= max {
+        return Ok(());
+    }
+    Err(throw_error(
+        cx,
+        ErrorKind::RangeError,
+        "Invalid string length",
+    ))
+}
+
 /// The JSON or text module `name` (`ty`) of the module map of `realm`: the map's, or a new
 /// one from the host's text hook (HostLoadImportedModule with ParseJSONModule or
 /// CreateTextModule, then CreateDefaultExportSyntheticModule). A failed hook, or JSON text
@@ -2688,6 +2707,7 @@ pub(crate) fn synthetic_module(cx: &mut Cx, realm: u64, name: &str, ty: ModuleTy
         }
     };
     // GC points from here: the values live in Rust locals (CSS).
+    check_length(cx, &text, MAX_STRING_LENGTH)?;
     let rt = cx.rt();
     let s = string::new_string(rt, &text);
     let value = match ty {
