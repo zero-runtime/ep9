@@ -167,6 +167,15 @@ pub(super) struct Names<'s> {
 }
 
 impl<'s> Names<'s> {
+    const PROGRAM: Scope = Scope {
+        serial: 1,
+        forbid: 0,
+        refs: 0,
+        undo: 0,
+        vars: 0,
+        hoists: 0,
+    };
+
     /// The names of `text`, with the scope of the program open.
     pub(super) fn new(text: &'s str) -> Self {
         // A name and what stands around it take some 8 bytes; `grow` helps a denser text.
@@ -182,14 +191,7 @@ impl<'s> Names<'s> {
             undo: t.undo,
             vars: t.vars,
             hoists: t.hoists,
-            scope: Scope {
-                serial: 1,
-                forbid: 0,
-                refs: 0,
-                undo: 0,
-                vars: 0,
-                hoists: 0,
-            },
+            scope: Self::PROGRAM,
             next: 3,
             visits: 0,
         };
@@ -307,6 +309,36 @@ impl<'s> Names<'s> {
             let slot = self.free_slot(h);
             self.table[slot] = id as u32;
         }
+    }
+
+    /// [`Names::visits`], for a function that another pass has read (`ahead.rs`).
+    pub(super) fn visits(&self) -> usize {
+        self.visits
+    }
+
+    pub(super) fn add_visits(&mut self, visits: usize) -> Result<(), Reason> {
+        self.count(visits)
+    }
+
+    /// With only the scope of the program open: moves the places of the names with a reference to `out`.
+    pub(super) fn take_left(&mut self, out: &mut Vec<(u32, u32)>) {
+        let place = |&id: &NameId| {
+            (
+                self.records[id as usize].start,
+                self.records[id as usize].len,
+            )
+        };
+        out.extend(self.refs.iter().map(place));
+        self.refs.clear();
+    }
+
+    /// Closes all scopes but that of the program, after an error, with no reference and no declaration.
+    pub(super) fn forget_scopes(&mut self) {
+        self.undo_to(0);
+        self.refs.clear();
+        self.vars.clear();
+        self.hoists.clear();
+        self.scope = Self::PROGRAM;
     }
 
     /// A reference to `name` from the open scope.
@@ -660,4 +692,12 @@ fn hash(text: &[u8], head: u64) -> u64 {
     // Both halves of the product: the last bytes of a name decide the low bits too.
     let h = u128::from(head ^ tail.rotate_left(29) ^ text.len() as u64) * u128::from(K);
     h as u64 ^ (h >> 64) as u64
+}
+
+/// Test only: names of one place in a table of `size` slots, which is a power of 2.
+#[cfg(test)]
+pub(super) fn of_one_slot(size: u64, count: usize) -> Vec<String> {
+    let names = (0..).map(|i| format!("x{i}"));
+    let first = |n: &String| hash(n.as_bytes(), head_of(n.as_bytes())).is_multiple_of(size);
+    names.filter(first).take(count).collect()
 }

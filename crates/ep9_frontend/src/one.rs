@@ -511,8 +511,18 @@ impl<'r> Place<'r> {
             ),
             // The wrapper is some levels of nesting more than the place in the text.
             Err(Refused::Text(Reason::Depth | Reason::Stack | Reason::Work)) => {}
+            // The facts are those of a pass with a helper, and the pass alone refuses the text too (A2 of
+            // `recognize/ahead.rs`).
+            Err(Refused::Text(_)) if self.code == CodeKind::Eval && self.is_refused_alone() => {}
             Err(why) => panic!("{why:?} without kept facts: {}", self.text()),
         }
+    }
+
+    /// Debug builds: the recognizer does not take the whole text without a helper.
+    #[cfg(any(test, debug_assertions))]
+    fn is_refused_alone(&self) -> bool {
+        let text = self.source.clone();
+        run(move || recognize::recognize(&text, Code::Script).is_err()).is_ok_and(|refused| refused)
     }
 }
 

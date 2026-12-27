@@ -1,0 +1,23 @@
+exit 1 0
+exit 2 3
+main
+deep: RangeError x3
+middle: SyntaxError x3
+reads: TypeError x3
+syntax: SyntaxError x3
+throws: RangeError x3
+valid: 1 x3
+main again
+deep: RangeError x3
+middle: SyntaxError x3
+reads: TypeError x3
+syntax: SyntaxError x3
+throws: RangeError x3
+valid: 1 x3
+worker 1
+deep: RangeError x3
+middle: SyntaxError x3
+reads: TypeError x3
+syntax: SyntaxError x3
+throws: RangeError x3
+valid: 1 x3

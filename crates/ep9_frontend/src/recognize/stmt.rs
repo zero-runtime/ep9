@@ -692,6 +692,11 @@ impl<const FILE: bool> Parser<'_, FILE> {
     /// The parameters and the body of a function that is no arrow function, from its `(` on. Gives
     /// its node.
     pub(super) fn function(&mut self, shape: Shape) -> Gram<u32> {
+        if self.ahead.is_some()
+            && let Some(node) = self.take_far(&shape)?
+        {
+            return Ok(node);
+        }
         let around = self.cx;
         // C2 of `class.rs`.
         let private_key = self.private.used_from(shape.start);
@@ -752,6 +757,8 @@ impl<const FILE: bool> Parser<'_, FILE> {
             private: around.private || self.cx.private,
             ..around
         };
+        // Not the hint of a function literal in it.
+        self.hinted = false;
         self.lx.next();
         self.lx.brackets_closed(units);
         Ok(node)
