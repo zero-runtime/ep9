@@ -279,7 +279,7 @@ impl Node {
         word(t, end - 8) == self.parts.tail
             && (self.parts.len <= 16 || {
                 let key = &t[end - self.parts.len as usize..end];
-                units_of(self.atom) == JsStr::Latin1(key)
+                same_key(self.atom, key)
             })
     }
 
@@ -318,6 +318,25 @@ impl Node {
         }
         (units_of(self.atom) == JsStr::Utf16(&t[at..end])).then_some(end + 1)
     }
+}
+
+/// Is `text` the text of the atom `atom`? Out of line, and with all of it in registers (route
+/// JSON-SCAN).
+#[inline(never)]
+fn same_key(atom: u64, text: &[u8]) -> bool {
+    if kinds::cell_kind(atom) == kinds::SEQ_LATIN1.get() {
+        string::is_latin1_text(atom, text)
+    } else {
+        same_other_key(atom, text)
+    }
+}
+
+/// [`same_key`] of an atom in another form: a name that a program joined from parts of a two-byte
+/// text has two-byte units, also if each of them is below 0x100.
+#[cold]
+#[inline(never)]
+fn same_other_key(atom: u64, text: &[u8]) -> bool {
+    units_of(atom) == JsStr::Latin1(text)
 }
 
 /// Whether a byte of `w` is 0xFF (true also for some other words).
@@ -671,12 +690,20 @@ pub struct JsonValues<'s> {
     used: u32,
     /// The next cell, empty (undefined: none).
     spare: u64,
-    /// 1 after a store into an old cell, else 0. No `bool`: with its unused bit patterns rustc puts
-    /// this struct before the other fields of the parser, which costs 0.2% of a parse.
+    /// 1 after a store into an old cell, else 0.
     old: u32,
     /// As `Local`: the scope, not `Send`, not `Sync`.
     scope: PhantomData<(&'s (), *const ())>,
 }
+
+/// The window is at offset 0: the parser, which has this struct at its own offset 0, needs no second
+/// address for it (route JSON-SCAN). rustc puts the largest field first.
+const _: () = assert!(
+    core::mem::offset_of!(JsonValues<'static>, near) == 0,
+    "rustc moved `near` away from offset 0. Nothing is wrong, but the loop of the JSON parser then keeps \
+     one more address on the native stack, and at some places of the stack a parse can take up to 1.9 \
+     times as long on aarch64. Make `near` the first field in memory again (route JSON-SCAN)"
+);
 
 impl Default for JsonValues<'_> {
     fn default() -> Self {
@@ -1223,15 +1250,12 @@ impl<'s> Cx<'s> {
         if b.len() > MAX_KEPT || kept.rest.get() != 0 {
             return None;
         }
-        let places = kept.places.get()?;
-        let k = Kept::of(b);
-        let place = places[k.place(b)].get();
-        if !place.is(&k, b) {
-            return None;
-        }
-        kept.looks.set(kept.looks.get() + 1);
-        kept.hits.set(kept.hits.get() + 1);
-        Some(Self::local(place.cell))
+        let cell = if b.len() <= 16 {
+            kept.find(b)
+        } else {
+            kept.find_long(b)
+        };
+        (cell != 0).then(|| Self::local(cell))
     }
 
     /// `n` interrupt polls ([`Cx::poll_interrupt`]) in blocks: a step for each budget that ends in them.
@@ -1386,7 +1410,7 @@ impl Kept {
             && self.head == k.head
             && self.tail == k.tail
             && self.cell != 0
-            && (k.len <= 16 || units_of(self.cell) == JsStr::Latin1(b))
+            && (k.len <= 16 || string::is_latin1_text(self.cell, b))
     }
 }
 
@@ -1403,6 +1427,29 @@ impl Default for Strings {
 }
 
 impl Strings {
+    /// The string of the text `b` (2 units or more), if it has a place; else 0.
+    #[inline(always)]
+    fn find(&self, b: &[u8]) -> u64 {
+        let Some(places) = self.places.get() else {
+            return 0;
+        };
+        let k = Kept::of(b);
+        let place = places[k.place(b)].get();
+        if !place.is(&k, b) {
+            return 0;
+        }
+        self.looks.set(self.looks.get() + 1);
+        self.hits.set(self.hits.get() + 1);
+        place.cell
+    }
+
+    /// [`Strings::find`] of a text of more than 16 units, which compares all of them. Out of line, so
+    /// the parser holds none of the values of this look across the compare (route JSON-SCAN).
+    #[inline(never)]
+    fn find_long(&self, b: &[u8]) -> u64 {
+        self.find(b)
+    }
+
     fn flush(&self) {
         if self.used.replace(false) {
             for p in self.places.get().into_iter().flat_map(|p| p.iter()) {
