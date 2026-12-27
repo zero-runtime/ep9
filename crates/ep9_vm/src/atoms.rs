@@ -218,24 +218,42 @@ impl AtomTable {
         }
     }
 
-    /// Drops the entries whose cells are dead. Returns how many it dropped.
+    /// Drops the entries whose cells are dead. Returns how many it dropped. The table stays where it is, unless
+    /// it is mostly empty now: with many names it has some MiB, and a new one in each GC is slow.
+    ///
+    /// ```text
+    ///   . a b c . d .      a dead entry leaves a gap in its run of full slots, and a probe would end there.
+    ///   . a x c . d .      So each entry behind it in the run is placed again: its own slot is free then, and
+    ///   . a c . . d .      it goes there or to a gap before it, never past it. The next run needs nothing.
+    /// ```
     fn sweep(&mut self, mut is_live: impl FnMut(u64) -> bool) -> usize {
-        let mut dead = 0;
-        for e in self.entries.iter_mut() {
-            if e.bits != 0 && !is_live(e.bits) {
-                e.bits = 0;
+        let entries = &mut self.entries[..];
+        let cap = entries.len();
+        // Runs go over the end of the table, so the walk starts at a free slot. At least half of them are free.
+        let Some(start) = entries.iter().position(|e| e.bits == 0) else {
+            return 0;
+        };
+        let (mut dead, mut gap) = (0, false);
+        (start..cap).chain(0..start).for_each(|i| {
+            let e = entries[i];
+            if e.bits == 0 {
+                gap = false;
+            } else if !is_live(e.bits) {
+                entries[i].bits = 0;
                 dead += 1;
+                gap = true;
+            } else if gap {
+                entries[i].bits = 0;
+                place(entries, e);
             }
+        });
+        self.len -= dead;
+        let mut small = cap;
+        while dead > 0 && small > MIN_CAPACITY && self.len * 8 < small {
+            small /= 2;
         }
-        if dead > 0 {
-            self.len -= dead;
-            // Removing entries breaks probe chains, so place the rest again (and shrink a
-            // mostly empty table).
-            let mut cap = self.entries.len();
-            while cap > MIN_CAPACITY && self.len * 8 < cap {
-                cap /= 2;
-            }
-            self.rebuild(cap);
+        if small < cap {
+            self.rebuild(small);
         }
         dead
     }
@@ -627,3 +645,59 @@ macro_rules! atoms_from_text {
     };
 }
 use atoms_from_text;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Random names whose hashes fall on few places, so the runs of full slots are long and go over the end of
+    /// the table. After each sweep every name that lives is found, no dead one is, and the table is where it
+    /// was, unless it got smaller.
+    #[test]
+    fn a_sweep_keeps_the_table_in_place_and_finds_every_live_name() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for spread in [1, 3, 40, 1 << 20] {
+            let mut table = AtomTable::default();
+            // (hash, bits): the bits are the number of the name, times 8.
+            let mut names: Vec<(u32, u64)> = Vec::new();
+            let mut last = 0;
+            for round in 0..60 {
+                for _ in 0..random(200) {
+                    last += 8;
+                    // The last slots of the table, and those behind them.
+                    let hash = (random(spread) as u32).wrapping_sub(2) & string::HASH_MASK;
+                    table.insert(hash, last);
+                    names.push((hash, last));
+                }
+                let keep = random(5);
+                let live: Vec<(u32, u64)> =
+                    names.iter().copied().filter(|_| random(4) < keep).collect();
+                let lives = |bits: u64| live.binary_search_by_key(&bits, |n| n.1).is_ok();
+                let before = (table.entries.as_ptr(), table.entries.len());
+                let mut asked = 0;
+                let dead = table.sweep(|bits| {
+                    asked += 1;
+                    lives(bits)
+                });
+                assert_eq!(asked, names.len(), "round {round}: each entry once");
+                assert_eq!(dead, names.len() - live.len());
+                assert_eq!(table.len(), live.len());
+                let cap = table.entries.len();
+                assert!(cap == before.1 || cap < before.1 && live.len() * 4 < before.1);
+                assert!(cap != before.1 || table.entries.as_ptr() == before.0);
+                assert!(cap <= MIN_CAPACITY || live.len() * 8 >= cap || dead == 0);
+                for &(hash, bits) in &names {
+                    let found = table.find(hash, |x| x == bits);
+                    assert_eq!(found, lives(bits).then_some(bits), "round {round}");
+                }
+                names = live;
+            }
+        }
+    }
+}
