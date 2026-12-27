@@ -305,12 +305,13 @@ fn a_use_deeper_than_the_region_does_not_fit() {
         .unwrap();
 }
 
-/// The 4 walks of the eval path after layer 2 (`eval::measure_walks`): the T-PASS columns.
-const WALKS: [&str; 4] = [
+/// The 5 walks of the eval path after layer 2 (`eval::measure_walks`): the T-PASS columns.
+const WALKS: [&str; 5] = [
     "Allowed::collect",
     "Shim::patch",
     "rewrite_completion",
     "post_checks",
+    "Cuts::restore",
 ];
 
 /// The text of a form at n levels.
@@ -345,7 +346,7 @@ const T_A_ASSERT: bool = true;
 /// Measures every form, and fails when a slope does not fit its share of the worker stack or
 /// its unit: parse per pre-scan unit (the whole worker parse call, [`worker_parse`]); a regex
 /// row per group, against the unit of the regex budget check (`stack::REGEX_PER_GROUP`); the
-/// depth pass, oxc_semantic, the scope pass and the 4 walks of the eval path per AST level,
+/// depth pass, oxc_semantic, the scope pass and the 5 walks of the eval path per AST level,
 /// against the unit of the run-time budget check (`stack::PASS_PER_LEVEL`); the join walk
 /// (`hints::walk`, the join column and its T-PASS row) per AST level, against the same unit.
 #[test]
@@ -382,10 +383,10 @@ fn measure_forms() {
             .unwrap();
             writeln!(out, "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|").unwrap();
             let mut eval_out = String::new();
-            writeln!(eval_out, "| form | {} B/AST |\n|---|---|---|---|---|", WALKS.join(" B/AST | "))
+            writeln!(eval_out, "| form | {} B/AST |\n|---|---|---|---|---|---|", WALKS.join(" B/AST | "))
                 .unwrap();
             let mut eval_over = Vec::new();
-            let mut eval_worst: [Option<(usize, &'static str)>; 4] = [None; 4];
+            let mut eval_worst: [Option<(usize, &'static str)>; 5] = [None; 5];
             // The worst join walk slope per AST level (T-PASS).
             let mut join_worst: Option<(usize, &'static str)> = None;
             // The painted region of 1 measurement of `n` levels. The deepest row takes 20 KiB a
@@ -480,7 +481,7 @@ fn measure_forms() {
                         over.push(format!("{} {phase}: {problem}", form.name));
                     }
                 }
-                // T-PASS columns: the 4 walks of the eval path per AST level.
+                // T-PASS columns: the 5 walks of the eval path per AST level.
                 if !form.module {
                     let walks = |n: usize| {
                         // A lone surrogate (shim text), so that `Shim::patch` walks.
@@ -494,10 +495,10 @@ fn measure_forms() {
                             wa.iter().for_each(|&used| assert_fits(used, paint(n1), form.name));
                             wb.iter().for_each(|&used| assert_fits(used, paint(n2), form.name));
                             let cols: Vec<String> =
-                                (0..4).map(|k| per(wb[k].saturating_sub(wa[k]), dast)).collect();
+                                (0..5).map(|k| per(wb[k].saturating_sub(wa[k]), dast)).collect();
                             writeln!(eval_out, "| {} | {} |", form.name, cols.join(" | "))
                                 .unwrap();
-                            for k in 0..4 {
+                            for k in 0..5 {
                                 if let Some(problem) =
                                     over_budget(wb[k].saturating_sub(wa[k]), dast, PASS_UNIT)
                                 {
@@ -511,7 +512,7 @@ fn measure_forms() {
                                 }
                             }
                         }
-                        _ => writeln!(eval_out, "| {} | no eval code | | | |", form.name).unwrap(),
+                        _ => writeln!(eval_out, "| {} | no eval code | | | | |", form.name).unwrap(),
                     }
                 }
             }

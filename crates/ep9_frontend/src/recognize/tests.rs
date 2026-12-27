@@ -68,6 +68,9 @@ fn compare_as(text: &str, code: Code) -> Verdict {
         } {
             Err(e) => Verdict::Wrong(format!("the full path fails: {e:?}")),
             Ok(Err(difference)) => Verdict::Wrong(difference),
+            Ok(Ok(())) if !a_short_skeleton_parses_the_same(&text, &r, module) => {
+                Verdict::Wrong("the short skeleton has another program".into())
+            }
             Ok(Ok(())) => Verdict::Accepted(
                 r.functions.len(),
                 r.functions
@@ -77,6 +80,33 @@ fn compare_as(text: &str, code: Code) -> Verdict {
             ),
         }
     })
+}
+
+/// S4 of `skeleton.rs`: the program of the short skeleton is that of the skeleton, with all its
+/// offsets. Here each body with 2 bytes or more is cut out, not only the long ones.
+fn a_short_skeleton_parses_the_same(text: &str, r: &Recognized, module: bool) -> bool {
+    let parse = |skeleton: &str, cuts: &skeleton::Cuts| {
+        let arena = Allocator::default();
+        let source_type = if module {
+            oxc_span::SourceType::mjs()
+        } else {
+            oxc_span::SourceType::script()
+        };
+        let parsed =
+            crate::regex_check::parse_with(&arena, skeleton, source_type, Literals::Checked);
+        let mut parsed = parsed.ok()?;
+        if parsed.fatal_error || parsed.diagnostics.has_errors() {
+            return None;
+        }
+        cuts.restore(&mut parsed.program, text);
+        // The blanks are comments, and nobody reads the comments of a skeleton.
+        parsed.program.comments.clear();
+        parsed.program.source_text = "";
+        Some(format!("{:?}", parsed.program))
+    };
+    let whole = skeleton::with(text, r, |s| parse(s, &skeleton::Cuts::default()));
+    let (short, cuts) = skeleton::short(text, r, 2);
+    whole == parse(&short, &cuts)
 }
 
 fn full_path_accepts(text: &str) -> bool {
@@ -1324,6 +1354,39 @@ fn the_skeleton_keeps_all_but_the_bodies() {
         assert_eq!(inside.is_some(), n >= 64, "{n}");
         assert!(inside.unwrap_or(blank).bytes().all(|b| b == b' '));
     }
+}
+
+/// S4: one space for each long body, also after directives; the parse of a long text gets this form.
+#[test]
+fn a_short_skeleton_has_one_space_for_a_long_body() {
+    let long = "x;".repeat(40);
+    let text = format!(
+        "a; function f() {{{long}}} class A {{ m() {{ 'use strict'; {long} }} n() {{ b }} o() {{}} }} \
+         () => {{ (function (c = d) {{{long}}}) }}; e"
+    );
+    let shape = "a; function f() { } class A { m() { 'use strict'; } n() {   } o() {} } \
+                 () => { (function (c = d) { }) }; e";
+    let big = |body: &str| format!("; function big() {{{body}}}");
+    let code = "/* a comment that makes the text long */\n".repeat(7_000);
+    on_worker(move || {
+        let of = |text: &str| {
+            let facts = recognize(text, Code::Script).expect("valid");
+            assert!(a_short_skeleton_parses_the_same(text, &facts, false));
+            skeleton::with_short(text, &facts, |skeleton, _| skeleton.to_owned())
+        };
+        assert_eq!(of(&text).len(), text.len(), "a text that is not long");
+        let short = format!("{shape}{}", big(" "));
+        assert_eq!(of(&format!("{text}{}", big(&code))), short);
+        // A long text with no body, with an empty one, and with less than 7 / 8 in long bodies.
+        for text in [format!("a{code}"), format!("function f() {{}} {code}")] {
+            assert_eq!(of(&text), text);
+        }
+        let code = &code[..41_000];
+        for (body, whole) in [(code.len() * 67 / 10, true), (code.len() * 73 / 10, false)] {
+            let text = format!("a;{code}{}", big(&" ".repeat(body)));
+            assert_eq!(of(&text).len() == text.len(), whole, "{body}");
+        }
+    });
 }
 
 /// A thread keeps the memory of a skeleton and of the names of a text for the next ones, but not that
