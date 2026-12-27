@@ -49,7 +49,7 @@
 //!
 //! Time guard: every child process (ep9rt and node) runs under [`run_guarded`]: it is killed
 //! (its own `Child` handle) after the limit, `EP9_RT_E2E_LIMIT_S` seconds (default
-//! [`DEFAULT_LIMIT_S`]), and the run is a failure line "timed out after N s".
+//! [`DEFAULT_LIMIT_S`]; node: at most [`NODE_LIMIT_S`]), and the run is a failure line "timed out after N s".
 //!
 //! Time budget (a margin check, off when `EP9_RT_E2E_BUDGET_S` is not set): an ep9rt run of
 //! [`check_run`] that ends, but after more than `EP9_RT_E2E_BUDGET_S` seconds, is a failure
@@ -60,8 +60,8 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The node flags that a `node-flag:` directive can name (any other one fails the walk).
@@ -89,6 +89,11 @@ const MIN_HONO: usize = 73;
 const HONO_DEBUG_STRESS: u32 = 16;
 /// The time limit of one child process in seconds, when `EP9_RT_E2E_LIMIT_S` is not set.
 const DEFAULT_LIMIT_S: u64 = 1200;
+/// The limit of node, if the other one is not lower: node runs with no GC stress, and all programs together take it
+/// less than a minute. On macOS a run of node itself hung once until the end of its limit (`node/child_sync.js`).
+const NODE_LIMIT_S: u64 = 180;
+/// So long the rest of the output of a killed program can come.
+const DRAIN: Duration = Duration::from_secs(5);
 
 fn e2e_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e")
@@ -251,6 +256,11 @@ fn limit() -> Duration {
     Duration::from_secs(s)
 }
 
+/// [`limit`] of node.
+fn node_limit() -> Duration {
+    limit().min(Duration::from_secs(NODE_LIMIT_S))
+}
+
 /// The time budget of one ep9rt run of [`check_run`]: `EP9_RT_E2E_BUDGET_S` seconds; `None`
 /// when it is not set. Any other value than a whole number above 0 fails the test (a typo must
 /// not turn the check off).
@@ -270,20 +280,30 @@ fn budget() -> Option<Duration> {
 /// Runs `cmd` (stdin null, stdout and stderr piped, each read by its own thread) and waits for
 /// it, polling every 20 ms. At `limit` it kills the child through its own `Child` handle (never
 /// by name) and marks the output `timed_out`; when the poll itself fails, it kills and waits the
-/// same way (so the pipe readers end). An `Err` is a spawn failure (node not installed).
+/// same way (so the pipe readers end). A child of the program can have the pipes too and live on: after a kill the
+/// output so far counts, [`DRAIN`] later. An `Err` is a spawn failure (node not installed).
 fn run_guarded(mut cmd: Command, limit: Duration) -> std::io::Result<Output> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
-    fn reader<R: Read + Send + 'static>(r: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || {
-            let mut buf: Vec<u8> = Vec::new();
-            if let Some(mut r) = r {
-                let _ = r.read_to_end(&mut buf);
+    type Reader = (std::thread::JoinHandle<()>, Arc<Mutex<Vec<u8>>>);
+    fn reader<R: Read + Send + 'static>(r: Option<R>) -> Reader {
+        let all = Arc::new(Mutex::new(Vec::new()));
+        let to = Arc::clone(&all);
+        let thread = std::thread::spawn(move || {
+            let Some(mut r) = r else { return };
+            let mut piece = vec![0; 1 << 16];
+            loop {
+                match r.read(&mut piece) {
+                    Ok(0) => return,
+                    Ok(n) => to.lock().expect("lock").extend_from_slice(&piece[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => return,
+                }
             }
-            buf
-        })
+        });
+        (thread, all)
     }
     let out = reader(child.stdout.take());
     let err = reader(child.stderr.take());
@@ -305,8 +325,17 @@ fn run_guarded(mut cmd: Command, limit: Duration) -> std::io::Result<Output> {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let stdout = out.join().unwrap_or_default();
-    let stderr = err.join().unwrap_or_default();
+    let killed = Instant::now();
+    let read = |(thread, all): Reader| {
+        while timed_out && !thread.is_finished() && killed.elapsed() < DRAIN {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !timed_out {
+            let _ = thread.join();
+        }
+        std::mem::take(&mut *all.lock().expect("lock"))
+    };
+    let (stdout, stderr) = (read(out), read(err));
     Ok(Output {
         code: status.and_then(|s| s.code()),
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
@@ -319,7 +348,7 @@ fn run_ep9rt(args: &[&str], file: &Path) -> Output {
     run_ep9rt_within(args, file, limit())
 }
 
-/// [`run_ep9rt`] with the time limit `within` (`a_hung_program_is_stopped` gives 3 s).
+/// [`run_ep9rt`] with the time limit `within` (`a_hung_program_is_stopped` gives 10 s).
 fn run_ep9rt_within(args: &[&str], file: &Path, within: Duration) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ep9rt"));
     cmd.args(args)
@@ -332,10 +361,10 @@ fn run_ep9rt_within(args: &[&str], file: &Path, within: Duration) -> Output {
 /// Runs `file` through node with the preload `tests/node_driver.cjs` and `flags` (under the
 /// time guard); `Err` when node cannot be started.
 fn run_node(node: &str, flags: &[String], file: &Path) -> std::io::Result<Output> {
-    run_node_within(node, flags, file, limit())
+    run_node_within(node, flags, file, node_limit())
 }
 
-/// [`run_node`] with the time limit `within` (`a_hung_program_is_stopped` gives 3 s).
+/// [`run_node`] with the time limit `within` (`a_hung_program_is_stopped` gives 10 s).
 fn run_node_within(
     node: &str,
     flags: &[String],
@@ -554,6 +583,8 @@ fn expected_outputs_match_node() {
             let name = format!("{}: ", rel(file));
             failures.iter().any(|f| f.starts_with(&name))
         });
+        // (the first failure stays in the log, also if the program passes now)
+        failures.iter().for_each(|f| println!("node: {f}"));
         let again = files.iter().flat_map(|file| {
             println!("node again, alone: {}", rel(file));
             node_failures(&node, std::slice::from_ref(file), false)
@@ -614,8 +645,10 @@ fn node_failures(node: &str, files: &[PathBuf], timed: bool) -> Vec<String> {
         }
         if out.timed_out {
             return vec![format!(
-                "{name}: node timed out after {} s",
-                limit().as_secs()
+                "{name}: node timed out after {} s\n--- stdout until then\n{}--- stderr\n{}",
+                node_limit().as_secs(),
+                out.stdout,
+                out.stderr
             )];
         }
         let Output {
@@ -833,26 +866,37 @@ fn plain_program_matches(name: &str) {
     println!("ep9rt and node agree on tests/plain/{name}");
 }
 
-/// The time guard of every child process: a program that never ends is killed at the limit (3 s
+/// The time guard of every child process: a program that never ends is killed at the limit (10 s
 /// here), and the run ends well before the default limit. ep9rt and node (when it is installed)
 /// run through the inner forms of the paths that the other tests use ([`run_ep9rt_within`],
-/// [`run_node_within`]).
+/// [`run_node_within`]). The program has a child with the same output, which lives longer: the guard does not
+/// wait for it, and it has what came before the kill.
 #[test]
 fn a_hung_program_is_stopped() {
     let dir = std::env::temp_dir().join(format!("ep9-rt-e2e-hung-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a temp dir");
     let file = dir.join("hung.js");
-    std::fs::write(&file, "for (;;) {}\n").expect("a file");
-    let within = Duration::from_secs(3);
+    let text = "const { spawn } = require('child_process');
+if (process.argv[2] === 'child') setTimeout(() => {}, 60000);
+else {
+  const run = /ep9rt/.test(process.execPath) ? [] : process.execArgv;
+  spawn(process.execPath, [...run, __filename, 'child'], { stdio: 'inherit' });
+  require('fs').writeSync(1, 'begun\\n');
+  for (;;) {}
+}
+";
+    std::fs::write(&file, text).expect("a file");
+    let within = Duration::from_secs(10);
     let check = |who: &str, out: Output, took: Duration| {
         assert!(
             out.timed_out,
             "{who}: the program ended: exit {:?}; stderr: {}",
             out.code, out.stderr
         );
+        assert_eq!(out.stdout, "begun\n", "{who}; stderr: {}", out.stderr);
         assert!(
-            took < Duration::from_secs(60),
+            took < Duration::from_secs(40),
             "{who}: the guard took {} ms",
             took.as_millis()
         );
