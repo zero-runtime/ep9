@@ -1464,16 +1464,15 @@ fn prefixed_loads_and_jumps_run_in_the_wide_fast_body() {
         assert_eq!(n[0], whole(3));
         assert!(n[1] <= 1, "a string runs no cold ToBoolean: {n:?}");
         // Megamorphic: 6 shapes; each load after that probes the stub cache in the cold body.
-        let objs: Vec<u64> = (0..6)
+        // Each one is held from its birth: no stack scan reads a Vec, and making the next one is
+        // a GC point.
+        let (objs, held): (Vec<u64>, Vec<GlobalHandle>) = (0..6)
             .map(|j| {
                 let pad = format!("p{j}");
-                mk(&iso, &[(pad.as_str(), int(j)), ("x", int(j + 1))])
+                let o = mk(&iso, &[(pad.as_str(), int(j)), ("x", int(j + 1))]);
+                (o, iso.rt.heap.new_global(val(o)))
             })
-            .collect();
-        let held: Vec<GlobalHandle> = objs
-            .iter()
-            .map(|&o| iso.rt.heap.new_global(val(o)))
-            .collect();
+            .unzip();
         for _ in 0..2 {
             for (j, &o) in objs.iter().enumerate() {
                 let (v, n) = run(&mut iso, o, 4);
@@ -1685,6 +1684,8 @@ fn an_add_that_misses_for_another_reason_grows_nothing() {
         );
         assert_eq!(rd_slots(q), UNDEFINED, "nothing grew");
         assert_eq!(grow_adds(), before);
+        // `first` lives up to here: a collection clears a case whose target shape no object has.
+        assert_eq!(own(t.rt(), first, "y"), Some(int(2)));
     });
 }
 

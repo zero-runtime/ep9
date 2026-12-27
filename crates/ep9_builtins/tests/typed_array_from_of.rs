@@ -228,14 +228,16 @@ fn compile_sloppy(src: &str) -> ep9_bytecode::VerifiedUnit {
 /// first poll (a poll sets the interrupt budget to at least 10,000 units), then requests
 /// termination again and runs `call` in a third script, on a thread with a 60 s wait (it only
 /// stops a hung test). True if the call ended terminated and the isolate kept working.
-fn terminates_in(setup: &'static str, call: &'static str) -> bool {
+fn terminates_in(setup: &str, call: &str) -> bool {
+    let (setup, call) = (setup.to_string(), call.to_string());
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn(move || {
             let mut iso = common::isolate(false);
             iso.with_cx_checkpoint(|cx| {
-                cx.run_script(compile_sloppy(setup), "setup.js").map(|_| ())
+                cx.run_script(compile_sloppy(&setup), "setup.js")
+                    .map(|_| ())
             })
             .expect("the setup runs");
             iso.terminate_handle().terminate();
@@ -295,6 +297,66 @@ fn termination_stops_the_list_fill_loops() {
     .into_iter()
     .filter(|&(setup, call)| !terminates_in(setup, call))
     .map(|(_, call)| call)
+    .collect::<Vec<_>>();
+    assert_eq!(
+        not_stopped,
+        Vec::<&str>::new(),
+        "calls that a termination did not stop"
+    );
+}
+
+/// `flat` and `join` make the front of their result at once and go on with their steps from the first element that the
+/// short way does not take: a termination stops both parts, before anything of the result can be seen. The units of a
+/// front of `flat` are taken before it; the steps take one for each index.
+#[test]
+fn termination_stops_the_steps_after_a_front() {
+    const LATE: &str = "var a = [[1]]; for (var i = 0; i < 12000; i++) a.push(i); delete a[2];";
+    const FRONT: &str = "var a = [[1]]; for (var i = 0; i < 12000; i++) a.push(i); a.length++;";
+    const NUMBERS: &str = "var a = []; for (var i = 0; i < 12000; i++) a.push(i + 0.5); \
+                           a[0] = 1; a[1] = 'x'; delete a[2];";
+    const INNER: &str = "var a = [[1]]; for (var i = 0; i < 12000; i++) a.push(i); a.push([, 1]);";
+    // 2^40 elements, in more levels than a front opens, and 2^30 in fewer.
+    const NEST: &str = "var a = [1]; for (var i = 0; i < 40; i++) a = [a, a]; a = [7, a, 8];";
+    const WIDE: &str = "var a = [1]; for (var i = 0; i < 30; i++) a = [a, a]; a = [7, a, 8];";
+    let not_stopped = [
+        (LATE, "a.flat()"),
+        (FRONT, "a.flat()"),
+        (INNER, "a.flat()"),
+        (WIDE, "a.flat(Infinity)"),
+        (NUMBERS, "a.join()"),
+        (NEST, "a.flat(Infinity)"),
+    ]
+    .into_iter()
+    .filter(|&(setup, call)| !terminates_in(setup, call))
+    .map(|(setup, call)| format!("{setup} {call}"))
+    .collect::<Vec<_>>();
+    assert_eq!(
+        not_stopped,
+        Vec::<String>::new(),
+        "calls that a termination did not stop"
+    );
+}
+
+/// A short list takes its units too, one per element, also where the call runs with no host frame: many calls in a row,
+/// with no loop around them, take more units than the budget holds, and a termination ends them. The function is warm
+/// first, so that its calls have those forms. The form of `of` takes at most 8 arguments: 98 calls of `set` leave at
+/// most 328 of the 10,128 units for it.
+#[test]
+fn termination_stops_a_row_of_calls_with_short_lists() {
+    const SETUP: &str =
+        "var y = new Uint8Array(100), a = []; for (var i = 0; i < 100; i++) a.push(i);";
+    let not_stopped = [
+        ("", "y.set(a);", 200),
+        ("", "Uint8Array.from(a);", 200),
+        ("y.set(a);", "Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8);", 60),
+    ]
+    .into_iter()
+    .filter(|&(before, call, count)| {
+        let row = before.repeat(98) + &call.repeat(count);
+        let setup = format!("{SETUP} function row() {{ {row} }} for (i = 0; i < 20; i++) row();");
+        !terminates_in(&setup, "row()")
+    })
+    .map(|(_, call, _)| call)
     .collect::<Vec<_>>();
     assert_eq!(
         not_stopped,

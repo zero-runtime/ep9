@@ -22,8 +22,8 @@ use ep9_vm::{
 
 use crate::date::math as fields;
 use crate::{
-    array, array_buffer, boolean, collections, data_view, date, function, global, math, number,
-    object, promise, reflect, regexp, short, string, symbol, typed_array,
+    array, array_buffer, atomics, boolean, collections, data_view, date, function, global, math,
+    number, object, promise, reflect, regexp, short, string, symbol, typed_array,
 };
 
 /// The id of the method `name` that `module` installs on `target`. A name that is not there does
@@ -265,6 +265,15 @@ pub(crate) const LEAVES: &[(BuiltinId, Leaf)] = leaves! {
      array::MODULE, ArrayPrototype, "unshift", 1 => array_unshift;
      array::MODULE, ArrayPrototype, "with", 2 => array_with;
      array_buffer::MODULE, ArrayBuffer, "isView", 1 => is_view;
+     atomics::MODULE, Atomics, "add", list => atomics_add;
+     atomics::MODULE, Atomics, "and", list => atomics_and;
+     atomics::MODULE, Atomics, "compareExchange", list => atomics_compare_exchange;
+     atomics::MODULE, Atomics, "exchange", list => atomics_exchange;
+     atomics::MODULE, Atomics, "load", list => atomics_load;
+     atomics::MODULE, Atomics, "or", list => atomics_or;
+     atomics::MODULE, Atomics, "store", list => atomics_store;
+     atomics::MODULE, Atomics, "sub", list => atomics_sub;
+     atomics::MODULE, Atomics, "xor", list => atomics_xor;
      date::MODULE, Date, "UTC", list => date_utc;
      date::MODULE, Date, "now", 0 => date_now;
      date::MODULE, DatePrototype, "setDate", list => set_date;
@@ -288,6 +297,8 @@ pub(crate) const LEAVES: &[(BuiltinId, Leaf)] = leaves! {
      object::MODULE, Object, "isSealed", 1 => object_is_closed;
      object::MODULE, ObjectPrototype, "propertyIsEnumerable", 1 => object_is_enumerable;
      regexp::MODULE, RegExpPrototype, "source", get => regexp_source;
+     typed_array::MODULE, TypedArray, "from", any => typed_from;
+     typed_array::MODULE, TypedArray, "of", list => typed_of;
      typed_array::proto::MODULE, TypedArrayPrototype, "fill", 1 => typed_fill;
      typed_array::proto::MODULE, TypedArrayPrototype, "includes", 1 => typed_includes;
      typed_array::proto::MODULE, TypedArrayPrototype, "indexOf", 1 => typed_index_of;

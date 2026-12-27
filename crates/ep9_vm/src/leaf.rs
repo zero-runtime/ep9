@@ -632,10 +632,9 @@ fn step(cx: &mut Cx, it: u64, i: u32, kind: i32, value: u64) -> u64 {
     let value = match kind {
         object::iter_kind::VALUES => value,
         object::iter_kind::KEYS => number(f64::from(i)),
-        _ => match abi::Cx::new(cx).entry_array(number(f64::from(i)), value) {
-            Ok(entry) => entry.bits(),
-            Err(_) => unreachable!("an Array of 2 elements"),
-        },
+        _ => abi::Cx::new(cx)
+            .entry_array(number(f64::from(i)), value)
+            .bits(),
     };
     object::new_iter_result(cx.rt(), value, false)
 }

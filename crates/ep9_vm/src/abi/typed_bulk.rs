@@ -38,6 +38,9 @@ const CHUNK: usize = 1 << 16;
 /// The numbers that go through the stack at once.
 const BLOCK: usize = 128;
 
+/// The numbers that a small block holds.
+const FEW: usize = 8;
+
 /// The elements of a view in memory: `len` elements of the type `t` (a Table 71 row) from `at` on.
 #[derive(Clone, Copy)]
 struct Span {
@@ -310,6 +313,25 @@ pub enum TypedFind {
     Absent,
     /// The caller runs its own steps.
     Steps,
+}
+
+/// Stores the elements of the dense Array `a` from the index `from` on to `d`, `B` at once, as long as they are Numbers:
+/// the count of the elements that are done. Not a GC point.
+fn store_numbers<const B: usize>(rt: &Runtime, d: Span, a: u64, from: u64) -> usize {
+    let mut block = [0.0; B];
+    let mut done = 0;
+    while done < d.len {
+        let want = B.min(d.len - done);
+        let n = super::dense::numbers(rt, a, from + done as u64, &mut block[..want]);
+        if let Some(d) = d.part(done as u64, (done + n) as u64) {
+            store(d, &block[..n]);
+        }
+        done += n;
+        if n < want {
+            break;
+        }
+    }
+    done
 }
 
 impl<'s> Cx<'s> {
@@ -632,20 +654,24 @@ impl<'s> Cx<'s> {
         if ab::is_bigint_elem(d.t) {
             return 0;
         }
-        let mut block = [0.0; BLOCK];
-        let mut done = 0;
-        while done < d.len {
-            let want = BLOCK.min(d.len - done);
-            let n = super::dense::numbers(rt, a, from + done as u64, &mut block[..want]);
-            if let Some(d) = d.part(done as u64, (done + n) as u64) {
-                store(d, &block[..n]);
-            }
-            done += n;
-            if n < want {
-                break;
-            }
-        }
+        // (a block is filled with 0 first, which a few elements would pay for)
+        let done = if d.len <= FEW {
+            store_numbers::<FEW>(rt, d, a, from)
+        } else {
+            store_numbers::<BLOCK>(rt, d, a, from)
+        };
         done as u64
+    }
+
+    /// Stores the Numbers `from` to `o[at..]`. False, with nothing done, if they do not all fit or for a BigInt
+    /// type. Not a GC point.
+    pub fn typed_store(&mut self, o: impl Into<Local<'s>>, at: u64, from: &[f64]) -> bool {
+        let to = at.saturating_add(from.len() as u64);
+        let part = span(self.rt(), o.into().bits())
+            .filter(|s| !ab::is_bigint_elem(s.t))
+            .and_then(|s| s.part(at, to))
+            .filter(|s| s.len == from.len());
+        part.map(|s| store(s, from)).is_some()
     }
 
     /// The texts of the `len` elements of `o` with `sep` between two of them (§23.2.3.18 steps 6-9). `None`:

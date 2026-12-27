@@ -40,7 +40,8 @@ use ep9_vm::{Args, Cx, IntrinsicId, JsResult, Local, ScratchList};
 use super::ctor::{element_size, is_bigint_row};
 use super::from_of::validate_typed_array;
 use super::species::{
-    typed_array_create_same_type, typed_array_species_create, typed_array_species_create_view,
+    typed_array_create_same_type, typed_array_species_create, typed_array_species_create_hidden,
+    typed_array_species_create_view,
 };
 
 /// The `[[LittleEndian]]` value of the agent: an element copy reads and writes with the same
@@ -300,7 +301,10 @@ pub(super) fn map<'s>(
     let f = callback(cx, args.get(0), "map")?;
     let f = cx.callback(f, args.get(1));
     // 5. Let A be ? TypedArraySpeciesCreate(O, « 𝔽(len) »).
-    let a = typed_array_species_create(cx, o, len)?;
+    let (a, hidden) = typed_array_species_create_hidden(cx, o, len)?;
+    // (no JS code can have A: the Numbers for the elements before k that are not set yet wait in `block`)
+    let waits = hidden && !is_bigint_row(row(cx, a));
+    let (mut block, mut n) = ([0.0; 32], 0);
     // 6-7. Repeat, while k < len,
     for k in 0..len {
         cx.poll_interrupt()?;
@@ -309,10 +313,42 @@ pub(super) fn map<'s>(
         // c. Let mappedValue be ? Call(callback, thisArg, « kValue, 𝔽(k), O »).
         let mapped = cx.call_back(&f, [k_value, number(k), o.value()])?;
         // d. Perform ? Set(A, Pk, mappedValue, true). (A is a TypedArray too.)
+        if waits {
+            let number = mapped.as_number();
+            if let Some(x) = number {
+                block[n] = x;
+                n += 1;
+                if n < block.len() && k + 1 < len {
+                    continue;
+                }
+            }
+            put_numbers(cx, a, k + u64::from(number.is_some()), &block[..n])?;
+            n = 0;
+            if number.is_some() {
+                continue;
+            }
+        }
         cx.typed_put(a, k, mapped)?;
     }
     // 8. Return A.
     Ok(a.value())
+}
+
+/// The Sets of the Numbers `block` to the elements of the TypedArray `a` before the index `end`.
+#[inline]
+fn put_numbers<'s>(
+    cx: &mut Cx<'s>,
+    a: Local<'s, JsObject>,
+    end: u64,
+    block: &[f64],
+) -> JsResult<()> {
+    let first = end - block.len() as u64;
+    if !cx.typed_store(a, first, block) {
+        for (k, &x) in (first..).zip(block) {
+            cx.typed_put(a, k, Local::number(x))?;
+        }
+    }
+    Ok(())
 }
 
 // ---- set --------------------------------------------------------------------------------------

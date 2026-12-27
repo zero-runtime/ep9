@@ -372,7 +372,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
                 "value=undefined wec, done=true wec",
                 "value=undefined wec, done=true wec",
             ],
-            5,
+            4,
         ),
         (
             "helperFlatMap",
@@ -592,7 +592,7 @@ fn each_maker_gives_a_new_plain_object_with_value_and_done() {
             ],
             // Array.from and the spread make none for the Map Iterator and the Set Iterator
             // (`Cx::walk`).
-            121,
+            117,
         ),
     ];
     check(cases);
@@ -837,7 +837,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "helperFlatMap value=1 wec, done=false wec | value=\"f\" wec, done=false wec",
                 "generator value=\"y\" wec, done=false wec | value=\"r\" wec, done=true wec",
             ],
-            29,
+            28,
         ),
         (
             "read-only data properties on Object.prototype",
@@ -858,7 +858,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "helperFlatMap value=1 wec, done=false wec | value=\"f\" wec, done=false wec",
                 "generator value=\"y\" wec, done=false wec | value=\"r\" wec, done=true wec",
             ],
-            29,
+            28,
         ),
         (
             "Object.prototype is frozen",
@@ -879,7 +879,7 @@ fn user_shapes_and_a_changed_object_prototype_do_not_change_a_result() {
                 "helperFlatMap value=1 wec, done=false wec | value=\"f\" wec, done=false wec",
                 "generator value=\"y\" wec, done=false wec | value=\"r\" wec, done=true wec",
             ],
-            29,
+            28,
         ),
         (
             "Object.prototype changes between 2 results",
@@ -959,7 +959,7 @@ fn a_result_belongs_to_the_realm_of_its_maker() {
                 "helperFlatMap ABABAB ABABAB ABABAB",
                 "generator ABABAB ABABAB ABABAB",
             ],
-            171,
+            168,
         ),
         (
             "async generators of 2 realms",

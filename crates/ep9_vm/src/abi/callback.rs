@@ -177,6 +177,8 @@ pub(super) fn form_of_no_argument(cx: &mut interp::Cx, f: u64, this: u64) -> Opt
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DenseRead {
     shape: u64,
+    /// An index with no element had no element of a prototype either, while no prototype has an index key.
+    holes: bool,
 }
 
 impl<'s> Cx<'s> {
@@ -234,7 +236,7 @@ impl<'s> Cx<'s> {
     /// `Some(None)` if HasProperty(`o`, `k`) is false and Get(`o`, `k`) undefined, with no JS run (no element
     /// there, and no prototype has an index key). `None`: the caller takes the spec steps for the index. Not a
     /// GC point.
-    #[inline]
+    #[inline(always)]
     pub fn dense_slot(
         &self,
         o: impl Into<Local<'s, JsObject>>,
@@ -267,16 +269,17 @@ impl<'s> Cx<'s> {
         k: u64,
     ) -> Option<Option<Local<'s>>> {
         let a = o.into().bits();
-        if shape::shape_of(a) == seen.shape
-            && k <= u64::from(u32::MAX)
-            && let Some(v) = object::array_get(a, k as u32)
-        {
-            return Some(Some(Self::local(v)));
+        if shape::shape_of(a) == seen.shape && k < u64::from(u32::MAX) {
+            match object::array_get(a, k as u32) {
+                Some(v) => return Some(Some(Self::local(v))),
+                None if seen.holes && !shape::proto_index_keys(self.rt()) => return Some(None),
+                None => {}
+            }
         }
         self.dense_read_rest(seen, Self::local(a), k)
     }
 
-    /// [`Cx::dense_read`] at the first element, at a hole and after a change of the shape.
+    /// [`Cx::dense_read`] at the first element, at the first hole and after a change of the shape.
     #[inline(never)]
     fn dense_read_rest(
         &self,
@@ -286,7 +289,9 @@ impl<'s> Cx<'s> {
     ) -> Option<Option<Local<'s>>> {
         let slot = self.dense_slot(o, k)?;
         // (the elements kind is in the shape, and an Array stays one)
-        seen.shape = shape::shape_of(o.bits());
+        let shape = shape::shape_of(o.bits());
+        seen.holes = slot.is_none() || (seen.holes && seen.shape == shape);
+        seen.shape = shape;
         Some(slot)
     }
 

@@ -69,6 +69,15 @@ fn proto_bits(p: Local<'_>) -> u64 {
     b
 }
 
+/// `v` as an index, if it is undefined (`Some(None)`) or an int32 that is not negative; `None` for any other value.
+#[inline(always)]
+fn plain_index(v: Local<'_>) -> Option<Option<u64>> {
+    if v.is_undefined() {
+        return Some(None);
+    }
+    u64::try_from(v.as_int32()?).ok().map(Some)
+}
+
 impl<'s> Cx<'s> {
     /// The pending error of `f` (ABI rule R4).
     fn buffer_fail(&mut self, f: Fail) -> Throw {
@@ -351,6 +360,36 @@ impl<'s> Cx<'s> {
         self.buffer_result(r).map(Self::local)
     }
 
+    /// [`Cx::new_typed_array`] with arguments as a program gives them, when no step converts a value or throws:
+    /// `buffer` is an ArrayBuffer with a fixed length that is not detached, `byte_offset` and `length` are an int32
+    /// that is not negative or undefined, and the range is inside. `None`: nothing is done. GC point.
+    pub fn typed_view_in_place(
+        &mut self,
+        proto: impl Into<Local<'s>>,
+        element: u8,
+        buffer: Local<'s>,
+        byte_offset: Local<'s>,
+        length: Local<'s>,
+    ) -> Option<Local<'s, JsObject>> {
+        let (offset, length) = (plain_index(byte_offset)?.unwrap_or(0), plain_index(length)?);
+        let (t, p) = (Self::element_row(element), proto_bits(proto.into()));
+        ta::view_of_fixed(self.rt(), p, t, buffer.bits(), offset, length).map(Self::local)
+    }
+
+    /// [`Cx::new_data_view`] in the case of [`Cx::typed_view_in_place`]. GC point.
+    pub fn data_view_in_place(
+        &mut self,
+        proto: impl Into<Local<'s>>,
+        buffer: Local<'s>,
+        byte_offset: Local<'s>,
+        byte_length: Local<'s>,
+    ) -> Option<Local<'s, JsObject>> {
+        let offset = plain_index(byte_offset)?.unwrap_or(0);
+        let len = plain_index(byte_length)?;
+        let p = proto_bits(proto.into());
+        ab::data_view_of_fixed(self.rt(), p, buffer.bits(), offset, len).map(Self::local)
+    }
+
     /// AllocateTypedArrayBuffer (§23.2.5.1.6) and TypedArrayCreate: a TypedArray with prototype `proto` of
     /// `length` zero elements of the type `element` (a Table 71 row), on a new ArrayBuffer with prototype
     /// `buffer_proto`. The object that [`Cx::allocate_array_buffer`] and [`Cx::new_typed_array`] make, and
@@ -521,6 +560,35 @@ impl<'s> Cx<'s> {
         let (e, n) = (expected.into().bits(), replacement.into().bits());
         let r = ab::atomic_compare_exchange(self.rt(), b, byte_index, t, e, n);
         self.buffer_result(r).map(Self::local)
+    }
+
+    /// An Atomics function (§25.4) on the element `index` of the TypedArray `ta`, all its steps in one, when no
+    /// step converts a value or throws: `ta` has a fixed length on a buffer of a fixed length and elements of an
+    /// integer type that is no BigInt, `index` is an int32 below its length, `x` and `y` are int32. `op`: an op of
+    /// [`Cx::atomic_read_modify_write`] with `x`, 6 load (`x` and `y` are not read), 7 store of `x`, 8
+    /// compareExchange of `x` (the expected value) and `y`. `None`: nothing is done, the caller takes the steps.
+    /// Not a GC point.
+    #[inline]
+    pub fn typed_atomic(
+        &self,
+        ta: Local<'s>,
+        index: Local<'s>,
+        op: u8,
+        x: Local<'s>,
+        y: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let k = u64::try_from(index.as_int32()?).ok()?;
+        let x = if op == ta::atomic_op::LOAD {
+            0
+        } else {
+            x.as_int32()?
+        };
+        let y = if op == ta::atomic_op::COMPARE_EXCHANGE {
+            y.as_int32()?
+        } else {
+            0
+        };
+        ta::atomic(self.rt(), ta.bits(), k, op, x, y).map(Self::local)
     }
 
     /// DoWait (sec-dowait) with mode sync after its conversions: if the Int32 or BigInt64

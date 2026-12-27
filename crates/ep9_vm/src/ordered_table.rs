@@ -1188,11 +1188,40 @@ fn copy_entries(
     set_field(c, otf::LIVE, n);
 }
 
+/// [`copy_entries`] of a table `oc` with no deleted entry into the table `c` with as many buckets: each bucket
+/// head and each word of an entry is the same in both, because each chain has the entries of its bucket in the
+/// order of their indices. Not a GC point.
+fn copy_whole(oc: CellPtr, c: CellPtr, buckets: usize, width: usize) {
+    let live = field(oc, otf::LIVE);
+    let words = buckets + live * width;
+    assert!(live <= field(c, otf::CAPACITY) && live <= field(oc, otf::CAPACITY));
+    let put = InitStores::new();
+    let at = |i: usize| otf::DATA + 8 * i;
+    let mut i = 0;
+    // Two words in one step: each is a load and a store of its own (H11).
+    while i + 1 < words {
+        let (a, b) = (rd(oc, at(i)), rd(oc, at(i + 1)));
+        put.init(c, at(i), a);
+        put.init(c, at(i + 1), b);
+        i += 2;
+    }
+    if i < words {
+        put.init(c, at(i), rd(oc, at(i)));
+    }
+    set_field(c, otf::LIVE, live);
+}
+
 /// Gives the collection object `to`, whose table is not in use, the entries of `from`, in order: the
 /// table that one insert after the other would make. Both are of the class `of`, a strong one. The
 /// number of the entries; `None` (nothing done) if one of the two is not, or `to` has an entry. GC
 /// point.
 pub(crate) fn copy_into(rt: &Runtime, to: u64, from: u64, of: Class) -> Option<usize> {
+    copy_with_room(rt, to, from, of, 0)
+}
+
+/// [`copy_into`], with room for `more` entries after those of `from`. GC point.
+#[inline(always)]
+fn copy_with_room(rt: &Runtime, to: u64, from: u64, of: Class, more: usize) -> Option<usize> {
     let (t, f) = (live_table(to, of)?, live_table(from, of)?);
     if of.weak || used(t.c) != 0 {
         return None;
@@ -1201,13 +1230,17 @@ pub(crate) fn copy_into(rt: &Runtime, to: u64, from: u64, of: Class) -> Option<u
     if live == 0 {
         return Some(0);
     }
-    let capacity = grown_capacity(live).max(field(t.c, otf::CAPACITY));
+    let capacity = grown_capacity(live + more).max(field(t.c, otf::CAPACITY));
     let buckets = buckets_for(capacity);
     let old = t.c.to_value().to_bits();
     // GC point: the two objects and their tables live in Rust locals (CSS). No JS runs, so the
     // tables stay the ones of the objects.
     let new = new_table(rt, capacity, buckets, of.width, false);
-    copy_entries(f.c, cell(new), capacity, buckets, of.width, false);
+    if field(f.c, otf::DELETED) == 0 && field(f.c, otf::BUCKETS) == buckets {
+        copy_whole(f.c, cell(new), buckets, of.width);
+    } else {
+        copy_entries(f.c, cell(new), capacity, buckets, of.width, false);
+    }
     forward(rt, old, new, 0);
     object::slot_set(rt, to, TABLE_SLOT, new);
     Some(live)
@@ -1223,6 +1256,12 @@ pub(crate) enum Combine {
     Difference,
     SymmetricDifference,
 }
+
+/// The words of the marks of [`Entries::mark_missing`]: a bit for each entry of a table.
+const MARKS: usize = 16;
+
+/// The elements of a Set up to which the Set methods count nothing first: the table for them is small in any case.
+const FEW: usize = 8;
 
 impl Entries {
     /// The live keys in order, each with its hash (that of its chain word: no key is read).
@@ -1240,6 +1279,91 @@ impl Entries {
     fn holds(self, (k, h): (u64, u32)) -> bool {
         self.find_key(k, h) != NONE
     }
+
+    /// Marks the entries whose keys `other` does not have: their count. `marks` is clear.
+    #[inline(always)]
+    fn mark_missing(self, other: Entries, marks: &mut [u64; MARKS]) -> usize {
+        let (first, end) = (self.at(0), used(self.c));
+        let mut n = 0;
+        for (w, marks) in marks[..end.div_ceil(64)].iter_mut().enumerate() {
+            // (a register for the word: a store and a load of it for each entry would be a chain)
+            let mut word = 0;
+            for i in 64 * w..end.min(64 * w + 64) {
+                let e = first + i * self.stride;
+                let k = rd(self.c, e);
+                let missing = k != HOLE && !other.holds((k, link::hash(self.link(e))));
+                word |= u64::from(missing) << (i % 64);
+            }
+            *marks = word;
+            n += word.count_ones() as usize;
+        }
+        n
+    }
+
+    /// The keys of the entries that [`Entries::mark_missing`] marked, in order, each with its hash.
+    #[inline(always)]
+    fn marked(self, marks: &[u64; MARKS]) -> impl Iterator<Item = (u64, u32)> {
+        let first = self.at(0);
+        // (the words that can have a mark of this table)
+        let words = &marks[..used(self.c).div_ceil(64)];
+        let bits = words.iter().enumerate().flat_map(|(w, &word)| {
+            let mut left = word;
+            core::iter::from_fn(move || {
+                let i = (left != 0).then(|| 64 * w + left.trailing_zeros() as usize)?;
+                left &= left - 1;
+                Some(i)
+            })
+        });
+        bits.map(move |i| {
+            let e = first + i * self.stride;
+            (rd(self.c, e), link::hash(self.link(e)))
+        })
+    }
+}
+
+/// Adds the key `k` with the hash `h`, which is not in the Set `to`, to its table `t`. GC point: a full table is made
+/// again; its keys and the tables of the other Sets, which stay as they are (no JS), live in cells that a Rust local
+/// of [`combine`] holds.
+#[inline(always)]
+fn add_key(rt: &Runtime, to: u64, t: &mut Entries, (k, h): (u64, u32)) {
+    if used(t.c) == field(t.c, otf::CAPACITY) {
+        t.c = cell(rehash(rt, to).expect("below the most entries of a table"));
+    }
+    append(rt, *t, k, UNDEFINED, h);
+}
+
+/// [`combine`] of tables with at most 64 * [`MARKS`] entries: the keys that are new are counted first, so their table
+/// has its size at once. A function of its own, because few elements do not pay for its frame. GC point.
+#[inline(never)]
+fn combine_counted(
+    rt: &Runtime,
+    how: Combine,
+    to: u64,
+    a: u64,
+    (ta, na): (Entries, usize),
+    (tb, nb): (Entries, usize),
+) {
+    let mut marks = [0; MARKS];
+    let marked = if how == Combine::Difference { ta } else { tb };
+    let other = if how == Combine::Difference { tb } else { ta };
+    let n = marked.mark_missing(other, &mut marks);
+    match how {
+        Combine::Union => drop(copy_with_room(rt, to, a, Class::SET, n)),
+        Combine::Difference => reserve(rt, to, n),
+        // (the other keys of `b` are the ones that `a` loses)
+        _ => reserve(rt, to, na - (nb - n) + n),
+    }
+    let mut t = Entries::of(cell(table_of(to)));
+    if how == Combine::SymmetricDifference {
+        for key in ta.keys() {
+            if !tb.holds(key) {
+                add_key(rt, to, &mut t, key);
+            }
+        }
+    }
+    marked
+        .marked(&marks)
+        .for_each(|key| add_key(rt, to, &mut t, key));
 }
 
 /// Gives the new, empty Set `to` the elements that the Set method `how` finds for the Sets `a` (its receiver)
@@ -1254,14 +1378,18 @@ pub(crate) fn combine(rt: &Runtime, how: Combine, to: u64, a: u64, b: u64) -> bo
     if live_table(to, set).is_none_or(|t| used(t.c) != 0) || na + nb >= MAX_CAPACITY {
         return false;
     }
-    // Adds a key that is not in `to`. GC point: a full table is made again; its keys and the tables of `a`
-    // and `b`, which stay as they are (no JS), live in cells that a Rust local of this frame holds.
-    let add = |t: &mut Entries, (k, h): (u64, u32)| {
-        if used(t.c) == field(t.c, otf::CAPACITY) {
-            t.c = cell(rehash(rt, to).expect("below the most entries of a table"));
-        }
-        append(rt, *t, k, UNDEFINED, h);
-    };
+    let marks = used(ta.c).max(used(tb.c)) <= 64 * MARKS
+        && match how {
+            Combine::Union => na + nb > FEW,
+            Combine::Difference => na > FEW && nb > na / 4,
+            Combine::SymmetricDifference => na + nb > 2 * FEW && nb > na / 4,
+            Combine::Intersection => false,
+        };
+    if marks {
+        combine_counted(rt, how, to, a, (ta, na), (tb, nb));
+        return true;
+    }
+    let add = |t: &mut Entries, key| add_key(rt, to, t, key);
     let table = || Entries::of(cell(table_of(to)));
     match how {
         Combine::Union => {
@@ -1348,40 +1476,46 @@ fn forward(rt: &Runtime, old: u64, new: u64, extra: i32) {
     wr(&rt.heap, c, otf::DATA, new);
 }
 
-/// The keys (or the `values` of a Map) of the live entries of the table `t` from entry `from` on,
-/// in order; `None` if another table replaced `t` (a cursor moves to that one first). For a reader
-/// that inserts nothing and deletes nothing while it reads. Not a GC point.
-pub(crate) fn live_words(
-    t: u64,
-    from: usize,
-    values: bool,
-) -> Option<impl Iterator<Item = u64> + Clone> {
+/// How many live entries the table `t` of a cursor ([`settle`]) has from entry `from` on. Not a GC point.
+pub(crate) fn live_from(t: u64, from: usize) -> usize {
     let c = cell(t);
-    if rd_i32(c, otf::FLAGS) & FLAG_OBSOLETE != 0 {
-        return None;
+    let n = used(c);
+    if from == 0 || field(c, otf::DELETED) == 0 {
+        return field(c, otf::LIVE) - from.min(field(c, otf::LIVE));
     }
+    (from.min(n)..n)
+        .filter(|&i| rd(c, entry(c, i)) != HOLE)
+        .count()
+}
+
+/// The keys (or the `values` of a Map) of the live entries of the table `t` of a cursor ([`settle`]) from
+/// entry `from` on, in order. For a reader that inserts nothing and deletes nothing while it reads. Not a
+/// GC point.
+pub(crate) fn live_words(t: u64, from: usize, values: bool) -> impl Iterator<Item = u64> + Clone {
+    let c = cell(t);
+    debug_assert!(rd_i32(c, otf::FLAGS) & FLAG_OBSOLETE == 0);
     let (n, first, stride) = (used(c), entry(c, 0), 8 * field(c, otf::WIDTH));
     let word = if values && stride == 8 * MAP_WIDTH {
         8
     } else {
         0
     };
-    Some((from.min(n)..n).filter_map(move |i| {
+    (from.min(n)..n).filter_map(move |i| {
         let e = first + i * stride;
         (rd(c, e) != HOLE).then(|| rd(c, e + word))
-    }))
+    })
 }
 
-/// [`live_words`] and their count, for a table with no deleted entry: a plain run. `None` for another table.
-/// Not a GC point.
+/// [`live_words`] of a table with no deleted entry: a plain run. `None` for another table. Not a GC point.
 #[inline(always)]
 pub(crate) fn whole_words(
     t: u64,
     from: usize,
     values: bool,
-) -> Option<(u32, impl Iterator<Item = u64> + Clone)> {
+) -> Option<impl Iterator<Item = u64> + Clone> {
     let c = cell(t);
-    if rd_i32(c, otf::FLAGS) & FLAG_OBSOLETE != 0 || rd_i32(c, otf::DELETED) != 0 {
+    debug_assert!(rd_i32(c, otf::FLAGS) & FLAG_OBSOLETE == 0);
+    if rd_i32(c, otf::DELETED) != 0 {
         return None;
     }
     let (n, first, stride) = (used(c), entry(c, 0), 8 * field(c, otf::WIDTH));
@@ -1393,8 +1527,7 @@ pub(crate) fn whole_words(
         } else {
             0
         };
-    let words = (0..n - from).map(move |i| rd(c, word + i * stride));
-    Some(((n - from) as u32, words))
+    Some((0..n - from).map(move |i| rd(c, word + i * stride)))
 }
 
 // ---- cursors -------------------------------------------------------------------------------
@@ -1424,37 +1557,43 @@ fn next_entry_far(t: &mut u64, i: &mut usize) -> Option<(u64, u64)> {
     Some(table.pair(table.at(e)))
 }
 
-/// Moves the cursor (`t`, `i`) to the next live entry and returns it, past it; `None` at the
-/// end (the cursor then stays at the end, so an entry added later is still seen). At an
-/// obsolete table the cursor first moves to the table that replaced it: to entry 0 after a
-/// `clear`, else to the index of the first live entry at or after `i` (the count of live
-/// entries before `i`: a rehash keeps their order). An `i` past the used entries counts as
-/// their end: a Map or Set Iterator keeps `i` in a slot that safe code can write
-/// (SAFE-COLL-FORGE). Not a GC point.
-pub(crate) fn cursor_next(t: &mut u64, i: &mut usize) -> Option<usize> {
+/// Moves the cursor (`t`, `i`) from an obsolete table to the live one that replaced it: to entry 0 after a
+/// `clear`, else to the index of the first live entry at or after `i` (the count of live entries before `i`: a
+/// rehash keeps their order). An `i` past the used entries counts as their end: a Map or Set Iterator keeps
+/// `i` in a slot that safe code can write (SAFE-COLL-FORGE). Not a GC point.
+#[inline(always)]
+pub(crate) fn settle(t: &mut u64, i: &mut usize) {
     loop {
         let c = cell(*t);
         let flags = rd_i32(c, otf::FLAGS);
-        if flags & FLAG_OBSOLETE != 0 {
-            *i = if flags & FLAG_CLEARED != 0 {
-                0
-            } else {
-                let weak = flags & FLAG_WEAK_KEYS != 0;
-                (0..(*i).min(used(c)))
-                    .filter(|&j| survives(rd(c, entry(c, j)), weak))
-                    .count()
-            };
-            *t = rd(c, otf::DATA);
-            continue;
+        if flags & FLAG_OBSOLETE == 0 {
+            return;
         }
-        let n = used(c);
-        while *i < n {
-            let j = *i;
-            *i += 1;
-            if rd(c, entry(c, j)) != HOLE {
-                return Some(j);
-            }
-        }
-        return None;
+        *i = if flags & FLAG_CLEARED != 0 {
+            0
+        } else {
+            let weak = flags & FLAG_WEAK_KEYS != 0;
+            (0..(*i).min(used(c)))
+                .filter(|&j| survives(rd(c, entry(c, j)), weak))
+                .count()
+        };
+        *t = rd(c, otf::DATA);
     }
+}
+
+/// Moves the cursor (`t`, `i`) to the next live entry and returns it, past it; `None` at the
+/// end (the cursor then stays at the end, so an entry added later is still seen). At an
+/// obsolete table the cursor first moves to the table that replaced it ([`settle`]). Not a GC point.
+pub(crate) fn cursor_next(t: &mut u64, i: &mut usize) -> Option<usize> {
+    settle(t, i);
+    let c = cell(*t);
+    let n = used(c);
+    while *i < n {
+        let j = *i;
+        *i += 1;
+        if rd(c, entry(c, j)) != HOLE {
+            return Some(j);
+        }
+    }
+    None
 }

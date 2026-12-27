@@ -4,6 +4,7 @@
 //! ```text
 //!  Cx::dense_concat(o, items)       concat steps 2-7
 //!  Cx::dense_slice(o, from, count)  slice steps 10-14, splice steps 12-15 (also of an arguments object)
+//!  Cx::dense_flat(o, depth)         flat steps 5-6
 //!  Cx::dense_rebuild(o, head, items, tail, turn)
 //!                                   the new Array of toReversed, toSpliced, with and Array.from
 //!    Plan      one walk over the sources: the guards, the `length`, the kind, the room
@@ -19,6 +20,7 @@
 //! | each source has a dense store | each of its elements is an own data property: HasProperty and Get run no JS |
 //! | a hole is copied as a hole only while no prototype of an Array has an index key | HasProperty of a hole is false, so the spec loop makes no property there either |
 //! | `dense_rebuild` writes undefined for a hole, under the same condition | these builtins make a property for each index, and the Get of a hole gives undefined |
+//! | `dense_flat`: the elements of `o` before a hole, a Proxy, or an Array that has one of them in it | `flat` leaves holes out, and IsArray of a Proxy is that of its target; the length of an Array is its own. The builtin goes on with the steps from the first element that is not in the result: no JS ran before it |
 //! | the kind is the join of the kinds of the sources, not of the values | nothing can see the kind: a more general one holds the same values |
 //! | the units come off before anything is made | nothing is visible before the last poll: a poll that stops the isolate leaves no trace, and a change at a poll is a change before the first read |
 //!
@@ -101,6 +103,101 @@ impl Plan {
         self.room = self.len;
         self.kind = elements::join(self.kind, elements::value_kind(v));
         Some(())
+    }
+}
+
+/// The levels of Arrays in Arrays that [`Cx::dense_flat`] opens, and the elements that its plan reads one by one: an
+/// Array that is in itself has no end.
+const FLAT_LEVELS: u32 = 32;
+const FLAT_READS: u64 = 1 << 20;
+
+/// The most places that [`Cx::dense_flat`] leaves free for the elements that the steps find.
+const FLAT_SPARE: u64 = 256;
+
+/// Whether an element of the Array whose store is `s` can be an Array that `flat` opens.
+#[inline(always)]
+fn may_hold_arrays(s: &Store, depth: u32) -> bool {
+    depth > 0 && !s.ints && !s.doubles
+}
+
+impl Plan {
+    /// The elements of the Array `a` come next, as FlattenIntoArray (§23.1.3.13.1) with `depth` puts them. `None`:
+    /// a hole, a Proxy, more than `levels` levels, or as in [`Plan::indices`]. Not a GC point.
+    fn flat(&mut self, rt: &Runtime, a: u64, depth: u32, levels: u32) -> Option<()> {
+        let store = Store::of(a)?;
+        let n = object::array_len(a);
+        if store.end < n || store.full(0, n) < n {
+            return None;
+        }
+        if !may_hold_arrays(&store, depth) {
+            return self.indices(rt, a, 0, u64::from(n));
+        }
+        self.units += u64::from(n);
+        if levels == 0 || self.units > FLAT_READS {
+            return None;
+        }
+        for w in store.words(0, n) {
+            self.flat_value(rt, w.bits(), depth, levels)?;
+        }
+        Some(())
+    }
+
+    /// The element `v` of an Array comes next, with its elements if [`Plan::flat`] with `depth` opens it.
+    #[inline(always)]
+    fn flat_value(&mut self, rt: &Runtime, v: u64, depth: u32, levels: u32) -> Option<()> {
+        if !kinds::is_object(v) {
+            self.value(v)
+        } else if kinds::is_array(v) {
+            self.flat(rt, v, depth - 1, levels - 1)
+        } else if exotic::is_routed(kinds::cell_kind(v)) {
+            None
+        } else {
+            self.value(v)
+        }
+    }
+
+    /// [`Plan::flat`] of the Array `a` that `flat` is called on, as far as it goes: how many of its elements are in
+    /// the plan. The one after them is a hole or an element that [`Plan::flat_value`] gives up. `None`: no plan.
+    fn flat_front(&mut self, rt: &Runtime, a: u64, depth: u32) -> Option<u32> {
+        let store = Store::of(a)?;
+        let n = store.full(0, store.end.min(object::array_len(a)));
+        if !may_hold_arrays(&store, depth) {
+            self.indices(rt, a, 0, u64::from(n))?;
+            return Some(n);
+        }
+        if u64::from(n) > FLAT_READS {
+            return None;
+        }
+        for (i, w) in (0..).zip(store.words(0, n)) {
+            let v = w.bits();
+            // (only an Array can go in in part)
+            let before = kinds::is_array(v).then_some(*self);
+            if self.flat_value(rt, v, depth, FLAT_LEVELS).is_none() {
+                *self = before.unwrap_or(*self);
+                self.units += u64::from(i);
+                return Some(i);
+            }
+        }
+        self.units += u64::from(n);
+        Some(n)
+    }
+}
+
+impl Fill {
+    /// The first `n` elements of the Array `a` as [`Plan::flat`] counted them.
+    fn flat(&mut self, a: u64, n: u32, depth: u32, room: u32) {
+        let store = Store::of(a).expect("a dense Array");
+        if !may_hold_arrays(&store, depth) {
+            return self.indices(a, 0, n, room);
+        }
+        for w in store.words(0, n) {
+            let v = w.bits();
+            if kinds::is_array(v) {
+                self.flat(v, object::array_len(v), depth - 1, room);
+            } else {
+                self.put(v);
+            }
+        }
     }
 }
 
@@ -484,6 +581,51 @@ impl<'s> Cx<'s> {
         Ok(Some(Self::local(a)))
     }
 
+    /// Steps 5-6 of Array.prototype.flat (§23.1.3.13) on the Array `o` of the length `len`: the new Array, with the
+    /// Arrays that are elements opened down to `depth` levels, and how many elements of `o` are in it. If that is
+    /// less than `len`, the caller goes on with the steps from the next one: a guard fails there (the module table).
+    /// `None`: nothing changed (no element, or a guard fails at the first one), and the caller makes the Array.
+    /// `species` and the interrupt units (one per element that is read): as [`Cx::dense_concat`]. Runs no JS. GC
+    /// point.
+    pub fn dense_flat(
+        &mut self,
+        o: impl Into<Local<'s, JsObject>>,
+        len: u64,
+        depth: u32,
+        species: BuiltinId,
+    ) -> JsResult<Option<(Local<'s, JsArray>, u64)>> {
+        let o = o.into();
+        // (a hole at the start has no front: the most frequent way out, so it comes first)
+        if !kinds::is_array(o.bits()) || object::array_get(o.bits(), 0).is_none() {
+            return Ok(None);
+        }
+        let done = core::cell::Cell::new(0);
+        let plan = |cx: &Cx<'s>| {
+            // (true only for an Array)
+            if !cx.array_species_is_intrinsic(o, species)
+                || u64::from(object::array_len(o.bits())) != len
+            {
+                return None;
+            }
+            let mut p = Plan::EMPTY;
+            let n = p.flat_front(cx.rt(), o.bits(), depth).filter(|&n| n > 0)?;
+            // (room for the elements that the steps put behind the front: one for each, but not very many)
+            p.room += (len - u64::from(n)).min(FLAT_SPARE);
+            done.set(n);
+            Some(p)
+        };
+        let Some(p) = self.planned(plan)? else {
+            return Ok(None);
+        };
+        let n = done.get();
+        let a = build(self.rt(), p, |f, room| {
+            f.flat(o.bits(), n, depth, room);
+            (f.at..room).for_each(|_| f.put(HOLE));
+        });
+        call::fast_hit!(32);
+        Ok(Some((Self::local(a), u64::from(n))))
+    }
+
     /// `plan` with its interrupt units taken: the answer of `plan` after the last poll. `None` if
     /// a guard fails, `Err` if the isolate must stop.
     #[inline(always)]
@@ -502,7 +644,7 @@ impl<'s> Cx<'s> {
     /// Takes `units` interrupt units, with their polls.
     #[cold]
     #[inline(never)]
-    fn take_units(&mut self, mut units: u64) -> JsResult<()> {
+    pub(in crate::abi) fn take_units(&mut self, mut units: u64) -> JsResult<()> {
         loop {
             let free = self.free_units().min(units);
             self.cx.budget -= free as i64;

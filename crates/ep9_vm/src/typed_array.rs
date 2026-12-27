@@ -30,6 +30,7 @@
 //! | Policy (M-R9) | nothing here reads `ExecPolicy`, `ExecOptions` or the code set |
 
 use ep9_heap::KindId;
+use ep9_platform::shared_mem;
 
 use crate::array_buffer::{self as ab, BufResult, Fail, IsTypedArray, elem_size, is_bigint_elem};
 use crate::conv::{self, Res};
@@ -76,20 +77,30 @@ pub(crate) fn data_of(o: u64) -> *mut u8 {
 /// `[[ByteOffset]]` of the view `o` (as stored; also when it is out of bounds).
 #[inline]
 pub(crate) fn byte_offset(o: u64) -> u64 {
-    val(rd(cell(o), layout::VIEW_BYTE_OFFSET as usize))
-        .as_number()
-        .expect("a view's byte offset") as u64
+    index_field(byte_offset_value(o))
+}
+
+/// [`byte_offset`] as the Number that the field holds.
+#[inline(always)]
+pub(crate) fn byte_offset_value(o: u64) -> u64 {
+    rd(cell(o), layout::VIEW_BYTE_OFFSET as usize)
+}
+
+/// The integer of a length or offset field that is not auto ([`ab::index_value`]).
+#[inline(always)]
+fn index_field(w: u64) -> u64 {
+    match val(w).as_int32() {
+        Some(i) => u64::from(i as u32),
+        None => val(w).as_number().expect("a view's length or offset") as u64,
+    }
 }
 
 /// `[[ArrayLength]]` of the view `o`: `Some(n)`, or `None` for auto. A detached TYPED_FIXED
 /// view reads 0 (its bound, design §5.2).
 #[inline]
 pub(crate) fn fixed_length(o: u64) -> Option<u64> {
-    let v = val(rd(cell(o), layout::VIEW_LENGTH as usize));
-    if v.as_int32() == Some(layout::VIEW_LENGTH_AUTO) {
-        return None;
-    }
-    Some(v.as_number().expect("a view's length") as u64)
+    let w = rd(cell(o), layout::VIEW_LENGTH as usize);
+    (w != int32_bits(layout::VIEW_LENGTH_AUTO)).then(|| index_field(w))
 }
 
 /// `length` of the value `o` as a Value, if `o` is a TypedArray: TypedArrayLength, and 0 for a view that
@@ -111,15 +122,7 @@ pub(crate) fn length_of(rt: &Runtime, o: u64) -> Option<u64> {
 /// [`length_of`] of the TypedArray `o` whose length depends on its buffer.
 #[inline(never)]
 fn buffer_length_of(rt: &Runtime, o: u64) -> u64 {
-    length_value(length(rt, o).unwrap_or(0))
-}
-
-/// The Value of a length or offset field.
-fn length_value(n: u64) -> u64 {
-    match i32::try_from(n) {
-        Ok(i) => int32_bits(i),
-        Err(_) => conv::num(n as f64),
-    }
+    ab::index_value(length(rt, o).unwrap_or(0))
 }
 
 /// True if the view `o` has elements kind TYPED_FIXED (IsTypedArrayFixedLength).
@@ -217,8 +220,8 @@ pub(crate) fn new_view(
     } else {
         first_shape(rt, proto, t, ek::TYPED_VARIABLE)
     };
-    let len = length.map_or(int32_bits(layout::VIEW_LENGTH_AUTO), length_value);
-    let o = view_cell(rt, s, t, b, len, length_value(offset), |_| {
+    let len = length.map_or(int32_bits(layout::VIEW_LENGTH_AUTO), ab::index_value);
+    let o = view_cell(rt, s, t, b, len, ab::index_value(offset), |_| {
         ab::view_data(rt, b, offset as usize)
     });
     ab::add_view(rt, b, o);
@@ -228,7 +231,7 @@ pub(crate) fn new_view(
 /// [`new_view`] on an ArrayBuffer with a fixed length, with each fact of it read once. `None`: another buffer, or
 /// a range that throws. GC point.
 #[inline]
-fn view_of_fixed(
+pub(crate) fn view_of_fixed(
     rt: &Runtime,
     proto: u64,
     t: u8,
@@ -249,13 +252,21 @@ fn view_of_fixed(
     // GC points: `proto`, `b` and `s` live in Rust locals (CSS). No JS runs, so the buffer stays as it is, and
     // its bytes do not move.
     let s = fixed_shape(rt, proto, t);
-    let o = view_cell(rt, s, t, b, length_value(n), length_value(offset), |_| {
-        if base.is_null() {
-            base
-        } else {
-            base.wrapping_add(offset as usize)
-        }
-    });
+    let o = view_cell(
+        rt,
+        s,
+        t,
+        b,
+        ab::index_value(n),
+        ab::index_value(offset),
+        |_| {
+            if base.is_null() {
+                base
+            } else {
+                base.wrapping_add(offset as usize)
+            }
+        },
+    );
     ab::add_view_at(rt, entry, o);
     Some(o)
 }
@@ -293,7 +304,7 @@ pub(crate) fn new_of_length(
     // GC points: `proto`, `b` and `s` live in Rust locals (CSS).
     let (b, entry, data) = ab::allocate_for_view(rt, buffer_proto, bytes)?;
     let s = fixed_shape(rt, proto, t);
-    let o = view_cell(rt, s, t, b, length_value(n), int32_bits(0), |_| data);
+    let o = view_cell(rt, s, t, b, ab::index_value(n), int32_bits(0), |_| data);
     ab::first_view(rt, entry, o);
     Ok(o)
 }
@@ -313,9 +324,9 @@ pub(crate) fn new_part(rt: &Runtime, o: u64, from: u64, n: u64) -> Option<u64> {
     }
     let (t, b) = (element_type(o), buffer_of(o));
     let skip = from * elem_size(t) as u64;
-    let at = length_value(byte_offset(o) + skip);
+    let at = ab::index_value(byte_offset(o) + skip);
     // (the first shape of a view under this prototype is the one of `o`; the bytes of a buffer do not move)
-    let v = view_cell(rt, s, t, b, length_value(n), at, |_| {
+    let v = view_cell(rt, s, t, b, ab::index_value(n), at, |_| {
         data_of(o).wrapping_add(skip as usize)
     });
     ab::add_view(rt, b, v);
@@ -377,13 +388,23 @@ pub(crate) fn detach_view(rt: &Runtime, v: u64) {
 /// TypedArrayLength (§10.4.5.12) of MakeTypedArrayWithBufferWitnessRecord(`o`, seq-cst), or
 /// `None` when IsTypedArrayOutOfBounds (§10.4.5.11; a detached buffer included). Not a GC
 /// point.
-#[inline]
+#[inline(always)]
 pub(crate) fn length(rt: &Runtime, o: u64) -> Option<u64> {
-    let n = fixed_length(o);
     // (0 once detached)
-    if is_fixed_length(o) && n != Some(0) {
-        return n;
+    if is_fixed_length(o)
+        && let Some(n) = val(rd(cell(o), layout::VIEW_LENGTH as usize)).as_int32()
+        && n > 0
+    {
+        return Some(u64::from(n as u32));
     }
+    other_length(rt, o)
+}
+
+/// [`length`] of a view that has no elements, very many, or a length that its buffer decides.
+#[cold]
+#[inline(never)]
+fn other_length(rt: &Runtime, o: u64) -> Option<u64> {
+    let n = fixed_length(o);
     let b = buffer_of(o);
     if ab::is_detached(b) {
         return None;
@@ -461,6 +482,48 @@ pub(crate) fn plain_set(o: u64, k: u64, v: u64) -> bool {
     // SAFETY: as `plain_get`.
     unsafe { ab::write_raw(p, elem_size(t), x, false, IsTypedArray::Yes) };
     true
+}
+
+/// What [`atomic`] does with an element: an op of `Cx::atomic_read_modify_write` (0 to 5), or one of these.
+pub(crate) mod atomic_op {
+    pub const LOAD: u8 = 6;
+    pub const STORE: u8 = 7;
+    pub const COMPARE_EXCHANGE: u8 = 8;
+}
+
+/// One Atomics access, seq-cst, of the element `k` of the view `o` (§25.4), with values that are int32: their
+/// low bits are their conversion to each integer type. The old element (a store: `x`; a compare-exchange
+/// stores `y` if the element is `x`). `None`, with nothing done: `o` is no view whose place in its buffer is fixed
+/// ([`is_fixed_length`]), or is detached, `k` is past its end, or its elements are no integers or are BigInts.
+/// Not a GC point.
+#[inline(always)]
+pub(crate) fn atomic(rt: &Runtime, o: u64, k: u64, op: u8, x: i32, y: i32) -> Option<u64> {
+    if !kinds::is_view(o) || !is_fixed_length(o) || fixed_length(o).is_none_or(|n| k >= n) {
+        return None;
+    }
+    let t = element_type(o);
+    if t > 6 || t == 2 {
+        return None;
+    }
+    let size = elem_size(t);
+    let p = data_of(o).wrapping_add(k as usize * size);
+    debug_assert!(p.addr().is_multiple_of(size));
+    let (a, b) = (x as u32 as u64, y as u32 as u64);
+    // SAFETY: `k` is below the length of the view, so the element is inside the live store (the view holds its
+    // buffer, the buffer its store), aligned to its size (the byte offset of a view is a multiple of it, and a
+    // store starts at a multiple of 8). `shared_mem` accesses it outside the Rust model, shared or not (V13-D8).
+    let old = unsafe {
+        match op {
+            atomic_op::LOAD => shared_mem::load_seqcst(p, size),
+            atomic_op::STORE => {
+                shared_mem::store_seqcst(p, size, a);
+                return Some(int32_bits(x));
+            }
+            atomic_op::COMPARE_EXCHANGE => shared_mem::compare_exchange(p, size, a, b),
+            _ => shared_mem::rmw(p, size, ab::rmw_op(op)?, a),
+        }
+    };
+    Some(ab::raw_to_value(rt, t, old))
 }
 
 /// TypedArrayGetElement (§10.4.5.15): the element at `index`, or undefined. GC point (a

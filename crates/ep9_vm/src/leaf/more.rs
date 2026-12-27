@@ -743,7 +743,12 @@ fn typed_byte_length(cx: &mut Cx, o: u64, _: u64, _: u64) -> u64 {
         return DECLINE;
     };
     let size = crate::array_buffer::elem_size(typed_array::element_type(o));
-    crate::conv::as_number(n).map_or(DECLINE, |n| number(n * size as f64))
+    if is_int32(n)
+        && let Some(bytes) = int32_of(n).checked_mul(size as i32)
+    {
+        return int32_bits(bytes);
+    }
+    as_number(n).map_or(DECLINE, |n| number(n * size as f64))
 }
 
 fn symbol_description(_: &mut Cx, s: u64, _: u64, _: u64) -> u64 {
@@ -893,12 +898,11 @@ fn typed_byte_offset(cx: &mut Cx, view: u64, _: u64, _: u64) -> u64 {
     if !kinds::is_view(view) {
         return DECLINE;
     }
-    let inside = typed_array::length(cx.rt(), view).is_some();
-    number(if inside {
-        typed_array::byte_offset(view) as f64
+    if typed_array::length(cx.rt(), view).is_some() {
+        typed_array::byte_offset_value(view)
     } else {
-        0.0
-    })
+        int32_bits(0)
+    }
 }
 
 /// The forms of this file, by name (`leaf::forms`).

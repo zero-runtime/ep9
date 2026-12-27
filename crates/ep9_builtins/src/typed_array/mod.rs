@@ -37,6 +37,7 @@ pub mod proto;
 mod proto_copy;
 mod proto_iter;
 mod species;
+pub(crate) use from_of::{AT_ONCE, from_numbers, of_numbers, store_list};
 pub(crate) use species::{part_of, same_type};
 
 /// This module's block of builtin ids.

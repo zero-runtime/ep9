@@ -381,6 +381,44 @@ fn the_ways_out_of_the_kept_lists() {
     );
 }
 
+/// The Arrays that a Map, a Set and their iterators give at once, the copies of a whole table, and `splice` with as
+/// many elements in as out: each kind of key, tables that change under an iterator, each property changed before.
+#[test]
+fn the_arrays_of_the_entries_of_a_table() {
+    check_with("entries", file!("entries.js"), file!("entries.txt"), 1999);
+}
+
+/// Iterator helpers on top of each other: the properties that a step reads changed, a helper that its own callback
+/// asks, the inner iterators of `flatMap`, the stack of a throw, and as many helpers as the stack does not hold.
+#[test]
+fn the_steps_of_a_chain_of_iterator_helpers() {
+    check_with("helpers", file!("helpers.js"), file!("helpers.txt"), 1999);
+}
+
+/// Atomics on each kind of view and value, the views that `new` makes on each kind of buffer, typed arrays from
+/// others and from lists, and buffers with many views, dead ones among them, that move or change their length.
+#[test]
+fn the_views_of_a_buffer() {
+    check_with("buffers", file!("buffers.js"), file!("buffers.txt"), 1999);
+}
+
+/// The results that are made at once: `flat`, `join` with holes, a Set of an Array, `Array.from` of each iterable, the
+/// typed arrays of a list; and loops over holes. With holes that a prototype fills, also in the middle of the loop,
+/// Proxies, an Array in itself, a species, and lengths that a conversion changes.
+#[test]
+fn the_results_that_are_made_at_once() {
+    check_with("fills", file!("fills.js"), file!("fills.txt"), 1999);
+}
+
+/// Short ways that stop in the middle and leave the rest to the steps: `join` at a late hole and at a long run of them,
+/// `flat` at a hole, a Proxy or an accessor, the typed arrays of a list with one element that is no Number,
+/// `Array.from` of an iterator that is not new. And small Sets, a loop over holes that a callback fills by a
+/// prototype, `splice` of a hole that a setter takes.
+#[test]
+fn the_rest_after_a_front_that_is_made_at_once() {
+    check_with("fronts", file!("fronts.js"), file!("fronts.txt"), 1999);
+}
+
 /// Nested array and object literals: new objects for each run of the site, in each realm.
 #[test]
 fn the_values_of_a_literal() {
