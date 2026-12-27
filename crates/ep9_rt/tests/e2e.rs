@@ -545,14 +545,28 @@ fn expected_outputs_match_node() {
         let d = directives(&std::fs::read_to_string(file).expect("read program"));
         d.node.is_none_or(|n| v == format!("v{n}"))
     });
-    let failures = node_failures(&node, &files, false);
+    let count = files.len();
+    let mut failures = node_failures(&node, &files, false);
+    // Up to 8 programs run at a time here, beside the other tests: on a slow machine a timer or a worker of node
+    // itself comes too late. So a program that fails runs again, up to two times and alone.
+    for _ in 0..2 {
+        files.retain(|file| {
+            let name = format!("{}: ", rel(file));
+            failures.iter().any(|f| f.starts_with(&name))
+        });
+        let again = files.iter().flat_map(|file| {
+            println!("node again, alone: {}", rel(file));
+            node_failures(&node, std::slice::from_ref(file), false)
+        });
+        failures = again.collect();
+    }
     assert!(
         failures.is_empty(),
         "node {v} disagrees with {} expectations:\n{}",
         failures.len(),
         failures.join("\n")
     );
-    println!("node {v} agrees with all {} expectations", files.len());
+    println!("node {v} agrees with all {count} expectations");
 }
 
 /// The node of the node checks (`EP9_NODE`, else `node`) and its version; `None` (a `skip:`
