@@ -475,6 +475,13 @@ impl CompiledUnit {
     /// Panics if a count or size does not fit in u32. A unit that fails [`crate::verify()`] may
     /// serialize to bytes that do not load.
     pub fn to_bytes(&self) -> Vec<u8> {
+        self.to_bytes_for(&self.header.engine_build_id, true)
+    }
+
+    /// [`CompiledUnit::to_bytes`] of this unit with the engine build id `build_id`, and with no source
+    /// inside if `source` is false: what a cache of units writes, without a copy of the unit.
+    pub fn to_bytes_for(&self, build_id: &[u8; 16], source: bool) -> Vec<u8> {
+        let source = self.source.as_deref().filter(|_| source);
         let sections: [Vec<u8>; SECTION_COUNT] = [
             write_strings(self),
             write_scopes(self),
@@ -486,9 +493,7 @@ impl CompiledUnit {
                 }
                 out
             },
-            self.source
-                .as_deref()
-                .map_or(Vec::new(), |s| s.as_bytes().to_vec()),
+            source.map_or(Vec::new(), |s| s.as_bytes().to_vec()),
             self.hints.clone().unwrap_or_default(),
             self.module_records.as_ref().map_or(Vec::new(), |m| {
                 let mut out = Vec::new();
@@ -505,13 +510,13 @@ impl CompiledUnit {
         put_u32(&mut out, total);
         put_u32(
             &mut out,
-            unit_flags(&self.header, self.source.is_some(), self.hints.is_some()),
+            unit_flags(&self.header, source.is_some(), self.hints.is_some()),
         );
         out.push(HASH_SHA256);
         out.extend_from_slice(&[0; 7]);
         out.extend_from_slice(&[0; 32]); // content hash, filled below
         out.extend_from_slice(self.header.source_hash.get());
-        out.extend_from_slice(&self.header.engine_build_id);
+        out.extend_from_slice(build_id);
         put_u32(&mut out, self.header.source_len);
         put_u32(&mut out, 0);
         let mut at = HEADER_SIZE as u32;

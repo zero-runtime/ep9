@@ -64,7 +64,7 @@ part recursion recursion
 # (a test that needs the code cache fails with this variable when the cache is off: a1-design.md 6)
 export EP9_A1_NEED_CACHE=1
 part "invalidation ep9_unit" cargo test --locked -p ep9_unit --test invalidation --test bunit inv_
-part "invalidation ep9_cli" cargo test --locked -p ep9_cli --test a1 inv_
+part "invalidation ep9_cli" cargo test --locked -p ep9_cli --test a1 --test code_cache inv_
 part "invalidation ep9c" cargo test --locked --manifest-path crates/ep9c/Cargo.toml --target-dir target --test cli inv_
 part "invalidation guard" node .github/scripts/rt-guards.mjs --self-test
 if [ -f crates/ep9_cli/tests/cdp.rs ]; then

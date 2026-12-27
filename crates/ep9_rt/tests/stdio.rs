@@ -577,6 +577,24 @@ fn a_worker_that_hangs_does_not_hold_the_end() {
     }
 }
 
+/// The worker hangs in `print`, so it has the lock of std's stdout for ever: no step of the end of the program waits for
+/// that lock.
+#[test]
+fn a_worker_that_hangs_with_the_lock_of_stdout() {
+    let program = "const { Worker } = require('worker_threads');
+        const w = new Worker(\"require('worker_threads').parentPort.postMessage(1); print('x'.repeat(1 << 20))\", { eval: true });
+        w.on('message', () => setTimeout(() => process.exit(3), 300));";
+    let mut c = ep9rt(program);
+    c.stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = c.spawn().expect("a child");
+    let nobody_reads = child.stdout.take();
+    let start = Instant::now();
+    assert_eq!(status_of(&mut child).code(), Some(3));
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(25), "{took:?}");
+    drop(nobody_reads);
+}
+
 /// [`the_end_waits_for_a_slow_reader`] beside a worker that hangs: the limit is there too 10 seconds in which the reader
 /// takes nothing, however long all of it takes.
 #[cfg(unix)]

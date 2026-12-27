@@ -4,7 +4,7 @@
 //! adds:
 //! - the default port: an ES module file whose default export has a `fetch` function is served on
 //!   127.0.0.1 at `--port`, else at the env var `PORT`, else at 3000 (R40 MD-8);
-//! - the unit loader (`--unit-dir`);
+//! - the unit loader (`--unit-dir`) and the code cache (`code_cache.rs`);
 //! - the tier flags (`--tier`, `--force-tier=baseline`, `--tier-report`), wired through
 //!   `ep9_tier` here so `ep9_rt` stays mode-blind (H40 rule 6).
 
@@ -16,6 +16,7 @@ use ep9_rt::load::HostUnit;
 use ep9_vm::ExecOptions;
 
 use crate::args::{self, Tier};
+use crate::code_cache;
 use crate::run::EXIT_USAGE;
 
 /// The JS files of the runtime as bytecode units, made at the build (`build_host_units.rs`, which
@@ -94,12 +95,13 @@ pub fn main(argv: &[String]) -> ExitCode {
         after_run: None,
     };
     let mut tier = Tier::default();
+    let mut code_cache = code_cache::Flag::default();
     let mut opts = match cli::parse_with(&front, argv, |a, it| {
-        args::parse_tier_flag(a, it, &mut tier)
+        args::parse_tier_flag(a, it, &mut tier).or_else(|| code_cache.take(a))
     }) {
         Ok(Some(o)) => o,
         Ok(None) => {
-            print!("{}", cli::usage_text(&front));
+            print!("{}{}", cli::usage_text(&front), code_cache::USAGE);
             return ExitCode::SUCCESS;
         }
         Err(msg) => {
@@ -137,6 +139,7 @@ pub fn main(argv: &[String]) -> ExitCode {
         front.after_run = Some(print_tier_report);
     }
     ep9_rt::load::set_host_units(host_units());
+    code_cache::set_up(code_cache, true);
     cli::run_opts(&front, opts)
 }
 

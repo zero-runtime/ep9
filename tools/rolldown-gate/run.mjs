@@ -29,6 +29,7 @@
 //                      --jitless; T1: node with its baseline compiler only)
 //   --jobs <n>         tests at the same time (default: 1, for times that can be compared)
 //   --minutes <n>      the limit of one program (default 3)
+//   --code-cache <dir> the folder of the code cache of ep9 (default off: each program compiles, whatever ran before)
 // The node that runs this script is the reference: it must be 24.22.1. The tapes are made anew at each
 // run from the pinned library; none is in the repository. A replay in node is a check of the tape.
 // What counts as a difference: the text of a step, a step that only one side prints, the order of the
@@ -98,7 +99,7 @@ try {
   opt = parseArgs({
     options: {
       ep9: { type: 'string' }, only: str(''), mode: str('T0'), known: str(join(here, 'known-failures.txt')), throws: str(join(here, 'throws.txt')), strict: flag, 'write-known': flag,
-      work: str(join(root, 'target', 'rolldown-gate')), out: { type: 'string' }, 'no-pair': flag, jobs: str('1'), minutes: str('3'),
+      work: str(join(root, 'target', 'rolldown-gate')), out: { type: 'string' }, 'no-pair': flag, jobs: str('1'), minutes: str('3'), 'code-cache': str('off'),
     },
   }).values;
 } catch (e) {
@@ -148,7 +149,7 @@ cpSync(join(here, 'tape.cjs'), tape);
 // ---- one program in one engine ----
 
 // The variables of a CI, of a terminal and of this node change what the programs print or do.
-const clean = { ...process.env };
+const clean = { ...process.env, EP9_CODE_CACHE: opt['code-cache'] === 'off' ? 'off' : resolve(opt['code-cache']) };
 for (const key of Object.keys(clean)) {
   if (/^(CI|NODE_.*|NAPI_.*|GATE_.*|FORCE_COLOR|NO_COLOR|COLORTERM|TERM|GITHUB_.*|BABEL_.*|BROWSERSLIST.*|ROLLDOWN_.*|ROLLUP_.*|DEBUG|LOG_LEVEL)$/.test(key)) delete clean[key];
 }

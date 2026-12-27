@@ -1514,3 +1514,238 @@ mod clib {
         }
     }
 }
+
+/// The calls of [`crate::folder`]: each one is about a name in an open folder.
+pub(crate) mod at {
+    use std::ffi::CStr;
+    use std::fs::File;
+    use std::io::{Error, Result};
+    use std::mem::MaybeUninit;
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+
+    use libc::c_int;
+
+    /// On Linux each call is one of the kernel: `libc::syscall` is a name that std needs in any case, and the
+    /// loader of the system looks each other name up at every start of ep9 (see [`super::clib`]).
+    ///
+    /// # Safety
+    /// `name`, `from` and `to` are C strings and `out` is a place for a `stat`, for the length of the call.
+    #[cfg(target_os = "linux")]
+    mod calls {
+        use libc::{c_char, c_int, c_long, stat, syscall};
+
+        pub(super) unsafe fn open(
+            at: c_int,
+            name: *const c_char,
+            flags: c_int,
+            mode: u32,
+        ) -> isize {
+            let (at, flags) = (c_long::from(at), c_long::from(flags));
+            // SAFETY: the caller keeps the rules of the call.
+            unsafe { syscall(libc::SYS_openat, at, name, flags, c_long::from(mode)) as isize }
+        }
+
+        pub(super) unsafe fn make_folder(at: c_int, name: *const c_char, mode: u32) -> isize {
+            let (at, mode) = (c_long::from(at), c_long::from(mode));
+            // SAFETY: as in `open`.
+            unsafe { syscall(libc::SYS_mkdirat, at, name, mode) as isize }
+        }
+
+        pub(super) unsafe fn rename(at: c_int, from: *const c_char, to: *const c_char) -> isize {
+            let (at, flags) = (c_long::from(at), 0 as c_long);
+            // SAFETY: as in `open`.
+            unsafe { syscall(libc::SYS_renameat2, at, from, at, to, flags) as isize }
+        }
+
+        pub(super) unsafe fn remove(at: c_int, name: *const c_char, flags: c_int) -> isize {
+            let (at, flags) = (c_long::from(at), c_long::from(flags));
+            // SAFETY: as in `open`.
+            unsafe { syscall(libc::SYS_unlinkat, at, name, flags) as isize }
+        }
+
+        pub(super) unsafe fn info(at: c_int, name: *const c_char, out: *mut stat) -> isize {
+            let flags = c_long::from(libc::AT_SYMLINK_NOFOLLOW);
+            // SAFETY: as in `open`. (The struct of the C library is that of the kernel: 64 bits.)
+            unsafe { syscall(libc::SYS_newfstatat, c_long::from(at), name, out, flags) as isize }
+        }
+    }
+
+    /// The functions of the C library.
+    ///
+    /// # Safety
+    /// As those for Linux.
+    #[cfg(not(target_os = "linux"))]
+    mod calls {
+        use libc::{c_char, c_int, c_uint, stat};
+
+        pub(super) unsafe fn open(
+            at: c_int,
+            name: *const c_char,
+            flags: c_int,
+            mode: u32,
+        ) -> isize {
+            // SAFETY: the caller keeps the rules of the call.
+            unsafe { libc::openat(at, name, flags, mode as c_uint) as isize }
+        }
+
+        pub(super) unsafe fn make_folder(at: c_int, name: *const c_char, mode: u32) -> isize {
+            // SAFETY: as in `open`.
+            unsafe { libc::mkdirat(at, name, mode as libc::mode_t) as isize }
+        }
+
+        pub(super) unsafe fn rename(at: c_int, from: *const c_char, to: *const c_char) -> isize {
+            // SAFETY: as in `open`.
+            unsafe { libc::renameat(at, from, at, to) as isize }
+        }
+
+        pub(super) unsafe fn remove(at: c_int, name: *const c_char, flags: c_int) -> isize {
+            // SAFETY: as in `open`.
+            unsafe { libc::unlinkat(at, name, flags) as isize }
+        }
+
+        pub(super) unsafe fn info(at: c_int, name: *const c_char, out: *mut stat) -> isize {
+            // SAFETY: as in `open`.
+            unsafe { libc::fstatat(at, name, out, libc::AT_SYMLINK_NOFOLLOW) as isize }
+        }
+    }
+
+    /// Opens `name` in `folder` (`None`: in the current folder of the process). `mode`: the rights of a file
+    /// that the call makes.
+    pub(crate) fn open(
+        folder: Option<&File>,
+        name: &CStr,
+        flags: c_int,
+        mode: u32,
+    ) -> Result<File> {
+        let at = folder.map_or(libc::AT_FDCWD, |f| f.as_raw_fd());
+        // SAFETY: `name` is a C string that lives until the call ends.
+        let new = super::retry(|| unsafe { calls::open(at, name.as_ptr(), flags, mode) })?;
+        let new = c_int::try_from(new).map_err(|_| Error::from_raw_os_error(libc::EBADF))?;
+        // SAFETY: the call made this file number, and nothing else has it.
+        Ok(unsafe { File::from_raw_fd(new) })
+    }
+
+    pub(crate) fn make_folder(folder: &File, name: &CStr, mode: u32) -> Result<()> {
+        let at = folder.as_raw_fd();
+        // SAFETY: `name` is a C string that lives until the call ends.
+        super::retry(|| unsafe { calls::make_folder(at, name.as_ptr(), mode) }).map(|_| ())
+    }
+
+    /// Gives `from` the name `to`, in the same folder. The file that had the name goes away.
+    pub(crate) fn rename(folder: &File, from: &CStr, to: &CStr) -> Result<()> {
+        let at = folder.as_raw_fd();
+        // SAFETY: both are C strings that live until the call ends.
+        super::retry(|| unsafe { calls::rename(at, from.as_ptr(), to.as_ptr()) }).map(|_| ())
+    }
+
+    /// Takes a name away: of a file or a link, or (`AT_REMOVEDIR`) of an empty folder.
+    pub(crate) fn remove(folder: &File, name: &CStr, flags: c_int) -> Result<()> {
+        let at = folder.as_raw_fd();
+        // SAFETY: `name` is a C string that lives until the call ends.
+        super::retry(|| unsafe { calls::remove(at, name.as_ptr(), flags) }).map(|_| ())
+    }
+
+    /// The numbers of `name` itself, not of what a link names.
+    pub(crate) fn info(folder: &File, name: &CStr) -> Result<libc::stat> {
+        let at = folder.as_raw_fd();
+        let mut out = MaybeUninit::<libc::stat>::zeroed();
+        // SAFETY: `name` is a C string, and `out` has the size and the alignment of the struct that the call
+        // writes; both live until it ends.
+        super::retry(|| unsafe { calls::info(at, name.as_ptr(), out.as_mut_ptr()) })?;
+        // SAFETY: the call wrote the struct, and zeros are a value of each of its fields.
+        Ok(unsafe { out.assume_init() })
+    }
+
+    /// Whether the volume of `folder` says who owns a file.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn keeps_owners(folder: &File) -> Result<bool> {
+        let at = folder.as_raw_fd();
+        // SAFETY: the file number is open, and `owners` gives the place for the struct.
+        owners(|out| unsafe { libc::fstatfs(at, out) })
+    }
+
+    /// The same for the volume that has `path`.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn keeps_owners_at(path: &CStr) -> Result<bool> {
+        // SAFETY: `path` is a C string that lives until the call ends, and `owners` gives the place for the struct.
+        owners(|out| unsafe { libc::statfs(path.as_ptr(), out) })
+    }
+
+    /// `call` fills in the struct, or gives -1.
+    #[cfg(target_os = "macos")]
+    fn owners(mut call: impl FnMut(*mut libc::statfs) -> c_int) -> Result<bool> {
+        let mut out = MaybeUninit::<libc::statfs>::zeroed();
+        super::retry(|| call(out.as_mut_ptr()) as isize)?;
+        // SAFETY: the call wrote the struct, and zeros are a value of each of its fields.
+        let flags = unsafe { out.assume_init() }.f_flags;
+        Ok(flags & libc::MNT_IGNORE_OWNERSHIP.cast_unsigned() == 0)
+    }
+
+    /// The next rows of names of `folder` (`getdents64`); 0 bytes at the end.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn rows(folder: &File, room: &mut [u8]) -> Result<usize> {
+        let fd = libc::c_long::from(folder.as_raw_fd());
+        let (at, len) = (room.as_mut_ptr(), room.len());
+        // SAFETY: the kernel writes at most `len` bytes to `at`, the start of `room`, which nothing else uses
+        // until the call ends.
+        super::retry(|| unsafe { libc::syscall(libc::SYS_getdents64, fd, at, len) as isize })
+    }
+
+    /// The names of an open folder, one after the other.
+    #[cfg(not(target_os = "linux"))]
+    #[derive(Debug)]
+    pub(crate) struct Names(std::ptr::NonNull<libc::DIR>);
+
+    // SAFETY: the C library ties the stream to no thread, and only `next` (`&mut self`) and the drop use it: never
+    // two threads at the same time.
+    #[cfg(not(target_os = "linux"))]
+    unsafe impl Send for Names {}
+    // SAFETY: as above: no function takes `&Names`.
+    #[cfg(not(target_os = "linux"))]
+    unsafe impl Sync for Names {}
+
+    #[cfg(not(target_os = "linux"))]
+    impl Drop for Names {
+        fn drop(&mut self) {
+            // SAFETY: `of` made the stream, and nothing uses it after this.
+            unsafe { libc::closedir(self.0.as_ptr()) };
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    impl Names {
+        pub(crate) fn of(folder: &File) -> Result<Names> {
+            use std::os::fd::IntoRawFd as _;
+            let own = folder.try_clone()?;
+            // SAFETY: the number is that of an open folder.
+            let stream = unsafe { libc::fdopendir(own.as_raw_fd()) };
+            let stream = std::ptr::NonNull::new(stream).ok_or_else(Error::last_os_error)?;
+            // (The stream closes the number from now on.)
+            let _ = own.into_raw_fd();
+            Ok(Names(stream))
+        }
+
+        /// A name and its kind (`d_type`); `None` at the end.
+        pub(crate) fn next(&mut self) -> Result<Option<(Vec<u8>, u8)>> {
+            // SAFETY: the place of errno is valid for the life of the thread.
+            unsafe { *libc::__error() = 0 };
+            // SAFETY: the stream is open, and `&mut self` keeps every other use of it out.
+            let row = unsafe { libc::readdir(self.0.as_ptr()) };
+            if row.is_null() {
+                let e = Error::last_os_error();
+                return if e.raw_os_error() == Some(0) {
+                    Ok(None)
+                } else {
+                    Err(e)
+                };
+            }
+            // SAFETY: a row that is not null has a kind and a name with a 0 at its end, and it stays until the
+            // next call on the stream.
+            let (kind, name) = unsafe {
+                let name = CStr::from_ptr((&raw const (*row).d_name).cast());
+                ((*row).d_type, name.to_bytes().to_vec())
+            };
+            Ok(Some((name, kind)))
+        }
+    }
+}

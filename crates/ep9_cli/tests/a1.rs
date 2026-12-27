@@ -2,10 +2,8 @@
 //! --unit-dir` and `--load-stats`, and the ep9_cli rows of `expectations/a1-invalidation.txt` (their
 //! bytecode-unit column; the `inv_` tests).
 //!
-//! What the list asks of ep9_cli and this file does not have: `ep9` has no code cache yet, so each
-//! `inv_` test here is the unit half of its row only. These rows have no test at all: I5
-//! (`inv_i5_not_utf8`), E4 (`inv_e4_dirty_build_off`), F2 (`inv_f2_flag_ledger`) and X7
-//! (`inv_x7_io_errors`). Both come with the code cache. A reader of exit 8b must not count them.
+//! Each `inv_` test here is the unit half of its row. The cache half has the same name in
+//! `code_cache.rs`, which has the rows I5, E4, F2 and X7 too.
 //!
 //! The units are laid out by the test encoder of `ep9_unit` (`tests/common`, `tests/a1`), never by
 //! the `aot` writer, so these tests run in every build. The build id of this test binary is the id

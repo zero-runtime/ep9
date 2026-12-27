@@ -14,8 +14,9 @@
 //!              unit). So a mutation reaches steps 4-7, not only the envelope and the key.
 //! read_entry(entry, key, BUILD, text)
 //!   Err(reason)  fine (the cache deletes the file and compiles)
-//!   Ok(unit)     unit fits the key and the text, has BUILD and the text attached, and the
-//!                entry that a store of it writes reads back to an equal unit
+//!   Ok(unit)     unit fits the key and the text, has BUILD and the text attached (with the
+//!                TypeScript bit: a text of its own with the same length), and the entry that a
+//!                store of it writes reads back to an equal unit
 //! crash = a panic or an abort anywhere, or an Ok unit that breaks the rule above
 //! ```
 //!
@@ -25,7 +26,7 @@
 use ep9_bytecode::{ABI_VERSION, HEADER_SIZE, compute_content_hash, header_offsets, unit_flags};
 use ep9_unit::bunit;
 use ep9_unit::cache::{
-    Key, Kind, Request, encode_entry, read_entry, stored_unit_bytes, unit_fits_key,
+    Key, Kind, Request, encode_entry, entry_unit_bytes, read_entry, unit_fits_key,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -80,12 +81,17 @@ fuzz_target!(|data: &[u8]| {
         unit_fits_key(&unit, &key),
         "a hit that does not fit its key"
     );
-    assert!(
-        bunit::fits_text(&unit, text, flags),
-        "a hit of another text"
-    );
-    assert_eq!(unit.source.as_deref(), Some(text), "a hit without its text");
-    let again = encode_entry(&key, &stored_unit_bytes(&unit, &BUILD));
+    if flags & unit_flags::TYPESCRIPT == 0 {
+        assert!(
+            bunit::fits_text(&unit, text, flags),
+            "a hit of another text"
+        );
+        assert_eq!(unit.source.as_deref(), Some(text), "a hit without its text");
+    } else {
+        let own = unit.source.as_deref().map(str::len);
+        assert_eq!(own, Some(text.len()), "a TypeScript hit without a text");
+    }
+    let again = encode_entry(&key, &entry_unit_bytes(&unit, &BUILD));
     match read_entry(&again, &key, &BUILD, text) {
         Ok(u) => assert!(u == unit, "a stored hit reads back to another unit"),
         Err(r) => panic!("a stored hit does not read back: {r}"),

@@ -146,6 +146,11 @@ pub(super) fn uv_of(e: &Error) -> Uv {
         .unwrap_or((UNKNOWN.0, -n, UNKNOWN.2))
 }
 
+/// The text of libuv for an I/O error.
+pub(crate) fn text_of(e: &Error) -> &'static str {
+    uv_of(e).2
+}
+
 /// Throws node's `UVException`: `uv` in `syscall`, on `path` if there is one.
 pub(super) fn throw_uv(cx: &mut Cx<'_>, uv: Uv, syscall: &str, path: Option<&str>) -> Throw {
     let rest = [

@@ -29,6 +29,7 @@ use ep9_bytecode::{CompiledUnit, TsFlags, UnitString, VerifiedUnit};
 use ep9_vm::{Args, Cx, HostFn, JsArray, JsResult, Local};
 
 use super::error::BadText;
+use super::typescript::Found;
 use super::{Format, Loader, ModuleId, ResolveError, builtin, file_url, file_url_path, typescript};
 use super::{cjs, class};
 use crate::keep;
@@ -112,7 +113,7 @@ fn path_of(url: &str) -> Option<PathBuf> {
 }
 
 /// The file of the module `name`: its name says it. That of a name with a query is the path in it.
-pub(super) fn file_of(name: &str) -> Cow<'_, str> {
+pub(crate) fn file_of(name: &str) -> Cow<'_, str> {
     match path_of(name) {
         Some(path) => path.display().to_string().into(),
         None => name.into(),
@@ -226,8 +227,8 @@ impl Loader {
         let format = match self.resolver.import_format(path)? {
             Format::Other => return Err(super::unknown_extension(path)),
             Format::Detect if typescript::is(&name) => {
-                match typescript::commonjs_entry(source, TsFlags::DEFAULT, true) {
-                    Ok(None) => Format::Esm,
+                match typescript::commonjs_entry(&name, source, TsFlags::DEFAULT, true) {
+                    Ok(Found::Module(_)) => Format::Esm,
                     _ => Format::Cjs,
                 }
             }
@@ -491,7 +492,7 @@ fn without_types<'s>(
     let source = string_arg(cx, args.get(0), "source")?;
     let name = string_arg(cx, args.get(1), "filename")?;
     let rt = shared(cx)?;
-    let unit = cjs::unit_of(&rt, &name, &source, true).ok();
+    let unit = cjs::unit_of(&rt, &name, &source, true, false).ok();
     let typed = unit.and_then(|unit| unit.source.clone());
     match typed.as_deref().and_then(cjs::unwrap) {
         Some(text) => Ok(cx.new_string(text)?.into()),
@@ -573,12 +574,8 @@ fn compile_given(
     source: &str,
     types: bool,
 ) -> JsResult<VerifiedUnit> {
-    let unit = if types {
-        let flags = rt.loader.borrow_mut().typescript.flags(&file_of(name));
-        typescript::compile_module(source, flags)
-    } else {
-        super::compile_module(source, Compile::File)
-    };
+    let types = types.then(|| rt.loader.borrow_mut().typescript.flags(&file_of(name)));
+    let unit = super::compile_file(name, source, types);
     unit.map_err(|e| BadText::new(url, source, &e, 0).throw(cx))
 }
 

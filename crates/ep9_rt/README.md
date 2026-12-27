@@ -420,13 +420,96 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   read again at the next `import`; node keeps the first scan.
 - `createRequire` of a plain path or `file:` URL is one step in Rust (`src/node/module.rs` `create_require`).
 - `Module.register`, `Module.stripTypeScriptTypes` and `Module.setSourceMapsSupport(true)` throw
-  `ERR_METHOD_NOT_IMPLEMENTED`. `Module.enableCompileCache()` gives the status `DISABLED` with a
-  message: the object `compileCache` in `lib/module.js` is the place for a real one.
+  `ERR_METHOD_NOT_IMPLEMENTED`.
+- `Module.enableCompileCache()`, `getCompileCacheDir()` and `flushCompileCache()` are the front of the code
+  cache (the next section). `ep9rt` has none: the status is `DISABLED`.
 - Gaps (M, node v24.22.1): `Module._pathCache` has no entry of a load in Rust; the exports of a module in a
   cycle have no prototype that warns; the condition `node-addons` is not set; `require` of a JSON file by
   `import` does not go through `require.cache`; an `import` that failed because a file is missing gives the
   same error again when a hook that supplies the file comes later (node asks the hook; with the hook there
   before the first `import`, or under a URL with a query, it works here too).
+
+## The code cache
+
+The second run of a program does not parse its files: `ep9` can keep the bytecode of each file in a folder.
+It is off until somebody switches it on. The first line that says something wins:
+
+| Who | What |
+|---|---|
+| `--no-code-cache` | off; the program cannot switch it on |
+| `--code-cache`, `--code-cache=<dir>` | on, in the cache folder of the user or in `<dir>` |
+| `EP9_CODE_CACHE` | `off`, `0`, `no`, `false`, `none`; `on`, `1`, `yes`, `true` (in upper or lower case); else a folder |
+| `NODE_DISABLE_COMPILE_CACHE` | off, as in node (`ep9 run` only, as the next 2) |
+| `NODE_COMPILE_CACHE=<dir>` | on, as in node |
+| `module.enableCompileCache()` | on, by the program (the commands of tsc, prettier, vite and rolldown do this) |
+
+```text
+ the text of a file, as the front end gets it (src/load.rs `file_code`)
+   ─► key = SHA-256 of { build of ep9, bytecode ABI, kind, strict and TypeScript flags, length, SHA-256 of the text }
+   ─► <dir>/cc1/<build>/<2 hex>/<key>.ep9cc is there, and passes every check ─► the unit: no parse
+   ─► else: compile ─► a thread writes a file of its own, then renames it
+```
+
+- **What is in the key.** All of the input of a compile and nothing else (`crates/ep9_unit/src/cache.rs`,
+  KR-1 to KR-7). The build id has the commit of ep9, the target and the Rust compiler. No path and no time is
+  in it, so a moved or touched file keeps its entry, and `portable` of node has no meaning. The Cargo features
+  of ep9 change no bytecode, so the builds with and without the JIT share entries; no flag of a run changes the
+  bytecode of a file (`crates/ep9_cli/tests/code_cache.rs` `inv_f2_flag_ledger` asks each new flag).
+- **What is stored.** The text of a regular file with 1,024 bytes or more. Never the text of `eval`, of
+  `Function()`, of `node:vm`, of `-e`, of stdin, of a `data:` URL or of a virtual module of a hook. The text that
+  a hook gives for a file has its own key: a run without the hook does not find it.
+- **Whole units only.** An entry has the code of all functions of a file. With `--lazy-files` a file that goes
+  into the folder is compiled whole, so its first run takes as long as without that flag; a file that does not go
+  there is compiled function by function as before.
+- **Size.** 512 MiB, counted in blocks of 4 KiB. Each run that stores adds 16 bytes to `<dir>/cc1/log`; when
+  their sum says that the folder is full, or once a day, one process removes the entries that nobody used for the
+  longest time, and the folders of builds that nobody used for 30 days. The end of a run stops this after 50 ms (if
+  one call of the system takes longer, the run waits for that call): a folder with very many entries becomes
+  smaller in several runs, so it can be larger than the limit for a while. An entry that was stored or used in the
+  last minute stays. A run that only reads writes nothing.
+- **Errors change nothing.** A folder that cannot be read or written, a full disk, a damaged entry: the program
+  runs as with no cache. `--load-stats` shows the counts and the reason.
+- **A build of a checkout with changes has no cache** (KR-7): its build id names the commit, not the changes.
+
+**The threat model.** An entry is code, as a native addon is. Who can write into the folder can run code as each
+user who reads it, and no check of the content can stop that: the author of an entry makes its hashes right too.
+So:
+
+| Who | Can he make ep9 run something else? | Why |
+|---|---|---|
+| This user, root | yes | they can change the program itself too |
+| Another user of the machine | no (Linux, macOS) | the folders are made with mode 0700, the files with 0600. ep9 opens `<dir>`, `cc1` in it and the folder of the build in that one, checks each open folder, and keeps the last two open: every file is reached through them and never by a path. So a folder that somebody puts in their place later is not read and not written before it passed the same checks |
+| The program that runs | what it can do without the cache | it runs as this user. A run of code that must not reach other programs of the user needs another user, or `--no-code-cache` for them |
+| Damage: a cut file, a changed bit, a file under another name | no | each load checks the key, the build, the hash of the whole unit, the hash of the text, and runs the bytecode verifier |
+| Another version of ep9 | no | it has a folder of its own, and the build id is in each entry |
+
+What is checked on Linux and macOS:
+
+- `<dir>`, `cc1` and the folder of the build belong to this user or to root, and nobody else can write into them
+  (`<dir>` itself may be as `/tmp`, with its sticky bit). None of them is a link; `<dir>` can be one if this user
+  or root made it.
+- On macOS their volume keeps the owners of its files. A disk image or an external disk is mounted with them ignored in
+  most cases (`noowners` in the list of `mount`), and then the system gives no answer to the question who owns a file.
+  On such a volume ep9 has no cache, also if the machine has one user only.
+- An entry and the log are regular files of this user, nobody else can write into them, and they have one name:
+  a link counts for nothing, also one of this user, and a hard link neither.
+- Not checked: the folders above `<dir>`. Do not put it into a folder where others can rename your folders (one
+  that they can write and that has no sticky bit). ep9 looks at the owner and the mode, not at access lists. And it
+  believes what the file system says: who can change the files on the server of a network folder, or may mount a file
+  system of his own for all users (FUSE with `allow_other`, which root has to permit), can write entries there.
+- An entry that root made for another user is not read: a cache that is filled as root in an image and used as
+  another user gives no hits.
+
+**On Windows ep9 looks at no owner, no rights and no links**, and reaches the files by their paths. The default
+folder is in the profile of the user, which the system keeps private. Give another folder only if you know who can
+write into it. `enableCompileCache()` with no folder takes one in `TEMP`: for a normal user that is in the profile
+too, but for a service it can be a folder that all users can write.
+
+`enableCompileCache()` with no folder takes `node-compile-cache` in the folder for temporary files, as node does. On
+a machine with several users the one who comes first owns that folder, and the call of the others gives `FAILED`.
+With `NODE_COMPILE_CACHE` node makes the folder at the start; ep9 makes it with the first entry, so
+`getCompileCacheDir()` can name a folder that is not there yet. And if a program removes its folder and then loads one more
+file, ep9 makes the folder again, with those above it; node leaves it away.
 
 ## TextEncoder and TextDecoder (map M4 W7, piece P1 ENC)
 

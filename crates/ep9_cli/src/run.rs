@@ -360,7 +360,7 @@ fn load_module(name: &str) -> CompileResult {
         Err(e) => return Err(CompileFailure::Internal(format!("cannot read {name}: {e}"))),
     };
     // Never from a unit: `--unit` is for the entry file only.
-    crate::units::compile_module(&source).map_err(hook_failure)
+    crate::units::compile_module(name, &source).map_err(hook_failure)
 }
 
 /// The text of the file `name` (a canonical path) for a JSON module or a text module

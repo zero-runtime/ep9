@@ -48,17 +48,18 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use ep9_bytecode::VerifiedUnit;
-use ep9_frontend::{CodegenError, CompileError};
+use ep9_bytecode::{TsFlags, VerifiedUnit};
 #[cfg(test)]
-use ep9_frontend::{CompileOptions, SourceOpts};
+use ep9_frontend::SourceOpts;
+use ep9_frontend::{CodegenError, CompileError, CompileOptions, FileKind, Goal};
 use ep9_vm::{CompileFailure, CompileResult, Cx, JsResult};
 
-use crate::load::{self, Asked, Compile};
+use crate::load::{self, Asked, Compile, FileCode, Form, NotCommonJs};
 use crate::runtime::EVAL_MODULE_NAME;
 use crate::state;
 use builtin::Builtin;
 pub(crate) use cjs::unwrapped;
+pub(crate) use custom::file_of;
 use error::{BadText, Failure, Prop};
 pub(crate) use error::{ResolveError, named_token, place_of};
 pub(crate) use facade::stands_for_another;
@@ -945,7 +946,45 @@ enum LoadPlan {
 /// Compiles `source` as an ES module; `what`: how it counts (`load.rs`).
 fn compile_module(source: &str, what: Compile) -> Result<VerifiedUnit, CodegenError> {
     load::count(what);
-    ep9_frontend::compile_file(source, ep9_frontend::FileKind::Module)
+    ep9_frontend::compile_file(source, FileKind::Module)
+}
+
+/// The input of the compile of the ES module `source`; `types`: it is TypeScript.
+fn module_code(source: &str, types: Option<TsFlags>) -> FileCode<'_> {
+    let text = match types {
+        Some(_) => source.strip_prefix('\u{feff}').unwrap_or(source),
+        None => source,
+    };
+    let form = Form::Module;
+    FileCode { form, types, text }
+}
+
+/// The unit of the ES module `source`, the text of the file `name`; `types`: it is TypeScript.
+#[inline]
+pub(crate) fn compile_file(
+    name: &str,
+    source: &str,
+    types: Option<TsFlags>,
+) -> Result<VerifiedUnit, CodegenError> {
+    if types.is_none() && !load::code_cache_is_on() {
+        return compile_module(source, Compile::File);
+    }
+    typed_or_stored(name, source, types)
+}
+
+/// [`compile_file`] with types, or with the code cache on.
+#[cold]
+fn typed_or_stored(
+    name: &str,
+    source: &str,
+    types: Option<TsFlags>,
+) -> Result<VerifiedUnit, CodegenError> {
+    let code = module_code(source, types);
+    let options = CompileOptions::default();
+    load::file_code(name, code, || match types {
+        Some(flags) => ep9_frontend::compile_typescript(code.text, Goal::Module, flags, options),
+        None => ep9_frontend::compile_file(code.text, FileKind::Module),
+    })
 }
 
 /// The text of a module file. Bytes that are no UTF-8 are U+FFFD, as in node.
@@ -980,11 +1019,10 @@ fn module_unit(
     let file = custom::file_of(name);
     units::compile_cached(loader, &key, || match ask().and_then(Asked::take) {
         Some(unit) => Ok(unit),
-        None if typescript::is(&file) => {
-            let flags = loader.borrow_mut().typescript.flags(&file);
-            typescript::compile_module(source, flags)
+        None => {
+            let types = typescript::is(&file).then(|| loader.borrow_mut().typescript.flags(&file));
+            compile_file(name, source, types)
         }
-        None => compile_module(source, Compile::File),
     })
 }
 
@@ -1010,15 +1048,19 @@ fn detect_unit(
     if asked.as_ref().is_some_and(Asked::proves_module) {
         return Detected::Module(module_unit(loader, name, source, || asked));
     }
-    let bad = match cjs::compile_cached(loader, name, source) {
+    let bad = match cjs::cached_or_module(loader, name, source) {
         Ok(unit) => {
             if let Some(a) = asked {
                 a.refuse();
             }
             return Detected::CommonJs(unit);
         }
-        Err(e) if is_syntax(&e) => e,
-        Err(e) => return Detected::Bad(e),
+        Err(NotCommonJs::Module(unit)) => {
+            let unit = asked.and_then(Asked::take).unwrap_or(*unit);
+            return Detected::Module(Ok(unit));
+        }
+        Err(NotCommonJs::Error(e)) if is_syntax(&e) => e,
+        Err(NotCommonJs::Error(e)) => return Detected::Bad(e),
     };
     // An answer with no unit is reported when it is known what the file is.
     let (unit, rest) = match asked {
@@ -1190,6 +1232,7 @@ impl Hooks {
             }
             LoadPlan::Read(path) => path,
             LoadPlan::Text(text) => {
+                // (No file: not in the code cache.)
                 return compile_module(&text, Compile::File)
                     .map_err(|e| self.bad_text(name, &text, e));
             }

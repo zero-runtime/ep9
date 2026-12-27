@@ -760,7 +760,7 @@ mod tests {
                 "/x.cjs:1\na = [f()\n        ",
             ),
         ] {
-            let e = super::super::cjs::compile(source).err();
+            let e = super::super::cjs::compile("a.cjs", source, None).err();
             let bad = e.map(|e| super::super::cjs::bad_text("/x.cjs", source, false, &e));
             let bad = bad.map(|b| (b.message, b.head.unwrap_or_default()));
             let bad = bad.as_ref().map(|(m, h)| (m.as_str(), h.as_str()));

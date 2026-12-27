@@ -66,7 +66,6 @@ pub(crate) fn module_ok(source: &str, what: Compile) -> bool {
 mod tests {
     use ep9_bytecode::TsFlags;
 
-    use super::super::typescript;
     use super::*;
 
     #[test]
@@ -111,7 +110,7 @@ mod tests {
             ("await 1; foo bar", false),
             ("let a = ;", false),
         ] {
-            let e = cjs::compile(text).expect_err(text);
+            let e = cjs::compile("", text, None).expect_err(text);
             assert_eq!(is_module_syntax(&e), module, "{text}: {e}");
         }
         // The parser reads a TypeScript text as a module first and gives its error in both forms.
@@ -120,7 +119,7 @@ mod tests {
             ("export let b: number; let b;", true),
             ("import a from 'x'; foo bar", false),
         ] {
-            let typed = typescript::compile_commonjs(text, TsFlags::DEFAULT);
+            let typed = cjs::compile("", text, Some(TsFlags::DEFAULT));
             let e = typed.expect_err(text);
             assert_eq!(is_module_syntax(&e), module, "typed {text}: {e}");
         }

@@ -23,6 +23,7 @@
 
 mod args;
 mod check;
+mod code_cache;
 mod lazy;
 #[allow(unsafe_code)]
 mod reprl;
@@ -63,6 +64,7 @@ fn main() -> ExitCode {
         }
         Ok(args::Command::Help) => {
             print!("{}{}{}", args::usage_text(), args::TIER_USAGE, units::USAGE);
+            print!("{}", code_cache::USAGE);
             return ExitCode::SUCCESS;
         }
         Ok(args::Command::Reprl) => return ExitCode::from(reprl::main()),
@@ -74,6 +76,7 @@ fn main() -> ExitCode {
                 args::TIER_USAGE,
                 units::USAGE
             );
+            eprint!("{}", code_cache::USAGE);
             return ExitCode::from(2);
         }
     };
@@ -89,6 +92,7 @@ fn main() -> ExitCode {
             return ExitCode::from(run::EXIT_USAGE);
         }
     }
+    code_cache::set_up(opts.code_cache.clone(), false);
     ExitCode::from(run::main(opts, tier.report.then_some(tier_report)))
 }
 
