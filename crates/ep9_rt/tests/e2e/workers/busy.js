@@ -31,7 +31,8 @@ function busy() {
   c.stdin.write('x');
   sleep(1500);
   c.kill();
-  sleep(500);
+  // (on a busy Windows machine the end of a process is known later: after 500 ms node misses it too)
+  sleep(process.platform === 'win32' ? 5000 : 500);
   setImmediate(() => {
     log.push('immediate');
     port1.close();

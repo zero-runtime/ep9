@@ -13,7 +13,7 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const EP9RT: &str = env!("CARGO_BIN_EXE_ep9rt");
@@ -36,17 +36,28 @@ fn lines(o: &Output) -> String {
     text(&o.stdout).trim_end().replace('\n', "|")
 }
 
-/// The end of `child`; a child that runs for more than 60 seconds fails the test.
+/// The end of `child`, and all that it wrote; a child that runs for more than 60 seconds fails the test.
+///
+/// A test that takes the time uses [`status_of`]: the pipes can end later than the child. On macOS std opens a pipe and
+/// closes it for other programs in two steps, so a child that another thread starts between the two holds it as well.
 fn end_of(mut child: Child) -> Output {
+    status_of(&mut child);
+    child.wait_with_output().expect("an output")
+}
+
+/// The status of `child` as soon as it ends.
+fn status_of(child: &mut Child) -> ExitStatus {
     let start = Instant::now();
-    while child.try_wait().expect("a state").is_none() {
+    loop {
+        if let Some(status) = child.try_wait().expect("a state") {
+            return status;
+        }
         if start.elapsed() > Duration::from_secs(60) {
             child.kill().expect("a kill");
-            panic!("the child did not end: {:?}", child.wait_with_output());
+            panic!("the child did not end: {:?}", child.wait());
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-    child.wait_with_output().expect("an output")
 }
 
 struct TempFile(PathBuf);
@@ -551,8 +562,9 @@ fn a_worker_that_hangs_does_not_hold_the_end() {
             BufReader::new(err).read_line(&mut now).expect("a line");
             assert_eq!(now.trim_end(), "now", "{hangs}");
             let start = Instant::now();
-            assert_eq!(end_of(child).status.code(), Some(code), "{hangs} {then}");
+            let status = status_of(&mut child);
             let took = start.elapsed();
+            assert_eq!(status.code(), Some(code), "{hangs} {then}");
             assert!(
                 took < Duration::from_secs(limit),
                 "{hangs} {then}: {took:?}"
