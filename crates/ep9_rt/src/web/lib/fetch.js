@@ -140,6 +140,7 @@
   const RangeErrorCtor = RangeError;
   const StringCtor = String;
   const StringPrototypeCharCodeAt = String.prototype.charCodeAt;
+  const StringPrototypeSubstring = String.prototype.substring;
   const StringPrototypeToUpperCase = String.prototype.toUpperCase;
   const SymbolAsyncIterator = Symbol.asyncIterator;
   const SymbolIterator = Symbol.iterator;
@@ -474,9 +475,7 @@
     const ws = (c) => c === 10 || c === 13 || c === 9 || c === 32;
     while (j > i && ws(call(StringPrototypeCharCodeAt, s, j - 1))) --j;
     while (j > i && ws(call(StringPrototypeCharCodeAt, s, i))) ++i;
-    let out = '';
-    for (let k = i; k < j; k++) out += s[k];
-    return out;
+    return call(StringPrototypeSubstring, s, i, j);
   }
 
   // A checked header name (lower case), or the error of `prefix`.

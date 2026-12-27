@@ -238,7 +238,7 @@ pub(crate) fn parse_part<'a>(
         // A layer-1 stop is read before the diagnostics.
         Err(stopped) => return Err(stopped.into_error(text)),
     };
-    shim.check_regex_literals(text, &parsed.tokens, &mut parsed.diagnostics);
+    shim.check_regex_literals(text, &mut parsed);
     if parsed.diagnostics.has_errors() {
         return Err(crate::early_errors(text, parsed.diagnostics.errors()).into());
     }

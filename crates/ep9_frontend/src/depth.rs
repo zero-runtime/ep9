@@ -76,15 +76,30 @@ pub(crate) fn check_ast_depth(program: &Program<'_>, cap: u32) -> Result<u32, To
     }
 }
 
-fn walk_depth<const BACKSTOP: bool>(program: &Program<'_>, cap: u32) -> Result<u32, TooDeep> {
+/// Where the regex literals of `program` are (start and end, in the order of the text), for a text with no
+/// token list (`regex_check`). A literal below [`AST_CAP`], or behind the place where the stack ends, is not
+/// there: layer 2 stops such a program next. The walk is the one with the backstop.
+pub(crate) fn regex_literals(program: &Program<'_>) -> Vec<(u32, u32)> {
+    let mut found = walked::<true>(program, AST_CAP).literals;
+    found.sort_unstable();
+    found
+}
+
+fn walked<const BACKSTOP: bool>(program: &Program<'_>, cap: u32) -> DepthPass<BACKSTOP> {
     let mut pass = DepthPass::<BACKSTOP> {
         depth: 0,
         max: 0,
         cap,
         too_deep: None,
         stack_limit: false,
+        literals: Vec::new(),
     };
     pass.visit_program(program);
+    pass
+}
+
+fn walk_depth<const BACKSTOP: bool>(program: &Program<'_>, cap: u32) -> Result<u32, TooDeep> {
+    let pass = walked::<BACKSTOP>(program, cap);
     match pass.too_deep {
         None => Ok(pass.max),
         Some(span) => Err(TooDeep {
@@ -103,6 +118,8 @@ struct DepthPass<const BACKSTOP: bool> {
     too_deep: Option<ByteSpan>,
     /// Layer 1: the backstop set `too_deep` (before any node passed the cap).
     stack_limit: bool,
+    /// `BACKSTOP` only: the regex literals ([`regex_literals`]).
+    literals: Vec<(u32, u32)>,
 }
 
 impl<const BACKSTOP: bool> DepthPass<BACKSTOP> {
@@ -116,6 +133,9 @@ impl<const BACKSTOP: bool> DepthPass<BACKSTOP> {
 impl<'a, const BACKSTOP: bool> Visit<'a> for DepthPass<BACKSTOP> {
     #[inline]
     fn enter_node(&mut self, kind: AstKind<'a>) {
+        if BACKSTOP && let AstKind::RegExpLiteral(it) = kind {
+            self.literals.push((it.span.start, it.span.end));
+        }
         self.depth += 1;
         if self.depth > self.max {
             self.max = self.depth;

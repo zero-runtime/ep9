@@ -25,6 +25,7 @@ use ep9_frontend::{CodegenError, CompileError};
 use ep9_vm::{Cx, ErrorKind, JsResult, ModuleFailure, PropertyDescriptor, Throw};
 
 use super::Format;
+use crate::node::buffer;
 use crate::state::{self, Shared};
 
 /// The value of an own property of an error.
@@ -64,6 +65,11 @@ impl ResolveError {
             props: Vec::new(),
             plain: false,
         }
+    }
+
+    /// node's `ERR_STRING_TOO_LONG`: a text of the loader is above the longest string.
+    pub(crate) fn too_long() -> ResolveError {
+        ResolveError::new(buffer::TOO_LONG, buffer::too_long_text()).plain()
     }
 
     pub(crate) fn plain(mut self) -> ResolveError {

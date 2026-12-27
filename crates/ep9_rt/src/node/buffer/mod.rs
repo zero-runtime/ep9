@@ -514,8 +514,15 @@ fn host_allocate<'s>(
 
 /// node's `ERR_STRING_TOO_LONG`.
 pub(crate) fn too_long(cx: &mut Cx<'_>) -> Throw {
-    let msg = format!("Cannot create a string longer than 0x{MAX_STRING:x} characters");
-    throw_code(cx, ErrorKind::Error, &msg, "ERR_STRING_TOO_LONG")
+    throw_code(cx, ErrorKind::Error, &too_long_text(), TOO_LONG)
+}
+
+/// The code of [`too_long`].
+pub(crate) const TOO_LONG: &str = "ERR_STRING_TOO_LONG";
+
+/// The message of [`too_long`].
+pub(crate) fn too_long_text() -> String {
+    format!("Cannot create a string longer than 0x{MAX_STRING:x} characters")
 }
 
 /// The text of the bytes of `span` in `enc`.

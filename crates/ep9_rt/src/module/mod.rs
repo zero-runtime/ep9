@@ -55,6 +55,7 @@ use ep9_frontend::{CodegenError, CompileError, CompileOptions, FileKind, Goal};
 use ep9_vm::{CompileFailure, CompileResult, Cx, JsResult};
 
 use crate::load::{self, Asked, Compile, FileCode, Form, NotCommonJs};
+use crate::node::buffer::MAX_STRING;
 use crate::runtime::EVAL_MODULE_NAME;
 use crate::state;
 use builtin::Builtin;
@@ -987,9 +988,11 @@ fn typed_or_stored(
     })
 }
 
-/// The text of a module file. Bytes that are no UTF-8 are U+FFFD, as in node.
+/// The text of a module file. Bytes that are no UTF-8 are U+FFFD, as in node. A file with more bytes than
+/// the longest string has code units is an error, also as in node.
 fn read_text(path: &Path) -> Result<String, ResolveError> {
     match std::fs::read(path) {
+        Ok(bytes) if bytes.len() > MAX_STRING => Err(ResolveError::too_long()),
         Ok(bytes) => Ok(match String::from_utf8(bytes) {
             Ok(text) => text,
             Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
@@ -1145,7 +1148,14 @@ impl Hooks {
     /// `resolve(referrer, specifier)`.
     pub(crate) fn resolve(&self, referrer: &str, specifier: &str) -> Result<String, String> {
         let found = self.loader.borrow_mut().resolve(referrer, specifier);
-        found.map_err(|e| self.fail(e))
+        match found {
+            // (The characters of a URL that are escaped there are ASCII then.)
+            Ok(name) if name.len() > MAX_STRING && name.is_ascii() => {
+                Err(self.fail(ResolveError::too_long()))
+            }
+            Ok(name) => Ok(name),
+            Err(e) => Err(self.fail(e)),
+        }
     }
 
     /// `load(name)`: a module unit. The file is read and compiled after the borrow ends. A

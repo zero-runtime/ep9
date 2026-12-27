@@ -44,8 +44,8 @@ use oxc_ast::ast::{
     TemplateElement,
 };
 use oxc_ast_visit::VisitMut;
-use oxc_diagnostics::{Diagnostics, OxcDiagnostic};
-use oxc_parser::{Kind, Parser, Token};
+use oxc_diagnostics::OxcDiagnostic;
+use oxc_parser::{Parser, ParserReturn};
 use oxc_regular_expression::{LiteralParser, Options};
 use oxc_span::{SourceType, Span};
 
@@ -205,20 +205,16 @@ impl Shim {
     /// Step 5 of 07 §7 on the oxc result: for each regex literal that holds a lone surrogate,
     /// the regex check error of the U+FFFD text (the one that `regex_check::check` pushed, if
     /// any) goes, and the error of the pattern with each lone surrogate written as an escape
-    /// (if there is one) comes instead. The parser's own errors stay. `tokens` is the final
-    /// token list of the parse of `text` (as `regex_check::check`).
-    pub(crate) fn check_regex_literals(
-        &self,
-        text: &str,
-        tokens: &[Token],
-        diagnostics: &mut Diagnostics,
-    ) {
+    /// (if there is one) comes instead. The parser's own errors stay. `parsed` is the parse of
+    /// `text` (`regex_check::parse`).
+    pub(crate) fn check_regex_literals(&self, text: &str, parsed: &mut ParserReturn<'_>) {
         if self.is_empty() {
             return;
         }
+        let literals = crate::regex_check::literals_of(text, parsed);
+        let diagnostics = &mut parsed.diagnostics;
         let mut scratch = Allocator::default();
-        for token in tokens.iter().filter(|t| t.kind() == Kind::RegExp) {
-            let (start, end) = (token.start(), token.end());
+        for (start, end) in literals {
             if self.within(start, end).is_empty() {
                 continue;
             }
@@ -559,8 +555,8 @@ impl<'a> Patcher<'_, 'a, '_> {
     ///
     /// The parse is the script `(source)` with the front end's own parser configuration
     /// (`L1Config`, as `regex_check::parse`): a second configuration would link a
-    /// second copy of the oxc parser (+337 KB, and more start-up work in every run). A layer-1
-    /// stop sets `stack_stop`: `patch` then gives RangeError(StackLimit).
+    /// second copy of the oxc parser (+337 KB, and more start-up work in every run). Nothing reads its
+    /// tokens. A layer-1 stop sets `stack_stop`: `patch` then gives RangeError(StackLimit).
     fn reparse<R>(
         &mut self,
         source: &str,
@@ -569,7 +565,7 @@ impl<'a> Patcher<'_, 'a, '_> {
         let scratch = Allocator::default();
         let script = format!("({source})");
         let parsed = Parser::new(&scratch, &script, SourceType::script())
-            .with_config(L1Config::for_this_thread(true))
+            .with_config(L1Config::for_this_thread(false))
             .parse();
         if parsed.stack_limit_hit {
             self.stack_stop = true;
