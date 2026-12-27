@@ -1,0 +1,22 @@
+coded TypeError: The "path" argument must be of type string. Received type number (1) | ERR_INVALID_ARG_TYPE | TypeError | true | Symbol(Symbol.toStringTag):c code:ewc message:wc name:wc stack:c | code
+range RangeError: The value of "setMaxListeners" is out of range. It must be >= 0. Received -1,ERR_OUT_OF_RANGE,RangeError,true
+system SystemError,ERR_SYSTEM_ERROR,A system error occurred: uv_os_setpriority returned ESRCH (no such process),uv_os_setpriority,true,errno,code,message,syscall
+abort AbortError,ABORT_ERR,The operation was aborted,Error
+two causes TypeError,in,Symbol(Symbol.toStringTag):c cause:wc message:wc name:wc stack:c
+circle of two b,[Circular object]
+inherited k1,1,Error,Error,kind:c
+own name true,m
+tag object,true
+tag of an object true,m,Symbol(Symbol.toStringTag):c message:ewc
+numbers as keys one,2,1:ewc Symbol(Symbol.toStringTag):c a b:ewc message:wc name:wc stack:c
+key __proto__ object,m
+buffers 1,2,0,1
+shared memory object
+getters a,a:c
+a key that goes away m,message:wc stack:cGS
+a proxy with a key that it does not have string
+a chain of prototypes with no end string,Error: m
+array [ 1, <1 empty item>, 3 ]
+own inspect that throws { a: 1 }
+function with own inspect object,f!
+a lone unit 55296,56320

@@ -37,7 +37,7 @@ use ep9_vm::{
 };
 
 use super::inspect::{self, Options};
-use super::{console, get, run_lib};
+use super::{console, errors, get, run_lib};
 use crate::keep;
 
 /// The `K.mods` key of the record of `lib/comparisons.js`. Not a module id.
@@ -120,8 +120,8 @@ pub(crate) fn make_inspect_record<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
     let n = cx.new_object();
     let insp = cx.new_builtin_closure(util_inspect, "inspect", 2, Local::undefined());
     cx.create_data_property_or_throw(n, "inspect", insp)?;
-    let mark = cx.new_builtin_closure(super::stack::host_mark, "mark", 1, Local::undefined());
-    cx.create_data_property_or_throw(n, "mark", mark)?;
+    let errors = errors::makers(cx)?;
+    cx.create_data_property_or_throw(n, "errors", errors)?;
     cx.call(f, Local::undefined(), &[n.into()])
 }
 
@@ -218,20 +218,9 @@ pub(crate) fn make_sys<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<
     Ok(util)
 }
 
-/// Throws node's ERR_INVALID_ARG_TYPE (the builder of `lib/inspect.js`).
+/// Throws node's ERR_INVALID_ARG_TYPE.
 fn invalid_arg_type<'s>(cx: &mut Cx<'s>, name: &str, want: &str, v: Local<'s>) -> Throw {
-    let made = (|| -> JsResult<Local<'s>> {
-        let rec = inspect::record(cx)?;
-        let errors = cx.get(rec, "errors")?;
-        let f = cx.get_v(errors, "invalidArgType")?;
-        let n = cx.new_string(name)?;
-        let w = cx.new_string(want)?;
-        cx.call(f, Local::undefined(), &[n.into(), w.into(), v])
-    })();
-    match made {
-        Ok(e) => cx.throw(e),
-        Err(t) => t,
-    }
+    errors::invalid_arg_type(cx, &name.into(), &[want.into()], v)
 }
 
 /// `util.inspect(value, opts)` (node's legacy form too: `(value, showHidden, depth, colors)`).
@@ -248,7 +237,7 @@ pub(crate) fn util_inspect<'s>(
 }
 
 /// `util.format(...args)`.
-fn util_format<'s>(
+pub(super) fn util_format<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,

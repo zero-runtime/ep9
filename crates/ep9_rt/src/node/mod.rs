@@ -20,13 +20,14 @@
 //! | `node:string_decoder` | `lib/string_decoder.js` (a port of node's, MIT) | first use |
 //! | `node:perf_hooks`, `node:v8` | Rust (`perf_hooks.rs`): `performance`, `startupSnapshot.isBuildingSnapshot` | first use |
 //! | (the globals `AbortController`, `AbortSignal`) | `abort.rs` + `lib/abort_controller.js` (a port of node's, MIT), cached as `K.mods["ep9:abort_controller"]` | first use |
-//! | `node:worker_threads` (and the globals `MessageChannel`, `MessagePort`, `BroadcastChannel`) | `worker_threads.rs` on `crate::port` + `lib/worker_io.js`, `lib/worker_threads.js` (ports of node's, MIT), cached as `K.mods["ep9:worker_io"]`; `worker.rs` + `lib/worker.js`, `lib/error_serdes.js` (ports of node's, MIT), `lib/worker_process.js`: the class Worker, its threads and `process` in one | first use |
+//! | `node:worker_threads` (and the globals `MessageChannel`, `MessagePort`, `BroadcastChannel`) | `worker_threads.rs` on `crate::port` + `lib/worker_io.js`, `lib/worker_threads.js` (ports of node's, MIT), cached as `K.mods["ep9:worker_io"]`; `worker.rs` + `lib/worker.js`, `errors/serdes.rs` (ports of node's, MIT), `lib/worker_process.js`: the class Worker, its threads and `process` in one | first use |
 //! | `node:events` | embedded JS (`lib/events.js`, a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
-//! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | `event_target.rs` + `lib/errors.js`, `lib/event_target.js` (ports of node's, MIT) and `lib/message_event.js` (a port of undici's, MIT), cached as `K.mods["ep9:errors" \| "ep9:event_target" \| "ep9:message_event"]` | first use |
+//! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | `event_target.rs` + `lib/event_target.js` (a port of node's, MIT) and `lib/message_event.js` (a port of undici's, MIT), cached as `K.mods["ep9:event_target" \| "ep9:message_event"]` | first use |
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
 //! | `node:os` | `lib/os.js` (a port of node's, MIT) on the host functions of `sys.rs`, `os.rs` | first use |
 //! | `node:tty` (and `process.stdin`, `process.stdout`, `process.stderr`) | `lib/tty.js`, `lib/colors.js` (ports of parts of node's, MIT) on `stdio.rs`, cached as `K.mods["ep9:stdio" \| "ep9:colors"]` | first use |
-//! | (the errors of system calls; what few programs use of `process`) | `uv.rs` + `lib/uv.js`, `lib/process_more.js` (ports of parts of node's, MIT), cached as `K.mods["ep9:uv" \| "ep9:process_more"]` | first use |
+//! | (the errors of node with a code, its argument checks, `AbortError`, the errors of system calls) | Rust (`errors/`, `uv.rs`: ports of node's, MIT); for the JS files the records `K.mods["ep9:errors" \| "ep9:uv"]` | the first error of each code; the first use of a record |
+//! | (what few programs use of `process`) | `lib/process_more.js` (a port of parts of node's, MIT), cached as `K.mods["ep9:process_more"]` | first use |
 //! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`: `util.types`, `format`; `inspect.rs`: `util.inspect`) + `lib/util.js`, `lib/inspect.js` (the options tables, cached as `K.mods["ep9:inspect"]`) and `lib/comparisons.js` (`isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
 //! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations, and the usual calls of the sync functions) + `lib/fs*.js` (ports of parts of node's, MIT) | first use; each JS file at the first call that needs it |
 //! | `node:module` | embedded JS (`lib/module*.js`, `lib/source_map.js`, ports of node's; MIT) on Rust (`module.rs`, `../module/`) | first use |
@@ -59,6 +60,7 @@ mod console;
 pub(crate) mod console_state;
 mod crypto;
 mod dotenv;
+mod errors;
 mod event_target;
 mod fs;
 mod inspect;
@@ -85,6 +87,8 @@ pub(crate) mod worker_threads;
 
 /// The children that run beside the program (`Shared::children`).
 pub(crate) use child::Children;
+/// The errors that node makes in its JS part, and those of a binding (`errors/`).
+pub(crate) use errors::{arg_type_error, coded_error, received, string_arg, throw_code};
 /// `performance.now()` of `web/performance.rs` (the clock of the Event time stamps).
 pub(crate) use event_target::host_now;
 /// The 3 names of a lazy global (`clone/mod.rs`).
@@ -110,7 +114,7 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 use ep9_frontend::Strictness;
-use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor, Throw};
+use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
 
 use crate::keep;
 use crate::load::{self, Compile};
@@ -618,162 +622,6 @@ pub(crate) fn shared(cx: &mut Cx<'_>) -> JsResult<Rc<Shared>> {
     }
 }
 
-/// Throws an error of `kind` with `message` and a `code` property (node's form). The property is
-/// defined and not assigned, as in node: a setter for `code` on `Error.prototype` does not run.
-pub(crate) fn throw_code(cx: &mut Cx<'_>, kind: ErrorKind, message: &str, code: &str) -> Throw {
-    let t = cx.throw_error(kind, message);
-    let e = match cx.catch_exception(t) {
-        Ok(e) => e,
-        // A termination: it cannot be caught; it goes on.
-        Err(t) => return t,
-    };
-    if let Some(o) = e.as_object()
-        && let Ok(c) = cx.new_string(code)
-    {
-        let _ = cx.create_data_property_or_throw(o, "code", c);
-    }
-    cx.throw(e)
-}
-
-/// Throws an error that node makes in its JS part (`makeNodeErrorWithCode`): [`throw_code`] with
-/// the code also in the head of the stack and in `toString`, `TypeError [ERR_X]: message`.
-/// (An error of a node binding has the plain head: [`throw_code`].)
-pub(crate) fn coded_error(
-    cx: &mut Cx<'_>,
-    kind: ErrorKind,
-    message: &str,
-    code: &'static str,
-) -> Throw {
-    let t = throw_code(cx, kind, message, code);
-    let e = match cx.catch_exception(t) {
-        Ok(e) => e,
-        Err(t) => return t,
-    };
-    match show_code(cx, e, code) {
-        Ok(()) => cx.throw(e),
-        Err(t) => t,
-    }
-}
-
-fn show_code<'s>(cx: &mut Cx<'s>, e: Local<'s>, code: &str) -> JsResult<()> {
-    let Some(o) = e.as_object() else {
-        return Ok(());
-    };
-    cx.set_error_note(o, Local::boolean(true));
-    let code = cx.new_string(code)?;
-    let f = cx.new_builtin_closure(coded_text, "toString", 0, code);
-    let hidden = PropertyDescriptor::data(f.into(), true, false, true);
-    cx.define_property_or_throw(o, "toString", hidden)
-}
-
-/// The `toString` of an error of [`coded_error`]; the closure data is the code.
-fn coded_text<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let mut parts = [String::new(), String::new(), String::new()];
-    let code = cx.closure_data(args.callee());
-    let (name, message) = (cx.get_v(this, "name")?, cx.get_v(this, "message")?);
-    for (part, v) in parts.iter_mut().zip([name, code, message]) {
-        *part = cx.to_rust_string(v)?;
-    }
-    let [name, code, message] = parts;
-    Ok(cx
-        .new_string(&format!("{name} [{code}]: {message}"))?
-        .into())
-}
-
-/// The name of the constructor of an object, or of a function (empty if there is none).
-fn name_of<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> String {
-    let name = match cx.get_v(v, "name") {
-        Ok(name) => name.as_string(),
-        Err(t) => {
-            let _ = cx.catch_exception(t);
-            None
-        }
-    };
-    name.and_then(|s| cx.to_rust_string(s).ok())
-        .unwrap_or_default()
-}
-
-/// node's text of the type of a value that an argument check refused (`determineSpecificType`).
-pub(crate) fn received<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> String {
-    if v.is_null() {
-        return "null".to_string();
-    }
-    if v.is_undefined() {
-        return "undefined".to_string();
-    }
-    let ty = cx.type_of(v);
-    match ty {
-        "string" => {
-            let s = v
-                .as_string()
-                .and_then(|s| cx.to_rust_string(s).ok())
-                .unwrap_or_default();
-            // (28 UTF-16 units fit)
-            let s = match s.encode_utf16().count() > 28 {
-                true => {
-                    let head = s.encode_utf16().take(25).collect::<Vec<u16>>();
-                    format!("{}...", String::from_utf16_lossy(&head))
-                }
-                false => s,
-            };
-            match s.contains('\'') {
-                // (node: JSON.stringify)
-                true => format!("type string ({s:?})"),
-                false => format!("type string ('{s}')"),
-            }
-        }
-        "function" => format!("function {}", name_of(cx, v)),
-        "object" => {
-            let name = match cx.get_v(v, "constructor") {
-                Ok(c) if !c.is_undefined_or_null() => name_of(cx, c),
-                Ok(_) => String::new(),
-                Err(t) => {
-                    let _ = cx.catch_exception(t);
-                    String::new()
-                }
-            };
-            match name.is_empty() {
-                false => format!("an instance of {name}"),
-                true => inspect::inspect(cx, v, -1).unwrap_or_else(|_| "an object".into()),
-            }
-        }
-        _ => {
-            let s = match (v.as_number(), v.as_symbol()) {
-                (Some(n), _) if n == 0.0 && n.is_sign_negative() => "-0".to_string(),
-                (_, Some(_)) => inspect::inspect(cx, v, -1).unwrap_or_default(),
-                _ => cx.to_rust_string(v).unwrap_or_default(),
-            };
-            let end = if ty == "bigint" { "n" } else { "" };
-            format!("type {ty} ({s}{end})")
-        }
-    }
-}
-
-/// `ERR_INVALID_ARG_TYPE` for the argument `name` that must be a `want`.
-pub(crate) fn arg_type_error<'s>(cx: &mut Cx<'s>, name: &str, want: &str, v: Local<'s>) -> Throw {
-    let got = received(cx, v);
-    // (a class name has a capital)
-    let of = match want.starts_with(|c: char| c.is_ascii_uppercase()) {
-        true => "an instance of",
-        false => "of type",
-    };
-    let msg = format!("The \"{name}\" argument must be {of} {want}. Received {got}");
-    coded_error(cx, ErrorKind::TypeError, &msg, "ERR_INVALID_ARG_TYPE")
-}
-
-/// The string argument `name` (node's check: a string, else `ERR_INVALID_ARG_TYPE`).
-pub(crate) fn string_arg<'s>(cx: &mut Cx<'s>, v: Local<'s>, name: &str) -> JsResult<String> {
-    match v.as_string() {
-        Some(s) => cx.to_rust_string(s),
-        None => Err(arg_type_error(cx, name, "string", v)),
-    }
-}
-
 /// A new object with one host function per row of `table`; each function's closure data is
 /// `data`.
 pub(crate) fn object_of<'s>(
@@ -874,7 +722,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         // programs use of `process`.
         stdio::RECORD => stdio::make(cx, k)?,
         stdio::COLORS => stdio::make_colors(cx, k)?,
-        uv::RECORD => uv::make(cx, k)?,
+        uv::RECORD => errors::make_system(cx)?.into(),
         process::MORE => process::make_more(cx, k)?,
         "node:fs" | "node:fs/promises" => fs::make(cx, k, name)?,
         "node:module" => module::make(cx, k)?,
@@ -898,7 +746,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         worker_threads::RECORD => worker_threads::make_io(cx, k)?,
         // Not module ids: the class Worker, and the form of an uncaught error of a worker.
         worker::RECORD => worker::make(cx, k)?,
-        worker::ERRORS => worker::make_errors(cx, k)?,
+        worker::ERRORS => errors::make_serdes(cx, k)?.into(),
         // Not a module id: the record of the fetch classes (R40 W2-1), made at the first read
         // of one of their lazy globals.
         crate::web::FETCH_RECORD => crate::web::make_fetch(cx, k)?,

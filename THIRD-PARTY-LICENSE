@@ -635,11 +635,11 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           binary (no recorded source commit; each file comment names the parts
           and the changes): crates/ep9_rt/src/node/lib/event_target.js, from
           lib/internal/event_target.js (Event, CustomEvent, EventTarget,
-          NodeEventTarget, defineEventHandler); crates/ep9_rt/src/node/lib/
-          errors.js, the error builders of lib/internal/errors.js, checks of
-          lib/internal/validators.js and the custom inspect call of
-          lib/internal/util/inspect.js (getUserOptions, stylizeNoColor, the
-          key filter of getKeys); in
+          NodeEventTarget, defineEventHandler); crates/ep9_rt/src/node/errors/
+          (Rust), the table of codes, the message functions and the classes
+          NodeError, SystemError, ErrnoException, UVException and AbortError of
+          lib/internal/errors.js, checks of lib/internal/validators.js and the
+          steps of lib/internal/error_serdes.js; in
           lib/events.js the EventTarget links of node's lib/events.js and
           lib/internal/events/abort_listener.js (once, on, getEventListeners,
           getMaxListeners, setMaxListeners, addAbortListener),
@@ -673,10 +673,7 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           recorded source commit (the file comment names the parts that
           differ). The decoders are ep9's own Rust (web/codec.rs).
           crates/ep9_rt/src/node/lib/vm.js (node:vm of ep9_rt, map M4 W8),
-          the option checks of lib/vm.js (getContextOptions too), the error
-          builders of lib/internal/errors.js (ERR_INVALID_ARG_TYPE with kTypes,
-          ERR_OUT_OF_RANGE, ERR_INVALID_ARG_VALUE, addNumericalSeparator,
-          determineSpecificType) and checks of lib/internal/validators.js.
+          the option checks of lib/vm.js (getContextOptions too).
           Checked against the sources in the node v24.22.2 binary; the e2e
           programs check the results of v24.22.1. No recorded source commit
           (the file comment names the parts). The sandbox sync, the arrow
@@ -737,11 +734,10 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           lib/process.js (signals, kill) and lib/process_more.js (the rest of
           process); lib/tty.js (node:tty and the standard streams, with parts
           of node's lib/net.js); lib/colors.js (getColorDepth, hasColors);
-          lib/os.js (node:os); lib/uv.js (the errors of system calls); and
+          lib/os.js (node:os); and
           lib/node_config.json (process.config);
-          lib/worker.js and lib/error_serdes.js (the class Worker and the form of
-          an uncaught error of a worker: from node's lib/internal/worker.js and
-          lib/internal/error_serdes.js); the error texts of
+          lib/worker.js (the class Worker: from node's lib/internal/worker.js);
+          the error texts of
           lib/worker_process.js are those of
           lib/internal/process/worker_thread_only.js.
           The modules that the plugins of Rolldown load, read the same way:

@@ -147,7 +147,7 @@ fn record<'s>(cx: &mut Cx<'s>, f: Local<'s, JsFunction>) -> JsResult<Local<'s, J
     }
 }
 
-/// `Error.captureStackTrace(obj, fn)` (V8's checks and texts). `lib/errors.js` has it too, for node's own files:
+/// `Error.captureStackTrace(obj, fn)` (V8's checks and texts). `errors/classes.rs` has it too, for node's own files:
 /// a program can change the property.
 pub(crate) fn capture_stack_trace<'s>(
     cx: &mut Cx<'s>,

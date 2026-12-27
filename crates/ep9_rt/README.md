@@ -654,6 +654,38 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
 - Not yet: the event `rejectionHandled` (the VM tells no late
   handler), the `Console` class, the `MODULE_TYPELESS_PACKAGE_JSON` warning.
 
+## Library code is Rust
+
+A built-in module or a web class is a table (`fn(&mut HostTable)`) in its own Rust file, made at the first
+use. State that node shows is a property; state that node hides is a private field; Rust keeps ids. A
+member that node calls by its public name is read at each step. Async work is an answer (F1) or a flow of
+steps (F2, `src/flow.rs`, which comes with the first module that needs one). The JS that stays: the 4 async
+generators and the 3 start lines, as TypeScript in `lib/`. A new JS file needs the number of H40 row 6 at
+its head.
+
+## The errors of node
+
+`src/node/errors/` is the one maker of the errors that node makes in its JS part, for the Rust of this crate
+and for the JS files that still run (ports of parts of node's `lib/internal/errors.js`,
+`lib/internal/validators.js` and `lib/internal/error_serdes.js`; MIT: `THIRD-PARTY-LICENSE`).
+
+| What | Where |
+|---|---|
+| The codes with their classes and messages (`enum Code`); a test holds that each `ERR_..` of the sources has a row | `codes.rs` |
+| The messages that a function makes, with `determineSpecificType` | `messages.rs` |
+| The checks (`validateString`, ..), with no line in `error.stack` | `validate.rs` |
+| The record `n.errors()` of the JS files: `new codes.ERR_X(..)`, `makeNodeErrorWithCode`, `AbortError` | `classes.rs` |
+| The errors of system calls (`ErrnoException`, `UVException`, `SystemError`) on the numbers of `uv.rs` | `system.rs` |
+| An uncaught error on its way out of a worker | `serdes.rs` |
+
+- An error with a code has the own keys `stack`, `message`, `code`, or `stack`, `code`, `message` where a
+  function of node makes the message, and the prototype of its code: `constructor` (a getter for the class
+  above), `toString`, `Symbol(kIsNodeError)`. Not as in node: an error of a check has no second prototype
+  before that one.
+- An error of a binding of node is a plain error with a `code` (`throw_code`).
+- A new code needs a row in `codes.rs`: from Rust `coded_error(cx, kind, message, "ERR_X")` or
+  `errors::throw_with(cx, Code::X, &[..])`.
+
 ## The modules that tsc and prettier use (M4 exit 3)
 
 `tsc` 6.0.3 and prettier 3.10.2, as npm gives them, run in ep9 with the output of node 24.22.1:
@@ -679,7 +711,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | the globals `AbortController`, `AbortSignal` | `abort.rs`, `lib/abort_controller.js` | all but the transfer to another thread |
 | `node:tty`, `process.stdin`, `process.stdout`, `process.stderr` | `stdio.rs`, `lib/tty.js`, `lib/colors.js` | all of `node:tty`; a stream of the class that node gives for a terminal, a file and a pipe. Of `net.Socket` only what these streams use: `connect` and `resetAndDestroy` throw and name themselves |
 | `node:os` | `sys.rs`, `os.rs`, `lib/os.js` | all |
-| `node:process`, the global `process` | `process.rs`, `signals.rs`, `sys.rs`, `lib/process.js`, `lib/process_more.js`, `lib/uv.js` | all but the parts below |
+| `node:process`, the global `process` | `process.rs`, `signals.rs`, `sys.rs`, `lib/process.js`, `lib/process_more.js`, `errors/system.rs` | all but the parts below |
 
 - Each is made at its first use, so the start of a program does not pay for them.
 - Memory of `Buffer`: a number from the script becomes a place only after it is cut to the length
@@ -789,8 +821,8 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 - `node:util`, `node:util/types` and `node:sys` (DEP0025) are made at their first use (no cost
   at startup). `src/node/util.rs` holds the Rust parts (the `util.types` checks, `format`,
   `formatWithOptions`, `markPromiseAsHandled`); `src/node/lib/util.js` (a port of node's
-  `lib/util.js` and its internal files), `lib/inspect.js` (inspect options, colors, styles,
-  node's error builders) and `lib/comparisons.js` (`isDeepStrictEqual`, a port of
+  `lib/util.js` and its internal files), `lib/inspect.js` (inspect options, colors, styles)
+  and `lib/comparisons.js` (`isDeepStrictEqual`, a port of
   `lib/internal/util/comparisons.js`) are embedded JS (MIT: `THIRD-PARTY-LICENSE`). Each one
   takes the built-ins that it calls when it runs (a later user patch does not change it).
 - `src/node/inspect.rs` is node's `formatValue` in Rust for `util.inspect`, `console.log`,
@@ -823,13 +855,14 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 
 ## EventTarget and the events links (map M4 W6, piece P2 EVT)
 
-- `src/node/event_target.rs` and 3 embedded files: `lib/event_target.js` (a port of node's
+- `src/node/event_target.rs` and 2 embedded files: `lib/event_target.js` (a port of node's
   `lib/internal/event_target.js`: `Event`, `CustomEvent`, `EventTarget`, `NodeEventTarget`,
-  `defineEventHandler`), `lib/errors.js` (node's error builders and validators) and
-  `lib/message_event.js` (undici's `MessageEvent`, which is node's global). All 3 are read from
+  `defineEventHandler`) and
+  `lib/message_event.js` (undici's `MessageEvent`, which is node's global). Both are read from
   the sources in the node v24.22.1 binary (MIT: `THIRD-PARTY-LICENSE`, "Node.js" and
   "undici"). Each record is made at its first use and kept in `K.mods` (`ep9:event_target`,
-  `ep9:errors`, `ep9:message_event`); these ids are not module ids.
+  `ep9:message_event`); these ids are not module ids. The errors and checks are those of
+  `src/node/errors/` ("The errors of node").
 - The globals `EventTarget`, `Event`, `CustomEvent` and `MessageEvent` are accessors until the
   first read or the first write to the global itself; then node's data property (writable, not
   enumerable, configurable). A write through another receiver (an object that inherits from
@@ -979,9 +1012,8 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 - A context is a realm of the isolate (`Cx::create_realm`, `Cx::with_realm`; the public API).
   `src/node/vm.rs` makes the realm (with V8's `console`, whose methods do nothing), compiles
   and runs; `src/node/lib/vm.js` holds `Script`, `createContext`, `isContext`, the `runIn*`
-  functions, `compileFunction`, `constants` and node's argument checks and error codes (the
-  checks and error texts are a port of node's `lib/vm.js`, `lib/internal/errors.js` and
-  `lib/internal/validators.js`, MIT: `THIRD-PARTY-LICENSE`).
+  functions, `compileFunction`, `constants` and the order of node's argument checks (a port of
+  node's `lib/vm.js`, MIT: `THIRD-PARTY-LICENSE`) on the errors and checks of `src/node/errors/`.
 - The sandbox object is not the global object of the context. The global reads and writes it
   through accessors (one per own key of the sandbox, made on each entry; functions of the
   context's realm, strict, that read the sandbox with a plain `[[Get]]` and write it with the

@@ -3,7 +3,7 @@
 //! `os.constants`), written by a script.
 //!
 //! ```text
-//!  std::io::Error ─► the number of the system ─► of: (code, errno, text) ─► lib/uv.js makes the error
+//!  std::io::Error ─► the number of the system ─► of: (code, errno, text) ─► errors/system.rs makes the error
 //! ```
 //!
 //! On Linux and macOS `errno` is the number of the system with a minus. On Windows libuv has numbers of
@@ -18,47 +18,30 @@
 
 use std::io::{Error, ErrorKind};
 
-use ep9_vm::{Args, Cx, JsObject, JsResult, Local};
+use ep9_vm::{Cx, JsObject, JsResult, Local};
 
-use super::{get, object_of, run_lib};
-
-/// Not a module id: the record of `lib/uv.js` (the classes of the system errors).
+/// Not a module id: the record of the classes of the system errors (`errors/system.rs`).
 pub(crate) const RECORD: &str = "ep9:uv";
 
-/// Makes the record.
-pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let n = object_of(
-        cx,
-        &[("error", 1, error_of), ("load", 1, super::host_load)],
-        k.into(),
-    )?;
-    let errors = get(cx, k, super::event_target::ERRORS)?;
-    let f = run_lib(cx, "node:internal/errors", include_str!("lib/uv.js"))?;
-    cx.call(f, Local::undefined(), &[n.into(), errors])
+/// The code and the text of libuv for node's `errno`.
+pub(super) fn code_and_text(errno: i32) -> (String, String) {
+    match rows().find(|row| row.1 == errno) {
+        Some((code, _, text)) => (code.to_owned(), text.to_owned()),
+        None => {
+            let unknown = format!("Unknown system error {errno}");
+            (unknown.clone(), unknown)
+        }
+    }
 }
 
-/// `n.error(errno)`: `[code, text, the text of the system itself]`.
-fn error_of<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let n = int(args.get(0));
-    let row = rows().find(|r| r.1 == n);
-    let unknown = format!("Unknown system error {n}");
-    let (code, text) = row.map_or((unknown.as_str(), unknown.as_str()), |r| (r.0, r.2));
+/// The text that the system itself has for node's `errno`.
+pub(super) fn text_of_system(errno: i32) -> String {
     // ("Operation not permitted (os error 1)")
-    let own = Error::from_raw_os_error(n.saturating_neg()).to_string();
-    let own = own
-        .rsplit_once(" (os error")
-        .map_or(&*own, |(text, _)| text);
-    let a = cx.new_array();
-    for (i, s) in [(0, code), (1, text), (2, own)] {
-        let s = cx.new_string(s)?;
-        cx.create_data_property_index_or_throw(a, i, s)?;
+    let text = Error::from_raw_os_error(errno.saturating_neg()).to_string();
+    match text.rsplit_once(" (os error") {
+        Some((text, _)) => text.to_owned(),
+        None => text,
     }
-    Ok(a.into())
 }
 
 /// The int32 of an argument that `lib/*.js` checked; 0 for another value.
