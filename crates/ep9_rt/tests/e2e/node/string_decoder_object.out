@@ -1,0 +1,124 @@
+undefined utf8 <Buffer 00 00 00 00 00 00 01> 2
+null utf8 <Buffer 00 00 00 00 00 00 01> 2
+ utf8 <Buffer 00 00 00 00 00 00 01> 2
+UTF-8 utf8 <Buffer 00 00 00 00 00 00 01> 2
+uTf8 utf8 <Buffer 00 00 00 00 00 00 01> 2
+ucs2 utf16le <Buffer 00 00 00 00 00 00 03> 2
+UCS-2 utf16le <Buffer 00 00 00 00 00 00 03> 2
+utf-16LE utf16le <Buffer 00 00 00 00 00 00 03> 2
+latin1 latin1 <Buffer 00 00 00 00 00 00 04> 2
+BINARY latin1 <Buffer 00 00 00 00 00 00 04> 2
+ascii ascii <Buffer 00 00 00 00 00 00 00> 2
+hex hex <Buffer 00 00 00 00 00 00 05> 2
+base64 base64 <Buffer 00 00 00 00 00 00 02> 2
+BASE64url base64url <Buffer 00 00 00 00 00 00 07> 2
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: nope
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: utf 8
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: 5
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: 0
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: true
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: false
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: {}
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: []
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: [ 'utf8' ]
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: [ 'hex' ]
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: [ 'h', 'x' ]
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: Symbol(x)
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: 5n
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: () => 1
+encoding utf8
+encoding TypeError ERR_UNKNOWN_ENCODING Unknown encoding: utf8
+encoding hex
+length length text hex
+Old {
+  first: 1,
+  encoding: 'utf16le',
+  Symbol(kNativeDecoder): <Buffer 42 00 00 00 00 00 03>
+} true A|
+no new TypeError undefined Cannot set properties of undefined (setting 'encoding')
+this 1 TypeError undefined Cannot create property 'encoding' on number '1'
+frozen TypeError undefined Cannot add property encoding, object is not extensible
+null object encoding,Symbol(kNativeDecoder)
+Sub {
+  encoding: 'utf8',
+  mine: 1,
+  Symbol(kNativeDecoder): <Buffer 00 00 00 00 00 00 01>
+} true
+sub write write <a>
+sub end write <�b>
+sub text write <yz>
+sub end 2 
+setter set hex get get <Buffer 00 00 00 00 00 00 04>
+proto setter proto hex false,0
+alloc alloc 7 true hex
+alloc 9 0,0,0,0,0,0,5,0,0
+alloc 1 TypeError undefined Buffer.alloc is not a function
+prototype 1,,utf8
+new.target true,hex
+<Buffer e2 82 00 00> 1 3 true true
+a written state ⃬
+encoding written hi
+own write own 7A
+own write own 7
+own text own 7
+write 1 TypeError undefined this.write is not a function
+write 1 TypeError undefined this.write is not a function
+write TypeError undefined Cannot read properties of undefined (reading 'Symbol(kNativeDecoder)')
+write text text
+end TypeError undefined Cannot read properties of undefined (reading 'Symbol(kNativeDecoder)')
+text TypeError undefined Cannot read properties of undefined (reading 'Symbol(kNativeDecoder)')
+need TypeError undefined Cannot read properties of undefined (reading 'Symbol(kNativeDecoder)')
+total TypeError undefined Cannot read properties of undefined (reading 'Symbol(kNativeDecoder)')
+write TypeError undefined Cannot read properties of null (reading 'Symbol(kNativeDecoder)')
+write text text
+end TypeError undefined Cannot read properties of null (reading 'Symbol(kNativeDecoder)')
+text TypeError undefined Cannot read properties of null (reading 'Symbol(kNativeDecoder)')
+need TypeError undefined Cannot read properties of null (reading 'Symbol(kNativeDecoder)')
+total TypeError undefined Cannot read properties of null (reading 'Symbol(kNativeDecoder)')
+write TypeError ERR_INVALID_THIS Value of "this" must be of type StringDecoder
+write text text
+end TypeError undefined Cannot read properties of undefined (reading '5')
+text TypeError undefined Cannot set properties of undefined (setting '4')
+need TypeError undefined Cannot read properties of undefined (reading '4')
+total TypeError undefined Cannot read properties of undefined (reading '5')
+write TypeError ERR_INVALID_THIS Value of "this" must be of type StringDecoder
+write text text
+end TypeError undefined Cannot read properties of undefined (reading '5')
+text TypeError undefined Cannot set properties of undefined (setting '4')
+need TypeError undefined Cannot read properties of undefined (reading '4')
+total TypeError undefined Cannot read properties of undefined (reading '5')
+write TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of Buffer, TypedArray, or DataView. Received undefined
+end 
+write TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of Buffer, TypedArray, or DataView. Received null
+end TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of Buffer, TypedArray, or DataView. Received null
+write TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of Buffer, TypedArray, or DataView. Received type number (5)
+end TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of Buffer, TypedArray, or DataView. Received type number (5)
+write TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+end TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+write TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of Buffer, TypedArray, or DataView. Received an instance of Array
+end TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of Buffer, TypedArray, or DataView. Received an instance of Array
+write TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer
+end TypeError ERR_INVALID_ARG_TYPE The "buf" argument must be an instance of Buffer, TypedArray, or DataView. Received an instance of ArrayBuffer
+text TypeError undefined Cannot read properties of undefined (reading 'slice')
+text TypeError undefined buf.slice is not a function
+text cd
+u16 ABCD
+gone []
+shared aé
+true true
+true 600
+0 0  0 0 0 0 0 0 1
+1 1 a 0 0 0 0 0 0 1
+511 511 efg 0 0 0 0 0 0 1
+512 512 fga 0 0 0 0 0 0 1
+513 513 gab 0 0 0 0 0 0 1
+5000 5000 gab 0 0 0 0 0 0 1
+511 510 226 0 0 0 2 1 1 €a 226 130 172 0 0 0 1
+512 511 226 130 172 0 2 1 1 €a 226 130 172 0 0 0 1
+513 512 226 130 172 0 2 1 1 €a 226 130 172 0 0 0 1
+abcd 2 b
+"" 226 130 172 0 0 0 1
+"ab" 226 130 172 0 0 0 1
+é utf8 0 0
+ab "" 0
+ab "" 0

@@ -176,6 +176,7 @@ abi: impl<'s> Cx<'s> :: pub fn iterator_close<T>(&mut self, &IteratorRecord<'s>,
 abi: impl<'s> Cx<'s> :: pub fn iterator_step_value(&mut self, &mut IteratorRecord<'s>) -> JsResult<Option<Local<'s>>>
 abi: impl<'s> Cx<'s> :: pub fn key(&mut self, &str) -> Local<'s, JsKey>
 abi: impl<'s> Cx<'s> :: pub fn key_for(&self, Local<'s, JsSymbol>) -> Option<Local<'s, JsString>>
+abi: impl<'s> Cx<'s> :: pub fn known_instance(&self, impl Into<Local<'s>>, impl Into<Local<'s>>) -> Option<bool>
 abi: impl<'s> Cx<'s> :: pub fn local_tz_offset_ms(&mut self, f64, bool) -> f64
 abi: impl<'s> Cx<'s> :: pub fn math_random(&mut self) -> f64
 abi: impl<'s> Cx<'s> :: pub fn new_array(&mut self) -> Local<'s, JsArray>

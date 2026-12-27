@@ -23,33 +23,19 @@
 
 use ep9_vm::JsStr;
 
-/// An encoding of `Buffer`. The numbers are the ids that `lib/buffer.js` passes.
+/// An encoding of `Buffer`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Enc {
-    Utf8 = 0,
-    Utf16le = 1,
-    Latin1 = 2,
-    Ascii = 3,
-    Base64 = 4,
-    Base64url = 5,
-    Hex = 6,
+    Utf8,
+    Utf16le,
+    Latin1,
+    Ascii,
+    Base64,
+    Base64url,
+    Hex,
 }
 
 impl Enc {
-    /// The encoding with the id `id`.
-    pub(crate) fn of_id(id: i32) -> Option<Enc> {
-        Some(match id {
-            0 => Enc::Utf8,
-            1 => Enc::Utf16le,
-            2 => Enc::Latin1,
-            3 => Enc::Ascii,
-            4 => Enc::Base64,
-            5 => Enc::Base64url,
-            6 => Enc::Hex,
-            _ => return None,
-        })
-    }
-
     /// The encoding that the name `name` means (node's `getEncodingOps`: any case).
     pub(crate) fn of_name(name: JsStr<'_>) -> Option<Enc> {
         let JsStr::Latin1(name) = name else {
@@ -644,11 +630,6 @@ mod tests {
         ] {
             assert_eq!(Enc::of_name(JsStr::Latin1(name.as_bytes())), enc, "{name}");
         }
-        for enc in ALL {
-            assert_eq!(Enc::of_id(enc as i32), Some(enc));
-        }
-        assert_eq!(Enc::of_id(7), None);
-        assert_eq!(Enc::of_id(-1), None);
     }
 
     /// The counts of `utf8_len` run over more units than one run of its loops has, with a pair on

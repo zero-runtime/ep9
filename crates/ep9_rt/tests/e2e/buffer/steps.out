@@ -1,0 +1,71 @@
+from list | o.valueOf o.valueOf o.length o.length o.length o.length o.0 o.1 | <1 2>
+from array | o.valueOf o.valueOf o.length o.length o.length o.length o.0 o.1 | <1 2>
+from json | o.valueOf o.valueOf o.length o.buffer o.type o.data o.data | <1 2>
+from nothing | o.valueOf o.valueOf o.length o.buffer o.type o.data o.Symbol(Symbol.toPrimitive) o.constructor | TypeError ERR_INVALID_ARG_TYPE The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received an instance of Object
+from primitive | o.valueOf o.valueOf o.length o.buffer o.type o.Symbol(Symbol.toPrimitive) o.Symbol(Symbol.toPrimitive) | <97 98 99>
+from text length | o.valueOf o.valueOf o.length o.length | <0>
+from buffer | o.valueOf o.valueOf o.length o.buffer o.length | <0>
+from valueOf | i.valueOf i.valueOf | <116 101 120 116>
+from valueOf text |  | <0>
+from valueOf 1 |  | TypeError undefined value.valueOf is not a function
+from valueOf null |  | <9>
+from deep |  | RangeError undefined Maximum call stack size exceeded
+from elements | 0 | <1 2 3 255 0 0 0 0>
+from big |  | TypeError undefined Cannot convert a BigInt value to a number
+from array buffer | at len | 2
+from own byteLength | at byteLength | RangeError ERR_BUFFER_OUT_OF_BOUNDS "offset" is outside of buffer bounds
+from own byteLength | at byteLength len | RangeError ERR_BUFFER_OUT_OF_BOUNDS "length" is outside of buffer bounds
+byteLength | enc | 2
+byteLength empty |  | 0
+of | 0 1 | <1 2>
+alloc fill | fill | <65 65 65 65>
+concat | l.length l.length l.length l.0 l.length l.1 l.length l.length l.0 l.length l.1 l.length | <97 98>
+concat length | l.length l.length l.length l.0 l.length l.1 l.length l.length l.0 l.length l.1 l.length | <97 98 0 0 0>
+concat hole |  | <98 97>
+toString | start start start end end enc | bca
+toString all | start end enc | abcabcabc
+toString none | start start start end end | 
+write | enc | 2
+write offset |  | TypeError ERR_INVALID_ARG_TYPE The "offset" argument must be of type number. Received an instance of Object
+copy | to from end | 2
+copy bad | to | RangeError ERR_OUT_OF_RANGE The value of "targetStart" is out of range. It must be >= 0. Received -1
+copy odd |  | 2
+indexOf | at at at | 5
+indexOf far | at | -1
+indexOf back | at at | 2
+indexOf enc | enc | 2
+indexOf number | at at at | 5
+indexOf bad | enc | TypeError ERR_INVALID_ARG_TYPE The "value" argument must be one of type number or string or an instance of Buffer or Uint8Array. Received an instance of Object
+indexOf end |  | -1,2,-1,2
+lastIndexOf | at at at | 2
+lastIndexOf far | at | 8
+lastIndexOf back | at at | -1
+lastIndexOf enc | enc | -1
+lastIndexOf number | at at at | 2
+lastIndexOf bad | enc | TypeError ERR_INVALID_ARG_TYPE The "value" argument must be one of type number or string or an instance of Buffer or Uint8Array. Received an instance of Object
+lastIndexOf end |  | -1,-1,5,-1
+includes | at at at | true
+includes far | at | false
+includes back | at at | true
+includes enc | enc | true
+includes number | at at at | true
+includes bad | enc | TypeError ERR_INVALID_ARG_TYPE The "value" argument must be one of type number or string or an instance of Buffer or Uint8Array. Received an instance of Object
+includes end |  | false,true,false,true
+subarray | start end | <98 99>
+slice | start end | <97 98>
+fill | value | <0 65 65 0>
+fill enc |  | TypeError ERR_INVALID_ARG_TYPE The "encoding" argument must be of type string. Received an instance of Object
+fill enc 2 | enc.length enc.Symbol(Symbol.toPrimitive) enc.toString | <52 49 52 49>
+inspect | length length constructor | <Mine 61 62 63>
+inspect none | length length constructor | <Mine 61 62 63>
+inspect extra | length length ctx.showHidden length ctx.showHidden constructor | <Mine 61 62 63, x: 1>
+inspect throws |  | <Buffer 61 62 63>
+inspect no class |  | <Buffer 71>
+inspect no name |  | < 71>
+gone toString |  | 
+gone copy |  | 0
+gone indexOf |  | -1
+gone fill |  | <0>
+gone subarray |  | TypeError undefined Cannot perform Construct on a detached ArrayBuffer
+gone of |  | <1>
+gone from |  | RangeError ERR_BUFFER_OUT_OF_BOUNDS "offset" is outside of buffer bounds

@@ -713,9 +713,9 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 
 | Module | Files | What is here |
 |---|---|---|
-| `node:buffer`, the global `Buffer` | `src/node/buffer/`, `lib/buffer.js` | `from`, `alloc`, `allocUnsafe`, `concat`, `byteLength`, `isBuffer`, `isEncoding`, `compare`, `equals`, `toString`, `write`, `copy`, `fill`, `slice`, `subarray`, `indexOf`, `lastIndexOf`, `includes`, `toJSON`; utf8, utf16le, latin1, ascii, hex, base64, base64url; node's pool |
+| `node:buffer`, the global `Buffer` | `src/node/buffer/` | `from`, `alloc`, `allocUnsafe`, `concat`, `byteLength`, `isBuffer`, `isEncoding`, `compare`, `equals`, `toString`, `write`, `copy`, `fill`, `slice`, `subarray`, `indexOf`, `lastIndexOf`, `includes`, `toJSON`; utf8, utf16le, latin1, ascii, hex, base64, base64url; node's pool |
 | `node:fs`, `node:fs/promises` | `fs.rs`, `fs/`, `lib/fs.js`, `lib/fs_async.js`, `lib/fs_stats.js`; the section below | all but the functions named below |
-| `node:string_decoder` | `lib/string_decoder.js` | all |
+| `node:string_decoder` | `string_decoder.rs` | all |
 | `node:assert`, `node:assert/strict` | `assert.rs`, `lib/assert.js` | all but `CallTracker` |
 | `node:stream`, `node:stream/consumers` | `stream.rs`, `lib/stream.js` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `addAbortSignal`; `text` |
 | `node:crypto`, the global `crypto` | `crypto.rs`, `crypto/`, `lib/crypto.js` | `createHash`, `hash`, `getHashes` with md5, sha1, sha224, sha256, sha384, sha512; `randomBytes`, `randomFill`, `randomFillSync`, `randomInt`, `randomUUID`, `randomUUIDv7`, `getRandomValues`, `timingSafeEqual`, `constants`. Each other function throws an error with its name |

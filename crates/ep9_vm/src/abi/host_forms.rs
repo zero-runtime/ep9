@@ -24,6 +24,7 @@
 //! Cx::find_key            an interned string among each second element of an Array
 //! Cx::memo_get, Cx::memo_put   a small table in an Array: a key to what the host made of it
 //! Cx::reads_undefined     whether a [[Get]] gives undefined and runs no code
+//! Cx::known_instance      `instanceof`, or None when it could run code
 //! Cx::own_is              whether an own property is still the function that the host gave it
 //! Cx::own_is_as           the same, and whether it is still the same kind: a value or a getter
 //! Cx::clear_dead_stack    no old word on the native stack holds what the host is done with
@@ -792,6 +793,38 @@ impl<'s> Cx<'s> {
             o = object::proto_of(o);
         }
         true
+    }
+
+    /// `v instanceof class` (§13.10.2), if it runs no code: `class` is a function whose own `prototype` is an
+    /// object and whose `Symbol.hasInstance` is that of `Function.prototype`, and there is no proxy and no long
+    /// chain above `v`. `None` says nothing: the caller takes the steps. Not a GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let proto = cx.new_object();
+    ///     let class = cx.new_builtin_constructor(|_, this, _, _| Ok(this), "C", 0, proto, proto);
+    ///     let (one, other) = (cx.new_object_with_proto(proto), cx.new_object());
+    ///     assert_eq!(cx.known_instance(one, class), Some(true));
+    ///     assert_eq!(cx.known_instance(other, class), Some(false));
+    ///     assert_eq!(cx.known_instance(Local::null(), class), Some(false));
+    ///     assert_eq!(cx.known_instance(one, other), None);
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    #[inline]
+    pub fn known_instance(
+        &self,
+        v: impl Into<Local<'s>>,
+        class: impl Into<Local<'s>>,
+    ) -> Option<bool> {
+        let class = class.into().bits();
+        if !kinds::is_function(class) || !call::human_fast_paths(self.rt()) {
+            return None;
+        }
+        crate::instance_ic::known(self.rt(), v.into().bits(), class)
     }
 
     /// Whether `o` (no proxy) has the own property `key` with the function `f` as its value, or as

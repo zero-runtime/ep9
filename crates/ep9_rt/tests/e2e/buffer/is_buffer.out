@@ -1,0 +1,40 @@
+true,true,true
+false,false,false
+true,true,true
+usual tttttfffffff tttttfffffff tttttfffffff tttttfffffff true 0,0,0 true
+asked
+asked
+true true false true
+Buffer value fffffffftfff fffffffftfff fffffffftfff fffffffftfff false undefined,undefined,undefined false
+Buffer getter tttttfffffff tttttfffffff tttttfffffff tttttfffffff true 0,0,0 true
+101
+Buffer no function TTTTTTTTTTTT TTTTTTTTTTTT TTTTTTTTTTTT TTTTTTTTTTTT TypeError: number 5 is not a function TypeError: number 5 is not a function,TypeError: number 5 is not a function,TypeError: number 5 is not a function TypeError: number 5 is not a function
+Buffer as before tttttfffffff tttttfffffff tttttfffffff tttttfffffff true 0,0,0 true
+Uint8Array value fffffffftfff fffffffftfff fffffffftfff fffffffftfff false undefined,undefined,undefined false
+Uint8Array getter tttttfffffff tttttfffffff tttttfffffff tttttfffffff true 0,0,0 true
+101
+Uint8Array no function TTTTTTTTTTTT TTTTTTTTTTTT TTTTTTTTTTTT TTTTTTTTTTTT TypeError: number 5 is not a function TypeError: number 5 is not a function,TypeError: number 5 is not a function,TypeError: number 5 is not a function TypeError: number 5 is not a function
+Uint8Array as before tttttfffffff tttttfffffff tttttfffffff tttttfffffff true 0,0,0 true
+TypedArray value fffffffftfff fffffffftfff fffffffftfff fffffffftfff false undefined,undefined,undefined false
+TypedArray getter tttttfffffff tttttfffffff tttttfffffff tttttfffffff true 0,0,0 true
+101
+TypedArray no function TTTTTTTTTTTT TTTTTTTTTTTT TTTTTTTTTTTT TTTTTTTTTTTT TypeError: number 5 is not a function TypeError: number 5 is not a function,TypeError: number 5 is not a function,TypeError: number 5 is not a function TypeError: number 5 is not a function
+TypedArray as before tttttfffffff tttttfffffff tttttfffffff tttttfffffff true 0,0,0 true
+other prototype fftfffffffff fftfffffffff fftfffffffff fftfffffffff false undefined,undefined,undefined false
+no prototype TTTTTTTffffT TTTTTTTffffT TTTTTTTffffT TTTTTTTffffT TypeError: Function has non-object prototype '5' in instanceof check TypeError: Function has non-object prototype '5' in instanceof check,TypeError: Function has non-object prototype '5' in instanceof check,TypeError: Function has non-object prototype '5' in instanceof check TypeError: Function has non-object prototype '5' in instanceof check
+TypeError: Function has non-object prototype '5' in instanceof check false
+other parent tttttfffffff tttttfffffff tttttfffffff tttttfffffff true 0,0,0 true
+other parent tttttfffffff tttttfffffff tttttfffffff tttttfffffff true 0,0,0 true
+other parent tttttttttttt tttttttttttt tttttttttttt tttttttttttt true 0,0,0 true
+other parent tttttfffffff tttttfffffff tttttfffffff tttttfffffff true 0,0,0 true
+other parent tttttfffffff tttttfffffff tttttfffffff tttttfffffff true 0,0,0 true
+no Buffer any more fttttfffffff fttttfffffff fttttfffffff fttttfffffff false undefined,undefined,undefined false
+the end tttttfffffff tttttfffffff tttttfffffff tttttfffffff true 0,0,0 true
+get 0 set 1 false true false true
+true true true TypeError: d.get is not a constructor
+5 5 5 number
+undefined undefined true
+true true
+mine
+ReferenceError: Buffer is not defined undefined
+true true

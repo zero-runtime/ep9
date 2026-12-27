@@ -1,0 +1,71 @@
+warning DeprecationWarning,DEP0005
+Buffer(3) alloc 1 true 3
+new Buffer(3) object
+object true true
+no function TypeError undefined Buffer.alloc is not a function
+Buffer(a) [ 'from', 3, true, 'a', 'hex', undefined ]
+Buffer() [ 'from', 3, true, undefined, undefined, undefined ]
+no function TypeError undefined Buffer.from is not a function
+true false undefined
+false true
+TypeError
+true false false true
+prototype 1 TypeError undefined Function has non-object prototype '1' in instanceof check
+prototype 1 false
+40 32 0 31
+2 2 3
+2
+[ true, 1, undefined ] [ true, 1, 2 ]
+subarray 1 TypeError undefined this.subarray is not a function
+length
+length
+length
+length
+true abcdef 2 6 bcdxy bcdxy -1 true 1 12
+length
+length
+length
+from RangeError undefined offset is out of bounds
+length
+length
+length
+0 zzcdxy
+true true false true abc true 65536 true
+true true false bcd bcde true
+<Buffer 00 00 00> <Buffer 01 02> 1 2
+species TypeError undefined Class constructor FastBuffer cannot be invoked without 'new'
+species RangeError undefined Invalid typed array length: -1
+true true true
+<Buffer 01 02> <Buffer 61 62> <Buffer 01 01> <Buffer 62 63> { type: 'Buffer', data: [ 97, 98, 99 ] } <Buffer 01 2c> <Buffer 05 06> true
+from abc
+valueOf valueOf
+from abc
+valueOf valueOf
+from abc
+valueOf valueOf
+from abc
+valueOf valueOf
+from abc
+valueOf valueOf
+from xyz
+valueOf valueOf
+from TypeError undefined value.valueOf is not a function
+valueOf valueOf
+from RangeError undefined offset is out of bounds
+length length length
+from RangeError undefined offset is out of bounds
+length length length
+from RangeError undefined offset is out of bounds
+length length length
+from RangeError undefined offset is out of bounds
+length length length
+from 
+length length
+from abc
+[ 1, undefined ]
+subarray
+[ 1, undefined ]
+subarray
+mine bcd Uint8Array(2) [ 0, 0 ] abcd
+<Buffer 62 63> <Buffer 62 63 64> <Buffer > <Buffer > <Buffer 62 63> <Buffer > <Buffer > <Buffer 62 63> <Buffer 62> <Buffer > undefined
+no prototype ERR_INVALID_ARG_TYPE

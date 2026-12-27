@@ -51,8 +51,11 @@
 //!   chain through `GuardProtoValidity(ProtoRef)`, a Dynamic FuseRef, never the cell (H16
 //!   CacheIR); only T0 reads the cell.
 
+use core::cell::Cell;
+
 use ep9_bytecode::{Opcode, OperandKind};
 
+use crate::abi::ready;
 use crate::error::FrameRef;
 use crate::feedback;
 use crate::frame::{FALSE, HOLE, NULL, TRUE, int32_bits};
@@ -405,4 +408,72 @@ fn chain_cell(rt: &Runtime, c: u64, seen: u64, field: i32) -> Option<u64> {
         Computed::Cached { cell, field: f } if cell == vc && f == field => Some(vc),
         _ => None,
     }
+}
+
+// ---- with no site -------------------------------------------------------------------------------
+
+/// The last class that a host function asked for ([`known`]): what a handler keeps, with no slot. Emptied by
+/// each GC (`Ready::flush`).
+#[derive(Default)]
+pub(crate) struct LastClass {
+    /// The shape of the class (0: none), and `ShapeState::proto_epoch` when it was noted.
+    pub(crate) shape: Cell<u64>,
+    epoch: Cell<u32>,
+    /// The field index of its `prototype`.
+    field: Cell<u32>,
+}
+
+/// `o instanceof c` for the function `c`, if it runs no code and no step of a proxy and has at most
+/// [`WALK_STEPS`] steps (which take no budget units, as in [`hit`]). `None`: the caller takes the steps. Not a GC
+/// point.
+#[inline(always)]
+pub(crate) fn known(rt: &Runtime, o: u64, c: u64) -> Option<bool> {
+    let last = ready::of(rt).last_class();
+    let s = shape::shape_of(c);
+    if last.shape.get() != s || last.epoch.get() != rt.shapes.proto_epoch.get() {
+        note_class(rt, c)?;
+    }
+    debug_assert!(matches!(
+        case_of(rt, c, false),
+        Computed::Cached { field, .. } if field as u32 == last.field.get()
+    ));
+    if !kind::is_object(o) {
+        return Some(false);
+    }
+    let p = field(c, s, last.field.get() as usize);
+    if !kind::is_object(p) {
+        return None;
+    }
+    let mut q = o;
+    for _ in 0..WALK_STEPS {
+        if is_proxy(q) {
+            return None;
+        }
+        q = object::proto_of(q);
+        if q == p {
+            return Some(true);
+        }
+        if q == NULL {
+            return Some(false);
+        }
+    }
+    None
+}
+
+/// Notes the class `c` if a handler could serve it now, and the count of the changes is not at its end.
+#[cold]
+#[inline(never)]
+fn note_class(rt: &Runtime, c: u64) -> Option<()> {
+    let now = rt.shapes.proto_epoch.get();
+    let Computed::Cached { field, .. } = case_of(rt, c, true) else {
+        return None;
+    };
+    if now == shape::EPOCH_SATURATED {
+        return None;
+    }
+    let last = ready::of(rt).note_class();
+    last.shape.set(shape::shape_of(c));
+    last.epoch.set(now);
+    last.field.set(field as u32);
+    Some(())
 }

@@ -723,9 +723,9 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           The modules that tsc and prettier use (M4 exit 3), each read from the
           sources in the node v24.22.1 binary; no recorded source commit (the
           file comments name the source files and the parts that differ):
-          crates/ep9_rt/src/node/lib/buffer.js (node:buffer) and the rules of
-          src/string_bytes.cc and src/base64-inl.h in Rust
-          (crates/ep9_rt/src/node/buffer/codec.rs); lib/fs.js (node:fs and
+          crates/ep9_rt/src/node/buffer/ (node:buffer in Rust, with the rules of
+          src/string_bytes.cc and src/base64-inl.h);
+          crates/ep9_rt/src/node/lib/fs.js (node:fs and
           node:fs/promises; the texts of its errors: libuv, below);
           lib/assert.js (node:assert; the file keeps the narwhal.js header of
           node's lib/assert.js); lib/stream.js (node:stream; its part
@@ -768,8 +768,8 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           For the tools that start programs, read the same way:
           lib/crypto.js (hash and the random functions of node:crypto, the
           class Crypto); lib/child_process.js (node:child_process);
-          lib/string_decoder.js (node:string_decoder, also of
-          src/string_decoder.cc); and the parser of
+          crates/ep9_rt/src/node/string_decoder.rs (node:string_decoder in Rust,
+          also of src/string_decoder.cc); and the parser of
           src/node_dotenv.cc in Rust (crates/ep9_rt/src/node/dotenv.rs).
           crates/ep9_rt/src/node/child/windows.rs follows the rules of
           libuv's src/win/process.c (libuv, below).
@@ -778,8 +778,8 @@ Ported:   crates/ep9_rt/src/web/lib/url.js (the globals URLSearchParams and
           poll: libuv, below), fs_cp.js (lib/internal/fs/cp, modified versions of
           fs-extra's copy: its entry is below), and the steps of src/node_file.cc
           in Rust (crates/ep9_rt/src/node/fs/cp.rs, ops.rs).
-Copyright: the header of lib/events.js, lib/path.js, lib/vm.js, lib/buffer.js,
-          lib/fs.js, lib/string_decoder.js, lib/crypto.js, lib/module*.js, lib/url.js,
+Copyright: the header of lib/events.js, lib/path.js, lib/vm.js, buffer/class.rs,
+          buffer/methods.rs, lib/fs.js, string_decoder.rs, lib/crypto.js, lib/module*.js, lib/url.js,
           lib/querystring.js, the lib/internal/streams files and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
