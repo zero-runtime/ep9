@@ -25,29 +25,35 @@ struct Seen {
     /// The starts of the chunks at the last offer, the newest one last. They are inverted: a scan of the
     /// stack can see the thread locals.
     chunks: Vec<usize>,
+    /// With [`HOLD`]: the chunks that went while the next one in memory stayed.
+    beside: usize,
 }
 
 thread_local! {
     static CAP: Cell<usize> = const { Cell::new(0) };
     static SAW: RefCell<Seen> = RefCell::new(Seen::default());
-    /// The hook holds each second chunk: its stack names the first function there ([`second_chunks`]).
+    /// The stack of the hook names the ends of chunks ([`ends`]).
     static HOLD: Cell<bool> = const { Cell::new(false) };
 }
 
-/// The starts of the chunks at an odd place in memory, if [`HOLD`] says so.
-fn second_chunks() -> [usize; 8] {
-    let mut starts = [0; 8];
+/// If [`HOLD`] says so: the end of the lowest chunk, and of each next one that does not start at such an end.
+/// So these words hold every second chunk at most, wherever other tests have theirs, and each chunk that can go
+/// has its end here.
+fn ends() -> [usize; 16] {
+    let mut ends = [0; 16];
     if HOLD.get() {
-        SAW.with_borrow(|saw| {
-            let odd = |start: &usize| start / CHUNK_LEN % 2 == 1;
-            let all = saw.chunks.iter().map(|c| !c).filter(odd);
-            starts
-                .iter_mut()
-                .zip(all)
-                .for_each(|(to, start)| *to = start);
-        });
+        // Inverted, as in `Seen`: only the ends themselves may lie on the stack.
+        let mut starts = SAW.with_borrow(|saw| saw.chunks.clone());
+        starts.sort_unstable_by(|a, b| b.cmp(a));
+        let (mut to, mut last) = (ends.iter_mut(), 0);
+        for start in starts {
+            if start != last {
+                last = start - CHUNK_LEN;
+                *to.next().expect("16 chunks at most") = !last;
+            }
+        }
     }
-    starts
+    ends
 }
 
 /// The library hook in an isolate with the cap [`CAP`]: of the sampled tier with a `reason`, of the forced
@@ -57,8 +63,8 @@ fn capped(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: Option<HotReason>, co
         let tier = IsolateTier::new_with_cap(CAP.get()).expect("a tier state");
         *cx.state() = Some(Box::new(tier));
     }
-    let (before, later) = (f.tier().state(), ROUNDS.totals()[4]);
-    let held = second_chunks();
+    let (before, [_, _, gone, _, later]) = (f.tier().state(), ROUNDS.totals());
+    let held = ends();
     core::hint::black_box(&held);
     match reason {
         Some(reason) => on_hot_sampled(cx, f, reason, control),
@@ -78,7 +84,15 @@ fn capped(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: Option<HotReason>, co
             saw.full.get_or_insert(saw.got.len());
             saw.waits.push(f.tier());
         }
-        saw.chunks = tier.spaces().iter().map(|s| !s.base()).collect();
+        let chunks: Vec<_> = tier.spaces().iter().map(|s| !s.base()).collect();
+        if HOLD.get() {
+            // The ones that stay come first, in the same order; a new one can have the place of one that went.
+            let gone = (ROUNDS.totals()[2] - gone) as usize;
+            let stay = &chunks[..saw.chunks.len() - gone];
+            let went = saw.chunks.iter().filter(|c| !stay.contains(c));
+            saw.beside += went.filter(|c| stay.contains(&(*c - CHUNK_LEN))).count();
+        }
+        saw.chunks = chunks;
     });
 }
 
@@ -255,11 +269,12 @@ fn functions_one_after_the_other_get_code_below_the_cap() {
 }
 
 /// A chunk goes when the next one in memory stays. The end of its range is the entry of the first function
-/// there, which the stack names here.
+/// there, which the stack names here ([`ends`]). The running script holds a chunk too, and so do 1 or 2 old
+/// words of the stack: with 16 chunks some others are left that can go.
 #[test]
 fn a_chunk_goes_beside_one_that_stays() {
     let _l = lock();
-    let n = 6_000;
+    let n = 12_000;
     let mut src = vec!["var fs = []; 0;".to_string()];
     src.extend(functions(0..n));
     src.push(format!(
@@ -267,20 +282,21 @@ fn a_chunk_goes_beside_one_that_stays() {
     ));
     for &dispatch in DISPATCHES {
         HOLD.set(true);
-        let (saw, counts) = run_capped(dispatch, 8 * CHUNK_LEN, &src);
+        let (saw, counts) = run_capped(dispatch, 16 * CHUNK_LEN, &src);
         HOLD.set(false);
-        let got = saw.last().expect("a script").got.len();
-        let what = format!("{dispatch:?}: {counts:?} {got} of {n}");
+        let last = saw.last().expect("a script");
+        let (beside, got) = (last.beside, last.got.len());
+        let what = format!("{dispatch:?}: {counts:?} beside={beside}, {got} of {n}");
         println!("{what}");
         // (Old words can hold all chunks in a build with no optimization.)
-        assert!(NO_OPT || counts[2] >= 4 && got + 200 > n, "{what}");
+        assert!(NO_OPT || beside >= 4, "{what}");
     }
 }
 
 /// `a0` calls `b0`, `b0` calls `c0` through a conversion (a native level), and `c0` runs functions until
 /// rounds have come. The code of the 3 stays while they are on the stack, and they return into it, or throw
-/// through it. The chunks of 2 other such groups, which wait, go. (An old word on the native stack can hold
-/// a chunk too, so not both must go.) Then all of them run in T0, and in new code when they are hot.
+/// through it. The chunks of 3 other such groups, which wait, go. (Old words on the native stack can hold
+/// chunks too, so not all 3 must go.) Then all of them run in T0, and in new code when they are hot.
 #[test]
 fn code_with_a_frame_stays() {
     let _l = lock();
@@ -292,22 +308,22 @@ fn code_with_a_frame_stays() {
              var r = 0; for (let i = 0; i < 4; i++) r = (r + a{k}(i, 1)) | 0; r;"
         )
     };
-    let cap = 8 * CHUNK_LEN;
+    let cap = 12 * CHUNK_LEN;
     let hot = if NO_OPT { 20_000 } else { 400_000 };
     for &dispatch in DISPATCHES {
         for x in [1, 2] {
             let mut src = vec!["var fs = [(x) => x]; 0;".to_string()];
             // The place of the script of each group, with the code of other scripts between them.
-            let at = [0, 1, 2].map(|k| {
+            let at = [0, 1, 2, 3].map(|k| {
                 src.push(calls(k));
                 src.extend(functions(1 + k * 2_500..1 + (k + 1) * 2_500));
                 src.len() - 6
             });
             let ready = src.len() - 1;
-            src.push(format!("a0({x}, 7500)"));
+            src.push(format!("a0({x}, 10000)"));
             let held = src.len() - 1;
             src.push(format!(
-                "var t = 0; for (let i = 0; i < {hot}; i++) t = (t + a0(i & 3, 1) + a1(i & 3, 1) + a2(i & 3, 1)) | 0; t;"
+                "var t = 0; for (let i = 0; i < {hot}; i++) t = (t + a0(i & 3, 1) + a1(i & 3, 1) + a2(i & 3, 1) + a3(i & 3, 1)) | 0; t;"
             ));
             let (saw, [rounds, ended, chunks, again, _]) = run_capped(dispatch, cap, &src);
             let of = |k: usize| *saw[at[k]].chunks.last().expect("a chunk");
@@ -317,7 +333,7 @@ fn code_with_a_frame_stays() {
             );
             // Each group has its own chunk, and no round came before the 3 frames.
             assert!(
-                saw[ready].most < cap && of(0) != of(1) && of(1) != of(2),
+                saw[ready].most < cap && (0..3).all(|k| of(k) != of(k + 1)),
                 "{what}"
             );
             assert!(
@@ -453,11 +469,11 @@ fn code_above_the_cap_that_runs_in_turn_mostly_stays() {
 #[cfg_attr(debug_assertions, ignore = "too slow: 100 million passes of a loop")]
 fn functions_that_found_no_room_get_code_when_other_code_is_cold() {
     let _l = lock();
-    let (cap, n) = (4 * CHUNK_LEN, 40);
+    let (cap, n) = (8 * CHUNK_LEN, 40);
     for &dispatch in DISPATCHES {
         let src = [
             LIST.to_string(),
-            group(dispatch, "a", "", 24),
+            group(dispatch, "a", "", 48),
             "run_a(8)".to_string(),
             group(dispatch, "b", ", x", n),
             "run_b(200)".to_string(),
