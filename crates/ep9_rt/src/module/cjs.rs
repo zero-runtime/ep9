@@ -996,7 +996,6 @@ fn require<'s>(
     let given = args.get(0);
     let k = data.k;
     let mut class = data.class(cx)?;
-    check_request(cx, &rt, data.id, given)?;
     let text = text_of(cx, given)?;
     if let Some(text) = &text
         && let Some(exports) = again(cx, &rt, &data, &class, (given, text))?
@@ -1014,6 +1013,8 @@ fn require<'s>(
             return Ok(exports);
         }
     }
+    // (A `require` of the program got the request above, as in node.)
+    check_request(cx, &rt, data.id, given)?;
     let spec = specifier(cx, given, text)?;
     // One short borrow: the resolver runs no JS (rule G-5).
     let to = rt.loader.borrow_mut().require(asks.id, &spec);
@@ -1051,7 +1052,6 @@ fn require_resolve<'s>(
     let mut class = data.class(cx)?;
     let asks = data.asks(cx, &class)?;
     let (given, options) = (args.get(0), args.get(1));
-    check_request(cx, &rt, data.id, given)?;
     let text = text_of(cx, given)?;
     // (A `node:` id that is no module is a file that is not there, for this function only.)
     let unknown = text.as_deref().is_some_and(|text| {
@@ -1068,6 +1068,7 @@ fn require_resolve<'s>(
             return Ok(name);
         }
     }
+    check_request(cx, &rt, data.id, given)?;
     let Some(spec) = text else {
         return Err(crate::node::arg_type_error(cx, "request", "string", given));
     };
