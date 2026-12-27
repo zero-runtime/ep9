@@ -458,8 +458,7 @@
     const E = makeNodeErrorWithCode(Error, 'ERR_SYNTHETIC', () => 'JavaScript Callstack');
     const e = new E();
     // (without the frames of this function and of the class)
-    const { 0: head, 3: caller, length } = e.stack.split('\n');
-    if (length > 3) e.stack = `${head}\n${e.stack.slice(e.stack.indexOf(caller))}`;
+    errors.captureStackTrace(e, synthetic);
     return e;
   }
 

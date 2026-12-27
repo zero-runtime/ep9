@@ -223,6 +223,7 @@ impl<'s> Cx<'s> {
             } else {
                 self.run_jobs()
             };
+            rt.jobs.set_running(UNDEFINED);
             if let Err(t) = ran {
                 return Err(self.checkpoint_exit(t));
             }
@@ -328,7 +329,10 @@ impl<'s> Cx<'s> {
                 JobKind::Settle if self.settle_job(&j) => Ok(()),
                 JobKind::Thenable if self.thenable_job(&j) => Ok(()),
                 JobKind::Await => self.await_job_in_place(&j),
-                JobKind::Element => self.element_job(j.a, Self::local(j.b), j.c, j.reject),
+                JobKind::Element => {
+                    rt.jobs.set_running(UNDEFINED);
+                    self.element_job(j.a, Self::local(j.b), j.c, j.reject)
+                }
                 _ => self.run_job(j),
             };
             if let Err(t) = r {
@@ -427,6 +431,7 @@ impl<'s> Cx<'s> {
     fn reaction_job(&mut self, j: Job) -> JsResult<()> {
         let rt = self.rt();
         let (d, f, home) = (j.a, j.b, self.cx.realm);
+        rt.jobs.set_running(d);
         if !kinds::is_function(f) || rt.jobs.home_realm() != home {
             return self.derived_job(Self::local(d), Self::local(f), Self::local(j.c));
         }
@@ -464,6 +469,10 @@ impl<'s> Cx<'s> {
             Self::local(j.b),
             Self::local(j.c),
         );
+        self.rt().jobs.set_running(match j.kind {
+            JobKind::Reaction | JobKind::Cell => j.a,
+            _ => UNDEFINED,
+        });
         match j.kind {
             JobKind::Reaction => self.derived_job(p, b, c),
             JobKind::Cell => self.promise_reaction_job(Reaction::of_job(j.a), c, j.reject),
@@ -1312,6 +1321,19 @@ impl<'s> Cx<'s> {
         }
     }
 
+    /// The first reason that [`Cx::take_unhandled`] would give.
+    pub(crate) fn first_unhandled(&self) -> Option<Local<'s>> {
+        let mut e = Self::local::<super::JsValue>(self.rt().jobs.rejected_head());
+        while let Some(rec) = e.as_object() {
+            let p = self.rec_get(rec, rejected::PROMISE).as_object()?;
+            if !PromiseFields::of(p.bits()).is_handled() {
+                return Some(self.rec_get(p, promise::RESULT));
+            }
+            e = self.rec_get(rec, rejected::NEXT);
+        }
+        None
+    }
+
     /// NewPromiseCapability(C) (§27.2.1.5). TypeError if `c` is not a constructor, or if it
     /// did not call the executor with two callable functions. For `%Promise%` itself the
     /// promise and its resolving functions are made directly: the executor is not observable,
@@ -2144,7 +2166,8 @@ impl<'s> Cx<'s> {
     ) -> Local<'s, JsObject> {
         let p = proto.into().bits();
         debug_assert!(p == NULL || kinds::is_object(p));
-        let e = error::new_error_value(self.cx, p, message.map(|m| m.bits()));
+        let skip = crate::stack_frames::Skip::constructor(self.rt(), UNDEFINED);
+        let e = error::new_error_below(self.cx, p, message.map(|m| m.bits()), skip);
         Self::local(e)
     }
 

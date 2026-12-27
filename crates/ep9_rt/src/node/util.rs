@@ -120,6 +120,8 @@ pub(crate) fn make_inspect_record<'s>(cx: &mut Cx<'s>) -> JsResult<Local<'s>> {
     let n = cx.new_object();
     let insp = cx.new_builtin_closure(util_inspect, "inspect", 2, Local::undefined());
     cx.create_data_property_or_throw(n, "inspect", insp)?;
+    let mark = cx.new_builtin_closure(super::stack::host_mark, "mark", 1, Local::undefined());
+    cx.create_data_property_or_throw(n, "mark", mark)?;
     cx.call(f, Local::undefined(), &[n.into()])
 }
 

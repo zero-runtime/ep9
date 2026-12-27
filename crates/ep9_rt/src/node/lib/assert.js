@@ -57,7 +57,14 @@
 
   const { isPromise, isRegExp, isNativeError } = n.types;
   const { inspect } = n;
-  const { codes, makeNodeErrorWithCode, determineSpecificType, validateFunction, validateObject } = n.errors();
+  const {
+    captureStackTrace,
+    codes,
+    makeNodeErrorWithCode,
+    determineSpecificType,
+    validateFunction,
+    validateObject,
+  } = n.errors();
   const { ERR_INVALID_ARG_TYPE, ERR_INVALID_ARG_VALUE, ERR_MISSING_ARGS, ERR_OUT_OF_RANGE } = codes;
   const process = n.process();
   const customInspect = Symbol.for('nodejs.util.inspect.custom');
@@ -644,7 +651,7 @@
         this.expected = expected;
         this.operator = operator;
       }
-      Error.captureStackTrace(this, stackStartFn || stackStartFunction);
+      captureStackTrace(this, stackStartFn || stackStartFunction);
       // Create error message including the error code in the name.
       this.stack; // eslint-disable-line no-unused-expressions
       // Reset the name.
@@ -847,8 +854,10 @@
     const prepare = Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace');
     let site;
     try {
-      Error.captureStackTrace(err, fn);
-      Error.prepareStackTrace = (_, sites) => sites;
+      captureStackTrace(err, fn);
+      // (a write would run the setter of a program that has an accessor here)
+      Object.defineProperty(Error, 'prepareStackTrace',
+                            { __proto__: null, value: (_, sites) => sites, writable: true, configurable: true });
       site = err.stack?.[0];
       const file = site?.getFileName();
       if (typeof file !== 'string') return;

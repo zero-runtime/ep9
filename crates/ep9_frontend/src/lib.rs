@@ -59,7 +59,7 @@ pub use eval::{compile_eval, compile_shim_script_with_completion};
 pub use function_ctor::compile_function_ctor;
 pub use position::{LineMap, Position};
 pub use scope::ScopeAnalysis;
-pub use site_text::site_text;
+pub use site_text::{site_text, trace_place};
 pub use surrogate::eval_source_text;
 
 /// The ECMA-262 goal symbol of a source text.
@@ -694,7 +694,9 @@ pub use bytecodegen::ts::{check_typescript, compile_typescript, compile_typescri
 // The scopes and spans for a debugger: made from the text again, on demand.
 mod debug_info;
 pub use debug_info::{DebugGoal, debug_info};
+mod body_error;
 #[cfg(test)]
 mod probe;
 #[cfg(test)]
 mod tests;
+pub use body_error::body_error;

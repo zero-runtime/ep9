@@ -362,7 +362,7 @@ fn call(iso: &mut Isolate, fp: *mut u64, s: &Site, through_site: bool) -> Call {
     let acc = if r == 0 { cx.tier.out_acc } else { 0 };
     let thrown = cx.rt().take_pending();
     let thrown =
-        (thrown != 0).then(|| format!("{:?}", crate::error::describe_exception(cx.rt(), thrown)));
+        (thrown != 0).then(|| format!("{:?}", crate::error::describe_exception(cx, thrown)));
     (r, after, acc, thrown, call_count(fp, s.off))
 }
 

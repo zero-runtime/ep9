@@ -581,16 +581,24 @@
     n.unlink(getValidatedPath(path));
   }
 
+  // The function `op` of fs_async.js or fs_more.js as one that gives a promise. As in node (handleErrorFromBinding of
+  // lib/internal/fs/promises.js) the stack of its error is taken where the promise is waited for: `at async f`.
+  const PromisePrototypeThen = Promise.prototype.then;
+  const promiseOf = (op) => (work) => Reflect.apply(PromisePrototypeThen, new Promise((resolve, reject) => {
+    op(work, (err, result) => err === null ? resolve(result) : reject(err));
+  }), [undefined, handleErrorFromBinding]);
+  function handleErrorFromBinding(error) {
+    errors().captureStackTrace(error, handleErrorFromBinding);
+    throw error;
+  }
+
   // node's SystemError (lib/internal/errors.js): the code `key`, the text `prefix`, the facts of the call.
   class SystemError extends Error {
     constructor(key, prefix, context) {
       super();
       const message = `${prefix}: ${context.syscall} returned ` +
                       `${context.code} (${context.message}) ${context.path}`;
-      const { stack } = this;
-      if (typeof stack === 'string' && stack.startsWith('Error')) {
-        this.stack = `SystemError [${key}]: ${message}${stack.slice('Error'.length)}`;
-      }
+      errors().mark(this);
       const hidden = (value) => ({
         __proto__: null,
         value,
@@ -834,6 +842,7 @@
       noRoom,
       openSync,
       parseFileMode,
+      promiseOf,
       readdirRecursive,
       readEntries,
       realpathArgument,

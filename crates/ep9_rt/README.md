@@ -49,7 +49,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | M4 W7 P4a USP | URLSearchParams (src/web/url.rs, lib/url.js) | no |
 | R38 U4 URL | URL (src/web/url.rs, lib/url.js, on the ada-url port crates/ep9_url) | no |
 | R38 U4b node:url | `node:url`, its WHATWG part (src/web/url.rs, lib/url.js) | no |
-| R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the V8 stack API shim (map M4 W16 piece S1: `Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
+| R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, lib/url_pattern.js, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the stack trace API of V8 (`Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
 | MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, lib/fetch.js), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-73 (tests/hono/) | no |
 | M4 W6 P3 PORT | `node:worker_threads` without the Worker: MessageChannel, MessagePort, BroadcastChannel (`src/port.rs`, `src/node/worker_threads.rs`; the section below) | no |
 | M4 W6 WORKER | `new Worker()` of `node:worker_threads` (`src/node/worker.rs`, `lib/worker.js`; its section below) | no |
@@ -465,22 +465,59 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
   has its default export and one named export per property (copies until HH-3). Any other id of
   the built-in table throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - The globals `process` (an accessor, as node's) and `console` are made at their first read.
-- The V8 stack API shim (map M4 W16 piece S1; `src/node/stack.rs` and `lib/stack.js`; piece
-  R1 on the VM frame walk of HH-12 replaces both): `Error.captureStackTrace(obj, fn)`,
-  `Error.stackTraceLimit` (10, a data property) and node's default `Error.prepareStackTrace`
-  (`ErrorPrepareStackTrace`) in the main realm, and `captureStackTrace` and `stackTraceLimit`
-  in each node:vm context (made in its realm). `captureStackTrace` gives `obj` node's own
-  accessor `stack`; the first read makes the text (the head from `obj`'s name and message at
-  that time) or calls `Error.prepareStackTrace(obj, callSites)`, and keeps the result. The
-  frames come from the stack text of an error that the host function makes (form H, at most
-  the VM's 10 frames); the frames above and including `fn` are cut by `fn`'s name (its `name`
-  property, else the name in its source text). A CallSite is parsed from one frame line: no
-  receiver, no `new`, no eval origin (see `lib/stack.js`).
-- Not in the shim: `new Error().stack` keeps form H (`Error.prepareStackTrace` and
-  `Error.stackTraceLimit` act only inside `captureStackTrace`; node uses both for every
-  error); a node:vm context error goes to its own realm's prepare function or the default
-  text (node falls back to the main realm's `Error.prepareStackTrace`); the report of an
-  uncaught error does not read an accessor `stack` (no `at` lines; node prints the stack).
+- The stack trace API of V8 (`src/node/stack.rs`, `lib/stack.js`; the VM side is
+  `crates/ep9_vm/src/stack_frames.rs` and `abi/stack.rs`): each error, also one of the engine, and
+  each object of `Error.captureStackTrace(obj, fn)` keeps its frames as data (at most
+  `Error.stackTraceLimit`, 10; what runs, no text) and gets node's own accessor `stack` (`{ get,
+  set }`, not enumerable). The first read of `stack` makes the value:
+  `Error.prepareStackTrace(error, callSites)` of the realm's `Error`, then the one of the main
+  realm; if there is only node's default function, the text with the first line from `name` and
+  `message` AS THEY ARE THEN. A write replaces the value. `lib/stack.js` makes the CallSite
+  objects, at the first call that needs them. In a node:vm context `Error` has no
+  `prepareStackTrace`, as in node.
+- The name of a function that has none (`o.a = b || function () {}` gives `o.a`) comes from the text in front of
+  it, 1,000 bytes at most; in a list or a group the text behind it counts too.
+- A text that is read while another one is made has the own `message` of that error as it is then; V8 keeps the
+  one that the error was made with.
+- What an error keeps alive: 2 words for each frame, the names, and nothing else (no function, no
+  receiver, no context). Only while the program has its own `Error.prepareStackTrace` do the
+  frames of sloppy code above the first one of strict code keep their function and receiver, for
+  `CallSite.getThis` and `getFunction`. V8 keeps both for every frame until the first read.
+- The column of a frame is the one that V8 shows (`ep9_frontend::trace_place`): at the read of
+  `stack` the text of the function is parsed if only its syntax can tell the place (`(0, f)()`, `a
+  + b`; `f()` and `o.f()` need none). An isolate keeps these answers and asks for 4,096 at most,
+  about 20 us each. After them, for a function text over 256 KiB, and for texts over 8 KiB after 4
+  MiB of them, the column is the one of the position table.
+- `ep9 FILE`, the shell with no runtime, has the engine's own form of the text, made with the
+  error.
+- Gaps (stack traces), lines: node's own files have no frames (its loader, `processTicksAndRejections`), so fewer
+  frames count for the limit; the frame below a static block has the place of the class; an error that
+  `Reflect.apply`, `Reflect.construct`, `call` or `apply` makes itself has a line for that function, in node none; the
+  one of `Promise.any([])` has frames, in node none; the async lines go on through `Promise.try` and the `resolve` of
+  a subclass of Promise, where node stops, and have one line less behind `finally` of a subclass, for a promise that
+  is resolved with itself, and behind more than 10,000 `then` calls.
+- Gaps, names: the class of a receiver comes from the `constructor` of its prototype when the error is made, where
+  V8 knows the function that made the object; `Array.prototype` is an `Object`, and two iterators are `Map Iterator` and
+  `String Iterator` (V8: `MapIterator`, `StringIterator`); with more than 48 properties in the chain of a receiver,
+  or a Proxy in it, `[as x]` is the name in the text of the call, also where V8 shows another one or none; V8 infers the
+  name of a function in a few more forms (`x.f || (x.f = function () {})`, a comment in front of `.bind`), and only
+  one of the two in `c ? (a) => {} : (b) => {}`.
+- Gaps, columns: `yield*` of an object literal, `with (u)`, `delete o[k]`, a value in `${}` that does not convert to a
+  string and some class parts have the table's column; the call that closes an iterator has the one of the `for`, in node
+  the one of the `break`; `x is not iterable` for an array pattern in the parameters of an arrow function or with a value
+  that is no plain name, and `x is not defined` in some long expressions, are a few columns off.
+- Gaps, files: a CommonJS file with types has its path, not its URL; `//# sourceURL=` counts in the last 2,048 bytes
+  of a file only; for a text of node:vm a negative `lineOffset` or `columnOffset` does not count, `getPosition` counts
+  the offsets and `getEnclosingLineNumber` does not, and `toString()` of a function of `vm.compileFunction` shows them as
+  empty lines and spaces.
+- Gaps, realms: `Error.captureStackTrace(o)` gives `o` the accessor of the realm of that function, so the
+  `prepareStackTrace` of that realm makes the text; node takes the realm in which `o` was made.
+- Gaps, order of steps: a getter at `Error.prepareStackTrace` or `globalThis.Error` that reads the `stack` which is being
+  read takes its frames away. `process.exitCode` that `prepareStackTrace` sets in the report of an error does not count, and
+  a job that it queues still runs.
+- The report of an uncaught error starts with `file:line:column: Uncaught`, not with node's source lines, and then has the
+  `at` lines of `stack`. If the program made that text (`prepareStackTrace`, a write to `stack`), all of it stands there; if it
+  made no string, the usual lines.
 - Exit codes are node's: `process.exit(n)` gives n (it stores n, then terminates the isolate:
   nothing after the call runs; RT call C1); `process.exitCode` (a safe integer); 1 for an
   uncaught error or an unhandled rejection (an `exit` listener can set `process.exitCode`

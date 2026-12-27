@@ -2,7 +2,7 @@
 //! `lib/comparisons.js`, `lib/errors.js` and `util.inspect`.
 //!
 //! ```text
-//!  assert.ok(x === 1) fails ─► the caller's place (the stack shim) ─► n.sourceLine(file, line)
+//!  assert.ok(x === 1) fails ─► the caller's place (a CallSite) ─► n.sourceLine(file, line)
 //!                             ─► the expression in the message, as node shows it
 //! ```
 //!

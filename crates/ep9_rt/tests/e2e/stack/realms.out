@@ -1,0 +1,36 @@
+none | main below context | text
+none | main below a method of the context | text
+none | context below main | text
+none | method of the context | text
+none | a script | text
+none | an eval | text
+none | strict | text
+main | main below context | mainMaker object/function, viaCtx object/function
+main | main below a method of the context | mainMaker object/function, v object/function
+main | context below main | ctxMaker object/function, viaMain object/function
+main | method of the context | m object/function
+main | a script | null object/undefined
+main | an eval | eval object/undefined, null object/undefined
+main | strict | mainMaker object/function
+both | main below context | mainMaker object/function, viaCtx object/function
+both | main below a method of the context | mainMaker object/function, v object/function
+both | context below main | ctxMaker object/function
+both | method of the context | m object/function
+both | a script | null object/undefined
+both | an eval | eval object/undefined
+both | strict | mainMaker object/function
+context | main below context | text
+context | main below a method of the context | text
+context | context below main | ctxMaker object/function
+context | method of the context | m object/function
+context | a script | null object/undefined
+context | an eval | eval object/undefined
+context | strict | text
+none | none object/function, use object/function
+map | map undefined/undefined, map undefined/undefined, use undefined/undefined
+sort | eval object/function, sort undefined/undefined, sort undefined/undefined, use undefined/undefined
+valueOf | valueOf object/function, valueOf object/function, use object/function
+apply | apply object/function, use object/function
+iterator | [Symbol.iterator] object/function, next undefined/undefined, iterator undefined/undefined, use undefined/undefined
+class | eval undefined/undefined, class undefined/undefined, use undefined/undefined
+eval | eval object/undefined, eval object/function, use object/function

@@ -58,8 +58,10 @@ use crate::load::{self, Asked, Compile};
 use crate::runtime::EVAL_MODULE_NAME;
 use crate::state;
 use builtin::Builtin;
-pub(crate) use error::ResolveError;
+pub(crate) use cjs::unwrapped;
 use error::{BadText, Failure, Prop};
+pub(crate) use error::{ResolveError, named_token, place_of};
+pub(crate) use facade::stands_for_another;
 use facade::{Cached, Kept, Template};
 pub(crate) use format::Format;
 pub(crate) use graph::{ModuleGraph, ModuleId, ModuleNode};
@@ -1092,7 +1094,8 @@ impl Hooks {
     /// Keeps the error of the module `name`, whose text `source` does not compile.
     fn bad_text(&self, name: &str, source: &str, e: CodegenError) -> CompileFailure {
         let mut loader = self.loader.borrow_mut();
-        let bad = BadText::new(&loader.url_of(name), source, &e, 0);
+        let mut bad = BadText::new(&loader.url_of(name), source, &e, 0);
+        bad.types = typescript::is(name);
         loader.failed = Some(Failure::Compile(bad));
         crate::hooks::hook_failure(e)
     }

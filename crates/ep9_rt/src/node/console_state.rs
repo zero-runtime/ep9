@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use ep9_vm::{Args, Cx, HostFn, JsResult, Local, ObjectClass};
 
-use super::console::{STDERR, STDOUT, colored, format_with, write_line};
+use super::console::{STDERR, STDOUT, colored, format_with, plain, write_line};
 use super::inspect::{self, Options};
 use super::shared;
 
@@ -266,20 +266,15 @@ fn trace<'s>(
 ) -> JsResult<Local<'s>> {
     let opts = colored(cx, STDERR, &args, 0, false)?;
     let message = format_with(cx, opts, &args, 0)?;
-    // The frames: an error made by a host function has the JS frames from its caller down (as in
-    // `Error.captureStackTrace`: the prototype gives no name).
-    let proto = cx.new_object_with_proto(Local::null());
-    let e = cx.new_error_object(proto, None);
-    let stack = cx.get(e, "stack")?;
-    let stack = cx.to_rust_string(stack)?;
-    let mut text = match message.is_empty() {
-        true => "Trace".to_string(),
-        false => format!("Trace: {message}"),
-    };
-    if let Some((_, frames)) = stack.split_once('\n') {
-        text.push('\n');
-        text.push_str(frames);
+    // node: `captureStackTrace` on an object with this name and message.
+    let e = cx.new_object();
+    for (key, text) in [("name", "Trace"), ("message", message.as_str())] {
+        let text = cx.new_string(text)?;
+        cx.create_data_property_or_throw(e, key, text)?;
     }
+    cx.capture_stack_trace(e, Local::undefined())?;
+    let stack = cx.get(e, "stack")?;
+    let text = plain(cx, stack, opts)?;
     write_line(cx, STDERR, text)?;
     crate::inspect::console(cx, &args, 0);
     Ok(Local::undefined())

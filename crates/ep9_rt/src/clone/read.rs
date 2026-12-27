@@ -699,7 +699,7 @@ impl<'s, 'b> Reader<'s, 'b> {
         let proto = cx.intrinsic(kind.unwrap_or(IntrinsicId::ErrorPrototype));
         let e = cx.new_error_object(proto, message);
         let attrs = |v| ep9_vm::PropertyDescriptor::data(v, true, false, true);
-        cx.define_property_or_throw(e, "stack", attrs(stack))?;
+        cx.set_stack_value(e, stack);
         self.add(cx, id, e.into())?;
         if tag == b'c' {
             let c = self.object(cx)?;

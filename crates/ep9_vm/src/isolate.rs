@@ -727,7 +727,7 @@ impl Isolate {
             terminated: true,
         };
         let constructor = constructor_name(&mut self.cx, exc);
-        let (err_site, stack) = error::describe_exception(rt, exc);
+        let (err_site, stack) = error::describe_exception(&mut self.cx, exc);
         let site = if is_error(exc) { err_site } else { site };
         let message = if is_error(exc) {
             error::error_header(&mut self.cx, exc)

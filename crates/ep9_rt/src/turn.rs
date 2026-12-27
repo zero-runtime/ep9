@@ -212,6 +212,10 @@ pub(crate) fn uncaught_text(e: &Exception) -> String {
     let (name, text) = e.message.split_once(": ").unwrap_or((&e.message, ""));
     let mut place = "";
     let mut head = e.message.as_str();
+    // (a message can have lines that look like frames)
+    let rest = stack.strip_prefix(head);
+    let mut usual =
+        stack.is_empty() || rest.is_some_and(|r| r.is_empty() || r.starts_with("\n    at "));
     if let Some(before) = top.strip_suffix(text).filter(|_| !text.is_empty()) {
         // `before` is `<the lines of the place>Name: ` or `Name [code]: `.
         let start = before.rfind('\n').map_or(0, |i| i + 1);
@@ -220,12 +224,19 @@ pub(crate) fn uncaught_text(e: &Exception) -> String {
             .is_some_and(|rest| rest == ": " || (rest.starts_with(" [") && rest.ends_with("]: ")))
         {
             (place, head) = top.split_at(start);
+            usual = true;
         }
     }
     let mut s = match &e.location {
         Some(l) => format!("{place}{l}: Uncaught {head}"),
         None => format!("{place}Uncaught {head}"),
     };
+    if !usual {
+        // The program made this text (`Error.prepareStackTrace`, a write to `stack`): all of it.
+        s.push('\n');
+        s.push_str(stack);
+        return s;
+    }
     for line in stack.lines().filter(|l| l.trim_start().starts_with("at ")) {
         s.push('\n');
         s.push_str(line);
@@ -295,8 +306,22 @@ impl<'a> VmHost<'a> {
         worker::ask_all(&self.shared);
         self.hand_over();
         crate::node::stdio::settle(&self.shared);
-        self.shared.out.error_line(&uncaught_text(e));
-        crate::inspect::thrown(e);
+        let with_lines;
+        let e = match self.shared.uncaught_lines.take() {
+            Some(lines) if e.stack.is_none() => {
+                let stack = Some(format!("{}{lines}", e.message));
+                with_lines = Exception { stack, ..e.clone() };
+                &with_lines
+            }
+            _ => e,
+        };
+        let mut text = uncaught_text(e);
+        let place = self.shared.uncaught_place.take();
+        if let Some(place) = &place {
+            text = format!("{place}\n\n{text}");
+        }
+        self.shared.out.error_line(&text);
+        crate::inspect::thrown(e, place.as_deref());
     }
 
     /// The calls of `node:fs` that still wait are made ([`last_calls`]), and the texts that wait in the streams of
@@ -636,6 +661,19 @@ impl<'a> VmHost<'a> {
     /// node (M: node 24.22.1, a job that sets `process.exitCode = 9` in an `exit` listener after
     /// `Promise.reject(...)` does not run; the status is 1).
     fn report_rejections(&mut self, node: bool) -> Turn {
+        // (no drain: in node no job runs between this read and the end)
+        let read = self.host_with(false, None, &Cell::new(false), |cx, _| {
+            match cx.first_rejected_reason() {
+                Some(reason) => process::read_for_report(cx, reason),
+                None => Ok(()),
+            }
+        });
+        if let Err(e) = read
+            && e.terminated
+            && let Some(code) = self.shared.exit.stop.get()
+        {
+            return Turn::Exit(ExitState::status(code));
+        }
         let rejections: Vec<Exception> = self.iso.take_unhandled_rejections();
         let Some(first) = rejections.first() else {
             return Turn::Continue;

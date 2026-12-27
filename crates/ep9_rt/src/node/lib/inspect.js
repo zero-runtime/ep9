@@ -81,13 +81,12 @@
   const RangeErrorCtor = RangeError;
   const call = Function.prototype.call.bind(Function.prototype.call);
 
-  const inspect = n.inspect;
+  const { inspect, mark } = n;
 
   // ---- node's error builders (lib/internal/errors.js) ----------------------------------------
 
   // An error with node's code: `code` (enumerable), the code in String(e) and in the first line
-  // of the stack (node: "TypeError [ERR_INVALID_ARG_TYPE]: ..."). ep9: the stack text is the
-  // one the error was made with, so its first line is set here.
+  // of the stack (node: "TypeError [ERR_INVALID_ARG_TYPE]: ..."; kIsNodeError is `mark` here).
   // node v24 sets `code` as a class field (before the message), and `before(e)`, if given,
   // runs after it (node's message function sets keys then, as ERR_FALSY_VALUE_REJECTION sets
   // `reason`). ep9: toString is an own property (node: a method of the error class).
@@ -104,13 +103,7 @@
       enumerable: false,
       configurable: true,
     });
-    const name = e.name;
-    const head = `${name}: `;
-    const stack = e.stack;
-    if (typeof stack === 'string' && call(StringPrototypeStartsWith, stack, head)) {
-      e.stack = `${name} [${code}]: ${call(StringPrototypeSlice, stack, head.length)}`;
-    }
-    return e;
+    return mark(e);
   }
 
   const classRegExp = /^[A-Z][a-zA-Z0-9]*$/;

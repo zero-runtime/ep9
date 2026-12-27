@@ -190,7 +190,11 @@ fn inspect_spread<'s>(
 }
 
 /// The text of an argument that is not used by a directive: a string as is, else inspected.
-fn plain<'s>(cx: &mut Cx<'s>, v: Local<'s>, opts: Option<Local<'s, JsObject>>) -> JsResult<String> {
+pub(super) fn plain<'s>(
+    cx: &mut Cx<'s>,
+    v: Local<'s>,
+    opts: Option<Local<'s, JsObject>>,
+) -> JsResult<String> {
     match v.as_string() {
         Some(s) => cx.to_rust_string(s),
         None => inspect_opts(cx, v, opts),

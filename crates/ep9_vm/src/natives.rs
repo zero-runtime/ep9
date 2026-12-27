@@ -992,7 +992,13 @@ fn construct_error(
             cause = Some(property::get(cx, options, key)?);
         }
     }
-    let e = error::new_error_value(cx, proto, msg);
+    // V8 leaves out the frames down to the function that `new` names.
+    let e = error::new_error_below(
+        cx,
+        proto,
+        msg,
+        crate::stack_frames::Skip::constructor(rt, nt),
+    );
     if let Some(c) = cause {
         // CreateNonEnumerableDataPropertyOrThrow on a new error object: it cannot fail.
         let rt = cx.rt();

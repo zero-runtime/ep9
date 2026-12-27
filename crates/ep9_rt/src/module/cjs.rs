@@ -95,6 +95,11 @@ pub(crate) fn unwrap(text: &str) -> Option<&str> {
     text.strip_prefix(WRAP_HEAD)?.strip_suffix(WRAP_TAIL)
 }
 
+/// The source of a CommonJS module in its unit text `text`, else `text`.
+pub(crate) fn unwrapped(text: &str) -> &str {
+    unwrap(text).unwrap_or(text)
+}
+
 /// Compiles a CommonJS source: a sloppy script whose completion value is the wrapper function.
 pub(crate) fn compile(source: &str) -> Result<VerifiedUnit, CodegenError> {
     load::count(Compile::File);
@@ -420,14 +425,35 @@ pub(crate) fn compile_text<'s>(
         {
             Ok(Local::undefined())
         }
-        Err(e) => Err(throw_compile(cx, name, source, &e)),
+        Err(e) => Err(throw_compile(cx, name, source, types, &e)),
     }
 }
 
 /// The error of a CommonJS text that does not compile: the message of node, and a stack that starts with
-/// the place in the file.
-pub(crate) fn throw_compile(cx: &mut Cx<'_>, name: &str, source: &str, e: &CodegenError) -> Throw {
-    BadText::new(name, source, e, HEAD).throw(cx)
+/// the place in the file. `types`: the text was compiled as TypeScript.
+pub(crate) fn throw_compile(
+    cx: &mut Cx<'_>,
+    name: &str,
+    source: &str,
+    types: bool,
+    e: &CodegenError,
+) -> Throw {
+    bad_text(name, source, types, e).throw(cx)
+}
+
+/// Whether the file of the module `name` is TypeScript by its name.
+fn has_types(name: &str) -> bool {
+    typescript::is(&super::custom::file_of(name))
+}
+
+/// `e` is the error of the text of [`wrap`]. node compiles the source alone, so its error has another text or place
+/// if the source ends too early or closes the wrapper.
+pub(super) fn bad_text(name: &str, source: &str, types: bool, e: &CodegenError) -> BadText {
+    let own = source.strip_prefix('\u{feff}').unwrap_or(source);
+    match super::is_syntax(e).then(|| ep9_frontend::body_error(own, types)) {
+        Some(Some(own)) => BadText::new(name, source, &own, 0),
+        _ => BadText::new(name, source, e, HEAD),
+    }
 }
 
 /// The code of a CommonJS file before it runs.
@@ -451,7 +477,7 @@ fn run_body<'s>(
             let rt = shared(cx)?;
             match compile_cached(&rt.loader, name, &source) {
                 Ok(u) => u,
-                Err(e) => return Err(throw_compile(cx, name, &source, &e)),
+                Err(e) => return Err(throw_compile(cx, name, &source, has_types(name), &e)),
             }
         }
     };
@@ -496,12 +522,6 @@ fn load_json<'s>(
                 let old = cx.get(o, "message")?;
                 let old = cx.to_rust_string(old)?;
                 let new = format!("{name}: {old}");
-                let stack = cx.get(o, "stack")?;
-                if let Some(stack) = stack.as_string() {
-                    let stack = cx.to_rust_string(stack)?;
-                    let stack = cx.new_string(&stack.replacen(&old, &new, 1))?;
-                    cx.set(o, "stack", stack, false)?;
-                }
                 let new = cx.new_string(&new)?;
                 cx.set(o, "message", new, false)?;
             }
@@ -582,7 +602,9 @@ fn load<'s>(
                 let url = rt.loader.borrow().url_of(&name);
                 return Err(BadText::new(&url, &source, &e, 0).throw(cx));
             }
-            Detected::Bad(e) => return Err(throw_compile(cx, &name, &source, &e)),
+            Detected::Bad(e) => {
+                return Err(throw_compile(cx, &name, &source, has_types(&name), &e));
+            }
         }
         rt.loader.borrow_mut().detect(id, format);
     }

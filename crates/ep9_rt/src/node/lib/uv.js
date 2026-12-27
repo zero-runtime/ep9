@@ -6,7 +6,7 @@
 (function (n, errors) {
   'use strict';
 
-  const { makeNodeErrorWithCode, validateNumber, codes } = errors;
+  const { makeNodeErrorWithCode, validateNumber, codes, mark } = errors;
 
   // `kill ESRCH`: an error with errno, code and syscall.
   class ErrnoException extends Error {
@@ -77,10 +77,7 @@
             configurable: true,
           },
         });
-        const { stack } = this;
-        if (typeof stack === 'string' && stack.startsWith('Error: ')) {
-          Object.defineProperty(this, 'stack', { __proto__: null, value: `SystemError [${key}]: ${stack.slice(7)}`, ...hidden });
-        }
+        mark(this);
       }
 
       get ['constructor']() {

@@ -1102,7 +1102,7 @@ fn host_call(iso: &mut Isolate, fp: *mut u64, s: &Site, way: Way) -> HostCall {
     let acc = if r == 0 { cx.tier.out_acc } else { 0 };
     let thrown = cx.rt().take_pending();
     let thrown = (thrown != 0).then(|| {
-        let (site, stack) = crate::error::describe_exception(cx.rt(), thrown);
+        let (site, stack) = crate::error::describe_exception(cx, thrown);
         format!("{:?} {stack:?}", site.map(|s| s.offset))
     });
     (r, after, acc, site, thrown)
@@ -1461,9 +1461,8 @@ fn short_ways_equal(code: bool) {
                     };
                     let after = state(cx, fp);
                     let thrown = cx.rt().take_pending();
-                    let thrown = (thrown != 0).then(|| {
-                        format!("{:?}", crate::error::describe_exception(cx.rt(), thrown))
-                    });
+                    let thrown = (thrown != 0)
+                        .then(|| format!("{:?}", crate::error::describe_exception(cx, thrown)));
                     // The end of the new frame: the fill may write undefined to slots past it.
                     let end = if after.out_fp > fp.addr() {
                         let new = FrameRef(cx.out_fp).info().register_count as usize;

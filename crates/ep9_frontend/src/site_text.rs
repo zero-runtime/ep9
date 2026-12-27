@@ -14,9 +14,12 @@
 //! A program can catch such errors at many places of a large file, so one answer must cost little: a
 //! text over [`MAX_TEXT`] is not parsed. Any doubt gives no answer: the message then shows the value.
 
+mod place;
 mod plain;
 #[cfg(test)]
 mod tests;
+
+pub use place::trace_place;
 
 use core::fmt::Write as _;
 
@@ -101,14 +104,10 @@ impl Failed {
             let code = f.bytecode.get(start..end.unwrap_or(f.bytecode.len()));
             Instructions::new(code.unwrap_or_default())
         };
-        let start = entries.get(last - 1)?.bytecode_offset;
-        let mut here = Vec::new();
-        let failed = instructions(last - 1).find_map(|i| {
-            let i = i.ok()?;
-            here.push(What::of(i.opcode));
-            (offset - start < i.next_offset()).then_some(i.opcode)
-        })?;
-        let what = here.pop()??;
+        let offset = offset - entries.get(last - 1)?.bytecode_offset;
+        let here = || instructions(last - 1).map_while(Result::ok);
+        let failed = here().find(|i| offset < i.next_offset())?.opcode;
+        let what = What::of(failed)?;
         let same = |w: &Option<What>| *w == Some(what);
         // The code between two calls that start at one place (`f(x)(y)`) is inside the outer one, so
         // it has no smaller source offset.
@@ -121,7 +120,11 @@ impl Failed {
         Some(Failed {
             what,
             at,
-            nth: before.count() + here.iter().filter(|w| same(w)).count(),
+            nth: before.count()
+                + here()
+                    .take_while(|i| i.next_offset() <= offset)
+                    .filter(|i| same(&What::of(i.opcode)))
+                    .count(),
             one_argument: failed == Opcode::CallProperty1,
         })
     }
@@ -171,6 +174,23 @@ fn parsed_text(
     failed: &Failed,
     most: usize,
 ) -> Option<SiteText> {
+    let (what, nth) = (failed.what, failed.nth);
+    let look = move |p: &Program<'_>, at| find_in(p, what, at, nth);
+    parsed(unit, text, f, function, failed.at, most, look)?.0
+}
+
+/// What `look` finds at the source offset `at` in the syntax tree of the function, or of the whole text if
+/// the function does not parse alone; then the bytes that stand before the function in what was parsed, and
+/// the offset of the function (0 and 0 for the whole text).
+fn parsed<T: Send + 'static>(
+    unit: &CompiledUnit,
+    text: &str,
+    f: &ep9_bytecode::Function,
+    function: FunctionId,
+    at: u32,
+    most: usize,
+    look: impl Fn(&Program<'_>, u32) -> Option<T> + Clone + Send + 'static,
+) -> Option<(T, u32, u32)> {
     let opts = match unit.header.code_kind {
         CodeKind::Module => SourceOpts::module(),
         _ => SourceOpts::script(Strictness::Sloppy),
@@ -185,7 +205,7 @@ fn parsed_text(
     if function.0 != 0
         && end - start <= room
         && let Some(own) = text.get(start..end)
-        && (start..end).contains(&(failed.at as usize))
+        && (start..end).contains(&(at as usize))
     {
         room -= own.len();
         // What the function needs around it to parse alone.
@@ -203,15 +223,15 @@ fn parsed_text(
             _ => ("(", ")"), // a function, or the class of a constructor
         };
         let wrapped = format!("{open}{own}{close}");
-        let to = failed.at - f.source_start + open.len() as u32;
-        if let Some(found) = find(wrapped, opts, failed, to) {
-            return found;
+        let before = open.len() as u32;
+        if let Some(found) = find(wrapped, opts, at - f.source_start + before, look.clone()) {
+            return Some((found, before, f.source_start));
         }
     }
     if text.len() > room {
         return None;
     }
-    find(text.to_owned(), opts, failed, failed.at)?
+    Some((find(text.to_owned(), opts, at, look)?, 0, 0))
 }
 
 /// Whether the method `own` has the name `#name`, so that it parses only in a class.
@@ -227,24 +247,27 @@ thread_local! {
     static PARSED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-/// Parses `text` and looks for the node at `at`. The outer `None`: the text does not parse, or it has
-/// no such node.
+/// Parses `text` and looks for the node at `at`. `None`: the text does not parse, or it has no such node.
 ///
 /// The parse is one like all others (H01 B2 and B3): layer 0 runs here, the rest on the front-end
 /// worker of this thread. So a throw on a nearly full stack needs no room for a parse, and a call on
 /// the worker itself runs there at once. A text over the cap of layer 0, and a thread that gets no
 /// worker, have no answer.
-fn find(text: String, opts: SourceOpts, failed: &Failed, at: u32) -> Option<Option<SiteText>> {
+fn find<T: Send + 'static>(
+    text: String,
+    opts: SourceOpts,
+    at: u32,
+    look: impl Fn(&Program<'_>, u32) -> Option<T> + Send + 'static,
+) -> Option<T> {
     if crate::prescan::estimate(text.as_bytes(), opts.goal() == Goal::Module).depth > PRESCAN_CAP {
         return None;
     }
     #[cfg(test)]
     PARSED.set(PARSED.get() + text.len());
-    let (what, nth) = (failed.what, failed.nth);
     let job = move || {
         crate::buffers::with(|arena, _| {
             let program = crate::parse(arena, &text, opts).ok()?;
-            find_in(&program, what, at, nth)
+            look(&program, at)
         })
     };
     crate::l1::run(crate::l1::WORKER, job).ok()?

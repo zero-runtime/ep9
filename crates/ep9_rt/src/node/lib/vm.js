@@ -107,12 +107,7 @@
       configurable: true,
     });
     e.code = code;
-    const head = `${e.name}: `;
-    const stack = e.stack;
-    if (typeof stack === 'string' && stack.startsWith(head)) {
-      e.stack = `${e.name} [${code}]: ${stack.slice(head.length)}`;
-    }
-    return e;
+    return n.mark(e);
   }
 
   // node's text of a value in an ERR_INVALID_ARG_TYPE message.
@@ -645,15 +640,17 @@
 
   // The compiled text of `code`: lineOffset new lines and columnOffset spaces before it, so
   // that the positions in errors and stacks count from the offsets (a leading #! becomes //,
-  // the same length, as it is no longer at the start). `prefix` is wrapper text before the
-  // code on its first line, `suffix` after it.
+  // the same length, as it is no longer at the start). `prefix` is wrapper text on line 1, before the
+  // new lines and the spaces: a stack does not count its characters (`n.evaluate`); `suffix` stands
+  // after the code.
   function sourceOf(code, filename, lineOffset, columnOffset, prefix = '', suffix = '') {
     const lines = lineOffset > 0 && lineOffset <= MAX_PAD ? lineOffset : 0;
     const cols = columnOffset > 0 && columnOffset <= MAX_PAD ? columnOffset : 0;
     let body = code;
     if (prefix === '' && (lines > 0 || cols > 0) && body.startsWith('#!')) body = `//${body.slice(2)}`;
-    const text = `${'\n'.repeat(lines)}${' '.repeat(cols)}${prefix}${body}${suffix}`;
-    return { code, filename, lineOffset, columnOffset, lines, cols: cols + prefix.length, text };
+    const text = `${prefix}${'\n'.repeat(lines)}${' '.repeat(cols)}${body}${suffix}`;
+    const before = lines > 0 ? cols : cols + prefix.length;
+    return { code, filename, lineOffset, columnOffset, lines, cols: before, text };
   }
 
   const decorated = new WeakSet();
@@ -743,6 +740,12 @@
   // the script's file.
   function decorateThrow(e, src, file) {
     if (e === null || typeof e !== 'object' || decorated.has(e)) return;
+    // (before the read of `stack`, which can give any text of the program)
+    const place = n.place(e);
+    if (place !== undefined) {
+      if (place !== null && place[0] === file) decorate(e, src, place[1], place[2], -1);
+      return;
+    }
     const stack = stackOf(e);
     if (stack === undefined) return;
     const frame = stack.split('\n').find((l) => l.trimStart().startsWith('at '));
@@ -1012,7 +1015,7 @@
     const out = [];
     let f;
     try {
-      f = n.evaluate(src.text, fileOf(filename), rec === null ? undefined : rec.global, out, names.join(','), code, lineOffset, columnOffset);
+      f = n.evaluate(src.text, fileOf(filename), rec === null ? undefined : rec.global, out, names.join(','), code, lineOffset, columnOffset, prefix.length);
     } catch (e) {
       if (out.length === 3) decorate(e, src, out[0], out[1], out[2]);
       throw e;

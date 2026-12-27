@@ -6,9 +6,7 @@
 // reference node) has the same DOMException and no QuotaExceededError, so this port has none.
 // ep9 changes: no primordials (plain built-ins, read when the file runs); no
 // transfer_mode_private_symbol (the brand is the internals map: `isDOMException` below); the
-// stack of a new DOMException gets node's first line (`name: message`) at once, since an ep9
-// error keeps the stack text it was made with (node formats it at the first read); the file is
-// one function expression.
+// file is one function expression.
 //
 // The DOMException of ep9_rt (map M4 W6, piece P1 CLONE): the global `DOMException` and the
 // DataCloneError of structuredClone (src/clone/).
@@ -35,8 +33,6 @@
   const WeakMapGet = WeakMap.prototype.get;
   const WeakMapHas = WeakMap.prototype.has;
   const WeakMapSet = WeakMap.prototype.set;
-  const StringPrototypeIndexOf = String.prototype.indexOf;
-  const StringPrototypeSlice = String.prototype.slice;
   const MapGet = Map.prototype.get;
   const MapSet = Map.prototype.set;
   const SetHas = Set.prototype.has;
@@ -76,15 +72,6 @@
     .add('DOMStringSizeError')
     .add('NoDataAllowedError')
     .add('ValidationError');
-
-  // The first line of node's stack text: the error's toString (ep9: set at once, see above).
-  function fixStack(self, name, message) {
-    const st = self.stack;
-    if (typeof st !== 'string') return;
-    const nl = call(StringPrototypeIndexOf, st, '\n');
-    const head = message === '' ? name : `${name}: ${message}`;
-    self.stack = nl < 0 ? head : head + call(StringPrototypeSlice, st, nl);
-  }
 
   // The DOMException WebIDL interface defines that:
   // - ObjectGetPrototypeOf(DOMException) === Function.
@@ -126,7 +113,6 @@
         };
         call(WeakMapSet, internalsMap, self, internals);
       }
-      fixStack(self, internals.name, internals.message);
       // Return the error object as the return overriding of the constructor.
       return self;
     }

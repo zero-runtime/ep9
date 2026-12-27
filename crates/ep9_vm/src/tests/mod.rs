@@ -470,3 +470,6 @@ mod call_short;
 
 // T1-ACCESS-FRAME: entry 28 `access_frame` against entry 24 (t1_access_frame.rs). At the file end.
 mod t1_access_frame;
+
+// The frames of an error as data (`stack_frames.rs`, `abi/stack.rs`). At the file end.
+mod stack_frames;

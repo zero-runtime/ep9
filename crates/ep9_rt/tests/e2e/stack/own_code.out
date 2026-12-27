@@ -1,0 +1,7 @@
+first line SystemError [ERR_SYSTEM_ERROR]
+SystemError 0 P SystemError 1
+Buffer() in node_modules 5 0
+assert ERR_ASSERTION 0 Error: b true
+no captureStackTrace ERR_ASSERTION ERR_ASSERTION
+fs.promises ENOENT
+warnings 

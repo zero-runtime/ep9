@@ -631,6 +631,11 @@ fn ag_head(g: u64) -> Option<AgRequest> {
     (h != UNDEFINED).then(|| AgList::of(h))
 }
 
+/// The promise of the first request of the async generator `g`, or undefined.
+pub(crate) fn ag_first_promise(g: u64) -> u64 {
+    ag_head(g).map_or(UNDEFINED, |h| h.get(agf::PROMISE))
+}
+
 /// The completion of the first request of `g`: (mode, value).
 #[inline(always)]
 fn ag_head_completion(g: u64) -> Option<(i32, u64)> {

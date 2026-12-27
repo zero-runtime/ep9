@@ -2104,6 +2104,7 @@ fn function_infos(
             let constructor = d.kind == BuiltinKind::Constructor;
             let mut fi = FunctionInfo::host(d.f, "", d.length, constructor);
             fi.name = d.function_name();
+            fi.flags |= crate::function_info::fi_flags::BUILTIN;
             fi
         })
         .collect();

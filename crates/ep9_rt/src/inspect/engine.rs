@@ -568,7 +568,7 @@ fn look<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> Look {
         class: class.clone(),
     };
     if cx.is_error(o) {
-        let stack = own_data(cx, o, "stack").and_then(|s| text_of(cx, s));
+        let stack = cx.stack_text(o);
         return named(Some("error"), stack);
     }
     match cx.object_class(o) {
@@ -790,11 +790,21 @@ impl Describer<'_> {
             f.filter(|f| !f.is_undefined())
                 .map(|f| self.describe(cx, f))
         };
-        let (get, set, value) = (half(cx, d.get), half(cx, d.set), d.value);
+        let (mut get, mut set, mut value) = (half(cx, d.get), half(cx, d.set), d.value);
+        let mut writable = d.writable;
+        // The accessor `stack` of an error is one of the runtime: V8 shows its value.
+        if own && is_accessor && name == "stack" && cx.is_error(o) {
+            let text = cx
+                .stack_text(o)
+                .and_then(|s| quiet(cx, |cx| cx.new_string(&s)));
+            if let Some(text) = text {
+                (get, set, value, writable) = (None, None, Some(text.into()), Some(true));
+            }
+        }
         Some(Json::object([
             ("name", Some(name.into())),
             ("value", value.map(|v| self.describe(cx, v))),
-            ("writable", d.writable.map(Json::from)),
+            ("writable", writable.map(Json::from)),
             ("get", get),
             ("set", set),
             (

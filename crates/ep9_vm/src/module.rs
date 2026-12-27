@@ -2535,10 +2535,14 @@ fn import_link_and_evaluate<'s>(
         crate::realm::switch(icx, realm);
     }
     // Err((true, _)): Link threw (a rejection); Err((false, _)): a termination in Evaluate.
+    // (an async stack goes on with the code that waits for the import() promise)
+    let running = icx.rt().jobs.running_word();
+    icx.rt().jobs.set_running(p);
     let r = match link(icx, m) {
         Ok(()) => evaluate(icx, m, false).map_err(|t| (false, t)),
         Err(t) => Err((true, t)),
     };
+    icx.rt().jobs.set_running(running);
     if switch {
         crate::realm::switch(icx, saved);
     }

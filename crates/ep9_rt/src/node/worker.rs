@@ -38,8 +38,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ep9_vm::{
-    Args, Cx, ErrorKind, HostFn, IntrinsicId, Isolate, JsObject, JsResult, Local,
-    PropertyDescriptor, TerminateHandle,
+    Args, Cx, ErrorKind, HostFn, IntrinsicId, Isolate, JsObject, JsResult, Local, TerminateHandle,
 };
 
 use super::stdio::Outs;
@@ -523,8 +522,7 @@ pub(crate) fn no_entry(iso: &mut Isolate, kind: ErrorKind, message: &str, at: Op
             let name = cx.get(o, "name")?;
             let name = cx.to_rust_string(name)?;
             let stack = cx.new_string(&format!("{at}\n\n{name}: {message}"))?;
-            let hidden = PropertyDescriptor::data(stack.into(), true, false, true);
-            cx.define_property_or_throw(o, "stack", hidden)?;
+            cx.set_stack_value(o, stack.into());
         }
         uncaught(cx, k, e)
     });

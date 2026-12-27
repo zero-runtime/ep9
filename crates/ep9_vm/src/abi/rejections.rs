@@ -41,4 +41,9 @@ impl<'s> Cx<'s> {
         }
         Ok(out)
     }
+
+    /// The reason of the first promise that [`Cx::take_rejected_promises`] would give. The list stays.
+    pub fn first_rejected_reason(&mut self) -> Option<Local<'s>> {
+        self.first_unhandled()
+    }
 }
