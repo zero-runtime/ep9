@@ -497,6 +497,12 @@ pub fn a_store_sweeps_when_the_log_says_so<F: Folder>() {
     assert_eq!(log_of(&root)[1].1, len);
     assert!(old.dir().exists());
     let mut n = 22;
+    // Another process can read the old entry in between (on macOS the search index does): then the time of its
+    // last use is now, and a sweep leaves it. So the log says whether a sweep ran, not the old build.
+    let read_by_another = || {
+        let used = fs::metadata(&old_entry).and_then(|m| m.accessed());
+        used.is_ok_and(|t| t > long_ago + Duration::from_secs(3600))
+    };
     let mut swept = |records: &[(u64, u64)], tail: &[u8]| {
         // The old build is there again.
         fs::create_dir_all(old_entry.parent().unwrap()).unwrap();
@@ -506,18 +512,25 @@ pub fn a_store_sweeps_when_the_log_says_so<F: Folder>() {
         let path = root.join("cc1").join("log");
         let mut bytes = fs::read(&path).unwrap();
         bytes.extend_from_slice(tail);
-        fs::write(&path, bytes).unwrap();
+        fs::write(&path, &bytes).unwrap();
         n += 1;
-        store_one(&cache, n);
-        let swept = !old.dir().exists();
-        if swept {
-            let sizes = files_below(&root).into_iter();
-            let entries = sizes.filter(|p| p.extension().is_some_and(|e| e == "ep9cc"));
-            let sum = entries.map(|p| size_of(&p)).sum::<u64>();
-            assert_eq!(log_of(&root).len(), 1);
-            assert_eq!(log_of(&root)[0].1, sum, "the bytes that are left");
+        let (_, len) = store_one(&cache, n);
+        let after = fs::read(&path).unwrap();
+        let last = u64::from_le_bytes(*after.last_chunk().unwrap());
+        let sizes = files_below(&root).into_iter();
+        let entries = sizes.filter(|p| p.extension().is_some_and(|e| e == "ep9cc"));
+        let sum = entries.map(|p| size_of(&p)).sum::<u64>();
+        assert_ne!(sum, len, "more than one entry");
+        // A sweep makes a new log: one record, the bytes that are left.
+        if after.len() == 16 && last == sum {
+            assert!(!old.dir().exists() || read_by_another(), "the old build");
+            return true;
         }
-        swept
+        // No sweep: the old log and one record more, the bytes of this store.
+        assert!(after.starts_with(&bytes) && after.len() == bytes.len() + 16);
+        assert_eq!(last, len);
+        assert!(old_entry.exists());
+        false
     };
     let now = now_in_seconds();
     let day = 24 * 3600;
