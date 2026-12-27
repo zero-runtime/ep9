@@ -106,6 +106,7 @@ fn resolve<'s>(
             return Ok(url);
         }
     }
+    super::custom::check_specifier(cx, &spec)?;
     let r = rt.loader.borrow_mut().resolve_url(&name, &spec);
     match r {
         Ok(url) => Ok(cx.new_string(&url)?.into()),

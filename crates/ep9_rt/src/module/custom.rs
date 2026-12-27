@@ -315,6 +315,7 @@ fn resolve_import<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let specifier = string_arg(cx, args.get(0), "specifier")?;
+    check_specifier(cx, &specifier)?;
     let parent = match args.get(1) {
         v if v.is_undefined() => None,
         v => Some(string_arg(cx, v, "parentURL")?),
@@ -751,6 +752,16 @@ fn forget<'s>(
 
 // ---- import() ------------------------------------------------------------------------------------
 
+/// RangeError "Invalid string length" for a specifier that is too long for the key that node makes of it: with
+/// "::" behind it. A hook of the program gets the specifier before that.
+pub(super) fn check_specifier(cx: &mut Cx<'_>, specifier: &str) -> JsResult<()> {
+    const MOST: usize = MAX_STRING - 2;
+    if specifier.len() > MOST && specifier.encode_utf16().count() > MOST {
+        return Err(cx.throw_range_error("Invalid string length"));
+    }
+    Ok(())
+}
+
 /// The import hook of the VM (HH-13): with hooks in the program, they run for the graph of the module.
 pub(crate) fn import_hook(
     cx: &mut Cx<'_>,
@@ -764,14 +775,9 @@ pub(crate) fn import_hook(
         loader.walks();
         loader.custom.import = None;
     }
-    // node makes a key of the specifier first: with "::" behind it.
-    const MOST: usize = MAX_STRING - 2;
-    if specifier.len() > MOST && specifier.encode_utf16().count() > MOST {
-        return Err(cx.throw_range_error("Invalid string length"));
-    }
     // No hook was ever there, or `node:vm` refuses the imports of this script.
     if !rt.module_hooks.get() || rt.refused.borrow().as_deref() == Some(referrer) {
-        return Ok(());
+        return check_specifier(cx, specifier);
     }
     let k = keep::of_global(cx)?;
     let class = class::of(cx, k)?;
@@ -789,7 +795,7 @@ pub(crate) fn import_hook(
     let link = class.hook(cx, class::Hook::Link)?;
     let ty = cx.call(link, Local::undefined(), &args)?;
     if ty.is_undefined() {
-        return Ok(());
+        return check_specifier(cx, specifier);
     }
     if ty.is_null() {
         // The modules of a context are its own, and what the hooks give is for those of the main one.

@@ -38,7 +38,7 @@ use crate::compiler::{CompileFailure, CompileResult, CompilerHooks, LazyCompileR
 use crate::eval_cache::{self, Compiled, EvalSite, Form, Key, calling_function};
 use crate::frame::{HOLE, UNDEFINED};
 use crate::runtime::{ErrorKind, Root};
-use crate::string::{self, JsStr};
+use crate::string::{self, JsStr, MAX_STRING_LENGTH};
 use crate::unit::{EvalPrivateName, EvalReceiver, FunctionInfo, LoadedUnit};
 use crate::{kinds, object};
 
@@ -233,9 +233,18 @@ impl<'s> Cx<'s> {
         };
         let n = args.len();
         let mut strings = Vec::with_capacity(n);
+        // The length of the source text of step 14 (`compile_function_cached` has its pieces): above the
+        // longest string it is a RangeError, after the last ToString. A text that is too long gets no copy.
+        let mut units = "( anonymous(\n) {\n\n})".len() + kind.prefix().len();
         for i in 0..n {
             let p = self.to_string(args.get(i))?;
-            strings.push(self.source_text(p)?);
+            units += self.string_len(p) + usize::from(i + 2 < n);
+            if units <= MAX_STRING_LENGTH {
+                strings.push(self.source_text(p)?);
+            }
+        }
+        if units > MAX_STRING_LENGTH {
+            return Err(self.throw_range_error("Invalid string length"));
         }
         let body = strings.pop().unwrap_or_default();
         let params = strings.join(",");

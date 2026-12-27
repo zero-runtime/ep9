@@ -712,13 +712,13 @@
       else if (!isLoad(head, text.slice(at))) return;
     }
     col = Math.max(col, 0);
-    let pad = '';
-    for (let i = 0; i < col && i < text.length; i++) pad += text[i] === '\t' ? '\t' : ' ';
+    const pad = text.slice(0, col).split('\t').map((s) => ' '.repeat(s.length)).join('\t');
     const stack = stackOf(e);
     if (stack === undefined) return;
-    const arrow = `${src.filename}:${index + 1 + src.lineOffset}\n${text}\n${pad}${'^'.repeat(width < 0 ? 1 : width)}`;
-    // A frozen error, or a proxy that refuses the write, keeps its stack (as in node).
+    // A frozen error, or a proxy that refuses the write, keeps its stack (as in node), and so does the error of a
+    // line that is too long for the arrow.
     try {
+      const arrow = `${src.filename}:${index + 1 + src.lineOffset}\n${text}\n${pad}${'^'.repeat(width < 0 ? 1 : width)}`;
       if (ReflectSet(e, 'stack', `${arrow}\n\n${stack}`)) decorated.add(e);
     } catch {
       // The thrown value's own trap or setter threw: the value leaves vm as it is.
