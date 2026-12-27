@@ -70,6 +70,8 @@ pub(crate) struct Shared {
     pub(crate) stdio: crate::node::stdio::State,
     /// The children of `node:child_process` that run beside the program (`node/child/watch.rs`).
     pub(crate) children: crate::node::Children,
+    /// The open folders of `node:fs` by their numbers (`node/fs/dir.rs`).
+    pub(crate) dirs: crate::node::Dirs,
     /// The bytecode units and the `--load-stats` state (`load.rs`; R40 W3-3).
     pub(crate) units: crate::load::Units,
     /// The debugger endpoint of `--inspect` (`inspect/`): empty with no such flag.
@@ -99,6 +101,8 @@ pub(crate) struct Cwd {
     /// The value that this thread has seen, and its number.
     now: Cell<&'static PathBuf>,
     seen: Cell<u32>,
+    /// [`Cwd::fix`]
+    fixed: Cell<Option<&'static PathBuf>>,
     folder: Arc<Folder>,
 }
 
@@ -135,6 +139,7 @@ impl Cwd {
         Cwd {
             now: Cell::new(now),
             seen: Cell::new(seen),
+            fixed: Cell::new(None),
             folder,
         }
     }
@@ -156,9 +161,9 @@ impl Cwd {
     }
 }
 
-impl std::ops::Deref for Cwd {
-    type Target = PathBuf;
-    fn deref(&self) -> &PathBuf {
+impl Cwd {
+    /// The value now.
+    pub(crate) fn now(&self) -> &'static PathBuf {
         let changes = self.folder.changes.load(Ordering::Acquire);
         if changes != self.seen.get() {
             // (a change behind this read has a larger number: the next read sees it)
@@ -166,6 +171,19 @@ impl std::ops::Deref for Cwd {
             self.seen.set(changes);
         }
         self.now.get()
+    }
+
+    /// This runtime sees `dir`, and no change, until `None` comes: a call that keeps the directory that it had
+    /// before (`node:fs` on Windows).
+    pub(crate) fn fix(&self, dir: Option<&'static PathBuf>) {
+        self.fixed.set(dir);
+    }
+}
+
+impl std::ops::Deref for Cwd {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        self.fixed.get().unwrap_or_else(|| self.now())
     }
 }
 

@@ -42,6 +42,12 @@ const K = 1024;
     const data = new Uint8Array(size); const written = fsp.writeFile(p('gone'), data); data.buffer.transfer();
     console.log(size, await written.catch(err), fs.statSync(p('gone')).size);
   }
+  // The list of the buffers is taken at the call.
+  { const h = await fsp.open(p('gone'), 'w+'); const { fd } = h; const parts = () => [Buffer.from('first,'), Buffer.from(new ArrayBuffer(3)).fill('b'), Buffer.from(',last')];
+    const calls = { writev: (l) => cb('writev', fd, l, 0), 'h.writev': (l) => h.writev(l, 0) };
+    for (const k in calls) { fs.ftruncateSync(fd); const l = parts(); const made = calls[k](l); l.length = 1; const v = await made; console.log(k, v.bytesWritten ?? v, fs.statSync(p('gone')).size); }
+    const into = [Buffer.alloc(2), Buffer.alloc(3)]; const [a, b] = into; const read = cb('readv', fd, into, 0); into.length = 0; console.log('readv', await read, `${a}${b}`);
+    const more = [Buffer.alloc(2), Buffer.alloc(3)]; const [c, d] = more; const reads = h.readv(more, 0); more.length = 0; console.log('h.readv', (await reads).bytesRead, `${c}${d}`); await h.close(); }
   console.log(await fsp.writeFile(p('parts'), [new Uint8Array(0), 'a', Buffer.alloc(600_000, 'b'), '', 'c']), fs.statSync(p('parts')).size);
   // An abort while a chunk of an iterable becomes bytes: node asks the signal after the write of the chunk.
   { const ac = new AbortController(); const chunks = ['a', 'b', 'c'].map((v, i) => ({ [Symbol.toPrimitive]() { if (i === 1) ac.abort('at b'); return v; } }));

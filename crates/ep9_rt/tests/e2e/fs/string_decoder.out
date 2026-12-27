@@ -1,0 +1,28 @@
+utf8 61.e9.20ac.1f600.7a true
+utf8 61.e9.20ac.1f600.7a true
+utf16le 61.e9.20ac.1f600.7a true
+utf16le 61.e9.20ac.1f600.7a true
+base64 59.63.4f.70.34.6f.4b.73.38.4a.2b.59.67.48.6f.3d true
+base64url 59.63.4f.70.34.6f.4b.73.38.4a.2d.59.67.48.6f true
+latin1 61.c3.a9.e2.82.ac.f0.9f.98.80.7a true
+latin1 61.c3.a9.e2.82.ac.f0.9f.98.80.7a true
+ascii 61.43.29.62.2.2c.70.1f.18.0.7a true
+hex 36.31.63.33.61.39.65.32.38.32.61.63.66.30.39.66.39.38.38.30.37.61 true
+utf8 61.e9.20ac.1f600.7a true
+ff fffd/ 0 0  
+c3 / 1 2 fffd 
+e282 // 1 3 fffd 
+f09f98 /// 1 4 fffd 
+c328 /fffd.28/ 0 0  
+e28228 //fffd.28/ 0 0  
+eda080 //fffd.fffd.fffd/ 0 0  
+f8888080 fffd/fffd/fffd/fffd/ 0 0  
+e2c3a9 /fffd/e9/ 0 0  
+f09fe282ac //fffd//20ac/ 0 0  
+  1f600
+encoding threw TypeError | ERR_UNKNOWN_ENCODING | - | - | - | Unknown encoding: nope
+write 1 threw TypeError | ERR_INVALID_ARG_TYPE | - | - | - | The "buf" argument must be an instance of Buffer, TypedArray, or DataView. Received type number (1)
+write a string => abc
+write a view => AB
+text => abc
+StringDecoder {encoding}

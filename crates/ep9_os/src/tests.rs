@@ -10,6 +10,7 @@ use super::*;
 static ONE: Mutex<()> = Mutex::new(());
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn the_facts_of_the_system() {
     let u = uname().unwrap();
     assert!(!u.sysname.is_empty() && !u.release.is_empty() && !u.machine.is_empty());
@@ -45,6 +46,7 @@ fn the_facts_of_the_system() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn a_closed_number_has_no_kind() {
     assert_eq!(fd_kind(-1), FdKind::Unknown);
     assert_eq!(fd_kind(987_654), FdKind::Unknown);
@@ -94,6 +96,7 @@ mod unix {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn kinds() {
         let (r, w) = io::pipe().unwrap();
         assert_eq!(
@@ -118,6 +121,7 @@ mod unix {
 
     /// A full pipe takes a part and never waits; with a reader the rest goes too.
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn a_full_pipe_never_waits() {
         let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         let (r, w) = io::pipe().unwrap();
@@ -128,6 +132,7 @@ mod unix {
 
     /// Two programs can write lines to one pipe: a short text that has no room goes as a whole, later.
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn a_short_text_is_never_cut() {
         let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut r, w) = io::pipe().unwrap();
@@ -145,6 +150,7 @@ mod unix {
 
     /// A write that waits (a terminal) waits also if another program has made the file non-blocking.
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn a_write_that_waits_on_a_file_that_does_not() {
         let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         let (mut a, b) = UnixStream::pair().unwrap();
@@ -195,6 +201,7 @@ mod unix {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn a_wait_ends_with_input_the_end_or_a_cancel() {
         let (r, mut w) = io::pipe().unwrap();
         let fd = r.as_raw_fd();
@@ -218,6 +225,7 @@ mod unix {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn groups_and_ids() {
         assert!(ids::groups().unwrap().contains(&ids::effective_gid()));
         let e = ids::set_uid(&ids::Id::Name("no-such-user-here".into()));
@@ -230,6 +238,7 @@ mod unix {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn the_flood_of_a_reader() {
         // Reads of a pipe that another process made non-blocking wait instead of giving an error.
         let (mut a, b) = UnixStream::pair().unwrap();
@@ -249,6 +258,7 @@ mod unix {
 /// A child process that ends with [`exit_now`]: the status arrives, and the text in std's buffer does not
 /// (nothing of a normal exit runs), also with a thread that never ends.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn an_exit_that_waits_for_nothing() {
     const CHILD: &str = "EP9_OS_EXIT_NOW";
     if std::env::var_os(CHILD).is_some() {

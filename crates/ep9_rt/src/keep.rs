@@ -205,6 +205,23 @@ pub(crate) fn call<'s>(
     call_entry(cx, entry, &format!("K.cb[{id}]"))
 }
 
+/// Calls `K.cb[id]`, the entry `[step]` or `[step, id]` of a call of `node:fs`, as `step(id, true)`. The entry
+/// stays (`node/fs/work.rs`, `last_calls`).
+pub(crate) fn call_early<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, id: u32) -> JsResult<()> {
+    let cb = cb_table(cx, k)?;
+    let Some(entry) = cx.get_index(cb, u64::from(id))?.as_array() else {
+        return Ok(());
+    };
+    let step = cx.get_index(entry, 0)?;
+    let kept = if length(cx, entry)? > 1 {
+        cx.get_index(entry, 1)?
+    } else {
+        Local::undefined()
+    };
+    cx.call(step, Local::undefined(), &[kept, Local::boolean(true)])?;
+    Ok(())
+}
+
 /// Calls the entry `[fn, ...args]` with `this` undefined. Its items go to a scratch list first
 /// (reading them can run JS: a getter), then to the arguments of the call (no JS between).
 fn call_entry<'s>(cx: &mut Cx<'s>, entry: Local<'s>, what: &str) -> JsResult<()> {

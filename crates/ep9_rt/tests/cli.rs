@@ -726,19 +726,16 @@ fn a_path_that_is_not_utf8_is_an_error() {
     );
 }
 
-/// The usual calls of `node:fs` run no JS file, and what they make has node's form.
+/// The usual calls of `node:fs` run no JS file, and what they make has node's form. (The names and lengths
+/// of all functions: `tests/e2e/fs/args.js`, `import_all.mjs`.)
 #[test]
 fn the_shape_of_node_fs() {
     let src = "const fs = require('fs');\
-               console.log(Object.keys(fs).join(), fs.promises === require('fs/promises'));\
-               console.log(Object.values(fs).map((f) => typeof f === 'function' ? `${f.name} ${f.length}` : typeof f).join());\
-               console.log(Object.values(fs.promises).map((f) => `${f.name} ${f.length}`).join(), fs.realpathSync.native.length);\
+               console.log(fs.promises === require('fs/promises'), fs.realpathSync.native.length, fs.realpath.native.length);\
                console.log(fs.Stats === fs.Stats, fs.statSync('.') instanceof fs.Stats, fs.Dirent.name);\
                fs.Stats = 5; console.log(fs.Stats, delete fs.Dirent, fs.Dirent, typeof fs.statSync('.').isFile);";
     let out = ep9rt(&["-e", src], &[]);
-    let want = "appendFileSync,closeSync,existsSync,fstatSync,lstat,lstatSync,mkdirSync,openSync,readdir,readdirSync,readFile,readFileSync,readSync,realpathSync,rmSync,stat,statSync,unlinkSync,writeFileSync,writeSync,Dirent,Stats,promises true\n\
-                appendFileSync 3,closeSync 1,existsSync 1,fstatSync 1,lstat 1,lstatSync 1,mkdirSync 2,openSync 3,readdir 3,readdirSync 2,readFile 3,readFileSync 2,readSync 5,realpathSync 2,rmSync 2,stat 1,statSync 1,unlinkSync 1,writeFileSync 3,writeSync 5,Dirent 3,Stats 14,object\n\
-                lstat 1,mkdir 2,readdir 2,readFile 2,stat 1,writeFile 3 2\n\
+    let want = "true 2 3\n\
                 true true Dirent\n\
                 5 true undefined function\n";
     assert_eq!(
@@ -791,4 +788,596 @@ fn the_real_path_of_a_pipe() {
         .output()
         .expect("run ep9rt");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "true\n", "{out:?}");
+}
+
+/// Runs `src` with pipes for its standard streams. When it wrote a first line to stderr, stdin gets
+/// `input` and its end, and somebody reads stdout. The status, and what came from stdout and stderr. A
+/// program that waits for ever is killed after 30 s.
+fn with_late_input(src: &str, input: &[u8]) -> (Option<i32>, String, String) {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::process::Stdio;
+    use std::time::Duration;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ep9rt"))
+        .args(["-e", src])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run ep9rt");
+    let mut stdin = child.stdin.take().expect("stdin");
+    let mut err = BufReader::new(child.stderr.take().expect("stderr"));
+    let (send, lines) = std::sync::mpsc::channel();
+    let mut stdout = child.stdout.take().expect("stdout");
+    let more = std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = err.read_line(&mut line);
+        let _ = send.send(line.clone());
+        let _ = err.read_to_string(&mut line);
+        line
+    });
+    let there = lines.recv_timeout(Duration::from_secs(30)).is_ok();
+    if there {
+        // (EPIPE: the program ended)
+        let _ = stdin.write_all(input);
+    }
+    drop(stdin);
+    let out = std::thread::spawn(move || {
+        let mut text: Vec<u8> = Vec::new();
+        let _ = stdout.read_to_end(&mut text);
+        String::from_utf8_lossy(&text).into_owned()
+    });
+    let began = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait().expect("the end of ep9rt") {
+            Some(status) => break Some(status),
+            None if there && began.elapsed() < Duration::from_secs(30) => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            None => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    assert!(there, "no line in 30 s: {src}");
+    assert!(status.is_some(), "no end in 30 s: {src}");
+    let out = out.join().expect("stdout");
+    (
+        status.and_then(|s| s.code()),
+        out,
+        more.join().expect("stderr"),
+    )
+}
+
+/// An async read of a pipe with no bytes waits, and the rest of the program goes on: the input comes
+/// only after a timer ran. More reads of one file keep their order.
+#[test]
+fn a_read_that_waits_does_not_stop_the_program() {
+    let timer = "const fs = require('fs'), b = Buffer.alloc(9); let n = 0; \
+                 const t = setInterval(() => { if (++n === 3) { clearInterval(t); console.error('timer'); } }, 1);";
+    for (call, want) in [
+        (
+            "fs.read(0, b, (e, n) => console.log(e, n, b.toString('latin1', 0, n)))",
+            "null 5 hello\n",
+        ),
+        (
+            "fs.readv(0, [b.subarray(0, 2), b.subarray(2)], (e, n) => console.log(e, n, b.toString('latin1', 0, n)))",
+            "null 5 hello\n",
+        ),
+        (
+            "fs.readFile(0, 'utf8', (e, s) => console.log(e, s))",
+            "null hello\n",
+        ),
+        (
+            "fs.createReadStream(null, { fd: 0, encoding: 'utf8' }).on('data', (s) => console.log(s)).on('end', () => console.log('end'))",
+            "hello\nend\n",
+        ),
+        (
+            "for (const c of 'abc') fs.read(0, Buffer.alloc(2), (e, n, b) => console.log(c, n, b.toString('latin1', 0, n)))",
+            "a 2 he\nb 2 ll\nc 1 o\n",
+        ),
+        (
+            "fs.read(0, b, (e, n) => console.log(e, n)); fs.close(0, (e) => console.log('closed', e))",
+            "closed null\nnull 5\n",
+        ),
+        (
+            "fs.read(0, b, () => console.log('read')); setTimeout(() => process.exit(7), 20)",
+            "",
+        ),
+    ] {
+        // (the last one ends with no input)
+        let input: &[u8] = if want.is_empty() { b"" } else { b"hello" };
+        let src = if want.is_empty() {
+            format!("console.error('timer'); const fs = require('fs'), b = Buffer.alloc(9); {call}")
+        } else {
+            format!("{timer} {call}")
+        };
+        let (code, out, err) = with_late_input(&src, input);
+        if want.is_empty() {
+            // (the pipe can end before the program does)
+            assert!(
+                code == Some(7) && matches!(out.as_str(), "" | "read\n"),
+                "{call}: {out} {err}"
+            );
+        } else {
+            assert_eq!(
+                (code, out.as_str(), err.as_str()),
+                (Some(0), want, "timer\n"),
+                "{call}"
+            );
+        }
+    }
+}
+
+/// An async write to a pipe that nobody reads waits, and the rest of the program goes on; the bytes come
+/// in the order of the calls.
+#[test]
+fn a_write_that_waits_does_not_stop_the_program() {
+    let src = "const fs = require('fs'); console.log('first'); let n = 0, done = ''; \
+               fs.write(1, 'a'.repeat(300000), (e, n) => done += `${e} ${n},`); \
+               fs.write(1, 'b'.repeat(3), (e, n) => done += `${e} ${n},`); \
+               fs.writev(1, [Buffer.from('c'), Buffer.from('d')], (e, n) => { done += `${e} ${n}`; fs.writeSync(2, done); }); \
+               const t = setInterval(() => { if (++n === 3) { clearInterval(t); console.error('timer'); } }, 1);";
+    let (code, out, err) = with_late_input(src, b"");
+    assert_eq!(
+        (code, err.as_str()),
+        (Some(0), "timer\nnull 300000,null 3,null 2")
+    );
+    assert!(
+        out == format!("first\n{}bbbcd", "a".repeat(300_000)),
+        "{}",
+        out.len()
+    );
+}
+
+/// A FIFO opens when both ends are there: an async open of one end waits, and the program opens the other.
+#[cfg(unix)]
+#[test]
+fn both_ends_of_a_fifo_in_one_program() {
+    let at = std::env::temp_dir().join(format!("ep9_rt_fifo_{}", std::process::id()));
+    let _ = std::fs::remove_file(&at);
+    let made = Command::new("mkfifo").arg(&at).status().expect("mkfifo");
+    assert!(made.success());
+    let head = format!(
+        "const fs = require('fs'), at = {:?}, o = 'utf8';",
+        at.display().to_string()
+    );
+    for (body, want) in [
+        (
+            "fs.createReadStream(at, o).on('data', (s) => console.log(s)).on('end', () => console.log('end')); \
+             fs.createWriteStream(at).end('hello')",
+            "hello\nend\n",
+        ),
+        (
+            "fs.promises.readFile(at, o).then((s) => console.log(s)); fs.promises.writeFile(at, 'x'.repeat(200000)).then(() => console.log('written')); \
+             setTimeout(() => {}, 1)",
+            "",
+        ),
+        (
+            // (no readSync: it would wait for the callback of the other end, if this one comes first)
+            "fs.open(at, 'r', (e, r) => { fs.read(r, Buffer.alloc(9), (e, n) => console.log(e, n)); }); \
+             fs.open(at, 'w', (e, w) => { fs.writeSync(w, 'abc'); fs.closeSync(w); })",
+            "null 3\n",
+        ),
+        (
+            "const c = fs.constants; fs.open(at, c.O_RDONLY | c.O_NONBLOCK, (e, r) => { console.log(e, r > 2); })",
+            "null true\n",
+        ),
+        (
+            "fs.copyFile(at, at + '.copy', () => { console.log('copied'); fs.unlink(at + '.copy', () => {}); }); \
+             fs.open(at, 'w', (e, w) => fs.closeSync(w))",
+            "copied\n",
+        ),
+    ] {
+        let src = format!("{head} console.error('on'); {body}");
+        let (code, out, err) = with_late_input(&src, b"");
+        assert_eq!((code, err.as_str()), (Some(0), "on\n"), "{body}");
+        if want.is_empty() {
+            // (which of the two ends comes first is the system's)
+            let long = "x".repeat(200_000);
+            assert!(
+                out.contains("written\n") && out.contains(&long),
+                "{}",
+                out.len()
+            );
+        } else {
+            assert_eq!(out, want, "{body}");
+        }
+    }
+    std::fs::remove_file(&at).expect("the fifo");
+}
+
+/// An error that comes after a call has waited: the reader of a FIFO goes away while a thread writes, and a FIFO that is
+/// no folder. Each form hears of it, those of whole files too.
+#[cfg(unix)]
+#[test]
+fn an_error_of_a_call_that_waited() {
+    let at = std::env::temp_dir().join(format!("ep9_rt_fifo_error_{}", std::process::id()));
+    let _ = std::fs::remove_file(&at);
+    let made = Command::new("mkfifo").arg(&at).status().expect("mkfifo");
+    assert!(made.success());
+    let src = format!(
+        "const fs = require('fs'), P = fs.promises, at = {:?}, big = Buffer.alloc(3e6), {{ O_DIRECTORY }} = fs.constants; \
+         const cb = (k, ...a) => new Promise((yes, no) => fs[k](at, ...a, (e) => e ? no(e) : yes())); \
+         const handle = async (f) => {{ const h = await P.open(at, 'w'); try {{ await f(h); }} finally {{ await h.close(); }} }}; \
+         const writes = {{ \
+           writeFile: () => cb('writeFile', big), appendFile: () => cb('appendFile', big), 'P.writeFile': () => P.writeFile(at, big), \
+           'P.writeFile parts': () => P.writeFile(at, [big, big]), 'P.appendFile': () => P.appendFile(at, big), 'h.writeFile': () => handle((h) => h.writeFile(big)), \
+         }}; \
+         const opens = {{ open: () => cb('open', O_DIRECTORY), readFile: () => cb('readFile', {{ flag: O_DIRECTORY }}), 'P.open': () => P.open(at, O_DIRECTORY), 'P.readFile': () => P.readFile(at, {{ flag: O_DIRECTORY }}) }}; \
+         (async () => {{ \
+           for (const k in writes) {{ \
+             const gone = new Promise((r) => fs.open(at, 'r', (e, fd) => setTimeout(() => {{ fs.closeSync(fd); r(); }}, 20))); \
+             await writes[k]().then(() => console.log(k, 'ok'), (e) => console.log(k, e.code, e.syscall)); await gone; \
+           }} \
+           for (const k in opens) await opens[k]().then(() => console.log(k, 'ok'), (e) => console.log(k, e.code, e.syscall)); \
+         }})();",
+        at.display().to_string()
+    );
+    let out = ep9rt(&["-e", &src], &[]);
+    std::fs::remove_file(&at).expect("the fifo");
+    let mut want = String::new();
+    for k in [
+        "writeFile",
+        "appendFile",
+        "P.writeFile",
+        "P.writeFile parts",
+        "P.appendFile",
+        "h.writeFile",
+    ] {
+        want += &format!("{k} EPIPE write\n");
+    }
+    for k in ["open", "readFile", "P.open", "P.readFile"] {
+        want += &format!("{k} ENOTDIR open\n");
+    }
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (Some(0), want.as_str(), "")
+    );
+}
+
+/// The main thread closes a file while calls with its number wait for their turn, and a worker opens another
+/// file, which gets the same number. (Windows: one table of numbers for all threads. unix: the system.) The
+/// calls are `EBADF`, and the file of the worker keeps its bytes.
+#[test]
+fn a_late_write_does_not_reach_the_file_of_a_worker() {
+    let src = "const fs = require('fs'), path = require('path'), { Worker } = require('worker_threads'); \
+         const top = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ep9_rt_late_')), at = path.join(top, 'w'); \
+         const flag = new Int32Array(new SharedArrayBuffer(12)), out = []; \
+         const w = new Worker(`const fs = require('fs'), { flag, at } = require('worker_threads').workerData; \
+           Atomics.wait(flag, 0, 0); const fd = fs.openSync(at, 'w'); fs.writeSync(fd, 'own'); flag[1] = fd; \
+           Atomics.store(flag, 2, 1); Atomics.notify(flag, 2); setTimeout(() => fs.closeSync(fd), 100);`, \
+           { eval: true, workerData: { flag, at } }); \
+         w.on('online', () => { \
+           const fd = fs.openSync(path.join(top, 'm'), 'w'), end = (e) => out.push(e && e.code); \
+           fs.write(fd, 'late', 0, end); fs.writev(fd, [Buffer.from('late')], 0, end); fs.writeFile(fd, 'late', end); \
+           fs.appendFile(fd, 'late', end); fs.ftruncate(fd, 0, end); fs.closeSync(fd); \
+           Atomics.store(flag, 0, 1); Atomics.notify(flag, 0); Atomics.wait(flag, 2, 0); out.push(flag[1] === fd); \
+         }); \
+         w.on('exit', () => { console.log(out.join(), fs.readFileSync(at, 'utf8')); fs.rmSync(top, { recursive: true }); });";
+    let out = ep9rt(&["-e", src], &[]);
+    let want = "true,EBADF,EBADF,EBADF,EBADF,EBADF own\n";
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (Some(0), want, "")
+    );
+}
+
+/// Many removals at once with few open files (`ulimit -n`): a removal has folders open from one turn to the
+/// next, so some wait for others.
+#[cfg(unix)]
+#[test]
+fn many_removals_with_few_open_files() {
+    let src = "const fs = require('fs'), path = require('path'); \
+         const top = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ep9_rt_many_')); \
+         const all = Array.from({ length: 100 }, (_, i) => path.join(top, String(i))); \
+         for (const at of all) { fs.mkdirSync(at); for (let i = 0; i < 300; i++) fs.writeFileSync(path.join(at, String(i)), ''); } \
+         Promise.allSettled(all.map((at) => fs.promises.rm(at, { recursive: true }))).then((r) => { \
+           console.log(r.find((x) => x.status === 'rejected')?.reason.code, fs.readdirSync(top).length); \
+           fs.rmSync(top, { recursive: true }); \
+         })";
+    let out = Command::new("sh")
+        .args(["-c", "ulimit -n 64 && exec \"$0\" -e \"$1\""])
+        .args([env!("CARGO_BIN_EXE_ep9rt"), src])
+        .output()
+        .expect("run ep9rt");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "undefined 0\n",
+        "{out:?}"
+    );
+}
+
+/// `.` as the folder to remove is no name: the async forms remove nothing. (`fs.rmSync` is the C++ library
+/// in node: it removes what is in the folder first, but on Windows, where the folder is in use.)
+#[test]
+fn the_current_folder_is_not_removed() {
+    let top = std::env::temp_dir().join(format!("ep9_rt_dot_{}", std::process::id()));
+    std::fs::create_dir_all(top.join("d")).expect("a folder");
+    std::fs::write(top.join("d").join("x"), "x").expect("a file");
+    let mut calls = vec![
+        "fs.rm('.', o, (e) => console.log(e.syscall))",
+        "fs.promises.rm('.', o).catch((e) => console.log(e.syscall))",
+    ];
+    if cfg!(windows) {
+        calls.push("try { fs.rmSync('.', o) } catch (e) { console.log(e.code === 'EPERM' ? 'rmdir' : e.code) }");
+    }
+    for call in calls {
+        let src =
+            format!("const fs = require('fs'), o = {{ recursive: true, force: true }}; {call}");
+        let out = Command::new(env!("CARGO_BIN_EXE_ep9rt"))
+            .args(["-e", &src])
+            .current_dir(&top)
+            .output()
+            .expect("run ep9rt");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "rmdir\n",
+            "{call} {out:?}"
+        );
+        assert!(top.join("d").join("x").exists(), "{call}");
+    }
+    std::fs::remove_dir_all(&top).expect("the folder");
+}
+
+/// What ep9 does on purpose and node does not: a write has its bytes at its turn and not at the call. So a buffer
+/// that is transferred meanwhile is an error (node writes what is in the memory), and also a number that is closed
+/// meanwhile: the next file has it, and keeps its bytes (in node it is chance).
+#[test]
+fn fs_a_buffer_or_a_number_that_is_gone_at_the_turn() {
+    let src = r#"process.chdir(require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'ep9_rt_gone_')));
+const fs = require('fs');
+const cb = (k, ...a) => new Promise((r) => fs[k](...a, (e, v) => r(e ?? v)));
+const parts = () => [Buffer.from('first,'), Buffer.from(new ArrayBuffer(3)).fill('b'), Buffer.from(',last')];
+(async () => {
+  const h = await fs.promises.open('gone', 'w+'), { fd } = h;
+  const cork = (l) => new Promise((done) => {
+    const s = fs.createWriteStream('gone');
+    s.on('error', done).on('close', () => done('closed'));
+    s.on('ready', () => setImmediate(() => { s.cork(); for (const c of l) s.write(c); s.end(); l[1].buffer.transfer(); }));
+  });
+  const calls = { write: (l) => cb('write', fd, l[1]), writev: (l) => cb('writev', fd, l, 0), 'h.write': (l) => h.write(l[1]), 'h.writev': (l) => h.writev(l, 0), cork };
+  for (const k in calls) {
+    fs.ftruncateSync(fd);
+    const l = parts(), made = calls[k](l);
+    if (k !== 'cork') l[1].buffer.transfer();
+    const v = await made.catch((e) => e);
+    console.log(k, v.code, fs.statSync('gone').size);
+  }
+  await h.close();
+  for (const [k, ...a] of [['write', 'new'], ['writev', [Buffer.from('new')]], ['writeFile', 'new'], ['appendFile', 'new'], ['ftruncate', 0]]) {
+    fs.writeFileSync('other', 'old');
+    const fd = fs.openSync('gone', 'w'), made = cb(k, fd, ...a);
+    fs.closeSync(fd);
+    const next = fs.openSync('other', 'r+'), v = await made;
+    console.log(k, fd === next, v?.code, v?.syscall, fs.readFileSync('other', 'utf8'));
+    fs.closeSync(next);
+  }
+  const dir = process.cwd();
+  process.chdir('..');
+  fs.rmSync(dir, { recursive: true });
+})();
+"#;
+    let out = ep9rt(&["-e", src], &[]);
+    let mut want = String::new();
+    for k in ["write", "writev", "h.write", "h.writev", "cork"] {
+        want += &format!("{k} ERR_INVALID_STATE 0\n");
+    }
+    for k in ["write", "writev", "writeFile", "appendFile"] {
+        want += &format!("{k} true EBADF write old\n");
+    }
+    want += "ftruncate true EBADF ftruncate old\n";
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (Some(0), want.as_str(), "")
+    );
+}
+
+/// `terminate()` while a worker waits between two steps of a copy: the target is whole when the event `exit` comes.
+#[test]
+fn a_copy_of_a_worker_that_is_terminated_is_whole() {
+    let src = "const fs = require('fs'), path = require('path'), { Worker } = require('worker_threads'); \
+         const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ep9_rt_copy_')), p = (n) => path.join(dir, n), size = 8e7; \
+         fs.writeFileSync(p('from'), Buffer.alloc(size, 'x')); \
+         const flag = new Int32Array(new SharedArrayBuffer(4)); \
+         const w = new Worker(`const fs = require('fs'), { parentPort, workerData: { from, to, flag } } = require('worker_threads'); \
+           fs.copyFile(from, to, () => {}); \
+           setImmediate(() => setImmediate(() => { parentPort.postMessage(1); Atomics.wait(flag, 0, 0); }));`, { eval: true, workerData: { from: p('from'), to: p('to'), flag } }); \
+         w.on('message', () => w.terminate()).on('exit', (code) => { \
+           console.log(code, fs.readFileSync(p('to')).equals(fs.readFileSync(p('from')))); \
+           fs.rmSync(dir, { recursive: true }); });";
+    let out = ep9rt(&["-e", src], &[]);
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (Some(0), "1 true\n", "")
+    );
+}
+
+/// An async call with a relative path, then `process.chdir`. On Windows node makes the path absolute at the call; on
+/// unix the system does it when a thread makes the call, which is nearly always later (M: 58 to 60 of 60 calls).
+/// Also in a worker, whose current directory the main thread changes.
+#[test]
+fn an_async_call_and_a_change_of_the_current_directory() {
+    let src = "const fs = require('fs'), path = require('path'), { Worker } = require('worker_threads'), P = fs.promises; \
+         const top = fs.realpathSync(fs.mkdtempSync(path.join(require('os').tmpdir(), 'ep9_rt_cwd_'))), old = process.cwd(); \
+         for (const d of 'ab') { fs.mkdirSync(path.join(top, d, 'dir'), { recursive: true }); fs.writeFileSync(path.join(top, d, 'f'), d); fs.writeFileSync(path.join(top, d, 'dir', d), ''); } \
+         const calls = { \
+           readFile: () => P.readFile('f', 'utf8'), readdir: async () => (await P.readdir('dir'))[0], \
+           realpath: async () => path.basename(path.dirname(await P.realpath('f'))), \
+           opendir: async () => { const d = await P.opendir('dir'), e = await d.read(); await d.close(); return e.name; }, \
+           copyFile: async () => { await P.copyFile('f', 'c'); const d = 'ab'.split('').find((d) => fs.existsSync(path.join(top, d, 'c'))); fs.unlinkSync(path.join(top, d, 'c')); return d; }, \
+           stream: () => new Promise((r) => fs.createReadStream('f', 'utf8').on('data', r)), \
+           realpathCallback: () => new Promise((r) => fs.realpath('f', (e, at) => r(path.basename(path.dirname(at))))), \
+           mkdtempDisposable: async () => { await (await P.mkdtempDisposable('t-')).remove(); return [...fs.readdirSync(path.join(top, 'a')), ...fs.readdirSync(path.join(top, 'b'))].join(''); }, \
+         }; \
+         const flag = new Int32Array(new SharedArrayBuffer(8)); \
+         const code = `const fs = require('fs'), { parentPort, workerData: flag } = require('worker_threads'); \
+           const out = []; fs.readFile('f', 'utf8', (e, s) => { out.push(s, require('path').basename(process.cwd())); parentPort.postMessage(out.join(' ')); }); \
+           out.push(require('path').basename(process.cwd())); Atomics.store(flag, 0, 1); Atomics.notify(flag, 0); Atomics.wait(flag, 1, 0);`; \
+         (async () => { \
+           for (const k in calls) { process.chdir(path.join(top, 'a')); const p = calls[k](); process.chdir(path.join(top, 'b')); console.log(k, await p, path.basename(process.cwd())); } \
+           process.chdir(path.join(top, 'a')); const w = new Worker(code, { eval: true, workerData: flag }); \
+           const said = new Promise((r) => w.on('message', r)); Atomics.wait(flag, 0, 0); process.chdir(path.join(top, 'b')); \
+           Atomics.store(flag, 1, 1); Atomics.notify(flag, 1); console.log('worker', await said); \
+           process.chdir(old); w.on('exit', () => fs.rmSync(top, { recursive: true })); \
+         })();";
+    let out = ep9rt(&["-e", src], &[]);
+    let at = if cfg!(windows) { "a" } else { "b" };
+    let mut want = String::new();
+    for k in ["readFile", "readdir", "realpath", "opendir", "copyFile"] {
+        want += &format!("{k} {at} b\n");
+    }
+    // (a stream opens its file one tick later)
+    want += "stream b b\n";
+    // (node makes this path absolute at the call on each system)
+    want += "realpathCallback a b\n";
+    // (the folder is where the call made it: nothing stays)
+    want += "mkdtempDisposable dirfdirf b\n";
+    want += &format!("worker a {at} b\n");
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (Some(0), want.as_str(), "")
+    );
+}
+
+/// An async call of `node:fs` right before the end is made, before the event `exit` and also in it, in a program
+/// and in a worker. (`tests/e2e/fs/at_exit.js` has the calls that node always makes; it can lose those of a worker.)
+#[test]
+fn a_call_before_the_end_is_made() {
+    let calls = "const w = (n) => fs.openSync(p(n), 'w'), no = () => fs.writeSync(1, 'no'); \
+                 fs.unlink(p('f'), no); fs.write(w('w'), 'text', no); fs.copyFile(p('g'), p('c'), no); \
+                 fs.promises.mkdir(p('d')).then(no); fs.promises.rm(p('t'), { recursive: true }).then(no); \
+                 const fd = w('e'); fs.write(fd, 'call,', no); fs.write(fd, 'next,', no); \
+                 process.on('exit', () => { fs.writeSync(fd, 'event,'); fs.write(fd, 'last', no); });";
+    let src = format!(
+        "const fs = require('fs'), path = require('path'), {{ Worker }} = require('worker_threads'); \
+         const top = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ep9_rt_end_')), dir = path.join(top, 'x'); \
+         const show = (at) => fs.readdirSync(at, {{ withFileTypes: true }}).map((e) => e.name + (e.isFile() ? '=' + fs.readFileSync(path.join(at, e.name), 'utf8') : '/')).sort().join(' '); \
+         const head = `const fs = require('fs'), p = (n) => require('path').join(${{JSON.stringify(dir)}}, n); {calls}`; \
+         const ends = {{ exit: 'process.exit()', really: 'process.reallyExit(0)', throw: 'throw 1', reject: 'Promise.reject(1)' }}; \
+         const job = head.slice(0, head.indexOf('const w =')) + `process.on('exit', () => Promise.resolve().then(() => fs.unlink(p('f'), () => {{}})))`; \
+         (async () => {{ \
+           for (const k in ends) for (const where of ['program', 'worker']) {{ \
+             fs.mkdirSync(path.join(dir, 't'), {{ recursive: true }}); \
+             for (const n of 'fg') fs.writeFileSync(path.join(dir, n), n); \
+             if (where === 'program') require('child_process').spawnSync(process.execPath, ['-e', head + ends[k]], {{ stdio: ['ignore', 'inherit', 'ignore'] }}); \
+             else await new Promise((r) => new Worker(head + ends[k], {{ eval: true }}).on('error', () => {{}}).on('exit', r)); \
+             console.log(k, where, show(dir)); fs.rmSync(dir, {{ recursive: true }}); \
+           }} \
+           fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, 'f'), 'f'); \
+           await new Promise((r) => new Worker(job, {{ eval: true }}).on('exit', r)); \
+           console.log('job', show(dir) === ''); \
+           fs.rmSync(top, {{ recursive: true }}); \
+         }})();"
+    );
+    let out = ep9rt(&["-e", &src], &[]);
+    let mut want = String::new();
+    for end in ["exit", "really", "throw", "reject"] {
+        for place in ["program", "worker"] {
+            let event = if end == "really" { "" } else { "event,last" };
+            want += &format!("{end} {place} c=g d/ e=call,next,{event} g=g t/ w=text\n");
+        }
+    }
+    // (a job behind the event 'exit' of a worker)
+    want += "job true\n";
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (Some(0), want.as_str(), "")
+    );
+}
+
+/// `process.exit()` waits for a write to a pipe whose reader comes late (node waits too), and does not wait
+/// for a FIFO that nobody opens (node waits without end).
+#[cfg(unix)]
+#[test]
+fn the_exit_waits_for_a_write_and_not_for_a_fifo() {
+    let src = "const fs = require('fs'); fs.write(1, 'x'.repeat(300000), () => console.log('no')); \
+               setTimeout(() => { console.error('exit'); process.exit(3); }, 20);";
+    let (code, out, err) = with_late_input(src, b"");
+    assert_eq!(
+        (code, out.len(), err.as_str()),
+        (Some(3), 300_000, "exit\n")
+    );
+
+    let at = std::env::temp_dir().join(format!("ep9_rt_fifo_exit_{}", std::process::id()));
+    let _ = std::fs::remove_file(&at);
+    let made = Command::new("mkfifo").arg(&at).status().expect("mkfifo");
+    assert!(made.success());
+    for call in [
+        "fs.open(at, 'r', no)",
+        "fs.copyFile(at, at + '.copy', no)",
+        "fs.readFile(at, no)",
+    ] {
+        for end in ["process.exit(3)", "setTimeout(() => process.exit(3), 20)"] {
+            let src = format!(
+                "const fs = require('fs'), at = {:?}, no = () => console.log('no'); console.error('on'); {call}; {end}",
+                at.display().to_string()
+            );
+            let (code, out, _) = with_late_input(&src, b"");
+            assert_eq!((code, out.as_str()), (Some(3), ""), "{call} {end}");
+        }
+    }
+    std::fs::remove_file(&at).expect("the fifo");
+}
+
+/// `process.exit()` while a write waits for a slow reader: the limit is 10 seconds in which the reader takes nothing,
+/// however long all of it takes. (node waits without end.)
+#[test]
+fn the_exit_waits_for_a_slow_reader_of_a_write() {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    use std::time::Duration;
+    let src =
+        "const fs = require('fs'); fs.write(1, Buffer.alloc(6e5, 'x'), () => {}); process.exit(3)";
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ep9rt"))
+        .args(["-e", src])
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("run ep9rt");
+    let mut from = child.stdout.take().expect("stdout");
+    std::thread::sleep(Duration::from_secs(5));
+    let mut part = [0; 4_096];
+    let mut n = 0;
+    for _ in 0..80 {
+        n += from.read(&mut part).expect("a read");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let mut rest = Vec::new();
+    from.read_to_end(&mut rest).expect("a read");
+    assert_eq!(n + rest.len(), 600_000);
+    assert_eq!(child.wait().expect("the end").code(), Some(3));
+}
+
+/// `process.exit()` where the stack is full: there is no room for the calls that wait, nor for the texts that wait in a
+/// stream. Both are made on an empty stack, in their order.
+#[test]
+fn a_call_before_an_exit_at_the_end_of_the_stack_is_made() {
+    let deep = "(function f() { try { f(); } catch { process.exit(3); } })()";
+    let src = format!(
+        "const fs = require('fs'), path = require('path'); \
+         const top = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ep9_rt_deep_')), p = (n) => path.join(top, n), no = () => {{}}; \
+         if (process.env.EP9_DEEP) {{ \
+           const p = (n) => path.join(process.env.EP9_DEEP, n), fd = fs.openSync(p('w'), 'w'); fs.rmdirSync(top); \
+           fs.unlink(p('lock'), no); fs.write(fd, 'a', no); fs.write(fd, 'b', no); fs.close(fd, no); fs.promises.copyFile(p('w'), p('c')).then(no); \
+           {deep}; \
+         }} else {{ \
+           fs.writeFileSync(p('lock'), ''); \
+           const r = require('child_process').spawnSync(process.execPath, ['-e', process.env.EP9_SRC], {{ env: {{ ...process.env, EP9_DEEP: top }}, encoding: 'utf8' }}); \
+           console.log(r.status, r.stderr, fs.readdirSync(top).sort().map((n) => n + '=' + fs.readFileSync(p(n), 'utf8')).join(' ')); \
+           fs.rmSync(top, {{ recursive: true }}); \
+         }}"
+    );
+    let out = ep9rt(&["-e", &src], &[("EP9_SRC", &src)]);
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (Some(0), "3  c=ab w=ab\n", "")
+    );
+
+    let texts = format!(
+        "console.error('on'); process.stdout.write('x'.repeat(3e5)); process.stdout.write('A'); process.stdout.write('B'); {deep}"
+    );
+    let (code, out, _) = with_late_input(&texts, b"");
+    assert_eq!((code, out.len()), (Some(3), 300_002));
+    assert!(out.ends_with("xAB"));
 }

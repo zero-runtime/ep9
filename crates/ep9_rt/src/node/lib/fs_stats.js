@@ -133,12 +133,13 @@
 
   Object.setPrototypeOf(Stats.prototype, StatsBase.prototype);
   Object.setPrototypeOf(Stats, StatsBase);
-  Object.defineProperties(Stats.prototype, {
+  const lazyDateFields = {
     atime: lazyDateField('atime'),
     mtime: lazyDateField('mtime'),
     ctime: lazyDateField('ctime'),
     birthtime: lazyDateField('birthtime'),
-  });
+  };
+  Object.defineProperties(Stats.prototype, lazyDateFields);
 
   Stats.prototype._checkModeProperty = function(property) {
     if (isWindows && (property === S_IFIFO || property === S_IFBLK ||
@@ -148,8 +149,48 @@
     return (this.mode & S_IFMT) === property;
   };
 
-  // The Stats of the 18 numbers of the binding.
+  const kNsPerMsBigInt = 1_000_000n;
+  const nsFromTimeSpecBigInt = (sec, nsec) => sec * 1_000_000_000n + nsec;
+
+  function BigIntStats(dev, mode, nlink, uid, gid, rdev, blksize,
+                       ino, size, blocks,
+                       atimeNs, mtimeNs, ctimeNs, birthtimeNs) {
+    Reflect.apply(StatsBase, this, [dev, mode, nlink, uid, gid, rdev,
+                                    blksize, ino, size, blocks]);
+
+    this.atimeMs = atimeNs / kNsPerMsBigInt;
+    this.mtimeMs = mtimeNs / kNsPerMsBigInt;
+    this.ctimeMs = ctimeNs / kNsPerMsBigInt;
+    this.birthtimeMs = birthtimeNs / kNsPerMsBigInt;
+    this.atimeNs = atimeNs;
+    this.mtimeNs = mtimeNs;
+    this.ctimeNs = ctimeNs;
+    this.birthtimeNs = birthtimeNs;
+  }
+
+  Object.setPrototypeOf(BigIntStats.prototype, StatsBase.prototype);
+  Object.setPrototypeOf(BigIntStats, StatsBase);
+  Object.defineProperties(BigIntStats.prototype, lazyDateFields);
+
+  BigIntStats.prototype._checkModeProperty = function(property) {
+    if (isWindows && (property === S_IFIFO || property === S_IFBLK ||
+      property === S_IFSOCK)) {
+      return false;  // Some types are not available on Windows
+    }
+    return (this.mode & BigInt(S_IFMT)) === BigInt(property);
+  };
+
+  // The Stats of the 18 numbers of the binding, or the BigIntStats of 18 BigInts.
   function statsOf(s) {
+    if (typeof s[0] === 'bigint') {
+      return new BigIntStats(
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9],
+        nsFromTimeSpecBigInt(s[10], s[11]),
+        nsFromTimeSpecBigInt(s[12], s[13]),
+        nsFromTimeSpecBigInt(s[14], s[15]),
+        nsFromTimeSpecBigInt(s[16], s[17]),
+      );
+    }
     return new Stats(
       s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7], s[8], s[9],
       msFromTimeSpec(s[10], s[11]),

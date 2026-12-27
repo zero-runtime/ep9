@@ -434,6 +434,13 @@ impl Loop {
         });
     }
 
+    /// The ops that are to end, in the order of their starts.
+    pub(crate) fn ops(&self) -> Vec<u32> {
+        let mut ops: Vec<u32> = self.core.borrow().live_ops.iter().copied().collect();
+        ops.sort_unstable();
+        ops
+    }
+
     /// Something waits for another thread, which will [`Waker::post`]: the loop stays alive until
     /// [`Loop::release`].
     pub(crate) fn hold(&self) {

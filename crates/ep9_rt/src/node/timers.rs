@@ -1078,16 +1078,16 @@ fn set_ref<'s>(cx: &mut Cx<'s>, rec: &Rec<'s>, this: Local<'s>, refed: bool) -> 
     Ok(())
 }
 
-/// `n.unref(timeout)` for an embedded JS file: `timeout.unref()`, whatever a program did to the
-/// prototype.
-pub(super) fn unref_from<'s>(
+/// `timeout.ref()` or `timeout.unref()` for an embedded JS file, whatever a program did to the prototype.
+pub(super) fn set_ref_from<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     timeout: Local<'s>,
+    refed: bool,
 ) -> JsResult<()> {
     let r = keep::timers(cx, k)?;
     let rec = Rec::read(cx, r)?;
-    set_ref(cx, &rec, timeout, false)
+    set_ref(cx, &rec, timeout, refed)
 }
 
 /// `timeout.unref()`.

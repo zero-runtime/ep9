@@ -28,7 +28,7 @@
 //! | `node:tty` (and `process.stdin`, `process.stdout`, `process.stderr`) | `lib/tty.js`, `lib/colors.js` (ports of parts of node's, MIT) on `stdio.rs`, cached as `K.mods["ep9:stdio" \| "ep9:colors"]` | first use |
 //! | (the errors of system calls; what few programs use of `process`) | `uv.rs` + `lib/uv.js`, `lib/process_more.js` (ports of parts of node's, MIT), cached as `K.mods["ep9:uv" \| "ep9:process_more"]` | first use |
 //! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`: `util.types`, `format`; `inspect.rs`: `util.inspect`) + `lib/util.js`, `lib/inspect.js` (the options tables, cached as `K.mods["ep9:inspect"]`) and `lib/comparisons.js` (`isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
-//! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations, and the usual calls of the sync functions) + `lib/fs.js`, `lib/fs_async.js`, `lib/fs_stats.js` (ports of parts of node's, MIT) | first use; each JS file at the first call that needs it |
+//! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations, and the usual calls of the sync functions) + `lib/fs*.js` (ports of parts of node's, MIT) | first use; each JS file at the first call that needs it |
 //! | `node:module` | embedded JS (`lib/module*.js`, `lib/source_map.js`, ports of node's; MIT) on Rust (`module.rs`, `../module/`) | first use |
 //! | (`Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`: the V8 stack API shim, map M4 W16 S1) | `stack.rs` + `lib/stack.js` (node's default prepare, MIT), one per realm | the bootstrap (the 3 properties); `lib/stack.js` at the first call |
 //! | (`util.parseEnv`, `process.loadEnvFile`) | Rust (`dotenv.rs`: a port of node's parser, MIT) | with their modules |
@@ -92,7 +92,7 @@ pub(crate) use event_target::lazy_names;
 /// The lazy-global steps of the EventTarget globals, for the fetch globals of `web/fetch/`.
 pub(crate) use event_target::{global_value, set_lazy};
 /// The open files (`Shared::files`).
-pub(crate) use fs::{Files, SharedNumbers};
+pub(crate) use fs::{Dirs, Files, SharedNumbers, last_calls};
 /// The define of a lazy global as a data property (also for `crate::clone`).
 pub(crate) use lazy_global::settle;
 /// The older half of `node:url`, for the object that `web/url.rs` makes.
@@ -107,6 +107,7 @@ pub(crate) use perf_hooks::event_loop_utilization;
 pub(crate) use util::util_inspect;
 
 use std::rc::Rc;
+use std::sync::LazyLock;
 
 use ep9_frontend::Strictness;
 use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor, Throw};
@@ -407,33 +408,33 @@ const OS: &[&str] = &[
     "version",
 ];
 
-const FS: &[&str] = &[
-    "appendFileSync",
-    "closeSync",
-    "existsSync",
-    "fstatSync",
-    "lstat",
-    "lstatSync",
-    "mkdirSync",
-    "openSync",
-    "readdir",
-    "readdirSync",
-    "readFile",
-    "readFileSync",
-    "readSync",
-    "realpathSync",
-    "rmSync",
-    "stat",
-    "statSync",
-    "unlinkSync",
-    "writeFileSync",
-    "writeSync",
-    "Dirent",
-    "Stats",
-    "promises",
-];
+/// The named exports of `node:fs`, in one text: a table of pointers costs time at each start of the program.
+static FS: LazyLock<Box<[&str]>> = LazyLock::new(|| {
+    "\
+    Dir Dirent FileReadStream FileWriteStream ReadStream Stats Utf8Stream WriteStream \
+    _toUnixTimestamp access accessSync appendFile appendFileSync chmod chmodSync chown chownSync \
+    close closeSync constants copyFile copyFileSync cp cpSync createReadStream createWriteStream \
+    exists existsSync fchmod fchmodSync fchown fchownSync fdatasync fdatasyncSync fstat fstatSync \
+    fsync fsyncSync ftruncate ftruncateSync futimes futimesSync glob globSync lchmod lchmodSync \
+    lchown lchownSync link linkSync lstat lstatSync lutimes lutimesSync mkdir mkdirSync mkdtemp \
+    mkdtempDisposableSync mkdtempSync open openAsBlob openSync opendir opendirSync promises read \
+    readFile readFileSync readSync readdir readdirSync readlink readlinkSync readv readvSync \
+    realpath realpathSync rename renameSync rm rmSync rmdir rmdirSync stat statSync statfs \
+    statfsSync symlink symlinkSync truncate truncateSync unlink unlinkSync unwatchFile utimes \
+    utimesSync watch watchFile write writeFile writeFileSync writeSync writev writevSync"
+        .split(' ')
+        .collect::<Box<[&str]>>()
+});
 
-const FS_PROMISES: &[&str] = &["lstat", "mkdir", "readdir", "readFile", "stat", "writeFile"];
+/// The named exports of `node:fs/promises`.
+static FS_PROMISES: LazyLock<Box<[&str]>> = LazyLock::new(|| {
+    "\
+    access appendFile chmod chown constants copyFile cp glob lchmod lchown link lstat lutimes \
+    mkdir mkdtemp mkdtempDisposable open opendir readFile readdir readlink realpath rename rm \
+    rmdir stat statfs symlink truncate unlink utimes watch writeFile"
+        .split(' ')
+        .collect::<Box<[&str]>>()
+});
 
 const MODULE: &[&str] = &[
     "Module",
@@ -593,8 +594,8 @@ pub(crate) fn exports(name: &str) -> Option<&'static [&'static str]> {
         "node:events" => EVENTS,
         "node:os" => OS,
         "node:tty" => TTY,
-        "node:fs" => FS,
-        "node:fs/promises" => FS_PROMISES,
+        "node:fs" => &FS,
+        "node:fs/promises" => &FS_PROMISES,
         "node:module" => MODULE,
         "node:timers" => TIMERS,
         "node:console" => CONSOLE,

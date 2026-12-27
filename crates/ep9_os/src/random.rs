@@ -65,6 +65,7 @@ mod tests {
     /// Each length is filled to its end, and 2 calls differ. (A block of 32 zero bytes has the chance
     /// 2^-256.)
     #[test]
+    #[cfg_attr(miri, ignore)]
     fn all_bytes_are_filled() {
         for len in [0usize, 1, 32, 255, 256, 257, 1000, 70_000, (1 << 20) + 5] {
             let (mut a, mut b) = (vec![0u8; len], vec![0u8; len]);

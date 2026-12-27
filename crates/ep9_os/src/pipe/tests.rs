@@ -52,6 +52,7 @@ fn end(mut child: Child) {
 }
 
 #[test]
+#[cfg_attr(miri, ignore)]
 fn bytes_go_through() {
     let (child, mut writer, mut reader) = cat();
     let bell = Bell::new().unwrap();
@@ -73,6 +74,7 @@ fn bytes_go_through() {
 /// A start never waits, also if nobody reads; the bytes that fit are in the pipe when it comes back, also
 /// if the writer goes away then. The rest needs the reader.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn a_start_writes_in_the_call() {
     let (child, mut writer, _reader) = sleeper();
     assert!(writer.start(vec![b'x'; 5000]).unwrap());
@@ -98,6 +100,7 @@ fn a_start_writes_in_the_call() {
 /// loop goes on.
 #[cfg(unix)]
 #[test]
+#[cfg_attr(miri, ignore)]
 fn a_fast_reader_holds_no_start() {
     let (mut from, to) = std::io::pipe().unwrap();
     let reader =
@@ -114,6 +117,7 @@ fn a_fast_reader_holds_no_start() {
 
 /// A large text to a program that copies it: the rest goes out in `finish`.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn the_rest_goes_out() {
     let (child, mut writer, mut reader) = cat();
     let line = "a line of a text that is long enough\r\n";
@@ -137,6 +141,7 @@ fn the_rest_goes_out() {
 /// The bell ends a read and a finish that wait; later ones come back too, after a short time. The writer
 /// goes away with a call that runs.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn the_bell() {
     let (child, mut writer, mut reader) = sleeper();
     let bell = Arc::new(Bell::new().unwrap());
@@ -173,6 +178,7 @@ fn the_bell() {
 
 /// After the bell bytes still come through: only one of the pipes of a child was closed.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn bytes_after_the_bell() {
     let (child, mut writer, mut reader) = cat();
     let bell = Bell::new().unwrap();
@@ -194,6 +200,7 @@ fn bytes_after_the_bell() {
 
 /// The reader is gone: an error, and no signal ends this process.
 #[test]
+#[cfg_attr(miri, ignore)]
 fn a_broken_pipe() {
     let (child, mut writer, _reader) = sleeper();
     assert!(!writer.start(vec![b'x'; 5_000_000]).unwrap());

@@ -1,0 +1,42 @@
+rm d ok: link-> z=3
+rm link ok: d/ d/e/ d/e/y=2 d/x=1 z=3
+rm d/ ok: link-> z=3
+rm d/. error: d/ d/e/ d/e/y=2 d/x=1 link-> z=3
+rm link/ ok: d/ d/e/ d/e/y=2 d/x=1 link-> z=3
+rm link// ok: d/ d/e/ d/e/y=2 d/x=1 link-> z=3
+promise d ok: link-> z=3
+promise link ok: d/ d/e/ d/e/y=2 d/x=1 z=3
+promise d/ ok: link-> z=3
+promise d/. error: d/ d/e/ d/e/y=2 d/x=1 link-> z=3
+promise link/ ok: d/ d/e/ d/e/y=2 d/x=1 link-> z=3
+promise link// ok: d/ d/e/ d/e/y=2 d/x=1 link-> z=3
+sync d ok: link-> z=3
+sync link ok: d/ d/e/ d/e/y=2 d/x=1 z=3
+sync d/ ok: link-> z=3
+rm large null
+true false
+promise large null
+true false
+rmdir later 1 Error | ENOTEMPTY | rmdir | <dir>/w0 | - | ENOTEMPTY: directory not empty, rmdir '<dir>/w0'
+rm file -> undefined
+rm none rejected Error | ENOENT | lstat | <dir>/w0/z | - | ENOENT: no such file or directory, lstat '<dir>/w0/z'
+cpSync => undefined
+true
+cp through a link -> undefined
+a=A dist/ dist/new/ dist/new/a=A dist/new/in/ dist/new/in/b=B in/ in/b=B
+cpSync below its text threw Error | ERR_FS_CP_EINVAL | - | - | - | Cannot copy <dir>/src/ to a subdirectory of self <dir>/src/dist
+cp below its text rejected SystemError | ERR_FS_CP_EINVAL | cp | <dir>/src/dist | - | Invalid src or dest: cp returned EINVAL (cannot copy <dir>/src to a subdirectory of self <dir>/src/dist) <dir>/src/dist
+copyFile folder copyfile  false A
+copyFile none copyfile ENOENT false A
+copyFile excl copyfile EEXIST false A
+large copy true
+large copy true
+copyFile large excl later 1 Error | EEXIST | copyfile | <dir>/large | <dir>/copy | EEXIST: file already exists, copyfile '<dir>/large' -> '<dir>/copy'
+size of a link true
+readlink of a file threw Error | EINVAL | readlink | <dir>/f | - | EINVAL: invalid argument, readlink '<dir>/f'
+readlink of a folder later 1 Error | EINVAL | readlink | <dir>/src | - | EINVAL: invalid argument, readlink '<dir>/src'
+rename error rename error x= true true
+rmdir read-only => undefined
+rm read-only later 1 null
+false
+true
