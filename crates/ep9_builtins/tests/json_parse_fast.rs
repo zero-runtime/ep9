@@ -1029,3 +1029,48 @@ print(show(JSON.parse('["\u00e9\u00e9","\u00e9\u00e9","\\u00e9\u00e9","\u4e2d","
         53,
     );
 }
+
+/// Long strings and long keys that only the compare of all units tells apart: the first 8, the last 8
+/// and the 8 units in the middle, which the parser looks at first, are equal.
+#[test]
+fn long_texts_that_differ_between_the_parts_compared_first() {
+    check(
+        r##"
+var bad = 0, n = 0;
+for (var len of [17, 25, 26, 40, 41, 64, 200, 256]) {
+  var words = ['w'.repeat(len)];
+  for (var at = 8; at < len - 8; at += len > 64 ? 7 : 1) words.push('w'.repeat(at) + '-' + 'w'.repeat(len - at - 1));
+  var list = []; for (var r = 0; r < 40 / words.length + 2; r++) for (var w of words) list.push(w, w);
+  for (var end of ['', ',"\u4e2d"']) {
+    var v = JSON.parse(JSON.stringify(list).replace(']', end + ']'));
+    for (var i = 0; i < list.length; i++) { n++; if (v[i] !== list[i]) bad++; }
+    var o = JSON.parse('[' + list.map(function (w, i) { return '{"' + w + '":' + i + ',"z":0}'; }).join() + end + ']');
+    for (var i = 0; i < list.length; i++) { n++; if (o[i][list[i]] !== i || Object.keys(o[i]).join() !== list[i] + ',z') bad++; }
+  }
+}
+print(n, bad);
+"##,
+        &["6216 0"],
+        211,
+    );
+}
+
+/// A string that ends a scan (a new one, one with an escape, one with an error) at each depth, also where the
+/// containers have no place in the parse: the scan names the start of the string and goes on behind it.
+#[test]
+fn strings_at_each_depth() {
+    check(
+        r##"
+var bad = 0, n = 0;
+for (var depth of [0, 1, 3, 4, 5, 6, 9, 40]) for (var p of [['new' + depth], ['a\\n' + depth, 'a\n' + depth], ['\\u4e2d', '\u4e2d'], ['\u00e9' + depth], ['long '.repeat(60)], [''], ['x']]) {
+  var s = '"' + p[0] + '"', want = p[p.length - 1], t = '['.repeat(depth) + '{"k":' + s + ',"l":[' + s + ',1,' + s + ']}' + ']'.repeat(depth), v = JSON.parse(t); n++;
+  for (var i = 0; i < depth; i++) v = v[0];
+  if (v.k !== want || v.l.length !== 3 || v.l[0] !== want || v.l[1] !== 1 || v.l[2] !== want) bad++;
+  var cut = t.slice(0, t.indexOf(s) + s.length - 1); try { JSON.parse(cut); bad++; } catch (e) { if (!(e instanceof SyntaxError)) bad++; }
+}
+print(n, bad);
+"##,
+        &["56 0"],
+        7,
+    );
+}
