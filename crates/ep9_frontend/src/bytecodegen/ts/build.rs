@@ -5,16 +5,17 @@ use oxc_allocator::{Allocator, ArenaBox, ArenaVec};
 use oxc_ast::ast::{
     Argument, AssignmentOperator, AssignmentTarget, BindingIdentifier, BindingPattern, Directive,
     Expression, FormalParameter, FormalParameterKind, FormalParameters, Function, FunctionBody,
-    FunctionType, IdentifierName, IdentifierReference, LogicalOperator, Statement,
+    FunctionType, IdentifierName, IdentifierReference, LogicalOperator, NodeIdCounter, Statement,
     StaticMemberExpression, VariableDeclaration, VariableDeclarationKind, VariableDeclarator,
 };
 use oxc_ast::builder::AstBuilder;
 use oxc_span::Span;
 
-/// The maker of the nodes: the arena of the AST.
+/// The maker of the nodes: the arena of the AST, and the counter of its node ids.
 #[derive(Clone, Copy)]
 pub(super) struct Build<'a> {
     pub(super) arena: &'a Allocator,
+    pub(super) ids: NodeIdCounter<'a>,
 }
 
 /// A place with no length at the start of `span`.
@@ -29,7 +30,7 @@ pub(super) const fn after(span: Span) -> Span {
 
 impl<'a> Build<'a> {
     pub(super) fn ast(self) -> AstBuilder<'a> {
-        AstBuilder::new(self.arena)
+        AstBuilder::from_counter(self.arena, self.ids)
     }
 
     pub(super) fn vec<T, const N: usize>(self, items: [T; N]) -> ArenaVec<'a, T> {

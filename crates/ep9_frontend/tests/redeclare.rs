@@ -19,7 +19,7 @@ const SLOPPY: SourceOpts = SourceOpts::script(Strictness::Sloppy);
 const STRICT: SourceOpts = SourceOpts::script(Strictness::Strict);
 const MODULE: SourceOpts = SourceOpts::module();
 
-/// Sloppy scripts that are valid, and `oxc_semantic` 0.163.0 has a redeclaration for each one.
+/// Sloppy scripts that are valid, and `oxc_semantic` 0.164.0 has a redeclaration for each one.
 const VALID: &[&str] = &[
     "function g() { { function f() {} } let f = 1; return f; }",
     "function g() { { function f() {} } { var f = 1; } return f; }",
@@ -42,7 +42,7 @@ const VALID: &[&str] = &[
     "l: { function f() {} } let f;",
 ];
 
-/// Errors that `oxc_semantic` 0.163.0 does not report.
+/// Errors that `oxc_semantic` 0.164.0 does not report.
 const INVALID: &[(&str, SourceOpts)] = &[
     ("class f {} if (1) function f() {} function f() {}", SLOPPY),
     ("function f() {} try {} catch (f) { var f; }", MODULE),

@@ -1,6 +1,6 @@
-//! A copy of the test suite of the oxc_parser patch 0002 of the pin (oxc_parser 0.163.0: the set
+//! A copy of the test suite of the oxc_parser patch 0002 of the pin (oxc_parser 0.164.0: the set
 //! of the pin is the folder named by it,
-//! `third_party/patches/oxc/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/`, file
+//! `third_party/patches/oxc/949033f39bff1314a434fd988df05c039f16fd1a/`, file
 //! `0002-parser-recursion-check.patch`; its new file `crates/oxc_parser/tests/recursion_check.rs`),
 //! from the line after this head down to the test `the_copy_follows_patch_0002`.
 //!
@@ -323,9 +323,11 @@ fn the_stop_wins_over_a_lexer_error_at_the_end() {
 
 #[test]
 fn chains_use_no_stack_per_member() {
-    // A member chain is built by a loop; the `/*@__PURE__*/` walk down it, the check of a
-    // decorator chain and the compare of 2 JSX name chains are loops too, so a long chain fits a
-    // small stack.
+    // A member, call or binary chain is built by a loop; the `/*@__PURE__*/` walk down it, the
+    // check of a decorator chain and the compare of 2 JSX name chains are loops too, so a long
+    // chain fits a small stack. The config checks the recursion: so the parse does not look for
+    // the node that owns the comment at the end of the chain, and does not check the pointers of
+    // the AST (debug assertions). Both walks recurse once per level.
     let n = 200_000;
     let chain = ".a".repeat(n);
     let inputs = [
@@ -334,16 +336,16 @@ fn chains_use_no_stack_per_member() {
         (format!("@a{chain} class C {{}}"), SourceType::mjs()),
         (format!("@a{chain}() class C {{}}"), SourceType::mjs()),
         (format!("<a{chain}></a{chain}>"), SourceType::jsx()),
+        (format!("a/* c */{chain}"), SourceType::mjs()),
+        (format!("a?.b(/* c */ 0){chain}"), SourceType::mjs()),
+        (format!("a/* c */{}", "()".repeat(n)), SourceType::mjs()),
+        (format!("a/* c */{}", " + a".repeat(n)), SourceType::mjs()),
     ];
     for (source, source_type) in inputs {
         let o = std::thread::Builder::new()
             .stack_size(1 << 20)
             .spawn(move || {
-                let o = parse(
-                    &source,
-                    source_type,
-                    oxc_parser::config::NoTokensParserConfig,
-                );
+                let o = parse(&source, source_type, StopOnce::default());
                 (o.fatal_error, o.messages)
             })
             .unwrap()
@@ -353,12 +355,35 @@ fn chains_use_no_stack_per_member() {
     }
 }
 
+#[test]
+fn a_config_that_checks_assigns_no_comment() {
+    // The walk that finds the node of a comment recurses with no check, so it does not run.
+    let source = "/* 1 */ f(/* 2 */ a, [/* 3 */ b /* 4 */], { c: /* 5 */ d }); /* 6 */";
+    let owners = |checks: bool| {
+        let allocator = Allocator::default();
+        let parser = Parser::new(&allocator, source, SourceType::mjs());
+        let ret = if checks {
+            parser.with_config(StopOnce::default()).parse()
+        } else {
+            parser.parse()
+        };
+        assert!(ret.diagnostics.is_empty());
+        ret.program
+            .comments
+            .iter()
+            .map(|c| c.node_id.get().is_some())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(owners(false), [true; 6]);
+    assert_eq!(owners(true), [false; 6]);
+}
+
 /// ep9: this file holds the suite of patch 0002 (the new file of the patch, each `+` line
 /// without its `+`), up to the white space and the trailing commas that rustfmt changes.
 #[test]
 fn the_copy_follows_patch_0002() {
     let patch = include_str!(
-        "../../../third_party/patches/oxc/fb1f146b8c52beeda053eca28fc0cf0fb48b7c9d/0002-parser-recursion-check.patch"
+        "../../../third_party/patches/oxc/949033f39bff1314a434fd988df05c039f16fd1a/0002-parser-recursion-check.patch"
     );
     let mut lines = patch.lines();
     lines

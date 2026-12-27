@@ -179,7 +179,7 @@ pub(crate) fn checked<R>(
     };
     let mut program = crate::parse(&allocator, text, opts)?;
     if of == TextOf::Completion {
-        let ast = oxc_ast::builder::AstBuilder::new(&allocator);
+        let ast = oxc_ast::builder::AstBuilder::from_program(&allocator, &program);
         assert!(crate::eval::rewrite_completion(&ast, &mut program));
     }
     let semantic = crate::semantic(text, &program)?;

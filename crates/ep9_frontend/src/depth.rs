@@ -278,7 +278,9 @@ mod tests {
 
     fn depth(src: &str, cap: u32) -> Result<u32, TooDeep> {
         let allocator = Allocator::default();
-        let parsed = Parser::new(&allocator, src, SourceType::script()).parse();
+        let parsed = Parser::new(&allocator, src, SourceType::script())
+            .with_config(crate::l1::L1Config::unlimited())
+            .parse();
         assert!(!parsed.diagnostics.has_errors(), "{src}");
         check_ast_depth(&parsed.program, cap)
     }

@@ -617,7 +617,7 @@ pub(crate) fn semantic_of<'a>(
 
 /// Make a Script strict without changing the source text.
 ///
-/// oxc 0.163 has no strict-script option: only the Module goal is strict. But its parser has no
+/// oxc 0.164 has no strict-script option: only the Module goal is strict. But its parser has no
 /// strict state either. Every strict-only early error is in oxc_semantic, which makes the
 /// top-level scope strict when `Program::has_use_strict_directive()` holds. So a synthetic
 /// directive at index 0 gives the same result as a `"use strict";` source prefix, keeps every
@@ -630,7 +630,7 @@ fn force_strict<'a>(allocator: &'a Allocator, program: &mut Program<'a>) {
     if program.has_use_strict_directive() {
         return;
     }
-    let ast = AstBuilder::new(allocator);
+    let ast = AstBuilder::from_program(allocator, program);
     let literal = StringLiteral::new(SPAN, "use strict", None, &ast);
     program
         .directives

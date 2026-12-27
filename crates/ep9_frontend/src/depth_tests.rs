@@ -1577,9 +1577,11 @@ fn with_chain<R>(case: usize, n: usize, f: impl FnOnce(&oxc_ast::ast::Program<'_
         5 => ("<a></a>".to_owned(), SourceType::jsx()),
         _ => unreachable!("case {case}"),
     };
-    let mut parsed = Parser::new(&allocator, &src, source_type).parse();
+    let mut parsed = Parser::new(&allocator, &src, source_type)
+        .with_config(crate::l1::L1Config::unlimited())
+        .parse();
     assert!(!parsed.diagnostics.has_errors(), "{}", CHAINS[case]);
-    let ast = AstBuilder::new(&allocator);
+    let ast = AstBuilder::from_program(&allocator, &parsed.program);
     match &mut parsed.program.body[0] {
         Statement::TSNamespaceDeclaration(decl) if case == 4 => {
             // `namespace a.a.a... {}`: each level is the body of the one above.
@@ -1691,8 +1693,9 @@ fn a_deep_type_name_chain_is_too_deep() {
         let w = crate::worker::run(crate::stack::WORKER_STACK_BYTES, move || {
             let src = format!("let x: {};", &type_name_chain(0, sizes[i])[5..]);
             let allocator = Allocator::default();
-            let parsed =
-                oxc_parser::Parser::new(&allocator, &src, oxc_span::SourceType::ts()).parse();
+            let parsed = oxc_parser::Parser::new(&allocator, &src, oxc_span::SourceType::ts())
+                .with_config(crate::l1::L1Config::unlimited())
+                .parse();
             assert!(!parsed.diagnostics.has_errors());
             word(&crate::check_depth(&parsed.program, &src).map_err(CompileError::Range))
         })
