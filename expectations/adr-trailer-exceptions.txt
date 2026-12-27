@@ -91,3 +91,7 @@ c16abc587bc615d3098a4cf248ef439934e7df9d none STEP6-BATCH1
 # file). No history rewrite: the messages of the pull requests said `ADR: none` for both.
 1b54416935bac61e7acf8594df5e0774c24f1d55 none MERGE-NO-TEXT
 b7b2ae18f48afff85e6ea0bf300b4f1cbc5a8cde none MERGE-NO-TEXT
+#
+# T1-GEN: the squash merge of #312 took its message from an older text file, with "ADR: @ADR@" in
+# place of the list. No history rewrite: the commit that the CI tested names these eight.
+e0d3b45e6e35fdb46178ced7386535a14fa7a9e7 H14,H20,H22,H23,H28,H34,H38,H40 T1-GEN
