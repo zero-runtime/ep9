@@ -581,7 +581,9 @@ pub(crate) fn chain_name_hit(rt: &Runtime, o: u64, k: u64, h: u64) -> Option<u64
     if !is_cell_bits(h) {
         return None;
     }
-    let v = super::load_lean(rt, o, super::shape_id(o), move || k, h)?;
+    let v = super::load_lean(rt, o, super::shape_id(o), move || k, h, &mut {
+        super::NO_CASE
+    })?;
     debug_assert!(v != HOLE, "a case for a lazy property that is not made yet");
     note(Access::Load, Event::Hit);
     Some(v)

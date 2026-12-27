@@ -1752,11 +1752,46 @@ macro_rules! fast_body {
     (return, $mode:ident, CallUndefinedReceiver2, $st:ident; $($a:ident),*) => {
         $crate::interp::dsl::short_call!($mode, CallUndefinedReceiver2, $st; $($a),*)
     };
+    (return, $mode:ident, GetNamedProperty, $st:ident; $object:ident, $name:ident, $s:ident) => {
+        $crate::interp::dsl::access_case!(GetNamedProperty, load_case, get_named, $st, $object, $name, $s)
+    };
+    (return, $mode:ident, SetNamedProperty, $st:ident; $object:ident, $name:ident, $s:ident) => {
+        $crate::interp::dsl::access_case!(SetNamedProperty, store_case, set_named, $st, $object, $name, $s)
+    };
     ($tail:tt, $mode:ident, $name:ident, $st:ident; $($a:ident),*) => {
         $crate::interp::ops::$name::fast(&mut $st, $($a),*)
     };
 }
 pub(crate) use fast_body;
+
+/// The fast body of `GetNamedProperty` or `SetNamedProperty` in a sibling expansion: a site with a case
+/// that runs an accessor goes on at `interp::access_short`, with that case, by a tail jump. The `become`
+/// expansion takes the cold handler (`become` needs the signature of the handlers), and so does a build
+/// with no optimization (`no_tail_calls`, build.rs).
+macro_rules! access_case {
+    ($op:ident, $body:ident, $part:ident, $st:ident, $object:ident, $name:ident, $s:ident) => {
+        if cfg!(no_tail_calls) {
+            $crate::interp::ops::$op::fast(&mut $st, $object, $name, $s)
+        } else {
+            let o = $st.reg($object);
+            let mut case = $crate::ic::NO_CASE;
+            let flow = $crate::interp::ops::$body(&mut $st, o, $name, $s, &mut case);
+            if case != $crate::ic::NO_CASE {
+                let St {
+                    cx, pc, fp, acc, ..
+                } = $st;
+                // SAFETY: the state of this handler, and the case of its site for the shape of the
+                // object that it reads. The fast body changed nothing: it has a case only with
+                // `Flow::Cold`.
+                unsafe {
+                    return $crate::interp::access_short::$part(cx, pc, fp, acc, case);
+                }
+            }
+            flow
+        }
+    };
+}
+pub(crate) use access_case;
 
 /// The first step of the four relational tests: two int32s, and a one-byte `JumpIfFalse` next (an
 /// `if` or a loop). The compare of the processor is the branch, so no boolean is made for it: the

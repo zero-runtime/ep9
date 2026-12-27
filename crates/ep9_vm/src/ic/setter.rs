@@ -1,7 +1,8 @@
 //! The front of a named store that its fast body leaves to the runtime (the cold body of the handler,
 //! `ops::access_store`, and `slow::set_named_miss`), as [`super::front`] is for a named load: what the
 //! case of the slot says, read before anything is saved. And the same for the getter of a named load in
-//! its handler (`ops::access_load`).
+//! its handler (`ops::access_load`). A threaded handler that has the case in hand asks
+//! [`getter_of_case`] and [`setter_of_case`] (`interp::access_short`).
 //!
 //! ```text
 //!  slot of `o.name = v` ─► case of the shape of `o`
@@ -45,11 +46,26 @@ pub(crate) fn store_front(
             && !crate::exotic::is_hooked(k);
         return stored.then_some(StoreFront::Dictionary);
     }
-    let pair = pair_of(rt, o, known_cell(h), hk::SETTER, key)?;
+    let c = known_cell(h);
+    if rd_i32(c, hc::KIND) != hk::SETTER {
+        return None;
+    }
+    setter_of_case(rt, c, o, || key).map(StoreFront::Setter)
+}
+
+/// [`accessor_of`] for the `SETTER` case `c` of the object `o` (`ic::store_case_k`). `None`: the miss path.
+/// Not a GC point.
+#[inline(always)]
+pub(crate) fn setter_of_case(
+    rt: &Runtime,
+    c: CellPtr,
+    o: u64,
+    key: impl Fn() -> u64,
+) -> Option<u64> {
     // A pair with no setter: the store fails, in the miss path.
-    match crate::accessor::setter_of(known_cell(pair)) {
+    match accessor_of::<true>(rt, c, o, key)? {
         UNDEFINED => None,
-        s => cold_hit(Some(StoreFront::Setter(s))),
+        s => cold_hit(Some(s)),
     }
 }
 
@@ -78,10 +94,26 @@ pub(crate) fn getter_front(
     if is_i32(h) {
         return None;
     }
-    let pair = pair_of(rt, o, known_cell(h), hk::GETTER, key)?;
+    let c = known_cell(h);
+    if rd_i32(c, hc::KIND) != hk::GETTER {
+        return None;
+    }
+    getter_of_case(rt, c, o, || key)
+}
+
+/// [`accessor_of`] for the `GETTER` case `c` of the object `o` (`ic::load_case_len_k`): undefined if the pair
+/// has no getter. Not a GC point.
+#[inline(always)]
+pub(crate) fn getter_of_case(
+    rt: &Runtime,
+    c: CellPtr,
+    o: u64,
+    key: impl Fn() -> u64,
+) -> Option<u64> {
+    let g = accessor_of::<false>(rt, c, o, key)?;
     #[cfg(test)]
     GETTER_FRONT.with(|n| n.set(n.get() + 1));
-    cold_hit(Some(crate::accessor::getter_of(known_cell(pair))))
+    cold_hit(Some(g))
 }
 
 /// For the case `h` of a site: its handler cell if it is a `GETTER` case (false) or a `SETTER` case (true).
@@ -97,52 +129,6 @@ pub(crate) fn accessor_case(h: u64) -> Option<(CellPtr, bool)> {
         hk::SETTER => Some((c, true)),
         _ => None,
     }
-}
-
-/// The getter, or with `SET` the setter, that the case `c` of the shape of `o` names ([`accessor_case`]), if
-/// the case holds. `key` gives the name of the site, for the debug cross-check only. The function is
-/// undefined for a pair with none. `o` can be a string, whose prototype has the accessor. No JS, no
-/// allocation: not a GC point.
-#[inline(always)]
-pub(crate) fn accessor_of<const SET: bool>(
-    rt: &Runtime,
-    c: CellPtr,
-    o: u64,
-    key: impl Fn() -> u64,
-) -> Option<u64> {
-    // The steps of [`pair_of`], with one read of each word.
-    let valid = rd(c, hc::CELL);
-    let holder = if valid == int32_bits(0) {
-        o
-    } else {
-        let state = rd(known_cell(valid), validity::vf::STATE);
-        if state as u32 != validity::VALID as u32 {
-            return None;
-        }
-        match rd(c, hc::REF) {
-            UNDEFINED => return None,
-            holder => holder,
-        }
-    };
-    let loc = rd_i32(c, hc::LOCATION);
-    let at = match loc & smi::KIND_MASK {
-        smi::FIELD_IN_OBJECT => known_cell(holder),
-        smi::FIELD_OUT_OF_LINE => known_cell(rd(known_cell(holder), obj::SLOTS)),
-        _ => return None,
-    };
-    let pair = rd(at, (loc >> smi::SHIFT) as usize);
-    debug_assert_eq!(
-        pair_of(rt, o, c, if SET { hk::SETTER } else { hk::GETTER }, key()),
-        Some(pair)
-    );
-    #[cfg(not(debug_assertions))]
-    let _ = (rt, key);
-    let p = known_cell(pair);
-    Some(if SET {
-        crate::accessor::setter_of(p)
-    } else {
-        crate::accessor::getter_of(p)
-    })
 }
 
 /// The case (a handler word) of the shape of the object `o` in a slot with the words `(k, value)`: the
@@ -165,17 +151,29 @@ fn case_of((k, value): (u64, u64), o: u64) -> Option<u64> {
     }
 }
 
-/// The accessor pair of the handler `c`, if it is of the kind `case`: [`cached_pair`] with the words
-/// read in place. The receiver has the pair, or the holder while the chain is as it was.
+/// The getter, or with `SET` the setter, that the case `c` of the shape of `o` names (a cell of the kind
+/// `GETTER`, or `SETTER`), if the case holds: the receiver has the pair, or the holder while the chain is as
+/// it was. `o` can be a string, whose prototype has the accessor (`native::access_frame`). `key` gives the
+/// name of the site, for the debug cross-check only. The function is undefined for a pair with none.
+/// [`cached_pair`] with the words read in place. No JS, no allocation: not a GC point.
 #[inline(always)]
-fn pair_of(rt: &Runtime, o: u64, c: CellPtr, case: i32, key: u64) -> Option<u64> {
-    if rd_i32(c, hc::KIND) != case {
-        return None;
-    }
-    let holder = if rd(c, hc::CELL) == int32_bits(0) {
+pub(crate) fn accessor_of<const SET: bool>(
+    rt: &Runtime,
+    c: CellPtr,
+    o: u64,
+    key: impl Fn() -> u64,
+) -> Option<u64> {
+    debug_assert_eq!(
+        rd_i32(c, hc::KIND),
+        if SET { hk::SETTER } else { hk::GETTER }
+    );
+    let valid = rd(c, hc::CELL);
+    let holder = if valid == int32_bits(0) {
         o
     } else {
-        if !chain_valid(c) {
+        // As [`chain_valid`], with one read of the word.
+        let state = rd(known_cell(valid), validity::vf::STATE);
+        if state as u32 != validity::VALID as u32 {
             return None;
         }
         match rd(c, hc::REF) {
@@ -190,10 +188,15 @@ fn pair_of(rt: &Runtime, o: u64, c: CellPtr, case: i32, key: u64) -> Option<u64>
         _ => return None,
     };
     let pair = rd(at, (loc >> smi::SHIFT) as usize);
-    debug_assert_eq!(cached_pair(rt, o, c, key), Some(pair));
+    debug_assert_eq!(cached_pair(rt, o, c, key()), Some(pair));
     #[cfg(not(debug_assertions))]
     let _ = (rt, key);
-    Some(pair)
+    let p = known_cell(pair);
+    Some(if SET {
+        crate::accessor::setter_of(p)
+    } else {
+        crate::accessor::getter_of(p)
+    })
 }
 
 #[cfg(test)]
