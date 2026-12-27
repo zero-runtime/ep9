@@ -44,9 +44,12 @@
 //!   a loop that makes big strings would else give the same pages to the OS and fault them in again in
 //!   each turn. They count as the cached pages do: `used = committed - cached - kept`. They stay below
 //!   the keep peak, and the cached pages that stay in any case (the cap's floor) come on top of it.
-//! - HUGE-GROUP (`memory/group.rs`, Linux): past the first 8 MiB, 8 small pages are committed at a
-//!   time, so that the OS can give them one huge page. The ones that wait are cached pages. A part
-//!   that goes back alone splits the huge page first.
+//! - HUGE-GROUP (`memory/group.rs`, Linux): past the first 8 MiB (EARLY-GROUPS: past the first 1 to 4 MiB
+//!   in a process with 4 MiB of own memory), 8 small pages are committed at a time, so that the OS can give
+//!   them one huge page. The ones that wait are cached pages. A part that goes back alone splits the huge
+//!   page first.
+//! - LARGE-HUGE (`memory/group.rs`, Linux): a large object of 2 MiB or more that is written at once starts
+//!   at a multiple of 2 MiB and takes huge pages for each whole 2 MiB of it.
 //! - Under Miri the reservation is one aligned block from the global allocator (far below 2^47).
 
 use std::collections::BTreeSet;
@@ -56,8 +59,9 @@ use crate::layout::{Large, PAGE_SIZE, Page};
 
 mod group;
 mod kept;
+use group::{GROUP, GROUP_BYTES, has_huge_pages};
 #[cfg(test)]
-pub(crate) use group::GROUPS_FROM;
+pub(crate) use group::{GROUPS_FROM, HUGE_PAGES};
 #[cfg(test)]
 pub(crate) use kept::{KEPT_CYCLES, MAX_KEPT_LARGE};
 
@@ -140,8 +144,8 @@ pub(crate) struct Memory {
     free: BTreeSet<u32>,
     /// The free chunks that stay committed (a subset of `free`).
     cached: BTreeSet<u32>,
-    /// HUGE-GROUP: the first chunks of the groups that can still be one huge page. All chunks of such
-    /// a group are committed: pages or cached.
+    /// HUGE-GROUP, LARGE-HUGE: the first chunks of the groups that can still be one huge page. All chunks
+    /// of such a group are committed: pages, cached, or a part of a large object or of a kept range.
     huge: BTreeSet<u32>,
     /// The huge pages that [`Memory::split_groups`] split.
     #[cfg(test)]
@@ -158,6 +162,10 @@ pub(crate) struct Memory {
     /// alone decides.
     keep_peak: usize,
     committed: usize,
+    /// The ordinary small pages in use (no shape page).
+    small: usize,
+    /// EARLY-GROUPS (`memory/group.rs`).
+    early: group::Early,
     max_committed: usize,
     /// The bytes of `committed` that lie outside the reservation ([`Memory::commit_outside`]).
     outside: usize,
@@ -236,6 +244,8 @@ impl Memory {
             cycle_peak: 0,
             keep_peak: 0,
             committed: 0,
+            small: 0,
+            early: group::Early::NO,
             max_committed,
             outside: 0,
             stale_pages: false,
@@ -275,6 +285,8 @@ impl Memory {
             cycle_peak: 0,
             keep_peak: 0,
             committed: 0,
+            small: 0,
+            early: group::Early::NO,
             max_committed,
             outside: 0,
             stale_pages: false,
@@ -547,10 +559,6 @@ impl Memory {
     /// # Safety
     /// No live reference or pointer that will be dereferenced points into the range.
     unsafe fn decommit(&mut self, idx: usize, len: usize) {
-        if !self.huge.is_empty() {
-            // SAFETY: caller contract.
-            unsafe { self.split_groups(idx, len.div_ceil(PAGE_SIZE)) };
-        }
         // SAFETY: caller contract.
         unsafe { self.give_back(idx * PAGE_SIZE, len.next_multiple_of(self.os_page)) };
     }
@@ -566,6 +574,10 @@ impl Memory {
     /// No live reference or pointer that will be dereferenced points into the range. Both values are
     /// multiples of the OS page.
     unsafe fn give_back(&mut self, offset: usize, len: usize) {
+        if !self.huge.is_empty() {
+            // SAFETY: caller contract.
+            unsafe { self.split_groups(offset, len) };
+        }
         #[cfg(not(miri))]
         {
             #[cfg(test)]
@@ -614,6 +626,7 @@ impl Memory {
             debug_assert_eq!(self.chunks[i as usize], Chunk::Free { committed: true });
             self.free.remove(&i);
             self.chunks[i as usize] = Chunk::Small;
+            self.small += 1;
             self.note_used();
             return Some(i as usize);
         }
@@ -639,6 +652,7 @@ impl Memory {
         self.check_kept_bound(before);
         self.free.remove(&(idx as u32));
         self.chunks[idx] = Chunk::Small;
+        self.small += 1;
         self.note_used();
         Some(idx)
     }
@@ -684,6 +698,7 @@ impl Memory {
             self.shape_free.insert(idx as u32);
             return;
         }
+        self.small -= 1;
         if self.cached.len() < self.cache_cap.max_pages || self.committed <= self.keep_peak {
             self.cached.insert(idx as u32);
             self.chunks[idx] = Chunk::Free { committed: true };
@@ -699,13 +714,35 @@ impl Memory {
 
     /// Takes `n` consecutive chunks for a large object and commits the first `commit` bytes.
     pub(crate) fn alloc_large(&mut self, n: usize, commit: usize) -> Option<usize> {
-        debug_assert!(n >= 1 && commit <= n * PAGE_SIZE);
-        let commit = commit.next_multiple_of(self.os_page);
         // Not in the cached chunks: they wait for small pages, some of them in a huge page. Only a full
         // reservation takes them too.
         let start = self
-            .free_run(n, self.free.difference(&self.cached))
-            .or_else(|| self.free_run(n, self.free.iter()))?;
+            .free_run(n, 1, self.free.difference(&self.cached))
+            .or_else(|| self.free_run(n, 1, self.free.iter()))?;
+        self.take_large(start, n, commit)
+    }
+
+    /// [`Memory::alloc_large`] for an object whose bytes are all written at once. One of 2 MiB or more
+    /// starts at a multiple of 2 MiB and gets huge pages (LARGE-HUGE, `memory/group.rs`).
+    pub(crate) fn alloc_large_written(&mut self, n: usize, commit: usize) -> Option<usize> {
+        // Not where the OS gives none: the start alone keeps a string from the place of an older one (17 to 24 MB:
+        // 16% more memory at the peak).
+        let aligned = (commit >= GROUP_BYTES && has_huge_pages())
+            .then(|| self.free_run(n, GROUP, self.free.difference(&self.cached)))
+            .flatten();
+        let Some(start) = aligned else {
+            return self.alloc_large(n, commit);
+        };
+        self.take_large(start, n, commit)?;
+        self.advise_large(start, commit);
+        Some(start)
+    }
+
+    /// Makes `n` free chunks from `start` on a large object and commits its first `commit` bytes. The run
+    /// may go past the last known chunk, or start behind it.
+    fn take_large(&mut self, start: usize, n: usize, commit: usize) -> Option<usize> {
+        debug_assert!(n >= 1 && commit <= n * PAGE_SIZE);
+        let commit = commit.next_multiple_of(self.os_page);
         // Cached chunks count as committed. Check the limit as if every cached chunk were
         // decommitted, then decommit the ones in the run, if any (they are recommitted as part of
         // the object), evict highest-index cached pages above the floor to offset cumulative LOS
@@ -750,6 +787,8 @@ impl Memory {
             self.cache_cap.los_evicted_pages = evicted_pages;
             return None;
         }
+        // The chunks between the last known one and the start.
+        self.free.extend((old_len..start).map(|i| i as u32));
         self.committed += commit;
         self.check_kept_bound(before);
         // Record cumulative LOS commit bytes and lower `max_pages` (down to the floor) so a
@@ -774,21 +813,29 @@ impl Memory {
         Some(start)
     }
 
-    /// The lowest run of `n` chunks in `free`, which goes up. A run that reaches the last known chunk
-    /// may go past it. `None`: the reservation has no room for it.
-    fn free_run<'a>(&self, n: usize, free: impl Iterator<Item = &'a u32>) -> Option<usize> {
-        let (mut start, mut len) = (self.chunks.len(), 0);
+    /// The lowest run of `n` chunks in `free`, which goes up, from a multiple of `align` on. A run that
+    /// reaches the last known chunk may go past it. `None`: the reservation has no room for it.
+    fn free_run<'a>(
+        &self,
+        n: usize,
+        align: usize,
+        free: impl Iterator<Item = &'a u32>,
+    ) -> Option<usize> {
+        // The run that is open: from `start` (in it, or past its end) to `next`.
+        let (mut start, mut next) = (0, usize::MAX);
         for &f in free {
-            if f as usize != start + len {
-                (start, len) = (f as usize, 0);
+            let f = f as usize;
+            if f != next {
+                start = f.next_multiple_of(align);
             }
-            len += 1;
-            if len == n {
+            next = f + 1;
+            if start + n <= next {
                 return Some(start);
             }
         }
-        if start + len != self.chunks.len() {
-            start = self.chunks.len();
+        let len = self.chunks.len();
+        if next != len {
+            start = len.next_multiple_of(align);
         }
         (start + n <= self.max_chunks()).then_some(start)
     }

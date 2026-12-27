@@ -366,6 +366,42 @@ fn page_groups_do_not_raise_the_peak() {
     assert!(most_committed(true, limit) <= limit);
 }
 
+/// LARGE-HUGE: a large cell whose bytes are all written at once starts at a multiple of 2 MiB and gets huge
+/// pages. A cell that has to be zero gets none, because the program may never touch most of it. A heap
+/// without huge pages has none at all, and where the OS gives none the cell takes the lowest free place.
+#[test]
+#[cfg_attr(miri, ignore = "needs more than the stand-in reservation")]
+fn a_long_cell_that_is_written_at_once_gets_huge_pages() {
+    const HUGE: usize = 2 << 20;
+    const SIZE: usize = 5 << 20;
+    for (config, os) in [(false, true), (true, false), (true, true)] {
+        crate::memory::HUGE_PAGES.set(os);
+        let on = config && os;
+        let heap = test_heap(|c| {
+            c.huge_pages = config;
+            c.initial_budget = 256 << 20;
+        });
+        // The first chunk is not free, so the lowest free place is no multiple of 2 MiB.
+        heap.new_global(node(&heap, 1).to_value());
+        let place = |c: CellPtr| c.addr() / PAGE_SIZE * PAGE_SIZE % HUGE;
+        let filled = node(&heap, SIZE / 8);
+        assert_eq!((huge(&heap), place(filled) == 0), (2 * usize::from(on), on));
+        let size = NODE_HEADER + SIZE;
+        // SAFETY: the words of the cell are written before anything else happens.
+        let caller = unsafe {
+            let c = heap.alloc_unfilled(NODE, size).unwrap();
+            c.field::<u64>(8).write((SIZE / 8) as u64);
+            (0..SIZE / 8).for_each(|i| c.field::<u64>(NODE_HEADER + 8 * i).write(UNDEFINED));
+            c
+        };
+        assert_eq!((huge(&heap), place(caller) == 0), (4 * usize::from(on), on));
+        let before = huge(&heap);
+        let zero = heap.alloc_zeroed(NODE, size).unwrap();
+        assert_eq!(huge(&heap), before, "zeroed");
+        assert_eq!(word(zero, SIZE), 0);
+    }
+}
+
 // ---- the kept large ranges ------------------------------------------------------------------
 
 fn committed(heap: &Heap) -> usize {

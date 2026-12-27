@@ -946,18 +946,35 @@ pub fn advise_huge_room<T>(v: &mut Vec<T>) {
     }
 }
 
-/// True if the OS gives huge pages for an advice (Linux: the setting is not "never"). It asks once.
+/// True if the OS gives huge pages of [`HUGE_PAGE`] bytes for an advice. Linux: the setting is not "never", and a
+/// page has 4 KiB (with pages of 64 KiB the setting is there too, but a huge page has 512 MiB). It asks once.
 pub fn has_huge_pages() -> bool {
     #[cfg(all(target_os = "linux", not(miri)))]
     {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *ON.get_or_init(|| {
-            std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled")
-                .is_ok_and(|modes| !modes.contains("[never]"))
+            page_size() == 4 << 10
+                && std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled")
+                    .is_ok_and(|modes| !modes.contains("[never]"))
         })
     }
     #[cfg(not(all(target_os = "linux", not(miri))))]
     false
+}
+
+/// The memory that this process holds now for itself: its resident set without the pages of files (its own
+/// binary) and without shared memory. Linux: a read of `/proc/self/statm`, about 6 us. `None` on other systems,
+/// and where that file cannot be read.
+pub fn own_resident_bytes() -> Option<usize> {
+    #[cfg(all(target_os = "linux", not(miri)))]
+    {
+        let text = std::fs::read_to_string("/proc/self/statm").ok()?;
+        let mut pages = text.split(' ').skip(1).map(str::parse::<usize>);
+        let (held, shared) = (pages.next()?.ok()?, pages.next()?.ok()?);
+        held.saturating_sub(shared).checked_mul(page_size())
+    }
+    #[cfg(not(all(target_os = "linux", not(miri))))]
+    None
 }
 
 #[cfg(test)]
