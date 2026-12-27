@@ -3,13 +3,13 @@
 # to a log. Mutation run: only inside the infra/fuzz image on Cloudflare, never on the Mac
 # (plan v9 rule 23, V9-A6).
 #
-#   infra/fuzz/run.sh <minutes> [<out dir>]        out dir default /work/fuzz-out (made fresh)
+#   infra/fuzz/run.sh <minutes>|finish [<out dir>]     out dir default /work/fuzz-out (made fresh)
 #
 # Environment: EP9 (default /opt/ep9/bin/ep9; the jitless build is /opt/ep9/bin/ep9-jitless,
 # $EP9_JITLESS in the image), FUZZILLI (default /opt/fuzzilli/bin/FuzzilliCli), JOBS (Fuzzilli
 # --jobs, default nproc), FUZZ_TAG (Fuzzilli --tag, default ep9-<hostname>). The ep9 profile
-# forwards EP9_REPRL_HEAP_MB, EP9_REPRL_STACK_MB, EP9_REPRL_GC_STRESS, EP9_REPRL_LAZY_EVAL
-# (off | on | force) and EP9_REPRL_PRESET (jit | jitless) from this environment to the REPRL child.
+# forwards the EP9_REPRL_* settings of crates/ep9_cli/src/reprl.rs (heap, stack, GC stress, lazy
+# code, tier, dispatch, and EP9_REPRL_PRESET: jit | jitless) from this environment to the REPRL child.
 # The effective preset (the one the child runs): EP9_REPRL_PRESET when set, else the build's
 # own (line 2 of `$EP9 --version`). A setting the child would refuse (jit on a jitless build,
 # or any value but jit and jitless) is exit 2 before Fuzzilli starts. The record writes it as
@@ -41,7 +41,7 @@
 # not. The record also writes the max and the mean of the count (`children_max`,
 # `children_mean`); `workers` stays JOBS. A max under JOBS prints a WARN line. No child seen at
 # all (a stub FuzzilliCli, or no pgrep) writes 0 child-seconds, and a COUNTED=true run is then
-# written counted false. Crash ids: the triage group ids (infra/fuzz/triage.sh --ids). A
+# written counted false. Crash ids: the triage group ids of all crash files (triage.sh --ids). A
 # FuzzilliCli exit other than 0, or no coverage line, writes counted false. An image with no
 # source commit writes commit "unknown" and no `dirty` field: m1-exit does not count it.
 #
@@ -68,8 +68,8 @@ record_sh="$here/../../fuzz/scripts/record.sh"
 
 minutes="${1:-}"
 out="${2:-/work/fuzz-out}"
-case "$minutes" in
-  '' | *[!0-9]* | 0) echo "usage: infra/fuzz/run.sh <minutes> [<out dir>]" >&2; exit 2 ;;
+case "$minutes" in finish) ;;
+  '' | *[!0-9]* | 0) echo "usage: infra/fuzz/run.sh <minutes>|finish [<out dir>]" >&2; exit 2 ;;
 esac
 ep9="${EP9:-/opt/ep9/bin/ep9}"
 fuzzilli="${FUZZILLI:-/opt/fuzzilli/bin/FuzzilliCli}"
@@ -128,6 +128,33 @@ if [ -n "${EP9_REPRL_PRESET+set}" ]; then
   preset="$EP9_REPRL_PRESET"
 fi
 
+# Two more settings: FUZZ_WORKER_DELAY = Fuzzilli --workerDelay, the seconds before each of the jobs 2
+# to JOBS starts (default: Fuzzilli's own, a random time of 1 to 10 minutes). FUZZ_RUNNER = the field
+# `runner` of the record, the name of the host image (default: no field).
+worker_delay=()
+case "${FUZZ_WORKER_DELAY:-}" in
+  '') ;;
+  *[!0-9]*) echo "run.sh: FUZZ_WORKER_DELAY must be a whole number" >&2; exit 2 ;;
+  *) worker_delay=(--workerDelay="$FUZZ_WORKER_DELAY") ;;
+esac
+runner="${FUZZ_RUNNER:-}"
+kids_pat="^$(printf '%s' "$ep9" | sed 's/[][\\.*^$+?(){}|]/\\&/g') --reprl"
+
+# `run.sh finish`: the record of a cut run (this script was stopped, for example because the job was
+# cancelled), from <out dir>/run.state (the settings of the run) and children.tsv. The seconds end at
+# the last sample, so the record counts what was seen to run. The crash ids are those of the files
+# that are there. A run that has a record is left alone. Exit 2 if a REPRL child still runs.
+if [ "$minutes" = finish ]; then
+  [ -f "$out/run.state" ] || { echo "run.sh finish: no run was started in $out" >&2; exit 2; }
+  [ ! -f "$out/record.json" ] || { echo "run.sh finish: the run has its record"; exit 0; }
+  # shellcheck source=/dev/null
+  . "$out/run.state"
+  ! pgrep -f "$kids_pat" > /dev/null 2>&1 ||
+    { echo "run.sh finish: a REPRL child of the run is still there" >&2; exit 2; }
+  rc="cut"
+  end="$(awk 'END { print $1 + 0 }' "$out/children.tsv")"
+  secs=$((end > start ? end - start : 0))
+else
 rm -rf "$out"
 mkdir -p "$out"
 echo "run.sh: $minutes min, $jobs jobs, tag $tag, ep9 $(sha256sum "$ep9" | cut -c1-16)"
@@ -149,8 +176,10 @@ start=$(clock) || { echo "run.sh: cannot read the clock $clock_file" >&2; exit 2
 # The REPRL children seen: Fuzzilli spawns one `$ep9 --reprl` child per job. A sampler counts
 # them every $sample_s s while FuzzilliCli runs (numbers only). It stops at the stop file, or
 # when this shell is gone.
-kids_pat="^$(printf '%s' "$ep9" | sed 's/[][\\.*^$+?(){}|]/\\&/g') --reprl"
 : > "$out/children.tsv"
+for v in minutes ep9 fuzzilli jobs sample_s counted campaign src_commit src_dirty target preset runner start kids_pat; do
+  printf '%s=%q\n' "$v" "${!v}"
+done > "$out/run.state"
 (
   while [ ! -e "$out/.children.stop" ] && kill -0 "$$" 2> /dev/null; do
     k="$(pgrep -c -f "$kids_pat" 2> /dev/null)"
@@ -162,6 +191,7 @@ sampler=$!
 # --maxRuntime stops Fuzzilli; timeout is only a guard (start-up tests, shutdown).
 timeout --signal=INT --kill-after=60 "$((minutes * 60 + 300))" \
   "$fuzzilli" --profile=ep9 --jobs="$jobs" --maxRuntime="${minutes}m" --tag="$tag" \
+  ${worker_delay[@]+"${worker_delay[@]}"} \
   --storagePath="$out/storage" "$ep9" > "$out/fuzzilli.log" 2>&1
 rc=$?
 end=$(clock) || end=$start
@@ -170,8 +200,10 @@ touch "$out/.children.stop"
 kill "$sampler" 2> /dev/null
 wait "$sampler" 2> /dev/null
 rm -f "$out/.children.stop"
+fi
 case "$rc" in
   0) why="finished: --maxRuntime reached" ;;
+  cut) why="the run was cut after $secs s" ;;
   124) why="the watchdog sent SIGINT after $((minutes * 60 + 300)) s: --maxRuntime did not end it" ;;
   137) why="killed by SIGKILL (the watchdog 60 s after its SIGINT, or the kernel)" ;;
   255) why="a Fuzzilli fatal error" ;;
@@ -179,10 +211,12 @@ case "$rc" in
 esac
 echo "run.sh: FuzzilliCli exit $rc ($why)"
 
-awk '/^Uptime:/ { u = $2 " " $3 " " $4 " " $5 }
+# A log line of another worker can cut the block: a block with a broken value gives no line.
+awk '/^Uptime:/ { u = $2 " " $3 " " $4 " " $5; c = k = "" }
      /^Coverage:/ { c = $2 }
      /^Crashes Found:/ { k = $3 }
-     /^Total Execs:/ { printf "%s  coverage %s  crashes %s  execs %s\n", u, c, k, $3 }' \
+     /^Total Execs:/ && u " " c " " k " " $3 ~ /^[0-9]+d [0-9]+h [0-9]+m [0-9]+s [0-9.]+% [0-9]+ [0-9]+$/ {
+       printf "%s  coverage %s  crashes %s  execs %s\n", u, c, k, $3 }' \
   "$out/fuzzilli.log" > "$out/coverage.log"
 cat "$out/coverage.log"
 
@@ -229,12 +263,15 @@ elif [ "$kmax" -eq 0 ]; then
   [ "$counted" = false ] || unc="no REPRL child seen by the sampler"
 fi
 
-crashes=()
+crashes=() doubles=0
 if [ -d "$out/storage/crashes" ]; then
   while IFS= read -r f; do crashes+=("$f"); done \
     < <(find "$out/storage/crashes" -maxdepth 1 -name '*.js' | sort)
+  # Fuzzilli calls a crash with no new edge a duplicate; its cause can be another one.
+  doubles="$(find "$out/storage/crashes" -mindepth 2 -name '*.js' | wc -l | tr -d ' ')"
 fi
 echo "run.sh: ${#crashes[@]} unique crash file(s)"
+[ "$doubles" -eq 0 ] || echo "run.sh: $doubles more crash file(s) with no new edge"
 for f in ${crashes[@]+"${crashes[@]}"}; do
   echo "  $(sha256sum "$f" | cut -d' ' -f1)  $(basename "$f")"
 done
@@ -246,12 +283,14 @@ rec=(--tool fuzzilli --campaign "$campaign" --target "$target" --commit "$src_co
   --dirty "$src_dirty" --counted "$counted" --seconds "$secs" --workers "$jobs" --binary "$ep9"
   --child-seconds "$kcs" --children-max "$kmax" --children-mean "$kmean")
 [ -z "$preset" ] || rec+=(--preset "$preset")
-if [ "${#crashes[@]}" -gt 0 ]; then
-  ids="$(bash "$here/triage.sh" --ids ${crashes[@]+"${crashes[@]}"})" ||
+[ -z "$runner" ] || rec+=(--runner "$runner")
+if [ "$((${#crashes[@]} + doubles))" -gt 0 ]; then
+  # Folders, not files: a crash that comes again and again can leave more names than a command takes.
+  ids="$(bash "$here/triage.sh" --ids "$out/storage/crashes" "$out/storage/crashes/duplicates")" ||
     { echo "run.sh: FAIL: triage.sh --ids failed; no record written"; exit 2; }
   for id in $ids; do rec+=(--crash-id "$id"); done
 fi
-if [ "$rc" -ne 0 ]; then
+if [ "$rc" != 0 ] && [ "$rc" != cut ]; then
   rec+=(--uncounted "FuzzilliCli exit $rc")
 elif [ "$n" -eq 0 ]; then
   rec+=(--uncounted "no coverage line")
@@ -263,7 +302,7 @@ bash "$record_sh" "${rec[@]}" --out "$out/record.json" ||
 echo "run.sh: record $out/record.json"
 cat "$out/record.json"
 
-if [ "$rc" -ne 0 ]; then
+if [ "$rc" != 0 ]; then
   fatal=no
   grep -q 'Aborting execution after a fatal error' "$out/fuzzilli.log" && fatal=yes
   echo "run.sh: FAIL: FuzzilliCli exit $rc ($why); $n coverage line(s), fatal-error line: $fatal (see $out/fuzzilli.log)"
