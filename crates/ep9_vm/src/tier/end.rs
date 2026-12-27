@@ -243,10 +243,10 @@ impl<'r> Round<'r> {
         let mut names = Vec::new();
         // Deep recursion has the same words in each level: an address that was the last one at its place in
         // `seen` does not go into the list again.
-        let mut seen = [0; 256];
+        let mut seen = [0; PLACES];
         let mut name = |addr: usize| {
             if of.iter().any(|r| r.start <= addr && addr <= r.end) {
-                let seen = &mut seen[(addr ^ addr >> 8) % 256];
+                let seen = &mut seen[place(addr)];
                 if *seen != addr {
                     *seen = addr;
                     names.push(addr);
@@ -296,6 +296,15 @@ const INFO: usize = core::mem::size_of::<FunctionInfo>();
 fn bounds(ranges: &[Range<usize>]) -> Range<usize> {
     let start = ranges.iter().map(|r| r.start).min();
     start.unwrap_or(0)..ranges.iter().map(|r| r.end).max().unwrap_or(0)
+}
+
+/// The places of `seen` in [`Round::names`].
+const PLACES: usize = 256;
+
+/// The place of `addr`. Two addresses that take turns at one place are in the list again and again: it is longer
+/// then, and still right.
+fn place(addr: usize) -> usize {
+    (addr ^ addr >> 8) % PLACES
 }
 
 /// Addresses that something names, sorted.
@@ -438,7 +447,11 @@ mod tests {
         assert_eq!(held(&no_bounds), Some(true));
         assert_eq!(no_bounds.unused(&chunks), [false]);
         // Deep recursion: the same words in each level take the room of 1 level.
-        let words = [text.start, text.start + 9, native_info, 1].repeat(10_000);
+        // (The system picks the addresses at each start. So take 2 of the text that do not share the place of `info`.)
+        let mut apart = text.clone().filter(|&at| place(at) != place(info));
+        let [a, b] = [(); 2].map(|()| apart.next().unwrap());
+        assert_ne!(place(a), place(b));
+        let words = [a, b, native_info, 1].repeat(10_000);
         let r = round(&words);
         assert_eq!(held(&r), Some(true));
         let of = [chunk.clone(), info..info + INFO];
