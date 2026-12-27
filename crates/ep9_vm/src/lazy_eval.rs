@@ -55,7 +55,6 @@
 
 use core::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use ep9_bytecode::{
     CompiledUnit, EvalContext, FragmentUnit, Function, FunctionCtorKind, FunctionId, FunctionKind,
@@ -865,10 +864,7 @@ fn same_function(u: &CompiledUnit, a: &Function, e: &CompiledUnit, b: &Function)
 /// `a` and `b` have the same source text. A fragment shares the text of the unit that it is made
 /// from, so this seldom reads it: a compare of the bytes at each first call costs the text again.
 fn same_source(a: &CompiledUnit, b: &CompiledUnit) -> bool {
-    match (&a.source, &b.source) {
-        (Some(x), Some(y)) => Arc::ptr_eq(x, y) || x == y,
-        (x, y) => x.is_none() && y.is_none(),
-    }
+    a.source == b.source
 }
 
 /// `one` answers the request for function `id` of `u` (Q1): its function 1 is that function,

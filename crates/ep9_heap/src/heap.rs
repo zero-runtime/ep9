@@ -96,7 +96,7 @@ use crate::layout::{
     LINES_PER_PAGE, Large, MARK_BITS_OFFSET, MAX_LINE_CELL, MAX_SMALL_SIZE, PAGE_CELL_BYTES,
     PAGE_MASK, PAGE_SIZE, Page, VO_BITS_OFFSET, ZAP_WORD, cell_size_for,
 };
-use crate::memory::{HeapError, MAX_ADAPTIVE_CACHED_PAGES, MIN_CACHED_FREE_PAGES, Memory};
+use crate::memory::{Chunk, HeapError, MAX_ADAPTIVE_CACHED_PAGES, MIN_CACHED_FREE_PAGES, Memory};
 use crate::quiet::{Now, QuietPolicy, Ran};
 use crate::remembered::GenerationalCage;
 use crate::roots::{GlobalHandle, Handles, RootId, RootStrength, Roots, ScratchRoots, WeakHandle};
@@ -607,6 +607,9 @@ pub(crate) struct Inner {
     /// budget GC major.
     old_bytes: usize,
     major_limit: usize,
+    /// The bytes of the cells that the policy does not count ([`Heap::never_dies`]) and that no GC has
+    /// marked yet. ([`Memory::lasting_bytes`]: of all of them.)
+    lasting_young: usize,
     /// S1 policy, SPARSE-MAJOR: the bytes in use at the first minor GC after the last major GC (0: no
     /// minor GC since then).
     used_after_major: usize,
@@ -775,6 +778,7 @@ impl Heap {
                 stats: GcStats::default(),
                 next_major: false,
                 old_bytes: 0,
+                lasting_young: 0,
                 major_limit: s.initial_budget.saturating_mul(2),
                 used_after_major: 0,
                 stress_gcs: 0,
@@ -1742,6 +1746,35 @@ impl Heap {
         self.roots.borrow_mut().fix(id)
     }
 
+    /// The owner of `cell` keeps it alive as long as this heap, in a strong root. A large cell counts no
+    /// more for the budgets of the GC, as if its bytes were outside the heap: no GC can free it, and a
+    /// budget that grows with it only lets more garbage wait. Nor does it count for the free pages that the
+    /// heap keeps (WARM-PAGES) and for the GC of an idle owner. It still counts for `max_heap_bytes`.
+    /// Nothing happens for a small cell, or if the cell is known already. No GC point.
+    pub fn never_dies(&self, cell: CellPtr) {
+        let mut inner = self.inner.borrow_mut();
+        let idx = inner
+            .mem
+            .chunk_index(cell.addr())
+            .expect("a cell of this heap");
+        let Chunk::LargeHead { .. } = inner.mem.chunk(idx) else {
+            return;
+        };
+        // SAFETY: chunk `idx` is the committed head of a large object.
+        let large = unsafe { Large::from_base(inner.mem.chunk_base(idx)) };
+        let h = large.header();
+        if h.lasting.swap(1, Relaxed) != 0 {
+            return;
+        }
+        inner.mem.outlast(h.size);
+        // SAFETY: a rooted cell of this heap.
+        if unsafe { cell.header() }.gc_state() == gc_state::WHITE {
+            inner.lasting_young += h.size;
+        } else {
+            inner.old_bytes = inner.old_bytes.saturating_sub(h.size);
+        }
+    }
+
     /// Removes a root source, weak source or range. False if the id is unknown.
     pub fn remove_root(&self, id: RootId) -> bool {
         self.roots.borrow_mut().remove(id)
@@ -1892,6 +1925,14 @@ impl Inner {
     ) -> usize {
         let initial = self.s.initial_budget;
         self.poll_gc.young = None;
+        // This GC marked them all, a minor one those that were young.
+        let young_lasting = core::mem::take(&mut self.lasting_young);
+        let promoted_bytes = promoted_bytes.saturating_sub(young_lasting);
+        let marked_bytes = marked_bytes.saturating_sub(if minor {
+            young_lasting
+        } else {
+            self.mem.lasting_bytes()
+        });
         if !self.s.generational {
             // S0: the heap may double between collections.
             self.budget = initial.max(marked_bytes);
@@ -1976,7 +2017,10 @@ impl Inner {
     /// have grown by half since the first minor GC after the last major GC: a heap that cannot shrink
     /// gets one major GC for each such step, not one after the other.
     fn sparse(&mut self) -> bool {
-        let used = self.mem.used_bytes();
+        let used = self
+            .mem
+            .used_bytes()
+            .saturating_sub(self.mem.lasting_bytes());
         if self.used_after_major == 0 {
             self.used_after_major = used;
         }
@@ -2339,7 +2383,8 @@ impl Inner {
     /// IDLE-TRIM ([`Heap::idle_trim_due`]): a full GC would give pages back, and not mark much for it:
     ///
     /// - the heap holds more than twice what the last major GC found alive, and more than two first
-    ///   budgets (16 MiB): less is what a loop needs to run fast;
+    ///   budgets (16 MiB): less is what a loop needs to run fast. Both without the cells of
+    ///   [`Heap::never_dies`];
     /// - that GC found at most two first budgets alive: about what this GC will mark;
     /// - the old bytes are at most four first budgets (32 MiB): the most that it can mark, but for the young
     ///   cells that live, which the next budget GC marks in any case. The old cells that minor GCs added since
@@ -2353,7 +2398,11 @@ impl Inner {
         // `major_limit` is twice the live bytes of the last major GC, at least two first budgets.
         self.s.generational
             && self.s.gc_stress == 0
-            && self.mem.committed_bytes() > self.major_limit
+            && self
+                .mem
+                .committed_bytes()
+                .saturating_sub(self.mem.lasting_bytes())
+                > self.major_limit
             && self.major_limit <= first.saturating_mul(4)
             && self.old_bytes <= first.saturating_mul(4)
             && self.stats.allocated_bytes - self.trimmed_at >= first as u64
@@ -3361,7 +3410,7 @@ impl Heap {
     /// nothing else. With it on, it reads the young bytes and the old bytes before the GC, and
     /// adds the GC to this thread's record after it. In a minor GC the old bytes grow by the
     /// promoted bytes and by nothing else (`Inner::after_gc`), so their growth is the promoted
-    /// bytes. No borrow of the heap is held across the GC.
+    /// bytes, without the cells of [`Heap::never_dies`]. No borrow of the heap is held across the GC.
     fn collect_phased(&self, scan: Scan, req: GcReq) {
         let mut clock = crate::phase::Clock::start();
         let before = clock.on().then(|| {
@@ -3828,6 +3877,36 @@ mod outside_bytes_tests {
             4 * crate::memory::MAX_KEEP_PEAK,
         ] {
             assert_eq!(cached(outside), without, "{outside}");
+        }
+    }
+
+    /// The same with large cells that never die ([`Heap::never_dies`]).
+    #[test]
+    #[cfg_attr(miri, ignore = "commits 257 MiB")]
+    fn nor_do_cells_that_never_die() {
+        let cached = |lasting: usize| {
+            let heap = test_heap(|c| c.huge_pages = false);
+            if lasting > 0 {
+                // (its slots stay unwritten: nothing marks or reads them)
+                let mut inner = heap.inner.borrow_mut();
+                inner.alloc_large(lasting, Fill::Zero).expect("room");
+                inner.mem.outlast(lasting);
+            }
+            let mut inner = heap.inner.borrow_mut();
+            let mem = &mut inner.mem;
+            let turn = |_| {
+                let pages: Vec<usize> = (0..40).map(|_| mem.alloc_small_page().unwrap()).collect();
+                mem.update_keep_peak();
+                mem.set_max_cached_pages(1);
+                pages.iter().for_each(|&i| mem.free_small_page(i));
+                mem.cached_pages()
+            };
+            (0..3).map(turn).collect::<Vec<_>>()
+        };
+        let without = cached(0);
+        assert!(without[2] >= 40, "{without:?}");
+        for lasting in [PAGE_SIZE, crate::memory::MAX_KEEP_PEAK + PAGE_SIZE] {
+            assert_eq!(cached(lasting), without, "{lasting}");
         }
     }
 

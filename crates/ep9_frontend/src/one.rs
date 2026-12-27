@@ -37,7 +37,8 @@ use std::sync::Arc;
 
 use ep9_bytecode::{
     CodeKind, EvalContext, FragmentUnit, FunctionId, FunctionKind, FunctionMeta, FunctionRequest,
-    LocalExportEntry, ModuleRecords, ScopeFlags, UnitBuilder, UnitString, is_stub, is_word_byte,
+    LocalExportEntry, ModuleRecords, ScopeFlags, SourceText, UnitBuilder, UnitString, is_stub,
+    is_word_byte,
 };
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -279,7 +280,7 @@ impl Used {
 /// What a request says of its function, before any look at its text.
 struct Place<'r> {
     f: &'r ep9_bytecode::Function,
-    source: &'r Arc<str>,
+    source: &'r SourceText,
     outer: ep9_bytecode::ScopeId,
     form: Form,
     /// No function expression with a name: the wrapper makes such an expression of a declaration,
@@ -305,7 +306,7 @@ struct Found {
 
 enum Text {
     /// The facts are of the eval text.
-    Source(Arc<str>),
+    Source(SourceText),
     /// The facts are of the wrapped text of the function.
     Wrapped(String),
 }
@@ -404,7 +405,7 @@ impl<'r> Place<'r> {
         let goal = self.goal(self.f.source_start);
         Some(Found {
             facts: facts.one(goal, self.base(), self.small, lists)?,
-            text: Text::Source(Arc::clone(self.source)),
+            text: Text::Source(self.source.clone()),
         })
     }
 
@@ -466,7 +467,7 @@ impl<'r> Place<'r> {
         buffers.outer.strict = unit.header.strict;
         buffers.outer.declared = self.declared;
         Ok(Work {
-            source: Arc::clone(self.source),
+            source: self.source.clone(),
             directive: self.directive(),
             form: self.form,
             found,
@@ -518,7 +519,7 @@ impl<'r> Place<'r> {
 /// One compile: all that the worker needs.
 struct Work {
     /// The source of the unit.
-    source: Arc<str>,
+    source: SourceText,
     directive: &'static str,
     form: Form,
     found: Found,

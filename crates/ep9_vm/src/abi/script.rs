@@ -27,15 +27,17 @@
 //! each eval or `Function()` call costs its unit (P3-EVAL-VM task 8), a hit of the eval cache too.
 
 use std::rc::Rc;
-use std::sync::Arc;
 
-use ep9_bytecode::{CodeKind, EvalContext, FunctionCtorKind, VerifiedUnit, with_shared_text};
+use ep9_bytecode::{
+    CodeKind, EvalContext, FunctionCtorKind, SourceText, VerifiedUnit, with_shared_text,
+};
 use ep9_value::{JsResult, Throw};
 
 use super::{Args, Cx, JsFunction, JsString, Local};
 use crate::builtins::{self, IntrinsicId};
 use crate::compiler::{CompileFailure, CompileResult, CompilerHooks, LazyCompileResult};
 use crate::eval_cache::{self, Compiled, EvalSite, Form, Key, calling_function};
+use crate::eval_text::EvalText;
 use crate::frame::{HOLE, UNDEFINED};
 use crate::runtime::{ErrorKind, Root};
 use crate::string::{self, JsStr, MAX_STRING_LENGTH};
@@ -87,16 +89,20 @@ impl<'s> Cx<'s> {
         Ok(text)
     }
 
-    /// [`Cx::source_text`] of an eval, as the object that its unit keeps (`with_shared_text`).
-    pub(crate) fn eval_text(&mut self, s: Local<'s, JsString>) -> JsResult<Arc<str>> {
+    /// [`Cx::source_text`] of an eval, as the object that its unit keeps (`with_shared_text`): the
+    /// bytes of a long string itself (`eval_text.rs`), else a copy.
+    pub(crate) fn eval_text(&mut self, s: Local<'s, JsString>) -> JsResult<EvalText> {
         let b = string::flatten(self.cx, s.bits());
+        if let Some(lent) = EvalText::lent(b) {
+            return Ok(lent);
+        }
         if let JsStr::Latin1(bytes) = string::view(self.cx, b)
             && bytes.is_ascii()
             && let Ok(text) = str::from_utf8(bytes)
         {
-            return Ok(text.into());
+            return Ok(EvalText::own(text));
         }
-        self.source_text(s).map(Arc::from)
+        self.source_text(s).map(EvalText::own)
     }
 
     /// Runs `compile` with the isolate's compiler hooks and turns a failure into the thrown
@@ -177,8 +183,10 @@ impl<'s> Cx<'s> {
             return crate::debug::direct_eval(self, source, ctx, site, private);
         }
         let text = self.eval_text(source)?;
-        let c = self.compile_eval_cached(&text, ctx, Some(&site))?;
-        Ok(self.load_kept(c, EVAL_FILE, site.context, EvalReceiver::of(ctx), private))
+        let c = self.compile_eval_cached(&text.text, ctx, Some(&site))?;
+        let f = self.load_kept(c, EVAL_FILE, site.context, EvalReceiver::of(ctx), private);
+        self.keep_text(f, text);
+        Ok(f)
     }
 
     /// PerformEval (§19.2.1.1) of indirect eval code: `x` is the argument of `%eval%`. A value
@@ -193,7 +201,7 @@ impl<'s> Cx<'s> {
         let text = self.eval_text(s)?;
         let ctx = EvalContext::default();
         // Through the eval cache (`eval_cache.rs`): no call site, the default context.
-        let unit = self.compile_eval_cached(&text, &ctx, None)?;
+        let unit = self.compile_eval_cached(&text.text, &ctx, None)?;
         let f = self.load_kept(
             unit,
             EVAL_FILE,
@@ -201,8 +209,16 @@ impl<'s> Cx<'s> {
             EvalReceiver::default(),
             Box::new([]),
         );
+        self.keep_text(f, text);
         let this: Local<'s> = Self::local(self.cx.global_this);
         self.call(f, this, &[])
+    }
+
+    /// The unit of `f`, which was loaded from `text`, keeps the string that lent it (`eval_text.rs`).
+    pub(crate) fn keep_text(&self, f: Local<'s, JsFunction>, text: EvalText) {
+        if let Some(u) = object::function_info(f.bits()).loaded_unit() {
+            text.keep_in(self.rt(), u);
+        }
     }
 
     /// CreateDynamicFunction (§20.2.1.1.1) for the constructor `args.callee()` and
@@ -295,7 +311,7 @@ impl<'s> Cx<'s> {
     /// `text` decoded). GC point.
     pub(crate) fn compile_eval_cached<'a>(
         &mut self,
-        text: &'a Arc<str>,
+        text: &'a SourceText,
         ctx: &'a EvalContext,
         site: Option<&EvalSite>,
     ) -> JsResult<Compiled<'a>> {

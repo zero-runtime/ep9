@@ -1016,8 +1016,8 @@ fn the_unit_of_an_eval_keeps_the_text_that_the_vm_made() {
             .filter(|u| u.unit.header.code_kind == CodeKind::Eval);
         let texts = evals.map(|u| {
             let text = u.unit.source.as_ref().expect("a source");
-            assert!(shared_text(text).is_none(), "{text}");
-            (text.to_string(), std::sync::Arc::strong_count(text))
+            assert!(shared_text(text).is_none(), "{text:?}");
+            (text.to_string(), text.holders())
         });
         (failed, texts.collect::<Vec<_>>())
     });

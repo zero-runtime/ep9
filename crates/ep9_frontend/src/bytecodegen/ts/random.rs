@@ -916,7 +916,7 @@ fn random_types_change_nothing() {
                 assert_eq!(typed.unit().header.typescript, Some(flags));
                 let (mut typed, mut plain_js) =
                     (plain(typed.unit().clone()), plain(unit.unit().clone()));
-                if text.as_ref() != js {
+                if *text != *js {
                     // A `;` of the lowering, or a gap at the edge of a type.
                     typed.source = None;
                     plain_js.source = None;

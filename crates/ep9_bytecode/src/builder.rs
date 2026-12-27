@@ -35,7 +35,6 @@
 //! functions.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use crate::decode::{instruction_size, operand_at, read_operand};
 use crate::feedback::{FeedbackSlotKind, RuntimeId, TypeOfLiteral};
@@ -49,6 +48,7 @@ use crate::operand::{
 };
 use crate::sha256::sha256;
 use crate::source_hash::SourceHash;
+use crate::source_text::SourceText;
 use crate::string::UnitString;
 use crate::unit::{
     BigIntConst, CodeKind, CompiledUnit, Constant, Function, FunctionFlags, FunctionKind, Handler,
@@ -1396,7 +1396,7 @@ pub struct UnitBuilder {
     opts: UnitOptions,
     source_hash: SourceHash,
     source_len: u32,
-    source: Option<Arc<str>>,
+    source: Option<SourceText>,
     /// The slot names are ids of the pool in `scratch`.
     scopes: Vec<Scope>,
     /// `None` from `take_scratch` to `give_scratch`.
@@ -1430,7 +1430,7 @@ impl UnitBuilder {
 
     /// [`UnitBuilder::with_scratch`] for a unit that has its source (`opts.embed_source`): `text`
     /// itself, not a copy.
-    pub fn with_text(text: Arc<str>, opts: UnitOptions, scratch: Box<BuilderScratch>) -> Self {
+    pub fn with_text(text: SourceText, opts: UnitOptions, scratch: Box<BuilderScratch>) -> Self {
         debug_assert!(opts.embed_source);
         Self::of_source(SourceHash::of(&text), text.len(), Some(text), opts, scratch)
     }
@@ -1438,7 +1438,7 @@ impl UnitBuilder {
     fn of_source(
         source_hash: SourceHash,
         len: usize,
-        source: Option<Arc<str>>,
+        source: Option<SourceText>,
         opts: UnitOptions,
         mut scratch: Box<BuilderScratch>,
     ) -> Self {
@@ -2039,12 +2039,12 @@ mod tests {
     /// The unit has the text that it is given, and not a copy.
     #[test]
     fn a_unit_shares_its_text() {
-        let text: Arc<str> = "abc".into();
-        let mut u = UnitBuilder::with_text(Arc::clone(&text), script_unit("").opts, Box::default());
+        let text: SourceText = "abc".into();
+        let mut u = UnitBuilder::with_text(text.clone(), script_unit("").opts, Box::default());
         let meta = FunctionMeta::entry(CodeKind::Script, false, 3);
         u.set_function(FunctionId(0), FunctionCode::stub(meta.clone(), &[]));
         let shared = u.finish().unwrap();
-        assert!(Arc::ptr_eq(shared.source.as_ref().unwrap(), &text));
+        assert!(shared.source.as_ref().unwrap().is_same(&text));
         let mut u = script_unit("abc");
         u.set_function(FunctionId(0), FunctionCode::stub(meta, &[]));
         assert_eq!(u.finish().unwrap(), shared);

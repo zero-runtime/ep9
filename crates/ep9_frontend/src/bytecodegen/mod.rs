@@ -35,11 +35,11 @@
 //! | G12 | `FunctionMeta::source_start..source_end` is the function's `[[SourceText]]` (§15.4-§15.7): the function node for a declaration, an expression and an arrow; the MethodDefinition without `static` for a class method or accessor; the property for an object literal method or accessor; the Class for a class constructor, the default one too ([`SourceTexts`]). The scope pass span (`FunctionInfo::span`) stays the function node: throw and statement positions use it | `Function.prototype.toString` copies the range (M6-P2 FN-SMALL); positions do not move |
 
 use std::collections::{HashSet, VecDeque};
-use std::{fmt, sync::Arc};
+use std::fmt;
 
 use ep9_bytecode::{
     BuildError, CodeKind, FeedbackSlotKind, FunctionFlags, FunctionMeta, Register, RuntimeId,
-    ScopeFlags, UnitBuilder, UnitOptions, UnitString, VariableMode, VerifiedUnit,
+    ScopeFlags, SourceText, UnitBuilder, UnitOptions, UnitString, VariableMode, VerifiedUnit,
 };
 use oxc_ast::ast::{
     ArrowFunctionExpression, Class, FormalParameters, Function, MethodDefinition,
@@ -393,7 +393,7 @@ pub(crate) fn module_cells(sa: &ScopeAnalysis) -> Vec<i32> {
 pub(crate) struct Parsed<'a> {
     pub(crate) source: &'a str,
     /// The object of `source`, if it is one that the unit can share.
-    pub(crate) shared: Option<&'a Arc<str>>,
+    pub(crate) shared: Option<&'a SourceText>,
     pub(crate) opts: SourceOpts,
     pub(crate) program: &'a Program<'a>,
 }
@@ -485,7 +485,7 @@ pub(crate) fn generate_unit(
     let mut unit = match parsed.shared {
         Some(text) if options.embed_source => {
             debug_assert_eq!(text.as_ptr(), parsed.source.as_ptr());
-            UnitBuilder::with_text(Arc::clone(text), unit_options, scratch.take_builder())
+            UnitBuilder::with_text(text.clone(), unit_options, scratch.take_builder())
         }
         _ => UnitBuilder::with_scratch(parsed.source, unit_options, scratch.take_builder()),
     };

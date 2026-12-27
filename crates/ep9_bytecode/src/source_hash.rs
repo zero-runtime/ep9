@@ -11,6 +11,7 @@
 
 use std::sync::{Arc, OnceLock, Weak};
 
+use crate::SourceText;
 use crate::sha256::{Digest, sha256};
 
 /// The SHA-256 of a source text: a digest, or a text that is hashed at the first use.
@@ -24,7 +25,7 @@ enum Form {
 }
 
 struct Text {
-    text: Arc<str>,
+    text: SourceText,
     digest: OnceLock<Digest>,
 }
 
@@ -44,9 +45,9 @@ impl Eq for SourceId {}
 
 impl SourceHash {
     /// The hash of `text`, taken at the first use.
-    pub fn of(text: &Arc<str>) -> Self {
+    pub fn of(text: &SourceText) -> Self {
         Self(Form::Of(Arc::new(Text {
-            text: Arc::clone(text),
+            text: text.clone(),
             digest: OnceLock::new(),
         })))
     }
@@ -60,19 +61,19 @@ impl SourceHash {
     }
 
     /// Whether this is the hash of `text`. No hash is taken for the text object that it was made of.
-    pub fn is_of(&self, text: &Arc<str>) -> bool {
+    pub fn is_of(&self, text: &SourceText) -> bool {
         self.is_made_of(text) || *self.get() == sha256(text.as_bytes())
     }
 
     /// Whether it was made of the text object `text`, so [`SourceHash::is_of`] takes no hash.
-    pub(crate) fn is_made_of(&self, text: &Arc<str>) -> bool {
-        matches!(&self.0, Form::Of(t) if Arc::ptr_eq(&t.text, text))
+    pub(crate) fn is_made_of(&self, text: &SourceText) -> bool {
+        matches!(&self.0, Form::Of(t) if t.text.is_same(text))
     }
 
     /// The id of the text object `text`, if this hash was made of it.
-    pub fn id(&self, text: &Arc<str>) -> Option<SourceId> {
+    pub fn id(&self, text: &SourceText) -> Option<SourceId> {
         match &self.0 {
-            Form::Of(t) if Arc::ptr_eq(&t.text, text) => Some(SourceId(Arc::downgrade(t))),
+            Form::Of(t) if t.text.is_same(text) => Some(SourceId(Arc::downgrade(t))),
             _ => None,
         }
     }
@@ -132,7 +133,7 @@ mod tests {
 
     #[test]
     fn the_hash_is_taken_once_at_the_first_use() {
-        let text: Arc<str> = "let x = 1;".into();
+        let text: SourceText = "let x = 1;".into();
         let h = SourceHash::of(&text);
         let copy = h.clone();
         assert!(h == copy && h.is_of(&text), "one text object");
@@ -143,7 +144,7 @@ mod tests {
 
     #[test]
     fn it_equals_the_digest_and_the_hash_of_an_equal_text() {
-        let (a, b): (Arc<str>, Arc<str>) = ("same".into(), "same".into());
+        let (a, b): (SourceText, SourceText) = ("same".into(), "same".into());
         let digest = sha256(b"same");
         let h = SourceHash::of(&a);
         assert_eq!(h, SourceHash::of(&b));
@@ -152,7 +153,7 @@ mod tests {
         assert_eq!(digest, h);
         assert!(h.is_of(&b) && SourceHash::from(digest).is_of(&a));
         assert_eq!(format!("{h:?}"), format!("{digest:?}"));
-        let other: Arc<str> = "other".into();
+        let other: SourceText = "other".into();
         assert_ne!(h, SourceHash::of(&other));
         assert_ne!(h, sha256(b"other"));
         assert!(!h.is_of(&other) && !SourceHash::from(digest).is_of(&other));
@@ -160,7 +161,7 @@ mod tests {
 
     #[test]
     fn an_id_is_of_one_text_object() {
-        let text: Arc<str> = "x".into();
+        let text: SourceText = "x".into();
         let h = SourceHash::of(&text);
         let id = h.id(&text).expect("of this text");
         assert_eq!(Some(id.clone()), h.clone().id(&text));
@@ -170,7 +171,7 @@ mod tests {
         drop((h, text));
         // No object that comes later is the same one.
         for _ in 0..64 {
-            let text: Arc<str> = "x".into();
+            let text: SourceText = "x".into();
             assert_ne!(Some(id.clone()), SourceHash::of(&text).id(&text));
         }
     }

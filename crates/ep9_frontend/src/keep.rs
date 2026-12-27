@@ -31,7 +31,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use ep9_bytecode::{EvalContext, VerifiedUnit};
+use ep9_bytecode::{EvalContext, SourceText, VerifiedUnit};
 
 use crate::bytecodegen::{CodegenError, CompileOptions};
 use crate::l1::Stack;
@@ -57,14 +57,14 @@ pub(crate) type Reply = mpsc::SyncSender<thread::Result<Answer>>;
 /// The input of a kept state. The job and the caller share it.
 #[derive(Debug)]
 pub(crate) struct Key {
-    text: Arc<str>,
+    text: SourceText,
     ctx: EvalContext,
     options: CompileOptions,
 }
 
 impl Key {
     pub(crate) fn new(
-        text: impl Into<Arc<str>>,
+        text: impl Into<SourceText>,
         ctx: EvalContext,
         options: CompileOptions,
     ) -> Arc<Self> {
@@ -72,7 +72,7 @@ impl Key {
         Arc::new(Self { text, ctx, options })
     }
 
-    pub(crate) fn text(&self) -> &Arc<str> {
+    pub(crate) fn text(&self) -> &SourceText {
         &self.text
     }
 
@@ -240,7 +240,7 @@ fn keep_limits() -> (usize, Duration) {
 
 impl Desk<'_> {
     /// The source text of this lazy eval job.
-    pub(crate) fn text(&self) -> &Arc<str> {
+    pub(crate) fn text(&self) -> &SourceText {
         self.key.text()
     }
 }

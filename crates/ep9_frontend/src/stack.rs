@@ -31,7 +31,7 @@
 //!   (2,752 B), above the T-A release budget of the old unit 2,560 B (2,615 B; now 2,807 B).
 //! - `REGEX_PER_GROUP` and `PASS_PER_LEVEL` (the factors of the budget checks of layer 1): the
 //!   worst of the rows, rounded up to 8 B. `PASS_PER_LEVEL` is the worst of the 3 pass rows and
-//!   of the 4 walks of the eval path (`probe::measure_forms` prints them as T-PASS). The pass bound
+//!   of the 5 walks of the eval path (`probe::measure_forms` prints them as T-PASS). The pass bound
 //!   stays below the parse bound in both profiles.
 //! - `probe::measure_forms` asserts every row against its unit on each target.
 //!
@@ -71,7 +71,7 @@ const PARSE_PER_UNIT: usize = 10_576;
 const PARSE_PER_UNIT: usize = 2_752;
 
 /// The largest per-AST-level cost of the walks that recurse over the AST after layer 2: the
-/// depth pass, oxc_semantic, the scope pass and the 4 walks of the eval path (the worst: the
+/// depth pass, oxc_semantic, the scope pass and the 5 walks of the eval path (the worst: the
 /// scope pass, `class-heritage`, 3,584 B debug, 528 B release). In both profiles the parse bound
 /// is larger, so this constant does not set the stack size. The run-time budget check of layer 1
 /// (l1.rs) uses it as the stack per AST level of the walks after layer 2.

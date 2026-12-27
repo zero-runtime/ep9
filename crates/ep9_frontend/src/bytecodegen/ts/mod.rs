@@ -23,9 +23,8 @@
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
-use std::sync::Arc;
 
-use ep9_bytecode::{TsFlags, VerifiedUnit};
+use ep9_bytecode::{SourceText, TsFlags, VerifiedUnit};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Declaration, Expression, ModuleExportName, Program, Statement, TSInstantiationExpression,
@@ -104,14 +103,14 @@ pub fn compile_typescript_wrapper(
 /// # Errors
 ///
 /// See [`check_early_errors`](crate::check_early_errors).
-pub fn check_typescript(source: &str, goal: Goal) -> Result<Arc<str>, CompileError> {
+pub fn check_typescript(source: &str, goal: Goal) -> Result<SourceText, CompileError> {
     let form = match goal {
         Goal::Script => Form::Script,
         Goal::Module => Form::Module,
     };
     let checked = with_typescript(source, form, TsFlags::DEFAULT, l1::WORKER, |fe| {
         scope::check(fe)?;
-        Ok(Arc::clone(fe.source))
+        Ok(fe.source.clone())
     });
     checked.map_err(|error| match error {
         CodegenError::Compile(error) => error,
@@ -152,7 +151,7 @@ where
         let error = RangeError::too_deep(DepthLayer::PreScan, source, Some(estimate.at));
         return Err(CompileError::Range(error).into());
     }
-    let owned: Arc<str> = source.into();
+    let owned: SourceText = source.into();
     let job = move || {
         let allocator = Allocator::default();
         let text = OnceCell::new();
@@ -187,10 +186,10 @@ where
 /// Parse `source` and lower it to JavaScript. `text` gets the text without the types.
 fn lowered<'a>(
     allocator: &'a Allocator,
-    source: &'a Arc<str>,
+    source: &'a SourceText,
     form: Form,
     flags: TsFlags,
-    text: &'a OnceCell<Arc<str>>,
+    text: &'a OnceCell<SourceText>,
 ) -> Result<Program<'a>, CompileError> {
     let module = form == Form::Module;
     let source_type = if module {

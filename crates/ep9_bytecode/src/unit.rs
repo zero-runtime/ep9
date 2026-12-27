@@ -25,6 +25,7 @@ use crate::operand::{ConstIndex, FunctionId, Register, ScopeId, StringId};
 use crate::positions::Positions;
 use crate::same::same_slice;
 use crate::source_hash::SourceHash;
+use crate::source_text::SourceText;
 use crate::string::UnitString;
 
 /// Bytecode ABI version (H2). Any change to the opcode table, the operand encoding, the
@@ -918,7 +919,7 @@ pub struct CompiledUnit {
     pub functions: Vec<Function>,
     /// Decoded source text, if embedded. Shared: a copy of the unit, and a fragment unit of one
     /// of its functions (`function_request.rs`), have the same text without a copy of it.
-    pub source: Option<Arc<str>>,
+    pub source: Option<SourceText>,
     /// Hint section bytes, if present (format owned by `ep9_facts`).
     pub hints: Option<Vec<u8>>,
     /// (ABI 5.) The module records: `Some` exactly for a module unit (the verifier checks it).
