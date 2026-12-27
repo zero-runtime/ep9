@@ -378,7 +378,8 @@ var z = Object.freeze(/a/); z.lastIndex; try { print('xa'.match(z)[0]); } catch 
             r#"var g = /a/g; Object.defineProperty(g, 'lastIndex', { value: 0, writable: false }); try { 'aa'.match(g); } catch (e) { print(e.name); }
 try { 'aa'.replace(g, 'b'); } catch (e) { print(e.name); } var n = /a/; Object.defineProperty(n, 'lastIndex', { writable: false }); print(n.test('a'), 'a'.match(n)[0]);"#,
             &["TypeError", "TypeError", "true a"],
-            [2, 2, 0, 1],
+            // (a read-only `lastIndex` leaves a fast shape: no own `exec`, so the method is read)
+            [2, 2, 5, 1],
         ),
         (
             "a regexp in dictionary mode keeps its lastIndex",

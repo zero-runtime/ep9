@@ -119,7 +119,7 @@ fn refuses<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, k: Local<'s, JsKey>, wha
 #[test]
 fn json_member_refuses_what_it_does_not_take() {
     for stress in [false, true] {
-        with_cx(stress, |cx, _| {
+        with_cx(stress, |cx, rt| {
             let list = cx.scratch_list();
             let (p, q, r) = (cx.key("p"), cx.key("q"), cx.key("r"));
             let one = Local::number(1.0);
@@ -140,12 +140,13 @@ fn json_member_refuses_what_it_does_not_take() {
             let a = cx.new_array();
             list.push(a);
             refuses(cx, a.into(), p, "an Array");
-            // Dictionary mode: a delete that is not the last property.
+            // Dictionary mode.
             let d = cx.new_object();
             list.push(d);
             cx.create_data_property_or_throw(d, p, one).unwrap();
             cx.create_data_property_or_throw(d, q, one).unwrap();
             assert!(cx.delete(d, p).unwrap());
+            crate::props::to_dictionary(rt, d.bits());
             assert!(shape::is_dictionary(shape::shape_of(d.bits())));
             refuses(cx, d, r, "dictionary mode");
             // A prototype: its shape is unique.

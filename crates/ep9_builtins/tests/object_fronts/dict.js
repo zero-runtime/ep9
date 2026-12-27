@@ -5,8 +5,8 @@ function setA(o, v) { 'use strict'; o.a = v; return o.a; }
 function setSloppy(o, v) { o.a = v; return o.a; }
 function len(o) { return o.length; }
 function proto(f) { return typeof f.prototype; }
-// `slow`: an object in dictionary mode (a delete that is not of the last property).
-function slow(o) { o.p0 = 0; o.p1 = 1; delete o.p0; return o; }
+// `slow`: an object in dictionary mode (it was used as a map).
+function slow(o) { for (var i = 0; i < 40; i++) o['p' + i] = i; for (i = 0; i < 40; i++) delete o['p' + i]; o.p1 = 1; return o; }
 var s = Symbol('s'), log = [];
 function warm(f, a, b) { var r; for (var i = 0; i < N; i++) r = T(() => f(a, b)); return r; }
 var d = slow({ a: 1, b: 2, [s]: 's' });

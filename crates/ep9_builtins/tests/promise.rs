@@ -527,11 +527,11 @@ fn run_then(src: &'static str, on: bool, stress: bool) -> (Result<Vec<String>, S
 /// of %Promise.prototype% with no own `constructor`, while `Promise.prototype.constructor` and
 /// `Promise[Symbol.species]` are the intrinsic ones: settled and pending promises, empty
 /// handlers, a throw, a thenable, a self-resolution, an own property that is not
-/// `constructor`, a promise in dictionary mode (a delete that is not the last property;
+/// `constructor`, a promise in dictionary mode (more deletes than the fast mode takes;
 /// `Object.freeze`), `catch` (through its Invoke of `then`), and the `then` after a `finally`
 /// (that `finally` itself calls no `then`: PROMISE-FINALLY-FAST). It takes the spec
 /// steps of SpeciesConstructor for each other case: a subclass instance, an own `constructor` (a getter, %Promise%,
-/// a number; on a promise in dictionary mode, where the shape counts 0 properties, by a delete
+/// a number; on a promise in dictionary mode, where the shape counts 0 properties, by deletes
 /// or by `Object.freeze`), `Promise.prototype.constructor` stored or made a getter or deleted
 /// (and the fast path again once it is put back), `Promise[Symbol.species]` changed (a getter,
 /// a getter that is not the builtin, a capability constructor, deleted), a promise or a `then`
@@ -569,7 +569,7 @@ fn then_takes_the_species_fast_path_only_when_each_guard_holds() {
         ),
         (
             "a dictionary-mode promise with no own constructor",
-            "var p = Promise.resolve(1); p.a = 1; p.b = 2; delete p.a; var d = p.then(function (v) { log('dict', v); }); log(Object.getPrototypeOf(d) === Promise.prototype);",
+            "var p = Promise.resolve(1); p.a = 1; for (var i = 0; i < 40; i++) p['k' + i] = i; for (i = 0; i < 40; i++) delete p['k' + i]; delete p.a; var d = p.then(function (v) { log('dict', v); }); log(Object.getPrototypeOf(d) === Promise.prototype);",
             &["true", "dict 1"],
             1,
         ),
@@ -611,7 +611,7 @@ fn then_takes_the_species_fast_path_only_when_each_guard_holds() {
         ),
         (
             "a dictionary-mode promise with an own constructor",
-            "class Sub extends Promise { constructor(ex) { log('Sub'); super(ex); } } var p = Promise.resolve(1); p.a = 1; p.b = 2; delete p.a; p.constructor = Sub; var d = p.then(); log(d instanceof Sub);",
+            "class Sub extends Promise { constructor(ex) { log('Sub'); super(ex); } } var p = Promise.resolve(1); p.a = 1; for (var i = 0; i < 40; i++) p['k' + i] = i; for (i = 0; i < 40; i++) delete p['k' + i]; delete p.a; p.constructor = Sub; var d = p.then(); log(d instanceof Sub);",
             &["Sub", "true"],
             0,
         ),

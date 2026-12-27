@@ -44,11 +44,11 @@
 //!   key has only a `Load` case, of an own data property ([`learn_symbol`]). An atom key has cases of
 //!   its own operation, `Name` ([`learn_name`], [`learn_chain_name`]).
 //! - **No entry** for a proxy (an add asks its `isExtensible` trap), a module namespace or a
-//!   dictionary-mode object (every non-extensible object is one, OM-10). No `Define` entry for a
+//!   dictionary-mode object. No `Define` entry for a non-extensible object (its add throws), a
 //!   prototype-mode object (each add makes a new unique shape) and for a FUNCTION (a lazy
 //!   `prototype` is made before any other key, and the shape does not tell; [`super::store_pre`]).
 //! - A `Define` hit needs no test that `o` lacks `k` and is extensible: its shape is the shape
-//!   before an add that ran, and a fast shape is always extensible.
+//!   before an add that ran, and a shape says both.
 //! - A `Store` case is the case of a named store ([`super::checked_case`]): none while the field
 //!   is const, and a value that does not fit the field's representation misses.
 //! - Every GC empties the table (H16 safety rule), so an entry keeps neither the symbol, the

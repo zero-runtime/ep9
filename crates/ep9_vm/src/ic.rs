@@ -80,9 +80,9 @@
 //!   cell was made (the runtime's `ShapeState::proto_epoch` equals the cell's). It reads the
 //!   epoch from the runtime itself (M5-P0: `Cx` has no epoch field and the hit paths take no
 //!   epoch argument). Release builds do not read the epoch.
-//! - A fast shape is always extensible and a non-extensible object has a dictionary shape
-//!   (OM-10), so an add-property case, which is made only for a fast shape, can never match a
-//!   non-extensible receiver. [`store`] also asserts it.
+//! - A non-extensible object has a dictionary shape or a fast one with no `flag::EXTENSIBLE`
+//!   (`shape::refit`). An add-property case is made only after an add that was done, so its shape is
+//!   extensible and it can never match a non-extensible receiver. [`store`] also asserts it.
 //! - The megamorphic stub cache (M4-P3 IC2, `stub_cache.rs`, H16-Q3): a megamorphic named site
 //!   misses in [`load`] and [`store`] (a monomorphic hit costs no more). A probe of a table
 //!   per isolate by (operation, receiver ShapeId, name) runs the handler it finds with the
@@ -1163,7 +1163,7 @@ pub(crate) fn store_pre(rt: &Runtime, o: u64, name: u64, define: bool) -> Option
             }));
         }
         // 0x24: a writable data property takes the value. 0x25: only a {w, e, c} data
-        // property keeps its attributes (anything else is redefined, OM-10).
+        // property keeps its attributes (anything else is redefined).
         let ok = if define {
             a == attr::DEFAULT
         } else {
@@ -1283,7 +1283,8 @@ fn key_proto(rt: &Runtime, key: u64) -> u64 {
 
 /// The case of a store that ran: a decided case, or for an add, the transition from `from`
 /// to the shape `o` has now, if the store added `name` as the next data property {w, e, c}
-/// of a fast shape. Anything else (dictionary mode, another shape) is `SLOW`. Not a GC point.
+/// of a fast shape. Anything else (dictionary mode, another shape) is `SLOW`; no case if only `o` is
+/// the reason. Not a GC point.
 pub(crate) fn store_case_after(rt: &Runtime, pre: StorePre, o: u64, name: u64) -> Option<Case> {
     let (from, chain) = match pre {
         StorePre::Done(c) => return checked_case(rt, c, name),
@@ -1305,6 +1306,10 @@ pub(crate) fn store_case_after(rt: &Runtime, pre: StorePre, o: u64, name: u64) -
             location: int32_of(field_location(to, n)),
             chain,
         }
+    } else if shape::is_dictionary(to) && crate::props::refit::lost(o) {
+        // `o` could not pay for its add (`props/refit.rs`), and another object of the shape can do it:
+        // no case, and the next miss here asks again.
+        return None;
     } else {
         Handler::Smi(SLOW)
     };
@@ -1674,8 +1679,8 @@ fn cold_case(h: &Handler) -> bool {
 // - An own case never caches a pair or a holder: two objects of one shape hold their own pairs
 //   (H17 Accessor ICs row). A pair is immutable; a redefine stores a new pair in the field
 //   (and, on a prototype, bumps the epoch), so the next hit reads and calls the new pair.
-// - Data <-> accessor and an attribute change are dictionary moves (OM-10), so a case keyed on
-//   a fast shape keeps its kind of property. A holder that turns dictionary, a property added
+// - Data <-> accessor and an attribute change give the object another shape, so a case keyed on
+//   a fast shape keeps its kind of property. A holder that gets another shape, a property added
 //   or deleted on the chain, or a new prototype pops the chain's validity cell (`shape::note_change`).
 // - A load site and a store site have their own slots (BytecodeGen; [`init_vector`]), so a warm
 //   GETTER case never answers a store: a store to an accessor calls the setter every time

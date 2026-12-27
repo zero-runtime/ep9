@@ -190,20 +190,26 @@ fn getter_of<'s>(cx: &mut Cx<'s>, g: Local<'s, JsObject>, name: &str) -> JsResul
 }
 
 /// Why `settle` exists, and that the probe sees the difference: the plain define of a data
-/// property over the accessor gives a dictionary.
+/// property over the accessor gives a dictionary when many keys are behind it. With few the engine
+/// keeps the object fast, for one new shape per key.
 #[test]
-fn a_plain_define_gives_a_dictionary() {
-    let (before, after) = with_global(|cx, g| {
-        let before = is_fast(cx, g)?;
-        cx.define_property_or_throw(
-            g,
-            "Response",
-            PropertyDescriptor::data(Local::number(1.0), true, false, true),
-        )?;
-        Ok((before, is_fast(cx, g)?))
-    });
-    assert!(before, "the global starts in a fast shape");
-    assert!(!after, "the engine changed: is `settle` still needed?");
+fn a_plain_define_with_many_keys_behind_gives_a_dictionary() {
+    for (more, fast) in [(0, true), (100, false)] {
+        let (before, after) = with_global(move |cx, g| {
+            for i in 0..more {
+                cx.define_property_or_throw(g, format!("k{i}").as_str(), one())?;
+            }
+            let before = is_fast(cx, g)?;
+            cx.define_property_or_throw(
+                g,
+                "Response",
+                PropertyDescriptor::data(Local::number(1.0), true, false, true),
+            )?;
+            Ok((before, is_fast(cx, g)?))
+        });
+        assert!(before, "the global starts in a fast shape");
+        assert_eq!(after, fast, "is `settle` still needed? ({more} more keys)");
+    }
 }
 
 /// The first read of each lazy global, in order and in reverse order.
@@ -300,7 +306,8 @@ fn user_keys_stay() {
     });
 }
 
-/// Each case that gets the plain define: the properties are right, the shape is a dictionary.
+/// Each case that gets the plain define: the properties are right. With few keys behind the global
+/// stays fast; one that is not extensible is a dictionary already.
 #[test]
 fn the_plain_define_gives_the_same_properties() {
     // A key behind the lazy global that is not configurable (`var` of a classic script).
@@ -314,7 +321,7 @@ fn the_plain_define_gives_the_same_properties() {
         cx.get(g, "Response")?;
         assert_only_changed(cx, g, before, "Response")?;
         assert_eq!(own_keys(cx, g)?, keys);
-        assert!(!is_fast(cx, g)?);
+        assert!(is_fast(cx, g)?);
         Ok(())
     });
     // A global that is not extensible: a delete could not be taken back.
@@ -335,8 +342,8 @@ fn the_plain_define_gives_the_same_properties() {
 }
 
 /// A symbol key behind the lazy global is not a case of the plain define: `settle` leaves the
-/// symbol in its place and takes the string keys off and adds them again. The first delete of a
-/// key that is not the last property (the one before the symbol) makes the global a dictionary.
+/// symbol in its place and takes the string keys off and adds them again. The keys before the symbol
+/// are not the last property when they go, and after a few such deletes the global is a dictionary.
 #[test]
 fn a_symbol_key_behind_keeps_the_properties() {
     with_global(|cx, g| {

@@ -20,7 +20,7 @@ show('Object.defineProperty', at(Object.defineProperty({}, 'a', { value: maker }
 const big = {};
 for (let i = 0; i < 20; i++) big[`k${i}`] = i;
 big.m = maker;
-delete big.k3;
+for (let i = 0; i < 12; i++) delete big[`k${i}`]; // (one delete makes no dictionary)
 show('a dictionary', at(big.m()));
 show('an element', at({ 5: maker }[5]()));
 show('an element and a name', at({ 5: maker, a: maker }.a()));

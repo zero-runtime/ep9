@@ -638,6 +638,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_index(&mut self, impl core::convert::Int
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_index_numbers(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, &[f64]) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_module_export(&mut self, &str, &str, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_op(&mut self, SetOp, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, &SetIds) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_own_integrity(&mut self, impl core::convert::Into<Local<'s, JsObject>>, bool) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_prototype_of(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_result_length(&mut self, impl core::convert::Into<Local<'s, JsArray>>, u64)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn set_slot(&mut self, impl core::convert::Into<Local<'s>>, ObjectClass, usize, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>

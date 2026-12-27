@@ -129,6 +129,8 @@ struct Side {
     above: above::Above,
     /// What `bind` read last (BIND-KEPT, `bound.rs`).
     binds: crate::bound::BindCache,
+    /// The refits since the last collection (OBJECTS-FAST).
+    refits: refits::Refits,
 }
 
 impl ShapeCache {
@@ -151,6 +153,7 @@ impl ShapeCache {
             s.traps.flush();
             s.binds.flush();
             s.above.flush();
+            s.refits.flush();
         });
         ShapeCache { entries, side }
     }
@@ -177,6 +180,12 @@ impl ShapeCache {
     #[inline(always)]
     pub(crate) fn binds(&self) -> &crate::bound::BindCache {
         &self.side.binds
+    }
+
+    /// The refits of the isolate (`shape_cache/refits.rs`).
+    #[inline(always)]
+    pub(crate) fn refits(&self) -> &refits::Refits {
+        &self.side.refits
     }
 
     /// The number of entries in use (tests).
@@ -228,6 +237,7 @@ fn empty(entries: &[Entry], used: &Cell<bool>, cause: Cause) {
 /// the seam off nothing is inserted). Not a GC point.
 pub(crate) fn flush(rt: &Runtime, cause: Cause) {
     let c = &rt.shape_cache;
+    c.side.refits.bits_changed();
     empty(&c.entries[..], &c.side.used, cause);
 }
 
@@ -391,3 +401,4 @@ pub(crate) mod stats {
 pub(crate) mod above;
 pub(crate) mod guess;
 pub(crate) mod json;
+pub(crate) mod refits;

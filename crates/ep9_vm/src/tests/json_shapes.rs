@@ -438,7 +438,7 @@ fn a_walk_with_a_text_reads_the_object_again_after_each_callback() {
 #[test]
 fn a_walk_keeps_its_start_shape_over_a_collection() {
     for stress in [false, true] {
-        with_cx(stress, move |cx, _| {
+        with_cx(stress, move |cx, rt| {
             let o = cx.new_object();
             for (i, k) in ["a", "b", "c", "d"].iter().enumerate() {
                 set(cx, o, k, i as i32);
@@ -449,9 +449,10 @@ fn a_walk_keeps_its_start_shape_over_a_collection() {
             cx.json_shape_members(o, |cx, p: Local<'_, JsKey>, text, v| {
                 let k = cx.to_rust_string(p.value()).unwrap();
                 if k == "a" {
-                    // A delete that is not the last: dictionary mode.
+                    // `o` leaves the start shape (a refit, then dictionary mode).
                     cx.delete(o, "b").unwrap();
                     cx.delete(o, "c").unwrap();
+                    crate::props::to_dictionary(rt, o.bits());
                     for _ in 0..3 {
                         let _ = cx.new_object();
                         cx.collect_garbage();
@@ -527,6 +528,7 @@ fn an_object_lacks_to_json_until_its_chain_has_one() {
                 set(cx, dict, k, 1);
             }
             cx.delete(dict, "q").unwrap();
+            crate::props::to_dictionary(rt, dict.bits());
             assert!(crate::shape::is_dictionary(crate::shape::shape_of(
                 dict.bits()
             )));
@@ -570,7 +572,7 @@ fn an_object_lacks_to_json_until_its_chain_has_one() {
 /// paths off.
 #[test]
 fn other_values_always_take_get_v() {
-    with_cx(false, |cx, _rt| {
+    with_cx(false, |cx, rt| {
         let text = cx.new_string("s").unwrap();
         for v in [
             Local::undefined(),
@@ -592,6 +594,8 @@ fn other_values_always_take_get_v() {
         let frozen = cx.new_object();
         set(cx, frozen, "a", 1);
         cx.prevent_extensions(frozen).unwrap();
+        assert_eq!(lacks(cx, frozen.value(), 3), [false, true, true], "locked");
+        crate::props::to_dictionary(rt, frozen.bits());
         assert_eq!(lacks(cx, frozen.value(), 3), [false; 3], "a dictionary");
         for (depth, want) in [(60, true), (64, true), (65, false), (70, false)] {
             let mut p = cx.new_object_with_proto(Local::null());

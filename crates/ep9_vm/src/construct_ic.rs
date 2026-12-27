@@ -41,11 +41,12 @@
 //!   the handler's field index, in a fast-mode shape) equal to the initial shape's prototype, a T0
 //!   (Interp) callee of the current realm, a budget unit and room on the VM stack. `prototype` of a
 //!   constructor is non-configurable, so in fast mode it keeps its field index: a delete of an
-//!   earlier property, a prototype change and `preventExtensions` all go to dictionary mode,
-//!   which the hit checks. That of a class is also not writable, so its value never changes, and a
-//!   derived class, which is in dictionary mode from its start, has a handler too. Another
-//!   constructor in dictionary mode (`Object.setPrototypeOf(F, G)` in ES5 class code) hits only
-//!   through the table of the isolate, which tests the entry of `prototype` in its property table.
+//!   earlier property goes to dictionary mode, which the hit checks, and a delete of a later one, a
+//!   new prototype (`Object.setPrototypeOf(F, G)` in ES5 class code), an attribute change and
+//!   `preventExtensions` keep the index (`props/refit.rs`). That of a class is also not writable, so its
+//!   value never changes, and a class in dictionary mode has a handler too. Another constructor in
+//!   dictionary mode hits only through the table of the isolate, which tests the entry of `prototype`
+//!   in its property table.
 //! - The hit is a GC point (the allocation of `this`): it publishes its frame first, with the
 //!   words of `Runtime::enter` (the top frame, and its bytecode offset from the caller's
 //!   FunctionInfo that the hit already holds; M7-P3 CONSTRUCT). The callee and the arguments

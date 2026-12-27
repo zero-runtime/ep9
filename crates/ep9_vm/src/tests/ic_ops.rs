@@ -633,6 +633,7 @@ fn named_load_lists_match_the_hit_path() {
         let dict = object_with(rt, op, &[("w", int(0)), ("x", int(3))]);
         let k = key(rt, "w");
         assert!(property::delete(&mut t.iso.cx, dict, k, false).unwrap());
+        props::to_dictionary(t.rt(), dict);
         assert!(shape::is_dictionary(shape::shape_of(dict)));
         let probes = [o1, o2, ool, child, lone, a, a2, s, dict, int(5), UNDEFINED];
         let want = |t: &mut T, o: u64| get(t, o, "length");

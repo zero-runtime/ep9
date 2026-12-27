@@ -20,8 +20,9 @@ function Q(a) { this.a = a; }
 each((i) => { Q.prototype = protos[i % 3]; const o = new Q(i); return o.tag + text(o); }, 30);
 row('prototype');
 
-// A constructor in dictionary mode: ES5 classes as TypeScript and Babel write them, a frozen one, one with
-// a deleted property. The place of `prototype` in the table moves with a delete and with a larger table.
+// Constructors that change: ES5 classes as TypeScript and Babel write them and a frozen one keep a fast
+// shape; one with a deleted `length` is in dictionary mode. The place of `prototype` in the table moves
+// with a delete and with a larger table. (`construct-refits.js` has the changes of both.)
 // (A gc() empties the table of first shapes, which else replaces an entry at each 512th request only.)
 const extend = (d, b) => { Object.setPrototypeOf(d, b); function T() { this.constructor = d; } T.prototype = b.prototype; d.prototype = new T(); };
 const fixed = (d, b) => { Object.setPrototypeOf(d, b); d.prototype = Object.create(b.prototype, { constructor: { value: d } }); Object.defineProperty(d, 'prototype', { writable: false }); };

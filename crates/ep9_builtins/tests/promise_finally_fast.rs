@@ -454,7 +454,7 @@ fn finally_takes_the_fast_path_only_for_a_plain_promise_and_a_plain_result() {
         ),
         (
             "a receiver in dictionary mode with no own then",
-            "ticks(7); var a = Promise.resolve(1); a.x = 1; a.y = 2; delete a.x; show(a.finally(function () { return 1; }));",
+            "ticks(7); var a = Promise.resolve(1); a.x = 1; for (var i = 0; i < 40; i++) a['k' + i] = i; for (i = 0; i < 40; i++) delete a['k' + i]; delete a.x; show(a.finally(function () { return 1; }));",
             &["t0", "t1", "t2", "t3", "ok 1", "t4", "t5", "t6"],
             3,
         ),
@@ -495,7 +495,7 @@ fn each_job_of_the_fast_path_reads_the_lookups_again() {
         ),
         (
             "an own then on a receiver in dictionary mode",
-            "ticks(7); var a = Promise.resolve(1); a.x = 1; a.y = 2; a.then = function (x, y) { log('own then'); return then0.call(this, x, y); }; delete a.x; show(a.finally(function () { return 1; }));",
+            "ticks(7); var a = Promise.resolve(1); a.x = 1; for (var i = 0; i < 40; i++) a['k' + i] = i; for (i = 0; i < 40; i++) delete a['k' + i]; a.then = function (x, y) { log('own then'); return then0.call(this, x, y); }; delete a.x; show(a.finally(function () { return 1; }));",
             &["own then", "t0", "t1", "t2", "t3", "ok 1", "t4", "t5", "t6"],
             0,
         ),

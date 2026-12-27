@@ -34,6 +34,9 @@
 //! - The first store of a field is the add (`props::own_add`): it does not clear the const bit.
 //!   Every later store is a second store: it clears the bit for the whole family (so the bit
 //!   says "no object of this family ever replaced the value", V8's const field).
+//! - An object that leaves the family of a field by a delete or a refit (`shape/refit.rs`) clears its
+//!   const bit too: it can come back with another value. So while the bit is set, each object of the
+//!   family still has the value that it got there first.
 //! - A representation is a fact for compiled field loads (H30, month 6+), not a storage form:
 //!   a Value holds a double unboxed (H6), so no field is boxed or moved.
 //! - The bits live in the shared DESCRIPTORS entry of the field. A family is the owner shape

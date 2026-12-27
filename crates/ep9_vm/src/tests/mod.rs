@@ -473,3 +473,6 @@ mod t1_access_frame;
 
 // The frames of an error as data (`stack_frames.rs`, `abi/stack.rs`). At the file end.
 mod stack_frames;
+
+// OBJECTS-FAST: refits (`shape/refit.rs`, `props/refit.rs`). At the file end.
+mod refits;

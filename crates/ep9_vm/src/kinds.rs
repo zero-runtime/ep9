@@ -53,7 +53,7 @@
 //!
 //! word0 flags (bytes 6-7): bits 0-7 are kind-specific (objects: the in-object slot count;
 //! strings: bit 0 ATOM), bit 8 is-prototype, bit 9 is reserved for "hash present" (H12-Q1),
-//! bits 10-15 are reserved.
+//! bits 10-15 are, of an object, how often it got another shape (`props/refit.rs`), else reserved.
 
 // The table lists every id of v1, including ids whose kinds later work builds; this file is
 // frozen after the week-4 scaffold, so it keeps the ids it does not use yet.

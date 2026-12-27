@@ -798,7 +798,7 @@ var ctors = [Q1, Q2, Q3, Q4, Q5, Q6];
 var insts = [new Q1(), new Q2(), new Q3(), new Q4(), new Q5(), new Q6()];
 var fns = [g, h];
 var dict = {x: 1, y: 2, z: 3};
-delete dict.x;
+dict[5000] = 1;                       // (an index that the elements store refuses)
 var nul = Object.create(null);
 nul.x = 1;
 var acc = {get a() { return 1; }};

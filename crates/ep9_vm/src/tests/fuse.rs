@@ -1149,6 +1149,7 @@ fn note_proto_index_key_is_the_one_writer() {
                 continue;
             }
             let rel = p.strip_prefix(&src).unwrap().display().to_string();
+            let rel = rel.replace('\\', "/");
             for line in std::fs::read_to_string(&p).unwrap().lines() {
                 let code = line.split("//").next().unwrap();
                 if code.contains("pop_no_elements(") && !code.contains("fn pop_no_elements(") {
@@ -1203,6 +1204,7 @@ fn note_proto_index_key_is_the_one_writer() {
             "natives.rs: with_proto(",
             "object.rs: note_initial_set_proto(",
             "object.rs: with_proto(",
+            "props/refit.rs: note_initial_set_proto(",
             "realm.rs: note_initial_prototypes(",
         ],
         "the pop sites of fuse 11 and the list of initial prototypes"
