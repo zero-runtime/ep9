@@ -44,7 +44,7 @@ mod string;
 mod unit;
 mod verify;
 
-pub use beside::{HASH_BESIDE, beside};
+pub use beside::{HASH_BESIDE, beside, cpus};
 pub use builder::{
     BLANK_NAME, BuildError, BuilderScratch, FunctionBuilder, FunctionCode, FunctionMeta,
     IntoOperand, Label, PendingOperand, RegisterMark, TextId, UnitBuilder, UnitOptions,

@@ -337,6 +337,22 @@ impl<'s, const FILE: bool> Lexer<'s, FILE> {
         }
     }
 
+    /// The lexer for `from..to` of `text`, with the offsets of that: call [`Lexer::next`] first.
+    pub(super) fn between(text: &'s str, from: usize, to: usize) -> Self {
+        Self {
+            src: &text.as_bytes()[..to],
+            pos: from,
+            ..Self::new(text)
+        }
+    }
+
+    /// Goes on after the `}` that ends at `end`: that is the current token then.
+    pub(super) fn skip_to(&mut self, end: u32) {
+        self.pos = end as usize;
+        self.kind = T::RBrace;
+        self.start = end - 1;
+    }
+
     /// The byte at `i`; 0 after the end (a NUL in the text is an error in every place that asks).
     #[inline(always)]
     fn at(&self, i: usize) -> u8 {

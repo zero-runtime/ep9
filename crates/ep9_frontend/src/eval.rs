@@ -274,7 +274,10 @@ pub(crate) fn skeleton_unit(
         TextOf::Eval | TextOf::Script | TextOf::Completion => Code::Script,
     };
     let facts = match of {
-        TextOf::Eval => recognize::recognize(text, code),
+        TextOf::Eval => match shared {
+            Some(text) => recognize::recognize_shared(text, code),
+            None => recognize::recognize(text, code),
+        },
         TextOf::Script | TextOf::Completion | TextOf::Module => {
             recognize::recognize_file(text, code, mode)
         }

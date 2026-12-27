@@ -36,21 +36,24 @@
 //! | R6 | Recursion of at most [`MAX_NEST`] levels, as many nested groups and classes in a regex literal, and an upper bound of the AST height of at most [`MAX_HEIGHT`] | An accepted text must pass the depth caps of the full path at the first call. `AST_CAP` holds by the bound. Layer 0 can count such a text as too deep (statements side by side), so there the recognizer decides (`eval.rs` `recognized`) |
 //!
 //! `lex.rs` tokens, `expr.rs` and `stmt.rs` the grammar, `names.rs` scopes and references,
-//! `skeleton.rs` the text for oxc, `kept.rs` the notes of the newest texts, `oracle.rs` the same
-//! facts from the full analysis.
+//! `skeleton.rs` the text for oxc, `kept.rs` the notes of the newest texts, `ahead.rs` a second pass
+//! over a long text at the same time, `oracle.rs` the same facts from the full analysis.
 
 use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use ep9_bytecode::SourceText;
 use oxc_allocator::Allocator;
 
+use self::ahead::Ahead;
 use self::lex::{ArrowScan, Lexer};
 pub(crate) use self::module::Code;
 use self::names::{NameId, Names};
 use crate::bytecodegen::LazyMode;
 use crate::regex_check::Literals;
 
+mod ahead;
 mod class;
 mod expr;
 pub(crate) mod kept;
@@ -128,7 +131,7 @@ pub(crate) struct FnFacts {
 }
 
 /// One function of a text whose functions are all valid. Offsets are bytes of the text.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Node {
     /// `start..end` is the function; for a method the property, without a `static`.
     start: u32,
@@ -165,7 +168,7 @@ const LATER: u32 = u32::MAX - 1;
 const NO_LIST: u32 = u32::MAX;
 
 /// A class of the text, and the node of its constructor if it has one.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ClassNode {
     start: u32,
     end: u32,
@@ -369,6 +372,19 @@ impl Facts {
             }
         }
         bytes
+    }
+
+    /// The same facts of `text` as `other`. The ids of the names can be other ones.
+    #[cfg(any(test, debug_assertions))]
+    fn same(&self, other: &Self, text: &str) -> bool {
+        self.nodes == other.nodes
+            && self.classes == other.classes
+            && self.free.len() == other.free.len()
+            && self.whole == other.whole
+            && self.units == other.units
+            && self
+                .texts(text, 0..self.free.len() as u32)
+                .eq(other.texts(text, 0..other.free.len() as u32))
     }
 
     /// There is a function in the text.
@@ -710,6 +726,8 @@ struct Parser<'s, const FILE: bool> {
     /// As in [`scan`]; `u32::MAX`: none.
     goal: u32,
     declaration: bool,
+    /// The helper of the pass.
+    ahead: Option<Ahead>,
     /// For the regex literals.
     arena: Option<Allocator>,
     regexes: u32,
@@ -725,7 +743,28 @@ struct Parser<'s, const FILE: bool> {
 ///
 /// [`NotSure`]: the text has an error, or something that the recognizer does not know.
 pub(crate) fn recognize(text: &str, code: Code) -> Result<Recognized, NotSure> {
-    whole_text::<false>(text, code, u32::MAX, 0)
+    whole_text::<false>(text, code, u32::MAX, 0, None)
+}
+
+/// [`recognize`] for the shared text of an eval, with a helper on the worker if the text is long
+/// (`ahead.rs`). The facts are the same.
+///
+/// # Errors
+///
+/// As [`recognize`].
+pub(crate) fn recognize_shared(text: &SourceText, code: Code) -> Result<Recognized, NotSure> {
+    let facts = whole_text::<false>(text, code, u32::MAX, 0, Ahead::start(text));
+    // If the pass alone refuses the text (A2 of `ahead.rs`), `check_skeleton_unit` still asks the full path.
+    #[cfg(any(test, debug_assertions))]
+    if let Ok(facts) = &facts
+        && let Ok(alone) = recognize(text, code)
+    {
+        assert!(
+            facts.facts.same(&alone.facts, text),
+            "other facts with a helper"
+        );
+    }
+    facts
 }
 
 /// The same for the text of a file: with [`Facts::units`]. In [`LazyMode::Auto`] the pass stops in a
@@ -743,7 +782,7 @@ pub(crate) fn recognize_file(
         LazyMode::Auto => (DATA_FIRST, crate::one::small()),
         LazyMode::Force => (u32::MAX, 0),
     };
-    whole_text::<true>(text, code, data_at, small)
+    whole_text::<true>(text, code, data_at, small, None)
 }
 
 fn whole_text<const FILE: bool>(
@@ -751,13 +790,15 @@ fn whole_text<const FILE: bool>(
     code: Code,
     data_at: u32,
     small: u32,
+    ahead: Option<Ahead>,
 ) -> Result<Recognized, NotSure> {
     let (literals, arrows) = (Literals::Unknown, ArrowScan::default());
     let limits = Limits {
         room: room::<FILE>(text),
         data_at,
     };
-    scan_with::<FILE>(text, code, literals, None, false, limits, arrows).map(|f| f.program(small))
+    let facts = scan_with::<FILE>(text, code, literals, None, false, limits, (arrows, ahead))?;
+    Ok(facts.program(small))
 }
 
 /// The first look of [`Parser::mostly_data`]; the next ones are at 2, 4, 8 .. times this.
@@ -815,7 +856,7 @@ pub(crate) fn scan(
         Some(goal),
         declaration,
         limits,
-        arrows,
+        (arrows, None),
     )
 }
 
@@ -827,7 +868,7 @@ fn scan_with<const FILE: bool>(
     goal: Option<u32>,
     declaration: bool,
     limits: Limits,
-    arrows: ArrowScan,
+    (arrows, ahead): (ArrowScan, Option<Ahead>),
 ) -> Result<Facts, NotSure> {
     if text.len() > (u32::MAX / 4) as usize {
         return Err(NotSure {
@@ -837,67 +878,94 @@ fn scan_with<const FILE: bool>(
     }
     // Code has a function in some 200 to 400 bytes.
     let functions = text.len() / 256 + 4;
-    let mut p = Parser::<FILE> {
-        lx: Lexer::new(text),
-        names: Names::new(text),
-        arrows,
-        cx: Context {
-            strict: false,
-            generator: false,
-            awaits: false,
-            returns: false,
-            new_target: false,
-            super_property: false,
-            super_call: false,
-            in_loop: false,
-            in_switch: false,
-            cold: NO_COLD,
-            // The goal sets its own.
-            root: if goal.is_some() { LATER } else { NO_COLD },
-            owner: 0,
-            labels: 0,
-            uses: 0,
-            placed: 0,
-            classes: 0,
-            private: false,
-        },
-        private: class::PrivateNames::default(),
-        labels: Vec::new(),
-        hint: u32::MAX,
-        hinted: false,
-        bare_new: false,
-        repeats: false,
-        data_at: limits.data_at,
-        nest: 0,
-        height: 0,
-        nodes: Vec::with_capacity(functions),
-        classes: Vec::new(),
-        free: Vec::with_capacity(functions * 4),
-        room: limits.room,
-        whole: true,
-        text,
-        literals,
-        code,
-        exports: module::Exports::default(),
-        goal: goal.unwrap_or(u32::MAX),
-        declaration,
-        arena: None,
-        regexes: 0,
-        why: None,
-    };
+    let mut p = Parser::<FILE>::new(text, code, literals, functions, limits, arrows);
+    if let Some(goal) = goal {
+        p.goal = goal;
+        // The goal sets its own.
+        p.cx.root = LATER;
+    }
+    p.declaration = declaration;
+    p.ahead = ahead;
     match p.program() {
-        Ok(()) => Ok(Facts {
-            nodes: p.nodes,
-            classes: p.classes,
-            free: p.free,
-            names: p.names.ranges(),
-            whole: p.whole,
-            units: p.lx.units_bound(),
-        }),
+        Ok(()) => {
+            let mut names = p.names.ranges();
+            if let Some(ahead) = &mut p.ahead {
+                ahead.finish(&mut names, &mut p.free);
+            }
+            Ok(Facts {
+                nodes: p.nodes,
+                classes: p.classes,
+                free: p.free,
+                names,
+                whole: p.whole,
+                units: p.lx.units_bound(),
+            })
+        }
         Err(Stop) => {
             // The lexer's error came first.
             let (why, at) = p.lx.bad.or(p.why).unwrap_or((Reason::Syntax, p.lx.start));
             Err(NotSure { why, at })
+        }
+    }
+}
+
+impl<'s, const FILE: bool> Parser<'s, FILE> {
+    /// The parser at the start of `text`, with room for `functions` functions.
+    fn new(
+        text: &'s str,
+        code: Code,
+        literals: Literals,
+        functions: usize,
+        limits: Limits,
+        arrows: ArrowScan,
+    ) -> Self {
+        Self {
+            lx: Lexer::new(text),
+            names: Names::new(text),
+            arrows,
+            cx: Context {
+                strict: false,
+                generator: false,
+                awaits: false,
+                returns: false,
+                new_target: false,
+                super_property: false,
+                super_call: false,
+                in_loop: false,
+                in_switch: false,
+                cold: NO_COLD,
+                root: NO_COLD,
+                owner: 0,
+                labels: 0,
+                uses: 0,
+                placed: 0,
+                classes: 0,
+                private: false,
+            },
+            private: class::PrivateNames::default(),
+            labels: Vec::new(),
+            hint: u32::MAX,
+            hinted: false,
+            bare_new: false,
+            repeats: false,
+            data_at: limits.data_at,
+            nest: 0,
+            height: 0,
+            nodes: Vec::with_capacity(functions),
+            classes: Vec::new(),
+            free: Vec::with_capacity(functions * 4),
+            room: limits.room,
+            whole: true,
+            text,
+            literals,
+            code,
+            exports: module::Exports::default(),
+            goal: u32::MAX,
+            declaration: false,
+            ahead: None,
+            arena: None,
+            regexes: 0,
+            why: None,
         }
     }
 }

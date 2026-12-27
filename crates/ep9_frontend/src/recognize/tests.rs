@@ -42,6 +42,11 @@ fn compare(text: &str) -> Verdict {
 fn compare_as(text: &str, code: Code) -> Verdict {
     let text = text.to_owned();
     on_worker(move || {
+        if code == Code::Script
+            && let Err(wrong) = with_a_helper(&text)
+        {
+            return Verdict::Wrong(wrong);
+        }
         let r = match recognize_file(&text, code, LazyMode::Force) {
             Ok(r) => r,
             Err(refused) => return Verdict::Refused(refused),
@@ -49,7 +54,15 @@ fn compare_as(text: &str, code: Code) -> Verdict {
         // The same with only the lists that the unit of the text needs.
         let arrows = ArrowScan::default();
         let limits = Limits::whole(0);
-        let needed = scan_with::<true>(&text, code, Literals::Unknown, None, false, limits, arrows);
+        let needed = scan_with::<true>(
+            &text,
+            code,
+            Literals::Unknown,
+            None,
+            false,
+            limits,
+            (arrows, None),
+        );
         let needed = needed.expect("as before").program(0);
         let module = code != Code::Script;
         let estimate = crate::prescan::estimate(text.as_bytes(), module).depth;
@@ -107,6 +120,301 @@ fn a_short_skeleton_parses_the_same(text: &str, r: &Recognized, module: bool) ->
     let whole = skeleton::with(text, r, |s| parse(s, &skeleton::Cuts::default()));
     let (short, cuts) = skeleton::short(text, r, 2);
     whole == parse(&short, &cuts)
+}
+
+/// The pass over `text` with a helper that is ready (`ahead.rs`), for blocks of some sizes and for each
+/// guess of the strictness: the same answer as with none. Gives the most functions that it took.
+fn with_a_helper(text: &str) -> Result<usize, String> {
+    let alone = recognize(text, Code::Script);
+    let shared: SourceText = text.into();
+    let mut most = 0;
+    for (size, strict) in [(40, false), (40, true), (300, false), (4_000, false)] {
+        ahead::TAKEN.set(0);
+        let helper = Ahead::ready(&shared, size, strict);
+        let with = whole_text::<false>(text, Code::Script, u32::MAX, 0, Some(helper));
+        let same = match (&alone, &with) {
+            (Ok(a), Ok(b)) => a.facts.same(&b.facts, text) && a.eager == b.eager,
+            (Err(_), Err(_)) => true,
+            _ => false,
+        };
+        if !same {
+            return Err(format!(
+                "another answer with blocks of {size}, strict {strict}"
+            ));
+        }
+        most = most.max(ahead::TAKEN.get());
+    }
+    Ok(most)
+}
+
+/// `ahead.rs`: which functions the pass takes from its helper (A2), and what is no function.
+#[test]
+fn a_helper_reads_functions_from_the_end() {
+    #[track_caller]
+    fn takes(text: &str, functions: usize) {
+        let pad = " ".repeat(40);
+        let text = format!("{pad}{text}");
+        let taken = on_worker(move || with_a_helper(&text));
+        assert_eq!(taken, Ok(functions));
+    }
+    takes("a = function(){}; b = function(x, y){ return z + x }", 2);
+    // A name: that of an expression is its own, that of a declaration is not.
+    takes(
+        "a = function f(){ return f + g }; function h(){ return h }",
+        2,
+    );
+    // One in another: the outer one alone, or those in it if it is too long.
+    takes("a = function(){ return function(){ return q } }", 1);
+    let long = format!(
+        "function(){{ {} }}",
+        "b = function(p){ return p + q }; ".repeat(600)
+    );
+    takes(&format!("a = {long}"), 600);
+    // The names of the parameters, of the body and of the code around.
+    takes(
+        "function f(a, {b, c: [d]}, ...e){ var g; let h; return a+b+c+d+e+g+h+i } var i;",
+        1,
+    );
+    takes(
+        "a = function(x = function(){ return y }){ return x + arguments }",
+        1,
+    );
+    takes(
+        "a = function(){ return arguments[0] + (() => arguments) + this }",
+        1,
+    );
+    takes("a = function(){ return [eval, v] }; b = eval", 1);
+    // Classes, arrow functions, labels and regex literals in it.
+    takes(
+        "a = function(){ class C extends D { constructor(){ super() } m(){ return n } } }",
+        1,
+    );
+    takes("a = function(){ return x => y => x + y + z }", 1);
+    takes("a = function(){ b: for(;;) { continue b } }", 1);
+    takes("a = function(){ return /[(]function(){/.test(b) }", 1);
+    // Not the same with a helper: a call at once, a generator, a method, a class around it, strict code.
+    takes("(function(){ a = 1 })(); !function(){ b = 2 }()", 0);
+    takes(
+        "a = function*(){ yield b }; c = async function(){ await d }",
+        0,
+    );
+    takes("a = { b(){ return c }, get d(){ return e } }", 0);
+    takes("class A { b(){ return function(){ return c } } }", 0);
+    takes("class A { #x; b(){ return function(){ return c.#x } } }", 0);
+    takes(
+        "a = function(){ return 1 }; function f(){ 'use strict'; b = function(){ return c } }",
+        2,
+    );
+    // A call has functions as arguments.
+    takes(
+        "a(function(){ return b }); c[0](function(){ return d }, function(){ return e })",
+        3,
+    );
+    // No function: the word in a string, a comment, a template, a regex literal and a longer word.
+    takes(
+        "a = 'function(){ b }'; /* function(){ c } */ d = `function(){ e }`",
+        0,
+    );
+    takes(
+        "a = /function(){}/; b.function(1); functions(2); afunction(3)",
+        0,
+    );
+    takes(
+        "a = 'x = function(){ '; b = function(){ return 'function(){' }",
+        1,
+    );
+    // The word in a comment between the name and the `(`.
+    takes("a = function // function\n(){ return b }", 0);
+    takes("a = function b // function c\n(){ return b + c }", 0);
+    takes("a = function b(/* function c */){ return b + c }", 1);
+    // The last function literal in `f` has a hint, and the argument behind it has none.
+    takes(
+        "({ m(){ function f(){ return !function(){} } } }).m(function(){ return 1 })",
+        2,
+    );
+    // The literal before `f` has a hint, and the argument behind it has none.
+    takes(
+        "[() => { !function(){ return 1 }; function f(){ return 2 } }].map(function(){ return 3 })",
+        2,
+    );
+    // An error is one with a helper too.
+    takes("a = function(){ return 1 }; b = function(){ return ) }", 1);
+    takes("a = function(){ let b; let b }", 0);
+}
+
+/// The helper starts at a word in a string. There a `!` stands before the last function, and in the text
+/// that is a part of a string too. So it has no hint when the helper comes to the function around it.
+#[test]
+fn a_helper_forgets_the_hint_of_what_is_no_function() {
+    let text =
+        "s = 'function(){ x = '; a = function b(){ c = [ ' + ! //',\n function(){ return 1 } ] };";
+    let text = format!("{}{text}", " ".repeat(400));
+    assert_eq!(on_worker(move || with_a_helper(&text)), Ok(1));
+}
+
+/// Without a helper the scan for arrow functions reads this text from its first `(` on. It takes the `/` after
+/// the `if (x)` for a division, so there is a string from the `'` to the end of the line, and no `=>` after `(b)`.
+const WRONG_GUESS: &str = "(a, function(x){ if (x) /'/.test(x); return (b) => b })";
+
+/// A2 of `ahead.rs`: a helper has guesses of its own. So the pass can take a text that it refuses alone, and
+/// refuse one that it takes alone. It never takes one that is not valid.
+#[test]
+fn a_helper_has_guesses_of_its_own() {
+    // Alone, the wrong guess in the function ends in the string of the arrow function behind it.
+    let other = "a = function(){ (c, function(x){ if (x) /'/.test(x) }) }; \
+                 (a, z => { if (y) /'/.test(y); return (b) => b })";
+    for (text, alone) in [(WRONG_GUESS, false), (other, true)] {
+        let text: SourceText = format!("{}{text}", " ".repeat(40)).into();
+        assert!(full_path_accepts(&text));
+        on_worker(move || {
+            assert_eq!(recognize(&text, Code::Script).is_ok(), alone);
+            let helper = Ahead::ready(&text, 40, false);
+            let with = whole_text::<false>(&text, Code::Script, u32::MAX, 0, Some(helper));
+            assert_eq!(with.is_ok(), !alone);
+        });
+    }
+}
+
+/// An eval and a first call with the notes of a pass that takes the text only with its helper: the checks of
+/// debug builds know that the pass over the text, or over the function, can refuse it alone.
+#[test]
+fn a_first_call_after_a_pass_that_needs_its_helper() {
+    let names = names::of_one_slot(1 << 10, 80);
+    let functions = names
+        .chunks(8)
+        .map(|n| format!("a = function(){{ var {}; }}; ", n.join(", ")));
+    let run = |body: String, why| {
+        let text: SourceText =
+            format!("{}function g(){{ {body} }}", "a = 1; ".repeat(6_000)).into();
+        let alone = recognize(&text, Code::Script).map(|_| ());
+        assert_eq!(alone.unwrap_err().why, why);
+        let (context, options) = (
+            ep9_bytecode::EvalContext::default(),
+            CompileOptions::default(),
+        );
+        let start = Instant::now();
+        // The helper is too late now and then.
+        let unit = loop {
+            assert!(start.elapsed().as_secs() < 60, "no function of the helper");
+            // The worker waits now. It is the first time, or it has dropped the parse state of the last round.
+            crate::l1::run(crate::l1::WORKER, || ()).expect("a worker");
+            let made = ep9_bytecode::with_shared_text(&text, || {
+                crate::compile_eval_lazy(&text, &context, options, LazyMode::Force)
+            });
+            let unit = made.expect("valid").unit;
+            if kept::find(&unit).is_some() {
+                break unit;
+            }
+            // With the parse state of the full path the worker takes no helper.
+            crate::release_kept();
+        };
+        let one = crate::compile_one(&ep9_bytecode::FunctionRequest {
+            unit: &unit,
+            function: ep9_bytecode::FunctionId(1),
+            context: &context,
+            names: &ep9_bytecode::SlotNames::default(),
+        });
+        assert!(one.is_some());
+    };
+    let job = move || {
+        let bounds = ep9_platform::current_thread_stack_bounds().expect("bounds");
+        crate::run_small_jobs_here(bounds.low);
+        crate::worker::CROWDED.set(true);
+        run(functions.collect(), Reason::HashProbe);
+        run(WRONG_GUESS.into(), Reason::Syntax);
+    };
+    std::thread::scope(|threads| {
+        let thread = std::thread::Builder::new().stack_size(64 << 20);
+        let thread = thread.spawn_scoped(threads, job).expect("a thread");
+        thread.join().expect("no panic");
+    });
+}
+
+/// A2 of `ahead.rs`: a refusal that a helper can take away. The names of the functions that the pass
+/// takes are not in its table, and each block has a table of its own.
+#[test]
+fn a_helper_has_a_name_table_of_its_own() {
+    let names = names::of_one_slot(1 << 10, 80);
+    let functions = names.chunks(8).map(|names| {
+        let pad = " ".repeat(150);
+        format!("a = function(){{ var {}; }};{pad}", names.join(", "))
+    });
+    let text: SourceText = functions.collect::<String>().into();
+    on_worker(move || {
+        let alone = recognize(&text, Code::Script).map(|_| ());
+        assert_eq!(alone.unwrap_err().why, Reason::HashProbe);
+        ahead::TAKEN.set(0);
+        let helper = Ahead::ready(&text, 300, false);
+        let with = whole_text::<false>(&text, Code::Script, u32::MAX, 0, Some(helper));
+        assert_eq!(with.expect("valid").functions.len(), 10);
+        // The other two start in block 0.
+        assert_eq!(ahead::TAKEN.get(), 8);
+    });
+}
+
+/// The helper of a pass on the worker of the thread, at any speed: the facts are the same (a debug build
+/// compares them), and the worker takes its next job after it.
+#[test]
+fn a_helper_and_the_next_job_of_the_worker() {
+    crate::worker::CROWDED.set(true);
+    crate::l1::run(crate::l1::WORKER, || ()).expect("a worker");
+    let mut text = "a = function(b){ return b + c + /[d]/.test(b) }; ".repeat(1_500);
+    let _limit = crate::l1::LimitScope::small();
+    for round in 0..20 {
+        text.push_str(&format!("e{round} = function(){{ return a }}; "));
+        let shared: SourceText = text.as_str().into();
+        let facts = recognize_shared(&shared, Code::Script).expect("valid");
+        assert_eq!(facts.functions.len(), 1_501 + round);
+        assert_eq!(on_worker(move || round + 1), round + 1);
+    }
+    // The worker does read ahead, sooner or later.
+    let (shared, start) = (SourceText::from(text.as_str()), std::time::Instant::now());
+    while ahead::TAKEN.get() == 0 {
+        assert!(start.elapsed().as_secs() < 60, "no function of the helper");
+        recognize_shared(&shared, Code::Script).expect("valid");
+    }
+    // An error ends the pass before the helper.
+    let bad: SourceText = format!("a b; {text}").into();
+    assert!(recognize_shared(&bad, Code::Script).is_err());
+    assert_eq!(on_worker(|| 7), 7);
+}
+
+/// A8 of `ahead.rs`: at the end of a pass nobody but the caller has a lent text, also when the pass ends at the
+/// start of the text, and when there is no pass (as after a panic).
+#[test]
+fn a_lent_text_is_free_when_the_pass_ends() {
+    struct Owner(String);
+    impl ep9_bytecode::TextOwner for Owner {
+        fn text(&self) -> &str {
+            &self.0
+        }
+    }
+    crate::worker::CROWDED.set(true);
+    let _limit = crate::l1::LimitScope::small();
+    let good = format!("a = function(b){{ {} }}; ", "b = c + 1; ".repeat(1_200)).repeat(6);
+    let bad = format!("a b; {good}");
+    for (text, valid) in [(good.clone(), Some(true)), (bad, Some(false)), (good, None)] {
+        let owner = Arc::new(Owner(text));
+        for round in 0..150 {
+            crate::l1::run(crate::l1::WORKER, || ()).expect("a worker");
+            let lent = SourceText::lent(owner.clone());
+            let helper = Ahead::start(&lent);
+            assert!(helper.is_some());
+            let start = Instant::now();
+            // The helper is at another place in each round.
+            while start.elapsed() < Duration::from_micros(4 * round) {
+                std::hint::spin_loop();
+            }
+            if let Some(valid) = valid {
+                let pass = whole_text::<false>(&lent, Code::Script, u32::MAX, 0, helper);
+                assert_eq!(pass.is_ok(), valid);
+            } else {
+                drop(helper);
+            }
+            drop(lent);
+            assert_eq!(Arc::strong_count(&owner), 1, "round {round}, {valid:?}");
+        }
+    }
 }
 
 fn full_path_accepts(text: &str) -> bool {
@@ -1196,7 +1504,7 @@ fn each_goal(text: &str) -> (usize, Vec<String>) {
             goal,
             false,
             Limits::whole(room),
-            arrows,
+            (arrows, None),
         )
     };
     let Ok(all) = pass(None, usize::MAX) else {
@@ -1811,6 +2119,47 @@ pub(crate) fn check_corpus(files: &[PathBuf]) {
 #[ignore = "corpus run: needs third_party/test262 and the benchmarks, release"]
 fn corpus_against_the_full_path() {
     check_corpus(&corpus());
+}
+
+/// The corpus with a helper that runs at its own speed on the worker: texts of 32 to 300 KB, made of
+/// files that are valid side by side. `recognize_shared` compares only in debug builds, so this does.
+#[test]
+#[ignore = "corpus run: needs third_party/test262 and the benchmarks, release"]
+fn corpus_with_a_helper_at_its_own_speed() {
+    let long = Mutex::new((String::new(), 0usize));
+    for_each_file(&corpus(), |_, text| {
+        crate::worker::CROWDED.set(true);
+        let _limit = crate::l1::LimitScope::small();
+        let text = {
+            let mut long = long.lock().unwrap();
+            let before = long.0.len();
+            // Its own scope, so the names of two files do not meet.
+            long.0.push_str(&format!("a = function(){{ {text}\n}};\n"));
+            if recognize(&long.0, Code::Script).is_err() {
+                long.0.truncate(before);
+                return;
+            }
+            if long.0.len() < 32 << 10 {
+                return;
+            }
+            std::mem::take(&mut long.0)
+        };
+        if text.len() > 300 << 10 {
+            return;
+        }
+        crate::l1::run(crate::l1::WORKER, || ()).expect("a worker");
+        let alone = recognize(&text, Code::Script).expect("valid");
+        let shared: SourceText = text.as_str().into();
+        for _ in 0..4 {
+            let with = recognize_shared(&shared, Code::Script).expect("valid");
+            assert!(with.facts.same(&alone.facts, &text));
+            assert_eq!(with.eager, alone.eager);
+        }
+        long.lock().unwrap().1 += 1;
+    });
+    let texts = long.into_inner().unwrap().1;
+    println!("mutations: {texts} long texts with a helper");
+    assert!(texts > 100, "{texts} texts");
 }
 
 /// T3 over the accepted corpus texts under 64 KiB.
