@@ -39,6 +39,7 @@ mod deopt;
 mod dict;
 mod elements;
 mod eval;
+mod eval_text;
 mod exceptions;
 mod exec;
 mod external_ref;

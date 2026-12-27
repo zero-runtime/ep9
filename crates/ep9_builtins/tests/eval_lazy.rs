@@ -1045,6 +1045,60 @@ fn gc_stress_keeps_no_parse_state() {
     }
 }
 
+/// The unit of a long ASCII text has no copy of it (`eval_text.rs` of `ep9_vm`): the string that eval
+/// got is dead for the program, but `toString`, the first call of a function, the place of an error
+/// and an eval inside read the text as before. The string is flat, a rope, a slice and a property
+/// key; the function is of an indirect, a direct and a cached eval.
+#[test]
+fn a_text_without_a_copy_outlives_its_string() {
+    let src = r#"
+var pad = "// some text\n".repeat(25000);
+function text(i) {
+  return pad + "function f(x) { if (x > 1) { throw new Error('no ' + x) } return (y => y + " + i + ")(x) }\n" +
+    "function late(z) { return eval('z + " + i + "') } [f, late, () => f.name]";
+}
+function flat(s) { s.charCodeAt(5); return s }
+function direct(s) { let own = 7; return eval(s) }
+var made = [];
+made.push((0, eval)(flat(text(0))));
+made.push((0, eval)(text(1)));
+made.push((0, eval)(("//" + text(2) + "//").slice(2)));
+made.push((0, eval)(flat(text(1))));
+made.push(direct(text(4)), direct(flat(text(5))));
+(function () { let s = text(6), o = {}; o[s] = 1; made.push((0, eval)(s)); o[s + ""]++; })();
+gc();
+for (var i = 0; i < 6; i++) pad.replace("some", "s" + i).charCodeAt(9);
+gc();
+for (var [f, late, name] of made) {
+  var error; try { f(2) } catch (e) { error = e }
+  print(f(1), late(1), name(), f, late, error.message, /:(25001:\d+)/.exec(error.stack)[1]);
+}
+"#;
+    let whole = |i: u32| {
+        format!(
+            "{} {} f function f(x) {{ if (x > 1) {{ throw new Error('no ' + x) }} return (y => y + {i})(x) }} \
+             function late(z) {{ return eval('z + {i}') }} no 2 25001:",
+            1 + i,
+            1 + i
+        )
+    };
+    for (mode, stress) in [
+        (Mode::Off, false),
+        (Mode::On, false),
+        (Mode::Force, false),
+        (Mode::On, true),
+    ] {
+        common::on_big_stack(move || {
+            let lines = run_whole(src, mode, stress).result.expect("no error");
+            assert_eq!(lines.len(), 7);
+            for (line, i) in lines.iter().zip([0, 1, 2, 1, 4, 5, 6]) {
+                let start = whole(i);
+                assert!(line.starts_with(&start), "{mode:?} {stress}: {line}");
+            }
+        });
+    }
+}
+
 // ---- skeleton units (H04, `ep9_frontend` `recognize`) --------------------------------------
 
 /// The unit of an indirect eval text whose function bodies the front end did not parse: the text

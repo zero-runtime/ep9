@@ -143,14 +143,14 @@ pub(crate) fn forget() {
 
 #[cfg(test)]
 mod tests {
-    use ep9_bytecode::SourceHash;
+    use ep9_bytecode::{SourceHash, SourceText};
 
     use super::super::Code;
     use super::*;
     use crate::regex_check::Literals;
 
     /// 11 source objects.
-    struct Texts(Vec<(Arc<str>, SourceHash)>);
+    struct Texts(Vec<(SourceText, SourceHash)>);
 
     impl Texts {
         fn new() -> Self {

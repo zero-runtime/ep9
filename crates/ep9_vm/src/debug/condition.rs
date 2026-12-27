@@ -123,15 +123,18 @@ pub(crate) fn direct_eval<'s>(
     let text = cx.eval_text(source)?;
     let condition = state(rt).and_then(|d| d.condition.borrow().clone());
     let Some(condition) = condition else {
-        let c = cx.compile_eval_cached(&text, ctx, Some(&site))?;
-        return Ok(cx.load_kept(c, EVAL_FILE, site.context, EvalReceiver::of(ctx), private));
+        let c = cx.compile_eval_cached(&text.text, ctx, Some(&site))?;
+        let f = cx.load_kept(c, EVAL_FILE, site.context, EvalReceiver::of(ctx), private);
+        cx.keep_text(f, text);
+        return Ok(f);
     };
-    if let Some(entry) = condition.unit(&text, ctx, &site, &private) {
+    if let Some(entry) = condition.unit(&text.text, ctx, &site, &private) {
         let f = object::new_function(rt, entry, site.context);
         return Ok(Local::from_bits(f));
     }
-    let c = cx.compile_eval_cached(&text, ctx, Some(&site))?;
+    let c = cx.compile_eval_cached(&text.text, ctx, Some(&site))?;
     let f = cx.load_kept(c, EVAL_FILE, site.context, EvalReceiver::of(ctx), private);
-    condition.keep(&text, ctx, &site, object::function_info(f.bits()));
+    condition.keep(&text.text, ctx, &site, object::function_info(f.bits()));
+    cx.keep_text(f, text);
     Ok(f)
 }

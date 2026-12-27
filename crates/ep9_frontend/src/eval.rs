@@ -44,7 +44,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use ep9_bytecode::{DebugInfo, EvalContext, VerifiedUnit};
+use ep9_bytecode::{DebugInfo, EvalContext, SourceText, VerifiedUnit};
 use oxc_allocator::{Allocator, CloneIn, GetAllocator, TakeIn};
 use oxc_ast::ast::{
     AccessorProperty, AssignmentOperator, AssignmentTarget, CallExpression, Class, ClassElement,
@@ -157,7 +157,7 @@ fn compile_text(
         let made = if let Some(_limit) = crate::l1::LimitScope::small_here() {
             skeleton_unit(&source, shared.as_ref(), options, mode, TextOf::Eval)
         } else {
-            let text = Arc::clone(shared.get_or_insert_with(|| (&*source).into()));
+            let text = shared.get_or_insert_with(|| (&*source).into()).clone();
             let job = move || {
                 let _limit = crate::l1::LimitScope::small();
                 skeleton_unit(&text, Some(&text), options, mode, TextOf::Eval)
@@ -176,8 +176,9 @@ fn compile_text(
     {
         return Err(too_deep(DepthLayer::PreScan, &source, estimate.at));
     }
-    // The unit, the kept state and the job have this one object.
-    let owned = shared.unwrap_or_else(|| source.into());
+    // The unit, the kept state and the job have this one object. The kept state can outlive the owner of
+    // a lent text.
+    let owned = shared.map_or_else(|| source.into(), SourceText::into_own);
     let allow = Allow::from_context(ctx);
     let ran = match stack {
         // A `Function()` text compiles inside a job (function_ctor.rs): never kept.
@@ -202,7 +203,7 @@ fn compile_text(
 
 /// (`debug_info.rs`) The debug information of the eval code `source`, compiled with `ctx`.
 pub(crate) fn debug_info(source: &str, ctx: &EvalContext) -> Result<DebugInfo, CodegenError> {
-    let (text, allow) = (Arc::from(source), Allow::from_context(ctx));
+    let (text, allow) = (source.into(), Allow::from_context(ctx));
     crate::l1::run(crate::l1::WORKER, move || {
         on_worker(&text, &allow, &mut Shim::default(), |parsed, sa, _| {
             Ok(crate::debug_info::info_of(parsed, sa, true))
@@ -263,7 +264,7 @@ const MANY: usize = 256;
 /// `shared`: the object of `text`, for the unit, if there is one.
 pub(crate) fn skeleton_unit(
     text: &str,
-    shared: Option<&Arc<str>>,
+    shared: Option<&SourceText>,
     options: CompileOptions,
     mode: LazyMode,
     of: TextOf,
@@ -648,7 +649,7 @@ fn no_stack_at(step: NoUnit) -> Option<crate::l1::LimitScope> {
 /// Everything after the pre-scan, on the front-end worker: the checks and the scope pass,
 /// then `codegen`, which also gets the arena of the AST.
 fn on_worker<R>(
-    source: &Arc<str>,
+    source: &SourceText,
     allow: &Allow,
     shim: &mut Shim,
     codegen: impl FnOnce(
@@ -1224,7 +1225,7 @@ where
     if estimate.depth > PRESCAN_CAP && !crate::depth::layer0_off() {
         return Err(too_deep(DepthLayer::PreScan, source, estimate.at));
     }
-    let owned: Arc<str> = source.into();
+    let owned: SourceText = source.into();
     let job = move || {
         let allocator = Allocator::default();
         let mut program = if shim.is_empty() {
@@ -2674,13 +2675,13 @@ mod tests {
         let (indirect, direct) = (EvalContext::default(), direct());
         let options = CompileOptions::default();
         let compile = |text: &str, ctx: &EvalContext, lazy: Option<LazyMode>| {
-            let text: Arc<str> = text.into();
+            let text: SourceText = text.into();
             let stack = crate::l1::WORKER;
             let made = ep9_bytecode::with_shared_text(&text, || {
                 compile_lazy_at(&text, ctx, options, stack, lazy)
             });
             let (unit, stubs) = made.expect("a unit");
-            let shared = Arc::ptr_eq(unit.source.as_ref().expect("a source"), &text);
+            let shared = unit.source.as_ref().expect("a source").is_same(&text);
             (shared, stubs)
         };
         let ways = |which: &str| {

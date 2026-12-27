@@ -27,7 +27,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ep9_bytecode::{
@@ -914,10 +913,10 @@ fn a_fragment_needs_the_text_of_its_unit() {
     let of = |from: &CompiledUnit| fragment(from, text, &parse(text), 1).into_inner();
     let shared = of(&u);
     let (a, b) = (u.source.as_ref().unwrap(), shared.source.as_ref().unwrap());
-    assert!(Arc::ptr_eq(a, b));
+    assert!(a.is_same(b));
     assert!(answers(&u, 1, &shared));
     let copy = of(&whole(text, true));
-    assert!(!Arc::ptr_eq(a, copy.source.as_ref().unwrap()));
+    assert!(!a.is_same(copy.source.as_ref().unwrap()));
     assert!(answers(&u, 1, &copy));
     assert!(!answers(&u, 1, &of(&whole(other, true))));
     // The checks after the text are the same for all of them: with no text on both sides, or

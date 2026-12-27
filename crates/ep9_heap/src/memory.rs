@@ -33,7 +33,8 @@
 //! ```text
 //!   used = committed - cached - kept    cycle_peak = the highest `used` since the last automatic GC
 //!   automatic GC:   keep_peak = cycle_peak, or 1/12 of the way down to it when it is lower;
-//!                   at most MAX_KEEP_PEAK. So room that no GC cycle uses goes to the OS in steps
+//!                   at most MAX_KEEP_PEAK and the bytes that no page can use again (`outside`,
+//!                   `lasting`). So room that no GC cycle uses goes to the OS in steps
 //!   explicit GC, near the limit:   keep_peak = 0: only the page cap above holds
 //!   a page stays while   cached < max_cached_pages   or   committed <= keep_peak
 //! ```
@@ -169,6 +170,8 @@ pub(crate) struct Memory {
     max_committed: usize,
     /// The bytes of `committed` that lie outside the reservation ([`Memory::commit_outside`]).
     outside: usize,
+    /// The bytes of `committed` that stay in use as long as the heap ([`crate::Heap::never_dies`]).
+    lasting: usize,
     /// The OS kept the pages of a range that the heap gave back ([`Memory::give_back`]): from now on a
     /// range that is committed again may hold old bytes.
     stale_pages: bool,
@@ -248,6 +251,7 @@ impl Memory {
             early: group::Early::NO,
             max_committed,
             outside: 0,
+            lasting: 0,
             stale_pages: false,
             os_page: ep9_platform::page_size(),
         })
@@ -289,6 +293,7 @@ impl Memory {
             early: group::Early::NO,
             max_committed,
             outside: 0,
+            lasting: 0,
             stale_pages: false,
             os_page: 4096,
         })
@@ -383,6 +388,16 @@ impl Memory {
         self.keep_peak = self.keep_peak.saturating_sub(n);
     }
 
+    /// `n` bytes in use stay in use as long as the heap ([`crate::Heap::never_dies`]).
+    pub(crate) fn outlast(&mut self, n: usize) {
+        self.lasting += n;
+    }
+
+    /// All bytes of [`Memory::outlast`].
+    pub(crate) fn lasting_bytes(&self) -> usize {
+        self.lasting
+    }
+
     pub(crate) fn os_page(&self) -> usize {
         self.os_page
     }
@@ -422,8 +437,10 @@ impl Memory {
         let (keep, cycle) = (self.keep_peak, self.cycle_peak);
         let keep = keep.max(cycle) - keep.saturating_sub(cycle) / KEEP_DECAY;
         self.keep_peak = keep.min(MAX_KEEP_PEAK);
-        // The outside bytes are in `keep`, and the bound is one of the heap's own pages.
-        self.keep_peak = self.keep_peak.max(keep.min(MAX_KEEP_PEAK + self.outside));
+        // The outside bytes and the lasting ones are in `keep`, and the bound is one of the pages that the
+        // heap can use again.
+        let bound = MAX_KEEP_PEAK + self.outside + self.lasting;
+        self.keep_peak = self.keep_peak.max(keep.min(bound));
         self.cycle_peak = self.used_bytes();
     }
 

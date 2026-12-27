@@ -249,6 +249,7 @@ pub mod internals {
 // The eval cache (route EVAL-LAZY-CACHE): `eval_cache.rs`. Declared here, after the cited lines
 // above, so their line numbers stay.
 mod eval_cache;
+mod eval_text;
 
 // Lazy eval units (A1 EVAL-LAZY): `lazy_eval.rs`, and the host's hooks. Here for the same reason.
 mod lazy_eval;

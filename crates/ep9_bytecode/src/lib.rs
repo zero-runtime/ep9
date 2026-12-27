@@ -39,6 +39,7 @@ pub mod sha256;
 mod shared_text;
 mod site_text;
 mod source_hash;
+mod source_text;
 mod string;
 mod unit;
 mod verify;
@@ -80,6 +81,7 @@ pub use serialize::{
 pub use shared_text::{shared_text, with_shared_text};
 pub use site_text::{SiteText, SiteTextHook};
 pub use source_hash::{SourceHash, SourceId};
+pub use source_text::{SourceText, TextOwner};
 pub use string::UnitString;
 pub use unit::{
     ABI_VERSION, BigIntConst, CodeKind, CompiledUnit, Constant, ExportImportName, Function,

@@ -4333,14 +4333,11 @@ fn a_unit_shares_the_text_of_its_front_end() {
                     ..CompileOptions::default()
                 };
                 let unit = super::generate(fe, &analysis, options);
-                Ok((std::sync::Arc::clone(fe.source), unit))
+                Ok((fe.source.clone(), unit))
             });
             let (text, unit) = made.expect("valid");
             let unit = unit.expect("a unit");
-            let shared = unit
-                .source
-                .as_ref()
-                .map(|s| std::sync::Arc::ptr_eq(s, &text));
+            let shared = unit.source.as_ref().map(|s| s.is_same(&text));
             assert_eq!(shared, embed_source.then_some(true));
         }
     }

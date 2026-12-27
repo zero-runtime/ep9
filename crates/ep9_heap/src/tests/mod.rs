@@ -37,6 +37,7 @@ mod ephemeron;
 mod external;
 mod gc;
 mod keep;
+mod lasting;
 mod minor;
 mod model;
 mod parallel;

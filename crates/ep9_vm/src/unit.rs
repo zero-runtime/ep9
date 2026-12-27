@@ -125,6 +125,8 @@ pub(crate) struct LoadedUnit {
     /// The first `names` unit strings, then the constant pool of each function, in function id
     /// order: one strong root range.
     slots: Box<[Slot]>,
+    /// The root of the JS string whose bytes the source is, if the source is no copy (`eval_text.rs`).
+    pub text: OnceCell<Box<crate::eval_text::TextRoot>>,
     /// The unit strings with a slot: all, or the ones that the code of a fragment reads
     /// ([`names_read`]).
     names: usize,
@@ -178,6 +180,11 @@ impl LoadedUnit {
         index: u32,
         names: usize,
     ) -> Box<LoadedUnit> {
+        // T3 of `eval_text.rs`.
+        debug_assert!(
+            crate::eval_text::is_of(rt, unit.source.as_ref()),
+            "a unit with the text of a string of another isolate"
+        );
         let constants: usize = unit.functions.iter().map(|f| f.constants.len()).sum();
         let feedback = UnitFeedback::new(rt, unit.functions.len());
         let mut lu = Box::new(LoadedUnit {
@@ -197,6 +204,7 @@ impl LoadedUnit {
             eval_prologue: OnceCell::new(),
             script_or_module: None,
             lone: OnceCell::new(),
+            text: OnceCell::new(),
             lines: OnceCell::new(),
             head: Cell::new(0),
             origin: Cell::new(None),

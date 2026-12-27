@@ -29,9 +29,8 @@
 //! | L8 | In [`LazyMode::Auto`] a function of up to 128 bytes in the code of the file itself compiles with it, as in a function (F7 of `one.rs`) | A stub costs more than its code. A file of 100,000 functions of 30 bytes that all run took 2.1 times as long as the whole file, now 1.1 times. The load of typescript.js stays the same |
 
 use std::cell::Cell;
-use std::sync::Arc;
 
-use ep9_bytecode::{CodeKind, CompiledUnit, VerifiedUnit};
+use ep9_bytecode::{CodeKind, CompiledUnit, SourceText, VerifiedUnit};
 
 use crate::bytecodegen::CompileOptions;
 use crate::bytecodegen::lazy_unit::{LazyEval, LazyMode};
@@ -131,7 +130,7 @@ pub fn compile_file_lazy(source: &str, kind: FileKind, mode: LazyMode) -> Option
         FileKind::CompletionScript => TextOf::Completion,
         FileKind::Module => TextOf::Module,
     };
-    let text: Arc<str> = source.into();
+    let text: SourceText = source.into();
     let job = move || {
         let _limit = crate::l1::LimitScope::small();
         skeleton_unit(&text, Some(&text), options, mode, of)
@@ -184,7 +183,7 @@ pub(crate) fn checked<R>(
         assert!(crate::eval::rewrite_completion(&ast, &mut program));
     }
     let semantic = crate::semantic(text, &program)?;
-    let shared: Arc<str> = text.into();
+    let shared: SourceText = text.into();
     let fe = crate::FrontEnd {
         source: &shared,
         opts,

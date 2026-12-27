@@ -405,6 +405,20 @@ fn non_seq_units<'a>(b: u64) -> Option<JsStr<'a>> {
     }
 }
 
+/// The SEQ_LATIN1 cell that holds the bytes of the flat string `b` (the result of [`flatten`]), and
+/// these bytes: all of the cell, or those of a slice. `None` for a two-byte text. The bytes are there
+/// as long as the cell lives, so the caller holds the cell, not `b`. Not a GC point.
+pub(crate) fn one_byte_cell<'a>(b: u64) -> Option<(u64, &'a [u8])> {
+    let seq = match cell_kind(b) {
+        4 => rd(cell(b), strf::PARENT),
+        _ => b,
+    };
+    match units(b) {
+        JsStr::Latin1(bytes) if cell_kind(seq) == kind::SEQ_LATIN1.get() => Some((seq, bytes)),
+        _ => None,
+    }
+}
+
 /// The SEQ atom that the THIN cell `b` forwards to.
 #[inline]
 fn thin_actual(b: u64) -> u64 {
