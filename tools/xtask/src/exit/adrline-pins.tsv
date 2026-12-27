@@ -7,7 +7,7 @@
 pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/layout.rs:67	crates/ep9_heap/src/layout.rs	^pub const PAGE_REMEMBERED_OFFSET: usize = 16;$	0
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:649	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:181	crates/ep9_vm/src/interp/mod.rs	pub const TERMINATE: u32 = 1;	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:386	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:388	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:412	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
 pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:418	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn prototype\(	0
 pin	H34-relocation-kinds.md	docs/adr/H07-address-space-and-code-range.md:88	docs/adr/H07-address-space-and-code-range.md	^\| H07-Q2 \|	0
@@ -291,7 +291,7 @@ history	H27-compiler-features.md	.github/scripts/dep-guards.sh:215-277	| 3 Verif
 # spec-int merge: three FIX values equal an older token of the same doc with another line (the H23:34
 # case), so the drift map would read them from that older commit; each is pinned to its line at HEAD.
 pin	H19-strings.md	`:307`	crates/ep9_vm/src/conv.rs	^pub\(crate\) fn type_of\(b: u64\) -> Atom \{	0
-pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:495	crates/ep9_vm/src/abi/mod.rs	^impl Drop for ArgsBuilder<'_> \{	0
+pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:497	crates/ep9_vm/src/abi/mod.rs	^impl Drop for ArgsBuilder<'_> \{	0
 pin	13-execution-modes.md	crates/ep9_vm/Cargo.toml:28	crates/ep9_vm/Cargo.toml	^jit = \["ep9_platform/jit"\]	0
 # M7-P0 CONTRACT10 (MC-P5-FACTTOP): the M6-P5 and spec-int review rows of H16 and H17 cite the
 # ep9_facts, facts_out and facts_export test lines that the append-safe tests changed or moved;
@@ -480,8 +480,8 @@ history	H17-object-layout.md	crates/ep9_vm/src/shape.rs:1721-1726	| 4 Data (M7-P
 # TA-1 fixer: H18:54 and 55 name object.rs 1069 (`element_at`) and 1037 (`double_bits`) at HEAD, and each
 # number was an older H18 token of the other line (0ec3c00d, ad9cc525), so the diff map would read
 # it from there: each is pinned to its line at HEAD.
-pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1086	crates/ep9_vm/src/object.rs	^fn element_at\(e\: CellPtr\, i\: u32\)	0
-pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1049	crates/ep9_vm/src/object.rs	^pub\(crate\) fn double_bits\(v\: u64\)	0
+pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1089	crates/ep9_vm/src/object.rs	^fn element_at\(e\: CellPtr\, i\: u32\)	0
+pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1052	crates/ep9_vm/src/object.rs	^pub\(crate\) fn double_bits\(v\: u64\)	0
 # TypedArray TA-4 R1: the H31 TA-3 fill row (2026-11-12) records link_prototypes at builtins.rs:2030
 # of 3e3182c8; TA-4 R1 moved the line to 2036 (the body line 71 cites 2036).
 history	H31-fuse-registry.md	crates/ep9_vm/src/builtins.rs:2030	| 2026-11-12 | fill (proposed; H31 is Frozen (API): README §3.2 "Frozen part" fill, the orchestrator, the review record and gate output (the TA-3 R1 acceptance logs)	3e3182c8	if !is_object\(c\) \|\| !is_object\(p\) \|\| !crate::property::set_prototype_of\(rt, c, p\) \{
@@ -709,3 +709,7 @@ pin	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:2002-2010	crates/ep9_v
 pin	H29-deopt-contract.md	crates/ep9_vm/src/native.rs:1416	crates/ep9_vm/src/native.rs	^/// The deopt part of the spike API \(M5\-P1 SPIKEC\-5\)	-1
 # first-mobx (2026-12-27): the diff map gives this cite the line of `entry_fi`, 12 lines on.
 pin	H14-frames-and-dispatch.md	crates/ep9_vm/src/ic.rs:2950	crates/ep9_vm/src/ic.rs	^pub\(crate\) const V\_NL1\: u8 \= 1 << 1;$	0
+# ERROR-STACK (2026-12-27): 3 cites whose new number stood in the same doc line at an older commit too, for another line.
+pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1230	crates/ep9_vm/src/object.rs	pub\(crate\) fn grown_capacity\(cap\: usize	0
+pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1263	crates/ep9_vm/src/object.rs	pub\(crate\) fn array_set_sparse\(rt\: \&Runtime	0
+pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:247	crates/ep9_vm/src/abi/jobs.rs	                if \!rt\.kept_objects\.is_pending\(\) \{	0

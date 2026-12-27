@@ -818,6 +818,73 @@ impl AllRecord {
     }
 }
 
+/// What waits for a pending promise ([`sole_reaction`]).
+pub(crate) enum Waiter {
+    /// The object of an async function or an async generator, in an `await`.
+    Await(u64),
+    /// A promise that the reaction settles.
+    Promise(u64),
+    /// Element `index` of a `Promise.all`, `allSettled` or `any` ([`all_record::KIND`]) and its promise, or
+    /// undefined.
+    Element { kind: i32, index: u32, promise: u64 },
+}
+
+/// The promise that the function `f` resolves, if it is the first resolve function of one
+/// (`Cx::resolving_function`): `new Promise((resolve, reject) => other.then(resolve, reject))`. Any Value.
+fn resolved_by(rt: &Runtime, f: u64) -> Option<u64> {
+    let info = rt.jobs.roots.resolvers[Resolver::Resolve as usize].get();
+    (kind::is_function(f) && core::ptr::eq(object::function_info(f), info))
+        .then(|| object::function_context(f))
+}
+
+/// The one reaction of the pending promise `p`. `None`: `p` is no pending promise, or it has no reaction,
+/// more than one, or one that a program made itself. Any Value. Not a GC point.
+pub(crate) fn sole_reaction(rt: &Runtime, p: u64) -> Option<Waiter> {
+    let fields = PromiseFields::find(p)?;
+    if fields.known_state() != Some(promise::PENDING) {
+        return None;
+    }
+    let entry = Entry::from_field(fields.newest())?;
+    if entry.next() != UNDEFINED {
+        return None;
+    }
+    let is_promise = |v: u64| PromiseFields::find(v).is_some();
+    let r = match entry {
+        Entry::Derived(d) => {
+            let next = resolved_by(rt, d.get(promise::HANDLER));
+            return Some(Waiter::Promise(next.unwrap_or(d.promise)));
+        }
+        Entry::Await(g) => return Some(Waiter::Await(g.object)),
+        Entry::Cell(r) => r,
+    };
+    let handler = r.get(reaction::ON_FULFILLED);
+    if r.get(reaction::REJECT) == int32_bits(reaction::ELEMENT) {
+        // (`any` keeps the reasons, the others the values)
+        let record = AllRecord::find(handler);
+        if let Some(all) = record.or_else(|| AllRecord::find(r.get(reaction::ON_REJECTED))) {
+            let target = all.get(all_record::RESOLVE);
+            return Some(Waiter::Element {
+                kind: crate::runtime::val(all.get(all_record::KIND)).as_int32()?,
+                index: crate::runtime::val(r.get(reaction::RESOLVE)).as_int32()? as u32,
+                promise: if is_promise(target) {
+                    target
+                } else {
+                    UNDEFINED
+                },
+            });
+        }
+        return is_promise(handler).then_some(Waiter::Promise(handler));
+    }
+    if let Some(next) = resolved_by(rt, handler) {
+        return Some(Waiter::Promise(next));
+    }
+    let target = r.get(reaction::PROMISE);
+    if target == UNDEFINED && crate::generator::await_object(handler).is_some() {
+        return Some(Waiter::Await(handler));
+    }
+    is_promise(target).then_some(Waiter::Promise(target))
+}
+
 #[cold]
 #[inline(never)]
 fn forged_reaction() -> ! {
@@ -1579,6 +1646,9 @@ struct JobRoots {
     /// closure that the job called before, so [`js_on_stack`] is true there as it was (a
     /// tracker hook that the resume runs gets the Error of a checkpoint with JS on the stack).
     resuming_await: Cell<bool>,
+    /// What the reaction job that runs now settles ([`JobState::running`]): a promise, a reaction cell or
+    /// undefined.
+    running: Cell<u64>,
     /// The closure slots: the FunctionInfo of a built-in closure by its behaviour's address
     /// and its length, in a slot that a hash of the two picks ([`JobState::closure_info`]).
     closure_slots: [Cell<ClosureSlot>; CLOSURE_SLOTS],
@@ -1622,6 +1692,7 @@ impl JobRoots {
         t.visit_bits(self.then_key.get());
         t.visit_bits(self.resolve_key.get());
         t.visit_bits(self.home_realm.get());
+        t.visit_bits(self.running.get());
         for c in self.promise_cache.roots() {
             t.visit_bits(c.get());
         }
@@ -1748,6 +1819,7 @@ impl JobState {
             statuses: [const { Cell::new(UNDEFINED) }; 2],
             settling_derived: Cell::new(false),
             resuming_await: Cell::new(false),
+            running: Cell::new(UNDEFINED),
             closure_slots: [const { Cell::new(ClosureSlot::EMPTY) }; CLOSURE_SLOTS],
             resolvers: [const { Cell::new(core::ptr::null()) }; 3],
         });
@@ -2077,6 +2149,40 @@ impl JobState {
     /// (`Cx::resume_await` puts it back after the resume, on its `Err` path too).
     pub fn set_resuming_await(&self, on: bool) -> bool {
         self.roots.resuming_await.replace(on)
+    }
+
+    /// Whether a job that goes on after an `await` runs now.
+    pub fn is_resuming_await(&self) -> bool {
+        self.roots.resuming_await.get()
+    }
+
+    /// The promise that the job that runs now settles: that of a reaction job with a handler. Undefined for
+    /// any other job and for none. The async lines of a stack trace start there (`stack_frames.rs`).
+    pub fn running(&self) -> u64 {
+        let v = self.roots.running.get();
+        if cell_kind(v) == kind::ELEMENTS.get() {
+            Reaction::of_job(v).get(reaction::PROMISE)
+        } else {
+            v
+        }
+    }
+
+    /// What [`JobState::set_running`] got last.
+    pub fn running_word(&self) -> u64 {
+        self.roots.running.get()
+    }
+
+    /// Whether that job is the first one of a fast `finally`.
+    pub fn runs_finally(&self) -> bool {
+        let v = self.roots.running.get();
+        cell_kind(v) == kind::ELEMENTS.get()
+            && Reaction::of_job(v).get(reaction::REJECT) == int32_bits(reaction::FINALLY)
+    }
+
+    /// Notes the job that starts: the derived promise or the reaction cell that it has.
+    #[inline(always)]
+    pub fn set_running(&self, promise: u64) {
+        self.roots.running.set(promise);
     }
 }
 

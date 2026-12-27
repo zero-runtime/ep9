@@ -394,33 +394,26 @@ fn url_class<'s>(
 /// `n.isInsideNodeModules()`: node's function of src/node_util.cc with the limit 4, for the function
 /// that calls it: whether the first of the 4 frames from there that is in a file, and in none of
 /// node's, is in a `node_modules` folder.
-fn host_in_node_modules<'s>(
+pub(super) fn host_in_node_modules<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     _args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    // (an error with no prototype: no name or message of a program is in its text)
-    let proto = cx.new_object_with_proto(Local::null());
-    let e = cx.new_error_object(proto, None);
-    let text = cx.get(e, "stack")?;
-    let text = string_arg(cx, text, "stack")?;
-    // `Error`, then lines of the form `    at name (file:1:2)` or `    at file:1:2`; the file of eval
-    // code is `<eval>` or `<anonymous>`.
-    let files = text.lines().skip(1).take(4).map(|line| {
-        let named = line.strip_suffix(')').and_then(|l| l.split_once(" ("));
-        named.map_or(line.trim_start_matches("    at "), |(_, file)| file)
-    });
     let folders = [
         "/node_modules/",
         "\\node_modules\\",
         "/node_modules\\",
         "\\node_modules/",
     ];
-    let inside = files
-        .into_iter()
-        .find(|file| !file.starts_with("node:") && !file.starts_with('<'))
-        .is_some_and(|file| folders.iter().any(|folder| file.contains(folder)));
+    let (mut seen, mut inside) = (0, false);
+    cx.each_running_file(|file| {
+        seen += 1;
+        // (the file of eval code is `<eval>` or `<anonymous>`)
+        let is_file = !file.starts_with("node:") && !file.starts_with('<');
+        inside = is_file && folders.iter().any(|folder| file.contains(folder));
+        !is_file && seen < 4
+    });
     Ok(Local::boolean(inside))
 }
 

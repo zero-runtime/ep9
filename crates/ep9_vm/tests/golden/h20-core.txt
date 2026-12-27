@@ -1520,3 +1520,41 @@ embed (not core): pub const ACCESS_ENTERED: u64
 embed (not core): pub const RT_ACCESS_FRAME: usize
 embed (not core): pub const IC_HANDLER_PROTO_DICT_LOAD: i32
 embed (not core): impl TerminateHandle :: pub fn terminate_promptly(&self)
+abi: #[derive(Clone, Copy)] pub struct StackFrame<'s> { .. }
+abi: #[derive(Clone, Copy)] pub struct StackHooks { pub prepare: HostFn, pub file: fn(&str, bool) -> Option<String>, pub place: fn(&CompiledUnit, FunctionId, u32, bool) -> Option<Option<u32>>, pub is_hidden: fn(&str, &str) -> bool }
+abi: impl<'s> Cx<'s> :: pub fn capture_stack_trace(&mut self, Local<'s, JsObject>, Local<'s>) -> JsResult<()>
+abi: impl<'s> Cx<'s> :: pub fn drop_stack_frames(&mut self, Local<'s, JsObject>)
+abi: impl<'s> Cx<'s> :: pub fn each_running_file(&self, impl FnMut(&str) -> bool)
+abi: impl<'s> Cx<'s> :: pub fn error_note(&self, Local<'s>) -> Local<'s>
+abi: impl<'s> Cx<'s> :: pub fn first_rejected_reason(&mut self) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn set_error_note(&mut self, Local<'s, JsObject>, Local<'s>)
+abi: impl<'s> Cx<'s> :: pub fn set_stack_accessor(&mut self, Local<'s, JsFunction>, Local<'s, JsFunction>, StackHooks)
+abi: impl<'s> Cx<'s> :: pub fn set_stack_value(&mut self, Local<'s, JsObject>, Local<'s>)
+abi: impl<'s> Cx<'s> :: pub fn stack_frame(&self, Local<'s, JsObject>, u32) -> Option<StackFrame<'s>>
+abi: impl<'s> Cx<'s> :: pub fn stack_frames(&mut self, Local<'s, JsObject>) -> (Local<'s, JsObject>, u32)
+abi: impl<'s> Cx<'s> :: pub fn stack_holder(&self, Local<'s>) -> Option<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub fn stack_lines(&self, Local<'s, JsObject>) -> String
+abi: impl<'s> Cx<'s> :: pub fn stack_text(&mut self, Local<'s, JsObject>) -> Option<String>
+abi: impl<'s> Cx<'s> :: pub fn stack_value(&self, Local<'s, JsObject>) -> Option<Local<'s>>
+abi: impl<'s> StackFrame<'s> :: pub fn eval_origin(&self, &Cx<'s>) -> Option<String>
+abi: impl<'s> StackFrame<'s> :: pub fn file_name(&self, &Cx<'s>) -> Option<String>
+abi: impl<'s> StackFrame<'s> :: pub fn function_and_this(&self) -> Option<(Local<'s>, Local<'s>)>
+abi: impl<'s> StackFrame<'s> :: pub fn function_name(&self) -> Option<String>
+abi: impl<'s> StackFrame<'s> :: pub fn is_async(&self) -> bool
+abi: impl<'s> StackFrame<'s> :: pub fn is_constructor(&self) -> bool
+abi: impl<'s> StackFrame<'s> :: pub fn is_eval(&self) -> bool
+abi: impl<'s> StackFrame<'s> :: pub fn is_promise_all(&self) -> bool
+abi: impl<'s> StackFrame<'s> :: pub fn is_toplevel(&self) -> bool
+abi: impl<'s> StackFrame<'s> :: pub fn line_column(&self, &Cx<'s>) -> Option<(u32, u32)>
+abi: impl<'s> StackFrame<'s> :: pub fn method_name(&self, &Cx<'s>) -> Option<String>
+abi: impl<'s> StackFrame<'s> :: pub fn position(&self, &Cx<'s>) -> Option<u32>
+abi: impl<'s> StackFrame<'s> :: pub fn promise_index(&self) -> Option<u32>
+abi: impl<'s> StackFrame<'s> :: pub fn script_name_or_url(&self, &Cx<'s>) -> Option<String>
+abi: impl<'s> StackFrame<'s> :: pub fn source(&self, &Cx<'s>) -> Option<String>
+abi: impl<'s> StackFrame<'s> :: pub fn start_line_column(&self, &Cx<'s>) -> Option<(u32, u32)>
+abi: impl<'s> StackFrame<'s> :: pub fn text(&self, &Cx<'s>) -> String
+abi: impl<'s> StackFrame<'s> :: pub fn type_name(&self) -> Option<String>
+path: ep9_vm::StackFrame = abi::StackFrame
+path: ep9_vm::StackHooks = abi::StackHooks
+path: ep9_vm::abi::StackFrame
+path: ep9_vm::abi::StackHooks

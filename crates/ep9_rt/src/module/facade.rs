@@ -385,6 +385,12 @@ pub(crate) fn defaults_only(unit: &VerifiedUnit) -> Vec<String> {
     found
 }
 
+/// Whether `source` is the text of a module that stands for a CommonJS file or a built-in module: it has no
+/// line in a stack trace.
+pub(crate) fn stands_for_another(_name: &str, source: &str) -> bool {
+    source.starts_with(HOST)
+}
+
 // ---- require() of an ES module -----------------------------------------------------------------
 
 /// In front of the name of an ES module: the name of the module that stands for it under `require`.

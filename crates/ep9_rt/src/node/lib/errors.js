@@ -19,6 +19,8 @@
 (function (n) {
   'use strict';
 
+  // node's kIsNodeError: the first line of the stack has the code.
+  const { captureStackTrace, mark } = n;
   const kTypes = ['string', 'function', 'number', 'object', 'Function', 'Object', 'boolean', 'bigint', 'symbol'];
   const classRegExp = /^[A-Z][a-zA-Z0-9]*$/;
   const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom');
@@ -218,11 +220,7 @@
 
       constructor(...args) {
         super(getMessage(...args));
-        const head = `${this.name}: `;
-        const { stack } = this;
-        if (typeof stack === 'string' && stack.startsWith(head)) {
-          this.stack = `${this.name} [${key}]: ${stack.slice(head.length)}`;
-        }
+        mark(this);
       }
 
       get ['constructor']() {
@@ -428,6 +426,7 @@
   return {
     codes,
     AbortError,
+    captureStackTrace,
     codedTypeError,
     determineSpecificType,
     inspectShallow,
@@ -435,6 +434,7 @@
     kEnumerableProperty: Object.freeze({ __proto__: null, enumerable: true }),
     kValidateObjectAllowObjects,
     makeNodeErrorWithCode,
+    mark,
     validateAbortSignal,
     validateFunction,
     validateInteger,

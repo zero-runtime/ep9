@@ -159,6 +159,8 @@ pub(crate) struct BadText {
     message: String,
     /// The lines in front of the stack: `file:line`, the line of the source, the marks.
     head: Option<String>,
+    /// `import` too shows them in the stack: node takes the types away before V8 compiles the text.
+    pub(super) types: bool,
 }
 
 impl BadText {
@@ -169,33 +171,43 @@ impl BadText {
             kind,
             message,
             head,
+            types: false,
         };
-        let place = |p: Option<ep9_frontend::Position>, width: u32| {
+        let place = |p: Option<ep9_frontend::Position>, width: u32, message: &str| {
             let p = p?;
             let column = if p.line == 1 {
                 p.column.saturating_sub(head).max(1)
             } else {
                 p.column
             };
+            let (column, width) =
+                named_token(source, p.line, column, message).unwrap_or((column, width));
             Some(marked(file, source, p.line, column, width))
         };
         match e {
             CodegenError::Compile(CompileError::Syntax(errors)) => {
                 let first = errors.first();
-                let width = first
-                    .span
-                    .map_or(1, |s| s.end.saturating_sub(s.start).max(1));
-                let head = place(first.position, width);
+                // (nothing stands at the end of the text)
+                let width = match first.span {
+                    Some(_) if first.message == "Unexpected end of input" => 0,
+                    Some(s) => s.end.saturating_sub(s.start).max(1),
+                    None => 1,
+                };
+                let head = place(first.position, width, &first.message);
                 bad(ErrorKind::SyntaxError, first.message.clone(), head)
             }
             CodegenError::Compile(CompileError::Range(r)) => bad(
                 ErrorKind::RangeError,
                 r.message.clone(),
-                place(r.position, 1),
+                place(r.position, 1, ""),
             ),
             CodegenError::Unsupported(u) => {
                 let message = format!("ep9 BytecodeGen v0 does not support {} yet", u.feature);
-                bad(ErrorKind::SyntaxError, message, place(Some(u.position), 1))
+                bad(
+                    ErrorKind::SyntaxError,
+                    message,
+                    place(Some(u.position), 1, ""),
+                )
             }
             CodegenError::Limit(m) => bad(ErrorKind::RangeError, format!("{file}: {m}"), None),
             CodegenError::Internal(m) => {
@@ -205,6 +217,7 @@ impl BadText {
         }
     }
 
+    /// For `require`: the lines stand in front of the stack.
     pub(crate) fn throw(&self, cx: &mut Cx<'_>) -> Throw {
         let t = cx.throw_error(self.kind, &self.message);
         match &self.head {
@@ -212,6 +225,72 @@ impl BadText {
             None => t,
         }
     }
+
+    /// For `import`: the stack has no such lines. node shows them if nobody catches the error
+    /// ([`place_of`]).
+    fn throw_import(&self, cx: &mut Cx<'_>) -> Throw {
+        let t = cx.throw_error(self.kind, &self.message);
+        let Some(head) = &self.head else { return t };
+        let noted = cx.catch_exception(t).and_then(|e| {
+            let head = cx.new_string(head)?;
+            if let Some(o) = e.as_object() {
+                match self.types {
+                    true => cx.drop_stack_frames(o),
+                    false => cx.set_error_note(o, head.into()),
+                }
+            }
+            Ok(e)
+        });
+        match noted {
+            Ok(e) if self.types => {
+                let t = cx.throw(e);
+                behind(cx, t, &format!("{head}\n\n"))
+            }
+            Ok(e) => cx.throw(e),
+            Err(t) => t,
+        }
+    }
+}
+
+/// The column and the width of the token that `message` names, if the parser gave the place of the space in
+/// front of it (`a b`: a semicolon is missing after `a`). V8 marks the token.
+pub(crate) fn named_token(
+    source: &str,
+    line: u32,
+    column: u32,
+    message: &str,
+) -> Option<(u32, u32)> {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let line = source
+        .split(['\n', '\u{2028}', '\u{2029}'])
+        .nth(line.checked_sub(1)? as usize)?;
+    let units = |s: &str| s.chars().map(char::len_utf16).sum::<usize>() as u32;
+    let mut before = 0;
+    let (start, _) = line.char_indices().find(|(_, c)| {
+        let is_it = before + 1 >= column;
+        before += c.len_utf16() as u32;
+        is_it
+    })?;
+    let rest = &line[start..];
+    let token = rest.trim_start();
+    if token.len() == rest.len() || token.is_empty() || token.starts_with('/') {
+        return None;
+    }
+    // Unexpected token 'x', Unexpected identifier 'x'
+    let width = message
+        .strip_prefix("Unexpected ")?
+        .split_once('\'')
+        .and_then(|(_, name)| name.strip_suffix('\''))
+        .filter(|name| token.starts_with(name))
+        .map_or(1, units);
+    Some((units(&line[..line.len() - token.len()]) + 1, width))
+}
+
+/// The lines that show the place of the error `e` of an `import`, if it is one of a text that does not
+/// compile: `file:line`, the line and the marks.
+pub(crate) fn place_of<'s>(cx: &mut Cx<'s>, e: ep9_vm::Local<'s>) -> Option<String> {
+    let note = cx.error_note(e).as_string()?;
+    cx.to_rust_string(note).ok()
 }
 
 /// Throws the error of `t` again, with `head` in front of its stack.
@@ -230,7 +309,10 @@ fn behind(cx: &mut Cx<'_>, t: Throw, head: &str) -> Throw {
             }
             Ok(())
         })();
-        if let Err(t) = set {
+        // (a `prepareStackTrace` of the program can throw; the error of the text is the one that counts)
+        if let Err(t) = set
+            && let Err(t) = cx.catch_exception(t)
+        {
             return t;
         }
     }
@@ -280,6 +362,17 @@ pub(crate) enum Failure {
 /// The module error hook of the runtime (HH-9, `Isolate::set_module_error_hook`): node's error for a
 /// failure of `import` or `import()`.
 pub(crate) fn hook(cx: &mut Cx<'_>, failure: ModuleFailure<'_>) -> JsResult<()> {
+    let failed = thrown(cx, failure);
+    let Err(t) = failed else { return Ok(()) };
+    // In node the loader makes the error in a later step: the code that imports has no line.
+    let e = cx.catch_exception(t)?;
+    if let Some(e) = e.as_object() {
+        cx.drop_stack_frames(e);
+    }
+    Err(cx.throw(e))
+}
+
+fn thrown(cx: &mut Cx<'_>, failure: ModuleFailure<'_>) -> JsResult<()> {
     let Some(rt) = state::current() else {
         return Ok(());
     };
@@ -288,7 +381,7 @@ pub(crate) fn hook(cx: &mut Cx<'_>, failure: ModuleFailure<'_>) -> JsResult<()> 
             let failed = rt.loader.borrow_mut().failed.take();
             match failed {
                 Some(Failure::Resolve(e)) => Err(e.throw(cx)),
-                Some(Failure::Compile(e)) => Err(e.throw(cx)),
+                Some(Failure::Compile(e)) => Err(e.throw_import(cx)),
                 None => Ok(()),
             }
         }
@@ -548,6 +641,26 @@ mod tests {
     }
 
     #[test]
+    fn a_token_after_a_space_is_found() {
+        let name = "Unexpected identifier 'bar'";
+        for (source, line, column, message, want) in [
+            ("foo bar baz", 1, 4, name, Some((5, 3))),
+            ("x\n\u{1f600} foo  bar", 2, 7, name, Some((9, 3))),
+            ("foo bar", 1, 5, name, None),
+            ("foo", 1, 4, "Unexpected end of input", None),
+            ("foo \"a\"", 1, 4, "Unexpected string", Some((5, 1))),
+            ("foo bar", 1, 4, "missing ) after argument list", None),
+            ("foo /**/ bar", 1, 4, name, None),
+        ] {
+            assert_eq!(
+                named_token(source, line, column, message),
+                want,
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_import_statement_is_found() {
         for (source, name, want) in [
             ("import { b } from './a.js'", "b", Some("b")),
@@ -610,6 +723,49 @@ mod tests {
         source.push_str("import { b } from './a.js';\n");
         assert_eq!(import_of(&source, "./a.js", "b"), Some(at + 9..at + 10));
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    }
+
+    /// The text of a CommonJS file that closes the wrapper, or that ends too early.
+    #[test]
+    fn the_end_of_a_file_is_not_the_one_of_its_wrapper() {
+        for (source, message, head) in [
+            (
+                "function f() {\n  return 1;\n}\n}\n",
+                "Unexpected token '}'",
+                "/x.cjs:4\n}\n^",
+            ),
+            (
+                "exports.a = function () {\n}\n});\n",
+                "Unexpected token '}'",
+                "/x.cjs:3\n});\n^",
+            ),
+            (
+                "a();\n} // }\nb();\n",
+                "Unexpected token '}'",
+                "/x.cjs:2\n} // }\n^",
+            ),
+            (
+                "\u{feff}a = {} }",
+                "Unexpected token '}'",
+                "/x.cjs:1\na = {} }\n       ^",
+            ),
+            (
+                "if (x) {\n  y();\n",
+                "Unexpected end of input",
+                "/x.cjs:3\n\n",
+            ),
+            (
+                "a = [f()",
+                "Unexpected end of input",
+                "/x.cjs:1\na = [f()\n        ",
+            ),
+        ] {
+            let e = super::super::cjs::compile(source).err();
+            let bad = e.map(|e| super::super::cjs::bad_text("/x.cjs", source, false, &e));
+            let bad = bad.map(|b| (b.message, b.head.unwrap_or_default()));
+            let bad = bad.as_ref().map(|(m, h)| (m.as_str(), h.as_str()));
+            assert_eq!(bad, Some((message, head)), "{source:?}");
+        }
     }
 
     #[test]

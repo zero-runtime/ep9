@@ -52,7 +52,11 @@ const MAX_INSPECT_DEPTH: f64 = 1000.0;
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> JsResult<Local<'s>> {
     match name {
         ERRORS => {
-            let table: [(&str, u32, HostFn); 1] = [("inspect", 2, host_inspect)];
+            let table: [(&str, u32, HostFn); 3] = [
+                ("inspect", 2, host_inspect),
+                ("mark", 1, super::stack::host_mark),
+                ("captureStackTrace", 2, super::stack::capture_stack_trace),
+            ];
             let n = object_of(cx, &table, k.into())?;
             let f = run_lib(cx, "node:internal/errors", include_str!("lib/errors.js"))?;
             cx.call(f, Local::undefined(), &[n.into()])

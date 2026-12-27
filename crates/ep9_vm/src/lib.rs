@@ -121,6 +121,7 @@ mod shape;
 mod shape_cache;
 mod site_text;
 mod slack;
+mod stack_frames;
 mod string;
 mod stub_cache;
 mod symbol;
@@ -157,7 +158,7 @@ pub use abi::{
     JsSymbol, JsValue, Local, MatchRecord, ObjectClass, PrimitiveType, PromiseCapability,
     PromiseCombination, PromiseCombinator, PromiseListState, PromiseRejectionOperation,
     PromiseRejectionTracker, PromiseState, PropertyDescriptor, Rest, ScratchList, SharedBlockRef,
-    ToPrimitiveHint,
+    StackFrame, StackHooks, ToPrimitiveHint,
 };
 pub use atoms::Atom;
 pub use builtins::{

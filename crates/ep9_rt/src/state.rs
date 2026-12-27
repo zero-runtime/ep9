@@ -46,6 +46,11 @@ pub(crate) struct Shared {
     pub(crate) threads: crate::node::worker_threads::State,
     /// The worker threads of this runtime, and what it is itself if it is one (`node/worker.rs`).
     pub(crate) workers: crate::node::worker::State,
+    /// The lines that show the place of the error that ends the program, for its report
+    /// (`module::place_of`).
+    pub(crate) uncaught_place: RefCell<Option<String>>,
+    /// The lines of its frames, if a `prepareStackTrace` of the program made a `stack` that is no string.
+    pub(crate) uncaught_lines: RefCell<Option<String>>,
     /// The compiled units of `vm.Script` objects (`node/vm.rs`; Rust data by id, rule G-8).
     pub(crate) vm: RefCell<crate::node::vm::Units>,
     /// The URLPatterns (`web/url_pattern.rs`; Rust data by id, rule G-8: the slab of research

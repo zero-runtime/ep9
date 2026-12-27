@@ -17,6 +17,7 @@
 //! keep their index as an int32 marker, and handlers read the `Constant` from the unit.
 
 use core::cell::{Cell, OnceCell};
+use core::ops::Range;
 use core::ptr::NonNull;
 
 use ep9_bytecode::{Constant, EvalContext, LineTable, Oddball, Scope, VerifiedUnit};
@@ -131,6 +132,15 @@ pub(crate) struct LoadedUnit {
     /// The characters at the start of line 1 that the host put there: the file does not have them
     /// (HH-5, `Cx::run_script_in_wrapper`).
     pub head: Cell<u32>,
+    /// For eval code and `Function()` code, with the stack API (`stack_frames.rs`): the function that
+    /// called eval and the bytecode offset of the call. A FunctionInfo lives as long as the isolate.
+    pub origin: Cell<Option<(*const FunctionInfo, u32)>>,
+    /// Where the name of a `sourceURL` comment of eval code stands in its text, once a stack trace needed it
+    /// (`stack_frames.rs`): the search reads the whole text.
+    pub source_url: OnceCell<Option<Range<usize>>>,
+    /// Whether the frames of this unit are in no stack trace; `None`: nobody asked the host yet
+    /// (`StackHooks::is_hidden`).
+    pub hidden: Cell<Option<bool>>,
     /// (A1 EVAL-LAZY) The record of a lazy eval unit or of a fragment of one (they have stubs
     /// with the `LAZY` slot kind, `lazy_eval.rs`); set once, at the load.
     pub lazy: OnceCell<Box<crate::lazy_eval::LazyRecord>>,
@@ -189,6 +199,9 @@ impl LoadedUnit {
             lone: OnceCell::new(),
             lines: OnceCell::new(),
             head: Cell::new(0),
+            origin: Cell::new(None),
+            source_url: OnceCell::new(),
+            hidden: Cell::new(None),
             lazy: OnceCell::new(),
         });
         // SAFETY: the slice lives in a box that the LoadedUnit owns. LoadedUnit has no Drop and

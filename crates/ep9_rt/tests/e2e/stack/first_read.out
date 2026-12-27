@@ -1,0 +1,79 @@
+message set before read            Error: b
+message set after read             Error: a
+name set before read               N: a
+syntaxerror message later          SyntaxError: x
+own accessor name                  G: a
+own accessor message throws        THROWS TypeError: q
+again after throw                  Error: ok2
+symbol message                     THROWS TypeError: Cannot convert a Symbol value to a string
+number name                        5: a
+object name toString               TS: a
+undefined name                     Error: a
+null name                          null: a
+empty name                         a
+empty both                         ""
+class name                         Error: a
+class with proto name              My: a
+class sets name in ctor            Mine: a
+descriptor of stack                [["get","set","enumerable","configurable"],"undefined",null,false,true,"function","",0,1]
+same getter                        true
+own keys                           ["stack","message"]
+own keys no message                ["stack"]
+own keys cause                     ["stack","message","cause"]
+own keys aggregate                 ["stack","message","cause","errors"]
+own keys thrown                    ["stack","message"]
+write before read                  ["W",{"enumerable":false,"configurable":true}]
+write number                       [5,{"enumerable":false,"configurable":true}]
+freeze then read                   ["Error: a",null,true]
+freeze then write strict           x
+freeze then changed proto name     L: a
+delete stack                       [true,"undefined",false]
+delete then set                    ["n",{"value":"n","writable":true,"enumerable":true,"configurable":true}]
+inherit: Object.create(err)        ["Error: a","Error: a",false]
+inherit write                      ["w","w",false]
+proxy of error                     undefined
+proxy of error get stack trap      ["stack"]
+Reflect.get receiver               ["undefined","undefined"]
+Reflect.set receiver               [true,"Error: a",{}]
+null proto                         Error: a
+null proto no message              Error
+prepare set after creation         P
+prepare removed before read        Error: x
+prepare throws                     ["T pp","Error: x"]
+prepare this                       true
+prepare undefined                  Error: x
+prepare called times               [1,"undefined"]
+prepare nested                     ["out","Error: in"]
+prepare gets error                 true
+limit deleted                      undefined
+limit accessor                     undefined
+limit 0 with prepare               [0,"z"]
+limit undefined with prepare       ["not called","undefined"]
+structuredClone                    ["Error: y",["get","set","enumerable","configurable"],"string"]
+Object.assign / spread             []
+defineProperty stack value         {"value":"v","writable":false,"enumerable":false,"configurable":true}
+defineProperty enumerable          [["get","set","enumerable","configurable"],true,"Error: x"]
+defineProperty writable false      [["value","writable","enumerable","configurable"],"undefined"]
+call Error as function             Error: f
+Reflect.construct                  NN: r
+setPrototypeOf to TypeError        TypeError: x
+message object                     Error: [object Object]
+message undefined own              Error
+capture on error                   ["Error: b",["get","set","enumerable","configurable"]]
+capture on object                  ["N: m",["get","set","enumerable","configurable"],""]
+capture on object lazily           L: m
+getter on plain object             ["string","undefined","undefined"]
+Error.prototype has stack          [false,{"value":10,"writable":true,"enumerable":true,"configurable":true},["value","writable","enumerable","configurable"]]
+limit 0 number                     0
+limit 1 number                     1
+limit 3 number                     3
+limit 2.9 number                   2
+limit -1 number                    0
+limit NaN number                   0
+limit 40 number                    40
+limit 60 number                    50
+limit 3 string                     ["undefined",true]
+limit undefined undefined          ["undefined",true]
+limit null object                  ["undefined",true]
+limit of a subclass is nothing     true
+limit changed before the read      true

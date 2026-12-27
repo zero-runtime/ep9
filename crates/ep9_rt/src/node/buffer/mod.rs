@@ -80,8 +80,9 @@ const PARTS: [(&str, u32, HostFn); 2] = [
 
 /// Makes the module: the exports of `node:buffer`.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let table: [(&str, u32, HostFn); 10] = [
+    let table: [(&str, u32, HostFn); 11] = [
         ("errors", 0, super::event_target::host_errors),
+        ("isInsideNodeModules", 0, super::more::host_in_node_modules),
         ("process", 0, super::event_target::host_process),
         ("fronts", 0, host_fronts),
         ("byteLength", 2, host_byte_length),

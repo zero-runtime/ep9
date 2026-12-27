@@ -148,18 +148,10 @@
                         'issues. Please use the Buffer.alloc(), ' +
                         'Buffer.allocUnsafe(), or Buffer.from() methods instead.';
 
-  // True if the code that called Buffer() is in a node_modules folder.
-  function isInsideNodeModules() {
-    const { stack } = new Error();
-    if (typeof stack !== 'string') return false;
-    const caller = stack.split('\n').slice(1).find((line) => !line.includes('node:buffer'));
-    return caller !== undefined && /[\\/]node_modules[\\/]/.test(caller);
-  }
-
   function showFlaggedDeprecation() {
     if (bufferWarningAlreadyEmitted ||
         ++nodeModulesCheckCounter > 10000 ||
-        isInsideNodeModules()) {
+        n.isInsideNodeModules()) {
       return;
     }
 

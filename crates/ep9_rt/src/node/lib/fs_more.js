@@ -55,6 +55,7 @@
     lazyPath,
     noRoom,
     parseFileMode,
+    promiseOf,
     stringToFlags,
     validateBoolean,
     validateInt32,
@@ -110,9 +111,7 @@
   }
 
   // `work()` in the next POLL phase: a promise of its result.
-  const opPromise = (work) => new Promise((resolve, reject) => {
-    op(work, (err, result) => err === null ? resolve(result) : reject(err));
-  });
+  const opPromise = promiseOf(op);
 
   // The callback gets no `this`.
   function makeCallback(cb) {

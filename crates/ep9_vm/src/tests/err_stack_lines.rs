@@ -172,12 +172,12 @@ fn line_table_is_built_at_the_first_stack_text_and_kept() {
     }
 }
 
-const ASCII: &str = "var x = 1;\nfunction f() { throw new Error('boom'); }\n\
+pub(super) const ASCII: &str = "var x = 1;\nfunction f() { throw new Error('boom'); }\n\
     try { f(); } catch (e) { print(e.stack); }\ntry { f(); } catch (e) { print(e.stack); }\nf();\n";
 
 /// The 2-function unit of `src`: f throws at `new Error` (line 2), the script calls it in 2
 /// try blocks, then uncaught.
-fn make_ascii(src: &str) -> VerifiedUnit {
+pub(super) fn make_ascii(src: &str) -> VerifiedUnit {
     let p = |n: &str| pos(src, n);
     let f_end = (src.find("}\n").unwrap() + 1) as u32;
     let mut f = Asm::new(meta("f", 0, 0, p("function f"), f_end));

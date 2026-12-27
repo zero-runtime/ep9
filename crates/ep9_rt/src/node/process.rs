@@ -337,12 +337,36 @@ pub(crate) fn fatal<'s>(
     err: Local<'s>,
     origin: &str,
 ) -> JsResult<bool> {
-    let Some(f) = keep::hook(cx, k, "fatal")? else {
-        return Ok(false);
+    if let Some(f) = keep::hook(cx, k, "fatal")? {
+        let o = cx.new_string(origin)?;
+        let r = cx.call(f, Local::undefined(), &[err, o.into()])?;
+        if cx.to_boolean(r) {
+            return Ok(true);
+        }
+    }
+    read_for_report(cx, err)?;
+    Ok(false)
+}
+
+/// Before the report of the uncaught error `err`: its `stack` is read, as in node, so a
+/// `prepareStackTrace` of the program makes the text of the report. If that throws, the report has the
+/// engine's own text, and if it gives no string, the usual lines of the frames.
+pub(crate) fn read_for_report<'s>(cx: &mut Cx<'s>, err: Local<'s>) -> JsResult<()> {
+    let Some(e) = err.as_object().filter(|_| cx.is_error(err)) else {
+        return Ok(());
     };
-    let o = cx.new_string(origin)?;
-    let r = cx.call(f, Local::undefined(), &[err, o.into()])?;
-    Ok(cx.to_boolean(r))
+    let lines = cx.stack_lines(e);
+    if let Err(t) = cx.get(e, "stack") {
+        cx.catch_exception(t)?;
+    }
+    let is_no_text = cx.stack_value(e).is_some_and(|v| v.as_string().is_none());
+    let place = crate::module::place_of(cx, err);
+    if let Some(rt) = crate::state::current() {
+        rt.uncaught_place.replace(place);
+        rt.uncaught_lines
+            .replace((is_no_text && !lines.is_empty()).then_some(lines));
+    }
+    Ok(())
 }
 
 /// Calls `K.hooks.rejected(reason, promise)`: `None` if an `unhandledRejection` listener took the

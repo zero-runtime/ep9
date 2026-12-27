@@ -845,6 +845,43 @@ fn console_calls_and_the_last_error() {
     assert_eq!(t.end().0, Some(1));
 }
 
+/// `stack` of an error is an accessor of the runtime: a client sees its text as a value, as in node. And the error of
+/// an `import` of a text that does not compile has the place in front, which its stack does not have.
+#[test]
+fn errors_show_their_stack() {
+    let bad = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/e2e/stack/files/syntax.mjs"
+    );
+    let source = format!("import(require('url').pathToFileURL({bad:?}).href)");
+    let t = Target::start(&["--inspect-brk=0", "-e", &source]);
+    let mut c = t.connect();
+    c.start();
+    c.event("Debugger.paused");
+    let error = c.send("Runtime.evaluate", r#"{"expression":"new TypeError('p')"}"#);
+    let id = string(at(&error, "result.result.objectId"));
+    let params = format!(r#"{{"objectId":{id},"ownProperties":true}}"#);
+    let answer = c.send("Runtime.getProperties", &params);
+    let Json::Array(list) = at(&answer, "result.result") else {
+        panic!("{answer:?}");
+    };
+    let stack = list.iter().find(|p| p.get("name") == Some(&"stack".into()));
+    let stack = stack.expect("a property `stack`");
+    let text = at(stack, "value.value").as_str().unwrap();
+    assert!(text.starts_with("TypeError: p\n    at "), "{text}");
+    assert_eq!((stack.get("get"), stack.get("set")), (None, None));
+    assert_eq!(at(stack, "writable"), &true.into());
+    c.post("Debugger.resume", "{}");
+    let thrown = c.event("Runtime.exceptionThrown");
+    let text = at(&thrown, "exceptionDetails.exception.description");
+    let text = text.as_str().unwrap();
+    let first = text.lines().next().unwrap();
+    assert!(first.ends_with("/files/syntax.mjs:1"), "{text}");
+    assert!(text.contains("\n\nSyntaxError: "), "{text}");
+    c.close();
+    assert_eq!(t.end().0, Some(1));
+}
+
 /// A `console` call or a new script inside of an evaluation, and an evaluation that never ends by
 /// itself: the endpoint answers in order.
 #[test]

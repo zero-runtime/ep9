@@ -10,3 +10,22 @@ main limit stays 10
 main object, context capture string Error
 runInNewContext T2
 throws true,invalid_argument
+new context main n true
+new context main l true
+no function Error: u
+{"filename":"body.js"} Error: b /     at body.js:1:8
+  line 2 Error: b /     at body.js:2:8
+  bad body.js:1 / return ;;) 1 /          ^
+{"lineOffset":5,"filename":"body.js"} Error: b /     at body.js:6:8
+  line 2 Error: b /     at body.js:7:8
+  bad body.js:6 / return ;;) 1 /          ^
+{"columnOffset":7,"filename":"body.js"} Error: b /     at body.js:1:15
+  line 2 Error: b /     at body.js:2:8
+  bad body.js:1 / return ;;) 1 /          ^
+{"lineOffset":2,"columnOffset":7,"filename":"body.js"} Error: b /     at body.js:3:15
+  line 2 Error: b /     at body.js:4:8
+  bad body.js:3 / return ;;) 1 /          ^
+"q.js:1\nthrow new Error(1)\n^\n\nT 1"
+"q.js:2\n  (() => { null.x; })()\n                ^\n\nT Cannot read properties of null (reading 'x')"
+"1"
+sourceURL Error: u /     at shown.js:1:1

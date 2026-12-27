@@ -27,19 +27,19 @@ fn is_space(b: u8) -> bool {
 }
 
 /// The end of the word that starts at `i`.
-fn word_end(t: &[u8], i: usize) -> usize {
+pub(super) fn word_end(t: &[u8], i: usize) -> usize {
     let word = t[i..].iter().take(FAR).take_while(|&&b| is_word(b));
     i + word.count()
 }
 
 /// The start of the word that ends at `i`.
-fn word_start(t: &[u8], i: usize) -> usize {
+pub(super) fn word_start(t: &[u8], i: usize) -> usize {
     let word = t[..i].iter().rev().take(FAR).take_while(|&&b| is_word(b));
     i - word.count()
 }
 
 /// The words that are no name of a variable, but for `this`: V8 shows it as it stands.
-const RESERVED: [&str; 38] = [
+pub(super) const RESERVED: [&str; 38] = [
     "break",
     "case",
     "catch",

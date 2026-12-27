@@ -150,6 +150,9 @@ impl<'s> Cx<'s> {
             // The ScriptOrModule of the code that runs eval or `Function()` now: `import()`
             // in the new code and in its functions resolves from there (M3-P3).
             lu.script_or_module = Some(Rc::new(crate::module::eval_referrer(rt, context)));
+            if rt.stack_api.is_on() {
+                lu.origin.set(crate::stack_frames::caller(rt));
+            }
         }
         let entry: *const FunctionInfo = &lu.infos[0];
         rt.units.borrow_mut().push(lu);

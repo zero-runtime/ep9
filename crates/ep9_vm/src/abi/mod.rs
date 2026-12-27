@@ -50,6 +50,7 @@ mod realm;
 mod regexp;
 mod script;
 mod slots;
+mod stack;
 mod time;
 mod weakref;
 
@@ -67,6 +68,7 @@ pub use self::local::{
 };
 use self::ready::Name;
 pub use self::regexp::MatchRecord;
+pub use self::stack::{StackFrame, StackHooks};
 pub use self::{collections::CollectionCursor, iter::IteratorRecord, slots::ObjectClass};
 use crate::builtins::{self, IntrinsicId};
 use crate::conv::{self, Hint};

@@ -1,0 +1,45 @@
+plain: at file:async.mjs:20:15
+chain: at thrower (file:async.mjs:12:10) | at async middle (file:async.mjs:15:10) | at async file:async.mjs:21:15
+return with no await: at thrower (file:async.mjs:12:10)
+a timer: at timer (file:async.mjs:25:10) | at async file:async.mjs:23:17
+all: at thrower (file:async.mjs:12:10) | at async Promise.all (index 1) | at async file:async.mjs:27:14
+allSettled: at thrower (file:async.mjs:12:10) | at async Promise.allSettled (index 1) | at async file:async.mjs:28:21
+any: at thrower (file:async.mjs:12:10) | at async Promise.any (index 0) | at async file:async.mjs:29:13
+race: at thrower (file:async.mjs:12:10) | at async file:async.mjs:30:14
+all in a function: at thrower (file:async.mjs:12:10) | at async Promise.all (index 1) | at async two (file:async.mjs:32:11) | at async file:async.mjs:31:27
+then: at file:async.mjs:34:49 | at async file:async.mjs:34:14
+then with a name: at cb (file:async.mjs:36:10) | at async file:async.mjs:35:26
+then in a function: at file:async.mjs:39:45 | at async viaThen (file:async.mjs:39:10) | at async file:async.mjs:38:28
+a chain of then: at file:async.mjs:41:74 | at async file:async.mjs:41:25
+finally: at file:async.mjs:45:9 | at <anonymous> | at async file:async.mjs:44:3 | at async file:async.mjs:42:17
+method: at C.m (file:async.mjs:52:12) | at async C.o (file:async.mjs:59:12) | at async file:async.mjs:62:16
+static method: at C.s (file:async.mjs:56:12) | at async file:async.mjs:63:23
+arrow: at arrow (file:async.mjs:66:10) | at async file:async.mjs:68:15
+no name: at file:async.mjs:71:10 | at async file:async.mjs:69:17
+method of an object: at Object.m (file:async.mjs:75:10) | at async file:async.mjs:73:29
+async generator: at ag (file:async.mjs:79:9) | at async file:async.mjs:81:26
+for await: at ag (file:async.mjs:79:9) | at async file:async.mjs:82:18
+for await in an async generator: at ag (file:async.mjs:79:9) | at async ag2 (file:async.mjs:84:20) | at async file:async.mjs:86:18
+yield* in an async generator: at ag (file:async.mjs:79:9) | at async ag3 (file:async.mjs:88:3) | at async file:async.mjs:90:18
+before the first await: at sync (file:async.mjs:92:10) | at file:async.mjs:93:3
+more than the limit: at thrower (file:async.mjs:12:10) | at async deep (file:async.mjs:95:23) | at async deep (file:async.mjs:96:10) | at async deep (file:async.mjs:96:10) | at async deep (file:async.mjs:96:10) | at async deep (file:async.mjs:96:10) | at async deep (file:async.mjs:96:10) | at async deep (file:async.mjs:96:10) | at async deep (file:async.mjs:96:10)
+sync call after an await: at inner (file:async.mjs:102:12) | at outer (file:async.mjs:103:5) | at async file:async.mjs:99:34
+two reactions: at thrower (file:async.mjs:12:10)
+throw: at thrower (file:async.mjs:114:13) | at async catcher (file:async.mjs:112:5) | at async file:async.mjs:110:15
+new Promise: at file:async.mjs:122:5
+queueMicrotask: at task (file:async.mjs:126:7)
+a thenable: at Object.then (file:async.mjs:130:5)
+new Promise that hands on: at thrower (file:async.mjs:12:10) | at async file:async.mjs:134:35
+new Promise that resolves with one: at thrower (file:async.mjs:12:10)
+withResolvers: at thrower (file:async.mjs:12:10) | at async file:async.mjs:136:23
+a thenable that hands on: at thrower (file:async.mjs:12:10)
+two functions that hand on: at thrower (file:async.mjs:12:10)
+a `then` that is read: at get then (file:async.mjs:147:35) | at inner (file:async.mjs:147:5) | at async outer (file:async.mjs:145:3) | at async file:async.mjs:143:31
+fs.promises readFile: at async reader (file:async.mjs:164:7) | at async file:async.mjs:162:31
+fs.promises stat: at async reader (file:async.mjs:164:7) | at async file:async.mjs:162:31
+fs.promises access: at async reader (file:async.mjs:164:7) | at async file:async.mjs:162:31
+fs.promises rename: at async reader (file:async.mjs:164:7) | at async file:async.mjs:162:31
+fs.promises write: at async reader (file:async.mjs:164:7) | at async file:async.mjs:162:31
+import() of a module: at inner (file:made.mjs:2:10) | at file:made.mjs:3:3 | at async file:async.mjs:171:31
+import() of a module that throws: at deep (file:throws.mjs:2:9) | at file:throws.mjs:4:1 | at async file:async.mjs:173:3
+import() of a CommonJS file: at Object.<anonymous> (thrower.cjs:1:18)

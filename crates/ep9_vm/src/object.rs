@@ -295,7 +295,10 @@ pub(crate) mod arr {
 }
 
 pub(crate) mod err {
+    /// The unit of the place of the error, or the cell of its frames (`stack_frames.rs`).
     pub const UNIT: usize = 24;
+    /// The source offset of the place. Next to a cell of frames: the note of the host
+    /// (`Cx::set_error_note`), else undefined.
     pub const OFFSET: usize = 32;
     pub const FIXED: usize = 2;
 }
@@ -1816,6 +1819,9 @@ pub(crate) fn new_error_object(rt: &Runtime, proto: u64) -> u64 {
 pub(crate) fn error_site(e: u64) -> Option<(u32, u32)> {
     let c = cell(e);
     let u = rd(c, err::UNIT);
+    if cell_kind(u) == kind::ELEMENTS.get() {
+        return crate::stack_frames::site_of(u);
+    }
     (u != UNDEFINED).then(|| (int32_of(u) as u32, int32_of(rd(c, err::OFFSET)) as u32))
 }
 

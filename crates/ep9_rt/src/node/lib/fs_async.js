@@ -60,6 +60,7 @@
     nameIn,
     noRoom,
     parseFileMode,
+    promiseOf,
     readdirRecursive,
     readEntries,
     stringToFlags,
@@ -97,9 +98,7 @@
   }
 
   // `work()` in the next POLL phase: a promise of its result.
-  const opPromise = (work) => new Promise((resolve, reject) => {
-    op(work, (err, result) => err === null ? resolve(result) : reject(err));
-  });
+  const opPromise = promiseOf(op);
 
   const abortError = (signal) => new (errors().AbortError)(undefined, { cause: signal.reason });
 

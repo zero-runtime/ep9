@@ -60,6 +60,9 @@ pub(crate) mod fi_flags {
     /// The debug copy of a function (`debug/twin.rs`): it runs its own bytes and has no feedback
     /// vector. Only the FunctionInfo of a frame has it: a closure keeps the info of the function.
     pub const DEBUG_TWIN: u32 = 8192;
+    /// A function of a builtin table (`builtins::function_infos`): a stack trace shows its frame. A host
+    /// function that an embedder made has none.
+    pub const BUILTIN: u32 = 16384;
 }
 
 /// Per-function data the VM needs at run time. `repr(C)`: the call path reads the dispatch
@@ -101,6 +104,9 @@ pub(crate) struct FunctionInfo {
     /// `leaf::FORWARD` for `apply` and `call`.
     /// It lies in the padding after `slack_capacity`, so no field above or below moves.
     pub leaf_key: u8,
+    /// Whether a stack trace has a name for this function, which was compiled with none
+    /// (`stack_frames::has_name`, which reads the source text): 0 nobody asked yet, 1 yes, 2 no. In the padding too.
+    pub inferred: Cell<u8>,
     /// The unit code of this function (doc 13 §3.1, 13:263; M7-P4 A2-LOADER): its code set,
     /// the code ranges and the `select()` pick, set once by the unit loader
     /// (`unit_loader::load`). Empty while the function has only bytecode; no T0 path reads it,
@@ -213,6 +219,7 @@ impl FunctionInfo {
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
             leaf_key: 0,
+            inferred: Cell::new(0),
             code_set: OnceCell::new(),
             vector: Kept::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
@@ -248,6 +255,7 @@ impl FunctionInfo {
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
             leaf_key,
+            inferred: Cell::new(0),
             code_set: OnceCell::new(),
             vector: Kept::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
@@ -299,12 +307,19 @@ impl FunctionInfo {
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
             leaf_key: 0,
+            inferred: Cell::new(0),
             code_set,
             vector: Kept::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
             leaf: None,
             push: Kept::new(push_word::NEVER),
         }
+    }
+
+    /// A function of a builtin table ([`fi_flags::BUILTIN`]).
+    #[inline(always)]
+    pub fn is_builtin(&self) -> bool {
+        self.flags & fi_flags::BUILTIN != 0
     }
 
     /// The debug copy of a function ([`fi_flags::DEBUG_TWIN`]).
@@ -334,6 +349,7 @@ impl FunctionInfo {
             shared_slots: OnceCell::new(),
             slack_capacity: Cell::new(0),
             leaf_key: 0,
+            inferred: Cell::new(0),
             code_set: OnceCell::new(),
             vector: Kept::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),

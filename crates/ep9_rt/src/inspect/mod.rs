@@ -466,11 +466,13 @@ pub(crate) fn console_text(cx: &mut Cx<'_>, method: &str, text: &str) {
 }
 
 /// An error that ends the program, when its report is written.
-pub(crate) fn thrown(e: &Exception) {
+/// `place`: the lines that show where a text does not compile, if its stack has none.
+pub(crate) fn thrown(e: &Exception, place: Option<&str>) {
     let Some(inspector) = listening() else {
         return;
     };
     let text = e.stack.as_deref().unwrap_or(&e.message);
+    let text = place.map_or_else(|| text.to_owned(), |p| format!("{p}\n\n{text}"));
     let value = Json::object([
         ("type", Some("object".into())),
         ("subtype", Some("error".into())),

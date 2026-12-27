@@ -218,6 +218,8 @@ impl Runtime {
             module_hooks: Cell::new(false),
             refused: RefCell::default(),
             late_main: RefCell::default(),
+            uncaught_place: std::cell::RefCell::default(),
+            uncaught_lines: std::cell::RefCell::default(),
             vm: RefCell::default(),
             console: Default::default(),
             patterns: RefCell::default(),

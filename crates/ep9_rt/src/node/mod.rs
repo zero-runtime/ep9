@@ -30,7 +30,7 @@
 //! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`: `util.types`, `format`; `inspect.rs`: `util.inspect`) + `lib/util.js`, `lib/inspect.js` (the options tables, cached as `K.mods["ep9:inspect"]`) and `lib/comparisons.js` (`isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`): ports of node's, MIT | first use |
 //! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations, and the usual calls of the sync functions) + `lib/fs*.js` (ports of parts of node's, MIT) | first use; each JS file at the first call that needs it |
 //! | `node:module` | embedded JS (`lib/module*.js`, `lib/source_map.js`, ports of node's; MIT) on Rust (`module.rs`, `../module/`) | first use |
-//! | (`Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`: the V8 stack API shim, map M4 W16 S1) | `stack.rs` + `lib/stack.js` (node's default prepare, MIT), one per realm | the bootstrap (the 3 properties); `lib/stack.js` at the first call |
+//! | (`error.stack`, `Error.captureStackTrace`, `Error.prepareStackTrace`, `Error.stackTraceLimit`) | `stack.rs` (on the frames of the VM) + `lib/stack.js` (the CallSite objects), one per realm | the bootstrap; `lib/stack.js` at the first CallSite |
 //! | (`util.parseEnv`, `process.loadEnvFile`) | Rust (`dotenv.rs`: a port of node's parser, MIT) | with their modules |
 //! | `node:console` (and the global `console`) | Rust (`console.rs`, `inspect.rs`) | first use |
 //! | `node:timers` | the timer globals (`globals.rs`): Rust (`timers.rs`: the functions, the classes `Timeout` and `Immediate`; a port of node's, MIT) | the bootstrap: the 6 functions exist then; the classes at the first timer (`timers.promises`: an object at its first read, its functions at the first read of one) |
@@ -659,20 +659,11 @@ fn show_code<'s>(cx: &mut Cx<'s>, e: Local<'s>, code: &str) -> JsResult<()> {
     let Some(o) = e.as_object() else {
         return Ok(());
     };
+    cx.set_error_note(o, Local::boolean(true));
     let code = cx.new_string(code)?;
     let f = cx.new_builtin_closure(coded_text, "toString", 0, code);
     let hidden = PropertyDescriptor::data(f.into(), true, false, true);
-    cx.define_property_or_throw(o, "toString", hidden)?;
-    let stack = cx.get(o, "stack")?;
-    if let Some(stack) = stack.as_string() {
-        let stack = cx.to_rust_string(stack)?;
-        if let Some((name, rest)) = stack.split_once(": ") {
-            let code = cx.to_rust_string(code)?;
-            let text = cx.new_string(&format!("{name} [{code}]: {rest}"))?;
-            cx.set(o, "stack", text, false)?;
-        }
-    }
-    Ok(())
+    cx.define_property_or_throw(o, "toString", hidden)
 }
 
 /// The `toString` of an error of [`coded_error`]; the closure data is the code.
@@ -1007,7 +998,7 @@ pub(crate) fn install<'s>(
     buffer::install(cx, k)?;
     crypto::install(cx, k)?;
     // Error.captureStackTrace, Error.prepareStackTrace, Error.stackTraceLimit (map M4 W16 S1).
-    stack::install(cx, true)?;
+    stack::install(cx, None)?;
     let get_console = cx.new_builtin_closure(global_console, "get console", 0, k);
     let set_console = cx.new_builtin_closure(set_global, "set console", 1, Local::undefined());
     cx.define_property_or_throw(

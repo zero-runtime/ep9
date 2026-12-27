@@ -70,7 +70,7 @@ use ep9_vm::{
 use super::{object_of, run_lib, shared};
 use crate::load::{self, Compile};
 use crate::module::units::{self, UnitKey, UnitKind};
-use crate::module::{Hooks, ResolveError};
+use crate::module::{Hooks, ResolveError, named_token};
 
 /// The most units that live at once (a forged or runaway count is a `RangeError`, never an
 /// overflow of the id).
@@ -167,9 +167,45 @@ impl Units {
     }
 }
 
+/// `n.place(e)`: `[file, line, column]` of the first frame of the error `e`, `null` if that frame is in no
+/// file, undefined if `e` has no frames or its `stack` was read.
+fn place<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let Some(e) = args.get(0).as_object() else {
+        return Ok(Local::undefined());
+    };
+    let (frames, count) = cx.stack_frames(e);
+    if count == 0 {
+        return Ok(Local::undefined());
+    }
+    let Some(frame) = cx.stack_frame(frames, 0) else {
+        return Ok(Local::undefined());
+    };
+    let (Some(file), Some((line, column))) = (frame.file_name(cx), frame.line_column(cx)) else {
+        return Ok(Local::null());
+    };
+    let list = cx.new_array();
+    let file = cx.new_string(&file)?;
+    let parts = [
+        file.into(),
+        Local::number(line.into()),
+        Local::number(column.into()),
+    ];
+    for (i, part) in parts.into_iter().enumerate() {
+        cx.create_data_property_index_or_throw(list, i as u64, part)?;
+    }
+    Ok(list.into())
+}
+
 /// Makes `node:vm`: the host functions, then `lib/vm.js` with them.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let table: [(&str, u32, HostFn); 6] = [
+    let table: [(&str, u32, HostFn); 8] = [
+        ("mark", 1, super::stack::host_mark),
+        ("place", 1, place),
         ("makeContext", 1, make_context),
         ("compile", 6, compile),
         ("run", 3, run),
@@ -193,7 +229,7 @@ fn noop<'s>(
 }
 
 /// `n.makeContext(strings)`: a new realm (all builtin tables) with V8's no-op `console` (writable,
-/// not enumerable, configurable) and the stack shim of the realm (`stack.rs`: its own
+/// not enumerable, configurable) and the stack trace API of the realm (`stack.rs`: its own
 /// `Error.captureStackTrace` and `Error.stackTraceLimit`; no `Error.prepareStackTrace`, as in
 /// node); gives its global object. `strings` false: `codeGeneration.strings: false`
 /// ([`refuse_strings`]).
@@ -205,10 +241,11 @@ fn make_context<'s>(
 ) -> JsResult<Local<'s>> {
     let refuse = args.get(0).as_bool() == Some(false);
     let k = crate::keep::of_global(cx)?;
+    let main = super::stack::Main::of(cx)?;
     let g = cx.create_realm()?;
     cx.with_realm(g, |cx| {
         crate::keep::hide(cx, k)?;
-        super::stack::install(cx, false)?;
+        super::stack::install(cx, Some(main))?;
         let console = cx.new_object();
         for name in CONSOLE {
             let f = cx.new_builtin_closure(noop, name, 0, Local::undefined());
@@ -376,9 +413,10 @@ fn compile_in<'s>(
                 if let (Some(o), Some(p), Some(span)) =
                     (out.as_object(), first.position, first.span)
                 {
-                    let width = span_width(source, span.start, span.end);
+                    let (column, width) = named_token(source, p.line, p.column, &first.message)
+                        .unwrap_or_else(|| (p.column, span_width(source, span.start, span.end)));
                     cx.set_index(o, 0, Local::number(f64::from(p.line)), true)?;
-                    cx.set_index(o, 1, Local::number(f64::from(p.column)), true)?;
+                    cx.set_index(o, 1, Local::number(f64::from(column)), true)?;
                     cx.set_index(o, 2, Local::number(f64::from(width)), true)?;
                 }
                 cx.throw_error(ErrorKind::SyntaxError, &first.message)
@@ -457,20 +495,21 @@ fn with_import<'s, R>(
 }
 
 /// Runs `unit` as the script `file` in the realm of `global`, in the import() host of
-/// `policy` (none: the host that is set).
+/// `policy` (none: the host that is set). `head`: the characters of a wrapper at the start of the text.
 fn run_in<'s>(
     cx: &mut Cx<'s>,
     unit: VerifiedUnit,
     file: &str,
     global: Option<Local<'s, JsObject>>,
     policy: Option<Import>,
+    head: u32,
 ) -> JsResult<Local<'s>> {
     // A script can call vm again (a host function that recurses).
     cx.check_native_stack()?;
     match policy {
-        None => in_realm(cx, global, |cx| cx.run_script(unit, file)),
+        None => in_realm(cx, global, |cx| cx.run_script_in_wrapper(unit, file, head)),
         Some(p) => with_import(cx, p, file, |cx| {
-            in_realm(cx, global, |cx| cx.run_script(unit, file))
+            in_realm(cx, global, |cx| cx.run_script_in_wrapper(unit, file, head))
         }),
     }
 }
@@ -551,17 +590,17 @@ fn run<'s>(
     let Some((unit, file)) = entry else {
         return Err(cx.throw_type_error("ep9_rt vm: the script was released"));
     };
-    run_in(cx, unit, &file, global, policy)
+    run_in(cx, unit, &file, global, policy, 0)
 }
 
-/// `n.evaluate(source, filename, global, out, params, body, line, column)`: compile, then run
-/// at once. With `params` and `body` (strings), the body check of compileFunction runs before
-/// the run; its SyntaxError is made in the realm of `global` (no arrow: `out` stays empty). The
-/// unit cache keeps a wrapper of compileFunction only after its body passed the check
-/// ([`UnitKind::Function`]), so a hit runs at once. The check is a function of the key: one
-/// wrapper text comes from one (params, body) pair, as lib/vm.js builds it (`(function (` and
-/// the `with` levels, the params joined by `, `, `) {`, the body, then a suffix fixed by the
-/// levels), and a param has no `)`, `,` or space (`badParam`).
+/// `n.evaluate(source, filename, global, out, params, body, line, column, head)`: compile, then run
+/// at once. `head`: the length of the wrapper text in front of the body, which no stack counts.
+/// With `params` and `body` (strings), the body check of compileFunction runs before the run; its
+/// SyntaxError is made in the realm of `global` (no arrow: `out` stays empty). The unit cache keeps a
+/// wrapper of compileFunction only after its body passed the check ([`UnitKind::Function`]), so a hit
+/// runs at once. The check is a function of the key: one wrapper text comes from one (params, body)
+/// pair, as lib/vm.js builds it (`(function (` and the `with` levels, the params joined by `, `, `) {`,
+/// the body, then a suffix fixed by the levels), and a param has no `)`, `,` or space (`badParam`).
 fn evaluate<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -603,7 +642,8 @@ fn evaluate<'s>(
             unit
         }
     };
-    run_in(cx, unit, &file, global, None)
+    let head = offset_arg(args.get(8)).unsigned_abs();
+    run_in(cx, unit, &file, global, None, head)
 }
 
 /// `n.release(id)`: drops the unit of a `vm.Script` that the collector freed.

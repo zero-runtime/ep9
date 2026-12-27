@@ -35,7 +35,7 @@ use crate::{object, property, string, symbol, wrapper};
 
 /// A place in the code: the unit, the function and the bytecode offset. (The index of a unit is never
 /// given to another one.)
-type Place = (u32, u32, u32);
+pub(crate) type Place = (u32, u32, u32);
 
 /// The most answers of one of the two tables, and the most bytes of their texts.
 const KEPT: usize = 1024;

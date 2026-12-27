@@ -12,5 +12,3 @@
 # are never known. This list may only get shorter: a line whose step is equal now is a warning, and an error
 # with --strict (CI: a push). --write-known takes such lines out; when a program with a * starts, it writes
 # the steps of the program.
-builds: this.error [value]  # the first line of error.stack in this.error() (lane error-stack)
-cli: config syntax.mjs [text]  # the stack of a SyntaxError of import() (lane error-stack)
