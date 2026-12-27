@@ -1,0 +1,80 @@
+[["Buffer","function",true,true,true,null,null],["kMaxLength","number",true,true,true,null,null],["kStringMaxLength","number",true,true,true,null,null],["constants","object",false,true,false,null,null],["INSPECT_MAX_BYTES","number",null,true,true,"get","set"]]
+constants MAX_LENGTH 9007199254740991 -e-
+constants MAX_STRING_LENGTH 536870888 -e-
+Buffer length 3 --c
+Buffer name Buffer --c
+Buffer prototype object w--
+Buffer poolSize 65536 wec
+Buffer from from/3 new [length,name,prototype] true wec
+Buffer of of/0 no new [length,name] true wec
+Buffer alloc alloc/3 new [length,name,prototype] true wec
+Buffer allocUnsafe allocUnsafe/1 new [length,name,prototype] true wec
+Buffer allocUnsafeSlow allocUnsafeSlow/1 new [length,name,prototype] true wec
+Buffer isBuffer isBuffer/1 new [length,name,prototype] true wec
+Buffer compare compare/2 new [length,name,prototype] true wec
+Buffer isEncoding isEncoding/1 new [length,name,prototype] true wec
+Buffer concat concat/2 new [length,name,prototype] true wec
+Buffer byteLength byteLength/2 new [length,name,prototype] true wec
+Buffer Symbol(Symbol.species) get get/0 no new [length,name] true set - --c
+Buffer.prototype constructor Buffer/3 new [length,name,prototype,poolSize,from,of,alloc,allocUnsafe,allocUnsafeSlow,isBuffer,compare,isEncoding,concat,byteLength,Symbol(Symbol.species)] false w-c
+Buffer.prototype parent get get/0 no new [length,name] true set - -e-
+Buffer.prototype offset get get/0 no new [length,name] true set - -e-
+Buffer.prototype copy copy/4 new [length,name,prototype] true wec
+Buffer.prototype toString toString/3 new [length,name,prototype] true wec
+Buffer.prototype equals equals/1 new [length,name,prototype] true wec
+Buffer.prototype inspect inspect/2 new [length,name,prototype] true wec
+Buffer.prototype compare compare/5 new [length,name,prototype] true wec
+Buffer.prototype indexOf indexOf/4 new [length,name,prototype] true wec
+Buffer.prototype lastIndexOf lastIndexOf/4 new [length,name,prototype] true wec
+Buffer.prototype includes includes/4 new [length,name,prototype] true wec
+Buffer.prototype fill fill/4 new [length,name,prototype] true wec
+Buffer.prototype write write/4 new [length,name,prototype] true wec
+Buffer.prototype toJSON toJSON/0 new [length,name,prototype] true wec
+Buffer.prototype subarray subarray/2 new [length,name,prototype] true wec
+Buffer.prototype slice slice/2 new [length,name,prototype] true wec
+Buffer.prototype toLocaleString toString/3 new [length,name,prototype] true wec
+Buffer.prototype Symbol(nodejs.util.inspect.custom) inspect/2 new [length,name,prototype] true wec
+FastBuffer length 0 --c
+FastBuffer name FastBuffer --c
+FastBuffer prototype object ---
+true true true true true true true
+true true true true true true
+string_decoder StringDecoder StringDecoder/1 new [length,name,prototype] true wec
+StringDecoder length 1 --c
+StringDecoder name StringDecoder --c
+StringDecoder prototype object w--
+StringDecoder.prototype constructor StringDecoder/1 new [length,name,prototype] true w-c
+StringDecoder.prototype write write/1 new [length,name,prototype] true wec
+StringDecoder.prototype end end/1 new [length,name,prototype] true wec
+StringDecoder.prototype text text/2 new [length,name,prototype] true wec
+StringDecoder.prototype lastChar get get/0 no new [length,name] true set - -ec
+StringDecoder.prototype lastNeed get get/0 no new [length,name] true set - -ec
+StringDecoder.prototype lastTotal get get/0 no new [length,name] true set - -ec
+decoder encoding hex wec
+decoder Symbol(kNativeDecoder) object wec
+from true false false true 0
+alloc true false false true 0
+isBuffer true false false true 0
+slice true false false true 0
+toString true false false true 0
+write true false false true 0
+write true false false true 0
+from object true false
+alloc object true false
+allocUnsafe object true false
+allocUnsafeSlow object true false
+concat object true false
+isBuffer object false true
+byteLength object false true
+isEncoding object false true
+compare object false true
+of TypeError undefined 
+toString TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+equals TypeError undefined Method get TypedArray.prototype.byteLength called on incompatible receiver #<equals>
+indexOf TypeError ERR_INVALID_ARG_TYPE The "buffer" argument must be an instance of Buffer, TypedArray, or DataView. Received an instance of indexOf
+fill TypeError undefined Method get TypedArray.prototype.byteLength called on incompatible receiver #<fill>
+inspect TypeError ERR_INVALID_ARG_TYPE argument must be a buffer
+write object false true
+true true
+<Buffer 61 62> <Buffer 61>
+<DataView > <Uint8Array 00 00> <Uint16Array 01 00>

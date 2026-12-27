@@ -1,0 +1,20 @@
+from view abc
+from u16 1,44
+from list 1,2,3
+from buffer 2,1,true
+from object 1,2
+from String abc
+concat abcx
+concat list 0,0
+isBuffer false
+equals true
+compare -1
+toString 616263
+slice true
+decoder abc
+byteLength 5
+bad TypeError ERR_INVALID_ARG_TYPE The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received an instance of Object
+in a context bcAtrue
+context change 110,111 110,111 97,98
+["abc",false,"Uint8Array","€","abb",65536]
+exit 0

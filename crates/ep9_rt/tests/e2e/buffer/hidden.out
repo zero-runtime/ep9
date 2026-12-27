@@ -1,0 +1,9 @@
+global function true
+from |  | TypeError ERR_UNKNOWN_ENCODING Unknown encoding: no
+again |  | TypeError ERR_UNKNOWN_ENCODING Unknown encoding: no
+bounds |  | RangeError ERR_BUFFER_OUT_OF_BOUNDS "offset" is outside of buffer bounds
+size |  | RangeError ERR_OUT_OF_RANGE The value of "size" is out of range. It must be >= 0 && <= 9007199254740991. Received -1
+toString |  | TypeError ERR_UNKNOWN_ENCODING Unknown encoding: no
+decoder |  | TypeError ERR_UNKNOWN_ENCODING Unknown encoding: no
+toJSON |  | {"type":"Buffer","data":[97,98]}
+write |  | ab

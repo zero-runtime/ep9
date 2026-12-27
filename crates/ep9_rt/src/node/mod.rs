@@ -12,12 +12,12 @@
 //! | Module | Form | Made |
 //! |---|---|---|
 //! | `node:process` (and the global `process`) | Rust host functions (`process.rs`) + `lib/process.js` on `node:events` | first use |
-//! | `node:buffer` (and the global `Buffer`) | `buffer/` (Rust: the encodings, the pool, the hot functions) + `lib/buffer.js` (a port of node's, MIT) | first use |
+//! | `node:buffer` (and the global `Buffer`) | Rust (`buffer/`, a port of node's, MIT) | first use |
 //! | `node:assert`, `node:assert/strict` | `lib/assert.js` (a port of node's, MIT) on `lib/comparisons.js`; `assert.rs` reads the source line of a failed `assert.ok` | first use |
 //! | `node:stream`, `node:stream/consumers`, `node:readline` | `lib/stream.js`, `lib/readline.js` (ports of parts of node's, MIT; `stream.rs`) | first use |
 //! | `node:crypto` and the global `crypto` | Rust (`crypto.rs`, `crypto/`: hash functions, random values) + `lib/crypto.js` (a port of parts of node's, MIT) | first use |
 //! | `node:child_process` | Rust (`child.rs`, `child/`: `ep9_platform::child`, threads that wait, a handle of the loop) + `lib/child_process.js` (a port of node's, MIT) | first use |
-//! | `node:string_decoder` | `lib/string_decoder.js` (a port of node's, MIT) | first use |
+//! | `node:string_decoder` | Rust (`string_decoder.rs`, a port of node's, MIT) | first use |
 //! | `node:perf_hooks`, `node:v8` | Rust (`perf_hooks.rs`): `performance`, `startupSnapshot.isBuildingSnapshot` | first use |
 //! | (the globals `AbortController`, `AbortSignal`) | `abort.rs` + `lib/abort_controller.js` (a port of node's, MIT), cached as `K.mods["ep9:abort_controller"]` | first use |
 //! | `node:worker_threads` (and the globals `MessageChannel`, `MessagePort`, `BroadcastChannel`) | `worker_threads.rs` on `crate::port` + `lib/worker_io.js`, `lib/worker_threads.js` (ports of node's, MIT), cached as `K.mods["ep9:worker_io"]`; `worker.rs` + `lib/worker.js`, `errors/serdes.rs` (ports of node's, MIT), `lib/worker_process.js`: the class Worker, its threads and `process` in one | first use |
@@ -77,6 +77,7 @@ pub(crate) mod signals;
 mod stack;
 pub(crate) mod stdio;
 mod stream;
+mod string_decoder;
 mod sys;
 pub(crate) mod timers;
 mod util;
@@ -139,7 +140,7 @@ const PATH: &[&str] = &[
     "win32",
 ];
 
-/// The named exports of `node:buffer` (the own keys that `lib/buffer.js` sets).
+/// The named exports of `node:buffer` (the own keys that `buffer/class.rs` sets).
 const BUFFER: &[&str] = &[
     "Buffer",
     "kMaxLength",
@@ -686,15 +687,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:readline" => stream::make_readline(cx, k)?,
         "node:crypto" => crypto::make(cx, k)?,
         "node:child_process" => child::make(cx, k)?,
-        "node:string_decoder" => {
-            let f = run_lib(cx, name, include_str!("lib/string_decoder.js"))?;
-            let table: [(&str, u32, HostFn); 2] = [
-                ("errors", 0, event_target::host_errors),
-                ("load", 1, host_load),
-            ];
-            let n = object_of(cx, &table, k.into())?;
-            cx.call(f, Local::undefined(), &[n.into()])?
-        }
+        "node:string_decoder" => string_decoder::make(cx, k)?,
         "node:perf_hooks" => perf_hooks::make(cx, k)?,
         "node:v8" => perf_hooks::make_v8(cx)?,
         // Not a module id: the classes AbortController and AbortSignal.

@@ -1,0 +1,30 @@
+Buffer.from (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.from (node:buffer) ERR_UNKNOWN_ENCODING
+Buffer.from (node:buffer) ERR_BUFFER_OUT_OF_BOUNDS
+Buffer.alloc (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.alloc (node:buffer) ERR_OUT_OF_RANGE
+Buffer.allocUnsafe (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.allocUnsafeSlow (node:buffer) ERR_OUT_OF_RANGE
+Buffer.compare (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.concat (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.concat (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.byteLength (node:buffer) ERR_INVALID_ARG_TYPE
+new Buffer (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.write (node:buffer) ERR_OUT_OF_RANGE
+Buffer.write (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.toString (node:buffer) ERR_UNKNOWN_ENCODING
+Buffer.equals (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.compare (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.copy (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.fill (node:buffer) ERR_OUT_OF_RANGE
+Buffer.fill (node:buffer) ERR_INVALID_ARG_VALUE
+Buffer.indexOf (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.lastIndexOf (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.includes (node:buffer) ERR_INVALID_ARG_TYPE
+Buffer.subarray (node:buffer) undefined
+Buffer.slice (node:buffer) undefined
+new StringDecoder (node:string_decoder) ERR_UNKNOWN_ENCODING
+StringDecoder.write (node:string_decoder) ERR_INVALID_ARG_TYPE
+StringDecoder.end (node:string_decoder) ERR_INVALID_ARG_TYPE
+StringDecoder.text (node:string_decoder) undefined
+new Buffer (node:buffer) ERR_INVALID_ARG_TYPE

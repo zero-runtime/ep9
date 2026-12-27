@@ -51,6 +51,7 @@ use ep9_heap::KindId;
 
 use crate::builtins::{self, BuiltinId};
 use crate::frame::{HOLE, NULL, UNDEFINED};
+use crate::instance_ic::LastClass;
 use crate::key::Probe;
 use crate::kinds;
 use crate::object::{self, attr, obj};
@@ -436,6 +437,8 @@ pub(crate) struct Ready {
     roots_made: Cell<u32>,
     /// The places of [`get`].
     loads: [Load; LOADS],
+    /// The class of the last `instance_ic::known`.
+    class: LastClass,
     /// The reads with no answer, and the entries that put another one out, since the last time that an empty place was
     /// filled. From [`MOST_MISSES`] on the program has more shapes than places (or its reads are refused, or it changes
     /// its prototypes all the time), and no read looks here until the next GC.
@@ -496,6 +499,7 @@ impl Default for Ready {
             on_primitives: Default::default(),
             roots: Default::default(),
             loads: core::array::from_fn(|_| Load::default()),
+            class: Default::default(),
             roots_made: Cell::new(0),
             load_misses: Cell::new(0),
             primitives_made: Cell::new(0),
@@ -600,6 +604,7 @@ impl Ready {
         self.roots.iter().for_each(|r| r.shape.set(0));
         self.roots_made.set(0);
         self.loads.iter().for_each(|l| l.shape.set(0));
+        self.class.shape.set(0);
         self.load_misses.set(0);
         self.primitives_made.set(0);
         self.texts.iter().for_each(|t| t.set(0));
@@ -1382,6 +1387,18 @@ impl Ready {
         kept.shape.set(s);
         self.used.set(true);
         Some(s)
+    }
+
+    /// The class that `instance_ic::known` looks at.
+    #[inline(always)]
+    pub(crate) fn last_class(&self) -> &LastClass {
+        &self.class
+    }
+
+    /// The same, to note another class in it.
+    pub(crate) fn note_class(&self) -> &LastClass {
+        self.used.set(true);
+        &self.class
     }
 
     /// The Value in the field where the objects of `o`'s shape keep their identity hash;

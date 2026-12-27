@@ -1,16 +1,18 @@
-//! `node:buffer` and the global `Buffer` (M4 exit 3: what tsc and prettier call): the functions
-//! that do the work, for `lib/buffer.js` (a port of node's `lib/buffer.js`, MIT).
+//! `node:buffer` and the global `Buffer` (M4 exit 3: what tsc and prettier call), all in Rust: a port of
+//! node's `lib/buffer.js` (MIT, THIRD-PARTY-LICENSE "Node.js") on the engine's TypedArrays.
 //!
 //! ```text
 //!  first read of globalThis.Buffer, require("node:buffer"), or a file read with no encoding
-//!    get("node:buffer") ─► make: lib/buffer.js (n) ─► { Buffer, exports }
-//!                          K.mods["ep9:buffer"]  = the record (an Array: the slots below)
+//!    get("node:buffer") ─► class::make ─► { Buffer, exports }
+//!                          K.mods["ep9:buffer"]  = the record (an Array: the slots below), the closure
+//!                                                  data of each function
 //!                          K.mods["node:buffer"] = the exports
 //!
-//!  Buffer.from, .byteLength, .concat         ┐  a front (Rust): the usual arguments ─► done here
-//!  buf.toString, .write, .copy, .subarray    ┘  anything else ─► the function of lib/buffer.js,
-//!                                               with node's checks, steps and errors; it calls
-//!  n.slice, n.write, n.copy, n.fill, n.compare, n.indexOf, n.byteLength (here)
+//!  class.rs    Buffer, FastBuffer, the static members, the exports
+//!  methods.rs  Buffer.prototype
+//!  check.rs    node's argument checks and errors, the functions of the old kind
+//!  codec.rs    the 7 encodings          search.rs   the search of indexOf      (plain Rust)
+//!  here        the global, the bytes of a view, new buffers and the pool, texts
 //! ```
 //!
 //! | Rule | |
@@ -22,18 +24,21 @@
 //! Not here (no program of the gate calls them): the `read*`/`write*` functions for numbers,
 //! `swap16/32/64`, `copyBytesFrom`, `SlowBuffer`, `transcode`, `isUtf8`, `isAscii`, `Blob`, `File`.
 
+pub(in crate::node) mod check;
+mod class;
 mod codec;
+mod methods;
 mod search;
 
 use ep9_vm::{
-    Args, Cx, ErrorKind, HostFn, IntrinsicId, JsObject, JsResult, JsStr, Local, PropertyDescriptor,
-    Throw,
+    Args, Cx, ErrorKind, HostForm, HostTable, IntrinsicId, JsObject, JsResult, JsStr, Local,
+    PropertyDescriptor, Throw,
 };
 
+pub(in crate::node) use self::class::alloc_as_ours;
 pub(crate) use self::codec::Enc;
 use self::codec::Text;
-use self::search::Finder;
-use super::{get, k_of, object_of, run_lib, throw_code, util};
+use super::{get, throw_code};
 use crate::keep;
 use crate::web::{buffer_source, slots};
 
@@ -48,104 +53,52 @@ const MAX_LENGTH: f64 = 9_007_199_254_740_991.0;
 /// The Table 71 row of Uint8 (`ep9_vm` abi/typed.rs).
 pub(crate) const UINT8: u8 = 1;
 
-/// The slots of the record. `n.fronts` of `lib/buffer.js` fills it.
-const PROTO: u64 = 0;
+/// The slots of the record. It is an Array that only this module writes.
+/// The static method `alloc`.
+const ALLOC_FN: u64 = 0;
 const POOL: u64 = 1;
 const POOL_AT: u64 = 2;
 /// `Buffer`, then the key `poolSize`.
 const CTOR: u64 = 3;
-/// The first of the functions of `lib/buffer.js` behind the fronts, in the order of [`FRONTS`].
-const SLOW: u64 = 5;
-
-/// The fronts: name, `length`, function.
-const FRONTS: [(&str, u32, HostFn); 7] = [
-    ("from", 3, front_from),
-    ("byteLength", 2, front_byte_length),
-    ("concat", 2, front_concat),
-    ("toString", 3, front_to_string),
-    ("write", 4, front_write),
-    ("copy", 4, front_copy),
-    ("subarray", 2, front_subarray),
-];
-
-/// The fronts that also run with `new`: node's are ordinary functions, and programs say
-/// `new Buffer.from(..)`. Each gives an object, so `new` gives the same one.
-const WITH_NEW: [(&str, u32, HostFn); 2] = [("from", 3, front_from), ("concat", 2, front_concat)];
-
-/// The other functions with the record as their data: parts of node's file that use the pool.
-const PARTS: [(&str, u32, HostFn); 2] = [
-    ("fromString", 2, host_from_string),
-    ("allocate", 1, host_allocate),
-];
+/// `K`, for the warning of `Buffer()`.
+const KEEPER: u64 = 5;
+/// The class `FastBuffer`.
+const FAST: u64 = 6;
+/// The value of `INSPECT_MAX_BYTES`.
+const SHOWN: u64 = 7;
+/// True after the warning of `Buffer()`, before that the count of the calls that looked for it.
+const WARNED: u64 = 8;
+/// `set` and `fill` of `%TypedArray%.prototype`.
+const SET: u64 = 9;
+const FILL: u64 = 10;
+/// The keys `length` and `subarray`.
+const LENGTH: u64 = 12;
+const SUBARRAY: u64 = 13;
+/// `constants` of the exports.
+const CONSTANTS: u64 = 14;
+/// The key `valueOf`, `Object.prototype.valueOf` and the getter `length` of `%TypedArray%.prototype`.
+const VALUE_OF: u64 = 15;
+const SAME_VALUE: u64 = 16;
+const COUNT: u64 = 17;
+/// The keys `prototype` and `Symbol.hasInstance`, the function of the second one (of `Function.prototype`), and
+/// `Buffer.prototype` of the start.
+const PROTOTYPE: u64 = 18;
+const INSTANCE_KEY: u64 = 19;
+const HAS_INSTANCE: u64 = 20;
+const PROTO: u64 = 21;
+/// The method `subarray` of `Buffer.prototype`.
+const SUBARRAY_FN: u64 = 11;
+/// The static method `allocUnsafeSlow` and its key.
+const SLOW_FN: u64 = 22;
+const SLOW: u64 = 23;
+/// The keys `buffer` and `byteOffset`.
+const MEMORY: u64 = 24;
+const OFFSET: u64 = 25;
+const SLOTS: usize = 26;
 
 /// Makes the module: the exports of `node:buffer`.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let table: [(&str, u32, HostFn); 11] = [
-        ("errors", 0, super::event_target::host_errors),
-        ("isInsideNodeModules", 0, super::more::host_in_node_modules),
-        ("process", 0, super::event_target::host_process),
-        ("fronts", 0, host_fronts),
-        ("byteLength", 2, host_byte_length),
-        ("slice", 4, host_slice),
-        ("write", 5, host_write),
-        ("copy", 5, host_copy),
-        ("compare", 6, host_compare),
-        ("fill", 5, host_fill),
-        ("indexOf", 6, host_index_of),
-    ];
-    let n = object_of(cx, &table, k.into())?;
-    let types = util::types_object(cx)?;
-    cx.create_data_property_or_throw(n, "types", types)?;
-    let inspect = cx.new_builtin_closure(super::util_inspect, "inspect", 2, Local::undefined());
-    cx.create_data_property_or_throw(n, "inspect", inspect)?;
-    for (name, v) in [
-        ("kMaxLength", MAX_LENGTH),
-        ("kStringMaxLength", MAX_STRING as f64),
-    ] {
-        cx.create_data_property_or_throw(n, name, Local::number(v))?;
-    }
-    let f = run_lib(cx, "node:buffer", include_str!("../lib/buffer.js"))?;
-    cx.call(f, Local::undefined(), &[n.into()])
-}
-
-/// `n.fronts(Buffer, prototype, slow)`: keeps the record, with `slow` (the functions of
-/// `lib/buffer.js` by the names of [`FRONTS`]), and gives an object of the fronts and of
-/// [`PARTS`].
-fn host_fronts<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    let mut items = [Local::undefined(); SLOW as usize + FRONTS.len()];
-    let key = cx.key("poolSize");
-    for (slot, v) in items.iter_mut().zip([
-        args.get(1),
-        Local::undefined(),
-        Local::int32(0),
-        args.get(0),
-        key.into(),
-    ]) {
-        *slot = v;
-    }
-    let slow = args.get(2);
-    for (slot, (name, _, _)) in items.iter_mut().skip(SLOW as usize).zip(FRONTS) {
-        *slot = cx.get_v(slow, name)?;
-    }
-    let record = cx.new_record(&items);
-    keep::mods_set(cx, k, RECORD, record.into())?;
-    let out = object_of(cx, &FRONTS, record.into())?;
-    for (name, length, f) in WITH_NEW {
-        let proto = cx.new_object();
-        let f = cx.new_builtin_constructor(f, name, length, record, proto);
-        cx.create_data_property_or_throw(out, name, f)?;
-    }
-    for (name, length, f) in PARTS {
-        let f = cx.new_builtin_closure(f, name, length, record);
-        cx.create_data_property_or_throw(out, name, f)?;
-    }
-    Ok(out.into())
+    class::make(cx, k)
 }
 
 // ---- the global ----------------------------------------------------------------------------------
@@ -160,21 +113,50 @@ const KEEP: u64 = 2;
 /// that a write changes. The module is made at the first read.
 pub(crate) fn install<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<()> {
     let data = cx.new_record(&[Local::undefined(), Local::boolean(false), k.into()]);
-    let get_fn = cx.new_builtin_closure(global_get, "get", 0, data);
-    let set_fn = cx.new_builtin_closure(global_set, "set", 1, data);
+    let pair = cx.new_object();
+    cx.define_host_members(pair, global_table, data)?;
+    let get_fn = cx.get_own_property(pair, "get")?.and_then(|d| d.get);
+    let set_fn = cx.get(pair, "set")?;
     let g = cx.global();
     cx.define_property_or_throw(
         g,
         "Buffer",
         PropertyDescriptor {
             value: None,
-            get: Some(get_fn.into()),
-            set: Some(set_fn.into()),
+            get: get_fn,
+            set: Some(set_fn),
             writable: None,
             enumerable: Some(false),
             configurable: Some(true),
         },
     )
+}
+
+/// The 2 functions of the accessor: a getter `get` (each `Buffer.from` of a program reads it) and a method.
+fn global_table(t: &mut HostTable) {
+    t.getter("get", global_get)
+        .named("get")
+        .short_getter::<Made>();
+    t.method("set", 1, global_set);
+}
+
+/// The global `Buffer` that is made, with no host frame.
+struct Made;
+
+impl HostForm for Made {
+    #[inline]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        _this: Local<'s>,
+        data: Local<'s>,
+        _b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let data = data.as_object()?;
+        if cx.dense_element(data, MADE)?.as_bool() != Some(true) {
+            return None;
+        }
+        cx.dense_element(data, VALUE)
+    }
 }
 
 fn global_get<'s>(
@@ -192,8 +174,10 @@ fn global_get<'s>(
     let Some(k) = k.as_object() else {
         return Ok(Local::undefined());
     };
-    let exports = get(cx, k, "node:buffer")?;
-    let value = cx.get_v(exports, "Buffer")?;
+    // (not the member of the exports: a program can have replaced it)
+    get(cx, k, "node:buffer")?;
+    let record = keep::mods_get(cx, k, RECORD)?.unwrap_or(Local::undefined());
+    let [value] = slots(cx, record, CTOR)?;
     cx.set_dense_item(data, VALUE, value);
     cx.set_dense_item(data, MADE, Local::boolean(true));
     Ok(value)
@@ -215,7 +199,7 @@ fn global_set<'s>(
 
 /// The bytes that a view has now.
 #[derive(Clone, Copy)]
-struct ViewBytes<'s> {
+pub(in crate::node) struct ViewBytes<'s> {
     buffer: Local<'s, JsObject>,
     offset: u64,
     len: u64,
@@ -224,7 +208,7 @@ struct ViewBytes<'s> {
 impl<'s> ViewBytes<'s> {
     /// The bytes of `v`, an ArrayBufferView (node's C++ check: any other value is its
     /// `ERR_INVALID_ARG_TYPE`). Runs no JS.
-    fn of(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<ViewBytes<'s>> {
+    pub(in crate::node) fn of(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<ViewBytes<'s>> {
         if super::process::is_view(cx, v)
             && let Some((buffer, offset, len)) = buffer_source(cx, v)?
         {
@@ -243,7 +227,10 @@ impl<'s> ViewBytes<'s> {
     }
 
     /// The bytes of `v` if it is a Uint8Array (a Buffer), or `None`. Runs no JS.
-    fn of_uint8(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<ViewBytes<'s>>> {
+    pub(in crate::node) fn of_uint8(
+        cx: &mut Cx<'s>,
+        v: Local<'s>,
+    ) -> JsResult<Option<ViewBytes<'s>>> {
         if cx.typed_array_element(v) != Some(UINT8) {
             return Ok(None);
         }
@@ -261,7 +248,7 @@ impl<'s> ViewBytes<'s> {
     }
 
     /// The part `from..to`, cut to the bytes that are there.
-    fn part(self, from: u64, to: u64) -> ViewBytes<'s> {
+    pub(in crate::node) fn part(self, from: u64, to: u64) -> ViewBytes<'s> {
         let from = from.min(self.len);
         let to = to.clamp(from, self.len);
         ViewBytes {
@@ -272,32 +259,50 @@ impl<'s> ViewBytes<'s> {
     }
 
     /// A copy of the bytes.
-    fn read(self, cx: &mut Cx<'s>) -> JsResult<Vec<u8>> {
+    pub(in crate::node) fn read(self, cx: &mut Cx<'s>) -> JsResult<Vec<u8>> {
         let mut out: Vec<u8> = Vec::with_capacity(usize::try_from(self.len).unwrap_or(0));
         cx.read_buffer_bytes(self.buffer, self.offset, self.len, &mut out)?;
         Ok(out)
     }
 
+    /// Copies the first bytes to `out`, which is not longer than the span.
+    pub(in crate::node) fn copy_to(self, cx: &mut Cx<'s>, out: &mut [u8]) -> JsResult<()> {
+        let part = self.part(0, out.len() as u64);
+        if cx.is_shared_array_buffer(part.buffer) {
+            let bytes = part.read(cx)?;
+            out.iter_mut().zip(bytes).for_each(|(to, b)| *to = b);
+            return Ok(());
+        }
+        cx.fill_buffer_bytes(part.buffer, part.offset, part.len, |bytes| {
+            out.iter_mut().zip(bytes).for_each(|(to, b)| *to = *b);
+        })
+    }
+
+    /// node's `ERR_STRING_TOO_LONG` if the text of the bytes in `enc` is longer than a string can be, where
+    /// the count of the bytes says so.
+    pub(in crate::node) fn check_text(self, cx: &mut Cx<'s>, enc: Enc) -> JsResult<()> {
+        let known = codec::text_len(self.room(), enc);
+        if known.is_some_and(|n| n.is_none_or(|n| n > MAX_STRING)) {
+            return Err(too_long(cx));
+        }
+        Ok(())
+    }
+
     /// Writes `bytes`, which are at most the bytes of the span, to its start.
-    fn write(self, cx: &mut Cx<'s>, bytes: &[u8]) -> JsResult<()> {
+    pub(in crate::node) fn write(self, cx: &mut Cx<'s>, bytes: &[u8]) -> JsResult<()> {
         cx.write_buffer_bytes(self.buffer, self.offset, bytes)
     }
 
     /// The room as a count of bytes in memory.
-    fn room(self) -> usize {
+    pub(in crate::node) fn room(self) -> usize {
         usize::try_from(self.len).unwrap_or(usize::MAX)
     }
 }
 
-/// A place or a length from `lib/buffer.js`: a number below 0 or NaN is 0; a fraction is cut off.
+/// A place or a length from the script: a number below 0 or NaN is 0; a fraction is cut off.
 fn place(v: Local<'_>) -> u64 {
     // (the cast of a float saturates, and NaN gives 0)
     v.as_number().unwrap_or(0.0) as u64
-}
-
-/// The encoding id that `lib/buffer.js` passes.
-fn enc_of(v: Local<'_>) -> Enc {
-    v.as_int32().and_then(Enc::of_id).unwrap_or(Enc::Utf8)
 }
 
 /// The flat text of a string: `f` reads it with no GC point between.
@@ -308,16 +313,6 @@ fn with_text<'s, R>(
 ) -> JsResult<R> {
     let flat = cx.flatten(s)?;
     Ok(f(cx.json_units(flat)))
-}
-
-/// node's error of its C++ for a value that is no string.
-fn not_a_string(cx: &mut Cx<'_>) -> Throw {
-    throw_code(
-        cx,
-        ErrorKind::TypeError,
-        "argument must be a string",
-        "ERR_INVALID_ARG_TYPE",
-    )
 }
 
 // ---- new buffers ---------------------------------------------------------------------------------
@@ -348,6 +343,16 @@ fn own<'s>(cx: &mut Cx<'s>, proto: Local<'s>, bytes: &[u8], room: u64) -> JsResu
     let buffer = cx.allocate_array_buffer(array, room.max(len), None)?;
     cx.write_buffer_bytes(buffer, 0, bytes)?;
     view(cx, proto, buffer, 0, len)
+}
+
+/// The function `Buffer.alloc` of this file, when `node:buffer` is made.
+pub(in crate::node) fn alloc_function<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+) -> JsResult<Local<'s>> {
+    let record = keep::mods_get(cx, k, RECORD)?.unwrap_or(Local::undefined());
+    let [f] = slots(cx, record, ALLOC_FN)?;
+    Ok(f)
 }
 
 /// `Buffer.prototype`; makes `node:buffer` at the first use.
@@ -454,6 +459,11 @@ fn from_string<'s>(
     } else {
         half
     };
+    if need >= half
+        && let Some(b) = from_other_memory(cx, record, s, enc)?
+    {
+        return Ok(b);
+    }
     // (the room is an upper limit for base64 and hex)
     let (bytes, room) = with_text(cx, s, |t| {
         let room = codec::byte_len(t, enc);
@@ -470,6 +480,48 @@ fn from_string<'s>(
     Ok(b)
 }
 
+/// node's `createFromString` when a program has replaced `Buffer.allocUnsafeSlow`, which it calls for the
+/// memory of a long text. `None`: the function is that of this file, and nothing is done.
+fn from_other_memory<'s>(
+    cx: &mut Cx<'s>,
+    record: Local<'s>,
+    s: Local<'s, ep9_vm::JsString>,
+    enc: Enc,
+) -> JsResult<Option<Local<'s>>> {
+    let [class] = slots(cx, record, CTOR)?;
+    let [ours, key] = slots(cx, record, SLOW_FN)?;
+    let (Some(class), Some(key)) = (class.as_object(), cx.as_key(key)) else {
+        return Ok(None);
+    };
+    if cx.own_is_as(class, key, ours, false) {
+        return Ok(None);
+    }
+    let room = with_text(cx, s, |t| codec::byte_len(t, enc))? as u64;
+    let f = cx.get(class, key)?;
+    if !cx.is_callable(f) {
+        return Err(cx.throw_type_error("Buffer.allocUnsafeSlow is not a function"));
+    }
+    let b = cx.call(f, class, &[Local::number(room as f64)])?;
+    if matches!(enc, Enc::Utf8 | Enc::Latin1 | Enc::Ascii) {
+        // (`utf8Write` and its 2 like, lib/internal/buffer.js 962-999)
+        for (least, name) in [(0.0, "offset"), (room as f64, "length")] {
+            let have = cx.get_v(b, "byteLength")?;
+            if least > check::compared(cx, have)? {
+                return Err(check::out_of_bounds(cx, Some(name)));
+            }
+        }
+    }
+    let part = ViewBytes::of(cx, b)?.part(0, room);
+    let bytes = with_text(cx, s, |t| codec::encode(t, enc, part.room()))?;
+    part.write(cx, &bytes)?;
+    if bytes.len() as u64 == room {
+        return Ok(Some(b));
+    }
+    let buffer = cx.get_v(b, "buffer")?;
+    let list = [buffer, Local::int32(0), Local::number(bytes.len() as f64)];
+    class::new_fast(cx, class::Lib { record }, &list).map(Some)
+}
+
 /// node's `allocate(size)`: `size` bytes with no fixed content.
 fn allocate<'s>(cx: &mut Cx<'s>, record: Local<'s>, len: u64) -> JsResult<Local<'s>> {
     let [proto] = slots(cx, record, PROTO)?;
@@ -483,31 +535,6 @@ fn allocate<'s>(cx: &mut Cx<'s>, record: Local<'s>, len: u64) -> JsResult<Local<
     let array = cx.intrinsic(IntrinsicId::ArrayBufferPrototype);
     let buffer = cx.allocate_array_buffer(array, len, None)?;
     view(cx, proto, buffer, 0, len)
-}
-
-/// `fromString(string, enc)` of `lib/buffer.js`.
-fn host_from_string<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let Some(s) = args.get(0).as_string() else {
-        return Err(not_a_string(cx));
-    };
-    let record = cx.closure_data(args.callee());
-    from_string(cx, record, s, enc_of(args.get(1)))
-}
-
-/// `allocate(size)` of `lib/buffer.js`, which checked the number.
-fn host_allocate<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let record = cx.closure_data(args.callee());
-    allocate(cx, record, place(args.get(0)))
 }
 
 // ---- texts ---------------------------------------------------------------------------------------
@@ -527,10 +554,7 @@ pub(crate) fn too_long_text() -> String {
 
 /// The text of the bytes of `span` in `enc`.
 fn text_of<'s>(cx: &mut Cx<'s>, span: ViewBytes<'s>, enc: Enc) -> JsResult<Local<'s>> {
-    let known = codec::text_len(span.room(), enc);
-    if known.is_some_and(|n| n.is_none_or(|n| n > MAX_STRING)) {
-        return Err(too_long(cx));
-    }
+    span.check_text(cx, enc)?;
     let bytes = span.read(cx)?;
     bytes_text(cx, bytes, enc)
 }
@@ -552,7 +576,7 @@ pub(crate) fn utf8_bytes<'s>(cx: &mut Cx<'s>, s: Local<'s, ep9_vm::JsString>) ->
     with_text(cx, s, |t| codec::encode(t, Enc::Utf8, usize::MAX))
 }
 
-/// The encoding argument of a front: `None` if `lib/buffer.js` must look at it. undefined is utf8.
+/// The encoding argument of a call: `None` if node's steps must look at it. undefined is utf8.
 fn front_enc<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<Enc>> {
     if v.is_undefined() {
         return Ok(Some(Enc::Utf8));
@@ -569,80 +593,7 @@ pub(crate) fn name_enc<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Option<Enc
     }
 }
 
-// ---- the functions of `n` ------------------------------------------------------------------------
-
-/// `n.byteLength(string, enc)`.
-fn host_byte_length<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let Some(s) = args.get(0).as_string() else {
-        return Err(not_a_string(cx));
-    };
-    let enc = enc_of(args.get(1));
-    let n = with_text(cx, s, |t| codec::byte_len(t, enc))?;
-    Ok(Local::number(n as f64))
-}
-
-/// `n.slice(view, enc, start, end)`: the text of the bytes `start..end`.
-fn host_slice<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let span = ViewBytes::of(cx, args.get(0))?;
-    let part = span.part(place(args.get(2)), place(args.get(3)));
-    text_of(cx, part, enc_of(args.get(1)))
-}
-
-/// `n.write(view, string, enc, offset, length)`: the count of bytes written.
-fn host_write<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let span = ViewBytes::of(cx, args.get(0))?;
-    let Some(s) = args.get(1).as_string() else {
-        return Err(not_a_string(cx));
-    };
-    let from = place(args.get(3));
-    let part = span.part(from, from.saturating_add(place(args.get(4))));
-    write_text(cx, part, s, enc_of(args.get(2)))
-}
-
-/// Writes the text `s` to the start of `part`: the count of bytes.
-fn write_text<'s>(
-    cx: &mut Cx<'s>,
-    part: ViewBytes<'s>,
-    s: Local<'s, ep9_vm::JsString>,
-    enc: Enc,
-) -> JsResult<Local<'s>> {
-    let bytes = with_text(cx, s, |t| codec::encode(t, enc, part.room()))?;
-    part.write(cx, &bytes)?;
-    Ok(Local::number(bytes.len() as f64))
-}
-
-/// `n.copy(source, target, targetStart, sourceStart, count)`: as if through a temporary copy.
-fn host_copy<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let source = ViewBytes::of(cx, args.get(0))?;
-    let target = ViewBytes::of(cx, args.get(1))?;
-    let from = place(args.get(3));
-    let source = source.part(from, from.saturating_add(place(args.get(4))));
-    let target = target.part(place(args.get(2)), u64::MAX);
-    let n = copy_span(cx, source, target)?;
-    Ok(Local::number(n as f64))
-}
-
-/// Copies the bytes of `source` that fit to the start of `target`.
+/// Copies the bytes of `source` that fit to the start of `target`, as if through a temporary copy.
 fn copy_span<'s>(cx: &mut Cx<'s>, source: ViewBytes<'s>, target: ViewBytes<'s>) -> JsResult<u64> {
     let n = source.len.min(target.len);
     if n > 0 {
@@ -655,465 +606,4 @@ fn copy_span<'s>(cx: &mut Cx<'s>, source: ViewBytes<'s>, target: ViewBytes<'s>) 
         )?;
     }
     Ok(n)
-}
-
-/// The bytes that one step of a compare or a search copies.
-const RUN: u64 = 1 << 14;
-
-/// `n.compare(a, aStart, aEnd, b, bStart, bEnd)`: -1, 0 or 1 (memcmp, then the lengths).
-fn host_compare<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let a = ViewBytes::of(cx, args.get(0))?.part(place(args.get(1)), place(args.get(2)));
-    let b = ViewBytes::of(cx, args.get(3))?.part(place(args.get(4)), place(args.get(5)));
-    let both = a.len.min(b.len);
-    let (mut x, mut y): (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
-    let mut at = 0;
-    let mut order = std::cmp::Ordering::Equal;
-    while at < both && order.is_eq() {
-        let n = RUN.min(both - at);
-        x.clear();
-        y.clear();
-        cx.read_buffer_bytes(a.buffer, a.offset + at, n, &mut x)?;
-        cx.read_buffer_bytes(b.buffer, b.offset + at, n, &mut y)?;
-        order = x.cmp(&y);
-        at += n;
-    }
-    Ok(Local::int32(order.then(a.len.cmp(&b.len)) as i32))
-}
-
-/// `n.fill(view, value, offset, end, enc)`: node's `Fill`. `value` is a byte (a number of 0 to
-/// 255), a string or a view, whose bytes are written again and again. -1 if it has no bytes, -2 if
-/// the range is not in the view, else 0.
-fn host_fill<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let (start, end) = (place(args.get(2)), place(args.get(3)));
-    let value = args.get(1);
-    let span = ViewBytes::of(cx, args.get(0))?;
-    if start > end || end > span.len {
-        return Ok(Local::int32(-2));
-    }
-    let part = span.part(start, end);
-    let unit = if let Some(s) = value.as_string() {
-        let enc = enc_of(args.get(4));
-        // node cuts a char of utf8 and utf16le at the end of the range; the longest has 4 bytes.
-        let more = if matches!(enc, Enc::Utf8 | Enc::Utf16le) {
-            4
-        } else {
-            0
-        };
-        let room = part.room().saturating_add(more);
-        let mut unit = with_text(cx, s, |t| codec::encode(t, enc, room))?;
-        unit.truncate(part.room());
-        unit
-    } else if value.as_number().is_some() {
-        [place(value) as u8].to_vec()
-    } else {
-        let v = ViewBytes::of(cx, value)?;
-        v.part(0, part.len).read(cx)?
-    };
-    if unit.is_empty() {
-        return Ok(Local::int32(if part.len == 0 { 0 } else { -1 }));
-    }
-    // One run of whole units, then copies of it.
-    let times = (RUN as usize).div_ceil(unit.len());
-    let run = unit.repeat(times.min(part.room().div_ceil(unit.len())));
-    let mut at = 0;
-    while at < part.len {
-        let left = usize::try_from(part.len - at).unwrap_or(usize::MAX);
-        let bytes = run.get(..left).unwrap_or(&run);
-        cx.write_buffer_bytes(part.buffer, part.offset + at, bytes)?;
-        at += bytes.len() as u64;
-    }
-    Ok(Local::int32(0))
-}
-
-/// The place where a search starts (node's `IndexOfOffset`), or `None`: no match.
-fn search_start(len: i64, offset: i64, needle: i64, forward: bool) -> Option<i64> {
-    if offset < 0 {
-        if offset + len >= 0 {
-            Some(len + offset)
-        } else if forward || needle == 0 {
-            Some(0)
-        } else {
-            None
-        }
-    } else if offset + needle <= len {
-        Some(offset)
-    } else if needle == 0 {
-        Some(len)
-    } else if forward {
-        None
-    } else {
-        Some(len - 1)
-    }
-}
-
-/// `n.indexOf(view, value, byteOffset, enc, forward, end)`: the place of the bytes of `value` (a
-/// string in `enc`, a view, or a number: its low byte) in the first `end` bytes, or -1. With
-/// `enc` utf16le the search goes in steps of 2 bytes, as node's.
-fn host_index_of<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let value = args.get(1);
-    let enc = enc_of(args.get(3));
-    let forward = cx.to_boolean(args.get(4));
-    // (an int32 in a float: `lib/buffer.js` cut it)
-    let offset = args.get(2).as_number().unwrap_or(0.0) as i64;
-    let number = value.as_number();
-    let needle: Vec<u8> = if let Some(n) = number {
-        [(n as i64) as u8].to_vec()
-    } else if let Some(s) = value.as_string() {
-        with_text(cx, s, |t| codec::encode(t, enc, usize::MAX))?
-    } else {
-        ViewBytes::of(cx, value)?.read(cx)?
-    };
-    let whole = ViewBytes::of(cx, args.get(0))?;
-    let hay = whole.part(0, place(args.get(5)));
-    let none = Ok(Local::int32(-1));
-    let (len, size) = (hay.len as i64, needle.len() as i64);
-    // (a place from the end counts from the end of the view, not from `end`)
-    let Some(start) = search_start(whole.len as i64, offset, size, forward) else {
-        return none;
-    };
-    if size == 0 {
-        return Ok(Local::number(start.min(len) as f64));
-    }
-    if len == 0 || size > len || (forward && start + size > len) {
-        return none;
-    }
-    let at = if enc == Enc::Utf16le && number.is_none() {
-        if len < 2 || size < 2 {
-            return none;
-        }
-        let units = |b: &[u8]| {
-            let (pairs, _) = b.as_chunks::<2>();
-            pairs
-                .iter()
-                .map(|p| u16::from_le_bytes(*p))
-                .collect::<Vec<u16>>()
-        };
-        let needle = units(&needle);
-        let hay = hay.part(0, hay.len / 2 * 2);
-        find(cx, hay, &needle, start as u64 / 2, forward, 2, units)?.map(|i| i * 2)
-    } else {
-        find(cx, hay, &needle, start as u64, forward, 1, |b| b.to_vec())?
-    };
-    match at {
-        Some(at) => Ok(Local::number(at as f64)),
-        None => none,
-    }
-}
-
-/// The first match of `needle` at or behind the item `start` of `hay` (`forward`), else the last
-/// one at or before it. An item has `size` bytes; `items` reads them.
-fn find<'s, T: Copy + PartialEq>(
-    cx: &mut Cx<'s>,
-    hay: ViewBytes<'s>,
-    needle: &[T],
-    start: u64,
-    forward: bool,
-    size: u64,
-    items: impl Fn(&[u8]) -> Vec<T>,
-) -> JsResult<Option<u64>> {
-    let (len, n) = (hay.len / size, needle.len() as u64);
-    if n > len {
-        return Ok(None);
-    }
-    let mut bytes: Vec<u8> = Vec::new();
-    // Short runs first: most matches are near.
-    let mut run = 256;
-    if forward {
-        let mut finder = Finder::new(needle);
-        let mut at = start;
-        while at < len {
-            let part = hay.part(at * size, (at + run) * size);
-            bytes.clear();
-            cx.read_buffer_bytes(part.buffer, part.offset, part.len, &mut bytes)?;
-            if let Some(end) = finder.feed(&items(&bytes)) {
-                return Ok(Some(at + end as u64 - n));
-            }
-            at += run;
-            run = (run * 4).min(RUN);
-        }
-        return Ok(None);
-    }
-    // Backward: the reversed needle in the reversed bytes before the end of the last place.
-    let mut back = needle.to_vec();
-    back.reverse();
-    let mut finder = Finder::new(&back);
-    let mut end = (start.min(len - n) + n).min(len);
-    while end > 0 {
-        let from = end.saturating_sub(run);
-        let part = hay.part(from * size, end * size);
-        bytes.clear();
-        cx.read_buffer_bytes(part.buffer, part.offset, part.len, &mut bytes)?;
-        let mut part = items(&bytes);
-        part.reverse();
-        if let Some(read) = finder.feed(&part) {
-            return Ok(Some(end - read as u64));
-        }
-        end = from;
-        run = (run * 4).min(RUN);
-    }
-    Ok(None)
-}
-
-// ---- the fronts ----------------------------------------------------------------------------------
-
-/// Calls the function of `lib/buffer.js` behind the front `i` with the same receiver and
-/// arguments.
-fn slow<'s>(cx: &mut Cx<'s>, this: Local<'s>, args: &Args<'s>, i: u64) -> JsResult<Local<'s>> {
-    let record = cx.closure_data(args.callee());
-    let [f] = slots(cx, record, SLOW + i)?;
-    let mut list = cx.args_builder();
-    for v in args.iter() {
-        list.push(cx, v)?;
-    }
-    cx.call_built(f, this, list)
-}
-
-/// `Buffer.from(string, encoding)`.
-fn front_from<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    if let Some(s) = args.get(0).as_string()
-        && let Some(enc) = front_enc(cx, args.get(1))?
-    {
-        let record = cx.closure_data(args.callee());
-        return from_string(cx, record, s, enc);
-    }
-    slow(cx, this, &args, 0)
-}
-
-/// `Buffer.byteLength(string, encoding)`.
-fn front_byte_length<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    if let Some(s) = args.get(0).as_string()
-        && let Some(enc) = front_enc(cx, args.get(1))?
-    {
-        let n = with_text(cx, s, |t| codec::byte_len(t, enc))?;
-        return Ok(Local::number(n as f64));
-    }
-    slow(cx, this, &args, 1)
-}
-
-/// `Buffer.concat(list)` and `Buffer.concat(list, length)` for an Array of Uint8Arrays with no
-/// hole: no step of node runs code there.
-fn front_concat<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let list = args.get(0);
-    let limit = args.get(1);
-    let count = cx.array_length(list).unwrap_or(0);
-    let usual = limit.is_undefined() || limit.as_int32().is_some_and(|n| n >= 0);
-    if count == 0 || !usual {
-        return slow(cx, this, &args, 2);
-    }
-    let mut run = [Local::undefined(); 16];
-    let (mut at, mut sum) = (0, 0u64);
-    while at < count {
-        let n = cx.dense_items(list, at, &mut run);
-        if n == 0 {
-            return slow(cx, this, &args, 2);
-        }
-        for v in run.iter().take(n) {
-            match ViewBytes::of_uint8(cx, *v)? {
-                // (node's `set` throws for a view that is detached or out of bounds)
-                Some(span) if cx.typed_array_length(*v)?.is_some() => sum += span.len,
-                _ => return slow(cx, this, &args, 2),
-            }
-        }
-        at += n as u64;
-    }
-    let total = limit.as_int32().map_or(sum, |n| n as u64);
-    let record = cx.closure_data(args.callee());
-    let out = allocate(cx, record, total)?;
-    let whole = ViewBytes::of(cx, out)?;
-    let (mut at, mut to) = (0, 0);
-    while at < count && to < total {
-        let n = cx.dense_items(list, at, &mut run);
-        if n == 0 {
-            break;
-        }
-        for v in run.iter().take(n) {
-            if let Some(span) = ViewBytes::of_uint8(cx, *v)? {
-                to += copy_span(cx, span, whole.part(to, total))?;
-            }
-        }
-        at += n as u64;
-    }
-    // The bytes behind the last one are 0, also in the pool.
-    if to < total {
-        let zeros = [0u8; 1024];
-        while to < total {
-            let part = whole.part(to, to + zeros.len() as u64);
-            part.write(cx, zeros.get(..part.room()).unwrap_or(&zeros))?;
-            to += part.len.max(1);
-        }
-    }
-    Ok(out)
-}
-
-/// `buf.toString(encoding, start, end)` with whole numbers.
-fn front_to_string<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    if let Some(span) = ViewBytes::of_uint8(cx, this)?
-        && let Some((start, end)) = whole_range(args.get(1), args.get(2))
-        && let Some(enc) = front_enc(cx, args.get(0))?
-    {
-        return text_of(cx, span.part(start, end), enc);
-    }
-    slow(cx, this, &args, 3)
-}
-
-/// The range of 2 arguments that are undefined or an int32: below 0 is 0; undefined is the start
-/// and the end.
-fn whole_range(start: Local<'_>, end: Local<'_>) -> Option<(u64, u64)> {
-    let one = |v: Local<'_>, none: u64| match v.as_int32() {
-        Some(n) => Some(u64::try_from(n).unwrap_or(0)),
-        None => v.is_undefined().then_some(none),
-    };
-    Some((one(start, 0)?, one(end, u64::MAX)?))
-}
-
-/// `buf.write(string)`, `(string, encoding)`, `(string, offset)`, `(string, offset, encoding)`,
-/// `(string, offset, length)` and `(string, offset, length, encoding)` with a place in the buffer.
-fn front_write<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    if let Some(part) = front_write_part(cx, this, &args)?
-        && let Some(s) = args.get(0).as_string()
-        && let Some(enc) = front_enc(cx, write_enc(&args))?
-    {
-        return write_text(cx, part, s, enc);
-    }
-    slow(cx, this, &args, 4)
-}
-
-/// The encoding argument of a `write` call.
-fn write_enc<'s>(args: &Args<'s>) -> Local<'s> {
-    let (a, b, c) = (args.get(1), args.get(2), args.get(3));
-    if a.is_string() {
-        // (a length behind it: `lib/buffer.js` takes the call, see `front_write_part`)
-        a
-    } else if b.is_string() {
-        b
-    } else {
-        c
-    }
-}
-
-/// The bytes that a `write` call can write to, or `None` for a call that needs node's checks.
-fn front_write_part<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: &Args<'s>,
-) -> JsResult<Option<ViewBytes<'s>>> {
-    let Some(span) = ViewBytes::of_uint8(cx, this)? else {
-        return Ok(None);
-    };
-    let (offset, length) = (args.get(1), args.get(2));
-    if offset.is_undefined() {
-        // node: `buf.write(string)`; it does not look at the other arguments.
-        return Ok(args
-            .get(2)
-            .is_undefined()
-            .then_some(span)
-            .filter(|_| args.get(3).is_undefined()));
-    }
-    if offset.is_string() {
-        return Ok(length.is_undefined().then_some(span));
-    }
-    let Some(from) = offset.as_int32().and_then(|n| u64::try_from(n).ok()) else {
-        return Ok(None);
-    };
-    if from > span.len {
-        return Ok(None);
-    }
-    if length.is_undefined() || length.is_string() {
-        return Ok(Some(span.part(from, u64::MAX)));
-    }
-    match length.as_int32().and_then(|n| u64::try_from(n).ok()) {
-        Some(n) if n <= span.len => Ok(Some(span.part(from, from + n))),
-        _ => Ok(None),
-    }
-}
-
-/// `buf.copy(target, targetStart, sourceStart, sourceEnd)` between Uint8Arrays, with places that
-/// are undefined or an int32 from 0 on.
-fn front_copy<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let one = |v: Local<'_>, none: u64| match v.as_int32() {
-        Some(n) => u64::try_from(n).ok(),
-        None => v.is_undefined().then_some(none),
-    };
-    if let Some(source) = ViewBytes::of_uint8(cx, this)?
-        && let Some(target) = ViewBytes::of_uint8(cx, args.get(0))?
-        && let Some(to) = one(args.get(1), 0)
-        && let Some(from) = one(args.get(2), 0)
-        && let Some(end) = one(args.get(3), u64::MAX)
-        && from <= source.len
-    {
-        let n = copy_span(cx, source.part(from, end), target.part(to, u64::MAX))?;
-        return Ok(Local::number(n as f64));
-    }
-    slow(cx, this, &args, 5)
-}
-
-/// `buf.subarray(start, end)` with whole numbers.
-fn front_subarray<'s>(
-    cx: &mut Cx<'s>,
-    this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    // node's adjustOffset: below 0 counts from the end.
-    let one = |v: Local<'_>, len: u64, none: u64| match v.as_int32() {
-        Some(n) if n < 0 => Some(len.saturating_sub(u64::from(n.unsigned_abs()))),
-        Some(n) => Some(u64::from(n.unsigned_abs())),
-        None => v.is_undefined().then_some(none),
-    };
-    if let Some(span) = ViewBytes::of_uint8(cx, this)?
-        && !cx.is_detached_buffer(span.buffer)
-        && let Some(start) = one(args.get(0), span.len, 0)
-        && let Some(end) = one(args.get(1), span.len, span.len)
-    {
-        let part = span.part(start, end);
-        let record = cx.closure_data(args.callee());
-        let [proto] = slots(cx, record, PROTO)?;
-        return view(cx, proto, part.buffer, part.offset, part.len);
-    }
-    slow(cx, this, &args, 6)
 }

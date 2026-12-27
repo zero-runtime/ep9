@@ -481,6 +481,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_write_members<T>(&mut self, Local<'s, J
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn json_write_members_with<T>(&mut self, Local<'s, JsObject>, usize, &[u8], &mut T, impl core::ops::function::Fn(&mut T) -> &mut JsonText, impl core::ops::function::FnMut(&mut Self, &mut T, Local<'s, JsKey>, core::option::Option<&[u8]>, Local<'s>, bool) -> ep9_value::JsResult<bool>) -> ep9_value::JsResult<core::option::Option<bool>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn key(&mut self, &str) -> Local<'s, JsKey>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn key_for(&self, Local<'s, JsSymbol>) -> core::option::Option<Local<'s, JsString>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn known_instance(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> core::option::Option<bool>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn late_array(&self, u64) -> LateArray<'s>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn local_tz_changed(&mut self)
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn local_tz_epoch(&mut self) -> u64

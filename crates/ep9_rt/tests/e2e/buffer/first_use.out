@@ -1,0 +1,11 @@
+from list 1,2,3
+from u16 1,44
+from buf 97,98 3 1
+concat 0,0,120
+alloc 7,7,7
+alloc text 97,97,97
+fill 1,1,1
+slice 98,99
+subarray 98,99
+copy 1,44,0,0
+decoder abc4
