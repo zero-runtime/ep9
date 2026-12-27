@@ -43,8 +43,10 @@
 //!
 //! **The buffer of the last text** ([`take_text`], [`keep_text`]) is the room of the next one: a text
 //! that grows from nothing copies itself again and again, and each new large buffer has to be
-//! mapped and cleared by the system first. It is empty between two calls, at most [`MAX_ROOM`], and
-//! a collection drops it when no text since the one before had a quarter of its size.
+//! mapped and cleared by the system first. It is empty between two calls, takes at most [`MAX_ROOM`], and
+//! a collection drops it when no text since the one before had a quarter of the longest one in it. (Not
+//! of its size: a long text gets much more room than it writes, and room that nobody wrote takes no
+//! memory: LONG-ROOM, `string/json_quote.rs`.)
 //!
 //! It is Rust memory of one isolate: no Value is in it across a collection, no root slot, no
 //! export, no execution mode. The table is made at the first `JSON.stringify` of an object.
@@ -56,7 +58,7 @@ use crate::abi::json_object::Parses;
 use crate::frame::NULL;
 use crate::object::{self, attr};
 use crate::runtime::Runtime;
-use crate::string::json_quote::{Kernel, Repr};
+use crate::string::json_quote::{Kernel, OWN_ROOM, Repr};
 use crate::string::{self, JsonText};
 use crate::{atoms, exotic, kinds, numconv, shape, symbol, validity};
 
@@ -238,9 +240,14 @@ pub(crate) struct JsonShapes {
     room: Cell<Vec<u8>>,
     /// The longest text since the last collection.
     longest: Cell<usize>,
+    /// The longest text that the largest buffer had, up to the last collection. `room` has that buffer, or
+    /// a text that is open. If it went with its text (too long, or an error), the next long buffer may go one
+    /// collection early.
+    written: Cell<usize>,
 }
 
-/// The largest buffer that stays for the next text.
+/// The largest buffer that stays for the next text. One of LONG-ROOM ([`OWN_ROOM`]) stays if at most this
+/// much was written in it.
 pub(crate) const MAX_ROOM: usize = 16 << 20;
 
 /// The bytes of the kept buffer (tests).
@@ -262,7 +269,7 @@ pub(crate) fn take_text(rt: &Runtime) -> JsonText {
 }
 
 /// Keeps the buffer of a text that nobody needs any more, up to [`MAX_ROOM`]. A collection drops
-/// it when no text since the one before had a quarter of its size ([`JsonShapes::flush`]).
+/// it when only short texts came since the one before ([`JsonShapes::flush`]).
 #[inline]
 pub(crate) fn keep_text(rt: &Runtime, text: JsonText) {
     let Repr::One(mut v) = text.repr else {
@@ -270,7 +277,8 @@ pub(crate) fn keep_text(rt: &Runtime, text: JsonText) {
     };
     let table = &rt.shape_cache.side.json;
     let old = table.room.take();
-    if v.capacity() <= MAX_ROOM && v.capacity() >= old.capacity() {
+    let fits = v.capacity() <= MAX_ROOM || (v.capacity() == OWN_ROOM && v.len() <= MAX_ROOM);
+    if fits && v.capacity() >= old.capacity() {
         table.longest.set(table.longest.get().max(v.len()));
         v.clear();
         table.room.set(v);
@@ -377,9 +385,16 @@ impl JsonShapes {
     /// Empties the table: every collection calls it, before the sweep frees a cell.
     pub(super) fn flush(&self) {
         self.parses.flush();
-        let room = self.room.take();
-        if room.capacity() / 4 <= self.longest.replace(0) {
+        let (room, longest) = (self.room.take(), self.longest.replace(0));
+        let written = self.written.get().max(longest);
+        // No text of `room` was longer than its size. So a small buffer goes by its size, and `written` stays
+        // for the large one, which an open text has.
+        let had = written.min(room.capacity());
+        self.written.set(written);
+        if had / 4 <= longest {
             self.room.set(room);
+        } else if had == written {
+            self.written.set(0);
         }
         if self.used.replace(0) == 0 {
             return;

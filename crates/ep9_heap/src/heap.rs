@@ -158,8 +158,8 @@ pub struct HeapConfig {
     /// Miri, the 8 MiB stand-in reservation); outside Miri `cage.align` must be at least
     /// 4 GiB. [`HeapError::Config`] otherwise.
     pub shape_space_bytes: usize,
-    /// Commit small pages in groups of 2 MiB and ask the OS for huge pages (HUGE-GROUP,
-    /// memory/group.rs). The default is on for Linux, the one system where it helps.
+    /// Ask the OS for huge pages (HUGE-GROUP, EARLY-GROUPS, LARGE-HUGE: memory/group.rs). The default is on
+    /// for Linux, the one system where it helps.
     pub huge_pages: bool,
 }
 
@@ -2105,7 +2105,11 @@ impl Inner {
         let (idx, committed, zero) = match self.mem.take_kept_large(chunks, committed) {
             Some((idx, committed)) => (idx, committed, false),
             None => {
-                let idx = self.mem.alloc_large(chunks, committed)?;
+                let idx = if fill != Fill::Zero && self.s.huge_pages {
+                    self.mem.alloc_large_written(chunks, committed)?
+                } else {
+                    self.mem.alloc_large(chunks, committed)?
+                };
                 (idx, committed, self.mem.new_pages_hold_zeros())
             }
         };

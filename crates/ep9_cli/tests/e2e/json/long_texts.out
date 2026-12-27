@@ -1,0 +1,30 @@
+strings 1 63005 true
+strings 31 1953146 true
+strings 32 2016151 true
+strings 33 2079156 true
+strings 34 2142161 true
+strings 40 2520191 true
+strings 66 4158321 true
+strings 100 6300491 true
+one string 2097150 2097152 true
+one string 2097151 2097153 true
+one string 2097152 2097154 true
+one string 16777150 16777152 true
+one string 16777151 16777153 true
+one string 16777216 16777218 true
+one string 17825792 17825794 true
+call 0 17825797 true
+call 1 17825797 true
+call 2 17825797 true
+short again 11 true
+two bytes after 0 2520125 true
+two bytes after 24 4032197 true
+two bytes after 48 5544269 true
+two bytes after 143 11529554 true
+escapes 4000241 true
+numbers 2440001 true
+keys 3150381 true
+gaps 2120788 true
+a text in a text 4536225 true
+stop
+after it 2268109 true

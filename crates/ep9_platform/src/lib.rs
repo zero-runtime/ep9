@@ -5,7 +5,7 @@
 //!
 //! | Module | Contents | Backends | Feature |
 //! |---|---|---|---|
-//! | [`va`] | [`Reservation`] (reserve, commit, decommit, release), [`Cage`] = one heap cage below 2^47, [`CodeRange::process`] = the one code range of the process (128 MiB below 2^47; `MAP_JIT` on macOS arm64 with `jit`, plain on a host without per-thread `MAP_JIT` W^X) handing out [`CodeChunk`]s; [`advise_huge_room`], [`has_huge_pages`] | mmap / VirtualAlloc | always |
+//! | [`va`] | [`Reservation`] (reserve, commit, decommit, release), [`Cage`] = one heap cage below 2^47, [`CodeRange::process`] = the one code range of the process (128 MiB below 2^47; `MAP_JIT` on macOS arm64 with `jit`, plain on a host without per-thread `MAP_JIT` W^X) handing out [`CodeChunk`]s; [`advise_huge_room`], [`has_huge_pages`], [`own_resident_bytes`] | mmap / VirtualAlloc | always |
 //! | [`stack`] | [`current_thread_stack_bounds`], [`stack_pointer`] | pthread / GetCurrentThreadStackLimits | always |
 //! | [`time`] | [`time::now_epoch_ns`] (the wall clock), [`time::local_offset_ms`] (LocalTZA for Date, §21.4.1.25), [`time::set_time_zone`] (a change of `TZ`) | SystemTime; localtime_r / `_localtime64_s` | always |
 //! | [`spill`] | spill trampolines for AAPCS64, SysV x86-64 and Win64; [`with_spilled_registers`]; [`load_word`] | naked functions | always |
@@ -63,5 +63,5 @@ pub use stack::{StackBounds, current_thread_stack_bounds, stack_pointer};
 pub use stack_clear::{STACK_CLEAR_BYTES, clear_dead_stack};
 pub use va::{
     Cage, CageConfig, CageError, CodeChunk, CodeRange, CodeRangeConfig, Reservation,
-    advise_huge_room, allocation_granularity, has_huge_pages, page_size,
+    advise_huge_room, allocation_granularity, has_huge_pages, own_resident_bytes, page_size,
 };
