@@ -417,6 +417,15 @@ fn search_store(rt: &Runtime, a: u64) -> Option<Store> {
     Store::of(a)
 }
 
+/// The element words of the Array `a` at each index below its length, and true if they are raw doubles (a hole is
+/// `delems::HOLE` then, else [`HOLE`]). `None`: a dense store does not have them all. For the leaf forms, which read
+/// them before anything else runs. Not a GC point.
+#[inline(always)]
+pub(crate) fn words_of<'a>(a: u64) -> Option<(&'a [Slot], bool)> {
+    let s = Store::of(a)?;
+    (s.end == object::array_len(a)).then(|| (s.words(0, s.end), s.doubles))
+}
+
 /// The most elements that [`find_in_short`] looks at: it has no poll.
 const SHORT: u64 = 256;
 

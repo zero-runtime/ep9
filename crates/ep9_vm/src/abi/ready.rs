@@ -22,7 +22,12 @@
 //!  Ready::atom_of(s)                   the atom of the long flat string `s` that is none (`atoms.rs`)
 //!  Ready::prototype_of(f)              the constant `prototype` of the constructor `f`
 //!  Ready::slot_shape(rt, p)            the shape of a new SLOT_OBJECT under the prototype `p`
+//!  Ready::root_shape(rt, p, k, n)      the shape of a new object of the kind `k` with `n` slots under `p`
+//!  get(cx, o, key)                     o.[[Get]](key, o): where the property is, or that no object has it
+//!  Ready::atom_of_text(rt, text)       the atom of a name in the code of a builtin
 //!  Ready::view_shape(t, p, make)       the shape of a new TypedArray of the type `t` with a fixed length
+//!  Ready::on_primitive(p, key)         the value of the data property `key` of `p`, the prototype of a
+//!                                      number or a boolean, by the field where it was the last time
 //!  Ready::own_is_proved, prove         the function that a caller tested as the value of such a
 //!                                      property, in any realm
 //!  quiet_above(rt, p)                  true: a for-in gets no key from the prototype p and above
@@ -45,14 +50,14 @@ use core::cell::{Cell, RefCell};
 use ep9_heap::KindId;
 
 use crate::builtins::{self, BuiltinId};
-use crate::frame::{HOLE, NULL};
+use crate::frame::{HOLE, NULL, UNDEFINED};
 use crate::key::Probe;
 use crate::kinds;
 use crate::object::{self, attr, obj};
 use crate::runtime::{Root, Runtime};
 use crate::shape::{self, Added};
 use crate::symbol::{self, WellKnownSymbol};
-use crate::{call, conv, elements, field_rep, natives, props, shape_cache};
+use crate::{call, conv, elements, field_rep, natives, property, props, shape_cache, string};
 
 /// The names that [`Ready::name`] keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,8 +256,65 @@ struct Above {
     place: Cell<u32>,
 }
 
+/// The places of [`Ready::on_primitive`] (a power of 2).
+const ON_PRIMITIVES: usize = 32;
+
+/// The field of the data property `key` in the objects of one ShapeId (0: empty).
+#[derive(Default)]
+struct OnPrimitive {
+    key: Cell<u64>,
+    shape: Cell<u32>,
+    /// Twice the byte offset, plus 1 for a field of the SLOTS cell.
+    place: Cell<u32>,
+}
+
 /// The places of [`Ready::slot_shape`] (a power of 2).
 const SLOT_SHAPES: usize = 16;
+
+/// The places of [`get`] (a power of 2).
+const LOADS: usize = 64;
+/// The most entries between two GCs ([`Ready::primitives_made`]).
+const MOST_ON_PRIMITIVES: u32 = 32 * ON_PRIMITIVES as u32;
+/// The most reads with no answer ([`Ready::load_misses`]).
+const MOST_MISSES: u32 = 4 * LOADS as u32;
+
+/// A read of [`get`]: the property `key` of the objects of the shape `shape` (0: none).
+#[derive(Default)]
+struct Load {
+    shape: Cell<u64>,
+    key: Cell<u64>,
+    /// The object that has it: 0 for none, [`OWN`] for the receiver itself, [`REFUSED`], else an object above it.
+    holder: Cell<u64>,
+    /// The place as in [`Ready::own`].
+    place: Cell<u32>,
+    /// `ShapeState::proto_epoch` at that time: no prototype had a structural change since.
+    epoch: Cell<u32>,
+    /// The mark of the last read that found no entry here. (Bits to compare and no reference: a GC leaves it.)
+    missed: Cell<u32>,
+}
+
+/// In [`Load::holder`]: the receiver.
+const OWN: u64 = 1;
+/// In [`Load::holder`]: this read cannot be kept (a dictionary, a kind with steps of its own): no new try for it.
+const REFUSED: u64 = 2;
+
+/// The places of [`Ready::atom_of_text`] (a power of 2), and the most bytes of a text there.
+const TEXTS: usize = 32;
+const TEXT_LEN: usize = 32;
+
+/// The places of [`Ready::root_shape`] (a power of 2).
+const ROOTS: usize = 16;
+/// The most entries between two GCs ([`Ready::roots_made`]).
+const MOST_ROOTS: u32 = 32 * ROOTS as u32;
+
+/// The first shape (0: none) of the objects of one kind and slot count under a prototype.
+#[derive(Default)]
+struct RootShape {
+    proto: Cell<u64>,
+    shape: Cell<u64>,
+    /// The kind, and the slot count above it.
+    what: Cell<u32>,
+}
 
 /// The places of [`Ready::index_list`] (a power of 2), and the most keys of a list.
 const INDEX_LISTS: usize = 8;
@@ -365,6 +427,27 @@ pub(crate) struct Ready {
     atoms: [(Cell<u64>, Cell<u64>); ATOMS],
     /// The constructors (0: none) of [`Ready::prototype_of`], each with its `prototype`.
     constructors: [(Cell<u64>, Cell<u64>); CONSTRUCTORS],
+    /// The places of [`Ready::on_primitive`].
+    on_primitives: [OnPrimitive; ON_PRIMITIVES],
+    /// The places of [`Ready::root_shape`].
+    roots: [RootShape; ROOTS],
+    /// The entries made in [`Ready::roots`]: from [`MOST_ROOTS`] on the program uses more prototypes than places,
+    /// and the entries stay as they are until the next GC.
+    roots_made: Cell<u32>,
+    /// The places of [`get`].
+    loads: [Load; LOADS],
+    /// The reads with no answer, and the entries that put another one out, since the last time that an empty place was
+    /// filled. From [`MOST_MISSES`] on the program has more shapes than places (or its reads are refused, or it changes
+    /// its prototypes all the time), and no read looks here until the next GC.
+    load_misses: Cell<u32>,
+    /// The entries made in [`Ready::on_primitives`]: from [`MOST_ON_PRIMITIVES`] on the program uses more names than
+    /// places, and the entries stay as they are until the next GC.
+    primitives_made: Cell<u32>,
+    /// The atoms of [`Ready::atom_of_text`] (0: none).
+    texts: [Cell<u64>; TEXTS],
+    /// Each one-character string of ASCII is there ([`Ready::make_ascii_chars`]). They are roots: a GC does not
+    /// change this.
+    ascii_chars: Cell<bool>,
 }
 
 impl Default for Ready {
@@ -410,8 +493,65 @@ impl Default for Ready {
             iterator: Default::default(),
             constructors: Default::default(),
             atoms: Default::default(),
+            on_primitives: Default::default(),
+            roots: Default::default(),
+            loads: core::array::from_fn(|_| Load::default()),
+            roots_made: Cell::new(0),
+            load_misses: Cell::new(0),
+            primitives_made: Cell::new(0),
+            texts: Default::default(),
+            ascii_chars: Cell::new(false),
         }
     }
+}
+
+impl Load {
+    /// The value of the property for the receiver `o`. `None` for a lazy key, whose Get makes its value.
+    #[inline(always)]
+    fn read(&self, o: u64) -> Option<(u64, bool)> {
+        let holder = match self.holder.get() {
+            0 => return Some((UNDEFINED, false)),
+            OWN => o,
+            REFUSED => return None,
+            above => above,
+        };
+        let place = self.place.get();
+        let c = object::cell(holder);
+        let from = if place & 1 == 0 {
+            c
+        } else {
+            object::cell(object::rd(c, obj::SLOTS))
+        };
+        let v = object::rd(from, (place >> 2) as usize);
+        (v != HOLE).then_some((v, place & 2 != 0))
+    }
+}
+
+/// `v.[[Get]](key, v)` (§7.3.3 GetV), `property::get`: a read of a builtin or of a conversion, which has no inline
+/// cache. For an object the place of the property is kept for its shape. GC point (a getter, a lazy key).
+#[inline(always)]
+pub(crate) fn get(cx: &mut crate::interp::Cx, v: u64, key: u64) -> crate::conv::Res<u64> {
+    // (a program with too many shapes pays for this test only)
+    if of(cx.rt()).load_misses.get() < MOST_MISSES {
+        return kept_get(cx, v, key);
+    }
+    property::get(cx, v, key)
+}
+
+/// [`get`] with a look at the kept places.
+#[inline(never)]
+fn kept_get(cx: &mut crate::interp::Cx, v: u64, key: u64) -> crate::conv::Res<u64> {
+    let rt = cx.rt();
+    if kinds::is_object(v)
+        && crate::call::human_fast_paths(rt)
+        && let Some((found, accessor)) = of(rt).load(rt, v, key)
+    {
+        if accessor {
+            return crate::accessor::call_getter(cx, found, v);
+        }
+        return Ok(found);
+    }
+    property::get(cx, v, key)
 }
 
 impl Ready {
@@ -456,6 +596,233 @@ impl Ready {
         self.assigns.iter().for_each(|a| a.from.set(0));
         self.constructors.iter().for_each(|c| c.0.set(0));
         self.atoms.iter().for_each(|a| a.0.set(0));
+        self.on_primitives.iter().for_each(|e| e.shape.set(0));
+        self.roots.iter().for_each(|r| r.shape.set(0));
+        self.roots_made.set(0);
+        self.loads.iter().for_each(|l| l.shape.set(0));
+        self.load_misses.set(0);
+        self.primitives_made.set(0);
+        self.texts.iter().for_each(|t| t.set(0));
+    }
+
+    /// How many entries [`Ready::on_primitive`], [`Ready::root_shape`], [`get`] and [`Ready::atom_of_text`] have (tests).
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> [usize; 4] {
+        [
+            self.on_primitives
+                .iter()
+                .filter(|e| e.shape.get() != 0)
+                .count(),
+            self.roots.iter().filter(|r| r.shape.get() != 0).count(),
+            self.loads.iter().filter(|l| l.shape.get() != 0).count(),
+            self.texts.iter().filter(|t| t.get() != 0).count(),
+        ]
+    }
+
+    /// Makes the string of each ASCII character that is not there yet (`Runtime::single_char`). GC point the first
+    /// time.
+    #[inline]
+    pub(crate) fn make_ascii_chars(&self, rt: &Runtime) {
+        if !self.ascii_chars.get() {
+            (0..0x80).for_each(|c| _ = string::single_char(rt, c));
+            self.ascii_chars.set(true);
+        }
+    }
+
+    /// The atom of `text`, which is ASCII: the name of a property in the code of a builtin. GC point only when it
+    /// is not kept.
+    #[inline(always)]
+    pub(crate) fn atom_of_text(&self, rt: &Runtime, text: &str) -> u64 {
+        let b = text.as_bytes();
+        let n = b.len();
+        if n == 0 || n > TEXT_LEN {
+            return crate::atoms::intern_str(rt, text);
+        }
+        // (the address of the text is another one in each process: no part of the place)
+        let mix =
+            n as u64 | u64::from(b[0]) << 8 | u64::from(b[n / 2]) << 16 | u64::from(b[n - 1]) << 24;
+        let t = &self.texts[Self::place(mix, TEXTS)];
+        let a = t.get();
+        if a != 0 && string::is_latin1_text(a, b) {
+            return a;
+        }
+        // GC point first: the GC empties the cache, then the atom goes in.
+        let a = crate::atoms::intern_str(rt, text);
+        if string::is_latin1_text(a, b) {
+            t.set(a);
+            self.used.set(true);
+        }
+        a
+    }
+
+    /// The property `key` of the object `o` or of the first object above it that has it, and whether it is an
+    /// accessor (then the value is its pair cell); undefined if none has it. `None`: not kept. As
+    /// `property::stored_get`: not a GC point, no JS. The caller asks only below [`MOST_MISSES`].
+    #[inline(always)]
+    fn load(&self, rt: &Runtime, o: u64, key: u64) -> Option<(u64, bool)> {
+        let misses = self.load_misses.get();
+        let s = shape::shape_of(o);
+        let l = &self.loads[Self::place(s ^ (key >> 3), LOADS)];
+        let now = rt.shapes.proto_epoch.get();
+        if l.shape.get() != s || l.key.get() != key || l.epoch.get() != now {
+            // (a saturated epoch tells no change)
+            if now == shape::EPOCH_SATURATED {
+                self.load_misses.set(MOST_MISSES);
+                self.used.set(true);
+                return None;
+            }
+            // The second time in a row that this read is not here makes the entry, so reads that take turns on one
+            // place cost no more than this look.
+            let mark = (s as u32).rotate_left(16) ^ (key as u32) | 1;
+            if l.missed.replace(mark) != mark {
+                self.load_misses.set(misses + 1);
+                self.used.set(true);
+                return None;
+            }
+            return self.note_load(rt, l, o, key);
+        }
+        let found = l.read(o);
+        if found.is_none() {
+            self.load_misses.set(misses + 1);
+        }
+        debug_assert!(found.is_none_or(|(v, accessor)| {
+            property::stored_get(rt, o, key)
+                .is_some_and(|(w, a)| w == v && accessor == (a & attr::ACCESSOR != 0))
+        }));
+        found
+    }
+
+    /// Keeps the read of `key` from `o` in `l`. `None` if it is refused: `property::get` finds the property.
+    #[inline(never)]
+    fn note_load(&self, rt: &Runtime, l: &Load, o: u64, key: u64) -> Option<(u64, bool)> {
+        let (holder, place) = Self::find_load(rt, o, key).unwrap_or((REFUSED, 0));
+        self.used.set(true);
+        // Two reads that take turns on one place put each other out at each second look, and a program that changes
+        // its prototypes makes each entry again: both count as misses, so that the cache ends for them.
+        let first = holder != REFUSED && l.shape.get() == 0;
+        let misses = self.load_misses.get();
+        self.load_misses.set(if first { 0 } else { misses + 1 });
+        l.shape.set(shape::shape_of(o));
+        l.key.set(key);
+        l.holder.set(holder);
+        l.place.set(place);
+        l.epoch.set(rt.shapes.proto_epoch.get());
+        l.read(o)
+    }
+
+    /// The holder and the place of `key` for [`Load`]. `None` if an object up to the holder has steps of its own for
+    /// the key, or a shape that a new property does not change.
+    fn find_load(rt: &Runtime, o: u64, key: u64) -> Option<(u64, u32)> {
+        if crate::key::probe(key) != Probe::Bits || crate::key::array_index_of(key).is_some() {
+            return None;
+        }
+        let mut p = o;
+        loop {
+            let (k, s) = (kinds::cell_kind(p), shape::shape_of(p));
+            if crate::exotic::is_hooked(k) || shape::is_dictionary(s) {
+                return None;
+            }
+            if let Some(found) = shape_cache::lookup(rt, s, key, Probe::Bits) {
+                let (slots, off) = props::field_place(s, found.index);
+                let accessor = found.details.is_accessor();
+                let place = ((off as u32) << 2) | (u32::from(accessor) << 1) | u32::from(slots);
+                return Some((if p == o { OWN } else { p }, place));
+            }
+            // (the key is no index: only the kind of `p` counts, which its shape tells)
+            if property::may_be_exotic(rt, k, p, key) {
+                return None;
+            }
+            match object::proto_of(p) {
+                NULL => return Some((0, 0)),
+                above => p = above,
+            }
+        }
+    }
+
+    /// `shape::initial_shape(rt, proto, kind, capacity)`, kept. GC point only when it is not kept.
+    #[inline(always)]
+    pub(crate) fn root_shape(&self, rt: &Runtime, proto: u64, kind: KindId, capacity: u8) -> u64 {
+        let what = u32::from(kind.get()) | u32::from(capacity) << 8;
+        let r = &self.roots[Self::place(proto ^ u64::from(what), ROOTS)];
+        if r.shape.get() != 0 && r.proto.get() == proto && r.what.get() == what {
+            return r.shape.get();
+        }
+        self.make_root(rt, r, proto, kind, capacity)
+    }
+
+    /// The part of [`Ready::root_shape`] with no entry.
+    #[inline(never)]
+    fn make_root(
+        &self,
+        rt: &Runtime,
+        r: &RootShape,
+        proto: u64,
+        kind: KindId,
+        capacity: u8,
+    ) -> u64 {
+        // GC point first: `proto` lives in a Rust local (CSS), and the GC empties the cache.
+        let s = shape::initial_shape(rt, proto, kind, capacity);
+        let made = self.roots_made.get();
+        if made < MOST_ROOTS {
+            self.roots_made.set(made + 1);
+            r.proto.set(proto);
+            r.what.set(u32::from(kind.get()) | u32::from(capacity) << 8);
+            r.shape.set(s);
+            self.used.set(true);
+        }
+        s
+    }
+
+    /// The value of the own data property `key` (an atom or a symbol: bits compare) of `p`, the prototype of
+    /// the primitives of a type, if [`Ready::find_on_primitive`] kept its field for the shape that `p` has now.
+    /// A write of the value alone changes no shape, so the value is read at each call. Not a GC point; runs
+    /// no JS.
+    #[inline(always)]
+    pub(crate) fn on_primitive(&self, p: u64, key: u64) -> Option<u64> {
+        let e = &self.on_primitives[Self::place(key, ON_PRIMITIVES)];
+        if e.key.get() != key || e.shape.get() != shape::shape_of(p) as u32 {
+            return None;
+        }
+        let (c, place) = (object::cell(p), e.place.get());
+        let holder = if place & 1 == 0 {
+            c
+        } else {
+            object::cell(object::rd(c, obj::SLOTS))
+        };
+        // HOLE: a lazy key, whose Get makes its value.
+        Some(object::rd(holder, (place >> 1) as usize)).filter(|&v| v != HOLE)
+    }
+
+    /// `property::stored_get(rt, p, key)` for `p`, the prototype of numbers or booleans; the field of an own data
+    /// property is kept for [`Ready::on_primitive`]. Not a GC point; runs no JS.
+    #[inline(always)]
+    pub(crate) fn find_on_primitive(&self, rt: &Runtime, p: u64, key: u64) -> Option<(u64, i32)> {
+        let s = shape::shape_of(p);
+        if shape::is_dictionary(s) || crate::exotic::is_hooked(kinds::cell_kind(p)) {
+            return property::stored_get(rt, p, key);
+        }
+        let Some(found) = shape_cache::lookup(rt, s, key, Probe::Bits) else {
+            return property::stored_get_above(rt, p, key);
+        };
+        let (v, a) = (props::field_get(p, s, found.index), found.details.attrs());
+        if found.details.is_accessor() {
+            return Some((v, a));
+        }
+        if v == HOLE {
+            return None;
+        }
+        let made = self.primitives_made.get();
+        if made >= MOST_ON_PRIMITIVES {
+            return Some((v, a));
+        }
+        self.primitives_made.set(made + 1);
+        let (slots, off) = props::field_place(s, found.index);
+        let e = &self.on_primitives[Self::place(key, ON_PRIMITIVES)];
+        e.key.set(key);
+        e.place.set(((off as u32) << 1) | u32::from(slots));
+        e.shape.set(s as u32);
+        self.used.set(true);
+        Some((v, a))
     }
 
     /// The atom of the string `s` if [`Ready::keep_atom_of`] kept it. Not a GC point.

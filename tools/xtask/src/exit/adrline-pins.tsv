@@ -713,3 +713,7 @@ pin	H14-frames-and-dispatch.md	crates/ep9_vm/src/ic.rs:2950	crates/ep9_vm/src/ic
 pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1230	crates/ep9_vm/src/object.rs	pub\(crate\) fn grown_capacity\(cap\: usize	0
 pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1263	crates/ep9_vm/src/object.rs	pub\(crate\) fn array_set_sparse\(rt\: \&Runtime	0
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:247	crates/ep9_vm/src/abi/jobs.rs	                if \!rt\.kept_objects\.is_pending\(\) \{	0
+# BUILTIN-MAP-2B: H17:335 is a review row of an older commit, and the line of wrapper.rs that it names changed. H19:61 names `to_number` by a
+# line number that it had at an older commit too, for another line.
+history	H17-object-layout.md	crates/ep9_vm/src/wrapper.rs:31	Checked at 9b41bc3 (an addendum to row 3 above	146817afd	^    let o = object::new_object_with_fields\(rt, kind::PRIMITIVE_WRAPPER, proto, fixed::WRAPPER\);$
+pin	H19-strings.md	`:189`	crates/ep9_vm/src/conv.rs	^pub\(crate\) fn to_number\(cx: &mut Cx, b: u64\) -> Res<f64> \{	0

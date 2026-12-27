@@ -42,7 +42,7 @@ use crate::numconv::{exponentiate, fmod, number_to_string, string_to_number_text
 use crate::object::{self, is_function, is_object, is_string};
 use crate::runtime::{Atom, ErrorKind, Root, val};
 use crate::symbol::{self, WellKnownSymbol};
-use crate::{atoms, property, wrapper};
+use crate::{atoms, wrapper};
 
 pub(crate) use crate::key::to_property_key;
 
@@ -107,11 +107,18 @@ pub(crate) fn to_primitive(cx: &mut Cx, b: u64, hint: Hint) -> Res<u64> {
     {
         return Ok(t);
     }
+    object_to_primitive(cx, b, hint)
+}
+
+/// [`to_primitive`] of an object. Out of line: a plain Date needs no large stack frame then.
+#[inline(never)]
+fn object_to_primitive(cx: &mut Cx, b: u64, hint: Hint) -> Res<u64> {
+    let rt = cx.rt();
     // Step 1.a: GetMethod(input, @@toPrimitive) (§7.3.10). The symbol is undefined only
     // while the realm is being built (`symbol::install`), when no conversion runs.
     let key = symbol::well_known(rt, WellKnownSymbol::ToPrimitive);
     if key != UNDEFINED {
-        let exotic = property::get(cx, b, key)?;
+        let exotic = crate::abi::ready::get(cx, b, key)?;
         if exotic != UNDEFINED && exotic != NULL {
             if !is_callable(exotic) {
                 let msg = format!("{} is not a function", crate::site_text::value_text(exotic));
@@ -147,7 +154,7 @@ fn ordinary_to_primitive(cx: &mut Cx, b: u64, hint: Hint) -> Res<u64> {
         [Atom::ValueOf, Atom::ToStringKey]
     };
     for name in order {
-        let f = property::get(cx, b, rt.atom(name))?;
+        let f = crate::abi::ready::get(cx, b, rt.atom(name))?;
         // Object.prototype.toString and valueOf in place: `valueOf` gives the object back.
         if is_function(f)
             && let Some(host) = object::function_info(f).host

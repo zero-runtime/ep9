@@ -42,7 +42,7 @@ mod exec;
 pub(crate) mod fast;
 mod iter;
 mod proto;
-pub(crate) use proto::plain_source;
+pub(crate) use proto::{plain_flags, plain_source};
 mod symbols;
 
 use ep9_vm::{

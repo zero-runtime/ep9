@@ -1041,6 +1041,7 @@ fn char_code_at(_: &mut Cx, s: u64, i: u64, _: u64) -> u64 {
 pub mod forms {
     use super::Leaf;
     pub use super::more::forms::*;
+    pub use super::scalar::forms::*;
 
     pub const MATH_FLOOR: Leaf = Leaf::pure(1, super::floor);
     pub const MATH_CEIL: Leaf = Leaf::pure(1, super::ceil);
@@ -1130,6 +1131,8 @@ pub(crate) fn of_host_function(f: crate::host::HostFn) -> (Option<LeafFn>, u8) {
         Leaf::gc(0, more::object_to_string).parts()
     } else if is(crate::natives::string_iterator_next) {
         Leaf::gc(0, more::string_iterator_next).parts()
+    } else if is(crate::natives::object_constructor) {
+        Leaf::gc(1, scalar::object_of).parts()
     } else {
         (None, 0)
     }
@@ -1139,5 +1142,9 @@ pub(crate) fn of_host_function(f: crate::host::HostFn) -> (Option<LeafFn>, u8) {
 mod more;
 pub(crate) use more::{ANY, LIST, with_list};
 pub use more::{DateField, Short, ShortList};
+// The forms of functions of one Number, BigInt, Symbol, Error or Date.
+mod scalar;
+// Math.max, Math.min, Math.hypot and String.fromCharCode of many values.
+pub(crate) mod many;
 
 const _: () = assert!(NULL != DECLINE && UNDEFINED != DECLINE && FALSE != DECLINE);

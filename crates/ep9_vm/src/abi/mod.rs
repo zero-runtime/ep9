@@ -520,6 +520,16 @@ pub struct Cx<'s> {
     cx: &'s mut interp::Cx,
 }
 
+/// OrdinaryObjectCreate(`proto`) with `capacity` slots in the object, as `object::new_object`, by the kept first
+/// shape. GC point: `proto` lives in a Rust local (CSS).
+#[inline]
+fn new_ordinary(rt: &Runtime, proto: u64, capacity: u8) -> u64 {
+    let s = ready::of(rt).root_shape(rt, proto, kinds::OBJECT, capacity);
+    object::alloc_from_shape(rt, kinds::OBJECT, s)
+        .to_value()
+        .to_bits()
+}
+
 impl<'s> Cx<'s> {
     pub(crate) fn new(cx: &'s mut interp::Cx) -> Cx<'s> {
         Cx { cx }
@@ -688,7 +698,8 @@ impl<'s> Cx<'s> {
 
     /// The property key for the text `s` (an atom, H19).
     pub fn key(&mut self, s: &str) -> Local<'s, JsKey> {
-        Self::local(atoms::intern_str(self.rt(), s))
+        let rt = self.rt();
+        Self::local(ready::of(rt).atom_of_text(rt, s))
     }
 
     /// The property key (atom) for the string `s`. A rope or slice is flattened or copied
@@ -780,7 +791,8 @@ impl<'s> Cx<'s> {
 
     /// OrdinaryObjectCreate(%Object.prototype%).
     pub fn new_object(&mut self) -> Local<'s, JsObject> {
-        Self::local(object::new_plain_object(self.rt()))
+        let proto = self.rt().root(crate::runtime::Root::ObjectPrototype);
+        Self::local(new_ordinary(self.rt(), proto, 4))
     }
 
     /// OrdinaryObjectCreate(proto); `proto` is an object or null.
@@ -1036,7 +1048,7 @@ impl<'s> Cx<'s> {
     ) -> JsResult<Local<'s>> {
         let o = o.into().bits();
         let k = key.into_key(self).bits();
-        property::get(self.cx, o, k).map(Self::local)
+        ready::get(self.cx, o, k).map(Self::local)
     }
 
     /// O.`[[Get]]`(P, Receiver) (§10.1.8.1 OrdinaryGet): a getter found on the chain from `o`
@@ -1056,7 +1068,7 @@ impl<'s> Cx<'s> {
     pub fn get_v(&mut self, v: impl Into<Local<'s>>, key: impl IntoKey<'s>) -> JsResult<Local<'s>> {
         let v = v.into().bits();
         let k = key.into_key(self).bits();
-        property::get(self.cx, v, k).map(Self::local)
+        ready::get(self.cx, v, k).map(Self::local)
     }
 
     /// Set(O, P, V, Throw) (§7.3.4). `Ok(false)` if the assignment failed and `throw` is
@@ -1563,6 +1575,7 @@ impl<'s> Cx<'s> {
         };
         let len = match crate::arguments::list_length(self.rt(), o.bits()) {
             Some(n) => n, // an unmodified arguments object (V10-D11): no getter, no conversion
+            None if kinds::is_array(o.bits()) => u64::from(object::array_len(o.bits())),
             None => self
                 .get(o, self.atom(Atom::Length))
                 .and_then(|l| self.to_length(l))?,

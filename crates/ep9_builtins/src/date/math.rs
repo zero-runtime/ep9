@@ -209,6 +209,80 @@ fn first_of_month(ym: i64, mn: usize) -> i64 {
     day_from_year(ym) + MONTH_START[mn] + if mn >= 2 { leap(ym) } else { 0 }
 }
 
+/// MakeDay(year, month, date) of integers; `None` for its NaN.
+fn whole_day(year: i64, month: i64, date: i64) -> Option<i64> {
+    let ym = year + month.div_euclid(12);
+    if ym.abs() > MAX_YEAR as i64 {
+        return None;
+    }
+    Some(first_of_month(ym, month.rem_euclid(12) as usize) + date - 1)
+}
+
+/// The fields that a setter writes (`date.rs` `Set`), with their integers, each an int32; `None` for one that the
+/// call does not have: the field stays.
+#[derive(Clone, Copy)]
+pub(crate) enum Whole {
+    /// hour, min, sec, ms.
+    Time([Option<i64>; 4]),
+    /// year, month, date.
+    Date([Option<i64>; 3]),
+}
+
+/// The time value `t` (an integer in the range of TimeClip, or its local time) with the fields of `new`:
+/// MakeDate of its day and time with them (§21.4.4.20-31), in integers. `None`: MakeDay gives NaN.
+///
+/// It is the value of the float steps: they are exact below 2^53, and a larger sum is outside the range of TimeClip
+/// in both.
+pub(crate) fn with_fields(t: f64, new: Whole) -> Option<f64> {
+    let t = ms_of(t);
+    let (day, time) = (t.div_euclid(DAY), t.rem_euclid(DAY));
+    let made = match new {
+        Whole::Time([hour, min, sec, ms]) => {
+            // (each field that stays is cut out of the time, with no division for the others)
+            let hour = hour.unwrap_or(time / 3_600_000);
+            let min = min.unwrap_or(time / 60_000 % 60);
+            let sec = sec.unwrap_or(time / 1_000 % 60);
+            let ms = ms.unwrap_or(time % 1_000);
+            day * DAY + hour * 3_600_000 + min * 60_000 + sec * 1_000 + ms
+        }
+        Whole::Date([year, month, date]) => {
+            let old = civil(day);
+            let (year, month) = (year.unwrap_or(old.year), month.unwrap_or(old.month));
+            whole_day(year, month, date.unwrap_or(old.date))? * DAY + time
+        }
+    };
+    Some(made as f64)
+}
+
+/// MakeDate(MakeDay(year, month, date), MakeTime(hour, min, sec, ms)) of the int32 `f` in this order.
+pub(crate) fn time_of_fields(f: [i64; 7]) -> f64 {
+    let [year, month, date, hour, min, sec, ms] = f;
+    match whole_day(year, month, date) {
+        Some(day) => (day * DAY + hour * 3_600_000 + min * 60_000 + sec * 1_000 + ms) as f64,
+        None => f64::NAN,
+    }
+}
+
+/// [`time_of_fields`] with MakeFullYear of the year (`new Date(y, m, ...)`, Date.UTC).
+pub(crate) fn time_of_full_year(f: [i64; 7]) -> f64 {
+    let [year, month, date, hour, min, sec, ms] = f;
+    let year = if (0..=99).contains(&year) {
+        1900 + year
+    } else {
+        year
+    };
+    time_of_fields([year, month, date, hour, min, sec, ms])
+}
+
+/// TimeClip of an integer: no cut of a fraction (`f64::trunc` is a call on x86-64).
+pub(crate) fn clip(time: f64) -> f64 {
+    if time.abs() <= MAX_TIME {
+        time
+    } else {
+        f64::NAN
+    }
+}
+
 /// MakeDate(day, time) (§21.4.1.29).
 pub fn make_date(day: f64, time: f64) -> f64 {
     // 1. If day or time is not finite, return NaN.
@@ -524,6 +598,92 @@ mod tests {
             (e.year, e.month, e.date, e.hour, e.min, e.sec, e.ms),
             (1969.0, 11.0, 31.0, 23.0, 59.0, 59.0, 999.0)
         );
+    }
+
+    /// The integer steps of the setters and of Date.UTC against the float steps of the text of the spec.
+    #[test]
+    fn whole_fields_equal_the_float_steps() {
+        let ints = [
+            0,
+            1,
+            -1,
+            2,
+            11,
+            12,
+            13,
+            23,
+            24,
+            28,
+            29,
+            31,
+            59,
+            60,
+            99,
+            100,
+            366,
+            999,
+            1000,
+            1970,
+            2024,
+            -271_821,
+            275_760,
+            999_999,
+            1_000_000,
+            1_000_001,
+            86_400_000,
+            i64::from(i32::MAX),
+            i64::from(i32::MIN),
+        ];
+        let times = [
+            0.0,
+            -1.0,
+            1.0,
+            951_782_400_000.0,
+            1_709_210_096_789.0,
+            -62_167_219_200_001.0,
+            MAX_TIME,
+            -MAX_TIME,
+            MAX_TIME + 50_400_000.0,
+            -MAX_TIME - 43_200_000.0,
+        ];
+        let same = |a: f64, b: f64| assert!(a == b || a.is_nan() && b.is_nan(), "{a} {b}");
+        for t in times {
+            let f = Fields::of(t);
+            for (i, &a) in ints.iter().enumerate() {
+                let b = ints[(i * 7 + 3) % ints.len()];
+                let (x, y) = (a as f64, b as f64);
+                let of = |w| clip(with_fields(t, w).unwrap_or(f64::NAN));
+                let time = |h, m, s, ms| time_clip(make_date(day(t), make_time(h, m, s, ms)));
+                let date = |y, m, d| time_clip(make_date(make_day(y, m, d), time_within_day(t)));
+                let (a, b) = (Some(a), Some(b));
+                same(
+                    of(Whole::Time([None, None, None, a])),
+                    time(f.hour, f.min, f.sec, x),
+                );
+                same(
+                    of(Whole::Time([None, None, a, b])),
+                    time(f.hour, f.min, x, y),
+                );
+                same(
+                    of(Whole::Time([None, a, None, None])),
+                    time(f.hour, x, f.sec, f.ms),
+                );
+                same(of(Whole::Time([a, b, None, None])), time(x, y, f.sec, f.ms));
+                same(of(Whole::Time([a, None, b, b])), time(x, f.min, y, y));
+                same(of(Whole::Date([None, None, a])), date(f.year, f.month, x));
+                same(of(Whole::Date([None, a, b])), date(f.year, x, y));
+                same(of(Whole::Date([a, None, None])), date(x, f.month, f.date));
+                same(of(Whole::Date([a, b, None])), date(x, y, f.date));
+                let (p, q) = (a.unwrap(), b.unwrap());
+                same(
+                    clip(time_of_full_year([p, q, 3, q, 5, p, 7])),
+                    time_clip(make_date(
+                        make_day(make_full_year(x), y, 3.0),
+                        make_time(y, 5.0, x, 7.0),
+                    )),
+                );
+            }
+        }
     }
 
     #[test]

@@ -72,10 +72,9 @@ pub fn get_or_make<T: 'static>(
             .entries
             .iter()
             .position(|(l, o, _)| *o == options && l == locale)?;
-        let e = lru.entries.remove(i);
-        let rc = e.2.clone();
-        lru.entries.insert(0, e);
-        rc.downcast::<T>().ok()
+        // (most recent first)
+        lru.entries[..=i].rotate_right(1);
+        lru.entries[0].2.clone().downcast::<T>().ok()
     });
     if hit.is_some() {
         return hit;

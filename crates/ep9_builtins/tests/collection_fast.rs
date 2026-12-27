@@ -325,6 +325,19 @@ fn the_calls_of_the_string_methods() {
     );
 }
 
+/// What `abi/ready.rs` keeps for the conversions of objects, the methods of primitives and new objects, with each
+/// change that ends it; bound functions; the texts of errors, symbols, functions and expressions; escapes and
+/// cases of two-byte texts; Math.max and its like of many values (`leaf/many.rs`); JSON with a gap.
+#[test]
+fn the_kept_values_of_a_conversion() {
+    check_with(
+        "forms_kept",
+        file!("forms_kept.js"),
+        file!("forms_kept.txt"),
+        997,
+    );
+}
+
 /// The methods of Number, Math and BigInt, and the conversions, at the edges of their short forms.
 #[test]
 fn the_calls_of_the_number_methods() {

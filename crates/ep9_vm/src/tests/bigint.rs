@@ -874,3 +874,126 @@ fn bigint_hash_is_keyed_siphash13_of_sign_length_and_digits() {
         }
     });
 }
+
+// ---- the short forms (bigint/small.rs) --------------------------------------------------------
+
+/// Every operator on operands of 0 to 33 digits gives the result of the general operator of `ep9_bigint`: with
+/// digits that are random, 0, 1, all ones and a top bit alone, and with operands that share their top digits (the
+/// steps of the long division that correct a digit).
+#[test]
+fn short_forms_equal_the_general_operators() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let runs = if cfg!(miri) { 40 } else { 20_000 };
+    with_cx(false, move |cx| {
+        for run in 0..runs {
+            let mut digits = |most: u64| {
+                let n = next() % (most + 1);
+                let mut d: Vec<u64> = (0..n)
+                    .map(|_| match next() % 8 {
+                        0 => 0,
+                        1 => 1,
+                        2 | 3 => u64::MAX,
+                        4 => 1 << 63,
+                        5 => next() >> (next() % 64),
+                        _ => next(),
+                    })
+                    .collect();
+                while d.last() == Some(&0) {
+                    d.pop();
+                }
+                d
+            };
+            let most = [1, 2, 4, 17, 33][run % 5];
+            let mut a = digits(most);
+            let b = digits(if run % 3 == 0 { most } else { most.div_ceil(2) });
+            if run % 7 == 0 && !b.is_empty() {
+                // The top digits of the divisor.
+                a.extend_from_slice(&b);
+            }
+            let (x, y) = (
+                ep9_bigint::View::new(run & 1 != 0 && !a.is_empty(), &a),
+                ep9_bigint::View::new(run & 2 != 0 && !b.is_empty(), &b),
+            );
+            let (p, q) = (
+                bigint::alloc(cx.rt(), &x.to_big()),
+                bigint::alloc(cx.rt(), &y.to_big()),
+            );
+            let check = |cx: &mut Cx, op, want: Result<ep9_bigint::Big, _>, q: u64| match (
+                bigint::binary(cx, op, p, q),
+                want,
+            ) {
+                (Ok(got), Ok(want)) => {
+                    assert_eq!(bigint::view(&got).to_big(), want, "{op:?} {x:x?} {y:x?}")
+                }
+                (Err(_), Err(_)) => {
+                    cx.rt().take_pending();
+                }
+                (got, _) => panic!("{op:?} {x:x?} {y:x?}: {}", got.is_ok()),
+            };
+            use ep9_bigint as g;
+            check(cx, BinOp::Add, g::add(x, y), q);
+            check(cx, BinOp::Sub, g::sub(x, y), q);
+            check(cx, BinOp::Mul, g::mul(x, y), q);
+            check(cx, BinOp::Div, g::div_trunc(x, y), q);
+            check(cx, BinOp::Mod, g::rem_trunc(x, y), q);
+            check(cx, BinOp::BitAnd, g::and(x, y), q);
+            check(cx, BinOp::BitOr, g::or(x, y), q);
+            check(cx, BinOp::BitXor, g::xor(x, y), q);
+            let by = g::from_i64((run as i64 * 37) % 2_300 - 1_100);
+            let count = bigint::alloc(cx.rt(), &by);
+            check(cx, BinOp::Shl, g::shl(x, by.view()), count);
+            check(cx, BinOp::Sar, g::shr(x, by.view()), count);
+            for (op, want) in [
+                (bigint::UnaryOp::Inc, g::add(x, g::View::new(false, &[1]))),
+                (bigint::UnaryOp::Dec, g::sub(x, g::View::new(false, &[1]))),
+                (bigint::UnaryOp::Negate, Ok(g::neg(x))),
+                (bigint::UnaryOp::BitNot, g::not(x)),
+            ] {
+                let got = bigint::unary(cx, op, p).unwrap();
+                assert_eq!(bigint::view(&got).to_big(), want.unwrap(), "{op:?} {x:x?}");
+            }
+            // The widths: up to 127, around the size of x, and wide ones.
+            let size = x.bit_len();
+            for bits in [
+                run as u64 % 128,
+                size.saturating_sub(1),
+                size,
+                size + 1,
+                128,
+                256,
+                5_000,
+            ] {
+                for signed in [true, false] {
+                    let want = if signed {
+                        g::as_int_n(x, bits)
+                    } else {
+                        g::as_uint_n(x, bits)
+                    };
+                    let got = bigint::as_n(cx, p, bits, signed).unwrap();
+                    assert_eq!(
+                        bigint::view(&got).to_big(),
+                        want.unwrap(),
+                        "{bits} {signed} {x:x?}"
+                    );
+                }
+            }
+            // The texts, and the value back.
+            for radix in [2, 3, 8, 10, 16, 32, 36] {
+                let got = bigint::to_string(cx, p, radix).unwrap();
+                let want = g::to_string_radix(x, radix, &mut || true).unwrap();
+                assert_eq!(string::to_rust_string(got), want, "{radix}");
+                if radix == 10 {
+                    let positive = s(cx, want.trim_start_matches('-'));
+                    let back = bigint::to_bigint(cx, positive).unwrap();
+                    assert_eq!(bigint::view(&back).digits, x.digits);
+                }
+            }
+        }
+    });
+}

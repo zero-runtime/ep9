@@ -113,6 +113,7 @@ abi: impl<'s> Cx<'s> :: pub fn collection_iterator_next(&mut self, impl Into<Loc
 abi: impl<'s> Cx<'s> :: pub fn collection_next(&mut self, &mut CollectionCursor<'s>) -> Option<(Local<'s>, Local<'s>)>
 abi: impl<'s> Cx<'s> :: pub fn collection_set(&mut self, impl Into<Local<'s>>, ObjectClass, impl Into<Local<'s>>, impl Into<Local<'s>>) -> JsResult<()>
 abi: impl<'s> Cx<'s> :: pub fn collection_size(&mut self, impl Into<Local<'s>>, ObjectClass) -> JsResult<usize>
+abi: impl<'s> Cx<'s> :: pub fn concat_all(&mut self, &[Local<'s, JsString>]) -> JsResult<Local<'s, JsString>>
 abi: impl<'s> Cx<'s> :: pub fn constant_prototype(&self, Local<'s, JsObject>) -> Option<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn construct(&mut self, impl Into<Local<'s>>, &[Local<'s>], impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
 abi: impl<'s> Cx<'s> :: pub fn construct_args(&mut self, impl Into<Local<'s>>, Rest<'s>, impl Into<Local<'s>>) -> JsResult<Local<'s, JsObject>>
@@ -1334,7 +1335,9 @@ abi: impl<'s> Cx<'s> :: pub fn json_spill(&mut self, &mut JsonValues<'s>)
 abi: impl<'s> Cx<'s> :: pub fn json_text_begin(&self) -> JsonText
 abi: impl<'s> Cx<'s> :: pub fn json_text_end(&mut self, JsonText) -> JsResult<Local<'s, JsString>>
 abi: impl<'s> Cx<'s> :: pub fn json_write_elements<T>(&mut self, Local<'s, JsObject>, u64, usize, &mut T, impl Fn(&mut T) -> &mut JsonText, impl FnMut(&mut Self, &mut T, u64, Local<'s>) -> JsResult<()>) -> JsResult<bool>
+abi: impl<'s> Cx<'s> :: pub fn json_write_elements_with<T>(&mut self, Local<'s, JsObject>, u64, usize, &[u8], &mut T, impl Fn(&mut T) -> &mut JsonText, impl FnMut(&mut Self, &mut T, u64, Local<'s>) -> JsResult<()>) -> JsResult<bool>
 abi: impl<'s> Cx<'s> :: pub fn json_write_members<T>(&mut self, Local<'s, JsObject>, usize, &mut T, impl Fn(&mut T) -> &mut JsonText, impl FnMut(&mut Self, &mut T, Local<'s, JsKey>, Option<&[u8]>, Local<'s>, bool) -> JsResult<bool>) -> JsResult<Option<bool>>
+abi: impl<'s> Cx<'s> :: pub fn json_write_members_with<T>(&mut self, Local<'s, JsObject>, usize, &[u8], &mut T, impl Fn(&mut T) -> &mut JsonText, impl FnMut(&mut Self, &mut T, Local<'s, JsKey>, Option<&[u8]>, Local<'s>, bool) -> JsResult<bool>) -> JsResult<Option<bool>>
 abi: impl<'s> Cx<'s> :: pub fn poll_interrupts(&mut self, u32) -> JsResult<()>
 abi: impl<'s> JsonValues<'s> :: pub fn has_room(&self, usize) -> bool
 abi: impl<'s> JsonValues<'s> :: pub fn is_empty(&self) -> bool
@@ -1446,6 +1449,7 @@ abi: impl<'s> Cx<'s> :: pub fn number_prefix(&self, Local<'s, FlatStr>) -> Optio
 abi: impl<'s> Cx<'s> :: pub fn own_names(&mut self, impl Into<Local<'s, JsObject>>, bool) -> JsResult<Option<Local<'s, JsArray>>>
 abi: impl<'s> Cx<'s> :: pub fn put_own(&mut self, Local<'s, JsObject>, Local<'s, JsKey>, Local<'s>) -> JsResult<()>
 abi: impl<'s> Cx<'s> :: pub fn put_slot(&mut self, &SlotsOf<'s>, usize, impl Into<Local<'s>>)
+abi: impl<'s> Cx<'s> :: pub fn regexp_has_checked_flags(&self, impl Into<Local<'s>>, &[BuiltinId; 9]) -> bool
 abi: impl<'s> Cx<'s> :: pub fn regexp_source_text(&self, impl Into<Local<'s>>) -> Option<Local<'s, JsString>>
 abi: impl<'s> Cx<'s> :: pub fn set_op(&mut self, SetOp, impl Into<Local<'s>>, impl Into<Local<'s>>, &SetIds) -> JsResult<Option<Local<'s>>>
 abi: impl<'s> Cx<'s> :: pub fn step_only(&mut self, impl Into<Local<'s, JsObject>>, impl Into<Local<'s>>) -> JsResult<bool>

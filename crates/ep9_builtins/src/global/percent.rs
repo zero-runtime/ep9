@@ -1,6 +1,7 @@
 //! The escapes of a one-byte text (PERCENT-LATIN1): `encodeURI`, `encodeURIComponent` and `escape` with
-//! `%XX`, and their inverses, in one pass over the bytes. A text with nothing to do is its own result. Every
-//! other text (a two-byte one, a text that the inverse refuses) takes the steps in `global.rs`.
+//! `%XX`, and their inverses, in one pass over the bytes. A text with nothing to do is its own result. The escapes
+//! of a two-byte text take one pass over its units. Every other text (a two-byte one or one that the inverse
+//! refuses, a lone surrogate for the first two) takes the steps in `global.rs`.
 
 use ep9_vm::{Cx, FlatStr, JsResult, JsStr, Local};
 
@@ -37,7 +38,7 @@ pub(super) static ESCAPE: Widths = widths(b"_@*+-./", false);
 /// The bytes of a result on the stack; a longer one takes a vector.
 const SHORT: usize = 256;
 
-/// `v` with an escape for each byte that `t` does not keep. `None`: `v` is no one-byte string.
+/// `v` with an escape for each unit that `t` does not keep. `None`: the caller takes the steps.
 pub(super) fn escaped<'s>(
     cx: &mut Cx<'s>,
     v: Local<'s>,
@@ -46,8 +47,9 @@ pub(super) fn escaped<'s>(
     let Some(flat) = flat_of(cx, v)? else {
         return Ok(None);
     };
-    let JsStr::Latin1(text) = cx.json_units(flat) else {
-        return Ok(None);
+    let text = match cx.json_units(flat) {
+        JsStr::Latin1(text) => text,
+        JsStr::Utf16(_) => return escaped_two_byte(cx, flat, t),
     };
     let size: usize = text.iter().map(|&b| usize::from(t[usize::from(b)])).sum();
     if size == text.len() {
@@ -78,6 +80,99 @@ pub(super) fn escaped<'s>(
     }
     debug_assert_eq!(at, size);
     cx.new_string_latin1(&out[..at]).map(|s| Some(s.value()))
+}
+
+/// [`escaped`] of the two-byte string `s`. (A function of its own: its buffers are not in the frame of the other one.)
+#[inline(never)]
+fn escaped_two_byte<'s>(
+    cx: &mut Cx<'s>,
+    s: Local<'s, FlatStr>,
+    t: &Widths,
+) -> JsResult<Option<Local<'s>>> {
+    let JsStr::Utf16(text) = cx.json_units(s) else {
+        return Ok(None);
+    };
+    let (mut short, mut long) = ([0u8; SHORT], Vec::new());
+    match escaped_wide(text, t, &mut short, &mut long) {
+        Some(made) => cx.new_string_latin1(made).map(|s| Some(s.value())),
+        None => Ok(None),
+    }
+}
+
+/// [`escaped`] of the units `text`, in `short`, or in `long` for a long result. `None`: a lone surrogate, which has no
+/// UTF-8 form, or a result past the string limit.
+fn escaped_wide<'b>(
+    text: &[u16],
+    t: &Widths,
+    short: &'b mut [u8; SHORT],
+    long: &'b mut Vec<u8>,
+) -> Option<&'b [u8]> {
+    // (`escape` has `%uXXXX` for a unit above U+00FF)
+    let utf8 = t[0x80] == 6;
+    let is = |u: Option<&u16>, first: u16| u.is_some_and(|&u| u & 0xFC00 == first);
+    let mut size = 0;
+    for (i, &u) in text.iter().enumerate() {
+        size += match u {
+            0..0x100 => usize::from(t[usize::from(u)]),
+            _ if !utf8 => 6,
+            0x100..0x800 => 6,
+            // Four octets for a pair: six bytes for each half.
+            0xD800..0xDC00 if is(text.get(i + 1), 0xDC00) => 6,
+            0xDC00..0xE000 if i > 0 && is(text.get(i - 1), 0xD800) => 6,
+            0xD800..0xE000 => return None,
+            _ => 9,
+        };
+    }
+    if size > crate::string::MAX_LENGTH {
+        return None;
+    }
+    let out = room(short, long, size);
+    let mut at = 0;
+    // The high half of the pair that is open.
+    let mut high = 0;
+    for &u in text {
+        let six = |u: u16, shift: u32| 0x80 | (u >> shift & 0x3F) as u8;
+        let (octets, n) = match u {
+            0..0x100 if t[usize::from(u)] == 1 => {
+                out[at] = u as u8;
+                at += 1;
+                continue;
+            }
+            0x100.. if !utf8 => {
+                let digit = |shift: u32| HEX[usize::from(u >> shift & 15)];
+                let escape = [b'%', b'u', digit(12), digit(8), digit(4), digit(0)];
+                out[at..at + 6].copy_from_slice(&escape);
+                at += 6;
+                continue;
+            }
+            0..0x80 => ([u as u8, 0, 0, 0], 1),
+            _ if !utf8 => ([u as u8, 0, 0, 0], 1),
+            0x80..0x800 => ([0xC0 | (u >> 6) as u8, six(u, 0), 0, 0], 2),
+            0xD800..0xDC00 => {
+                high = u;
+                continue;
+            }
+            0xDC00..0xE000 => {
+                // The bits above the low 10 ones of the code point.
+                let top = (high & 0x3FF) + 0x40;
+                let octets = [
+                    0xF0 | (top >> 8) as u8,
+                    six(top, 2),
+                    0x80 | ((top & 3) << 4) as u8 | (u >> 6 & 15) as u8,
+                    six(u, 0),
+                ];
+                (octets, 4)
+            }
+            _ => ([0xE0 | (u >> 12) as u8, six(u, 6), six(u, 0), 0], 3),
+        };
+        for &o in &octets[..n] {
+            let escape = [b'%', HEX[usize::from(o >> 4)], HEX[usize::from(o & 15)]];
+            out[at..at + 3].copy_from_slice(&escape);
+            at += 3;
+        }
+    }
+    debug_assert_eq!(at, size);
+    Some(&out[..at])
 }
 
 /// What [`unescaped`] does with an escape.

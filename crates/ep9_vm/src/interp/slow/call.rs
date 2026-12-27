@@ -995,6 +995,17 @@ unsafe fn host_entry(cx: &mut Cx, fp: *mut u64, pc: *const u8, acc: u64) -> Opti
             return Some(Ok(v));
         }
     }
+    // (Math.max and its like, whose form takes 2 arguments)
+    if let Some(first) = f.list
+        && leaf::many::knows(fi)
+        // SAFETY: as above.
+        && let Some(v) = unsafe {
+            let args = (fp.offset(first).cast_const(), f.argc);
+            leaf::many::of_list(cx, (fp, f.next), fi, args)
+        }
+    {
+        return Some(Ok(v));
+    }
     #[cfg(test)]
     call::HOST_ENTRY_HITS.with(|h| h.set(h.get() + 1));
     call::fast_hit!(0);
@@ -1384,6 +1395,13 @@ unsafe fn spread_entry(cx: &mut Cx, fp: *mut u64, pc: *const u8) -> Option<Res<u
         }
     };
     let fi = object::function_info(callee);
+    if fixed == 0
+        && leaf::many::knows(fi)
+        // SAFETY: `call` published the live frame `fp`, whose list register holds `list`.
+        && let Some(v) = unsafe { leaf::many::of_array(cx, (fp, next), fi, list) }
+    {
+        return Some(Ok(v));
+    }
     let r = if let Some(h) = fi.host {
         let r =
             call::call_host_from_bytecode(cx, callee, fi, h, this, argc, arg, UNDEFINED, fp, next);
@@ -2125,6 +2143,13 @@ pub(crate) unsafe fn call_forwarder<const N: u32, S: crate::interp::dsl::Scale>(
     // `fp`, or elements of the list in one of them.
     unsafe {
         if apply {
+            // `Math.max.apply(null, array)`
+            if leaf::many::knows(fi) {
+                enter(cx, fp, pc);
+                if let Some(v) = leaf::many::of_array(cx, (fp, next), fi, arg(1)) {
+                    return v;
+                }
+            }
             return match call::forward_list(cx, arg(1)) {
                 Some(ForwardList::Array(n)) => {
                     let list = arg(1);

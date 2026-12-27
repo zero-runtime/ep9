@@ -264,12 +264,15 @@ pub(crate) fn now_ms(cx: &mut Cx<'_>) -> f64 {
 /// The time value of a parsed string: TimeClip of the UTC time, NaN if it does not parse.
 fn parse_time<'s>(cx: &mut Cx<'s>, s: Local<'s, JsString>) -> JsResult<f64> {
     let flat = cx.flatten(s)?;
-    let plain = match cx.json_units(flat) {
-        JsStr::Latin1(t) => parse::parse_plain(t),
-        JsStr::Utf16(_) => None,
+    // (ASCII text: no copy)
+    let ascii = match cx.json_units(flat) {
+        JsStr::Latin1(t) if t.is_ascii() => {
+            Some(parse::parse_plain(t).or_else(|| parse::parse(core::str::from_utf8(t).ok()?)))
+        }
+        _ => None,
     };
-    let parsed = match plain {
-        Some(p) => Some(p),
+    let parsed = match ascii {
+        Some(parsed) => parsed,
         None => parse::parse(&cx.to_rust_string(s)?),
     };
     Ok(match parsed {
@@ -403,11 +406,15 @@ fn date<'s>(
         }
         // 5. numberOfArgs ≥ 2: the local time of the fields.
         _ => {
-            let f = to_fields(cx, args)?;
-            let final_date = make_date(
-                make_day(f[0], f[1], f[2]),
-                make_time(f[3], f[4], f[5], f[6]),
-            );
+            let final_date = if let Some(whole) = whole_fields(args.iter()) {
+                math::time_of_full_year(whole)
+            } else {
+                let f = to_fields(cx, args)?;
+                make_date(
+                    make_day(f[0], f[1], f[2]),
+                    make_time(f[3], f[4], f[5], f[6]),
+                )
+            };
             // k. Let dv be TimeClip(UTC(finalDate)).
             time_clip(utc(cx, final_date))
         }
@@ -420,6 +427,17 @@ fn date<'s>(
     cx.set_slot(o, ObjectClass::Date, DATE_VALUE, Local::number(dv))?;
     // 8. Return O.
     Ok(o.value())
+}
+
+/// The fields of `new Date(y, m, ...)` and Date.UTC for one to seven int32 arguments, with the defaults of the
+/// others; `None` if one is another value.
+#[inline(always)]
+fn whole_fields<'s>(args: impl Iterator<Item = Local<'s>>) -> Option<[i64; 7]> {
+    let mut f = [0, 0, 1, 0, 0, 0, 0];
+    for (slot, a) in f.iter_mut().zip(args) {
+        *slot = i64::from(a.as_int32()?);
+    }
+    Some(f)
 }
 
 /// The fields of Date(y, m, ...) and Date.UTC (§21.4.2.1 step 5, §21.4.3.4 steps 1-8):
@@ -632,6 +650,24 @@ impl Set {
             Set::Hours => 4,
         }
     }
+
+    /// The fields for the arguments `args` (1 to [`Set::arity`]) if all are int32.
+    #[inline(always)]
+    fn whole(self, args: &[Local<'_>]) -> Option<math::Whole> {
+        let mut v = [None; 4];
+        for (slot, a) in v.iter_mut().zip(args) {
+            *slot = Some(i64::from(a.as_int32()?));
+        }
+        Some(match self {
+            Set::Ms => math::Whole::Time([None, None, None, v[0]]),
+            Set::Seconds => math::Whole::Time([None, None, v[0], v[1]]),
+            Set::Minutes => math::Whole::Time([None, v[0], v[1], v[2]]),
+            Set::Hours => math::Whole::Time(v),
+            Set::Date => math::Whole::Date([None, None, v[0]]),
+            Set::Month => math::Whole::Date([None, v[0], v[1]]),
+            Set::FullYear => math::Whole::Date([v[0], v[1], v[2]]),
+        })
+    }
 }
 
 /// The set*/setUTC* steps (§21.4.4.20-31): RequireInternalSlot; t = \[\[DateValue\]\]; ToNumber
@@ -714,13 +750,24 @@ pub(crate) fn set_short<'s>(
         return None;
     }
     let t = this_time_value(cx, this).ok()?;
-    let mut v = [0.0; 4];
-    let n = args.len().min(which.arity());
-    for (slot, a) in v.iter_mut().zip(&args[..n]) {
-        *slot = a.as_number()?;
-    }
     if t.is_nan() {
         return None;
+    }
+    let n = args.len().min(which.arity());
+    if let Some(new) = which.whole(&args[..n]) {
+        let t = if local { local_time(cx, t) } else { t };
+        let u = match math::with_fields(t, new) {
+            Some(u) if local => math::clip(utc(cx, u)),
+            Some(u) => math::clip(u),
+            None => f64::NAN,
+        };
+        cx.set_slot(this, ObjectClass::Date, DATE_VALUE, Local::number(u))
+            .ok()?;
+        return Some(Local::number(u));
+    }
+    let mut v = [0.0; 4];
+    for (slot, a) in v.iter_mut().zip(&args[..n]) {
+        *slot = a.as_number()?;
     }
     let t = if local { local_time(cx, t) } else { t };
     let u = changed(
@@ -740,6 +787,10 @@ pub(crate) fn utc_short<'s>(args: &[Local<'s>]) -> Option<Local<'s>> {
     let mut f = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
     if args.is_empty() {
         return None;
+    }
+    if let Some(whole) = whole_fields(args.iter().copied()) {
+        let t = math::clip(math::time_of_full_year(whole));
+        return Some(Local::number(t));
     }
     for (slot, a) in f.iter_mut().zip(args) {
         *slot = a.as_number()?;

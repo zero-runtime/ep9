@@ -17,7 +17,7 @@
 
 use ep9_vm::{
     Args, Atom, BuiltinDef, BuiltinModule, Cx, IntrinsicDef, IntrinsicId, JsFunction, JsResult,
-    Local, ObjectProps, PropDef, PropKey,
+    JsStr, Local, ObjectProps, PropDef, PropKey,
 };
 
 /// This module's block of builtin ids.
@@ -182,6 +182,10 @@ fn is_ascii_identifier_name(s: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '$' || c == '_')
 }
 
+/// The text of a native function around its name, and the longest name that `toString` puts between them on the stack.
+const NATIVE: (&[u8], &[u8]) = (b"function ", b"() { [native code] }");
+const SHORT_NAME: usize = 64;
+
 /// Function.prototype.toString ( ) (§20.2.3.5).
 fn to_string<'s>(
     cx: &mut Cx<'s>,
@@ -214,6 +218,19 @@ fn to_string<'s>(
     //    func.[[InitialName]].
     //    (Not the `name` property: it may have been redefined or deleted.)
     let name = if let Some(initial_name) = cx.initial_name(func) {
+        // (most names: no vector)
+        let flat = cx.flatten(initial_name)?;
+        if let JsStr::Latin1(name) = cx.json_units(flat)
+            && name.len() <= SHORT_NAME
+        {
+            let mut text = [0; SHORT_NAME + NATIVE.0.len() + NATIVE.1.len()];
+            let mut n = 0;
+            for part in [NATIVE.0, name, NATIVE.1] {
+                text[n..n + part.len()].copy_from_slice(part);
+                n += part.len();
+            }
+            return Ok(cx.new_string_latin1(&text[..n])?.value());
+        }
         cx.to_rust_string(initial_name)?
     } else {
         // 4. If func is an Object and IsCallable(func) is true, return an

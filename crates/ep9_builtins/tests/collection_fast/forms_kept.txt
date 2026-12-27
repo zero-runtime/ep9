@@ -1,0 +1,80 @@
+chain up1up1up1
+value changed new1new1
+valueOf above 51010
+own 514010
+getter 36 false,true,false,true,false,true,false,true
+deleted new1NaN140
+toPrimitive defaultNaNstring
+undefined new1140
+no function TypeError
+Object.prototype OdefaultOdefaultOdefaulttrue
+after new11,2[object Object]
+above above 366
+null TypeError TypeError
+proxy above proxy 12 sym,valueOf,toString
+shapes -1218616160
+functions TypeError true
+primitives number8,number3,data,true,
+changed object,object,data,true,
+getter getnumber,getnumber,data,false,
+above object,object,data,true,
+gone TypeError
+many names 1906436028
+create 0
+Object() object,false,true,[object Number]|object,false,true,[object Number]|object,false,true,[object String]|object,false,true,[object Boolean]|object,false,true,[object BigInt]|object,false,true,[object Symbol]|object,false,true,[object Object]|object,false,true,[object Object]|object,true,true,[object Object]|function,true,true,[object Function]
+bind "bound f0",1,"bound bound f0",1|"bound ",0,"bound bound ",0|"bound max",0,"bound bound max",0|"bound K",0,"bound bound K",0|"bound n中0",0,"bound bound n中0",0|"bound n中1",0,"bound bound n中1",0|"bound n中2",0,"bound bound n中2",0|"bound n中3",0,"bound bound n中3",0|"bound n中4",0,"bound bound n中4",0|"bound n中5",0,"bound bound n中5",0|"bound n中6",0,"bound bound n中6",0|"bound n中7",0,"bound bound n中7",0|"bound n中8",0,"bound bound n中8",0|"bound n中9",0,"bound bound n中9",0|"bound n中10",0,"bound bound n中10",0|"bound n中11",0,"bound bound n中11",0
+bind "bound f0",1,"bound bound f0",1|"bound ",0,"bound bound ",0|"bound max",0,"bound bound max",0|"bound K",0,"bound bound K",0|"bound n中0",0,"bound bound n中0",0|"bound n中1",0,"bound bound n中1",0|"bound n中2",0,"bound bound n中2",0|"bound n中3",0,"bound bound n中3",0|"bound n中4",0,"bound bound n中4",0|"bound n中5",0,"bound bound n中5",0|"bound n中6",0,"bound bound n中6",0|"bound n中7",0,"bound bound n中7",0|"bound n中8",0,"bound bound n中8",0|"bound n中9",0,"bound bound n中9",0|"bound n中10",0,"bound bound n中10",0|"bound n中11",0,"bound bound n中11",0
+true,7,, true,1,7, true,1.5,x,[object Object] 0 8 bound . 1
+errors "Error: m"|"TypeError"|"RangeError: \ud800x中"|"y"|"N\udc00"|"Error"|"5: null"|"Error"|"L: long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long " TypeError true,false,false,false
+symbols "Symbol()"88undefined|"Symbol()"88undefined|"Symbol(a)"99undefined|"Symbol(中\ud800)"1010undefined|"Symbol(along part of a rope long part of a rope long part of a rope 0)"7070undefined|"Symbol(k)"99"k"|"Symbol(Symbol.iterator)"2323undefined true true true TypeError TypeError
+natives function max() { [native code] }|function () { [native code] }|function Map() { [native code] }|function get size() { [native code] }|function values() { [native code] }|function [Symbol.replace]() { [native code] }|function () { [native code] }
+regexps "/a/"|"/a/gimsuy"gimsuy|"/[\\/]\\//dgv"dgv|"/\\/\\n/"|"/(?:)/gy"gy|"/中/g"g
+/a/gg|/a/zzzz|/S/dgvdgv /1/[object Object]
+escape "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\\t\\n\\v\\f\\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f\\x20\\x21\\x22\\x23\\$\\x25\\x26\\x27\\(\\)\\*\\+\\x2c\\x2d\\.\\/0123456789\\x3a\\x3b\\x3c\\x3d\\x3e\\?\\x40ABCDEFGHIJKLMNOPQRSTUVWXYZ\\[\\\\\\]\\^_\\x60abcdefghijklmnopqrstuvwxyz\\{\\|\\}\\x7e" \x39a _a\x2db  "\\ud800中\\x20\\xa0\\ufeffz" 280 -728552482,-59263039,110070361,675520989,983820288,433657856 453 TypeError
+"a中 /?" a%E4%B8%AD%20/? a%E4%B8%AD%20%2F%3F a%u4E2D%20/%3F
+"߿ࠀ￿" %DF%BF%E0%A0%80%EF%BF%BF %DF%BF%E0%A0%80%EF%BF%BF %u07FF%u0800%uFFFF
+"😀&" %F0%9F%98%80& %F0%9F%98%80%26 %uD83D%uDE00%26
+"\ud800" URIError URIError %uD800
+"\udc00x" URIError URIError %uDC00x
+"x\ud800😀" URIError URIError x%uD800%uD83D%uDE00
+"中中中中中中中中中" %E4%B8%AD%E4%B8%AD%E4%B8%AD%E4%B8%AD%E4%270 %E4%B8%AD%E4%B8%AD%E4%B8%AD%E4%B8%AD%E4%270 %u4E2D%u4E2D%u4E2D%u4E2D%u4E2D%u4E2D%u4E180
+"中é 中é 中é " %E4%B8%AD%C3%A9%20%E4%B8%AD%C3%A9%20%E4%720 %E4%B8%AD%C3%A9%20%E4%B8%AD%C3%A9%20%E4%720 %u4E2D%E9%20%u4E2D%E9%20%u4E2D%E9%20%u4E480
+"é" %C3%A9%7F%C2%80 %C3%A9%7F%C2%80 %E9%7F%80
+cases -1946852936 "aς" "σa 中" "STRASSE中"
+max 33NaN3|1.51.5NaN2|00NaN2|NaNNaNNaNNaN|-Infinity-InfinityNaN2|55NaN5|NaNNaNNaNNaN|77NaN7|NaNNaNNaNNaN|88NaN8|99NaN9|6-InfinityNaN6|3333|22NaN2|99NaN9|NaNNaNNaNNaN|00NaN2|77NaN7|NaNNaN4000000000NaN|111111111111111110000111111111111111110000NaN111111111111111110000
+min 11NaN1|-0-0NaN-0|-0-0NaN-0|NaNNaNNaNNaN|InfinityInfinityNaN2|55NaN2|NaNNaNNaNNaN|11NaN1|NaNNaNNaNNaN|11NaN1|22NaN2|2InfinityNaN2|3332|11NaN1|77NaN2|NaNNaNNaNNaN|-0-0NaN-0|11NaN1|NaNNaN-190.5NaN|22NaN2
+hypot 3.7416573867739413.741657386773941NaN4.242640687119286|1.51.5NaN2.5|00NaN2|NaNNaNNaNNaN|00NaN2|55NaN5.385164807134505|NaNNaNNaNNaN|7.6811457478686097.681145747868609NaN7.937253933193772|NaNNaNNaNNaN|8.6023252670426278.602325267042627NaN8.831760866327848|10.0498756211208910.04987562112089NaN10.2469507659596|6.3245553203367590NaN6.6332495807108005|13.41640786499873913.416407864998739613.564659966250534|2.236067977499792.23606797749979NaN3|13.9283882771841213.92838827718412NaN14.07124727947029|NaNNaNNaNNaN|00NaN2|7.3484692283495347.348469228349534NaN7.615773105863909|NaNNaN4000000000.0000052NaN|111111111111111110000111111111111111110000NaN111111111111111110000
+fromCharCode "\u0001\u0002\u0003""\u0001\u0002\u0003""\u0001\u0002\u0003\u0000""\u0002\u0001\u0002\u0003"|"\u0001\u0000\u0000""\u0001\u0000\u0000""\u0001\u0000\u0000\u0000""\u0002\u0001\u0000\u0000"|"\u0000\u0000""\u0000\u0000""\u0000\u0000\u0000\u0000""\u0002\u0000\u0000"|"\u0000\u0001\u0002""\u0000\u0001\u0002""\u0000\u0001\u0002\u0000""\u0002\u0000\u0001\u0002"|"""""\u0000\u0000\u0000\u0000""\u0002"|"\u0005""\u0005""\u0005\u0000\u0000\u0000""\u0002\u0005"|"\u0001\u0000\t""\u0001\u0000\t""\u0001\u0000\t\u0000""\u0002\u0001\u0000\t"|"\u0001\u0007\u0003""\u0001\u0007\u0003""\u0001\u0007\u0003\u0000""\u0002\u0001\u0007\u0003"|"\u0001\u0000\u0000""\u0001\u0000\u0000""\u0001\u0000\u0000\u0000""\u0002\u0001\u0000\u0000"|"\u0003\b\u0001""\u0003\b\u0001""\u0003\b\u0001\u0000""\u0002\u0003\b\u0001"|"\u0004\t\u0002""\u0004\t\u0002""\u0004\t\u0002\u0000""\u0002\u0004\t\u0002"|"\u0006\u0002""""\u0000\u0000\u0000\u0000""\u0002\u0006\u0002"|"\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003""\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003""\u0003\u0003\u0003\u0003""\u0002\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003\u0003"|"\u0001\u0002""\u0001\u0002""\u0001\u0002\u0000\u0000""\u0002\u0001\u0002"|"\u0007\b\t""\u0007\b\t""\u0007\b\t\u0000""\u0002\u0007\b\t"|"\u0003\u0000\f""\u0003\u0000\f""\u0003\u0000\f\u0000""\u0002\u0003\u0000\f"|"\u0000\u0000""\u0000\u0000""\u0000\u0000\u0000\u0000""\u0002\u0000\u0000"|"\u0001\u0002\u0007""\u0001\u0002\u0007""\u0001\u0002\u0007\u0000""\u0002\u0001\u0002\u0007"|"ABｂ⠀\u0000\u0000""ABｂ⠀\u0000\u0000""ABｂ⠀""\u0002ABｂ⠀\u0000\u0000"|"耀\u0002""耀\u0002""耀\u0002\u0000\u0000""\u0002耀\u0002"
+steps 64
+widths 0,0,0,false,false,false|1,-1,0,false,false,false|5,-5,134217727,false,false,false|5,-5,268435455,false,false,false|5,-5,10141204801825835211973625643007,true,false,false|5,-5,20282409603651670423947251286015,true,true,true|5,-5,91343852333181432387730302044767688728495783935,true,true,true
+index above 44 44
+dates 7,25,7,7,true,6
+valueOf 10,26,10,9,false,9
+back 7,25,7,7,true,6
+own 18,30,18,9,false,17
+setTime 11,-1-1,00,00,86400000000000008640000000000000,-8640000000000000-8640000000000000,NaNNaN,NaNNaN,NaNNaN,77,00
+iterator changed 99,3
+units "λμνξοπρςστ" 300 "AB￿A" TypeError TypeError 64
+gap undefined 122 200 -1194740482
+gap 1 193 827 555317540
+gap 4 301 2474 2011781664
+gap 10 517 5768 -871891808
+gap 20 517 5768 -871891808
+gap "\t" 193 827 -635153451
+gap "--" 229 1376 -1428919744
+gap "中" 193 827 -1816968935
+gap "xxxxxxxxxxxx" 517 5768 -275111008
+gap 2 229 1376 397020832
+"{\n  \"i\": 1,\n  \"s\": \"q\\\"\\n中\",\n  \"n\": null,\n  \"b\": true,\n  \"d\": 1.5,\n  \"nan\": null,\n  \"e\": {},\n  \"l\": [],\n  \"o\": {\n    \"x\": [\n      1,\n      null,\n      null,\n      [\n        2\n      ]\n    ]\n  },\n  \"j\": \"j!\",\n  \"w\": \"w\",\n  \"中\": 0\n}"
+"{\n \"a\": 1,\n \"b\": [\n  2,\n  3\n ]\n}" "{\n \"a\": 2,\n \"b\": [\n  3,\n  4\n ]\n}"
+narrow 2"xa",2"éa",2"中丮"
+narrow 18"axa",18"aéa",15"中中丮"
+narrow 80"axa",80"aéa",67"丮中丮"
+narrow 400"axa",400"aéa",333"中丮中"
+replace "n text, plain text, " 121,-1,84,121,84,-1,121,-1,84,121,84,-1,121,-1,84,121,84,-1 true
+replace "n text, plain text, " 1129,-1,1092,1129,1092,-1,1129,-1,1092,1129,1092,-1,1129,-1,1092,1129,1092,-1 true
+replace "n text, plain text, " 9037,-1,9000,9037,9000,-1,9037,-1,9000,9037,9000,-1,9037,-1,9000,9037,9000,-1 true
+replace " 中, wide 中, wide 中, " 113,-1,88,113,88,-1,113,-1,88,113,88,-1,113,-1,88,113,88,-1 true
+replace " 中, wide 中, wide 中, " 1121,-1,1096,1121,1096,-1,1121,-1,1096,1121,1096,-1,1121,-1,1096,1121,1096,-1 true
+replace " 中, wide 中, wide 中, " 9025,-1,9000,9025,9000,-1,9025,-1,9000,9025,9000,-1,9025,-1,9000,9025,9000,-1 true
+split 80 77 true

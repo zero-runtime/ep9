@@ -20,12 +20,14 @@
 use ep9_heap::GlobalHandle;
 
 use super::ic::{SLOT, Site, T, each, int, key, method, object_prototype, object_with};
+use crate::abi::ready;
 use crate::accessor;
 use crate::bound;
 use crate::error::FrameRef;
 use crate::frame::UNDEFINED;
 use crate::ic::{Front, State};
 use crate::interp::{Cx as Vm, EXIT_STUB, slow};
+use crate::kinds;
 use crate::layout::NativeCx;
 use crate::native::RUNTIME_TABLE;
 use crate::object::{self, attr};
@@ -474,6 +476,7 @@ fn what_gets_no_entry() {
 #[test]
 fn every_collection_empties_the_caches() {
     each(|c| {
+        let stress = c.heap.gc_stress != 0;
         let mut t = T::new(c, &[Site::Get("x")]);
         let o = table(t.rt(), object_prototype(t.rt()));
         let f = method(t.rt(), "f");
@@ -484,9 +487,21 @@ fn every_collection_empties_the_caches() {
         t.rt().shape_cache.above().find(t.rt(), o, k, Use::Name);
         assert_eq!(get(&t), Some((UNDEFINED, 0)));
         bound::bind_plain(t.rt(), f, UNDEFINED, 0, |_| UNDEFINED).unwrap();
+        // The kept fields, first shapes, reads and atoms of the builtins (`abi/ready.rs`).
+        let name = key(t.rt(), "name");
+        for _ in 0..2 {
+            assert!(ready::get(&mut t.iso.cx, f, name).is_ok());
+        }
+        let rt = t.rt();
+        ready::of(rt).find_on_primitive(rt, f, name);
+        ready::of(rt).root_shape(rt, object_prototype(rt), kinds::OBJECT, 4);
+        ready::of(rt).atom_of_text(rt, "aNameOfNoProgram");
+        let kept_now = ready::of(rt).kept();
+        assert!(!kept_now.contains(&0) || stress, "{kept_now:?}");
         t.collect();
         assert_eq!(get(&t), None);
         assert!(t.rt().shape_cache.binds().is_empty());
+        assert_eq!(ready::of(t.rt()).kept(), [0; 4]);
         t.release(kept_k);
         t.release_all(kept);
     });

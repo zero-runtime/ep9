@@ -22,8 +22,8 @@ use ep9_vm::{
 
 use crate::date::math as fields;
 use crate::{
-    array, array_buffer, atomics, boolean, collections, data_view, date, function, global, math,
-    number, object, promise, reflect, regexp, short, string, symbol, typed_array,
+    array, array_buffer, atomics, bigint, boolean, collections, data_view, date, function, global,
+    math, number, object, promise, reflect, regexp, short, string, symbol, typed_array,
 };
 
 /// The id of the method `name` that `module` installs on `target`. A name that is not there does
@@ -187,7 +187,7 @@ macro_rules! leaves {
      [$($date:literal, $local:literal, $field:path;)*]
      [$($shorts:path, $short_on:ident, $short_name:literal, $count:tt => $answer:ident;)*]
      $($module:path, $target:ident: { $($name:literal => $form:ident),* $(,)? })*) => {
-        &sorted([$((
+        &sorted([(ep9_vm::DATE_IDS[0], leaf::DATE_TO_PRIMITIVE), $((
             const { constructor(&$ctors, IntrinsicId::$ctor) },
             leaf::$of,
         ),)* $((
@@ -215,6 +215,7 @@ macro_rules! leaves {
 /// The marks of [`crate::TABLE`].
 pub(crate) const LEAVES: &[(BuiltinId, Leaf)] = leaves! {
     [string::MODULE, String => STRING;
+     number::MODULE, Number => NUMBER;
      collections::MODULE, Map => NEW_MAP;
      collections::MODULE, Set => NEW_SET;
      collections::MODULE, WeakMap => NEW_WEAK_MAP;
@@ -296,6 +297,7 @@ pub(crate) const LEAVES: &[(BuiltinId, Leaf)] = leaves! {
      object::MODULE, Object, "isFrozen", 1 => object_is_closed;
      object::MODULE, Object, "isSealed", 1 => object_is_closed;
      object::MODULE, ObjectPrototype, "propertyIsEnumerable", 1 => object_is_enumerable;
+     regexp::MODULE, RegExpPrototype, "flags", get => regexp_flags;
      regexp::MODULE, RegExpPrototype, "source", get => regexp_source;
      typed_array::MODULE, TypedArray, "from", any => typed_from;
      typed_array::MODULE, TypedArray, "of", list => typed_of;
@@ -412,6 +414,10 @@ pub(crate) const LEAVES: &[(BuiltinId, Leaf)] = leaves! {
     }
     number::MODULE, NumberPrototype: { "toString" => NUMBER_TO_STRING, "valueOf" => NUMBER_VALUE }
     global::MODULE, GlobalObject: { "isFinite" => IS_FINITE, "isNaN" => IS_NAN }
+    global::MODULE, Error: { "isError" => ERROR_IS_ERROR }
+    symbol::MODULE, Symbol: { "for" => SYMBOL_FOR, "keyFor" => SYMBOL_KEY_FOR }
+    symbol::MODULE, SymbolPrototype: { "toString" => SYMBOL_TO_STRING }
+    bigint::MODULE, BigInt: { "asIntN" => BIGINT_AS_INT_N, "asUintN" => BIGINT_AS_UINT_N }
     boolean::MODULE, BooleanPrototype: { "toString" => BOOLEAN_TO_STRING, "valueOf" => BOOLEAN_VALUE }
     string::MODULE, String: { "fromCharCode" => STRING_FROM_CHAR_CODE }
     array::MODULE, Array: { "isArray" => ARRAY_IS_ARRAY }
@@ -456,7 +462,7 @@ pub(crate) const LEAVES: &[(BuiltinId, Leaf)] = leaves! {
         "setUint32" => VIEW_SET_UINT32,
         "setUint8" => VIEW_SET_UINT8,
     }
-    date::MODULE, DatePrototype: { "getTime" => DATE_VALUE, "valueOf" => DATE_VALUE }
+    date::MODULE, DatePrototype: { "getTime" => DATE_VALUE, "setTime" => DATE_SET_TIME, "valueOf" => DATE_VALUE }
     object::MODULE, ObjectPrototype: { "hasOwnProperty" => OBJECT_HAS_OWN_PROPERTY }
     regexp::MODULE, RegExpPrototype: { "exec" => REGEXP_EXEC, "test" => REGEXP_TEST }
     regexp::MODULE, StringPrototype: { "match" => STRING_MATCH, "search" => STRING_SEARCH }

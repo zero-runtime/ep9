@@ -12,6 +12,7 @@
 use ep9_value::JsResult;
 
 use super::{Cx, FlatStr, JsString, Local};
+use crate::builtins::BuiltinId;
 use crate::numconv;
 use crate::string::{self, JsStr, MAX_STRING_LENGTH, steps};
 use crate::{kinds, object};
@@ -86,6 +87,16 @@ impl<'s> Cx<'s> {
         }
         let source = object::slot_get(r, crate::regexp::slot::SOURCE);
         kinds::is_string(source).then(|| Self::local(source))
+    }
+
+    /// [`Cx::regexp_has_initial_flags`], known from the check of an earlier call of it; false if there was
+    /// none. Not a GC point.
+    pub fn regexp_has_checked_flags(
+        &self,
+        rx: impl Into<Local<'s>>,
+        getters: &[BuiltinId; 9],
+    ) -> bool {
+        crate::regexp::has_checked_flags(self.rt(), rx.into().bits(), getters)
     }
 
     /// StringPad ( `s`, `to`, `fill`, placement ) (§22.1.3.17.2): `s` with copies of `fill` (`None`: a

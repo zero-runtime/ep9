@@ -357,6 +357,9 @@ pub(crate) fn substrings(rt: &Runtime, s: u64, spans: &[(u32, u32)]) -> Option<u
     Some(new_array(rt, shape, list, spans.len()))
 }
 
+/// From this count of units on [`single_units`] asks [`ascii_units`] first.
+const MANY_UNITS: usize = 64;
+
 /// A new Array of the first `n` code units of `s`, each a string. The strings of Latin-1 units are in the
 /// table of the isolate, so for a Latin-1 string this is one load and one store per unit. `None`, with nothing
 /// done, as [`substrings`] says. GC point: `s` lives in this frame.
@@ -365,6 +368,11 @@ pub(crate) fn single_units(rt: &Runtime, s: u64, n: usize) -> Option<u64> {
         return None;
     }
     let s = string::flatten_rt(rt, s);
+    if n >= MANY_UNITS
+        && let Some(a) = ascii_units(rt, s, n)
+    {
+        return Some(a);
+    }
     // The first use of a unit makes its string (GC point); after this loop each one is there.
     let made = string::with_text(s, |t| match t {
         JsStr::Latin1(t) => Some(t[..n].iter().all(|&c| rt.single_char(c) != UNDEFINED)),
@@ -382,6 +390,28 @@ pub(crate) fn single_units(rt: &Runtime, s: u64, n: usize) -> Option<u64> {
     let shape = array_shape(rt)?;
     let list = string::with_text(s, |t| match t {
         JsStr::Latin1(t) => new_elements(rt, n, |i| rt.single_char(t[i])),
+        JsStr::Utf16(_) => unreachable!("a Latin-1 string"),
+    });
+    crate::call::fast_hit!(34);
+    let a = new_array(rt, shape, list, n);
+    core::hint::black_box(&s);
+    Some(a)
+}
+
+/// [`single_units`] of a flat string `s` with only ASCII in its first `n` units, else `None`: the string of each
+/// ASCII character is made at the first use, so there is no look at each unit. GC point: `s` lives in this frame.
+#[inline(never)]
+fn ascii_units(rt: &Runtime, s: u64, n: usize) -> Option<u64> {
+    if !string::with_text(s, |t| matches!(t, JsStr::Latin1(t) if t[..n].is_ascii())) {
+        return None;
+    }
+    crate::abi::ready::of(rt).make_ascii_chars(rt);
+    let shape = array_shape(rt)?;
+    let list = string::with_text(s, |t| match t {
+        JsStr::Latin1(t) => {
+            let t = &t[..n];
+            new_elements(rt, t.len(), |i| rt.single_char(t[i]))
+        }
         JsStr::Utf16(_) => unreachable!("a Latin-1 string"),
     });
     crate::call::fast_hit!(34);

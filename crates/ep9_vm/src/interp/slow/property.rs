@@ -43,7 +43,7 @@ use crate::conv::{self, Res, describe};
 use crate::error::{not_implemented, throw_error};
 use crate::exotic;
 use crate::feedback;
-use crate::frame::{HOLE, NULL, UNDEFINED};
+use crate::frame::{FALSE, HOLE, NULL, TRUE, UNDEFINED};
 use crate::ic;
 use crate::interp::Cx;
 use crate::key;
@@ -51,7 +51,7 @@ use crate::kinds::{is_function, is_symbol};
 use crate::object::{self, attr, is_object, own_get};
 use crate::property;
 use crate::props;
-use crate::runtime::{Atom, ErrorKind, Root};
+use crate::runtime::{Atom, ErrorKind, Root, Runtime, val};
 use crate::shape;
 use crate::shape_cache::above::Use;
 use crate::string;
@@ -486,6 +486,7 @@ pub(crate) fn get_named_as<const FRAME: bool>(
         },
         Some(ic::Front::Holder(h)) => get_from_holder(cx, fp, pc, o, key, h),
         Some(ic::Front::Generic) => get_generic(cx, fp, pc, o, key),
+        None if let Some(v) = kept_of_primitive(cx.rt(), o, key) => v,
         None if info(fp).vector.get() == UNDEFINED && is_object(o) => {
             get_named_first::<FRAME>(cx, fp, pc, o, key)
         }
@@ -586,6 +587,20 @@ fn get_named_entry<const FRAME: bool>(
     stored_value_as::<FRAME>(cx, fp, pc, o, (v, a))
 }
 
+/// The method (or other data property) `key` of the number or boolean `b`, if its prototype has it itself and
+/// [`get_named_miss`] found it there before (`Ready::on_primitive`). Not a GC point.
+#[inline(always)]
+fn kept_of_primitive(rt: &Runtime, b: u64, key: u64) -> Option<u64> {
+    let of = if val(b).is_number() {
+        Root::NumberPrototype
+    } else if b == TRUE || b == FALSE {
+        Root::BooleanPrototype
+    } else {
+        return None;
+    };
+    crate::abi::ready::of(rt).on_primitive(rt.root(of), key)
+}
+
 /// [`get_named`] with no answer from its front ([`ic::front`]). GC point.
 #[inline(never)]
 fn get_named_miss(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64, slot: u32) -> u64 {
@@ -593,13 +608,17 @@ fn get_named_miss(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64, sl
     let vector = feedback::vector(info(fp));
     // The front has answered this (with no vector: [`get_named_first`]).
     debug_assert!(!dictionary_case_known(vector, slot, o));
-    // A number, a boolean, a symbol or a BigInt has no case: GetV (§7.3.3) walks from its prototype. (A
-    // name with no value there takes the way below.)
+    // A number, a boolean, a symbol or a BigInt has no case: GetV (§7.3.3) walks from its prototype, and a name
+    // that no object there has is undefined.
     if !is_object(o)
         && !object::is_string(o)
         && let Some(p) = property::primitive_proto(rt, o)
-        && let Some(hit) = property::stored_get(rt, p, key)
-        && hit != (UNDEFINED, 0)
+        && let Some(hit) = if val(o).is_number() || o == TRUE || o == FALSE {
+            crate::abi::ready::of(rt).find_on_primitive(rt, p, key)
+        } else {
+            // ([`kept_of_primitive`] does not ask for these)
+            property::stored_get(rt, p, key)
+        }
     {
         return stored_value(cx, fp, pc, o, hit);
     }
