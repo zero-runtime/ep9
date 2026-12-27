@@ -1148,6 +1148,7 @@ fn the_front_of_a_named_load_reads_the_case() {
         define_accessor(t.rt(), own_getter, "length", ga, UNDEFINED);
         let dictionary = object_with(t.rt(), op, &[("a", int(0)), ("length", int(3))]);
         props::own_delete(t.rt(), dictionary, key(t.rt(), "a"));
+        props::to_dictionary(t.rt(), dictionary);
         assert!(shape::is_dictionary(shape_of(dictionary)));
         let wrapper = {
             let s = crate::string::new_string(t.rt(), "four");
@@ -1510,9 +1511,9 @@ fn each_way_out(mut t: T, has: bool, label: &str) -> [u32; 2] {
     // frame of the loop too, from the general path.
     let table = object_with(t.rt(), op, &[("gone", int(0)), ("y", int(7))]);
     define_accessor(t.rt(), table, "x", plain, setter);
+    props::to_dictionary(t.rt(), table);
     let gone = key(t.rt(), "gone");
     props::own_delete(t.rt(), table, gone);
-    assert!(shape::is_dictionary(shape_of(table)));
     let kept_table = t.keep_all(&[table]);
     for _ in 0..3 {
         t.ok(0, table, UNDEFINED);

@@ -475,7 +475,7 @@ print(hot(o => o.set(i => 1).length, p), hot(o => o.set(null), p), hot(P.of, p))
 for (var w of [{}, [], 'str', 5, true, Symbol.iterator, () => 1, new Proxy(p, {}), Object.create(p)]) print(T(() => hot(P.of, w)), P.of(q));
 print(T(() => P.of(null))); print(T(() => P.of(undefined)));
 // A private name on an array, a function, a proxy, a frozen object and an object in dictionary mode.
-var arr = new R([1, 2]), fn = new R(function () {}), px = new R(new Proxy({}, {})), fr = Object.freeze(new R({})), di = {}; for (var i = 0; i < 40; i++) di['k' + i] = i; delete di.k3; new R(di);
+var arr = new R([1, 2]), fn = new R(function () {}), px = new R(new Proxy({}, {})), fr = Object.freeze(new R({})), di = {}; for (var i = 0; i < 40; i++) di['k' + i] = i; for (i = 3; i < 33; i++) delete di['k' + i]; new R(di);
 print(hot(R.of, arr), hot(R.of, fn), hot(R.of, px), hot(R.of, fr), hot(R.of, di)); print(hot(o => o[1] + o.length, arr));
 // Two evaluations of one class: other private names at one site.
 function mk() { return class { #v; constructor(v) { this.#v = v; } static of(o) { return o.#v; } }; }

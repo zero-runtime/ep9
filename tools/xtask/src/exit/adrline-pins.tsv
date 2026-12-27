@@ -480,8 +480,8 @@ history	H17-object-layout.md	crates/ep9_vm/src/shape.rs:1721-1726	| 4 Data (M7-P
 # TA-1 fixer: H18:54 and 55 name object.rs 1069 (`element_at`) and 1037 (`double_bits`) at HEAD, and each
 # number was an older H18 token of the other line (0ec3c00d, ad9cc525), so the diff map would read
 # it from there: each is pinned to its line at HEAD.
-pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1089	crates/ep9_vm/src/object.rs	^fn element_at\(e\: CellPtr\, i\: u32\)	0
-pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1052	crates/ep9_vm/src/object.rs	^pub\(crate\) fn double_bits\(v\: u64\)	0
+pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1091	crates/ep9_vm/src/object.rs	^fn element_at\(e\: CellPtr\, i\: u32\)	0
+pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1054	crates/ep9_vm/src/object.rs	^pub\(crate\) fn double_bits\(v\: u64\)	0
 # TypedArray TA-4 R1: the H31 TA-3 fill row (2026-11-12) records link_prototypes at builtins.rs:2030
 # of 3e3182c8; TA-4 R1 moved the line to 2036 (the body line 71 cites 2036).
 history	H31-fuse-registry.md	crates/ep9_vm/src/builtins.rs:2030	| 2026-11-12 | fill (proposed; H31 is Frozen (API): README §3.2 "Frozen part" fill, the orchestrator, the review record and gate output (the TA-3 R1 acceptance logs)	3e3182c8	if !is_object\(c\) \|\| !is_object\(p\) \|\| !crate::property::set_prototype_of\(rt, c, p\) \{
@@ -686,7 +686,7 @@ pin	H02-bytecode-abi.md	crates/ep9_frontend/src/bytecodegen/regopt.rs:31	crates/
 # GC rule, now 43-45), so the diff map would move the new cite too.
 pin	13-execution-modes.md	crates/ep9_vm/src/interp/keepcall.rs:40-42	crates/ep9_vm/src/interp/keepcall.rs	^//! \- \*\*Stack\.\*\* No `nostack` option	0	^//!   and 8 bytes; Win64\: 8 pushes	0
 # Wave 3 (2026-12-22): the probe of the cold 0x21 body keeps its line, but its text changed (no closure after it).
-pin	H16-ics-and-feedback.md	crates/ep9_vm/src/ic.rs:1863	crates/ep9_vm/src/ic.rs	^    let h \= stub_cache\:\:probe\(rt, stub_cache\:\:Op\:\:Load, id, key\)\?;	0
+pin	H16-ics-and-feedback.md	crates/ep9_vm/src/ic.rs:1868	crates/ep9_vm/src/ic.rs	^    let h \= stub_cache\:\:probe\(rt, stub_cache\:\:Op\:\:Load, id, key\)\?;	0
 # A budget GC at the poll (2026-12-23): the rule of the stale stack word keeps its line, but its text changed (which words these are).
 pin	H16-ics-and-feedback.md	crates/ep9_heap/src/css.rs:14	crates/ep9_heap/src/css.rs	^//! \- A stale word can keep a dead cell\.	0
 # T1 text reads the stub cache itself since 2026-12-23: the dated row cites the old rule of the module docs.
@@ -696,7 +696,7 @@ history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:232	`carg
 history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:232	Checked at 8f82862. (1) 2 moves	05ed586a1	if rt\.kept_objects\.is_pending\(\) \{
 history	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:232	`cargo xtask adr-lint --base m4-p5` at f618a85: 2 FIX lines	05ed586a1	if rt\.kept_objects\.is_pending\(\) \{
 # T0-CONSTRUCT (2026-12-25): the comments on the count of a construct site and on the words of its frames changed in place.
-pin	H25-sandbox-readiness.md	crates/ep9_vm/src/construct_ic.rs:482-483	crates/ep9_vm/src/construct_ic.rs	^/// `call\:\:push_construct_stub\(cx, caller_fp, this, called, next_pc\)` and then$	0	^/// `call\:\:push_frame\(stub, 	0
+pin	H25-sandbox-readiness.md	crates/ep9_vm/src/construct_ic.rs:483-484	crates/ep9_vm/src/construct_ic.rs	^/// `call\:\:push_construct_stub\(cx, caller_fp, this, called, next_pc\)` and then$	0	^/// `call\:\:push_frame\(stub, 	0
 pin	H25-sandbox-readiness.md	crates/ep9_vm/src/array_buffer.rs:1745	crates/ep9_vm/src/array_buffer.rs	^    slots\[dv_slot::DATA\] = ExternalRef::to_word\(ExternalRef::new\(data\)\);$	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/builtins.rs:104	crates/ep9_vm/src/builtins.rs	^pub enum IntrinsicId \{	0
 pin	13-execution-modes.md	crates/ep9_vm/src/construct_ic.rs:27-28	crates/ep9_vm/src/construct_ic.rs	^//! \- The count of a handler counts the constructs of the cold path \(saturating\); a hit writes nothing$	0	^//!   \(V9\-D6\)\. The count of a site with no handler counts every construct, 	0
@@ -708,10 +708,10 @@ pin	13-execution-modes.md	crates/ep9_vm/src/interp/ops.rs:2002-2010	crates/ep9_v
 # DEBUGGER: H29:287 names the attribute over `impl NativeCx` by a line number that it had at an older commit too, for another line.
 pin	H29-deopt-contract.md	crates/ep9_vm/src/native.rs:1416	crates/ep9_vm/src/native.rs	^/// The deopt part of the spike API \(M5\-P1 SPIKEC\-5\)	-1
 # first-mobx (2026-12-27): the diff map gives this cite the line of `entry_fi`, 12 lines on.
-pin	H14-frames-and-dispatch.md	crates/ep9_vm/src/ic.rs:2950	crates/ep9_vm/src/ic.rs	^pub\(crate\) const V\_NL1\: u8 \= 1 << 1;$	0
+pin	H14-frames-and-dispatch.md	crates/ep9_vm/src/ic.rs:2955	crates/ep9_vm/src/ic.rs	^pub\(crate\) const V\_NL1\: u8 \= 1 << 1;$	0
 # ERROR-STACK (2026-12-27): 3 cites whose new number stood in the same doc line at an older commit too, for another line.
-pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1230	crates/ep9_vm/src/object.rs	pub\(crate\) fn grown_capacity\(cap\: usize	0
-pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1263	crates/ep9_vm/src/object.rs	pub\(crate\) fn array_set_sparse\(rt\: \&Runtime	0
+pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1232	crates/ep9_vm/src/object.rs	pub\(crate\) fn grown_capacity\(cap\: usize	0
+pin	H18-elements-kinds.md	crates/ep9_vm/src/object.rs:1265	crates/ep9_vm/src/object.rs	pub\(crate\) fn array_set_sparse\(rt\: \&Runtime	0
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/abi/jobs.rs:247	crates/ep9_vm/src/abi/jobs.rs	                if \!rt\.kept_objects\.is_pending\(\) \{	0
 # BUILTIN-MAP-2B: H17:335 is a review row of an older commit, and the line of wrapper.rs that it names changed. H19:61 names `to_number` by a
 # line number that it had at an older commit too, for another line.

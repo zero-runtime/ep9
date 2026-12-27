@@ -1562,6 +1562,7 @@ path: ep9_vm::StackFrame = abi::StackFrame
 path: ep9_vm::StackHooks = abi::StackHooks
 path: ep9_vm::abi::StackFrame
 path: ep9_vm::abi::StackHooks
+abi: impl<'s> Cx<'s> :: pub fn set_own_integrity(&mut self, impl Into<Local<'s, JsObject>>, bool) -> JsResult<bool>
 abi: #[derive(Clone, Copy, Debug)] pub enum HostKey { Text(&'static str), Symbol(WellKnownSymbol), For(&'static str), Item(u32) }
 abi: #[derive(Default)] pub struct HostTable { .. }
 abi: impl From<&'static str> for HostKey

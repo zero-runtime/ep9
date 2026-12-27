@@ -1020,8 +1020,7 @@ fn a_named_ic_case_stops_at_a_view() {
     });
 }
 
-/// A view that becomes a dictionary (a new prototype, `object::set_proto`; a delete of a named
-/// property) keeps its kind, its fixed fields and its elements (`object::fixed_count` of a view
+/// A view that becomes a dictionary keeps its kind, its fixed fields and its elements (`object::fixed_count` of a view
 /// kind is 4, needs N3).
 #[test]
 fn a_view_as_a_dictionary_keeps_its_fields() {
@@ -1036,6 +1035,8 @@ fn a_view_as_a_dictionary_keeps_its_fields() {
         assert!(property::set_prototype_of(cx.rt(), v, op));
         let k = key(cx.rt(), "other");
         assert!(property::internal_delete(cx, v, k).unwrap());
+        assert!(!shape::is_dictionary(shape::shape_of(v)));
+        crate::props::to_dictionary(cx.rt(), v);
         assert!(shape::is_dictionary(shape::shape_of(v)));
         assert_eq!(elements::kind_of(v), ek::TYPED_FIXED);
         assert!(elements::storage_form_ok(v));

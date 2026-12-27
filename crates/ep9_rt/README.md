@@ -838,10 +838,11 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
   `Headers`, `Request`, `Response`, `console`, `structuredClone`, `DOMException` and a write of
   `process`): it keeps the global object in a fast shape, so the inline caches of global reads
   stay. Some cases still move the global to dictionary mode (correct, slower), for example: a
-  key behind the lazy one is not configurable (`var` of a classic script) or a symbol; more
-  than 256 keys are behind it; the global is not extensible; user code changes attributes on
-  it, deletes a key that is not the last one, gives it a new prototype, or adds so many keys
-  that it has more than 1,020 properties (the private names of the runtime count too). Each
+  symbol is behind the lazy one; more than 256 keys are behind it, or more than 64 and one of
+  them is not configurable (`var` of a classic script); the global is not extensible; user code
+  changes attributes on it, deletes keys that are not the last one or gives it a new prototype,
+  with more than 64 keys behind the changed one or again and again; it has more than 1,020
+  properties (the private names of the runtime count too). Each
   first read or write also gives the global a new shape, and the cache of one read in the code
   holds 4 shapes: a read that runs under 5 or more of them has no cache from then on.
 - `node:events` takes an EventTarget in `once`, `on`, `getEventListeners`, `listenerCount`,

@@ -387,9 +387,11 @@ fn the_key_cache_gives_one_array_per_shape_until_the_chain_changes() {
     put(cx, d, &["a", "b", "c"]);
     assert!(cached(list(cx, d.bits()).0));
     assert!(cx.delete(d, "a").unwrap());
-    let dictionary = shape::is_dictionary(shape::shape_of(d.bits()));
     let (a, k) = list(cx, d.bits());
-    assert!(cached(a) != dictionary && k == "b,c");
+    assert!(cached(a) && k == "b,c"); // (a refit: a fast shape)
+    crate::props::to_dictionary(rt, d.bits());
+    let (a, k) = list(cx, d.bits());
+    assert!(!cached(a) && k == "b,c");
     // A collection empties the table; the array of a loop that runs stays whole.
     let e = cx.new_object();
     put(cx, e, &["q", "r"]);

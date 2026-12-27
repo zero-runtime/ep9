@@ -144,7 +144,7 @@ fn json_members_declines_each_failed_guard() {
         assert_eq!(got, None, "{name}");
         assert_eq!(units, 0, "{name}: no unit");
     }
-    with_cx(false, |cx, _rt| {
+    with_cx(false, |cx, rt| {
         let arr = cx.new_array();
         cx.set(arr, "x", Local::int32(1), true).unwrap();
         check(cx, arr.into(), "an Array with a named property");
@@ -169,11 +169,18 @@ fn json_members_declines_each_failed_guard() {
             cx.set(deleted, k, Local::int32(1), true).unwrap();
         }
         cx.delete(deleted, "b").unwrap();
-        check(cx, deleted, "a deleted property (dictionary mode)");
+        let want = ["a=1", "c=1"].map(String::from).to_vec();
+        assert_eq!(members(cx, deleted), (Some(want), 4), "a deleted property");
+        crate::props::to_dictionary(rt, deleted.bits());
+        check(cx, deleted, "dictionary mode");
         let ne = cx.new_object();
         cx.set(ne, "a", Local::int32(1), true).unwrap();
         cx.prevent_extensions(ne).unwrap();
-        check(cx, ne, "not extensible (dictionary mode)");
+        assert_eq!(
+            members(cx, ne),
+            (Some(vec!["a=1".to_string()]), 2),
+            "not extensible"
+        );
         // The last property deleted: the parent shape again, a fast one.
         let last = cx.new_object();
         for k in ["a", "b"] {
@@ -216,9 +223,10 @@ fn json_members_reads_the_object_again_after_each_callback() {
                             cx.set(o, "b", s, true).unwrap();
                         }
                         "b=B" => {
-                            // A delete that is not the last: dictionary mode.
+                            // The deletes keep a fast shape; then dictionary mode.
                             cx.delete(o, "c").unwrap();
                             cx.delete(o, "d").unwrap();
+                            crate::props::to_dictionary(rt, o.bits());
                             cx.set(o, "g", Local::int32(9), true).unwrap();
                             for _ in 0..3 {
                                 let _ = cx.new_object();

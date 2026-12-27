@@ -405,9 +405,9 @@ for (var lock of [Object.freeze, Object.seal, Object.preventExtensions]) {
     print(lock.name, seen.size, [...seen][0]);
   }
 }
-// Dictionary mode by many properties and by a delete: before the add, and after it.
+// Dictionary mode by many properties and by many deletes: before the add, and after it.
 function many(o) { for (var i = 0; i < N; i++) o['p' + i] = i; return o; }
-function del(o) { o.a = 1; o.b = 2; o.c = 3; delete o.a; return o; }
+function del(o) { for (var i = 0; i < 40; i++) o['q' + i] = i; for (i = 0; i < 39; i++) delete o['q' + i]; return o; }
 for (var dict of [many, del]) {
   var seen = new Set();
   for (var i = 0; i < 3; i++) {

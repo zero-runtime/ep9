@@ -1333,7 +1333,7 @@ const CASES: &[Case] = &[
               var f = Object.freeze(fresh(4)), se = Object.seal(fresh(4)), ne = Object.preventExtensions(fresh(4));\n\
               r.push(addx(f, 1), addx(se, 2), addx(ne, 3));\n\
               [f, se, ne].forEach(function (o) { try { saddx(o, 4); } catch (e) { r.push(e.name); } });\n\
-              var d = fresh(6); delete d.p2; r.push(addx(d, 5), saddx(fresh(6), 6), Object.keys(d).join());\n\
+              var d = fresh(6); for (var n = 0; n < 40; n++) d['z' + n] = n; for (n = 0; n < 40; n++) delete d['z' + n]; delete d.p2; r.push(addx(d, 5), saddx(fresh(6), 6), Object.keys(d).join());\n\
               var P = {}, os = [];\n\
               for (var n = 0; n < 9; n++) os.push(fresh(n, P));\n\
               for (var k = 0; k < 2; k++) os.forEach(function (o, i) { r.push(addx(fresh(i, P), k)); });\n\
@@ -1354,7 +1354,7 @@ const CASES: &[Case] = &[
              var f = Object.freeze(fresh(4)), se = Object.seal(fresh(4)), ne = Object.preventExtensions(fresh(4));\n\
              r.push(addx(f, 1), addx(se, 2), addx(ne, 3));\n\
              [f, se, ne].forEach(function (o) { try { saddx(o, 4); } catch (e) { r.push(e.name); } });\n\
-             var d = fresh(6); delete d.p2; r.push(addx(d, 5), saddx(fresh(6), 6), Object.keys(d).join());\n\
+             var d = fresh(6); for (var n = 0; n < 40; n++) d['z' + n] = n; for (n = 0; n < 40; n++) delete d['z' + n]; delete d.p2; r.push(addx(d, 5), saddx(fresh(6), 6), Object.keys(d).join());\n\
              var P = {}, os = [];\n\
              for (var n = 0; n < 9; n++) os.push(fresh(n, P));\n\
              for (var k = 0; k < 2; k++) os.forEach(function (o, i) { r.push(addx(fresh(i, P), k)); });\n\
@@ -1475,7 +1475,7 @@ const CASES: &[Case] = &[
               [null, undefined, 1, 'x'].forEach(function (v) { r.push(t(function () { return A.get(v); }), t(function () { return A.set(v, 1); }), t(function () { return A.has(v); })); });\n\
               print(r.join('|'));",
         spec: Some(
-            "function mk(n) { var o = { d0: 0, d1: 0 }; for (var i = 0; i < n; i++) o['p' + i] = i; delete o.d0; delete o.d1; return o; }\n\
+            "function mk(n) { var o = {}, i; for (i = 0; i < 40; i++) o['d' + i] = 0; for (i = 0; i < n; i++) o['p' + i] = i; for (i = 0; i < 40; i++) delete o['d' + i]; return o; }\n\
              class Base { constructor(o) { return o; } }\n\
              function make() { return class C extends Base {\n\
              #x = 1; #y = 'a'; #z; #m() { return this.#x; } get #g() { return this.#y; } set #g(v) { this.#y = v; }\n\

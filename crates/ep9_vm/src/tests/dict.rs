@@ -153,7 +153,7 @@ fn the_ninth_entry_moves_a_props_table_to_props_indexed() {
     });
 }
 
-/// OM-10 on a fast object: above 8 properties the table is PROPS_INDEXED at once, at 8 or
+/// `to_dictionary` on a fast object: above 8 properties the table is PROPS_INDEXED at once, at 8 or
 /// fewer a PROPS table, both in property order.
 #[test]
 fn to_dictionary_picks_the_form_by_the_property_count() {
@@ -163,7 +163,8 @@ fn to_dictionary_picks_the_form_by_the_property_count() {
             put(rt, big, &format!("b{i}"), int(i));
         }
         assert!(!shape::is_dictionary(shape::shape_of(big)));
-        assert!(del(rt, big, "b4"), "a delete that is not the last (OM-10)");
+        props::to_dictionary(rt, big);
+        assert!(del(rt, big, "b4"));
         // 12 entries went in; b4 is a hole now.
         assert_eq!(state(big), (16, 11, 12, 32));
         let want: Vec<String> = names("b", (0..12).filter(|&i| i != 4));
@@ -172,6 +173,7 @@ fn to_dictionary_picks_the_form_by_the_property_count() {
         for i in 0..8 {
             put(rt, small, &format!("s{i}"), int(i));
         }
+        props::to_dictionary(rt, small);
         assert!(del(rt, small, "s4"));
         assert_eq!(table_kind(small), kinds::PROPS.get());
         assert_eq!(keys(small), names("s", (0..8).filter(|&i| i != 4)));
