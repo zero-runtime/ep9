@@ -36,12 +36,13 @@
 # | `t0-gc` | T0 with all feedback, the match loop, a GC before every 16th allocation and the heap verifier after it: the form of the month-end runs (rows M15-FUZZ-H to FUZZ-H-C4) | `GC_STRESS=16` |
 # | `t0` | T0 as `ep9 <file>` runs it | `TIER=interpreter DISPATCH=sibling` |
 # | `lazy` | the same; the script, eval code and `Function()` bodies are lazy units, each checked against its eager unit | `+ LAZY_EVAL=force LAZY_FILES=force` |
-# | `t1` | sampled T1, form T: code from the second sample on, so a function changes from T0 to T1 in the middle of a program (2% to 3% of the programs: most are too short); hot RegExp programs get machine code | `TIER=baseline DISPATCH=sibling` |
+# | `t1` | sampled T1, form T, in the `tier-stress` build: code from the second sample on, so a function changes from T0 to T1 in the middle of a program; hot RegExp programs get machine code | `TIER=baseline DISPATCH=sibling` |
 # | `t1-force` | each function in T1 at its first call, form T; each RegExp program in machine code | `TIER=force DISPATCH=sibling` |
 # | `t1-force-gc` | the same with GC stress | `+ GC_STRESS=16` |
 # | `t1-nested` | the same with form N, the form that T1 has on Windows | `TIER=force DISPATCH=match GC_STRESS=16` |
 #
-# All modes run the build of infra/fuzz/build-ep9.sh: debug assertions and overflow checks are on.
+# All modes run a build of infra/fuzz/build-ep9.sh: debug assertions and overflow checks are on. `t1`
+# takes "$EP9-tier-stress" (`build-ep9.sh --tier-stress`), the others "$EP9".
 #
 # Seeds: Fuzzilli has no seed option. Swift's SystemRandomNumberGenerator asks the kernel
 # (getrandom) for each random number, so every shard does other work, and no run can be repeated from
@@ -271,6 +272,9 @@ set_mode "$mode" || die "MODE is no mode (one of: $modes)"
 for c in jq openssl awk pgrep; do command -v "$c" > /dev/null 2>&1 || die "no $c"; done
 openssl x509 -in "$cert" -noout > /dev/null 2>&1 || die "FUZZ_SEAL_TO is not a certificate"
 unset EP9_FUZZ_PLANT
+if [ "$mode" = t1 ]; then
+  export EP9="${EP9:-/opt/ep9/bin/ep9}-tier-stress"
+fi
 case "$cmd" in
   run)
     [ $# -eq 3 ] || die "run needs <minutes> <plain dir> <upload dir>"

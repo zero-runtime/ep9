@@ -90,18 +90,21 @@ printf 'commit=%s\ndirty=false\n' "$commit" > "$work/bin/SOURCE"
 shard() { # <name> <crashes> <seconds> <command and its arguments>
   local name="$1" crashes="$2" secs="$3"
   shift 3
-  # An ep9 of its own: a shard counts and stops its REPRL children by this path.
-  mkdir -p "$work/bin/$name" && cp "$work/bin/ep9" "$work/bin/$name/ep9"
+  # An ep9 of its own: a shard counts and stops its REPRL children by this path. The shard `t1` has only
+  # the tier-stress build, which mode t1 must take.
+  local file=ep9 mode=t1-force
+  [ "$name" != t1 ] || { file=ep9-tier-stress mode=t1; }
+  mkdir -p "$work/bin/$name" && cp "$work/bin/ep9" "$work/bin/$name/$file"
   STUB_CRASHES="$crashes" STUB_SLEEP="$secs" STUB_SECRET="$secret" EP9="$work/bin/$name/ep9" FUZZILLI="$work/bin/FuzzilliCli" \
     EP9_SOURCE="$work/bin/SOURCE" FUZZ_SEAL_TO="$work/cert.pem" JOBS=2 COUNTED=true FUZZ_CHILD_SAMPLE_S=1 \
-    FUZZ_BOX="gh-linux-x64-$name" FUZZ_SESSION=1-1 MODE=t1-force bash "$here/shard.sh" "$@"
+    FUZZ_BOX="gh-linux-x64-$name" FUZZ_SESSION=1-1 MODE="$mode" bash "$here/shard.sh" "$@"
 }
 up() { echo "$work/res/fuzzilli-linux-x64-$1"; }
 no_leak() { ! grep -rqaF "$secret" "$@" || fail "the crash program is in: $*"; }
 
 # Read at the end, they run beside the others: the self-test of a shard with the planted crash (and a
 # mutation of it), with one that comes only in the second run, with a find beside it, with a find alone; a
-# file that may not leave.
+# file that may not leave; the build of mode t1.
 later() { # <name> <kinds> <stray file or ""> <command and its arguments>
   local name="$1" kinds="$2" stray="$3"
   shift 3
@@ -112,6 +115,7 @@ later late "late" "" self-test "$work/p-late" "$work/up-late"
 later both "planted fault find" "" self-test "$work/p-both" "$work/up-both"
 later find "find" "" self-test "$work/p-find" "$work/up-find"
 later stray "" "$work/up-stray/note.txt" run 1 "$work/p-stray" "$work/up-stray"
+later t1 "" "" run 1 "$work/p-t1" "$work/up-t1"
 
 shard 01 0 5 run 1 "$work/p1" "$(up 01)" > "$work/log1" 2>&1 || { cat "$work/log1"; fail "a clean shard: exit $?"; }
 jq -e '.verdict == "PASS" and .programs == 100 and .samples == 90 and .valid_samples == 60 and .valid_percent == 66.67
@@ -187,6 +191,9 @@ is stray 1
 [ ! -e "$work/up-stray/note.txt" ] || fail "a stray file is left in the upload folder"
 jq -e '.verdict == "FAIL" and .why == "a file that may not leave was in the upload folder"' "$work/up-stray/numbers.json" > /dev/null ||
   fail "the numbers of a shard with a stray file: $(cat "$work/up-stray/numbers.json")"
+is t1 0
+{ jq -e '.mode == "t1"' "$work/up-t1/numbers.json" && jq -e '.child_seconds > 0' "$work/up-t1/record.json"; } > /dev/null ||
+  fail "mode t1 did not run the tier-stress build: $(cat "$work/up-t1/numbers.json")"
 no_leak "$work"/log-* "$work"/up-*
 echo "infra/fuzz self-test: a crash that nobody planted comes out of the self-test of a shard"
 
