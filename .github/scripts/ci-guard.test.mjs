@@ -169,10 +169,10 @@ test("matrix: every set of the feature matrix is there with and without its slow
     const faults = check(broken("ci", from, to)).filter((f) => !f.startsWith("count: "));
     assert.ok(faults.length >= 2 && faults.every((f) => f.startsWith("matrix: feature-matrix, only=")), faults.join("\n"));
   }
-  // A new set of the tool, and a new set with the slow test, need a row on each target. The rows
-  // of macos-arm64 and linux-x64 with `--slow skip` alone run a new set already.
+  // A new set of the tool, and a new set with the slow test, need a row on each target. The row
+  // of macos-arm64 with `--slow skip` alone runs a new set already.
   const set = '    ("default", &["-p", "ep9_cli"]),\n';
-  assert.equal(check(broken("features", set, `${set}    ("new", &["-p", "ep9_new"]),\n`)).length, 3);
+  assert.equal(check(broken("features", set, `${set}    ("new", &["-p", "ep9_new"]),\n`)).length, 5);
   assert.equal(check(broken("features", '["default", "jitless"];', '["default", "jitless", "aot"];')).length, 6);
 });
 
