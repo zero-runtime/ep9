@@ -170,7 +170,7 @@ pub(crate) fn checked<R>(
     of: TextOf,
     check: impl FnOnce(crate::bytecodegen::Parsed<'_>, &crate::ScopeAnalysis) -> R,
 ) -> Result<R, crate::CodegenError> {
-    let allocator = oxc_allocator::Allocator::default();
+    let allocator = crate::buffers::arena(text.len());
     let opts = match of {
         TextOf::Module => SourceOpts::module(),
         TextOf::Eval | TextOf::Script | TextOf::Completion => {

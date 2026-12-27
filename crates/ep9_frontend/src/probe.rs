@@ -157,7 +157,7 @@ fn sample(form: &Form, n: usize, paint: usize) -> Sample {
     };
     let module = opts.goal() == Goal::Module;
     let (prescan_bytes, est) = measure(paint, || prescan::estimate(src.as_bytes(), module));
-    let allocator = Allocator::default();
+    let allocator = crate::buffers::arena(src.len());
     // The parse as the worker runs it (see `worker_parse`): the T-A slope is of that call.
     let (parse_bytes, parsed) = measure(paint, || worker_parse(&allocator, &src, module));
     let program = assert_parsed(form, n, parsed).program;
@@ -521,7 +521,7 @@ fn measure_forms() {
             for (name, build) in COVER {
                 let bytes = |n: usize| {
                     let src = build(n);
-                    let allocator = Allocator::default();
+                    let allocator = crate::buffers::arena(src.len());
                     let (used, parsed) = measure(paint(n), || worker_parse(&allocator, &src, false));
                     assert!(parsed.is_ok_and(|p| !p.diagnostics.has_errors()), "T-COVER {name}");
                     assert_fits(used, paint(n), name);
@@ -716,7 +716,7 @@ fn scanner_matches_oxc_on_corpus() {
                 };
                 let est = prescan::estimate(src.as_bytes(), module);
                 let paint = (512usize << 10).max((usize::try_from(est.depth).unwrap() * 8) << 10);
-                let allocator = Allocator::default();
+                let allocator = crate::buffers::arena(src.len());
                 let options = oxc_parser::ParseOptions {
                     parse_regular_expression: true,
                     ..oxc_parser::ParseOptions::default()
@@ -1335,7 +1335,7 @@ fn parse_stack_at_the_cap() {
                 let src = (form.build)(n);
                 let e = prescan::estimate(src.as_bytes(), form.module).depth;
                 assert!(e <= crate::PRESCAN_CAP, "{} n {n}: estimate {e}", form.name);
-                let allocator = Allocator::default();
+                let allocator = crate::buffers::arena(src.len());
                 // The whole worker parse call (`worker_parse`: both debug passes and the
                 // regex literal check).
                 let (bytes, parsed, full) =

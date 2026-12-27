@@ -27,6 +27,7 @@ ep9_value = { path = "../ep9_value" } # ToInt32
 # The advice for huge pages (buffers.rs, `long_room`); ep9_value already pulls it in. The tests of l1.rs
 # also take the stack bounds of their thread from it.
 ep9_platform = { path = "../ep9_platform" }
+ep9_mem = { path = "../ep9_mem" } # the memory of a compile (H41)
 
 [lints]
 workspace = true

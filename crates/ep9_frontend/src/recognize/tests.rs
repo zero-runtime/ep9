@@ -99,7 +99,7 @@ fn compare_as(text: &str, code: Code) -> Verdict {
 /// offsets. Here each body with 2 bytes or more is cut out, not only the long ones.
 fn a_short_skeleton_parses_the_same(text: &str, r: &Recognized, module: bool) -> bool {
     let parse = |skeleton: &str, cuts: &skeleton::Cuts| {
-        let arena = Allocator::default();
+        let arena = crate::buffers::arena(skeleton.len());
         let source_type = if module {
             oxc_span::SourceType::mjs()
         } else {

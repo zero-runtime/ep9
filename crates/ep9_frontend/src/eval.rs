@@ -588,7 +588,7 @@ fn on_skeleton<R>(
         return Err(NoUnit::Room);
     }
     const { assert!(!std::mem::needs_drop::<Program<'static>>()) };
-    buffers::with(|allocator, kept| {
+    buffers::with(skeleton.len(), |allocator, kept| {
         let (opts, source_type) = match of {
             TextOf::Module => (SourceOpts::module(), SourceType::mjs()),
             TextOf::Eval | TextOf::Script | TextOf::Completion => {
@@ -662,7 +662,7 @@ fn on_worker<R>(
         &Allocator,
     ) -> Result<R, CodegenError>,
 ) -> Result<R, CodegenError> {
-    let allocator = Allocator::default();
+    let allocator = crate::buffers::arena(source.len());
     // As crate::parse: oxc_parser, then the regex literal check (regex_check::parse). A
     // layer-1 stop is read before the diagnostics.
     let mut parsed = match regex_check::parse(&allocator, source, SourceType::script()) {
@@ -1231,7 +1231,7 @@ where
     }
     let owned: SourceText = source.into();
     let job = move || {
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(owned.len());
         let mut program = if shim.is_empty() {
             let sloppy = SourceOpts::script(Strictness::Sloppy);
             crate::parse(&allocator, &owned, sloppy)?
@@ -1605,7 +1605,7 @@ pub(crate) fn measure_walks(
 ) -> Option<[usize; 5]> {
     let (text, mut shim) = crate::surrogate::decode(source);
     let text: &str = &text;
-    let allocator = Allocator::default();
+    let allocator = crate::buffers::arena(text.len());
     let mut parsed = crate::regex_check::parse(&allocator, text, SourceType::script()).ok()?;
     if parsed.diagnostics.has_errors() {
         return None;
@@ -1638,7 +1638,7 @@ mod tests {
     fn the_rewrite_stops_at_the_stack_limit() {
         let src = format!("{}0;{}", "{".repeat(3_000), "}".repeat(3_000));
         let (stopped, full) = crate::worker::run(crate::stack::WORKER_STACK_BYTES, move || {
-            let allocator = Allocator::default();
+            let allocator = crate::buffers::arena(src.len());
             let mut parsed = Parser::new(&allocator, &src, SourceType::script()).parse();
             assert!(!parsed.diagnostics.has_errors());
             let ast = AstBuilder::from_program(&allocator, &parsed.program);
@@ -1839,7 +1839,7 @@ mod tests {
     /// diagnostic whose label is the same span stays.
     #[test]
     fn only_the_allowed_kind_is_dropped() {
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(0);
         let src = "new.target; super.x; this.#x; super()";
         let parsed = Parser::new(&allocator, src, SourceType::script()).parse();
         let allow = Allow::from_context(&EvalContext {
@@ -1886,7 +1886,7 @@ mod tests {
     /// find its node; with none it finds nothing in the same text.
     #[test]
     fn without_a_permit_the_allow_walk_finds_nothing() {
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(0);
         let src = "new.target; super.x; super[0]; this.#x; #x in this; super(); () => new.target";
         let parsed = Parser::new(&allocator, src, SourceType::script()).parse();
         let none = EvalContext {
@@ -1973,7 +1973,7 @@ mod tests {
             ("/#x/.test('a'); /* this.#x */ ({ '#k': 1 })['#k']", false),
             ("#!/usr/bin/env node\nclass C { x = 1 }", false),
         ] {
-            let allocator = Allocator::default();
+            let allocator = crate::buffers::arena(src.len());
             let _scope = crate::l1::LimitScope::room(1 << 20);
             let parsed = crate::regex_check::parse(&allocator, src, SourceType::script());
             let parsed = parsed.expect(src);
@@ -2036,7 +2036,7 @@ mod tests {
         }
         let mut closest = u32::MAX;
         for src in &texts {
-            let allocator = Allocator::default();
+            let allocator = crate::buffers::arena(src.len());
             let mut parsed = Parser::new(&allocator, src, SourceType::script()).parse();
             assert!(!parsed.diagnostics.has_errors(), "{src}");
             let before = crate::depth::check_ast_depth(&parsed.program, AST_CAP).expect(src);
@@ -2361,7 +2361,7 @@ mod tests {
     /// The rewritten program as text: `.result` stores in the statement structure, with the
     /// source text of the other expressions.
     fn rewritten(src: &str) -> String {
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(src.len());
         let mut parsed = Parser::new(&allocator, src, SourceType::script()).parse();
         assert!(!parsed.diagnostics.has_errors(), "{src}");
         let ast = AstBuilder::from_program(&allocator, &parsed.program);
@@ -2514,7 +2514,7 @@ mod tests {
         // The AST depth before and after the rewrite.
         let depths = |src: String| {
             let job = move || {
-                let allocator = Allocator::default();
+                let allocator = crate::buffers::arena(src.len());
                 let mut parsed = Parser::new(&allocator, &src, SourceType::script()).parse();
                 let depth = |p: &Program<'_>| crate::depth::check_ast_depth(p, u32::MAX).unwrap();
                 let before = depth(&parsed.program);
@@ -2661,11 +2661,11 @@ mod tests {
             for _ in 0..50 {
                 assert_eq!(after(small), (arena, analysis));
             }
-            // A larger arena than a thread keeps, or a name that is longer than the limit, and too
-            // many references.
+            // A larger arena than a thread keeps; an arena that only this text had (64 KiB and more); a
+            // name that is longer than the limit; and too many references.
             let many = |n: usize| format!("{} function f() {{}}", "a;".repeat(n));
             let long_name = format!("{} = 1; function f() {{}}", "a".repeat(limit + 1));
-            for (text, kept) in [(many(30_000), 0), (many(40_000), 0), (long_name, arena)] {
+            for (text, kept) in [(many(30_000), 0), (many(40_000), arena), (long_name, arena)] {
                 assert_eq!(after(&text), (kept, 0));
                 assert_eq!(after(small).0, arena);
             }

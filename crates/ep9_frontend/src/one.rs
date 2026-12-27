@@ -566,7 +566,7 @@ impl Work {
         // The wrapped text of the function, with blanks for the bodies of the functions in it.
         let before = [self.directive, before];
         let made = skeleton::with_wrapped(before, text, inside, after, |blank| {
-            buffers::with(|arena, kept| {
+            buffers::with(blank.len(), |arena, kept| {
                 job.run(self.form, blank, &found, &buffers.outer, arena, kept)
             })
         })?;

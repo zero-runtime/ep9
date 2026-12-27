@@ -24,7 +24,6 @@ use ep9_bytecode::{
     FunctionMeta, FunctionRequest, ScopeFlags, ScopeKind, SlotNames, UnitBuilder, UnitOptions,
     UnitString, VariableMode, is_stub,
 };
-use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, Program, Statement};
 use oxc_span::SourceType;
 
@@ -372,7 +371,7 @@ fn a_first_call_gives_its_buffers_back() {
         let options = CompileOptions::default();
         let text = "function f(a) { return a + b; }";
         let lazy = compile_eval_lazy(text, &context, options, LazyMode::Force).expect("a unit");
-        let stop = || buffers::with(|_, _| std::panic::resume_unwind(Box::new("a test")));
+        let stop = || buffers::with(0, |_, _| std::panic::resume_unwind(Box::new("a test")));
         assert!(std::panic::catch_unwind(stop).is_err());
         assert_eq!(buffers::kept_bytes(), None);
         let request = FunctionRequest {
@@ -875,7 +874,7 @@ fn every_semantic_error_is_an_error_of_the_eval() {
         ),
     ] {
         let text = format!("function f() {{ {body}\n}}");
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(text.len());
         let parsed = oxc_parser::Parser::new(&allocator, &text, SourceType::script()).parse();
         let errors = oxc_semantic::SemanticBuilder::new_compiler()
             .build(&parsed.program)
@@ -984,7 +983,7 @@ fn code_load_texts() -> Vec<(&'static str, String)> {
         let texts = std::thread::Builder::new()
             .stack_size(64 << 20)
             .spawn(move || {
-                let allocator = Allocator::default();
+                let allocator = crate::buffers::arena(file.len());
                 let parsed = oxc_parser::Parser::new(&allocator, &file, SourceType::script());
                 let program = parsed.parse().program;
                 ["JQUERY_JS", "BASE_JS"].map(|name| string_of(&program, name))

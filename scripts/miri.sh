@@ -63,11 +63,15 @@ lane_platform_loom() {
     --target-dir "$LANE_TARGET/loom" -p ep9_heap --lib parallel::loom_tests
 }
 
+# ep9_mem: here each block of its types is one block of the global allocator, so Miri sees the bounds and the end
+# of each. The logic of the pool and of the arena runs too, over a system that the tests make.
+lane_mem() { miri -p ep9_mem; }
+
 # The forms of the system (names of a folder, times, paths) that ep9_os reads and writes; its tests that
 # call the system are ignored.
 lane_os() { miri -p ep9_os --lib; }
 
-LANES="heap_1 heap_2 heap_3 heap_4 value_math url_plain_neon url_ssse3 platform_loom os"
+LANES="heap_1 heap_2 heap_3 heap_4 value_math url_plain_neon url_ssse3 platform_loom mem os"
 
 # ---- the runner --------------------------------------------------------------------------------
 

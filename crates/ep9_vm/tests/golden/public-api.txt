@@ -1192,6 +1192,7 @@ ep9_vm::Isolate :: impl Isolate :: fn idle_trim_due(&self) -> bool
 ep9_vm::Isolate :: impl Isolate :: fn interrupt_handle(&self) -> InterruptHandle
 ep9_vm::Isolate :: impl Isolate :: fn new(IsolateConfig) -> core::result::Result<Isolate, IsolateError>
 ep9_vm::Isolate :: impl Isolate :: fn new_with(IsolateConfig, ExecOptions) -> core::result::Result<Isolate, IsolateError>
+ep9_vm::Isolate :: impl Isolate :: fn off_heap_bytes(&self) -> usize
 ep9_vm::Isolate :: impl Isolate :: fn perform_microtask_checkpoint(&mut self) -> core::result::Result<(), Exception>
 ep9_vm::Isolate :: impl Isolate :: fn register_host_function(&mut self, &str, u32, HostFn)
 ep9_vm::Isolate :: impl Isolate :: fn request_ended(&mut self)

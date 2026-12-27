@@ -197,7 +197,7 @@ enum Part {
 fn check_part(text: &str, part: Part) -> Result<(), CodegenError> {
     let (text, shim) = crate::surrogate::decode(text);
     let text: &str = &text;
-    let allocator = Allocator::default();
+    let allocator = crate::buffers::arena(text.len());
     let program = parse_part(&allocator, text, &shim)?;
     // The wrapper ends in `\n) {\n})` (a) or `\n})` (b): the part must end right before it.
     let ok = the_function(&program).is_some_and(|f| match part {

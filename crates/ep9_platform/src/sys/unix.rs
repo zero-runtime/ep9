@@ -31,18 +31,19 @@ pub(crate) fn granularity() -> usize {
 /// Maps `size` bytes of inaccessible address space. `hint` = 0 lets the kernel choose.
 /// The kernel may place the mapping somewhere else than `hint`.
 pub(crate) fn reserve(hint: usize, size: usize) -> io::Result<usize> {
-    // SAFETY: without MAP_FIXED, mmap only uses free address space, so no existing
+    map_none(hint, size, ANON_PRIVATE)
+}
+
+/// [`reserve`] anywhere, with no `MAP_NORESERVE`: `mprotect` then counts the pages that it makes writable
+/// ([`crate::Reservation::reserve_counted`]).
+pub(crate) fn reserve_counted(size: usize) -> io::Result<usize> {
+    map_none(0, size, ANON_PRIVATE & !NORESERVE)
+}
+
+fn map_none(hint: usize, size: usize, flags: libc::c_int) -> io::Result<usize> {
+    // SAFETY: no caller passes MAP_FIXED, so mmap only uses free address space and no existing
     // mapping changes. The result is checked for MAP_FAILED.
-    let p = unsafe {
-        libc::mmap(
-            hint as *mut c_void,
-            size,
-            libc::PROT_NONE,
-            ANON_PRIVATE,
-            -1,
-            0,
-        )
-    };
+    let p = unsafe { libc::mmap(hint as *mut c_void, size, libc::PROT_NONE, flags, -1, 0) };
     if p == libc::MAP_FAILED {
         Err(io::Error::last_os_error())
     } else {
@@ -199,6 +200,22 @@ pub(crate) unsafe fn split_huge(page: usize) {
 /// `[addr, addr + size)` is page-aligned, inside a reservation of this process, and no live
 /// reference points into it.
 pub(crate) unsafe fn decommit(addr: usize, size: usize) -> io::Result<()> {
+    // SAFETY: the caller's.
+    unsafe { map_none_at(addr, size, ANON_PRIVATE) }
+}
+
+/// [`decommit`] in a range of [`reserve_counted`]: a later commit counts again.
+///
+/// # Safety
+/// As [`decommit`].
+pub(crate) unsafe fn decommit_counted(addr: usize, size: usize) -> io::Result<()> {
+    // SAFETY: the caller's.
+    unsafe { map_none_at(addr, size, ANON_PRIVATE & !NORESERVE) }
+}
+
+/// # Safety
+/// As [`decommit`].
+unsafe fn map_none_at(addr: usize, size: usize, flags: libc::c_int) -> io::Result<()> {
     // A fresh MAP_FIXED mapping replaces the old pages in one call, on Linux and on macOS.
     // SAFETY: MAP_FIXED replaces only pages inside our own reservation (caller contract).
     let p = unsafe {
@@ -206,7 +223,7 @@ pub(crate) unsafe fn decommit(addr: usize, size: usize) -> io::Result<()> {
             addr as *mut c_void,
             size,
             libc::PROT_NONE,
-            ANON_PRIVATE | libc::MAP_FIXED,
+            flags | libc::MAP_FIXED,
             -1,
             0,
         )
@@ -242,6 +259,55 @@ pub(crate) unsafe fn discard(addr: usize, size: usize) -> io::Result<()> {
         // The advice of the other systems may keep the old bytes.
         let _ = (addr, size);
         Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// Gives the pages back and leaves the range accessible, with bytes that nobody may rely on
+/// ([`crate::Reservation::discard_lazy`]).
+///
+/// # Safety
+/// As [`discard`].
+pub(crate) unsafe fn discard_lazy(addr: usize, size: usize) -> io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    {
+        // SAFETY: the caller guarantees the range and that nothing reads its old contents.
+        unsafe { advise_free(addr, size, libc::MADV_FREE_REUSABLE) }
+    }
+    #[cfg(not(target_vendor = "apple"))]
+    {
+        let _ = (addr, size);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+/// The range is in use again ([`crate::Reservation::reuse`]).
+///
+/// # Safety
+/// `[addr, addr + size)` is page-aligned and inside a reservation of this process.
+pub(crate) unsafe fn reuse(addr: usize, size: usize) {
+    #[cfg(target_vendor = "apple")]
+    // SAFETY: the caller guarantees the range. The advice changes no content and no protection. If it
+    // fails, only the footprint that the system reports is too small.
+    let _ = unsafe { advise_free(addr, size, libc::MADV_FREE_REUSE) };
+    #[cfg(not(target_vendor = "apple"))]
+    let _ = (addr, size);
+}
+
+/// `madvise`, again as long as the kernel is busy with the pages (`EAGAIN`).
+///
+/// # Safety
+/// The range is the caller's, and the advice is right for it.
+#[cfg(target_vendor = "apple")]
+unsafe fn advise_free(addr: usize, size: usize, advice: libc::c_int) -> io::Result<()> {
+    loop {
+        // SAFETY: the caller's guarantee.
+        if unsafe { libc::madvise(addr as *mut c_void, size, advice) } == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::EAGAIN) {
+            return Err(e);
+        }
     }
 }
 

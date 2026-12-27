@@ -152,7 +152,7 @@ where
     }
     let owned: SourceText = source.into();
     let job = move || {
-        let allocator = Allocator::default();
+        let allocator = crate::buffers::arena(owned.len());
         let text = OnceCell::new();
         let program = lowered(&allocator, &owned, form, flags, &text)?;
         let source = text.get().unwrap_or(&owned);

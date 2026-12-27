@@ -1,6 +1,9 @@
-//! The arena and the scope pass buffers of the small jobs: the skeleton of an eval text (`eval.rs`,
-//! `on_skeleton`) and one function at its first call (`one.rs`). A thread keeps them from one job to
-//! the next, so most jobs need no new memory.
+//! The memory of a parse. [`arena`] makes the arena of each parse here, on the blocks of the pool of the
+//! process (`ep9_mem`, H41).
+//!
+//! The small jobs are the skeleton of an eval text (`eval.rs`, `on_skeleton`) and one function at its first
+//! call (`one.rs`). A thread keeps their arena and the buffers of their scope pass from one job to the next
+//! ([`with`]), so most of them need no new memory.
 //!
 //! ```text
 //! job     take: the thread has none now --> parse, scope pass, codegen --> clear --> give back
@@ -20,11 +23,13 @@
 //! - The parse for the text of a TypeError (`site_text.rs`) is no small job. It uses the arena too,
 //!   always the one of the worker.
 
+use std::alloc::GlobalAlloc;
 use std::cell::Cell;
 use std::hint::black_box;
 use std::ops::{Range, RangeInclusive};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use ep9_mem::{BLOCKS, HUGE_BLOCKS};
 use ep9_platform::va::HUGE_PAGE;
 use oxc_allocator::Allocator;
 
@@ -35,19 +40,44 @@ const ARENA_KEPT: usize = 1 << 20;
 /// The largest scope pass buffers that a thread keeps, in bytes.
 const ANALYSIS_KEPT: usize = 1 << 20;
 
+/// From this length on, a text has an arena of its own.
+const LONG_TEXT: usize = 64 << 10;
+/// From this length on, that arena is in huge pages. The last one of each chunk is there as a whole, up to
+/// 6 MB for one text: a module of 700 KB takes 49 MB in place of 43 and 11% less time. From 256 KB on, one of
+/// 300 KB took 26 MB in place of 21.
+const HUGE_TEXT: usize = 512 << 10;
+
+/// The arena for the parse of a text of `bytes` bytes.
+///
+/// Its chunks double their size from 16 KiB on. Those of 64 KiB and more are blocks of the pool, which keeps
+/// the pages of a freed block for the next parse, up to a limit. The first request of the parser is a list
+/// with 16 bytes for each byte of the text, so an arena of a long text has blocks of megabytes. With huge pages
+/// ([`HUGE_TEXT`]) that is one page fault for 2 MiB.
+pub(crate) fn arena(bytes: usize) -> Allocator {
+    let blocks: &'static (dyn GlobalAlloc + Sync) = if bytes < HUGE_TEXT {
+        &BLOCKS
+    } else {
+        &HUGE_BLOCKS
+    };
+    Allocator::new_in_parent(blocks)
+}
+
 thread_local! {
     static KEPT: Cell<Option<(Allocator, ScopeAnalysis)>> = const { Cell::new(None) };
 }
 
-/// Runs `job` with an empty arena and an empty analysis. The analysis that `job` leaves gives its
-/// buffers to the next job.
-pub(crate) fn with<R>(job: impl FnOnce(&Allocator, &mut ScopeAnalysis) -> R) -> R {
-    let (mut arena, mut analysis) = KEPT.take().unwrap_or_default();
-    let made = job(&arena, &mut analysis);
+/// Runs `job`, the parse of a text of `bytes` bytes, with an empty arena and an empty analysis. The analysis
+/// that `job` leaves gives its buffers to the next job. The arena of a long text goes back to the pool.
+pub(crate) fn with<R>(bytes: usize, job: impl FnOnce(&Allocator, &mut ScopeAnalysis) -> R) -> R {
+    let new = || (self::arena(0), ScopeAnalysis::default());
+    let (mut arena, mut analysis) = KEPT.take().unwrap_or_else(new);
+    let long = (bytes >= LONG_TEXT).then(|| self::arena(bytes));
+    let made = job(long.as_ref().unwrap_or(&arena), &mut analysis);
+    drop(long);
     // This frees all but the newest chunk.
     arena.reset();
     if arena.capacity() > ARENA_KEPT {
-        arena = Allocator::default();
+        arena = self::arena(0);
     }
     analysis = analysis.cleared();
     if analysis.buffer_bytes() > ANALYSIS_KEPT {
@@ -244,26 +274,52 @@ mod tests {
 
     #[test]
     fn a_job_inside_a_job_has_its_own_buffers() {
-        with(|outer, _| {
+        with(0, |outer, _| {
             let text = outer.alloc_str("outer");
-            with(|inner, analysis| {
+            with(0, |inner, analysis| {
                 assert_eq!((inner.capacity(), analysis.buffer_bytes()), (0, 0));
                 inner.alloc_str("inner");
             });
             assert_eq!(text, "outer");
         });
         assert!(kept_bytes().is_some_and(|(arena, _)| arena > 0));
-        with(|arena, _| assert_eq!(arena.used_bytes(), 0));
+        with(0, |arena, _| assert_eq!(arena.used_bytes(), 0));
+    }
+
+    /// The chunks of an arena are blocks of the pool, for a short text and for a long one.
+    #[test]
+    fn an_arena_is_in_the_pool() {
+        for bytes in [0, HUGE_TEXT - 1, HUGE_TEXT] {
+            let arena = arena(bytes);
+            arena.alloc_slice_copy(&[7u8; 3 << 20]);
+            // The other tests of this process have blocks too.
+            assert!(ep9_mem::stats().in_use >= 3 << 20);
+        }
+    }
+
+    /// The arena of a long text is not the one that the thread keeps.
+    #[test]
+    fn a_long_text_has_an_arena_of_its_own() {
+        with(LONG_TEXT - 1, |arena, _| arena.alloc_str("kept").len());
+        let kept = kept_bytes().expect("buffers").0;
+        assert!(kept > 0);
+        for bytes in [LONG_TEXT, 1 << 30] {
+            with(bytes, |arena, _| {
+                assert_eq!(arena.capacity(), 0);
+                arena.alloc_str(&"x".repeat(LONG_TEXT)).len()
+            });
+            assert_eq!(kept_bytes().expect("buffers").0, kept);
+        }
     }
 
     #[test]
     fn a_panic_leaves_no_buffers() {
-        with(|arena, _| arena.alloc_str("kept").len());
+        with(0, |arena, _| arena.alloc_str("kept").len());
         assert!(kept_bytes().is_some());
-        let job = || with(|_, _| resume_unwind(Box::new("a test")));
+        let job = || with(0, |_, _| resume_unwind(Box::new("a test")));
         assert!(catch_unwind(job).is_err());
         assert_eq!(kept_bytes(), None);
-        with(|arena, _| assert_eq!(arena.capacity(), 0));
+        with(0, |arena, _| assert_eq!(arena.capacity(), 0));
         assert!(kept_bytes().is_some());
     }
 
@@ -379,7 +435,9 @@ mod tests {
     #[test]
     fn a_large_analysis_is_freed() {
         for (room, kept) in [(ANALYSIS_KEPT, ANALYSIS_KEPT), (ANALYSIS_KEPT + 4, 0)] {
-            with(|_, analysis| *analysis = ScopeAnalysis::with_table_room(room));
+            with(0, |_, analysis| {
+                *analysis = ScopeAnalysis::with_table_room(room);
+            });
             assert_eq!(kept_bytes().map(|(_, analysis)| analysis), Some(kept));
         }
     }
@@ -388,7 +446,7 @@ mod tests {
     #[test]
     fn a_large_arena_is_freed() {
         let after = |bytes: usize| {
-            with(|arena, _| arena.alloc_str(&"x".repeat(bytes)).len());
+            with(0, |arena, _| arena.alloc_str(&"x".repeat(bytes)).len());
             kept_bytes().expect("buffers").0
         };
         assert!((1..=ARENA_KEPT).contains(&after(ARENA_KEPT / 2)));

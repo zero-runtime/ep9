@@ -1,0 +1,24 @@
+[package]
+name = "ep9_mem"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The memory of ep9 outside of the GC heap: a block pool and the allocator types over it"
+
+[dependencies]
+ep9_platform = { path = "../ep9_platform" }
+allocator-api2 = { workspace = true } # the trait that hashbrown takes on stable Rust
+hashbrown = { workspace = true } # AMap
+
+[features]
+# Each block of each type is one block of the global allocator, as under Miri: for a run with ASan or
+# valgrind. Never in a shipped build (dep-guards check 38).
+check = []
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2.191"
+
+[lints]
+workspace = true
