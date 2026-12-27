@@ -1788,7 +1788,12 @@ pub(crate) fn context_previous(c: u64) -> u64 {
 
 /// Slot `i`, or `None` if out of range (H02-Q2: the VM bounds-checks context slots).
 pub(crate) fn context_get(c: u64, i: u32) -> Option<u64> {
-    let cc = cell(c);
+    context_slot(cell(c), i)
+}
+
+/// [`context_get`] of the context cell `cc`, in line.
+#[inline(always)]
+pub(crate) fn context_slot(cc: CellPtr, i: u32) -> Option<u64> {
     ((i as usize) < rd_i32(cc, ctxf::LENGTH) as usize).then(|| rd(cc, ctxf::SLOTS + 8 * i as usize))
 }
 

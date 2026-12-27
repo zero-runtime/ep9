@@ -476,7 +476,7 @@ pub(crate) fn get_named_as<const FRAME: bool>(
         }
         Some(ic::Front::Dictionary) => match props::dict_guess_get(cx.rt(), o, key, pc) {
             Some((v, a)) if a & attr::ACCESSOR == 0 && v != HOLE => v,
-            Some(hit) => get_named_entry(cx, fp, pc, o, key, hit),
+            Some(hit) => get_named_entry::<FRAME>(cx, fp, pc, o, key, hit),
             None => get_named_dictionary(cx, fp, pc, o, key),
         },
         Some(ic::Front::Getter(g)) => match accessor::direct_read(cx.rt(), g, o) {
@@ -487,7 +487,7 @@ pub(crate) fn get_named_as<const FRAME: bool>(
         Some(ic::Front::Holder(h)) => get_from_holder(cx, fp, pc, o, key, h),
         Some(ic::Front::Generic) => get_generic(cx, fp, pc, o, key),
         None if info(fp).vector.get() == UNDEFINED && is_object(o) => {
-            get_named_first(cx, fp, pc, o, key)
+            get_named_first::<FRAME>(cx, fp, pc, o, key)
         }
         None => get_named_miss(cx, fp, pc, o, key, slot),
     }
@@ -549,7 +549,13 @@ fn storage_answers() {
 /// tell. There is no case to look for, to compute or to record. Most code of a program runs only like
 /// this. GC point.
 #[inline(never)]
-fn get_named_first(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64) -> u64 {
+fn get_named_first<const FRAME: bool>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    o: u64,
+    key: u64,
+) -> u64 {
     if object::is_array(o) && key == cx.rt().atom(Atom::Length) {
         storage_answers();
         return conv::num(f64::from(object::array_len(o)));
@@ -557,7 +563,7 @@ fn get_named_first(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64) -
     match property::stored_get(cx.rt(), o, key) {
         Some(hit) => {
             storage_answers();
-            stored_value(cx, fp, pc, o, hit)
+            stored_value_as::<FRAME>(cx, fp, pc, o, hit)
         }
         None => get_generic(cx, fp, pc, o, key),
     }
@@ -566,7 +572,7 @@ fn get_named_first(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64) -
 /// [`get_named`] when the guess of the load found an entry whose value is not the answer: the getter
 /// of an accessor runs, and a lazy namespace key (the hole) takes `[[Get]]`. GC point.
 #[inline(never)]
-fn get_named_entry(
+fn get_named_entry<const FRAME: bool>(
     cx: &mut Cx,
     fp: *mut u64,
     pc: *const u8,
@@ -577,7 +583,7 @@ fn get_named_entry(
     if a & attr::ACCESSOR == 0 {
         return get_generic(cx, fp, pc, o, key);
     }
-    stored_value(cx, fp, pc, o, (v, a))
+    stored_value_as::<FRAME>(cx, fp, pc, o, (v, a))
 }
 
 /// [`get_named`] with no answer from its front ([`ic::front`]). GC point.
@@ -641,7 +647,7 @@ fn get_named_miss(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64, sl
 fn get_named_dictionary(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u64) -> u64 {
     match props::dict_get_at(cx.rt(), o, key, pc) {
         Some((v, a)) if a & attr::ACCESSOR == 0 && v != HOLE => v,
-        Some(hit) => get_named_entry(cx, fp, pc, o, key, hit),
+        Some(hit) => get_named_entry::<false>(cx, fp, pc, o, key, hit),
         None => get_named_above(cx, fp, pc, o, key),
     }
 }
@@ -654,7 +660,7 @@ fn get_named_inherited(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, key: u6
         return if a & attr::ACCESSOR == 0 && v != HOLE {
             v
         } else {
-            get_named_entry(cx, fp, pc, o, key, (v, a))
+            get_named_entry::<false>(cx, fp, pc, o, key, (v, a))
         };
     }
     let rt = cx.rt();
@@ -772,17 +778,20 @@ pub(crate) fn set_named_miss(
     }
     match ic::setter::store_front(cx.rt(), info(fp), o, slot, key) {
         Some(ic::setter::StoreFront::Setter(s)) => set_cached(cx, fp, pc, s, o, v),
-        Some(ic::setter::StoreFront::Dictionary) => set_named_guessed(cx, fp, pc, o, key, v, slot),
+        Some(ic::setter::StoreFront::Dictionary) => {
+            set_named_guessed::<false>(cx, fp, pc, o, key, v, slot)
+        }
         None => set_named_unknown(cx, fp, pc, o, key, v, slot),
     }
 }
 
 /// The 0x24 store of a receiver in dictionary mode whose case is known
 /// (`ic::setter::StoreFront::Dictionary`): the entry of its table that this store found last time
-/// (DICT-GUESS), else [`set_named_dictionary`]. GC point.
+/// (DICT-GUESS), else [`set_named_dictionary`]. `FRAME`: the setter of the entry gets a frame of the loop of
+/// the handler if it can (`slow/access.rs`; then the result is 0 with no pending exception). GC point.
 #[cold]
 #[inline(never)]
-pub(crate) fn set_named_guessed(
+pub(crate) fn set_named_guessed<const FRAME: bool>(
     cx: &mut Cx,
     fp: *mut u64,
     pc: *const u8,
@@ -794,7 +803,7 @@ pub(crate) fn set_named_guessed(
     if props::dict_guess_store(cx.rt(), o, key, v, pc) {
         return v;
     }
-    set_named_dictionary(cx, fp, pc, o, key, v, slot)
+    set_named_dictionary::<FRAME>(cx, fp, pc, o, key, v, slot)
 }
 
 /// The 0x24 store for which `ic::setter::store_front` has no answer: a function with no feedback vector
@@ -820,7 +829,7 @@ pub(crate) fn set_named_unknown(
 /// DICT-FRONT): its own writable data property or its own accessor with a setter; a new key goes on at
 /// the prototype. Anything else takes [`set_named_rest`]. GC point.
 #[inline(never)]
-fn set_named_dictionary(
+fn set_named_dictionary<const FRAME: bool>(
     cx: &mut Cx,
     fp: *mut u64,
     pc: *const u8,
@@ -833,6 +842,10 @@ fn set_named_dictionary(
     match props::dictionary_store(rt, o, key, v, pc) {
         props::DictStore::Done => v,
         props::DictStore::Accessor(pair) if accessor::setter(pair) != UNDEFINED => {
+            let s = accessor::setter(pair);
+            if FRAME && is_function(s) && super::access::setter(cx, fp, pc, s, o, v) {
+                return 0;
+            }
             enter(cx, fp, pc);
             // GC point (the setter runs JS): `o` and `v` live in Rust locals.
             ret(accessor::call_setter(cx, pair, o, v).map(|_| v))
@@ -986,6 +999,37 @@ fn stored_value(cx: &mut Cx, fp: *mut u64, pc: *const u8, o: u64, (v, attrs): (u
     }
     enter(cx, fp, pc);
     ret(accessor::call_getter(cx, v, o))
+}
+
+/// [`stored_value`], where the getter of an object gets a frame of the loop if it can (`FRAME`,
+/// [`get_named_as`]; then the result is 0 with no pending exception). GC point for an accessor.
+#[inline(always)]
+fn stored_value_as<const FRAME: bool>(
+    cx: &mut Cx,
+    fp: *mut u64,
+    pc: *const u8,
+    o: u64,
+    (v, attrs): (u64, i32),
+) -> u64 {
+    if !FRAME || attrs & attr::ACCESSOR == 0 || !is_object(o) {
+        return stored_value(cx, fp, pc, o, (v, attrs));
+    }
+    let g = accessor::getter(v);
+    // No getter, a bound function, a proxy, a host function: never a frame of the loop.
+    if !is_function(g) || !object::function_info(g).is_bytecode() {
+        return get_cached(cx, fp, pc, g, o);
+    }
+    stored_getter(cx, fp, pc, g, o)
+}
+
+/// [`stored_value_as`] for the getter `g`, a function with bytecode. Out of line, so the other getters do not
+/// pay for its frame. GC point.
+#[inline(never)]
+fn stored_getter(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u64) -> u64 {
+    match accessor::direct_read(cx.rt(), g, o) {
+        Some(v) => v,
+        None => super::access::getter(cx, fp, pc, g, o),
+    }
 }
 
 pub(super) fn define_checked(cx: &mut Cx, o: u64, k: u64, v: u64, keyed: bool) -> Res<()> {

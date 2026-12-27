@@ -931,9 +931,11 @@ fn setters_at_megamorphic_store_sites_run_on_every_store() {
 // ---- a getter that only reads a field, and the short call (GETTER-DIRECT, GETTER-CALL) ----------
 
 /// The getters and the setter of [`getters_t`], as globals: `return this.y`, `return this.#p` (the
-/// name is in slot 0 of the context), `return this`, and a setter with an empty body. The first two
-/// have the bytecode that the frontend makes (`ep9_builtins/tests/getter_direct.rs` checks it).
-const BODIES: [&str; 4] = ["named", "keyed", "plain", "setter"];
+/// name is in slot 0 of the context), `return this`, a setter with an empty body, and `return this.y =
+/// arguments.length` for a getter or a setter, and a getter that returns a register that nobody wrote.
+/// The first two have the bytecode that the frontend makes
+/// (`ep9_builtins/tests/getter_direct.rs` checks it).
+const BODIES: [&str; 6] = ["named", "keyed", "plain", "setter", "counted", "unset"];
 
 fn body(name: &str) -> FunctionCode {
     let mut b = FunctionBuilder::new(meta(name, u32::from(name == "setter"), 0, 0, 0));
@@ -951,6 +953,21 @@ fn body(name: &str) -> FunctionCode {
             b.lda_current_context_slot(0).get_keyed_property(this, s);
         }
         "plain" => _ = b.ldar(this),
+        "unset" => {
+            let r = b.new_register();
+            b.ldar(r);
+        }
+        "counted" => {
+            let (get, set) = (
+                b.feedback_slot(FeedbackSlotKind::LoadNamed),
+                b.feedback_slot(FeedbackSlotKind::StoreNamed),
+            );
+            let (length, y) = (b.string_constant("length"), b.string_constant("y"));
+            let arguments = b.new_register();
+            b.create_unmapped_arguments().star(arguments);
+            b.get_named_property(arguments, length, get);
+            b.set_named_property(this, y, set);
+        }
         _ => _ = b.lda_undefined(),
     }
     b.return_();
@@ -1036,7 +1053,7 @@ fn each_mode(test: fn(T, bool)) {
 fn a_getter_that_only_reads_a_field_is_not_called() {
     each_mode(|mut t, stress| {
         let f = |t: &T, name: &str| t.iso.global_raw(name).unwrap().to_bits();
-        let [named, keyed, plain, setter] = BODIES.map(|n| f(&t, n));
+        let [named, keyed, plain, setter, ..] = BODIES.map(|n| f(&t, n));
         let p = private_name(&t, keyed);
         let op = object_prototype(t.rt());
         // One shape, so one case of each site serves all three.
@@ -1266,6 +1283,291 @@ fn an_accessor_runs_in_a_frame_of_the_loop_of_its_site() {
         }
         t.release_all(kept);
     });
+}
+
+/// The frames that `interp::access_short` pushed since the last call.
+fn short() -> u32 {
+    crate::interp::access_short::SHORT.with(|c| c.replace(0))
+}
+
+/// The short path of an accessor (`interp::access_short`): the usual getter and setter take it, and each
+/// other way (one case for each condition of the path) gives the same result as the match loop, which has
+/// no such path.
+#[test]
+fn the_short_path_of_an_accessor_and_each_way_out_of_it() {
+    // The short frame needs as much room on the VM stack as the frame of the general way: every expansion
+    // gives the same two numbers.
+    static ROOM: std::sync::OnceLock<[u32; 2]> = std::sync::OnceLock::new();
+    for feedback in [Feedback::ICS_ONLY, Feedback::FULL] {
+        for &d in crate::Dispatch::ALL {
+            super::on_big_stack(move || {
+                let mut c = super::config(d, false);
+                c.feedback_threshold = 0;
+                c.heap.verify_after_gc = true;
+                let exec = ExecOptions::jitless().feedback(feedback);
+                let has = super::call_short::has_paths(d);
+                let room = each_way_out(getters_t(c, exec), has, d.name());
+                assert_eq!(*ROOM.get_or_init(|| room), room, "{}", d.name());
+            });
+        }
+    }
+}
+
+/// A getter that only reads a field, where the field is an accessor: no cache gives a value, so each of the 2
+/// getters gets its frame from the short path. A register that nobody wrote is undefined in such a frame.
+#[test]
+fn a_getter_that_reads_a_getter_gets_its_frame_at_once() {
+    for &d in crate::Dispatch::ALL {
+        super::on_big_stack(move || {
+            let mut c = super::config(d, false);
+            c.feedback_threshold = 0;
+            let mut t = getters_t(c, ExecOptions::jitless().feedback(Feedback::FULL));
+            let [named, _, plain, _, _, unset] =
+                BODIES.map(|n| t.iso.global_raw(n).unwrap().to_bits());
+            let make = |t: &T, get: u64, y: u64| {
+                let o = object_with(t.rt(), object_prototype(t.rt()), &[]);
+                define_accessor(t.rt(), o, "x", get, UNDEFINED);
+                define_accessor(t.rt(), o, "y", y, UNDEFINED);
+                o
+            };
+            let (nested, empty) = (make(&t, named, plain), make(&t, unset, unset));
+            let kept = t.keep_all(&[nested, empty]);
+            let frames = u32::from(super::call_short::has_paths(d));
+            for i in 0..4 {
+                for (o, want, n) in [(nested, nested, 2), (empty, UNDEFINED, 1)] {
+                    // Old words where the frames come: the registers of a getter begin as undefined.
+                    let base = t.iso.rt.stack().base();
+                    for slot in 0..64 {
+                        // SAFETY: no frame is live between two calls, and the stack is larger.
+                        unsafe { *base.add(slot) = int(77) };
+                    }
+                    short();
+                    assert_eq!(t.ok(0, o, UNDEFINED), want, "{}", d.name());
+                    if i == 3 {
+                        assert_eq!(short(), n * frames, "{}", d.name());
+                    }
+                }
+            }
+            t.release_all(kept);
+        });
+    }
+}
+
+/// Gives, for the load and the store, how many sizes of the VM stack the frame of the accessor fits.
+fn each_way_out(mut t: T, has: bool, label: &str) -> [u32; 2] {
+    let taken = |yes: bool| u32::from(yes && has);
+    let [named, _, plain, setter, counted, _] =
+        BODIES.map(|n| t.iso.global_raw(n).unwrap().to_bits());
+    let op = object_prototype(t.rt());
+    let make = |t: &T, get: u64, set: u64| {
+        let o = object_with(t.rt(), op, &[("y", int(7))]);
+        define_accessor(t.rt(), o, "x", get, set);
+        o
+    };
+    // One shape, so one case of a site serves them all.
+    let usual = make(&t, plain, setter);
+    let field = make(&t, named, setter);
+    let none = make(&t, UNDEFINED, UNDEFINED);
+    let native = {
+        let g = host(t.rt(), get_this, "ga");
+        make(&t, g, UNDEFINED)
+    };
+    let parameter = make(&t, setter, UNDEFINED);
+    let count = make(&t, counted, counted);
+    let kept = t.keep_all(&[usual, field, none, native, parameter, count]);
+    let load = |t: &mut T, o: u64, want: u64, yes: bool, what: &str| {
+        short();
+        assert_eq!(t.ok(0, o, UNDEFINED), want, "{label}: {what}");
+        assert_eq!(short(), taken(yes), "{label}: {what}");
+    };
+    let store = |t: &mut T, site: usize, o: u64, want: u64, yes: bool, what: &str| {
+        short();
+        assert_eq!(t.ok(site, o, int(5)), want, "{label}: {what}");
+        assert_eq!(short(), taken(yes), "{label}: {what}");
+    };
+    // The first call of each function makes its vector, and the first run of a site its case.
+    for _ in 0..3 {
+        for o in [usual, field, native, parameter, count] {
+            t.ok(0, o, UNDEFINED);
+        }
+        t.ok(1, usual, int(1));
+        t.ok(2, usual, int(1));
+    }
+    load(&mut t, usual, usual, true, "the usual getter");
+    store(&mut t, 2, usual, UNDEFINED, true, "the usual setter");
+    store(
+        &mut t,
+        1,
+        usual,
+        int(5),
+        false,
+        "the next instruction reads the value",
+    );
+    direct_and_short();
+    load(
+        &mut t,
+        field,
+        int(7),
+        false,
+        "a getter that only reads a field",
+    );
+    assert_eq!(direct_and_short(), (1, 0), "{label}: read, not called");
+    load(&mut t, none, UNDEFINED, false, "no getter");
+    store(&mut t, 2, none, UNDEFINED, false, "no setter");
+    load(&mut t, native, native, false, "a host function");
+    load(
+        &mut t,
+        parameter,
+        UNDEFINED,
+        false,
+        "more parameters than arguments",
+    );
+
+    // The number of arguments that the frame holds.
+    load(&mut t, count, int(0), true, "the arguments of a getter");
+    assert_eq!(own(t.rt(), count, "y"), Some(int(0)), "{label}");
+    store(
+        &mut t,
+        2,
+        count,
+        UNDEFINED,
+        true,
+        "the arguments of a setter",
+    );
+    assert_eq!(own(t.rt(), count, "y"), Some(int(1)), "{label}");
+
+    // The call of the site takes 1 unit; the last unit goes to the call from Rust.
+    for (budget, yes) in [(1, false), (2, false), (3, true)] {
+        t.iso.cx.budget = budget;
+        load(
+            &mut t,
+            usual,
+            usual,
+            yes,
+            "a load near the end of the budget",
+        );
+        t.iso.cx.budget = budget;
+        store(
+            &mut t,
+            2,
+            usual,
+            UNDEFINED,
+            yes,
+            "a store near the end of the budget",
+        );
+    }
+
+    // Every size of the stack: the short frame, or the RangeError of the general way.
+    let (limit, base) = (t.iso.cx.stack_limit, t.iso.rt.stack().base());
+    let all_fits = [(0, usual), (2, UNDEFINED)].map(|(site, value)| {
+        let mut fits = 0;
+        for room in 0..64 {
+            t.iso.cx.stack_limit = base.wrapping_add(room);
+            t.iso.cx.budget = 100;
+            short();
+            match t.call(site, usual, int(3)) {
+                Ok(v) => {
+                    assert_eq!((v, short()), (value, taken(true)), "{label}: room {room}");
+                    fits += 1;
+                }
+                Err(e) => {
+                    assert_eq!(e.constructor.as_deref(), Some("RangeError"));
+                    assert_eq!((short(), fits), (0, 0), "{label}: room {room}");
+                }
+            }
+        }
+        assert!(0 < fits && fits < 64, "{label}: both ways ran: {fits}");
+        fits
+    });
+    t.iso.cx.stack_limit = limit;
+
+    // An accessor of another realm.
+    let own = object::function_realm(plain);
+    let other = t.iso.with_cx_checkpoint(|cx| {
+        let g = cx.create_realm()?;
+        let f = cx.with_realm(g, |cx| {
+            Ok(cx.new_builtin_closure(get_two, "f", 0, Local::undefined()))
+        })?;
+        Ok(object::function_realm(f.bits()))
+    });
+    for (realm, yes) in [(other.unwrap(), false), (own, true)] {
+        object::wr(&t.rt().heap, object::cell(plain), object::fun::REALM, realm);
+        load(&mut t, usual, usual, yes, "the realm of the getter");
+    }
+
+    // A primitive receiver has a case too: sloppy code gets a wrapper.
+    let sp = t.rt().root(Root::StringPrototype);
+    define_accessor(t.rt(), sp, "x", plain, UNDEFINED);
+    let text = crate::string::new_string(t.rt(), "abc");
+    for _ in 0..3 {
+        short();
+        let r = t.ok(0, text, UNDEFINED);
+        assert!(object::is_object(r), "{label}: a string receiver");
+        assert_eq!(short(), 0, "{label}: a string receiver");
+    }
+
+    // A receiver in dictionary mode has no case: the entry of its table has the pair. Its accessors get a
+    // frame of the loop too, from the general path.
+    let table = object_with(t.rt(), op, &[("gone", int(0)), ("y", int(7))]);
+    define_accessor(t.rt(), table, "x", plain, setter);
+    let gone = key(t.rt(), "gone");
+    props::own_delete(t.rt(), table, gone);
+    assert!(shape::is_dictionary(shape_of(table)));
+    let kept_table = t.keep_all(&[table]);
+    for _ in 0..3 {
+        t.ok(0, table, UNDEFINED);
+        t.ok(2, table, int(1));
+    }
+    pushed();
+    load(&mut t, table, table, false, "a getter of a dictionary");
+    assert_eq!(pushed(), 1, "{label}: a frame of the loop");
+    store(
+        &mut t,
+        2,
+        table,
+        UNDEFINED,
+        false,
+        "a setter of a dictionary",
+    );
+    assert_eq!(pushed(), 1, "{label}: a frame of the loop");
+    store(
+        &mut t,
+        1,
+        table,
+        int(5),
+        false,
+        "the value of that store is read",
+    );
+    assert_eq!(pushed(), 0, "{label}: the call from Rust");
+    define_accessor(t.rt(), table, "x", named, setter);
+    load(
+        &mut t,
+        table,
+        int(7),
+        false,
+        "a field getter of a dictionary",
+    );
+    // No cache has a case for the shape of a dictionary, so the field is not read in place.
+    assert_eq!(pushed(), 1, "{label}: a frame of the loop");
+    t.release_all(kept_table);
+
+    // An inherited pair: a replaced pair is read at the next access, and a changed chain pops the case.
+    let holder = make(&t, plain, setter);
+    let below = object::new_object(t.rt(), holder);
+    let kept_below = t.keep_all(&[holder, below]);
+    for _ in 0..3 {
+        t.ok(0, below, UNDEFINED);
+    }
+    load(&mut t, below, below, true, "an inherited getter");
+    define_accessor(t.rt(), holder, "x", named, setter);
+    load(&mut t, below, int(7), false, "a replaced pair");
+    define_accessor(t.rt(), holder, "x", plain, setter);
+    let x = key(t.rt(), "x");
+    props::own_delete(t.rt(), holder, x);
+    load(&mut t, below, UNDEFINED, false, "no pair on the chain");
+    t.release_all(kept_below);
+    t.release_all(kept);
+    all_fits
 }
 
 /// The closures and the context of a script that runs once are made in the handlers

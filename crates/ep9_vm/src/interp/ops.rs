@@ -3855,17 +3855,7 @@ fn access_zero(st: &mut St<'_>) -> Done {
 pub(crate) fn access_load(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done {
     let (o, k) = (st.reg(object), st.constant(name));
     if let Some(g) = ic::setter::getter_front(st.rt(), st.info(), o, s.0, k) {
-        if let Some(v) = crate::accessor::direct_read(st.rt(), g, o) {
-            st.acc = v;
-            return Done::Next;
-        }
-        if slow::access::getter_frame(st.cx, st.fp, st.pc, g, o) {
-            st.fp = st.cx.out_fp;
-            st.acc = UNDEFINED;
-            return Done::Jump(st.cx.out_pc);
-        }
-        let r = slow::access::getter_call(st.cx, st.fp, st.pc, g, o);
-        return st.result(r);
+        return access_getter(st, g, o);
     }
     let r = slow::property::get_named_as::<true>(st.cx, st.fp, st.pc, o, k, s.0);
     if r == 0 {
@@ -3873,6 +3863,86 @@ pub(crate) fn access_load(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Done
     }
     st.acc = r;
     Done::Next
+}
+
+/// The fast body of `GetNamedProperty` in a threaded handler: `GetNamedProperty::fast`, which gives the case
+/// of the site for `interp::access_short` to `case` ([`ic::load_case_len_k`]).
+#[inline(always)]
+pub(crate) fn load_case(st: &mut St<'_>, o: u64, name: K, s: FSlot, case: &mut u64) -> Flow {
+    match ic::load_case_len_k::<{ ic::GET_NAMED_LEN }, MH_V>(
+        st.cx,
+        st.fp,
+        st.pc,
+        st.next,
+        st.info(),
+        o,
+        s.0,
+        name.0,
+        case,
+    ) {
+        Some(v) => {
+            ic::ic_count!(hit, Load);
+            st.acc = v;
+            Flow::Next
+        }
+        None => {
+            ic::ic_count!(miss, Load, st.info(), s.0);
+            Flow::Cold
+        }
+    }
+}
+
+/// The fast body of `SetNamedProperty` in a threaded handler, as [`load_case`] ([`ic::store_case_k`]).
+#[inline(always)]
+pub(crate) fn store_case(st: &mut St<'_>, o: u64, name: K, s: FSlot, case: &mut u64) -> Flow {
+    let v = st.acc;
+    if ic::store_case_k::<true, MH_V>(
+        st.cx,
+        st.fp,
+        st.pc,
+        st.next,
+        st.info(),
+        o,
+        s.0,
+        name.0,
+        v,
+        case,
+    ) {
+        ic::ic_count!(hit, Store);
+        Flow::Next
+    } else {
+        ic::ic_count!(miss, Store, st.info(), s.0);
+        Flow::Cold
+    }
+}
+
+/// [`access_load`] of a site whose case gives the getter `g` (undefined: none) for the object `o`.
+#[inline(always)]
+pub(crate) fn access_getter(st: &mut St<'_>, g: u64, o: u64) -> Done {
+    if let Some(v) = crate::accessor::direct_read(st.rt(), g, o) {
+        st.acc = v;
+        return Done::Next;
+    }
+    if slow::access::getter_frame(st.cx, st.fp, st.pc, g, o) {
+        st.fp = st.cx.out_fp;
+        st.acc = UNDEFINED;
+        return Done::Jump(st.cx.out_pc);
+    }
+    let r = slow::access::getter_call(st.cx, st.fp, st.pc, g, o);
+    st.result(r)
+}
+
+/// [`access_store`] of the accumulator at a site whose case gives the setter `f` for the object `o`.
+#[inline(always)]
+pub(crate) fn access_setter(st: &mut St<'_>, f: u64, o: u64) -> Done {
+    let v = st.acc;
+    if slow::access::setter_frame(st.cx, st.fp, st.pc, f, o, v) {
+        st.fp = st.cx.out_fp;
+        st.acc = UNDEFINED;
+        return Done::Jump(st.cx.out_pc);
+    }
+    let r = slow::property::set_cached(st.cx, st.fp, st.pc, f, o, v);
+    st.result(r)
 }
 
 /// The cold body of `SetNamedProperty`. A `SETTER` or a `SLOW` case is no case of `store_logged` and
@@ -3883,15 +3953,14 @@ pub(crate) fn access_store(st: &mut St<'_>, object: R, name: K, s: FSlot) -> Don
     // As `slow::property::set_named_miss`, but the setter gets a frame of this loop if it can.
     let r = match ic::setter::store_front(st.rt(), st.info(), o, s.0, k) {
         Some(ic::setter::StoreFront::Setter(f)) => {
-            if slow::access::setter_frame(st.cx, st.fp, st.pc, f, o, v) {
-                st.fp = st.cx.out_fp;
-                st.acc = UNDEFINED;
-                return Done::Jump(st.cx.out_pc);
-            }
-            slow::property::set_cached(st.cx, st.fp, st.pc, f, o, v)
+            return access_setter(st, f, o);
         }
         Some(ic::setter::StoreFront::Dictionary) => {
-            slow::property::set_named_guessed(st.cx, st.fp, st.pc, o, k, v, s.0)
+            let r = slow::property::set_named_guessed::<true>(st.cx, st.fp, st.pc, o, k, v, s.0);
+            if r == 0 {
+                return access_zero(st);
+            }
+            r
         }
         None => {
             if ic::store_logged(st.rt(), st.info(), o, s.0, name.0, v, false)

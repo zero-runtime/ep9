@@ -256,8 +256,8 @@ pub(crate) fn direct_read_of(
             if crate::exec::records(rt) && !ic::private::recorded(fi, u32::from(at(4)), o) {
                 return None;
             }
-            let c = rd(f, object::fun::CONTEXT);
-            ic::private::load_this(rt, o, object::context_get(c, u32::from(at(1)))?)
+            let c = known_cell(rd(f, object::fun::CONTEXT));
+            ic::private::load_this(rt, o, object::context_slot(c, u32::from(at(1)))?)
         }
         _ => None,
     };
@@ -267,7 +267,8 @@ pub(crate) fn direct_read_of(
 }
 
 /// False if [`direct_read`] has no answer for a getter `fi`: its code is neither of the 2 bodies. Two or
-/// three bytes are read, so entry 28 (`native::rt_access_frame`) asks this first.
+/// three bytes are read, so a caller that pushes the frame of the getter itself asks this first
+/// (`interp::access_short`, and entry 28, `native::rt_access_frame`).
 ///
 /// # Safety
 /// `fi` has bytecode.
