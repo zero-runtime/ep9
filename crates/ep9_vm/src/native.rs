@@ -5004,7 +5004,10 @@ native_fns! {
             let fi = object::function_info(f);
             // A getter of the engine that runs no JS: its leaf form (`leaf.rs`), as in T0.
             if fi.leaf_key == crate::leaf::GETTER
-                && let Some(v) = call::getter_form(cx, fi, at.wrapping_add(layout::ACCESS_SLOTS), o)
+                && let Some(v) = {
+                    let data = object::function_context(f);
+                    call::getter_form(cx, fi, at.wrapping_add(layout::ACCESS_SLOTS), o, data)
+                }
             {
                 count_access(fp, off);
                 return v;

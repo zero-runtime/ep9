@@ -1426,7 +1426,7 @@ impl PropAttrs {
         configurable: true,
     };
 
-    fn bits(self) -> i32 {
+    pub(crate) fn bits(self) -> i32 {
         (if self.writable { attr::WRITABLE } else { 0 })
             | (if self.enumerable { attr::ENUMERABLE } else { 0 })
             | (if self.configurable {

@@ -1126,7 +1126,10 @@ pub(crate) fn get_cached(cx: &mut Cx, fp: *mut u64, pc: *const u8, g: u64, o: u6
     if is_function(g) {
         let fi = object::function_info(g);
         if fi.leaf_key == crate::leaf::GETTER
-            && let Some(v) = crate::call::getter_form(cx, fi, crate::runtime::frame_top(fp), o)
+            && let Some(v) = {
+                let data = object::function_context(g);
+                crate::call::getter_form(cx, fi, crate::runtime::frame_top(fp), o, data)
+            }
         {
             return v;
         }

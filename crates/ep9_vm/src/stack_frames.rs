@@ -873,6 +873,10 @@ fn jumps_on(rt: &Runtime, fi: &FunctionInfo, f: FrameRef) -> bool {
     if matches!(name, "Array" | "Proxy") && fi.is_constructor() {
         return true;
     }
+    // A class of the host that is called with no `new`: the call throws, and V8 makes no frame for it.
+    if fi.is_constructor() && !f.is_construct() && rt.host_tables.is_class(fi) {
+        return true;
+    }
     if f.0 == rt.stack().fp() {
         return false;
     }
@@ -1595,9 +1599,12 @@ impl Frame {
         found.map(Cow::Owned)
     }
 
-    /// The name of the file, as the host shows it. `None` for a built-in function and for eval code.
+    /// The name of the file, as the host shows it. `None` for a built-in function and for eval code; a
+    /// function of a host table has the file of its table (`abi/host_class.rs`).
     pub(crate) fn file<'a>(&self, rt: &'a Runtime) -> Option<Cow<'a, str>> {
-        let u = self.unit(rt)?;
+        let Some(u) = self.unit(rt) else {
+            return rt.host_tables.file(self.info()?).map(Cow::Borrowed);
+        };
         (!is_eval(u)).then(|| shown_file(rt, u))
     }
 

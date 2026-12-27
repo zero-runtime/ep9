@@ -2893,26 +2893,28 @@ pub(crate) fn call_accessor(cx: &mut Cx, f: u64, this: u64, arg: Option<u64>) ->
 #[inline(never)]
 fn form_accessor(cx: &mut Cx, f: u64, fi: &FunctionInfo, this: u64, arg: Option<u64>) -> u64 {
     let base = top_of(cx, cx.rt().stack().fp());
-    if let Some(r) = getter_form(cx, fi, base, this) {
+    if let Some(r) = getter_form(cx, fi, base, this, function_context(f)) {
         return r;
     }
     call_function(cx, f, this, arg.as_slice()).unwrap_or(0)
 }
 
 /// The answer of the leaf form of the getter `fi` (its key is `leaf::GETTER`) for the receiver `this`, with
-/// `base` as the first free slot of the VM stack; `None`, with nothing changed: the host call.
+/// `base` as the first free slot of the VM stack and `data` as the closure data of the getter (the first
+/// argument of the form); `None`, with nothing changed: the host call.
 #[inline(always)]
 pub(crate) fn getter_form(
     cx: &mut Cx,
     fi: &FunctionInfo,
     base: *mut u64,
     this: u64,
+    data: u64,
 ) -> Option<u64> {
     let form = fi.leaf?;
     if !human_fast_paths(cx.rt()) || !leaf_stack_fits(cx, base, 0) {
         return None;
     }
-    let r = form(cx, this, UNDEFINED, UNDEFINED);
+    let r = form(cx, this, data, UNDEFINED);
     if r == crate::leaf::DECLINE {
         return None;
     }

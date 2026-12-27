@@ -161,7 +161,8 @@ impl Leaf {
         Leaf::any(short::<F>)
     }
 
-    /// The form `F` of a getter. It allocates nothing and reads nothing of a realm.
+    /// The form `F` of a getter. It allocates nothing and reads nothing of a realm; its first argument is
+    /// the closure data of the getter (`Cx::closure_data`).
     pub const fn short_getter<F: Short>(_: PhantomData<F>) -> Leaf {
         Leaf::getter(short::<F>)
     }

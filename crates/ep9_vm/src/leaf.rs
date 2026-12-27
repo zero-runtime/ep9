@@ -118,7 +118,8 @@ impl Leaf {
         }
     }
 
-    /// The form of a getter that allocates nothing and reads nothing of a realm.
+    /// The form of a getter that allocates nothing and reads nothing of a realm. Its first argument is
+    /// the closure data of the getter.
     const fn getter(f: LeafFn) -> Leaf {
         Leaf {
             f: Some(f),
