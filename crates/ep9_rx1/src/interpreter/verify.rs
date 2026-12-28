@@ -67,7 +67,7 @@ const fn is_back_reference(bc: Bytecode) -> bool {
 /// # Errors
 ///
 /// The first fault found, in byte order.
-pub fn verify(code: &Code) -> Result<(), Bad> {
+pub fn verify(code: &Code<'_>) -> Result<(), Bad> {
     let bytes = code.bytes();
     let len = bytes.len();
     let whole = |what| Bad { pc: len, what };

@@ -18,9 +18,9 @@
 //!   step 5 (lane L9, RX1 step 5)
 //!   Code -> interpreter/ (regexp-interpreter.cc): verify once, then run on a Latin-1 or
 //!     UTF-16 subject -> Match (spans) / NoMatch / Interrupted / StackOverflow
-//!   Regex (regex.rs, regexp.cc IrregexpExec): parse + two-byte compile at new (the graph is
-//!     dropped), compile and assemble per subject form at its first exec, quick check
-//!     filters, the interpreter
+//!   Regex (regex.rs, regexp.cc IrregexpExec): parse at new; parse, compile and assemble per
+//!     subject form at its first exec, quick check filters, the interpreter
+//!   memory.rs: all that a parse and a compile make is in one arena of the thread
 //!   later: the ep9_vm edge (`impl ep9_regexp::Backend` in ep9_vm, behind its `rx1` feature)
 //! ```
 //!
@@ -62,9 +62,8 @@
 //!   groups and `v`-mode classes ([`Error::StackOverflow`]). This changes the parse result:
 //!   RX1 refuses 257 nested groups, and node v26.13.0 (V8) parses 10,000 (it refuses 50,000).
 //!   No error kind is mapped to it yet. The cap stays a named gap (route RX1-DUPNAME-PERF,
-//!   M7-P5): the class-set walk ([`class_set`]), the named-reference fill and the drop of
-//!   the tree recurse once per level, so a higher cap needs those walks without recursion
-//!   first.
+//!   M7-P5): the class-set walk ([`class_set`]) and the walks of the compiler recurse once
+//!   per level, so a higher cap needs those walks without recursion first.
 //! - The empty complement of V8's `CharacterRange::Negate` at U+10FFFF (V8 drops U+10FFFF
 //!   from the complement of a list that ends at U+10FFFE) is not ported: RX1 keeps it, as
 //!   ECMA-262 CharacterComplement does (`charset.rs`).
@@ -96,6 +95,7 @@ mod error;
 mod flags;
 pub mod interpreter;
 pub mod macro_assembler;
+mod memory;
 mod parser;
 mod regex;
 mod sets;
@@ -109,6 +109,8 @@ mod unicode;
 #[rustfmt::skip]
 mod unicode_sets;
 mod unicode_tables;
+
+pub use ep9_mem::Arena;
 
 pub use ast::{
     AssertionType, BackReference, Capture, ClassItem, ClassRanges, ClassSetExpression,
@@ -127,7 +129,7 @@ pub use flags::Flags;
 pub use interpreter::{Limits, Outcome};
 pub use parser::{MAX_CAPTURES, MAX_NESTING, Pattern, Unit};
 pub use regex::{Made, Regex, Scratch, Subject};
-pub use sets::{ClassSet, StringSet, class_ranges, class_set, property_members};
+pub use sets::{ClassSet, StringSet, StringText, class_ranges, class_set, property_members};
 pub use simd::simd_report;
 pub use special_case::{
     Mode as CaseMode, case_independent_letters, equivalence_key, has_supplementary_equivalents,
@@ -136,13 +138,17 @@ pub use special_case::{
 pub use unicode_tables::UCD_VERSION;
 
 /// Parses a pattern of UTF-16 code units (lone surrogates allowed) with `flags` (V8
-/// `ParseRegExpFromHeapString`, two-byte form).
+/// `ParseRegExpFromHeapString`, two-byte form). The tree is in `arena`.
 ///
 /// # Errors
 ///
 /// The first error, as V8 reports it, with its code unit index.
-pub fn parse(pattern: &[u16], flags: Flags) -> Result<Pattern, ParseError> {
-    parser::Parser::new(pattern, flags).parse()
+pub fn parse<'a>(
+    pattern: &[u16],
+    flags: Flags,
+    arena: &'a Arena,
+) -> Result<Pattern<'a>, ParseError> {
+    parser::Parser::new(pattern, flags, arena).parse()
 }
 
 /// Parses a Latin-1 pattern (one byte per code unit; V8's one-byte form).
@@ -150,8 +156,12 @@ pub fn parse(pattern: &[u16], flags: Flags) -> Result<Pattern, ParseError> {
 /// # Errors
 ///
 /// As [`parse`].
-pub fn parse_latin1(pattern: &[u8], flags: Flags) -> Result<Pattern, ParseError> {
-    parser::Parser::new(pattern, flags).parse()
+pub fn parse_latin1<'a>(
+    pattern: &[u8],
+    flags: Flags,
+    arena: &'a Arena,
+) -> Result<Pattern<'a>, ParseError> {
+    parser::Parser::new(pattern, flags, arena).parse()
 }
 
 /// Parses a pattern given as Rust text (its UTF-16 form).
@@ -159,9 +169,13 @@ pub fn parse_latin1(pattern: &[u8], flags: Flags) -> Result<Pattern, ParseError>
 /// # Errors
 ///
 /// As [`parse`].
-pub fn parse_str(pattern: &str, flags: Flags) -> Result<Pattern, ParseError> {
+pub fn parse_str<'a>(
+    pattern: &str,
+    flags: Flags,
+    arena: &'a Arena,
+) -> Result<Pattern<'a>, ParseError> {
     let units: Vec<u16> = pattern.encode_utf16().collect();
-    parse(&units, flags)
+    parse(&units, flags, arena)
 }
 
 // The corpus helpers of the integration tests name the crate `ep9_rx1`.

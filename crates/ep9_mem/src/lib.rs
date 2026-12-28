@@ -4,7 +4,7 @@
 //! ```text
 //!  Vec<T, Kept>  Vec<T, &Arena>  AMap      Vec<u8, Room>    Vec<T, Blocks>  parser arena (&BLOCKS)
 //!       |              |          |              |                |               |
-//!       |          chunks 64 KiB to 2 MiB   own range           blocks          chunks       all others:
+//!       |          chunks 64 KiB to 1 MiB   own range           blocks          chunks       all others:
 //!       |              +----------+--------------|----------------+---------------+          the global
 //!       |                         |              |                                           allocator of
 //!       v                         v              v                                           the process
@@ -21,7 +21,7 @@
 //! Rules (H41):
 //! - No method of an allocator panics, unwinds or runs a GC. No memory is an `Err`; `Vec::try_reserve` gives
 //!   it to the caller, `Vec::push` ends the process, as with malloc. So a size that JS controls goes through
-//!   `try_reserve`.
+//!   `try_reserve`, or it has memory that no limit of a host stops ([`BLOCKS`], [`Arena::no_host_limit`]).
 //! - No library crate sets a global allocator, or an option of malloc.
 //! - `Rc`, `Arc`, `String`, `VecDeque` and the maps of std have no allocator on stable Rust 1.100. They stay
 //!   on the global allocator.
@@ -31,7 +31,7 @@
 //!
 //! | Build | What it does |
 //! |---|---|
-//! | debug | a freed block of the pool has no access and waits in a line of 64; a unit with no access lies behind each block below 2 MiB; the bytes of a reset arena and of a freed block of `Kept` are 0xDD |
+//! | debug | a freed block of the pool has no access and waits in a line of 64; a unit with no access lies behind each block below 2 MiB; the bytes of the chunk that a reset arena keeps and of a freed block of `Kept` are 0xDD; a block of 4 to 64 KiB of an arena is one of the global allocator, and nothing shows its use |
 //! | Miri, or the feature `check` (for ASan and valgrind) | each block of each type is one block of the global allocator |
 //! | release | nothing but a check that a freed block was in use |
 

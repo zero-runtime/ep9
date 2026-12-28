@@ -8,7 +8,7 @@ use super::*;
 use crate::model::{Model, Rng, STEPS};
 
 fn chunks() -> Arena {
-    Arena::with(false, LARGE)
+    Arena::with(Parent::Pool, LARGE)
 }
 
 fn bytes(size: usize) -> Layout {
@@ -41,9 +41,15 @@ fn larges(arena: &Arena) -> usize {
 /// Risk 1 (a): random steps, with a reset now and then, against a map of the blocks in use.
 #[test]
 fn random_steps() {
-    for (i, mut arena) in [chunks(), Arena::new(), Arena::with(true, LARGE)]
-        .into_iter()
-        .enumerate()
+    for (i, mut arena) in [
+        chunks(),
+        Arena::new(),
+        Arena::with(Parent::Huge, LARGE_OF_HUGE),
+        Arena::with(Parent::NoHostLimit, LARGE),
+        Arena::no_host_limit(),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let mut model = Model::new(i as u64, 12, 400);
         let mut rng = Rng(i as u64);
@@ -101,43 +107,76 @@ fn the_newest_block_stays_in_place() {
     assert_eq!(arena.used_bytes(), 10);
 }
 
+/// A new chunk has a quarter of the bytes in use, from 64 KiB to 1 MiB, so a job holds little more than it uses.
 #[test]
-fn chunks_double_and_the_first_one_stays() {
+fn chunks_follow_the_use_and_the_first_one_stays() {
     let mut arena = chunks();
     assert_eq!(sizes(&arena), []);
-    let layout = bytes(60 << 10);
+    let layout = bytes(LARGE);
     let first = (&arena).allocate(layout).unwrap();
-    for _ in 0..70 {
+    for i in 2..=1500 {
         (&arena).allocate(layout).unwrap();
+        let used = i * LARGE;
+        assert_eq!(arena.used_bytes(), used);
+        // (With the head of a chunk, its last 4 KiB are too short for a block here.)
+        let held = sizes(&arena).iter().sum::<usize>() << 10;
+        assert!(held <= used / 2 * 3 + UNIT, "{held} for {used}");
     }
-    assert_eq!(sizes(&arena), [2048, 2048, 1024, 512, 256, 128, 64]);
-    assert_eq!(arena.used_bytes(), 71 * (60 << 10));
+    let all = sizes(&arena);
+    assert_eq!((all[0], &all[all.len() - 4..]), (1024, &[64; 4][..]));
+    assert!(all.is_sorted_by(|newer, older| newer >= older), "{all:?}");
     arena.reset();
     assert_eq!((sizes(&arena), arena.used_bytes()), (vec![64], 0));
     if cfg!(debug_assertions) {
         // SAFETY: the chunk stays, and the arena wrote these bytes at the reset.
-        let old = unsafe { first.cast::<[u8; 60 << 10]>().read() };
+        let old = unsafe { first.cast::<[u8; LARGE]>().read() };
         assert!(old.iter().all(|&byte| byte == FREED));
     }
     assert_eq!((&arena).allocate(layout), Ok(first));
     // A first chunk of another size does not stay.
     let mut arena = chunks();
-    (&arena).allocate(bytes(500 << 10)).unwrap();
-    assert_eq!(sizes(&arena), [512]);
+    let layout = Layout::from_size_align(1, UNIT).unwrap();
+    (&arena).allocate(layout).unwrap();
+    assert_eq!(sizes(&arena), [128]);
     arena.reset();
     assert_eq!(sizes(&arena), []);
-    let mut arena = Arena::with(true, LARGE);
+    let mut arena = Arena::with(Parent::Huge, LARGE_OF_HUGE);
     (&arena).allocate(bytes(1)).unwrap();
     arena.reset();
     assert_eq!(sizes(&arena), [2048]);
 }
 
-/// Above 1 MiB a block has a block of the pool of its own, which goes back at once.
+/// Of lists that grow in turn only the short copies stay behind: 8 KiB for each.
+#[test]
+fn a_long_list_leaves_no_old_copy_behind() {
+    const ITEMS: usize = if cfg!(miri) { 9_000 } else { 200_000 };
+    for arena in [chunks(), Arena::new(), Arena::no_host_limit()] {
+        let mut lists = [const { None }; 3];
+        for list in &mut lists {
+            *list = Some(AVec::<u64>::new_in(&arena));
+        }
+        let mut lists = lists.map(Option::unwrap);
+        for i in 0..ITEMS {
+            lists.iter_mut().for_each(|list| list.push(i as u64));
+        }
+        let bytes: usize = lists.iter().map(|list| 8 * list.capacity()).sum();
+        let more = arena.used_bytes() - bytes;
+        assert!(more <= 3 * (8 << 10), "{more} beside {bytes}");
+        assert!(lists.iter().all(|l| l.iter().copied().eq(0..ITEMS as u64)));
+    }
+}
+
+/// A large block is a block of its own, which goes back at once.
 #[test]
 fn large_blocks() {
     // Miri needs minutes for all of the items.
     const ITEMS: u64 = if cfg!(miri) { 2_000 } else { 200_000 };
-    for arena in [chunks(), Arena::new(), Arena::huge()] {
+    for arena in [
+        chunks(),
+        Arena::new(),
+        Arena::huge(),
+        Arena::no_host_limit(),
+    ] {
         let a = &arena;
         let mut v: AVec<u64> = Vec::with_capacity_in(200_000, a);
         v.extend(0..ITEMS);
@@ -151,10 +190,10 @@ fn large_blocks() {
         assert_eq!((larges(a), a.used_bytes()), (1, 1_600_000));
         w.truncate(150_000);
         w.shrink_to(150_000);
-        w.truncate(1000);
+        w.truncate(500);
         w.shrink_to_fit();
         assert!(w.iter().zip(0..).all(|(&a, b)| a == b));
-        assert_eq!(a.used_bytes(), 8000);
+        assert_eq!(a.used_bytes(), 4000);
         assert_eq!(larges(a), usize::from(a.large_from == 0));
     }
 }

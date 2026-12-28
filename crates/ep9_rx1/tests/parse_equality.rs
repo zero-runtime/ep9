@@ -115,7 +115,13 @@ fn rx1_parses_the_test262_regexp_sources_as_rx0() {
             continue;
         };
         compared += 1;
-        let parsed = ep9_rx1::parse(&p.pattern, flags);
+        let arena = &ep9_rx1::Arena::new();
+        let parsed = ep9_rx1::parse(&p.pattern, flags, arena);
+        // `Regex` keeps a Latin-1 source as bytes and parses those.
+        if let Ok(bytes) = p.pattern.iter().map(|&u| u8::try_from(u)).collect() {
+            let bytes: Vec<u8> = bytes;
+            assert_eq!(ep9_rx1::parse_latin1(&bytes, flags, arena), parsed);
+        }
         let rx1 = parsed.is_ok();
         let rx0 = rx0_accepts(p, flags);
         if rx1 != rx0 {
@@ -208,12 +214,13 @@ fn rx1_compiles_the_test262_regexp_sources() {
                 let Some(flags) = Flags::parse(&p.flags) else {
                     continue;
                 };
-                let Ok(pattern) = ep9_rx1::parse(&p.pattern, flags) else {
+                let arena = &ep9_rx1::Arena::new();
+                let Ok(pattern) = ep9_rx1::parse(&p.pattern, flags, arena) else {
                     continue;
                 };
                 for one_byte in [false, true] {
                     let options = ep9_rx1::CompileOptions::for_source(one_byte, p.pattern.len());
-                    match ep9_rx1::compile(&pattern, flags, options) {
+                    match ep9_rx1::compile(&pattern, flags, options, arena) {
                         Ok(program) => match program.validate() {
                             Ok(()) => compiled += 1,
                             Err(e) => report.push(format!(

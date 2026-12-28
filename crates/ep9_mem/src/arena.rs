@@ -2,9 +2,12 @@
 //!
 //! ```text
 //!  chunk 64 KiB   [head| a | b | c |....]      retired: full
-//!  chunk 128 KiB  [head| d | e |>  free   ]    the newest: `cursor` to `end`
-//!  above 1 MiB    [head| one large block  ]    a block of the pool of its own, which goes back at its free
+//!  chunk 64 KiB   [head| d | e |>  free   ]    the newest: `cursor` to `end`
+//!  above 4 KiB    [head| one large block  ]    a block of its own, which goes back at its free
 //! ```
+//!
+//! So a job holds little more than it uses. A new chunk has a quarter of what the arena holds, not twice the
+//! size of the chunk before. And a list that grows leaves no old copies behind, but for its short ones.
 
 use std::alloc::Layout;
 use std::cell::Cell;
@@ -12,21 +15,27 @@ use std::fmt;
 use std::ptr::{self, NonNull};
 
 use crate::ALONE;
-use crate::blocks::{Blocks, HugeBlocks};
+use crate::blocks::{Blocks, HugeBlocks, ParseBlocks};
 use crate::pool::{FREED, UNIT};
 use crate::raw::{Raw, allocator, moved, slice};
 
-/// The first chunk, and the largest one. Each new one has twice the size of the one before.
+/// The first chunk.
 const FIRST: usize = UNIT;
-const LAST: usize = 2 << 20;
+/// A new one has a [`PART`]th of the bytes in use, but at least [`FIRST`] and at most this.
+const LAST: usize = 1 << 20;
+const PART: usize = 4;
+/// Each chunk of an arena with huge pages.
+const HUGE: usize = 2 << 20;
 /// A larger block is no part of a chunk.
-const LARGE: usize = 1 << 20;
+const LARGE: usize = 4 << 10;
+/// The same, with huge pages.
+const LARGE_OF_HUGE: usize = 1 << 20;
 /// The start of a chunk or of a large block. The first bytes behind it have this alignment too.
 const HEAD: usize = 64;
 
 /// The memory of one job: a compile, one RegExp. An allocation moves a cursor; a free gives memory back only
 /// for the newest block, which also grows and shrinks in place. The rest goes back with [`Arena::reset`] or
-/// with the drop. A block above 1 MiB is an exception: it goes back at its free.
+/// with the drop. A block above 4 KiB (1 MiB with huge pages) is an exception: it goes back at its free.
 ///
 /// A thread that has many small jobs keeps one arena and resets it after each job.
 ///
@@ -68,7 +77,20 @@ pub struct Arena {
     limit: Cell<usize>,
     /// Larger blocks are large blocks. 0 with [`ALONE`].
     large_from: usize,
-    huge: bool,
+    parent: Parent,
+}
+
+/// Where the chunks and the large blocks come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Parent {
+    /// [`Blocks`].
+    Pool,
+    /// [`HugeBlocks`].
+    Huge,
+    /// [`ParseBlocks`]: the pool when `Limits::max_bytes` allows, else the global allocator
+    /// (`Outside::NoLimit`). The kept first chunk always comes from the global allocator so an idle
+    /// thread never consumes `max_bytes`.
+    NoHostLimit,
 }
 
 /// The head of a chunk.
@@ -104,15 +126,23 @@ unsafe impl Send for Arena {}
 impl Arena {
     /// An empty arena. It takes memory at its first allocation.
     pub const fn new() -> Arena {
-        Arena::with(false, if ALONE { 0 } else { LARGE })
+        Arena::with(Parent::Pool, if ALONE { 0 } else { LARGE })
+    }
+
+    /// Uses the pool while no [`crate::Limits::max_bytes`] cap blocks it, and falls back to the global
+    /// allocator otherwise (`Stats::in_use` shows those blocks, and they do not count for `max_bytes`).
+    /// Its kept first 64 KiB chunk always comes from the global allocator so an idle thread consumes no
+    /// host budget. For a job whose size JS controls and that has no error for "no memory".
+    pub const fn no_host_limit() -> Arena {
+        Arena::with(Parent::NoHostLimit, if ALONE { 0 } else { LARGE })
     }
 
     /// Chunks of 2 MiB with huge pages: for a long job.
     pub const fn huge() -> Arena {
-        Arena::with(true, if ALONE { 0 } else { LARGE })
+        Arena::with(Parent::Huge, if ALONE { 0 } else { LARGE_OF_HUGE })
     }
 
-    const fn with(huge: bool, large_from: usize) -> Arena {
+    const fn with(parent: Parent, large_from: usize) -> Arena {
         Arena {
             cursor: Cell::new(ptr::null_mut()),
             end: Cell::new(ptr::null_mut()),
@@ -121,7 +151,7 @@ impl Arena {
             past: Cell::new(0),
             limit: Cell::new(usize::MAX),
             large_from,
-            huge,
+            parent,
         }
     }
 
@@ -133,7 +163,10 @@ impl Arena {
             // SAFETY: a large block of this arena. `&mut self`: nothing uses a block of the arena.
             unsafe { self.free_large(large) };
         }
-        let usual = if self.huge { LAST } else { FIRST };
+        let usual = match self.parent {
+            Parent::Huge => HUGE,
+            _ => FIRST,
+        };
         while let Some(chunk) = self.chunk.get() {
             // SAFETY: the head of a chunk of this arena, which nobody else reads or writes.
             let Chunk { older, size, used } = unsafe { chunk.read() };
@@ -165,7 +198,7 @@ impl Arena {
     }
 
     /// The bytes of all blocks since the last reset, with the gaps for their alignment. A block that was freed
-    /// counts too, but for the newest one and for those above 1 MiB.
+    /// counts too, but for the newest one and for the large ones.
     pub fn used_bytes(&self) -> usize {
         self.past.get() + self.used_here()
     }
@@ -223,12 +256,11 @@ impl Arena {
         if size > self.limit.get().saturating_sub(self.used_bytes()) {
             return None;
         }
-        // SAFETY: the head of a chunk of this arena.
-        let newest = self.chunk.get().map(|c| unsafe { (*c.as_ptr()).size });
-        let next = match newest {
-            _ if self.huge => LAST,
-            Some(size) => (2 * size).min(LAST),
-            None => FIRST,
+        let next = match self.parent {
+            Parent::Huge => HUGE,
+            _ => (self.used_bytes() / PART)
+                .next_multiple_of(UNIT)
+                .clamp(FIRST, LAST),
         };
         // The head aligns the first block, but not for more than its own size.
         let gap = if layout.align() > HEAD {
@@ -236,8 +268,13 @@ impl Arena {
         } else {
             0
         };
-        let size = next.max((HEAD + gap + size).next_power_of_two());
-        let chunk = self.parent_take(chunk_layout(size)?)?.cast::<Chunk>();
+        let min_size = (HEAD + gap + size).next_multiple_of(UNIT);
+        let preferred = next.max(min_size);
+        let (size, chunk) = match self.take_chunk(preferred) {
+            Some(chunk) => (preferred, chunk),
+            None if min_size < preferred => (min_size, self.take_chunk(min_size)?),
+            None => return None,
+        };
         self.retire();
         let head = Chunk {
             older: self.chunk.get(),
@@ -250,6 +287,17 @@ impl Arena {
         self.cursor.set(data(chunk));
         self.set_end();
         self.bump(layout)
+    }
+
+    fn take_chunk(&self, size: usize) -> Option<NonNull<Chunk>> {
+        let block = chunk_layout(size)?;
+        let chunk =
+            match self.parent == Parent::NoHostLimit && self.chunk.get().is_none() && size == FIRST
+            {
+                true => ParseBlocks::take_host(block)?,
+                false => self.parent_take(block)?,
+            };
+        Some(chunk.cast())
     }
 
     /// The same answer for a block from its allocation to its free: the arena gives no byte more than asked.
@@ -338,9 +386,10 @@ impl Arena {
     }
 
     fn parent_take(&self, layout: Layout) -> Option<NonNull<[u8]>> {
-        match self.huge {
-            true => HugeBlocks.take(layout),
-            false => Blocks.take(layout),
+        match self.parent {
+            Parent::Pool => Blocks.take(layout),
+            Parent::Huge => HugeBlocks.take(layout),
+            Parent::NoHostLimit => ParseBlocks.take(layout),
         }
     }
 
@@ -349,9 +398,10 @@ impl Arena {
     unsafe fn parent_free(&self, ptr: NonNull<u8>, layout: Layout) {
         // SAFETY: the caller's.
         unsafe {
-            match self.huge {
-                true => HugeBlocks.free(ptr, layout),
-                false => Blocks.free(ptr, layout),
+            match self.parent {
+                Parent::Pool => Blocks.free(ptr, layout),
+                Parent::Huge => HugeBlocks.free(ptr, layout),
+                Parent::NoHostLimit => ParseBlocks.free(ptr, layout),
             }
         }
     }
@@ -367,11 +417,13 @@ impl Arena {
     ) -> Option<NonNull<[u8]>> {
         // SAFETY: the caller's.
         unsafe {
-            match (self.huge, new.size() >= old.size()) {
-                (true, true) => HugeBlocks.grow(ptr, old, new),
-                (true, false) => HugeBlocks.shrink(ptr, old, new),
-                (false, true) => Blocks.grow(ptr, old, new),
-                (false, false) => Blocks.shrink(ptr, old, new),
+            match (self.parent, new.size() >= old.size()) {
+                (Parent::Pool, true) => Blocks.grow(ptr, old, new),
+                (Parent::Pool, false) => Blocks.shrink(ptr, old, new),
+                (Parent::Huge, true) => HugeBlocks.grow(ptr, old, new),
+                (Parent::Huge, false) => HugeBlocks.shrink(ptr, old, new),
+                (Parent::NoHostLimit, true) => ParseBlocks.grow(ptr, old, new),
+                (Parent::NoHostLimit, false) => ParseBlocks.shrink(ptr, old, new),
             }
         }
     }
@@ -520,10 +572,13 @@ unsafe impl Raw for &Arena {
             let block = unsafe { moved(self, ptr, old, new) };
             self.limit.set(limit);
             self.set_end();
-            // No memory for a chunk: `Vec::shrink_to_fit` would end the process. So the bytes stay where they are,
-            // and the large block goes with the next reset. As a small block it is never the newest one: the
-            // cursor is in another block of the pool, behind its head.
-            return block.or_else(|| Some(slice(ptr, new.size())));
+            // No memory for a chunk: `Vec::shrink_to_fit` would end the process. First try to
+            // shrink the large block itself (moving it off the pool to release host budget) before
+            // leaving it as-is until the next reset.
+            return block
+                // SAFETY: the caller's; `old` is a large block of this arena and `new <= old`.
+                .or_else(|| unsafe { self.resize_large(ptr, old, new) })
+                .or_else(|| Some(slice(ptr, new.size())));
         }
         if self.is_newest(ptr, old) {
             let less = old.size() - new.size();
@@ -545,7 +600,7 @@ impl fmt::Debug for Arena {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Arena")
             .field("used_bytes", &self.used_bytes())
-            .field("huge", &self.huge)
+            .field("parent", &self.parent)
             .finish_non_exhaustive()
     }
 }

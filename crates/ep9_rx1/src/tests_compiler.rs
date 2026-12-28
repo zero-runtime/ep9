@@ -13,6 +13,7 @@
 
 use super::*;
 use crate::compiler::walker::{Groups, Walker};
+use crate::memory::kept;
 
 pub(crate) fn flags(s: &str) -> Flags {
     let units: Vec<u16> = s.encode_utf16().collect();
@@ -90,7 +91,12 @@ pub(crate) fn rows(text: &str) -> Vec<Row> {
 
 /// The facts the match of `program` on `subject` must keep: the Boyer-Moore map of the
 /// search loop, and the one-byte filters of a pattern with no search loop.
-fn check_match(program: &Program, subject: &[u16], groups: &Groups, problems: &mut Vec<String>) {
+fn check_match(
+    program: &Program<'_>,
+    subject: &[u16],
+    groups: &Groups,
+    problems: &mut Vec<String>,
+) {
     let Some(groups) = groups else {
         return;
     };
@@ -132,7 +138,8 @@ fn check_match(program: &Program, subject: &[u16], groups: &Groups, problems: &m
 fn check_row(row: &Row, budget_hits: &mut usize) -> Vec<String> {
     let mut out = Vec::new();
     let f = flags(&row.flags);
-    let pattern = match parse(&row.pattern, f) {
+    let arena = &Arena::new();
+    let pattern = match parse(&row.pattern, f, arena) {
         Ok(p) => p,
         Err(e) => return vec![format!("parse: {e:?}")],
     };
@@ -143,7 +150,7 @@ fn check_row(row: &Row, budget_hits: &mut usize) -> Vec<String> {
         }
         let form = if one_byte { "one-byte" } else { "two-byte" };
         let options = CompileOptions::for_source(one_byte, row.pattern.len());
-        let program = match compile(&pattern, f, options) {
+        let program = match compile(&pattern, f, options, arena) {
             Ok(p) => p,
             Err(e) => {
                 out.push(format!("{form}: compile: {e:?}"));
@@ -232,13 +239,14 @@ fn compiled_programs_match_node_on_a_corpus_file() {
     );
 }
 
-fn program(pattern: &str, f: &str, one_byte: bool) -> Program {
+fn program(pattern: &str, f: &str, one_byte: bool) -> Program<'static> {
     let pattern_units: Vec<u16> = pattern.encode_utf16().collect();
-    let parsed = parse(&pattern_units, flags(f)).expect("parses");
+    let parsed = parse(&pattern_units, flags(f), kept()).expect("parses");
     compile(
         &parsed,
         flags(f),
         CompileOptions::for_source(one_byte, pattern_units.len()),
+        kept(),
     )
     .expect("compiles")
 }
@@ -329,14 +337,14 @@ fn too_many_registers_is_too_large() {
     let mut p = "(a)".repeat(MAX_CAPTURES as usize);
     p.push_str("(?=a)");
     let units: Vec<u16> = p.encode_utf16().collect();
-    let parsed = parse(&units, Flags::empty()).expect("parses");
+    let parsed = parse(&units, Flags::empty(), kept()).expect("parses");
     let options = CompileOptions::for_source(false, units.len());
-    assert_eq!(
-        compile(&parsed, Flags::empty(), options),
+    assert!(matches!(
+        compile(&parsed, Flags::empty(), options, kept()),
         Err(Error::TooLarge)
-    );
-    let parsed = parse_str("(a)(?=a)", Flags::empty()).expect("parses");
-    assert!(compile(&parsed, Flags::empty(), options).is_ok());
+    ));
+    let parsed = parse_str("(a)(?=a)", Flags::empty(), kept()).expect("parses");
+    assert!(compile(&parsed, Flags::empty(), options, kept()).is_ok());
 }
 
 #[test]
@@ -344,11 +352,12 @@ fn a_long_chain_compiles_on_the_test_thread_stack() {
     // The analysis keeps its own stack (V8 recurses and reports a stack overflow).
     let p = "a?".repeat(20_000);
     let units: Vec<u16> = p.encode_utf16().collect();
-    let parsed = parse(&units, Flags::empty()).expect("parses");
+    let parsed = parse(&units, Flags::empty(), kept()).expect("parses");
     let prog = compile(
         &parsed,
         Flags::empty(),
         CompileOptions::for_source(false, units.len()),
+        kept(),
     )
     .expect("compiles");
     prog.validate().expect("valid");
@@ -386,8 +395,39 @@ fn the_walker_reports_a_wrong_eats_at_least_value() {
     assert!(walker.exec().expect("in budget").is_some());
     assert!(walker.problems.is_empty(), "{:?}", walker.problems);
     let start = prog.start().index();
-    prog.nodes[start].eats = compiler::node::EatsAtLeastInfo::new(4);
+    let mut nodes = prog.nodes.to_vec();
+    nodes[start].eats = compiler::node::EatsAtLeastInfo::new(4);
+    prog.nodes = &nodes;
     let mut walker = Walker::new(&prog, &subject, STEPS);
     assert!(walker.exec().expect("in budget").is_some());
     assert_eq!(walker.problems.len(), 1, "{:?}", walker.problems);
+}
+
+#[test]
+fn class_set_subtraction_does_not_retain_discarded_strings_in_arena() {
+    let copies = if cfg!(miri) { 16 } else { 1_024 };
+    let mut pattern = String::from("[\\p{RGI_Emoji_ZWJ_Sequence}");
+    for _ in 1..copies {
+        pattern.push_str("--\\p{RGI_Emoji_ZWJ_Sequence}");
+    }
+    pattern.push(']');
+    let units: Vec<u16> = pattern.encode_utf16().collect();
+    let arena = ep9_mem::Arena::new();
+    let parsed = parse(&units, flags("v"), &arena).expect("parses");
+    let after_parse = arena.used_bytes();
+    let prog = compile(
+        &parsed,
+        flags("v"),
+        CompileOptions::for_source(false, units.len()),
+        &arena,
+    )
+    .expect("compiles");
+    prog.validate().expect("valid");
+    let compile_bytes = arena.used_bytes() - after_parse;
+    // Before computing match-length bounds directly, 1,024 copies retained ~26 MiB of discarded
+    // UTF-16 emoji strings in the arena.
+    assert!(
+        compile_bytes < 512 << 10,
+        "compile retained {compile_bytes} bytes in the arena for {copies} subtracted emoji sets"
+    );
 }

@@ -36,6 +36,7 @@ pub(crate) mod runner;
 
 pub use generator::BytecodeGenerator;
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 /// V8 `RegExpMacroAssembler::kMaxCPOffset`: the largest offset from the current position.
@@ -464,14 +465,24 @@ pub fn check_bit_in_table(c: u32, table: &[u8]) -> bool {
 /// The bytecode of a regexp for one subject form (V8's `TrustedByteArray` of bytecode and
 /// the register count of `RegExpData`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Code {
-    pub(crate) bytes: Vec<u8>,
+pub struct Code<'a> {
+    /// In the arena of the compile; a test can bring its own.
+    pub(crate) bytes: Cow<'a, [u8]>,
     pub(crate) register_count: u32,
     pub(crate) capture_count: u32,
     pub(crate) one_byte: bool,
 }
 
-impl Code {
+impl Code<'_> {
+    /// The code with its own copy of the bytes.
+    #[cfg(test)]
+    pub(crate) fn into_owned(self) -> Code<'static> {
+        Code {
+            bytes: self.bytes.into_owned().into(),
+            ..self
+        }
+    }
+
     /// The bytecode bytes.
     #[must_use]
     pub fn bytes(&self) -> &[u8] {

@@ -8,12 +8,12 @@
 //! The tree that the parser builds (the node kinds of V8 `regexp-ast.h`).
 //!
 //! ```text
-//! V8 (zone objects, pointers)            RX1 (owned values)
+//! V8 (zone objects, pointers)            RX1 (values and slices in the arena of the job, memory.rs)
 //! Tree subclasses                        Tree enum, one variant per subclass
 //! CharacterRange lists (ICU sets)        ClassItem lists: ranges, \d \s \w ., \p{..} by name
 //! Capture objects shared by references   Tree::Capture in place; BackReference holds indices
 //!                                        (one shared list per name)
-//! CharacterClassStrings (a ZoneMap)      ClassStrings (a BTreeMap with V8's order)
+//! CharacterClassStrings (a ZoneMap)      ClassStrings (a list in V8's order)
 //! ```
 //!
 //! The parser keeps class escapes and property escapes by name ([`ClassItem`]). V8 turns them
@@ -22,43 +22,45 @@
 //! `min_match` and `max_match` are not stored; [`Tree::max_match_is_zero`] is the one question
 //! the parser asks (V8 `Builder::AddQuantifierToAtom`).
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::cell::Cell;
+
+use ep9_mem::{AVec, Arena};
 
 use crate::flags::Flags;
+use crate::memory;
 
 /// V8 `Tree::kInfinity`: an unbounded quantifier maximum.
 pub const INFINITY: u32 = i32::MAX as u32;
 
 /// A node of the pattern tree.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Tree {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tree<'a> {
     /// `a|b|...` (two or more alternatives).
-    Disjunction(Vec<Tree>),
+    Disjunction(&'a [Tree<'a>]),
     /// A sequence of two or more terms.
-    Alternative(Vec<Tree>),
+    Alternative(&'a [Tree<'a>]),
     /// `^`, `$`, `\b`, `\B`.
     Assertion(AssertionType),
     /// A character class without `v`, or a class escape or `.` outside a class.
-    ClassRanges(ClassRanges),
+    ClassRanges(ClassRanges<'a>),
     /// A `v`-mode class operand (V8 `ClassSetOperand`): code points and strings.
-    ClassSetOperand(ClassSetOperand),
+    ClassSetOperand(ClassSetOperand<'a>),
     /// A `v`-mode class (V8 `ClassSetExpression`).
-    ClassSetExpression(ClassSetExpression),
+    ClassSetExpression(ClassSetExpression<'a>),
     /// Literal code units.
-    Atom(Vec<u16>),
+    Atom(&'a [u16]),
     /// Two or more text elements ([`Tree::Atom`] or [`Tree::ClassRanges`]).
-    Text(Vec<Tree>),
+    Text(&'a [Tree<'a>]),
     /// A quantified atom.
-    Quantifier(Quantifier),
+    Quantifier(Quantifier<'a>),
     /// A capturing group.
-    Capture(Capture),
+    Capture(Capture<'a>),
     /// A non-capturing group `(?:...)`, with its modifiers applied (`(?i:...)`).
-    Group(Group),
+    Group(Group<'a>),
     /// A look-ahead or look-behind.
-    Lookaround(Lookaround),
+    Lookaround(Lookaround<'a>),
     /// `\1` or `\k<name>`.
-    BackReference(BackReference),
+    BackReference(BackReference<'a>),
     /// The empty pattern.
     Empty,
 }
@@ -179,15 +181,15 @@ impl ClassItem {
 }
 
 /// A class of single code points (V8 `ClassRanges`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClassRanges {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClassRanges<'a> {
     /// The items, in pattern order (not canonicalized).
-    pub items: Vec<ClassItem>,
+    pub items: &'a [ClassItem],
     /// `[^...]`.
     pub negated: bool,
 }
 
-impl ClassRanges {
+impl ClassRanges<'_> {
     /// V8 `TextBuilder::NeedsDesugaringForUnicode`: in Unicode mode a class that may match a
     /// surrogate pair or a lone surrogate is its own term, not part of a [`Tree::Text`]. This
     /// form only decides the tree shape; a negated class always counts.
@@ -203,38 +205,47 @@ impl ClassRanges {
 }
 
 /// The strings of a `v`-mode class: code points -> the string as a tree (V8
-/// `CharacterClassStrings`; the key order is V8's, longest first).
-pub type ClassStrings = BTreeMap<ClassString, Tree>;
+/// `CharacterClassStrings`), each key once, in V8's order of the keys (`class_strings`).
+pub type ClassStrings<'a> = &'a [(ClassString<'a>, Tree<'a>)];
 
 /// A key of [`ClassStrings`]: longer strings sort first, then by code point (V8
 /// `CharacterClassStringLess`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClassString(pub Vec<u32>);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClassString<'a>(pub &'a [u32]);
 
-impl Ord for ClassString {
+/// The strings of `list` in order. Of two with one key, the first one stays (V8 `emplace`).
+pub(crate) fn class_strings<'a>(
+    mut list: AVec<'a, (ClassString<'a>, Tree<'a>)>,
+) -> ClassStrings<'a> {
+    list.sort_by_key(|string| string.0);
+    list.dedup_by_key(|string| string.0);
+    memory::done(list)
+}
+
+impl Ord for ClassString<'_> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         other
             .0
             .len()
             .cmp(&self.0.len())
-            .then_with(|| self.0.cmp(&other.0))
+            .then_with(|| self.0.cmp(other.0))
     }
 }
 
-impl PartialOrd for ClassString {
+impl PartialOrd for ClassString<'_> {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
 /// A `v`-mode class operand (V8 `ClassSetOperand`).
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct ClassSetOperand {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct ClassSetOperand<'a> {
     /// The code point items. A property of strings is an item too ([`Property::OfStrings`]):
     /// its strings come with the Unicode set (RX1-1).
-    pub items: Vec<ClassItem>,
+    pub items: &'a [ClassItem],
     /// The strings of `\q{..}` (each alternative whose length is not 1).
-    pub strings: ClassStrings,
+    pub strings: ClassStrings<'a>,
 }
 
 /// The set operation of a [`ClassSetExpression`].
@@ -249,8 +260,8 @@ pub enum ClassSetOperation {
 }
 
 /// A `v`-mode class (V8 `ClassSetExpression`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClassSetExpression {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClassSetExpression<'a> {
     /// The operation.
     pub operation: ClassSetOperation,
     /// `[^...]`.
@@ -258,17 +269,18 @@ pub struct ClassSetExpression {
     /// MayContainStrings (ECMA-262 22.2.1.6).
     pub may_contain_strings: bool,
     /// The operands: [`Tree::ClassSetOperand`] or [`Tree::ClassSetExpression`].
-    pub operands: Vec<Tree>,
+    pub operands: &'a [Tree<'a>],
 }
 
-impl ClassSetExpression {
+impl ClassSetExpression<'_> {
     /// V8 `ClassSetExpression::Empty`: `[]` (nothing) or `[^]` (everything).
-    pub(crate) fn empty(negated: bool) -> Tree {
+    pub(crate) fn empty(negated: bool, arena: &Arena) -> Tree<'_> {
+        let nothing = Tree::ClassSetOperand(ClassSetOperand::default());
         Tree::ClassSetExpression(ClassSetExpression {
             operation: ClassSetOperation::Union,
             negated,
             may_contain_strings: false,
-            operands: vec![Tree::ClassSetOperand(ClassSetOperand::default())],
+            operands: std::slice::from_ref(memory::one(arena, nothing)),
         })
     }
 }
@@ -284,8 +296,8 @@ pub enum QuantifierType {
 }
 
 /// A quantified atom (V8 `Quantifier`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Quantifier {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quantifier<'a> {
     /// The minimum count.
     pub min: u32,
     /// The maximum count ([`INFINITY`] for none).
@@ -295,27 +307,27 @@ pub struct Quantifier {
     /// The quantifier's number in pattern order (V8 `index`).
     pub index: u32,
     /// The atom.
-    pub body: Box<Tree>,
+    pub body: &'a Tree<'a>,
 }
 
 /// A capturing group (V8 `Capture`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Capture {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capture<'a> {
     /// The group number (1 for the first group).
     pub index: u32,
     /// The group name (code units), if any.
-    pub name: Option<Vec<u16>>,
+    pub name: Option<&'a [u16]>,
     /// The body.
-    pub body: Box<Tree>,
+    pub body: &'a Tree<'a>,
 }
 
 /// A non-capturing group (V8 `Group`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Group {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Group<'a> {
     /// The flags inside the group (the modifiers applied).
     pub flags: Flags,
     /// The body.
-    pub body: Box<Tree>,
+    pub body: &'a Tree<'a>,
 }
 
 /// The direction of a [`Lookaround`].
@@ -328,8 +340,8 @@ pub enum LookaroundType {
 }
 
 /// A look-around assertion (V8 `Lookaround`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Lookaround {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lookaround<'a> {
     /// `(?=`, `(?<=`.
     pub positive: bool,
     /// The direction.
@@ -341,20 +353,21 @@ pub struct Lookaround {
     /// The look-around's number in pattern order (V8 `index`).
     pub index: u32,
     /// The body.
-    pub body: Box<Tree>,
+    pub body: &'a Tree<'a>,
 }
 
 /// A back reference (V8 `BackReference`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BackReference {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackReference<'a> {
     /// The groups it refers to: one for `\n`; for `\k<name>` every group of that name. The
-    /// references to one name share one list (V8 shares the `Capture` objects).
-    pub captures: Arc<[u32]>,
+    /// references to one name share one list (V8 shares the `Capture` objects), which the parser
+    /// puts in at the end of the pattern.
+    pub captures: &'a Cell<&'a [u32]>,
     /// The name of `\k<name>`.
-    pub name: Option<Vec<u16>>,
+    pub name: Option<&'a [u16]>,
 }
 
-impl Tree {
+impl Tree<'_> {
     /// True for the text elements (V8 `IsTextElement`).
     pub fn is_text_element(&self) -> bool {
         matches!(
@@ -377,7 +390,7 @@ impl Tree {
             Tree::Text(elements) => elements.iter().all(Tree::max_match_is_zero),
             Tree::ClassRanges(_) => false,
             Tree::ClassSetOperand(op) => {
-                op.items.is_empty() && op.strings.values().all(Tree::max_match_is_zero)
+                op.items.is_empty() && op.strings.iter().all(|s| s.1.max_match_is_zero())
             }
             Tree::ClassSetExpression(e) => {
                 !e.negated && e.operands.iter().all(Tree::max_match_is_zero)
@@ -399,27 +412,33 @@ mod tests {
 
     #[test]
     fn class_strings_sort_longest_first() {
-        let mut m = ClassStrings::new();
-        m.insert(ClassString(vec![1]), Tree::Empty);
-        m.insert(ClassString(vec![2, 3]), Tree::Empty);
-        m.insert(ClassString(vec![1, 4]), Tree::Empty);
-        let keys: Vec<Vec<u32>> = m.keys().map(|k| k.0.clone()).collect();
-        assert_eq!(keys, vec![vec![1, 4], vec![2, 3], vec![1]]);
+        let arena = ep9_mem::Arena::new();
+        let mut list = Vec::new_in(&arena);
+        list.push((ClassString(&[1]), Tree::Empty));
+        list.push((ClassString(&[2, 3]), Tree::Atom(&[2])));
+        list.push((ClassString(&[1, 4]), Tree::Empty));
+        list.push((ClassString(&[2, 3]), Tree::Empty));
+        let strings = class_strings(list);
+        let keys: Vec<&[u32]> = strings.iter().map(|s| s.0.0).collect();
+        assert_eq!(keys, [&[1, 4][..], &[2, 3], &[1]]);
+        // The first string with a key stays.
+        assert_eq!(strings[1].1, Tree::Atom(&[2]));
     }
 
     #[test]
     fn max_match_is_zero_follows_v8() {
         assert!(Tree::Empty.max_match_is_zero());
         assert!(Tree::Assertion(AssertionType::Boundary).max_match_is_zero());
-        assert!(!Tree::Atom(vec![0x61]).max_match_is_zero());
-        assert!(ClassSetExpression::empty(false).max_match_is_zero());
-        assert!(!ClassSetExpression::empty(true).max_match_is_zero());
+        assert!(!Tree::Atom(&[0x61]).max_match_is_zero());
+        let arena = &Arena::new();
+        assert!(ClassSetExpression::empty(false, arena).max_match_is_zero());
+        assert!(!ClassSetExpression::empty(true, arena).max_match_is_zero());
         let q = Tree::Quantifier(Quantifier {
             min: 0,
             max: 0,
             kind: QuantifierType::Greedy,
             index: 0,
-            body: Box::new(Tree::Atom(vec![0x61])),
+            body: &Tree::Atom(&[0x61]),
         });
         assert!(q.max_match_is_zero());
     }

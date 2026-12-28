@@ -34,16 +34,25 @@
 //! ([`ClassItem`]) and these functions make the ranges, at the same points of the
 //! algorithm. A [`ClassSet`] matches the code point `c` (a code unit without `u`/`v`) when
 //! `contains(&set.ranges, c) != set.negated`. The strings of a [`StringSet`] keep the trees
-//! of the parser; a property of strings gives each string as an [`Tree::Atom`] of its UTF-16
-//! code units (V8 builds them with its TextBuilder, which gives the same text: no emoji
-//! string has a character with case equivalents).
+//! of the parser; a property of strings gives each string as text (V8 builds a tree with its
+//! TextBuilder, which gives the same text: no emoji string has a character with case
+//! equivalents).
+//!
+//! A `v`-mode value is a chain of steps on lists of any length, so its lists are on malloc and
+//! each goes back when the next one is made. Only what stays is copied into the arena (`ir.rs`).
+
+use std::alloc::Allocator;
+use std::collections::BTreeMap;
+
+use ep9_mem::Arena;
 
 use crate::ast::{
     ClassItem, ClassRanges, ClassSetExpression, ClassSetOperand, ClassSetOperation, ClassString,
-    ClassStrings, Property, StandardSet, Tree,
+    Property, StandardSet, Tree,
 };
 use crate::charset::{self, CharacterRange};
 use crate::flags::Flags;
+use crate::memory;
 use crate::special_case::{self, Mode};
 use crate::unicode_sets::{
     BINARY, GENERAL_CATEGORY, Ranges, SCRIPT, SCRIPT_EXTENSIONS, STRING_PROPERTIES,
@@ -69,18 +78,28 @@ impl ClassSet {
 /// The value of a `v`-mode class (V8 `ClassSetOperand` after `ComputeExpression`): code
 /// points and strings, after the case folding of `v`+`i`.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct StringSet {
+pub struct StringSet<'a> {
     /// Canonical ranges.
     pub ranges: Vec<CharacterRange>,
     /// The strings of any length but 1, folded with `i` (V8's key form), longest first.
-    pub strings: ClassStrings,
+    pub strings: BTreeMap<ClassString<'a>, StringText<'a>>,
+}
+
+/// What a string of a [`StringSet`] matches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StringText<'a> {
+    /// A string of `\q{}`.
+    Tree(Tree<'a>),
+    /// A string of a property of strings: these code points.
+    Points(&'static [u32]),
 }
 
 fn to_ranges(table: Ranges) -> Vec<CharacterRange> {
-    table
-        .iter()
-        .map(|&(f, t)| CharacterRange::range(f, t))
-        .collect()
+    members(table).collect()
+}
+
+fn members(table: Ranges) -> impl ExactSizeIterator<Item = CharacterRange> {
+    table.iter().map(|&(f, t)| CharacterRange::range(f, t))
 }
 
 fn lookup(table: &'static [(&'static str, Ranges)], name: &str) -> Ranges {
@@ -92,16 +111,30 @@ fn lookup(table: &'static [(&'static str, Ranges)], name: &str) -> Ranges {
     }
 }
 
+/// The table of a property that has one.
+fn table_of(property: Property) -> Option<Ranges> {
+    Some(match property {
+        Property::GeneralCategory(v) => lookup(GENERAL_CATEGORY, v),
+        Property::Script(v) => lookup(SCRIPT, v),
+        Property::ScriptExtensions(v) => lookup(SCRIPT_EXTENSIONS, v),
+        Property::Binary(name) => lookup(BINARY, name),
+        _ => return None,
+    })
+}
+
 /// The code points and the strings of a Unicode property (ICU `applyIntPropertyValue`,
 /// `applyPropertyAlias`), before any case closure or complement. The strings are code point
 /// lists of length 2 or more.
 #[must_use]
 pub fn property_members(property: Property) -> (Vec<CharacterRange>, Vec<&'static [u32]>) {
+    if let Some(table) = table_of(property) {
+        return (to_ranges(table), Vec::new());
+    }
     match property {
-        Property::GeneralCategory(v) => (to_ranges(lookup(GENERAL_CATEGORY, v)), Vec::new()),
-        Property::Script(v) => (to_ranges(lookup(SCRIPT, v)), Vec::new()),
-        Property::ScriptExtensions(v) => (to_ranges(lookup(SCRIPT_EXTENSIONS, v)), Vec::new()),
-        Property::Binary(name) => (to_ranges(lookup(BINARY, name)), Vec::new()),
+        Property::GeneralCategory(_)
+        | Property::Script(_)
+        | Property::ScriptExtensions(_)
+        | Property::Binary(_) => unreachable!("these have a table"),
         Property::Any => (vec![CharacterRange::everything()], Vec::new()),
         Property::Ascii => (vec![CharacterRange::range(0, 0x7f)], Vec::new()),
         Property::Assigned => (
@@ -132,12 +165,13 @@ pub fn property_members(property: Property) -> (Vec<CharacterRange>, Vec<&'stati
 /// `ExtractStringsFromUnicodeSet`). `Any`, `ASCII` and `Assigned` follow V8's
 /// `LookupSpecialPropertyValueName`: `\P{Any}` is empty, `ASCII` takes the closure too, and
 /// `Assigned` is the complement of `gc=Cn` (after its closure).
-fn add_property(
+fn add_property<'a, A: Allocator>(
     property: Property,
     negate: bool,
     flags: Flags,
-    ranges: &mut Vec<CharacterRange>,
-    strings: &mut ClassStrings,
+    ranges: &mut Vec<CharacterRange, A>,
+    strings: &mut BTreeMap<ClassString<'a>, StringText<'a>>,
+    arena: &'a Arena,
 ) {
     let (property, negate) = match property {
         Property::Any => {
@@ -150,20 +184,22 @@ fn add_property(
         Property::Assigned => (Property::GeneralCategory("Cn"), !negate),
         p => (p, negate),
     };
+    let closed = flags.unicode_sets() && flags.ignore_case();
+    if !closed
+        && !negate
+        && let Some(table) = table_of(property)
+    {
+        return ranges.extend(members(table));
+    }
     let (mut set, set_strings) = property_members(property);
     // Strings come only with `v` (the parser refuses \P of a property of strings).
     debug_assert!(set_strings.is_empty() || (flags.unicode_sets() && !negate));
     for s in set_strings {
-        let key: Vec<u32> = if flags.ignore_case() {
-            s.iter().map(|&c| special_case::simple_fold(c)).collect()
-        } else {
-            s.to_vec()
-        };
         strings
-            .entry(ClassString(key))
-            .or_insert_with(|| string_tree(s));
+            .entry(string_key(s, flags, arena))
+            .or_insert(StringText::Points(s));
     }
-    if flags.unicode_sets() && flags.ignore_case() {
+    if closed {
         special_case::close_over(&mut set, Mode::Unicode);
     }
     if negate {
@@ -172,21 +208,112 @@ fn add_property(
     ranges.extend(set);
 }
 
-/// The tree of one string of a property of strings: its UTF-16 code units.
-fn string_tree(cps: &[u32]) -> Tree {
-    let mut units = Vec::with_capacity(cps.len() * 2);
-    for &c in cps {
-        if let Some(ch) = char::from_u32(c) {
-            let mut buf = [0u16; 2];
-            units.extend_from_slice(ch.encode_utf16(&mut buf));
+/// The key of a string: under `i` V8 folds each code point with u_foldCase.
+fn string_key<'a>(string: &'a [u32], flags: Flags, arena: &'a Arena) -> ClassString<'a> {
+    let changes = |&c: &u32| special_case::simple_fold(c) != c;
+    if !flags.ignore_case() || !string.iter().any(changes) {
+        return ClassString(string);
+    }
+    let key = memory::copy(arena, string);
+    key.iter_mut()
+        .for_each(|c| *c = special_case::simple_fold(*c));
+    ClassString(key)
+}
+
+/// The UTF-16 code units of a string of a property of strings.
+pub(crate) fn utf16(points: &[u32]) -> impl Iterator<Item = u16> {
+    let mut trail = None;
+    let mut points = points.iter().filter_map(|&c| char::from_u32(c));
+    std::iter::from_fn(move || {
+        if trail.is_some() {
+            return trail.take();
+        }
+        let mut units = [0; 2];
+        points.next()?.encode_utf16(&mut units);
+        trail = Some(units[1]).filter(|&u| u != 0);
+        Some(units[0])
+    })
+}
+
+/// True if `op` matches at least one single code point (the same answer as
+/// `!operand_value(op, flags, ..).ranges.is_empty()`, without building string sets).
+pub(crate) fn operand_has_ranges(op: &ClassSetOperand<'_>, flags: Flags) -> bool {
+    for &item in op.items {
+        match item {
+            ClassItem::Range(_, _) | ClassItem::Standard(_) => return true,
+            ClassItem::Property {
+                property: Property::Any,
+                negated,
+            } => {
+                if !negated {
+                    return true;
+                }
+            }
+            ClassItem::Property {
+                property: Property::OfStrings(name),
+                ..
+            } => {
+                if STRING_PROPERTIES
+                    .iter()
+                    .any(|p| (name == "RGI_Emoji" || p.name == name) && !p.singles.is_empty())
+                {
+                    return true;
+                }
+            }
+            ClassItem::Property {
+                property,
+                negated: false,
+            } if table_of(property).is_some_and(|t| !t.is_empty()) => return true,
+            ClassItem::Property { property, negated } => {
+                let (mut ranges, mut no_strings, arena) =
+                    (Vec::new(), BTreeMap::new(), Arena::new());
+                add_property(
+                    property,
+                    negated,
+                    flags,
+                    &mut ranges,
+                    &mut no_strings,
+                    &arena,
+                );
+                debug_assert!(no_strings.is_empty());
+                if !ranges.is_empty() {
+                    return true;
+                }
+            }
         }
     }
-    Tree::Atom(units)
+    false
+}
+
+/// Minimum and maximum UTF-16 code unit lengths of the strings of a property of strings,
+/// without allocating any UTF-16 buffer. `None` if the property has no strings.
+pub(crate) fn property_string_utf16_bounds(name: &str) -> Option<(u32, u32)> {
+    let mut bounds: Option<(u32, u32)> = None;
+    for p in STRING_PROPERTIES {
+        if name == "RGI_Emoji" || p.name == name {
+            for &points in p.strings {
+                let len: u32 = points
+                    .iter()
+                    .filter_map(|&c| char::from_u32(c))
+                    .map(|c| c.len_utf16() as u32)
+                    .sum();
+                bounds = Some(match bounds {
+                    Some((lo, hi)) => (lo.min(len), hi.max(len)),
+                    None => (len, len),
+                });
+            }
+        }
+    }
+    bounds
 }
 
 /// The ranges of a non-`v` class item, as V8's parser adds them (`ParseClassRanges`,
 /// `TryParseCharacterClassEscape`).
-pub(crate) fn add_class_item(item: ClassItem, flags: Flags, ranges: &mut Vec<CharacterRange>) {
+pub(crate) fn add_class_item<A: Allocator>(
+    item: ClassItem,
+    flags: Flags,
+    ranges: &mut Vec<CharacterRange, A>,
+) {
     match item {
         ClassItem::Range(from, to) => ranges.push(CharacterRange::range(from, to)),
         ClassItem::Standard(set) => {
@@ -199,8 +326,9 @@ pub(crate) fn add_class_item(item: ClassItem, flags: Flags, ranges: &mut Vec<Cha
             charset::add_class_escape(set, ranges, closure);
         }
         ClassItem::Property { property, negated } => {
-            let mut no_strings = ClassStrings::new();
-            add_property(property, negated, flags, ranges, &mut no_strings);
+            // An arena that gives nothing has no memory.
+            let (mut no_strings, arena) = (BTreeMap::new(), Arena::new());
+            add_property(property, negated, flags, ranges, &mut no_strings, &arena);
             debug_assert!(no_strings.is_empty());
         }
     }
@@ -211,9 +339,9 @@ pub(crate) fn add_class_item(item: ClassItem, flags: Flags, ranges: &mut Vec<Cha
 /// with `i` alone; `one_byte` is V8's `is_one_byte` of `AddCaseEquivalents`, the
 /// Latin-1-subject program). The negation stays a flag, as in V8.
 #[must_use]
-pub fn class_ranges(cr: &ClassRanges, flags: Flags, one_byte: bool) -> ClassSet {
+pub fn class_ranges(cr: &ClassRanges<'_>, flags: Flags, one_byte: bool) -> ClassSet {
     let mut ranges = Vec::new();
-    for &item in &cr.items {
+    for &item in cr.items {
         add_class_item(item, flags, &mut ranges);
     }
     let mut negated = cr.negated;
@@ -246,10 +374,10 @@ fn add_maybe_folded(range: CharacterRange, flags: Flags, ranges: &mut Vec<Charac
 }
 
 /// The value of a `v`-mode operand, as V8's parser builds its `ClassSetOperand`.
-fn operand_value(op: &ClassSetOperand, flags: Flags) -> StringSet {
+fn operand_value<'a>(op: &ClassSetOperand<'a>, flags: Flags, arena: &'a Arena) -> StringSet<'a> {
     let mut ranges = Vec::new();
-    let mut strings = ClassStrings::new();
-    for &item in &op.items {
+    let mut strings = BTreeMap::new();
+    for &item in op.items {
         match item {
             ClassItem::Range(from, to) => {
                 add_maybe_folded(CharacterRange::range(from, to), flags, &mut ranges);
@@ -258,23 +386,14 @@ fn operand_value(op: &ClassSetOperand, flags: Flags) -> StringSet {
                 charset::add_class_escape(set, &mut ranges, flags.ignore_case());
             }
             ClassItem::Property { property, negated } => {
-                add_property(property, negated, flags, &mut ranges, &mut strings);
+                add_property(property, negated, flags, &mut ranges, &mut strings, arena);
             }
         }
     }
-    for (key, tree) in &op.strings {
-        // V8 folds each code point of a \q{} string with u_foldCase under `i`.
-        let key = if flags.ignore_case() {
-            ClassString(
-                key.0
-                    .iter()
-                    .map(|&c| special_case::simple_fold(c))
-                    .collect(),
-            )
-        } else {
-            key.clone()
-        };
-        strings.entry(key).or_insert_with(|| tree.clone());
+    for &(string, tree) in op.strings {
+        strings
+            .entry(string_key(string.0, flags, arena))
+            .or_insert(StringText::Tree(tree));
     }
     charset::canonicalize(&mut ranges);
     StringSet { ranges, strings }
@@ -284,10 +403,10 @@ fn operand_value(op: &ClassSetOperand, flags: Flags) -> StringSet {
 /// [`Tree::ClassSetExpression`] (V8 `ClassSetExpression::ComputeExpression`). Any other tree
 /// is not a class and gives `None`.
 #[must_use]
-pub fn class_set(tree: &Tree, flags: Flags) -> Option<StringSet> {
+pub fn class_set<'a>(tree: &Tree<'a>, flags: Flags, arena: &'a Arena) -> Option<StringSet<'a>> {
     match tree {
-        Tree::ClassSetOperand(op) => Some(operand_value(op, flags)),
-        Tree::ClassSetExpression(e) => Some(expression_value(e, flags)),
+        Tree::ClassSetOperand(op) => Some(operand_value(op, flags, arena)),
+        Tree::ClassSetExpression(e) => Some(expression_value(e, flags, arena)),
         _ => None,
     }
 }
@@ -307,11 +426,14 @@ fn count_work(n: usize) {
 const fn count_work(_: usize) {}
 
 /// V8 `ComputeExpression` (the nesting is at most `MAX_NESTING` levels).
-fn expression_value(e: &ClassSetExpression, flags: Flags) -> StringSet {
-    let mut operands = e
-        .operands
-        .iter()
-        .map(|t| class_set(t, flags).unwrap_or_else(|| unreachable!("a class operand: {t:?}")));
+fn expression_value<'a>(
+    e: &ClassSetExpression<'a>,
+    flags: Flags,
+    arena: &'a Arena,
+) -> StringSet<'a> {
+    let mut operands = e.operands.iter().map(|t| {
+        class_set(t, flags, arena).unwrap_or_else(|| unreachable!("a class operand: {t:?}"))
+    });
     let mut result = operands.next().unwrap_or_default();
     match e.operation {
         ClassSetOperation::Union => {

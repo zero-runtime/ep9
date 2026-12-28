@@ -23,6 +23,7 @@
 
 use std::io::Write;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ep9_platform::va::HUGE_PAGE;
@@ -403,6 +404,8 @@ pub(crate) struct Pool<S: System> {
     /// Outside of the lock: a range never changes and never goes.
     ranges: [OnceLock<S::Range>; REGIONS],
     book: Mutex<Book<S::Range>>,
+    /// [`Limits::max_bytes`] is set. For who asks often, without the lock.
+    has_max: AtomicBool,
 }
 
 type Guard<'a, S> = MutexGuard<'a, Book<<S as System>::Range>>;
@@ -431,6 +434,7 @@ impl<S: System> Pool<S> {
                 warm: 0,
                 outside: [0; 3],
             }),
+            has_max: AtomicBool::new(false),
         }
     }
 
@@ -924,9 +928,15 @@ impl<S: System> Pool<S> {
         self.lock().limits
     }
 
+    pub(crate) fn has_max(&self) -> bool {
+        self.has_max.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn set_limits(&self, limits: Limits) {
         let mut book = self.lock();
         book.limits = limits;
+        self.has_max
+            .store(limits.max_bytes != usize::MAX, Ordering::Relaxed);
         self.send_back(book, Book::above_keep);
     }
 

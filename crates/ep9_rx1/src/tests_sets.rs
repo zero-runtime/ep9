@@ -1,10 +1,9 @@
 //! Unit tests of port step 2 (the class sets): membership against node (V8), the V8
 //! algorithms on small lists, the case data, and the tables.
 
-use std::borrow::Cow;
-
 use super::*;
-use crate::charset::{canonical, clamped_to_one_byte};
+use crate::charset::clamped_to_one_byte;
+use crate::memory::kept;
 use crate::special_case::Mode;
 
 fn flags(s: &str) -> Flags {
@@ -505,7 +504,7 @@ static NODE_SETS_SPEC: &[(&str, &str, &str)] = &[
 /// The top class of a one-class pattern, as a membership function of one code point (a code
 /// unit without `u`/`v`; a larger value never matches then).
 fn rx1_member(pattern: &str, f: Flags) -> impl Fn(u32) -> bool {
-    let p = parse_str(pattern, f).unwrap_or_else(|e| panic!("/{pattern}/: {e:?}"));
+    let p = parse_str(pattern, f, kept()).unwrap_or_else(|e| panic!("/{pattern}/: {e:?}"));
     let unicode = f.either_unicode();
     let tree = p.tree;
     move |c: u32| {
@@ -515,7 +514,7 @@ fn rx1_member(pattern: &str, f: Flags) -> impl Fn(u32) -> bool {
         match &tree {
             Tree::ClassRanges(cr) => class_ranges(cr, f, false).matches(c),
             t @ (Tree::ClassSetOperand(_) | Tree::ClassSetExpression(_)) => {
-                contains(&class_set(t, f).unwrap().ranges, c)
+                contains(&class_set(t, f, kept()).unwrap().ranges, c)
             }
             Tree::Atom(units) if units.len() == 1 => {
                 if f.ignore_case() {
@@ -618,8 +617,8 @@ fn class_strings_match_node() {
     ];
     for &(pattern, f, strings) in cases {
         let f = flags(f);
-        let p = parse_str(pattern, f).unwrap();
-        let set = class_set(&p.tree, f).expect("a v-mode class");
+        let p = parse_str(pattern, f, kept()).unwrap();
+        let set = class_set(&p.tree, f, kept()).expect("a v-mode class");
         for &(s, want) in strings {
             let cps: Vec<u32> = s.chars().map(u32::from).collect();
             let got = if cps.len() == 1 {
@@ -630,7 +629,7 @@ fn class_strings_match_node() {
                 } else {
                     cps
                 };
-                set.strings.contains_key(&ClassString(key))
+                set.strings.keys().any(|k| k.0 == key)
             };
             assert_eq!(got, want, "/{pattern}/ {s:?}");
         }
@@ -648,8 +647,11 @@ fn the_complement_keeps_the_last_code_point() {
     assert_eq!(negate(&[r(0, 0x10_ffff)]), vec![]);
     assert_eq!(negate(&[]), vec![CharacterRange::everything()]);
     let set = class_set(
-        &parse_str("[^\\0-\\u{10FFFE}]", flags("v")).unwrap().tree,
+        &parse_str("[^\\0-\\u{10FFFE}]", flags("v"), kept())
+            .unwrap()
+            .tree,
         flags("v"),
+        kept(),
     )
     .unwrap();
     assert_eq!(set.ranges, vec![r(0x10_ffff, 0x10_ffff)]);
@@ -718,19 +720,15 @@ fn list_operations_equal_a_bit_model() {
                 let b = (next() % u64::from(N)) as u32;
                 l.push(r(a.min(b), a.max(b)));
             }
-            // The two that copy only when they must: the same list, in place when it is canonical.
-            let raw = l.clone();
             canonicalize(l);
             assert!(is_canonical(l));
-            let list = canonical(&raw);
-            assert_eq!(&*list, &**l);
-            assert_eq!(matches!(list, Cow::Borrowed(_)), is_canonical(&raw));
             let high: Vec<_> = l.iter().map(|x| r(x.from() + 224, x.to() + 224)).collect();
             let mut clamped = high.clone();
             clamp_to_one_byte(&mut clamped);
-            let list = clamped_to_one_byte(canonical(&high));
-            assert_eq!(&*list, &*clamped);
-            assert_eq!(matches!(list, Cow::Borrowed(_)), clamped == high);
+            // It copies only when it must.
+            let list = clamped_to_one_byte(&high, kept());
+            assert_eq!(list, clamped);
+            assert_eq!(list.as_ptr() == high.as_ptr(), clamped == high);
         }
         let (a, b) = (to_bits(&lists[0]), to_bits(&lists[1]));
         assert_eq!(to_bits(&intersect(&lists[0], &lists[1])), a & b);
@@ -839,7 +837,7 @@ fn every_parsed_property_name_has_a_set() {
     use crate::unicode_tables::{GENERAL_CATEGORY, SCRIPT};
     assert_eq!(crate::unicode_sets::VERSION, UCD_VERSION);
     for &(alias, _) in GENERAL_CATEGORY {
-        let p = parse_str(&format!("\\p{{gc={alias}}}"), flags("u")).unwrap();
+        let p = parse_str(&format!("\\p{{gc={alias}}}"), flags("u"), kept()).unwrap();
         let Tree::ClassRanges(cr) = &p.tree else {
             panic!("{alias}")
         };
@@ -847,7 +845,7 @@ fn every_parsed_property_name_has_a_set() {
     }
     for &(alias, short) in SCRIPT {
         for name in ["sc", "scx"] {
-            let p = parse_str(&format!("\\p{{{name}={alias}}}"), flags("u")).unwrap();
+            let p = parse_str(&format!("\\p{{{name}={alias}}}"), flags("u"), kept()).unwrap();
             let Tree::ClassRanges(cr) = &p.tree else {
                 panic!("{alias}")
             };
@@ -861,7 +859,7 @@ fn every_parsed_property_name_has_a_set() {
         }
     }
     for name in crate::unicode::binary_names() {
-        let p = parse_str(&format!("\\p{{{name}}}"), flags("u")).unwrap();
+        let p = parse_str(&format!("\\p{{{name}}}"), flags("u"), kept()).unwrap();
         let Tree::ClassRanges(cr) = &p.tree else {
             panic!("{name}")
         };
@@ -879,8 +877,8 @@ fn every_parsed_property_name_has_a_set() {
         "RGI_Emoji_Tag_Sequence",
         "RGI_Emoji_ZWJ_Sequence",
     ] {
-        let p = parse_str(&format!("\\p{{{name}}}"), flags("v")).unwrap();
-        let set = class_set(&p.tree, flags("v")).unwrap();
+        let p = parse_str(&format!("\\p{{{name}}}"), flags("v"), kept()).unwrap();
+        let set = class_set(&p.tree, flags("v"), kept()).unwrap();
         assert!(!set.strings.is_empty(), "{name}");
     }
 }
@@ -890,12 +888,12 @@ fn every_parsed_property_name_has_a_set() {
 /// atom.
 #[test]
 fn supplementary_characters_with_case_equivalents_are_classes() {
-    let one = |s: &str, f: &str| parse_str(s, flags(f)).unwrap().tree;
+    let one = |s: &str, f: &str| parse_str(s, flags(f), kept()).unwrap().tree;
     assert!(matches!(one("\\u{10400}", "ui"), Tree::ClassRanges(_)));
     assert!(matches!(one("\\u{10400}", "vi"), Tree::ClassRanges(_)));
-    assert_eq!(one("\\u{10400}", "u"), Tree::Atom(vec![0xd801, 0xdc00]));
-    assert_eq!(one("\\u{1F600}", "ui"), Tree::Atom(vec![0xd83d, 0xde00]));
-    assert_eq!(one("a", "ui"), Tree::Atom(vec![0x61]));
+    assert_eq!(one("\\u{10400}", "u"), Tree::Atom(&[0xd801, 0xdc00]));
+    assert_eq!(one("\\u{1F600}", "ui"), Tree::Atom(&[0xd83d, 0xde00]));
+    assert_eq!(one("a", "ui"), Tree::Atom(&[0x61]));
     // Its set is the pair (U+10400, U+10428), as node matches (NODE_SETS).
     let Tree::ClassRanges(cr) = one("\\u{10400}", "ui") else {
         unreachable!()
@@ -913,8 +911,8 @@ fn the_class_set_walk_fits_the_nesting_cap() {
         .spawn(|| {
             let depth = MAX_NESTING - 1;
             let classes = format!("{}a{}", "[".repeat(depth), "]".repeat(depth));
-            let p = parse_str(&classes, flags("vi")).unwrap();
-            let set = class_set(&p.tree, flags("vi")).unwrap();
+            let p = parse_str(&classes, flags("vi"), kept()).unwrap();
+            let set = class_set(&p.tree, flags("vi"), kept()).unwrap();
             assert_eq!(set.ranges, vec![r(0x41, 0x41), r(0x61, 0x61)]);
         })
         .unwrap()
@@ -940,16 +938,20 @@ fn class_subtraction_work_grows_linearly() {
     std::thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(move || {
-            let parsed = parse_str(&p, flags("v")).unwrap();
+            let parsed = parse_str(&p, flags("v"), kept()).unwrap();
             crate::sets::SUBTRACTION_WORK.with(|w| w.set(0));
-            let set = class_set(&parsed.tree, flags("v")).unwrap();
+            let set = class_set(&parsed.tree, flags("v"), kept()).unwrap();
             let work = crate::sets::SUBTRACTION_WORK.with(std::cell::Cell::get);
-            let letters = class_set(&parse_str("[\\p{L}]", flags("v")).unwrap().tree, flags("v"))
-                .unwrap()
-                .ranges;
+            let letters = class_set(
+                &parse_str("[\\p{L}]", flags("v"), kept()).unwrap().tree,
+                flags("v"),
+                kept(),
+            )
+            .unwrap()
+            .ranges;
             let removed = [r(0x4e00, 0x4e00 + n - 1)];
             assert_eq!(set.ranges, crate::charset::subtract(&letters, &removed));
-            let keys: Vec<Vec<u32>> = set.strings.keys().map(|k| k.0.clone()).collect();
+            let keys: Vec<Vec<u32>> = set.strings.keys().map(|k| k.0.to_vec()).collect();
             assert_eq!(
                 keys,
                 vec!["keep".chars().map(u32::from).collect::<Vec<_>>()]
@@ -982,7 +984,7 @@ fn one_byte_case_equivalents_match_full_closure_exhaustively() {
             &[0x017f][..],
         ),
     ] {
-        let parsed = parse_str(pat, flags("i")).expect("valid pattern");
+        let parsed = parse_str(pat, flags("i"), kept()).expect("valid pattern");
         let Tree::ClassRanges(cr) = &parsed.tree else {
             panic!("expected ClassRanges for {pat}");
         };
@@ -1191,15 +1193,45 @@ fn close_over_and_word_escape_match_reference() {
         assert_eq!(got, ref_non_unicode(&case), "{case:?}");
     }
 
-    // 3. case_independent_letters one-byte == two-byte filtered to <= 0xFF for every BMP unit.
+    // 3. case_independent_letters is close_over of the one unit, and one-byte is two-byte filtered to
+    // <= 0xFF, for every BMP unit.
     for unicode in [false, true] {
         for c in 0..=0xffffu16 {
-            let full: Vec<u16> = case_independent_letters(c, unicode, false)
-                .into_iter()
-                .filter(|&u| u <= 0xff)
-                .collect();
+            let mut set = vec![CharacterRange::singleton(u32::from(c))];
+            let mode = if unicode {
+                Mode::Unicode
+            } else {
+                Mode::NonUnicode
+            };
+            special_case::close_over(&mut set, mode);
+            let set = set.iter().flat_map(|r| r.from()..=r.to());
+            let set: Vec<u16> = set.filter_map(|u| u16::try_from(u).ok()).collect();
+            let full = case_independent_letters(c, unicode, false);
+            assert_eq!(full, set, "unicode={unicode} U+{c:04X}");
+            let full: Vec<u16> = full.into_iter().filter(|&u| u <= 0xff).collect();
             let one = case_independent_letters(c, unicode, true);
             assert_eq!(one, full, "unicode={unicode} U+{c:04X}");
         }
     }
+}
+
+/// The strings of a property under `v` with `i`: the key is folded, the text is not.
+#[test]
+fn the_strings_of_a_property_have_folded_keys_and_their_own_text() {
+    let (_, strings) = property_members(Property::OfStrings("RGI_Emoji"));
+    assert!(strings.len() > 2000, "{} strings", strings.len());
+    let tree = |f| parse_str("\\p{RGI_Emoji}", flags(f), kept()).unwrap().tree;
+    let plain = class_set(&tree("v"), flags("v"), kept()).unwrap().strings;
+    let folded = class_set(&tree("vi"), flags("vi"), kept()).unwrap().strings;
+    let mut changed = 0;
+    for s in &strings {
+        let text: String = s.iter().map(|&c| char::from_u32(c).unwrap()).collect();
+        assert!(crate::sets::utf16(s).eq(text.encode_utf16()), "{s:x?}");
+        let key: Vec<u32> = s.iter().map(|&c| simple_fold(c)).collect();
+        assert_eq!(plain[&ClassString(s)], StringText::Points(s));
+        assert_eq!(folded[&ClassString(&key)], StringText::Points(s));
+        changed += usize::from(key != *s);
+    }
+    // U+24C2 (a circled M) with a variation selector.
+    assert!(changed > 0);
 }

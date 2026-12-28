@@ -1,5 +1,6 @@
 //! The decode step between the bytecode and the interpreter (ep9 only: V8 reads its bytes at each
-//! step). One pass turns the bytes of a [`Code`] into a list of [`Op`]s, once per code.
+//! step). One pass turns the bytes of a [`Code`] into a list of [`Op`]s, once per code. It makes the lists
+//! in the arena of the compile (the steps in parts); what stays is one copy of each, of its exact size.
 //!
 //! ```text
 //! bytes   [bc][ ][cp:i16][bounds:i32][label:u32] ...   V8's layout: goldens, disassembler, verify
@@ -15,9 +16,12 @@
 //!   units compare the same `u32`.
 //! - A load whose bounds check is for the last unit it reads needs one check, not two.
 
+use ep9_mem::{AVec, Arena};
+
 use super::skip::{self, Skip};
 use super::{BIT_TABLE_BYTES, StandardCharacterSet, reads};
 use crate::bytecode::{Bytecode as B, Code, OperandType};
+use crate::memory;
 
 /// The index of a step.
 pub type To = u32;
@@ -266,6 +270,17 @@ fn rd<const N: usize>(b: &[u8], at: usize) -> [u8; N] {
     *b[at..].first_chunk::<N>().expect("a whole bytecode")
 }
 
+/// The lists that few programs have, while they are made.
+struct Lists<'a> {
+    tables: AVec<'a, (u64, u64)>,
+    scans: AVec<'a, Scan>,
+    masked: AVec<'a, Masked>,
+    masked3: AVec<'a, Masked3>,
+}
+
+/// So many steps are decoded into the arena at a time: 64 KiB, more than nearly every program has.
+const PART: usize = 4096;
+
 /// Decodes `code`.
 ///
 /// # Panics
@@ -274,30 +289,58 @@ fn rd<const N: usize>(b: &[u8], at: usize) -> [u8; N] {
 /// ([`super::verify()`] names the fault).
 #[cold]
 #[inline(never)]
-pub(crate) fn decode(code: &Code) -> Ops {
+pub(crate) fn decode(code: &Code<'_>, arena: &Arena) -> Ops {
     let bytes = code.bytes();
     // The step index of each 4-byte block that starts a bytecode (V8 kBytecodeAlignment).
-    let mut index = vec![To::MAX; bytes.len() / 4];
-    let mut out = Ops {
-        // Most bytecodes have 8 bytes, few 4.
-        steps: Vec::with_capacity(bytes.len() / 8 + 4),
-        registers: code.register_count(),
-        one_byte: code.one_byte(),
-        ..Ops::default()
+    let mut index = memory::filled(To::MAX, bytes.len() / 4, arena);
+    let mut lists = Lists {
+        tables: Vec::new_in(arena),
+        scans: Vec::new_in(arena),
+        masked: Vec::new_in(arena),
+        masked3: Vec::new_in(arena),
     };
+    // The steps go to their place in parts, so that a long program has them only once.
+    let mut steps = Vec::with_capacity_in(index.len().min(PART), arena);
+    let mut done: Vec<Step> = Vec::new();
     // The steps that move on by one unit and go back: the ends of the loops of `skip`.
-    let mut backs = Vec::new();
+    let mut backs = Vec::new_in(arena);
     let mut pc = 0;
     while pc < bytes.len() {
         let bc = B::from_byte(bytes[pc]).unwrap_or_else(|| panic!("not a bytecode at {pc:#x}"));
-        index[pc / 4] = out.steps.len() as To;
-        let step = decode_one(bytes, pc, bc, &mut out);
-        if step.op == Op::AdvanceGoTo(1) && (step.to as usize) < pc {
-            backs.push(out.steps.len() as To);
+        if steps.len() == PART {
+            if done.is_empty() {
+                // Most bytecodes have 8 bytes, few 4.
+                done.reserve_exact(bytes.len() / 8 + 4);
+            }
+            done.extend_from_slice(&steps);
+            steps.clear();
         }
-        out.steps.push(step);
+        let at = (done.len() + steps.len()) as To;
+        index[pc / 4] = at;
+        let step = decode_one(bytes, pc, bc, &mut lists);
+        if step.op == Op::AdvanceGoTo(1) && (step.to as usize) < pc {
+            backs.push(at);
+        }
+        steps.push(step);
         pc += bc.size();
     }
+    if done.is_empty() {
+        done = steps.to_vec();
+    } else {
+        done.extend_from_slice(&steps);
+        done.shrink_to_fit();
+    }
+    let mut out = Ops {
+        steps: done,
+        tables: lists.tables.to_vec(),
+        scans: lists.scans.to_vec(),
+        skips: Vec::new(),
+        masked: lists.masked.to_vec(),
+        masked3: lists.masked3.to_vec(),
+        registers: code.register_count(),
+        one_byte: code.one_byte(),
+        searches: false,
+    };
     // The targets are byte offsets until here. (An op with no jump has offset 0: step 0.)
     let map = |to: &mut To| {
         let i = index[*to as usize / 4];
@@ -326,7 +369,7 @@ pub(crate) fn decode(code: &Code) -> Ops {
 
 /// The step of the bytecode `bc` at `pc`, its target still a byte offset.
 #[inline(always)]
-fn decode_one(bytes: &[u8], pc: usize, bc: B, out: &mut Ops) -> Step {
+fn decode_one(bytes: &[u8], pc: usize, bc: B, out: &mut Lists<'_>) -> Step {
     let mut to = 0;
     // Operand `$i` of the bytecode `$bc` at pc, read with `$rd`. The index and the reader
     // are checked against the bytecode list at compile time.

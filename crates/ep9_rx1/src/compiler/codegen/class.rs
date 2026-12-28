@@ -18,6 +18,8 @@
 //!                                   lookup for a 128-unit page with many borders
 //! ```
 
+use ep9_mem::Arena;
+
 use crate::ast::StandardSet;
 use crate::bytecode::{StandardCharacterSet, TABLE_MASK, TABLE_SIZE};
 use crate::charset::{self, CharacterRange};
@@ -80,7 +82,7 @@ fn compare_standard(ranges: &[CharacterRange]) -> Option<StandardCharacterSet> {
 /// a type found there stays. Otherwise the code generator asks on the ranges it emits
 /// (canonical, and clamped to Latin-1 for a one-byte program).
 fn standard_type(
-    cr: &ClassNode,
+    cr: &ClassNode<'_>,
     flags: Flags,
     emitted: &[CharacterRange],
 ) -> Option<StandardCharacterSet> {
@@ -91,7 +93,7 @@ fn standard_type(
         return Some(standard_character_set(set));
     }
     if flags.ignore_case() && !flags.either_unicode() {
-        let found = compare_standard(&charset::canonical(&cr.ranges));
+        let found = compare_standard(cr.ranges);
         if found.is_some() {
             return found;
         }
@@ -102,7 +104,7 @@ fn standard_type(
 /// V8 `EmitClassRanges`.
 pub(super) fn emit_class_ranges(
     masm: &mut dyn MacroAssembler,
-    cr: &ClassNode,
+    cr: &ClassNode<'_>,
     flags: Flags,
     one_byte: bool,
     on_failure: Target,
@@ -110,11 +112,12 @@ pub(super) fn emit_class_ranges(
     check_offset: bool,
     preloaded: bool,
     known: Option<QuickCheckPosition>,
+    arena: &Arena,
 ) {
-    let mut ranges = charset::canonical(&cr.ranges);
+    let mut ranges = cr.ranges;
     // Only the code units the subject can hold.
     if one_byte {
-        ranges = charset::clamped_to_one_byte(ranges);
+        ranges = charset::clamped_to_one_byte(ranges, arena);
     }
 
     if ranges.is_empty() {
@@ -142,14 +145,14 @@ pub(super) fn emit_class_ranges(
         masm.load_current_character(cp_offset, on_failure, check_offset, 1, None);
     }
 
-    if let Some(set) = standard_type(cr, flags, &ranges)
+    if let Some(set) = standard_type(cr, flags, ranges)
         && masm.can_optimize_special_class_ranges(set)
     {
         masm.check_special_class_ranges(set, on_failure);
         return;
     }
 
-    if emit_masked_fold(masm, cr, one_byte, &ranges, on_failure, known) {
+    if emit_masked_fold(masm, cr, one_byte, ranges, on_failure, known) {
         return;
     }
 
@@ -157,9 +160,9 @@ pub(super) fn emit_class_ranges(
     if ranges.len() > MAX_RANGES_FOR_INLINE_BRANCH_GENERATION {
         // A range check falls through on a miss, so the logic is inverted.
         let done = if cr.negated {
-            masm.check_character_in_range_array(&ranges, on_failure)
+            masm.check_character_in_range_array(ranges, on_failure)
         } else {
-            masm.check_character_not_in_range_array(&ranges, on_failure)
+            masm.check_character_not_in_range_array(ranges, on_failure)
         };
         if done {
             return;
@@ -167,7 +170,7 @@ pub(super) fn emit_class_ranges(
     }
 
     // The range borders: from each range its start (unless 0) and its end + 1.
-    let mut boundaries = Vec::with_capacity(ranges.len() * 2);
+    let mut boundaries = Vec::with_capacity_in(ranges.len() * 2, arena);
     let mut zeroth_entry_is_failure = !cr.negated;
     for (i, range) in ranges.iter().enumerate() {
         if range.from() == 0 {
@@ -207,7 +210,7 @@ pub(super) fn emit_class_ranges(
 /// 4 bits, whose span holds no other solution of `(x & mask) == c`, is two checks.
 fn emit_masked_fold(
     masm: &mut dyn MacroAssembler,
-    cr: &ClassNode,
+    cr: &ClassNode<'_>,
     one_byte: bool,
     ranges: &[CharacterRange],
     on_failure: Target,

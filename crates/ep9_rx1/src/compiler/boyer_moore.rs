@@ -20,8 +20,9 @@
 //!               the interval 2..5: if the unit at 5 is not one of a b c d, skip 4
 //! ```
 
-use crate::charset::CharacterRange;
-use crate::special_case;
+use ep9_mem::{AVec, Arena};
+
+use crate::memory;
 
 use super::Program;
 use super::node::{Action, AssertionKind, ChoiceKind, NodeId, NodeKind, TextElementKind};
@@ -228,20 +229,20 @@ pub enum SkipPlan {
 }
 
 /// V8 `BoyerMooreLookahead`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BoyerMooreLookahead {
+#[derive(Debug, PartialEq, Eq)]
+pub struct BoyerMooreLookahead<'a> {
     max_char: u32,
-    bitmaps: Vec<PositionInfo>,
+    bitmaps: AVec<'a, PositionInfo>,
     one_byte: bool,
 }
 
-impl BoyerMooreLookahead {
+impl<'a> BoyerMooreLookahead<'a> {
     /// An empty lookahead of `length` positions.
     #[must_use]
-    pub fn new(length: usize, one_byte: bool) -> BoyerMooreLookahead {
+    pub fn new(length: usize, one_byte: bool, arena: &'a Arena) -> BoyerMooreLookahead<'a> {
         BoyerMooreLookahead {
             max_char: if one_byte { 0xff } else { 0xffff },
-            bitmaps: vec![PositionInfo::default(); length],
+            bitmaps: memory::filled(PositionInfo::default(), length, arena),
             one_byte,
         }
     }
@@ -448,14 +449,14 @@ impl BoyerMooreLookahead {
     }
 }
 
-impl Program {
+impl<'a> Program<'a> {
     /// V8 `Node::FillInBMInfo`: adds what a match from `id` can have at offsets `offset..`.
     pub fn fill_in_bm_info(
         &self,
         id: NodeId,
         offset: usize,
         budget: i32,
-        bm: &mut BoyerMooreLookahead,
+        bm: &mut BoyerMooreLookahead<'_>,
         not_at_start: bool,
     ) {
         let node = self.node(id);
@@ -505,22 +506,19 @@ impl Program {
                 }
                 let mut offset = offset;
                 let max_char = bm.max_char();
-                for elm in &t.elements {
+                for elm in t.elements {
                     if offset >= bm.length() {
                         return;
                     }
                     match &elm.kind {
                         TextElementKind::Atom(units) => {
-                            for &c in units {
+                            for &c in *units {
                                 if offset >= bm.length() {
                                     return;
                                 }
                                 if node.flags.ignore_case() {
-                                    for l in special_case::case_independent_letters(
-                                        c,
-                                        node.flags.either_unicode(),
-                                        self.one_byte(),
-                                    ) {
+                                    let letters = self.case_independent_letters(c, node.flags);
+                                    for &l in letters.iter() {
                                         bm.set(offset, u32::from(l));
                                     }
                                 } else if u32::from(c) <= max_char {
@@ -533,8 +531,7 @@ impl Program {
                             if cr.negated {
                                 bm.set_all(offset);
                             } else {
-                                for r in &cr.ranges {
-                                    let r: CharacterRange = *r;
+                                for &r in cr.ranges {
                                     if r.from() > max_char {
                                         continue;
                                     }
@@ -560,14 +557,14 @@ impl Program {
         id: NodeId,
         offset: usize,
         budget: i32,
-        bm: &mut BoyerMooreLookahead,
+        bm: &mut BoyerMooreLookahead<'_>,
         not_at_start: bool,
     ) {
         let NodeKind::Choice(c) = &self.node(id).kind else {
             unreachable!("a choice")
         };
         let budget = (budget - 1) / c.alternatives.len() as i32;
-        for alt in &c.alternatives {
+        for alt in c.alternatives {
             if alt.guard.is_some() {
                 bm.set_rest(offset); // Give up.
                 return;
@@ -589,7 +586,7 @@ impl Program {
         let TextElementKind::Class(cr) = &t.elements[0].kind else {
             return None;
         };
-        let ranges = crate::charset::canonical(&cr.ranges);
+        let ranges = cr.ranges;
         if cr.negated {
             return ranges.is_empty().then_some(t.on_success);
         }
@@ -615,7 +612,7 @@ impl Program {
     /// `min(8, eats-at-least)` positions of alternative 0. `None` when `id` is not the
     /// search loop or the pattern eats nothing.
     #[must_use]
-    pub fn search_loop_lookahead(&self, id: NodeId) -> Option<BoyerMooreLookahead> {
+    pub fn search_loop_lookahead(&self, id: NodeId) -> Option<BoyerMooreLookahead<'a>> {
         if !self.is_implicit_search_loop(id) {
             return None;
         }
@@ -623,7 +620,7 @@ impl Program {
         if eats < 1 {
             return None;
         }
-        let mut bm = BoyerMooreLookahead::new(eats as usize, self.one_byte());
+        let mut bm = BoyerMooreLookahead::new(eats as usize, self.one_byte(), self.arena);
         let NodeKind::Choice(c) = &self.node(id).kind else {
             unreachable!("a loop")
         };

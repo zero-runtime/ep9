@@ -9,21 +9,22 @@ use crate::compiler::FrequencyCollator;
 use crate::interpreter::decode::{self, decode};
 use crate::interpreter::{BacktrackStack, KEEP_BYTES, POLL_INTERVAL, SCAN_POLL_UNITS, run_ops};
 use crate::interpreter::{native, skip};
+use crate::memory::kept;
 use crate::tests_compiler::flags;
 use crate::{AssembleOptions, CompileOptions, Regex, Scratch, compile, parse};
 use std::collections::BTreeSet;
 
 fn ops_of(pattern: &str, f: &str, one_byte: bool) -> Ops {
     let units: Vec<u16> = pattern.encode_utf16().collect();
-    let parsed = parse(&units, flags(f)).expect("parses");
+    let parsed = parse(&units, flags(f), kept()).expect("parses");
     let options = CompileOptions::for_source(one_byte, units.len());
-    let program = compile(&parsed, flags(f), options).expect("compiles");
+    let program = compile(&parsed, flags(f), options, kept()).expect("compiles");
     let options = AssembleOptions {
         peephole: true,
         position_from_end: program.position_from_end(),
     };
     let code = program.assemble(&FrequencyCollator::default(), options);
-    decode(&code.expect("assembles"))
+    decode(&code.expect("assembles"), kept())
 }
 
 type End = (Outcome, Vec<i32>);
