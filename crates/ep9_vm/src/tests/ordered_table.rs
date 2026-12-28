@@ -19,6 +19,7 @@
 //! | `keys_with_equal_hashes_stay_apart` | a number and a string, and two strings, with one 32-bit hash |
 //! | `a_copied_table_is_the_one_of_single_inserts` | `copy_into`: the entries and the size of the new table, and the ways out |
 //! | `a_map_whose_table_slot_holds_another_cell_panics` and 3 more (SAFE-COLL-FORGE) | a table or index slot written by safe `Cx` calls: a panic in every build or a bounded walk, never a raw access outside the table |
+//! | `an_obsolete_map_table_retains_no_deleted_entries_across_rehashes` and 3 more | obsolete tables forward a live cursor without retaining deleted or cleared keys and values, including across S1 minor GCs (small and large tables) and WeakMap rehashes |
 
 use std::collections::HashMap;
 use std::hint::black_box;
@@ -356,6 +357,20 @@ fn collect(iso: &Isolate) {
 #[inline(never)]
 fn gc_now(iso: &Isolate) {
     iso.rt.heap.collect();
+}
+
+/// A minor collection after a stack scrub (same layout rule as [`collect`]).
+#[inline(always)]
+fn collect_minor(iso: &Isolate) {
+    scrub_stack();
+    gc_minor_now(iso);
+    scrub_stack();
+}
+
+/// A minor collection, out of line, so that its frames lie on the zeros of the caller's scrub.
+#[inline(never)]
+fn gc_minor_now(iso: &Isolate) {
+    iso.rt.heap.collect_minor();
 }
 
 /// The weak trace (the B-COLLECTIONS acceptance, with the M4-P2 ephemeron fixpoint): a
@@ -1286,4 +1301,716 @@ fn each_link_word_is_a_finite_double() {
             && link::may_hold(first, 7)
             && !link::may_hold(first, 1 << 25)
     );
+}
+
+// ---- obsolete tables retain no old entries --------------------------------------------------
+
+/// Handles returned from setting up a collection with a paused cursor across rehashes.
+struct RehashRetention {
+    collection: GlobalHandle,
+    old_table: GlobalHandle,
+    shrunk_table: GlobalHandle,
+    shrunk_old_cap: usize,
+    shrunk_new_cap: usize,
+    kept: Vec<(GlobalHandle, GlobalHandle)>,
+    deleted: Vec<WeakHandle>,
+    rehashes: usize,
+}
+
+/// Builds a Map (`values = true`) or Set (`values = false`) below a stack pad, parks a cursor
+/// on its initial `cap = 4` table (index 0, and a second logical cursor after the first entry),
+/// and runs insert + delete batches that exercise growth (`4 -> 8 -> 16 -> 32`), shrink
+/// (`32 -> 8`) and compaction while `old_table` and `shrunk_table` stay rooted.
+#[inline(never)]
+fn setup_rehash_retention(rt: &Runtime, class: ObjectClass) -> RehashRetention {
+    below_a_pad(|| {
+        let is_map = class == ObjectClass::Map;
+        let col = new_collection(rt, class);
+        let collection = rt.heap.new_global(val(col));
+        let old_table = rt.heap.new_global(val(table::table_of(col)));
+        let mut kept = Vec::new();
+        let mut deleted = Vec::new();
+        let mut rehashes = 0;
+        let mut shrunk: Option<(GlobalHandle, usize, usize)> = None;
+
+        // First two entries sit in the initial cap = 4 table: entry 0 stays (so a cursor at
+        // index 1 has 1 surviving entry before it), entry 1 is deleted right away.
+        let k0 = object::new_plain_object(rt);
+        let v0 = if is_map {
+            object::new_plain_object(rt)
+        } else {
+            k0
+        };
+        table::set(rt, col, k0, v0).unwrap();
+        kept.push((rt.heap.new_global(val(k0)), rt.heap.new_global(val(v0))));
+
+        let d0 = object::new_plain_object(rt);
+        let dv0 = if is_map {
+            object::new_plain_object(rt)
+        } else {
+            UNDEFINED
+        };
+        table::set(rt, col, d0, dv0).unwrap();
+        deleted.push(rt.heap.new_weak(val(d0)));
+        if is_map {
+            deleted.push(rt.heap.new_weak(val(dv0)));
+        }
+        assert!(table::delete(rt, col, d0));
+
+        // First batch (30 inserts) grows 4 -> 8 -> 16 -> 32 (used = 31) and deletes 29 of 30;
+        // batch 2 fills slot 31 and triggers a real shrink (32 -> 8), then later batches grow
+        // and compact while deleted entries were live at earlier rehashes.
+        for batch_len in [30usize, 12, 12, 12] {
+            let mut batch_del = Vec::with_capacity(batch_len - 1);
+            for j in 0..batch_len {
+                let before = table::table_of(rt.heap.global(collection).to_bits());
+                let before_cap = object::rd_i32(cell(before), table::otf::CAPACITY) as usize;
+                let k = object::new_plain_object(rt);
+                let v = if is_map {
+                    object::new_plain_object(rt)
+                } else {
+                    k
+                };
+                table::set(rt, rt.heap.global(collection).to_bits(), k, v).unwrap();
+                let after = table::table_of(rt.heap.global(collection).to_bits());
+                if after != before {
+                    rehashes += 1;
+                    let after_cap = object::rd_i32(cell(after), table::otf::CAPACITY) as usize;
+                    if after_cap < before_cap && shrunk.is_none() {
+                        shrunk = Some((rt.heap.new_global(val(before)), before_cap, after_cap));
+                    }
+                }
+                if j == 0 {
+                    kept.push((rt.heap.new_global(val(k)), rt.heap.new_global(val(v))));
+                } else {
+                    deleted.push(rt.heap.new_weak(val(k)));
+                    if is_map {
+                        deleted.push(rt.heap.new_weak(val(v)));
+                    }
+                    batch_del.push(rt.heap.new_global(val(k)));
+                }
+            }
+            for kh in batch_del {
+                let k = rt.heap.global(kh).to_bits();
+                assert!(table::delete(rt, rt.heap.global(collection).to_bits(), k));
+                rt.heap.drop_global(kh);
+            }
+        }
+
+        let (shrunk_table, shrunk_old_cap, shrunk_new_cap) =
+            shrunk.expect("expected a shrink rehash");
+        RehashRetention {
+            collection,
+            old_table,
+            shrunk_table,
+            shrunk_old_cap,
+            shrunk_new_cap,
+            kept,
+            deleted,
+            rehashes,
+        }
+    })
+}
+
+/// Resumes a cursor parked at `(old_table, start_index)` and collects every `(key, value)` it
+/// yields, asserting the cursor reaches the current live table of `collection`.
+#[inline(never)]
+fn drain_cursor(
+    rt: &Runtime,
+    collection: GlobalHandle,
+    old_table: GlobalHandle,
+    start_index: usize,
+) -> Vec<(u64, u64)> {
+    let mut t = rt.heap.global(old_table).to_bits();
+    let mut i = start_index;
+    let mut out = Vec::new();
+    while let Some(pair) = table::next_entry(&mut t, &mut i) {
+        out.push(pair);
+    }
+    assert_eq!(t, table::table_of(rt.heap.global(collection).to_bits()));
+    out
+}
+
+/// Appends one trailing `(key, value)` entry below a pad and returns its global handles.
+#[inline(never)]
+fn append_tail(
+    rt: &Runtime,
+    collection: GlobalHandle,
+    is_map: bool,
+) -> (GlobalHandle, GlobalHandle) {
+    below_a_pad(|| {
+        let k = object::new_plain_object(rt);
+        let v = if is_map {
+            object::new_plain_object(rt)
+        } else {
+            k
+        };
+        table::set(rt, rt.heap.global(collection).to_bits(), k, v).unwrap();
+        (rt.heap.new_global(val(k)), rt.heap.new_global(val(v)))
+    })
+}
+
+/// Verifies that every entry in an obsolete table after a rehash holds the expected non-cell
+/// key marker (`int32(0)` for surviving, `HOLE` for deleted/dead) and `UNDEFINED` for Map values.
+/// Runs below a stack pad so the table's raw address does not stay in the caller's frame (where
+/// CSS's one-past-end rule `word - 1` could keep the cell allocated right before the table alive).
+#[inline(never)]
+fn assert_scrubbed_rehash(rt: &Runtime, handle: GlobalHandle, is_map: bool, expected_keys: &[u64]) {
+    below_a_pad(|| {
+        let t = rt.heap.global(handle).to_bits();
+        for (i, &want_key) in expected_keys.iter().enumerate() {
+            assert_eq!(
+                table::key_at(t, i),
+                want_key,
+                "obsolete table key[{i}] not scrubbed as expected"
+            );
+            if is_map {
+                assert_eq!(
+                    table::value_at(t, i),
+                    UNDEFINED,
+                    "obsolete Map table value[{i}] not cleared to UNDEFINED"
+                );
+            }
+        }
+    });
+}
+
+/// Verifies that every used entry in an obsolete table after `clear()` holds `UNDEFINED`.
+/// Runs below a stack pad for the same CSS one-past-end reason as [`assert_scrubbed_rehash`].
+#[inline(never)]
+fn assert_scrubbed_clear(rt: &Runtime, handle: GlobalHandle, is_map: bool, count: usize) {
+    below_a_pad(|| {
+        let t = rt.heap.global(handle).to_bits();
+        for i in 0..count {
+            assert_eq!(
+                table::key_at(t, i),
+                UNDEFINED,
+                "cleared table key[{i}] not cleared to UNDEFINED"
+            );
+            if is_map {
+                assert_eq!(
+                    table::value_at(t, i),
+                    UNDEFINED,
+                    "cleared Map table value[{i}] not cleared to UNDEFINED"
+                );
+            }
+        }
+    });
+}
+
+/// A paused cursor holding an obsolete Map table across multiple rehashes does not keep deleted
+/// keys or values alive, yet resuming it visits every surviving and newly added entry in exact
+/// insertion order.
+#[test]
+fn an_obsolete_map_table_retains_no_deleted_entries_across_rehashes() {
+    for stress in [false, true] {
+        on_big_stack(move || {
+            let iso = isolate(config(Dispatch::DEFAULT, stress));
+            let r = setup_rehash_retention(&iso.rt, ObjectClass::Map);
+            assert!(
+                r.rehashes >= 4,
+                "expected several rehashes, got {}",
+                r.rehashes
+            );
+            assert!(
+                r.shrunk_new_cap < r.shrunk_old_cap,
+                "expected shrink rehash, got {} -> {}",
+                r.shrunk_old_cap,
+                r.shrunk_new_cap
+            );
+            assert_eq!((r.shrunk_old_cap, r.shrunk_new_cap), (32, 8));
+            assert_scrubbed_rehash(
+                &iso.rt,
+                r.old_table,
+                true,
+                &[int32_bits(0), HOLE, int32_bits(0), int32_bits(0)],
+            );
+            let mut want_shrunk = vec![HOLE; r.shrunk_old_cap];
+            want_shrunk[0] = int32_bits(0);
+            want_shrunk[1] = int32_bits(0);
+            want_shrunk[31] = int32_bits(0);
+            assert_scrubbed_rehash(&iso.rt, r.shrunk_table, true, &want_shrunk);
+            collect(&iso);
+            let rt: &Runtime = &iso.rt;
+            let live_deleted = r.deleted.iter().filter(|&&w| alive(rt, w)).count();
+            assert_eq!(
+                live_deleted,
+                0,
+                "obsolete Map tables retained {live_deleted} of {} deleted cells (stress={stress})",
+                r.deleted.len()
+            );
+            iso.verify_heap().unwrap();
+
+            let tail = append_tail(rt, r.collection, true);
+            let mut want: Vec<(u64, u64)> = r
+                .kept
+                .iter()
+                .map(|&(k, v)| (rt.heap.global(k).to_bits(), rt.heap.global(v).to_bits()))
+                .collect();
+            want.push((
+                rt.heap.global(tail.0).to_bits(),
+                rt.heap.global(tail.1).to_bits(),
+            ));
+
+            // Cursor parked at index 0 of the initial obsolete table sees all surviving entries.
+            assert_eq!(drain_cursor(rt, r.collection, r.old_table, 0), want);
+            // Cursor parked at index 1 (past entry 0, before deleted entry 1) skips entry 0.
+            assert_eq!(drain_cursor(rt, r.collection, r.old_table, 1), want[1..]);
+
+            iso.verify_heap().unwrap();
+            rt.heap.drop_global(tail.0);
+            rt.heap.drop_global(tail.1);
+            for (k, v) in r.kept {
+                rt.heap.drop_global(k);
+                rt.heap.drop_global(v);
+            }
+            rt.heap.drop_global(r.shrunk_table);
+            rt.heap.drop_global(r.old_table);
+            rt.heap.drop_global(r.collection);
+        });
+    }
+}
+
+/// Handles returned from setting up a collection cleared while a cursor holds its pre-clear table.
+struct ClearRetention {
+    collection: GlobalHandle,
+    old_table: GlobalHandle,
+    cleared: Vec<WeakHandle>,
+}
+
+#[inline(never)]
+fn setup_clear_retention(rt: &Runtime, class: ObjectClass) -> ClearRetention {
+    below_a_pad(|| {
+        let is_map = class == ObjectClass::Map;
+        let col = new_collection(rt, class);
+        let collection = rt.heap.new_global(val(col));
+        let mut cleared = Vec::new();
+        for _ in 0..20 {
+            let k = object::new_plain_object(rt);
+            let v = if is_map {
+                object::new_plain_object(rt)
+            } else {
+                UNDEFINED
+            };
+            table::set(rt, rt.heap.global(collection).to_bits(), k, v).unwrap();
+            cleared.push(rt.heap.new_weak(val(k)));
+            if is_map {
+                cleared.push(rt.heap.new_weak(val(v)));
+            }
+        }
+        let old_table = rt
+            .heap
+            .new_global(val(table::table_of(rt.heap.global(collection).to_bits())));
+        table::clear(rt, rt.heap.global(collection).to_bits());
+        ClearRetention {
+            collection,
+            old_table,
+            cleared,
+        }
+    })
+}
+
+/// A paused cursor holding a pre-`clear()` Map table retains none of the cleared keys or values,
+/// finishes cleanly on the empty table, and sees entries inserted after `clear()`.
+#[test]
+fn a_cleared_map_table_retains_no_entries() {
+    for stress in [false, true] {
+        on_big_stack(move || {
+            let iso = isolate(config(Dispatch::DEFAULT, stress));
+            let r = setup_clear_retention(&iso.rt, ObjectClass::Map);
+            assert_scrubbed_clear(&iso.rt, r.old_table, true, 20);
+            collect(&iso);
+            let rt: &Runtime = &iso.rt;
+            let live_cleared = r.cleared.iter().filter(|&&w| alive(rt, w)).count();
+            assert_eq!(
+                live_cleared,
+                0,
+                "cleared Map table retained {live_cleared} of {} cells (stress={stress})",
+                r.cleared.len()
+            );
+            iso.verify_heap().unwrap();
+
+            let mut t = rt.heap.global(r.old_table).to_bits();
+            let mut i = 5usize;
+            assert_eq!(table::next_entry(&mut t, &mut i), None);
+            assert_eq!(t, table::table_of(rt.heap.global(r.collection).to_bits()));
+            assert_eq!(i, 0);
+
+            // An entry inserted after `clear` is still seen by the cursor.
+            let tail = append_tail(rt, r.collection, true);
+            let want = (
+                rt.heap.global(tail.0).to_bits(),
+                rt.heap.global(tail.1).to_bits(),
+            );
+            assert_eq!(table::next_entry(&mut t, &mut i), Some(want));
+            assert_eq!(table::next_entry(&mut t, &mut i), None);
+
+            iso.verify_heap().unwrap();
+            rt.heap.drop_global(tail.0);
+            rt.heap.drop_global(tail.1);
+            rt.heap.drop_global(r.old_table);
+            rt.heap.drop_global(r.collection);
+        });
+    }
+}
+
+/// Obsolete Set tables (width 2) retain no deleted or cleared keys across rehashes and `clear()`,
+/// while keeping paused cursors accurate.
+#[test]
+fn an_obsolete_set_table_retains_no_entries_across_rehashes_and_clear() {
+    for stress in [false, true] {
+        on_big_stack(move || {
+            let iso = isolate(config(Dispatch::DEFAULT, stress));
+            let r = setup_rehash_retention(&iso.rt, ObjectClass::Set);
+            assert!(
+                r.rehashes >= 4,
+                "expected several rehashes, got {}",
+                r.rehashes
+            );
+            assert!(
+                r.shrunk_new_cap < r.shrunk_old_cap,
+                "expected shrink rehash, got {} -> {}",
+                r.shrunk_old_cap,
+                r.shrunk_new_cap
+            );
+            assert_eq!((r.shrunk_old_cap, r.shrunk_new_cap), (32, 8));
+            assert_scrubbed_rehash(
+                &iso.rt,
+                r.old_table,
+                false,
+                &[int32_bits(0), HOLE, int32_bits(0), int32_bits(0)],
+            );
+            let mut want_shrunk = vec![HOLE; r.shrunk_old_cap];
+            want_shrunk[0] = int32_bits(0);
+            want_shrunk[1] = int32_bits(0);
+            want_shrunk[31] = int32_bits(0);
+            assert_scrubbed_rehash(&iso.rt, r.shrunk_table, false, &want_shrunk);
+            collect(&iso);
+            let rt: &Runtime = &iso.rt;
+            let live_deleted = r.deleted.iter().filter(|&&w| alive(rt, w)).count();
+            assert_eq!(
+                live_deleted,
+                0,
+                "obsolete Set tables retained {live_deleted} of {} deleted keys (stress={stress})",
+                r.deleted.len()
+            );
+            iso.verify_heap().unwrap();
+
+            let tail = append_tail(rt, r.collection, false);
+            let mut want: Vec<(u64, u64)> = r
+                .kept
+                .iter()
+                .map(|&(k, _)| {
+                    let bits = rt.heap.global(k).to_bits();
+                    (bits, bits)
+                })
+                .collect();
+            let tb = rt.heap.global(tail.0).to_bits();
+            want.push((tb, tb));
+
+            assert_eq!(drain_cursor(rt, r.collection, r.old_table, 0), want);
+            assert_eq!(drain_cursor(rt, r.collection, r.old_table, 1), want[1..]);
+
+            rt.heap.drop_global(tail.0);
+            rt.heap.drop_global(tail.1);
+            for (k, v) in r.kept {
+                rt.heap.drop_global(k);
+                rt.heap.drop_global(v);
+            }
+            rt.heap.drop_global(r.shrunk_table);
+            rt.heap.drop_global(r.old_table);
+            rt.heap.drop_global(r.collection);
+
+            // Clear retention on a Set.
+            let c = setup_clear_retention(rt, ObjectClass::Set);
+            assert_scrubbed_clear(rt, c.old_table, false, 20);
+            collect(&iso);
+            let live_cleared = c.cleared.iter().filter(|&&w| alive(rt, w)).count();
+            assert_eq!(
+                live_cleared,
+                0,
+                "cleared Set table retained {live_cleared} of {} keys (stress={stress})",
+                c.cleared.len()
+            );
+            iso.verify_heap().unwrap();
+
+            let mut t = rt.heap.global(c.old_table).to_bits();
+            let mut i = 7usize;
+            assert_eq!(table::next_entry(&mut t, &mut i), None);
+            assert_eq!(t, table::table_of(rt.heap.global(c.collection).to_bits()));
+            assert_eq!(i, 0);
+
+            let after = append_tail(rt, c.collection, false);
+            let ab = rt.heap.global(after.0).to_bits();
+            assert_eq!(table::next_entry(&mut t, &mut i), Some((ab, ab)));
+            iso.verify_heap().unwrap();
+
+            rt.heap.drop_global(after.0);
+            rt.heap.drop_global(after.1);
+            rt.heap.drop_global(c.old_table);
+            rt.heap.drop_global(c.collection);
+        });
+    }
+}
+
+/// Phase 1 of the generational forwarding test: allocate a Map with `fill` entries so its table
+/// is either a small cell (`fill = 4`, capacity 4) or a large cell in LOS (`fill = 512`,
+/// capacity 512, 14,392 B > `MAX_SMALL_SIZE`).
+#[inline(never)]
+fn make_gen_map(rt: &Runtime, fill: usize) -> (GlobalHandle, Vec<WeakHandle>) {
+    below_a_pad(|| {
+        let map = new_collection(rt, ObjectClass::Map);
+        let hm = rt.heap.new_global(val(map));
+        let mut del = Vec::new();
+        for i in 0..fill {
+            let v = object::new_plain_object(rt);
+            if i % 2 == 0 {
+                // Keep int32 key -> object value (deleted after rehash).
+                table::set(rt, rt.heap.global(hm).to_bits(), int32_bits(i as i32), v).unwrap();
+                del.push(rt.heap.new_weak(val(v)));
+            } else {
+                // Keep int32 key -> int32 value so we can verify surviving entries after minor GC.
+                table::set(
+                    rt,
+                    rt.heap.global(hm).to_bits(),
+                    int32_bits(i as i32),
+                    int32_bits((i * 10) as i32),
+                )
+                .unwrap();
+            }
+        }
+        (hm, del)
+    })
+}
+
+/// Phase 2 of the generational forwarding test (after `old` is promoted to old gen): for the
+/// large LOS table (`fill > 4`), dirty a high entry on `old` (card > 0) while leaving card 0
+/// clean; for the small table (`fill == 4`), leave `old` completely clean before `forward()`.
+/// Then rehash `old` into a fresh young table `new`, delete the even entries from `new`, clear
+/// the old Map's `TABLE_SLOT` so the old Map's remembered `SLOTS` cell cannot keep `new` alive,
+/// and drop the Map handle so `new` is reachable ONLY through `old`'s `otf::DATA` forward pointer.
+#[inline(never)]
+fn rehash_old_and_drop_map(
+    rt: &Runtime,
+    map: GlobalHandle,
+    fill: usize,
+) -> (GlobalHandle, Option<WeakHandle>) {
+    below_a_pad(|| {
+        let m = rt.heap.global(map).to_bits();
+        let old = table::table_of(m);
+        let old_handle = rt.heap.new_global(val(old));
+        // Only pre-dirty a high entry on the LOS table (card > 0); on the small table doing so
+        // would remember the whole cell before `forward()` and mask a missing forward barrier.
+        let tmp_weak = if fill > 4 {
+            let last_even = ((fill - 1) & !1) as i32;
+            let buckets = object::rd_i32(cell(old), table::otf::BUCKETS) as usize;
+            let last_off = table::otf::DATA + 8 * (buckets + (last_even as usize) * MAP_WIDTH);
+            assert!(
+                last_off >= 512,
+                "expected pre-dirty slot on card > 0, got offset {last_off}"
+            );
+            let young_tmp = object::new_plain_object(rt);
+            let w = rt.heap.new_weak(val(young_tmp));
+            table::set(rt, m, int32_bits(last_even), young_tmp).unwrap();
+            Some(w)
+        } else {
+            None
+        };
+        // One more insert overflows capacity and allocates a young `new` table, forwarding `old` -> `new`.
+        table::set(
+            rt,
+            rt.heap.global(map).to_bits(),
+            int32_bits(fill as i32),
+            int32_bits((fill * 10) as i32),
+        )
+        .unwrap();
+        let new_t = table::table_of(rt.heap.global(map).to_bits());
+        assert_ne!(new_t, old, "insert rehashed the old-gen table");
+        // Delete every even entry from the young `new` table so only `old` could have retained them.
+        for i in (0..fill).step_by(2) {
+            assert!(table::delete(
+                rt,
+                rt.heap.global(map).to_bits(),
+                int32_bits(i as i32),
+            ));
+        }
+        // Clear the old Map's TABLE_SLOT before dropping `map` so its remembered SLOTS cell
+        // cannot provide a second survival path for `new_t` during minor GC.
+        object::slot_set(
+            rt,
+            rt.heap.global(map).to_bits(),
+            table::TABLE_SLOT,
+            UNDEFINED,
+        );
+        rt.heap.drop_global(map);
+        (old_handle, tmp_weak)
+    })
+}
+
+/// Sets up a WeakMap whose old table is kept alive by a GlobalHandle across a rehash: entry 0
+/// stays live, entry 1 is deleted before the rehash, entries 2..4 survive the rehash and are
+/// then unrooted so we verify obsolete weak tables register no ephemeron/weak slots and still
+/// let `settle` compute the exact surviving count (3 of 4 before index 4, 1 of 2 before index 2).
+#[inline(never)]
+fn setup_obsolete_weakmap(
+    rt: &Runtime,
+) -> (GlobalHandle, GlobalHandle, GlobalHandle, Vec<WeakHandle>) {
+    below_a_pad(|| {
+        let wm = new_collection(rt, ObjectClass::WeakMap);
+        let hwm = rt.heap.new_global(val(wm));
+        let old = rt.heap.new_global(val(table::table_of(wm)));
+        let live_k = object::new_plain_object(rt);
+        let live_v = object::new_plain_object(rt);
+        let hlive = rt.heap.new_global(val(live_k));
+        table::set(rt, rt.heap.global(hwm).to_bits(), live_k, live_v).unwrap();
+
+        let mut dead = Vec::new();
+        let mut temp_roots = Vec::new();
+        // Entries 1..=3 fill the cap = 4 table; entry 1 is deleted before the 5th insert
+        // triggers a rehash; entries 2..=4 stay rooted until after the rehash so the surviving
+        // count in `old` is deterministically 3 (entries 0, 2, 3).
+        for j in 0..4 {
+            let k = object::new_plain_object(rt);
+            let v = object::new_plain_object(rt);
+            dead.push(rt.heap.new_weak(val(k)));
+            dead.push(rt.heap.new_weak(val(v)));
+            let hk = rt.heap.new_global(val(k));
+            table::set(rt, rt.heap.global(hwm).to_bits(), k, v).unwrap();
+            if j == 0 {
+                assert!(table::delete(
+                    rt,
+                    rt.heap.global(hwm).to_bits(),
+                    rt.heap.global(hk).to_bits(),
+                ));
+                rt.heap.drop_global(hk);
+            } else {
+                temp_roots.push(hk);
+            }
+        }
+        assert_ne!(
+            table::table_of(rt.heap.global(hwm).to_bits()),
+            rt.heap.global(old).to_bits()
+        );
+        for hk in temp_roots {
+            rt.heap.drop_global(hk);
+        }
+        (hwm, old, hlive, dead)
+    })
+}
+
+/// Returns the byte size of the collection's current table below a stack pad so no raw cell
+/// pointer enters the caller's frame before a collection.
+#[inline(never)]
+fn collection_table_size(rt: &Runtime, map: GlobalHandle) -> usize {
+    below_a_pad(|| table::size_of_table(table::table_of(rt.heap.global(map).to_bits())))
+}
+
+/// Resumes a cursor parked at `(old_handle, 0)` below a stack pad and returns its int32 `(k, v)`
+/// pairs, so neither `old` nor `new` enters the caller's frame before the following collection.
+#[inline(never)]
+fn drain_int_cursor(rt: &Runtime, old_handle: GlobalHandle) -> Vec<(i32, i32)> {
+    below_a_pad(|| {
+        let mut t = rt.heap.global(old_handle).to_bits();
+        let mut idx = 0usize;
+        let mut got = Vec::new();
+        while let Some((k, v)) = table::next_entry(&mut t, &mut idx) {
+            got.push((val(k).as_int32().unwrap(), val(v).as_int32().unwrap()));
+        }
+        got
+    })
+}
+
+/// S1 generational GC + V1 remembered-set verification + zap: an old-gen obsolete table (both a
+/// small cell and a large LOS cell with dirty high cards) keeps its young replacement table alive
+/// across minor GC via the card-0 write barrier on `otf::DATA` even when the Map itself is gone,
+/// releases deleted values on major GC, and obsolete WeakMap tables do not retain dead entries.
+#[test]
+fn an_obsolete_old_table_forwards_to_a_young_table_under_generational_gc() {
+    on_big_stack(|| {
+        let mut cfg = config(Dispatch::DEFAULT, false);
+        cfg.heap.generational = true;
+        cfg.heap.verify_after_gc = true;
+        cfg.heap.zap = true;
+        let iso = isolate(cfg);
+
+        // Both a small table (cap 4, 152 B <= MAX_SMALL_SIZE) and a large LOS table (cap 512,
+        // 14,392 B > MAX_SMALL_SIZE, multi-card).
+        for fill in [4usize, 512] {
+            let (map, mut deleted) = make_gen_map(&iso.rt, fill);
+            // Minor GC promotes the Map and its table to old generation.
+            collect_minor(&iso);
+            let rt: &Runtime = &iso.rt;
+            let old_size = collection_table_size(rt, map);
+            if fill == 512 {
+                assert!(
+                    old_size > 8192,
+                    "expected LOS table (> MAX_SMALL_SIZE), got {old_size}"
+                );
+            }
+            let (old_handle, tmp_weak) = rehash_old_and_drop_map(rt, map, fill);
+            if let Some(w) = tmp_weak {
+                deleted.push(w);
+            }
+            let want_scrubbed = vec![int32_bits(0); fill];
+            assert_scrubbed_rehash(rt, old_handle, true, &want_scrubbed);
+
+            // Minor GC with V1 verifier: `new` is young and reachable ONLY from old `old_handle`
+            // via `otf::DATA` (card 0).
+            collect_minor(&iso);
+            iso.verify_heap().unwrap();
+
+            // Resuming a cursor from `old_handle` reaches the promoted `new` table with every
+            // surviving odd entry plus the final trigger entry intact.
+            let got = drain_int_cursor(rt, old_handle);
+            let mut want: Vec<(i32, i32)> = (1..fill)
+                .step_by(2)
+                .map(|i| (i as i32, (i * 10) as i32))
+                .collect();
+            want.push((fill as i32, (fill * 10) as i32));
+            assert_eq!(got, want, "cursor mismatch after minor GC (fill={fill})");
+
+            // Major GC collects every deleted value that sat in `old` before the rehash.
+            collect(&iso);
+            let live_deleted = deleted.iter().filter(|&&w| alive(rt, w)).count();
+            assert_eq!(
+                live_deleted, 0,
+                "old obsolete table retained {live_deleted} deleted values (fill={fill})"
+            );
+            iso.verify_heap().unwrap();
+            rt.heap.drop_global(old_handle);
+        }
+
+        // Obsolete WeakMap table: retained only via `old_wm`, must not pin dead keys/values and
+        // still lets `settle` advance cleanly.
+        let (wm, old_wm, live_k, dead_wm) = setup_obsolete_weakmap(&iso.rt);
+        assert_scrubbed_rehash(
+            &iso.rt,
+            old_wm,
+            true,
+            &[int32_bits(0), HOLE, int32_bits(0), int32_bits(0)],
+        );
+        collect(&iso);
+        let rt: &Runtime = &iso.rt;
+        let live_dead = dead_wm.iter().filter(|&&w| alive(rt, w)).count();
+        assert_eq!(
+            live_dead, 0,
+            "obsolete WeakMap table retained {live_dead} dead entries"
+        );
+        let mut t = rt.heap.global(old_wm).to_bits();
+        let mut idx = 4usize;
+        table::settle(&mut t, &mut idx);
+        assert_eq!(t, table::table_of(rt.heap.global(wm).to_bits()));
+        assert_eq!(idx, 3);
+        let mut t2 = rt.heap.global(old_wm).to_bits();
+        let mut idx2 = 2usize;
+        table::settle(&mut t2, &mut idx2);
+        assert_eq!(t2, table::table_of(rt.heap.global(wm).to_bits()));
+        assert_eq!(idx2, 1);
+        assert!(table::lookup(rt, t, rt.heap.global(live_k).to_bits()).is_some());
+        iso.verify_heap().unwrap();
+
+        rt.heap.drop_global(live_k);
+        rt.heap.drop_global(old_wm);
+        rt.heap.drop_global(wm);
+    });
 }
