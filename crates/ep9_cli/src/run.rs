@@ -11,7 +11,7 @@ use ep9_vm::{
 };
 
 use crate::args::{GcStatsMode, Options, Source};
-use crate::units::with_stats;
+use crate::{snapshot, units::with_stats};
 
 /// Exit status of a run (see the usage text).
 pub const EXIT_OK: u8 = 0;
@@ -154,7 +154,7 @@ fn run_program(opts: &Options, file: &str, source: &str) -> u8 {
         compiler: Some(&crate::units::COMPILER),
         ..IsolateConfig::default()
     };
-    let mut isolate = match Isolate::new_with(config, exec_options()) {
+    let mut isolate = match Isolate::from_snapshot(config, exec_options(), snapshot::image()) {
         Ok(i) => i,
         Err(e) => {
             eprintln!("ep9: cannot create the isolate: {e}");

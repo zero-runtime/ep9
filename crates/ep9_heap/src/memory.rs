@@ -559,7 +559,7 @@ impl Memory {
         true
     }
 
-    /// Takes the new pages of a large object from the OS in one call, before all of them are written
+    /// Takes the new pages of a large object or of an image from the OS in one call, before they are written
     /// ([`ep9_platform::Reservation::populate`]). Below 32 KiB the call costs as much as the page faults
     /// (measured); above 1 MiB the pages would leave the caches before they are written (est.).
     pub(crate) fn populate(&self, idx: usize, len: usize) {

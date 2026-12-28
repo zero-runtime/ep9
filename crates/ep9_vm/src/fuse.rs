@@ -1385,3 +1385,30 @@ pub(crate) fn initial_intact(rt: &Runtime) -> bool {
     );
     w == layout::FUSE_INTACT
 }
+
+// ---- the startup snapshot (`snapshot/`) ---------------------------------------------------------
+
+/// The word of each static fuse as a realm block of this isolate has it, in [`STATIC`] order.
+pub(crate) fn static_words(rt: &Runtime) -> Vec<u64> {
+    let inner = rt.fuses.inner.borrow();
+    let words = inner.statics.iter().map(|s| u64::from(block_word(s)));
+    words.collect()
+}
+
+/// True if nothing is armed or popped, no code depends on a fuse, and the only realm is the first.
+pub(crate) fn is_new(rt: &Runtime) -> bool {
+    let inner = rt.fuses.inner.borrow();
+    rt.fuses.is_empty()
+        && inner.popped.is_empty()
+        && inner.popped_any.is_empty()
+        && inner.blocks.len() == 1
+        && rt.fuses.no_elements.protos.borrow().len() == 2
+}
+
+/// The weak handles that the bootstrap makes for the first realm ([`new_realm_block`], then
+/// [`note_initial_prototypes`]), once the realm roots hold the cells of an image. Not a GC point.
+pub(crate) fn adopt_first_realm(rt: &Runtime) {
+    let block = rt.heap.new_weak(val(rt.root(Root::RealmFuses)));
+    rt.fuses.inner.borrow_mut().blocks.push(block);
+    note_initial_prototypes(rt);
+}

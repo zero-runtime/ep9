@@ -117,6 +117,8 @@ mod eval_fragments;
 mod spread;
 // What `join` reads to leave out a long run of holes.
 mod join_holes;
+// The Rust memory of an isolate, for the test of the startup snapshot.
+pub(crate) mod rust_memory;
 
 #[path = "../../../ep9_bytecode/tests/common/mod.rs"]
 pub(crate) mod common;

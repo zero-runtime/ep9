@@ -1200,6 +1200,7 @@ fn note_proto_index_key_is_the_one_writer() {
         initial,
         [
             "fuse.rs: Static(NO_ELEMENTS_INITIAL_PROTOTYPES)",
+            "fuse.rs: note_initial_prototypes(",
             "natives.rs: with_proto(",
             "natives.rs: with_proto(",
             "object.rs: note_initial_set_proto(",

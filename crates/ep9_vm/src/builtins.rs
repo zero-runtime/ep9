@@ -3160,6 +3160,47 @@ pub(crate) fn is_table_function(rt: &Runtime, f: u64) -> bool {
         .any(|st| st.infos.as_ptr_range().contains(&info))
 }
 
+// ---- the startup snapshot (`snapshot/`) ---------------------------------------------------------
+//
+// A native word of an image names a FunctionInfo of the tables by the number of its module in walk
+// order and its place in the module.
+
+/// The block and the number of definitions of each module of this isolate, in walk order.
+pub(crate) fn module_sizes(rt: &Runtime) -> Vec<u64> {
+    let mods = rt.builtins.modules.borrow();
+    let size = |s: &ModuleState| u64::from(s.module.block) << 32 | s.module.defs.len() as u64;
+    mods.iter().map(size).collect()
+}
+
+/// The (module, place) of the FunctionInfo at `addr`, if it is one of the tables.
+pub(crate) fn place_of_info(rt: &Runtime, addr: usize) -> Option<(u32, u32)> {
+    let mods = rt.builtins.modules.borrow();
+    mods.iter().enumerate().find_map(|(m, s)| {
+        let first = s.infos.as_ptr().addr();
+        let at = addr.checked_sub(first)?;
+        let i = at / size_of::<FunctionInfo>();
+        (i < s.infos.len() && at.is_multiple_of(size_of::<FunctionInfo>()))
+            .then_some((m as u32, i as u32))
+    })
+}
+
+/// The FunctionInfos of each module, for the loader: [`place_of_info`] back.
+pub(crate) fn infos_of_modules(rt: &Runtime) -> Vec<*const [FunctionInfo]> {
+    let mods = rt.builtins.modules.borrow();
+    mods.iter()
+        .map(|s| core::ptr::from_ref(&*s.infos))
+        .collect()
+}
+
+/// The name of the first builtin whose FunctionInfo holds a state that a call or a feedback vector
+/// left there: an image keeps none.
+pub(crate) fn used_info(rt: &Runtime) -> Option<String> {
+    let mods = rt.builtins.modules.borrow();
+    let mut infos = mods.iter().flat_map(|s| s.infos.iter());
+    let used = infos.find(|fi| fi.invocations.get() != 0 || fi.tier.get() != 0)?;
+    Some(used.name.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

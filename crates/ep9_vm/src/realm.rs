@@ -114,6 +114,7 @@ pub(crate) fn new_host_function(
 /// realm key. Every new cell goes into a root before the next allocation (GC-stress safe).
 /// `builtins::prepare` ran first; [`install`] runs next.
 pub(crate) fn init(rt: &Runtime) {
+    crate::shape::make_null_proto(rt);
     atoms::init_static(rt);
     init_core(rt, true);
 }

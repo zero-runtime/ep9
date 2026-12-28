@@ -182,6 +182,22 @@ impl ShapeCache {
         &self.side.binds
     }
 
+    /// True if the parts that no collection empties are those of a new isolate: a startup snapshot has none
+    /// of them (`snapshot/write.rs`). A new part needs its line here.
+    pub(crate) fn is_new(&self) -> bool {
+        let Side {
+            // Caches.
+            used: _,
+            json: _,
+            traps: _,
+            guesses: _,
+            above: _,
+            binds: _,
+            refits,
+        } = &*self.side;
+        refits.has_full_credit()
+    }
+
     /// The refits of the isolate (`shape_cache/refits.rs`).
     #[inline(always)]
     pub(crate) fn refits(&self) -> &refits::Refits {

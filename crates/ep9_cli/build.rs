@@ -45,6 +45,22 @@ fn main() {
         println!("cargo::rustc-link-lib=dylib=c");
     }
     println!("cargo::rustc-env=EP9_FRESHNESS={line}");
+    startup_snapshot(Path::new(&out));
+}
+
+/// `startup.snapshot` and the cfg `ep9_snapshot_inside` for `src/snapshot.rs`, if `EP9_SNAPSHOT_FILE`
+/// names a file, which `ep9 snapshot build` of the same source wrote. `cargo xtask snapshot`, which runs both
+/// builds, sets it: `src/snapshot.rs` says who may, and what a file of another tree can do.
+fn startup_snapshot(out: &Path) {
+    println!("cargo::rerun-if-env-changed=EP9_SNAPSHOT_FILE");
+    println!("cargo::rustc-check-cfg=cfg(ep9_snapshot_inside)");
+    let file = std::env::var("EP9_SNAPSHOT_FILE").unwrap_or_default();
+    if !file.is_empty() {
+        println!("cargo::rerun-if-changed={file}");
+        println!("cargo::rustc-cfg=ep9_snapshot_inside");
+        std::fs::copy(&file, out.join("startup.snapshot"))
+            .unwrap_or_else(|e| panic!("EP9_SNAPSHOT_FILE={file}: {e}"));
+    }
 }
 
 /// Whether `CARGO_CFG_TARGET_<key>` of the target is `value`.

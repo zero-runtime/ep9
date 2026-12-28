@@ -2359,3 +2359,54 @@ pub(crate) fn js_on_stack(rt: &Runtime) -> bool {
 // A GC only notes that a target died (the weak source of `weakref.rs`); no callback and no JS
 // runs during a GC. The cleanup jobs are not records in this queue: a callback runs when the
 // hook finds a registry with an empty cell.
+
+// ---- the startup snapshot (`snapshot/`) ---------------------------------------------------------
+
+impl JobState {
+    /// True if no job, promise or cache changed a word since [`JobState::new`]: an image needs none.
+    /// (The closure infos and their slots are Rust memory that a new isolate makes at the first use.)
+    pub(crate) fn is_new(&self) -> bool {
+        let JobRoots {
+            queue,
+            rejected_head,
+            rejected_tail,
+            async_modules,
+            async_waiters,
+            then_key,
+            resolve_key,
+            home_realm,
+            promise_cache,
+            no_then,
+            generator_shape,
+            record_shape,
+            kept_shapes,
+            statuses,
+            settling_derived,
+            resuming_await,
+            running,
+            closure_slots: _,
+            resolvers: _,
+        } = &*self.roots;
+        let words = [
+            rejected_head,
+            rejected_tail,
+            async_modules,
+            async_waiters,
+            then_key,
+            resolve_key,
+            home_realm,
+            generator_shape,
+            record_shape,
+            running,
+        ];
+        let words = words.into_iter().chain(kept_shapes).chain(statuses);
+        words
+            .chain(promise_cache.roots())
+            .chain(no_then.0.iter().map(|e| &e.shape))
+            .all(|w| w.get() == UNDEFINED)
+            && queue.with(|q| q.is_empty())
+            && !settling_derived.get()
+            && !resuming_await.get()
+            && self.closures.borrow().is_empty()
+    }
+}

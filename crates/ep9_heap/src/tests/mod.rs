@@ -11,6 +11,7 @@
 //! | `stress.rs` | randomized mutator against a model of the object graph |
 //! | `s1.rs` | S1 step 1 behind `HeapConfig::generational`: remembered lists, LOS cards, sticky marks, the verifier's S1 rules, GC-stress, a caught panic |
 //! | `minor.rs` | S1 step 2: the minor GC (old cells stay, remembered hosts and dirty cards traced, weak parts and young-key ephemerons), the major GC, the policy and the nursery policy (high survival), generational GC-stress, the generational invariant check, a caught panic |
+//! | `image.rs` | the image of a heap: the same cells, next cells, budget and collections in a heap made from it, GC-stress, a heap or an image that does not fit |
 //! | `keep.rs` | what stays from GC to GC: a fixed root range that a minor GC skips, the pages of one freed large object; the unwritten text of a new large raw text cell |
 //! | `at_poll.rs` | the budget GC at a poll of the owner (`Heap::set_gc_at_polls`): the request, one GC per request, the bound without a poll, no wait for GC-stress, for no memory and for an explicit GC, the units until the next poll |
 //! | `quiet.rs` | the policy of a job loop (`Heap::quiet_point`): one GC at the end of each turn, the growth of the budget and its end, warm pages from turn to turn, no change without a quiet point, without S1 and under GC-stress |
@@ -36,6 +37,7 @@ mod css;
 mod ephemeron;
 mod external;
 mod gc;
+mod image;
 mod keep;
 mod lasting;
 mod minor;

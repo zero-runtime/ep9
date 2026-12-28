@@ -296,11 +296,13 @@ else
   if [ "$users" = ep9_vm ]; then ok "(14) only ep9_vm depends on ep9_regexp"; else bad "(14) ep9_regexp must have ep9_vm as its only dependent; it has: ${users:-none}"; fi
 fi
 
-# 15) ep9_cli: only the `reprl` module opts out of `#![deny(unsafe_code)]` (plan v9 V9-A3; a
+# 15) ep9_cli: only the modules `reprl` and `snapshot` (it vouches for the image inside the
+#     program file) opt out of `#![deny(unsafe_code)]` (plan v9 V9-A3; a
 #     crate-level `forbid` cannot be relaxed for one module, so the crate uses `deny`, which any
 #     later `allow` would relax). Every line of crates/ep9_cli/src that names `unsafe_code` must be
-#     main.rs `#![deny(unsafe_code)]` or main.rs `#[allow(unsafe_code)]` followed by `mod reprl;`.
-#     Controls: the rule accepts those two lines and rejects a sample with one more allow.
+#     main.rs `#![deny(unsafe_code)]` or main.rs `#[allow(unsafe_code)]` followed by `mod reprl;`
+#     or `mod snapshot;`. Controls: the rule accepts those three lines and rejects a sample with one
+#     more allow.
 # unsafe_code_lines <files...>: "<file>: <line>" per line that names unsafe_code; after an
 # allow, expect or warn line, " => <next line>" is added.
 unsafe_code_lines() {
@@ -310,20 +312,22 @@ unsafe_code_lines() {
 }
 cli_unsafe_ok() {
   [ "$1" = "crates/ep9_cli/src/main.rs: #![deny(unsafe_code)]
-crates/ep9_cli/src/main.rs: #[allow(unsafe_code)] => mod reprl;" ]
+crates/ep9_cli/src/main.rs: #[allow(unsafe_code)] => mod reprl;
+crates/ep9_cli/src/main.rs: #[allow(unsafe_code)] => mod snapshot;" ]
 }
 good='crates/ep9_cli/src/main.rs: #![deny(unsafe_code)]
-crates/ep9_cli/src/main.rs: #[allow(unsafe_code)] => mod reprl;'
+crates/ep9_cli/src/main.rs: #[allow(unsafe_code)] => mod reprl;
+crates/ep9_cli/src/main.rs: #[allow(unsafe_code)] => mod snapshot;'
 sample="$(unsafe_code_lines <(printf '#[allow(dead_code, unsafe_code)]\nfn f() {}\n'))"
 if ! cli_unsafe_ok "$good" || cli_unsafe_ok "$good
 $sample" || [ "${sample#*: }" != '#[allow(dead_code, unsafe_code)] => fn f() {}' ]; then
-  bad "(15) control: the ep9_cli unsafe_code rule does not accept the 2 lines or does not reject one more allow"
+  bad "(15) control: the ep9_cli unsafe_code rule does not accept the 3 lines or does not reject one more allow"
 else
   lines="$(unsafe_code_lines $(find crates/ep9_cli/src -name '*.rs' | LC_ALL=C sort))"
   if cli_unsafe_ok "$lines"; then
-    ok "(15) ep9_cli denies unsafe_code; only mod reprl allows it"
+    ok "(15) ep9_cli denies unsafe_code; only mod reprl and mod snapshot allow it"
   else
-    bad "(15) ep9_cli: only main.rs '#![deny(unsafe_code)]' and '#[allow(unsafe_code)] mod reprl;' may name unsafe_code; found: $(paste -sd ';' - <<< "$lines")"
+    bad "(15) ep9_cli: only main.rs '#![deny(unsafe_code)]' and '#[allow(unsafe_code)]' for mod reprl and mod snapshot may name unsafe_code; found: $(paste -sd ';' - <<< "$lines")"
   fi
 fi
 

@@ -270,6 +270,20 @@ impl Roots {
         true
     }
 
+    /// The strong ranges that are not fixed, in the order of their registration (image.rs).
+    pub(crate) fn strong_ranges(&self) -> Vec<NonNull<[Slot]>> {
+        let entries = self.entries.iter();
+        entries
+            .filter_map(|(_, e)| match e {
+                Entry::Range {
+                    slots,
+                    strength: RootStrength::Strong,
+                } => Some(*slots),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len() + self.fixed.len()

@@ -646,6 +646,39 @@ macro_rules! atoms_from_text {
 }
 use atoms_from_text;
 
+/// Fills the table of a new isolate with `atoms`, the atoms of a startup snapshot (`snapshot/`), each
+/// a flat string with the ATOM flag: this hashes their texts with the key of the process. The size is
+/// the one that [`AtomTable::insert`] grows to. Not a GC point.
+pub(crate) fn adopt(rt: &Runtime, atoms: impl ExactSizeIterator<Item = u64>) {
+    let mut t = rt.atoms.borrow_mut();
+    debug_assert!(t.entries.is_empty(), "the atoms of a new isolate");
+    let n = atoms.len();
+    t.entries = vec![Entry::default(); (2 * n).next_power_of_two().max(MIN_CAPACITY)];
+    t.len = n;
+    for bits in atoms {
+        let hash = string::hash(bits);
+        place(&mut t.entries, Entry { bits, hash });
+    }
+}
+
+/// Tests: places the entries again by the address of the atom. (A probe meets the atoms of one bucket in the
+/// order in which they came, and [`adopt`] has another order than the start. No caller sees it.)
+#[cfg(test)]
+pub(crate) fn place_by_address(rt: &Runtime) {
+    let mut t = rt.atoms.borrow_mut();
+    let empty = vec![Entry::default(); t.entries.len()];
+    let mut old = core::mem::replace(&mut t.entries, empty);
+    old.sort_unstable_by_key(|e| e.bits);
+    for e in old.into_iter().filter(|e| e.bits != 0) {
+        place(&mut t.entries, e);
+    }
+}
+
+/// The number of atoms.
+pub(crate) fn count(rt: &Runtime) -> usize {
+    rt.atoms.borrow().len
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

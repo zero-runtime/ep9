@@ -20,6 +20,7 @@
 //!   |   barrier: version 2, Riptide fast path, slow paths (H11)                            |
 //!   |   remembered: S1 logs: per-page remembered lists, LOS cards (V9-D21)               |
 //!   |   verify:  heap verifier (after a GC: checked mark + checked sweep); E2 check        |
+//!   |   image:   the cells of a heap as an image, and a new heap from one (snapshot)       |
 //!   |   phase:   GC phase stats per thread, behind a switch that is off (R35 F5)           |
 //!   +---------------------------------------------------------------------------------------+
 //! ```
@@ -40,6 +41,7 @@ mod cell;
 #[cfg(not(miri))]
 mod css;
 mod heap;
+pub mod image;
 pub mod layout;
 mod memory;
 mod parallel;

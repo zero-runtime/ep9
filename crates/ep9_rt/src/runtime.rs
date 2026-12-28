@@ -100,6 +100,15 @@ pub struct Runtime {
     trace: Trace,
 }
 
+/// [`set_snapshot`].
+static SNAPSHOT: std::sync::OnceLock<ep9_vm::Snapshot> = std::sync::OnceLock::new();
+
+/// Gives each later runtime of the process, workers too, the startup snapshot `image`
+/// (`Isolate::from_snapshot`), for the builtin table `ep9_builtins::TABLE`. The first call counts.
+pub fn set_snapshot(image: ep9_vm::Snapshot) {
+    let _ = SNAPSHOT.set(image);
+}
+
 impl Runtime {
     /// Makes the isolate with `opts.exec` (`Isolate::new_with`), its globals and the loop.
     /// [`RtError::ThreadTaken`] if this thread has a runtime.
@@ -128,8 +137,8 @@ impl Runtime {
             compiler: Some(&COMPILER),
             ..IsolateConfig::default()
         };
-        let mut isolate =
-            Isolate::new_with(config, opts.exec).map_err(|e| RtError::Isolate(e.to_string()))?;
+        let mut isolate = Isolate::from_snapshot(config, opts.exec, SNAPSHOT.get().copied())
+            .map_err(|e| RtError::Isolate(e.to_string()))?;
         isolate.set_lazy_eval_hooks(lazy_hooks(opts.lazy_eval));
         if opts.debug_stress {
             isolate.debug_stress();

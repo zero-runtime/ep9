@@ -8,8 +8,8 @@ pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/layout.rs:67	crates/ep9_h
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/slow/call.rs:649	crates/ep9_vm/src/interp/slow/call.rs	// One unit, also when the frame does not fit \(R3-2\), as in `do_call`\.	1
 pin	H23-limits-and-failure-policy.md	crates/ep9_vm/src/interp/mod.rs:181	crates/ep9_vm/src/interp/mod.rs	pub const TERMINATE: u32 = 1;	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/mod.rs:388	crates/ep9_vm/src/abi/mod.rs	^pub struct ScratchList<'s> \{	0
-pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:412	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
-pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:418	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn prototype\(	0
+pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:411	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn well_known\(	0
+pin	H19-strings.md	crates/ep9_vm/src/symbol.rs:417	crates/ep9_vm/src/symbol.rs	^pub\(crate\) fn prototype\(	0
 pin	H29-deopt-contract.md	docs/adr/H14-frames-and-dispatch.md:65-66	docs/adr/H14-frames-and-dispatch.md	^\*\*JIT frames \(Spike B, D21 placement \(a\); feature 	0	^\*\*JIT frames, placement \(b\) \(Spike B; 	0
 pin	H34-relocation-kinds.md	docs/adr/H07-address-space-and-code-range.md:88	docs/adr/H07-address-space-and-code-range.md	^\| H07-Q2 \|	0
 pin	H20-builtin-abi.md	crates/ep9_vm/src/abi/local.rs:147	crates/ep9_vm/src/abi/local.rs	^pub struct Local<'s, T = JsValue> \{	0
@@ -128,7 +128,7 @@ history	H16-ics-and-feedback.md	crates/ep9_facts/src/facts.rs:260-265	| 1 Review
 history	H16-ics-and-feedback.md	`:300-305`	| 1 Reviewer (M4-P0 addendum: the 2026-10-26 rewrite (version) row, IC_LAYOUT 1 -> 2; re-c	d1c350b	^pub struct CloneCase \{$	crates/ep9_facts/src/facts.rs
 history	H16-ics-and-feedback.md	crates/ep9_vm/src/object.rs:347	| 3 Verifier (M4-P2 amendment: the 2026-10-27 CacheIR global-store fill row, P2-ORCH-9)	2dbf2b0	^pub\(crate\) fn wr\(heap\: \&Heap\, c\: CellPtr\, off\: usize\, v\: u64\) \{$
 history	H36-fp-semantics.md	crates/ep9_math/src/exact.rs:745	| 3 Verifier	b34fd01	^    fn soft_fma_sticky_of_shifted_product\(\) \{$
-pin	H23-limits-and-failure-policy.md	crates/ep9_heap/src/heap.rs:122	crates/ep9_heap/src/heap.rs	^    pub near_limit\: Option<fn\(committed\: usize, limit\: usize\) \-> usize>,$	0
+pin	H23-limits-and-failure-policy.md	crates/ep9_heap/src/heap.rs:123	crates/ep9_heap/src/heap.rs	^    pub near_limit\: Option<fn\(committed\: usize, limit\: usize\) \-> usize>,$	0
 # M5-P0 integration fixer (ADRLINE of the M5-P0 merge head): two refs whose line text P0-VM5
 # changed in place (OBJECT_LAYOUT 5 added +32 to the ARRAY row; the IC hit path lost the epoch
 # argument), and one dated record row that keeps the native.rs lines of its commit.
@@ -425,7 +425,7 @@ history	H35-aot-unit-format.md	crates/ep9_vm/src/isolate.rs:321-324	| 1 Reviewer
 history	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:37	Checked at 5d6faa3 (m0m3/p0-fix-docs)	5d6faa3	^pub const ABI_VERSION: u32 = 5;$
 # M7-P3 fixer: realm.rs:261 (realm::create) was once the number of the realm::switch cite in the
 # same H22 line, so the diff map reads it as that cite; the pin names the line it means.
-pin	H22-isolates-and-realms.md	crates/ep9_vm/src/realm.rs:261	crates/ep9_vm/src/realm.rs	^pub\(crate\) fn create\(	0
+pin	H22-isolates-and-realms.md	crates/ep9_vm/src/realm.rs:262	crates/ep9_vm/src/realm.rs	^pub\(crate\) fn create\(	0
 history	H17-object-layout.md	crates/ep9_vm/src/versions.rs:62	| 1 Reviewer (spec-int amendment: the 2026-11-06 rewrite row, BigInt cell part (B2))	18492a40	^pub const OBJECT\_LAYOUT\_VERSION\: u32 \= 7\;$
 history	H17-object-layout.md	crates/ep9_vm/src/versions.rs:62	| 1 Reviewer (spec-int amendment: the 2026-11-06 rewrite row, OBJECT_LAYOUT 6 -> 7 (B2))	18492a40	^pub const OBJECT\_LAYOUT\_VERSION\: u32 \= 7\;$
 history	H17-object-layout.md	crates/ep9_vm/src/versions.rs:62	| 4 Data (spec-int amendment: the 2026-11-06 rewrite row, OBJECT_LAYOUT 6 -> 7 (B2))	18492a40	^pub const OBJECT\_LAYOUT\_VERSION\: u32 \= 7\;$
@@ -681,7 +681,7 @@ pin	H03-ts-runtime-semantics.md	crates/ep9_bytecode/src/unit.rs:41	crates/ep9_by
 # Wave 1 (2026-12-22): H20 names `get_own_property` by a line number that it had at a3fb67e5c too, for `get_index`.
 pin	H20-builtin-abi.md	crates/ep9_vm/src/property.rs:1955	crates/ep9_vm/src/property.rs	^pub\(crate\) fn get_own_property\(	0
 # Wave 2 (2026-12-22): H09 names `Heap::collect_minor` by a line number that it had at fc368e1b4 too, for another line.
-pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/heap.rs:1327	crates/ep9_heap/src/heap.rs	^    pub fn collect_minor\(&self\) \{$	0
+pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/heap.rs:1352	crates/ep9_heap/src/heap.rs	^    pub fn collect_minor\(&self\) \{$	0
 # Wave 3 (2026-12-22): rule O13 keeps its line, but its text changed (the immutable context loads fuse too), so the
 # diff map of H02 has no line for it.
 pin	H02-bytecode-abi.md	crates/ep9_frontend/src/bytecodegen/regopt.rs:31	crates/ep9_frontend/src/bytecodegen/regopt.rs	^//! \| O13 \| At an emitted `Star` from the accumulator, the builder fuses 	0
@@ -725,3 +725,5 @@ pin	H20-builtin-abi.md	crates/ep9_vm/src/natives.rs:744	crates/ep9_vm/src/native
 # ARM-ALIGN: the review rows of the x86-64 alignment name 2 lines that changed in place: the list of targets and `align_column`.
 pin	H15-interpreter-dispatch.md	tools/xtask/src/disasm.rs:63	tools/xtask/src/disasm.rs	^const ALIGN_TARGETS: \[&str; 3\] = \[$	0
 pin	H15-interpreter-dispatch.md	tools/xtask/src/disasm.rs:2205	tools/xtask/src/disasm.rs	^fn align_column\(target: &str\) \-> bool \{$	0
+# SNAPSHOT: `find_cell` is at line 1011 again; the row named another line by that number at 125bd7ccd.
+pin	H09-pages-and-side-metadata.md	crates/ep9_heap/src/trace.rs:1011	crates/ep9_heap/src/trace.rs	^pub\(crate\) fn find_cell\(	0

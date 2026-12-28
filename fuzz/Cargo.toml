@@ -93,6 +93,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "snapshot_blob"
+path = "fuzz_targets/snapshot_blob.rs"
+test = false
+doc = false
+bench = false
+
 # The URL parser ep9_url (the ada-url port; research 38 section 9.5, phases U1c, U2, U3, U5a,
 # U5b and U6b). CI builds the 8 and replays their seeds (-runs=0); none is in FUZZ_SMOKE:
 # url_parse, url_idna and url_setters join it only after a first clean mutation run (route
