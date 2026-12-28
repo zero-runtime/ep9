@@ -24,9 +24,12 @@
 //!               chain; full: rehash into a new table first
 //!   delete(k)   key := HOLE, value := undefined; the chain link stays (lookups pass it)
 //!   rehash      a new table with the live entries in order (each chain word keeps the hash of
-//!               its key, so no key is read); the old one gets FLAG_OBSOLETE and head 0 = the
-//!               new table (a forward), so a live cursor follows it
-//!   clear       a new empty table; the old one gets FLAG_OBSOLETE | FLAG_CLEARED
+//!               its key, so no key is read); the old one gets FLAG_OBSOLETE, its entries are
+//!               replaced with non-cell markers (0 for surviving, HOLE for deleted) and head 0
+//!               = the new table (a forward), so a live cursor follows it without retaining old
+//!               keys or values
+//!   clear       a new empty table; the old one gets FLAG_OBSOLETE | FLAG_CLEARED and its entries
+//!               are cleared to undefined
 //!   cursor      (table, index): skips HOLE entries; at an obsolete table it moves to the
 //!               forward, at index = the live entries before it (0 after a clear)
 //! ```
@@ -210,18 +213,27 @@ fn table_size(c: CellPtr) -> usize {
     otf::DATA + 8 * (buckets + capacity * width)
 }
 
-/// The trace function. A strong table (Map, Set) visits every Value slot. A weak table
-/// (WeakMap, WeakSet) visits the counts, the flags and the bucket heads strongly (numbers, or
-/// the forward of an obsolete table); each WeakSet key slot with `visit_weak` (cleared to
-/// undefined at GC end if its cell dies); each WeakMap entry whose key is there as an
-/// ephemeron (`visit_ephemeron`: the key is weak, and the value is traced only once the GC
-/// has marked the key by some other path, so a value that reaches its own key does not keep
-/// it alive); the value of an entry whose key is already gone (undefined: the key died in an
-/// earlier GC; HOLE: deleted) with `visit_weak` (nothing may read it again, and a dangling
+/// The trace function. An obsolete table (replaced by a rehash or `clear`) visits only bucket
+/// head 0 (its forward pointer to the replacement table); [`forward`] has already replaced its
+/// entry keys and values with non-cell markers so an old table retains no keys or values. A live
+/// strong table (Map, Set) visits every Value slot. A live weak table (WeakMap, WeakSet) visits
+/// the counts, the flags and the bucket heads strongly (numbers); each WeakSet key slot with
+/// `visit_weak` (cleared to undefined at GC end if its cell dies); each WeakMap entry whose key
+/// is there as an ephemeron (`visit_ephemeron`: the key is weak, and the value is traced only
+/// once the GC has marked the key by some other path, so a value that reaches its own key does
+/// not keep it alive); the value of an entry whose key is already gone (undefined: the key died
+/// in an earlier GC; HOLE: deleted) with `visit_weak` (nothing may read it again, and a dangling
 /// slot is never left behind); the chain slots hold numbers only.
 fn trace_table(c: CellPtr, t: &mut Tracer<'_>) {
+    let flags = rd_i32(c, otf::FLAGS);
+    if flags & FLAG_OBSOLETE != 0 {
+        // SAFETY: `c` is a live ORDERED_TABLE cell (buckets >= MIN_CAPACITY / 2 = 2); `DATA`
+        // is bucket head 0, holding the forward pointer to the replacement table.
+        t.visit_slots(unsafe { c.slots(otf::DATA, 1) });
+        return;
+    }
     let size = table_size(c);
-    if rd_i32(c, otf::FLAGS) & FLAG_WEAK_KEYS == 0 {
+    if flags & FLAG_WEAK_KEYS == 0 {
         trace_from_8(c, t, size);
         return;
     }
@@ -1468,11 +1480,35 @@ fn survives(k: u64, weak: bool) -> bool {
     k != HOLE && !(weak && k == UNDEFINED)
 }
 
-/// Marks `old` obsolete (with `extra` flags) and makes bucket head 0 point to `new`.
+/// Marks `old` obsolete (with `extra` flags), replaces its entry keys and values with non-cell
+/// markers so the obsolete table retains no keys or values (`int32(0)` for surviving keys and
+/// `HOLE` for deleted/dead ones so [`settle`] still counts surviving entries before a cursor
+/// index, or `UNDEFINED` after a `clear`), and makes bucket head 0 point to `new`.
 fn forward(rt: &Runtime, old: u64, new: u64, extra: i32) {
     let c = cell(old);
-    let flags = rd_i32(c, otf::FLAGS) | FLAG_OBSOLETE | extra;
-    init(c, otf::FLAGS, int32_bits(flags));
+    let flags = rd_i32(c, otf::FLAGS);
+    debug_assert!(flags & FLAG_OBSOLETE == 0);
+    let cleared = extra & FLAG_CLEARED != 0;
+    let weak = flags & FLAG_WEAK_KEYS != 0;
+    let width = field(c, otf::WIDTH);
+    let stride = 8 * width;
+    let first = otf::DATA + 8 * field(c, otf::BUCKETS);
+    for i in 0..used(c) {
+        let e = first + i * stride;
+        // E1: UNDEFINED, int32(0) and HOLE are not cells, so no write barrier is needed.
+        let key = if cleared {
+            UNDEFINED
+        } else if survives(rd(c, e), weak) {
+            int32_bits(0)
+        } else {
+            HOLE
+        };
+        init(c, e, key);
+        if width == MAP_WIDTH {
+            init(c, e + 8, UNDEFINED);
+        }
+    }
+    init(c, otf::FLAGS, int32_bits(flags | FLAG_OBSOLETE | extra));
     wr(&rt.heap, c, otf::DATA, new);
 }
 
