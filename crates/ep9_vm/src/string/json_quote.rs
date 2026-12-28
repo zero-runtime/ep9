@@ -66,10 +66,13 @@
 //! - The AVX2 length gate in the plain wrapper: memchr 2.7.6
 //!   src/arch/x86_64/avx2/memchr.rs:179-217.
 //!
-//! The file uses only `core`, `std` and `ep9_platform::simd` (itself `core` and `std` only), and on Linux
-//! `ep9_platform::{advise_huge_room, has_huge_pages}`, so a standalone build of the two proves the wasm32 forms: ep9_vm
-//! itself does not build for wasm32.
+//! **The buffer** of a text is memory of [`ep9_mem::Text`]: up to 64 KiB a block of malloc, then a range of
+//! addresses in which it grows with no further copy. The next text gets it (`shape_cache/json.rs`).
+//!
+//! Beside that the file uses only `core`, `std` and `ep9_platform::simd` (itself `core` and `std` only), so a
+//! standalone build with a plain `Vec` proves the wasm32 forms: ep9_vm itself does not build for wasm32.
 
+use ep9_mem::Text;
 use ep9_platform::simd;
 
 /// The most source units per reserve (a 6x reserve of a long string would be huge).
@@ -107,9 +110,9 @@ pub struct JsonText {
 #[derive(Debug)]
 pub(crate) enum Repr {
     /// Every unit is at most 0xFF.
-    One(Vec<u8>),
+    One(Vec<u8, Text>),
     /// Some unit is above 0xFF (the widen ran when the first one came).
-    Two(Vec<u16>),
+    Two(Vec<u16, Text>),
 }
 
 impl Default for JsonText {
@@ -120,9 +123,9 @@ impl Default for JsonText {
 
 impl JsonText {
     /// An empty one-byte text.
-    pub const fn new() -> JsonText {
+    pub fn new() -> JsonText {
         JsonText {
-            repr: Repr::One(Vec::new()),
+            repr: Repr::One(Vec::new_in(Text)),
         }
     }
 
@@ -192,31 +195,21 @@ impl JsonText {
         }
     }
 
-    /// Turns a one-byte text into a two-byte one (one pass). Nothing for a two-byte text.
+    /// Turns a one-byte text into a two-byte one (one pass, a long text at its place). Nothing for a two-byte
+    /// text.
     #[cold]
     #[inline(never)]
     pub(crate) fn widen(&mut self) {
-        if let Repr::One(v) = &self.repr {
-            let room = v.capacity().max(v.len() + SLACK);
-            if room > LONG_FROM / 2 {
-                return self.widen_long();
-            }
-            let mut w = Vec::with_capacity(room);
-            w.extend(v.iter().map(|&b| u16::from(b)));
-            self.repr = Repr::Two(w);
-        }
-    }
-
-    /// [`JsonText::widen`] of a text with much room: not two times the unwritten room of a long text
-    /// (LONG-ROOM).
-    #[cold]
-    #[inline(never)]
-    fn widen_long(&mut self) {
-        if let Repr::One(v) = &self.repr {
-            let mut w = Vec::new();
-            reserve(&mut w, (v.len() + SLACK).max(LONG_FROM / 2));
-            w.extend(v.iter().map(|&b| u16::from(b)));
-            self.repr = Repr::Two(w);
+        if let Repr::One(v) = &mut self.repr {
+            // A long text already sits in a room that grows in place: do not double all unwritten capacity
+            // (a short UTF-16 text reusing a kept 16 MiB room must not commit 32 MiB).
+            let more = if v.capacity() > Text::SHORT {
+                SLACK
+            } else {
+                (v.capacity() - v.len()).max(SLACK)
+            };
+            let one = core::mem::replace(v, Vec::new_in(Text));
+            self.repr = Repr::Two(Text::widen(one, more));
         }
     }
 
@@ -231,7 +224,7 @@ impl JsonText {
     pub(crate) fn to_utf16(&self) -> Vec<u16> {
         match &self.repr {
             Repr::One(v) => v.iter().map(|&b| u16::from(b)).collect(),
-            Repr::Two(v) => v.clone(),
+            Repr::Two(v) => v.to_vec(),
         }
     }
 }
@@ -239,7 +232,7 @@ impl JsonText {
 /// Appends `text` to `v`: a short one (the text of a member key, a number, a bracket) with
 /// [`copy_small`], not a call of `memcpy`.
 #[inline(always)]
-fn push_bytes(v: &mut Vec<u8>, text: &[u8]) {
+fn push_bytes(v: &mut Vec<u8, Text>, text: &[u8]) {
     let n = text.len();
     if n > SMALL || v.capacity() - v.len() < n {
         return push_long(v, text);
@@ -259,91 +252,30 @@ const ROOM: usize = 256;
 /// [`push_bytes`] of a long text, or without room for it.
 #[cold]
 #[inline(never)]
-fn push_long(v: &mut Vec<u8>, text: &[u8]) {
+fn push_long(v: &mut Vec<u8, Text>, text: &[u8]) {
     reserve(v, text.len().max(ROOM));
     v.extend_from_slice(text);
 }
 
-/// A text of more bytes than this gets [`LONG_ROOM`] at once (LONG-ROOM). One huge page: with 1 MiB the
-/// first text of 1.2 MB in a process took 6 to 12% longer than before, since it paid for a copy and a huge
-/// page and filled half of that.
-pub(crate) const LONG_FROM: usize = 2 << 20;
-
-/// The bytes of the buffer of a long text: 16 MiB less the header that malloc puts before them. So malloc
-/// maps a whole number of huge pages, and Linux starts such a mapping at a multiple of 2 MiB.
-pub(crate) const LONG_ROOM: usize = (16 << 20) - 64;
-/// The same on Linux where the buffer has to be a mapping of its own: 34 MiB. glibc takes a block of up to
-/// 32 MiB from its heap when one of that size was free before. There a text that grows past the block copies
-/// itself (17 to 24 MB took 1.3 times as long), and the other large blocks of the process follow it into the
-/// heap, where their memory stays (18 MB after a script of 3 MB).
-///
-/// - A one-byte text always gets it. Its pages stay for the next text (`shape_cache/json.rs`).
-/// - A two-byte text leaves nothing for the next one, so up to [`LONG_ROOM`] it does need the pages of that
-///   heap: new ones took 3 times as long. Only when one was longer, the next ones of the thread get it.
-pub(crate) const OWN_ROOM: usize = if cfg!(target_os = "linux") {
-    (34 << 20) - 64
-} else {
-    LONG_ROOM
-};
-
-std::thread_local! {
-    /// A two-byte text of this thread was longer than [`LONG_ROOM`].
-    static WIDE_IS_LONG: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-}
-
 /// Makes room for `more` units after those of `v`.
 #[inline(always)]
-fn reserve<D: Copy>(v: &mut Vec<D>, more: usize) {
+fn reserve<D: Copy>(v: &mut Vec<D, Text>, more: usize) {
     if v.capacity() - v.len() < more {
         grow(v, more);
     }
 }
 
-/// [`reserve`] without the room. A short text doubles its buffer. A long one (LONG-ROOM) does not copy
-/// itself into new pages again and again, since each new page of 4 KiB costs a page fault (1 to 2 us on
-/// a server): it gets a big buffer at once, of which only the written pages take memory, in huge pages
-/// where the system has them (2 MiB for one fault of about 0.15 ms). A text that needs more than that buffer
-/// doubles it, and Linux moves the pages without a copy (`advise_huge_room` keeps them one mapping).
+/// [`reserve`] without the room. A call of its own: with `Vec::reserve` in the loops the compiler gives them
+/// other registers (short strings 2 to 7% slower on x86-64).
 #[cold]
 #[inline(never)]
-fn grow<D: Copy>(v: &mut Vec<D>, more: usize) {
-    let (len, size) = (v.len(), size_of::<D>());
-    let need = len.saturating_add(more).saturating_mul(size);
-    if size > 1 && need > LONG_ROOM {
-        WIDE_IS_LONG.set(true);
-    }
-    let own = size == 1 || WIDE_IS_LONG.get();
-    let room = if own { OWN_ROOM } else { LONG_ROOM };
-    if need <= LONG_FROM || need > room || v.capacity() * size >= LONG_ROOM || !has_long_room() {
-        v.reserve(more);
-        return;
-    }
-    let mut long = Vec::with_capacity(room / size);
-    // Before the first write: a page that is there already does not become part of a huge one.
-    #[cfg(target_os = "linux")]
-    ep9_platform::advise_huge_room(&mut long);
-    long.extend_from_slice(v);
-    *v = long;
+fn grow<D: Copy>(v: &mut Vec<D, Text>, more: usize) {
+    v.reserve(more);
 }
 
-/// True if a long text gets [`LONG_ROOM`] or [`OWN_ROOM`]. Not on a Linux without huge pages: there the
-/// buffer that doubles takes no new pages after the first call, and a text of 17 to 24 MB took two times as long
-/// with LONG-ROOM.
-pub(crate) fn has_long_room() -> bool {
-    #[cfg(test)]
-    if let Some(on) = testing::LONG_ROOMS.get() {
-        return on;
-    }
-    #[cfg(target_os = "linux")]
-    return ep9_platform::has_huge_pages();
-    #[cfg(not(target_os = "linux"))]
-    true
-}
-
-/// [`JsonText::push_ascii`] of a two-byte text. It doubles the buffer of a long text too: [`reserve`] here
-/// costs one more instruction for each key, bracket and comma, and the strings of the text ask for the long room.
+/// [`JsonText::push_ascii`] of a two-byte text.
 #[inline(never)]
-fn push_wide(v: &mut Vec<u16>, text: &[u8]) {
+fn push_wide(v: &mut Vec<u16, Text>, text: &[u8]) {
     v.extend(text.iter().map(|&b| u16::from(b)));
 }
 
@@ -392,7 +324,7 @@ pub(crate) unsafe fn copy_small(s: *const u8, d: *mut u8, n: usize) {
 /// Appends the decimal digits of `n` to `v`, each ASCII byte as a unit (`unit`): one reserve
 /// of the exact length, then the digits from the last one back to the first.
 #[inline(always)]
-fn int_digits<D: Copy>(v: &mut Vec<D>, n: i32, unit: impl Fn(u8) -> D) {
+fn int_digits<D: Copy>(v: &mut Vec<D, Text>, n: i32, unit: impl Fn(u8) -> D) {
     let mut rest = n.unsigned_abs();
     let sign = usize::from(n < 0);
     let len = sign + rest.checked_ilog10().map_or(1, |l| l as usize + 1);
@@ -672,10 +604,10 @@ pub(crate) fn quote_latin1(k: Kernel, src: &[u8], out: &mut JsonText) {
         let need = (end - i) * GROW + 2 + SLACK;
         let mut len = v.len();
         if v.capacity() - len < need {
-            // `grow` alone would do, but then the compiler gives the loop other registers: 3 to 4% of a
-            // text of 1 KB on some x86-64 processors.
+            // `grow` alone would do, but then the compiler gives the loop other registers: 2 to 4% of a text on
+            // some x86-64 processors.
             let more = need.max(ROOM);
-            if len + more > LONG_FROM {
+            if len + more > Text::SHORT {
                 grow(v, more);
             } else {
                 v.reserve(more);
@@ -755,7 +687,7 @@ struct Done {
 /// body's raw stores, then one `set_len`. `Some(i)` if the body stopped for a widen at `i`.
 #[inline(always)]
 fn chunks<D: Copy>(
-    v: &mut Vec<D>,
+    v: &mut Vec<D, Text>,
     n: usize,
     mut i: usize,
     mut body: impl FnMut(usize, usize, *mut D) -> Done,
@@ -1743,12 +1675,6 @@ pub(crate) fn units_of<'a>(b: u64) -> super::JsStr<'a> {
 #[cfg(test)]
 pub(crate) mod testing {
     use super::{Done, GROW, Kernel, L1One, L1Two, Pair, SLACK, U16One, U16Two};
-
-    std::thread_local! {
-        /// What [`super::has_long_room`] says in this thread, if a test says it.
-        pub(crate) static LONG_ROOMS: core::cell::Cell<Option<bool>> =
-            const { core::cell::Cell::new(None) };
-    }
 
     /// The canary units after the room.
     const CANARY: usize = 64;

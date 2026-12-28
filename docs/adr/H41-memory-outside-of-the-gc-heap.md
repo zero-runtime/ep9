@@ -4,7 +4,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft (2026-12-27; lane mem-pool: the crate, the pool, the parser arenas; lane mem-regexp: the compile of a RegExp). Accept is planned with the lane that moves the unit tables |
+| Status | Draft (2026-12-27; lane mem-pool: the crate, the pool, the parser arenas. 2026-12-28; lane mem-regexp: the compile of a RegExp; lane mem-text: a long JSON text). Accept is planned with the lane that moves the unit tables |
 | Fix by | The Accept: when the tables of a unit live in `Kept` blocks (lane mem-units) |
 | Freeze point | None yet; the Accept names one |
 | Origin | The owner's order of 2026-12-27: an allocator of our own around the allocator API of Rust, not tuning for glibc or Windows |
@@ -23,7 +23,7 @@
 
 ## Decision
 
-1. **One crate, `ep9_mem`.** It has the only `unsafe` code of this decision. A call site picks one of four kinds by the type of its
+1. **One crate, `ep9_mem`.** It has the only `unsafe` code of this decision. A call site picks one of five kinds by the type of its
    `Vec` or `Box`; everything else stays on the global allocator of the process.
 
    | Type | For | Bytes | `Send` / `Sync` |
@@ -31,7 +31,8 @@
    | `Blocks`, `HugeBlocks` | one large table, the chunks of a parser arena; below 64 KiB: the global allocator | 0 | yes / yes |
    | `&Arena` | all memory of one job, freed as one | 8 | no / no |
    | `Kept` | data that dies with its unit or its isolate, never scratch data | 0 | yes / yes |
-   | `Room` | one buffer that grows to an unknown size with no copy | 32 | yes / no |
+   | `Room` | one buffer that grows to an unknown size with no copy | 48 | yes / no |
+   | `Text` | a text of unknown length: up to 64 KiB the global allocator, then a `Room` of its own (row 8) | 0 | yes / yes |
 
 2. **One pool of blocks for the process**, over `ep9_platform::Reservation`, with one lock:
 
@@ -64,7 +65,8 @@
    the isolate worked since its last trim, so an idle isolate does not wake up for the blocks that other isolates free. After such
    an answer the next `trim_idle` leaves the heap alone, unless the heap is due by then (H20:113: else the call is a full GC).
 6. **What a host sees and sets** (H40, HH-15): `ep9_mem::{stats, limits, set_limits, trim}` and `Isolate::off_heap_bytes`. A host with a good
-   allocator of its own sets `Source::Host`: each block is then one block of its allocator and nothing is kept here.
+   allocator of its own sets `Source::Host`: each block is then one block of its allocator and nothing is kept here (but a room is no block:
+   row 8 does not ask for the source).
 7. **The parse and the compile of a RegExp take one `Arena` per thread** (`ep9_rx1`, `memory.rs`). It is empty after each job, and its first
    64 KiB stay with the thread. A `Regex` keeps its source and its program in blocks of their exact size, not its tree: the first exec of
    each subject form parses the source again, as V8 does. A new chunk of an arena has a quarter of the bytes in use, 64 KiB to 1 MiB, and a
@@ -72,13 +74,34 @@
    kept first 64 KiB chunk and any block allocated while `max_bytes` is set (or if lowered mid-compile) come from the global allocator
    (`Outside::NoLimit`: `Stats::in_use` shows them, and they do not count for `max_bytes`), because JS picks the size of a pattern and a
    compile has no error for "no memory".
+8. **A long text of unknown length has the type `Text`** (`room.rs`; the texts of `JSON.stringify` and the results of `replace`). It moves
+   once, at 64 KiB, from the global allocator into a room, and grows there with no copy. A one-byte text becomes a two-byte one at its place.
+
+   ```text
+    range  | room, 1 page | text ...                      | addresses only, up to 2 GiB
+           |<-- 512 KiB of small pages -->|<-- huge pages, where the system has them
+   ```
+
+   - **No room** for a host that has set `Limits::max_bytes`, when 128 rooms are in use, and without addresses or memory. Then a long text too is a
+     block of the global allocator, which does not count for the limit. So the length of a text, and the number of texts that a script opens inside
+     of each other (25,000 fit on the stack), end the process in no new place. A room is up to 4 mappings, and Linux allows a process 65,530.
+   - **What stays:** an isolate keeps the buffer of its last text up to 16 MiB, a thread one room with at most 16 MiB of its pages (plus the
+     512 KiB small-page prefix where Linux rounds to whole 2 MiB huge pages). A GC of any kind drops each of the two when no text since the GC
+     before needed a quarter of it.
+   - **A text starts with nothing but such a buffer.** The size of the last two texts as a first size (the plan had it, from JSC) gave no time once a
+     long text was copied only once. And each of the open texts took it: 2,500 of them inside of each other ended the process on Windows.
+   - **A large buffer that long strings are copied into and out of starts 16 bytes into a page** (4 KiB, or 16 KiB on macOS arm64), as a large
+     block of glibc does. 64 bytes made one string of 100 KB 10 to 19% slower on two Xeons, and 100 KB of objects 4 to 7% on four x86-64
+     processors; 4,112 bytes on macOS arm64 made one string of 100 KB 1.86 to 2.05 times as long (fixed with 16,400).
 
 ## Rules
 
 | Rule | Check | From |
 |---|---|---|
 | No method of an allocator panics, unwinds or runs a GC. No memory is an `Err`; `Vec::push` then ends the process, as with malloc | `ep9_mem` tests (sizes of 2^26 to 2^62 against malloc, a system that gives nothing); reviews | the crate |
-| A size that JS controls goes through `try_reserve` and gives the error of its caller | the test of each caller (long texts, the job queue) | each lane |
+| A size that JS controls goes through `try_reserve` and gives the error of its caller | the test of each caller (the job queue) | each lane |
+| A long text has no error for "no memory", as before: it takes a block of the global allocator where it gets no room | `the_process` in `crates/ep9_mem/tests/text.rs` (128 rooms, a limit of the host, no addresses) | mem-text |
+| An open text has no memory that it did not need, but for the buffer that an isolate or a thread kept | `the_buffer_of_a_very_long_text_goes_to_the_thread` in `ep9_vm`; the program `json/texts_in_texts.js` | mem-text |
 | No library crate sets a global allocator | dep-guards 38 | the crate |
 | No library crate sets an option of malloc | review; the one call that is left (`mallopt` at the first Worker) goes with the lane mem-vm | mem-vm |
 | `Kept` holds only what dies with its unit or its isolate | review | mem-units |
@@ -110,8 +133,12 @@ What finds a block that is used after it went back:
   worst is 2.36. On top come the free blocks of the pool: 21 very large patterns, each in a process of its own, have a median peak of 1.20,
   and 9 are above 1.3 (one 16 to 37 MB, one 59 to 96 MB). With the arena always on malloc the median is 1.02, but the time is 1.4 to 1.5 of before
   in place of 1.05 to 1.08.
+- **Costs of long texts.** The thread's kept room (up to 16 MiB, plus the 512 KiB small-page prefix on Linux with huge pages) stays until two GCs
+  in a row do not need a quarter of it, or until the event loop is idle for 1 s. The peak of a program with `replace` and `split`
+  rises by 2 MB. A host with `Limits::max_bytes` has no gain. Windows with an Intel processor writes arrays of objects with one short field
+  2 to 9% slower (`{ok}`, `{name}`), with four fields level; half of it goes with another alignment of the code, for the rest no cause is known.
 - `Rc`, `Arc`, `String`, `VecDeque` and the maps of std have no allocator on stable Rust 1.100. They stay on the global allocator.
-- **Follow-ups.** mem-text (JSON texts), mem-vm (tables of the GC), mem-units and mem-compile (tables of a unit and of a compile;
+- **Follow-ups.** mem-vm (tables of the GC), mem-units and mem-compile (tables of a unit and of a compile;
   the kept buffers of the front end go then).
 
 ## Evidence
@@ -167,11 +194,28 @@ with (X) Xeon 6973P-C; arm64 = Neoverse-N2. Windows and macOS ran with the trim 
   texts of another size each decide between 16 and 32: on EPYC 9V74, Xeon 8573C and Neoverse-N2 1.06 to 1.13 with 16, 1.01 to 1.02 with
   24, 0.98 to 0.99 with 32, and tsc 0.99 to 1.01 with each.
 
+**Long texts** (row 8) against its parent (the pool and the parser arenas), base and new in turn on the same machine, T0, 2026-12-28; 31 to 41 runs of
+json-stringify-inspector, 11 of the programs. V3, N2 = Neoverse. Goal in brackets. On macOS the base-to-base noise is 2 to 4% (Worst up to 10%).
+
+| New / base | EPYC 7763 | EPYC 9V74 | arm64 V3 (3) | arm64 N2 | windows-x64, 9V74 (2) | macos-arm64 |
+|---|---|---|---|---|---|---|
+| json-stringify-inspector, First (0.97, 0.98, 0.93, 1.00) | 0.89 | 0.87 | 0.91 | 0.92 | 0.90, 0.91 | 0.94 |
+| Worst (1.01, mac 1.03) | 0.99 | 0.99 | 0.99 | 1.00 | 1.02, 1.00 | 0.96 |
+| Average (1.01, mac 1.03) | 0.98 | 1.00 | 0.99 | 1.00 | 1.01, 1.00 | 0.96 |
+| JSON text of 7 MB, 12 times: time / peak (1.00, mac 1.03) | 0.98 / 0.98 | 1.00 / 0.98 | 1.00 / 0.98 | 1.00 / 0.98 | 0.99, 0.98 / commit 0.93 | 1.02 / 0.98 |
+| texts of 17 to 24 MB, time | 0.95 | 0.99 | 1.00 | 0.99 | 0.92, 0.91 | 0.99 |
+| two-byte texts after a long one, time | 0.98 | 1.01 | 0.99 | 0.99 | 0.81, 0.82 | 0.92 |
+| 480 texts of 20 to 250 KB, time | 1.00 | | 0.98 | | 1.00, 1.01 | 0.98 |
+| 300 texts of 15 MB, each written before the next one is open inside of the last, peak in MB | 4,862 to 94 | | 4,863 to 51 | | commit 4,871 to 67 | 3,046 to 55 |
+
 ## Validation
 
 - `ep9_mem`: 1 million random steps for each type against a map of the blocks in use, with little memory and with pages of 64 KiB; threads;
   child processes that must die at a freed block; the same steps under Miri (`scripts/miri.sh`, lane `mem`) and ASan. `tests/stress.rs`:
   threads that give their blocks to each other while the limits change and trims run, also under TSan.
+- `Text`: random texts against a `Vec` of the global allocator, random steps against the map of the blocks in use, the rule of the kept room, the last
+  doubling at 2 GiB, 228 texts at a time (`room/tests.rs`, `tests/text.rs`); random programs with long texts against node, also with a GC
+  at each few allocations; the same tests with the feature `check`.
 - `crates/ep9_frontend/tests/pool.rs`: the units are equal for each limit and each source, and each compile gives its blocks back.
 - `crates/ep9_heap/tests/pool_trim.rs`: the trim at a GC, for each order of minor and major. `crates/ep9_vm/tests/pool_trim.rs`: the idle trim.
 
@@ -196,3 +240,4 @@ with (X) Xeon 6973P-C; arm64 = Neoverse-N2. Windows and macOS ran with the trim 
 | 2026-12-27 | draft | First text, with the crate `ep9_mem` and the parser arenas on it | the builder of the lane mem-pool (Claude, Opus) |
 | 2026-12-28 | draft | After the second reading: keep limit 32 MiB (was 16), a trim at each GC (was: a major one), `max_bytes` ends no parse, 6 repairs with a test each. New numbers on the parent with oxc 0.164.0 | the fix step of the lane mem-pool (Claude, Opus) |
 | 2026-12-28 | draft | The compile of a RegExp takes one arena per thread (decision 7), with its price and one rule more for `max_bytes`; the row about `try_reserve` does not name RegExp any more: a compile never had an error for "no memory" | the fix step of the lane mem-regexp (Claude, Opus) |
+| 2026-12-28 | draft | Row 8 and the type `Text`: a long JSON text grows at its place. `Room`: 48 bytes (was 32), its first 512 KiB are small pages, huge ones only from there. Two rules, the costs and the table of long texts | the builder and the fix step of the lane mem-text (Claude, Opus) |

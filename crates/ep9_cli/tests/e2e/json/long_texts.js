@@ -1,7 +1,7 @@
 // stress-every: 11
-// JSON.stringify of long texts: the buffer moves when the text passes 2 MiB and 16 MiB, on each path
-// that writes (keys, strings, numbers, gaps), as one-byte and as two-byte text, and the next text gets
-// the old buffer. Each text is compared with one that `join` makes.
+// JSON.stringify of long texts, up to and past the 16 MiB that stay for the next text, on each path
+// that writes (keys, strings, numbers, gaps), as one-byte and as two-byte text. Each text is compared
+// with one that `join` makes. (The lengths around 64 and 512 KiB: text_rooms.js.)
 
 function check(name, parts, value, replacer, gap) {
   var want = parts.join(''), text = JSON.stringify(value, replacer, gap);
@@ -21,7 +21,7 @@ var numbers = times(400, function (i) { return i * 7919 - 1000000; });
   var s = 'x'.repeat(n - 1) + 'y';
   check('one string ' + n, ['"', s, '"'], s);
 });
-// The buffer of this one is too large to stay, so each call makes and moves it again.
+// Only a part of the memory of this one stays, so each call takes new pages again.
 var longest = ['x'.repeat(17 * MB) + 'y'];
 for (var i = 0; i < 3; i++) check('call ' + i, ['["', longest[0], '"]'], longest);
 longest = null;

@@ -23,7 +23,7 @@
 
 use std::io::Write;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ep9_platform::va::HUGE_PAGE;
@@ -254,8 +254,6 @@ struct Book<R> {
     mark: u64,
     in_use: usize,
     warm: usize,
-    /// For each [`Outside`].
-    outside: [usize; 3],
 }
 
 impl<R> Book<R> {
@@ -359,39 +357,6 @@ impl<R> Book<R> {
         self.record(id).state = State::Leaves;
         Some(id)
     }
-
-    /// All that counts for [`Limits::max_bytes`].
-    fn out(&self) -> usize {
-        self.in_use + self.outside[Outside::Host as usize] + self.outside[Outside::Rooms as usize]
-    }
-
-    fn has_room(&self, more: usize) -> bool {
-        more <= self.limits.max_bytes.saturating_sub(self.out())
-    }
-
-    /// The bytes that may be warm now: the keep limit, and no more than `max_bytes` leaves. With [`Source::Host`]
-    /// none: nobody would take them again.
-    fn keep(&self) -> usize {
-        if self.limits.source == Source::Host {
-            return 0;
-        }
-        let left = self.limits.max_bytes.saturating_sub(self.out());
-        self.limits.keep_bytes.min(left)
-    }
-
-    /// As [`Book::keep`], when a request of `asked` bytes gets its memory. One above the keep limit leaves
-    /// nothing warm: its user needs more than all that is free here, and free blocks beside it would only raise
-    /// the peak. To fill them again costs less than to fill the new block.
-    fn keep_beside(&self, asked: usize) -> usize {
-        match asked > self.limits.keep_bytes {
-            true => 0,
-            false => self.keep(),
-        }
-    }
-
-    fn above_keep(&mut self) -> Option<Id> {
-        self.leaves(|book, _| book.warm > book.keep())
-    }
 }
 
 pub(crate) struct Pool<S: System> {
@@ -403,6 +368,9 @@ pub(crate) struct Pool<S: System> {
     exact: bool,
     /// Outside of the lock: a range never changes and never goes.
     ranges: [OnceLock<S::Range>; REGIONS],
+    /// For each [`Outside`]. Atomic so [`Pool::uncharge`] takes no lock (a room in TLS drops at Windows
+    /// `ExitProcess` when another thread may have ended with the lock held).
+    outside: [AtomicUsize; 3],
     book: Mutex<Book<S::Range>>,
     /// [`Limits::max_bytes`] is set. For who asks often, without the lock.
     has_max: AtomicBool,
@@ -421,6 +389,7 @@ impl<S: System> Pool<S> {
             checks,
             exact: exact || checks,
             ranges: [const { OnceLock::new() }; REGIONS],
+            outside: [const { AtomicUsize::new(0) }; 3],
             book: Mutex::new(Book {
                 limits: Limits::new(),
                 regions: Vec::new(),
@@ -432,7 +401,6 @@ impl<S: System> Pool<S> {
                 mark: 0,
                 in_use: 0,
                 warm: 0,
-                outside: [0; 3],
             }),
             has_max: AtomicBool::new(false),
         }
@@ -441,6 +409,50 @@ impl<S: System> Pool<S> {
     /// Nothing panics with the lock, so it is never poisoned. If it were, the book is still whole.
     fn lock(&self) -> Guard<'_, S> {
         self.book.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_lock_for_test<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _guard = self.lock();
+        f()
+    }
+
+    fn outside(&self, what: Outside) -> usize {
+        self.outside[what as usize].load(Ordering::Relaxed)
+    }
+
+    /// All that counts for [`Limits::max_bytes`].
+    fn out(&self, book: &Book<S::Range>) -> usize {
+        book.in_use + self.outside(Outside::Host) + self.outside(Outside::Rooms)
+    }
+
+    fn has_room(&self, book: &Book<S::Range>, more: usize) -> bool {
+        more <= book.limits.max_bytes.saturating_sub(self.out(book))
+    }
+
+    /// The bytes that may be warm now: the keep limit, and no more than `max_bytes` leaves. With [`Source::Host`]
+    /// none: nobody would take them again.
+    fn keep(&self, book: &Book<S::Range>) -> usize {
+        if book.limits.source == Source::Host {
+            return 0;
+        }
+        let left = book.limits.max_bytes.saturating_sub(self.out(book));
+        book.limits.keep_bytes.min(left)
+    }
+
+    /// As [`Pool::keep`], when a request of `asked` bytes gets its memory. One above the keep limit leaves
+    /// nothing warm: its user needs more than all that is free here, and free blocks beside it would only raise
+    /// the peak. To fill them again costs less than to fill the new block.
+    fn keep_beside(&self, book: &Book<S::Range>, asked: usize) -> usize {
+        match asked > book.limits.keep_bytes {
+            true => 0,
+            false => self.keep(book),
+        }
+    }
+
+    fn above_keep(&self, book: &mut Book<S::Range>) -> Option<Id> {
+        let keep = self.keep(book);
+        book.leaves(|book, _| book.warm > keep)
     }
 
     /// The range of a region. It is there for each `Id` that the pool made.
@@ -464,7 +476,7 @@ impl<S: System> Pool<S> {
         if book.limits.source == Source::Host {
             return Err(Full::Host);
         }
-        if !book.has_room(asked) {
+        if !self.has_room(&book, asked) {
             return Err(Full::Limit);
         }
         let id = match book.pick(kind) {
@@ -488,7 +500,7 @@ impl<S: System> Pool<S> {
         record.asked = asked as u32;
         record.touched = old.touched.max(end as u32);
         book.in_use += asked;
-        let keep = book.keep_beside(asked);
+        let keep = self.keep_beside(&book, asked);
         let crowded = book.warm > keep;
         drop(book);
 
@@ -664,7 +676,7 @@ impl<S: System> Pool<S> {
             return true;
         }
         let mut this = None;
-        if touched as usize > book.keep() {
+        if touched as usize > self.keep(&book) {
             // It would push out all others and then go itself.
             book.record(id).state = State::Leaves;
             this = Some(id);
@@ -673,7 +685,7 @@ impl<S: System> Pool<S> {
             book.warm += touched as usize;
             book.push(kind as usize, id);
         }
-        self.send_back(book, |book| this.take().or_else(|| book.above_keep()));
+        self.send_back(book, |book| this.take().or_else(|| self.above_keep(book)));
         true
     }
 
@@ -753,7 +765,7 @@ impl<S: System> Pool<S> {
         if asked > whole || asked < before && asked <= whole / 2 && !stay {
             return Resize::Move;
         }
-        if asked > before && !book.has_room(asked - before) {
+        if asked > before && !self.has_room(&book, asked - before) {
             return Resize::Full;
         }
         let end = match old.advised {
@@ -774,8 +786,8 @@ impl<S: System> Pool<S> {
         record.asked = asked as u32;
         record.touched = record.touched.max(end as u32);
         book.in_use = book.in_use - before + asked;
-        if book.warm > book.keep() {
-            self.send_back(book, Book::above_keep);
+        if book.warm > self.keep(&book) {
+            self.send_back(book, |book| self.above_keep(book));
         }
         Resize::Done
     }
@@ -785,7 +797,7 @@ impl<S: System> Pool<S> {
         if book.limits.source == Source::Host {
             return Err(Full::Host);
         }
-        if !book.has_room(asked) {
+        if !self.has_room(&book, asked) {
             return Err(Full::Limit);
         }
         if asked > MAX_OWN {
@@ -802,7 +814,7 @@ impl<S: System> Pool<S> {
             && let Some(ptr) = self.pointer(&own.range, own.at)
         {
             book.own.push(own);
-            let keep = book.keep_beside(asked);
+            let keep = self.keep_beside(&book, asked);
             if book.warm > keep {
                 self.send_back(book, |book| book.leaves(|book, _| book.warm > keep));
             }
@@ -862,7 +874,7 @@ impl<S: System> Pool<S> {
             return Resize::Foreign;
         };
         let more = asked.saturating_sub(book.own[i].asked);
-        if !book.has_room(more) {
+        if !self.has_room(&book, more) {
             return Resize::Full;
         }
         let own = &mut book.own[i];
@@ -900,28 +912,34 @@ impl<S: System> Pool<S> {
         }
         let before = std::mem::replace(&mut own.asked, asked);
         book.in_use = book.in_use - before + asked;
-        if book.warm > book.keep() {
-            self.send_back(book, Book::above_keep);
+        if book.warm > self.keep(&book) {
+            self.send_back(book, |book| self.above_keep(book));
         }
         Resize::Done
     }
 
     /// Counts bytes that are not in a block of the pool. False: they pass the limit, and nothing changed.
     pub(crate) fn charge(&self, bytes: usize, what: Outside) -> bool {
-        let mut book = self.lock();
-        if what != Outside::NoLimit && !book.has_room(bytes) {
+        let book = self.lock();
+        if what != Outside::NoLimit && !self.has_room(&book, bytes) {
             return false;
         }
-        book.outside[what as usize] += bytes;
-        if book.warm > book.keep() {
-            self.send_back(book, Book::above_keep);
+        self.outside[what as usize].fetch_add(bytes, Ordering::Relaxed);
+        if book.warm > self.keep(&book) {
+            self.send_back(book, |book| self.above_keep(book));
         }
         true
     }
 
+    /// Takes no lock: a room kept in TLS drops during Windows `ExitProcess`, when another thread may have ended
+    /// with the pool lock held.
     pub(crate) fn uncharge(&self, bytes: usize, what: Outside) {
-        let count = &mut self.lock().outside[what as usize];
-        *count = count.saturating_sub(bytes);
+        if bytes == 0 {
+            return;
+        }
+        let _ = self.outside[what as usize].try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            Some(n.saturating_sub(bytes))
+        });
     }
 
     pub(crate) fn limits(&self) -> Limits {
@@ -937,7 +955,7 @@ impl<S: System> Pool<S> {
         book.limits = limits;
         self.has_max
             .store(limits.max_bytes != usize::MAX, Ordering::Relaxed);
-        self.send_back(book, Book::above_keep);
+        self.send_back(book, |book| self.above_keep(book));
     }
 
     /// Gives warm blocks back, the oldest first, until at most `keep` bytes are left. Returns the bytes that
@@ -969,14 +987,12 @@ impl<S: System> Pool<S> {
         let own_huge = book.own.iter().map(|own| own.advised.min(own.open));
         Stats {
             reserved: reserved + own.sum::<usize>(),
-            in_use: book.in_use
-                + book.outside[Outside::Host as usize]
-                + book.outside[Outside::NoLimit as usize],
+            in_use: book.in_use + self.outside(Outside::Host) + self.outside(Outside::NoLimit),
             free_warm: book.warm,
             huge: huge.map(|r| r.touched as usize).sum::<usize>() + own_huge.sum::<usize>(),
             kept_in_use: 0,
             kept_slabs: 0,
-            rooms: book.outside[Outside::Rooms as usize],
+            rooms: self.outside(Outside::Rooms),
         }
     }
 }

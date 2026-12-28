@@ -1368,9 +1368,9 @@ ep9_vm::JsonScan :: fn stop16<U: JsonUnit>(&[U; 16]) -> core::option::Option<usi
 ep9_vm::JsonScan :: fn word8<U: JsonUnit>(&[U; 8]) -> u64
 ep9_vm::JsonScan :: trait JsonScan: core::marker::Copy + 'static
 ep9_vm::JsonText :: impl JsonText
-ep9_vm::JsonText :: impl JsonText :: const fn new() -> JsonText
 ep9_vm::JsonText :: impl JsonText :: fn is_empty(&self) -> bool
 ep9_vm::JsonText :: impl JsonText :: fn len(&self) -> usize
+ep9_vm::JsonText :: impl JsonText :: fn new() -> JsonText
 ep9_vm::JsonText :: impl JsonText :: fn push_ascii(&mut self, &[u8])
 ep9_vm::JsonText :: impl JsonText :: fn push_units(&mut self, &[u16])
 ep9_vm::JsonText :: impl core::default::Default for JsonText

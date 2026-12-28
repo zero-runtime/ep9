@@ -10,10 +10,10 @@
 //! does not have is reported and skipped (the x86 bodies run on an x86-64 machine:
 //! `cargo test -p ep9_vm --lib json_quote`).
 
+use ep9_mem::Text;
+
 use super::{config, isolate};
-use crate::string::json_quote::{
-    self, CHUNK, Kernel, LONG_FROM, LONG_ROOM, OWN_ROOM, Path, Repr, testing,
-};
+use crate::string::json_quote::{self, CHUNK, Kernel, Path, Repr, testing};
 use crate::string::{self, JsonText};
 use crate::{Dispatch, FlatStr, JsString, Local};
 
@@ -469,29 +469,18 @@ fn room(t: &JsonText) -> (usize, usize) {
     }
 }
 
-/// The kernel of the process, or SWAR where a test run names the scalar one: that is the reference of the tests and
-/// pushes unit by unit, with no LONG-ROOM.
-fn kernel_with_long_room() -> Kernel {
-    let k = Kernel::detect();
-    if k.path() == Path::Scalar {
-        return Kernel::new(Path::Swar).expect("SWAR needs no CPU feature");
-    }
-    k
-}
-
-/// LONG-ROOM: a text that gets long moves once more, to a buffer of 16 MiB (one-byte on Linux: 34). Past that
-/// it doubles.
+/// A long text moves once, into its room, and grows there with no copy, whatever writes it. The next text of the
+/// thread gets the same room.
 #[test]
-#[cfg_attr(miri, ignore = "too much text")]
-fn a_long_text_moves_once_more() {
-    testing::LONG_ROOMS.set(Some(true));
-    let k = kernel_with_long_room();
+#[cfg_attr(miri, ignore = "too much text, and no room")]
+fn a_long_text_moves_once() {
+    let k = Kernel::detect();
     let piece: Vec<u8> = (0..5003).map(|i| b' ' + (i % 91) as u8).collect();
     let wide: Vec<u16> = piece.iter().map(|&b| u16::from(b) + 0x100).collect();
     type Write<'a> = &'a dyn Fn(&mut JsonText);
-    // `push_ascii` of a two-byte text only doubles (`push_wide`).
-    let ways: [(&str, bool, Write<'_>); 4] = [
+    let ways: [(&str, bool, Write<'_>); 5] = [
         ("push_ascii", false, &|t| t.push_ascii(&piece)),
+        ("push_ascii, two bytes", true, &|t| t.push_ascii(&piece)),
         ("quote_latin1", false, &|t| {
             json_quote::quote_latin1(k, &piece, t)
         }),
@@ -502,8 +491,9 @@ fn a_long_text_moves_once_more() {
             json_quote::quote_utf16(k, &wide, t)
         }),
     ];
+    let mut places = Vec::new();
     for (name, two, write) in ways {
-        let (size, long) = if two { (2, LONG_ROOM) } else { (1, OWN_ROOM) };
+        let size = if two { 2 } else { 1 };
         let new = || {
             let mut t = JsonText::new();
             if two {
@@ -514,135 +504,100 @@ fn a_long_text_moves_once_more() {
         let mut one = new();
         write(&mut one);
         let one = one.to_utf16();
-        let (mut t, mut seen, mut n) = (new(), Vec::new(), 0);
-        while t.len() * size <= LONG_FROM * 5 / 2 {
+        let (mut t, mut n) = (new(), 0);
+        while t.len() * size <= 5 << 20 {
             write(&mut t);
             n += 1;
-            if t.len() * size > LONG_FROM {
-                seen.push(room(&t));
+            let (units, at) = room(&t);
+            if units * size > Text::SHORT {
+                places.push(at);
             }
         }
-        seen.dedup();
-        // The last doubling of a short text can give it more than `LONG_FROM`.
-        let (last, before) = seen.split_last().unwrap();
-        assert_eq!(last.0, long / size, "{name}");
-        let doubled = |r: &(usize, usize)| r.0 * size <= 2 * LONG_FROM;
-        assert!(
-            before.len() <= 1 && before.iter().all(doubled),
-            "{name}: {seen:?}"
-        );
         assert_eq!(t.is_two_byte(), two, "{name}");
         let units = t.to_utf16();
         assert_eq!(units.len(), n * one.len(), "{name}");
         assert!(units.chunks(one.len()).all(|c| c == one), "{name}");
     }
-    // Past the long room.
+    assert!(places.len() > 100);
+    if !texts_have_rooms() {
+        return;
+    }
+    places.dedup();
+    assert_eq!(places.len(), 1, "{places:x?}");
+    // Also one of 40 MiB, above the 32 MiB that glibc may take from its heap.
     let mut t = JsonText::new();
-    t.push_ascii(&vec![b'a'; OWN_ROOM - 1]);
-    assert_eq!(room(&t).0, OWN_ROOM);
-    t.push_ascii(b"bcd");
-    assert!(room(&t).0 >= 2 * OWN_ROOM && t.len() == OWN_ROOM + 2);
-    let Repr::One(v) = &t.repr else {
-        panic!("one-byte text");
-    };
-    assert!(v[..OWN_ROOM - 1].iter().all(|&b| b == b'a') && v[OWN_ROOM - 1..] == *b"bcd");
+    while t.len() < 40 << 20 {
+        t.push_ascii(&piece);
+        if t.len() > Text::SHORT {
+            assert_eq!(room(&t).1, places[0]);
+        }
+    }
 }
 
-/// The buffer of a long one-byte text is a mapping of its own, also when glibc takes the largest blocks that it
-/// ever does from its heap: nothing copies the text while it grows, and all its pages go back at the end.
-#[test]
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-#[cfg_attr(miri, ignore = "the malloc of glibc")]
-fn a_long_text_never_lies_in_the_heap_of_malloc() {
-    testing::LONG_ROOMS.set(Some(true));
-    // One free block of this size lifts the limit to its size, for the whole process.
-    drop(core::hint::black_box(Vec::<u8>::with_capacity(
-        (32 << 20) - 64,
-    )));
+/// False with the feature `check` of `ep9_mem` (for ASan): there each long text is a block of malloc.
+fn texts_have_rooms() -> bool {
     let mut t = JsonText::new();
-    t.push_ascii(&vec![b'a'; LONG_FROM + 1]);
-    let (_, at) = room(&t);
-    // A block with its own mapping starts behind the 16 bytes of its header.
-    assert_eq!(at % ep9_platform::page_size(), 16);
-    while t.len() < 24 << 20 {
-        t.push_ascii(&[b'b'; 5000]);
-    }
-    assert_eq!(room(&t).1, at, "it moved");
-    // A two-byte text has one after the first that was longer than 16 MiB.
-    let (k, piece) = (kernel_with_long_room(), [0x4e2d; 5000]);
-    // The first one doubles its buffer, with no copy: it does not go to a new one.
-    for (want, then) in [(LONG_ROOM, 2 * LONG_ROOM), (OWN_ROOM, OWN_ROOM)] {
-        let mut t = JsonText::new();
-        // The last buffer that doubled has less than two times this.
-        while t.len() * 2 <= 2 * LONG_FROM {
-            json_quote::quote_utf16(k, &piece, &mut t);
-        }
-        assert_eq!(room(&t).0, want / 2);
-        while t.len() * 2 <= LONG_ROOM {
-            json_quote::quote_utf16(k, &piece, &mut t);
-        }
-        assert_eq!(room(&t).0, then / 2);
-    }
+    t.push_ascii(&[b'x'; 2 * Text::SHORT]);
+    ep9_mem::stats().rooms != 0
 }
 
-/// LONG-ROOM is off where the system has no huge pages (a Linux with the setting "never"): each buffer is
-/// about two times the one before it.
+/// A text that becomes a two-byte one keeps its units and its space, and a long one its place.
 #[test]
-#[cfg_attr(miri, ignore = "too much text")]
-fn without_huge_pages_a_long_text_doubles_its_buffer() {
-    #[cfg(target_os = "linux")]
-    assert_eq!(json_quote::has_long_room(), ep9_platform::has_huge_pages());
-    testing::LONG_ROOMS.set(Some(false));
-    for two in [false, true] {
-        let mut t = JsonText::new();
-        if two {
-            t.widen();
-        }
-        let (piece, mut rooms) = ([b'z'; 4096], Vec::new());
-        while t.len() < 2 * LONG_FROM {
-            t.push_ascii(&piece);
-            rooms.push(room(&t).0);
-        }
-        rooms.dedup();
-        assert!(
-            rooms.windows(2).all(|r| (2..=3).contains(&(r[1] / r[0]))),
-            "{rooms:?}"
-        );
-        assert!(*rooms.last().unwrap() < LONG_ROOM / 2, "{rooms:?}");
-        assert!(t.to_utf16().iter().all(|&u| u == u16::from(b'z')));
-    }
-}
-
-/// A text that becomes a two-byte one keeps its room, but not the unwritten room of a long one.
-#[test]
-#[cfg_attr(miri, ignore = "too much text")]
-fn a_long_text_widens_into_the_room_of_its_length() {
-    testing::LONG_ROOMS.set(Some(true));
-    let units = |bytes: usize| bytes / 2;
-    for (len, want) in [
-        (10, None),
-        (LONG_FROM / 4, None),
-        // As two-byte text this one is long.
-        (LONG_FROM * 3 / 4, Some(units(LONG_ROOM))),
-        (LONG_FROM * 2, Some(units(LONG_ROOM))),
-        (units(LONG_ROOM) - 1000, Some(units(LONG_ROOM))),
+#[cfg_attr(miri, ignore = "too much text, and no room")]
+fn a_text_widens_at_each_length() {
+    for len in [
+        0, 1, 63, 64, 65, 1000, 32_000, 40_000, 65_536, 65_537, 300_000, 3_000_001,
     ] {
         let mut t = JsonText::new();
-        for _ in 0..len.div_ceil(100) {
-            t.push_ascii(&[b'x'; 100]);
+        for i in 0..len {
+            t.push_unit(0x20 + (i % 0xD0) as u16);
         }
-        let (one, len) = (room(&t).0, t.len());
+        let (one, at) = room(&t);
         t.push_units(&[0x4e2d]);
-        let two = room(&t).0;
-        match want {
-            Some(want) => assert_eq!(two, want, "{len}"),
-            None => assert!((one..=2 * one).contains(&two), "{len}: {one}, then {two}"),
+        let (two, to) = room(&t);
+        if one > Text::SHORT {
+            assert!(two > len && 2 * two >= one, "{len}: {one}, then {two}");
+        } else {
+            assert!(two > len && two >= one, "{len}: {one}, then {two}");
         }
-        let Repr::Two(v) = &t.repr else {
-            panic!("two-byte text");
-        };
-        assert!(v[..len].iter().all(|&u| u == u16::from(b'x')) && v[len..] == [0x4e2d]);
+        if one > Text::SHORT && texts_have_rooms() {
+            assert_eq!(at, to, "{len}");
+        }
+        t.push_unit(0x31);
+        let units = t.to_utf16();
+        assert_eq!(units[len..], [0x4e2d, 0x31], "{len}");
+        let mut want = (0..len).map(|i| 0x20 + (i % 0xD0) as u16);
+        assert!(
+            units[..len].iter().all(|&u| Some(u) == want.next()),
+            "{len}"
+        );
     }
+}
+
+/// A short UTF-16 text reusing a kept 16 MiB room widens in place without doubling all unwritten capacity.
+#[test]
+#[cfg_attr(miri, ignore = "16 MiB")]
+fn widening_a_short_text_in_a_large_buffer_does_not_double_it() {
+    let mut iso = isolate(config(Dispatch::DEFAULT, false));
+    iso.with_cx(|cx| {
+        let mut big = cx.json_text_begin();
+        big.push_ascii(&vec![b'a'; 12 << 20]);
+        let _ = cx.json_text_end(big)?;
+        let mut short = cx.json_text_begin();
+        let (one, at) = room(&short);
+        assert!((12 << 20..=16 << 20).contains(&one), "kept room {one}");
+        short.push_ascii(b"\"");
+        short.push_units(&[0x4e2d]);
+        short.push_ascii(b"\"");
+        let (two, to) = room(&short);
+        assert_eq!(two, one / 2, "must not double unwritten room");
+        if texts_have_rooms() {
+            assert_eq!(at, to);
+        }
+        assert_eq!(short.to_utf16(), [0x22, 0x4e2d, 0x22]);
+        Ok(())
+    })
+    .unwrap();
 }
 
 /// The strings of each kind with the text `t`: SEQ, a SEQ UTF-16 cell of Latin-1 text, a
