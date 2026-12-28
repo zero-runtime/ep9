@@ -366,7 +366,7 @@ fn construct_returning_internal_cell_matches_t0() {
             .expect("C has CreateFunctionContext");
         let mut bc = c.bytecode[cfc.offset as usize..cfc.next_offset() as usize].to_vec();
         bc.push(Opcode::Return as u8);
-        c.bytecode = bc;
+        c.bytecode = ep9_bytecode::kvec_from(&bc);
         c.handlers.clear();
         c.positions.clear();
         verify(u).expect("truncated constructor still verifies")

@@ -8,7 +8,7 @@
 //!       |              +----------+--------------|----------------+---------------+          the global
 //!       |                         |              |                                           allocator of
 //!       v                         v              v                                           the process
-//!  (slabs, later)      pool of blocks (1 for the process)  -->  ep9_platform::Reservation
+//!  slabs 64 KiB, 2 MiB -->  pool of blocks (1 for the process)  -->  ep9_platform::Reservation
 //! ```
 //!
 //! | Type | For | Size | `Send` | `Sync` |

@@ -151,8 +151,10 @@ fi
 # 6) ep9_math has 0 normal and build dependencies (H36).
 deps_within 6 ep9_math
 
-# 7) ep9_facts depends on ep9_bytecode only (H16: a fact holds no VM or heap type).
+# 7) ep9_facts depends on ep9_bytecode only (H16: a fact holds no VM or heap type), and ep9_bytecode on ep9_mem
+#    only (H2, H41: the memory of the tables of a unit).
 deps_within 7 ep9_facts ep9_bytecode
+deps_within 7 ep9_bytecode ep9_mem
 
 # 8) ep9_builtins reaches the engine only through ep9_vm, plus ep9_math (Math, H20), ep9_temporal
 #    (Temporal; SPEC-T-D11, check 18 keeps its edges) and ep9_intl (Intl; INTL-I1-D1, check 24).

@@ -17,7 +17,8 @@
 //! - A thread keeps at most [`ARENA_KEPT`] and [`ANALYSIS_KEPT`] bytes, until it ends. The limits are
 //!   on what is allocated, not on what the last job used.
 //! - [`make_room`] and [`long_room`] are about the heap itself: it grows in larger steps, and in huge
-//!   pages for the eval texts of one thread.
+//!   pages for the eval texts of one thread. The lists of a compile are there, the tables of its unit are
+//!   not (`ep9_mem::Kept`). Both go when those lists have memory of their own too.
 //! - The thread is that of the isolate, or its front-end worker when the isolate's stack has no room
 //!   (`l1::LimitScope::small_here`). Isolates of one thread share them.
 //! - The parse for the text of a TypeError (`site_text.rs`) is no small job. It uses the arena too,
@@ -90,7 +91,7 @@ pub(crate) fn with<R>(bytes: usize, job: impl FnOnce(&Allocator, &mut ScopeAnaly
 /// Below the size from which glibc maps a block by itself, and gives free memory back: 128 KB at
 /// first, and then more.
 const STEP: usize = 120 << 10;
-/// What the unit of a first call leaves in the heap.
+/// What the unit of a first call left in the heap when it was there. [`take_long`] still counts so.
 const FIRST_CALL: usize = 8 << 10;
 /// One block of [`STEP`] is for this many first calls.
 const JOBS: u32 = 8;
@@ -101,7 +102,8 @@ const MOST: usize = 1 << 20;
 /// In the thread that asked for a compile of `bytes` bytes, after it and before the load of the unit.
 /// `eval`: of an eval or of one function at its first call.
 ///
-/// glibc only. A unit is many small blocks that stay. The heap grows by what one block needs, and in
+/// glibc only. A job leaves many small blocks that stay: its text, and what the VM keeps for its functions
+/// (the tables of its unit are not in this heap). The heap grows by what one block needs, and in
 /// every thread but the first one each growth is a system call: one for each 4 KB of small blocks. One
 /// larger block, free again at once, makes them one call for its size. Nothing touches it, so it takes
 /// no memory of its own.
@@ -128,7 +130,7 @@ pub(crate) fn make_room(bytes: usize, eval: bool) {
 }
 
 /// The block of [`make_room`] for job number `job` of the thread. A unit has some 8 bytes for each byte
-/// of its text.
+/// of its text, and the sizes are those that were measured when it was in this heap.
 fn room(bytes: usize, eval: bool, job: u32) -> Option<usize> {
     let unit = bytes.saturating_mul(8);
     let most = if eval { MOST } else { STEP };
@@ -137,7 +139,7 @@ fn room(bytes: usize, eval: bool, job: u32) -> Option<usize> {
 
 const GLIBC: bool = cfg!(all(target_os = "linux", target_env = "gnu"));
 
-/// The texts for [`long_room`], by their length. The unit of a shorter one takes less memory than it costs
+/// The texts for [`long_room`], by their length. A shorter one takes less memory than it costs
 /// to clear a huge page. The compile of a longer one has tables of megabytes, which must stay mappings of
 /// their own (see [`make_room`]): with a room before it, one text of 2 MB took 151 MB in place of 132.
 const LONG: RangeInclusive<usize> = (64 << 10)..=(256 << 10);
@@ -165,12 +167,12 @@ thread_local! {
 }
 
 /// Before the compile of the eval text `text`, in the thread that asked for it. A long text ([`LONG`]) gets
-/// the memory for its unit, for the compile and for the first calls of its functions in huge pages: one
+/// the memory for the lists of the compile, and of the first calls of its functions, in huge pages: one
 /// page fault for 2 MiB, not one for each 4 KiB.
 ///
 /// ```text
 /// the heap of glibc      used | below | huge page | huge page | ...  | end: a page that glibc writes
-///                             |       |<- the compile, the unit, the next texts
+///                             |       |<- the compile, the next texts
 ///                             +-- the first time: a block that stays and that nothing touches
 /// ```
 ///
@@ -246,7 +248,7 @@ fn untouched(bytes: usize) -> Option<Vec<u8>> {
     Some(block)
 }
 
-/// The unit of `bytes` bytes of text fits in what is left of the room of [`long_room`].
+/// A job for `bytes` bytes of text fits in what is left of the room of [`long_room`], with 8 bytes for each one.
 fn take_long(bytes: usize) -> bool {
     let mut room = NEWEST.take();
     let unit = bytes.saturating_mul(8).max(FIRST_CALL);

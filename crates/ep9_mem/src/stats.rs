@@ -17,7 +17,7 @@ pub struct Stats {
     pub huge: usize,
     /// Memory of [`crate::Kept`] that is in use.
     pub kept_in_use: usize,
-    /// The number of slabs that [`crate::Kept`] holds.
+    /// The slabs that [`crate::Kept`] holds, in units of 64 KiB. A thread has at most one that nothing is in.
     pub kept_slabs: usize,
     /// Committed bytes of the [`crate::Room`]s, also of those that a thread keeps.
     pub rooms: usize,
@@ -80,6 +80,7 @@ impl Default for Limits {
 }
 
 pub fn stats() -> Stats {
+    kept::drain_process();
     Stats {
         kept_in_use: kept::in_use(),
         kept_slabs: kept::slabs(),
@@ -90,7 +91,7 @@ pub fn stats() -> Stats {
 /// What [`trim`]`(0)` would give back in this thread now. Much cheaper than [`stats`]: an event loop asks before
 /// each wait.
 pub fn trim_bytes() -> usize {
-    room::kept_bytes() + POOL.warm_bytes()
+    room::kept_bytes() + kept::empty_bytes() + kept::retired_bytes() + POOL.warm_bytes()
 }
 
 pub fn limits() -> Limits {
@@ -101,13 +102,23 @@ pub fn limits() -> Limits {
 /// in use stays, also above a lower `max_bytes`.
 pub fn set_limits(limits: Limits) {
     POOL.set_limits(limits);
+    if limits.source == Source::Host {
+        kept::drop_empty();
+    }
+    kept::drain_process();
 }
 
 /// Gives free blocks back to the system, the oldest first, until at most `keep` bytes are left. With 0 also
-/// the room that this thread keeps ([`crate::Room::keep`]). Returns the bytes that went back. For the idle
-/// time of a program.
+/// what this thread keeps: its room ([`crate::Room::keep`]), and its slab of [`crate::Kept`] if nothing in it is
+/// in use. Returns the bytes that went back. For the idle time of a program.
 pub fn trim(keep: usize) -> usize {
-    let room = if keep == 0 { room::drop_kept() } else { 0 };
+    let mut room = 0;
+    if keep == 0 {
+        room = room::drop_kept();
+        // To the pool, which counts it.
+        kept::drop_empty();
+    }
+    kept::drain_process();
     room + POOL.trim(keep)
 }
 
@@ -115,5 +126,6 @@ pub fn trim(keep: usize) -> usize {
 /// needed between two of them is too much. With no such block it only takes the lock once. Returns the bytes
 /// that went back.
 pub fn trim_unused() -> usize {
+    kept::drain_process();
     POOL.trim_unused()
 }

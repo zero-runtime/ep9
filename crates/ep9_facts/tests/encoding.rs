@@ -941,7 +941,7 @@ fn shape_and_reference_rules() {
     push_key(
         &mut wide,
         (
-            KeyRef::String(UnitString::Utf16(vec![0x61].into())),
+            KeyRef::String(UnitString::Utf16(ep9_bytecode::kvec_from(&[0x61]).into())),
             PropAttrs::EMPTY,
             FieldHint::default(),
         ),

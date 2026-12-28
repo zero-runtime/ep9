@@ -4,11 +4,11 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft (2026-12-27; lane mem-pool: the crate, the pool, the parser arenas. 2026-12-28; lane mem-regexp: the compile of a RegExp; lane mem-text: a long JSON text). Accept is planned with the lane that moves the unit tables |
-| Fix by | The Accept: when the tables of a unit live in `Kept` blocks (lane mem-units) |
-| Freeze point | None yet; the Accept names one |
+| Status | Accepted (2026-12-28; lane mem-units, M6-ORCH-3576: the tables of a unit are in `Kept`; the review record is below). Was: Draft (2026-12-27; lane mem-pool: the crate, the pool, the parser arenas. 2026-12-28; lane mem-regexp: the compile of a RegExp; lane mem-text: a long JSON text) |
+| Fix by | Met on 2026-12-28: the tables of a unit live in `Kept` blocks (lane mem-units) |
+| Freeze point | Decision 1 and the Rules, but for the last row: M4 exit. The sizes, the limits and the ways back are tuning and have none |
 | Origin | The owner's order of 2026-12-27: an allocator of our own around the allocator API of Rust, not tuning for glibc or Windows |
-| Crates | `ep9_mem` (new); users: `ep9_frontend`, `ep9_heap`, `ep9_vm`, `ep9_rx1`. `ep9_platform` keeps reserve and commit (H28) |
+| Crates | `ep9_mem` (new); users: `ep9_bytecode`, `ep9_frontend`, `ep9_heap`, `ep9_vm`, `ep9_rx1`. `ep9_platform` keeps reserve and commit (H28) |
 | Owner (plan role) | GC lead, with the front end lead for the arenas of a compile |
 | Validated by | The table under Evidence; the model test and Miri of `ep9_mem`; dep-guards 38 |
 | Plan sources | [02 §6 H28](../plan/02-architecture.md), [08 §2](../plan/08-repo.md), [H40](H40-runtime-host-contract.md) HH-15 |
@@ -93,6 +93,31 @@
    - **A large buffer that long strings are copied into and out of starts 16 bytes into a page** (4 KiB, or 16 KiB on macOS arm64), as a large
      block of glibc does. 64 bytes made one string of 100 KB 10 to 19% slower on two Xeons, and 100 KB of objects 4 to 7% on four x86-64
      processors; 4,112 bytes on macOS arm64 made one string of 100 KB 1.86 to 2.05 times as long (fixed with 16,400).
+9. **`Kept`: slabs for the tables of a unit** (`kept.rs`). Each thread has one slab and moves a cursor in it: no lock, no size classes, no
+   free lists. A freed block is used again only if it was the newest one, or with all of its slab. That fits data that dies together.
+
+   ```text
+    slab   |head| a | b | c |> free        <|  long l  |head| d | ...      a head at each 64 KiB names the slab
+                              ^cursor       ^end
+    allocate   move the cursor of the thread
+    free       any thread: address rounded down to 64 KiB = head -> slab; live bytes -= size (1 atomic step)
+    the slab   goes back to the pool when nothing in it is in use and its thread has left it (full, trim, end of the thread)
+   ```
+
+   - A slab has 64 KiB while the slabs of its thread have less than 1 MiB, then 2 MiB with huge pages. It counts the slabs that are there, not all
+     that ever were: with that a loop of 1,000 isolates took 37 MB in place of 17.
+   - A block above 512 KiB is a block of the pool of its own; with small slabs one above 16 KiB is.
+   - In `Kept` are: the tables of a `CompiledUnit` (H02), and of the loaded unit the `FunctionInfo`s, the slots, the scope records and the
+     feedback roots. The text of a unit, its records of modules, the line table and the atoms are not.
+   - A unit has no error for "no memory", so `Limits::max_bytes` does not hold here either: slabs and standalone tables come from the pool
+     as exempt and never count against `max_bytes`, also when a host lowers the limit while units are live or a table grows in place. The
+     limit of the GC heap (H23) sees the tables no more than before. With `Source::Host`, `Kept` detaches held slabs, allocates individual
+     host blocks and retains no slabs on live threads.
+   - Dead slabs and standalone pool blocks left by thread teardown or lock contention go onto lock-free retired stacks guarded by a
+     `retiring` quiescence counter (never blocking on the pool lock during Windows `ExitProcess`, and never recycling an address while a
+     producer holds its pointer) and return to the pool on the next ordinary slab allocation, `stats`, `set_limits` or `trim`. Drop-only
+     threads publish frees directly; `trim_bytes` includes the caller's empty slab and retired bytes; an empty 2 MiB slab drops back to
+     64 KiB on rollover.
 
 ## Rules
 
@@ -104,7 +129,7 @@
 | An open text has no memory that it did not need, but for the buffer that an isolate or a thread kept | `the_buffer_of_a_very_long_text_goes_to_the_thread` in `ep9_vm`; the program `json/texts_in_texts.js` | mem-text |
 | No library crate sets a global allocator | dep-guards 38 | the crate |
 | No library crate sets an option of malloc | review; the one call that is left (`mallopt` at the first Worker) goes with the lane mem-vm | mem-vm |
-| `Kept` holds only what dies with its unit or its isolate | review | mem-units |
+| `Kept` holds only what dies with its unit or its isolate | review; `crates/ep9_cli/tests/unit_memory.rs`: after 4 threads with isolates in turn nothing is in use | mem-units |
 | The owner of memory reports it to the GC, never an allocator | review | the crate |
 | `Limits::max_bytes` ends no parse: what is above it comes from the global allocator | `crates/ep9_frontend/tests/pool.rs` (limits of 0 and 3 MiB), `the_maximum` in `ep9_mem` | mem-pool |
 | `Limits::max_bytes` ends no compile of a RegExp, even if lowered mid-compile, and idle RegExp arenas consume none of that budget | `crates/ep9_rx1/tests/limit.rs`, `crates/ep9_mem/tests/no_host_limit.rs` | mem-regexp |
@@ -137,9 +162,21 @@ What finds a block that is used after it went back:
   in a row do not need a quarter of it, or until the event loop is idle for 1 s. The peak of a program with `replace` and `split`
   rises by 2 MB. A host with `Limits::max_bytes` has no gain. Windows with an Intel processor writes arrays of objects with one short field
   2 to 9% slower (`{ok}`, `{name}`), with four fields level; half of it goes with another alignment of the code, for the rest no cause is known.
+- **Gains and costs of the unit tables.** Evals of 100 KB take 0.91 to 0.97 on Linux and 0.94 on Windows of the time, many small evals
+  0.89 to 0.93 on AMD and arm64 (1.01 wall / 0.97 cpu on Xeon 6973P-C, 0.98 on Windows), and about half of the page faults. After an eval of
+  3 MB the process has 68 MB in place of 98. The costs:
+  - The peak of the eval of 3 MB is 1.05 (176 in place of 168 MB on Linux; 1.00 on Windows) of the one before, at the end of the compile:
+    malloc gave the unit the freed lists of the scope pass, `Kept` cannot. With the 3% of the pool this is about 8% above malloc, so more
+    than the 5% under "Reopens if". It is accepted until those lists are in the pool too (lane mem-compile). If the row is above 5% after
+    that lane, this ADR opens again.
+  - The first load of a program with much code (octane-code-load, First) is 1.02 to 1.05 on Linux (0.96 to 0.97 on Windows): its tables have
+    pages of their own, about 130, each one a page fault. Before they lay in a huge page of the heap of malloc that the front end had made.
+    Worst and Average of the same program are 0.95 to 1.00 and 0.95 to 0.98.
+  - So the two helpers of the front end for the heap of glibc stay (`make_room`, `long_room`): without them First is 1.03 to 1.10. They go
+    with the lane mem-compile, `make_room` first: it gives nothing any more.
 - `Rc`, `Arc`, `String`, `VecDeque` and the maps of std have no allocator on stable Rust 1.100. They stay on the global allocator.
-- **Follow-ups.** mem-vm (tables of the GC), mem-units and mem-compile (tables of a unit and of a compile;
-  the kept buffers of the front end go then).
+- **Follow-ups.** mem-vm (tables of the GC), mem-compile (the lists of a compile; the kept buffers and the two heap helpers of the front end go
+  then).
 
 ## Evidence
 
@@ -208,6 +245,47 @@ json-stringify-inspector, 11 of the programs. V3, N2 = Neoverse. Goal in bracket
 | 480 texts of 20 to 250 KB, time | 1.00 | | 0.98 | | 1.00, 1.01 | 0.98 |
 | 300 texts of 15 MB, each written before the next one is open inside of the last, peak in MB | 4,862 to 94 | | 4,863 to 51 | | commit 4,871 to 67 | 3,046 to 55 |
 
+### The tables of a unit
+
+The lane mem-units against its parent, base and new in turn on the same machine, T0, 2026-12-28. Goal in brackets. x64 = Xeon 6973P-C,
+EPYC 7763, EPYC 9V74 (3 machines; octane peak Xeon 8573C; THP and host EPYC 9V45); arm64 = Neoverse-N2 (2); Windows = AMD EPYC (2);
+macOS = Apple M1 (2). 31 runs per program.
+
+| New / base | linux-x64 | linux-arm64 | windows-x64 | macos-arm64 |
+|---|---|---|---|---|
+| evals of 100 KB, time (1.00, 1.00, 0.97, 1.03) | 0.968, 0.932, 0.914 | 0.938, 0.943 | 0.935, 0.937 | 1.033, 1.023 |
+| many small evals, time (0.95, 0.96, 0.95, 1.00) | **1.014** (cpu 0.973), 0.928, 0.917 | 0.892, 0.932 | **0.979, 0.975** | 0.995, 0.969 |
+| octane-code-load First (1.00, mac 1.03; rooms kept) | **1.023, 1.044, 1.049** | **1.024, 1.032** | 0.970, 0.963 | **1.094**, 0.904 |
+| octane-code-load Worst (0.98, Win 0.99, mac 1.03) | **1.004**, 0.960, 0.959 | 0.959, 0.951 | 0.978, 0.974 | 0.948, 1.000 |
+| octane-code-load Average (0.97, Win 0.98, mac 1.03) | **0.978**, 0.958, 0.950 | 0.954, 0.957 | 0.973, 0.961 | **1.032**, 0.968 |
+| octane-code-load Average, node `--jitless` / ep9 | 1.200 to 1.283 (base 1.174 to 1.219) | 1.214, 1.217 (base 1.158, 1.164) | 1.336, 1.347 (base 1.300, 1.295) | 1.120, 1.170 (base 1.155, 1.133) |
+| eval of 3 MB, time | 0.971, 0.978, 0.963 | 0.976, 0.975 | 0.976, 0.974 | 0.976, 0.998 |
+| `tsc -p`, time | 0.983, 0.989, 0.982 | 0.974, 0.979 | 0.992, 0.979 | 1.023, 1.016 |
+| page faults, evals / many small evals (small: 0.60, 0.60, 0.80, 1.00) | 0.54 / 0.48 | 0.54 / 0.48 | 1.00 / **0.95** | 1.00 / 0.96 |
+| blocks of host malloc per loaded unit (27 to <= 6) | 28.1 to 6.0 | | | |
+| `mprotect` calls, many small evals (3,640 to <= 300) | **4,195 to 1,146** | | | |
+| peak, octane-code-load (1.02) | **1.022** (116.3 vs 113.7 MB) | **1.025** (113.7 vs 110.9 MB) | | 0.996 (109.0 vs 109.5 MB) |
+| peak, evals of 100 KB / small evals (1.02) | 0.97 / 1.00 to 1.01 | 0.97 to 0.98 / 1.00 to 1.01 | commit 0.99 / 0.99 | rss 1.00 / 0.96 |
+| peak, eval of 3 MB / `tsc -p` | **1.05** (176 vs 168 MB) / 1.01 | **1.05** (176 vs 168 MB) / 1.01 | commit 1.00 / 1.00 | rss 0.99 / 1.01 |
+| peak, empty program (+0.3 MB) | 3.6 to 3.9 vs 3.6 MB | 3.9 vs 3.9 MB | commit 10.6 vs 10.4 MB | rss 5.1 vs 5.1 MB |
+| idle after 5 s, eval of 3 MB (MB, base -> new) | 98 -> 68 | 98 -> 68 | commit 73.3 -> 72.9 | footprint 47, 64 -> 65, 64 |
+| start, empty.js (ins <= 1.01; time 1.01, mac 1.02) | 1.009 to 1.014 | **1.024, 1.014** (ins:u 1.002) | 1.004, 1.006 | 0.908, 0.982 |
+| T0 scores, 34 programs (104 machines; octane-code-load) | +0.4% (octane +2.0%) | +0.1% (octane +1.5%) | +0.0% (octane +3.2%*) | -0.1% (octane +0.1%) |
+
+- **Live bytes in slabs** at the end of octane-code-load: 60,652 KiB in 66,624 KiB of slabs = 91.0% (gate >= 70%).
+- **1,000 isolates on 4 threads** (Risk 3): resident size stays at the base (16 to 19 MB on x64, 16 to 17 on arm64), `kept_in_use` and
+  `kept_slabs` end at 0; time 0.98 to 0.99 (x64), 0.99 and 1.03 (arm64), 1.00 (Windows), 0.94 and 1.03 (macOS).
+- **Remaining `mprotect` calls** in many small evals (1,146; goal 300 missed): 640 from `oxc_semantic` on the worker (lane mem-compile)
+  and 416 from `make_room` (stays until mem-compile). In `tsc -p` 1,702 -> 377; in eval of 3 MB 2,634 -> 360.
+- **Huge pages always / never** (EPYC 9V45, Neoverse-N2): evals of 100 KB 0.92 and 0.94 (`always`), 0.98 (`never`); small evals 0.93 and
+  0.89 (`always`), 0.96 and 0.93 (`never`); octane-code-load First 1.05 and 1.03 (`always`), 0.99 (`never`), Worst 0.96 and 0.94 (`always`),
+  1.07 and 1.02 (`never`); peaks at most 1.03 (`always`) and 1.01 (`never`), except eval of 3 MB 1.05 to 1.07.
+- **1, 8 and 32 isolates** (EPYC 9V45, Neoverse-N2): evals of 100 KB time 0.98, 0.96, 0.92 (x64) and 0.98, 0.95, 0.92 (arm64), peaks
+  0.90 to 1.06; small evals time 0.97, 0.94, 0.92 and 1.00, 0.96, 0.94, peaks 1.13 to 1.14 for 1 isolate (35 -> 40 MB) and 0.96 to 1.00 for
+  8 and 32. With `Source::Host` octane-code-load is 0.98 to 1.02.
+- **Extra costs (ordinary programs):** one module of 300 KB peak 22.0 in place of 20.2 MB (1.09, time 0.96 to 0.99); many modules 33.2
+  vs 31.6 MB (1.05, time 0.95 to 0.97); long texts of other sizes 255 vs 243 MB (1.05); idle program 25 to 26 vs 24 MB (1.04 to 1.11).
+
 ## Validation
 
 - `ep9_mem`: 1 million random steps for each type against a map of the blocks in use, with little memory and with pages of 64 KiB; threads;
@@ -217,6 +295,13 @@ json-stringify-inspector, 11 of the programs. V3, N2 = Neoverse. Goal in bracket
   doubling at 2 GiB, 228 texts at a time (`room/tests.rs`, `tests/text.rs`); random programs with long texts against node, also with a GC
   at each few allocations; the same tests with the feature `check`.
 - `crates/ep9_frontend/tests/pool.rs`: the units are equal for each limit and each source, and each compile gives its blocks back.
+- `Kept`: random steps against a map of the blocks in use with small and with big slabs, blocks that other threads free, threads that end
+  before their blocks, a slab that goes back exactly once, concurrent retire/drain without ABA, empty big-slab rollover to 64 KiB,
+  `Source::Host` transitions on live threads, thread teardown in every TLS drop order while the pool lock is held, drop-only threads and
+  lowering `max_bytes` while tables are live (`kept/tests.rs`, `pool/tests.rs`, also under Miri strict-provenance and Tree Borrows);
+  10 million blocks between 8 threads, drop-only TLS teardown and `trim_bytes` empty-slab checks (`tests/kept.rs`, also under TSan); live
+  tables across `set_limits` and `Source::Host` (`tests/process.rs`); whole isolates on 4 threads, with a lowered limit and with
+  `Source::Host` (`crates/ep9_cli/tests/unit_memory.rs`).
 - `crates/ep9_heap/tests/pool_trim.rs`: the trim at a GC, for each order of minor and major. `crates/ep9_vm/tests/pool_trim.rs`: the idle trim.
 
 ## Open questions
@@ -230,14 +315,45 @@ json-stringify-inspector, 11 of the programs. V3, N2 = Neoverse. Goal in bracket
 ## Reopens if
 
 - A program of the table under Evidence has a peak more than 5% above the one with malloc, or another one costs more than the bytes
-  under Costs.
+  under Costs. The eval of 3 MB has about 8% until the lane mem-compile (Costs).
 - Rust changes the stable form of `core::alloc::Allocator`.
 
 ## Change log
 
 | Date | Change kind | Change | By |
 |---|---|---|---|
-| 2026-12-27 | draft | First text, with the crate `ep9_mem` and the parser arenas on it | the builder of the lane mem-pool (Claude, Opus) |
-| 2026-12-28 | draft | After the second reading: keep limit 32 MiB (was 16), a trim at each GC (was: a major one), `max_bytes` ends no parse, 6 repairs with a test each. New numbers on the parent with oxc 0.164.0 | the fix step of the lane mem-pool (Claude, Opus) |
-| 2026-12-28 | draft | The compile of a RegExp takes one arena per thread (decision 7), with its price and one rule more for `max_bytes`; the row about `try_reserve` does not name RegExp any more: a compile never had an error for "no memory" | the fix step of the lane mem-regexp (Claude, Opus) |
-| 2026-12-28 | draft | Row 8 and the type `Text`: a long JSON text grows at its place. `Room`: 48 bytes (was 32), its first 512 KiB are small pages, huge ones only from there. Two rules, the costs and the table of long texts | the builder and the fix step of the lane mem-text (Claude, Opus) |
+| 2026-12-27 | fill (first text; was `draft`, kind proposed again at the Accept on 2026-12-28: README §3.3 lists no `draft` kind; H41 was Draft: G8 0) | First text, with the crate `ep9_mem` and the parser arenas on it | the builder of the lane mem-pool (Claude, Opus) |
+| 2026-12-28 | rewrite (fix round of mem-pool; was `draft`, kind proposed again at the Accept on 2026-12-28: README §3.3 lists no `draft` kind; H41 was Draft: pre-freeze churn, G8 0) | After the second reading: keep limit 32 MiB (was 16), a trim at each GC (was: a major one), `max_bytes` ends no parse, 6 repairs with a test each. New numbers on the parent with oxc 0.164.0 | the fix step of the lane mem-pool (Claude, Opus) |
+| 2026-12-28 | fill (mem-regexp; was `draft`, kind proposed again at the Accept on 2026-12-28: README §3.3 lists no `draft` kind; H41 was Draft: G8 0) | The compile of a RegExp takes one arena per thread (decision 7), with its price and one rule more for `max_bytes`; the row about `try_reserve` does not name RegExp any more: a compile never had an error for "no memory" | the fix step of the lane mem-regexp (Claude, Opus) |
+| 2026-12-28 | fill (mem-text; was `draft`, kind proposed again at the Accept on 2026-12-28: README §3.3 lists no `draft` kind; H41 was Draft: G8 0) | Row 8 and the type `Text`: a long JSON text grows at its place. `Room`: 48 bytes (was 32), its first 512 KiB are small pages, huge ones only from there. Two rules, the costs and the table of long texts | the builder and the fix step of the lane mem-text (Claude, Opus) |
+| 2026-12-28 | fill (proposed; the Accept, Draft -> Accepted; H41 was Draft: G8 0) | MEM-UNITS: Decision 9 (`Kept` and its slabs), who is in it, its gains and costs, its evidence; the point of the freeze. The two heap helpers of the front end stay until mem-compile: the first load of much code would be 3 to 10% slower without them | the builder of the lane mem-units (Claude, Opus) |
+
+## Review record
+
+| Role | Who | Verdict | Evidence |
+|---|---|---|---|
+| 1 Reviewer (MEM-POOL: the 2026-12-27 fill row, first text) | the second reader of the lane mem-pool (Claude, Opus; README §3.1 (1); it wrote no part of the lane but the trial patch of its own findings) | **Fill (first text of H41 while Draft; G8 0).** Checked the crate `ep9_mem`, the block pool, the parser arenas and the 4 amendment notes (H07:38, H22:47, H28:27, H40:49/58); found 8 items repaired in the fix round below | the commit of the lane mem-pool (5f7507ec4) |
+| 2 Codex (MEM-POOL: the 2026-12-27 fill row, first text) | in the place of Codex: the reviewer of row 1 (a Claude agent; README §3.1 (2)); row text by the agent of the fix step | **No Codex run and no Codex verdict:** code of the memory gets a Claude reviewer; its 8 findings are sorted in row 3 | row 1 |
+| 3 Verifier (MEM-POOL: the 2026-12-27 fill row, first text) | the agent of the fix step of mem-pool (Claude, Opus; README §3.1 (3); it wrote no part of the first text) | **All findings verified and repaired in the 2026-12-28 fix round** (keep limit 32 MiB, trim at each GC, `max_bytes` parse exemption, `Source::Host` zero warm blocks, `Arena::shrink` OOM safety, `Reservation::decommit` count on Linux) | the 2026-12-28 Change-log row |
+| 4 Data (MEM-POOL: the 2026-12-27 fill row, first text) | the builder of the lane mem-pool, its second reader and the agent of the fix step (Claude; README §3.1 (4); runs) | **Gate output:** `ep9_mem` model/thread/stress/fault tests (Miri, ASan, TSan), `ep9_frontend/tests/pool.rs`, `ep9_heap/tests/pool_trim.rs`, `ep9_vm/tests/pool_trim.rs`, `dep-guards` 38 and the 4-system tables under Evidence | "Evidence" above |
+| Approval (MEM-POOL: the 2026-12-27 fill row, first text) | orchestrator (README §3.2; it wrote none of rows 1-4 and none of the code) | **Approved** (2026-12-28; M6-ORCH-3573). First text of H41 (was Draft; G8 0); merged on 5f7507ec4 (#325) | M6-ORCH-3573 |
+| 1 Reviewer (MEM-POOL: the 2026-12-28 rewrite row, fix round of mem-pool) | the second reader of the lane mem-pool (Claude, Opus; README §3.1 (1); it wrote no part of the fix commit) | **Rewrite (pre-freeze churn while Draft; G8 0).** Verified all 6 repairs, the 32 MiB keep limit, the trim at each GC, and the `max_bytes` parse exemption with their tests | 5f7507ec4 |
+| 2 Codex (MEM-POOL: the 2026-12-28 rewrite row, fix round of mem-pool) | in the place of Codex: the reviewer of row 1 (a Claude agent; README §3.1 (2)); row text by the agent of the fix step | **No Codex run and no Codex verdict:** code of the memory gets a Claude reviewer; all 8 findings from row 1 of 2026-12-27 addressed | row 1 |
+| 3 Verifier (MEM-POOL: the 2026-12-28 rewrite row, fix round of mem-pool) | the agent of the fix step of mem-pool (Claude, Opus; README §3.1 (3)) | **Verified:** all 6 repairs have regression tests (`a_host_with_its_own_allocator`, `the_maximum`, `crates/ep9_frontend/tests/pool.rs`, `crates/ep9_heap/tests/pool_trim.rs`, `crates/ep9_vm/tests/pool_trim.rs`) and updated 4-system Evidence numbers | 5f7507ec4 |
+| 4 Data (MEM-POOL: the 2026-12-28 rewrite row, fix round of mem-pool) | the builder of the lane mem-pool, its second reader and the agent of the fix step (Claude; README §3.1 (4); runs) | **Gate output:** full suites on 4 systems, Miri, ASan, TSan, and the 2026-12-28 4-system Evidence table above (`keep_bytes = 32 MiB`, trim at each GC) | "Evidence" above |
+| Approval (MEM-POOL: the 2026-12-28 rewrite row, fix round of mem-pool) | orchestrator (README §3.2; it wrote none of rows 1-4 and none of the code) | **Approved** (2026-12-28; M6-ORCH-3573). Fix round of mem-pool while H41 was Draft (pre-freeze churn; G8 0); merged on 5f7507ec4 (#325) | M6-ORCH-3573 |
+| 1 Reviewer (MEM-REGEXP: the 2026-12-28 fill row, decision 7) | the second reader of the lane mem-regexp (Claude, Opus; README §3.1 (1); it wrote no part of the lane) | **Fill (while Draft; G8 0).** Checked arena lifetimes, nested jobs, thread exit, `v`-mode sets, source re-parse and host limits; found the `max_bytes` compile exemption and large-compile peak items repaired in the fix round | 23380dac81 (#334) |
+| 2 Codex (MEM-REGEXP: the 2026-12-28 fill row, decision 7) | in the place of Codex: the reviewer of row 1 (a Claude agent; README §3.1 (2)); row text by the builder of mem-units | **No Codex run and no Codex verdict:** arena/memory code reviewed by the second reader of row 1; all findings addressed in the fix round | row 1; DL MEM-REGEXP |
+| 3 Verifier (MEM-REGEXP: the 2026-12-28 fill row, decision 7) | the agent of the fix step of mem-regexp (Claude, Opus; README §3.1 (3)) | **Verified:** `Arena::no_host_limit`, quarter-use chunk sizing, own blocks above 4 KiB and regression tests (`crates/ep9_rx1/tests/limit.rs`, `crates/ep9_mem/tests/no_host_limit.rs`) landed and merged in #334 | 23380dac81 (#334) |
+| 4 Data (MEM-REGEXP: the 2026-12-28 fill row, decision 7) | the builder and fix step of mem-regexp (Claude; README §3.1 (4); runs) | **Gate output:** validatorjs First 0.87–0.92 across 4 systems (malloc calls 89,490 -> 20,754), 12 million random patterns equal bytecode, 34/34 programs >= 1.0, test262 0 new, Miri/ASan/TSan pass | DL MEM-REGEXP (`docs/decisions-log.md`) |
+| Approval (MEM-REGEXP: the 2026-12-28 fill row, decision 7) | orchestrator (README §3.2; it wrote none of rows 1-4 and none of the code) | **Approved** (2026-12-28; M6-ORCH-3575). Decision 7 of H41 (was Draft; G8 0); merged on 23380dac81 (#334) | M6-ORCH-3575 |
+| 1 Reviewer (MEM-TEXT: the 2026-12-28 fill row, decision 8) | the second reader of the lane mem-text (Claude, Opus; README §3.1 (1); it wrote no part of the lane) | **Fill (while Draft; G8 0).** Checked `Text`, `Room` (48 B, 2 GiB, 512 KiB small-page prefix), 128-room cap, `max_bytes` fallback, TLS teardown lock-free `uncharge` and page-offset alignment; found 5 items repaired in the fix round | a24b57ab62 |
+| 2 Codex (MEM-TEXT: the 2026-12-28 fill row, decision 8) | in the place of Codex: the reviewer of row 1 (a Claude agent; README §3.1 (2)); row text by the builder of mem-units | **No Codex run and no Codex verdict:** arena/room memory code reviewed by the second reader of row 1; all 5 items addressed in the fix round | row 1 |
+| 3 Verifier (MEM-TEXT: the 2026-12-28 fill row, decision 8) | the agent of the fix step of mem-text (Claude, Opus; README §3.1 (3)) | **Verified:** all 5 repairs landed (`Text::MOST_ROOMS`, `max_bytes` host fallback, 16-byte page offset / 16,400 on macOS arm64, lock-free atomic `outside`, `Room::trim_kept`) with tests (`room/tests.rs`, `tests/text.rs`, `json/texts_in_texts.js`) | a24b57ab62 |
+| 4 Data (MEM-TEXT: the 2026-12-28 fill row, decision 8) | the builder and fix step of mem-text (Claude; README §3.1 (4); runs) | **Gate output:** json-stringify-inspector First 0.87–0.94 across 4 systems, 300 nested 15 MB texts peak 4,862 -> 51–94 MB, 1,300 random programs against node (0 diff), test262 T0/T1 0 new, Miri/ASan/TSan pass | "Long texts" above |
+| Approval (MEM-TEXT: the 2026-12-28 fill row, decision 8) | orchestrator (README §3.2; it wrote none of rows 1-4 and none of the code) | **Approved** (2026-12-28; M6-ORCH-3574). Decision 8 of H41 (was Draft; G8 0); joined on a24b57ab62 | M6-ORCH-3574 |
+| 1 Reviewer (MEM-UNITS: the 2026-12-28 fill row, the Accept) | the independent reviewer of the mem-units lane (Mem-Units Reviewer; README §3.1 (1); it wrote no code, test or ADR text of the lane) | **Fill, Draft -> Accepted (G8 0), with 4 defects fixed.** Cleared `#327 snapshot` compatibility, serialization parity, Tree Borrows, and H02/H41 accuracy; reported 4 real defects on 178371623 (drop-only accounting, empty big-slab rollover to 64 KiB, `trim_bytes` missing caller empty slab, TSan `fence(Acquire)` visibility) | the commit of the lane |
+| 2 Codex (MEM-UNITS: the 2026-12-28 fill row, the Accept) | Codex gpt-6.2-sol (adversarial-review); row text by the builder of the lane mem-units (Claude, Opus; README §3.1 (2)) | Round 1 (178371623): **needs-attention**, 3 findings — [high] Windows `ExitProcess` deadlock releasing slab in `Last::drop`, [medium] lowering `max_bytes` while `Kept` tables live, [medium] drop-only threads losing `kept_in_use` updates. Round 2 (24fd730eb4): cleared pool `no_limit`, drop-only direct publish and lock-free `Last::drop`; **needs-attention**, 4 findings — [high] retired-list provenance ABA, [high] standalone `Kept` frees during Windows TLS teardown, [medium] `Source::Host` still allocating/retaining slabs, [medium] `trim_bytes` overlooking caller's empty 2 MiB slab. Round 3 (29980aa53e): cleared `SeqCst` ABA guard and `trim_bytes`; **needs-attention**, 5 findings — [high] `State::Over` alloc/resize touching `POOL`, [high] small (`< 24 B`) 2 MiB-aligned host block probing `POOL` while `has_own()`, [medium] idle-owner slab retention under `Source::Host` (rejected as (c) scope drift), [medium] retired slab keeping `held` elevated during rollover under busy pool, [medium] row 3 independent verifier sign-off | the Codex review records of the lane |
+| 3 Verifier (MEM-UNITS: the 2026-12-28 fill row, the Accept) | the independent reviewer of the mem-units lane (Mem-Units Reviewer; README §3.1 (3); wrote none of the code, tests or fixes) | **All (b) findings from row 1 and row 2 rounds 1–3 verified and fixed with regression tests (r3 #3 cross-thread idle slab revocation rejected as (c) scope drift):** (1) `retiring` SeqCst quiescence counter in `retire`/`retire_own`/`drain` prevents ABA and stale provenance (`retire_and_drain_concurrent_no_aba`); (2) lock-free `retire`/`retire_own`, lock-free `State::Over` host alloc/resize, nonblocking `Pool::try_free` with `< UNIT` host fast path, and lock-free `Outside::NoLimit` prevent deadlock across all 6 TLS teardown cases (`thread_exit_does_not_block_on_pool_lock`); (3) `Record::no_limit`/`Own::no_limit` keep `Kept` outside `max_bytes` across `set_limits` and `resize` (`unbounded_blocks_do_not_count_for_max_bytes`, `kept_and_max_bytes`, `unit_memory.rs`); (4) `Source::Host` detaches/drops slabs and allocates individual host blocks (`host_source_retires_slabs_and_keeps_none`, `kept_with_source_host`); (5) `leave_empty` + immediate `held` decrement in `retire` ensure 64 KiB rollover even under busy pool (`empty_big_slab_returns_to_small_without_trim`, `empty_big_slab_rollover_under_busy_pool`); (6) `kept::empty_bytes()` in `trim_bytes()` (`trim_bytes_counts_empty_kept_slab`); (7) `State` enum for drop-only direct publish (`drop_only_hand_publishes_directly`, `drop_only_threads_and_tls_teardown`) and `(*live).load(Acquire)` for TSan | `crates/ep9_mem/src/kept.rs`, `crates/ep9_mem/src/pool.rs`, `crates/ep9_mem/src/stats.rs` |
+| 4 Data (MEM-UNITS: the 2026-12-28 fill row, the Accept) | the builder of the lane mem-units (Claude, Opus); its own runs (README §3.1 (4)) | **Gate output**, runs of the builder on the code of this commit (joined on a24b57ab62; originally measured against 5f7507ec4): full suites in debug on 4 systems and release on 4 systems (`ep9_builtins` release on 3; macOS timed out at 90 min compiling, debug passed), noopt on linux-x64, Miri (`mem` lane + `-Zmiri-strict-provenance` + `-Zmiri-tree-borrows`), ASan, TSan (0 races), fuzz build, test262 T0/T1/eager/lazy/parse/GC-stress (0 new), tsc/prettier/rolldown T0/T1 (0 diff), full feature matrix, lint on 3 systems, clean merge and `EP9_SNAPSHOT=self` on `m3/m18` (5b778f3d6); full benchmark table on 4 systems and `fastscores.sh` (104 machines, 34/34 >= 1.0) | "The tables of a unit" under Evidence; the section "Tests" of the pull request text |
+| Approval (MEM-UNITS: the 2026-12-28 fill row, the Accept) | orchestrator (README §3.2; it wrote none of rows 1-4 and none of the code) | **Approved** (2026-12-28; M6-ORCH-3576). Kind: fill (Draft -> Accepted); G8 0. Row 1 and row 3 (Mem-Units Reviewer) and row 2 (Codex `gpt-6.2-sol` r1–r3) reviewed the code and records; every (b) finding is fixed and verified in rows 3 and 4 (r3 #3 rejected as (c) scope drift). Another agent wrote this row before the merge: it counts from the merge by the orchestrator on | M6-ORCH-3576 |

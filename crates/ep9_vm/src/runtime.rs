@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use ep9_heap::{AllocError, CellPtr, Heap, KindId, WeakHandle};
+use ep9_mem::KBox;
 use ep9_value::Value;
 
 use crate::atoms::AtomTable;
@@ -250,7 +251,7 @@ pub(crate) struct Runtime {
     pub shared: Rc<Shared>,
     /// Boxed: frames, function cells and dispatch slots point into them.
     #[allow(clippy::vec_box)]
-    pub units: RefCell<Vec<Box<LoadedUnit>>>,
+    pub units: RefCell<Vec<KBox<LoadedUnit>>>,
     /// FunctionInfos of embedder host functions (`Isolate::register_host_function`). Boxed:
     /// frames and function cells point at them. Table builtins use the dense arrays of
     /// `builtins`.

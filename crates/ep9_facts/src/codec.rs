@@ -515,8 +515,8 @@ impl<'a> Reader<'a> {
                     let units = (0..len)
                         .map(|_| self.u16())
                         .collect::<Result<Vec<u16>, _>>()?;
-                    let s = UnitString::Utf16(units.into());
-                    if !s.is_canonical() {
+                    let s = UnitString::from_utf16(&units);
+                    if matches!(s, UnitString::Latin1(_)) {
                         return Err(FactError::NonCanonical("UTF-16 key that fits Latin-1"));
                     }
                     KeyRef::String(s)

@@ -92,6 +92,7 @@ use core::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
 use ep9_bytecode::{EvalContext, FunctionCtorKind, VerifiedUnit, same_text};
+use ep9_mem::KBox;
 
 use crate::error::FrameRef;
 use crate::runtime::{Runtime, val};
@@ -316,7 +317,7 @@ trait Sources {
     fn source(&self, unit: u32) -> Option<&str>;
 }
 
-impl Sources for [Box<LoadedUnit>] {
+impl Sources for [KBox<LoadedUnit>] {
     fn source(&self, unit: u32) -> Option<&str> {
         self.get(unit as usize)?.unit.source.as_deref()
     }

@@ -28,6 +28,9 @@ ep9_unit = { path = "../ep9_unit" }
 ep9_vm = { path = "../ep9_vm" }
 serde_json = "=1.0.157"
 
+[dev-dependencies]
+ep9_mem = { path = "../ep9_mem" } # tests/unit_memory.rs
+
 # build_host_units.rs compiles the JS files of ep9_rt with the front end of this tree. The crate is in
 # [dependencies] too, so Cargo.lock does not change.
 [build-dependencies]

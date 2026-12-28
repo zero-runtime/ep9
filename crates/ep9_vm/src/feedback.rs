@@ -32,6 +32,7 @@
 use core::ptr::NonNull;
 
 use ep9_heap::{AllocError, CellKind, CellPtr, CellSize, Heap, RootStrength, Tracer};
+use ep9_mem::{CollectKept, KBox};
 use ep9_value::Value;
 
 use crate::kinds;
@@ -66,16 +67,17 @@ const MAX_SLOTS: usize = 1 << 24;
 /// The feedback slots of one unit (`LoadedUnit::feedback`), one per function. Each holds
 /// undefined until that function's vector exists.
 pub(crate) struct UnitFeedback {
-    slots: Box<[Slot]>,
+    slots: KBox<[Slot]>,
 }
 
 impl UnitFeedback {
     /// The feedback of a unit with `functions` functions, made in `LoadedUnit::load` before
     /// the unit's first allocation. Registers the slots as a strong root range.
     pub(crate) fn new(rt: &Runtime, functions: usize) -> UnitFeedback {
-        let slots: Box<[Slot]> = (0..functions)
+        let slots: KBox<[Slot]> = (0..functions)
             .map(|_| Slot::new(Value::UNDEFINED))
-            .collect();
+            .collect_kept()
+            .into();
         // SAFETY: the slots live in a box that moves with this value into its LoadedUnit,
         // which the isolate keeps until the Runtime drops (`Runtime::units`). The heap is the
         // Runtime's first field, so it drops (with this range) before the box. Moving the box

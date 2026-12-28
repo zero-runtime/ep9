@@ -1196,13 +1196,13 @@ pub(super) mod tests {
             }),
             tamper(&|u| {
                 let name = other_name(u);
-                let mut pool = u.functions[0].constants.to_vec();
+                let mut pool = u.functions[0].constants.clone();
                 let i = pool.iter().position(|c| matches!(c, Constant::String(_)));
                 pool[i.expect("a string")] = Constant::String(name);
                 u.functions[0].constants = pool;
             }),
             tamper(&|u| {
-                let mut pool = u.functions[0].constants.to_vec();
+                let mut pool = u.functions[0].constants.clone();
                 pool.push(Constant::Function(FunctionId(1)));
                 u.functions[0].constants = pool;
             }),
