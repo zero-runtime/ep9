@@ -1016,6 +1016,12 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 - If a loop comes back late and several events wait, they come in node's order: the ends of workers and
   the ports, the streams of children, the ends of children, then the immediates (`loop_/handles.rs`). One
   thing is not copied: on Linux and macOS what node read in the pass just before keeps its place in front.
+- The end of a worker comes in a callback of its own, behind the messages and the error, each of which has
+  one too: a promise that waits for a message goes on before `exit`. One case is node's other form: a
+  parent that was busy until 100 ms after the end gets the messages, `online`, `error` and `exit` in one
+  callback, with no tick and no promise job between them. In node about 1 ms is enough for that, and a slow
+  machine too: with 6 busy processes beside it, a program that waits for `message` and then listens for
+  `exit` lost the end in 27 of 40 runs on linux-x64 (node 24.22.1).
 - `process.hrtime()`, `process.uptime()` and `performance.now()` count from the start of the program in
   every thread. On Windows the threads take the numbers of their files from one set.
 - At the end of a worker still run: the promise jobs behind an error, those that an `exit` listener

@@ -540,16 +540,10 @@ impl<'a> VmHost<'a> {
 
     /// The events of the worker with the handle `id`: a turn for each.
     fn worker_events(&mut self, id: u32) -> Turn {
-        for work in worker::take(&self.shared, id) {
-            if self.terminated() {
-                return Turn::Continue;
-            }
-            let turn = self.turn(|cx, k| worker::deliver(cx, k, id, &work));
-            if turn != Turn::Continue {
-                return turn;
-            }
+        match worker::take(&self.shared, id) {
+            Some(work) => self.turn(|cx, k| worker::deliver(cx, k, id, &work)),
+            None => Turn::Continue,
         }
-        Turn::Continue
     }
 
     /// The last turn of a run: `f` (the `exit` event), guarded, with no drain after it. In a worker the

@@ -223,6 +223,7 @@
           execArgv,
           env,
           limits,
+          port: publicPortToParent,
         }, {
           publicPort: publicPortToWorker,
           workerData: options.workerData,
@@ -427,11 +428,6 @@
     event(id, type, data) {
       const worker = ReflectApply(MapPrototypeGet, live, [id]);
       if (worker !== undefined) dispatch(worker, type, data);
-    },
-    // The messages of the worker `id` that wait.
-    drain(id) {
-      const worker = ReflectApply(MapPrototypeGet, live, [id]);
-      if (worker !== undefined) n.drain(worker[kPublicPort]);
     },
     // The end of the worker `id`: `events` are the ones that nobody saw yet, `customErr` says why the
     // thread could not make its runtime.

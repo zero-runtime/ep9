@@ -1,0 +1,40 @@
+walked true
+receive { a: 1 }
+message 8 0 through a moved port
+DataCloneError true
+DataCloneError Object that needs transfer was found in message but not listed in transferList
+broadcast to all
+headers a,2, 3 b,1 a,b
+response 201 2, 3 body body
+request POST http://a.test/b application/x-www-form-urlencoded;charset=UTF-8 c=d
+url http://a.test/b?c=d&e=f&g=h c,d e,f g,h false
+pattern b
+text é x
+abort abort true
+clone Map(1) { { a: 1 } => 1970-01-01T00:00:00.000Z }
+timers
+stream [ 'aa', 'bb' ]
+vm 2,4
+import b number
+worker: walked true
+worker: receive { a: 1 }
+worker: message 8 0 through a moved port
+worker: DataCloneError true
+worker: DataCloneError Object that needs transfer was found in message but not listed in transferList
+worker: broadcast to all
+worker: headers a,2, 3 b,1 a,b
+worker: response 201 2, 3 body body
+worker: request POST http://a.test/b application/x-www-form-urlencoded;charset=UTF-8 c=d
+worker: url http://a.test/b?c=d&e=f&g=h c,d e,f g,h false
+worker: pattern b
+worker: text é x
+worker: abort abort true
+worker: clone Map(1) { { a: 1 } => 1970-01-01T00:00:00.000Z }
+worker: timers
+worker: stream [ 'aa', 'bb' ]
+worker: vm 2,4
+worker: import b number
+worker: Set(1) { 'data' }
+worker: and back
+RangeError: the end true
+exit 1
