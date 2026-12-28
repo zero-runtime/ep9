@@ -250,8 +250,9 @@ pub(super) struct Handles {
     later: Vec<Mark>,
     /// The end of the wait of the last POLL. `None`: it did not wait.
     woke: Option<Instant>,
-    /// [`WORKER_BUSY`]; the tests take another one, so that no clock decides.
+    /// [`WORKER_BUSY`] and [`BUSY`]; the tests take others, so that no clock decides.
     pub(super) worker_busy: Duration,
+    pub(super) child_busy: Duration,
     order: Order,
 }
 
@@ -268,6 +269,7 @@ impl Handles {
             later: Vec::new(),
             woke: None,
             worker_busy: WORKER_BUSY,
+            child_busy: BUSY,
             order,
         }
     }
@@ -684,7 +686,7 @@ impl Handles {
                 self.later.push(Mark { put_off, ..mark });
                 continue;
             }
-            let late = mark.at.is_some_and(|at| self.late(at, BUSY));
+            let late = mark.at.is_some_and(|at| self.late(at, self.child_busy));
             let Some(h) = self.open.get_mut(&id) else {
                 continue;
             };

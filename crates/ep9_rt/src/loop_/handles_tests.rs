@@ -359,6 +359,7 @@ fn the_end_of_a_child_comes_behind_its_streams() {
     for order in BOTH {
         let mut h = Host::new(order);
         let kit = Rc::clone(&h.kit);
+        kit.lp.core.borrow_mut().handles.child_busy = limit(false);
         kit.open(&["c", "stream", "d", "p"]);
         kit.send_from("c", Source::Pipe);
         kit.send_from("d", Source::End);
