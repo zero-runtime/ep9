@@ -94,7 +94,7 @@ pub(crate) struct Lone {
 
 /// The shim state of one eval compile: the lone surrogates of the parse text, then the
 /// placeholder swaps that [`Shim::patch`] makes and [`Shim::finish`] applies.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Shim {
     /// Sorted by `at`.
     lone: Vec<Lone>,

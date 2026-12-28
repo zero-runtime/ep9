@@ -2810,7 +2810,12 @@ impl<'a, 's> FnGen<'a, 's> {
 
     /// `acc = current value of a prepared target`. `key` is the key expression of a computed
     /// member target `o[k]` ([`key_once::computed_key`]).
-    fn get_prepared(&mut self, p: &Prepared<'a, 's>, at: u32, key: Option<&'a Expression<'a>>) {
+    fn get_prepared(
+        &mut self,
+        p: &Prepared<'a, 's>,
+        at: u32,
+        key: Option<&'a Expression<'a>>,
+    ) -> Gen {
         match p {
             Prepared::Binding(r) => self.load_ref(r, false),
             Prepared::Dynamic { r, regs } | Prepared::GlobalResolved { r, regs } => {
@@ -2824,7 +2829,7 @@ impl<'a, 's> FnGen<'a, 's> {
                     (MemberRef::SuperKeyed { home, key, pin, .. }, _) => {
                         self.super_key_once(home, key, pin)
                     }
-                    (MemberRef::Keyed { obj, key }, Some(e)) => self.key_once(obj, key, e),
+                    (MemberRef::Keyed { obj, key }, Some(e)) => self.key_once(obj, key, e)?,
                     _ => {}
                 }
                 // Each caller reads a target right after `resolve_dynamic`, so only the key's
@@ -2853,6 +2858,7 @@ impl<'a, 's> FnGen<'a, 's> {
             }
             Prepared::Pattern(_) => unreachable!("compound assignment to a pattern"),
         }
+        Ok(())
     }
 
     /// Assign `value` to a for-in/of head target or a destructuring target.
@@ -2891,7 +2897,7 @@ impl<'a, 's> FnGen<'a, 's> {
             let strict_global = self.info.strict
                 && matches!(&target, Prepared::Binding(r)
                     if matches!(r.resolution, Resolution::Global) && self.strict_at(r));
-            if strict_global && self.primitive_without_code(&a.right) {
+            if strict_global && self.primitive_without_code(&a.right)? {
                 target
             } else {
                 self.resolve_unresolvable(target)
@@ -2908,7 +2914,7 @@ impl<'a, 's> FnGen<'a, 's> {
             | AssignmentOperator::LogicalAnd
             | AssignmentOperator::LogicalNullish => {
                 let end = self.b.new_label();
-                self.get_prepared(&target, at, key);
+                self.get_prepared(&target, at, key)?;
                 match a.operator {
                     AssignmentOperator::LogicalOr => {
                         self.b.jump_if_to_boolean_true(end);
@@ -2932,7 +2938,7 @@ impl<'a, 's> FnGen<'a, 's> {
                     return Err(super::internal(format!("assignment {op:?}")));
                 };
                 let arith = arith_of(bin).expect("compound assignment is arithmetic");
-                self.get_prepared(&target, at, key);
+                self.get_prepared(&target, at, key)?;
                 if let Some(imm) = smi_operand(arith, &a.right) {
                     self.expr_pos(a.span.start);
                     self.emit_arith_smi(arith, imm);
@@ -2955,7 +2961,7 @@ impl<'a, 's> FnGen<'a, 's> {
         let at = u.argument.span().start;
         let target = self.prepare_simple(&u.argument)?;
         let target = self.resolve_dynamic(target);
-        self.get_prepared(&target, at, key_once::computed_key(&u.argument));
+        self.get_prepared(&target, at, key_once::computed_key(&u.argument))?;
         let s = self.slot(FeedbackSlotKind::BinaryOp);
         let old = (keep && !u.prefix).then(|| {
             let r = self.temp();

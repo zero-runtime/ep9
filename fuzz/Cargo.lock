@@ -124,6 +124,7 @@ dependencies = [
  "ep9_frontend",
  "ep9_http",
  "ep9_mem",
+ "ep9_platform",
  "ep9_regexp",
  "ep9_rx1",
  "ep9_unit",

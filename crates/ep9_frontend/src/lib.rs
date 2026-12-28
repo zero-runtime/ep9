@@ -1,7 +1,7 @@
 //! The front end and the only crate that imports oxc: parse, semantic, depth guard, scope pass,
 //! `BytecodeGen` with TS lowering, hint join from `.ep9h`, lone-surrogate shim and L1 cache.
 //!
-//! F1 (M0 week 3) pipeline. Everything after the pre-scan runs on the sized-stack worker:
+//! F1 (M0 week 3) pipeline. Everything after the pre-scan runs on the sized-stack worker (small jobs: l1.rs):
 //!
 //! ```text
 //! source --layer 0: prescan::estimate--> estimate > PRESCAN_CAP? --> Err(Range)

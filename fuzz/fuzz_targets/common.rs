@@ -34,6 +34,28 @@ pub fn check(result: Result<VerifiedUnit, CodegenError>) {
     }
 }
 
+/// Runs `compile` on its two threads: here, where every job goes to the front-end worker, and on a thread with
+/// the stack of an isolate that says so ([`ep9_frontend::run_small_jobs_here`]), where a short text compiles
+/// on that thread. Both answers must be the same. Gives the answer.
+#[allow(dead_code, reason = "not every target has short texts")]
+pub fn on_both_threads(
+    compile: impl Fn() -> Result<VerifiedUnit, CodegenError> + Sync,
+) -> Result<VerifiedUnit, CodegenError> {
+    let there = compile();
+    let here = std::thread::scope(|threads| {
+        let isolate = std::thread::Builder::new().stack_size(64 << 20);
+        let job = || {
+            let low = ep9_platform::current_thread_stack_bounds().map_or(0, |bounds| bounds.low);
+            ep9_frontend::run_small_jobs_here(low);
+            compile()
+        };
+        let thread = isolate.spawn_scoped(threads, job).expect("a thread");
+        thread.join().expect("no panic")
+    });
+    assert!(here == there, "the thread of the caller and the worker give 2 answers");
+    there
+}
+
 /// The ASan options of a fuzz target that runs the VM (route FUZZ-UL-M8P5; decisions log
 /// M9-PLAN-D21): `vm_asan_options!();` at the top level of the target defines
 /// `__asan_default_options`, which the ASan runtime calls once at start, before `main`. It

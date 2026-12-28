@@ -5,6 +5,7 @@
 //! AsyncGeneratorFunction; mod 4); the rest is `params NUL body`, or only the body when it has
 //! no NUL byte. The parameter text and the body are parsed apart first (function_ctor.rs F1),
 //! so text that closes the wrapper early must give a SyntaxError, never a different function.
+//! A short text compiles on the thread of the caller: `common::on_both_threads` compares.
 #![no_main]
 
 #[path = "common.rs"]
@@ -27,10 +28,7 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
         2 => FunctionCtorKind::Async,
         _ => FunctionCtorKind::AsyncGenerator,
     };
-    common::check(ep9_frontend::compile_function_ctor(
-        kind,
-        params,
-        body,
-        CompileOptions::default(),
-    ));
+    common::check(common::on_both_threads(|| {
+        ep9_frontend::compile_function_ctor(kind, params, body, CompileOptions::default())
+    }));
 });

@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! caller thread: shim text -> parse text (E8: lone surrogates, surrogate.rs), prescan (layer 0)
-//! front-end worker (own job: crate::parse / crate::semantic return on the first diagnostic):
+//! one job, on the worker or here (short texts: l1.rs); crate::parse and crate::semantic stop at the first diagnostic:
 //!   oxc_parser, Script goal -------------- fatal, or an error not in the allowed set --> Syntax
 //!   depth::check_ast_depth (layer 2) ----- too deep --------------------------------> Range
 //!   allowed set: the spans of the new.target, super.x / super[x], super(...) and #x nodes
@@ -140,7 +140,7 @@ fn compile_text(
     // E8: the shim text of a JS string (lone surrogates, U+FDD0) -> the parse text. A text with
     // no U+FDD0 comes back borrowed.
     let len = source.len();
-    let (source, mut shim) = crate::surrogate::decode(source);
+    let (source, shim) = crate::surrogate::decode(source);
     let plain = matches!(source, Cow::Borrowed(_));
     let lazy = lazy.filter(|&mode| {
         let long = len >= LazyEval::MIN_TEXT || mode == LazyMode::Force;
@@ -153,6 +153,7 @@ fn compile_text(
         && !ctx.direct
         && recognize::is_on()
         && !crate::worker::on_worker()
+        && stack != crate::l1::Stack::Here
     {
         let made = if let Some(_limit) = crate::l1::LimitScope::small_here() {
             skeleton_unit(&source, shared.as_ref(), options, mode, TextOf::Eval)
@@ -169,8 +170,11 @@ fn compile_text(
             return Ok((unit, true));
         }
     }
-    let estimate = crate::prescan::estimate(source.as_bytes(), false);
-    if estimate.depth > PRESCAN_CAP
+    // A `Function()` text has layer 0 behind it, if these are the bytes that function_ctor.rs looked at.
+    let looked_at = plain && crate::function_ctor::is_dynamic_function();
+    let estimate = (!looked_at).then(|| crate::prescan::estimate(source.as_bytes(), false));
+    if let Some(estimate) = estimate
+        && estimate.depth > PRESCAN_CAP
         && !crate::depth::layer0_off()
         && (ctx.direct || !recognized(&source, stack))
     {
@@ -180,6 +184,16 @@ fn compile_text(
     // a lent text.
     let owned = shared.map_or_else(|| source.into(), SourceText::into_own);
     let allow = Allow::from_context(ctx);
+    // A short text that keeps no parse state: here if the stack has the room, else on the worker.
+    if let Some(estimate) = estimate
+        && lazy.is_none()
+        && stack == crate::l1::WORKER
+    {
+        let job = || in_job(&owned, &allow, shim.clone(), options, None);
+        if let Some(made) = crate::l1::short_text_here(len, estimate.depth, job) {
+            return made;
+        }
+    }
     let ran = match stack {
         // A `Function()` text compiles inside a job (function_ctor.rs): never kept.
         crate::l1::Stack::Worker(bytes) if lazy.is_some() && !crate::worker::on_worker() => {
@@ -187,18 +201,29 @@ fn compile_text(
             let job = kept_job(allow, options, lazy);
             keep::run_lazy(bytes, key, job)
         }
-        _ => crate::l1::run(stack, move || {
-            let lazy = lazy.map(|mode| Lazy { mode, eager: &[] });
-            let (unit, stubs) = on_worker(&owned, &allow, &mut shim, |parsed, analysis, _| {
-                bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, lazy)
-            })?;
-            Ok((shim.finish(unit)?, stubs))
-        }),
+        _ => crate::l1::run(stack, move || in_job(&owned, &allow, shim, options, lazy)),
     };
     match ran {
         Ok(result) => result,
         Err(spawn) => Err(no_worker(spawn)),
     }
+}
+
+/// The job of a text that keeps no parse state, on the worker or here. One function, so the code of
+/// [`on_worker`] is there once for both.
+#[inline(never)]
+fn in_job(
+    source: &SourceText,
+    allow: &Allow,
+    mut shim: Shim,
+    options: CompileOptions,
+    lazy: Option<LazyMode>,
+) -> Result<(VerifiedUnit, bool), CodegenError> {
+    let lazy = lazy.map(|mode| Lazy { mode, eager: &[] });
+    let (unit, stubs) = on_worker(source, allow, &mut shim, |parsed, analysis, _| {
+        bytecodegen::lazy_unit::generate_lazy(parsed, analysis, options, lazy)
+    })?;
+    Ok((shim.finish(unit)?, stubs))
 }
 
 /// (`debug_info.rs`) The debug information of the eval code `source`, compiled with `ctx`.
@@ -650,8 +675,9 @@ fn no_stack_at(step: NoUnit) -> Option<crate::l1::LimitScope> {
     (NO_STACK_AT.get() == Some(step)).then(|| crate::l1::LimitScope::room(0))
 }
 
-/// Everything after the pre-scan, on the front-end worker: the checks and the scope pass,
-/// then `codegen`, which also gets the arena of the AST.
+/// Everything after the pre-scan, on the front-end worker or in a small job of the caller's thread
+/// (`l1::short_text_here`): the checks and the scope pass, then `codegen`, which also gets the arena
+/// of the AST.
 fn on_worker<R>(
     source: &SourceText,
     allow: &Allow,
@@ -676,9 +702,15 @@ fn on_worker<R>(
         return Err(syntax(source, parsed.diagnostics.errors()));
     }
     // Layer 2 before any walk of the AST (the walks below recurse), and the run-time budget
-    // check of layer 1 (the oxc walks below have no backstop).
+    // check of layer 1 (the oxc walks below have no backstop). On the caller (`short_text_here`),
+    // a stack stop must return `StackLimit` so the text retries on the worker, which has the room
+    // to filter permitted direct-eval diagnostics (`new.target`, `super`, `#x`). On the worker
+    // itself, keep the existing syntax-before-depth order.
     let depth = match crate::check_depth_of(&parsed.program, source) {
         Ok(depth) => depth,
+        Err(range) if range.kind == RangeErrorKind::StackLimit && !crate::worker::on_worker() => {
+            return Err(CompileError::Range(range).into());
+        }
         Err(_) if has_parse_errors => return Err(syntax(source, parsed.diagnostics.errors())),
         Err(range) => return Err(CompileError::Range(range).into()),
     };
@@ -2503,6 +2535,282 @@ mod tests {
         for (src, want) in cases {
             assert_eq!(rewritten(src), want, "{src}");
         }
+    }
+
+    /// The eval text or the `Function()` text of `what`, compiled on this thread or on its worker.
+    #[derive(Clone, Debug)]
+    enum Short {
+        Eval(String, EvalContext),
+        Function(ep9_bytecode::FunctionCtorKind, String, String),
+    }
+
+    impl Short {
+        fn compile(&self) -> Result<VerifiedUnit, CodegenError> {
+            let o = CompileOptions::default();
+            match self {
+                Self::Eval(text, ctx) => compile_eval(text, ctx, o),
+                Self::Function(kind, params, body) => {
+                    crate::compile_function_ctor(*kind, params, body, o)
+                }
+            }
+        }
+
+        /// The answer of this thread alone, which has no worker yet. `None`: the text needs one.
+        fn compile_here(&self) -> Option<Result<VerifiedUnit, CodegenError>> {
+            crate::worker::NO_THREADS.set(true);
+            let made = self.compile();
+            crate::worker::NO_THREADS.set(false);
+            // Every way out of the job gives the state of the thread back.
+            assert_eq!(crate::l1::thread_limit(), 0);
+            assert!(!crate::function_ctor::is_dynamic_function());
+            match &made {
+                Err(CodegenError::Compile(CompileError::Range(e)))
+                    if e.kind == RangeErrorKind::StackUnavailable =>
+                {
+                    None
+                }
+                _ => Some(made),
+            }
+        }
+    }
+
+    /// Runs `f` on a thread with the stack of an isolate, which has no worker yet.
+    fn as_an_isolate(f: impl FnOnce() + Send + 'static) {
+        let thread = std::thread::Builder::new().stack_size(64 << 20);
+        let job = move || {
+            let bounds = ep9_platform::current_thread_stack_bounds().expect("bounds");
+            crate::run_small_jobs_here(bounds.low);
+            f();
+        };
+        let ended = thread.spawn(job).expect("a thread").join();
+        ended.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    }
+
+    /// The contexts of an eval: indirect, and direct with each permit.
+    fn contexts() -> [EvalContext; 3] {
+        let direct = EvalContext {
+            direct: true,
+            strict: true,
+            in_function: true,
+            new_target_ok: true,
+            super_property_ok: true,
+            private_names: vec!["p".to_owned()],
+            ..EvalContext::default()
+        };
+        let field = EvalContext {
+            direct: true,
+            in_class_field_init: true,
+            ..EvalContext::default()
+        };
+        [EvalContext::default(), direct, field]
+    }
+
+    /// A short text has the same unit or the same error on the thread of the caller as on the worker, and
+    /// needs no worker.
+    #[test]
+    fn a_short_text_has_one_answer_on_both_threads() {
+        use ep9_bytecode::FunctionCtorKind::{Async, Generator, Normal};
+        let lone = |text: &str| {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let lone = units
+                .iter()
+                .map(|&u| if u == u16::from(b'~') { 0xd800 } else { u });
+            crate::eval_source_text(&lone.collect::<Vec<_>>())
+        };
+        let mut texts: Vec<String> = [
+            "",
+            "1 + 1",
+            "var a = 1; let b = 2; function f(x) { return x + a; } f(b)",
+            "'use strict'; ({ m() { return (x) => x; } })",
+            "class C { #q = 1; static { this.r = #q in this; } get g() { return this.#q; } } new C().g",
+            "new.target",
+            "super.x",
+            "o.#p",
+            "arguments",
+            "`a${1}b`; /a(b)c/gu",
+            // Errors of each step, with their positions.
+            "var a = ;",
+            "let a; let a;",
+            "\n  /(/",
+            "return 1",
+            "with (a) b",
+            "{ function* g() {} var g; }",
+            "a => { 'use strict'; delete a }",
+            "class C { accessor x = 1 }",
+        ]
+        .map(str::to_owned)
+        .into();
+        texts.extend(["'~'", "/[~]/", "/(~/u", "`${'~'}~`", "a ~ b", "'\u{fdd0}~'"].map(lone));
+        for form in crate::forms::FORMS.iter().filter(|form| !form.module) {
+            for n in [1, 3, 40] {
+                texts.push((form.build)(n));
+            }
+        }
+        let mut all = Vec::new();
+        for text in &texts {
+            all.extend(contexts().map(|ctx| Short::Eval(text.clone(), ctx)));
+            for kind in [Normal, Generator, Async] {
+                all.push(Short::Function(kind, "a, b".into(), text.clone()));
+                all.push(Short::Function(kind, text.clone(), "return 1".into()));
+            }
+        }
+        // This thread did not say where its stack ends, so each text goes to the worker.
+        assert!(all[0].compile_here().is_none());
+        let there: Vec<_> = all.iter().map(Short::compile).collect();
+        let good = there.iter().filter(|made| made.is_ok()).count();
+        assert!(
+            good > 300 && there.len() - good > 300,
+            "{good} of {}",
+            there.len()
+        );
+        as_an_isolate(move || {
+            for (short, there) in all.iter().zip(there) {
+                let here = short.compile_here();
+                assert_eq!(here.expect("no worker needed"), there, "{short:?}");
+            }
+        });
+    }
+
+    /// What sends a text to the worker: its length, its depth, and a stop of the stack. The answer is that
+    /// of the worker then.
+    #[test]
+    fn a_text_that_is_not_short_goes_to_the_worker() {
+        use crate::l1::{SHORT_DEPTH, SHORT_TEXT};
+        use ep9_bytecode::FunctionCtorKind;
+        let eval = |text: String| Short::Eval(text, EvalContext::default());
+        let body = |text: String| Short::Function(FunctionCtorKind::Normal, String::new(), text);
+        let spaces = |n: usize| format!("1{}", " ".repeat(n - 1));
+        let nested = |n: usize| format!("{}0{}", "[".repeat(n), "]".repeat(n));
+        // The text itself is one unit; for a function, the `(` and the `{` around the body are two more.
+        let depth = SHORT_DEPTH as usize - 1;
+        let estimate = crate::prescan::estimate(nested(depth).as_bytes(), false);
+        assert_eq!(estimate.depth, SHORT_DEPTH);
+        let wrapper = "(function anonymous(\n) {\n\n})".len();
+        let cases = [
+            (eval(spaces(SHORT_TEXT)), true),
+            (eval(spaces(SHORT_TEXT + 1)), false),
+            (eval(nested(depth)), true),
+            (eval(nested(depth + 1)), false),
+            (body(spaces(SHORT_TEXT - wrapper)), true),
+            (body(spaces(SHORT_TEXT - wrapper + 1)), false),
+            (body(nested(depth - 2)), true),
+            (body(nested(depth - 1)), false),
+            // An operator chain has a low estimate and a high tree. The stack stops it: about 2,750 levels
+            // in debug builds, 7,000 in release builds. The worker takes up to 20,000.
+            (eval(format!("1{}", "+1".repeat(500))), true),
+            (eval(format!("1{}", "+1".repeat(8_000))), false),
+            (body(format!("return 1{}", "+1".repeat(8_000))), false),
+            // A chain in the text that has an error behind it: SyntaxError on both ways.
+            (eval(format!("1{} ]", "+1".repeat(500))), true),
+        ];
+        let there: Vec<_> = cases.iter().map(|(short, _)| short.compile()).collect();
+        assert_eq!(there.iter().filter(|made| made.is_err()).count(), 1);
+        as_an_isolate(move || {
+            // First each text with no worker, then those that need one.
+            let here: Vec<_> = cases
+                .iter()
+                .map(|(short, _)| short.compile_here())
+                .collect();
+            for (i, ((short, stays), there)) in cases.iter().zip(there).enumerate() {
+                assert_eq!(here[i].is_some(), *stays, "case {i}");
+                let here = here[i].clone().unwrap_or_else(|| short.compile());
+                assert_eq!(here, there, "case {i}");
+            }
+        });
+        // Both caps, their layers and their positions come from the worker.
+        as_an_isolate(move || {
+            for text in ["[".repeat(16_000), format!("a{}", ".b".repeat(8_000))] {
+                let made = eval(text.clone()).compile();
+                let fresh = std::thread::spawn(move || eval(text).compile()).join();
+                assert_eq!(made, fresh.expect("no panic"));
+            }
+        });
+    }
+
+    /// A caller stack stop in `check_depth_of` must fall back to the worker before `has_parse_errors`
+    /// turns permitted direct-eval diagnostics (`new.target`, `super`, `#p`) into a SyntaxError.
+    #[test]
+    fn a_caller_stack_stop_falls_back_before_filtering_direct_eval_diagnostics() {
+        let chain = "+1".repeat(8_000);
+        let derived = EvalContext {
+            direct: true,
+            strict: true,
+            in_function: true,
+            new_target_ok: true,
+            super_property_ok: true,
+            super_call_ok: true,
+            private_names: vec!["p".to_owned()],
+            ..EvalContext::default()
+        };
+        let cases = [
+            // Permitted `new.target` with a flat chain that fits 16 KiB and layer 0, but exceeds
+            // the caller's `SMALL_ROOM` pass budget in both debug and release builds.
+            (Short::Eval(format!("new.target; 1{chain}"), direct()), true),
+            (
+                Short::Eval(format!("super(); super.x; this.#p; 1{chain}"), derived),
+                true,
+            ),
+            // Permitted `new.target` plus a real non-fatal parse error (`super.x` not permitted):
+            // the worker filters `new.target` out and reports only `super.x`.
+            (
+                Short::Eval(format!("new.target; super.x; 1{chain}"), direct()),
+                false,
+            ),
+        ];
+        for (short, _) in &cases {
+            let Short::Eval(text, _) = short else {
+                unreachable!()
+            };
+            assert!(text.len() <= crate::l1::SHORT_TEXT, "len {}", text.len());
+            let est = crate::prescan::estimate(text.as_bytes(), false);
+            assert!(est.depth <= crate::l1::SHORT_DEPTH, "depth {}", est.depth);
+        }
+        let there: Vec<_> = cases.iter().map(|(short, _)| short.compile()).collect();
+        for ((_, expect_ok), made) in cases.iter().zip(&there) {
+            assert_eq!(made.is_ok(), *expect_ok, "worker result: {made:?}");
+        }
+        // The third case must report `super`, not `new.target`.
+        match &there[2] {
+            Err(CodegenError::Compile(CompileError::Syntax(e))) => {
+                assert!(e.first().message.contains("super"), "{}", e.first().message);
+            }
+            other => panic!("expected SyntaxError for super.x, got {other:?}"),
+        }
+        as_an_isolate(move || {
+            // First each text with no worker yet, then with the worker.
+            let here: Vec<_> = cases
+                .iter()
+                .map(|(short, _)| short.compile_here())
+                .collect();
+            for (i, ((short, _), there)) in cases.iter().zip(there).enumerate() {
+                assert!(
+                    here[i].is_none(),
+                    "case {i} must fall back to the worker on StackLimit"
+                );
+                assert_eq!(short.compile(), there, "case {i}");
+            }
+        });
+        // On a small worker itself (`worker::on_worker()`), preserve the existing worker ordering:
+        // parse diagnostics win over a depth/stack stop.
+        let small = crate::l1::Stack::Worker(4 << 20);
+        let text = format!("new.target; 1{chain}");
+        let on_small_worker = std::thread::spawn(move || {
+            compile_eval_at(
+                &text,
+                &EvalContext::default(),
+                CompileOptions::default(),
+                small,
+            )
+        })
+        .join()
+        .expect("no panic");
+        assert!(
+            matches!(
+                on_small_worker,
+                Err(CodegenError::Compile(CompileError::Syntax(_)))
+            ),
+            "small worker must keep syntax-before-depth ordering, got {on_small_worker:?}"
+        );
     }
 
     /// The second depth check (W2): the rewrite puts a block around the body of each `if`, so a

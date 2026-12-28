@@ -1,5 +1,5 @@
-//! The sized-stack worker: every parse, semantic and scope pass runs on a thread whose stack is
-//! sized for the depth cap (01-front-end §5 "Parse path", §6).
+//! The sized-stack worker: every parse, semantic and scope pass runs on a thread whose stack is sized for the
+//! depth cap (01-front-end §5 "Parse path", §6), but for the small jobs that the caller runs itself (l1.rs).
 //!
 //! ```text
 //! caller thread                          front-end worker (one per caller thread, kept alive)

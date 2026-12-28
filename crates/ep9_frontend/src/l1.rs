@@ -6,6 +6,7 @@
 //! inline entry (Stack::Inline)     the same line at the front-end entry; inline only if
 //!                                  limit >= low + RED, else the worker
 //! small job (LimitScope::small)     limit = sp_entry - SMALL_ROOM, here or on the worker
+//! short text (short_text_here)     the same line, here only; a RangeError there: ask the worker
 //! each oxc parse (regex_check)     L1Config { limit }: at each recursion entry of the patched
 //!                                  oxc_parser (third_party/patches/oxc/0002), sp >= limit, else a
 //!                                  sticky stop --> ParserReturn::stack_limit_hit
@@ -26,6 +27,10 @@
 //!   that compiles at its first call needs no other thread. The limit is [`SMALL_ROOM`] below the
 //!   entry on both threads: the answer does not depend on the caller's stack. A stop is no error
 //!   of the text: it takes the full path.
+//! - A short text with a low estimate of layer 0 ([`short_text_here`]) takes the full path on the thread
+//!   of the caller, in the same room, if it is there: an eval of 200 bytes compiles in 15 to 40 us, and the
+//!   way to the worker and back took as long. The checks above stop a text that needs more stack (a long
+//!   chain of operators has a low estimate). It then compiles on the worker, and that answer counts.
 //! - The stop is sticky twice. oxc keeps its flag outside the checkpoint state (a rewind drops a
 //!   fatal error), and [`L1Config`] sets its limit to `usize::MAX` at the first stop, so after a
 //!   rewind every later site stops at once.
@@ -49,20 +54,22 @@ use crate::stack::{
     PASS_PER_LEVEL, RED, REGEX_PER_GROUP, SAFETY_DEN, SAFETY_NUM, SMALL_ROOM, WORKER_STACK_BYTES,
 };
 use crate::worker::{self, SpawnError};
+use crate::{CodegenError, CompileError};
 
 thread_local! {
     /// The stack limit of this thread: 0 when none is set.
     static LIMIT: Cell<usize> = const { Cell::new(0) };
-    /// The lowest address of this thread's stack ([`run_small_jobs_here`]); 0: not known.
-    static STACK_LOW: Cell<usize> = const { Cell::new(0) };
+    /// The lowest address of this thread's stack ([`run_small_jobs_here`]) and its end; 0: not known.
+    static STACK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
 }
 
 /// The stack of this thread ends at the address `low` (`ep9_platform`'s
-/// `current_thread_stack_bounds`). The front end then compiles short lazy texts and single
-/// functions on this thread when they fit, not on its worker. A host calls it on the thread of
-/// an isolate; without the call every compile uses the worker.
+/// `current_thread_stack_bounds`). The front end then compiles short eval texts, `Function()` texts,
+/// lazy texts and single functions on this thread when they fit, not on its worker. A host calls it on
+/// the thread of an isolate; without the call every compile uses the worker.
 pub fn run_small_jobs_here(low: usize) {
-    STACK_LOW.set(low);
+    let bounds = ep9_platform::current_thread_stack_bounds();
+    STACK.set(bounds.map_or((0, 0), |bounds| (low, bounds.high)));
 }
 
 /// The stack pointer at the call site (the form of `ep9_platform::stack::stack_pointer`).
@@ -160,11 +167,15 @@ impl LimitScope {
     }
 
     /// [`LimitScope::small`] for a job on the thread of an isolate. `None`: the job goes to the
-    /// worker, because the host did not say where the stack ends, or the room is not there.
+    /// worker, because the host did not say where the stack ends, the room is not there, or the code
+    /// runs on another stack than that of the thread (a fiber of the host).
     pub(crate) fn small_here() -> Option<Self> {
-        let low = STACK_LOW.get();
-        let room = stack_address().checked_sub(low)?;
-        (low != 0 && room >= SMALL_ROOM + RED).then(Self::small)
+        let sp = stack_address();
+        Self::has_room(sp, STACK.get()).then(Self::small)
+    }
+
+    fn has_room(sp: usize, (low, high): (usize, usize)) -> bool {
+        low != 0 && sp < high && sp.saturating_sub(low) >= SMALL_ROOM + RED
     }
 
     /// Test only: a limit `room` bytes below this point, to reach the backstops of the passes on
@@ -309,6 +320,8 @@ pub(crate) enum Stack {
         expect(dead_code, reason = "no public entry yet (H01 B1); T-INLINE tests it")
     )]
     Inline { low: usize },
+    /// In the job on the caller's thread that asks, with the limit of that job ([`short_text_here`]).
+    Here,
 }
 
 /// The stack of every public entry.
@@ -340,7 +353,38 @@ where
             }
             worker::run(WORKER_STACK_BYTES, job)
         }
+        Stack::Here => Ok(job()),
     }
+}
+
+/// The longest text of [`short_text_here`]: the compile of a longer one takes more than 30 times as long as
+/// the way to the worker, and its tables stay out of the heap of the isolate's thread.
+pub(crate) const SHORT_TEXT: usize = 16 << 10;
+/// The highest layer 0 estimate of [`short_text_here`], in units of the pre-scan. Usual code is below 60. A
+/// text of this depth touches less than 0.6 MB of the stack in a release build.
+pub(crate) const SHORT_DEPTH: u32 = 200;
+
+// [`SMALL_ROOM`] holds the parse of such a text with the margin. The passes have their checks.
+const _: () = assert!(SHORT_DEPTH as usize <= crate::stack::SMALL_PARSE);
+
+/// Runs `job` on this thread as a small job: every step after layer 0 for a text of `bytes` bytes with the
+/// layer 0 estimate `depth`, that of the full path.
+///
+/// `None`: the caller asks its worker. Either the job has not run, or its result is a RangeError. That can
+/// be a stop of this stack, and the worker has the room for every text within the caps. So a result never
+/// depends on the stack of the caller.
+pub(crate) fn short_text_here<R>(
+    bytes: usize,
+    depth: u32,
+    job: impl FnOnce() -> Result<R, CodegenError>,
+) -> Option<Result<R, CodegenError>> {
+    if bytes > SHORT_TEXT || depth > SHORT_DEPTH || worker::on_worker() {
+        return None;
+    }
+    let _limit = LimitScope::small_here()?;
+    let made = job();
+    let range = matches!(made, Err(CodegenError::Compile(CompileError::Range(_))));
+    (!range).then_some(made)
 }
 
 #[cfg(test)]
@@ -619,6 +663,45 @@ mod tests {
             result.err()
         );
         assert!(below_limit() && backstop(0));
+    }
+
+    /// Which stacks have the room of a small job. A stack pointer outside of the stack of the thread is that
+    /// of a fiber, and nobody knows where that one ends.
+    #[test]
+    fn a_small_job_needs_room_on_the_stack_of_its_thread() {
+        let (start, high) = (1 << 30, (1 << 30) + (64 << 20));
+        let least = start + SMALL_ROOM + RED;
+        let has = |sp| LimitScope::has_room(sp, (start, high));
+        assert!(has(least) && has(high - 1));
+        for sp in [
+            0,
+            start - 1,
+            start,
+            least - 1,
+            high,
+            high + (1 << 30),
+            usize::MAX,
+        ] {
+            assert!(!has(sp), "{sp:#x}");
+        }
+        assert!(
+            !LimitScope::has_room(high - 1, (0, 0)),
+            "the host said nothing"
+        );
+        assert!(
+            !LimitScope::has_room(high - 1, (0, high)),
+            "the host does not know"
+        );
+        // The real thing: this thread, then a host that names another stack.
+        on_big_thread(|| {
+            assert!(LimitScope::small_here().is_none());
+            run_small_jobs_here(low());
+            assert!(LimitScope::small_here().is_some());
+            run_small_jobs_here(stack_address() - (1 << 20));
+            assert!(LimitScope::small_here().is_none());
+            run_small_jobs_here(0);
+            assert!(LimitScope::small_here().is_none());
+        });
     }
 
     /// The child env var of the layer-1 tests (depth_tests.rs uses it with its own test names).

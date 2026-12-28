@@ -12,7 +12,7 @@
 //! eager entry, the same input
 //!   resume ----------------- a request -------> the eager unit E from the same state
 //!   E <------------------------ E ------------- the frame returned: the state is dropped
-//! any other job, release_kept, 2 s idle timeout, thread end -> the frame returns: state dropped
+//! any other job of the worker, release_kept, 2 s idle timeout, thread end -> the frame returns: state dropped
 //! ```
 //!
 //! | # | Rule | Why |
@@ -523,6 +523,24 @@ mod tests {
             assert!(lazy("(function anonymous(a\n) {\nreturn a\n})", &ctx));
             assert_eq!(function().to_bytes(), want.to_bytes());
             assert_eq!(keep_counts(), counts(1, 0, 1));
+        });
+    }
+
+    /// A short text that compiles on the thread of the caller is no job of the worker: the state stays.
+    #[test]
+    fn a_short_text_on_the_thread_of_the_caller_leaves_the_state() {
+        guarded_on(thread::Builder::new().stack_size(64 << 20), || {
+            let bounds = ep9_platform::current_thread_stack_bounds().expect("bounds");
+            let ctx = EvalContext::default();
+            let want = fresh(TEXT, &ctx).expect("compiles").to_bytes();
+            for (here, after) in [(true, counts(1, 1, 0)), (false, counts(2, 1, 1))] {
+                crate::run_small_jobs_here(if here { bounds.low } else { 0 });
+                assert!(lazy(TEXT, &ctx));
+                assert!(eager("1 + 1", &ctx).is_ok() && eager("1 +", &ctx).is_err());
+                assert_eq!(worker::kept_key().is_some(), here);
+                assert_eq!(eager(TEXT, &ctx).expect("compiles").to_bytes(), want);
+                assert_eq!(keep_counts(), after);
+            }
         });
     }
 
