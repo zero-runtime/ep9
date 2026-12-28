@@ -1005,6 +1005,30 @@ impl<'s> Cx<'s> {
         ready::are_plain_views(rt, &all)
     }
 
+    /// IsLooselyEqual (§7.2.15): `a == b`. May run JS (`ToPrimitive` on an object against a primitive)
+    /// and throw. GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let one_str = cx.new_string("1")?;
+    ///     assert!(cx.is_loosely_equal(Local::int32(1), one_str)?);
+    ///     assert!(cx.is_loosely_equal(Local::null(), Local::undefined())?);
+    ///     assert!(!cx.is_loosely_equal(Local::number(f64::NAN), Local::number(f64::NAN))?);
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    #[inline]
+    pub fn is_loosely_equal(
+        &mut self,
+        a: impl Into<Local<'s>>,
+        b: impl Into<Local<'s>>,
+    ) -> JsResult<bool> {
+        crate::conv::loose_equals(self.cx, a.into().bits(), b.into().bits())
+    }
+
     /// The pending error of a byte copy (ABI rule R4).
     fn bytes_result<T>(&mut self, r: Result<T, Fail>) -> JsResult<T> {
         r.map_err(|f| match f {
@@ -1682,6 +1706,38 @@ mod tests {
             let n = rt.shapes.proto_epoch.replace(shape::EPOCH_SATURATED);
             assert_eq!(cx.prototype_changes(), None, "the count is full");
             rt.shapes.proto_epoch.set(n);
+        });
+    }
+
+    /// `is_loosely_equal` matches §7.2.15 across numbers, strings, booleans, nullish, BigInts,
+    /// symbols and ToPrimitive objects.
+    #[test]
+    fn is_loosely_equal_follows_abstract_equality() {
+        with_cx(|cx, _rt| {
+            let one_s = cx.new_string("1").unwrap();
+            let zero_s = cx.new_string("").unwrap();
+            let big1 = cx.bigint_from_i128(1).unwrap();
+            let sym = cx.new_symbol(Local::undefined()).unwrap();
+            assert!(cx.is_loosely_equal(Local::int32(1), one_s).unwrap());
+            assert!(cx.is_loosely_equal(Local::int32(0), zero_s).unwrap());
+            assert!(cx.is_loosely_equal(Local::boolean(true), one_s).unwrap());
+            assert!(
+                cx.is_loosely_equal(Local::null(), Local::undefined())
+                    .unwrap()
+            );
+            assert!(
+                cx.is_loosely_equal(Local::number(-0.0), Local::number(0.0))
+                    .unwrap()
+            );
+            assert!(cx.is_loosely_equal(big1, Local::int32(1)).unwrap());
+            assert!(cx.is_loosely_equal(big1, one_s).unwrap());
+            assert!(!cx.is_loosely_equal(Local::null(), Local::int32(0)).unwrap());
+            assert!(
+                !cx.is_loosely_equal(Local::number(f64::NAN), Local::number(f64::NAN))
+                    .unwrap()
+            );
+            assert!(!cx.is_loosely_equal(sym, one_s).unwrap());
+            assert!(cx.is_loosely_equal(sym, sym).unwrap());
         });
     }
 }

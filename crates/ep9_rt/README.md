@@ -710,7 +710,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `node:buffer`, the global `Buffer` | `src/node/buffer/` | `from`, `alloc`, `allocUnsafe`, `concat`, `byteLength`, `isBuffer`, `isEncoding`, `compare`, `equals`, `toString`, `write`, `copy`, `fill`, `slice`, `subarray`, `indexOf`, `lastIndexOf`, `includes`, `toJSON`, `read*` and `write*` for numbers, `swap16` to `swap64`, `asciiSlice` to `utf8Write`, `copyBytesFrom`; `transcode`, `isUtf8`, `isAscii`, `SlowBuffer`, `atob`, `btoa`; utf8, utf16le, latin1, ascii, hex, base64, base64url; node's pool. Not here: `Blob`, `File`, `resolveObjectURL` |
 | `node:fs`, `node:fs/promises` | `fs.rs`, `fs/`, `lib/fs_async.js`; the section below | all but the functions named below |
 | `node:string_decoder` | `string_decoder.rs` | all |
-| `node:assert`, `node:assert/strict` | `assert.rs`, `lib/assert.js` | all but `CallTracker` |
+| `node:assert`, `node:assert/strict` | `src/node/assert/` (Rust only) | all but `CallTracker` |
 | `node:stream`, `node:stream/consumers` | `stream.rs`, `lib/stream.js` | `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `finished`, `addAbortSignal`; `text` |
 | `node:crypto`, the global `crypto` | `crypto.rs`, `crypto/` (Rust only) | `createHash`, `hash`, `getHashes` with md5, sha1, sha224, sha256, sha384, sha512; `randomBytes`, `randomFill`, `randomFillSync`, `randomInt`, `randomUUID`, `randomUUIDv7`, `getRandomValues`, `timingSafeEqual`, `constants`. Each other function throws an error with its name |
 | `node:child_process` | `child.rs`, `child/`, `lib/child_process.js` | all but `fork`, an `'ipc'` stream and streams for the descriptors from 3 on (each throws an error with its name) |
@@ -751,8 +751,8 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
   to a full one) goes to a helper thread: at most one for the reads and one for the writes of an open
   file (`fs/work.rs`). The others, and all regular files but for a large copy, stay in the calling thread.
 - Errors have node's `code`, `errno`, `syscall`, `path` and text on each system (`fs/error.rs`).
-- A failed `assert.ok(x)` shows the expression, as node does. ep9 reads the source line from the
-  file again; for code with no file (`eval`) the message is `0 == true`.
+- A failed `assert.ok(x)` shows the expression, as node does, from the unit's in-memory source
+  (including `eval`) or by reading the file from disk when a unit embeds no source.
 - A `Hash` becomes a stream at the first use of a name of a stream (node: LazyTransform). It keeps up to
   1 MiB of the strings, in at most 1,024 pieces, and gives them to the hash in one call. A view goes there
   at once (its owner can write into it before `digest()`), and so do more than 4 KiB of decoded text; a
@@ -844,10 +844,10 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 
 - `node:util`, `node:util/types` and `node:sys` (DEP0025) are made at their first use (no cost
   at startup). `src/node/util.rs` holds the Rust parts (the `util.types` checks, `format`,
-  `formatWithOptions`, `markPromiseAsHandled`); `src/node/lib/util.js` (a port of node's
-  `lib/util.js` and its internal files), `lib/inspect.js` (inspect options, colors, styles)
-  and `lib/comparisons.js` (`isDeepStrictEqual`, a port of
-  `lib/internal/util/comparisons.js`) are embedded JS (MIT: `THIRD-PARTY-LICENSE`). Each one
+  `formatWithOptions`, `markPromiseAsHandled`), and `src/node/assert/compare.rs` holds
+  `isDeepStrictEqual` in Rust (a port of `lib/internal/util/comparisons.js`, MIT:
+  `THIRD-PARTY-LICENSE`); `src/node/lib/util.js` (a port of node's `lib/util.js` and its
+  internal files) and `lib/inspect.js` (inspect options, colors, styles) are embedded JS. Each one
   takes the built-ins that it calls when it runs (a later user patch does not change it).
 - `src/node/inspect.rs` is node's `formatValue` in Rust for `util.inspect`, `console.log`,
   `util.format` and the `%o`/`%O`/`%s` directives: all 12 options, `inspect.defaultOptions`,

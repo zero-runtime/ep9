@@ -39,7 +39,7 @@ impl Text {
         parts.iter().for_each(|part| self.push(part));
     }
 
-    fn push_units(&mut self, more: &[u16]) {
+    pub(crate) fn push_units(&mut self, more: &[u16]) {
         let units = self.units.get_or_insert_with(|| {
             let text = std::mem::take(&mut self.text);
             text.encode_utf16().collect()
