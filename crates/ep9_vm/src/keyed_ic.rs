@@ -1210,7 +1210,7 @@ pub(crate) fn literal_element(
     let Flow::Record(r) = grow_lean::<true>(st, a, i, v, s) else {
         return false;
     };
-    if profile::records(st.cx) {
+    if profile::records_at(st.fp) {
         profile::record(st, r);
     }
     #[cfg(test)]
@@ -1262,7 +1262,7 @@ fn front_hit(cx: &mut Cx, at: (*const u8, *mut u64), o: u64, k: u64, v: u64, s: 
     match set_whole(st, o, k, v, s) {
         Flow::Next => true,
         Flow::Record(r) => {
-            if profile::records(st.cx) {
+            if profile::records_at(st.fp) {
                 profile::record(st, r);
             }
             true

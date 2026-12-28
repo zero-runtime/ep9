@@ -429,10 +429,12 @@ embed (not core): impl ExecOptions :: pub const fn jitless() -> ExecOptions
 embed (not core): impl ExecOptions :: pub const fn preset(&self) -> Preset
 embed (not core): impl Feedback :: pub const FULL: Feedback
 embed (not core): impl Feedback :: pub const ICS_ONLY: Feedback
+embed (not core): impl Feedback :: pub const WINDOW: Feedback
 embed (not core): impl Feedback :: pub const fn name(self) -> &'static str
 embed (not core): impl Feedback :: pub fn from_name(&str) -> Option<Feedback>
 embed (not core): impl FunctionRef<'_> :: pub fn accessor_site(self, &ep9_bytecode::Instruction<'_>) -> bool
 embed (not core): impl FunctionRef<'_> :: pub fn private_site(self, &ep9_bytecode::Instruction<'_>) -> bool
+embed (not core): impl FunctionRef<'_> :: pub fn quiet_site(self, &ep9_bytecode::Instruction<'_>) -> bool
 embed (not core): impl InterruptHandle :: pub fn request(&self, Box<dyn FnOnce() + Send>)
 embed (not core): impl Isolate :: #[doc(hidden)] pub fn debug_stress(&mut self)
 embed (not core): impl Isolate :: pub fn builtin_table(&self) -> Option<&'static BuiltinTable>
@@ -1439,7 +1441,9 @@ abi: impl<'s> Cx<'s> :: pub fn regexp_split_direct(&mut self, impl Into<Local<'s
 embed (not core): iterator: no item in the source text (a macro makes it: M3-P3-H20-GOLDEN-LIMIT)
 path: ep9_vm::internals::regexp_iterator = regexp::match_all::iterator as regexp_iterator
 embed (not core): impl Isolate :: pub fn request_ended(&mut self)
+embed (not core): impl TierCx<'_> :: pub fn records_came(&self) -> bool
 embed (not core): impl TierCx<'_> :: pub fn runs_on(&self, FunctionRef<'_>, u32) -> bool
+embed (not core): impl TierCx<'_> :: pub fn waits_for_records(&self, FunctionRef<'_>) -> bool
 embed (not core): impl FunctionRef<'_> :: pub fn loop_polls(self, &ep9_bytecode::Instruction<'_>) -> u32
 abi: impl<'s> Cx<'s> :: pub fn run_script_in_wrapper(&mut self, VerifiedUnit, &str, u32) -> JsResult<Local<'s>>
 embed (not core): #[derive(Clone, Copy, Debug, PartialEq, Eq)] #[non_exhaustive] pub enum ModuleFailure<'a> { Host, Attribute { key: &'a str, value: &'a str, referrer: &'a str, specifier: &'a str }, Export { module: &'a str, importer: &'a str, specifier: &'a str, name: &'a str }, Ambiguous { importer: &'a str, specifier: &'a str, name: &'a str }, Json { module: &'a str, message: &'a str } }

@@ -102,7 +102,7 @@ use ep9_baseline::request::flags;
 use ep9_baseline::{Class, Control, GENERATOR_LIST_MAX, Miss, Seam, class_of};
 use ep9_bytecode::{Constant, Instruction, Opcode, OpcodeFlags as F, OperandScale, RuntimeId};
 use ep9_vm::IsolateConfig;
-use ep9_vm::tier::{FunctionRef, HOTNESS_MAX, HotReason, SiteUse, is_lean_step};
+use ep9_vm::tier::{FunctionRef, HOTNESS_MAX, HotReason, SiteUse, TierCx, is_lean_step};
 
 /// The family of the processor. The unit is 1 instruction on aarch64 and 0.1 ns on x86-64.
 const X64: bool = cfg!(target_arch = "x86_64");
@@ -212,12 +212,22 @@ const DEPTH_MAX: u32 = 4;
 
 /// True if a sample with the reason `reason` compiles `f` to code of the form `control` (the
 /// module docs). `f` has a vector.
-pub(crate) fn pays(f: FunctionRef<'_>, reason: HotReason, control: Control) -> bool {
+pub(crate) fn pays(
+    cx: &TierCx<'_>,
+    f: FunctionRef<'_>,
+    reason: HotReason,
+    control: Control,
+) -> bool {
     // The entry code of a unit runs once, and T1 code starts at the next call.
     if f.function_id() == 0 || f.bytecode().len() > SIZE_MAX {
         return false;
     }
-    let Some(ask) = asks(f.tier().hotness(), f.tier().direct(), reason) else {
+    let Some(ask) = asks(
+        f.tier().hotness(),
+        f.tier().direct(),
+        reason,
+        cx.records_came(),
+    ) else {
         return false;
     };
     let few_calls = f.calls() < IsolateConfig::DEFAULT_FEEDBACK_THRESHOLD;
@@ -233,7 +243,10 @@ pub(crate) fn pays(f: FunctionRef<'_>, reason: HotReason, control: Control) -> b
         Control::Threaded => DISPATCH,
         Control::Nested => DISPATCH_N,
     };
-    ep9_vm::tier::STRESS || gain_from(f, control, bound).is_some_and(|gain| gain >= bound)
+    let pays =
+        ep9_vm::tier::STRESS || gain_from(f, control, bound).is_some_and(|gain| gain >= bound);
+    // The other questions come right after a period with records.
+    pays && !(ask == Ask::Direct && cx.waits_for_records(f))
 }
 
 /// What a sample asks ([`asks`]).
@@ -252,7 +265,9 @@ enum Ask {
 ///
 /// The first sample decides nothing: a function with few calls gets its vector right before it, so each
 /// site would count as inline, and many functions never get a second one.
-fn asks(hotness: u32, direct: u32, reason: HotReason) -> Option<Ask> {
+///
+/// `again`: the last question waited for new records ([`TierCx::records_came`]), and this sample brings them.
+fn asks(hotness: u32, direct: u32, reason: HotReason, again: bool) -> Option<Ask> {
     #[cfg(test)]
     let first = tests::FIRST.get();
     #[cfg(not(test))]
@@ -260,7 +275,7 @@ fn asks(hotness: u32, direct: u32, reason: HotReason) -> Option<Ask> {
     let need = (DIRECT + hotness / DIRECT_PART).min(DIRECT_MAX);
     // The first sample with enough direct calls asks too: a callee gets its code right after its caller.
     let turn = hotness.is_power_of_two() && hotness > 1;
-    if reason == HotReason::CallPoll && direct >= need && (turn || direct == need) {
+    if reason == HotReason::CallPoll && direct >= need && (turn || direct == need || again) {
         return Some(Ask::Direct);
     }
     let early = reason != HotReason::LoopPoll && hotness < first;
@@ -496,6 +511,13 @@ fn blocks(f: FunctionRef<'_>, control: Control, code: &Code<'_>) -> Vec<Block> {
         };
         block.loops = loops;
         block.add(weight, used);
+        // (In form N: a call costs `CALL_N` there. In form T such a function gains with code.)
+        block.quiet |= control == Control::Nested && used == SiteUse::Plain && f.quiet_site(&insn);
+        block.sure |= used == SiteUse::Unused
+            && !matches!(
+                insn.opcode,
+                Opcode::GetNamedProperty | Opcode::GetNamedPropertyStar
+            );
         each_target(f, &insn, |to| block.to.push(to));
         let flags = insn.opcode.info().flags;
         if [F::JUMP, F::SWITCH, F::TERMINATOR]
@@ -611,6 +633,11 @@ fn leave_loops(blocks: &mut [Block], ways: &Ways) {
 /// So the exits of a `for-of` loop that close its iterator count nothing: only a throw or a `break`
 /// takes them.
 ///
+/// In form N under the feedback mode `window` nothing is known of a block if each of its sites with no record
+/// that keeps one of its runs is a named load, and another site is a quiet one (`FunctionRef::quiet_site`). It can
+/// be the call of a method of a number, and `full` would show that it ran. So it counts as one that runs. (As one
+/// that never ran it left the 2 calls of a loop out, and the program took longer than in T0 on Windows.)
+///
 /// No IC keeps a named load from a number, a boolean or a symbol, so a block with such a load looks as
 /// if it never ran, and by the flow the blocks behind it too. The entry of the function ran for sure.
 /// For another block the flow is not believed, and each block with no record counts nothing by itself
@@ -630,7 +657,10 @@ fn never_run(blocks: &mut [Block], ways: &mut Ways, returned: bool, flow: bool) 
     let rare = |i: &usize| blocks[*i].never || ways.ins[*i] == 0;
     let rare: Vec<usize> = (0..blocks.len()).filter(rare).collect();
     ways.close(blocks, rare, None);
-    let unused = |i: &usize| !blocks[*i].never && blocks[*i].unused && !blocks[*i].ran;
+    let unused = |i: &usize| {
+        let b = &blocks[*i];
+        !b.never && b.unused && !b.ran && (b.sure || !b.quiet)
+    };
     let unused: Vec<usize> = (0..blocks.len()).filter(unused).collect();
     if unused.is_empty() {
         return;
@@ -830,6 +860,10 @@ struct Block {
     ran: bool,
     /// A site that keeps a record of its runs has none.
     unused: bool,
+    /// One of these is no named load, so no receiver explains it.
+    sure: bool,
+    /// Another site would have a record of its runs under the feedback mode `full` ([`never_run`]).
+    quiet: bool,
     /// It counts nothing ([`never_run`]).
     never: bool,
     /// The targets of its last instruction.
@@ -887,7 +921,7 @@ mod tests {
     use ep9_vm::tier::{
         FunctionRef, HOTNESS_MAX, HotReason, TierCx, TierHooks, TierStart, TierState, TierWord,
     };
-    use ep9_vm::{Dispatch, ExecOptions, Isolate, IsolateConfig, Local};
+    use ep9_vm::{Dispatch, ExecOptions, Feedback, Isolate, IsolateConfig, Local};
 
     use super::{
         Ask, Block, CHAR, Code, DISPATCH, DISPATCH_N, EARLY, FIRST_CALLS, GENERATOR, HOST, INLINE,
@@ -903,6 +937,8 @@ mod tests {
         /// `FIRST_CALLS`. The other tests ask from the hotness 2 on: a test cannot run 80,000 calls of
         /// each function in a debug build.
         pub(super) static FIRST: Cell<u32> = const { Cell::new(2) };
+        /// The feedback mode of the programs of this test: each record, or as the library (`window`).
+        static MODE: Cell<Feedback> = const { Cell::new(Feedback::FULL) };
         static SAMPLES: RefCell<Vec<Sample>> = const { RefCell::new(Vec::new()) };
         /// The samples of the script and of each part of `Turns` that ended.
         static PARTS: RefCell<Vec<Vec<Sample>>> = const { RefCell::new(Vec::new()) };
@@ -968,6 +1004,8 @@ mod tests {
     fn run(dispatch: Dispatch, exec: ExecOptions, src: &str, turns: Turns) -> i32 {
         let config = IsolateConfig {
             dispatch,
+            // Only the test of the typed arrays needs a builtin.
+            builtins: src.contains("Uint8Array").then_some(&ep9_builtins::TABLE),
             ..IsolateConfig::default()
         };
         let mut iso = Isolate::new_with(config, exec).expect("an isolate");
@@ -1052,6 +1090,7 @@ mod tests {
         };
         crate::permit::grant_for_tests();
         let src = src.to_owned();
+        let feedback = MODE.get();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .stack_size(64 << 20)
@@ -1059,6 +1098,7 @@ mod tests {
                 let want = run(dispatch, ExecOptions::jit(), &src, turns);
                 PARTS.with(RefCell::take);
                 let exec = ExecOptions::jit().tier_hooks(table, TierStart::Sampled);
+                let exec = exec.feedback(feedback);
                 let got = run(dispatch, exec, &src, turns);
                 assert_eq!(got, want, "the sampled tier against T0");
                 let _ = tx.send((PARTS.with(RefCell::take), ENDS.get()));
@@ -1081,11 +1121,13 @@ mod tests {
         of(s, name).iter().any(|s| s.3 == TierState::Installed)
     }
 
-    /// Each sample of `name` finds a loss, and the function stays Idle: a later one may ask again.
+    /// Each sample of `name` finds a loss, and the function stays Idle: a later one may ask again. (Under
+    /// `window` the first one can come before the first record, and it decides nothing.)
     fn loses(s: &[Sample], name: &str) -> bool {
+        let window = MODE.get() == Feedback::WINDOW;
         of(s, name)
             .iter()
-            .all(|s| s.3 == TierState::Idle && s.2 < 0)
+            .all(|s| s.3 == TierState::Idle && (s.2 < 0 || window && s.4.hotness() == 1))
     }
 
     /// The poll of a loop with 1 call comes at the loop: the leaf has only the samples of the
@@ -1344,8 +1386,19 @@ mod tests {
             (3, 2, Loop, None),
             (4, 9, Loop, Some(Ask::Dispatch)),
         ] {
-            let got = asks(hotness, direct, reason);
+            let got = asks(hotness, direct, reason, false);
             assert_eq!(got, want, "{hotness} {direct} {reason:?}");
+        }
+        // After a question that waited for records, each direct call asks, and nothing else does.
+        for (hotness, direct, reason, want) in [
+            (10, 4, T1, Some(Ask::Direct)),
+            (17, 4, T1, Some(Ask::Direct)),
+            (17, 3, T1, None),
+            (10, 0, T0, None),
+            (10, 4, Loop, None),
+        ] {
+            let got = asks(hotness, direct, reason, true);
+            assert_eq!(got, want, "{hotness} {direct} {reason:?}, again");
         }
     }
 
@@ -1372,7 +1425,11 @@ mod tests {
             // No IC keeps a load from a number, and the site before it shows that the block runs.
             ("r = y.v; r = x.v;", "A, A", "i, A"),
         ];
-        for (text, gains, loses_with) in rows {
+        for (k, (text, gains, loses_with)) in rows.into_iter().enumerate() {
+            // (`window` keeps no record of a double: `a_counter_that_is_a_double_gets_code_under_window`.)
+            if MODE.get() == Feedback::WINDOW && matches!(k, 1 | 2) {
+                continue;
+            }
             let Some(s) = samples(
                 Control::Threaded,
                 &format!(
@@ -1977,6 +2034,223 @@ mod tests {
         }
     }
 
+    /// The same choice with the feedback mode of the library, where T0 records only in its cold bodies, in the
+    /// period before each question: these tests again.
+    #[test]
+    fn the_choice_is_the_same_with_the_records_of_a_window() {
+        MODE.set(Feedback::WINDOW);
+        a_leaf_of_a_loop_gets_code();
+        a_function_of_calls_stays_in_t0_in_form_n();
+        a_call_from_rust_needs_a_larger_gain();
+        a_function_of_steps_stays_in_t0();
+    }
+
+    /// Under `window` a double at an int32 operator (`x + 1`, `x++`) leaves no record, as the fast body runs it.
+    /// So a function of such counters gets its code at the second sample, and under `full` none: there the site
+    /// counts as a table call. (Code is right for a loop of them: such a program took 22% to 37% less time with
+    /// it, on a Neoverse N2, an EPYC 7763 and a Xeon 8370C.)
+    #[test]
+    fn a_counter_that_is_a_double_gets_code_under_window() {
+        for (mode, code) in [(Feedback::FULL, false), (Feedback::WINDOW, true)] {
+            MODE.set(mode);
+            for control in FORMS {
+                let Some(s) = samples(
+                    control,
+                    "function doubles(n) { let s = 0; for (let i = 0.5; i < n; i++) s = s + 1; return s; }
+                     let r = 0; for (let k = 0; k < 4; k++) r = (r + doubles(30000)) | 0; r;",
+                ) else {
+                    continue;
+                };
+                assert_eq!(has_code(&s, "doubles"), code, "{control:?} {mode:?}: {s:?}");
+            }
+        }
+    }
+
+    /// Under `window` a store into a typed array leaves no record, as the fast body does it whole. So the site
+    /// counts as one in line, though T1 text takes a step there, and a loop that fills bytes shows a gain: enough
+    /// for code in form T, too little in form N. Under `full` it shows a loss.
+    #[test]
+    fn a_loop_that_fills_a_typed_array_gets_code_under_window() {
+        for (mode, gains) in [(Feedback::FULL, false), (Feedback::WINDOW, true)] {
+            MODE.set(mode);
+            for control in FORMS {
+                let Some(s) = samples(
+                    control,
+                    "function fill(a, n, v) { for (let i = 0; i < n; i++) a[i] = v; }
+                     const a = new Uint8Array(256); let r = 0;
+                     for (let k = 0; k < 2000; k++) { fill(a, 256, k & 255); r = (r + a[k & 255]) | 0; } r;",
+                ) else {
+                    continue;
+                };
+                let fill = of(&s, "fill");
+                assert!(fill.len() > 1, "{control:?} {mode:?}: {s:?}");
+                // The first sample can come before the first record.
+                assert!(
+                    fill[1..].iter().all(|s| (s.2 > 0) == gains),
+                    "{control:?} {mode:?}: {s:?}"
+                );
+                let code = gains && control == Control::Threaded;
+                assert_eq!(has_code(&s, "fill"), code, "{control:?} {mode:?}: {s:?}");
+            }
+        }
+    }
+
+    /// The first direct question of a helper can come after a period with no mark. If a cold body had a case in
+    /// that period (the characters of a text, where the helper had arrays before), the question waits for 1
+    /// period with records, and they say no. With no such case it answers at once, and says yes.
+    #[test]
+    fn a_direct_question_waits_for_the_records_of_a_new_case() {
+        MODE.set(Feedback::WINDOW);
+        for (then, waits) in [("T", true), ("A", false)] {
+            let Some(s) = samples(
+                Control::Threaded,
+                &format!(
+                    "function same(o, i) {{ return (o[i] === o[i + 1] ? 1 : 0) + (o[i + 1] === o[i + 2] ? 1 : 0); }}
+                     function scan(s, n) {{ let c = 0; for (let i = 0; i < n; i++) c = (c + same(s, i & 15)) | 0; return c; }}
+                     const A = [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], T = 'abracadabra alakazam';
+                     let r = 0;
+                     for (let k = 0; k < 90000; k++) r = (r + same(A, k & 15)) | 0;
+                     for (let k = 0; k < 60; k++) r = (r + scan({then}, 2500)) | 0;
+                     r;"
+                ),
+            ) else {
+                return;
+            };
+            assert!(has_code(&s, "scan"), "{s:?}");
+            let same = of(&s, "same");
+            // The first sample whose calls are enough direct ones, which is no power of 2 and comes after none.
+            let first = same
+                .iter()
+                .position(|s| asks(s.4.hotness(), s.4.direct(), s.1, false) == Some(Ask::Direct));
+            let first = first.expect("a direct question");
+            let hotness = same[first].4.hotness();
+            assert!(
+                hotness > 8 && !hotness.is_power_of_two() && !(hotness - 1).is_power_of_two(),
+                "{hotness}: {same:?}"
+            );
+            assert!(same[first].2 >= 0, "the old records gain: {same:?}");
+            if waits {
+                assert!(!has_code(&s, "same"), "{same:?}");
+                assert!(same[first + 1].2 < 0, "the new ones lose: {same:?}");
+            } else {
+                assert_eq!(same[first].3, TierState::Installed, "{same:?}");
+            }
+        }
+    }
+
+    /// A self-recursive helper warmed on arrays and then called recursively on text reaches a real recursive
+    /// call poll with `MISSED` set. That poll must open the wait and let the helper run under the recording
+    /// mark rather than consuming `AGAIN` in the callee half of the same poll and compiling on stale feedback.
+    #[test]
+    fn a_recursive_direct_question_waits_for_the_records_of_a_new_case() {
+        MODE.set(Feedback::WINDOW);
+        for (then, waits) in [("T", true), ("A", false)] {
+            let Some(s) = samples(
+                Control::Threaded,
+                &format!(
+                    "function same(n, o, i) {{
+                         let r = (o[i] === o[i + 1] ? 1 : 0) + (o[i + 1] === o[i + 2] ? 1 : 0);
+                         if (n > 0) r = (r + same(n - 1, o, (i + 1) & 15)) | 0;
+                         return r;
+                     }}
+                     const A = [0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2], T = 'abracadabra alakazam';
+                     let r = 0;
+                     for (let k = 0; k < 90000; k++) r = (r + same(0, A, k & 15)) | 0;
+                     for (let k = 0; k < 3000; k++) r = (r + same(30, {then}, k & 15)) | 0;
+                     r;"
+                ),
+            ) else {
+                return;
+            };
+            let same = of(&s, "same");
+            let first = same
+                .iter()
+                .position(|s| asks(s.4.hotness(), s.4.direct(), s.1, false) == Some(Ask::Direct));
+            let first = first.expect("a direct question");
+            let hotness = same[first].4.hotness();
+            assert!(
+                hotness > 8 && !hotness.is_power_of_two() && !(hotness - 1).is_power_of_two(),
+                "{hotness}: {same:?}"
+            );
+            assert!(same[first].2 >= 0, "the old records gain: {same:?}");
+            if waits {
+                assert!(!has_code(&s, "same"), "{same:?}");
+                assert!(same[first + 1].2 < 0, "the new ones lose: {same:?}");
+            } else {
+                assert_eq!(same[first].3, TierState::Installed, "{same:?}");
+            }
+        }
+    }
+
+    /// Form N: a block whose named loads have numbers as receivers has no record under `window`, as its calls
+    /// have callees with bytecode. It counts as one that runs, with the cost of the calls, as under `full`. A
+    /// block with a global load and no record did not run.
+    #[test]
+    fn a_block_with_calls_and_no_record_is_no_block_that_never_ran() {
+        for mode in [Feedback::FULL, Feedback::WINDOW] {
+            MODE.set(mode);
+            let work = "s = (s ^ i ^ (i >> 1)) & 1023; s = (s + (i & 7) + (s >> 3)) & 1023; s = (s ^ (s >> 2) ^ (i << 1)) & 1023;";
+            let Some(s) = samples(
+                Control::Nested,
+                &format!(
+                    "function f(a) {{ return a; }}
+                     function numbers(f, n) {{
+                         let s = 0, d = .5;
+                         for (let i = 0; i < n; i++) {{ if (i > 0) {{ d = d * .5; f(i.v); f(d.v); }} {work} }}
+                         return s;
+                     }}
+                     function never(f, n) {{
+                         let s = 0;
+                         for (let i = 0; i < n; i++) {{ if (i < 0) {{ f(LL); f(i.v); }} {work} }}
+                         return s;
+                     }}
+                     const LL = 1;
+                     let r = 0;
+                     for (let k = 0; k < 60; k++) r = (r + numbers(f, 1700) + never(f, 3100)) | 0;
+                     r;"
+                ),
+            ) else {
+                return;
+            };
+            assert!(has_code(&s, "never"), "{mode:?}: {s:?}");
+            // (The vector of its first sample is new.)
+            let numbers = &of(&s, "numbers")[1..];
+            assert!(
+                numbers.len() > 2 && numbers.iter().all(|s| s.3 == TierState::Idle && s.2 < 0),
+                "{mode:?}: {numbers:?}"
+            );
+        }
+    }
+
+    /// The records begin with the first sample, so that one can see none yet (and it decides nothing). Each
+    /// later one does. A private name leaves no step, and a symbol does.
+    #[test]
+    fn a_window_shows_the_steps_from_the_second_sample_on() {
+        MODE.set(Feedback::WINDOW);
+        for control in FORMS {
+            let Some(s) = samples(
+                control,
+                "const K = symbol();
+                 class P { #a = 1; #b = 2; static hidden(o) { return o.#a + o.#b + o.#a + o.#b; } }
+                 class Q { [K] = 1; static open(o) { return o[K] + o[K] + o[K] + o[K]; } }
+                 const p = new P, q = new Q;
+                 function loop(n) {
+                     let r = 0;
+                     for (let i = 0; i < n; i++) r = (r + P.hidden(p) + Q.open(q)) & 1023;
+                     return r;
+                 }
+                 let r = 0; for (let k = 0; k < 60; k++) r = (r + loop(2500)) | 0; r;",
+            ) else {
+                continue;
+            };
+            let (hidden, open) = (of(&s, "hidden"), of(&s, "open"));
+            assert!(hidden.iter().all(|s| s.2 > 0), "{control:?}: {hidden:?}");
+            assert!(open.len() > 2, "{open:?}");
+            assert!(open[1..].iter().all(|s| s.2 < 0), "{control:?}: {open:?}");
+            assert!(!has_code(&s, "open"), "{control:?}: {open:?}");
+        }
+    }
+
     /// An accessor costs as much as a table call until the sample [`ACCESSOR_HOT`]: a function that gains
     /// only without that cost gets its code there, and in form N never.
     #[test]
@@ -2457,8 +2731,8 @@ mod tests {
     }
 
     /// The blocks of a function by their ways, as (the targets, the block goes on to the next one), and
-    /// what each one is: `t`hrows, has a `r`ecord, has a site with no record (`u`), `e`nds in a return or in a
-    /// `s`uspend.
+    /// what each one is: `t`hrows, has a `r`ecord, has a site with no record (`u`) or a `n`amed load with none,
+    /// has a `q`uiet site, `e`nds in a return or in a `s`uspend.
     fn graph(blocks: &[(&[u32], bool, &str)]) -> Vec<Block> {
         let blocks = blocks.iter().enumerate();
         blocks
@@ -2467,7 +2741,9 @@ mod tests {
                 loops: 0,
                 sum: 1,
                 ran: is.contains('r'),
-                unused: is.contains('u'),
+                unused: is.contains('u') || is.contains('n'),
+                sure: is.contains('u'),
+                quiet: is.contains('q'),
                 never: is.contains('t'),
                 to: targets(to),
                 ends: !next,
@@ -2628,6 +2904,12 @@ mod tests {
         let mut seen = path.to_vec();
         seen[3].2 = "r";
         assert_eq!(never(&seen, true, true), [1]);
+        // A named load with no record says the same as another site, but not with a quiet site in its block.
+        for (is, want) in [("n", &[1, 2, 3][..]), ("nq", &[]), ("nuq", &[1, 2, 3])] {
+            let mut quiet = path.to_vec();
+            quiet[1].2 = is;
+            assert_eq!(never(&quiet, true, true), want, "{is}");
+        }
         // The entry ran, whatever its sites say. In a block that ran each site counts.
         let mut entry = path.to_vec();
         entry[0].2 = "u";

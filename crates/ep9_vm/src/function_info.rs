@@ -107,6 +107,10 @@ pub(crate) struct FunctionInfo {
     /// Whether a stack trace has a name for this function, which was compiled with none
     /// (`stack_frames::has_name`, which reads the source text): 0 nobody asked yet, 1 yes, 2 no. In the padding too.
     pub inferred: Cell<u8>,
+    /// Its cold bodies, the steps of its T1 code and its prefixed instructions leave type records if it has
+    /// the bit `tier::RECORDS` (`profile::records_at`): at all times under the feedback mode `full`, never under
+    /// `ics_only` (the byte is 0), and under `window` as the tier says (`tier::set_word`). In the padding too.
+    pub records: Cell<u8>,
     /// The unit code of this function (doc 13 §3.1, 13:263; M7-P4 A2-LOADER): its code set,
     /// the code ranges and the `select()` pick, set once by the unit loader
     /// (`unit_loader::load`). Empty while the function has only bytecode; no T0 path reads it,
@@ -121,7 +125,7 @@ pub(crate) struct FunctionInfo {
     /// above moves (`layout::FI_*`); exported since VM_LAYOUT 2 (`layout::FI_VECTOR`, T1 S4a).
     pub vector: Kept<u64>,
     /// The tier word (T1 stage S4a, `tier::TierWord`): hotness, tier state and refusal cause.
-    /// 0 from the 3 constructors; only `tier.rs` reads or writes it.
+    /// 0 from the 3 constructors; only `tier.rs` reads it, and only `tier::set_word` writes it.
     pub tier: Cell<u32>,
     /// The body of the leaf form of a host function (`leaf.rs`), which the call instructions run
     /// when `leaf_key` fits the call. The builtin tables set both
@@ -189,6 +193,7 @@ impl FunctionInfo {
         consts: *const Slot,
         unit: *const LoadedUnit,
         name: FnName,
+        records: u8,
     ) -> FunctionInfo {
         let flags = bytecode_flags(f);
         let slot = DispatchSlot::new(
@@ -220,6 +225,7 @@ impl FunctionInfo {
             slack_capacity: Cell::new(0),
             leaf_key: 0,
             inferred: Cell::new(0),
+            records: Cell::new(records),
             code_set: OnceCell::new(),
             vector: Kept::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
@@ -256,6 +262,7 @@ impl FunctionInfo {
             slack_capacity: Cell::new(0),
             leaf_key,
             inferred: Cell::new(0),
+            records: Cell::new(0),
             code_set: OnceCell::new(),
             vector: Kept::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
@@ -308,6 +315,7 @@ impl FunctionInfo {
             slack_capacity: Cell::new(0),
             leaf_key: 0,
             inferred: Cell::new(0),
+            records: Cell::new(crate::tier::copy_mark(self.records.get())),
             code_set,
             vector: Kept::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),
@@ -350,6 +358,7 @@ impl FunctionInfo {
             slack_capacity: Cell::new(0),
             leaf_key: 0,
             inferred: Cell::new(0),
+            records: Cell::new(0),
             code_set: OnceCell::new(),
             vector: Kept::new(crate::frame::UNDEFINED),
             tier: Cell::new(0),

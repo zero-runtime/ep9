@@ -11,6 +11,7 @@
 //! wrong. Optimized code can lose a dependency while no slot names it, so it stays out.
 
 use crate::dispatch::DispatchKind;
+use crate::runtime::Runtime;
 use crate::unit::{FunctionInfo, LoadedUnit};
 
 use super::DebugState;
@@ -42,7 +43,7 @@ pub(super) fn park(d: &DebugState, unit: &LoadedUnit) {
 }
 
 /// Puts the slots back.
-pub(super) fn unpark(d: &DebugState) {
+pub(super) fn unpark(rt: &Runtime, d: &DebugState) {
     for (_, p) in d.parked.take() {
         // SAFETY: the info of a unit function lives until the isolate drops.
         let info = unsafe { &*p.info };
@@ -50,7 +51,7 @@ pub(super) fn unpark(d: &DebugState) {
             continue;
         }
         if p.kind == DispatchKind::Opt {
-            crate::tier::forget(info);
+            crate::tier::forget(rt, info);
         } else {
             info.install(p.kind, p.entry, p.form);
         }

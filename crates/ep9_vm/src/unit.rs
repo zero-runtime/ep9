@@ -272,6 +272,7 @@ impl LoadedUnit {
         // `object::context_scope` later makes a `&LoadedUnit` from it.
         let unit_ptr: *const LoadedUnit = &raw const *lu;
         let mut pool = names;
+        let records = crate::tier::first_mark(rt);
         let infos = lu
             .unit
             .functions
@@ -286,7 +287,7 @@ impl LoadedUnit {
                 };
                 let consts = &lu.slots[pool..pool + f.constants.len()];
                 pool += consts.len();
-                FunctionInfo::bytecode(f, i as u32, consts.as_ptr(), unit_ptr, name)
+                FunctionInfo::bytecode(f, i as u32, consts.as_ptr(), unit_ptr, name, records)
             })
             .collect_kept();
         lu.infos = infos.into();

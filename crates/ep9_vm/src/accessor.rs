@@ -251,9 +251,9 @@ pub(crate) fn direct_read_of(
             if fi.slot.is_debug_copy() {
                 return None;
             }
-            // With type feedback the keyed load records its site (`profile::record_keyed_cold`),
-            // so the getter runs until the bits are there.
-            if crate::exec::records(rt) && !ic::private::recorded(fi, u32::from(at(4)), o) {
+            // While the getter records, its keyed load does (`profile::record_keyed_cold`), so it runs
+            // until the bits are there.
+            if crate::profile::records_now(fi) && !ic::private::recorded(fi, u32::from(at(4)), o) {
                 return None;
             }
             let c = known_cell(rd(f, object::fun::CONTEXT));

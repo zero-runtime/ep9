@@ -33,8 +33,8 @@ use crate::interp::Cx;
 use crate::layout;
 use crate::runtime::Runtime;
 use crate::tier::{
-    FunctionRef, HotReason, InstallError, InstallRefused, Registered, TierCx, TierHooks, TierStart,
-    TierState, TierWord,
+    CodeUse, FunctionRef, HOTNESS_MAX, HotReason, InstallError, InstallRefused, MISSED, RECORDS,
+    Registered, TierCx, TierHooks, TierStart, TierState, TierWord,
 };
 use crate::unit::FunctionInfo;
 use crate::versions;
@@ -72,6 +72,8 @@ enum Seat {
     AfterCommit,
     /// The refusals: a function with no vector, kind Opt, an empty range.
     Refusals,
+    /// The ways in which code ends: a round, no room, the debugger.
+    Ends,
 }
 
 /// The registry entry at the start of [`FAKE`], the registry length, and the slot and word
@@ -164,13 +166,22 @@ fn fake2() -> core::ops::Range<usize> {
 }
 
 fn probe(rt: &Runtime, fi: &FunctionInfo) -> Probe {
+    // Each writer of the word writes the mark too (`seat_run` has the mode `window`).
+    let word = FunctionRef::of(fi).tier();
+    let question = word.hotness() > 0 && (word.hotness() + 1).is_power_of_two();
+    let want = match word.state() {
+        TierState::Installed => true,
+        TierState::Refused => false,
+        TierState::Idle | TierState::Waiting => question,
+    };
+    assert_eq!(fi.records.get() & RECORDS != 0, want, "{word:?}");
     let reg = rt.registry.borrow();
     Probe {
         entry: reg.lookup(fake().start),
         len: reg.len(),
         slot: fi.slot.kind(),
         slot_entry: fi.slot.entry(),
-        word: FunctionRef::of(fi).tier(),
+        word,
     }
 }
 
@@ -186,6 +197,10 @@ fn seat_steps(cx: &mut TierCx<'_>, f: FunctionRef<'_>, seat: Seat) {
     // SAFETY: `seat_run` set the pointers from the isolate that runs this hook, so they live.
     let (rt, fi, h) = unsafe { (&*rt, &*fi, &*h) };
     assert_eq!(f.id(), core::ptr::from_ref(fi).addr(), "the hook of f");
+    if seat == Seat::Refusals {
+        // A word with no mark for the records, so that a mark which stays after a refusal shows ([`probe`]).
+        crate::tier::set_word(rt, fi, 2);
+    }
     let log = |step, result| {
         let s = SeatStep {
             step,
@@ -293,6 +308,31 @@ fn seat_steps(cx: &mut TierCx<'_>, f: FunctionRef<'_>, seat: Seat) {
             step("no vector", FunctionRef::of(h), base, fake());
             step("kind", f, DispatchKind::Opt, fake());
             step("empty", f, base, fake().start..fake().start);
+        }
+        Seat::Ends => {
+            let commit = |cx: &mut TierCx<'_>| {
+                // SAFETY: the fake code is never entered: each commit of this arm has its end before the hook
+                // returns, and the running frame of f stays on T0.
+                let r = unsafe { cx.register(f, base, fake()) };
+                let e = r.expect("registered").commit();
+                log("commit", Some(Ok(e)));
+                e
+            };
+            let e = commit(cx);
+            cx.look(&[fake()]);
+            log("look", None);
+            assert!(cx.round(|r| r.end(&CodeUse::not_held(e))), "it ends");
+            log("end", None);
+            // With 1 sample a function has the mark, and with none it has not.
+            crate::tier::set_word(rt, fi, fi.tier.get() + 1);
+            log("sample", None);
+            cx.later(f, false);
+            log("no room", None);
+            commit(cx);
+            let back = crate::native::uninstall_code(rt, fi);
+            back.expect("f is on T0 again");
+            crate::tier::forget(rt, fi);
+            log("debugger", None);
         }
     }
 }
@@ -444,7 +484,7 @@ fn call(iso: &mut Isolate, name: &str, budget: Option<i64>) -> Value {
 }
 
 /// The FunctionInfo of function `id` of the last unit.
-fn info(iso: &Isolate, id: usize) -> &FunctionInfo {
+pub(super) fn info(iso: &Isolate, id: usize) -> &FunctionInfo {
     let units = iso.rt.units.borrow();
     let fi: *const FunctionInfo = &units.last().expect("a unit").infos[id];
     drop(units);
@@ -458,7 +498,7 @@ fn word(iso: &Isolate, id: usize) -> TierWord {
 }
 
 /// The runs that need the jit preset (a jitless isolate takes no table).
-fn jit_runs() -> bool {
+pub(super) fn jit_runs() -> bool {
     Preset::JIT.available()
 }
 
@@ -673,6 +713,29 @@ fn a_jitless_isolate_takes_no_tier_hooks() {
             ExecOptions::jit().tier_hooks(&COUNT, start),
         );
         assert_eq!(r.is_ok(), jit_runs(), "{start:?}");
+    }
+}
+
+/// The feedback mode `window` goes by the samples of a function, so it needs the sampled start.
+#[test]
+fn the_window_needs_a_sampled_tier() {
+    let of = |exec: ExecOptions| match Isolate::new_with(
+        IsolateConfig::default(),
+        exec.feedback(Feedback::WINDOW),
+    ) {
+        Ok(_) => None,
+        Err(IsolateError::Config(m)) => Some(m.contains("sampled start")),
+        Err(e) => panic!("another error: {e}"),
+    };
+    assert_eq!(of(ExecOptions::jitless()), Some(true));
+    if jit_runs() {
+        let jit = ExecOptions::jit();
+        assert_eq!(of(jit), Some(true));
+        assert_eq!(
+            of(jit.tier_hooks(&COUNT, TierStart::FirstEntry)),
+            Some(true)
+        );
+        assert_eq!(of(jit.tier_hooks(&COUNT, TierStart::Sampled)), None);
     }
 }
 
@@ -906,6 +969,547 @@ fn a_counting_table_changes_no_fact() {
     }
 }
 
+// ---- the records of the feedback mode `window` ----------------------------------------------------
+
+/// The options of the sampled tier.
+pub(super) fn window() -> ExecOptions {
+    ExecOptions::jit()
+        .tier_hooks(&COUNT, TierStart::Sampled)
+        .feedback(Feedback::WINDOW)
+}
+
+/// The samples right before the question for code: the questions come at the powers of 2 from 2 on, also
+/// when the count goes on at its half. A function with code records at all times, a refused one never.
+#[test]
+fn a_function_records_in_the_period_before_a_question() {
+    if !jit_runs() {
+        return;
+    }
+    on_big_stack(move || {
+        reset(Mode::Count);
+        let iso = loaded(IsolateConfig::default(), window());
+        let fi = info(&iso, 1);
+        assert!(fi.records.get() & RECORDS == 0, "a function with no sample");
+        const DIRECT: u32 = 200 << 16;
+        let mut periods = 0;
+        for n in 0..=HOTNESS_MAX {
+            let next = if n == HOTNESS_MAX {
+                HOTNESS_MAX / 2 + 1
+            } else {
+                n + 1
+            };
+            let question = next > 1 && next.is_power_of_two();
+            periods += u32::from(question);
+            for (state, want) in [
+                (TierState::Idle, question),
+                (TierState::Waiting, question),
+                (TierState::Installed, true),
+                (TierState::Refused, false),
+            ] {
+                let bits = match state {
+                    TierState::Idle => 0,
+                    TierState::Installed => 1,
+                    TierState::Refused => 2,
+                    TierState::Waiting => 3,
+                };
+                for direct in [0, DIRECT] {
+                    crate::tier::set_word(&iso.rt, fi, (bits << 24) | direct | n);
+                    let word = FunctionRef::of(fi).tier();
+                    assert_eq!((word.state(), word.hotness()), (state, n));
+                    assert_eq!(fi.records.get() & RECORDS != 0, want, "{state:?} {n}");
+                }
+            }
+        }
+        // The hotness 1, 3, 7 and so on, and the highest one.
+        assert_eq!(periods, 16);
+    });
+}
+
+/// The records of `k(x)`: `return x + 1;` (`AddSmi`), by the state of the function. A double runs in the
+/// fast body, which records only under `full`, and `undefined` in the cold one. The isolate has the
+/// handlers of `ics_only` under `window`, and the results do not differ.
+#[test]
+fn t0_records_in_the_cold_bodies_of_the_functions_that_need_it() {
+    if !jit_runs() {
+        return;
+    }
+    let program = || {
+        let mut k = Asm::new(meta("k", 1, 0, 0, 0));
+        let x = k.b.parameter(0);
+        k.b.ldar(x).add_smi(1, k.bin).return_();
+        let mut sc = Asm::script(0);
+        let c = sc.b.function_constant(FunctionId(1));
+        sc.b.create_closure(c, sc.closure, 0);
+        sc.sta_global("k");
+        sc.b.lda_undefined().return_();
+        unit("", vec![sc.finish(), k.finish()])
+    };
+    const NUMBER: u32 = ep9_facts::BinaryHint::NUMBER.bits() as u32;
+    const ODDBALL: u32 = ep9_facts::BinaryHint::ODDBALL.bits() as u32;
+    let state = |s: u32, hotness: u32| (s << 24) | hotness;
+    let window = window();
+    let full = window.feedback(Feedback::FULL);
+    let ics = window.feedback(Feedback::ICS_ONLY);
+    // (The cold body records both operands, so `undefined + 1` leaves both bits.)
+    let both = [NUMBER, NUMBER | ODDBALL];
+    let cold = [0, NUMBER | ODDBALL];
+    for &d in Dispatch::ALL {
+        for (exec, word, want) in [
+            (full, state(0, 0), both),
+            (full, state(2, 5), both),
+            (ics, state(0, 1), [0; 2]),
+            (ics, state(1, 1), [0; 2]),
+            (window, state(0, 0), [0; 2]),
+            (window, state(0, 1), cold),
+            (window, state(0, 2), [0; 2]),
+            (window, state(0, 3), cold),
+            (window, state(3, 3), cold),
+            (window, state(0, 6), [0; 2]),
+            (window, state(1, 6), cold),
+            (window, state(2, 1), [0; 2]),
+        ] {
+            let got = on_big_stack(move || {
+                reset(Mode::Count);
+                let c = IsolateConfig {
+                    feedback_threshold: 0,
+                    ..config(d, false)
+                };
+                let mut iso = Isolate::new_with(c, exec).expect("an isolate");
+                iso.run_raw(program(), "k.js").expect("the script runs");
+                let table = d.table(exec.feedback_mode()).map(|h| h as usize);
+                let same = |iso: &Isolate| iso.cx.table.map(|h| h as usize) == table;
+                assert!(same(&iso), "the table of the mode");
+                let run = |iso: &mut Isolate, x: Value| {
+                    let k = iso.global_raw("k").expect("a global");
+                    iso.call_raw(k, Value::UNDEFINED, &[x]).expect("k(x)")
+                };
+                run(&mut iso, Value::int32(1));
+                let bits = |iso: &Isolate| {
+                    let v = crate::feedback::vector(info(iso, 1)).expect("a vector");
+                    (0..crate::feedback::slot_count(v))
+                        .map(|i| crate::feedback::value(v, i))
+                        .filter(|&v| v >= crate::frame::int32_bits(0))
+                        .fold(0, |all, v| all | crate::frame::int32_of(v) as u32)
+                };
+                assert_eq!(bits(&iso), 0, "an int32 leaves no record");
+                [Value::number(0.5), Value::UNDEFINED].map(|x| {
+                    crate::tier::set_word(&iso.rt, info(&iso, 1), word);
+                    let mark = info(&iso, 1).records.get();
+                    iso.cx.budget = 1_000;
+                    let r = run(&mut iso, x);
+                    let r = r.as_number().expect("a number");
+                    assert!(r == 1.5 || r.is_nan(), "{r}");
+                    assert!(same(&iso), "the table never changes");
+                    // A case of a cold body that found no mark leaves one. (An `ics_only` isolate has 0.)
+                    let missed = mark != 0 && mark & RECORDS == 0 && r.is_nan();
+                    let want = mark | if missed { MISSED } else { 0 };
+                    assert_eq!(info(&iso, 1).records.get(), want, "{mark} {r}");
+                    bits(&iso)
+                })
+            });
+            assert_eq!(got, want, "{} {exec:?} {word:#x}", d.name());
+        }
+    }
+}
+
+/// A question waits for records only if a case is missing. The period after it has the mark, also over a poll
+/// in a loop, and the next sample at a call says that the records came.
+#[test]
+fn a_question_waits_1_period_for_a_missing_case() {
+    use HotReason::{CallPoll, DispatchCall, LoopPoll};
+    thread_local! {
+        /// The answers of [`TierCx::records_came`] and [`TierCx::waits_for_records`] at each sample.
+        static ASKED: RefCell<Vec<(bool, bool)>> = const { RefCell::new(Vec::new()) };
+    }
+    static ASKS: TierHooks = TierHooks {
+        on_hot: |cx, f, _| {
+            ASKED.with(|a| {
+                let answer = (cx.records_came(), cx.waits_for_records(f));
+                a.borrow_mut().push(answer);
+            });
+        },
+        on_osr: no_osr,
+        on_invalidate: no_invalidate,
+    };
+    if !jit_runs() {
+        return;
+    }
+    on_big_stack(|| {
+        let exec = window().tier_hooks(&ASKS, TierStart::Sampled);
+        let c = IsolateConfig {
+            feedback_threshold: 0,
+            ..IsolateConfig::default()
+        };
+        let mut iso = loaded(c, exec);
+        call(&mut iso, "f", None);
+        let fi = info(&iso, 1);
+        for (missed, samples, want) in [
+            // No case is missing.
+            (false, vec![CallPoll, CallPoll], vec![(false, false); 2]),
+            (
+                true,
+                vec![CallPoll, CallPoll, CallPoll],
+                vec![(false, true), (true, false), (false, false)],
+            ),
+            (
+                true,
+                vec![CallPoll, LoopPoll, LoopPoll, CallPoll, CallPoll],
+                vec![
+                    (false, true),
+                    (true, false),
+                    (true, false),
+                    (true, false),
+                    (false, false),
+                ],
+            ),
+            (
+                true,
+                vec![CallPoll, DispatchCall, CallPoll],
+                vec![(false, true), (true, false), (false, false)],
+            ),
+        ] {
+            // From here on the count has no power of 2, so no period has a mark of its own.
+            crate::tier::set_word(&iso.rt, fi, 40);
+            if missed {
+                fi.records.set(fi.records.get() | MISSED);
+            }
+            ASKED.with(|a| a.borrow_mut().clear());
+            for (&reason, &(_, waits)) in samples.iter().zip(&want) {
+                crate::tier::sample(&iso.rt, fi, reason);
+                assert!(
+                    !waits || fi.records.get() & RECORDS != 0,
+                    "the period has records"
+                );
+            }
+            assert_eq!(ASKED.with(RefCell::take), want, "{samples:?}");
+        }
+    });
+}
+
+/// A real self-recursive call poll samples the function once: opening an `AGAIN` wait (after `MISSED`) or a
+/// power-of-2 recording period (`6 -> 7`) is not immediately consumed or skipped by the callee half of the
+/// same poll, so the function actually runs under `RECORDS` and writes its cold case before the next ask.
+#[test]
+fn a_recursive_call_poll_does_not_consume_its_own_wait() {
+    use crate::tier::SiteUse;
+    use HotReason::CallPoll;
+    type RecSample = (u32, u32, HotReason, bool, bool, bool);
+    thread_local! {
+        /// `(hotness, direct, reason, records_came, waits, has_step)` at each sample.
+        static SEEN: RefCell<Vec<RecSample>> = const { RefCell::new(Vec::new()) };
+    }
+    static HOOKS: TierHooks = TierHooks {
+        on_hot: |cx, f, reason| {
+            let w = f.tier();
+            let came = cx.records_came();
+            let has_step = f
+                .instructions()
+                .any(|insn| f.site_use(&insn) == SiteUse::Step);
+            let waits = !came && w.hotness() == 6 && w.direct() == 2 && cx.waits_for_records(f);
+            SEEN.with(|s| {
+                s.borrow_mut()
+                    .push((w.hotness(), w.direct(), reason, came, waits, has_step));
+            });
+        },
+        on_osr: no_osr,
+        on_invalidate: no_invalidate,
+    };
+    if !jit_runs() {
+        return;
+    }
+    let program = || {
+        let mut r = Asm::new(meta("rec", 2, 0, 0, 0));
+        let n = r.b.parameter(0);
+        let x = r.b.parameter(1);
+        let n1 = r.b.new_register();
+        // `x + 1`: int32 leaves no record; `undefined` takes the cold body (`MISSED` unmarked, bits marked).
+        r.b.ldar(x).add_smi(1, r.bin);
+        let done = r.b.new_label();
+        r.b.lda_zero()
+            .test_greater_than(n, r.cmp)
+            .jump_if_false(done);
+        r.b.ldar(n).add_smi(-1, r.bin).star(n1);
+        r.lda_global("rec");
+        r.b.star(r.f)
+            .call_undefined_receiver2(r.f, n1, x, r.call)
+            .return_();
+        r.b.bind(done);
+        r.b.lda_zero().return_();
+        let mut sc = Asm::script(0);
+        let c = sc.b.function_constant(FunctionId(1));
+        sc.b.create_closure(c, sc.closure, 0);
+        sc.sta_global("rec");
+        sc.b.lda_undefined().return_();
+        unit("", vec![sc.finish(), r.finish()])
+    };
+    for &d in Dispatch::ALL {
+        on_big_stack(move || {
+            let exec = window().tier_hooks(&HOOKS, TierStart::Sampled);
+            let c = IsolateConfig {
+                feedback_threshold: 0,
+                ..config(d, false)
+            };
+            let mut iso = Isolate::new_with(c, exec).expect("an isolate");
+            iso.run_raw(program(), "rec.js").expect("the script runs");
+            let rec = iso.global_raw("rec").expect("rec");
+            let run = |iso: &mut Isolate, n: i32, x: Value, budget: i64| {
+                iso.cx.budget = budget;
+                let v = iso
+                    .call_raw(rec, Value::UNDEFINED, &[Value::int32(n), x])
+                    .expect("rec");
+                assert_eq!(v.to_bits(), int(0));
+            };
+            // Warm up with an int32 so `rec` has a vector with empty `bin` feedback.
+            run(&mut iso, 0, Value::int32(1), 1_000);
+
+            // Part 1: `MISSED` -> recursive call poll opens `AGAIN` at hotness 6 and must NOT consume it
+            // in the same poll; `rec(0)` then executes under `RECORDS` and records the cold case.
+            crate::tier::set_word(&iso.rt, info(&iso, 1), 4);
+            SEEN.with(|s| s.borrow_mut().clear());
+            // Budget 3: Rust->rec(3) 3->2; rec(3)->rec(2) 2->1; rec(2)->rec(1) Last sample 4->5 (budget 1->0);
+            // rec(1) runs `undefined + 1` -> sets MISSED; rec(1)->rec(0) polls at budget 0 -> 5->6, opens AGAIN.
+            run(&mut iso, 3, Value::UNDEFINED, 3);
+            assert_eq!(
+                SEEN.with(RefCell::take),
+                vec![
+                    (5, 1, CallPoll, false, false, false),
+                    (6, 2, CallPoll, false, true, false),
+                ],
+                "{}: recursive poll must not consume its own wait",
+                d.name()
+            );
+            assert_eq!(word(&iso, 1).hotness(), 6, "{}", d.name());
+            assert_ne!(info(&iso, 1).records.get() & RECORDS, 0, "{}", d.name());
+
+            // The next sample arrives after `rec(0)` ran under `RECORDS`: `records_came` is true and the
+            // recorded cold case is now visible (`SiteUse::Step`).
+            run(&mut iso, 3, Value::UNDEFINED, 3);
+            assert_eq!(
+                SEEN.with(RefCell::take),
+                vec![
+                    (7, 3, CallPoll, true, false, true),
+                    (8, 4, CallPoll, false, false, true),
+                ],
+                "{}: next sample sees the fresh record",
+                d.name()
+            );
+
+            // Part 2: power-of-2 recording window (`6 -> 7`) opened by a recursive call poll is not skipped
+            // to `8` in the same poll.
+            crate::tier::set_word(&iso.rt, info(&iso, 1), 5);
+            SEEN.with(|s| s.borrow_mut().clear());
+            run(&mut iso, 3, Value::UNDEFINED, 3);
+            assert_eq!(word(&iso, 1).hotness(), 7, "{}", d.name());
+            assert_ne!(info(&iso, 1).records.get() & RECORDS, 0, "{}", d.name());
+            assert_eq!(
+                SEEN.with(RefCell::take),
+                vec![
+                    (6, 1, CallPoll, false, false, true),
+                    (7, 2, CallPoll, false, false, true),
+                ],
+                "{}: power-of-2 recording period must not be skipped",
+                d.name()
+            );
+        });
+    }
+}
+
+/// A call with a prefix records for the function that makes it: `f` calls `g`, which is in a register that
+/// needs 2 bytes, and only one of the two has the mark. (The step has the frame of `g` when it records.)
+#[test]
+fn a_call_with_a_prefix_records_for_its_caller() {
+    if !jit_runs() {
+        return;
+    }
+    let program = || {
+        let mut g = Asm::new(meta("g", 0, 0, 0, 0));
+        g.b.lda_smi(7).return_();
+        let mut f = Asm::new(meta("f", 0, 0, 0, 0));
+        f.b.new_register_list(300);
+        let far = f.b.new_register();
+        f.lda_global("g");
+        f.b.star(far)
+            .call_undefined_receiver0(far, f.call)
+            .return_();
+        let mut sc = Asm::script(0);
+        for (i, name) in ["f", "g"].into_iter().enumerate() {
+            let c = sc.b.function_constant(FunctionId(i as u32 + 1));
+            sc.b.create_closure(c, sc.closure, 0);
+            sc.sta_global(name);
+        }
+        sc.b.lda_undefined().return_();
+        unit("", vec![sc.finish(), f.finish(), g.finish()])
+    };
+    const CODE: u32 = 1 << 24;
+    const REFUSED: u32 = 2 << 24;
+    for &d in Dispatch::ALL {
+        for (caller, callee) in [(CODE, REFUSED), (REFUSED, CODE)] {
+            let named = on_big_stack(move || {
+                reset(Mode::Count);
+                let c = IsolateConfig {
+                    feedback_threshold: 0,
+                    ..config(d, false)
+                };
+                let mut iso = Isolate::new_with(c, window()).expect("an isolate");
+                iso.run_raw(program(), "far.js").expect("the script runs");
+                let site = |iso: &Isolate| {
+                    let f = FunctionRef::of(info(iso, 1));
+                    let far = |i: &ep9_bytecode::Instruction<'_>| {
+                        i.opcode == Opcode::CallUndefinedReceiver0
+                            && i.scale != ep9_bytecode::OperandScale::Single
+                    };
+                    assert_eq!(
+                        f.instructions().filter(far).count(),
+                        1,
+                        "1 call with a prefix"
+                    );
+                    let v = crate::feedback::vector(info(iso, 1)).expect("a vector");
+                    crate::feedback::key(v, 0)
+                };
+                // The first call makes the vectors, the others run in the window of `profile::record_call`.
+                for _ in 0..3 {
+                    crate::tier::set_word(&iso.rt, info(&iso, 1), caller);
+                    crate::tier::set_word(&iso.rt, info(&iso, 2), callee);
+                    call(&mut iso, "f", Some(crate::interp::BUDGET - 8));
+                }
+                site(&iso) != UNDEFINED
+            });
+            assert_eq!(named, caller == CODE, "{} {caller:#x}", d.name());
+        }
+    }
+}
+
+/// The polls of a loop count at all times, as the choice compares them with all samples. An
+/// `ics_only` isolate counts none.
+#[test]
+fn the_polls_of_a_loop_count_under_window() {
+    if !jit_runs() {
+        return;
+    }
+    for d in Dispatch::ALL {
+        for (exec, want) in [
+            (window(), [0, 1, 4]),
+            (window().feedback(Feedback::FULL), [0, 1, 4]),
+            (window().feedback(Feedback::ICS_ONLY), [0; 3]),
+        ] {
+            let got = on_big_stack(move || {
+                reset(Mode::Count);
+                let mut iso = loaded(config(*d, false), exec);
+                let polls = |iso: &Isolate| {
+                    let f = FunctionRef::of(info(iso, 1));
+                    f.instructions().map(|i| f.loop_polls(&i)).sum::<u32>()
+                };
+                // The first poll makes the vector.
+                [1, 1, 3].map(|n| {
+                    for _ in 0..n {
+                        call(&mut iso, "f", Some(1));
+                    }
+                    polls(&iso)
+                })
+            });
+            assert_eq!(got, want, "{} {exec:?}", d.name());
+        }
+    }
+}
+
+/// The same for a loop so long that its `JumpLoop` has a prefix.
+#[test]
+fn the_polls_of_a_long_loop_count_under_window() {
+    if !jit_runs() {
+        return;
+    }
+    let program = || {
+        let mut f = Asm::new(meta("f", 0, 0, 0, 0));
+        let i = f.b.new_register();
+        f.b.lda_zero().star(i);
+        let head = f.b.bound_label();
+        let exit = f.b.new_label();
+        f.b.lda_smi(3).test_less_than(i, f.cmp).jump_if_false(exit);
+        (0..200).for_each(|_| {
+            f.b.ldar(i);
+        });
+        f.b.inc(f.bin).star(i).jump_loop(head, 0, f.loop_);
+        f.b.bind(exit);
+        f.b.ldar(i).return_();
+        let mut sc = Asm::script(0);
+        let c = sc.b.function_constant(FunctionId(1));
+        sc.b.create_closure(c, sc.closure, 0);
+        sc.sta_global("f");
+        sc.b.lda_undefined().return_();
+        unit("", vec![sc.finish(), f.finish()])
+    };
+    for d in Dispatch::ALL {
+        let run = |feedback| {
+            on_big_stack(move || {
+                reset(Mode::Count);
+                let exec = window().feedback(feedback);
+                let mut iso = Isolate::new_with(config(*d, false), exec).expect("an isolate");
+                iso.run_raw(program(), "long.js").expect("the script runs");
+                for _ in 0..5 {
+                    call(&mut iso, "f", Some(1));
+                }
+                let f = info(&iso, 1);
+                let wide = FunctionRef::of(f).instructions().any(|i| {
+                    i.opcode == Opcode::JumpLoop && i.scale != ep9_bytecode::OperandScale::Single
+                });
+                assert!(wide, "the loop jump has a prefix");
+                let v = crate::feedback::vector(f).expect("a vector");
+                (0..crate::feedback::slot_count(v))
+                    .map(|i| (crate::feedback::key(v, i), crate::feedback::value(v, i)))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let full = run(Feedback::FULL);
+        assert_eq!(run(Feedback::WINDOW), full, "{}", d.name());
+        assert_ne!(run(Feedback::ICS_ONLY), full, "{}", d.name());
+    }
+}
+
+/// The frame of a debug copy can come to a sample after the debugger went. The copy has the mark of a function
+/// with no sample, whatever its function has, and the sample finds it in order (`sample_slow` checks that).
+#[test]
+fn a_debug_copy_has_the_mark_of_a_new_function() {
+    if !jit_runs() {
+        return;
+    }
+    on_big_stack(|| {
+        for exec in [window(), window().feedback(Feedback::FULL)] {
+            reset(Mode::Count);
+            let iso = loaded(IsolateConfig::default(), exec);
+            let fi = info(&iso, 1);
+            let new = fi.records.get();
+            crate::tier::set_word(&iso.rt, fi, 1);
+            fi.records.set(fi.records.get() | MISSED);
+            let copy = fi.debug_twin(fi.code);
+            let samples = exec.feedback_mode() == Feedback::WINDOW;
+            assert_eq!(copy.records.get(), if samples { new } else { 0 });
+            let before = seen().len();
+            for _ in 0..3 {
+                crate::tier::sample(&iso.rt, &copy, HotReason::LoopPoll);
+            }
+            assert_eq!(
+                seen().len(),
+                before,
+                "a copy has no vector: no hook sees it"
+            );
+        }
+    });
+}
+
+/// A run under `window` has no profile, and the export says so.
+#[test]
+fn an_export_of_a_window_run_is_an_error() {
+    if !jit_runs() {
+        return;
+    }
+    let got = on_big_stack(|| {
+        reset(Mode::Count);
+        let iso = sampled_run(config(Dispatch::Sibling, false), window());
+        export_facts(&iso, &program().content_hash()).map(|_| ())
+    });
+    assert!(got.is_err_and(|e| e.contains("no profile")), "{got:?}");
+}
+
 /// The slot is empty until a hook fills it, keeps its value between samples, and drops 1
 /// time, with the isolate. An isolate with no table keeps it empty.
 #[test]
@@ -1040,10 +1644,7 @@ fn install_marks_the_word_and_a_refusal_changes_nothing() {
 fn seat_run(seat: Seat) -> (Vec<SeatStep>, usize) {
     on_big_stack(move || {
         reset(Mode::Seat(seat));
-        let mut iso = loaded(
-            config(Dispatch::Sibling, false),
-            ExecOptions::jit().tier_hooks(&COUNT, TierStart::Sampled),
-        );
+        let mut iso = loaded(config(Dispatch::Sibling, false), window());
         let (rt, fi, h) = (
             core::ptr::from_ref::<Runtime>(&iso.rt),
             core::ptr::from_ref(info(&iso, 1)),
@@ -1273,6 +1874,42 @@ fn register_refuses_as_install_does() {
             s.step
         );
     }
+}
+
+/// Each way in which code ends writes the mark for the records with the word ([`probe`] compares them).
+#[test]
+fn a_function_whose_code_ends_has_the_mark_of_its_word() {
+    if !jit_runs() {
+        return;
+    }
+    let (steps, _) = seat_run(Seat::Ends);
+    let got: Vec<_> = (steps.iter().skip(1))
+        .map(|s| {
+            (
+                s.step,
+                s.f.word.state(),
+                s.f.word.hotness(),
+                s.f.word.ends(),
+            )
+        })
+        .collect();
+    use TierState::{Idle, Installed};
+    // The sample that runs the steps is the first one, and a commit keeps the hotness.
+    let first = steps[0].f.word.hotness();
+    assert_eq!(
+        got,
+        [
+            ("commit", Installed, first, 0),
+            ("look", Installed, 0, 0),
+            ("end", Idle, 0, 1),
+            ("sample", Idle, 1, 1),
+            ("no room", Idle, 0, 1),
+            ("commit", Installed, 0, 1),
+            ("debugger", Idle, 0, 1),
+        ]
+    );
+    let last = steps.last().expect("a step");
+    assert_eq!((last.f.len, last.f.slot), (steps[0].f.len, steps[0].f.slot));
 }
 
 // ---- the samples of the last budget unit -----------------------------------------------------

@@ -950,6 +950,7 @@ ep9_vm::ExecOptions :: struct ExecOptions { .. }
 ep9_vm::Feedback :: impl Feedback
 ep9_vm::Feedback :: impl Feedback :: const FULL: Feedback
 ep9_vm::Feedback :: impl Feedback :: const ICS_ONLY: Feedback
+ep9_vm::Feedback :: impl Feedback :: const WINDOW: Feedback
 ep9_vm::Feedback :: impl Feedback :: const fn name(self) -> &'static str
 ep9_vm::Feedback :: impl Feedback :: fn from_name(&str) -> core::option::Option<Feedback>
 ep9_vm::Feedback :: impl core::clone::Clone for Feedback
@@ -3042,6 +3043,7 @@ ep9_vm::tier::FunctionRef :: impl FunctionRef<'_>
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn accessor_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn loop_polls(self, &ep9_bytecode::decode::Instruction<'_>) -> u32
 ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn private_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
+ep9_vm::tier::FunctionRef :: impl FunctionRef<'_> :: fn quiet_site(self, &ep9_bytecode::decode::Instruction<'_>) -> bool
 ep9_vm::tier::FunctionRef :: impl core::fmt::Debug for FunctionRef<'_>
 ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Send for FunctionRef<'t> (auto)
 ep9_vm::tier::FunctionRef :: impl<'t> !core::marker::Sync for FunctionRef<'t> (auto)
@@ -3159,10 +3161,12 @@ ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn frame(&self) -> usize
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn later(&mut self, FunctionRef<'_>, bool)
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn look(&mut self, &[core::ops::range::Range<usize>])
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn offset(&self) -> u32
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn records_came(&self) -> bool
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn refuse(&mut self, FunctionRef<'_>, u8)
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn round<R>(&mut self, impl core::ops::function::FnOnce(&mut Round<'_>) -> R) -> R
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn runs_on(&self, FunctionRef<'_>, u32) -> bool
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn state(&mut self) -> &mut core::option::Option<alloc::boxed::Box<dyn core::any::Any>>
+ep9_vm::tier::TierCx :: impl TierCx<'_> :: fn waits_for_records(&self, FunctionRef<'_>) -> bool
 ep9_vm::tier::TierCx :: impl TierCx<'_> :: unsafe fn install(&mut self, FunctionRef<'_>, DispatchKind, core::ops::range::Range<usize>) -> core::result::Result<CodeEntry, InstallRefused>
 ep9_vm::tier::TierCx :: impl<'t> !core::marker::Send for TierCx<'t> (auto)
 ep9_vm::tier::TierCx :: impl<'t> !core::marker::Sync for TierCx<'t> (auto)

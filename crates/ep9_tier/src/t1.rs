@@ -150,7 +150,7 @@ fn on_hot_sampled(cx: &mut TierCx<'_>, f: FunctionRef<'_>, reason: HotReason, co
     );
     let wanted = match f.tier().state() {
         TierState::Idle => {
-            hot && hot_again(f) && f.has_vector() && (chosen(f) || pays(f, reason, control))
+            hot && hot_again(f) && f.has_vector() && (chosen(f) || pays(cx, f, reason, control))
         }
         TierState::Waiting => hot,
         TierState::Installed | TierState::Refused => false,

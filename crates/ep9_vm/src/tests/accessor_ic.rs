@@ -1108,6 +1108,65 @@ fn a_getter_that_only_reads_a_field_is_not_called() {
     });
 }
 
+/// Under the feedback mode `window` a getter `return this.#p` runs for the record of its keyed load only while it
+/// has the mark (with code: at all times). A refused one is no call, and its site stays with no record.
+#[test]
+fn a_direct_read_waits_for_a_record_only_while_its_getter_records() {
+    static NONE: crate::tier::TierHooks = crate::tier::TierHooks {
+        on_hot: |_, _, _| {},
+        on_osr: |_, _, _| 0,
+        on_invalidate: |_, _| {},
+    };
+    let exec = ExecOptions::jit()
+        .tier_hooks(&NONE, crate::tier::TierStart::Sampled)
+        .feedback(Feedback::WINDOW);
+    if !exec.preset().available() {
+        return;
+    }
+    for &d in crate::Dispatch::ALL {
+        super::on_big_stack(move || {
+            let mut c = super::config(d, false);
+            c.feedback_threshold = 0;
+            let mut t = getters_t(c, exec);
+            let keyed = t.iso.global_raw("keyed").unwrap().to_bits();
+            let p = private_name(&t, keyed);
+            let o = object_with(t.rt(), object_prototype(t.rt()), &[]);
+            props::own_define(t.rt(), o, p, int(9), attr::WRITABLE);
+            define_accessor(t.rt(), o, "x", keyed, UNDEFINED);
+            let kept = t.keep(o);
+            // The vector of the getter, and the case of the site.
+            for _ in 0..3 {
+                assert_eq!(t.ok(0, o, UNDEFINED), int(9), "{}", d.name());
+            }
+            let fi = object::function_info(keyed);
+            let v = feedback::vector(fi).expect("a vector");
+            // With code, and refused.
+            for (word, records) in [(1 << 24, true), (2 << 24, false)] {
+                crate::tier::set_word(t.rt(), fi, word);
+                // An int32 is not a cell: no barrier (E1).
+                object::init(
+                    object::cell(v),
+                    feedback::fv::SLOTS + feedback::fv::VALUE,
+                    int(0),
+                );
+                direct_and_short();
+                // The getter runs once, for the record; then the read needs no call.
+                for want in [if records { (0, 1) } else { (1, 0) }, (1, 0)] {
+                    assert_eq!(t.ok(0, o, UNDEFINED), int(9), "{} {word:#x}", d.name());
+                    assert_eq!(direct_and_short(), want, "{} {word:#x}", d.name());
+                }
+                assert_eq!(
+                    feedback::value(v, 0) != int(0),
+                    records,
+                    "{} {word:#x}",
+                    d.name()
+                );
+            }
+            t.release(kept);
+        });
+    }
+}
+
 /// What `call::call_accessor` leaves to the general call: no vector, a primitive receiver, a due
 /// interrupt poll, a host function. The result is the same.
 #[test]

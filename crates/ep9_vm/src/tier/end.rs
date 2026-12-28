@@ -81,6 +81,18 @@ pub struct CodeUse<'r> {
 }
 
 impl CodeUse<'_> {
+    /// `entry` as if no word of the stack named it. (The function that a test ends is on its own stack.)
+    #[cfg(test)]
+    pub(crate) fn not_held(entry: CodeEntry) -> Self {
+        let (ran, held, round) = (false, false, PhantomData);
+        CodeUse {
+            entry,
+            ran,
+            held,
+            round,
+        }
+    }
+
     /// The address range of the text.
     pub fn range(&self) -> Range<usize> {
         self.entry.range()
@@ -123,9 +135,10 @@ impl TierCx<'_> {
     pub fn look(&mut self, chunks: &[Range<usize>]) {
         let rt = self.rt;
         each_code(rt, chunks, |e| {
-            let word = &function(rt, &e).tier;
-            if TierWord(word.get()).state() == TierState::Installed {
-                word.set(word.get() & !HOTNESS_MAX);
+            let fi = function(rt, &e);
+            let word = fi.tier.get();
+            if TierWord(word).state() == TierState::Installed {
+                super::set_word(rt, fi, word & !HOTNESS_MAX);
             }
         });
     }
@@ -136,7 +149,7 @@ impl TierCx<'_> {
     pub fn later(&mut self, f: FunctionRef<'_>, made: bool) {
         let word = f.tier();
         if matches!(word.state(), TierState::Idle | TierState::Waiting) {
-            f.fi.tier.set(word.ended(made).0);
+            super::set_word(self.rt, f.fi, word.ended(made).0);
         }
     }
 
@@ -205,7 +218,7 @@ impl<'r> Round<'r> {
         {
             return false;
         }
-        fi.tier.set(TierWord(fi.tier.get()).ended(true).0);
+        super::set_word(self.rt, fi, TierWord(fi.tier.get()).ended(true).0);
         true
     }
 

@@ -763,7 +763,7 @@ impl Debugger<'_> {
         for script in d.scripts.borrow().iter() {
             twin::reselect_script(rt, d, script);
         }
-        park::unpark(d);
+        park::unpark(rt, d);
     }
 
     /// Eval code with no function that ran to its end is no script any more ([`Debugger::script`] gives
