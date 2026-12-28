@@ -9,6 +9,11 @@ use std::time::Duration;
 
 use super::*;
 
+/// The limit of [`Loop::set_worker_busy`] for a loop that was busy when a worker ended, or was not.
+fn limit(busy: bool) -> Duration {
+    if busy { Duration::ZERO } else { Duration::MAX }
+}
+
 type Action = Box<dyn FnMut(&Kit)>;
 
 /// Records the name of each task and runs the actions of it.
@@ -219,6 +224,7 @@ fn each_kind_of_mark_has_its_place() {
             for name in ["c", "p", "d", "w", "q"] {
                 kit.lp.set_handle_ref(kit.id(name), false);
             }
+            kit.lp.set_worker_busy(limit(true));
             std::thread::sleep(Duration::from_millis(12));
             kit.immediate("imm");
             assert_eq!(h.run(), pick(order, listed, sent), "{order:?} {sends:?}");
@@ -579,15 +585,18 @@ fn a_mark_of_a_completion() {
     }
 }
 
-/// A worker ends while the callback of a completion runs: its end comes in that pass, before the ports. While
-/// the callback of a port runs, it comes in the next one (libuv's list has it behind the thread pool).
+/// A worker ends while the callback of a completion runs for long: its end comes in that pass, before the ports.
+/// While the callback of a port runs, it comes in the next one (libuv's list has it behind the thread pool), and
+/// so does the end of a worker that has just ended.
 #[test]
 fn a_worker_that_ends_in_a_completion() {
-    for (from, order, want) in [
-        ("fs", Order::Listed, "fs w p imm end-c"),
-        ("fs", Order::Sent, "fs imm p w end-c"),
-        ("q", Order::Listed, "q p imm w end-c"),
-        ("q", Order::Sent, "q imm p w end-c"),
+    for (from, order, busy, want) in [
+        ("fs", Order::Listed, true, "fs w p imm end-c"),
+        ("fs", Order::Listed, false, "fs p imm w end-c"),
+        ("fs", Order::Sent, true, "fs imm p w end-c"),
+        ("q", Order::Listed, true, "q p imm w end-c"),
+        ("q", Order::Listed, false, "q p imm w end-c"),
+        ("q", Order::Sent, true, "q imm p w end-c"),
     ] {
         let mut h = Host::new(order);
         let kit = Rc::clone(&h.kit);
@@ -595,7 +604,8 @@ fn a_worker_that_ends_in_a_completion() {
         for name in ["q", "p", "w", "c"] {
             kit.lp.set_handle_ref(kit.id(name), false);
         }
-        h.on(from, |k| {
+        kit.lp.set_worker_busy(limit(busy));
+        h.on(from, move |k| {
             k.send(&["p"]);
             k.send_from("w", Source::First);
             k.send_from("c", Source::End);
@@ -609,8 +619,163 @@ fn a_worker_that_ends_in_a_completion() {
             kit.immediate("first");
         }
         let got = h.run().replace("first ", "").replace(" keep", "");
-        assert_eq!(got, want, "{from} {order:?}");
+        assert_eq!(got, want, "{from} {order:?} {busy}");
     }
+}
+
+/// The end of a worker (`w`: `online`, then its error, which queues an immediate `e`, then its end) that comes with
+/// the messages of its port (`p`): each in a pass of its own behind them, however often a listener throws (the port
+/// has a new mark then). Another port (`u`) holds them up for two passes at most. Not if the loop was busy for long.
+#[test]
+fn the_end_of_a_worker_comes_behind_its_messages() {
+    for order in BOTH {
+        for (own, other, busy, listed, sent) in [
+            (0, 0, false, "w p u imm w e w", "w u p imm w e w"),
+            (1, 0, false, "w p u imm p w e w", "w u p imm p w e w"),
+            (
+                5,
+                0,
+                false,
+                "w p u imm p p p p p w e w",
+                "w u p imm p p p p p w e w",
+            ),
+            (
+                0,
+                5,
+                false,
+                "w p u imm u w w u e u u u",
+                "w u p imm u w w u e u u u",
+            ),
+            (0, 0, true, "w w w p u imm e", "w u p w w imm e"),
+        ] {
+            let mut h = Host::new(order);
+            let kit = Rc::clone(&h.kit);
+            kit.open(&["w", "p", "u"]);
+            for name in ["w", "p", "u"] {
+                kit.lp.set_handle_ref(kit.id(name), false);
+            }
+            kit.lp.set_worker_port(kit.id("w"), kit.id("p"));
+            kit.lp.set_worker_busy(limit(busy));
+            kit.send(&["w", "u", "p"]);
+            kit.send_from("w", Source::First);
+            kit.send_from("w", Source::First);
+            kit.immediate("imm");
+            for (name, mut left) in [("p", own), ("u", other)] {
+                h.on(name, move |k| {
+                    if left > 0 {
+                        left -= 1;
+                        k.send(&[name]);
+                    }
+                });
+            }
+            let mut words = 0;
+            h.on("w", move |k| {
+                words += 1;
+                if words == 2 {
+                    k.immediate("e");
+                }
+            });
+            // (it keeps the loop alive)
+            kit.timer("t", 5);
+            let got = h.run().replace(" t", "");
+            let want = pick(order, listed, sent);
+            assert_eq!(got, want, "{order:?} {own} {other} {busy}");
+        }
+    }
+}
+
+/// The end of a worker with no reference that a pass had and put off comes, although nothing else keeps the loop
+/// alive. One that comes behind the last pass does not, and a worker that runs on ends no wait.
+#[test]
+fn the_end_of_a_worker_with_no_reference() {
+    for order in BOTH {
+        let mut h = Host::new(order);
+        let kit = Rc::clone(&h.kit);
+        kit.open(&["w", "p"]);
+        for name in ["w", "p"] {
+            kit.lp.set_handle_ref(kit.id(name), false);
+        }
+        kit.lp.set_worker_port(kit.id("w"), kit.id("p"));
+        kit.lp.set_worker_busy(limit(false));
+        kit.send(&["p"]);
+        kit.send_from("w", Source::First);
+        assert!(!kit.lp.alive());
+        kit.immediate("imm");
+        h.on("w", |k| k.close(&["w"]));
+        assert_eq!(h.run(), "p imm w close-w", "{order:?}");
+        assert!(!kit.lp.alive());
+
+        kit.open(&["w"]);
+        kit.lp.set_handle_ref(kit.id("w"), false);
+        kit.log.borrow_mut().clear();
+        kit.immediate("last");
+        h.on("last", |k| k.send_from("w", Source::First));
+        assert_eq!(h.run(), "last", "{order:?}");
+    }
+}
+
+/// A loop that waited was not busy, however late its thread gets a processor. But what comes in a callback behind the
+/// wait comes to a busy loop. The order of the pass and the worker (`Loop::was_busy`) decide the same.
+#[test]
+fn a_loop_that_waited_was_not_busy() {
+    let waker = Reactor::waker(&ParkReactor::new());
+    for (waited, completion, busy) in [
+        (true, false, false),
+        (false, false, true),
+        (true, true, true),
+        (false, true, true),
+    ] {
+        let mut h = Handles::new(Order::Listed);
+        h.worker_busy = limit(true);
+        let (id, w) = h.open(|| waker.clone()).expect("a handle");
+        let (port, p) = h.open(|| waker.clone()).expect("a handle");
+        h.set_port(id, port);
+        let send = || {
+            // (later than the end of the wait, by the clock of the system)
+            std::thread::sleep(Duration::from_millis(2));
+            p.send();
+            w.send_from(Source::First);
+            Instant::now()
+        };
+        let (mut sweep, at) = if completion {
+            let mut sweep = h.start_sweep(waited);
+            assert!(sweep.is_none());
+            h.completion(&mut sweep);
+            (sweep, send())
+        } else {
+            let at = send();
+            (h.start_sweep(waited), at)
+        };
+        let sweep = sweep.as_mut().expect("a pass");
+        let first = match busy {
+            true => (id, Source::First),
+            false => (port, Source::Async),
+        };
+        let text = format!("{waited} {completion}");
+        assert_eq!(h.next(sweep), Some(first), "{text}");
+        assert_eq!(h.was_busy(at), busy, "{text}");
+    }
+
+    // An error that comes in the wait, and the end behind it in a completion: the end decides for both.
+    let mut h = Handles::new(Order::Listed);
+    h.worker_busy = limit(true);
+    let (id, w) = h.open(|| waker.clone()).expect("a handle");
+    let (port, p) = h.open(|| waker.clone()).expect("a handle");
+    h.set_port(id, port);
+    p.send();
+    w.send_from(Source::First);
+    let mut sweep = h.start_sweep(true);
+    h.completion(&mut sweep);
+    std::thread::sleep(Duration::from_millis(2));
+    w.send_from(Source::First);
+    let mut sweep = sweep.expect("a pass");
+    let mut got = || h.next(&mut sweep);
+    let want = [
+        (id, Source::First),
+        (id, Source::First),
+        (port, Source::Async),
+    ];
+    assert_eq!([got(), got(), got()], want.map(Some));
 }
 
 /// uv_run runs the timers at the end of an iteration, and then it ends if nothing is alive. Only the

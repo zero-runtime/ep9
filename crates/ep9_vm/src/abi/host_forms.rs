@@ -396,16 +396,18 @@ impl<'s> Cx<'s> {
 
     /// The private name of the one private element of the plain object `o`, or `None` when it has
     /// none, or more than one. The host's JS makes an instance of its class for this, once.
-    /// Not a GC point.
+    /// (A program that finds the instance can make it a key of a Map: the identity hash that it gets
+    /// then is no private element.) Not a GC point.
     pub fn private_name(&self, o: impl Into<Local<'s, JsObject>>) -> Option<Local<'s, JsKey>> {
         let o = o.into().bits();
         let s = shape::shape_of(o);
         if kinds::cell_kind(o) != kinds::OBJECT.get() || shape::is_dictionary(s) {
             return None;
         }
+        let hash = symbol::identity_hash_key(self.rt());
         let mut names = (0..shape::count(s))
             .map(|i| shape::key_at(s, i))
-            .filter(|&k| symbol::is_private_key(k));
+            .filter(|&k| symbol::is_private_key(k) && k != hash);
         let name = names.next()?;
         names.next().is_none().then(|| Self::local(name))
     }
@@ -1180,6 +1182,12 @@ mod tests {
                 let other = cx.new_private_object(proto, b, o);
                 assert!(cx.private_get(other, b).is_some_and(|v| v.is_same_bits(&o)));
                 assert!(cx.private_get(other, a).is_none());
+                // (a key of a Map gets an identity hash, which is kept as a private element)
+                let map = cx.new_collection(Local::null(), crate::ObjectClass::Map);
+                cx.collection_set(map, crate::ObjectClass::Map, o, o)
+                    .unwrap();
+                assert!(cx.private_name(o).is_some_and(|n| n.is_same_bits(&a)));
+                assert_eq!(cx.private_get(o, a).and_then(|v| v.as_int32()), Some(i));
                 // A key that JS code adds later, and an object that is frozen.
                 cx.set(o, "x", Local::int32(-1), true).unwrap();
                 cx.prevent_extensions(o).unwrap();

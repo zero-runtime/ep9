@@ -91,6 +91,8 @@ fn in_a_thread<T: Send + 'static>(
         .stack_size(64 << 20)
         .spawn(move || {
             let mut rt = Runtime::new(o).expect("a runtime");
+            // (a slow machine does not change the order of the events)
+            rt.shared().lp.set_worker_busy(Duration::MAX);
             let status = rt.run_main();
             let seen = f(&rt);
             (status, seen)
@@ -149,6 +151,25 @@ fn a_termination_of_the_parent_ends_its_workers() {
     assert_eq!(t.join().expect("the runtime"), (1, 0));
     // (the limit of `stop_all` is 2 s; a worker that it leaves would run for ever)
     assert!(asked.elapsed() < super::END_LIMIT, "{:?}", asked.elapsed());
+}
+
+/// A worker that speaks and ends at once: the parent gets each event in a callback of its own, although all of them
+/// wait when its loop looks (`end.js`).
+#[test]
+fn the_end_comes_in_a_callback_of_its_own() {
+    let (status, out, left) = run(include_str!("end.js"), children);
+    let want = "\
+messages: online ^online ~online a ^a ~a b ^b ~b c ^c ~c exit 0 ^exit 0 ~exit 0
+nothing: online ^online ~online exit 0 ^exit 0 ~exit 0
+an error: online ^online ~online a ^a ~a b ^b ~b c ^c ~c E ^E ~E exit 1 ^exit 1 ~exit 1
+process.exit: online ^online ~online a ^a ~a b ^b ~b c ^c ~c exit 5 ^exit 5 ~exit 5
+a listener that throws: online ^online ~online a ^a caught T ^caught T ~a ~caught T b ^b ~b c ^c ~c exit 0 ^exit 0 ~exit 0
+each listener throws: online ^online ~online a ^a caught Ta ^caught Ta ~a ~caught Ta b ^b caught Tb ^caught Tb ~b ~caught Tb c ^c caught Tc ^caught Tc ~c ~caught Tc E ^E ~E exit 1 ^exit 1 ~exit 1
+terminate: online ^online ~online a ^a ~a b ^b ~b c ^c ~c exit 1 ^exit 1 ~exit 1 ended ~ended ^ended
+another port: online ^online ~online 1 ^1 ~1 2 ^2 ~2 a ^a ~a b ^b ~b c ^c ~c close ^close ~close exit 0 ^exit 0 ~exit 0
+no end is lost
+";
+    assert_eq!((status, out.as_str(), left), (0, want, 0));
 }
 
 /// The links of the workers have ended with the runtime: nothing of them stays.

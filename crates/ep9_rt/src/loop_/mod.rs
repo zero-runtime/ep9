@@ -476,6 +476,22 @@ impl Loop {
         c.in_poll = true;
     }
 
+    /// Was this loop busy until long after the time `at`, at which a worker ended (`handles.rs`)?
+    pub(crate) fn was_busy(&self, at: Instant) -> bool {
+        self.core.borrow().handles.was_busy(at)
+    }
+
+    /// [`Loop::was_busy`] says yes from `limit` on: a test does not depend on the speed of the machine.
+    #[cfg(test)]
+    pub(crate) fn set_worker_busy(&self, limit: Duration) {
+        self.core.borrow_mut().handles.worker_busy = limit;
+    }
+
+    /// The messages of the worker with the handle `id` come to the port `port`: its end comes behind them.
+    pub(crate) fn set_worker_port(&self, id: u32, port: u32) {
+        self.core.borrow_mut().handles.set_port(id, port);
+    }
+
     /// The time of the first [`Loop::run`], or of [`Loop::start_in_poll`].
     pub(crate) fn started(&self) -> Option<Instant> {
         self.core.borrow().started

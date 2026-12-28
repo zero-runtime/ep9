@@ -106,7 +106,8 @@ struct LinkState {
     signal: Signal,
     /// While the worker has an isolate.
     stopper: Option<(TerminateHandle, Waker)>,
-    ended: bool,
+    /// The time of [`Event::Exit`].
+    ended: Option<Instant>,
 }
 
 impl Link {
@@ -116,7 +117,7 @@ impl Link {
                 events: Default::default(),
                 signal,
                 stopper: None,
-                ended: false,
+                ended: None,
             }),
             end: Condvar::new(),
             stop: AtomicBool::new(false),
@@ -126,15 +127,17 @@ impl Link {
 
     fn push(&self, event: Event) {
         let mut st = lock(&self.state);
-        st.ended = matches!(event, Event::Exit { .. });
-        st.events.push(event);
-        st.signal.send_from(match st.ended {
-            true => Source::First,
-            false => Source::Async,
-        });
-        if st.ended {
+        // (one mark for each event: [`take`])
+        let source = match event {
+            Event::Online => Source::Async,
+            _ => Source::First,
+        };
+        if let Event::Exit { .. } = event {
+            st.ended = Some(Instant::now());
             self.end.notify_all();
         }
+        st.events.push(event);
+        st.signal.send_from(source);
     }
 
     /// The parent asks the worker to end: at once if it has an isolate, else before its entry runs.
@@ -169,7 +172,7 @@ impl Link {
     /// Waits for the end of the worker, not longer than `until`. False: it still runs.
     fn wait(&self, until: Instant) -> bool {
         let mut st = lock(&self.state);
-        while !st.ended {
+        while st.ended.is_none() {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return false;
@@ -201,8 +204,6 @@ struct Child {
     link: Arc<Link>,
     id: u32,
     thread: Option<JoinHandle<()>>,
-    /// The 'online' event has run.
-    online: bool,
     /// The 'exit' event has run; the handle closes.
     gone: bool,
 }
@@ -556,14 +557,12 @@ pub(crate) fn no_file(iso: &mut Isolate, path: &str) {
 
 // ---- the parent: events ------------------------------------------------------------------------------------
 
-/// What the parent does for one signal of a worker.
+/// What the parent does for one signal of a worker, in a turn of its own.
 pub(crate) enum Work {
-    /// One event: a turn of its own.
+    /// One event.
     One(News),
-    /// The messages that wait.
-    Drain,
-    /// The end, with the events that nobody saw: one turn (node runs `kOnExit` in one callback, and it
-    /// gives the messages that wait first).
+    /// The end, with the events that nobody saw (node runs `kOnExit` in one callback, and it gives the
+    /// messages that wait first).
     End {
         news: Vec<News>,
         code: i32,
@@ -574,39 +573,30 @@ pub(crate) enum Work {
 /// An event that `lib/worker.js` gets.
 pub(crate) struct News(Event);
 
-/// The events of the worker with the handle `id`, in order. After its end the thread is joined.
-pub(crate) fn take(rt: &Shared, id: u32) -> Vec<Work> {
-    let mut works: Vec<Work> = Vec::new();
+/// The next event of the worker with the handle `id`, for one mark of it. A loop that was busy until long after
+/// the end ([`crate::loop_::Loop::was_busy`]) gets all that is left at once. After its end the thread is joined.
+pub(crate) fn take(rt: &Shared, id: u32) -> Option<Work> {
     let mut children = rt.workers.children.borrow_mut();
-    let Some(child) = children.get_mut(&id).filter(|c| !c.gone) else {
-        return works;
+    let child = children.get_mut(&id).filter(|c| !c.gone)?;
+    let mut events = {
+        let mut st = lock(&child.link.state);
+        let n = match st.ended {
+            Some(at) if rt.lp.was_busy(at) => st.events.len(),
+            _ => st.events.len().min(1),
+        };
+        st.events.drain(..n).collect::<Vec<Event>>()
     };
-    let mut events = std::mem::take(&mut lock(&child.link.state).events);
-    let last = events.pop();
-    let mut news = events.into_iter().map(News).collect::<Vec<News>>();
-    match last {
-        Some(Event::Exit { code, failed }) => {
+    match events.pop()? {
+        Event::Exit { code, failed } => {
             child.gone = true;
             if let Some(thread) = child.thread.take() {
                 let _ = thread.join();
             }
-            if child.online && !news.is_empty() {
-                // The parent was not busy since 'online', and the worker had an error and ended within
-                // one POLL. In node the end takes longer than that, so the error has a callback of its
-                // own.
-                works.push(Work::Drain);
-                works.extend(news.drain(..).map(Work::One));
-            }
-            works.push(Work::End { news, code, failed });
+            let news = events.into_iter().map(News).collect::<Vec<News>>();
+            Some(Work::End { news, code, failed })
         }
-        Some(last) => {
-            child.online = true;
-            news.push(News(last));
-            works.extend(news.into_iter().map(Work::One));
-        }
-        None => {}
+        one => Some(Work::One(News(one))),
     }
-    works
 }
 
 /// The handle `id` closed.
@@ -657,7 +647,6 @@ pub(crate) fn deliver<'s>(
             let (name, data) = told(cx, k, news)?;
             call(cx, k, "event", &[handle, name, data])
         }
-        Work::Drain => call(cx, k, "drain", &[handle]),
         Work::End { news, code, failed } => {
             shared(cx)?.lp.close_handle(id);
             let list = cx.new_array();
@@ -715,7 +704,6 @@ fn host_open<'s>(
         link: Arc::new(Link::new(signal)),
         id,
         thread: None,
-        online: false,
         gone: false,
     };
     rt.workers.children.borrow_mut().insert(handle, child);
@@ -808,6 +796,11 @@ fn host_start<'s>(
     let exec_argv = strings(cx, o, "execArgv")?;
     let names = rt.threads.names();
     let last_id = Arc::clone(&rt.workers.last_id);
+    let port = cx.get(o, "port")?;
+    let port = ports::id_of(cx, k, port)?;
+    if let (Some(id), Some(port)) = (child_of(cx, &args, |id, _| id)?, port) {
+        rt.lp.set_worker_port(id, port);
+    }
 
     let started = child_of(cx, &args, |_, child| {
         let me = Me {

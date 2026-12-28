@@ -15,6 +15,8 @@
 //!     the list), then the ends of the children and the signals of the system: on Linux as they came, on macOS
 //!     the ends first. If a signal (Linux: or an end) waited at the start of the pass, the signals that a callback
 //!     of the pass sends come in it too (libuv reads its pipe of signals last). Order::Sent knows no kinds
+//!  the end of a worker, both orders: if the loop was not busy for long ([`Handles::was_busy`]), it comes in a
+//!     pass of its own, behind the messages, the immediates and the handles that close ([`Handles::end_waits`])
 //!  Loop::close_handle(id) ─► CLOSE of this iteration, the last one closed first ─► Task::Close
 //!     Order::Listed    one that a close callback closes: the next iteration
 //!     Order::Sent      the same phase; a handle with a mark closes after the POLL that takes the mark
@@ -48,8 +50,8 @@ use super::Waker;
 pub(crate) enum Source {
     /// uv_async_send: a message port, a word of a worker.
     Async,
-    /// The end of a worker: in node a callback of the first `uv_async_t` of the loop behind the one of the thread
-    /// pool. It comes once.
+    /// The end of a worker, and the error before it: in node a callback of the first `uv_async_t` of the loop
+    /// behind the one of the thread pool. One mark for each event.
     First,
     /// A pipe of a child process.
     Pipe,
@@ -64,7 +66,7 @@ pub(crate) enum Source {
 struct Mark {
     id: u32,
     source: Source,
-    /// The time of the send of a [`Source::End`].
+    /// The time of the send of a [`Source::End`] or a [`Source::First`].
     at: Option<Instant>,
     /// How many passes have put it off ([`PUT_OFF`]).
     put_off: u8,
@@ -76,8 +78,13 @@ struct Mark {
 const BUSY: Duration = Duration::from_millis(10);
 
 /// The most passes that put the end of a child off: one for its last bytes and one for the end of its pipes. (A
-/// process that the child left behind can write on for ever.)
+/// process that the child left behind can write on for ever.) The end of a worker: one for other ports and one for
+/// its error; its own messages have no limit.
 const PUT_OFF: u8 = 2;
+
+/// A loop that finds the end of a worker so long after it was busy with something else. The number is large:
+/// a thread that waits for a processor is not busy, but looks like it.
+const WORKER_BUSY: Duration = Duration::from_millis(100);
 
 /// The marks of all handles of one loop, in the order of the sends.
 struct Inbox {
@@ -130,8 +137,7 @@ impl Signal {
                 self.sent.signals.fetch_add(1, Ordering::AcqRel);
                 None
             }
-            Source::First => None,
-            Source::End => Some(Instant::now()),
+            Source::First | Source::End => Some(Instant::now()),
         };
         self.inbox.lock().push(Mark {
             id: self.id,
@@ -166,6 +172,8 @@ struct Handle {
     closing: bool,
     /// It closes when a pass has taken the last of its signals.
     waits: bool,
+    /// The port of the messages of a worker ([`Handles::set_port`]).
+    port: Option<u32>,
     /// Its place in [`List`] ([`Order::Listed`]).
     place: u64,
     sent: Arc<Sent>,
@@ -190,8 +198,8 @@ pub(super) struct Sweep {
     pool: bool,
     /// The pass is past the list.
     past_list: bool,
-    /// POLL has waited for its work.
-    waited: bool,
+    /// It has served a port or an event of a worker.
+    served: bool,
     /// The children whose pipes it has served.
     pipes: Vec<u32>,
 }
@@ -240,6 +248,10 @@ pub(super) struct Handles {
     inbox: Option<Arc<Inbox>>,
     /// The marks for the next pass that the inbox does not have any more.
     later: Vec<Mark>,
+    /// The end of the wait of the last POLL. `None`: it did not wait.
+    woke: Option<Instant>,
+    /// [`WORKER_BUSY`]; the tests take another one, so that no clock decides.
+    pub(super) worker_busy: Duration,
     order: Order,
 }
 
@@ -254,6 +266,8 @@ impl Handles {
             list: List::default(),
             inbox: None,
             later: Vec::new(),
+            woke: None,
+            worker_busy: WORKER_BUSY,
             order,
         }
     }
@@ -271,6 +285,7 @@ impl Handles {
             refed: true,
             closing: false,
             waits: false,
+            port: None,
             place,
             sent: Arc::clone(&sent),
         };
@@ -381,6 +396,13 @@ impl Handles {
         h.refed = refed;
     }
 
+    /// The messages of the worker with the handle `id` come to the port `port`.
+    pub(super) fn set_port(&mut self, id: u32, port: u32) {
+        if let Some(h) = self.open.get_mut(&id) {
+            h.port = Some(port);
+        }
+    }
+
     /// uv_has_ref; `None` for a closed handle.
     pub(super) fn has_ref(&self, id: u32) -> Option<bool> {
         self.open.get(&id).map(|h| h.refed)
@@ -410,9 +432,11 @@ impl Handles {
         }
     }
 
-    /// A handle keeps the loop alive.
+    /// A handle keeps the loop alive. So does the end of a worker that a pass had and has put off: it comes also
+    /// if the worker has no reference and nothing else runs on.
     pub(super) fn alive(&self) -> bool {
-        self.refed > 0 || self.closes()
+        let put_off = |m: &Mark| m.source == Source::First && m.put_off > 0 && self.is_open(m.id);
+        self.refed > 0 || self.closes() || self.later.iter().any(put_off)
     }
 
     /// A handle closes.
@@ -479,9 +503,10 @@ impl Handles {
         self.inbox.as_ref()?;
         let mut marks = std::mem::take(&mut self.later);
         marks.append(&mut self.take_inbox());
+        // (behind the look: what the pass starts with came in the wait)
+        self.woke = waited.then(Instant::now);
         let mut s = Sweep {
             last: self.last,
-            waited,
             ..Sweep::default()
         };
         if self.order == Order::Sent {
@@ -601,6 +626,46 @@ impl Handles {
         s.signals.pop_front()
     }
 
+    /// Was the loop busy until long after the worker ended at `at`?
+    ///
+    /// The worker of node ends 0.3 to 1.1 ms after its last message, so a loop that waits hears of each event in a
+    /// callback of its own, and the promise that waits for a message goes on before `exit`. A loop that was busy
+    /// for longer finds all of them, and node gives them in one callback. The worker of ep9 ends 2 to 4 times
+    /// faster, so a loop that waited finds all of them too: the marks alone do not show which of the two it is.
+    pub(super) fn was_busy(&self, at: Instant) -> bool {
+        self.late(at, self.worker_busy)
+    }
+
+    /// The loop comes to an event of the time `at` after `limit` or later, and it did not wait when that came.
+    fn late(&self, at: Instant, limit: Duration) -> bool {
+        self.woke.is_none_or(|woke| at > woke) && at.elapsed() >= limit
+    }
+
+    /// Does the end of a worker (or its error), `mark`, wait for the next pass? `Some`: yes, with this
+    /// [`Mark::put_off`]. Not after a busy loop: there node has the error before the messages too, if the worker has
+    /// not ended. Else it comes behind the messages of the worker, however many passes they take (a listener that
+    /// throws ends the pass of its port), and for [`PUT_OFF`] passes behind the other things of a pass: another port,
+    /// the error.
+    fn end_waits(&self, s: &Sweep, mark: &Mark) -> Option<u8> {
+        // (the end that waits behind an error decides for both: `worker::take` gives them together)
+        let of_it = |m: &&Mark| m.source == Source::First && m.id == mark.id;
+        let end = s.before.iter().rfind(of_it).unwrap_or(mark);
+        if end.at.is_none_or(|at| self.was_busy(at)) {
+            return None;
+        }
+        let port = self.open.get(&mark.id).and_then(|h| h.port);
+        let port = port.and_then(|id| self.open.get(&id));
+        if port.is_some_and(|p| p.sent.mark.load(Ordering::Acquire)) {
+            return Some(mark.put_off.max(1));
+        }
+        let is_async = |m: &Mark| m.source == Source::Async;
+        let others = s.served
+            || !self.list.marked.is_empty()
+            || s.before.iter().any(is_async)
+            || (self.inbox.as_ref()).is_some_and(|i| i.lock().iter().any(is_async));
+        (others && mark.put_off < PUT_OFF).then_some(mark.put_off + 1)
+    }
+
     /// The next marked handle of the pass `s`, and what the mark comes from. Its mark is off: a send from now
     /// on is a new one.
     pub(super) fn next(&mut self, s: &mut Sweep) -> Option<(u32, Source)> {
@@ -613,6 +678,13 @@ impl Handles {
                 .or_else(|| s.behind.pop_front())
                 .or_else(|| self.next_signal(s))?;
             let Mark { id, source, .. } = mark;
+            if source == Source::First
+                && let Some(put_off) = self.end_waits(s, &mark)
+            {
+                self.later.push(Mark { put_off, ..mark });
+                continue;
+            }
+            let late = mark.at.is_some_and(|at| self.late(at, BUSY));
             let Some(h) = self.open.get_mut(&id) else {
                 continue;
             };
@@ -634,9 +706,8 @@ impl Handles {
                     }
                 }
                 Source::End => {
-                    let young = mark.at.is_none_or(|at| at.elapsed() < BUSY);
                     let put_off = match mark.put_off {
-                        0 => s.waited || young,
+                        0 => !late,
                         n => n < PUT_OFF,
                     };
                     if put_off && s.pipes.contains(&id) {
@@ -659,6 +730,7 @@ impl Handles {
                     }
                 }
             }
+            s.served |= matches!(source, Source::Async | Source::First);
             return Some((id, source));
         }
     }
