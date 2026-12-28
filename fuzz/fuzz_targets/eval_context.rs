@@ -1,6 +1,8 @@
 //! eval code under a random caller context -> ep9_frontend::compile_eval -> verified unit ->
 //! serialize, reload, verify again.
 //!
+//! A short text compiles on the thread of the caller: `common::on_both_threads` compares.
+//!
 //! Input: bytes 0-1 (little endian) are the context bits, the rest is the eval text. The bits
 //! only make contexts the VM can make (ep9_bytecode EvalContext):
 //!
@@ -65,9 +67,7 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
         return;
     };
     let ctx = context(u16::from_le_bytes([*b0, *b1]));
-    common::check(ep9_frontend::compile_eval(
-        source,
-        &ctx,
-        CompileOptions::default(),
-    ));
+    common::check(common::on_both_threads(|| {
+        ep9_frontend::compile_eval(source, &ctx, CompileOptions::default())
+    }));
 });

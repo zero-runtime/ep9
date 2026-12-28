@@ -986,7 +986,8 @@ print(t());
 }
 
 /// Only the newest text keeps a state: with many texts, one resumes. The others compile anew,
-/// with the same results.
+/// with the same results. A short text does so on the thread of the caller, and the state stays; a long
+/// one is a job of the worker, which has the state on its stack.
 #[test]
 fn only_the_newest_eval_text_keeps_its_parse_state() {
     let newest_first = r#"
@@ -1000,7 +1001,13 @@ print(b(), a());
 (0, eval)("function b() { return 'b' } function full() { eval('') }");
 print(a(), b());
 "#;
-    assert_eq!(kept(oldest_first, &["a b"]), (2, 0, 2));
+    assert_eq!(kept(oldest_first, &["a b"]), (2, 1, 1));
+    let oldest_is_long = r#"
+(0, eval)("function a() { return 'a' } function full() { eval('') }" + " ".repeat(17000));
+(0, eval)("function b() { return 'b' } function full() { eval('') }");
+print(a(), b());
+"#;
+    assert_eq!(kept(oldest_is_long, &["a b"]), (2, 0, 2));
     let many = r#"
 for (var i = 0; i < 100; i++) (0, eval)("function f" + i + "() { return " + i + " } function full() { eval('') }");
 var sum = 0;
@@ -1010,7 +1017,8 @@ print(sum);
     assert_eq!(kept(many, &["4950"]), (100, 1, 99));
 }
 
-/// A collection, another compile and the end of the isolate drop the state.
+/// A collection, another compile of the worker and the end of the isolate drop the state. The compile of a
+/// short text on the thread of the caller does not.
 #[test]
 fn a_collection_drops_the_kept_parse_state() {
     let gc = r#"
@@ -1024,7 +1032,13 @@ print(t());
 var f = Function("return 2");
 print(t(), f());
 "#;
-    assert_eq!(kept(function, &["1 2"]), (1, 0, 1));
+    assert_eq!(kept(function, &["1 2"]), (1, 1, 0));
+    let long_function = r#"
+(0, eval)("function t() { return 1 } function full() { eval('') }");
+var f = Function("return 2" + " ".repeat(17000));
+print(t(), f());
+"#;
+    assert_eq!(kept(long_function, &["1 2"]), (1, 0, 1));
     let never =
         r#"(0, eval)("function t() { return 1 } function full() { eval('') }"); print(typeof t);"#;
     assert_eq!(kept(never, &["function"]), (1, 0, 1));
