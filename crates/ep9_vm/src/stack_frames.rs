@@ -455,7 +455,9 @@ impl Walk {
                 } else {
                     ty = self.last.1;
                     flags |= flag::TYPED;
-                    if flags & flag::BUILTIN != 0 {
+                    // (a built-in function with no name, as `EventEmitter.setMaxListeners` of node:events,
+                    // has the one of its property)
+                    if flags & flag::BUILTIN != 0 && value != rt.atom(Atom::Empty) {
                         flags |= flag::OWN_NAME;
                     } else {
                         if self.last_method.0 != f {

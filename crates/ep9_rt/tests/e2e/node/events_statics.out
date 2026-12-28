@@ -1,0 +1,115 @@
+once  [ 'a', 'error' ] 1 1
+[ 1, 2, 3, 4, 5, 6 ] []
+error first Error undefined no
+[]
+once error [ 5 ]
+jobs 0,1,done,2,3,4,5,6,7
+jobs failed,0,1,2,3,4,5,6,7
+options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function 
+options TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (1)
+options TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received null
+options TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received an instance of Object
+options TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter. Received an instance of Object
+signal [ 'abortListener' ]
+aborted AbortError ABORT_ERR The operation was aborted cause why
+[] 0
+aborted before AbortError ABORT_ERR The operation was aborted cause why
+[ 7 ] 0
+a target 1 true 0
+no emitter TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter. Received an instance of Object
+no emitter TypeError undefined Cannot read properties of undefined (reading 'on')
+no emitter TypeError undefined Cannot read properties of null (reading 'on')
+no emitter TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter. Received type number (5)
+own methods [ [ 1 ], [ 'a', 'error' ] ]
+new once TypeError undefined once is not a constructor
+reads [ 'signal' ]
+new on function
+on next wec next/0, return wec return/0, throw wec throw/1, Symbol(Symbol.asyncIterator) wec [Symbol.asyncIterator]/0, Symbol(nodejs.watermarkData) wec false
+true [ 'a', 'error' ]  errorHandler
+size ec get size/0, low ec get low/0, high ec get high/0, isPaused ec get isPaused/0 0 1 9007199254740991 false true
+2 { value: [ 1, 2 ], done: false } { value: [], done: false } 0
+{ value: [ 'x' ], done: false }
+{ value: undefined, done: true } { value: undefined, done: true } { value: undefined, done: true } []
+{ value: undefined, done: true }
+[] { value: [ 1 ], done: false }
+the error is next Error undefined later
+{ value: undefined, done: true }
+the first that waits Error undefined now
+{ value: undefined, done: true }
+throw 1 TypeError ERR_INVALID_ARG_TYPE The "EventEmitter.AsyncIterator" property must be an instance of Error. Received type number (1)
+throw nothing TypeError ERR_INVALID_ARG_TYPE The "EventEmitter.AsyncIterator" property must be an instance of Error. Received undefined
+throw undefined
+then Error undefined thrown
+{ value: undefined, done: true }
+marks [ 'pause', true, 0, 1, 2, 3, 'resume', 4 ]
+no pause TypeError undefined emitter.pause is not a function
+options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+options TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (5)
+options RangeError ERR_OUT_OF_RANGE The value of "options.highWaterMark" is out of range. It must be >= 1 && <= 9007199254740991. Received 0
+options RangeError ERR_OUT_OF_RANGE The value of "options.highWaterMark" is out of range. It must be an integer. Received 1.5
+options TypeError ERR_INVALID_ARG_TYPE The "options.lowWaterMark" property must be of type number. Received type string ('x')
+options RangeError ERR_OUT_OF_RANGE The value of "options.highWaterMark" is out of range. It must be an integer. Received NaN
+options [ [ 'a', 'error' ], 9007199254740991 ]
+options RangeError ERR_OUT_OF_RANGE The value of "options.lowWaterMark" is out of range. It must be an integer. Received Infinity
+options [ [ 'a', 'error' ], 3 ]
+options [ [ 'a', 'error' ], 9007199254740991 ]
+options [ [ 'a', 'error' ], 9007199254740991 ]
+options [ [ 'a', 'error', 'b' ], 9007199254740991 ]
+options TypeError ERR_INVALID_ARG_TYPE The "options.signal" property must be an instance of AbortSignal. Received type number (5)
+close [ 'a', 'error', 'end', 'close' ] closeHandler 0
+{ value: [ 1 ], done: false } { value: undefined, done: true } []
+signal [ 'abortListener' ]
+aborted AbortError ABORT_ERR The operation was aborted cause stop
+{ value: undefined, done: true } 0
+aborted before AbortError ABORT_ERR The operation was aborted cause stop
+reads [ 'signal', 'highWaterMark', 'highWatermark', 'lowWaterMark', 'lowWatermark', 'Symbol(kFirstEventParam)', 'close' ]
+reads [ 'signal', 'highWaterMark', 'lowWaterMark', 'lowWatermark', 'Symbol(kFirstEventParam)', 'close' ]
+many 3510 3510 3510 0
+a target 1 a false 0
+no emitter TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter. Received an instance of Object
+no emitter TypeError undefined Cannot read properties of undefined (reading 'on')
+no emitter TypeError undefined Cannot read properties of null (reading 'on')
+no receiver { value: undefined, done: true } { value: undefined, done: true }
+Symbol(Symbol.dispose) wec [Symbol.dispose]/0 null 1
+0
+abort
+10
+10
+110 undefined
+arguments TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received undefined
+arguments TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received type number (5)
+arguments TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received null
+arguments TypeError ERR_INVALID_ARG_TYPE The "signal" argument must be an instance of AbortSignal. Received an instance of Object
+arguments TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received undefined
+arguments TypeError ERR_INVALID_ARG_TYPE The "listener" argument must be of type function. Received type number (5)
+abort function true null [ 'once', Symbol(kResistStopPropagation) ]
+removed 2 abort
+abort function true null [ 'once', Symbol(kResistStopPropagation) ]
+true
+max 3 3 10
+a bad target TypeError ERR_INVALID_ARG_TYPE The "eventTargets" argument must be an instance of EventEmitter or EventTarget. Received an instance of Object
+a bad count RangeError ERR_OUT_OF_RANGE The value of "setMaxListeners" is out of range. It must be >= 0. Received -1
+NaN RangeError ERR_OUT_OF_RANGE The value of "setMaxListeners" is out of range. It must be >= 0. Received NaN
+12 12
+12
+getMaxListeners TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received undefined
+getEventListeners TypeError undefined Cannot read properties of undefined (reading 'listeners')
+listenerCount TypeError undefined Cannot read properties of undefined (reading 'listenerCount')
+getMaxListeners TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received null
+getEventListeners TypeError undefined Cannot read properties of null (reading 'listeners')
+listenerCount TypeError undefined Cannot read properties of null (reading 'listenerCount')
+getMaxListeners TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received type number (5)
+getEventListeners TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received type number (5)
+listenerCount TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received type number (5)
+getMaxListeners TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received an instance of Object
+getEventListeners TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received an instance of Object
+listenerCount TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received an instance of Object
+getMaxListeners TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received type string ('x')
+getEventListeners TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received type string ('x')
+listenerCount TypeError ERR_INVALID_ARG_TYPE The "emitter" argument must be an instance of EventEmitter or EventTarget. Received type string ('x')
+3 true
+3 0 []
+z1 [ 'z' ]

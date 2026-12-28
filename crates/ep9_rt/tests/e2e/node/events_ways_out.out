@@ -1,0 +1,120 @@
+plain: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+subclass: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec a=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+function form: b=2wec _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+called twice: _events=barewec _eventsCount=1wec _maxListeners=undefinedwec Symbol(shapeMode)=truewec Symbol(kCapture)=falsewectrue
+null: TypeError  Cannot read properties of null (reading '_events')
+a number: TypeError  Cannot create property '_events' on number '5'
+a frozen object: Cannot add property _events, object is not extensible
+a function: length=0c name=bound nothingc _events=barewec _eventsCount=1wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+an array: 0=1wec length=1w _events=barewec _eventsCount=1wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+an object with an element: 0=1wec _events=barewec _eventsCount=1wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+no prototype: _events=barewec _eventsCount=1wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+fields before: _events=objectwec z=1wec _maxListeners=undefinedwec _eventsCount=1wec Symbol(shapeMode)=truewec Symbol(kCapture)=falsewec
+a proxy: get _events, set _events, set _eventsCount, set Symbol(shapeMode), get _maxListeners, set _maxListeners, set Symbol(kCapture)
+an accessor above: _events=barewec _eventsCount=0wec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+an accessor above a subclass: _events=barewec _eventsCount=0wec a=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+get true, set undefined, get true, set undefined, get true, set undefined, get true, set undefined
+5 above: _events=barewec _eventsCount=0wec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec5
+back: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+read-only above: TypeError  Cannot assign to read only property '_eventsCount' of object '#<EventEmitter>'
+back: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec a=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+_events above: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+NaN above: _maxListeners=undefinedwec Symbol(shapeMode)=truewec Symbol(kCapture)=falsewec
+another key above: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+a setter for the symbol: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(kCapture)=falsewec
+false,false,false,false,false
+a change between: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec_events=barewec _eventsCount=0wec _maxListeners=undefinedwec a=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+capture above: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=truewec
+capture off: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+a prototype that was set: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec10
+then with a key: _events=barewec _eventsCount=0wec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec7
+then read-only: Cannot assign to read only property '_eventsCount' of object '#<G>'
+a frozen prototype: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+init replaced: mine=3wec
+call of init
+init with a call of its own: 
+no init: TypeError  Cannot read properties of undefined (reading 'call')
+init back: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+a getter init that changes the prototype: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=minewec
+prototype replaced: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=undefinedwec1undefined
+prototype a number: true
+sealed: _events=barewe _eventsCount=0we _maxListeners=undefinedwe Symbol(shapeMode)=falsewe Symbol(kCapture)=falsewe
+frozen: TypeError  Cannot assign to read only property '_eventsCount' of object '#<EventEmitter>'
+frozen _events: TypeError  Cannot add property a, object is not extensible
+fields in another order: 1_eventsCount=0wec _maxListeners=undefinedwec _events=barewec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+_events abc: TypeError  Cannot create property 'Symbol(events.emitting)' on number '3'
+_events abc: TypeError  Cannot create property 'x' on string 'abc'
+_events abc: 0
+_events null: TypeError  Cannot read properties of null (reading 'length')
+_events null: TypeError  Cannot read properties of null (reading 'newListener')
+_events null: 0
+_events undefined: false
+_events undefined: 1
+_events undefined: 0
+_events 5: false
+_events 5: TypeError  Cannot create property 'x' on number '5'
+_events 5: 0
+_events an accessor: get,get,get,set
+_eventsCount 0.5: number 1.5 1.5
+_eventsCount 1: number 2 2
+_eventsCount 1: TypeError  Cannot mix BigInt and other types, use explicit conversions
+_eventsCount 2147483647: number 2147483648 2147483648
+_eventsCount 0: number 1 1
+_eventsCount NaN: number NaN NaN
+_eventsCount null: number 1 1
+a listener deletes _events: 1,2false
+a listener adds a field: then_events=barewec _eventsCount=1wec _maxListeners=undefinedwec other=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=truewec
+names: 1,5,x,__proto__,constructor,null,undefined,1.5,true,Symbol(s)10
+an object as the name: 7k
+a name that throws: RangeError  no
+17 names: n0,n1,n2,n4,n5,n6,n7,n8,n9,n10,n11,n12,n13,n14,n15,n16
+the names of a stream: _events=objectwec _maxListeners=undefinedwec _eventsCount=1wec Symbol(shapeMode)=truewec Symbol(kCapture)=falsewecca,b,c
+the wrapper: wrapper,0,true,length,name,listener,0,,0
+once in an emit: 11
+removeListener replaced: a,function,ran0
+on replaced: a,wrapper,ran
+emit in an emit: ffffhggghgghgh6
+a throw in a list: Symbol(events.emitting)0
+a list: a hole: TypeError  Function.prototype.apply was called on undefined, which is a undefined and not a function
+a list: too long: TypeError  Function.prototype.apply was called on undefined, which is a undefined and not a function
+a list: too short: true
+a list: not a function: TypeError  Function.prototype.apply was called on 5, which is a number and not a function
+a list that is an object: 3
+options, true: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=truewec
+options, true: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec t=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=truewec
+options, true: _events=objectwec _maxListeners=undefinedwec Symbol(shapeMode)=truewec Symbol(kCapture)=truewec
+options, false: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+options, false: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec t=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+options, false: _events=objectwec _maxListeners=undefinedwec Symbol(shapeMode)=truewec Symbol(kCapture)=falsewec
+options, zero: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+options, zero: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec t=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+options, zero: _events=objectwec _maxListeners=undefinedwec Symbol(shapeMode)=truewec Symbol(kCapture)=falsewec
+options, one: TypeError ERR_INVALID_ARG_TYPE The "options.captureRejections" property must be of type boolean. Received type number (1)
+options, one: TypeError ERR_INVALID_ARG_TYPE The "options.captureRejections" property must be of type boolean. Received type number (1)
+options, one: TypeError ERR_INVALID_ARG_TYPE The "options.captureRejections" property must be of type boolean. Received type number (1)
+options, text: TypeError ERR_INVALID_ARG_TYPE The "options.captureRejections" property must be of type boolean. Received type string ('yes')
+options, text: TypeError ERR_INVALID_ARG_TYPE The "options.captureRejections" property must be of type boolean. Received type string ('yes')
+options, text: TypeError ERR_INVALID_ARG_TYPE The "options.captureRejections" property must be of type boolean. Received type string ('yes')
+options, null: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+options, null: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec t=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+options, null: _events=objectwec _maxListeners=undefinedwec Symbol(shapeMode)=truewec Symbol(kCapture)=falsewec
+options, above: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=truewec
+options, above: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec t=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=truewec
+options, above: _events=objectwec _maxListeners=undefinedwec Symbol(shapeMode)=truewec Symbol(kCapture)=truewec
+options, getter: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=truewec
+options, getter: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec t=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=truewec
+options, getter: _events=objectwec _maxListeners=undefinedwec Symbol(shapeMode)=truewec Symbol(kCapture)=truewec
+options, a number: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+options, a number: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec t=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+options, a number: _events=objectwec _maxListeners=undefinedwec Symbol(shapeMode)=truewec Symbol(kCapture)=falsewec
+options, a function: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+options, a function: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec t=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=falsewec
+options, a function: _events=objectwec _maxListeners=undefinedwec Symbol(shapeMode)=truewec Symbol(kCapture)=falsewec
+options, own capture: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(kCapture)=truewec Symbol(shapeMode)=falsewec
+options, a setter, true: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec seen=truewec t=1wec Symbol(shapeMode)=falsewec
+options, a setter, false: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec seen=falsewec t=1wec Symbol(shapeMode)=falsewec
+options, all capture, true: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec t=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=truewec
+options, all capture, false: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec t=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=truewec
+options, all capture, null: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec t=1wec Symbol(shapeMode)=falsewec Symbol(kCapture)=truewec
+options, no prototype: _events=barewec _eventsCount=0wec _maxListeners=undefinedwec Symbol(shapeMode)=falsewec Symbol(kCapture)=truewec
+the global object: true 1

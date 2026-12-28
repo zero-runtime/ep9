@@ -14,6 +14,10 @@
 //!  Ready::keys(s)                      the list of the enumerable string keys of the shape `s`
 //!  Ready::assigns(rt, s, t)            where Object.assign puts the fields of an object of the shape `s`
 //!                                      in one of the shape `t` (`own.rs`)
+//!  Ready::puts(s, t)                   the plan of `Cx::plan_puts` for a model of the shape `s` and an
+//!                                      object of the shape `t` (`host_props.rs`)
+//!  Ready::child(s, key)                the shape after an add of `key` to an object of the fast shape `s`
+//!  Ready::above(rt, p, key)            which object from the prototype `p` up has the data property `key`
 //!  Ready::open_join, close_join        the arrays that a `join` on the stack runs on (kept over a
 //!                                      GC: no cache)
 //!  Ready::builtin(rt, b, id)           the function object of a builtin of the first realm
@@ -375,6 +379,14 @@ struct Kept {
 /// The places of [`Ready::keys`] and of [`Ready::assigns`] (each a power of 2).
 const KEY_LISTS: usize = 64;
 const ASSIGNS: usize = 8;
+/// The sets of [`Ready::puts`] (a power of 2) and the places of a set: 16 KB. (With 64 single places and 64 classes in
+/// turn, two thirds of them lost their entry each time, and a constructor took 1.2 times as long as in JS.)
+const PUTS: usize = 128;
+const PUT_WAYS: usize = 4;
+/// The places of [`Ready::child`] (a power of 2).
+const CHILDREN: usize = 64;
+/// The places of [`Ready::read`] (a power of 2).
+const READS: usize = 64;
 
 /// The most properties of the source of a kept assign.
 pub(crate) const MOST_ASSIGNED: usize = 24;
@@ -396,6 +408,99 @@ struct Assign {
     end: Cell<u64>,
     epoch: Cell<u32>,
     places: Cell<[u8; MOST_ASSIGNED]>,
+}
+
+/// The most fields of a model of `Cx::plan_puts`.
+pub(crate) const MOST_PUT: usize = 8;
+
+/// The facts of `Cx::plan_puts` (`host_props.rs`) for a pair of shapes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PutFacts {
+    /// The shape of the object after the puts: its new fields come last, in the order of the model. 0: an
+    /// object of this shape has one of the keys, so it has no plan.
+    pub end: u64,
+    /// The one object above that has some of the keys (0: none has one).
+    pub holder: u64,
+    /// The field of key i in `holder`, or `u8::MAX`: no object has the key.
+    pub above: [u8; MOST_PUT],
+    /// `ShapeState::proto_epoch` then: no prototype had a structural change since.
+    pub epoch: u32,
+}
+
+/// [`PutFacts`] for a model of the shape `like` (0: none) and an object of the shape `of`. A shape is its ShapeId,
+/// the low half of its word (`shape::shape_of` makes the word from it in the same way); `holder` is an object, which
+/// can be anywhere in the 64 GB of a cage, so it is a whole word.
+#[derive(Default)]
+#[repr(C, align(32))]
+struct Put {
+    like: Cell<u32>,
+    of: Cell<u32>,
+    end: Cell<u32>,
+    epoch: Cell<u32>,
+    holder: Cell<u64>,
+    above: Cell<[u8; MOST_PUT]>,
+}
+
+const _: () = assert!(size_of::<Put>() == 32);
+
+impl Put {
+    fn set_to(&self, other: &Put) {
+        self.like.set(other.like.get());
+        self.of.set(other.of.get());
+        self.end.set(other.end.get());
+        self.epoch.set(other.epoch.get());
+        self.holder.set(other.holder.get());
+        self.above.set(other.above.get());
+    }
+}
+
+/// A set of entries in two cache lines: the last one that came is the first.
+#[derive(Default)]
+#[repr(align(64))]
+struct PutSet([Put; PUT_WAYS]);
+
+/// Where the data property `key` is for the objects of the shape `of` (0: none): in the object itself or in the first
+/// object above that has it. As [`Load`], for `Cx::kept_prop` and the reads of `host_props.rs`: it knows a prototype
+/// that is a dictionary, and it has no limit after which the reads of the whole program do without it.
+#[derive(Default)]
+struct KeptRead {
+    of: Cell<u64>,
+    key: Cell<u64>,
+    /// 0 for none (the value is undefined), [`OWN`], else an object above.
+    holder: Cell<u64>,
+    /// Twice the byte offset, plus 1 for a field of the SLOTS cell; [`IN_TABLE`].
+    place: Cell<u32>,
+    epoch: Cell<u32>,
+}
+
+/// [`KeptRead`] of one `ReadSite`: with the address of the site in place of the key.
+#[derive(Default)]
+struct SiteRead {
+    /// The ShapeId (0: none).
+    of: Cell<u32>,
+    epoch: Cell<u32>,
+    site: Cell<usize>,
+    holder: Cell<u64>,
+    place: Cell<u32>,
+    /// The ShapeId of the last read that was not kept here.
+    missed: Cell<u32>,
+    /// The site that `key` is of (0: none).
+    named: Cell<usize>,
+    key: Cell<u64>,
+}
+
+/// The number of read sites.
+pub(crate) const SITES: usize = 32;
+
+/// In [`KeptRead::place`]: the holder is a dictionary.
+pub(crate) const IN_TABLE: u32 = u32::MAX;
+
+/// The shape `child` of an object of the shape `of` (0: none) after an add of `key`.
+#[derive(Default)]
+struct Child {
+    of: Cell<u64>,
+    key: Cell<u64>,
+    child: Cell<u64>,
 }
 
 /// The cache (the module docs). One per isolate, inside the shape lookup cache.
@@ -447,6 +552,10 @@ pub(crate) struct Ready {
     indices: [Cell<u64>; INDEX_LISTS],
     keys: [KeyList; KEY_LISTS],
     assigns: [Assign; ASSIGNS],
+    puts: [PutSet; PUTS],
+    children: [Child; CHILDREN],
+    reads: [KeptRead; READS],
+    sites: [SiteRead; SITES],
     /// The shapes of [`Ready::view_shape`] and [`Ready::slot_shape`].
     views: [Kept; kinds::VIEW_KINDS as usize],
     slots: [Kept; SLOT_SHAPES],
@@ -522,6 +631,10 @@ impl Default for Ready {
                 }
             }; KEY_LISTS],
             assigns: Default::default(),
+            puts: core::array::from_fn(|_| PutSet::default()),
+            children: core::array::from_fn(|_| Child::default()),
+            reads: core::array::from_fn(|_| KeptRead::default()),
+            sites: core::array::from_fn(|_| SiteRead::default()),
             views: Default::default(),
             slots: Default::default(),
             iterator: Default::default(),
@@ -631,6 +744,16 @@ impl Ready {
         self.indices.iter().for_each(|a| a.set(0));
         self.keys.iter().for_each(|k| k.shape.set(0));
         self.assigns.iter().for_each(|a| a.from.set(0));
+        for PutSet(ways) in &self.puts {
+            ways.iter().for_each(|p| p.like.set(0));
+        }
+        self.children.iter().for_each(|c| c.of.set(0));
+        self.reads.iter().for_each(|a| a.of.set(0));
+        for a in &self.sites {
+            a.of.set(0);
+            a.missed.set(0);
+            a.named.set(0);
+        }
         self.constructors.iter().for_each(|c| c.0.set(0));
         self.atoms.iter().for_each(|a| a.0.set(0));
         self.on_primitives.iter().for_each(|e| e.shape.set(0));
@@ -1091,6 +1214,211 @@ impl Ready {
         a.epoch.set(rt.shapes.proto_epoch.get());
         a.places.set(places);
         a.end.set(end);
+    }
+
+    /// `shape::find_transition(s, key, attr::DEFAULT)` for an atom or a symbol `key`, kept: a shape with many
+    /// children (the empty one with no prototype) is searched once for a name. Not a GC point.
+    #[inline(always)]
+    pub(crate) fn child(&self, s: u64, key: u64) -> Option<u64> {
+        let c = &self.children[Self::place(s ^ (key >> 3), CHILDREN)];
+        if c.of.get() == s && c.key.get() == key {
+            return Some(c.child.get());
+        }
+        self.find_child(c, s, key)
+    }
+
+    /// The part of [`Ready::child`] with no entry.
+    #[inline(never)]
+    fn find_child(&self, c: &Child, s: u64, key: u64) -> Option<u64> {
+        let child = shape::find_transition(s, key, attr::DEFAULT, Probe::Bits)?;
+        self.used.set(true);
+        c.of.set(s);
+        c.key.set(key);
+        c.child.set(child);
+        Some(child)
+    }
+
+    /// The value of the data property `key` of the object `o` or of the first object above that has it, or undefined,
+    /// if [`Ready::keep_read`] kept the place for the shape of `o`. Not a GC point.
+    #[inline(always)]
+    pub(crate) fn read(&self, rt: &Runtime, o: u64, key: u64) -> Option<u64> {
+        let s = shape::shape_of(o);
+        let a = &self.reads[Self::place(s ^ (key >> 3), READS)];
+        if a.of.get() != s || a.key.get() != key || a.epoch.get() != rt.shapes.proto_epoch.get() {
+            return None;
+        }
+        let (holder, place) = (a.holder.get(), a.place.get());
+        if place == IN_TABLE {
+            return Self::read_table(rt, if holder == OWN { o } else { holder }, key);
+        }
+        Self::read_place(o, holder, place)
+    }
+
+    /// [`Ready::read`] for the object `o` above `first`, which has no `key`: the answer is also kept for `first`. Not a
+    /// GC point.
+    pub(crate) fn read_for(&self, rt: &Runtime, first: u64, o: u64, key: u64) -> Option<u64> {
+        let v = self.read(rt, o, key)?;
+        let a = &self.reads[Self::place(shape::shape_of(o) ^ (key >> 3), READS)];
+        let holder = match a.holder.get() {
+            OWN => o,
+            above => above,
+        };
+        self.keep_read(rt, first, key, holder, a.place.get());
+        Some(v)
+    }
+
+    /// The value at `place` of `holder`, as [`KeptRead`] has them for `o`: no dictionary. `None` for a hole.
+    #[inline(always)]
+    fn read_place(o: u64, holder: u64, place: u32) -> Option<u64> {
+        let holder = match holder {
+            0 => return Some(UNDEFINED),
+            OWN => o,
+            above => above,
+        };
+        let c = object::cell(holder);
+        let from = if place & 1 == 0 {
+            c
+        } else {
+            object::cell(object::rd(c, obj::SLOTS))
+        };
+        Some(object::rd(from, (place >> 1) as usize)).filter(|&v| v != HOLE)
+    }
+
+    /// [`Ready::read`] for the site number `i`, whose address is `site`. Not a GC point.
+    #[inline(always)]
+    pub(crate) fn read_at(&self, rt: &Runtime, i: usize, site: usize, o: u64) -> Option<u64> {
+        let a = &self.sites[i];
+        if a.of.get() != shape::shape_of(o) as u32
+            || a.site.get() != site
+            || a.epoch.get() != rt.shapes.proto_epoch.get()
+        {
+            return None;
+        }
+        Self::read_place(o, a.holder.get(), a.place.get())
+    }
+
+    /// The key of the site number `i`, whose address is `site`, if it is kept. Not a GC point.
+    pub(crate) fn key_at(&self, i: usize, site: usize) -> Option<u64> {
+        let a = &self.sites[i];
+        (a.named.get() == site).then(|| a.key.get())
+    }
+
+    /// Keeps the key of a site for [`Ready::key_at`] up to the next collection. Not a GC point.
+    pub(crate) fn keep_key_at(&self, i: usize, site: usize, key: u64) {
+        let a = &self.sites[i];
+        self.used.set(true);
+        a.named.set(site);
+        a.key.set(key);
+    }
+
+    /// True if this is the second read in a row of an object of this shape that is not kept at the site number `i`: the
+    /// caller keeps it. So reads that take turns cost no more than the look. Not a GC point.
+    pub(crate) fn missed_again(&self, i: usize, o: u64) -> bool {
+        let s = shape::shape_of(o) as u32;
+        self.used.set(true);
+        self.sites[i].missed.replace(s) == s
+    }
+
+    /// Keeps for the site number `i`, whose address is `site`, what [`Ready::keep_read`] kept for `o` and `key`. (A
+    /// dictionary stays with [`Ready::read`].) Not a GC point.
+    pub(crate) fn keep_at(&self, rt: &Runtime, i: usize, site: usize, o: u64, key: u64) {
+        let s = shape::shape_of(o);
+        let kept = &self.reads[Self::place(s ^ (key >> 3), READS)];
+        if kept.of.get() != s
+            || kept.key.get() != key
+            || kept.epoch.get() != rt.shapes.proto_epoch.get()
+            || kept.place.get() == IN_TABLE
+        {
+            return;
+        }
+        let a = &self.sites[i];
+        self.used.set(true);
+        a.of.set(s as u32);
+        a.epoch.set(kept.epoch.get());
+        a.site.set(site);
+        a.holder.set(kept.holder.get());
+        a.place.set(kept.place.get());
+    }
+
+    /// True if [`Ready::keep_read`] kept that neither the object `o` nor one above it has `key`. Not a GC point.
+    #[inline(always)]
+    pub(crate) fn has_none(&self, rt: &Runtime, o: u64, key: u64) -> bool {
+        let s = shape::shape_of(o);
+        let a = &self.reads[Self::place(s ^ (key >> 3), READS)];
+        a.of.get() == s
+            && a.key.get() == key
+            && a.epoch.get() == rt.shapes.proto_epoch.get()
+            && a.holder.get() == 0
+    }
+
+    /// The part of [`Ready::read`] for a dictionary: the place of an entry is not kept.
+    #[inline(never)]
+    fn read_table(rt: &Runtime, holder: u64, key: u64) -> Option<u64> {
+        let (v, _) = props::own_get_with(rt, holder, key, Probe::Bits)?;
+        (v != HOLE).then_some(v)
+    }
+
+    /// Keeps for the shape of `o` that `key` is a data property of `holder` (`o` itself, an object above it, or 0 for
+    /// none) at `place`. Not a GC point.
+    pub(crate) fn keep_read(&self, rt: &Runtime, o: u64, key: u64, holder: u64, place: u32) {
+        let (s, now) = (shape::shape_of(o), rt.shapes.proto_epoch.get());
+        // (a saturated epoch tells no change)
+        if now == shape::EPOCH_SATURATED {
+            return;
+        }
+        let a = &self.reads[Self::place(s ^ (key >> 3), READS)];
+        self.used.set(true);
+        a.of.set(s);
+        a.key.set(key);
+        a.holder.set(if holder == o { OWN } else { holder });
+        a.place.set(place);
+        a.epoch.set(now);
+    }
+
+    /// The places of the pair of a model of the shape `s` and an object of the shape `t`. (The ShapeIds of a few
+    /// classes differ in bits 6 to 12, which have to reach the bits that [`Ready::place`] takes.)
+    #[inline(always)]
+    fn put(&self, s: u64, t: u64) -> &[Put; PUT_WAYS] {
+        &self.puts[Self::place(t ^ s.rotate_left(1), PUTS)].0
+    }
+
+    /// The kept facts of the pair; `None` also after a structural change of a prototype. Not a GC point.
+    #[inline(always)]
+    pub(crate) fn puts(&self, rt: &Runtime, s: u64, t: u64) -> Option<PutFacts> {
+        let now = rt.shapes.proto_epoch.get();
+        let is = |p: &&Put| p.like.get() == s as u32 && p.of.get() == t as u32;
+        let p = self.put(s, t).iter().find(is)?;
+        if p.epoch.get() != now || now == shape::EPOCH_SATURATED {
+            return None;
+        }
+        Some(PutFacts {
+            end: match p.end.get() {
+                0 => 0,
+                id => t & !u64::from(u32::MAX) | u64::from(id),
+            },
+            holder: p.holder.get(),
+            above: p.above.get(),
+            epoch: now,
+        })
+    }
+
+    /// Keeps `facts` for the pair. Not a GC point.
+    pub(crate) fn keep_puts(&self, s: u64, t: u64, facts: &PutFacts) {
+        let ways = self.put(s, t);
+        self.used.set(true);
+        // The others move on, up to an old entry of the same pair.
+        let same = |p: &Put| p.like.get() == s as u32 && p.of.get() == t as u32;
+        let last = ways.iter().position(same).unwrap_or(PUT_WAYS - 1);
+        for i in (0..last).rev() {
+            ways[i + 1].set_to(&ways[i]);
+        }
+        let first = &ways[0];
+        first.like.set(s as u32);
+        first.of.set(t as u32);
+        first.end.set(facts.end as u32);
+        first.holder.set(facts.holder);
+        first.above.set(facts.above);
+        first.epoch.set(facts.epoch);
     }
 
     /// Forgets the builtins, for the realm `realm` from now on.

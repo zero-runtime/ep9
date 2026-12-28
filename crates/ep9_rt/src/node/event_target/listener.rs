@@ -5,7 +5,7 @@
 //!                                        next ─► Listener { next, previous, listener, flags, callback } ─► ..
 //! ```
 //!
-//! A program can reach all of it (`Object.getOwnPropertySymbols(target)`), and `lib/events.js` reads it, so the
+//! A program can reach all of it (`Object.getOwnPropertySymbols(target)`), and `events/` reads it, so the
 //! objects are node's: the same properties in the same order, made from model objects. A read or a write of a
 //! property is one load or store while the object has the shape of its model, else node's `[[Get]]` or `[[Set]]`.
 //! The flags are read from `flags`, not through the getters of the class Listener.

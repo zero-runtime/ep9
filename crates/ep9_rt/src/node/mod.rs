@@ -21,7 +21,7 @@
 //! | `node:perf_hooks`, `node:v8` | Rust (`perf_hooks.rs`): `performance`, `startupSnapshot.isBuildingSnapshot` | first use |
 //! | (the globals `AbortController`, `AbortSignal`) | Rust host classes (`abort.rs`: a port of node's, MIT), cached as `K.mods["ep9:abort_controller"]` | first use |
 //! | `node:worker_threads` (and the globals `MessageChannel`, `MessagePort`, `BroadcastChannel`) | `worker_threads.rs`, `worker_threads/` (Rust host classes, a port of node's, MIT) on `crate::port`, cached as `K.mods["ep9:worker_io"]` + `lib/worker_threads.js` (a port of node's, MIT); `worker.rs` + `lib/worker.js`, `errors/serdes.rs` (ports of node's, MIT), `lib/worker_process.js`: the class Worker, its threads and `process` in one | first use |
-//! | `node:events` | embedded JS (`lib/events.js`, a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
+//! | `node:events` | Rust (`events/`: a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
 //! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | `event_target.rs`, `event_target/` (Rust host classes, a port of node's, MIT) and `lib/message_event.js` (a port of undici's, MIT), cached as `K.mods["ep9:event_target" \| "ep9:message_event"]` | first use |
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
 //! | `node:os` | `lib/os.js` (a port of node's, MIT) on the host functions of `sys.rs`, `os.rs` | first use |
@@ -62,6 +62,7 @@ mod crypto;
 mod dotenv;
 pub(crate) mod errors;
 mod event_target;
+mod events;
 mod fs;
 pub(crate) mod inspect;
 mod lazy_global;
@@ -673,11 +674,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         return Ok(v);
     }
     let v: Local<'s> = match name {
-        "node:events" => {
-            let f = run_lib(cx, "node:events", include_str!("lib/events.js"))?;
-            let n = event_target::events_host(cx, k)?;
-            cx.call(f, Local::undefined(), &[n.into()])?
-        }
+        "node:events" => events::make(cx, k)?,
         // Not module ids: the internal records of the EventTarget globals.
         event_target::ERRORS | event_target::EVENT_TARGET | event_target::MESSAGE_EVENT => {
             event_target::make(cx, k, name)?

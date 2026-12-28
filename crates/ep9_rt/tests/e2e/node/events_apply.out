@@ -1,0 +1,56 @@
+an apply of its own: true true,true,1,2
+in a list: true ran,ran
+apply: undefined: TypeError handler.apply is not a function 0
+apply: a number: TypeError handler.apply is not a function 0
+apply: no prototype: TypeError handler.apply is not a function 0
+apply: another one with the same steps: true 1
+a getter: true get,5
+a proxy: get apply,apply 1
+of Function.prototype: 2
+a throw of apply: Error from apply
+a result of apply: true then
+other kinds of functions: bound,7,8 true true
+a class: TypeError Class constructor C cannot be invoked without 'new'
+its members: length=numberc name=stringc prototype=objectw listener=functionwec
+its prototype: true,false,constructor,true,true,true
+new: 5,true,0,true,
+new with another target: true
+a changed one: first length,prototype,listener,more length,name,prototype,listener wrapper
+max 1: 3 2
+max 2: 3 3
+max 0: 3 
+max -1: 3 
+max null: 3 
+max 1n: 3 2
+max 2n: 3 3
+max 0n: 3 
+max -1n: 3 
+max 16069n: 3 
+max -1606n: 3 
+max "1": 3 2
+max "2": 3 3
+max "x": 3 
+max null: 3 
+max true: 3 2
+max [1]: 3 2
+max {}: 3 2
+max null: 3 
+max 1.5: 3 2
+max is a symbol: TypeError Cannot convert a Symbol value to a number
+count 1n: bigint 2 2
+count 9n: bigint 10 10
+count 0n: bigint 1 1
+count -1n: bigint 0 0
+count 170141183460469231731687303715884105727n: bigint 170141183460469231731687303715884105728 170141183460469231731687303715884105728
+count 170141183460469231731687303715884105728n: bigint 170141183460469231731687303715884105729 170141183460469231731687303715884105729
+count 9999999999999999999999999999999999999999n: bigint 10000000000000000000000000000000000000000 10000000000000000000000000000000000000000
+count 10000000000000000000000000000000000000000n: bigint 10000000000000000000000000000000000000001 10000000000000000000000000000000000000001
+count -10000000000000000000000000000000000000000n: bigint -9999999999999999999999999999999999999999 -9999999999999999999999999999999999999999
+count 1.5: number 2.5 2.5
+count "7": number 8 8
+count undefined: number NaN NaN
+count 2147483647: number 2147483648 2147483648
+push: true 2
+a list that is a number: TypeError Cannot create property 'Symbol(events.emitting)' on number '5'
+a listener with a getter: 2
+no fields: 0,0,0,0,0

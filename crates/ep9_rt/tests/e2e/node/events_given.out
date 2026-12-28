@@ -1,0 +1,30 @@
+on, on x: ""/0 length,name,prototype w-- constructor
+on, on error: "errorHandler"/1 length,name,prototype w-- constructor
+on, on c: "closeHandler"/0 length,name,prototype w-- constructor
+on, on d: "closeHandler"/0 length,name,prototype w-- constructor
+on, addEventListener abort: "abortListener"/0 length,name,prototype w-- constructor
+new list object true false true 2
+new close object false true false
+new error object true false true
+new abort object true false true
+the same for each name true 15
+on with no options, on x: ""/0 length,name,prototype w-- constructor
+on with no options, on error: "errorHandler"/1 length,name,prototype w-- constructor
+on with no options, on error: ""/0 length,name,prototype w-- constructor
+its own true true
+prototype null true
+once, once x: "resolver"/0 length,name  
+once, once error: "errorListener"/1 length,name  
+once, addEventListener abort: "abortListener"/0 length,name,prototype w-- constructor
+new abort object true false true
+new resolver TypeError f is not a constructor
+rejection, then undefined: ""/1 length,name,prototype w-- constructor
+rejection, then undefined: ""/1 length,name,prototype w-- constructor
+new reaction object true false true
+rejection, nextTick 4 a 1,2: "emitUnhandledRejectionOrErr"/4 length,name,prototype w-- constructor
+rejection, nextTick 4 a 3: "emitUnhandledRejectionOrErr"/4 length,name,prototype w-- constructor
+one for all true 2
+rejection arguments err,type,1,2 | err,type,mine,1,2
+new object true false
+iterator; TypeError: this.emit is not a function
+ABORT_ERR why

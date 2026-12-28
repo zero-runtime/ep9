@@ -2624,3 +2624,21 @@ pub(crate) fn root_shapes(rt: &Runtime) -> impl Iterator<Item = u64> {
         }
     })
 }
+
+// ---- host fields (abi/host_props.rs) --------------------------------------------------------
+// At the file end: no line above moves.
+
+/// True if the first `n` properties of the fast shapes `a` and `b` have the same keys, attributes and fields.
+/// Not a GC point.
+#[inline]
+pub(crate) fn same_first(a: u64, b: u64, n: usize) -> bool {
+    assert!(
+        n <= count(a) && n <= count(b),
+        "{n} properties of two shapes"
+    );
+    if n == 0 {
+        return true;
+    }
+    let (d, e) = (cell(descriptors(a)), cell(descriptors(b)));
+    (0..n).all(|i| d_key(d, i) == d_key(e, i) && d_details(d, i).same_slot(d_details(e, i)))
+}

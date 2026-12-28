@@ -509,7 +509,7 @@ pub(crate) fn step_builtin(rt: &Runtime, it: u64, next: u64) -> Option<(u64, boo
 /// True if `f` is the function object of VM builtin `index` in this realm and the human fast paths
 /// are on. Not a GC point.
 #[inline(always)]
-fn is_vm_function(rt: &Runtime, f: u64, index: u16) -> bool {
+pub(super) fn is_vm_function(rt: &Runtime, f: u64, index: u16) -> bool {
     let kept = match index {
         natives::vm::ARRAY_VALUES => Builtin::ArrayValues,
         natives::vm::ITERATOR_NEXT => Builtin::ArrayNext,
