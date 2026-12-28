@@ -28,7 +28,7 @@ if (process.argv[2] === 'child') {
   if (how === 'throw') throw new Error('the end');
 } else {
   const { dir, p, say, tree } = require('./lib/kit')('fs at exit');
-  const run = /ep9(\.exe)?$/.test(process.execPath) ? ['run', __filename] : [__filename];
+  const run = [...require('../node/lib/program'), __filename];
   for (const how of ['exit', 'throw']) {
     for (const k in calls) {
       fs.mkdirSync(p(k, 'e'), { recursive: true });

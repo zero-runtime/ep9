@@ -198,6 +198,26 @@ fn bytes_after_the_bell() {
     end(child);
 }
 
+/// Another thread knows that a finish which waits comes back now. It holds no pipe open.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn a_probe() {
+    let (child, mut writer, _reader) = sleeper();
+    let probe = writer.probe();
+    assert!(!writer.start(vec![b'x'; 5_000_000]).unwrap());
+    assert!(!probe.ends());
+    end(child);
+    let begin = Instant::now();
+    while !probe.ends() {
+        // (unix: at once)
+        assert!(cfg!(windows) && begin.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(writer.finish(&Bell::new().unwrap()).is_err());
+    drop(writer);
+    assert!(!probe.ends());
+}
+
 /// The reader is gone: an error, and no signal ends this process.
 #[test]
 #[cfg_attr(miri, ignore)]

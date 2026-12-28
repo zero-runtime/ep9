@@ -6,8 +6,7 @@ const cp = require('child_process');
 const path = require('path');
 const { promisify } = require('util');
 const helper = path.join(__dirname, 'lib', 'child.js');
-// (the program `ep9` takes the file after `run`)
-const program = /ep9(\.exe)?$/.test(process.execPath) ? ['run', helper] : [helper];
+const program = [...require('./lib/program'), helper];
 const start = (args, options) => cp.spawn(process.execPath, [...program, ...args], options);
 const clean = (text) => text.replaceAll(process.execPath, 'EXE').replaceAll(program.join(' '), 'HELPER').replaceAll('\r', '');
 const text = (stream) => { let all = ''; stream.setEncoding('utf8').on('data', (part) => { all += part; }); return () => all; };

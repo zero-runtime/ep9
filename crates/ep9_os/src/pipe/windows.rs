@@ -3,6 +3,7 @@
 use std::io::{Error, ErrorKind, Result};
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::ptr::null;
+use std::sync::{Arc, Weak};
 
 use windows_sys::Win32::Foundation::{
     ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_OPERATION_ABORTED, WAIT_FAILED, WAIT_OBJECT_0,
@@ -42,7 +43,7 @@ impl Bell {
 #[derive(Debug)]
 struct Calls {
     end: OwnedHandle,
-    event: OwnedHandle,
+    event: Arc<OwnedHandle>,
     /// A box. The system writes to it while `runs`.
     state: *mut OVERLAPPED,
     runs: bool,
@@ -57,7 +58,7 @@ impl Calls {
     fn new(end: OwnedHandle) -> Result<Calls> {
         Ok(Calls {
             end,
-            event: event()?,
+            event: Arc::new(event()?),
             state: Box::into_raw(Box::default()),
             runs: false,
             rang: false,
@@ -175,6 +176,17 @@ impl Reader {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct Probe(Weak<OwnedHandle>);
+
+impl Probe {
+    pub(super) fn ends(&self) -> bool {
+        // SAFETY: the event is open for the call. No wait.
+        let set = |e: Arc<OwnedHandle>| unsafe { WaitForSingleObject(e.as_raw_handle(), 0) };
+        self.0.upgrade().map(set) == Some(WAIT_OBJECT_0)
+    }
+}
+
 /// (the drop of `calls` comes first: then the system does not use `bytes` any more)
 #[derive(Debug)]
 pub(super) struct Writer {
@@ -191,6 +203,10 @@ impl Writer {
             bytes: Vec::new(),
             done: 0,
         })
+    }
+
+    pub(super) fn probe(&self) -> Probe {
+        Probe(Arc::downgrade(&self.calls.event))
     }
 
     pub(super) fn start(&mut self, bytes: Vec<u8>) -> Result<bool> {

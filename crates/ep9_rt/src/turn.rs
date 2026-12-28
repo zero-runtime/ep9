@@ -810,6 +810,12 @@ impl TurnHost for VmHost<'_> {
             }
             Task::End(id) => {
                 let shared = Rc::clone(&self.shared);
+                if shared.children.shut_first(id) {
+                    match self.turn(|cx, k| crate::node::child::turn(cx, k, &shared, id)) {
+                        Turn::Continue => {}
+                        end => return end,
+                    }
+                }
                 self.turn(|cx, k| crate::node::child::end_turn(cx, k, &shared, id))
             }
             // (node calls nothing at the end of the handle of a signal)

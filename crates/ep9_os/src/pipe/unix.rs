@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{Error, ErrorKind, Read as _, Result, Write as _};
 use std::os::fd::{AsFd, AsRawFd as _, OwnedFd};
+use std::sync::{Arc, Weak};
 
 #[derive(Debug)]
 pub(super) struct Bell {
@@ -111,8 +112,27 @@ impl Reader {
 const FULL: usize = 64 * 1024;
 
 #[derive(Debug)]
+pub(super) struct Probe(Weak<File>);
+
+impl Probe {
+    pub(super) fn ends(&self) -> bool {
+        let Some(end) = self.0.upgrade() else {
+            return false;
+        };
+        let mut entry = libc::pollfd {
+            fd: end.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        // SAFETY: `entry` lives for the call, and its file is open. No wait.
+        let count = unsafe { libc::poll(&raw mut entry, 1, 0) };
+        count == 1 && entry.revents & (libc::POLLERR | libc::POLLHUP) != 0
+    }
+}
+
+#[derive(Debug)]
 pub(super) struct Writer {
-    end: File,
+    end: Arc<File>,
     rang: bool,
     bytes: Vec<u8>,
     /// How many of them are out.
@@ -134,11 +154,15 @@ impl Writer {
             return Err(Error::last_os_error());
         }
         Ok(Writer {
-            end: end.into(),
+            end: Arc::new(end.into()),
             rang: false,
             bytes: Vec::new(),
             done: 0,
         })
+    }
+
+    pub(super) fn probe(&self) -> Probe {
+        Probe(Arc::downgrade(&self.end))
     }
 
     pub(super) fn start(&mut self, bytes: Vec<u8>) -> Result<bool> {
@@ -150,7 +174,7 @@ impl Writer {
     fn push(&mut self, most: usize) -> Result<bool> {
         let most = most.min(self.bytes.len());
         while let Some(rest) = self.bytes.get(self.done..most).filter(|r| !r.is_empty()) {
-            match self.end.write(rest) {
+            match (&*self.end).write(rest) {
                 Ok(n) => self.done += n,
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(false),
@@ -166,7 +190,7 @@ impl Writer {
 
     pub(super) fn finish(&mut self, bell: &Bell) -> Result<Option<()>> {
         while !self.push(usize::MAX)? {
-            if !wait(&self.end, libc::POLLOUT, bell, &mut self.rang)? {
+            if !wait(&*self.end, libc::POLLOUT, bell, &mut self.rang)? {
                 return Ok(None);
             }
         }
