@@ -738,10 +738,13 @@ export const CHECKS = {
       'node/net_names.rs',
       'node/perf_hooks.rs',
       'node/stream.rs',
+      'node/message_event.rs',
       'node/worker.rs',
+      'node/worker/class.rs',
       'node/worker_threads.rs',
       'node/worker_threads/io.rs',
       'clone/mod.rs',
+      'clone/domexception.rs',
       'clone/write.rs',
       'clone/read.rs',
     ].map((f) => `${RT}/src/${f}`);

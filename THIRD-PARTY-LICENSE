@@ -679,8 +679,8 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           binary; no recorded source commit. The sandbox sync (context.rs), the
           arrow lines (arrow.rs) and the compileFunction wrapper are ep9's own
           code.
-          crates/ep9_rt/src/node/lib/domexception.js (the global DOMException of
-          ep9_rt, map M4 W6 piece P1 CLONE), from
+          crates/ep9_rt/src/clone/domexception.rs (the global DOMException of
+          ep9_rt, map M4 W6 piece P1 CLONE, in Rust), from
           lib/internal/per_context/domexception.js (the class, its getters, the code
           table, the clone and deserialize steps). Read from the node v26.14.0
           source (193c052e); the e2e programs check the results of v24.22.1. The
@@ -735,16 +735,16 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           lib/stream.js (node:stream; its part
           end-of-stream is by Mathias Buus); lib/readline.js (node:readline);
           abort.rs (AbortController and AbortSignal, in Rust);
-          worker_threads/io.rs (in Rust) and lib/worker_threads.js
-          (node:worker_threads: from node's lib/internal/worker/io.js,
-          lib/worker_threads.js, lib/internal/worker.js and
+          worker_threads.rs and worker_threads/io.rs (in Rust: node:worker_threads,
+          from node's lib/internal/worker/io.js, lib/worker_threads.js and
           lib/internal/worker/messaging.js);
           lib/process.js (signals, kill) and lib/process_more.js (the rest of
           process); lib/tty.js (node:tty and the standard streams, with parts
           of node's lib/net.js); lib/colors.js (getColorDepth, hasColors);
           lib/os.js (node:os); and
           lib/node_config.json (process.config);
-          lib/worker.js (the class Worker: from node's lib/internal/worker.js);
+          worker/class.rs (in Rust: the class Worker, from node's
+          lib/internal/worker.js);
           the error texts of
           lib/worker_process.js are those of
           lib/internal/process/worker_thread_only.js.
@@ -792,7 +792,7 @@ Copyright: the header of lib/events.js, lib/path.js, vm/*.rs, buffer/class.rs,
           lib/querystring.js, the lib/internal/streams files and
           lib/internal/http/server.js: "Copyright
           Joyent, Inc. and other Node contributors." (kept at the top of each
-          ported file); domexception.js has no header of its own; node's LICENSE:
+          ported file); domexception.rs has no header of its own; node's LICENSE:
           "Copyright Node.js contributors. All rights reserved."
 
 The first part of node's LICENSE (v24.22.1; the rest lists the licences of the
@@ -886,8 +886,8 @@ undici (MIT)
 ------------
 
 Project:  undici, the nodejs/undici repository on GitHub (node's deps/undici)
-Ported:   crates/ep9_rt/src/node/lib/message_event.js (the global MessageEvent
-          of ep9_rt, map M4 W6 piece P2 EVT), from lib/web/websocket/events.js
+Ported:   crates/ep9_rt/src/node/message_event.rs (the global MessageEvent
+          of ep9_rt, map M4 W6 piece P2 EVT, in Rust), from lib/web/websocket/events.js
           (MessageEvent, its MessageEventInit converter, createFastMessageEvent)
           and lib/web/webidl/index.js (the converters and checks that
           MessageEvent uses), read from lib/internal/deps/undici/undici.js in
@@ -899,7 +899,7 @@ Ported:   crates/ep9_rt/src/node/lib/message_event.js (the global MessageEvent
           response.js, body.js, util.js, lib/core/util.js and
           lib/web/webidl/index.js, from the same file).
 Copyright: "Copyright (c) Matteo Collina and Undici contributors" (the licence
-          text is kept at the top of message_event.js and of
+          text is kept at the top of message_event.rs and of
           web/fetch/mod.rs, for each file of that folder).
 
 MIT License

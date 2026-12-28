@@ -17,7 +17,7 @@ use ep9_vm::{Args, Cx, HostKey, HostTable, IntrinsicId, JsObject, JsResult, Loca
 
 use super::super::event_target::data::Data;
 use super::super::event_target::target;
-use super::super::event_target::{Ev, INSPECT, MESSAGE_EVENT, data_of, event, fail, js};
+use super::super::event_target::{Ev, INSPECT, data_of, event, fail, js};
 use super::super::get;
 use super::{Io, broken};
 use crate::clone;
@@ -526,7 +526,7 @@ fn removed_listener<'s>(
 
 // ---- the messages of a port ------------------------------------------------------------------------------------
 
-/// `createFastMessageEvent(type, { data, ports })` of `lib/message_event.js`; `ports: None` leaves the key out.
+/// Fast MessageEvent creation (`message_event::create_fast_for_port`); `ports: None` leaves the key out.
 fn message_event<'s>(
     cx: &mut Cx<'s>,
     io: Data<'s>,
@@ -534,19 +534,8 @@ fn message_event<'s>(
     data: Local<'s>,
     ports: Option<Local<'s>>,
 ) -> JsResult<Local<'s>> {
-    if io.item(cx, Io::FastEvent).is_undefined() {
-        let k = io.object(cx, Io::K)?;
-        let record = get(cx, k, MESSAGE_EVENT)?;
-        let f = js::get(cx, record, "createFastMessageEvent")?;
-        io.put(cx, Io::FastEvent, f)?;
-    }
-    let init = cx.new_object();
-    cx.create_data_property_or_throw(init, "data", data)?;
-    if let Some(ports) = ports {
-        cx.create_data_property_or_throw(init, "ports", ports)?;
-    }
-    let f = io.item(cx, Io::FastEvent);
-    js::call(cx, f, Local::undefined(), &[ty, init.into()])
+    let k = io.object(cx, Io::K)?;
+    super::super::message_event::create_fast_for_port(cx, k, ty, data, ports)
 }
 
 /// `[kCreateEvent](data, type)` of a port.

@@ -5,7 +5,7 @@
 //! ```text
 //!  K.mods["ep9:worker_io"]         worker_threads/io.rs (node's lib/internal/worker/io.js in Rust) on
 //!                                  the functions here
-//!  K.mods["node:worker_threads"]   lib/worker_threads.js: the exports of the module
+//!  K.mods["node:worker_threads"]   the exports of the module (HostTable + crate::flow in this file)
 //!  K.mods["ep9:transfer_marks"]    { untransferable, uncloneable }: 2 WeakSets, made by the first mark
 //!
 //!  port object ─ private field: the id of its loop handle ─► State::ports (Rust) ─► Arc<End>
@@ -43,13 +43,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ep9_vm::{
-    Args, Cx, ErrorKind, HostFn, IntrinsicId, JsKey, JsObject, JsResult, Local, ObjectClass, Throw,
+    Args, Cx, ErrorKind, HostFn, HostTable, IntrinsicId, JsKey, JsObject, JsResult, Local,
+    ObjectClass, PropAttrs, Throw, WellKnownSymbol,
 };
 
+use super::errors::{self, Code, validate};
 use super::event_target::data::{Data, Item};
-use super::event_target::{self, LazyGlobal, MESSAGE_EVENT, fail, js, lazy_names};
-use super::{get, global_value, host_load, object_of, run_lib, shared, throw_code};
+use super::event_target::{LazyGlobal, MESSAGE_EVENT, fail, js, lazy_names};
+use super::message_event;
+use super::{get, global_value, shared, throw_code};
 use crate::clone;
+use crate::flow::{self, Flow, FlowState, Got, Next};
 use crate::keep;
 use crate::loop_::Signal;
 use crate::port::{End, GroupNames, Letter, Message, Sent};
@@ -110,11 +114,14 @@ pub(crate) struct State {
     made: Cell<u8>,
 }
 
-/// The bits of [`State::made`]: the record of `io.rs`, `lib/message_event.js`, the marks.
+/// The bits of [`State::made`]: `io.rs`, `message_event.rs`, marks, MessageEvent fallback WeakMap,
+/// and `DOMException`.
 mod made {
     pub(super) const IO: u8 = 1;
     pub(super) const EVENTS: u8 = 2;
     pub(super) const MARKS: u8 = 4;
+    pub(super) const EVENTS_FALLBACK: u8 = 8;
+    pub(super) const DOM: u8 = 16;
 }
 
 fn made_now() -> u8 {
@@ -125,6 +132,23 @@ fn set_made(cx: &mut Cx<'_>, bit: u8) -> JsResult<()> {
     let rt = shared(cx)?;
     rt.threads.made.set(rt.threads.made.get() | bit);
     Ok(())
+}
+
+/// Records that `message_event.rs` stored a fallback WeakMap brand on a non-extensible/Proxy object
+/// so `clone/write.rs` checks `is_uncloneable` even on objects without private elements.
+pub(super) fn mark_message_event_fallback(cx: &mut Cx<'_>) -> JsResult<()> {
+    set_made(cx, made::EVENTS_FALLBACK)
+}
+
+/// Records that `DOMException` has been instantiated in this runtime.
+pub(crate) fn mark_dom_exception_made(cx: &mut Cx<'_>) -> JsResult<()> {
+    set_made(cx, made::DOM)
+}
+
+/// True if `DOMException` has been made in this runtime (one bit read, no `K.mods` lookup).
+#[inline]
+pub(crate) fn dom_exception_made() -> bool {
+    made_now() & made::DOM != 0
 }
 
 struct Port {
@@ -186,7 +210,6 @@ enum Io {
     // classes and functions that are made or read at their first use
     CloseEvent,
     PlainEvent,
-    FastEvent,
     /// How many items a record has.
     Len,
 }
@@ -240,8 +263,8 @@ pub(crate) struct Brands<'s> {
     port: Option<Local<'s, JsKey>>,
     untransferable: Option<Local<'s, JsObject>>,
     uncloneable: Option<Local<'s, JsObject>>,
-    /// `isMessageEvent` of `lib/message_event.js`: node marks each MessageEvent as not cloneable.
-    message_event: Option<Local<'s>>,
+    /// `message_event.rs` record data: node marks each MessageEvent as not cloneable.
+    message_event: Option<Data<'s>>,
 }
 
 impl<'s> Brands<'s> {
@@ -266,19 +289,9 @@ impl<'s> Brands<'s> {
             },
             false => None,
         };
-        let events = match has(made::EVENTS) {
-            true => keep::mods_get(cx, k, MESSAGE_EVENT)?,
+        let message_event = match has(made::EVENTS) {
+            true => message_event::brand_of(cx, k)?,
             false => None,
-        };
-        let message_event = match events {
-            Some(record) => {
-                let f = cx.get_v(record, "isMessageEvent")?;
-                if !cx.is_callable(f) {
-                    return Err(broken(cx));
-                }
-                Some(f)
-            }
-            None => None,
         };
         let marks = match has(made::MARKS) {
             true => keep::mods_get(cx, k, MARKS)?,
@@ -316,10 +329,10 @@ impl<'s> Brands<'s> {
         }
     }
 
-    /// The marks of `markAsUncloneable` are made, so any object can have one. Else only an object with a
-    /// private element can be of interest: each brand is one.
+    /// The marks of `markAsUncloneable` or a MessageEvent fallback WeakMap are populated, so any
+    /// object can carry an uncloneable brand even without a private element.
     pub(crate) fn any_object() -> bool {
-        made_now() & made::MARKS != 0
+        made_now() & (made::MARKS | made::EVENTS_FALLBACK) != 0
     }
 
     /// `markAsUncloneable(o)` ran, or `o` is a MessageEvent.
@@ -329,11 +342,10 @@ impl<'s> Brands<'s> {
         {
             return Ok(true);
         }
-        let Some(f) = self.message_event else {
+        let Some(me) = self.message_event else {
             return Ok(false);
         };
-        let r = js::call(cx, f, Local::undefined(), &[o.into()])?;
-        Ok(cx.to_boolean(r))
+        message_event::is_brand(cx, me, o)
     }
 }
 
@@ -885,12 +897,10 @@ const UNTRANSFERABLE: &str = "untransferable";
 const UNCLONEABLE: &str = "uncloneable";
 
 /// Marks the object `v` (any other value: nothing).
-fn mark<'s>(cx: &mut Cx<'s>, args: &Args<'s>, name: &str) -> JsResult<Local<'s>> {
-    let v = args.get(0);
+fn mark<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, v: Local<'s>, name: &str) -> JsResult<()> {
     if !v.is_object() {
-        return Ok(Local::undefined());
+        return Ok(());
     }
-    let k = keep::of_callee(cx, args)?;
     let marks = match keep::mods_get(cx, k, MARKS)? {
         Some(m) => m,
         None => {
@@ -912,43 +922,316 @@ fn mark<'s>(cx: &mut Cx<'s>, args: &Args<'s>, name: &str) -> JsResult<Local<'s>>
     if name == UNTRANSFERABLE && cx.is_array_buffer(v) {
         cx.make_undetachable(v)?;
     }
-    Ok(Local::undefined())
+    Ok(())
 }
 
 /// `markAsUntransferable(v)`.
 fn mark_untransferable<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
+    this: Local<'s>,
     args: Args<'s>,
-    _nt: Local<'s>,
+    nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    mark(cx, &args, UNTRANSFERABLE)
+    let this = js::receiver(cx, this, nt)?;
+    let wt = Data::of(cx, &args)?;
+    let k = wt.object(cx, Wt::K)?;
+    mark(cx, k, args.get(0), UNTRANSFERABLE)?;
+    Ok(js::made(this, nt, Local::undefined()))
 }
 
 /// `markAsUncloneable(v)`.
 fn mark_uncloneable<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
+    this: Local<'s>,
     args: Args<'s>,
-    _nt: Local<'s>,
+    nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    mark(cx, &args, UNCLONEABLE)
+    let this = js::receiver(cx, this, nt)?;
+    let wt = Data::of(cx, &args)?;
+    let k = wt.object(cx, Wt::K)?;
+    mark(cx, k, args.get(0), UNCLONEABLE)?;
+    Ok(js::made(this, nt, Local::undefined()))
 }
 
 /// `isMarkedAsUntransferable(v)`.
 fn is_marked_untransferable<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
+    this: Local<'s>,
     args: Args<'s>,
-    _nt: Local<'s>,
+    nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let k = keep::of_callee(cx, &args)?;
+    let this = js::receiver(cx, this, nt)?;
+    let wt = Data::of(cx, &args)?;
+    let k = wt.object(cx, Wt::K)?;
     let marked = match args.get(0).as_object() {
         // The pool of `Buffer` has no mark in the set, only the key.
         Some(o) => cx.is_undetachable(o) || Brands::read(cx, k, None)?.is_untransferable(cx, o)?,
         None => false,
     };
-    Ok(Local::boolean(marked))
+    Ok(js::made(this, nt, Local::boolean(marked)))
+}
+
+// ---- the module exports (node:worker_threads) -------------------------------------------------------
+
+/// The file that a stack trace names for `node:worker_threads` exports.
+const WT_FILE: &str = "node:worker_threads";
+
+/// Items of the `node:worker_threads` module record ([`Data`]).
+#[derive(Clone, Copy)]
+enum Wt {
+    K,
+    WorkerData,
+    IsMainThread,
+    MessagePort,
+    MessageChannel,
+    ReceiveMessageOnPort,
+    ResourceLimits,
+    ThreadId,
+    ThreadName,
+    ShareEnv,
+    Worker,
+    ParentPort,
+    InitialWorkerData,
+    BroadcastChannel,
+    Locks,
+    Len,
+}
+
+impl Item for Wt {
+    #[inline(always)]
+    fn at(self) -> u64 {
+        self as u64
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn unbuilt(cx: &mut Cx<'_>, name: &str) -> Throw {
+    let args = [name];
+    errors::throw_with(cx, Code::MethodNotImplemented, &args)
+}
+
+fn lock_manager_table(t: &mut HostTable) {
+    t.file(WT_FILE);
+    t.class("LockManager", 0, new_lock_manager);
+    t.method("request", 2, lock_request).enumerable();
+    t.method("query", 0, lock_query).enumerable();
+    t.text(WellKnownSymbol::TO_STRING_TAG, "LockManager");
+}
+
+fn new_lock_manager<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    if nt.is_undefined() {
+        return Err(fail::no_new(cx, &args, "LockManager"));
+    }
+    Err(fail::illegal_constructor(cx))
+}
+
+fn lock_request<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(flow::promise_of(cx, |cx| Err(unbuilt(cx, "locks.request()")))?.into())
+}
+
+fn lock_query<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(flow::promise_of(cx, |cx| Err(unbuilt(cx, "locks.query()")))?.into())
+}
+
+/// `setEnvironmentData(key, value)`.
+fn set_environment_data<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let this = js::receiver(cx, this, nt)?;
+    let wt = Data::of(cx, &args)?;
+    let Some(wk) = Data::from(wt.item(cx, Wt::WorkerData)) else {
+        return Err(broken(cx));
+    };
+    super::worker::set_environment_data_on(cx, wk, args.get(0), args.get(1))?;
+    Ok(js::made(this, nt, Local::undefined()))
+}
+
+/// `getEnvironmentData(key)`.
+fn get_environment_data<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let this = js::receiver(cx, this, nt)?;
+    let wt = Data::of(cx, &args)?;
+    let Some(wk) = Data::from(wt.item(cx, Wt::WorkerData)) else {
+        return Err(broken(cx));
+    };
+    let val = super::worker::get_environment_data_on(cx, wk, args.get(0))?;
+    Ok(js::made(this, nt, val))
+}
+
+/// `async function postMessageToThread(id, value, transferList, timeout)` (node's
+/// `lib/internal/worker/messaging.js` for a single-thread process; throws `ERR_METHOD_NOT_IMPLEMENTED`
+/// when another thread exists).
+struct PostMessageToThread;
+
+impl Flow for PostMessageToThread {
+    fn step<'s>(
+        cx: &mut Cx<'s>,
+        state: FlowState<'s>,
+        at: u32,
+        got: Got<'s>,
+    ) -> JsResult<Next<'s>> {
+        match at {
+            0 => {
+                let id = state.get(cx, 0);
+                let transfer_list = state.get(cx, 1);
+                let mut timeout = state.get(cx, 2);
+                let Some(wt) = Data::from(state.get(cx, 3)) else {
+                    return Err(broken(cx));
+                };
+                if transfer_list.is_number() && timeout.is_undefined() {
+                    timeout = transfer_list;
+                }
+                if !timeout.is_undefined() {
+                    validate::number(cx, timeout, "timeout".into(), Some(0.0), None)?;
+                }
+                let thread_id = wt.item(cx, Wt::ThreadId);
+                if id.is_number() && id.as_number() == thread_id.as_number() {
+                    return Err(errors::throw_with(cx, Code::WorkerMessagingSameThread, &[]));
+                }
+                let is_main = wt.item(cx, Wt::IsMainThread).as_bool().unwrap_or(true);
+                let has_workers = match Data::from(wt.item(cx, Wt::WorkerData)) {
+                    Some(wk) => super::worker::has_workers(cx, wk),
+                    None => false,
+                };
+                if !is_main || has_workers {
+                    return Err(unbuilt(cx, "postMessageToThread()"));
+                }
+                Ok(flow::wait(Local::undefined(), 1))
+            }
+            _ => {
+                got.value(cx)?;
+                Err(errors::throw_with(cx, Code::WorkerMessagingFailed, &[]))
+            }
+        }
+    }
+}
+
+fn post_message_to_thread<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let wt = Data::of(cx, &args)?;
+    let items = [args.get(0), args.get(2), args.get(3), wt.value()];
+    Ok(flow::start::<PostMessageToThread>(cx, (args.callee(), this), &items)?.into())
+}
+
+/// The checks of `MessagePort::MoveToContext` (`src/node_messaging.cc`); the move is not built.
+fn move_message_port_to_context<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let wt = Data::of(cx, &args)?;
+    let k = wt.object(cx, Wt::K)?;
+    let port = args.get(0);
+    let sandbox = args.get(1);
+    let Some(io) = io_of_k(cx, k)? else {
+        return Err(broken(cx));
+    };
+    let name = brand(cx, io)?;
+    let Some(id) = port_id(cx, name, port) else {
+        return Err(throw_code(
+            cx,
+            ErrorKind::TypeError,
+            "The \"port\" argument must be a MessagePort instance",
+            "ERR_INVALID_ARG_TYPE",
+        ));
+    };
+    if !shared(cx)?.lp.handle_open(id) {
+        return Err(errors::throw_with(cx, Code::ClosedMessagePort, &[]));
+    }
+    if !sandbox.is_object() || sandbox.is_callable() {
+        return Err(throw_code(
+            cx,
+            ErrorKind::TypeError,
+            "Invalid context argument",
+            "ERR_INVALID_ARG_TYPE",
+        ));
+    }
+    let vm = get(cx, k, "node:vm")?;
+    let is_ctx = js::get(cx, vm, "isContext")?;
+    let is_ctx_val = js::call(cx, is_ctx, vm, &[sandbox])?;
+    if !cx.to_boolean(is_ctx_val) {
+        return Err(throw_code(
+            cx,
+            ErrorKind::TypeError,
+            "Invalid context argument",
+            "ERR_INVALID_ARG_TYPE",
+        ));
+    }
+    Err(unbuilt(cx, "moveMessagePortToContext()"))
+}
+
+fn exports_table(t: &mut HostTable) {
+    t.file(WT_FILE);
+    t.boolean("isInternalThread", false).attrs(PropAttrs {
+        writable: true,
+        enumerable: true,
+        configurable: true,
+    });
+    t.item("isMainThread", Wt::IsMainThread as u32).enumerable();
+    t.item("MessagePort", Wt::MessagePort as u32).enumerable();
+    t.item("MessageChannel", Wt::MessageChannel as u32)
+        .enumerable();
+    t.method("markAsUncloneable", 1, mark_uncloneable)
+        .enumerable()
+        .constructs();
+    t.method("markAsUntransferable", 1, mark_untransferable)
+        .enumerable()
+        .constructs();
+    t.method("isMarkedAsUntransferable", 1, is_marked_untransferable)
+        .enumerable()
+        .constructs();
+    t.method("moveMessagePortToContext", 0, move_message_port_to_context)
+        .enumerable();
+    t.item("receiveMessageOnPort", Wt::ReceiveMessageOnPort as u32)
+        .enumerable();
+    t.item("resourceLimits", Wt::ResourceLimits as u32)
+        .enumerable();
+    t.method("postMessageToThread", 4, post_message_to_thread)
+        .enumerable();
+    t.item("threadId", Wt::ThreadId as u32).enumerable();
+    t.item("threadName", Wt::ThreadName as u32).enumerable();
+    t.item("SHARE_ENV", Wt::ShareEnv as u32).enumerable();
+    t.item("Worker", Wt::Worker as u32).enumerable();
+    t.item("parentPort", Wt::ParentPort as u32).enumerable();
+    t.item("workerData", Wt::InitialWorkerData as u32)
+        .enumerable();
+    t.item("BroadcastChannel", Wt::BroadcastChannel as u32)
+        .enumerable();
+    t.method("setEnvironmentData", 2, set_environment_data)
+        .enumerable()
+        .constructs();
+    t.method("getEnvironmentData", 1, get_environment_data)
+        .enumerable()
+        .constructs();
+    t.item("locks", Wt::Locks as u32).enumerable();
 }
 
 // ---- the records -------------------------------------------------------------------------------------
@@ -983,7 +1266,7 @@ pub(crate) fn make_io<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<L
     Ok(record.into())
 }
 
-/// Tells the record of `lib/message_event.js` the class MessagePort, if it is made.
+/// Tells the record of `message_event.rs` the class MessagePort, if it is made.
 pub(super) fn link_message_event<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
@@ -998,32 +1281,75 @@ pub(super) fn link_message_event<'s>(
 
 fn set_message_port<'s>(cx: &mut Cx<'s>, events: Local<'s>, record: Local<'s>) -> JsResult<()> {
     let class = cx.get_v(record, "MessagePort")?;
-    let f = cx.get_v(events, "setMessagePort")?;
-    if !cx.is_callable(f) {
-        return Err(broken(cx));
-    }
-    js::call(cx, f, Local::undefined(), &[class])?;
-    Ok(())
+    message_event::set_port_class(cx, events, class)
 }
 
 /// Makes the exports of `node:worker_threads`.
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let table: [(&str, u32, HostFn); 6] = [
-        ("load", 1, host_load),
-        ("errors", 0, event_target::host_errors),
-        ("self", 0, super::worker::host_self),
-        ("markAsUntransferable", 1, mark_untransferable),
-        ("markAsUncloneable", 1, mark_uncloneable),
-        ("isMarkedAsUntransferable", 1, is_marked_untransferable),
-    ];
-    let n = object_of(cx, &table, k.into())?;
-    let io = get(cx, k, RECORD)?;
-    let f = run_lib(
-        cx,
-        "node:worker_threads",
-        include_str!("lib/worker_threads.js"),
-    )?;
-    js::call(cx, f, Local::undefined(), &[io, n.into()])
+    let io_rec = get(cx, k, RECORD)?;
+    let wk = super::worker::data_of(cx, k)?;
+    let (worker_class, share_env) = super::worker::exports_of(cx, wk);
+    let self_info = super::worker::take_self(cx, k)?;
+
+    let (is_main, thread_id, thread_name, resource_limits, parent_port, worker_data): (
+        bool,
+        Local<'s>,
+        Local<'s>,
+        Local<'s>,
+        Local<'s>,
+        Local<'s>,
+    ) = match self_info {
+        Some(info) => {
+            super::worker::assign_environment_data(cx, wk, info.environment_data)?;
+            let limits = super::worker::make_resource_limits(cx, wk, info.limits)?;
+            let name = cx.new_string(&info.thread_name)?;
+            (
+                false,
+                Local::number(f64::from(info.thread_id)),
+                name.into(),
+                limits.into(),
+                info.public_port,
+                info.worker_data,
+            )
+        }
+        None => (
+            true,
+            Local::int32(0),
+            cx.new_string("")?.into(),
+            cx.new_object().into(),
+            Local::null(),
+            Local::null(),
+        ),
+    };
+
+    let wt = Data::make::<{ Wt::Len as usize }>(cx);
+    wt.put(cx, Wt::K, k)?;
+    wt.put(cx, Wt::WorkerData, wk.value())?;
+    wt.put(cx, Wt::IsMainThread, Local::boolean(is_main))?;
+    let message_port = cx.get_v(io_rec, "MessagePort")?;
+    wt.put(cx, Wt::MessagePort, message_port)?;
+    let message_channel = cx.get_v(io_rec, "MessageChannel")?;
+    wt.put(cx, Wt::MessageChannel, message_channel)?;
+    let receive_on_port = cx.get_v(io_rec, "receiveMessageOnPort")?;
+    wt.put(cx, Wt::ReceiveMessageOnPort, receive_on_port)?;
+    wt.put(cx, Wt::ResourceLimits, resource_limits)?;
+    wt.put(cx, Wt::ThreadId, thread_id)?;
+    wt.put(cx, Wt::ThreadName, thread_name)?;
+    wt.put(cx, Wt::ShareEnv, share_env)?;
+    wt.put(cx, Wt::Worker, worker_class)?;
+    wt.put(cx, Wt::ParentPort, parent_port)?;
+    wt.put(cx, Wt::InitialWorkerData, worker_data)?;
+    let broadcast_channel = cx.get_v(io_rec, "BroadcastChannel")?;
+    wt.put(cx, Wt::BroadcastChannel, broadcast_channel)?;
+
+    let lock_class = cx.new_host_class(lock_manager_table, wt.value(), None)?;
+    let lock_proto = cx.get(lock_class, "prototype")?;
+    let locks = cx.new_object_with_proto(lock_proto);
+    wt.put(cx, Wt::Locks, locks)?;
+
+    let exports = cx.new_object();
+    cx.define_host_members(exports, exports_table, wt.value())?;
+    Ok(exports.into())
 }
 
 fn global_message_channel<'s>(

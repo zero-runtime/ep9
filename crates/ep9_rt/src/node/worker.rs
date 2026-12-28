@@ -1,22 +1,22 @@
-//! Worker threads: `new Worker(..)` of `node:worker_threads` (`lib/worker.js`, a port of node's). One
+//! Worker threads: `new Worker(..)` of `node:worker_threads` (`worker/class.rs`, a port of node's). One
 //! worker is one OS thread with a [`Runtime`] of its own: an isolate, a loop and a loader.
 //!
 //! ```text
 //!  the thread of the parent                                the thread "ep9-worker-<id>"
-//!  open()   a loop handle H, the thread id, a Link
-//!  start(H, ..)  clones { publicPort, workerData,
+//!  open_worker() a loop handle H, the thread id, a Link
+//!  start_worker(H, ..) clones { publicPort, workerData,
 //!           environmentData } into a Message ────────────► Runtime::new_worker (the isolate is made here)
 //!                                                          Link::publish(TerminateHandle, Waker)
-//!  POLL: Task::Wake(H) ─► deliver() ─► lib/worker.js  ◄──  Event::Online, then turn 0 and the loop
+//!  POLL: Task::Wake(H) ─► deliver() ─► worker/class.rs ◄─  Event::Online, then turn 0 and the loop
 //!        Online ─► 'online'   Error ─► 'error'        ◄──  Event::Error: an uncaught error, a clone
 //!                                                          its own workers end, the runtime drops
 //!        Exit ─► join the thread; 'exit'              ◄──  Event::Exit(code), the last one
-//!  stop(H)  Link::stop: a mark, TerminateHandle::terminate, Waker::wake
+//!  stop_worker(H) Link::stop: a mark, TerminateHandle::terminate, Waker::wake
 //! ```
 //!
 //! What crosses the threads: the queues of the ports (`crate::port`), one [`Link`] per worker (Rust data,
 //! no JS value: H22, H40 rule 3), and the `TerminateHandle` and the `Waker` in it. The start record is a
-//! [`Message`]; the worker reads it at its first load of `node:worker_threads` (`self()`), so a worker
+//! [`Message`]; the worker reads it at its first load of `node:worker_threads` ([`take_self`]), so a worker
 //! that never asks runs no JS for it.
 //!
 //! The end of a runtime stops and joins its workers ([`stop_all`]), before the process exits: also those
@@ -28,6 +28,8 @@
     clippy::panic,
     clippy::unreachable
 )]
+
+mod class;
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -41,7 +43,7 @@ use ep9_vm::{Args, Cx, ErrorKind, HostFn, Isolate, JsObject, JsResult, Local, Te
 
 use super::stdio::Outs;
 use super::worker_threads as ports;
-use super::{SharedNumbers, event_target, get, host_load, object_of, perf_hooks, run_lib, shared};
+use super::{SharedNumbers, event_target, get, object_of, run_lib, shared};
 use crate::clone::{self, Wire};
 use crate::keep;
 use crate::loop_::{Idle, Signal, Source, Waker};
@@ -51,7 +53,12 @@ use crate::port::{GroupNames, Message};
 use crate::runtime::Runtime;
 use crate::state::{self, Cwd, Folder, Shared};
 
-/// The `K.mods` key of the record of `lib/worker.js`. Not a module id.
+pub(super) use class::{
+    assign_environment_data, data_of, exports_of, get_environment_data_on, has_workers, make,
+    make_resource_limits, set_environment_data_on,
+};
+
+/// The `K.mods` key of the record of `worker/class.rs`. Not a module id.
 pub(super) const RECORD: &str = "ep9:worker";
 /// The `K.mods` key of the record of `errors/serdes.rs`. Not a module id.
 pub(super) const ERRORS: &str = "ep9:error_serdes";
@@ -227,7 +234,7 @@ pub(crate) struct Me {
     outs: Outs,
     /// The current directory of the program.
     cwd: Arc<Folder>,
-    /// `resourceLimits`, in the order of `lib/worker.js`.
+    /// `resourceLimits`, in the order of `worker/class.rs`.
     limits: [f64; 4],
     env: Vec<Pair>,
     exec_argv: Vec<String>,
@@ -483,7 +490,7 @@ pub(crate) fn entry_ran<'s>(
 }
 
 /// Throws its closure data.
-fn host_throw<'s>(
+pub(super) fn host_throw<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
@@ -571,7 +578,7 @@ pub(crate) enum Work {
     },
 }
 
-/// An event that `lib/worker.js` gets.
+/// An event that `worker/class.rs` gets.
 pub(crate) struct News(Event);
 
 /// The next event of the worker with the handle `id`, for one mark of it. A loop that was busy until long after
@@ -605,8 +612,8 @@ pub(crate) fn closed(rt: &Shared, id: u32) {
     rt.workers.children.borrow_mut().remove(&id);
 }
 
-/// The name and the data of an event for `lib/worker.js`.
-fn told<'s>(
+/// The name and the data of an event for `worker/class.rs`.
+pub(super) fn told<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,
     news: &News,
@@ -622,19 +629,6 @@ fn told<'s>(
     Ok((cx.new_string(name)?.into(), data))
 }
 
-/// Calls the function `name` of `lib/worker.js`.
-fn call<'s>(
-    cx: &mut Cx<'s>,
-    k: Local<'s, JsObject>,
-    name: &str,
-    args: &[Local<'s>],
-) -> JsResult<()> {
-    let record = get(cx, k, RECORD)?;
-    let f = cx.get_v(record, name)?;
-    cx.call(f, Local::undefined(), args)?;
-    Ok(())
-}
-
 /// The callback of one [`Work`] of the handle `id`.
 pub(crate) fn deliver<'s>(
     cx: &mut Cx<'s>,
@@ -642,57 +636,58 @@ pub(crate) fn deliver<'s>(
     id: u32,
     work: &Work,
 ) -> JsResult<()> {
-    let handle = Local::number(f64::from(id));
     match work {
-        Work::One(news) => {
-            let (name, data) = told(cx, k, news)?;
-            call(cx, k, "event", &[handle, name, data])
-        }
+        Work::One(news) => class::deliver_event(cx, k, id, news),
         Work::End { news, code, failed } => {
             shared(cx)?.lp.close_handle(id);
-            let list = cx.new_array();
-            let mut at = 0;
-            for one in news {
-                let (name, data) = told(cx, k, one)?;
-                cx.create_data_property_index_or_throw(list, at, name)?;
-                cx.create_data_property_index_or_throw(list, at + 1, data)?;
-                at += 2;
-            }
-            let failed = match failed {
-                Some(text) => cx.new_string(text)?.into(),
-                None => Local::undefined(),
-            };
-            let args = [handle, Local::int32(*code), list.into(), failed];
-            call(cx, k, "exit", &args)
+            class::deliver_exit(cx, k, id, *code, news, failed.as_deref())
         }
     }
 }
 
-// ---- the host functions of lib/worker.js ----------------------------------------------------------------------
+// ---- the Rust helpers of worker/class.rs and worker_threads.rs -------------------------------------
 
-/// The handle id in the first argument, and its worker.
-fn child_of<'s, R>(
-    cx: &mut Cx<'s>,
-    args: &Args<'s>,
+pub(super) enum StartKind {
+    Classic,
+    DataUrl,
+    File,
+}
+
+pub(super) struct StartConfig {
+    pub(super) kind: StartKind,
+    pub(super) entry: String,
+    pub(super) name: String,
+    pub(super) argv: Vec<String>,
+    pub(super) exec_argv: Vec<String>,
+    pub(super) env: Vec<Pair>,
+    pub(super) limits: [f64; 4],
+}
+
+pub(super) struct SelfInfo<'s> {
+    pub(super) thread_id: u32,
+    pub(super) thread_name: String,
+    pub(super) limits: [f64; 4],
+    pub(super) public_port: Local<'s>,
+    pub(super) worker_data: Local<'s>,
+    pub(super) environment_data: Local<'s>,
+}
+
+fn with_child<R>(
+    cx: &mut Cx<'_>,
+    id: Option<u32>,
     f: impl FnOnce(u32, &mut Child) -> R,
 ) -> JsResult<Option<R>> {
-    let Some(id) = args.get(0).as_number() else {
+    let Some(id) = id else {
         return Ok(None);
     };
-    let id = id as u32;
     let rt = shared(cx)?;
     let mut children = rt.workers.children.borrow_mut();
     Ok(children.get_mut(&id).map(|c| f(id, c)))
 }
 
-/// `n.open()`: `[handle, thread id, MiB of the stack of a worker]`. The handle has no reference before
-/// [`host_start`]: a constructor that throws leaves nothing that keeps the loop alive.
-fn host_open<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
+/// Opens a worker loop handle: `(handle, thread_id, default_stack_mib)`. The handle has no reference
+/// before [`start_worker`]: a constructor that throws leaves nothing that keeps the loop alive.
+pub(super) fn open_worker(cx: &mut Cx<'_>) -> JsResult<(u32, u32, f64)> {
     let rt = shared(cx)?;
     let Some((handle, signal)) = rt.lp.open_handle() else {
         return Err(cx.throw_range_error("ep9_rt: no number is left for a new Worker"));
@@ -710,11 +705,11 @@ fn host_open<'s>(
     rt.workers.children.borrow_mut().insert(handle, child);
     rt.lp.set_handle_ref(handle, false);
     let stack = rt.workers.seed.stack_mib as f64;
-    numbers(cx, &[f64::from(handle), f64::from(id), stack])
+    Ok((handle, id, stack))
 }
 
 /// A JS array of `list`.
-fn numbers<'s>(cx: &mut Cx<'s>, list: &[f64]) -> JsResult<Local<'s>> {
+pub(super) fn numbers<'s>(cx: &mut Cx<'s>, list: &[f64]) -> JsResult<Local<'s>> {
     let out = cx.new_array();
     for (i, v) in (0u64..).zip(list) {
         cx.create_data_property_index_or_throw(out, i, Local::number(*v))?;
@@ -722,117 +717,95 @@ fn numbers<'s>(cx: &mut Cx<'s>, list: &[f64]) -> JsResult<Local<'s>> {
     Ok(out.into())
 }
 
-/// The strings of the JS array `o[name]` (`lib/worker.js` made them).
-fn strings<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, name: &str) -> JsResult<Vec<String>> {
-    let mut out: Vec<String> = Vec::new();
-    if let Some(list) = cx.get(o, name)?.as_object() {
-        for i in 0..clone::array_len(cx, list)? {
-            let v = cx.get_index(list, i)?;
-            out.push(cx.to_rust_string(v)?);
-        }
-    }
-    Ok(out)
-}
-
-/// `n.start(handle, options, record, transferList)`: clones the record (a DataCloneError comes from
-/// here), then starts the thread. The text of the error if the system gives no thread.
-fn host_start<'s>(
+/// Clones `record` with `transfer_list` (a DataCloneError comes from here), then starts the thread.
+/// Returns `Some(text)` if the OS refuses to spawn a thread.
+pub(super) fn start_worker<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = keep::of_callee(cx, &args)?;
-    let (Some(o), Some(list)) = (args.get(1).as_object(), args.get(3).as_object()) else {
-        return Err(cx.throw_type_error("ep9_rt: a bad call of the start of a worker"));
-    };
+    k: Local<'s, JsObject>,
+    handle_id: u32,
+    cfg: StartConfig,
+    port: Local<'s>,
+    record: Local<'s>,
+    transfer_list: Local<'s, JsObject>,
+) -> JsResult<Option<String>> {
     // (a source that is no port: the buffers leave this isolate as bytes, as in a message)
     let source = Some(Local::undefined());
-    let parcel = clone::serialize(cx, k, args.get(2), Some(list), source)?;
+    let parcel = clone::serialize(cx, k, record, Some(transfer_list), source)?;
     let data = Message::new(parcel.wire, parcel.cargo);
-
-    let text = |cx: &mut Cx<'s>, name: &str| {
-        let v = cx.get(o, name)?;
-        cx.to_rust_string(v)
-    };
-    let (kind, entry, name) = (text(cx, "kind")?, text(cx, "entry")?, text(cx, "name")?);
-    let mut env: Vec<Pair> = Vec::new();
-    let mut pairs = strings(cx, o, "env")?.into_iter();
-    while let (Some(key), Some(value)) = (pairs.next(), pairs.next()) {
-        env.push((key, value));
-    }
-    let mut limits = [-1.0; 4];
-    if let Some(list) = cx.get(o, "limits")?.as_object() {
-        for (i, limit) in (0u64..).zip(&mut limits) {
-            *limit = cx.get_index(list, i)?.as_number().unwrap_or(-1.0);
-        }
-    }
+    let port_id = ports::id_of(cx, k, port)?;
 
     let rt = shared(cx)?;
     let mut opts = rt.workers.seed.clone();
     let mut file = None;
-    opts.entry = match kind.as_str() {
-        "classic" => Entry::Eval {
-            code: entry,
+    opts.entry = match cfg.kind {
+        StartKind::Classic => Entry::Eval {
+            code: cfg.entry,
             kind: EntryKind::Auto,
         },
         // (node's own form of a module that is no file)
-        "data-url" => Entry::Eval {
-            code: format!("import {entry:?};"),
+        StartKind::DataUrl => Entry::Eval {
+            code: format!("import {:?};", cfg.entry),
             kind: EntryKind::Module,
         },
-        _ => {
-            let path = PathBuf::from(entry);
+        StartKind::File => {
+            let path = PathBuf::from(cfg.entry);
             file = Some(path.clone());
             Entry::File(path)
         }
     };
-    opts.argv = strings(cx, o, "argv")?;
+    opts.argv = cfg.argv;
     opts.cwd = Some(rt.proc.cwd.to_path_buf());
-    let [.., stack] = limits;
+    let [.., stack] = cfg.limits;
     if stack > 0.0 {
         // (the cast of a huge number is the largest usize)
         opts.stack_mib = (stack.ceil() as usize).clamp(STACK_MIB.0, STACK_MIB.1);
     }
-    let exec_argv = strings(cx, o, "execArgv")?;
     // (a worker never gets the right to load addons back: `seed` has what the command line says)
-    if exec_argv.iter().any(|a| is_no_addons(a)) {
+    if cfg.exec_argv.iter().any(|a| is_no_addons(a)) {
         opts.addons = false;
     }
     let names = rt.threads.names();
     let last_id = Arc::clone(&rt.workers.last_id);
-    let port = cx.get(o, "port")?;
-    let port = ports::id_of(cx, k, port)?;
-    if let (Some(id), Some(port)) = (child_of(cx, &args, |id, _| id)?, port) {
-        rt.lp.set_worker_port(id, port);
+    if let Some(port_id) = port_id
+        && rt.workers.children.borrow().contains_key(&handle_id)
+    {
+        rt.lp.set_worker_port(handle_id, port_id);
     }
 
-    let started = child_of(cx, &args, |_, child| {
-        let me = Me {
-            link: Arc::clone(&child.link),
-            id: child.id,
-            name,
-            file,
-            start: rt.proc.start,
-            files: rt.files.numbers(),
-            outs: rt.stdio.outs(),
-            cwd: rt.proc.cwd.folder(),
-            limits,
-            env,
-            exec_argv,
-            data: RefCell::new(Some(data)),
-            names,
-            last_id,
-        };
-        std::thread::Builder::new()
-            .name(format!("ep9-worker-{}", child.id))
-            .stack_size(opts.stack_mib.saturating_mul(1 << 20))
-            .spawn(move || run(opts, me))
-            .map(|thread| child.thread = Some(thread))
-    })?;
+    let started = {
+        let mut children = rt.workers.children.borrow_mut();
+        children.get_mut(&handle_id).map(|child| {
+            let me = Me {
+                link: Arc::clone(&child.link),
+                id: child.id,
+                name: cfg.name,
+                file,
+                start: rt.proc.start,
+                files: rt.files.numbers(),
+                outs: rt.stdio.outs(),
+                cwd: rt.proc.cwd.folder(),
+                limits: cfg.limits,
+                env: cfg.env,
+                exec_argv: cfg.exec_argv,
+                data: RefCell::new(Some(data)),
+                names,
+                last_id,
+            };
+            std::thread::Builder::new()
+                .name(format!("ep9-worker-{}", child.id))
+                .stack_size(opts.stack_mib.saturating_mul(1 << 20))
+                .spawn(move || run(opts, me))
+                .map(|thread| child.thread = Some(thread))
+        })
+    };
     match started {
-        Some(Err(e)) => Ok(cx.new_string(&e.to_string())?.into()),
-        _ => set_ref(cx, &args, true),
+        Some(Err(e)) => Ok(Some(e.to_string())),
+        _ => {
+            if rt.workers.children.borrow().contains_key(&handle_id) {
+                rt.lp.set_handle_ref(handle_id, true);
+            }
+            Ok(None)
+        }
     }
 }
 
@@ -847,68 +820,39 @@ fn is_no_addons(arg: &str) -> bool {
             .all(|(a, b)| a == b || (a == b'_' && b == b'-'))
 }
 
-/// `n.abort(handle)`: the thread did not start.
-fn host_abort<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    if let Some(id) = child_of(cx, &args, |id, child| {
+/// The thread did not start: close its loop handle.
+pub(super) fn abort_worker(cx: &mut Cx<'_>, id: u32) -> JsResult<()> {
+    if let Some(id) = with_child(cx, Some(id), |id, child| {
         child.gone = true;
         id
     })? {
         shared(cx)?.lp.close_handle(id);
     }
-    Ok(Local::undefined())
+    Ok(())
 }
 
-/// `n.stop(handle)`.
-fn host_stop<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    child_of(cx, &args, |_, child| child.link.stop())?;
-    Ok(Local::undefined())
+/// Asks the worker `id` to stop.
+pub(super) fn stop_worker(cx: &mut Cx<'_>, id: Option<u32>) -> JsResult<()> {
+    with_child(cx, id, |_, child| child.link.stop())?;
+    Ok(())
 }
 
-fn host_ref<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    set_ref(cx, &args, true)
-}
-
-fn host_unref<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    set_ref(cx, &args, false)
-}
-
-fn set_ref<'s>(cx: &mut Cx<'s>, args: &Args<'s>, refed: bool) -> JsResult<Local<'s>> {
-    if let Some(id) = child_of(cx, args, |id, _| id)? {
+/// Sets or clears the loop reference on worker `id`.
+pub(super) fn set_worker_ref(cx: &mut Cx<'_>, id: Option<u32>, refed: bool) -> JsResult<()> {
+    if let Some(id) = with_child(cx, id, |id, _| id)? {
         shared(cx)?.lp.set_handle_ref(id, refed);
     }
-    Ok(Local::undefined())
+    Ok(())
 }
 
-/// `n.drain(port)`: node's `drainMessagePort`: the messages that wait go to the listeners now, one after
-/// the other, with no tick and no promise job between them. The end of the other side closes the port.
-fn host_drain<'s>(
+/// node's `drainMessagePort`: the messages that wait go to the listeners now, one after the other,
+/// with no tick and no promise job between them. The end of the other side closes the port.
+pub(super) fn drain_port<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = keep::of_callee(cx, &args)?;
-    if let Some(id) = ports::id_of(cx, k, args.get(0))? {
+    k: Local<'s, JsObject>,
+    port: Local<'s>,
+) -> JsResult<()> {
+    if let Some(id) = ports::id_of(cx, k, port)? {
         let rt = shared(cx)?;
         let failed = Cell::new(false);
         for _ in 0..ports::limit(&rt, id) {
@@ -918,77 +862,60 @@ fn host_drain<'s>(
             ports::deliver(cx, k, id, &message, &failed)?;
         }
     }
-    Ok(Local::undefined())
+    Ok(())
 }
 
-/// `n.idle(handle)`: `[start, idle]` of the loop of a worker in ms.
-fn host_idle<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let link = child_of(cx, &args, |_, child| Arc::clone(&child.link))?;
+/// `(start, idle)` of the loop of a worker in ms.
+pub(super) fn worker_idle(cx: &mut Cx<'_>, id: Option<u32>) -> JsResult<(f64, f64)> {
+    let link = with_child(cx, id, |_, child| Arc::clone(&child.link))?;
     let times = link.and_then(|link| lock(&link.times).clone());
     match times {
         Some((started, idle)) => {
             let origin = shared(cx)?.proc.start;
             let start = started.saturating_duration_since(origin);
-            numbers(cx, &[start.as_secs_f64() * 1000.0, idle.ms()])
+            Ok((start.as_secs_f64() * 1000.0, idle.ms()))
         }
-        None => numbers(cx, &[0.0, 0.0]),
+        None => Ok((0.0, 0.0)),
     }
 }
 
-/// `n.self()`: `{ threadId, threadName, limits, publicPort, workerData, environmentData }` in a worker,
-/// undefined in the main thread. The first call reads the data of the parent.
-pub(super) fn host_self<'s>(
+/// What the parent gave this worker (`None` in the main thread). The first call reads the data of
+/// the parent.
+pub(super) fn take_self<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = keep::of_callee(cx, &args)?;
-    let rt = shared(cx)?;
-    let Some(me) = &rt.workers.me else {
-        return Ok(Local::undefined());
+    k: Local<'s, JsObject>,
+) -> JsResult<Option<SelfInfo<'s>>> {
+    let (thread_id, thread_name, limits, data) = {
+        let rt = shared(cx)?;
+        let Some(me) = &rt.workers.me else {
+            return Ok(None);
+        };
+        (
+            me.id,
+            me.name.clone(),
+            me.limits,
+            me.data.borrow_mut().take(),
+        )
     };
-    let data = me.data.borrow_mut().take();
-    let o = match data {
+    let (public_port, worker_data, environment_data) = match data {
         Some(m) => match ports::read_message(cx, k, &m)?.as_object() {
-            Some(o) => o,
-            None => cx.new_object(),
+            Some(o) => (
+                cx.get(o, "publicPort")?,
+                cx.get(o, "workerData")?,
+                cx.get(o, "environmentData")?,
+            ),
+            None => (Local::undefined(), Local::undefined(), Local::undefined()),
         },
-        None => cx.new_object(),
+        None => (Local::undefined(), Local::undefined(), Local::undefined()),
     };
-    cx.create_data_property_or_throw(o, "threadId", Local::number(f64::from(me.id)))?;
-    let name = cx.new_string(&me.name)?;
-    cx.create_data_property_or_throw(o, "threadName", name)?;
-    let limits = numbers(cx, &me.limits)?;
-    cx.create_data_property_or_throw(o, "limits", limits)?;
-    Ok(o.into())
-}
-
-/// Makes `K.mods["ep9:worker"]`.
-pub(super) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let table: [(&str, u32, HostFn); 12] = [
-        ("load", 1, host_load),
-        ("errors", 0, event_target::host_errors),
-        ("process", 0, event_target::host_process),
-        ("open", 0, host_open),
-        ("start", 4, host_start),
-        ("abort", 1, host_abort),
-        ("stop", 1, host_stop),
-        ("ref", 1, host_ref),
-        ("unref", 1, host_unref),
-        ("drain", 1, host_drain),
-        ("idle", 1, host_idle),
-        ("elu", 4, perf_hooks::elu),
-    ];
-    let n = object_of(cx, &table, k.into())?;
-    let io = get(cx, k, ports::RECORD)?;
-    let f = run_lib(cx, "node:internal/worker", include_str!("lib/worker.js"))?;
-    cx.call(f, Local::undefined(), &[io, n.into()])
+    Ok(Some(SelfInfo {
+        thread_id,
+        thread_name,
+        limits,
+        public_port,
+        worker_data,
+        environment_data,
+    }))
 }
 
 // ---- process in a worker ---------------------------------------------------------------------------------------

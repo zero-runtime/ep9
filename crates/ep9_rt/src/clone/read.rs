@@ -42,7 +42,9 @@ pub(crate) fn read<'s>(
     };
     r.header(cx)?;
     let v = r.object(cx)?;
-    r.host_data(cx)?;
+    if r.host_count > 0 {
+        r.host_data(cx)?;
+    }
     Ok(v)
 }
 
@@ -731,11 +733,7 @@ impl<'s, 'b> Reader<'s, 'b> {
         if u64::from(index) != self.host_count {
             return Err(self.bad(cx));
         }
-        let ctor = super::dom_fn(cx, self.k, "DOMException")?;
-        if !cx.is_constructor(ctor) {
-            return Err(cx.throw_type_error("ep9_rt: the DOMException export is no constructor"));
-        }
-        let e = cx.construct(ctor, &[], ctor)?;
+        let e = super::domexception::create_empty(cx, self.k)?;
         let hosts = match self.hosts {
             Some(h) => h,
             None => {
@@ -752,7 +750,9 @@ impl<'s, 'b> Reader<'s, 'b> {
 
     /// node's `FinalizeTransferRead` for each DOMException, after the value: its name, message
     /// and stack (any value; a stack can name a DOMException not met before: the list grows),
-    /// then the module's `fill` (node's `[messaging_deserialize_symbol]`).
+    /// then `domexception::fill_instance` (node's `[messaging_deserialize_symbol]`).
+    #[cold]
+    #[inline(never)]
     fn host_data(&mut self, cx: &mut Cx<'s>) -> JsResult<()> {
         let mut i: u64 = 0;
         while i < self.host_count {
@@ -763,12 +763,10 @@ impl<'s, 'b> Reader<'s, 'b> {
             let name = self.string(cx)?;
             let message = self.string(cx)?;
             let stack = self.object(cx)?;
-            let fill = super::dom_fn(cx, self.k, "fill")?;
-            cx.call(
-                fill,
-                Local::undefined(),
-                &[e, name.into(), message.into(), stack],
-            )?;
+            let Some(e_obj) = e.as_object() else {
+                return Err(self.bad(cx));
+            };
+            super::domexception::fill_instance(cx, self.k, e_obj, name, message, stack)?;
             i += 1;
         }
         Ok(())

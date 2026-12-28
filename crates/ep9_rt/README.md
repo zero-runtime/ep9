@@ -52,7 +52,7 @@ cargo run --locked -p ep9_cli -- run crates/ep9_rt/tests/hono/serve/bench-app.mj
 | R38 U6c URLPattern | URLPattern (src/web/url_pattern.rs, src/web/url_pattern/class.rs, on the URLPattern port of crates/ep9_url) [2026-12-14, a note for this table: also built, with no row here: `node:vm` (map M4 W8; the section "node:vm" below) and the stack trace API of V8 (`Error.captureStackTrace`, `Error.stackTraceLimit`, `Error.prepareStackTrace`; `src/node/stack.rs`, `lib/stack.js`)] | no |
 | MVP W2-1, W2-2 FETCH | `Headers`, `Request`, `Response` (lazy; src/web/fetch/, in Rust), `atob`, `btoa`, `performance`, `global`; the HONO-SET programs 1-73 (tests/hono/) | no |
 | M4 W6 P3 PORT | `node:worker_threads` without the Worker: MessageChannel, MessagePort, BroadcastChannel (`src/port.rs`, `src/node/worker_threads.rs`; the section below) | no |
-| M4 W6 WORKER | `new Worker()` of `node:worker_threads` (`src/node/worker.rs`, `lib/worker.js`; its section below) | no |
+| M4 W6 WORKER | `new Worker()` of `node:worker_threads` (`src/node/worker.rs`, `src/node/worker/class.rs`; its section below) | no |
 | MVP W4-4 SERVE | `Ep9.serve` (lazy; src/serve.rs, src/serve/ep9.rs) on src/net/http.rs and `ep9_http`; `ep9rt --port` (the default-export rule) | no |
 
 ## Stage 1 rules
@@ -717,7 +717,7 @@ not here throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 | `util.parseEnv`, `process.loadEnvFile` | `dotenv.rs` | all |
 | `node:readline` | `stream.rs`, `lib/readline.js` | `cursorTo`, `moveCursor`, `clearLine`, `clearScreenDown` |
 | `node:perf_hooks`, `node:v8` | `perf_hooks.rs` | `performance`, `eventLoopUtilization`; `startupSnapshot.isBuildingSnapshot` |
-| `node:worker_threads` | `worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `lib/worker_threads.js`, `lib/worker.js` | the ports and the Worker (their sections below) |
+| `node:worker_threads` | `worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs` | the ports and the Worker (their sections below) |
 | the globals `AbortController`, `AbortSignal` | `abort.rs` | all but the transfer to another thread |
 | `node:tty`, `process.stdin`, `process.stdout`, `process.stderr` | `stdio.rs`, `lib/tty.js`, `lib/colors.js` | all of `node:tty`; a stream of the class that node gives for a terminal, a file and a pipe. Of `net.Socket` only what these streams use: `connect` and `resetAndDestroy` throw and name themselves |
 | `node:os` | `sys.rs`, `os.rs`, `lib/os.js` | all |
@@ -910,8 +910,8 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
 
 - `src/node/event_target.rs` and `src/node/event_target/`: node's `lib/internal/event_target.js` in Rust, as
   host classes (`event.rs`: `Event`, `CustomEvent`; `target.rs`: `EventTarget`, `NodeEventTarget`, the `on..`
-  attributes; `listener.rs`: the list of listeners). 1 embedded file is left: `lib/message_event.js` (undici's
-  `MessageEvent`, which is node's global). Both are read from the sources in the node v24.22.1 binary (MIT:
+  attributes; `listener.rs`: the list of listeners), and `src/node/message_event.rs` (undici's
+  `MessageEvent`, which is node's global, in Rust). Both are read from the sources in the node v24.22.1 binary (MIT:
   `THIRD-PARTY-LICENSE`, "Node.js" and "undici"). Each record is made at its first use and kept in `K.mods`
   (`ep9:event_target`, `ep9:message_event`); these ids are not module ids. The errors and checks are those of
   `src/node/errors/` ("The errors of node").
@@ -946,8 +946,8 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
   `stopImmediatePropagation`, `ERR_EVENT_RECURSION`. A listener that throws (or returns a
   promise that rejects) is an uncaught exception on the next tick: a process
   `uncaughtException` listener takes it, else exit 1 and the report.
-- AbortSignal (`abort.rs`) and MessagePort (`worker_threads/io.rs`) use the steps in Rust, and `createFastMessageEvent`
-  and `setMessagePort` of `lib/message_event.js` (until a call gives the class, no value is a
+- AbortSignal (`abort.rs`) and MessagePort (`worker_threads/io.rs`) use the steps in Rust, and `create_fast_for_port`
+  and `set_port_class` of `src/node/message_event.rs` (until a call gives the class, no value is a
   MessagePort). A `signal` option takes any object with an `aborted` key, as
   node's check does.
 - Tests: `tests/e2e/web/` has programs of its own (`event_*.js`, `target_*.js`, `abort_*.js` and others) and 35
@@ -1023,8 +1023,9 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 
 - MessageChannel, MessagePort and BroadcastChannel (also the 3 lazy globals), `receiveMessageOnPort`,
   the marks, the environment data and the constants of the main thread. `worker_threads/io.rs` is node's
-  `lib/internal/worker/io.js` in Rust, `lib/worker_threads.js` the exports of the module; the native part follows
-  `src/node_messaging.cc`.
+  `lib/internal/worker/io.js` in Rust, `worker_threads.rs` the exports of the module and the native part following
+  `src/node_messaging.cc` (async members `postMessageToThread`, `locks.request`, `locks.query` and
+  `Worker.prototype[Symbol.asyncDispose]` are host functions via `src/flow.rs`, not `AsyncFunction`s).
 - The order is node's. On Linux and macOS a POLL looks at the ports in the order of a list: a new port
   goes to its end, and one that a listener makes or gets goes right behind the port of that listener
   (`loop_/handles.rs`). On Windows it is the order of the first message. A POLL takes at most
@@ -1050,7 +1051,7 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 
 ```text
  the thread of the parent                          the thread "ep9-worker-<id>"
- new Worker(entry, options)  lib/worker.js
+ new Worker(entry, options)  worker/class.rs
    n.open()   a loop handle, a Link
    n.start()  the start record, cloned ──────────► a Runtime of its own: isolate, loop, loader
  'online'  ◄── the loop handle ◄── Link ◄───────── before the entry runs
@@ -1230,7 +1231,7 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   version 15 (node 24's), for the tags in the table of `src/clone/mod.rs`; the steps are V8's
   (`value-serializer.cc`, BSD: `THIRD-PARTY-LICENSE`). `structuredClone` writes the value, then
   reads it back in the same isolate, as node does. `DOMException` is embedded JS
-  (`src/node/lib/domexception.js`, a port of node's, MIT), made at the first read of the global
+  (`src/clone/domexception.rs`, a port of node's in Rust, MIT), made at the first read of the global
   or the first DataCloneError, kept as `K.mods["ep9:domexception"]`.
 - Both globals are accessors until the first read or write (as `console`); then data properties
   as node's (`structuredClone` enumerable, `DOMException` not).

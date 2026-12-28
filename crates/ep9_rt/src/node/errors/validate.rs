@@ -92,7 +92,7 @@ fn digits(cx: &mut Cx<'_>, n: f64) -> JsResult<String> {
 }
 
 /// `validateNumber`; `None`: no limit.
-fn number<'s>(
+pub(crate) fn number<'s>(
     cx: &mut Cx<'s>,
     v: Local<'s>,
     name: Name<'_, 's>,

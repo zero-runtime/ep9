@@ -61,19 +61,8 @@ pub(crate) fn event_loop_utilization<'s>(
     utilization(cx, start, idle, args.get(0), args.get(1))
 }
 
-/// `n.elu(start, idle, util1, util2)` of `lib/worker.js`: the same for the loop of a worker.
-pub(super) fn elu<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let number = |i| args.get(i).as_number().unwrap_or(0.0);
-    utilization(cx, number(0), number(1), args.get(2), args.get(3))
-}
-
 /// node's `internalEventLoopUtilization`: `start` and `idle` in ms, `start` from the time origin on.
-fn utilization<'s>(
+pub(super) fn utilization<'s>(
     cx: &mut Cx<'s>,
     start: f64,
     idle: f64,

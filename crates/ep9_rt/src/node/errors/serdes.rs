@@ -37,7 +37,7 @@ const CLASSES: [(&str, IntrinsicId); 7] = [
     ("EvalError", IntrinsicId::EvalErrorPrototype),
 ];
 
-/// The record `ep9:error_serdes` of `lib/worker.js`: `serializeError` and `deserializeError`.
+/// The record `ep9:error_serdes` of `worker.rs`: `serializeError` and `deserializeError`.
 pub(crate) fn make_serdes<'s>(
     cx: &mut Cx<'s>,
     k: Local<'s, JsObject>,

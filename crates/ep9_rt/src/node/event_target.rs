@@ -18,17 +18,17 @@
 //!    target.rs                  EventTarget, NodeEventTarget, the `on..` attributes
 //!    js.rs                      steps of JS that they share
 //!    fail.rs                    the errors, with the codes of errors/
-//!  K.mods["ep9:message_event"]  lib/message_event.js (a port of undici's MessageEvent, node's
-//!                               global) on the Event class of ep9:event_target
+//!  K.mods["ep9:message_event"]  message_event.rs (a port of undici's MessageEvent, node's
+//!                               global, in Rust) on the Event class of ep9:event_target
 //!  node:events                  events/ (Rust) takes the record of ep9:event_target for an EventTarget
 //!                               (events.once/on/getEventListeners/...)
 //! ```
 //!
 //! The ids `ep9:*` are not module ids: `require` and `import` cannot load them (the built-in
 //! table of `module/builtin.rs` does not have them). CustomEvent and NodeEventTarget are made at the first
-//! read of their members: most programs with an EventTarget need neither. AbortSignal (`abort.rs`) and
-//! MessagePort (`worker_threads/io.rs`) use the record `Data` of `data.rs`; `events/` and
-//! `lib/message_event.js` use the members of the records. A listener that throws is an uncaught exception on
+//! read of their members: most programs with an EventTarget need neither. AbortSignal (`abort.rs`),
+//! MessageEvent (`message_event.rs`) and MessagePort (`worker_threads/io.rs`) use the record `Data` of
+//! `data.rs`; `events/` uses the members of the records. A listener that throws is an uncaught exception on
 //! the next tick (node's `emitUncaughtException`): the process 'uncaughtException' rule of `turn.rs`.
 #![deny(
     clippy::unwrap_used,
@@ -50,38 +50,22 @@ use ep9_vm::{
     PropertyDescriptor, WellKnownSymbol,
 };
 
-use super::{get, inspect, k_of, object_of, run_lib, settle, shared};
+use super::{get, k_of, settle, shared};
 use data::{Data, Item};
 
 /// The `K.mods` key of the error codes and validators (`errors/`).
 pub(crate) const ERRORS: &str = "ep9:errors";
 /// The `K.mods` key of the record of the event classes ([`make_classes`]).
 pub(crate) const EVENT_TARGET: &str = "ep9:event_target";
-/// The `K.mods` key of the record of `lib/message_event.js`.
+/// The `K.mods` key of the record of `message_event.rs`.
 pub(crate) const MESSAGE_EVENT: &str = "ep9:message_event";
-
-/// The most depth that `n.inspect` passes on (node's `Infinity` is a deep inspect).
-const MAX_INSPECT_DEPTH: f64 = 1000.0;
 
 /// Makes the internal record `name` (one of the 3 keys above).
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> JsResult<Local<'s>> {
     match name {
         ERRORS => Ok(super::errors::make(cx)?.into()),
         EVENT_TARGET => make_classes(cx, k),
-        MESSAGE_EVENT => {
-            let record = get(cx, k, EVENT_TARGET)?;
-            let event = member(cx, record, "Event")?;
-            let table: [(&str, u32, HostFn); 1] = [("inspect", 2, host_inspect)];
-            let n = object_of(cx, &table, k.into())?;
-            let f = run_lib(
-                cx,
-                "node:internal/deps/undici/undici",
-                include_str!("lib/message_event.js"),
-            )?;
-            let made = cx.call(f, Local::undefined(), &[event, n.into()])?;
-            super::worker_threads::link_message_event(cx, k, made)?;
-            Ok(made)
-        }
+        MESSAGE_EVENT => super::message_event::make(cx, k),
         _ => Err(cx.throw_type_error(&format!("ep9_rt: no internal record {name}"))),
     }
 }
@@ -265,7 +249,7 @@ fn make_classes<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'
 }
 
 /// The members of node's `module.exports`, for the modules that use them (`events/`,
-/// `lib/message_event.js`, `lib/timers_promises.js`).
+/// `message_event.rs`, `lib/timers_promises.js`).
 fn record_of<'s>(cx: &mut Cx<'s>, d: Data<'s>) -> JsResult<Local<'s>> {
     let record = cx.new_object_with_proto(Local::null());
     let functions: [(&str, u32, HostFn); 4] = [
@@ -509,23 +493,6 @@ pub(crate) fn host_now<'s>(
     Ok(Local::number(
         rt.proc.start.elapsed().as_secs_f64() * 1000.0,
     ))
-}
-
-/// `n.inspect(value, depth)`: the small inspect of `console` (node/inspect.rs) at `depth`.
-fn host_inspect<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let d = args.get(1).as_number().unwrap_or(2.0);
-    let depth = if d.is_nan() {
-        0.0
-    } else {
-        d.clamp(0.0, MAX_INSPECT_DEPTH)
-    };
-    let text = inspect::inspect(cx, args.get(0), depth as i32)?;
-    Ok(cx.new_string(&text)?.into())
 }
 
 /// `n.process()`: the runtime's own process object (made at the first call).

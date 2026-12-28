@@ -1,0 +1,39 @@
+export isInternalThread wec boolean
+export isMainThread wec boolean
+export MessagePort wec fn:MessagePort/0/C
+export MessageChannel wec fn:MessageChannel/0/C
+export markAsUncloneable wec fn:markAsUncloneable/1/C
+export markAsUntransferable wec fn:markAsUntransferable/1/C
+export isMarkedAsUntransferable wec fn:isMarkedAsUntransferable/1/C
+export moveMessagePortToContext wec fn:moveMessagePortToContext/0/m
+export receiveMessageOnPort wec fn:receiveMessageOnPort/1/C
+export resourceLimits wec object
+export postMessageToThread wec fn:postMessageToThread/4/m
+export threadId wec number
+export threadName wec string
+export SHARE_ENV wec symbol
+export Worker wec fn:Worker/1/C
+export parentPort wec object
+export workerData wec object
+export BroadcastChannel wec fn:BroadcastChannel/1/C
+export setEnvironmentData wec fn:setEnvironmentData/2/C
+export getEnvironmentData wec fn:getEnvironmentData/1/C
+export locks wec object
+new mark object object object
+new env object object
+locks tag [object LockManager]
+locks own 0
+LockManager proto constructor,request,query,Symbol(Symbol.toStringTag)
+LockManager constructor w-c LockManager/0
+LockManager request wec request/2
+LockManager query wec query/0
+LockManager Symbol(Symbol.toStringTag) --c "LockManager"
+LockManager no-new: TypeError Class constructor LockManager cannot be invoked without 'new'
+move not port TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance helpers=0
+move null port TypeError ERR_INVALID_ARG_TYPE The "port" argument must be a MessagePort instance helpers=0
+move closed port Error ERR_CLOSED_MESSAGE_PORT Cannot send data on closed MessagePort helpers=0
+move null ctx TypeError ERR_INVALID_ARG_TYPE Invalid context argument helpers=0
+move prim ctx TypeError ERR_INVALID_ARG_TYPE Invalid context argument helpers=0
+move fn ctx TypeError ERR_INVALID_ARG_TYPE Invalid context argument helpers=0
+move plain obj ctx TypeError ERR_INVALID_ARG_TYPE Invalid context argument helpers=0
+pmt order: sync:ERR_WORKER_MESSAGING_SAME_THREAD,timeout:ERR_OUT_OF_RANGE,tick1,async:ERR_WORKER_MESSAGING_FAILED
