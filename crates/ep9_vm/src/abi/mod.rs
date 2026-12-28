@@ -82,7 +82,7 @@ use crate::kinds;
 use crate::object;
 use crate::property;
 use crate::runtime::{Atom, ErrorKind, Runtime};
-use crate::string::{self, MAX_STRING_LENGTH};
+use crate::string::{self, JsStr, MAX_STRING_LENGTH};
 use crate::{atoms, bound, call, elements, symbol, wrapper};
 
 /// A host function: a builtin or an embedder function (H20 signature). `this`, the
@@ -735,6 +735,25 @@ impl<'s> Cx<'s> {
     /// can be ropes.
     pub fn flatten(&mut self, s: impl Into<Local<'s, JsString>>) -> JsResult<Local<'s, FlatStr>> {
         Ok(Self::local(string::flatten(self.cx, s.into().bits())))
+    }
+
+    /// The code units of the flat string `s`, to read in place: it borrows the `Cx`, so nothing moves or
+    /// frees them meanwhile. For a host that copies a text out ([`Cx::code_unit_at`] reads one).
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, JsStr};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let s = cx.new_string("abc")?;
+    ///     let s = cx.flatten(s)?;
+    ///     assert!(matches!(cx.string_units(s), JsStr::Latin1(b"abc")));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    #[inline]
+    pub fn string_units(&self, s: Local<'s, FlatStr>) -> JsStr<'_> {
+        string::view(self.cx, s.bits())
     }
 
     /// Code unit `i` of the flat string `s`, or `None` past its end.
@@ -1957,3 +1976,8 @@ pub use self::host_flow::HostStep;
 // cache.
 mod host_props;
 pub use self::host_props::{Fields, Puts, ReadSite};
+// HOST-ROOTS and HANDLE-STACK (H20 part 2; H40 HH-1, HH-7, HH-21): what a host keeps of the heap, by id.
+mod global;
+pub use self::global::{GlobalId, WeakId};
+mod handles;
+pub use self::handles::HANDLE_STACK_SLOTS;

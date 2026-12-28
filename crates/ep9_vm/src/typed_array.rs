@@ -184,6 +184,12 @@ pub(crate) fn new_view(
     if !offset.is_multiple_of(size) {
         return Err(not_a_multiple("start offset", t));
     }
+    if ab::is_on_host_bytes(b) {
+        let first = ab::view_data(rt, b, offset as usize).addr() as u64;
+        if !first.is_multiple_of(size) {
+            return Err(not_a_multiple("address", t));
+        }
+    }
     let buf_len = ab::byte_length(rt, b) as u64;
     // Step 9.a: no length on a fixed-length buffer (IsFixedLengthArrayBuffer) computes it, so
     // the view is fixed-length; only a resizable or growable buffer gets an auto view (step 8).

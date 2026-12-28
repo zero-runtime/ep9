@@ -1279,6 +1279,15 @@ mod tests {
         p.finish();
     }
 
+    /// A script of the fuzzer reaches nothing that loads native code (`tests/no_addons.rs`).
+    #[test]
+    fn a_script_reaches_no_loader() {
+        let mut p = FakeParent::spawn(&[]);
+        let outcome = p.exec(include_str!("../tests/host_walk/walk.js"));
+        assert_eq!((outcome, p.stderr()), (OK, String::new()));
+        p.finish();
+    }
+
     /// The three crash kinds end the child by a signal, with no status word. Kind 0 (a
     /// panic) prints the panic text the triage script keys on.
     #[test]

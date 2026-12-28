@@ -20,6 +20,7 @@
 //! Cx::new_object_like     the same from another object of the class, for less
 //! Cx::new_record, Cx::set_dense_item   an Array as the state of such an object: made, written
 //! Cx::new_builtin_constructor   a class of the host whose constructor is a host function
+//! Cx::new_host_function         a function of the host that `new` takes too, as an ordinary function
 //! Cx::as_key              a Value that is a property key already
 //! Cx::find_key            an interned string among each second element of an Array
 //! Cx::memo_get, Cx::memo_put   a small table in an Array: a key to what the host made of it
@@ -57,9 +58,10 @@ fn memo_place(memo: u64, key: u64) -> Option<u64> {
         .then(|| 2 * u64::from(string::hash(key) & (places - 1)))
 }
 
-/// The FunctionInfos of [`Cx::new_builtin_constructor`] (`Runtime::host_classes`): one per behaviour,
-/// name and length, boxed so function cells can point at them; never freed while the isolate lives. The
-/// host has a few constructors, so a list is enough.
+/// The FunctionInfos of [`Cx::new_builtin_constructor`] (`Runtime::host_classes`) or of
+/// [`Cx::new_host_function`] (`Runtime::host_functions`): one per behaviour, name and length, boxed so
+/// function cells can point at them; never freed while the isolate lives. The host has a few of them, so
+/// a list is enough.
 #[derive(Default)]
 #[allow(clippy::vec_box)] // The address of an info must stay when the list grows.
 pub(crate) struct HostClasses(RefCell<Vec<Box<FunctionInfo>>>);
@@ -638,6 +640,51 @@ impl<'s> Cx<'s> {
         let f = object::new_function(rt, info, data);
         props::own_add(rt, f, rt.atom(Atom::Prototype), proto, 0);
         Self::local(f)
+    }
+
+    /// A new function whose `[[Call]]` and `[[Construct]]` run `behaviour`, with `data` as
+    /// [`Cx::new_builtin_closure`]. As a function expression without a name it has `length` 0, the
+    /// name `""` ([`Cx::set_function_name`] gives another) and an own `prototype`, an object that is
+    /// made at its first use. `behaviour` gets new.target, which is undefined for a call, and makes the
+    /// object itself. GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Args, Cx, IntrinsicId, Isolate, IsolateConfig, JsResult, Local};
+    /// fn make<'s>(
+    ///     cx: &mut Cx<'s>,
+    ///     _this: Local<'s>,
+    ///     args: Args<'s>,
+    ///     new_target: Local<'s>,
+    /// ) -> JsResult<Local<'s>> {
+    ///     match new_target.as_object() {
+    ///         Some(t) => {
+    ///             let o = cx.ordinary_create_from_constructor(t, IntrinsicId::ObjectPrototype)?;
+    ///             Ok(o.into())
+    ///         }
+    ///         None => Ok(cx.closure_data(args.callee())),
+    ///     }
+    /// }
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let f = cx.new_host_function(make, Local::int32(7));
+    ///     assert_eq!(cx.call(f, Local::undefined(), &[])?.as_int32(), Some(7));
+    ///     let o = cx.construct(f, &[], f)?;
+    ///     let proto = cx.get(f, "prototype")?;
+    ///     assert!(cx.get_prototype_of(o)?.is_same_bits(&proto));
+    ///     assert!(cx.get(o, "constructor")?.is_same_bits(&f));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn new_host_function(
+        &mut self,
+        behaviour: HostFn,
+        data: impl Into<Local<'s>>,
+    ) -> Local<'s, JsFunction> {
+        let (rt, data) = (self.rt(), data.into().bits());
+        let info = rt.host_functions.info(behaviour, "", 0);
+        // GC point: `data` lives in a Rust local (CSS).
+        Self::local(object::new_function(rt, info, data))
     }
 
     /// Zeroes the free part of the native stack below the caller, as far as the frames of a call of the

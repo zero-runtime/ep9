@@ -21,6 +21,8 @@
 //! | zero-length or detached ArrayBuffer | none (slot 0 undefined) | null | - |
 //! | resizable ArrayBuffer | a [`Reservation`] of the maximum; the committed pages are the heap's external bytes | the reservation base (never moves) | the table's weak source |
 //! | SharedArrayBuffer | an `Arc<`[`SharedBlock`]`>` (a reservation, the byte length as an atomic) | the block base | the last `Arc` |
+//! | ArrayBuffer on bytes of the host | the address ([`Store::Host`]), flag [`flag::HOST`] | the address | the host, once the buffer is dead (a weak root tells it) |
+//! | SharedArrayBuffer on bytes of the host | a [`SharedBlock`] on them ([`Bytes::Host`]) | the address | the host: the last `Arc` calls it |
 //!
 //! Rules:
 //! - **GC (plan rule 8).** Rust memory holds a buffer and its views only weakly, in the
@@ -47,6 +49,10 @@
 //! - **Resize.** A resizable store keeps its base, so the views keep their data word; the bytes
 //!   from the byte length to the committed end are always 0 (a shrink zeroes them), so a later
 //!   grow reads zeros.
+//! - **Bytes of a host (HH-17).** They have a fixed length and any alignment. A transfer copies them. A view needs
+//!   aligned elements, so `typed_array::new_view` refuses one whose first element is not aligned; a DataView
+//!   needs none. [`fixed_facts`] takes only buffers with no flag, so each short way for a BYTES cell leaves
+//!   such a buffer alone.
 //! - **Shared bytes (TA-D11; TA-4 TA-SHARED-MIXED-WIDTH, V13-D8).** Every access to SAB bytes goes
 //!   through `ep9_platform::shared_mem` (inline asm outside the Rust model; Rust atomics under
 //!   Miri): a racy access of the element width for a TypedArray, racy bytes for a DataView
@@ -103,6 +109,8 @@ pub(crate) mod flag {
     pub const DETACHED: i32 = 1;
     /// A resizable ArrayBuffer or a growable SharedArrayBuffer (not IsFixedLengthArrayBuffer).
     pub const RESIZABLE: i32 = 2;
+    /// The bytes belong to the host ([`super::allocate_on`]).
+    pub const HOST: i32 = 4;
 }
 
 /// The internal slots of a DataView (design §2.2; ObjectClass 37).
@@ -222,7 +230,7 @@ fn bytes_data(b: u64) -> *mut u8 {
 /// (TA-D11). The byte length is read and written with order seq-cst.
 #[derive(Debug)]
 pub(crate) struct SharedBlock {
-    mem: Reservation,
+    mem: Bytes,
     len: AtomicUsize,
     /// The maximum of a growable SAB, else `None`.
     max: Option<usize>,
@@ -230,6 +238,35 @@ pub(crate) struct SharedBlock {
     committed: Mutex<usize>,
     /// A number no other block of the process gets (the waiter-list key of TA-ATOMICS).
     serial: u64,
+}
+
+/// Where the bytes of a [`SharedBlock`] are.
+enum Bytes {
+    Own(Reservation),
+    /// They belong to a host: their address, and what it does after the last use, on any thread.
+    Host(usize, Mutex<Option<HostEnd>>),
+}
+
+/// What a host does when nobody uses its bytes any more.
+pub(crate) type HostEnd = Box<dyn FnOnce() + Send>;
+
+impl core::fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Bytes::Own(mem) => mem.fmt(f),
+            Bytes::Host(..) => f.write_str("Host"),
+        }
+    }
+}
+
+impl Drop for Bytes {
+    fn drop(&mut self) {
+        if let Bytes::Host(_, end) = self
+            && let Some(end) = end.get_mut().unwrap_or_else(PoisonError::into_inner).take()
+        {
+            end();
+        }
+    }
 }
 
 /// The next [`SharedBlock::serial`].
@@ -247,7 +284,10 @@ impl SharedBlock {
     }
 
     fn base(&self) -> *mut u8 {
-        core::ptr::with_exposed_provenance_mut(self.mem.base())
+        core::ptr::with_exposed_provenance_mut(match &self.mem {
+            Bytes::Own(mem) => mem.base(),
+            Bytes::Host(at, _) => *at,
+        })
     }
 }
 
@@ -258,6 +298,8 @@ enum Store {
     Resizable { mem: Reservation, committed: usize },
     /// A SharedArrayBuffer's block.
     Shared(Arc<SharedBlock>),
+    /// An ArrayBuffer on bytes of the host: their address.
+    Host(usize),
 }
 
 impl Store {
@@ -265,6 +307,7 @@ impl Store {
         match self {
             Store::Resizable { mem, .. } => core::ptr::with_exposed_provenance_mut(mem.base()),
             Store::Shared(b) => b.base(),
+            Store::Host(at) => core::ptr::with_exposed_provenance_mut(*at),
         }
     }
 }
@@ -444,7 +487,7 @@ impl BufferTable {
 
     /// Drops the stores of buffers that died (outside a GC). Not a GC point.
     #[inline]
-    fn drain_dead(&self) {
+    pub(crate) fn drain_dead(&self) {
         if self.inner.borrow().dead.is_empty() {
             return;
         }
@@ -648,6 +691,11 @@ pub(crate) fn is_resizable(b: u64) -> bool {
     flags(b) & flag::RESIZABLE != 0
 }
 
+/// The bytes of `b` belong to the host.
+pub(crate) fn is_on_host_bytes(b: u64) -> bool {
+    flags(b) & flag::HOST != 0
+}
+
 fn entry_index(b: u64) -> Option<usize> {
     let i = object::slot_get(b, slot::TABLE);
     (i != UNDEFINED).then(|| int32_of(i) as usize)
@@ -833,6 +881,46 @@ pub(crate) fn allocate_with(rt: &Runtime, proto: u64, data: &[u8]) -> BufResult<
     Ok(b)
 }
 
+/// A new ArrayBuffer (`end` `None`) or SharedArrayBuffer with prototype `proto` on the `len` > 0 bytes at `data`,
+/// which the host keeps until the buffer is dead (`end`: until it is called). GC point. On `Err` `end` is
+/// dropped and does not run.
+///
+/// # Safety
+/// The bytes are valid for reads and writes so long, for an ArrayBuffer only from this thread.
+pub(crate) unsafe fn allocate_on(
+    rt: &Runtime,
+    proto: u64,
+    data: *mut u8,
+    len: usize,
+    end: Option<HostEnd>,
+) -> BufResult<u64> {
+    rt.buffers.drain_dead();
+    debug_assert!(len > 0 && !data.is_null());
+    let class = match end {
+        None => ObjectClass::ArrayBuffer,
+        Some(_) => ObjectClass::SharedArrayBuffer,
+    };
+    // GC points: `b` lives in a Rust local (CSS).
+    let b = new_buffer_object(rt, proto, class, len as u64, None);
+    add_external(rt, len)?;
+    let at = data.expose_provenance();
+    let store = match end {
+        None => Store::Host(at),
+        Some(end) => Store::Shared(Arc::new(SharedBlock {
+            mem: Bytes::Host(at, Mutex::new(Some(end))),
+            len: AtomicUsize::new(len),
+            max: None,
+            committed: Mutex::new(len),
+            serial: NEXT_SERIAL.fetch_add(1, Ordering::Relaxed),
+        })),
+    };
+    let i = entry_index(b).expect("an engine buffer has its entry");
+    rt.buffers.set_store(i, Some(store), len);
+    object::engine_slot_set(rt, b, slot::STORE, int32_bits(i as i32));
+    object::engine_slot_set(rt, b, slot::FLAGS, int32_bits(flag::HOST));
+    Ok(b)
+}
+
 /// The Number of a length or an offset.
 #[inline(always)]
 pub(crate) fn index_value(n: u64) -> u64 {
@@ -879,7 +967,7 @@ pub(crate) fn allocate_shared(
             .map_err(|_| Fail::Range("Array buffer allocation failed"))?;
     }
     let block = Arc::new(SharedBlock {
-        mem,
+        mem: Bytes::Own(mem),
         len: AtomicUsize::new(len as usize),
         max: max.map(|m| m as usize),
         committed: Mutex::new(committed),
@@ -1052,7 +1140,8 @@ pub(crate) fn copy_and_detach(
     let old_len = byte_length(rt, b) as u64;
     let store = object::slot_get(b, slot::STORE);
     // The move cases: the new buffer takes the store itself (design §5.2).
-    if new_max.is_none() && !is_resizable(b) && new_len == old_len {
+    let can_move = !is_resizable(b) && !is_on_host_bytes(b);
+    if new_max.is_none() && can_move && new_len == old_len {
         let nb = new_buffer_object(rt, proto, ObjectClass::ArrayBuffer, new_len, None);
         // GC point above: `store` (a BYTES cell or undefined) is in a Rust local and `b` holds it.
         object::engine_slot_set(rt, nb, slot::STORE, store);
@@ -1201,7 +1290,10 @@ pub(crate) fn grow_shared(rt: &Runtime, b: u64, new_len: u64) -> BufResult<()> {
         rt.heap.remove_external_bytes(extra);
         return Err(Fail::Range("Invalid array buffer length: it cannot shrink"));
     }
-    if want > *committed && block.mem.commit(*committed, want - *committed).is_err() {
+    let Bytes::Own(mem) = &block.mem else {
+        unreachable!("bytes of a host do not grow")
+    };
+    if want > *committed && mem.commit(*committed, want - *committed).is_err() {
         drop(committed);
         rt.heap.remove_external_bytes(extra);
         return Err(Fail::Range("Array buffer allocation failed"));
@@ -2082,6 +2174,9 @@ pub(crate) fn adopt_shared(rt: &Runtime, proto: u64, block: Arc<SharedBlock>) ->
     // GC points: `b` lives in a Rust local (CSS); `block` is Rust memory with no Value.
     let b = new_buffer_object(rt, proto, ObjectClass::SharedArrayBuffer, len, max);
     add_external(rt, committed)?;
+    if matches!(block.mem, Bytes::Host(..)) {
+        object::engine_slot_set(rt, b, slot::FLAGS, int32_bits(flag::HOST));
+    }
     let i = entry_index(b).expect("an engine buffer has its entry");
     rt.buffers
         .set_store(i, Some(Store::Shared(block)), committed);

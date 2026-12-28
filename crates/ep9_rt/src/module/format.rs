@@ -16,6 +16,8 @@ pub(crate) enum Format {
     /// A file with an extension that means nothing to node: `require` runs it as CommonJS, `import`
     /// is an error (`ERR_UNKNOWN_FILE_EXTENSION`) if it asks for no type of text.
     Other,
+    /// A `.node` file: a native addon (`node/addon.rs`). `import` gives its exports as the default export.
+    Addon,
     /// A `.json` file: a JSON module through `with { type: "json" }`, or `require`.
     Json,
     /// A built-in module (`node:*`): `node/mod.rs` has the bodies of stage 3.

@@ -412,8 +412,9 @@
     }
   }
 
-  // The conditions of `require` (node has 'node-addons' too: ep9 loads no addon).
-  const cjsConditionsArray = Object.freeze(['require', 'node', 'module-sync']);
+  // The conditions of `require`.
+  const addonConditions = n.addons ? ['node-addons'] : [];
+  const cjsConditionsArray = Object.freeze(['require', 'node', ...addonConditions, 'module-sync']);
   const cjsConditions = new Set(cjsConditionsArray);
 
   Module._findPath = function (request, paths, isMain, conditions = cjsConditions) {
@@ -1095,12 +1096,8 @@
   }
 
   function loadAddon(module, filename) {
-    // Node-API is a later milestone: `process.dlopen` throws, or is not there.
-    const process = lazyProcess();
-    if (typeof process.dlopen !== 'function') {
-      throw new ERR_METHOD_NOT_IMPLEMENTED('process.dlopen()');
-    }
-    return process.dlopen(module, path.toNamespacedPath(filename));
+    // Be aware this doesn't use `content`
+    return lazyProcess().dlopen(module, path.toNamespacedPath(filename));
   }
 
   // ---- require functions -------------------------------------------------------------------------------
@@ -1446,7 +1443,7 @@
       const options = { __proto__: null, shouldSkipModuleHooks: true };
       if (known?.resolved) {
         options.resolved = { __proto__: null, filename, format: known.format, url: known.url };
-        options.source = known.source;
+        options.source = known.format === 'addon' ? null : known.source;
       } else if (/\.c?ts$/.test(filename)) {
         // `import` gives `_compile` the text without the types.
         own.source ??= n.withoutTypes(`${defaultLoadImpl(filename)}`, filename);

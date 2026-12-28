@@ -89,6 +89,8 @@ mod frame;
 mod function_info;
 mod fuse;
 mod generator;
+mod global;
+mod handle_stack;
 mod host;
 mod ic;
 mod instance_ic;
@@ -284,6 +286,8 @@ mod regexp_rx1;
 pub use abi::{BatchEnd, LastMatch, MatchBatch, RegExpFast, RegExpIds, RegExpUse};
 // The span that stands for undefined in `Cx::push_substrings` (H20 part 2, `abi/strings.rs`).
 pub use abi::NO_SPAN;
+// HOST-ROOTS and HANDLE-STACK (H20 part 2; H40 HH-1, HH-21).
+pub use abi::{GlobalId, HANDLE_STACK_SLOTS, WeakId};
 // The calls, the walks and the own keys of the builtin loops (H20 part 2, `abi/callback.rs`,
 // `abi/walk.rs`, `abi/own.rs`).
 pub use abi::{

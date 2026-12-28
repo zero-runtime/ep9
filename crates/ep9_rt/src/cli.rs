@@ -39,6 +39,8 @@ pub struct Front {
     /// What opens the folder of `--unit-dir`. `None`: the binary has no unit loader, so the flag is
     /// unknown.
     pub units: Option<OpenUnits>,
+    /// `RuntimeOptions::addons` when the command line has no `--no-addons`. False: the flag is unknown.
+    pub addons: bool,
     /// Extra lines appended to the usage text of [`usage_text`] (binary-specific flags).
     pub extra_usage: &'static str,
     /// Hook called on the isolate thread right after `Runtime::run_main` and stdout flush, before
@@ -70,6 +72,15 @@ pub fn usage_text(front: &Front) -> String {
         }
         None => "",
     };
+    let addons = match front.addons {
+        true => {
+            "  --no-addons          load no native addon (a .node file)
+  --force-node-api-uncaught-exceptions-policy
+                       an exception in a callback of an old addon is an uncaught exception, not a warning
+"
+        }
+        false => "",
+    };
     format!(
         "\
 usage: {program} [options] <file> [args...]
@@ -98,6 +109,7 @@ options:
   --lazy-files <mode>  the same for the files of the program (no TypeScript): off, on (a file of
                        {file_kib} KiB or more) or force (all); off with --lazy-eval off;
                        default: {files_default}
+{addons}  --expose-gc          nothing: the function gc() is always there
   -h, --help           print this text
 
 A file runs in node's format: .mjs an ES module, .cjs CommonJS, .js by the type field of the
@@ -151,6 +163,21 @@ fn unit_folder(front: &Front, v: &str) -> Result<Option<UnitFolder>, String> {
     }))
 }
 
+/// Matches a `--` flag where Node normalizes `_` to `-` in the flag name (before any `=`).
+fn is_node_flag(arg: &str, canonical: &str) -> bool {
+    if arg.len() != canonical.len() || !arg.starts_with("--") {
+        return false;
+    }
+    let (a_name, a_val) = arg.split_once('=').unwrap_or((arg, ""));
+    let (c_name, c_val) = canonical.split_once('=').unwrap_or((canonical, ""));
+    a_val == c_val
+        && a_name.len() == c_name.len()
+        && a_name
+            .bytes()
+            .zip(c_name.bytes())
+            .all(|(a, c)| a == c || (a == b'_' && c == b'-'))
+}
+
 /// The command line as runtime options; `None` for `--help`. `extra_flag` receives any
 /// unrecognized flag before the entry (`<file>` or `-e <code>`) together with the remaining
 /// arguments iterator: `None` treats the flag as unknown, `Some(Ok(()))` accepts it, and
@@ -162,6 +189,7 @@ pub fn parse_with(
 ) -> Result<Option<RuntimeOptions>, String> {
     let mut opts = RuntimeOptions {
         exec: front.exec,
+        addons: front.addons,
         ..RuntimeOptions::default()
     };
     let mut module = false;
@@ -210,6 +238,19 @@ pub fn parse_with(
             }
             "--load-stats" => opts.load_stats = true,
             "--debug-stress" => opts.debug_stress = true,
+            a if front.addons && is_node_flag(a, "--no-addons") => opts.addons = false,
+            a if front.addons
+                && (is_node_flag(a, "--force-node-api-uncaught-exceptions-policy")
+                    || is_node_flag(a, "--force-node-api-uncaught-exceptions-policy=true")) =>
+            {
+                opts.addon_errors = true;
+            }
+            a if front.addons
+                && is_node_flag(a, "--no-force-node-api-uncaught-exceptions-policy") =>
+            {
+                opts.addon_errors = false;
+            }
+            "--expose-gc" | "--expose_gc" => {}
             "--unit-dir" if front.units.is_some() => {
                 let v = it.next().ok_or("--unit-dir needs a value")?;
                 opts.units = unit_folder(front, v)?;
@@ -380,6 +421,7 @@ mod tests {
             exec: ExecOptions::default(),
             default_port,
             units: None,
+            addons: false,
             extra_usage: "",
             after_run: None,
         }

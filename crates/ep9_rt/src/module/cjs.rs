@@ -589,6 +589,21 @@ fn load_json<'s>(
     Ok(())
 }
 
+/// Loads the native addon `name` with the `process.dlopen` that the program sees.
+fn load_addon<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    module: Local<'s, JsObject>,
+    name: &str,
+) -> JsResult<()> {
+    let process = crate::node::get(cx, k, "node:process")?;
+    let f = cx.get_v(process, "dlopen")?;
+    let path = crate::node::path::namespaced(cx, name)?;
+    cx.call(f, process, &[module.into(), path])?;
+    cx.set(module, "loaded", Local::boolean(true), true)?;
+    Ok(())
+}
+
 /// `require` of the module `id`: its `module.exports` from the cache, or a load now, and whether it was
 /// there already. `asks`: the module that asks (`None`: an `import`).
 fn load<'s>(
@@ -676,7 +691,7 @@ fn load<'s>(
             (Origin::Imported, &own)
         }
     };
-    let runs = !matches!(format, Format::Esm | Format::Json);
+    let runs = !matches!(format, Format::Esm | Format::Json | Format::Addon);
     let made = class::new_module(cx, class, None, &name, &origin, first, runs)?;
     let module = made.module;
     keep::cjs_set(cx, k, key, module)?;
@@ -686,6 +701,12 @@ fn load<'s>(
         Format::Json => {
             let text = read_source(cx, &path)?;
             load_json(cx, k, module, &name, &text)
+        }
+        Format::Addon => {
+            if asks.is_none() {
+                crate::node::addon::imported(cx, k, &rt.addons)?;
+            }
+            load_addon(cx, k, module, &name)
         }
         _ => {
             let code = match code {
@@ -1126,6 +1147,9 @@ fn load_imported<'s>(
     match (id, node) {
         (Some(id), Some((name, path, format))) if is_fit(id, format) => {
             if format != Format::Builtin {
+                if format == Format::Addon {
+                    crate::node::addon::imported(cx, k, &rt.addons)?;
+                }
                 let mut class = class::of(cx, k)?;
                 let changed = class::extensions_changed(cx, &class);
                 if changed || class::is_open(&rt) {
@@ -1344,7 +1368,7 @@ pub(crate) fn run_main<'s>(
         unit => unit,
     };
     let class = class::of(cx, k)?;
-    let runs = format != Format::Json;
+    let runs = !matches!(format, Format::Json | Format::Addon);
     let origin = Origin::Main;
     let made = class::new_module(cx, &class, Some("."), &name, &origin, format, runs)?;
     let module = made.module;
@@ -1353,6 +1377,9 @@ pub(crate) fn run_main<'s>(
     if format == Format::Json {
         let text = read_source(cx, &path)?;
         return load_json(cx, k, module, &name, &text);
+    }
+    if format == Format::Addon {
+        return load_addon(cx, k, module, &name);
     }
     let code = match unit {
         Some(unit) => Code::Unit(Box::new(unit)),

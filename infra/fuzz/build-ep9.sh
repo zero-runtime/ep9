@@ -5,8 +5,8 @@
 #
 #   infra/fuzz/build-ep9.sh [--jitless | --tier-stress] [<target triple>]     default: the host triple
 #
-# Two builds (plan v10 §3.6, MC-w15-13): the default one has ep9_cli's default features (`jit`;
-# `ep9 --version` line 2 "features jit; preset jit") and goes to target/sancov; --jitless builds
+# Two builds (plan v10 §3.6, MC-w15-13): the default one has ep9_cli's default features but `napi`
+# (`jit`; `ep9 --version` line 2 "features jit; preset jit") and goes to target/sancov; --jitless builds
 # `-p ep9_cli --no-default-features` (no `jit` feature, H27; "features none; preset jitless")
 # and goes to target/sancov-jitless, so the two never share a target dir or a binary path.
 # Line 2 may also name `rx1` (RX1 as the RegExp backend, H27): "features jit,rx1; preset jit",
@@ -31,13 +31,15 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
-features=() out="$root/target/sancov"
+# Each build here is without the default features, so without `napi`: the program that the fuzzer runs has no
+# code that loads a library (dep-guards.sh check 41 reads each `features=` line).
+features=(--no-default-features --features jit) out="$root/target/sancov"
 if [ "${1:-}" = --jitless ]; then
   features=(--no-default-features)
   out="$root/target/sancov-jitless"
   shift
 elif [ "${1:-}" = --tier-stress ]; then
-  features=(--features ep9_vm/tier-stress)
+  features=(--no-default-features --features jit --features ep9_vm/tier-stress)
   out="$root/target/sancov-tier-stress"
   shift
 fi

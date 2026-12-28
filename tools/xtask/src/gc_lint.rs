@@ -117,6 +117,7 @@ const DEFAULT_PATHS: &[&str] = &[
     "crates/ep9_vm/src",
     "crates/ep9_builtins/src",
     "crates/ep9_temporal/src",
+    "crates/ep9_napi/src",
 ];
 
 const ALLOW_PREFIX: &str = "gc-lint:";

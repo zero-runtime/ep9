@@ -751,4 +751,40 @@ if grep -q "ep9_cli" <<< "$members" && member_exists ep9_tier; then
   done
 fi
 
+# 39) ep9_napi (native addons in C, C++ and Rust: Node-API on the public ABI of ep9_vm) has no normal or
+#     build dependency but ep9_vm, libc and windows-sys, and what ep9_vm brings. At the file end, as above.
+# 40) ep9_napi is reached only from ep9_rt: the check 32 rule and controls.
+if member_exists ep9_napi; then
+  napi_deps="$(jq -r '.packages[] | select(.name == "ep9_napi") | .dependencies[].name' <<< "$meta" | sort -u | paste -sd ' ' -)"
+  if [ "$napi_deps" = "ep9_vm libc windows-sys" ]; then ok "(39) ep9_napi depends on $napi_deps"; else bad "(39) ep9_napi must depend on ep9_vm, libc and windows-sys; it has: $napi_deps"; fi
+else
+  bad "(39) ep9_napi is no root member"
+fi
+rt_only 40 ep9_napi
+
+# 41) Who may load native code. The feature `napi` of ep9_rt is in the default ep9 and not in the jitless
+#     one, nor in a build that Fuzzilli runs. In the default ep9 only `ep9 run` asks for it: the right to load
+#     (`Permit::host_asked`) is taken at 1 place, behind `RuntimeOptions::addons`, which is off unless
+#     crates/ep9_cli/src/runtime.rs turns it on (and one test of ep9 as a library); the hosts of the
+#     fuzzer, of test262 and of the shell name neither.
+if grep -q "ep9_cli" <<< "$members" && member_exists ep9_napi; then
+  feature_check 41 ep9_rt napi on "the default ep9 (-p ep9_cli)" -p ep9_cli
+  feature_check 41 ep9_rt napi off "the jitless ep9 (-p ep9_cli --no-default-features)" -p ep9_cli --no-default-features
+  # Each build of the fuzzer: what cargo says for each `features=(...)` of the script.
+  fuzz_builds="$(sed -nE 's/^ *features=\(([^)]*)\).*/\1/p' infra/fuzz/build-ep9.sh)"
+  if [ "$(grep -cE '^[^#]*\bfeatures\+?=' infra/fuzz/build-ep9.sh)" = "$(grep -c . <<< "$fuzz_builds")" ]; then ok "(41) the builds of infra/fuzz/build-ep9.sh: $(grep -c . <<< "$fuzz_builds")"; else bad "(41) a build of infra/fuzz/build-ep9.sh has another form than features=(...)"; fi
+  while read -r -a flags; do
+    feature_check 41 ep9_rt napi off "the ep9 of the fuzzer (${flags[*]})" -p ep9_cli "${flags[@]}"
+  done <<< "$fuzz_builds"
+  # places <text> <path>...: the files with <text> in code (no comment line), with the count of each.
+  # (No place is an answer: grep then ends with 1, and only a higher status is a fault.)
+  found() { grep "$@" || [ $? = 1 ]; }
+  places() { found -rnE --include='*.rs' "$1" "${@:2}" | found -vE '^[^:]+:[0-9]+: *//' | cut -d: -f1 | sort | uniq -c | awk '{print $2 ":" $1}' | paste -sd ' ' -; }
+  napi_want() { if [ "$2" = "$3" ]; then ok "(41) $1: $3"; else bad "(41) $1 must be: $3; it is: $2"; fi; }
+  napi_want "the places that take the right to load" "$(places 'Permit::host_asked' crates tools)" crates/ep9_rt/src/node/addon.rs:1
+  napi_want "the places that turn addons on" "$(places '\baddons: (true|cfg!)' crates tools)" "crates/ep9_cli/src/runtime.rs:1 crates/ep9_cli/tests/addons_library.rs:1"
+  napi_hosts="$(places 'napi|addons|dlopen' crates/ep9_cli/src/reprl.rs crates/ep9_cli/src/run.rs crates/ep9_cli/src/main.rs tools/test262)"
+  if [ -z "$napi_hosts" ]; then ok "(41) no other host names addons"; else bad "(41) a host that must not load native code names it: $napi_hosts"; fi
+fi
+
 exit "$fail"

@@ -106,11 +106,11 @@ pub(crate) enum Kind {
 }
 
 /// The file that `require` finds for the absolute path `path`, with no loader (the entry of a worker).
-pub(crate) fn required_file(path: &str) -> Option<PathBuf> {
+pub(crate) fn required_file(path: &str, addons: bool) -> Option<PathBuf> {
     let dir = Path::new(path).parent()?.to_path_buf();
     let mut graph = ModuleGraph::default();
     let from = graph.intern(EVAL_NAME, None, Format::Script);
-    match NodeResolver::new(dir).resolve(graph.node(from)?, path, Kind::Require) {
+    match NodeResolver::new(dir, addons).resolve(graph.node(from)?, path, Kind::Require) {
         Ok(found) => Some(found.path),
         Err(e) => e.found,
     }
@@ -158,10 +158,11 @@ pub(crate) struct Loader {
 }
 
 impl Loader {
-    pub(crate) fn new(cwd: PathBuf) -> Loader {
+    /// `addons`: `RuntimeOptions::addons`.
+    pub(crate) fn new(cwd: PathBuf, addons: bool) -> Loader {
         Loader {
             graph: ModuleGraph::default(),
-            resolver: Box::new(NodeResolver::new(cwd.clone())),
+            resolver: Box::new(NodeResolver::new(cwd.clone(), addons)),
             typescript: typescript::Configs::default(),
             cwd,
             entry: None,
@@ -804,6 +805,12 @@ impl Loader {
             // `type`): the facade, as a CommonJS module.
             Some((Format::Cjs | Format::Script, Some(path))) => {
                 LoadPlan::CommonJs(self.file_of(id, &path), path)
+            }
+            // The names of its exports are not known before it runs.
+            Some((Format::Addon, Some(path))) => {
+                let file = self.file_of(id, &path);
+                self.facades.set_names(file, Vec::new(), self.walk);
+                LoadPlan::Facade(file)
             }
             Some((Format::Json, _)) => LoadPlan::Fail(ResolveError::new(
                 "ERR_IMPORT_ATTRIBUTE_MISSING",

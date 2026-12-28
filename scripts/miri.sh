@@ -71,7 +71,11 @@ lane_mem() { miri -p ep9_mem; }
 # call the system are ignored.
 lane_os() { miri -p ep9_os --lib; }
 
-LANES="heap_1 heap_2 heap_3 heap_4 value_math url_plain_neon url_ssse3 platform_loom mem os"
+# The tables of ids and the reader of an import table of ep9_napi. (The FP state is asm; a call of an addon needs
+# a library.)
+lane_napi() { miri -p ep9_napi --lib -- slab pe::; }
+
+LANES="heap_1 heap_2 heap_3 heap_4 value_math url_plain_neon url_ssse3 platform_loom mem os napi"
 
 # ---- the runner --------------------------------------------------------------------------------
 

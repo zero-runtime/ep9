@@ -14,6 +14,7 @@
 //! Cx::field_at(o, key, i)              o[key], if it is field i of `o`: for an object that has the fields of
 //!                                      a model and then more, or another prototype (a subclass)
 //! Cx::private_set(o, name, v)          o.#x = v for any shape of `o`
+//! Cx::private_define(o, name, v)       the new field o.#x with the value v, on any object
 //! ```
 //!
 //! JS code can change each of these objects, and `like` too where it reaches it. So nothing here
@@ -264,6 +265,52 @@ impl<'s> Cx<'s> {
             return false;
         }
         private::store(rt, o, k, v) || props::own_replace(rt, o, k, v)
+    }
+
+    /// Gives the object `o` the new private field `name` with the value `v`: false, and nothing
+    /// changed, when `o` is no object or has the field. For a host that keeps something of its own on
+    /// an object of someone else (Node-API: a wrap), so it differs from PrivateFieldAdd
+    /// (sec-privatefieldadd) in one point: an object that is not extensible gets the field too. No JS
+    /// runs, also for a proxy. GC point.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// iso.with_cx(|cx| {
+    ///     let (name, o) = (cx.new_private_name("#x"), cx.new_object());
+    ///     cx.prevent_extensions(o)?;
+    ///     assert!(cx.private_define(o, name, Local::int32(1)));
+    ///     assert!(!cx.private_define(o, name, Local::int32(2)));
+    ///     assert_eq!(cx.private_get(o, name).and_then(|v| v.as_int32()), Some(1));
+    ///     assert!(!cx.private_define(Local::null(), name, Local::int32(1)));
+    ///     Ok(())
+    /// })
+    /// .unwrap();
+    /// ```
+    pub fn private_define(
+        &mut self,
+        o: impl Into<Local<'s>>,
+        name: Local<'s, JsKey>,
+        v: impl Into<Local<'s>>,
+    ) -> bool {
+        let (rt, o, k, v) = (self.rt(), o.into().bits(), name.bits(), v.into().bits());
+        if !kinds::is_object(o) || !symbol::is_private_key(k) {
+            return false;
+        }
+        // GC points from here on: `o`, `k`, `v` and `from` live in Rust locals (CSS).
+        if private::define(rt, o, k, v) {
+            return true;
+        }
+        if props::own_get(o, k).is_some() {
+            return false;
+        }
+        let from = shape::shape_of(o);
+        props::own_add(rt, o, k, v, attr::WRITABLE);
+        // (The cache has no add for a locked shape: `ic/private.rs`, "No entry".)
+        if shape::is_extensible(from) {
+            private::fill_define(rt, o, k, from);
+        }
+        true
     }
 }
 

@@ -1773,6 +1773,10 @@ impl<'s> Inspector<'_, 's> {
                     return Ok(base);
                 }
                 Kind::Plain
+            } else if let Some(s) = cx.slots(o, ObjectClass::External) {
+                // (node shows the address; the number that ep9 has for it is as good for telling two apart)
+                let id = s.get(0).as_number().unwrap_or(0.0) as u64;
+                return self.style(cx, format!("[External: {id:x}]"), "special");
             } else {
                 let p = ctx_style(cx, o, c, &tag)?;
                 if picked.is_empty() && proto.is_empty() {

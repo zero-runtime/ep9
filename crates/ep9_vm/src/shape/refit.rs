@@ -21,9 +21,10 @@
 //!   [`flag::EXTENSIBLE`], and each shape has the flags of its parent. (A prototype that is not
 //!   extensible keeps a unique shape, without the flag: it is in no tree.) No add of a program may take
 //!   one of its transitions, so each add asks [`is_extensible`] first (§10.1.6.3 step 2.b): in fast mode
-//!   alone [`takes_adds`] says it. Three things take them: refits; the `prototype` that the first read
-//!   makes on a function, which was there for the spec before the lock (`exotic.rs`); and the identity
-//!   hash of a key of a Map, which is no property (`ordered_table.rs`).
+//!   alone [`takes_adds`] says it. Four things take them: refits; the `prototype` that the first read
+//!   makes on a function, which was there for the spec before the lock (`exotic.rs`); the identity
+//!   hash of a key of a Map, which is no property (`ordered_table.rs`); and the private field of a host
+//!   (`Cx::private_define`: a wrap of Node-API), which is none either.
 //! - A transition that is there costs a search. Behind the first one that is not, none is: so a
 //!   refit knows there how many shapes it has to make, and it makes all of them or none ([`Room`]).
 //! - Field bits: the new field allows what the old one allowed (`field_rep.rs`), as in

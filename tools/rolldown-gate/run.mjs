@@ -1,9 +1,11 @@
-// The gate of Rolldown's JavaScript half: does ep9 run rolldown 1.6.0, its command line and its official
-// plugins with the output of node 24.22.1? ep9 has no Node-API yet, so the native part is a stand-in.
+// The gate of Rolldown: does ep9 run rolldown 1.6.0, its command line and its official plugins with the output
+// of node 24.22.1? By default the native part is a stand-in, so the gate also compares each call of the
+// library; with --native ep9 loads the real library through Node-API, as node does.
 //
 //   node + the real library ─► the lines of a program ─────────────┐
 //            └─► the tape (tape.cjs: each call and its answer)     ├─► compare, step by step ─► the table
 //   ep9, and node with less JIT (the pair) + the tape ─► the lines ┘
+//   (--native: the real library on both sides, and no tape)
 //
 //   load       every public entry loads and has the same export names
 //   hooks      each plugin runs its hooks on fixed inputs (cases/<plugin>.mjs)
@@ -17,6 +19,7 @@
 //   --only <list>      names of tests, or parts of them (default: all; see TESTS); one command line of cli
 //                      by its whole name, for example `cli: a build`
 //   --mode <list>      T0 (the default flags), T1 (--tier=baseline); default T0
+//   --native           the real library in ep9 too (above); the known steps are in known-native.txt
 //   --known <file>     the steps that may differ (default: known-failures.txt here; its head has the form)
 //   --throws <file>    the steps whose answer in node is an error (default: throws.txt here)
 //   --strict           a line of that list whose step is equal is an error, so the list only gets shorter.
@@ -98,7 +101,7 @@ let opt;
 try {
   opt = parseArgs({
     options: {
-      ep9: { type: 'string' }, only: str(''), mode: str('T0'), known: str(join(here, 'known-failures.txt')), throws: str(join(here, 'throws.txt')), strict: flag, 'write-known': flag,
+      ep9: { type: 'string' }, only: str(''), mode: str('T0'), native: flag, known: { type: 'string' }, throws: str(join(here, 'throws.txt')), strict: flag, 'write-known': flag,
       work: str(join(root, 'target', 'rolldown-gate')), out: { type: 'string' }, 'no-pair': flag, jobs: str('1'), minutes: str('3'), 'code-cache': str('off'),
     },
   }).values;
@@ -106,7 +109,9 @@ try {
   stop(e.message);
 }
 if (!opt.ep9) stop('--ep9 <path> is missing');
+opt.known ??= join(here, opt.native ? 'known-native.txt' : 'known-failures.txt');
 const ep9 = resolve(opt.ep9);
+const UNEVEN = opt.native ? 'two runs of node differ' : 'node itself does not follow the tape';
 if (process.version !== NODE) stop(`node is ${process.version}, the reference is ${NODE}`);
 if (!existsSync(ep9)) stop(`there is no ${ep9}`);
 const modes = opt.mode.split(',');
@@ -159,7 +164,7 @@ function run(command, args, { cwd = work, env = {}, tapeFile, record = false, re
     const at = process.hrtime.bigint();
     const child = spawn(command[0], [...command.slice(1), ...args], {
       cwd, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...clean, NAPI_RS_NATIVE_LIBRARY_PATH: tape, GATE_TAPE: tapeFile, ...(record ? { GATE_NATIVE: library } : {}), ...(report ? { GATE_REPORT: report } : {}), ...env },
+      env: { ...clean, ...(opt.native ? {} : { NAPI_RS_NATIVE_LIBRARY_PATH: tape, GATE_TAPE: tapeFile, ...(record ? { GATE_NATIVE: library } : {}), ...(report ? { GATE_REPORT: report } : {}) }), ...env },
     });
     const text = { stdout: '', stderr: '' };
     for (const s of ['stdout', 'stderr']) {
@@ -191,6 +196,7 @@ for (const mode of modes) {
 // report that node made in the same test: no file when the program does not load the library. `equal`: the
 // program did all that node did; then it had the library, and a report that is missing is a fault too.
 function tapeReport(file, node, equal) {
+  if (opt.native) return { told: [] };
   const r = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : undefined;
   if (r === undefined && !(node && existsSync(node))) return { told: [] };
   if (r === undefined && !equal) return { told: ['the library was not loaded'], kind: 'no library' };
@@ -266,7 +272,7 @@ async function programTest(test) {
   if (again.stdout !== reference.stdout || again.status !== 0 || wrong.length > 0) {
     const b = steps(again.stdout);
     const first = [...want].find(([k, v]) => b.get(k) !== v);
-    stop(`${test.name}: node itself does not follow the tape: ${wrong[0] ?? ''}\n${first?.[0]}\n  library ${first?.[1].slice(0, 500)}\n  tape    ${b.get(first?.[0])?.slice(0, 500)}`);
+    stop(`${test.name}: ${UNEVEN}: ${wrong[0] ?? ''}\n${first?.[0]}\n  library ${first?.[1].slice(0, 500)}\n  tape    ${b.get(first?.[0])?.slice(0, 500)}`);
   }
   const result = { name: test.name, package: test.package, steps: want.size, node: again.ms, engines: {} };
   for (const [engine, command] of Object.entries(engines)) {
@@ -361,7 +367,7 @@ async function cliTest(test) {
     const reference = line(first);
     const again = await run(node, command, { ...common, report: `${file}.node.json` });
     const wrong = tapeReport(`${file}.node.json`).told;
-    if (line(again) !== reference || wrong.length > 0) stop(`cli ${name}: node itself does not follow the tape: ${wrong[0] ?? ''}\n  library ${reference.slice(0, 1500)}\n  tape    ${line(again).slice(0, 1500)}`);
+    if (line(again) !== reference || wrong.length > 0) stop(`cli ${name}: ${UNEVEN}: ${wrong[0] ?? ''}\n  library ${reference.slice(0, 1500)}\n  tape    ${line(again).slice(0, 1500)}`);
     result.node += again.ms;
     for (const engine of Object.keys(result.engines)) {
       const got = await run(engines[engine], command, { ...common, report: `${file}.${engine}.json` });

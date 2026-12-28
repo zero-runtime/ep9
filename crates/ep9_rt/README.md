@@ -642,7 +642,7 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
   does not know such names, so there the zone stays (node reads it from its own data).
 - `console` writes to the file at once while nobody can see a difference; if the program has changed the
   stream (its own `write`, a listener, another object in `process.stdout`), through the stream.
-- Not in `process`: these throw and name themselves: `dlopen`, `execve`, `binding`,
+- Not in `process`: these throw and name themselves: `execve`, `binding`,
   `setSourceMapsEnabled(true)`, `report.reportOnFatalError = true`, `report.reportOnUncaughtException =
   true`. `memoryUsage().heapUsed` is `heapTotal` (ep9 counts the live bytes only in a collection);
   `allowedNodeEnvironmentFlags` is empty (ep9 reads no `NODE_OPTIONS`); `process.config` has no list of
@@ -869,7 +869,7 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
   `convertProcessSignalToExitCode`, `diff`, `debounce`, `throttle`, `setTraceSigInt`.
 - Gaps (route W6-HOOKS, an ep9_vm hook): `types.isArgumentsObject`, `isGeneratorObject` and
   `isModuleNamespaceObject` are near forms (shape checks); `isAsyncFunction` and
-  `isGeneratorFunction` read the source text; `isExternal`, `isKeyObject` and `isCryptoKey`
+  `isGeneratorFunction` read the source text; `isKeyObject` and `isCryptoKey`
   are false; a
   null-prototype object has no name of the constructor that made it (V8's map constructor).
 - Gaps (inspect, other): node's east Asian width
@@ -965,6 +965,53 @@ checks them: each public entry loads, the hooks of each plugin give the bytes of
   drop it in node: ep9's GC can keep the newest objects of a turn (a FinalizationRegistry probe
   keeps the last 2 of 4 objects; node drops all 4).
 - Not here yet: `captureRejections` of an EventEmitter.
+
+## Native addons (Node-API)
+
+`ep9 run` loads addons that were built for node: `require('./x.node')`, `import` of one (with node's warning),
+`module.createRequire`, `process.dlopen`. The C API is in `crates/ep9_napi`; `src/node/addon.rs` is its border here.
+
+```text
+ require('./x.node') ─► process.dlopen(module, path) ─► ep9_napi::load ─► dlopen, napi_register_module_v1
+                                                                              │ calls back
+ a turn of the loop ◄── Signal ◄── a native thread               napi_* ◄─────┘ exported by the program ep9
+```
+
+| Works | How it is checked |
+|---|---|
+| All 161 functions of Node-API version 10 are there | `crates/ep9_napi/tests/exports.rs` |
+| node's own tests of Node-API | `node tools/napi-gate/run.mjs --ep9 <ep9> --strict`; those that do not pass are in `known-failures.txt`, each with its reason |
+| The native library of Rolldown | `node tools/rolldown-gate/run.mjs --ep9 <ep9> --native`: node and ep9 run the same steps with the same library |
+| Addons in workers, thread-safe functions, async work | the two above; `cases/race`, `waits`, `quits` of the gate |
+| A wrong call (another thread, a closed scope, a deleted reference, NULL, a pending exception) gives a status | `tools/napi-gate/cases/misuse` |
+
+Who loads addons: only the command `ep9 run`; `--no-addons` switches it off as in node, also in the `execArgv` of a
+worker. A program that has ep9_rt as a library sets `RuntimeOptions::addons` (the default is false), and only the
+feature `napi` of the crate has the code. When a runtime goes, also by `process.exit()`, the async work of its addons
+comes to its end first; work that waits for ever holds the process, as in node.
+`ep9 <file>`, the host of the fuzzer, the test262 host and `ep9rt` have no way to a library.
+
+What does not work, or is not as in node:
+
+- An addon that uses V8, nan or libuv is refused: `ERR_DLOPEN_FAILED`, which a program can catch. The text says that the
+  addon needs a version for Node-API, or `Module did not self-register`, or names the function that the system does not
+  find (`uv_*`). `napi_get_uv_event_loop` gives `napi_generic_failure`.
+- There is no `node:async_hooks`, so no hook sees the async work of an addon.
+- The finalizers of an addon run after the garbage collection, in a turn of their own. Those of the experimental API
+  version run right behind it.
+- `node_api_create_external_string_*` copies the text (`*copied` is false, the finalizer runs later).
+- `ArrayBuffer.prototype.transfer` of a buffer that an addon owns throws. A typed array of such a buffer whose address
+  does not fit its element size is a RangeError.
+- A cleanup hook that is added twice is one hook (node ends the program).
+- `process.exit()`, or an uncaught error in `napi_fatal_exception`, below a call of an addon: node ends the process
+  there. In ep9 the code of the addon goes on until it returns (its calls that can run JS give `napi_pending_exception`,
+  from version 10 `napi_cannot_run_js`), then the process ends with the same exit code.
+- An exception of C++ that leaves a function of an addon ends the process. In node one that is thrown below another
+  function of an addon, with no JS between them, can reach a handler of that one.
+- Calls from a stack that the addon made itself (a coroutine): a garbage collection there ends the process, as in node.
+- Windows: an addon that imports `node.exe` itself, without the delay-load of node-gyp, is refused.
+- No library is closed before the process ends.
+- Small differences (the status of rare calls): [the table of ep9_napi](../ep9_napi/README.md).
 
 ## node:worker_threads: the message ports (map M4 W6, piece P3 PORT)
 

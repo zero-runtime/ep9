@@ -13,6 +13,7 @@
 //! | `bigint_as_int_n(bits, v)`, `bigint_as_uint_n(bits, v)` | BigInt.asIntN, BigInt.asUintN after their ToIndex and ToBigInt steps (§21.2.2.1-2) | RangeError (size) |
 //! | `this_bigint_value(v)` | thisBigIntValue (§21.2.3.4.1) | TypeError |
 //! | `bigint_from_i128(n)`, `bigint_to_i128(v)` | - (Temporal epoch nanoseconds) | none |
+//! | `bigint_from_words(neg, words)`, `bigint_words(v, out)` | - (Node-API) | RangeError (size) |
 //!
 //! A method that takes a BigInt panics for any other value (a builtin bug, as `Local` casts).
 
@@ -105,6 +106,40 @@ impl<'s> Cx<'s> {
     /// The BigInt `v` as an i128, or `None` if it does not fit.
     pub fn bigint_to_i128(&self, v: impl Into<Local<'s>>) -> Option<i128> {
         bigint::to_i128(Self::expect_bigint(v.into()))
+    }
+
+    /// The BigInt with the magnitude `words`, the lowest one first, negative with `neg`. A RangeError if it is
+    /// above the largest size.
+    ///
+    /// ```
+    /// use ep9_vm::{Isolate, IsolateConfig};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let r = iso.with_cx(|cx| {
+    ///     let b = cx.bigint_from_words(true, &[5, 1, 0])?;
+    ///     let mut words = [9; 3];
+    ///     Ok((cx.bigint_words(b, &mut words), words))
+    /// });
+    /// assert_eq!(r, Ok(((true, 2), [5, 1, 9])));
+    /// ```
+    pub fn bigint_from_words(&mut self, neg: bool, words: &[u64]) -> JsResult<Local<'s>> {
+        let n = words.iter().rposition(|w| *w != 0).map_or(0, |i| i + 1);
+        let digits = words[..n].to_vec();
+        let big = ep9_bigint::Big {
+            neg: neg && n > 0,
+            digits,
+        };
+        bigint::from_result(self.cx, Ok(big)).map(Self::local)
+    }
+
+    /// The sign of the BigInt `v` (true: negative) and the count of the words of its magnitude. The lowest
+    /// words go to `out`, as many as it has room for.
+    pub fn bigint_words(&self, v: impl Into<Local<'s>>, out: &mut [u64]) -> (bool, usize) {
+        let b = Self::expect_bigint(v.into());
+        let view = bigint::view(&b);
+        for (to, digit) in out.iter_mut().zip(view.digits) {
+            *to = *digit;
+        }
+        (view.neg, view.digits.len())
     }
 
     /// The bits of the BigInt `v`; panics for another value (a builtin bug).

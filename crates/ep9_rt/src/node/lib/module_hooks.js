@@ -33,7 +33,7 @@
 //     then the VM loads the same graph: the loader answers each question from what it kept. No JS code
 //     runs in the VM's own walk.
 //
-// ep9 changes: no primordials, no debug log, no asynchronous hooks (module.register), no addons and no
+// ep9 changes: no primordials, no debug log, no asynchronous hooks (module.register), and no
 // WebAssembly. The graph is walked before the modules have records, so a module that fails to link has
 // run its hooks for all that it imports.
 //
@@ -335,8 +335,9 @@
 
   // ---- esm/resolve.js, esm/load.js, esm/get_format.js, esm/assert.js -------------------------------------
 
-  // The conditions of `import` (node has 'node-addons' too: ep9 loads no addon).
-  const importConditions = Object.freeze(['node', 'import', 'module-sync']);
+  // The conditions of `import`.
+  const addonConditions = n.addons ? ['node-addons'] : [];
+  const importConditions = Object.freeze(['node', 'import', 'module-sync', ...addonConditions]);
 
   // `used.default`: this step ran.
   function resolveSync(used, parentURL, specifier, importAttributes) {
@@ -394,6 +395,7 @@
 
   const typeOfFormat = {
     __proto__: null,
+    addon: 'javascript',
     builtin: 'javascript',
     commonjs: 'javascript',
     json: 'json',
@@ -598,7 +600,16 @@
         }
         n.giveBuiltin(name);
         break;
-      case 'addon':
+      case 'addon': {
+        if (loaded.source !== null) {
+          throw new ERR_INVALID_RETURN_PROPERTY_VALUE('null', 'load', 'source', loaded.source);
+        }
+        const filename = urlToFilename(url);
+        const module = emplace(filename);
+        commonjs.set(name, { module, filename, format, url, resolved: true });
+        n.giveAddon(name, url);
+        break;
+      }
       case 'wasm':
         throw new ERR_METHOD_NOT_IMPLEMENTED(`import of the format '${format}' (${url})`);
       default:

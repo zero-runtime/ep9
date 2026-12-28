@@ -400,6 +400,19 @@ fn prototype<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>>
     Ok(proto)
 }
 
+/// A Buffer on `len` bytes of the ArrayBuffer `buffer` from `offset`.
+#[cfg(feature = "napi")]
+pub(crate) fn buffer_view<'s>(
+    cx: &mut Cx<'s>,
+    k: Local<'s, JsObject>,
+    buffer: Local<'s, JsObject>,
+    offset: u64,
+    len: u64,
+) -> JsResult<Local<'s>> {
+    let proto = prototype(cx, k)?;
+    view(cx, proto, buffer, offset, len)
+}
+
 /// A Buffer with `bytes`: a file with no size, a digest.
 pub(crate) fn new_buffer<'s>(
     cx: &mut Cx<'s>,

@@ -316,6 +316,7 @@ pub(crate) fn new_module<'s>(
         Format::Json => cx.new_string("json")?.into(),
         Format::Cjs => cx.new_string("commonjs")?.into(),
         Format::Esm => cx.new_string("module")?.into(),
+        Format::Addon => cx.new_string("addon")?.into(),
         _ => Local::undefined(),
     };
     let (no, yes) = (Local::boolean(false), Local::boolean(true));

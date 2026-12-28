@@ -84,6 +84,7 @@ pub(crate) trait Resolve {
 pub(crate) struct NodeResolver {
     /// The base of `[eval]` code and of relative referrer names (absolute).
     cwd: PathBuf,
+    addons: bool,
     import: Resolver,
     require: Resolver,
     /// The resolver for the conditions that a hook gave last, and are they in use?
@@ -249,17 +250,25 @@ pub(crate) fn by_text(base: &Path, spec: &str) -> Option<PathBuf> {
 }
 
 /// The conditions of `exports` and `imports` next to `default`. `module-sync`: an ES module for both, as
-/// `require` can run it. No `node-addons`: there are none.
-fn conditions(kind: Kind) -> [&'static str; 3] {
-    let own = match kind {
-        Kind::Import => "import",
-        Kind::Require => "require",
+/// `require` can run it. `node-addons` if the runtime loads addons.
+fn conditions(kind: Kind, addons: bool) -> &'static [&'static str] {
+    let all: &[&str; 4] = match kind {
+        Kind::Import => &["node", "import", "module-sync", "node-addons"],
+        Kind::Require => &["node", "require", "module-sync", "node-addons"],
     };
-    ["node", own, "module-sync"]
+    if addons {
+        all
+    } else {
+        all.split_last().map_or(all, |(_, rest)| rest)
+    }
+}
+
+fn names(conditions: &[&str]) -> Vec<String> {
+    conditions.iter().map(ToString::to_string).collect()
 }
 
 impl NodeResolver {
-    pub(crate) fn new(cwd: PathBuf) -> NodeResolver {
+    pub(crate) fn new(cwd: PathBuf, addons: bool) -> NodeResolver {
         let common = ResolveOptions {
             // The format of each result (ESM_FILE_FORMAT: the extension, then the nearest
             // package.json `type`).
@@ -272,18 +281,19 @@ impl NodeResolver {
             ..ResolveOptions::default()
         };
         let import = Resolver::new(ResolveOptions {
-            condition_names: conditions(Kind::Import).map(String::from).to_vec(),
+            condition_names: names(conditions(Kind::Import, addons)),
             // `import` takes the exact file; a package main still gets node's legacy search.
             fully_specified: true,
             ..common.clone()
         });
         // The same file cache for both.
         let require = import.clone_with_options(ResolveOptions {
-            condition_names: conditions(Kind::Require).map(String::from).to_vec(),
+            condition_names: names(conditions(Kind::Require, addons)),
             ..common
         });
         NodeResolver {
             cwd,
+            addons,
             import,
             require,
             custom: None,
@@ -517,7 +527,9 @@ impl NodeResolver {
                 let given: Vec<&str> = given.iter().map(String::as_str).collect();
                 package::null_export(&found.exports()?, rest, &given)
             }
-            (kind, _) => package::null_export(&found.exports()?, rest, &conditions(kind)),
+            (kind, _) => {
+                package::null_export(&found.exports()?, rest, conditions(kind, self.addons))
+            }
         };
         null.then(|| package::not_exported(request, &package::subpath(rest), found.path()))
     }

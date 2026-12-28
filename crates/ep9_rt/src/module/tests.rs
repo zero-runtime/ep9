@@ -54,7 +54,7 @@ fn r2_relative_and_absolute_paths_name_the_real_file() {
     let main = d.file("app/main.mjs", "");
     let a = d.file("app/a.mjs", "");
     let b = d.file("lib/b.js", "");
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     assert_eq!(l.resolved(&name(&main), "./a.mjs"), Ok(name(&a)));
     assert_eq!(l.resolved(&name(&main), "../lib/b.js"), Ok(name(&b)));
     // The edges of the graph (Rust data only).
@@ -81,7 +81,7 @@ fn t14_repeated_resolve_keeps_one_edge() {
     let main = d.file("main.mjs", "");
     let a = d.file("a.mjs", "");
     let b = d.file("b.js", "");
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     for _ in 0..3 {
         assert_eq!(l.resolved(&name(&main), "./a.mjs"), Ok(name(&a)));
     }
@@ -97,7 +97,7 @@ fn r2_import_takes_the_exact_file() {
     let main = d.file("main.mjs", "");
     d.file("a.mjs", "");
     d.file("dir/index.mjs", "");
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     // No extension search.
     let e = l.resolved(&name(&main), "./a").expect_err("no file a");
     assert!(
@@ -131,7 +131,7 @@ fn r2_eval_code_and_scripts_resolve_from_their_directory() {
     let d = Dir::new("r2-base");
     let a = d.file("a.mjs", "");
     let sub = d.file("sub/b.mjs", "");
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     // `[eval]`: the cwd of the runtime.
     assert_eq!(l.resolved(EVAL_NAME, "./a.mjs"), Ok(name(&a)));
     // A script named by a path relative to the cwd: its own directory.
@@ -143,7 +143,7 @@ fn r2_eval_code_and_scripts_resolve_from_their_directory() {
 #[test]
 fn r5_a_missing_package_and_a_url_scheme() {
     let d = Dir::new("r5-missing");
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     let eval = name(&d.path().join(EVAL_NAME));
     assert_eq!(
         l.resolved(EVAL_NAME, "lodash/fp"),
@@ -196,7 +196,7 @@ fn r3_a_file_url_is_its_path() {
     let d = Dir::new("r3");
     let main = d.file("main.mjs", "");
     let spaced = d.file("a b%c.mjs", "");
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     let url = url_of(&spaced);
     assert!(url.contains("a%20b%25c.mjs"), "{url}");
     assert_eq!(l.resolved(&name(&main), &url), Ok(name(&spaced)));
@@ -226,7 +226,7 @@ fn r3_a_file_url_is_its_path() {
 #[test]
 fn r1_builtin_ids_are_known_and_some_are_built() {
     let d = Dir::new("r1");
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     assert_eq!(l.resolved(EVAL_NAME, "node:fs"), Ok("node:fs".to_string()));
     assert_eq!(l.resolved(EVAL_NAME, "fs"), Ok("node:fs".to_string()));
     assert_eq!(
@@ -292,7 +292,7 @@ fn r4_the_format_comes_from_the_extension_then_the_package_type() {
     d.file("n/package.json", "{}");
     d.file("n/a.js", "");
     d.file("noext", "");
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     for (spec, want) in [
         ("./a.mjs", Format::Esm),
         ("./a.cjs", Format::Cjs),
@@ -333,7 +333,10 @@ fn r4_loads_by_format() {
     d.file("c.cjs", "module.exports = 1;");
     d.file("d.json", "{}");
     let m = d.file("m.mjs", "export const x = 1;");
-    let hooks = Hooks::new(Rc::new(RefCell::new(Loader::new(d.path().to_path_buf()))));
+    let hooks = Hooks::new(Rc::new(RefCell::new(Loader::new(
+        d.path().to_path_buf(),
+        false,
+    ))));
     // A CommonJS module under import: the module of `facade.rs`.
     let cjs = hooks.resolve(EVAL_NAME, "./c.cjs").expect("c.cjs");
     assert!(
@@ -356,7 +359,10 @@ fn r4_loads_by_format() {
 #[test]
 fn a_default_import_of_a_builtin_asks_for_nothing_else() {
     let d = Dir::new("default-only");
-    let hooks = Hooks::new(Rc::new(RefCell::new(Loader::new(d.path().to_path_buf()))));
+    let hooks = Hooks::new(Rc::new(RefCell::new(Loader::new(
+        d.path().to_path_buf(),
+        false,
+    ))));
     for (at, (text, want)) in (0..).zip([
         ("import p from 'process'; p;", "node:process?default"),
         (
@@ -461,7 +467,7 @@ fn at(d: &Dir, rel: &str) -> String {
 fn r5_r9_packages_under_import() {
     let d = Dir::new("r5-import");
     package_tree(&d);
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     for (spec, rel) in [
         ("plain", "node_modules/plain/lib/main.js"),
         ("noindex", "node_modules/noindex/index.js"),
@@ -506,7 +512,7 @@ fn r5_r9_packages_under_import() {
 fn r5_r10_packages_and_files_under_require() {
     let d = Dir::new("r5-require");
     package_tree(&d);
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     let from = l.eval_node();
     let req = |l: &mut Loader, spec: &str| {
         l.require(from, spec)
@@ -551,7 +557,7 @@ fn r11_a_bad_package_json_is_an_invalid_config() {
     let d = Dir::new("r11-config");
     d.file("node_modules/bad/package.json", "{ not json");
     d.file("node_modules/bad/index.js", "");
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     let e = l
         .resolved(EVAL_NAME, "bad")
         .expect_err("a bad package.json");
@@ -581,7 +587,10 @@ fn the_text_hook_drops_one_bom() {
     let d = Dir::new("bom");
     std::fs::write(d.path().join("two.txt"), b"\xef\xbb\xbf\xef\xbb\xbfx").expect("file");
     std::fs::write(d.path().join("bad.txt"), b"a\xffb").expect("file");
-    let hooks = Hooks::new(Rc::new(RefCell::new(Loader::new(d.path().to_path_buf()))));
+    let hooks = Hooks::new(Rc::new(RefCell::new(Loader::new(
+        d.path().to_path_buf(),
+        false,
+    ))));
     let two = hooks.resolve(EVAL_NAME, "./two.txt").expect("two.txt");
     assert_eq!(hooks.text(&two, "text"), Ok("\u{feff}x".to_string()));
     // Bytes that are no UTF-8, as in node.
@@ -605,7 +614,7 @@ fn the_boot_script_imports_the_entry_unit_once() {
         CompileOptions::default(),
     )
     .expect("the wrapper compiles");
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     l.set_entry(&name(&main), Some(main.clone()), unit.clone(), wrap.clone());
     let hooks = Hooks::new(Rc::new(RefCell::new(l)));
     // Codex r1 F3: boot -> the wrapper (no export) -> the entry, so the import() promise
@@ -628,7 +637,7 @@ fn the_boot_script_imports_the_entry_unit_once() {
     // `[eval]` as a module entry.
     let unit = ep9_frontend::compile("1;", SourceOpts::module(), CompileOptions::default())
         .expect("compiles");
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     l.set_entry(EVAL_NAME, None, unit.clone(), wrap);
     let hooks = Hooks::new(Rc::new(RefCell::new(l)));
     assert_eq!(
@@ -649,7 +658,7 @@ fn the_boot_script_imports_the_entry_unit_once() {
 #[test]
 fn a_file_written_after_a_miss_is_found() {
     let d = Dir::new("miss-then-file");
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     let from = l.eval_node();
     let e = l.require(from, "./gen.js").expect_err("no file yet");
     assert_eq!(e.code, "MODULE_NOT_FOUND");
@@ -682,7 +691,7 @@ fn a_link_takes_the_format_of_its_target() {
     std::os::unix::fs::symlink(&t, d.path().join("link.cjs")).expect("a file link");
     // A link with the `.js` extension in a CommonJS scope to a file in a module scope.
     std::os::unix::fs::symlink(&m, d.path().join("link.js")).expect("a file link");
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     for (spec, real) in [("./link.cjs", &t), ("./link.js", &m)] {
         assert_eq!(l.resolved(EVAL_NAME, spec), Ok(name(real)), "{spec}");
         assert_eq!(format_of(&mut l, spec), Format::Esm, "{spec}");
@@ -772,7 +781,7 @@ fn a_canonical_windows_path_resolves_again() {
     let verbatim = std::fs::canonicalize(&m).expect("canonical");
     assert!(name(&verbatim).starts_with(r"\\?\"), "{}", name(&verbatim));
     assert!(!name(&m).starts_with(r"\\?\"), "{}", name(&m));
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     let from = l.eval_node();
     for spec in [name(&m), name(&verbatim)] {
         let id = l.require(from, &spec).expect("resolves");
@@ -792,7 +801,7 @@ fn a_create_require_anchor_takes_the_format_of_an_import() {
     let d = Dir::new("anchor");
     let main = d.file("main.mjs", "");
     let dep = d.file("dep.js", "export const x = 1;\n");
-    let mut l = Loader::new(d.path().to_path_buf());
+    let mut l = Loader::new(d.path().to_path_buf(), false);
     let anchor = l.file_node(&dep);
     assert_eq!(l.graph.node(anchor).map(|n| n.format), Some(Format::Script));
     assert_eq!(l.resolved(&name(&main), "./dep.js"), Ok(name(&dep)));
@@ -911,7 +920,7 @@ fn a_file_next_door_is_the_one_that_a_search_finds() {
         "../app/../lib/b.js",
         "./a.mjs\0",
     ];
-    let mut kept = NodeResolver::new(d.path().to_path_buf());
+    let mut kept = NodeResolver::new(d.path().to_path_buf(), false);
     let short = std::cell::Cell::new(0);
     let same = |kept: &mut NodeResolver, spec: &str, kind: Kind, from: &ModuleNode| {
         let base = from
@@ -920,7 +929,7 @@ fn a_file_next_door_is_the_one_that_a_search_finds() {
             .and_then(Path::parent)
             .expect("a folder");
         short.set(short.get() + usize::from(kept.near(base, spec, kind).is_some()));
-        let want = NodeResolver::new(d.path().to_path_buf()).resolve(from, spec, kind);
+        let want = NodeResolver::new(d.path().to_path_buf(), false).resolve(from, spec, kind);
         let got = kept.resolve(from, spec, kind);
         // Two equal paths can have two texts, and a program sees the text.
         let text = |r: &Result<Resolved, ResolveError>| r.as_ref().ok().map(|r| name(&r.path));
@@ -1003,4 +1012,24 @@ fn a_file_next_door_is_the_one_that_a_search_finds() {
             symlink("../lib", app.join("sub")).expect("a link");
         });
     }
+}
+
+/// Without the `napi` feature, requesting addons still resolves packages without the `"node-addons"`
+/// export condition.
+#[cfg(not(feature = "napi"))]
+#[test]
+fn non_napi_build_disables_node_addons_export_condition() {
+    assert!(!crate::node::addon::enabled(true));
+    let d = Dir::new("non-napi-exports");
+    d.file(
+        "node_modules/pkg/package.json",
+        r#"{"name":"pkg","exports":{".":{"node-addons":"./native.node","default":"./fallback.js"}}}"#,
+    );
+    d.file("node_modules/pkg/native.node", "");
+    let fallback = d.file("node_modules/pkg/fallback.js", "");
+    let mut l = Loader::new(d.path().to_path_buf(), crate::node::addon::enabled(true));
+    assert_eq!(l.resolved(EVAL_NAME, "pkg"), Ok(name(&fallback)));
+    let from = l.eval_node();
+    let id = l.require(from, "pkg").expect("require resolves fallback");
+    assert_eq!(l.module(id).map(|m| m.0), Some(name(&fallback)));
 }

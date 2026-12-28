@@ -92,6 +92,8 @@ fn check_state(iso: &Isolate) -> Result<(), String> {
         templates,
         terminating,
         tier_state,
+        host_roots,
+        handles,
         debug,
         // Made new by `Runtime::new` and `exec::install`, from the config or the process.
         construct_stub: _,
@@ -113,6 +115,7 @@ fn check_state(iso: &Isolate) -> Result<(), String> {
         // Filled by JS code or its host. (`write` refuses a function whose info is in one of them.)
         host_classes: _,
         host_tables: _,
+        host_functions: _,
         deopt: _,
         site_texts: _,
         look: _,
@@ -134,6 +137,8 @@ fn check_state(iso: &Isolate) -> Result<(), String> {
         ("a template object", templates.borrow().is_empty()),
         ("a termination", !terminating.get()),
         ("a tier", tier_state.take().is_none()),
+        ("a host root", host_roots.is_new()),
+        ("a handle stack", handles.is_new()),
         ("a debugger", debug.get().is_none()),
         ("an exception", shared.pending.get() == 0),
         ("a throw site", shared.throw_site.get().is_none()),
