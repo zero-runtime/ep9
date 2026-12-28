@@ -1,4 +1,4 @@
-//! The memory of the engine outside of the GC heap (H41). A call site picks one of four kinds by the type of
+//! The memory of the engine outside of the GC heap (H41). A call site picks one of five kinds by the type of
 //! its `Vec` or `Box`; all of them are allocators of `core::alloc::Allocator`.
 //!
 //! ```text
@@ -16,12 +16,13 @@
 //! | [`Blocks`], [`HugeBlocks`] | one large table; below 64 KiB it is the global allocator | 0 | yes | yes |
 //! | `&`[`Arena`] | all memory of one job, freed as one | 8 | no | no |
 //! | [`Kept`] | data that dies with its unit or its isolate, never scratch data | 0 | yes | yes |
-//! | [`Room`] | one buffer that grows to an unknown size with no copy | 32 | yes | no |
+//! | [`Room`] | one buffer that grows to an unknown size with no copy | 48 | yes | no |
+//! | [`Text`] | a text of unknown length: malloc up to 64 KiB, then a [`Room`] of its own | 0 | yes | yes |
 //!
 //! Rules (H41):
 //! - No method of an allocator panics, unwinds or runs a GC. No memory is an `Err`; `Vec::try_reserve` gives
 //!   it to the caller, `Vec::push` ends the process, as with malloc. So a size that JS controls goes through
-//!   `try_reserve`, or it has memory that no limit of a host stops ([`BLOCKS`], [`Arena::no_host_limit`]).
+//!   `try_reserve`, or it has memory that no limit of a host stops ([`BLOCKS`], [`Arena::no_host_limit`], [`Text`]).
 //! - No library crate sets a global allocator, or an option of malloc.
 //! - `Rc`, `Arc`, `String`, `VecDeque` and the maps of std have no allocator on stable Rust 1.100. They stay
 //!   on the global allocator.
@@ -53,7 +54,7 @@ mod tests;
 pub use arena::{AMap, AVec, Arena};
 pub use blocks::{BLOCKS, Blocks, HUGE_BLOCKS, HugeBlocks};
 pub use kept::{CollectKept, KBox, KVec, Kept, kvec, kvec_from};
-pub use room::Room;
+pub use room::{Room, Text};
 pub use stats::{
     Huge, Limits, Source, Stats, limits, set_limits, stats, trim, trim_bytes, trim_unused,
 };

@@ -280,5 +280,5 @@ fn sizes_of_the_types() {
     assert_eq!(size_of::<crate::KVec<u8>>(), 24);
     assert_eq!(size_of::<crate::KBox<u8>>(), 8);
     assert_eq!(size_of::<Vec<u8, Blocks>>(), 24);
-    assert_eq!(size_of::<crate::Room>(), 32);
+    assert_eq!(size_of::<crate::Room>(), 48);
 }

@@ -71,7 +71,12 @@ fn numbers() {
     let room = Room::new(64 * MIB).unwrap();
     assert_eq!(stats().rooms, 0);
     let text = Vec::<u8, _>::with_capacity_in(MIB + 1, room);
-    assert_eq!(stats().rooms, 2 * MIB);
+    let expected = if ep9_platform::has_huge_pages() {
+        (512 << 10) + 2 * MIB
+    } else {
+        2 * MIB
+    };
+    assert_eq!(stats().rooms, expected);
     drop((small, a, b, arena, text));
     let end = stats();
     assert_eq!((end.in_use, end.rooms), (0, 0));
@@ -96,7 +101,15 @@ fn ways_back() {
     text.push(1);
     assert_eq!(trim_bytes(), 0, "a room in use");
     text.into_parts_with_allocator().3.keep(MIB);
-    assert_eq!((trim_bytes(), trim(0), trim_bytes()), (MIB, MIB, 0));
+    let room_kept = if ep9_platform::has_huge_pages() {
+        (512 << 10) + 2 * MIB
+    } else {
+        MIB
+    };
+    assert_eq!(
+        (trim_bytes(), trim(0), trim_bytes()),
+        (room_kept, room_kept, 0)
+    );
     if let (Some(before), Some(kept), Some(after)) = (before, kept, held()) {
         println!(
             "held: {} KiB, {} KiB, {} KiB",

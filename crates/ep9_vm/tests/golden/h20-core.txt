@@ -936,7 +936,7 @@ abi: impl<'s> Cx<'s> :: pub fn json_text_finish(&mut self, JsonText) -> JsResult
 path: ep9_vm::JsonText = string::JsonText
 embed (not core): #[derive(Debug)] pub struct JsonText { .. }
 embed (not core): impl Default for JsonText { fn default() -> JsonText }
-embed (not core): impl JsonText :: pub const fn new() -> JsonText
+embed (not core): impl JsonText :: pub fn new() -> JsonText
 embed (not core): impl JsonText :: pub fn len(&self) -> usize
 embed (not core): impl JsonText :: pub fn is_empty(&self) -> bool
 embed (not core): impl JsonText :: pub fn push_ascii(&mut self, &[u8])

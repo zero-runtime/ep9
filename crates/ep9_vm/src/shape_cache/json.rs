@@ -42,11 +42,12 @@
 //! copy and prices repeat. A text is a function of the bits alone, so a collection keeps it.
 //!
 //! **The buffer of the last text** ([`take_text`], [`keep_text`]) is the room of the next one: a text
-//! that grows from nothing copies itself again and again, and each new large buffer has to be
-//! mapped and cleared by the system first. It is empty between two calls, takes at most [`MAX_ROOM`], and
-//! a collection drops it when no text since the one before had a quarter of the longest one in it. (Not
-//! of its size: a long text gets much more room than it writes, and room that nobody wrote takes no
-//! memory: LONG-ROOM, `string/json_quote.rs`.)
+//! that grows from nothing copies itself again and again, and the system has to map and clear new
+//! memory first. It is empty between two calls and has at most [`MAX_ROOM`]. A longer one goes to the thread
+//! ([`ep9_mem::Text`]), which keeps 16 MiB of it. A collection drops each of the two when no text since the
+//! one before needed a quarter of it. A text starts with no more than that. (JSC `runtime/JSONObject.cpp` gives it
+//! the size of the last two. Measured here: no gain, since a long text is copied only once, and thousands of texts
+//! inside of each other all took that much, which ended the process on Windows.)
 //!
 //! It is Rust memory of one isolate: no Value is in it across a collection, no root slot, no
 //! export, no execution mode. The table is made at the first `JSON.stringify` of an object.
@@ -54,11 +55,13 @@
 use core::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
+use ep9_mem::{Room, Text};
+
 use crate::abi::json_object::Parses;
 use crate::frame::NULL;
 use crate::object::{self, attr};
 use crate::runtime::Runtime;
-use crate::string::json_quote::{Kernel, OWN_ROOM, Repr};
+use crate::string::json_quote::{Kernel, Repr};
 use crate::string::{self, JsonText};
 use crate::{atoms, exotic, kinds, numconv, shape, symbol, validity};
 
@@ -139,13 +142,11 @@ impl ShapeText {
             text.push_ascii(b",");
             string::json_quote(kernel, k, &mut text);
             text.push_ascii(b":");
-            let one_byte = match &text.repr {
-                Repr::One(_) => None,
+            if let Repr::Two(v) = &text.repr {
                 // This key widened the text: what is before it is one-byte, and stays.
-                Repr::Two(v) => Some(v[..at].iter().map(|&u| u as u8).collect()),
-            };
-            if let Some(v) = one_byte {
-                text.repr = Repr::One(v);
+                let before: Vec<u8> = v[..at].iter().map(|&u| u as u8).collect();
+                text = JsonText::new();
+                text.push_ascii(&before);
             }
             if text.len() > MAX_SHAPE_BYTES {
                 return None;
@@ -165,7 +166,7 @@ impl ShapeText {
         Some(ShapeText {
             polls,
             keys: keys.into(),
-            bytes: bytes.into(),
+            bytes: bytes.as_slice().into(),
         })
     }
 }
@@ -224,7 +225,6 @@ impl Slot {
 }
 
 /// The JSON table of an isolate (`ShapeCache::side`).
-#[derive(Default)]
 pub(crate) struct JsonShapes {
     /// Made at the first use.
     slots: OnceCell<Box<[Slot; SLOTS]>>,
@@ -237,24 +237,33 @@ pub(crate) struct JsonShapes {
     /// The keys, shapes and strings of the last JSON.parse calls (`abi/json_object.rs`).
     parses: Parses,
     /// The buffer of the last text (`Cx::json_text_end`), for the next one: empty, with its room.
-    room: Cell<Vec<u8>>,
+    room: Cell<Vec<u8, Text>>,
     /// The longest text since the last collection.
     longest: Cell<usize>,
-    /// The longest text that the largest buffer had, up to the last collection. `room` has that buffer, or
-    /// a text that is open. If it went with its text (too long, or an error), the next long buffer may go one
-    /// collection early.
-    written: Cell<usize>,
 }
 
-/// The largest buffer that stays for the next text. One of LONG-ROOM ([`OWN_ROOM`]) stays if at most this
-/// much was written in it.
+impl Default for JsonShapes {
+    fn default() -> JsonShapes {
+        JsonShapes {
+            slots: Default::default(),
+            used: Default::default(),
+            bytes: Default::default(),
+            doubles: Default::default(),
+            parses: Default::default(),
+            room: Cell::new(Vec::new_in(Text)),
+            longest: Default::default(),
+        }
+    }
+}
+
+/// The largest buffer that stays for the next text.
 pub(crate) const MAX_ROOM: usize = 16 << 20;
 
 /// The bytes of the kept buffer (tests).
 #[cfg(test)]
 pub(crate) fn room(rt: &Runtime) -> usize {
     let table = &rt.shape_cache.side.json;
-    let v = table.room.take();
+    let v = table.room.replace(Vec::new_in(Text));
     let n = v.capacity();
     table.room.set(v);
     n
@@ -263,23 +272,23 @@ pub(crate) fn room(rt: &Runtime) -> usize {
 /// An empty text, with the room of the last one.
 #[inline]
 pub(crate) fn take_text(rt: &Runtime) -> JsonText {
+    let table = &rt.shape_cache.side.json;
     JsonText {
-        repr: Repr::One(rt.shape_cache.side.json.room.take()),
+        repr: Repr::One(table.room.replace(Vec::new_in(Text))),
     }
 }
 
-/// Keeps the buffer of a text that nobody needs any more, up to [`MAX_ROOM`]. A collection drops
-/// it when only short texts came since the one before ([`JsonShapes::flush`]).
+/// Keeps the buffer of a text that nobody needs any more, up to [`MAX_ROOM`]. A longer one goes to the thread at
+/// its drop. A collection drops it when only short texts came since the one before ([`JsonShapes::flush`]).
 #[inline]
 pub(crate) fn keep_text(rt: &Runtime, text: JsonText) {
     let Repr::One(mut v) = text.repr else {
         return;
     };
     let table = &rt.shape_cache.side.json;
-    let old = table.room.take();
-    let fits = v.capacity() <= MAX_ROOM || (v.capacity() == OWN_ROOM && v.len() <= MAX_ROOM);
-    if fits && v.capacity() >= old.capacity() {
-        table.longest.set(table.longest.get().max(v.len()));
+    table.longest.set(table.longest.get().max(v.len()));
+    let old = table.room.replace(Vec::new_in(Text));
+    if v.capacity() <= MAX_ROOM && v.capacity() >= old.capacity() {
         v.clear();
         table.room.set(v);
     } else {
@@ -385,17 +394,13 @@ impl JsonShapes {
     /// Empties the table: every collection calls it, before the sweep frees a cell.
     pub(super) fn flush(&self) {
         self.parses.flush();
-        let (room, longest) = (self.room.take(), self.longest.replace(0));
-        let written = self.written.get().max(longest);
-        // No text of `room` was longer than its size. So a small buffer goes by its size, and `written` stays
-        // for the large one, which an open text has.
-        let had = written.min(room.capacity());
-        self.written.set(written);
-        if had / 4 <= longest {
+        let room = self.room.replace(Vec::new_in(Text));
+        if room.capacity() / 4 <= self.longest.replace(0) {
             self.room.set(room);
-        } else if had == written {
-            self.written.set(0);
+        } else {
+            Text::give_back(room);
         }
+        Room::trim_kept();
         if self.used.replace(0) == 0 {
             return;
         }
