@@ -97,6 +97,10 @@ pub struct Runtime {
     serve_main: bool,
     /// The exit status once a turn ended the run; then no turn runs.
     status: Option<u8>,
+    /// The run came to its end by itself: no `process.exit()`, no uncaught error.
+    at_end: bool,
+    /// Addon teardown (`end_addons` or `Drop`) already ran for this runtime.
+    addons_ended: bool,
     trace: Trace,
 }
 
@@ -121,10 +125,12 @@ impl Runtime {
         Runtime::make(opts, Some(me))
     }
 
-    fn make(opts: RuntimeOptions, me: Option<worker::Me>) -> Result<Runtime, RtError> {
+    fn make(mut opts: RuntimeOptions, me: Option<worker::Me>) -> Result<Runtime, RtError> {
         if state::taken() {
             return Err(RtError::ThreadTaken);
         }
+        // Clamp once to the compiled capability so resolver, workers, hooks, and permit agree.
+        opts.addons = crate::node::addon::enabled(opts.addons);
         load::reset();
         #[cfg(debug_assertions)]
         ep9_vm::internals::set_entry_check(Some(state::nothing_held));
@@ -212,7 +218,7 @@ impl Runtime {
         let stdio = crate::node::stdio::State::new(workers.outs());
         let shared = Rc::new(Shared {
             lp: crate::loop_::Loop::new(clock, Box::new(ParkReactor::new())),
-            loader: Rc::new(RefCell::new(Loader::new(base.clone()))),
+            loader: Rc::new(RefCell::new(Loader::new(base.clone(), opts.addons))),
             out: Out::from(opts.stdio),
             proc: ProcInfo {
                 argv,
@@ -244,6 +250,7 @@ impl Runtime {
             children: crate::node::Children::default(),
             signals: Default::default(),
             units: load::Units::new(opts.load_stats),
+            addons: crate::node::addon::State::new(opts.addons, opts.addon_errors),
             inspect: Default::default(),
         });
         state::install(Rc::clone(&shared))?;
@@ -262,6 +269,8 @@ impl Runtime {
             main: None,
             serve_main: port.is_some(),
             status: None,
+            at_end: false,
+            addons_ended: false,
             trace,
         })
     }
@@ -305,6 +314,7 @@ impl Runtime {
         // No thread of the program lives longer than its main thread, also one with `unref()`. What the
         // workers wrote waits in the list of the program by then.
         let all = worker::stop_all(&self.shared) || self.shared.workers.is_worker();
+        self.end_addons();
         // (the output of the program goes out before the end of the debugger)
         if all {
             crate::node::stdio::finish(&self.shared);
@@ -326,6 +336,21 @@ impl Runtime {
             ep9_os::exit_now(i32::from(status));
         }
         status
+    }
+
+    /// The cleanup hooks and the finalizers of the addons. In the main thread not after `process.exit()` or an
+    /// uncaught error (`status.is_some() && !at_end`), as in node: they end the process at once, behind the async work.
+    /// Shared by `run_main` and `Drop` so stepped embedders follow the same rule.
+    fn end_addons(&mut self) {
+        if self.addons_ended {
+            return;
+        }
+        self.addons_ended = true;
+        if self.shared.workers.is_worker() || self.at_end || self.status.is_none() {
+            crate::node::addon::end(&mut self.isolate, &self.shared.addons);
+        } else {
+            crate::node::addon::finish_works();
+        }
     }
 
     /// After turn 0: the loop and the `beforeExit` event until nothing keeps the loop alive,
@@ -368,6 +393,7 @@ impl Runtime {
                 }
                 Err(e) => {
                     self.shared.out.error_line(&crate::turn::uncaught_text(&e));
+                    self.status = Some(EXIT_JS_ERROR);
                     return EXIT_JS_ERROR;
                 }
             }
@@ -380,6 +406,7 @@ impl Runtime {
             crate::loop_::Turn::Exit(_) if self.shared.workers.is_worker() => EXIT_OK,
             crate::loop_::Turn::Exit(s) => s,
             crate::loop_::Turn::Continue => {
+                self.at_end = true;
                 ExitState::status(self.shared.exit.exit_code.get().unwrap_or(EXIT_OK.into()))
             }
         };
@@ -480,9 +507,17 @@ impl Runtime {
             }
             Entry::File(p) => {
                 let path = self.entry_path(&p);
-                let (file, source) = read_entry(&path)?;
                 let abs = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
                 let format = self.shared.loader.borrow_mut().entry_format(&abs);
+                // Decide from the resolved format so symlinks (.node <-> .cjs) follow their target;
+                // on a resolution error for non-.node paths, let read_entry report I/O errors as before.
+                let (file, source) = match &format {
+                    Ok(Format::Addon) => (path.display().to_string(), String::new()),
+                    Err(_) if path.extension() == Some(std::ffi::OsStr::new("node")) => {
+                        (path.display().to_string(), String::new())
+                    }
+                    _ => read_entry(&path)?,
+                };
                 let goal = match format {
                     Ok(Format::Esm) => Goal::Module,
                     // node's syntax detection (rule R4, stage 3): decided at the compile below.
@@ -648,7 +683,7 @@ impl Runtime {
                 Ok(EntryJob::Script { unit, file })
             }
             Goal::Cjs(format) => {
-                let unit = if format == Format::Json {
+                let unit = if matches!(format, Format::Json | Format::Addon) {
                     None
                 } else {
                     Some(
@@ -775,6 +810,10 @@ impl Drop for Runtime {
         // (the host has its handlers of signals again)
         self.shared.signals.end();
         worker::stop_all(&self.shared);
+        if !std::thread::panicking() {
+            self.end_addons();
+        }
+        crate::node::addon::gone();
         state::uninstall();
     }
 }

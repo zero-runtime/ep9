@@ -61,6 +61,8 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         cx.create_data_property_or_throw(n, name, f)?;
     }
     cx.create_data_property_or_throw(n, "windows", Local::boolean(cfg!(windows)))?;
+    let addons = shared(cx)?.addons.allowed();
+    cx.create_data_property_or_throw(n, "addons", Local::boolean(addons))?;
     // For the folders of `Module.globalPaths`, with no `node:process`.
     let var = |name: &str| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
     let home = var(if cfg!(windows) { "USERPROFILE" } else { "HOME" });

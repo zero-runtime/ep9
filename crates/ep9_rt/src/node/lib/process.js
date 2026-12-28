@@ -280,6 +280,7 @@
 
   process._kill = n.kill;
   process.abort = n.abort;
+  process.dlopen = n.dlopen;
   process.getBuiltinModule = function getBuiltinModule(id) {
     validateString(id, 'id');
     return n.builtin(id);
@@ -304,7 +305,7 @@
     for (const name of names) process[name] = named(length, name, name);
   }
   put(0, ['memoryUsage', 'resourceUsage', 'constrainedMemory', 'availableMemory', 'getActiveResourcesInfo',
-    '_getActiveHandles', '_getActiveRequests', 'openStdin', 'dlopen', 'execve']);
+    '_getActiveHandles', '_getActiveRequests', 'openStdin', 'execve']);
   put(1, ['cpuUsage', 'threadCpuUsage', 'setSourceMapsEnabled', 'ref', 'unref', 'binding']);
   put(2, ['kill']);
   if (!isWindows) {

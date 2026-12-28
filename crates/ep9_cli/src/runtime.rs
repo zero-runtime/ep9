@@ -5,6 +5,7 @@
 //! - the default port: an ES module file whose default export has a `fetch` function is served on
 //!   127.0.0.1 at `--port`, else at the env var `PORT`, else at 3000 (R40 MD-8);
 //! - the unit loader (`--unit-dir`) and the code cache (`code_cache.rs`);
+//! - native addons (`--no-addons` turns them off). The other commands of `ep9` never load one;
 //! - the tier flags (`--tier`, `--force-tier=baseline`, `--tier-report`), wired through
 //!   `ep9_tier` here so `ep9_rt` stays mode-blind (H40 rule 6).
 
@@ -94,6 +95,7 @@ pub fn main(argv: &[String]) -> ExitCode {
         exec: ExecOptions::default(),
         default_port: Some(default_port(std::env::var_os("PORT").as_deref())),
         units: Some(crate::units::open_folder),
+        addons: cfg!(feature = "napi"),
         extra_usage: args::TIER_USAGE,
         after_run: None,
     };

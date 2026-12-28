@@ -22,7 +22,8 @@
 //   DEPS        dependencies: only path entries to ep9_builtins, ep9_bytecode, ep9_frontend,
 //               ep9_heap, ep9_vm, ep9_url (H40 rule A-2: "the 5 engine crates and ep9_url", DL
 //               URL-CRATE), ep9_http (DL RT-NET-DEPS), ep9_inspector (the protocol of the
-//               debugger, M4 exit 5; no dependency), ep9_os and ep9_platform (calls of the system), and the
+//               debugger, M4 exit 5; no dependency), ep9_napi (native addons; optional), ep9_os and
+//               ep9_platform (calls of the system), and the
 //               exact registry pins oxc_resolver = "=11.25.0" (plan 07:20; stage 2), tokio = { version =
 //               "=1.54.2", features = ["net", "rt", "time"] } (plan 07:18; DL RT-NET-DEPS: the
 //               feature list of that row) and mio = { version = "=1.2.6", default-features = false,
@@ -111,8 +112,10 @@ const OWN_LOCK_FILES = [...JOINED.map((c) => `${c}/Cargo.lock`), `${RT}/lock-ext
 // DL RT-NET-DEPS: ep9_http (the request bridge of R40 W4-4). ep9_inspector: the protocol of the
 // debugger (M4 exit 5). ep9_os: terminals, node:os, pipes, the random source, files and folders
 // (libc and windows-sys only: dep-guards.sh checks 36 and 37). ep9_platform: signals, child
-// processes and the time zone, which H28 keeps there.
-const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url', 'ep9_http', 'ep9_inspector', 'ep9_os', 'ep9_platform'];
+// processes and the time zone, which H28 keeps there. ep9_napi: native addons, optional (feature `napi`;
+// dep-guards.sh checks 39 to 41).
+const ALLOWED_DEPS = ['ep9_builtins', 'ep9_bytecode', 'ep9_frontend', 'ep9_heap', 'ep9_vm', 'ep9_url', 'ep9_http', 'ep9_inspector', 'ep9_napi', 'ep9_os', 'ep9_platform'];
+const OPTIONAL = ['ep9_napi'];
 // The registry dependencies and their exact pins (stage 2: the package resolver of plan 07:20), in
 // one exact form each: a string pin, or the exact table with this key order (show() compares).
 const REGISTRY_DEPS = {
@@ -499,7 +502,9 @@ function depsCheck(toml, allowed, registry) {
     if (!allowed.includes(name)) {
       errs.push(`${name} is not one of ${[...allowed, ...Object.keys(registry)].join(', ')}`);
     }
-    else if (!v || typeof v !== 'object' || Object.keys(v).join() !== 'path' || v.path !== `../${name}`) {
+    else if (OPTIONAL.includes(name)) {
+      if (show(v) !== show({ path: `../${name}`, optional: true })) errs.push(`${name} = ${show(v)}, want { path = "../${name}", optional = true }`);
+    } else if (!v || typeof v !== 'object' || Object.keys(v).join() !== 'path' || v.path !== `../${name}`) {
       errs.push(`${name} = ${show(v)}, want { path = "../${name}" } (no features)`);
     }
   }
@@ -988,6 +993,7 @@ const MUTANTS = [
   ['DEPS', 'rtToml', sub('features = ["os-poll"]', 'features = ["net", "os-poll"]'), 'an added mio feature'],
   ['DEPS', 'rtToml', sub('ep9_inspector = { path = "../ep9_inspector" }', 'ep9_inspector = "0.0.0"'), 'ep9_inspector from the registry'],
   ['DEPS', 'rtToml', sub('ep9_os = { path = "../ep9_os" }', 'ep9_os = { path = "../ep9_os", features = ["std"] }'), 'an ep9_os feature list'],
+  ['DEPS', 'rtToml', sub('ep9_napi = { path = "../ep9_napi", optional = true }', 'ep9_napi = { path = "../ep9_napi" }'), 'ep9_napi in every build'],
   // DL RT-NET-DEPS: tokio only at the exact pin with exactly the feature list of the row.
   ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "1.54.2", features = ["net", "rt", "time"] }'), 'a tokio pin that is not exact'],
   ['DEPS', 'rtToml', sub('tokio = { version = "=1.54.2", features = ["net", "rt", "time"] }', 'tokio = { version = "=1.54.2", features = ["net", "rt", "time", "macros"] }'), 'an added tokio feature'],

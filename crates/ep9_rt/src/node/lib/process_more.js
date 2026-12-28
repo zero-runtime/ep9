@@ -732,9 +732,6 @@
     constrainedMemory: () => n.memory()[3],
     cpuUsage: (prevValue) => usageSince(prevValue, () => checked(n.usage(), 'uv_getrusage')),
     createFinalization,
-    dlopen: () => {
-      throw notBuilt('process.dlopen (native addons)');
-    },
     emitWarning,
     execve: () => {
       throw notBuilt('process.execve');

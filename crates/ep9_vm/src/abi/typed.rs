@@ -177,6 +177,67 @@ impl<'s> Cx<'s> {
         self.buffer_result(r).map(Self::local)
     }
 
+    /// A new ArrayBuffer with prototype `proto` on `len` bytes at `data` that belong to the host (HH-17): JS reads
+    /// and writes them in place. A weak root ([`Cx::new_weak`]) tells the host when the buffer is dead. A null
+    /// address or no byte gives a buffer with no bytes. A RangeError if the heap refuses `len` external bytes.
+    ///
+    /// The buffer has a fixed length. A transfer copies the bytes, and a TypedArray whose first element would not
+    /// be aligned is a RangeError.
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let mut bytes = [1_u8, 2, 3];
+    /// let at = bytes.as_mut_ptr();
+    /// let r = iso.with_cx(|cx| {
+    ///     // SAFETY: `bytes` lives longer than the isolate.
+    ///     let b = unsafe { cx.new_array_buffer_on(Local::null(), at, 3) }?;
+    ///     let view = cx.new_typed_array(Local::null(), 1, b, 1, None)?;
+    ///     cx.set_index(view, 0, Local::int32(9), true)?;
+    ///     Ok(cx.buffer_data(view))
+    /// });
+    /// assert_eq!(r, Ok(Some((at.wrapping_add(1), 2))));
+    /// drop(iso);
+    /// assert_eq!(bytes, [1, 9, 3]);
+    /// ```
+    ///
+    /// # Safety
+    /// The bytes are valid for reads and writes until the buffer is dead or detached, and no other thread
+    /// touches them meanwhile.
+    pub unsafe fn new_array_buffer_on(
+        &mut self,
+        proto: impl Into<Local<'s>>,
+        data: *mut u8,
+        len: usize,
+    ) -> JsResult<Local<'s, JsObject>> {
+        if data.is_null() || len == 0 {
+            return self.allocate_array_buffer(proto, 0, None);
+        }
+        let p = proto_bits(proto.into());
+        // SAFETY: the contract of this function.
+        let r = unsafe { ab::allocate_on(self.rt(), p, data, len, None) };
+        self.buffer_result(r).map(Self::local)
+    }
+
+    /// [`Cx::new_array_buffer_on`] of a SharedArrayBuffer. `end` runs once, on any thread, when no agent uses the
+    /// bytes any more; it may not use this or any isolate. On `Err` it does not run.
+    ///
+    /// # Safety
+    /// `len` > 0 bytes at `data` are valid for reads and writes from every thread until `end` runs.
+    pub unsafe fn new_shared_array_buffer_on(
+        &mut self,
+        proto: impl Into<Local<'s>>,
+        data: *mut u8,
+        len: usize,
+        end: Box<dyn FnOnce() + Send>,
+    ) -> JsResult<Local<'s, JsObject>> {
+        assert!(!data.is_null() && len > 0, "no bytes");
+        let p = proto_bits(proto.into());
+        // SAFETY: the contract of this function.
+        let r = unsafe { ab::allocate_on(self.rt(), p, data, len, Some(end)) };
+        self.buffer_result(r).map(Self::local)
+    }
+
     /// ArrayBufferByteLength (sec-arraybufferbytelength) of an ArrayBuffer or a
     /// SharedArrayBuffer (whose length is read with order seq-cst): 0 when detached. A TypeError
     /// if `buffer` is neither.
@@ -825,6 +886,56 @@ impl<'s> Cx<'s> {
             return Err(self.throw_type_error("Receiver is not an ArrayBuffer"));
         }
         Ok(ab::max_byte_length(b))
+    }
+
+    /// Frees the memory outside of the heap of the buffers that GCs found dead. The next new buffer does it too;
+    /// a host calls it whose bytes wait for their `end` ([`Cx::new_shared_array_buffer_on`]). Not a GC point.
+    pub fn free_dead_buffers(&mut self) {
+        self.rt().buffers.drain_dead();
+    }
+
+    /// The address and the count of the bytes of an ArrayBuffer, a SharedArrayBuffer, a TypedArray or a DataView
+    /// (a view: its part of the buffer), for native code. `None`: `v` is none of them. The address is null if
+    /// the buffer is detached or has no bytes; the count is 0 if a view is out of bounds.
+    ///
+    /// The bytes are there while the buffer is alive, not detached and, if it is resizable, not made shorter.
+    /// They do not move: the heap never moves a cell (a collector that does must first learn to leave the
+    /// buffers alone whose address went out here).
+    ///
+    /// ```
+    /// # use ep9_vm::{Isolate, IsolateConfig, Local};
+    /// let mut iso = Isolate::new(IsolateConfig::default()).unwrap();
+    /// let r = iso.with_cx(|cx| {
+    ///     let b = cx.allocate_array_buffer(Local::null(), 16, None)?;
+    ///     let view = cx.new_typed_array(Local::null(), 4, b, 2, Some(3))?;
+    ///     let (whole, part) = (cx.buffer_data(b).unwrap(), cx.buffer_data(view).unwrap());
+    ///     let plain = cx.new_object();
+    ///     let none = cx.buffer_data(plain).is_none();
+    ///     cx.detach_array_buffer(b, Local::undefined())?;
+    ///     let gone = cx.buffer_data(b).unwrap();
+    ///     Ok((part.0.addr() - whole.0.addr(), whole.1, part.1, none, gone.0.is_null(), gone.1))
+    /// });
+    /// assert_eq!(r, Ok((2, 16, 6, true, true, 0)));
+    /// ```
+    pub fn buffer_data(&self, v: impl Into<Local<'s>>) -> Option<(*mut u8, usize)> {
+        let (rt, v) = (self.rt(), v.into().bits());
+        let (buffer, offset, count) = if kinds::is_view(v) {
+            let size = usize::from(crate::layout::VIEW_ELEMENT_SIZES[ta::element_type(v) as usize]);
+            let length = ta::length(rt, v).unwrap_or(0) as usize;
+            (ta::buffer_of(v), ta::byte_offset(v), length * size)
+        } else if ab::is_data_view(rt, v) {
+            let count = ab::data_view_byte_length(rt, v).unwrap_or(0) as usize;
+            (ab::data_view_buffer(v), ab::data_view_byte_offset(v), count)
+        } else {
+            ab::buffer_class(rt, v)?;
+            (v, 0, ab::byte_length(rt, v))
+        };
+        let base = ab::data_base(rt, buffer);
+        let data = match base.is_null() {
+            true => base,
+            false => base.wrapping_add(offset as usize),
+        };
+        Some((data, count))
     }
 
     /// True if `v` is a DataView that `abi/typed.rs` made (the `[[DataView]]` test of

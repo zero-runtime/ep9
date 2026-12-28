@@ -57,7 +57,7 @@ use crate::keep;
 use crate::loop_::{SLOT, Stop, Task, Turn, TurnHost};
 use crate::module::{BOOT_NAME, EVAL_NAME, Hooks, ModuleId, WRAP_NAME, cjs};
 use crate::net::http::Next;
-use crate::node::{last_calls, process, timers, worker, worker_threads};
+use crate::node::{addon, last_calls, process, timers, worker, worker_threads};
 use crate::serve;
 use crate::state::ExitState;
 use crate::state::{self, Shared};
@@ -128,7 +128,7 @@ fn guard<'s>(
 
 /// An `uncaughtException` listener took an error: node queues an empty immediate then
 /// (`onGlobalUncaughtException`), behind those of the listener. So one more CHECK phase comes.
-fn after_caught() {
+pub(crate) fn after_caught() {
     if let Some(rt) = state::current() {
         rt.lp.add_immediate(rt.lp.next_id());
     }
@@ -350,6 +350,12 @@ impl<'a> VmHost<'a> {
     /// [`VmHost::error_status`]; in the `--script` entry turn and for a termination from
     /// another thread, 1.
     fn failed(&mut self, e: &Exception, threw: bool, node: bool) -> Turn {
+        #[cfg(feature = "napi")]
+        if e.terminated
+            && let Some((e, threw)) = addon::take_fatal(self.iso, &self.shared.addons)
+        {
+            return self.failed(&e, threw, true);
+        }
         if e.terminated
             && let Some(code) = self.shared.exit.stop.get()
         {
@@ -427,6 +433,7 @@ impl<'a> VmHost<'a> {
     /// a request has ended.
     fn end_turn(&mut self) {
         self.iso.end_turn();
+        addon::after_turn(self.iso, &self.shared.addons);
         if serve::take_over(&self.shared) {
             self.iso.request_ended();
         }
@@ -535,6 +542,25 @@ impl<'a> VmHost<'a> {
             }
         }
         worker_threads::again(&shared, id);
+        Turn::Continue
+    }
+
+    /// The calls of a thread-safe function or the ends of async work, each in a turn of its own.
+    #[cfg(feature = "napi")]
+    fn addon_jobs(&mut self, id: u32) -> Turn {
+        for _ in 0..addon::MOST {
+            if self.terminated() {
+                return Turn::Continue;
+            }
+            let Some(job) = addon::next(id) else {
+                return Turn::Continue;
+            };
+            let turn = self.turn(|cx, _| addon::run(cx, job));
+            if turn != Turn::Continue {
+                return turn;
+            }
+        }
+        addon::again(id);
         Turn::Continue
     }
 
@@ -776,7 +802,12 @@ impl TurnHost for VmHost<'_> {
                 self.turn(|cx, _| serve::forget(cx))
             }
             Task::Timer(id) => self.turn(|cx, k| timers::run_timer(cx, k, id)),
-            Task::Immediate(id) if id & SLOT == 0 => self.turn(|_, _| Ok(())),
+            Task::Immediate(id) if id & SLOT == 0 => {
+                if addon::drains(&self.shared.addons, id) {
+                    return self.turn(|cx, _| addon::drain(cx));
+                }
+                self.turn(|_, _| Ok(()))
+            }
             Task::Immediate(id) => self.immediate_turn(|cx, k| timers::run_immediate(cx, k, id)),
             Task::Drain => self.turn(|_, _| Ok(())),
             Task::Io { handle, token } => {
@@ -787,6 +818,15 @@ impl TurnHost for VmHost<'_> {
             }
             // A step of an operation of `node:fs` (`lib/fs_async.js`).
             Task::Completion { op, .. } => self.turn(|cx, k| keep::call(cx, k, op, true)),
+            #[cfg(feature = "napi")]
+            Task::Wake(id) if self.shared.addons.has(id) => self.addon_jobs(id),
+            #[cfg(feature = "napi")]
+            Task::Close(id) if self.shared.addons.has(id) => {
+                match addon::closed(&self.shared.addons, id) {
+                    Some(job) => self.turn(|cx, _| addon::run(cx, job)),
+                    None => Turn::Continue,
+                }
+            }
             // (a worker, a port, a child and its streams have handles; no number is used twice)
             Task::Wake(id) if self.shared.workers.has(id) => self.worker_events(id),
             Task::Close(id) if self.shared.workers.has(id) => {

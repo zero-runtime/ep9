@@ -96,6 +96,14 @@ pub(crate) fn print<'s>(
     Ok(Local::undefined())
 }
 
+/// Overwrites the stack below the caller. The GC takes each word of the stack for a possible object, and the
+/// frames of its own functions have places that nobody wrote: there stand the words of older calls, so an
+/// object that a program just let go would stay. `gc()` is the call of a program that asks for it.
+#[inline(never)]
+fn clear_dead_stack() {
+    std::hint::black_box(&mut [0_u64; 4096]);
+}
+
 /// `gc()`: a full collection now.
 pub(crate) fn gc<'s>(
     cx: &mut Cx<'s>,
@@ -103,6 +111,10 @@ pub(crate) fn gc<'s>(
     _args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
+    if cx.check_native_stack().is_ok() {
+        clear_dead_stack();
+    }
     cx.collect_garbage();
+    crate::node::addon::after_gc(cx);
     Ok(Local::undefined())
 }

@@ -160,6 +160,9 @@ pub enum ObjectClass {
     /// An Intl.DurationFormat instance (ECMA-402 §13, INTL W4): slot 0 `[[Locale]]` (a String);
     /// the other slots are named in `ep9_intl` duration_format.rs. No ICU4X object is in a slot.
     IntlDurationFormat,
+    /// A pointer of a host that JS code carries and cannot read (Node-API: an external): slot 0 names
+    /// it, in a form that the host chooses; never an address (H25).
+    External,
 }
 
 impl ObjectClass {
@@ -205,6 +208,7 @@ impl ObjectClass {
         ObjectClass::DataView,
         ObjectClass::IntlDateTimeFormat,
         ObjectClass::IntlDurationFormat,
+        ObjectClass::External,
     ];
 
     /// Most internal slots of one object.
@@ -267,6 +271,7 @@ impl ObjectClass {
             ObjectClass::DataView => "DataView",
             ObjectClass::IntlDateTimeFormat => "Intl.DateTimeFormat",
             ObjectClass::IntlDurationFormat => "Intl.DurationFormat",
+            ObjectClass::External => "External",
         }
     }
 }

@@ -49,6 +49,7 @@ mod field_rep;
 mod fuse;
 mod gc;
 mod generator;
+mod host_roots;
 mod ic;
 mod ic_ops;
 mod instance_ic;

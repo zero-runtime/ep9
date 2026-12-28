@@ -39,13 +39,16 @@ ep9_frontend = { path = "../ep9_frontend" }
 libc = "0.2.191"
 
 [features]
-default = ["jit"]
+default = ["jit", "napi"]
 # H27: the JIT chain ep9_cli -> ep9_vm -> ep9_platform, and the T1 chain ep9_cli -> ep9_tier ->
 # ep9_baseline, ep9_masm (the `--tier` and `--force-tier` flags). The jitless ep9 is
 # `cargo build -p ep9_cli --no-default-features`; .github/scripts/dep-guards.sh checks 5, 9 and
 # 29 keep `jit` and the T1 crates out of it (ep9_tier with no feature stays: `exec_options`).
 # The runtime forwards its `jit` to ep9_vm too (H40 rule A-3).
 jit = ["ep9_rt/jit", "ep9_vm/jit", "ep9_tier/jit"]
+# Native addons (Node-API) for `ep9 run`: the crate ep9_napi, and its functions in the export table of the
+# program (build.rs). The fuzz build is without it (infra/fuzz/build-ep9.sh).
+napi = ["ep9_rt/napi"]
 
 [lints]
 workspace = true

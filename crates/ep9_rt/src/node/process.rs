@@ -28,7 +28,7 @@
 
 use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
 
-use super::{fs, get, k_of, object_of, shared, signals, stdio, sys, uv};
+use super::{addon, fs, get, k_of, object_of, shared, signals, stdio, sys, uv};
 use crate::keep;
 
 /// The node version that `process.version` shows: the node that the e2e programs are checked
@@ -62,7 +62,7 @@ pub(crate) fn arch() -> &'static str {
 pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
     let events = get(cx, k, "node:events")?;
     let rt = shared(cx)?;
-    let table: [(&str, u32, HostFn); 28] = [
+    let table: [(&str, u32, HostFn); 29] = [
         ("load", 1, super::host_load),
         ("loaded", 1, loaded),
         ("keepEnv", 2, keep_env),
@@ -79,6 +79,7 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
         ("unwatchSignal", 1, signals::unwatch),
         ("kill", 0, signals::kill),
         ("abort", 0, signals::abort),
+        ("dlopen", 0, addon::dlopen),
         ("isTTY", 1, stdio::is_tty),
         ("loadEnvFile", 0, super::dotenv::load_env_file),
         ("env", 0, env),
@@ -138,6 +139,8 @@ const VERSIONS: &[(&str, &str)] = &[
     ("node", NODE_VERSION),
     ("ep9", env!("CARGO_PKG_VERSION")),
     ("modules", "137"),
+    // (in a build with no addons too: node has it with `--no-addons`)
+    ("napi", "10"),
     ("uv", "1.52.1"),
     ("v8", "13.6.233.17-node.58"),
 ];
@@ -524,16 +527,23 @@ fn really_exit<'s>(
     let _ = fs::last_calls(cx, k);
     let _ = stdio::hand_over(cx, k);
     rt.exit.stop.set(Some(code_of(args.get(0)).unwrap_or(0)));
+    Err(stop(cx, &rt))
+}
+
+/// Terminates the isolate now: the throw that goes on to the end of the turn, past each `catch`.
+pub(super) fn stop(cx: &mut Cx<'_>, rt: &crate::state::Shared) -> ep9_vm::Throw {
     rt.terminate.terminate();
     // `Cx::poll_interrupt` takes one budget unit and polls when the budget is out (no `Cx` call
     // polls at once; an HH item could add one). The first poll sees the TERMINATE bit.
     for _ in 0..MAX_POLLS {
-        cx.poll_interrupt()?;
+        if let Err(t) = cx.poll_interrupt() {
+            return t;
+        }
     }
-    Err(cx.throw_error(
+    cx.throw_error(
         ErrorKind::Error,
         "ep9_rt: process.exit did not stop the isolate (this is an ep9 bug)",
-    ))
+    )
 }
 
 /// `n.cwd()`.

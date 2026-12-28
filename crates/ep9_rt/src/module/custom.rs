@@ -252,13 +252,14 @@ fn format_name(format: Format, name: &str) -> Option<&'static str> {
         Format::Esm => "module",
         Format::Cjs => "commonjs",
         Format::Json => "json",
+        Format::Addon => "addon",
         Format::Builtin => "builtin",
         Format::Detect | Format::Script | Format::Other => return None,
     })
 }
 
 /// The functions of `n` for `module_hooks.js`.
-pub(crate) const HOST: [(&str, u32, HostFn); 16] = [
+pub(crate) const HOST: [(&str, u32, HostFn); 17] = [
     ("resolveImport", 3, resolve_import),
     ("formatOf", 2, format_of),
     ("urlOf", 1, url_of),
@@ -270,6 +271,7 @@ pub(crate) const HOST: [(&str, u32, HostFn); 16] = [
     ("scan", 1, scan),
     ("giveModule", 4, give_module),
     ("giveCommonJS", 3, give_commonjs),
+    ("giveAddon", 2, give_addon),
     ("giveText", 4, give_text),
     ("giveBuiltin", 1, give_builtin),
     ("setType", 3, set_type),
@@ -692,6 +694,29 @@ fn give_commonjs<'s>(
         loader.facades.set_names(file, names.clone(), walk);
     }
     loader.facades.set_names(id, names, walk);
+    loader.custom.commonjs.insert(name);
+    Ok(Local::undefined())
+}
+
+/// `n.giveAddon(name, url)`: a native addon loaded through hooks.
+fn give_addon<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let name = string_arg(cx, args.get(0), "name")?;
+    let url = string_arg(cx, args.get(1), "url")?;
+    let rt = shared(cx)?;
+    let mut loader = rt.loader.borrow_mut();
+    let id = loader.custom_node(&name, &url, Format::Addon);
+    let walk = loader.walk;
+    if let Some(path) = path_of(&url).filter(|_| url.contains(['?', '#'])) {
+        let file = path.display().to_string();
+        let file = loader.graph.intern(&file, Some(path), Format::Addon);
+        loader.facades.set_names(file, Vec::new(), walk);
+    }
+    loader.facades.set_names(id, Vec::new(), walk);
     loader.custom.commonjs.insert(name);
     Ok(Local::undefined())
 }

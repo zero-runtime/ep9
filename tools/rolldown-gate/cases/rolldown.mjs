@@ -28,12 +28,24 @@ for (const [f, code] of Object.entries(files)) writeFileSync(join(root, f), code
 const show = (o) => (o.type === 'chunk' ?
   { ...Object.fromEntries(['type', 'fileName', 'name', 'isEntry', 'isDynamicEntry', 'facadeModuleId', 'imports', 'dynamicImports', 'exports', 'moduleIds', 'code'].map((k) => [k, o[k]])), map: o.map && JSON.parse(o.map.toString()), modules: Object.entries(o.modules).map(([k, m]) => [k, m.renderedLength, m.renderedExports, m.removedExports]) } :
   { type: o.type, fileName: o.fileName, names: o.names, source: typeof o.source === 'string' ? o.source : Buffer.from(o.source).toString('base64') });
+// Rolldown reads the modules of a build on several threads, so the errors of two modules have no fixed order, in
+// node too (about 1 run of 50): here they are in the order of their texts.
+function inOrder(e) {
+  if (!Array.isArray(e.errors) || e.errors.length < 2) return e;
+  const [head, ...parts] = e.message.split(/\n(?=\[plugin )/);
+  e.message = [head, ...parts.sort()].join('\n');
+  const id = (error) => String(error.id);
+  e.errors = [...e.errors].sort((x, y) => (id(x) < id(y) ? -1 : 1));
+  return e;
+}
 async function bundle(input, plugins, more = {}, output = {}) {
   const logs = [];
   const b = await rolldown({ input: join(root, input), cwd: root, plugins, onLog: (level, log) => logs.push([level, log.code, log.message]), ...more });
   try {
     const { output: files } = await b.generate({ sourcemap: true, ...output });
     return [files.map(show), logs];
+  } catch (e) {
+    throw inOrder(e);
   } finally {
     await b.close();
   }

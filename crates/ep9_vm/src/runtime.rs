@@ -292,6 +292,8 @@ pub(crate) struct Runtime {
     pub(crate) host_classes: crate::abi::host_forms::HostClasses,
     /// The FunctionInfos of the host tables that the isolate used (`Cx::new_host_class`, `abi/host_class.rs`).
     pub(crate) host_tables: crate::abi::host_class::HostTables,
+    /// The FunctionInfos of `Cx::new_host_function` (`abi/host_forms.rs`).
+    pub(crate) host_functions: crate::abi::host_forms::HostClasses,
     /// A number that no other runtime of the process gets ([`NEXT_ID`]): the key of the
     /// isolate's module hosts (`module::host_key`). An address can come again after a drop;
     /// this number does not.
@@ -356,6 +358,10 @@ pub(crate) struct Runtime {
     pub(crate) look: crate::tier::Look,
     /// Stack traces as data, for a host that asks for them (`stack_frames.rs`).
     pub(crate) stack_api: crate::stack_frames::StackApi,
+    /// The strong and weak roots of a host by id (`global.rs`, H40 HH-1): empty until its first use.
+    pub(crate) host_roots: crate::global::HostRoots,
+    /// The handle stack of a host (`handle_stack.rs`, H40 HH-21): nothing reserved until its first use.
+    pub(crate) handles: crate::handle_stack::HandleStack,
     /// The debugger (`debug/`): empty until an embedder attaches one. The last field.
     pub(crate) debug: core::cell::OnceCell<Box<crate::debug::DebugState>>,
 }
@@ -412,6 +418,7 @@ impl Runtime {
             jobs: crate::jobs::JobState::new(&heap),
             host_classes: crate::abi::host_forms::HostClasses::default(),
             host_tables: crate::abi::host_class::HostTables::default(),
+            host_functions: crate::abi::host_forms::HostClasses::default(),
             stub_cache: crate::stub_cache::StubCache::new(&heap),
             shape_cache: crate::shape_cache::ShapeCache::new(&heap),
             for_in_cache: crate::property::ForInCache::new(&heap),
@@ -429,6 +436,8 @@ impl Runtime {
             site_texts: crate::site_text::SiteTexts::default(),
             look: crate::tier::Look::new(),
             stack_api: crate::stack_frames::StackApi::new(&heap),
+            host_roots: crate::global::HostRoots::default(),
+            handles: crate::handle_stack::HandleStack::default(),
             debug: core::cell::OnceCell::new(),
             heap,
             shared,

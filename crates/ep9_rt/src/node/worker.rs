@@ -396,9 +396,10 @@ fn run(opts: RuntimeOptions, me: Me) {
 }
 
 fn life(mut opts: RuntimeOptions, me: Me) -> (i32, Option<String>) {
+    opts.addons = crate::node::addon::enabled(opts.addons);
     let link = Arc::clone(&me.link);
     if let Entry::File(path) = &mut opts.entry {
-        *path = entry_file(path);
+        *path = entry_file(path, opts.addons);
     }
     let mut rt = match Runtime::new_worker(opts, me) {
         Ok(rt) => rt,
@@ -423,10 +424,10 @@ fn life(mut opts: RuntimeOptions, me: Me) -> (i32, Option<String>) {
 
 /// The file that `require` finds for the entry `path` (node: `Module._load`): the path, with an
 /// extension, or the `main` or the index file of a folder. No file: `path` itself.
-fn entry_file(path: &Path) -> PathBuf {
+fn entry_file(path: &Path, addons: bool) -> PathBuf {
     if !path.is_file()
         && let Some(text) = path.to_str()
-        && let Some(found) = module::required_file(text)
+        && let Some(found) = module::required_file(text, addons)
     {
         return found;
     }
@@ -794,6 +795,10 @@ fn host_start<'s>(
         opts.stack_mib = (stack.ceil() as usize).clamp(STACK_MIB.0, STACK_MIB.1);
     }
     let exec_argv = strings(cx, o, "execArgv")?;
+    // (a worker never gets the right to load addons back: `seed` has what the command line says)
+    if exec_argv.iter().any(|a| is_no_addons(a)) {
+        opts.addons = false;
+    }
     let names = rt.threads.names();
     let last_id = Arc::clone(&rt.workers.last_id);
     let port = cx.get(o, "port")?;
@@ -829,6 +834,17 @@ fn host_start<'s>(
         Some(Err(e)) => Ok(cx.new_string(&e.to_string())?.into()),
         _ => set_ref(cx, &args, true),
     }
+}
+
+/// Matches `--no-addons` with Node's `_` -> `-` option normalization (`node_options-inl.h`).
+fn is_no_addons(arg: &str) -> bool {
+    const FLAG: &str = "--no-addons";
+    arg.len() == FLAG.len()
+        && arg.starts_with("--")
+        && arg
+            .bytes()
+            .zip(FLAG.bytes())
+            .all(|(a, b)| a == b || (a == b'_' && b == b'-'))
 }
 
 /// `n.abort(handle)`: the thread did not start.

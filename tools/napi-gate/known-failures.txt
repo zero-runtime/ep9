@@ -1,0 +1,16 @@
+# The tests of tools/napi-gate that may fail in ep9: <suite>/<folder>/<test> <the reason>. A reason that begins with
+# "not run:" keeps the test from running (it waits for its time limit).
+# --strict makes a line an error when its test passes.
+node-api/test_async/test-async-hooks needs node:async_hooks, which ep9 does not have
+node-api/test_async_context/test needs node:async_hooks
+node-api/test_async_context/test-gcable needs node:async_hooks
+node-api/test_async_context/test-gcable-callback needs node:async_hooks
+node-api/test_callback_scope/test-async-hooks needs node:async_hooks
+node-api/test_make_callback/test-async-hooks needs node:async_hooks
+node-api/test_make_callback_recurse/test needs node:domain, which ep9 does not have
+node-api/test_async_cleanup_hook/test not run: the addon needs the loop of libuv (napi_get_uv_event_loop), and on Windows its assert() waits for a click
+node-api/test_callback_scope/test-resolve-async the addon needs the loop of libuv
+node-api/test_uv_loop/test the addon needs the loop of libuv
+node-api/test_fatal/test_threads_report needs --report-on-fatalerror (the reports of node)
+node-api/test_sea_addon/test not run: an addon inside a single executable program
+node-api/test_buffer/test makes a buffer inside the arguments of a call: a register of the running function still has it at the first gc(), and the second one ends it (cases/ends)

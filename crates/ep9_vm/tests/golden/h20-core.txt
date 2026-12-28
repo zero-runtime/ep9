@@ -1687,3 +1687,37 @@ path: ep9_vm::ReadSite = abi::ReadSite
 path: ep9_vm::abi::Fields
 path: ep9_vm::abi::Puts
 path: ep9_vm::abi::ReadSite
+abi: #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct GlobalId(_)
+abi: #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] pub struct WeakId(_)
+abi: impl<'s> Cx<'s> :: pub fn add_external_bytes(&mut self, usize) -> bool
+abi: impl<'s> Cx<'s> :: pub fn bigint_from_words(&mut self, bool, &[u64]) -> JsResult<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn bigint_words(&self, impl Into<Local<'s>>, &mut [u64]) -> (bool, usize)
+abi: impl<'s> Cx<'s> :: pub fn buffer_data(&self, impl Into<Local<'s>>) -> Option<(*mut u8, usize)>
+abi: impl<'s> Cx<'s> :: pub fn dead_weak_count(&self) -> usize
+abi: impl<'s> Cx<'s> :: pub fn drop_global(&mut self, GlobalId) -> bool
+abi: impl<'s> Cx<'s> :: pub fn drop_weak(&mut self, WeakId) -> bool
+abi: impl<'s> Cx<'s> :: pub fn free_dead_buffers(&mut self)
+abi: impl<'s> Cx<'s> :: pub fn global_value(&self, GlobalId) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn handle_base(&mut self) -> usize
+abi: impl<'s> Cx<'s> :: pub fn handle_cut(&mut self, u32)
+abi: impl<'s> Cx<'s> :: pub fn handle_get(&self, u32) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub fn handle_push(&mut self, impl Into<Local<'s>>) -> Option<u32>
+abi: impl<'s> Cx<'s> :: pub fn handle_set(&mut self, u32, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn handle_top(&mut self) -> u32
+abi: impl<'s> Cx<'s> :: pub fn new_global(&mut self, impl Into<Local<'s>>) -> GlobalId
+abi: impl<'s> Cx<'s> :: pub fn new_host_function(&mut self, HostFn, impl Into<Local<'s>>) -> Local<'s, JsFunction>
+abi: impl<'s> Cx<'s> :: pub fn new_weak(&mut self, impl Into<Local<'s>>, u64) -> WeakId
+abi: impl<'s> Cx<'s> :: pub fn private_define(&mut self, impl Into<Local<'s>>, Local<'s, JsKey>, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn remove_external_bytes(&mut self, usize)
+abi: impl<'s> Cx<'s> :: pub fn set_global_value(&mut self, GlobalId, impl Into<Local<'s>>) -> bool
+abi: impl<'s> Cx<'s> :: pub fn string_units(&self, Local<'s, FlatStr>) -> JsStr<'_>
+abi: impl<'s> Cx<'s> :: pub fn take_dead_weaks(&mut self, &mut Vec<u64>)
+abi: impl<'s> Cx<'s> :: pub fn weak_value(&self, WeakId) -> Option<Local<'s>>
+abi: impl<'s> Cx<'s> :: pub unsafe fn new_array_buffer_on(&mut self, impl Into<Local<'s>>, *mut u8, usize) -> JsResult<Local<'s, JsObject>>
+abi: impl<'s> Cx<'s> :: pub unsafe fn new_shared_array_buffer_on(&mut self, impl Into<Local<'s>>, *mut u8, usize, Box<dyn FnOnce() + Send>) -> JsResult<Local<'s, JsObject>>
+path: ep9_vm::GlobalId = abi::GlobalId
+path: ep9_vm::HANDLE_STACK_SLOTS = abi::HANDLE_STACK_SLOTS
+path: ep9_vm::WeakId = abi::WeakId
+path: ep9_vm::abi::GlobalId
+path: ep9_vm::abi::HANDLE_STACK_SLOTS
+path: ep9_vm::abi::WeakId

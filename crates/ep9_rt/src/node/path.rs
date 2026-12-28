@@ -413,6 +413,15 @@ fn relative<'s, const W: bool>(
     text(cx, &out)
 }
 
+/// `path.toNamespacedPath(p)` of the system for the absolute path `p`.
+pub(crate) fn namespaced<'s>(cx: &mut Cx<'s>, p: &str) -> JsResult<Local<'s>> {
+    if !cfg!(windows) {
+        return text(cx, p);
+    }
+    let out = with_cwd(cx, |c| win32::to_namespaced_path(p, c))?;
+    text(cx, &out)
+}
+
 /// `toNamespacedPath(p)`: posix gives `p`; win32 gives the `\\?\` form of a drive or UNC
 /// path. A value that is not a string, or the empty string, comes back as it is.
 fn to_namespaced_path<'s, const W: bool>(

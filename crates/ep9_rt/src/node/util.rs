@@ -18,7 +18,8 @@
 //! | `isArrayBuffer`, `isSharedArrayBuffer`, `isAnyArrayBuffer`, `isDataView`, `isTypedArray` and the 11 element checks, `isPromise`, `isProxy`, `isNativeError`, `isDate`, `isMap`, `isSet`, `isRegExp`, `isWeakMap`, `isWeakSet`, `isMapIterator`, `isSetIterator`, the 5 boxed checks and `isBoxedPrimitive` | an `ep9_vm` check (M: exact) |
 //! | `isArrayBufferView` | `ArrayBuffer.isView` itself, as in node |
 //! | `isAsyncFunction`, `isGeneratorFunction` | the head of the function's source text (`inspect.rs` `function_kind`): exact for every function with a source text (D); a host, bound or proxy function is neither, as in V8 |
-//! | `isExternal`, `isKeyObject`, `isCryptoKey` | false: ep9 makes no External, and has no node:crypto (node without OpenSSL gives false too) |
+//! | `isExternal` | the class: `napi_create_external` of an addon makes them |
+//! | `isKeyObject`, `isCryptoKey` | false: ep9 has no node:crypto (node without OpenSSL gives false too) |
 //! | `isArgumentsObject` | near form (G): own `length` and `callee` (a data property, or the `%ThrowTypeError%` accessor) and `@@iterator`, none enumerable. A gap: route W6-HOOKS, an arguments-object check |
 //! | `isGeneratorObject` | near form (G): `%GeneratorPrototype%` or `%AsyncGeneratorPrototype%` on the prototype chain; a proxy on the chain gives false (no trap runs). A gap: route W6-HOOKS, a generator-object check |
 //! | `isModuleNamespaceObject` | near form (G): null prototype, not extensible, an own `@@toStringTag` `"Module"` that is not writable, enumerable or configurable. A gap: route W6-HOOKS, a namespace check |
@@ -359,7 +360,8 @@ fn check<'s>(cx: &mut Cx<'s>, name: &str, v: Local<'s>) -> JsResult<bool> {
         "isBoxedPrimitive" => boxed.is_some() || inspect::is_symbol_object(cx, o)?,
         "isDataView" => cx.is_data_view(o),
         "isTypedArray" => cx.typed_array_element(o).is_some(),
-        // isExternal, isKeyObject, isCryptoKey.
+        "isExternal" => class == Some(ObjectClass::External),
+        // isKeyObject, isCryptoKey.
         _ => false,
     })
 }

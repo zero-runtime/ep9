@@ -170,7 +170,7 @@ fn elements_kinds_7_and_8() {
 fn object_classes_36_and_37() {
     const _: () = {
         let all = ObjectClass::ALL;
-        assert!(all.len() == ObjectClass::IntlDurationFormat as usize + 1);
+        assert!(all.len() == ObjectClass::External as usize + 1);
         let mut i = 0;
         while i < all.len() {
             assert!(all[i] as usize == i);
@@ -192,5 +192,6 @@ fn object_classes_36_and_37() {
         ObjectClass::from_id(38),
         Some(ObjectClass::IntlDateTimeFormat)
     );
-    assert_eq!(ObjectClass::from_id(40), None);
+    assert_eq!(ObjectClass::from_id(40), Some(ObjectClass::External));
+    assert_eq!(ObjectClass::from_id(41), None);
 }

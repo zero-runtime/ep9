@@ -46,6 +46,9 @@ fn main() {
     }
     println!("cargo::rustc-env=EP9_FRESHNESS={line}");
     startup_snapshot(Path::new(&out));
+    if std::env::var_os("CARGO_FEATURE_NAPI").is_some() {
+        export_napi(&root.join("crates/ep9_napi/exports.txt"), Path::new(&out));
+    }
 }
 
 /// `startup.snapshot` and the cfg `ep9_snapshot_inside` for `src/snapshot.rs`, if `EP9_SNAPSHOT_FILE`
@@ -61,6 +64,31 @@ fn startup_snapshot(out: &Path) {
         std::fs::copy(&file, out.join("startup.snapshot"))
             .unwrap_or_else(|e| panic!("EP9_SNAPSHOT_FILE={file}: {e}"));
     }
+}
+
+/// The functions of Node-API in the export table of `ep9`, and no other name: native addons look for them
+/// in the program that loads them. The list also keeps the functions: no code of `ep9` calls them.
+fn export_napi(list: &Path, out: &Path) {
+    println!("cargo::rerun-if-changed={}", list.display());
+    let names = std::fs::read_to_string(list).expect("the list of the functions");
+    let names: Vec<&str> = names.lines().filter(|n| !n.is_empty()).collect();
+    let each = |f: fn(&str) -> String| names.iter().map(|n| f(n)).collect::<String>();
+    let (file, text, flag) = if target_is("OS", "macos") {
+        let text = each(|n| format!("_{n}\n"));
+        ("napi.txt", text, "-Wl,-exported_symbols_list,")
+    } else if target_is("OS", "windows") {
+        let text = format!("EXPORTS\n{}", each(|n| format!("    {n}\n")));
+        ("napi.def", text, "/DEF:")
+    } else {
+        // The list alone takes no function out of a library: a build with no LTO needs `-u`.
+        let wanted = each(|n| format!(",-u,{n}"));
+        println!("cargo::rustc-link-arg-bin=ep9=-Wl{wanted}");
+        let text = format!("{{\n{}}};\n", each(|n| format!("  {n};\n")));
+        ("napi.list", text, "-Wl,--dynamic-list=")
+    };
+    let file = out.join(file);
+    std::fs::write(&file, text).expect("the list for the linker");
+    println!("cargo::rustc-link-arg-bin=ep9={flag}{}", file.display());
 }
 
 /// Whether `CARGO_CFG_TARGET_<key>` of the target is `value`.

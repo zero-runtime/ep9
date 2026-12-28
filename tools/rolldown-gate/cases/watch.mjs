@@ -2,7 +2,7 @@
 // library (also the polling), so the events come from the tape; the files are written here all the same.
 import { watch } from 'rolldown';
 import { chokidar, FSWatcher, Watcher } from 'rolldown/utils';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { step } from './lib.mjs';
 
@@ -10,9 +10,13 @@ const root = join(import.meta.dirname, 'watch-files');
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 rmSync(root, { recursive: true, force: true });
 mkdirSync(join(root, 'sub'), { recursive: true });
-const mark = globalThis[Symbol.for('rolldown-gate.mark')]; // see tape.cjs
+// See tape.cjs; there is no tape with --native.
+const mark = globalThis[Symbol.for('rolldown-gate.mark')] ?? (() => {});
+// A file comes into the folder with all its text. (A look of the library between the making of a file and its first
+// byte would give one more event.)
 const write = (name, code) => {
-  writeFileSync(join(root, name), code);
+  writeFileSync(`${root}.next`, code);
+  renameSync(`${root}.next`, join(root, name));
   mark(`wrote ${name}`);
 };
 const remove = (name) => {
@@ -58,6 +62,15 @@ await step('rolldown watch', async () => {
   }
   await w.close();
   await w.close();
+  // Rolldown reads the modules of a build on several threads: transforms that follow each other have no
+  // fixed order, in node too.
+  const kind = (e) => e?.[0] === 'transform';
+  for (let i = 0; i < seen.length; i++) {
+    let end = i;
+    while (kind(seen[end])) end++;
+    if (end > i) seen.splice(i, end - i, ...seen.slice(i, end).sort());
+    i = Math.max(i, end);
+  }
   return seen;
 });
 

@@ -54,6 +54,13 @@ pub struct RuntimeOptions {
     pub load_stats: bool,
     /// `--debug-stress` (a test mode, not in the usage text): `Isolate::debug_stress`.
     pub debug_stress: bool,
+    /// `process.dlopen` and `require` of a `.node` file load native code. Off by default: only the user of
+    /// a program can say that it may run code outside the engine (`ep9 run` says it; `--no-addons` takes it
+    /// back). It does nothing in a build with no feature `napi`.
+    pub addons: bool,
+    /// An exception in a callback of a thread-safe function of an addon below Node-API version 10 is an uncaught
+    /// exception, not a warning (`--force-node-api-uncaught-exceptions-policy`).
+    pub addon_errors: bool,
     /// `--inspect`, `--inspect-brk`: listen for a debugger. `None`: no endpoint.
     pub inspect: Option<InspectOptions>,
 }
@@ -80,6 +87,8 @@ impl Default for RuntimeOptions {
             units: None,
             load_stats: false,
             debug_stress: false,
+            addons: false,
+            addon_errors: false,
             inspect: None,
         }
     }

@@ -53,6 +53,7 @@
 )]
 
 mod abort;
+pub(crate) mod addon;
 mod assert;
 pub(crate) mod buffer;
 pub(crate) mod child;
@@ -70,7 +71,7 @@ mod module;
 mod more;
 mod net_names;
 mod os;
-mod path;
+pub(crate) mod path;
 mod path_win32;
 mod perf_hooks;
 pub(crate) mod process;

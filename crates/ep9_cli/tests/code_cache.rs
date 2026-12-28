@@ -532,6 +532,38 @@ fn inv_f1_runtime_flags() {
     }
 }
 
+/// F1: `--no-addons` takes the condition `node-addons` away, so a package can give another file. The entry of
+/// the one never answers for the other, and the program itself has one entry for both.
+#[test]
+#[cfg(feature = "napi")]
+fn inv_f1_no_addons() {
+    if !has_cache() {
+        return;
+    }
+    let d = Dir::new("f1-addons");
+    let package = r#"{"name":"p","exports":{"node-addons":"./native.js","default":"./plain.js"}}"#;
+    d.write("node_modules/p/package.json", package);
+    let long = "function unused(a, b) { return a.map((x) => x + b).filter(Boolean).join(); }\n";
+    d.write(
+        "node_modules/p/native.js",
+        format!("{long}module.exports = 'native';\n"),
+    );
+    d.write(
+        "node_modules/p/plain.js",
+        format!("{long}module.exports = 'plain';\n"),
+    );
+    d.write("a.cjs", format!("{long}console.log(require('p'));\n"));
+    d.run(&["run", "a.cjs"]).ok("native\n").cold(2);
+    // (The program from the cache, the other file of the package compiled.)
+    d.run(&["run", "--no-addons", "a.cjs"])
+        .ok("plain\n")
+        .counts(1, 1, 1, 1, 0);
+    d.run(&["run", "a.cjs"]).ok("native\n").warm(2);
+    d.run(&["run", "--no-addons", "a.cjs"])
+        .ok("plain\n")
+        .warm(2);
+}
+
 /// F2: each flag of the usage texts has a line here that says why an entry is right with it. A new flag
 /// fails this test until its author knows the answer.
 #[test]
@@ -568,7 +600,15 @@ fn inv_f2_flag_ledger() {
         "--inspect-port",
         "--code-cache",
         "--no-code-cache",
+        // It does nothing.
+        "--expose-gc",
     ];
+    /// The flags of the native addons. The first can lead to another file, never to another unit of a file
+    /// (`inv_f1_no_addons`); the second says what an exception of an addon does.
+    const ADDONS: &[&str] = match cfg!(feature = "napi") {
+        true => &["--no-addons", "--force-node-api-uncaught-exceptions-policy"],
+        false => &[],
+    };
     /// They run no file.
     const NO_FILE: &[&str] = &["--eval", "--reprl", "--help", "--version"];
     /// Flags of other programs.
@@ -579,13 +619,15 @@ fn inv_f2_flag_ledger() {
         for word in help.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
             let word = word.trim_end_matches('-');
             if word.starts_with("--") && word.len() > 2 && !OTHER.contains(&word) {
-                let known = [KEY, NEUTRAL, NO_FILE].iter().any(|l| l.contains(&word));
+                let known = [KEY, NEUTRAL, ADDONS, NO_FILE]
+                    .iter()
+                    .any(|l| l.contains(&word));
                 assert!(known, "{word}: is it in the key of the code cache?");
                 seen.push(word.to_string());
             }
         }
     }
-    for flag in [KEY, NEUTRAL, NO_FILE].concat() {
+    for flag in [KEY, NEUTRAL, ADDONS, NO_FILE].concat() {
         assert!(seen.iter().any(|s| s == flag), "{flag} is no flag any more");
     }
 }

@@ -21,8 +21,7 @@ use super::{Format, Kind};
 /// `.json`, then the `type` of the nearest `package.json` for `.js`). A `.js` file with no
 /// `type`, and a file with no extension, is [`Format::Detect`] (node's syntax detection, stage
 /// 3); a file with another extension is [`Format::Other`]. `.mts`, `.cts` and `.ts` go as `.mjs`,
-/// `.cjs` and `.js` (`typescript.rs`). A `.wasm` file or a `.node` addon is an
-/// error.
+/// `.cjs` and `.js` (`typescript.rs`). A `.wasm` file is an error.
 pub(crate) fn format_of(
     t: Option<ModuleType>,
     path: &Path,
@@ -39,7 +38,8 @@ pub(crate) fn format_of(
         None if path.extension().is_none_or(|e| e == "js" || e == "ts") => Ok(Format::Detect),
         None => Ok(Format::Other),
         Some(ModuleType::Json) => Ok(Format::Json),
-        Some(ModuleType::Wasm | ModuleType::Addon) => {
+        Some(ModuleType::Addon) => Ok(Format::Addon),
+        Some(ModuleType::Wasm) => {
             let what = match kind {
                 Kind::Import => "an ES module import",
                 Kind::Require => "require",
@@ -47,7 +47,7 @@ pub(crate) fn format_of(
             Err(ResolveError::new(
                 "ERR_UNKNOWN_FILE_EXTENSION",
                 format!(
-                    "ep9_rt does not load {} for {what} (WebAssembly modules and addons come after v1)",
+                    "ep9_rt does not load {} for {what} (WebAssembly modules come after v1)",
                     path.display()
                 ),
             ))
