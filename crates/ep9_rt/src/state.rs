@@ -52,7 +52,7 @@ pub(crate) struct Shared {
     pub(crate) uncaught_place: RefCell<Option<String>>,
     /// The lines of its frames, if a `prepareStackTrace` of the program made a `stack` that is no string.
     pub(crate) uncaught_lines: RefCell<Option<String>>,
-    /// The compiled units of `vm.Script` objects (`node/vm.rs`; Rust data by id, rule G-8).
+    /// The compiled units of `vm.Script` objects (`node/vm/`; Rust data by id, rule G-8).
     pub(crate) vm: RefCell<crate::node::vm::Units>,
     /// The URLPatterns (`web/url_pattern.rs`; Rust data by id, rule G-8: the slab of research
     /// 38 section 7, decision 4, while HH-8 is not built).

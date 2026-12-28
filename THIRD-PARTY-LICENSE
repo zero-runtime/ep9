@@ -658,12 +658,12 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           Read from node v24.22.2 (the function text that node prints); its
           tests check the results of v24.22.2, the e2e program those of
           v24.22.1.
-          crates/ep9_rt/src/node/lib/stack.js (the V8 stack API shim of
-          ep9_rt, map M4 W16 piece S1), the default Error.prepareStackTrace
+          crates/ep9_rt/src/node/stack.rs (the V8 stack API of ep9_rt, map M4
+          W16 piece S1, in Rust), the default Error.prepareStackTrace
           (defaultPrepareStackTrace) and the order of prepareStackTraceCallback
           of lib/internal/errors.js. Read from the sources in the node v24.22.1
-          binary; no recorded source commit. The capture, the frame cut and the
-          CallSite parse are ep9's own code.
+          binary; no recorded source commit. The rest of the file is
+          ep9's own code.
           crates/ep9_rt/src/web/encoding/class.rs (TextEncoder and TextDecoder
           of ep9_rt, map M4 W7), from lib/internal/encoding.js (the parts of
           lib/internal/errors.js, lib/internal/validators.js and
@@ -672,12 +672,13 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           results of v24.22.1. No recorded source commit (the file comment
           names the parts that differ). The decoders are ep9's own Rust
           (web/codec.rs).
-          crates/ep9_rt/src/node/lib/vm.js (node:vm of ep9_rt, map M4 W8),
-          the option checks of lib/vm.js (getContextOptions too).
-          Checked against the sources in the node v24.22.2 binary; the e2e
-          programs check the results of v24.22.1. No recorded source commit
-          (the file comment names the parts). The sandbox sync, the arrow
-          lines and the compileFunction wrapper are ep9's own code.
+          crates/ep9_rt/src/node/vm/mod.rs, script.rs and function.rs (node:vm
+          of ep9_rt, map M4 W8, in Rust): lib/vm.js, getHostDefinedOptionId of
+          lib/internal/vm.js, and the arguments of the class ContextifyScript
+          of src/node_contextify.cc. Read from the sources in the node v24.22.1
+          binary; no recorded source commit. The sandbox sync (context.rs), the
+          arrow lines (arrow.rs) and the compileFunction wrapper are ep9's own
+          code.
           crates/ep9_rt/src/node/lib/domexception.js (the global DOMException of
           ep9_rt, map M4 W6 piece P1 CLONE), from
           lib/internal/per_context/domexception.js (the class, its getters, the code
@@ -769,8 +770,8 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           node:module, read from the sources in the node v24.22.1 binary (each
           file comment names its source files and the parts that differ):
           crates/ep9_rt/src/node/lib/module.js, lib/module_hooks.js,
-          lib/module_resolve.js and lib/source_map.js (the last one is V8's
-          SourceMap.js with node's changes; it keeps V8's header). The programs
+          lib/module_resolve.js, and crates/ep9_rt/src/node/source_map.rs (V8's
+          SourceMap.js with node's changes, in Rust; it keeps V8's header). The programs
           of crates/ep9_rt/tests/e2e/module are ep9's own.
           For the tools that start programs, read the same way:
           lib/child_process.js (node:child_process);
@@ -784,7 +785,7 @@ Ported:   crates/ep9_rt/src/web/url/class.rs, url/node_url.rs, url_params.rs,
           poll: libuv, below), fs_cp.js (lib/internal/fs/cp, modified versions of
           fs-extra's copy: its entry is below), and the steps of src/node_file.cc
           in Rust (crates/ep9_rt/src/node/fs/cp.rs, ops.rs).
-Copyright: the header of lib/events.js, lib/path.js, lib/vm.js, buffer/class.rs,
+Copyright: the header of lib/events.js, lib/path.js, vm/*.rs, buffer/class.rs,
           buffer/methods.rs, buffer/exports.rs, lib/fs.js, string_decoder.rs, crypto.rs, lib/module*.js, lib/url.js,
           lib/querystring.js, the lib/internal/streams files and
           lib/internal/http/server.js: "Copyright

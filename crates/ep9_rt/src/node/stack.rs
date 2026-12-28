@@ -8,7 +8,7 @@
 //!        │
 //!  first read of `stack` ─► get ─► node's order (prepareStackTraceCallback of lib/internal/errors.js):
 //!        │                    1  prepareStackTrace of globalThis.Error of the realm     ┐ f(error, CallSite[]):
-//!        │                    2  prepareStackTrace of %Error% of the main realm         ┘ lib/stack.js
+//!        │                    2  prepareStackTrace of %Error% of the main realm         ┘ [`sites`]
 //!        │                    3  the text here: the first line from `name` and `message` as they are
 //!        │                       now, then the lines of the frames
 //!        ▼
@@ -23,7 +23,13 @@
 //!
 //! Realms: a host function runs in its own realm (H20 R5), so the accessor, the record ([`install`]) and
 //! the CallSite objects of an error belong to the realm in which it was made. A node:vm context has its
-//! own set (`vm.rs`) with no `prepareStackTrace`, as in node.
+//! own set (`vm/context.rs`) with no `prepareStackTrace`, as in node.
+//!
+//! A CallSite object has 2 private fields: the frames of its error, which no program sees, and its place in
+//! them. The class `CallSite` of a realm is made with its first CallSite.
+//!
+//! [`prepare_stack_trace`] is a port of node's `defaultPrepareStackTrace` (`lib/internal/errors.js`, v24.22.1).
+//! MIT (THIRD-PARTY-LICENSE, "Node.js").
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -36,20 +42,29 @@ use std::cell::Cell;
 
 use ep9_bytecode::sha256::{self, Sha256};
 use ep9_vm::{
-    Args, Cx, ErrorKind, IntrinsicId, JsFunction, JsObject, JsResult, JsStr, JsString, Local,
-    PropertyDescriptor, StackHooks,
+    Args, Cx, ErrorKind, HostTable, IntrinsicId, JsArray, JsFunction, JsKey, JsObject, JsResult,
+    JsStr, JsString, Local, PropAttrs, PropertyDescriptor, StackHooks, WellKnownSymbol,
 };
 
-use super::run_lib;
+use super::errors;
 
 /// V8's first value of `Error.stackTraceLimit`.
 const LIMIT: i32 = 10;
 
-/// The keys of the record of a realm: the main realm's %Error%, node's default function, and what
-/// `lib/stack.js` gave (made at the first use).
+/// The keys of the record of a realm: the main realm's %Error%, node's default function, the shared private names
+/// of CallSite's fields, and what is made at its first use: a CallSite of no frame, the model of the others. The
+/// main realm has `Array.prototype.join` too, as it was before any program.
 const MAIN: &str = "main";
 const DEFAULT: &str = "default";
-const SITES: &str = "sites";
+const FRAMES_KEY: &str = "frames";
+const PLACE_KEY: &str = "place";
+const SITE: &str = "site";
+const JOIN: &str = "join";
+
+/// Where the main realm keeps its record (ECMA-262 27.1.6.2): no JS code gets it, and `Main::of` finds it even
+/// after a program replaces `Error.prepareStackTrace`.
+const HIDDEN: IntrinsicId = IntrinsicId::AsyncFromSyncIteratorPrototype;
+const HIDDEN_KEY: WellKnownSymbol = WellKnownSymbol::SPLIT;
 
 std::thread_local! {
     /// A text is being made on this thread (V8's `Isolate::formatting_stack_trace`).
@@ -71,14 +86,27 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>, main: Option<Main<'s>>) -> JsResult<(
                 "prepareStackTrace",
                 PropertyDescriptor::data(f.into(), true, false, true),
             )?;
+            let arrays = cx.intrinsic(IntrinsicId::ArrayPrototype);
+            let join = cx.get(arrays, JOIN)?;
+            cx.create_data_property_or_throw(record, JOIN, join)?;
+            let frames = cx.new_private_name("#frames");
+            let place = cx.new_private_name("#i");
+            let hidden = cx.intrinsic(HIDDEN);
+            let sym = cx.well_known_symbol(HIDDEN_KEY);
+            let fixed = PropertyDescriptor::data(record.into(), false, false, false);
+            cx.define_property_or_throw(hidden, sym, fixed)?;
             Main {
                 error,
                 default: f.into(),
+                frames,
+                place,
             }
         }
     };
     cx.create_data_property_or_throw(record, MAIN, main.error)?;
     cx.create_data_property_or_throw(record, DEFAULT, main.default)?;
+    cx.create_data_property_or_throw(record, FRAMES_KEY, main.frames.value())?;
+    cx.create_data_property_or_throw(record, PLACE_KEY, main.place.value())?;
     // Each error has its own accessor, as in V8 13.6; the one of the proposal is not there.
     let proto = cx.intrinsic(IntrinsicId::ErrorPrototype);
     cx.delete(proto, "stack")?;
@@ -113,22 +141,39 @@ pub(crate) fn install<'s>(cx: &mut Cx<'s>, main: Option<Main<'s>>) -> JsResult<(
 pub(crate) struct Main<'s> {
     error: Local<'s, JsObject>,
     default: Local<'s>,
+    frames: Local<'s, JsKey>,
+    place: Local<'s, JsKey>,
 }
 
 impl<'s> Main<'s> {
     /// From the main realm, where `cx` is now.
     pub(crate) fn of(cx: &mut Cx<'s>) -> JsResult<Main<'s>> {
         let error = cx.intrinsic(IntrinsicId::Error);
-        // (only a hint: with another function there, the text is made with CallSite objects. A function of
-        // the program is never the default, or the errors of the context would not call it.)
-        let own = cx.get_own_property(error, "prepareStackTrace")?;
-        let f = own.and_then(|d| d.value).unwrap_or(Local::undefined());
-        let default = match cx.closure_data(f).as_object() {
-            Some(record) => cx.get_own_property(record, DEFAULT)?.and_then(|d| d.value),
-            None => None,
+        let hidden = cx.intrinsic(HIDDEN);
+        let sym = cx.well_known_symbol(HIDDEN_KEY);
+        let own = cx.get_own_property(hidden, sym)?.and_then(|d| d.value);
+        let Some(record) = own.and_then(|v| v.as_object()) else {
+            return Err(cx.throw_error(ErrorKind::Error, "ep9_rt: the stack API has no record"));
         };
-        let default = default.unwrap_or(Local::undefined());
-        Ok(Main { error, default })
+        let default = cx
+            .get_own_property(record, DEFAULT)?
+            .and_then(|d| d.value)
+            .unwrap_or(Local::undefined());
+        let key = |cx: &mut Cx<'s>, name: &str| -> JsResult<Local<'s, JsKey>> {
+            let v = cx.get_own_property(record, name)?.and_then(|d| d.value);
+            match v.and_then(|v| cx.as_key(v)) {
+                Some(k) => Ok(k),
+                None => Err(cx.throw_error(ErrorKind::Error, "ep9_rt: CallSite has no field key")),
+            }
+        };
+        let frames = key(cx, FRAMES_KEY)?;
+        let place = key(cx, PLACE_KEY)?;
+        Ok(Main {
+            error,
+            default,
+            frames,
+            place,
+        })
     }
 }
 
@@ -234,14 +279,8 @@ fn format<'s>(
         };
         return with_lines(cx, &lines, head);
     }
-    let (frames, count) = cx.stack_frames(holder);
-    let sites = sites(cx, r)?;
-    let trace = cx.call(
-        sites,
-        Local::undefined(),
-        &[frames.into(), Local::int32(count as i32)],
-    )?;
-    cx.call(f, error, &[holder.into(), trace])
+    let trace = sites(cx, r, holder)?;
+    cx.call(f, error, &[holder.into(), trace.into()])
 }
 
 /// The text `head` with the `lines` of the frames: one flat string (less memory than a pair), if the units
@@ -354,48 +393,184 @@ fn made_message<'s>(cx: &mut Cx<'s>, e: Local<'s, JsObject>) -> JsResult<Local<'
 
 // ---- CallSite objects ----------------------------------------------------------------------------
 
-/// The function `(frames, count) -> CallSite[]` of `lib/stack.js` in the realm of `record`.
-fn sites<'s>(cx: &mut Cx<'s>, record: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    lib_function(cx, record, SITES)
-}
-
-/// A function of `lib/stack.js`: kept in the record, or the file runs now. A host function runs in its own
-/// realm, so the file runs in the record's realm.
-fn lib_function<'s>(
+/// The CallSite objects of the frames of `holder`: a new Array.
+fn sites<'s>(
     cx: &mut Cx<'s>,
     record: Local<'s, JsObject>,
-    key: &str,
-) -> JsResult<Local<'s>> {
-    let f = cx.get(record, key)?;
-    if f.is_callable() {
-        return Ok(f);
+    holder: Local<'s, JsObject>,
+) -> JsResult<Local<'s, JsArray>> {
+    let (frames, count) = cx.stack_frames(holder);
+    let like = site_model(cx, record)?;
+    let trace = cx.new_array();
+    for i in 0..count {
+        cx.poll_interrupt()?;
+        let place = Local::int32(i as i32);
+        let site = match cx.new_object_from(like, &[frames.into(), place]) {
+            Some(site) => site,
+            None => new_site(cx, like, frames, place)?,
+        };
+        cx.put_element(trace, i.into(), site.into(), count.into())?;
     }
-    let make = run_lib(cx, "ep9:stack", include_str!("lib/stack.js"))?;
-    let site = cx.new_builtin_closure(site_part, "", 3, Local::undefined());
-    let marked = cx.new_builtin_closure(marked_error, "", 1, Local::undefined());
-    let made = cx.call(make, Local::undefined(), &[site.into(), marked.into()])?;
-    if let Some(made) = made.as_object() {
-        for key in [SITES, "prepare"] {
-            let f = cx.get(made, key)?;
-            cx.create_data_property_or_throw(record, key, f)?;
+    Ok(trace)
+}
+
+/// [`Cx::new_object_from`] with the steps, for a model that a program changed.
+#[cold]
+fn new_site<'s>(
+    cx: &mut Cx<'s>,
+    like: Local<'s, JsObject>,
+    frames: Local<'s, JsObject>,
+    place: Local<'s>,
+) -> JsResult<Local<'s, JsObject>> {
+    let keys = [0, 1].map(|i| cx.field_key(like, i));
+    let ([Some(of_frames), Some(of_place)], Some(proto)) =
+        (keys, cx.get_prototype_of(like)?.as_object())
+    else {
+        return Err(cx.throw_type_error("ep9_rt: a CallSite with no fields"));
+    };
+    Ok(cx.new_template(proto, &[(of_frames, frames.into()), (of_place, place)]))
+}
+
+/// The model of the CallSite objects of the realm of `record`, which no program gets. A host function runs in
+/// its own realm, so the class is one of that realm.
+fn site_model<'s>(cx: &mut Cx<'s>, record: Local<'s, JsObject>) -> JsResult<Local<'s, JsObject>> {
+    if let Some(like) = cx.get(record, SITE)?.as_object() {
+        return Ok(like);
+    }
+    let key = |cx: &mut Cx<'s>, name: &str| -> JsResult<Local<'s, JsKey>> {
+        let v = cx.get(record, name)?;
+        match cx.as_key(v) {
+            Some(k) => Ok(k),
+            None => Err(cx.throw_type_error("ep9_rt: a CallSite with no field key")),
+        }
+    };
+    let names = [key(cx, FRAMES_KEY)?, key(cx, PLACE_KEY)?];
+    let none = Local::undefined();
+    let data = cx.new_record(&[none; 3]);
+    let class = cx.new_host_class(call_site, data, None)?;
+    let fixed = PropertyDescriptor {
+        writable: Some(false),
+        ..PropertyDescriptor::default()
+    };
+    cx.define_property_or_throw(class, "prototype", fixed)?;
+    let Some(proto) = cx.get(class, "prototype")?.as_object() else {
+        return Err(cx.throw_type_error("ep9_rt: a class with no prototype"));
+    };
+    let like = cx.new_template(proto, &names.map(|name| (name, none)));
+    let [frames, place] = names;
+    for (i, v) in (0..).zip([like.into(), frames.value(), place.value()]) {
+        if !cx.set_dense_item(data, i, v) {
+            cx.create_data_property_index_or_throw(data, i, v)?;
         }
     }
-    cx.get(record, key)
+    cx.create_data_property_or_throw(record, SITE, like)?;
+    Ok(like)
+}
+
+/// The names of the methods of a CallSite: `WHAT` of [`site_part`] is the place here.
+const PARTS: [&str; 22] = [
+    "getColumnNumber",
+    "getEnclosingColumnNumber",
+    "getEnclosingLineNumber",
+    "getEvalOrigin",
+    "getFileName",
+    "getFunction",
+    "getFunctionName",
+    "getLineNumber",
+    "getMethodName",
+    "getPosition",
+    "getPromiseIndex",
+    "getScriptNameOrSourceURL",
+    "getScriptHash",
+    "getThis",
+    "getTypeName",
+    "isAsync",
+    "isConstructor",
+    "isEval",
+    "isNative",
+    "isPromiseAll",
+    "isToplevel",
+    "toString",
+];
+
+/// The class `CallSite`. Its functions have as data [model, name of the frames, name of the place].
+fn call_site(t: &mut HostTable) {
+    t.function_class("CallSite", 0, no_call_site);
+    macro_rules! parts {
+        ($($what:literal)*) => {$(
+            // (V8: a program cannot write or delete them)
+            t.method(PARTS[$what], 0, site_method::<$what>).attrs(PropAttrs::NONE);
+        )*};
+    }
+    parts!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21);
+}
+
+/// `CallSite(..)` and `new CallSite(..)` of a program: V8's `UnsupportedThrower`.
+fn no_call_site<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Err(cx.throw_error(ErrorKind::Error, "Not supported"))
+}
+
+fn site_method<'s, const WHAT: usize>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = cx.closure_data(args.callee());
+    site_part(cx, this, data, WHAT)
+}
+
+/// The two fields of a CallSite: `None` for any other value.
+fn site_fields<'s>(cx: &Cx<'s>, this: Local<'s>, data: Local<'s>) -> Option<[Local<'s>; 2]> {
+    let data = data.as_array()?;
+    let like = cx.dense_element(data, 0)?.as_object()?;
+    if let (Some(frames), Some(i)) = (cx.field_of(this, like, 0), cx.field_of(this, like, 1)) {
+        return Some([frames, i]);
+    }
+    let key = |i| cx.as_key(cx.dense_element(data, i)?);
+    let (frames, i) = (key(1)?, key(2)?);
+    Some([cx.private_get(this, frames)?, cx.private_get(this, i)?])
+}
+
+/// The error of the method `name` for a receiver that is no CallSite (the texts of V8).
+#[cold]
+fn no_site<'s>(cx: &mut Cx<'s>, this: Local<'s>, name: &str) -> JsResult<Local<'s>> {
+    // (so V8 writes it)
+    let name = match name {
+        "getScriptNameOrSourceURL" => "getScriptNameOrSourceUrl",
+        name => name,
+    };
+    if this.is_object() && !cx.is_proxy(this) {
+        let text = format!("CallSite method {name} expects CallSite as receiver");
+        return Err(cx.throw_type_error(&text));
+    }
+    let shown = shown_value(cx, this)?;
+    let text = format!("Method {name} called on incompatible receiver {shown}");
+    Err(cx.throw_type_error(&text))
+}
+
+/// The text of a value in a message of V8 that runs no code of the program.
+fn shown_value<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<String> {
+    if v.is_object() {
+        return Ok("[object Object]".to_owned());
+    }
+    match v.as_symbol() {
+        Some(symbol) => {
+            let text = cx.descriptive_string(symbol)?;
+            cx.to_rust_string(text)
+        }
+        None => cx.to_rust_string(v),
+    }
 }
 
 /// Whether `e` is one of node's own errors: its note is true ([`host_mark`]).
 fn is_coded<'s>(cx: &Cx<'s>, e: Local<'s>) -> bool {
     cx.error_note(e).as_bool() == Some(true)
-}
-
-/// `isMarked(e)` of `lib/stack.js`: node's `kIsNodeError in e`.
-fn marked_error<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    Ok(Local::boolean(is_coded(cx, args.get(0))))
 }
 
 /// `n.mark(e)` for the JS files of node: `e` is one of node's own errors, so its text has its `code`
@@ -412,20 +587,22 @@ pub(crate) fn host_mark<'s>(
     Ok(args.get(0))
 }
 
-/// `part(frames, i, what)` of `lib/stack.js`: what the method number `what` of CallSite `i` gives.
+/// What the method number `what` of the CallSite `this` gives.
 fn site_part<'s>(
     cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
+    this: Local<'s>,
+    data: Local<'s>,
+    what: usize,
 ) -> JsResult<Local<'s>> {
+    let Some([frames, i]) = site_fields(cx, this, data) else {
+        return no_site(cx, this, PARTS.get(what).copied().unwrap_or_default());
+    };
     let number = |n: Option<u32>| n.map_or(Local::null(), |n| Local::number(f64::from(n)));
-    let frame = args
-        .get(0)
+    let frame = frames
         .as_object()
-        .zip(args.get(1).as_number())
+        .zip(i.as_number())
         .and_then(|(frames, i)| cx.stack_frame(frames, i as u32));
-    let (Some(f), Some(what)) = (frame, args.get(2).as_number()) else {
+    let Some(f) = frame else {
         return Ok(Local::undefined());
     };
     // A name that a program sees: null if there is none, but undefined for the file of eval code.
@@ -437,8 +614,8 @@ fn site_part<'s>(
         None if f.is_eval() => Ok(Local::undefined()),
         s => text(cx, s),
     };
-    // The order of `lib/stack.js`.
-    match what as u32 {
+    // The order of [`PARTS`].
+    match what {
         0 => Ok(number(f.line_column(cx).map(|(_, c)| c))),
         1 => Ok(number(f.start_line_column(cx).map(|(_, c)| c))),
         2 => Ok(number(f.start_line_column(cx).map(|(l, _)| l))),
@@ -492,7 +669,14 @@ fn site_part<'s>(
     }
 }
 
-/// `Error.prepareStackTrace(error, trace)` of node (`ErrorPrepareStackTrace`), called by a program.
+/// `Error.prepareStackTrace(error, trace)` of node (`ErrorPrepareStackTrace`), called by a program:
+///
+/// ```text
+/// const errorString = (kIsNodeError in error) ? `${error.name} [${error.code}]: ${error.message}`
+///                                             : ErrorPrototypeToString(error);
+/// if (trace.length === 0) return errorString;
+/// return `${errorString}\n    at ${ArrayPrototypeJoin(trace, '\n    at ')}`;
+/// ```
 fn prepare_stack_trace<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -500,6 +684,27 @@ fn prepare_stack_trace<'s>(
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
     let r = record(cx, args.callee())?;
-    let f = lib_function(cx, r, "prepare")?;
-    cx.call(f, Local::undefined(), &[args.get(0), args.get(1)])
+    let (error, trace) = (args.get(0), args.get(1));
+    let Some(e) = error.as_object() else {
+        let shown = shown_value(cx, error)?;
+        return Err(cx.throw_type_error(&format!(
+            "Cannot use 'in' operator to search for 'Symbol(kIsNodeError)' in {shown}"
+        )));
+    };
+    let mark = errors::is_node_error_symbol(cx)?;
+    let head = if cx.has_property(e, mark)? || is_coded(cx, error) {
+        coded_head(cx, e)?
+    } else {
+        error_string(cx, e)?
+    };
+    let length = cx.get_v(trace, "length")?;
+    if length.as_number() == Some(0.0) {
+        return Ok(head.into());
+    }
+    let join = cx.get(r, JOIN)?;
+    let between = cx.new_string("\n    at ")?;
+    let lines = cx.call(join, trace, &[between.into()])?;
+    let lines = cx.to_string(lines)?;
+    let head = cx.string_concat(head, between)?;
+    Ok(cx.string_concat(head, lines)?.into())
 }

@@ -77,5 +77,5 @@ show('cachedData given', () => new vm.Script('1', { cachedData: new Uint8Array(2
 show('createCachedData', () => s.createCachedData() instanceof Uint8Array);
 show('Script.length', () => vm.Script.length);
 show('proto keys', () => Object.getOwnPropertyNames(vm.Script.prototype).join());
-// measureMemory is not built (lib/vm.js).
+// measureMemory is not built (node/vm/mod.rs).
 show('exports', () => Object.keys(vm).filter((k) => k !== 'measureMemory').join());

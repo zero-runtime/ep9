@@ -31,7 +31,7 @@
 // ep9 changes: no primordials, no debug log, no watch mode, no package map, no permission model and no
 // --preserve-symlinks; no warning proxy as the prototype of the exports in a cycle; the caches of stat
 // and realpath are not here. The resolution of `exports` and `imports` is in module_resolve.js, the
-// hooks are in module_hooks.js, the class SourceMap is in source_map.js: each loads at its first use.
+// hooks are in module_hooks.js: each loads at its first use. The class SourceMap is Rust (source_map.rs).
 //
 // The completion value is a function (n) -> { Module, and the functions of `Hook` in module/class.rs }.
 (function (n) {
@@ -1323,32 +1323,7 @@
     return undefined;
   };
 
-  // The class of source_map.js, behind a class of the same form: a program that reads the exports of
-  // this module does not load it.
-  let RealSourceMap;
-  const kMap = new WeakMap();
-  Module.SourceMap = class SourceMap {
-    constructor(payload, { lineLengths } = kEmptyObject) {
-      RealSourceMap ??= n.part('sourceMap')(n);
-      kMap.set(this, new RealSourceMap(payload, { lineLengths }));
-    }
-
-    get payload() {
-      return kMap.get(this).payload;
-    }
-
-    get lineLengths() {
-      return kMap.get(this).lineLengths;
-    }
-
-    findEntry(lineOffset, columnOffset) {
-      return kMap.get(this).findEntry(lineOffset, columnOffset);
-    }
-
-    findOrigin(lineNumber, columnNumber) {
-      return kMap.get(this).findOrigin(lineNumber, columnNumber);
-    }
-  };
+  Module.SourceMap = n.sourceMap();
 
   Module.getSourceMapsSupport = function getSourceMapsSupport() {
     // Return a read-only object.

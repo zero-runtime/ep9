@@ -50,7 +50,7 @@ Error: kill ESRCH
 }
 ENOENT chdir true /no/such/folder true true
 at EventEmitter.setMaxListeners (node:events)
-at isContext (node:vm)
+at Object.createContext (node:vm)
 at Object.isContext (node:vm)
 false,true,true,TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received type number (1)
 TypeError [ERR_INVALID_ARG_TYPE]: The "path" argument must be of type string. Received an instance of Object ERR_INVALID_ARG_TYPE true false

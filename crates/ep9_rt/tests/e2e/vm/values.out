@@ -1,0 +1,563 @@
+code of compileFunction
+  undefined: TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received undefined
+  null: TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type number (4294967296)
+  "x": function
+  true: TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received function 
+params
+  undefined, []: function
+  null: TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received an instance of Object
+  function: TypeError ERR_INVALID_ARG_TYPE The "params" argument must be an instance of Array. Received function 
+a param
+  undefined: TypeError ERR_INVALID_ARG_TYPE The "params[1]" argument must be of type string. Received undefined
+  null: TypeError ERR_INVALID_ARG_TYPE The "params[1]" argument must be of type string. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "params[1]" argument must be of type string. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "params[1]" argument must be of type string. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "params[1]" argument must be of type string. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "params[1]" argument must be of type string. Received type number (4294967296)
+  "x": function
+  true: TypeError ERR_INVALID_ARG_TYPE The "params[1]" argument must be of type string. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "params[1]" argument must be of type string. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "params[1]" argument must be of type string. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "params[1]" argument must be of type string. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "params[1]" argument must be of type string. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "params[1]" argument must be of type string. Received function 
+options of compileFunction
+  undefined, {}: function
+  null: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type symbol (Symbol(s))
+  []: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function 
+compileFunction filename
+  undefined, "x": function
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (4294967296)
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received function 
+compileFunction columnOffset
+  undefined, 0, 1: function
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received null
+  1.5: RangeError ERR_OUT_OF_RANGE The value of "options.columnOffset" is out of range. It must be an integer. Received 1.5
+  2**32: RangeError ERR_OUT_OF_RANGE The value of "options.columnOffset" is out of range. It must be >= -2147483648 && <= 2147483647. Received 4294967296
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received function 
+compileFunction lineOffset
+  undefined, 0, 1: function
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received null
+  1.5: RangeError ERR_OUT_OF_RANGE The value of "options.lineOffset" is out of range. It must be an integer. Received 1.5
+  2**32: RangeError ERR_OUT_OF_RANGE The value of "options.lineOffset" is out of range. It must be >= -2147483648 && <= 2147483647. Received 4294967296
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received function 
+compileFunction cachedData
+  undefined: function
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received function 
+compileFunction produceCachedData
+  undefined, true: function
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type string ('x')
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received function 
+compileFunction parsingContext
+  undefined: function
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.parsingContext" property must be an instance of Context. Received function 
+compileFunction contextExtensions
+  undefined, []: function
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received an instance of Object
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions" property must be an instance of Array. Received function 
+compileFunction importModuleDynamically
+  undefined, function: function
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received an instance of Array
+an extension
+  undefined: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received undefined
+  null: 0
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received type symbol (Symbol(s))
+  {}: function
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.contextExtensions[0]" property must be of type object. Received function 
+Script filename
+  undefined, "x": object
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type number (4294967296)
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.filename" property must be of type string. Received function 
+Script columnOffset
+  undefined, 0, 1: object
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received null
+  1.5: RangeError ERR_OUT_OF_RANGE The value of "options.columnOffset" is out of range. It must be an integer. Received 1.5
+  2**32: RangeError ERR_OUT_OF_RANGE The value of "options.columnOffset" is out of range. It must be >= -2147483648 && <= 2147483647. Received 4294967296
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.columnOffset" property must be of type number. Received function 
+Script lineOffset
+  undefined, 0, 1: object
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received null
+  1.5: RangeError ERR_OUT_OF_RANGE The value of "options.lineOffset" is out of range. It must be an integer. Received 1.5
+  2**32: RangeError ERR_OUT_OF_RANGE The value of "options.lineOffset" is out of range. It must be >= -2147483648 && <= 2147483647. Received 4294967296
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.lineOffset" property must be of type number. Received function 
+Script cachedData
+  undefined: object
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.cachedData" property must be an instance of Buffer, TypedArray, or DataView. Received function 
+Script produceCachedData
+  undefined, true: object
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type string ('x')
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.produceCachedData" property must be of type boolean. Received function 
+Script importModuleDynamically
+  undefined, function: object
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received an instance of Array
+runInNewContext displayErrors
+  undefined, true: 1
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type string ('x')
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.displayErrors" property must be of type boolean. Received function 
+runInNewContext breakOnSigint
+  undefined: 1
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type string ('x')
+  true: 0
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.breakOnSigint" property must be of type boolean. Received function 
+runInNewContext timeout
+  undefined: 1
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received null
+  0: RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 1 && <= 4294967295. Received 0
+  1: 0
+  1.5: RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be an integer. Received 1.5
+  2**32: RangeError ERR_OUT_OF_RANGE The value of "options.timeout" is out of range. It must be >= 1 && <= 4294967295. Received 4294967296
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.timeout" property must be of type number. Received function 
+runInNewContext contextName
+  undefined, "x": 1
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received type number (4294967296)
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.contextName" property must be of type string. Received function 
+runInNewContext contextOrigin
+  undefined, "x": 1
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received type number (4294967296)
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.contextOrigin" property must be of type string. Received function 
+runInNewContext contextCodeGeneration
+  undefined, {}: 1
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received type symbol (Symbol(s))
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration" property must be of type object. Received function 
+runInNewContext microtaskMode
+  undefined: 1
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 'x'
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.microtaskMode" property must be of type string. Received function 
+contextCodeGeneration.strings
+  undefined, true: 1
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.strings" property must be of type boolean. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.strings" property must be of type boolean. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.strings" property must be of type boolean. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.strings" property must be of type boolean. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.strings" property must be of type boolean. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.strings" property must be of type boolean. Received type string ('x')
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.strings" property must be of type boolean. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.strings" property must be of type boolean. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.strings" property must be of type boolean. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.strings" property must be of type boolean. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.strings" property must be of type boolean. Received function 
+codeGeneration.strings
+  undefined, true: object
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received type string ('x')
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.strings" property must be of type boolean. Received function 
+contextCodeGeneration.wasm
+  undefined, true: 1
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.wasm" property must be of type boolean. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.wasm" property must be of type boolean. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.wasm" property must be of type boolean. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.wasm" property must be of type boolean. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.wasm" property must be of type boolean. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.wasm" property must be of type boolean. Received type string ('x')
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.wasm" property must be of type boolean. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.wasm" property must be of type boolean. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.wasm" property must be of type boolean. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.wasm" property must be of type boolean. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.contextCodeGeneration.wasm" property must be of type boolean. Received function 
+codeGeneration.wasm
+  undefined, true: object
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.wasm" property must be of type boolean. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.wasm" property must be of type boolean. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.wasm" property must be of type boolean. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.wasm" property must be of type boolean. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.wasm" property must be of type boolean. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.wasm" property must be of type boolean. Received type string ('x')
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.wasm" property must be of type boolean. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.wasm" property must be of type boolean. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.wasm" property must be of type boolean. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.wasm" property must be of type boolean. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration.wasm" property must be of type boolean. Received function 
+createContext name
+  undefined, "x": object
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type number (4294967296)
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.name" property must be of type string. Received function 
+createContext origin
+  undefined, "x": object
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received type number (4294967296)
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.origin" property must be of type string. Received function 
+createContext codeGeneration
+  undefined, {}: object
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received type symbol (Symbol(s))
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options.codeGeneration" property must be of type object. Received function 
+createContext microtaskMode
+  undefined: object
+  null: TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received null
+  0: TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 0
+  1: TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 1
+  1.5: TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 1.5
+  2**32: TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 4294967296
+  "x": TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 'x'
+  true: TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received true
+  1n: TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received 1n
+  symbol: TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received Symbol(s)
+  {}: TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received {}
+  []: TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received []
+  function: TypeError ERR_INVALID_ARG_VALUE The property 'options.microtaskMode' must be one of: 'afterEvaluate', undefined. Received [Function (anonymous)]
+createContext importModuleDynamically
+  undefined, function: object
+  null: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received type symbol (Symbol(s))
+  {}: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received an instance of Object
+  []: TypeError ERR_INVALID_ARG_TYPE The "options.importModuleDynamically" property must be of type function. Received an instance of Array
+createContext
+  undefined, {}, []: object
+  null: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type symbol (Symbol(s))
+  function: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received function 
+options of createContext
+  undefined, {}: object
+  null: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type symbol (Symbol(s))
+  []: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function 
+isContext
+  undefined: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received undefined
+  null: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type symbol (Symbol(s))
+  {}, []: true
+  function: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received function 
+context of runInContext
+  undefined: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received undefined
+  null: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type symbol (Symbol(s))
+  {}, []: 1
+  function: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received function 
+context of script.runInContext
+  undefined: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received undefined
+  null: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type number (4294967296)
+  "x": TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type string ('x')
+  true: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received type symbol (Symbol(s))
+  {}, []: 1
+  function: TypeError ERR_INVALID_ARG_TYPE The "object" argument must be of type object. Received function 
+options of runInThisContext
+  undefined, "x", {}: 7
+  null: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received null
+  0: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (0)
+  1: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1)
+  1.5: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (1.5)
+  2**32: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type number (4294967296)
+  true: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type boolean (true)
+  1n: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type bigint (1n)
+  symbol: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received type symbol (Symbol(s))
+  []: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received an instance of Array
+  function: TypeError ERR_INVALID_ARG_TYPE The "options" argument must be of type object. Received function 
+code of runInThisContext
+  undefined, []: undefined
+  null: null
+  0, "x": 0
+  1, 1n: 1
+  1.5: 1.5
+  2**32: 4294967296
+  true: true
+  symbol: TypeError undefined Cannot convert a Symbol value to a string
+  {}: SyntaxError undefined Unexpected identifier 'Object'
+  function: () => 0
+sum 3
+no params 2
+the function ["",3,true]
+scopes 6
+a context [4,"undefined",true,false]
+a body that ends early SyntaxError undefined Unexpected token '}' true
+did not run undefined
+a comment at the end undefined
+new.target undefined
+strict undefined
+two of one name 2
+let of a param SyntaxError undefined Identifier 'a' has already been declared true
+names 3
+reads of a param [2,2]
+replaced methods of Array 2

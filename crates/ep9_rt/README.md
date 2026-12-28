@@ -552,15 +552,15 @@ file, ep9 makes the folder again, with those above it; node leaves it away.
   has its default export and one named export per property (copies until HH-3). Any other id of
   the built-in table throws `ERR_UNKNOWN_BUILTIN_MODULE`.
 - The globals `process` (an accessor, as node's) and `console` are made at their first read.
-- The stack trace API of V8 (`src/node/stack.rs`, `lib/stack.js`; the VM side is
+- The stack trace API of V8 (`src/node/stack.rs`; the VM side is
   `crates/ep9_vm/src/stack_frames.rs` and `abi/stack.rs`): each error, also one of the engine, and
   each object of `Error.captureStackTrace(obj, fn)` keeps its frames as data (at most
   `Error.stackTraceLimit`, 10; what runs, no text) and gets node's own accessor `stack` (`{ get,
   set }`, not enumerable). The first read of `stack` makes the value:
   `Error.prepareStackTrace(error, callSites)` of the realm's `Error`, then the one of the main
   realm; if there is only node's default function, the text with the first line from `name` and
-  `message` AS THEY ARE THEN. A write replaces the value. `lib/stack.js` makes the CallSite
-  objects, at the first call that needs them. In a node:vm context `Error` has no
+  `message` AS THEY ARE THEN. A write replaces the value. The class
+  `CallSite` of a realm is made at the first call that needs it. In a node:vm context `Error` has no
   `prepareStackTrace`, as in node.
 - The name of a function that has none (`o.a = b || function () {}` gives `o.a`) comes from the text in front of
   it, 1,000 bytes at most; in a list or a group the text behind it counts too.
@@ -1071,28 +1071,30 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 ## node:vm (map M4 W8)
 
 - A context is a realm of the isolate (`Cx::create_realm`, `Cx::with_realm`; the public API).
-  `src/node/vm.rs` makes the realm (with V8's `console`, whose methods do nothing), compiles
-  and runs; `src/node/lib/vm.js` holds `Script`, `createContext`, `isContext`, the `runIn*`
-  functions, `compileFunction`, `constants` and the order of node's argument checks (a port of
-  node's `lib/vm.js`, MIT: `THIRD-PARTY-LICENSE`) on the errors and checks of `src/node/errors/`.
+  All of it is Rust (`src/node/vm/`; a port of node's `lib/vm.js`, MIT: `THIRD-PARTY-LICENSE`):
+  `mod.rs` the exports and `createContext`, `context.rs` the realm (with V8's `console`, whose
+  methods do nothing) and the sync with the sandbox, `script.rs` the classes and the `runIn*`
+  functions, `function.rs` `compileFunction`, `compile.rs` the compile, the run and `import()`,
+  `arrow.rs` the arrow lines. The order of the checks and of the reads of the options is node's,
+  and so are the calls: `vm.runInThisContext` calls `Script.prototype.runInThisContext`, and that
+  the `runInContext` of the parent class, if a program replaced them.
 - The sandbox object is not the global object of the context. The global reads and writes it
-  through accessors (one per own key of the sandbox, made on each entry; functions of the
-  context's realm, strict, that read the sandbox with a plain `[[Get]]` and write it with the
-  realm's own `Reflect.set`, so a read makes no call into the main realm; their maker is
-  compiled once per runtime) and through a Proxy as its prototype (any other name). A `var` or
+  through accessors (one per own key of the sandbox, made on each entry; host functions of the
+  context's realm that read the sandbox with a plain `[[Get]]` and write it as `Reflect.set`
+  does) and through a Proxy as its prototype (any other name). A `var` or
   `function` of the context is copied to the sandbox on each exit as a plain data property; a
   property that the context defines (data or accessor) keeps its descriptor. The exit reads no
   getter of the sandbox, and a throw of the run wins over a throw of the exit.
 - The entry skips its walk over the keys of the sandbox, and the exit its walk over the keys of
   the global, when nothing that the walk reads changed since the last walk: the same own keys
-  in the same order, each accessor still in place, no accessor made or removed (`lib/vm.js`
+  in the same order, each accessor still in place, no accessor made or removed (`context.rs`
   `enter` and `exit` give the reason). The entry then only copies the sandbox values of the
   context's `var` names, and the exit only copies the context's own names. A Proxy sandbox
   always gets the walks (its traps run at each read).
 - Errors have node's arrow lines (`file:line`, the source line, `^`) before the stack: a
   SyntaxError always; a thrown error when `displayErrors` is true and its first frame is in
   the script's file. node marks the throw, but ep9's stack names where the error was made, so
-  `lib/vm.js` reads only the source line of that frame. It shows the arrow for the head of a
+  `arrow.rs` reads only the source line of that frame. It shows the arrow for the head of a
   `throw` statement (`throw new E()`, `throw E()`; the arrow marks `throw`) and for text that
   looks like the load of a name or a property (`null.x`, a name that is not defined). It shows
   no arrow for `new`, `super(`, a class (its default constructor) and a call whose `(`,
@@ -1106,13 +1108,13 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
   name with `(` on the next line, a tag with its template on the next line); an error that the
   code catches and throws again on another line; an error that a built-in error constructor
   makes as a getter or a Proxy trap (`get: Error`).
-- `compileFunction` is a wrapper script; before it runs, `vm.rs` checks the body alone with
+- `compileFunction` is a wrapper script; before it runs, `compile.rs` checks the body alone with
   the `Function` constructor's frontend (`compile_function_ctor`), so a body that closes the
   function early is a SyntaxError (`Unexpected token '}'`, no arrow line) and none of its code
   runs.
 - Gaps (G; node uses V8 interceptors): a written built-in global (`Array = 1`) stays in the
   context; a function of the context that runs outside vm sees its `var` names as of the last
-  exit; `compileFunction` columns on the first line move by the wrapper text; a sandbox key is
+  exit; a sandbox key is
   an accessor on the context's global (node: a data property); a `defineProperty` with the
   attributes of a `var` (writable, enumerable, not configurable) reaches the sandbox as a var
   does (configurable); `Object.getPrototypeOf(globalThis)` in a context is the Proxy (no own
@@ -1126,9 +1128,7 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 - Gap, `delete` of a sandbox key: after `delete x` in the context, the same run still reads the
   sandbox's `x` (`delete x; typeof x` gives `'number'` in ep9, `'undefined'` in node). The
   sandbox loses `x` at the exit.
-- The 2 gaps above: node is M (v24.22.2); the ep9 side is `lib/vm.js` run with node's realms
-  in place of `vm.rs` (not run in ep9 itself; no e2e row, as the e2e programs expect node's
-  output).
+- The 2 gaps above have no e2e row, as the e2e programs expect node's output.
 - Refused, never dropped (`ERR_INVALID_ARG_VALUE`, "is not supported by ep9_rt", after node's
   checks of that option group and before any code runs): `timeout` (no script timeout),
   `breakOnSigint: true` (no SIGINT watch), `microtaskMode: 'afterEvaluate'` (one job queue per
@@ -1141,7 +1141,7 @@ CLOSE ─► the end of a closed port leaves; the other end gets a close letter 
 - `codeGeneration.strings: false` (`contextCodeGeneration` of `runInNewContext`): in that realm
   `eval` and the 4 function constructors throw node's EvalError before a parse, also `eval` of a
   value that is not a string (as node; ECMA-262 returns the value). The mark is on the realm
-  (`src/node/vm.rs`, `compile_strings`), so a function of the realm that other code calls throws
+  (`src/node/vm/mod.rs`, `compile_strings`), so a function of the realm that other code calls throws
   too, and an `eval` of another realm works inside it.
 - `import()` in vm code (`importModuleDynamically` of a Script and of the `runIn*` functions):
   while the script runs, an `import()` of its code (also of eval code it makes) is rejected as

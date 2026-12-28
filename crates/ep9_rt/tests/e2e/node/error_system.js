@@ -115,7 +115,7 @@ const keys = (o) => Reflect.ownKeys(o).map((k) => flags(o, k)).join(' ');
     return all.length === 0 ? 'none' : all[0];
   };
   console.log(lines(() => new EventEmitter().setMaxListeners(-1)));
-  console.log(lines(() => vm.runInNewContext('1', 5)));
+  console.log(lines(() => vm.createContext({}, 5)));
   console.log(lines(() => vm.isContext(5)));
 }
 

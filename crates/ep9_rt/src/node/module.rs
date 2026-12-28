@@ -1,10 +1,10 @@
 //! `node:module`: the class `Module` with the functions of node's loader (`lib/module.js`, a port of
 //! node's file), the hooks of `registerHooks` (`lib/module_hooks.js`), the search for `exports` and
-//! `imports` (`lib/module_resolve.js`) and the class `SourceMap` (`lib/source_map.js`).
+//! `imports` (`lib/module_resolve.js`). The class `SourceMap` is Rust (`source_map.rs`).
 //!
 //! ```text
 //!  make ─► run lib/module.js with the functions of HOST ─► { Module, enter, … } ─► class::opened
-//!  n.part("hooks" | "resolve" | "sourceMap") ─► the function of that file, at its first use
+//!  n.part("hooks" | "resolve") ─► the function of that file, at its first use
 //! ```
 //!
 //! The loader stays in Rust (`crate::module`): these functions give the JS files its files, its compile
@@ -29,10 +29,11 @@ use crate::load::{self, Compile, EnableError, Enabled};
 use crate::module::class::{self, Class};
 use crate::module::{ModuleId, builtin, cjs, custom, error, plain};
 
-const HOST: [(&str, u32, HostFn); 21] = [
+const HOST: [(&str, u32, HostFn); 22] = [
     ("errors", 0, event_target::host_errors),
     ("load", 1, host_load),
     ("part", 1, part),
+    ("sourceMap", 0, source_map),
     ("loader", 0, class::host_loader),
     ("builtinModules", 0, builtin_modules),
     ("stat", 1, stat),
@@ -102,16 +103,22 @@ fn part<'s>(
                 include_str!("lib/module_hooks.js"),
             )
         }
-        "resolve" => (
+        _ => (
             "node:internal/modules/esm/resolve",
             include_str!("lib/module_resolve.js"),
         ),
-        _ => (
-            "node:internal/source_map/source_map",
-            include_str!("lib/source_map.js"),
-        ),
     };
     run_lib(cx, name, source)
+}
+
+/// `n.sourceMap()`: the class `SourceMap`.
+fn source_map<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(super::source_map::class(cx)?.into())
 }
 
 /// `n.builtinModules()`: node's list, those with a scheme last.

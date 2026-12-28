@@ -60,7 +60,7 @@ pub(in crate::node) fn run_by_new<'s>(
 
 /// The host function of the method or getter `name` that the engine puts on `target`. The
 /// module is made at its first use: then a program can have changed the object already.
-pub(super) fn host_of(target: IntrinsicId, name: &str) -> Option<HostFn> {
+pub(in crate::node) fn host_of(target: IntrinsicId, name: &str) -> Option<HostFn> {
     ep9_builtins::TABLE.modules.iter().find_map(|module| {
         let on = module.props.iter().filter(|on| on.target == target);
         on.flat_map(|on| on.props).find_map(|p| {
