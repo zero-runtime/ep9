@@ -1,0 +1,177 @@
+-- Stream
+length --c 1
+name --c Stream
+prototype w-- object
+isDestroyed wec function "isDestroyed" 1 [length,name,prototype]
+isDisturbed wec function "isDisturbed" 1 [length,name,prototype]
+isErrored wec function "isErrored" 1 [length,name,prototype]
+isReadable wec function "isReadable" 1 [length,name,prototype]
+isWritable wec function "isWritable" 1 [length,name,prototype]
+Readable wec function "Readable" 1 [length,name,prototype,ReadableState]
+Writable wec function "Writable" 1 [length,name,prototype,WritableState,Symbol(Symbol.hasInstance)]
+Duplex wec function "Duplex" 1 [length,name,prototype]
+Transform wec function "Transform" 1 [length,name,prototype]
+PassThrough wec function "PassThrough" 1 [length,name,prototype]
+pipeline wec function "pipeline" 0 [length,name,prototype,Symbol(nodejs.util.promisify.custom)]
+addAbortSignal wec function "addAbortSignal" 2 [length,name,prototype]
+finished wec function "eos" 3 [length,name,prototype,Symbol(nodejs.util.promisify.custom)]
+destroy wec function "destroyer" 2 [length,name,prototype]
+setDefaultHighWaterMark wec function "setDefaultHighWaterMark" 2 [length,name,prototype]
+getDefaultHighWaterMark wec function "getDefaultHighWaterMark" 1 [length,name,prototype]
+promises -ec get no constructor "get" 0 [length,name] set undefined
+Stream wec true
+_isArrayBufferView wec no constructor "isView" 1 [length,name]
+_isUint8Array wec types.isUint8Array=true
+_uint8ArrayToBuffer wec function "_uint8ArrayToBuffer" 1 [length,name,prototype]
+-- Stream.prototype
+constructor w-c function "Stream" 1 [length,name,prototype,isDestroyed,isDisturbed,isErrored,isReadable,isWritable,Readable,Writable,Duplex,Transform,PassThrough,pipeline,addAbortSignal,finished,destroy,setDefaultHighWaterMark,getDefaultHighWaterMark,promises,Stream,_isArrayBufferView,_isUint8Array,_uint8ArrayToBuffer]
+pipe wec function "" 2 [length,name,prototype]
+eventNames wec function "eventNames" 0 [length,name,prototype]
+-- Writable
+length --c 1
+name --c Writable
+prototype w-- object
+WritableState wec function "WritableState" 3 [length,name,prototype]
+Symbol(Symbol.hasInstance) --- function "[Symbol.hasInstance]" 1 [length,name,prototype]
+-- Writable.prototype
+constructor w-c function "Writable" 1 [length,name,prototype,WritableState,Symbol(Symbol.hasInstance)]
+pipe wec function "" 0 [length,name,prototype]
+write wec function "" 3 [length,name,prototype]
+cork wec function "" 0 [length,name,prototype]
+uncork wec function "" 0 [length,name,prototype]
+setDefaultEncoding wec function "setDefaultEncoding" 1 [length,name,prototype]
+_write wec function "" 3 [length,name,prototype]
+_writev wec null
+end wec function "" 3 [length,name,prototype]
+closed --- get no constructor "get" 0 [length,name] set undefined
+destroyed --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+writable --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+writableFinished --- get no constructor "get" 0 [length,name] set undefined
+writableObjectMode --- get no constructor "get" 0 [length,name] set undefined
+writableBuffer --- get no constructor "get" 0 [length,name] set undefined
+writableEnded --- get no constructor "get" 0 [length,name] set undefined
+writableNeedDrain --- get no constructor "get" 0 [length,name] set undefined
+writableHighWaterMark --- get no constructor "get" 0 [length,name] set undefined
+writableCorked --- get no constructor "get" 0 [length,name] set undefined
+writableLength --- get no constructor "get" 0 [length,name] set undefined
+errored --- get no constructor "get" 0 [length,name] set undefined
+writableAborted --- get function "get" 0 [length,name,prototype] set undefined
+destroy wec function "" 2 [length,name,prototype]
+_undestroy wec function "undestroy" 0 [length,name,prototype]
+_destroy wec function "" 2 [length,name,prototype]
+Symbol(nodejs.rejection) wec function "" 1 [length,name,prototype]
+Symbol(Symbol.asyncDispose) wec no constructor "" 0 [length,name]
+-- WritableState
+length --c 3
+name --c WritableState
+prototype w-- object
+-- WritableState.prototype
+constructor w-c function "WritableState" 3 [length,name,prototype]
+objectMode --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+finalCalled --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+needDrain --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+ending --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+ended --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+finished --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+destroyed --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+decodeStrings --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+writing --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+sync --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+bufferProcessing --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+constructed --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+prefinished --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+errorEmitted --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+emitClose --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+autoDestroy --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+closed --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+closeEmitted --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+allBuffers --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+allNoop --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+errored --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+writable --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+defaultEncoding --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+writecb --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+afterWriteTickInfo --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+buffered --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+getBuffer wec function "getBuffer" 0 [length,name,prototype]
+bufferedRequestCount --- get no constructor "get" 0 [length,name] set undefined
+Symbol(kOnConstructed) wec function "onConstructed" 1 [length,name,prototype]
+-- ReadableState
+length --c 3
+name --c ReadableState
+prototype w-- object
+-- ReadableState.prototype
+constructor w-c function "ReadableState" 3 [length,name,prototype]
+objectMode --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+ended --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+endEmitted --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+reading --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+constructed --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+sync --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+needReadable --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+emittedReadable --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+readableListening --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+resumeScheduled --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+errorEmitted --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+emitClose --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+autoDestroy --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+destroyed --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+closed --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+closeEmitted --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+multiAwaitDrain --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+readingMore --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+dataEmitted --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+errored --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+defaultEncoding --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+decoder --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+encoding --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+flowing --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+pipesCount --- get no constructor "get" 0 [length,name] set undefined
+paused --- get no constructor "get" 0 [length,name] set no constructor "set" 1 [length,name]
+Symbol(kOnConstructed) wec function "onConstructed" 1 [length,name,prototype]
+-- new Writable()
+_events wec object
+_writableState wec object
+_write wec no constructor "write" 3 [length,name]
+_maxListeners wec undefined
+Symbol(shapeMode) wec true
+Symbol(kCapture) wec false
+-- w._writableState
+highWaterMark wec DEFAULT_HWM
+length wec 0
+corked wec 0
+onwrite wec no constructor "" 1 [length,name]
+writelen wec 0
+bufferedIndex wec 0
+pendingcb wec 0
+Symbol(kState) wec 17580812
+Symbol(kBufferedValue) wec null
+-- wHex._writableState
+highWaterMark wec DEFAULT_HWM
+length wec 0
+corked wec 0
+onwrite wec no constructor "" 1 [length,name]
+writelen wec 0
+bufferedIndex wec 0
+pendingcb wec 0
+Symbol(kState) wec 803596
+Symbol(kDefaultEncodingValue) wec hex
+Symbol(kBufferedValue) wec null
+-- w._writableState warm
+highWaterMark wec DEFAULT_HWM
+length wec 0
+corked wec 0
+onwrite wec no constructor "" 1 [length,name]
+writelen wec 0
+bufferedIndex wec 0
+pendingcb wec 0
+Symbol(kState) wec 17580300
+Symbol(kBufferedValue) wec null
+Symbol(kWriteCbValue) wec null
+Symbol(kAfterWriteTickInfoValue) wec null
+protos true true true true true true true true true close,error,prefinish,finish,drain
+finished promisify true false no constructor "get" 0 [length,name] function
+pipeline promisify true false no constructor "get" 0 [length,name] function
+promises same true function function
+default-hwm-os true
+undestroy-same true

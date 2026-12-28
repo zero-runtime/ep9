@@ -1,0 +1,16 @@
+no-new true true true true
+old-sub true true hello+!
+es6-sub true true es6
+reflect-other true true
+hasInstance-falsy null undefined false 0 
+hasInstance-duck true false false
+hasInstance-sub false true true
+hasInstance-new object
+wstate-call undefined 128 0 0 highWaterMark,length,corked,onwrite,writelen,bufferedIndex,pendingcb
+rstate-call undefined 64 true 0 highWaterMark,buffer,bufferIndex,length,pipes,awaitDrainWriters
+legacy-pipe-ret true
+legacy-eventNames data,end,close,error pipe,drain,error,close
+legacy-flow pipe:true|write:chunk1|pause|resume|end
+legacy-after-cleanup  pipe
+stream-call _events,_eventsCount,_maxListeners
+eventNames-bad TypeError::Reflect.ownKeys called on non-object

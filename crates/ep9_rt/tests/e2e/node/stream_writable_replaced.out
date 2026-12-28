@@ -1,0 +1,16 @@
+pre-import-buffer 0 1 pre-enc
+replaced-uncork
+replaced-helpers isEnc:custom-enc|from:hi:custom-enc|buffer:B(hi,custom-enc)|isAbv:object|u8:ok|buffer:V(ok)
+nt-intercepted 1 0
+nt-flushed 1
+destroy-via-pipe ERR_STREAM_CANNOT_PIPE
+destroy-via-static AbortError
+eos-custom on:end,on:finish,on:error,on:close,off:aborted,off:complete,off:abort,off:request,off:end,off:close,off:finish,off:end,off:error,off:close
+replaced-construct
+replaced-writev 3 true
+replaced-final
+emit prefinish
+end-cb
+emit finish
+replaced-destroy null
+emit close

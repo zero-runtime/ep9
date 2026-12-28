@@ -119,6 +119,11 @@ pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Loca
     class::make(cx, k)
 }
 
+/// True if `f` is this module's native `Buffer.isEncoding` host function.
+pub(in crate::node) fn is_native_is_encoding<'s>(cx: &Cx<'s>, f: Local<'s>) -> bool {
+    cx.runs_host(f, class::is_encoding_fn)
+}
+
 // ---- the global ----------------------------------------------------------------------------------
 
 /// The slots of the data of the 2 accessor functions of `globalThis.Buffer`: the value, true if
