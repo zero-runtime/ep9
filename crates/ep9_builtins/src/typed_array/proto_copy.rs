@@ -115,6 +115,102 @@ fn length_again<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>) -> JsResult<u64> {
     }
 }
 
+/// The elements that a host block copy moves between interrupt polls (matches `abi::typed_bulk::CHUNK`).
+const CHUNK: u64 = 1 << 16;
+
+/// Copies `count` elements from `src[src_at..]` to `dst[dst_at..]` via `Cx::typed_move` in [`CHUNK`] blocks,
+/// polling after each block. `backwards`: true when `dst` and `src` share a buffer and the target starts after the
+/// source (`to_byte > from_byte`). Returns `Ok(false)` with nothing done if the range is out of bounds or the first
+/// `typed_move` declines.
+fn move_chunked<'s>(
+    cx: &mut Cx<'s>,
+    dst: Local<'s, JsObject>,
+    dst_at: u64,
+    src: Local<'s, JsObject>,
+    src_at: u64,
+    count: u64,
+    backwards: bool,
+) -> JsResult<bool> {
+    if count == 0 {
+        return Ok(false);
+    }
+    if count <= CHUNK {
+        if !cx.typed_move(dst, dst_at, src, src_at, count) {
+            return Ok(false);
+        }
+        cx.typed_poll(count)?;
+        return Ok(true);
+    }
+    // Check both bounds up front so chunk 0 never mutates `dst` before a later chunk declines.
+    let (Some(dst_len), Some(src_len)) = (cx.typed_array_length(dst)?, cx.typed_array_length(src)?)
+    else {
+        return Ok(false);
+    };
+    if dst_at.checked_add(count).is_none_or(|e| e > dst_len)
+        || src_at.checked_add(count).is_none_or(|e| e > src_len)
+    {
+        return Ok(false);
+    }
+    if backwards {
+        let mut left = count;
+        while left > 0 {
+            let step = left.min(CHUNK);
+            left -= step;
+            if !cx.typed_move(dst, dst_at + left, src, src_at + left, step) {
+                return Ok(false);
+            }
+            cx.typed_poll(step)?;
+        }
+    } else {
+        let mut done = 0;
+        while done < count {
+            let step = (count - done).min(CHUNK);
+            if !cx.typed_move(dst, dst_at + done, src, src_at + done, step) {
+                return Ok(false);
+            }
+            done += step;
+            cx.typed_poll(step)?;
+        }
+    }
+    Ok(true)
+}
+
+/// Copies `count` elements of `size` bytes each from `from` at `from_byte` to `to` at `to_byte` via
+/// `Cx::copy_buffer_bytes` in [`CHUNK`] blocks, polling before each block (`backwards` for same-buffer overlaps
+/// where `to_byte > from_byte`).
+#[allow(clippy::too_many_arguments)]
+fn copy_bytes_chunked<'s>(
+    cx: &mut Cx<'s>,
+    to: Local<'s, JsObject>,
+    to_byte: u64,
+    from: Local<'s, JsObject>,
+    from_byte: u64,
+    count: u64,
+    size: u64,
+    backwards: bool,
+) -> JsResult<()> {
+    if backwards {
+        let mut left = count;
+        while left > 0 {
+            let step = left.min(CHUNK);
+            left -= step;
+            cx.typed_poll(step)?;
+            let off = left * size;
+            cx.copy_buffer_bytes(to, to_byte + off, from, from_byte + off, step * size)?;
+        }
+    } else {
+        let mut done = 0;
+        while done < count {
+            let step = (count - done).min(CHUNK);
+            cx.typed_poll(step)?;
+            let off = done * size;
+            cx.copy_buffer_bytes(to, to_byte + off, from, from_byte + off, step * size)?;
+            done += step;
+        }
+    }
+    Ok(())
+}
+
 // ---- copyWithin, fill, reverse ---------------------------------------------------------------
 
 /// `%TypedArray%.prototype.copyWithin ( target, start [ , end ] )`
@@ -138,8 +234,18 @@ pub(super) fn copy_within<'s>(
         .saturating_sub(start_index)
         .min(len - target_index);
     // 17. If count > 0, then
-    // (`count` elements in one move, if they are all still there)
-    if count > 0 && !cx.typed_move(o, target_index, o, start_index, count) {
+    // (`count` elements in CHUNK blocks, if they are all still there)
+    if count > 0
+        && !move_chunked(
+            cx,
+            o,
+            target_index,
+            o,
+            start_index,
+            count,
+            target_index > start_index,
+        )?
+    {
         // b. Let buffer be O.[[ViewedArrayBuffer]].
         let buffer = cx.typed_array_buffer(o)?;
         // c-d. Set taRecord to MakeTypedArrayWithBufferWitnessRecord(O, seq-cst); if
@@ -163,8 +269,18 @@ pub(super) fn copy_within<'s>(
         let count_bytes = (count * size)
             .min(limit.saturating_sub(from_byte))
             .min(limit.saturating_sub(to_byte));
-        if count_bytes > 0 {
-            cx.copy_buffer_bytes(buffer, to_byte, buffer, from_byte, count_bytes)?;
+        let actual = count_bytes / size;
+        if actual > 0 {
+            copy_bytes_chunked(
+                cx,
+                buffer,
+                to_byte,
+                buffer,
+                from_byte,
+                actual,
+                size,
+                to_byte > from_byte,
+            )?;
         }
     }
     // 18. Return O.
@@ -408,12 +524,24 @@ fn set_from_typed_array<'s>(
     target_offset: f64,
     source: Local<'s, JsObject>,
 ) -> JsResult<()> {
-    // (two views of one type, and a source that fits: one move of the bytes)
+    // (two views of one type, and a source that fits: chunked byte move)
     if (0.0..9_007_199_254_740_992.0).contains(&target_offset)
         && let Some(n) = cx.typed_array_length(source)?
-        && cx.typed_move(target, target_offset as u64, source, 0, n)
     {
-        return Ok(());
+        let to = target_offset as u64;
+        let backwards = n > CHUNK && {
+            let (tb, sb) = (
+                cx.typed_array_buffer(target)?,
+                cx.typed_array_buffer(source)?,
+            );
+            let size = element_size(row(cx, target));
+            cx.same_value(tb, sb)
+                && cx.typed_array_byte_offset(target)? + to * size
+                    > cx.typed_array_byte_offset(source)?
+        };
+        if move_chunked(cx, target, to, source, 0, n, backwards)? {
+            return Ok(());
+        }
     }
     // 1. Let targetBuffer be target.[[ViewedArrayBuffer]].
     let target_buffer = cx.typed_array_buffer(target)?;
@@ -452,12 +580,15 @@ fn set_from_typed_array<'s>(
         //    overlap right (as if through a temporary copy), which is the result of the
         //    clone of step 19: no clone is needed here.
         if src_length > 0 {
-            cx.copy_buffer_bytes(
+            copy_bytes_chunked(
+                cx,
                 target_buffer,
                 target_byte_index,
                 src_buffer,
                 src_byte_offset,
-                src_length * src_size,
+                src_length,
+                src_size,
+                same && target_byte_index > src_byte_offset,
             )?;
         }
         return Ok(());
@@ -571,10 +702,10 @@ pub(super) fn slice<'s>(
     // 13. Let A be ? TypedArraySpeciesCreate(O, « 𝔽(countBytes) »).
     let a = typed_array_species_create(cx, o, count)?;
     // 14. If countBytes > 0, then
-    // (at once for the same type and two buffers, if the elements are all still there)
+    // (in CHUNK blocks for the same type and two buffers, if the elements are all still there)
     let (from, to) = (cx.typed_array_buffer(o)?, cx.typed_array_buffer(a)?);
-    let moved = !cx.same_value(from, to) && cx.typed_move(a, 0, o, start_index, count);
-    if count > 0 && !moved {
+    let moved = !cx.same_value(from, to) && move_chunked(cx, a, 0, o, start_index, count, false)?;
+    if !moved && count > 0 {
         // a-b. Set taRecord to MakeTypedArrayWithBufferWitnessRecord(O, seq-cst); if
         //      IsTypedArrayOutOfBounds(taRecord), throw a TypeError exception.
         // c. Set endIndex to min(endIndex, TypedArrayLength(taRecord)).
@@ -606,7 +737,8 @@ pub(super) fn slice<'s>(
                 target_byte_index,
                 src_buffer,
                 src_byte_index,
-                count * size,
+                count,
+                size,
                 same,
             )?;
         } else {
@@ -630,6 +762,7 @@ pub(super) fn slice<'s>(
 /// of chunks of that size, in ascending order, gives the same bytes. Else one copy (no
 /// overlap, or an overlap that an ascending loop copies right). A count of 0 copies nothing
 /// (a shrink in a conversion can put both indices past the end).
+#[allow(clippy::too_many_arguments)]
 fn copy_ascending<'s>(
     cx: &mut Cx<'s>,
     to: Local<'s, JsObject>,
@@ -637,23 +770,34 @@ fn copy_ascending<'s>(
     from: Local<'s, JsObject>,
     from_index: u64,
     count: u64,
+    size: u64,
     same: bool,
 ) -> JsResult<()> {
-    if same && from_index < to_index && to_index < from_index + count {
+    let total_bytes = count * size;
+    if same && from_index < to_index && to_index < from_index + total_bytes {
         let step = to_index - from_index;
+        let chunk_bytes = CHUNK * size;
         let mut done = 0;
-        while done < count {
-            cx.poll_interrupt()?;
-            let n = step.min(count - done);
-            cx.copy_buffer_bytes(to, to_index + done, from, from_index + done, n)?;
+        while done < total_bytes {
+            let n = step.min(total_bytes - done);
+            let mut sub = 0;
+            while sub < n {
+                let take = (n - sub).min(chunk_bytes);
+                cx.typed_poll(take.div_ceil(size))?;
+                cx.copy_buffer_bytes(
+                    to,
+                    to_index + done + sub,
+                    from,
+                    from_index + done + sub,
+                    take,
+                )?;
+                sub += take;
+            }
             done += n;
         }
         return Ok(());
     }
-    if count > 0 {
-        cx.copy_buffer_bytes(to, to_index, from, from_index, count)?;
-    }
-    Ok(())
+    copy_bytes_chunked(cx, to, to_index, from, from_index, count, size, false)
 }
 
 /// `%TypedArray%.prototype.subarray ( start, end )` (`sec-%typedarray%.prototype.subarray`).

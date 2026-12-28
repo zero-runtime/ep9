@@ -91,18 +91,39 @@ fn is_plain<'s>(cx: &Cx<'s>, o: Local<'s, JsObject>) -> bool {
     cx.typed_species_is_intrinsic(o, ctor, proto, super::MODULE.id(super::def::SPECIES))
 }
 
-/// A new TypedArray of the type of `o` with `length` elements, if that is what `slice` makes with no step that
-/// can be seen ([`is_plain`]).
-pub(crate) fn same_type<'s>(
+/// `%TypedArray%.prototype.slice` of a non-shared view whose species is intrinsic, in one step.
+pub(crate) fn slice_plain<'s>(
     cx: &mut Cx<'s>,
     o: Local<'s, JsObject>,
-    length: u64,
+    from: u64,
+    count: u64,
 ) -> Option<Local<'s, JsObject>> {
-    is_plain(cx, o).then(|| typed_array_create_same_type(cx, o, length).ok())?
+    let (ctor, proto, ..) = VIEWS[usize::from(row(cx, o))];
+    cx.typed_slice_plain(
+        o,
+        from,
+        count,
+        ctor,
+        proto,
+        super::MODULE.id(super::def::SPECIES),
+    )
+}
+
+/// `%TypedArray%.prototype.with ( index, value )` of a non-shared Number view, in one step.
+pub(crate) fn with_plain<'s>(
+    cx: &mut Cx<'s>,
+    this: Local<'s>,
+    index: i32,
+    value: Local<'s>,
+    most: u64,
+) -> Option<Local<'s, JsObject>> {
+    let r = cx.typed_array_element(this)?;
+    let (_, proto, ..) = VIEWS[usize::from(r)];
+    cx.typed_with_plain(this, index, value, proto, most)
 }
 
 /// The view of `subarray`: `length` elements from `start` on of `o`, on its buffer, under the condition of
-/// [`same_type`].
+/// [`is_plain`].
 pub(crate) fn part_of<'s>(
     cx: &mut Cx<'s>,
     o: Local<'s, JsObject>,

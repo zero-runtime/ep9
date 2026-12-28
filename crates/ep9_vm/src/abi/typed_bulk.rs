@@ -24,7 +24,7 @@
 use ep9_value::JsResult;
 
 use super::ready::{self, At, Builtin};
-use super::{Cx, JsArray, Local};
+use super::{Cx, JsArray, JsObject, Local};
 use crate::array_buffer as ab;
 use crate::builtins::{self, BuiltinId, IntrinsicId};
 use crate::frame::UNDEFINED;
@@ -61,7 +61,8 @@ fn span(rt: &Runtime, o: u64) -> Option<Span> {
     }
     let len = usize::try_from(ta::length(rt, o)?).ok()?;
     let (at, t) = (ta::data_of(o), ta::element_type(o));
-    let aligned = at.addr().is_multiple_of(ab::elem_size(t));
+    // (each size is a power of 2; a division here cost as much as the rest of a short copy)
+    let aligned = at.addr() & (ab::elem_size(t) - 1) == 0;
     (len > 0 && !at.is_null() && aligned).then_some(Span { at, len, t })
 }
 
@@ -334,11 +335,19 @@ fn store_numbers<const B: usize>(rt: &Runtime, d: Span, a: u64, from: u64) -> us
     done
 }
 
+/// The bytes that [`Cx::typed_move_short`] moves for one interrupt unit: a few times 1 ns, as an instruction of the
+/// interpreter.
+const MOVE_UNIT: u64 = 64;
+
 impl<'s> Cx<'s> {
     /// The interrupt budget units of `n` elements that a function of this file did: one per element, as a loop
     /// over them takes.
     #[inline]
-    pub fn typed_poll(&mut self, n: u64) -> JsResult<()> {
+    pub fn typed_poll(&mut self, mut n: u64) -> JsResult<()> {
+        while n > u64::from(u32::MAX) {
+            self.poll_interrupts(u32::MAX)?;
+            n -= u64::from(u32::MAX);
+        }
         self.poll_interrupts(n as u32)
     }
 
@@ -451,6 +460,32 @@ impl<'s> Cx<'s> {
         // ranges that overlap, and no reference to the bytes exists.
         unsafe { crate::block::copy(s.at, d.at, n as usize * ab::elem_size(s.t)) };
         true
+    }
+
+    /// [`Cx::typed_move`] for a form with no frame, with its interrupt units: one, and one more for each
+    /// `MOVE_UNIT` bytes, since a move of bytes is not a loop over the elements. False, with nothing done, also if a
+    /// poll is due. Not a GC point.
+    #[inline]
+    pub fn typed_move_short(
+        &mut self,
+        target: impl Into<Local<'s>>,
+        to: u64,
+        source: impl Into<Local<'s>>,
+        from: u64,
+        n: u64,
+    ) -> bool {
+        let source = source.into();
+        let o = source.bits();
+        if !kinds::is_view(o) {
+            return false;
+        }
+        let bytes = n.saturating_mul(ab::elem_size(ta::element_type(o)) as u64);
+        let units = 1 + bytes / MOVE_UNIT;
+        let done = self.has_units(units) && self.typed_move(target, to, source, from, n);
+        if done {
+            self.cx.budget -= units as i64;
+        }
+        done
     }
 
     /// The first (`up`) or the last element of `from..to` that is equal to `v`: by SameValueZero with
@@ -757,7 +792,7 @@ impl<'s> Cx<'s> {
             return false;
         }
         let key = symbol::well_known(rt, symbol::WellKnownSymbol::Species);
-        if crate::props::own_get_with(rt, ctor, key, crate::key::Probe::Bits).is_some() {
+        if ready.own(rt, At::TypedCtorSpecies, ctor, key).is_some() {
             return false;
         }
         matches!(
@@ -765,6 +800,114 @@ impl<'s> Cx<'s> {
             Some((pair, true))
                 if ready.builtin(rt, Builtin::TypedSpecies, species) == Some(accessor::getter(pair))
         )
+    }
+
+    /// `%TypedArray%.prototype.slice` of a non-shared view whose species is intrinsic, in one step: allocates the
+    /// result view and copies the `count` elements from `from` on, taking its interrupt units (`1 + bytes / MOVE_UNIT`).
+    /// `None` (nothing done) if a guard fails or a poll is due. GC point.
+    pub fn typed_slice_plain(
+        &mut self,
+        o: impl Into<Local<'s>>,
+        from: u64,
+        count: u64,
+        ctor: IntrinsicId,
+        proto: IntrinsicId,
+        species: BuiltinId,
+    ) -> Option<Local<'s, JsObject>> {
+        let o_local = o.into();
+        let (rt, o) = (self.rt(), o_local.bits());
+        if !call::human_fast_paths(rt) || !kinds::is_view(o) || ab::is_shared(ta::buffer_of(o)) {
+            return None;
+        }
+        let len = ta::length(rt, o)?;
+        if from.checked_add(count)? > len {
+            return None;
+        }
+        let t = ta::element_type(o);
+        let size = ab::elem_size(t) as u64;
+        let bytes = count.checked_mul(size)?;
+        let units = 1 + bytes / MOVE_UNIT;
+        if !self.has_units(units) || !self.typed_species_is_intrinsic(o_local, ctor, proto, species)
+        {
+            return None;
+        }
+        let buf_proto = builtins::intrinsic(rt, IntrinsicId::ArrayBufferPrototype);
+        let view_proto = builtins::intrinsic(rt, proto);
+        if !kinds::is_object(buf_proto) || !kinds::is_object(view_proto) {
+            return None;
+        }
+        // GC point: `o` lives in a Rust local (CSS); no JS runs, so `o` stays in bounds.
+        let made = ta::new_of_length(rt, buf_proto, view_proto, t, count).ok()?;
+        if bytes > 0 {
+            let (src, dst) = (ta::data_of(o), ta::data_of(made));
+            debug_assert!(!src.is_null() && !dst.is_null());
+            // SAFETY: both ranges are inside live, non-shared ArrayBuffers (`ta::length` and `new_of_length`).
+            unsafe {
+                crate::block::copy(
+                    src.wrapping_add((from * size) as usize),
+                    dst,
+                    bytes as usize,
+                );
+            }
+        }
+        self.cx.budget -= units as i64;
+        Some(Self::local(made))
+    }
+
+    /// `%TypedArray%.prototype.with ( index, value )` of a non-shared Number view for an int32 `index` in bounds and a
+    /// Number `value`, in one step: allocates the result view (`TypedArrayCreateSameType`), copies all elements, writes
+    /// the replacement, and takes its interrupt units (`1 + bytes / MOVE_UNIT`). `None` (nothing done) if a guard fails
+    /// or a poll is due. GC point.
+    pub fn typed_with_plain(
+        &mut self,
+        o: impl Into<Local<'s>>,
+        index: i32,
+        value: Local<'s>,
+        proto: IntrinsicId,
+        most: u64,
+    ) -> Option<Local<'s, JsObject>> {
+        let (rt, o) = (self.rt(), o.into().bits());
+        if !call::human_fast_paths(rt) || !kinds::is_view(o) || ab::is_shared(ta::buffer_of(o)) {
+            return None;
+        }
+        let t = ta::element_type(o);
+        if ab::is_bigint_elem(t) || !value.is_number() {
+            return None;
+        }
+        let len = ta::length(rt, o)?;
+        if len > most {
+            return None;
+        }
+        let at = if index >= 0 {
+            index as u64
+        } else {
+            len.checked_sub(u64::from(index.unsigned_abs()))?
+        };
+        if at >= len {
+            return None;
+        }
+        let bytes = len.checked_mul(ab::elem_size(t) as u64)?;
+        let units = 1 + bytes / MOVE_UNIT;
+        if !self.has_units(units) {
+            return None;
+        }
+        let buf_proto = builtins::intrinsic(rt, IntrinsicId::ArrayBufferPrototype);
+        let view_proto = builtins::intrinsic(rt, proto);
+        if !kinds::is_object(buf_proto) || !kinds::is_object(view_proto) {
+            return None;
+        }
+        // GC point: `o` and `value` live in Rust locals (CSS); no JS runs, so `o` stays in bounds.
+        let made = ta::new_of_length(rt, buf_proto, view_proto, t, len).ok()?;
+        if bytes > 0 {
+            let (src, dst) = (ta::data_of(o), ta::data_of(made));
+            debug_assert!(!src.is_null() && !dst.is_null());
+            // SAFETY: both ranges are inside live, non-shared ArrayBuffers (`ta::length` and `new_of_length`).
+            unsafe { crate::block::copy(src, dst, bytes as usize) };
+        }
+        let ok = ta::plain_set(made, at, value.bits());
+        debug_assert!(ok);
+        self.cx.budget -= units as i64;
+        Some(Self::local(made))
     }
 
     /// The elements of `o` as a new Array of Numbers (Array.from, spread and IteratorToList of a

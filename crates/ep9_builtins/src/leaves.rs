@@ -258,6 +258,7 @@ pub(crate) const LEAVES: &[(BuiltinId, Leaf)] = leaves! {
      "getUTCSeconds", false, fields::sec_from_time;]
     [array::MODULE, Array, "from", any => array_from;
      array::MODULE, ArrayPrototype, "concat", list => array_concat;
+     array::MODULE, ArrayPrototype, "reverse", 0 => array_reverse;
      array::MODULE, ArrayPrototype, "shift", 0 => array_shift;
      array::MODULE, ArrayPrototype, "slice", any => array_slice;
      array::MODULE, ArrayPrototype, "splice", list => array_splice;
@@ -306,7 +307,8 @@ pub(crate) const LEAVES: &[(BuiltinId, Leaf)] = leaves! {
      typed_array::proto::MODULE, TypedArrayPrototype, "indexOf", 1 => typed_index_of;
      typed_array::proto::MODULE, TypedArrayPrototype, "set", any => typed_set;
      typed_array::proto::MODULE, TypedArrayPrototype, "slice", any => typed_slice;
-     typed_array::proto::MODULE, TypedArrayPrototype, "subarray", any => typed_subarray;]
+     typed_array::proto::MODULE, TypedArrayPrototype, "subarray", any => typed_subarray;
+     typed_array::proto::MODULE, TypedArrayPrototype, "with", 2 => typed_with;]
     function::MODULE, FunctionPrototype: { "apply" => FUNCTION_FORWARD, "call" => FUNCTION_FORWARD }
     reflect::MODULE, Reflect: { "construct" => REFLECT_CONSTRUCT }
     math::MODULE, Math: {

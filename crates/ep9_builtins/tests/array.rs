@@ -1072,3 +1072,68 @@ fn a_spread_recursion_ends_with_a_range_error() {
     );
     assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }
+
+/// `unshift`, and a `splice` that puts in more than it takes out, on a long sparse Array: the runs of holes cost no
+/// step each (BUILTIN-3 fault 2). With one step for each index these scripts do not end.
+#[test]
+fn unshift_leaves_out_long_runs_of_holes() {
+    let show = "function show(a) { return a.length + ' ' + Object.keys(a).map((k) => k + '=' + String(a[k])).join(); }";
+    let script = |body: &str| format!("{show}\n{body}");
+    let far = script(
+        "for (var n of [1, 2, 70]) { var a = [0]; a[5] = 5; a[1000] = 'k'; a[1001] = 'l'; a[70000] = 'm'; a[2 ** 31] = 'far';
+             a.length = 2 ** 32 - 200; print(a.unshift(...Array(n).fill('n')), show(a)); }
+         var a = [1, 2, 3]; a[2 ** 31 + 9] = 'e'; print(show(a.splice(1, 1, 'x', 'y', 'z')), show(a));
+         var a = [1, 2, 3]; a[2 ** 31 + 9] = 'e'; print(show(a.splice(2 ** 31, 0, 'x', 'y')), show(a));
+         var a = []; a[2 ** 32 - 2] = 'last'; try { a.unshift(1); } catch (e) { print(e.name, a.length, show(a).slice(0, 60), a[4294967295]); }",
+    );
+    let n70: Vec<String> = (0..70).map(|i| format!("{i}=n")).collect();
+    assert_eq!(
+        run(Box::leak(far.into_boxed_str()), false),
+        lines(&[
+            "4294967097 4294967097 0=n,1=0,6=5,1001=k,1002=l,70001=m,2147483649=far",
+            "4294967098 4294967098 0=n,1=n,2=0,7=5,1002=k,1003=l,70002=m,2147483650=far",
+            &format!(
+                "4294967166 4294967166 {},70=0,75=5,1070=k,1071=l,70070=m,2147483718=far",
+                n70.join(",")
+            ),
+            "1 0=2 2147483660 0=1,1=x,2=y,3=z,4=3,2147483659=e",
+            "0  2147483660 0=1,1=2,2=3,2147483648=x,2147483649=y,2147483659=e",
+            "RangeError 4294967295 4294967295 0=1,4294967295=last last",
+        ])
+    );
+    // The elements of a prototype count, and an element that cannot go away is an error at its place.
+    let near = script(
+        "var a = [1]; a[400] = 'x'; a.length = 900; Array.prototype[300] = 'P'; a.unshift('n'); delete Array.prototype[300]; print(show(a));
+         var a = [1]; Object.defineProperty(a, 500, { value: 'fixed', configurable: false, writable: true }); a.length = 900;
+         try { a.unshift('n'); print('no'); } catch (e) { print(e.name, show(a)); }
+         var a = []; Object.defineProperty(a, 500, { get() { return 'got' + a.length; }, set(v) { log.push(v); }, configurable: true }); a[700] = 7; a.length = 900; var log = []; a.unshift('n'); print(show(a), log.join());
+         var o = { length: 1000, 3: 'c', 800: 'd' }; Array.prototype.unshift.call(o, 'n'); print(JSON.stringify(o));
+         var seen = []; var p = new Proxy([1], { has(t, k) { seen.push(k); return k in t; } }); p.length = 200; p.unshift(0); print(seen.length, seen[0], seen[199]);",
+    );
+    assert_eq!(
+        run_both(Box::leak(near.into_boxed_str())),
+        lines(&[
+            "901 0=n,1=1,301=P,401=x",
+            "TypeError 900 0=1,501=fixed",
+            "901 0=n,501=got900,701=7 ",
+            r#"{"0":"n","4":"c","801":"d","length":1001}"#,
+            "200 199 0",
+        ])
+    );
+    // Array.prototype itself before any Array enters prototype mode: its own elements must not be skipped.
+    assert_eq!(
+        run_both(
+            "Array.prototype[0] = 'keep'; Array.prototype.length = 200; Array.prototype.unshift('x');
+             print(Array.prototype.length, Array.prototype[0], Array.prototype[1]);"
+        ),
+        lines(&["201 x keep"])
+    );
+    assert_eq!(
+        run_both(
+            "Object.defineProperty(Array.prototype, 50, { value: 'fixed', configurable: false });
+             Array.prototype.length = 200;
+             try { Array.prototype.unshift('x'); print('no'); } catch (e) { print(e.name); }"
+        ),
+        lines(&["TypeError"])
+    );
+}

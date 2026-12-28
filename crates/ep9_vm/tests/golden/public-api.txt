@@ -383,6 +383,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_index_of(&mut self, impl core::convert
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_items(&self, impl core::convert::Into<Local<'s>>, u64, &mut [Local<'s>]) -> usize
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_last_index_of(&mut self, impl core::convert::Into<Local<'s, JsObject>>, impl core::convert::Into<Local<'s>>, u64) -> ep9_value::JsResult<DenseFind>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_length(&self, impl core::convert::Into<Local<'s>>) -> core::option::Option<u64>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_list(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_pop(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_put_all(&mut self, impl core::convert::Into<Local<'s, JsObject>>, usize, impl core::ops::function::Fn(usize) -> Local<'s>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_read(&self, &mut DenseRead, impl core::convert::Into<Local<'s, JsObject>>, u64) -> core::option::Option<core::option::Option<Local<'s>>>
@@ -390,7 +391,11 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_rebuild(&mut self, impl core::convert:
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_replace(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, u64, Rest<'s>) -> ep9_value::JsResult<core::option::Option<u64>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_replace_list(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, u64, &[Local<'s>]) -> ep9_value::JsResult<core::option::Option<u64>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_replace_one(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, u64, core::option::Option<Local<'s>>) -> ep9_value::JsResult<core::option::Option<u64>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_replace_run(&mut self, impl core::convert::Into<Local<'s>>, u64, u64, &[Local<'s>], u64) -> core::option::Option<u64>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_reverse(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64) -> ep9_value::JsResult<u64>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_reverse_all(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_run(&mut self, Local<'s, JsObject>, u64, u64, BuiltinId) -> core::option::Option<Local<'s, JsArray>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_run_with(&mut self, Local<'s, JsObject>, u64, &[Local<'s>], (u64, u64), bool) -> core::option::Option<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_shift(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<core::option::Option<DenseShift<'s>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_slice(&mut self, impl core::convert::Into<Local<'s, JsObject>>, u64, u64, BuiltinId) -> ep9_value::JsResult<core::option::Option<Local<'s, JsArray>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn dense_slot(&self, impl core::convert::Into<Local<'s, JsObject>>, u64) -> core::option::Option<core::option::Option<Local<'s>>>
@@ -472,11 +477,13 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_intrinsic(&self, impl core::convert::Into
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_plain_spreadable(&self, impl core::convert::Into<Local<'s, JsObject>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_promise(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_proxy(&self, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_quiet_array(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_quiet_object(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_same_shared_block(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_shared_array_buffer(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_strictly_equal(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn is_undetachable(&self, impl core::convert::Into<Local<'s>>) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterates_as_made(&self, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_close<T>(&mut self, &IteratorRecord<'s>, ep9_value::JsResult<T>) -> ep9_value::JsResult<T>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_result_value(&mut self, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn iterator_step_value(&mut self, &mut IteratorRecord<'s>) -> ep9_value::JsResult<core::option::Option<Local<'s>>>
@@ -587,6 +594,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn poll_interrupt(&mut self) -> ep9_value::JsRe
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn poll_interrupt_now(&mut self) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn poll_interrupts(&mut self, u32) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn prevent_extensions(&mut self, impl core::convert::Into<Local<'s, JsObject>>) -> ep9_value::JsResult<bool>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn previous_element(&self, impl core::convert::Into<Local<'s, JsObject>>, u32, u32) -> core::option::Option<u32>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn primitive_data(&self, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn private_define(&mut self, impl core::convert::Into<Local<'s>>, Local<'s, JsKey>, impl core::convert::Into<Local<'s>>) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn private_get(&self, impl core::convert::Into<Local<'s>>, Local<'s, JsKey>) -> core::option::Option<Local<'s>>
@@ -620,6 +628,7 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn put_element(&mut self, impl core::convert::I
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn put_late(&mut self, &mut LateArray<'s>, u64, Local<'s>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn put_own(&mut self, Local<'s, JsObject>, Local<'s, JsKey>, Local<'s>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn put_slot(&mut self, &SlotsOf<'s>, usize, impl core::convert::Into<Local<'s>>)
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn quiet_element(&self, impl core::convert::Into<Local<'s, JsObject>>, u64) -> Local<'s>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn read_buffer_bytes(&mut self, impl core::convert::Into<Local<'s>>, u64, u64, &mut alloc::vec::Vec<u8>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn read_prop(&mut self, Local<'s>, Local<'s, JsKey>) -> ep9_value::JsResult<Local<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn read_prop_here(&mut self, Local<'s>, Local<'s, JsKey>) -> ep9_value::JsResult<Local<'s>>
@@ -774,17 +783,20 @@ ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_fill(&mut self, impl core::convert::In
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_find(&self, impl core::convert::Into<Local<'s>>, impl core::convert::Into<Local<'s>>, u64, u64, bool, bool) -> TypedFind
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_join(&mut self, impl core::convert::Into<Local<'s>>, u64, &[u16]) -> core::option::Option<Local<'s, JsString>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_move(&self, impl core::convert::Into<Local<'s>>, u64, impl core::convert::Into<Local<'s>>, u64, u64) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_move_short(&mut self, impl core::convert::Into<Local<'s>>, u64, impl core::convert::Into<Local<'s>>, u64, u64) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_numbers(&self, impl core::convert::Into<Local<'s>>, u64, &mut [f64]) -> usize
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_part(&mut self, impl core::convert::Into<Local<'s>>, u64, u64) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_poll(&mut self, u64) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_put(&mut self, impl core::convert::Into<Local<'s>>, u64, impl core::convert::Into<Local<'s>>) -> ep9_value::JsResult<()>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_reverse(&mut self, impl core::convert::Into<Local<'s>>, u64) -> bool
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_slice_plain(&mut self, impl core::convert::Into<Local<'s>>, u64, u64, IntrinsicId, IntrinsicId, BuiltinId) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_sort(&mut self, impl core::convert::Into<Local<'s>>, u64) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_species_is_intrinsic(&self, impl core::convert::Into<Local<'s>>, IntrinsicId, IntrinsicId, BuiltinId) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_store(&mut self, impl core::convert::Into<Local<'s>>, u64, &[f64]) -> bool
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_store_numbers(&mut self, impl core::convert::Into<Local<'s>>, u64, impl core::convert::Into<Local<'s>>, u64, u64) -> u64
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_to_array(&mut self, impl core::convert::Into<Local<'s>>) -> core::option::Option<Local<'s, JsArray>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_view_in_place(&mut self, impl core::convert::Into<Local<'s>>, u8, Local<'s>, Local<'s>, Local<'s>) -> core::option::Option<Local<'s, JsObject>>
+ep9_vm::Cx :: impl<'s> Cx<'s> :: fn typed_with_plain(&mut self, impl core::convert::Into<Local<'s>>, i32, Local<'s>, IntrinsicId, u64) -> core::option::Option<Local<'s, JsObject>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn unit_function_digest(&self, &ep9_bytecode::unit::VerifiedUnit, u32) -> core::option::Option<[u8; 16]>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn walk(&self, impl core::convert::Into<Local<'s>>, &WalkIds) -> core::option::Option<Walk<'s>>
 ep9_vm::Cx :: impl<'s> Cx<'s> :: fn walk_close<T>(&mut self, Walk<'s>, ep9_value::Throw) -> ep9_value::JsResult<T>

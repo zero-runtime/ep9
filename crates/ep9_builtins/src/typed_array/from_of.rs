@@ -10,6 +10,8 @@
 //!   GetMethod(source, @@iterator)
 //!     a function                      IteratorToList (a ScratchList) BEFORE the create, then
 //!                                     TypedArrayCreateFromConstructor(C, «len»), map, Set
+//!       (of a plain Array, for the    no list: `ctor.rs` store_elements)
+//!        constructor of a type)
 //!     undefined or null               ToObject, LengthOfArrayLike, create, then Get, map, Set
 //!     else                            TypeError
 //! of(...items)                        create with «len», then Set per item
@@ -23,7 +25,9 @@ use ep9_vm::abi::JsObject;
 use ep9_vm::{Args, Cx, JsResult, Local, WellKnownSymbol};
 
 use super::VIEWS;
-use super::ctor::{allocate, is_bigint_row, plain_array_length, store_numbers};
+use super::ctor::{
+    allocate, is_bigint_row, plain_array_length, quiet_array_length, store_elements,
+};
 
 /// The TypeError text of a `this` value that is not a constructor.
 const NOT_A_CONSTRUCTOR: &str = "this is not a constructor";
@@ -72,10 +76,17 @@ pub(crate) fn typed_array_create_from_constructor<'s>(
 
 /// The row of the type whose constructor in the current realm is `c`.
 fn row_of<'s>(cx: &Cx<'s>, c: Local<'s>) -> Option<u8> {
-    VIEWS
-        .iter()
-        .position(|v| cx.is_intrinsic(c, v.0))
-        .map(|r| r as u8)
+    // (one compare for each, with no loop: the place of an intrinsic that is known here is one load)
+    macro_rules! look {
+        ($($row:literal)*) => {$(
+            if cx.is_intrinsic(c, const { VIEWS[$row].0 }) {
+                return Some($row);
+            }
+        )*};
+    }
+    look!(0 1 2 3 4 5 6 7 8 9 10 11);
+    const { assert!(VIEWS.len() == 12) };
+    None
 }
 
 /// TypedArrayCreateFromConstructor(`c`, « `length` ») for the constructor `c` of a type of the current realm. Its
@@ -145,6 +156,9 @@ pub(crate) fn from_numbers<'s>(
     Some(made)
 }
 
+/// The Numbers that [`of_numbers`] stores at once.
+const BLOCK: usize = 16;
+
 /// `of ( ...items )` with Numbers, for the constructor of a type that takes them.
 pub(crate) fn of_numbers<'s>(
     cx: &mut Cx<'s>,
@@ -159,8 +173,16 @@ pub(crate) fn of_numbers<'s>(
         return None;
     }
     let made = create_plain(cx, c, len)?.ok()?;
-    for (k, &v) in items.iter().enumerate() {
-        cx.typed_put(made, k as u64, v).ok()?;
+    let mut at = 0;
+    for part in items.chunks(BLOCK) {
+        let mut numbers = [0.0; BLOCK];
+        for (to, v) in numbers.iter_mut().zip(part) {
+            *to = v.as_number()?;
+        }
+        if !cx.typed_store(made, at, &numbers[..part.len()]) {
+            return None;
+        }
+        at += part.len() as u64;
     }
     cx.typed_poll(len).ok()?;
     Some(made)
@@ -187,16 +209,16 @@ pub(super) fn from<'s>(
     if mapping && !cx.is_callable(mapper) {
         return Err(crate::messages::not_callable(cx, mapper));
     }
-    // (an Array of Numbers whose iteration runs no JS, no mapper, and the constructor of a type of this
-    // realm: steps 5 and 6 read no more than the elements)
+    // (an Array whose iteration and element reads run no JS, no mapper, and the constructor of a type of this realm:
+    // steps 5 and 6 read no more than the elements)
     if !mapping
-        && let Some(len) = plain_array_length(cx, source)
+        && let Some(len) = quiet_array_length(cx, source)
+        && let Some(items) = source.as_object()
         && let Some(target) = create_plain(cx, c, len)
     {
         let target = target?;
-        if store_numbers(cx, target, source, len)? {
-            return Ok(target.value());
-        }
+        store_elements(cx, target, items, len)?;
+        return Ok(target.value());
     }
     // 5. Let usingIterator be ? GetMethod(source, %Symbol.iterator%). GetV throws for
     //    undefined and null (ToObject); a value that is not undefined, null or callable is a

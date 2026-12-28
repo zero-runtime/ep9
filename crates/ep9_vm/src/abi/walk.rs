@@ -177,22 +177,7 @@ impl<'s> Cx<'s> {
         );
         let vm = |i: u16| BuiltinId::new(VM_BLOCK, i);
         if kinds::is_array(b) {
-            let proto = rt.root(Root::ArrayPrototype);
-            let ok = inherits(rt, b, proto, key)
-                && known_is(
-                    rt,
-                    At::ArrayIterator,
-                    proto,
-                    key,
-                    ready.builtin(rt, Builtin::ArrayValues, vm(vm::ARRAY_VALUES)),
-                )
-                && known_is(
-                    rt,
-                    At::ArrayNext,
-                    rt.root(Root::ArrayIteratorPrototype),
-                    next,
-                    ready.builtin(rt, Builtin::ArrayNext, vm(vm::ITERATOR_NEXT)),
-                );
+            let ok = Self::array_is_plain(rt, b);
             return ok.then_some(Walk(Source::Array(o, 0)));
         }
         if kinds::is_view(b) {
@@ -276,6 +261,36 @@ impl<'s> Cx<'s> {
             }
             _ => None,
         }
+    }
+
+    /// The row of an Array of the module docs, for the Array `a`.
+    #[inline(always)]
+    fn array_is_plain(rt: &Runtime, a: u64) -> bool {
+        let ready = ready::of(rt);
+        let vm = |i: u16| BuiltinId::new(VM_BLOCK, i);
+        let proto = rt.root(Root::ArrayPrototype);
+        let key = symbol::well_known(rt, WellKnownSymbol::Iterator);
+        inherits(rt, a, proto, key)
+            && known_is(
+                rt,
+                At::ArrayIterator,
+                proto,
+                key,
+                ready.builtin(rt, Builtin::ArrayValues, vm(vm::ARRAY_VALUES)),
+            )
+            && known_is(
+                rt,
+                At::ArrayNext,
+                rt.root(Root::ArrayIteratorPrototype),
+                rt.atom(Atom::Next),
+                ready.builtin(rt, Builtin::ArrayNext, vm(vm::ITERATOR_NEXT)),
+            )
+    }
+
+    /// True if `v` is an Array that [`Cx::walk`] takes. Not a GC point.
+    pub fn iterates_as_made(&self, v: impl Into<Local<'s>>) -> bool {
+        let (rt, v) = (self.rt(), v.into().bits());
+        call::human_fast_paths(rt) && kinds::is_array(v) && Self::array_is_plain(rt, v)
     }
 
     /// GetIterator of a String value gives the realm's own iterator (the module docs).
@@ -562,6 +577,47 @@ impl<'s> Cx<'s> {
         empty: u32,
     ) -> Option<u32> {
         crate::natives::next_element(self.rt(), o.into().bits(), from, len, empty)
+    }
+
+    /// [`Cx::next_element`] the other way: an index in `0..=to`, where `HasProperty(o, i)` of each `i` from it
+    /// up to `to` (not included) is false and runs no JS. The same rules. Not a GC point.
+    pub fn previous_element(
+        &self,
+        o: impl Into<Local<'s, JsObject>>,
+        to: u32,
+        empty: u32,
+    ) -> Option<u32> {
+        crate::natives::previous_element(self.rt(), o.into().bits(), to, empty)
+    }
+
+    /// True if `v` is an Array where `Get` of each index runs no JS: no element of its own is an accessor, and no
+    /// prototype has an index key. Then [`Cx::quiet_element`] gives what that `Get` gives, until JS runs. Reads each
+    /// entry of a sparse Array. Not a GC point.
+    pub fn is_quiet_array(&self, v: impl Into<Local<'s>>) -> bool {
+        let (rt, v) = (self.rt(), v.into().bits());
+        call::human_fast_paths(rt)
+            && kinds::is_array(v)
+            && !shape::proto_index_keys(rt)
+            && elements::dict_of(v).is_none_or(|d| {
+                elements::dict_entries(d)
+                    .iter()
+                    .all(|&(_, attrs)| attrs & object::attr::ACCESSOR == 0)
+            })
+    }
+
+    /// `Get(a, i)` for an Array that [`Cx::is_quiet_array`]: its element, or undefined. Panics if `a` is not an Array.
+    /// Not a GC point.
+    #[inline]
+    pub fn quiet_element(&self, a: impl Into<Local<'s, JsObject>>, i: u64) -> Local<'s> {
+        let a = a.into().bits();
+        assert!(kinds::is_array(a), "an Array");
+        let own = u32::try_from(i)
+            .ok()
+            .and_then(|i| match elements::dict_of(a) {
+                Some(d) => elements::dict_get(d, i).map(|(v, _)| v),
+                None => object::array_get(a, i),
+            });
+        Self::local(own.unwrap_or(UNDEFINED))
     }
 
     /// How many values `w` gives if nothing changes; 0 when it is not known.

@@ -2472,16 +2472,12 @@ fn splice<'s>(
         // 17. Else if itemCount > actualDeleteCount, then
         // a. Set k to (len - actualDeleteCount).
         // b. Repeat, while k > actualStart,
-        let mut k = len - actual_delete_count;
-        while k > actual_start {
-            cx.poll_interrupt()?;
-            // i. Let from be ! ToString(𝔽(k + actualDeleteCount - 1)).
-            // ii. Let to be ! ToString(𝔽(k + itemCount - 1)).
-            let (from, to) = (k + actual_delete_count - 1, k + item_count - 1);
-            move_or_delete(cx, o, from, to)?;
-            // v. Set k to k - 1.
-            k -= 1;
-        }
+        //    i. Let from be ! ToString(𝔽(k + actualDeleteCount - 1)).
+        //    ii. Let to be ! ToString(𝔽(k + itemCount - 1)).
+        //    iii-iv. Move or delete.
+        //    v. Set k to k - 1.
+        let low = actual_start + actual_delete_count;
+        move_up(cx, o, low, len, item_count - actual_delete_count)?;
     }
     // 18. Set k to actualStart.
     // 19. For each element E of items, do
@@ -2496,11 +2492,60 @@ fn splice<'s>(
     Ok(a.value())
 }
 
+/// [`move_or_delete`] of each index of `low..end` to the one `by` further, the last one first: the loop of `unshift`
+/// (§23.1.3.37 step 4.c) and of a `splice` that puts in more than it takes out (§23.1.3.31 step 17.b).
+///
+/// In a long run of holes it leaves out the steps that do nothing. The step of `k` reads `k` and deletes `k + by`, so
+/// it does nothing if neither is there; and with no element in `next..k + by` that holds for each `k` of `next..k`. Such
+/// a step costs its interrupt unit only.
+fn move_up<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    low: u64,
+    end: u64,
+    by: u64,
+) -> JsResult<()> {
+    // The holes in a row, and the run of them at which to look for the element before them.
+    let (mut empty, mut ask) = (0u32, HOLE_RUN);
+    let mut k = end;
+    while k > low {
+        cx.poll_interrupt()?;
+        k -= 1;
+        if move_or_delete(cx, o, k, k + by)? {
+            (empty, ask) = (0, HOLE_RUN);
+            continue;
+        }
+        empty = empty.saturating_add(1);
+        if empty < ask {
+            continue;
+        }
+        // Not again before the run is twice as long: few searches, whatever they find.
+        ask = empty.saturating_mul(2);
+        if let Ok(to) = u32::try_from(k + by)
+            && let Some(next) = cx.previous_element(o, to, empty)
+        {
+            let next = u64::from(next).max(low);
+            if next < k {
+                let holes = (k - next) as u32;
+                cx.poll_interrupts(holes)?;
+                (k, empty) = (next, empty.saturating_add(holes));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The move step of `splice` and `unshift` (for example §23.1.3.31 step 16.b.iii-iv): if
-/// `from` is present, Set(O, to, ? Get(O, from), true); else DeletePropertyOrThrow(O, to).
-fn move_or_delete<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, from: u64, to: u64) -> JsResult<()> {
+/// `from` is present, Set(O, to, ? Get(O, from), true); else DeletePropertyOrThrow(O, to). Whether it was present.
+fn move_or_delete<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    from: u64,
+    to: u64,
+) -> JsResult<bool> {
     // iii. If ? HasProperty(O, from) is true, then
-    if cx.has_index(o, from)? {
+    let there = cx.has_index(o, from)?;
+    if there {
         // 1. Let fromValue be ? Get(O, from).
         let from_value = cx.get_index(o, from)?;
         // 2. Perform ? Set(O, to, fromValue, true).
@@ -2510,7 +2555,7 @@ fn move_or_delete<'s>(cx: &mut Cx<'s>, o: Local<'s, JsObject>, from: u64, to: u6
         // 1. Perform ? DeletePropertyOrThrow(O, to).
         cx.delete_index(o, to, true)?;
     }
-    Ok(())
+    Ok(there)
 }
 
 /// Array.prototype.toLocaleString ( [ locales [ , options ] ] ) (ECMA-402 §20.5.1; it
@@ -2784,16 +2829,11 @@ fn unshift<'s>(
         }
         // b. Let k be len.
         // c. Repeat, while k > 0,
-        let mut k = len;
-        while k > 0 {
-            cx.poll_interrupt()?;
-            // i. Let from be ! ToString(𝔽(k - 1)).
-            // ii. Let to be ! ToString(𝔽(k + argCount - 1)).
-            // iii-iv. Move or delete.
-            move_or_delete(cx, o, k - 1, k + arg_count - 1)?;
-            // v. Set k to k - 1.
-            k -= 1;
-        }
+        //    i. Let from be ! ToString(𝔽(k - 1)).
+        //    ii. Let to be ! ToString(𝔽(k + argCount - 1)).
+        //    iii-iv. Move or delete.
+        //    v. Set k to k - 1.
+        move_up(cx, o, 0, len, arg_count)?;
         // d. Let j be +0𝔽.
         // e. For each element E of items, do
         for (j, e) in args.iter().enumerate() {

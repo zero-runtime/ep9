@@ -746,11 +746,9 @@ pub(crate) fn set_short<'s>(
     which: Set,
     local: bool,
 ) -> Option<Local<'s>> {
-    if cx.object_class(this) != Some(ObjectClass::Date) || args.is_empty() {
-        return None;
-    }
-    let t = this_time_value(cx, this).ok()?;
-    if t.is_nan() {
+    let slots = cx.slots(this, ObjectClass::Date)?;
+    let t = slots.get(DATE_VALUE).as_number()?;
+    if args.is_empty() || t.is_nan() {
         return None;
     }
     let n = args.len().min(which.arity());
@@ -761,8 +759,7 @@ pub(crate) fn set_short<'s>(
             Some(u) => math::clip(u),
             None => f64::NAN,
         };
-        cx.set_slot(this, ObjectClass::Date, DATE_VALUE, Local::number(u))
-            .ok()?;
+        cx.put_slot(&slots, DATE_VALUE, Local::number(u));
         return Some(Local::number(u));
     }
     let mut v = [0.0; 4];
@@ -777,8 +774,7 @@ pub(crate) fn set_short<'s>(
         local,
         |i, default| if i < n { v[i] } else { default },
     );
-    cx.set_slot(this, ObjectClass::Date, DATE_VALUE, Local::number(u))
-        .ok()?;
+    cx.put_slot(&slots, DATE_VALUE, Local::number(u));
     Some(Local::number(u))
 }
 

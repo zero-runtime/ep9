@@ -210,12 +210,11 @@ fn construct<'s>(
     // 6.b.i. Let O be ? AllocateTypedArray(constructorName, NewTarget, proto): its step 1,
     //        GetPrototypeFromConstructor (a `prototype` getter runs here, first).
     let proto = cx.get_prototype_from_constructor(nt, default_proto)?;
-    // (an Array of Numbers whose iteration runs no JS: no list)
-    if let Some(len) = plain_array_length(cx, first) {
+    // (an Array whose iteration and element reads run no JS: no list)
+    if let Some(len) = quiet_array_length(cx, first) {
         let o = allocate(cx, proto, row, len)?;
-        if store_numbers(cx, o, first, len)? {
-            return Ok(o.value());
-        }
+        store_elements(cx, o, first_obj, len)?;
+        return Ok(o.value());
     }
     let o = if cx.typed_array_element(first).is_some() {
         // ii. ? InitializeTypedArrayFromTypedArray(O, firstArgument).
@@ -387,30 +386,177 @@ fn from_array_buffer<'s>(
     cx.new_typed_array(proto, row, buffer, offset, new_length)
 }
 
-/// Stores the `len` elements of the Array `a` to `o` if all of them are Numbers of a dense Array; else
-/// false, and the caller sets each element (again).
-pub(super) fn store_numbers<'s>(
+/// The holes and undefineds in a row after which [`store_elements`] looks for the next element.
+const HOLE_RUN: u32 = 64;
+
+/// The Sets of the `len` elements of the Array `a` ([`quiet_array_length`]) to `o`, a new TypedArray that no JS code
+/// has seen, with no list of all of them.
+///
+/// ```text
+///  Numbers of a dense store     in blocks
+///  any other value but an object    one by one: ToNumber or ToBigInt runs no JS, so `a` stays as it is; it can throw,
+///                               as it does in the steps after a list that nobody saw
+///  a long run of holes          the place of the next element, then one fill
+///  the first object             its conversion can run JS that changes `a`: what is left goes into a list first
+/// ```
+pub(super) fn store_elements<'s>(
     cx: &mut Cx<'s>,
     o: Local<'s, JsObject>,
-    a: Local<'s>,
+    a: Local<'s, JsObject>,
     len: u64,
-) -> JsResult<bool> {
-    let mut done = 0;
-    while done < len {
-        let n = cx.typed_store_numbers(o, done, a, done, len);
-        if n == 0 {
-            return Ok(false);
+) -> JsResult<()> {
+    let mut k = store_numbers(cx, o, a, 0, len)?;
+    if k == len {
+        return Ok(());
+    }
+    let (mut empty, mut ask, mut numbers) = (0u32, HOLE_RUN, 0);
+    while k < len {
+        cx.poll_interrupt()?;
+        let v = cx.quiet_element(a, k);
+        if v.is_object() {
+            store_rest(cx, o, a, k, len)?;
+            return Ok(());
         }
-        done += n;
+        cx.typed_put(o, k, v)?;
+        k += 1;
+        if !v.is_undefined() {
+            (empty, ask) = (0, HOLE_RUN);
+            // (a few Numbers are not worth the call)
+            numbers = if v.is_number() { numbers + 1 } else { 0 };
+            if numbers == 4 {
+                (k, numbers) = (store_numbers(cx, o, a, k, len)?, 0);
+            }
+            continue;
+        }
+        numbers = 0;
+        empty = empty.saturating_add(1);
+        if empty >= ask {
+            // Not again before the run is twice as long: few searches, whatever they find.
+            ask = empty.saturating_mul(2);
+            let next = next_value(cx, a, k, len, empty);
+            store_undefined(cx, o, k, next)?;
+            empty = empty.saturating_add((next - k) as u32);
+            k = next;
+        }
+    }
+    Ok(())
+}
+
+/// An index in `k..=len` with only undefined before it, from `k` on ([`Cx::next_element`]).
+fn next_value<'s>(cx: &Cx<'s>, a: Local<'s, JsObject>, k: u64, len: u64, empty: u32) -> u64 {
+    let (Ok(from), Ok(end)) = (u32::try_from(k), u32::try_from(len)) else {
+        return k;
+    };
+    cx.next_element(a, from, end, empty).map_or(k, u64::from)
+}
+
+/// The Sets of undefined to `o[from..to]`, with an interrupt unit for each. The caller has set one before: it throws
+/// nothing.
+fn store_undefined<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    from: u64,
+    to: u64,
+) -> JsResult<()> {
+    // ToNumber(undefined) is NaN (0 for integer types, canonical NaN for floats); a BigInt type threw on the first one.
+    let nan = Local::number(f64::NAN);
+    let mut k = from;
+    while k < to {
+        let n = cx.typed_fill(o, k, to, nan);
+        if n == 0 {
+            // (a type with no such fill)
+            cx.poll_interrupt()?;
+            cx.typed_put(o, k, Local::undefined())?;
+            k += 1;
+        } else {
+            k += n;
+            cx.typed_poll(n)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`store_elements`] of the elements from `start` on, whose conversions can run JS: their values are read before the
+/// first of these. The list has no place for an undefined, so a long `length` alone costs no memory.
+fn store_rest<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    a: Local<'s, JsObject>,
+    start: u64,
+    len: u64,
+) -> JsResult<()> {
+    let (values, mut places) = (cx.scratch_list(), Vec::new());
+    let (mut empty, mut ask) = (0u32, HOLE_RUN);
+    let mut k = start;
+    while k < len {
+        cx.poll_interrupt()?;
+        let v = cx.quiet_element(a, k);
+        k += 1;
+        if !v.is_undefined() {
+            values.push(v);
+            places.push(k - 1);
+            (empty, ask) = (0, HOLE_RUN);
+            continue;
+        }
+        empty = empty.saturating_add(1);
+        if empty >= ask {
+            ask = empty.saturating_mul(2);
+            let next = next_value(cx, a, k, len, empty);
+            cx.typed_poll(next - k)?;
+            empty = empty.saturating_add((next - k) as u32);
+            k = next;
+        }
+    }
+    let mut k = start;
+    for (i, &at) in places.iter().enumerate() {
+        if k < at {
+            // (the first one throws for a BigInt type)
+            cx.typed_put(o, k, Local::undefined())?;
+            store_undefined(cx, o, k + 1, at)?;
+        }
+        cx.poll_interrupt()?;
+        cx.typed_put(o, at, values.get(i))?;
+        k = at + 1;
+    }
+    if k < len {
+        cx.typed_put(o, k, Local::undefined())?;
+        store_undefined(cx, o, k + 1, len)?;
+    }
+    Ok(())
+}
+
+/// Stores the elements of the Array `a` from `from` on to the same places of `o`, as long as they are Numbers of a dense
+/// store: the index after the last one, at most `len`.
+fn store_numbers<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    a: Local<'s, JsObject>,
+    from: u64,
+    len: u64,
+) -> JsResult<u64> {
+    let mut k = from;
+    while k < len {
+        let n = cx.typed_store_numbers(o, k, a, k, len);
+        if n == 0 {
+            break;
+        }
+        k += n;
         cx.typed_poll(n)?;
     }
-    Ok(true)
+    Ok(k)
 }
 
 /// The length of the Array `items` if its iteration runs no JS and gives its elements (`Cx::walk`).
 pub(super) fn plain_array_length<'s>(cx: &Cx<'s>, items: Local<'s>) -> Option<u64> {
     let len = cx.array_length(items)?;
     cx.walk(items, &COLLECTION_IDS).map(|_| len)
+}
+
+/// [`plain_array_length`] when reading each element also runs no JS (a packed dense Array, or
+/// [`Cx::is_quiet_array`]). Checked before allocating the target buffer so getters run first.
+pub(super) fn quiet_array_length<'s>(cx: &Cx<'s>, items: Local<'s>) -> Option<u64> {
+    let len = plain_array_length(cx, items)?;
+    (cx.dense_length(items) == Some(len) || cx.is_quiet_array(items)).then_some(len)
 }
 
 /// IteratorToList(GetIteratorFromMethod(`items`, `method`)) (§7.4.13), then

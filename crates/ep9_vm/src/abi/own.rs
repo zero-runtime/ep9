@@ -33,7 +33,7 @@
 
 use ep9_value::JsResult;
 
-use super::dense::{copy_of, new_array_of};
+use super::dense::{copy_of, new_array_of, pair_of};
 use super::ready::{self, MOST_ASSIGNED};
 use super::{Cx, JsArray, JsKey, JsObject, Local};
 use crate::frame::{HOLE, NULL, UNDEFINED};
@@ -243,32 +243,67 @@ fn plain_keys(rt: &Runtime, s: u64, n: usize) -> Option<u64> {
 /// [`Ready::plain_keys`]: ready::Ready::plain_keys
 fn list_of_fields(rt: &Runtime, o: u64, s: u64, keys: u64, kind: Part) -> Option<u64> {
     let n = shape::count(s);
+    if n == 0 {
+        return Some(object::new_array(rt, 0));
+    }
     let c = object::cell(o);
     let (inside, at) = match shape::field_layout(s) {
         (cap, _) if cap > 0 => (cap.min(n), props::field_place(s, 0).1),
         _ => (0, 0),
     };
+    let (slots, sl_at) = if n > inside {
+        (
+            object::cell(object::rd(c, obj::SLOTS)),
+            props::field_place(s, inside).1,
+        )
+    } else {
+        (c, 0)
+    };
     let field = |i: usize| {
         if i < inside {
             object::rd(c, at + 8 * i)
         } else {
-            props::field_get(o, s, i)
+            object::rd(slots, sl_at + 8 * (i - inside))
         }
     };
-    let mut need = elements::kind::PACKED_INT32;
-    for i in 0..n {
-        let v = field(i);
-        if v == HOLE {
+    if kind == Part::Entries {
+        if (0..n).any(|i| field(i) == HOLE) {
             return None;
         }
-        need = elements::join(need, elements::value_kind(v));
+        debug_assert!(
+            object::array_len(keys) as usize == n
+                && elements::kind_of(keys) == elements::kind::PACKED_ELEMENTS
+        );
+        let key_cell = object::cell(object::rd(object::cell(keys), obj::ELEMENTS));
+        let key = |i: usize| object::rd(key_cell, elems::DATA + 8 * i);
+        // GC points inside `pairs`: `o`, `s` and `keys` stay rooted in this frame (CSS); the heap is non-moving.
+        let r = pairs(rt, n as u32, (0..n).map(|i| (key(i), field(i))));
+        core::hint::black_box((o, keys));
+        return Some(r);
     }
-    Some(if kind == Part::Entries {
-        let key = |i: usize| object::array_get(keys, i as u32).unwrap_or(UNDEFINED);
-        pairs(rt, n as u32, (0..n).map(|i| (key(i), field(i))))
+    // The bits of `NUMBER_TAG`: all of them in an int32, some of them in a double, none in any other value (as
+    // `Cx::array_of_entries`). So one pass with no jump per value gives the kind of all.
+    const TAG: u64 = ep9_value::encoding::NUMBER_TAG;
+    let (mut all, mut other, mut lazy) = (TAG, false, false);
+    for i in 0..n {
+        let v = field(i);
+        all &= v;
+        other |= v & TAG == 0;
+        lazy |= v == HOLE;
+    }
+    if lazy {
+        return None;
+    }
+    let need = if all == TAG {
+        elements::kind::PACKED_INT32
+    } else if other {
+        elements::kind::PACKED_ELEMENTS
     } else {
-        array_of(rt, need, n as u32, (0..n).map(field))
-    })
+        elements::kind::PACKED_DOUBLE
+    };
+    let r = array_of(rt, need, n as u32, (0..n).map(field));
+    core::hint::black_box(o);
+    Some(r)
 }
 
 /// A new Array of the `count` elements `words`, of the elements kind `need`. GC point, as [`new_array_of`].
@@ -295,11 +330,14 @@ fn pairs(rt: &Runtime, count: u32, listed: impl Iterator<Item = (u64, u64)>) -> 
         count,
         (0..count).map(|_| UNDEFINED),
     );
-    // The store of a new Array with a dense kind.
-    let store = object::rd(object::cell(a), obj::ELEMENTS);
+    // The store of a new Array with a dense kind, and the shape of each pair, which is that of `a`.
+    let (store, s) = (
+        object::rd(object::cell(a), obj::ELEMENTS),
+        shape::shape_of(a),
+    );
     for (at, (k, v)) in (0..count as usize).zip(listed) {
-        // GC point: `a` lives in this frame.
-        let pair = new_array_of(rt, elements::kind::PACKED_ELEMENTS, 2, [k, v].into_iter());
+        // GC point: `a` lives in this frame, and it keeps `s`.
+        let pair = pair_of(rt, s, k, v);
         object::wr(&rt.heap, object::cell(store), elems::DATA + 8 * at, pair);
     }
     core::hint::black_box(a)

@@ -530,7 +530,7 @@ impl<'s> Cx<'s> {
             && head == u64::from(object::array_len(o.bits()))
             && call::human_fast_paths(self.rt())
             && items.clone().next().is_none()
-            && let Some(a) = copy_plain::<false>(self.cx, o.bits())
+            && let Some(a) = copy_plain::<false>(self.cx, o.bits())?
         {
             call::fast_hit!(32);
             return Ok(Some(Self::local(a)));
@@ -661,29 +661,27 @@ impl<'s> Cx<'s> {
 /// keeps, `own.rs`). GC point: `v` lives in a Rust local (CSS).
 #[inline]
 pub(crate) fn copy_of(rt: &Runtime, v: u64) -> u64 {
-    let n = object::array_len(v);
+    let (n, kind) = (object::array_len(v), elements::kind_of(v));
+    if kind & ek::HOLEY_BIT == 0
+        && let Some(a) = run::copy_packed(rt, v, kind, n)
+    {
+        return a;
+    }
     let p = Plan {
         len: u64::from(n),
         room: u64::from(n),
         units: 0,
-        kind: elements::kind_of(v),
+        kind,
     };
-    build(rt, p, |f, room| f.indices(v, 0, n, room))
+    copy_short(rt, v, p)
 }
 
-/// A new Array of the values of the Array `v` with `%Array.prototype.values%` as its iterator:
-/// `[...v]`. A hole gives undefined, as its `[[Get]]` does. `None` (nothing done), and the caller
-/// goes step by step: a store that is not dense, a hole that may show a value of a prototype, a
-/// holey DOUBLE store (undefined does not fit in it), or an interrupt poll that is due. One
-/// interrupt unit per element. Runs no JS. GC point: `v` lives in a Rust local (CSS). `SPREAD`: the caller is
-/// `[...v]`, which gets a copy of this code of its own.
+/// The kind of the result of [`copy_plain`], and its `length`. `None`: that function does not copy `v`. Not a GC point.
 #[inline(always)]
-pub(crate) fn copy_plain<const SPREAD: bool>(cx: &mut interp::Cx, v: u64) -> Option<u64> {
-    let rt = cx.rt();
-    let (have, n) = (elements::kind_of(v), object::array_len(v));
-    let holey = have & ek::HOLEY_BIT != 0;
-    let kind = match have {
-        ek::PACKED_INT32 | ek::PACKED_DOUBLE | ek::PACKED_ELEMENTS => have,
+fn plain_kind(rt: &Runtime, v: u64) -> Option<(u8, u32)> {
+    let n = object::array_len(v);
+    let kind = match elements::kind_of(v) {
+        have @ (ek::PACKED_INT32 | ek::PACKED_DOUBLE | ek::PACKED_ELEMENTS) => have,
         ek::HOLEY_INT32 | ek::HOLEY_ELEMENTS
             if object::proto_of(v) == rt.root(Root::ArrayPrototype)
                 && (!shape::proto_index_keys(rt)
@@ -693,10 +691,43 @@ pub(crate) fn copy_plain<const SPREAD: bool>(cx: &mut interp::Cx, v: u64) -> Opt
         }
         _ => return None,
     };
-    if u64::from(n) > free_units(cx) {
-        return None;
+    Some((kind, n))
+}
+
+/// The longest Array that [`copy_plain`] copies at once when polls are due.
+const MOST_AT_ONCE: u32 = 1 << 24;
+
+/// A new Array of the values of the Array `v` with `%Array.prototype.values%` as its iterator:
+/// `[...v]`. A hole gives undefined, as its `[[Get]]` does. `None` (nothing done), and the caller
+/// goes step by step: a store that is not dense, a hole that may show a value of a prototype, or a
+/// holey DOUBLE store (undefined does not fit in it). One interrupt unit per element: they come off with their polls
+/// before anything is made, as in [`Cx::planned`]; `Err` if the isolate must stop. Runs no JS. GC point: `v` lives in
+/// a Rust local (CSS). `SPREAD`: the caller is `[...v]`, which gets a copy of this code of its own.
+#[inline(always)]
+pub(crate) fn copy_plain<const SPREAD: bool>(cx: &mut interp::Cx, v: u64) -> JsResult<Option<u64>> {
+    let rt = cx.rt();
+    if !call::human_fast_paths(rt) {
+        return Ok(None);
     }
-    cx.budget -= i64::from(n);
+    let Some((mut kind, mut n)) = plain_kind(rt, v) else {
+        return Ok(None);
+    };
+    if u64::from(n) <= free_units(cx) {
+        cx.budget -= i64::from(n);
+    } else if n > MOST_AT_ONCE {
+        return Ok(None);
+    } else {
+        Cx::new(cx).take_units(u64::from(n))?;
+        // (a poll can change the Array)
+        match plain_kind(rt, v) {
+            Some(now) if now.1 <= n => (kind, n) = now,
+            _ => return Ok(None),
+        }
+    }
+    let holey = elements::kind_of(v) & ek::HOLEY_BIT != 0;
+    if !holey && let Some(a) = run::copy_packed(rt, v, kind, n) {
+        return Ok(Some(a));
+    }
     let p = Plan {
         len: u64::from(n),
         room: u64::from(n),
@@ -704,18 +735,25 @@ pub(crate) fn copy_plain<const SPREAD: bool>(cx: &mut interp::Cx, v: u64) -> Opt
         kind,
     };
     if holey && n > 16 {
-        return Some(copy_holey(rt, v, p));
+        return Ok(Some(copy_holey(rt, v, p)));
     }
-    Some(build(rt, p, |f, room| {
-        if holey {
-            let store = Store::of(v).expect("a dense Array");
-            for i in 0..n {
-                f.put(store.at(i).unwrap_or(UNDEFINED));
-            }
-        } else {
-            f.indices(v, 0, n, room);
+    Ok(Some(copy_short(rt, v, p)))
+}
+
+/// The build of [`copy_plain`] for a short store with holes, and what [`copy_of`] does not do itself. GC point: `v` lives
+/// in a Rust local (CSS).
+#[inline(never)]
+fn copy_short(rt: &Runtime, v: u64, p: Plan) -> u64 {
+    let n = p.len as u32;
+    build(rt, p, |f, room| {
+        let store = Store::of(v).expect("a dense Array");
+        if store.packed {
+            return f.indices(v, 0, n, room);
         }
-    }))
+        for i in 0..n {
+            f.put(store.at(i).unwrap_or(UNDEFINED));
+        }
+    })
 }
 
 /// The build of [`copy_plain`] for a long store that can have holes: most have none. GC point: `v` lives in a Rust

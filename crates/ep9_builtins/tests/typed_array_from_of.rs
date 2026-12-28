@@ -279,15 +279,18 @@ fn terminates_in(setup: &str, call: &str) -> bool {
 /// constructor, after IteratorToList; `of` steps 5-6 over its arguments) take one interrupt
 /// budget unit per element (`Cx::poll_interrupt`; H23 "Interrupt poll"; Codex TA-3 r1): a
 /// Number element runs no JS, so without the poll a termination waits for the whole fill.
-/// `from` and the constructor of a list with a text in it take 6,001 units to read the iterator (one per
-/// step) and 6,000 more to fill; those of a list of Numbers, which read no iterator, and `of` fill 12,000.
-/// Each is more than the 10,128 units that the budget holds at most, so only a poll in the fill loop stops
-/// it.
+/// `from` and the constructor of an iterable that goes through IteratorToList take 6,001 units to read the
+/// iterator (one per step) and 6,000 more to fill; plain Arrays, which read no iterator (`store_elements`),
+/// and `of` fill 12,000. Each is more than the 10,128 units that the budget holds at most, so only a poll
+/// in the fill loop stops it.
 #[test]
 fn termination_stops_the_list_fill_loops() {
-    const ARRAY: &str = "var a = ['0']; for (var i = 1; i < 6000; i++) a.push(i);";
+    const ITER: &str = "var a = new Set(); for (var i = 0; i < 6000; i++) a.add(i);";
+    const ARRAY: &str = "var a = ['0']; for (var i = 1; i < 12000; i++) a.push(i);";
     const BIG: &str = "var b = []; for (var i = 0; i < 12000; i++) b.push(i);";
     let not_stopped = [
+        (ITER, "Int8Array.from(a)"),
+        (ITER, "new Int8Array(a)"),
         (ARRAY, "Int8Array.from(a)"),
         (ARRAY, "new Int8Array(a)"),
         (BIG, "Int8Array.from(b)"),
