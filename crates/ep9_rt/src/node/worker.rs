@@ -39,11 +39,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ep9_vm::{Args, Cx, ErrorKind, HostFn, Isolate, JsObject, JsResult, Local, TerminateHandle};
+use ep9_vm::{Args, Cx, ErrorKind, Isolate, JsObject, JsResult, Local, TerminateHandle};
 
 use super::stdio::Outs;
 use super::worker_threads as ports;
-use super::{SharedNumbers, event_target, get, object_of, run_lib, shared};
+use super::{SharedNumbers, get, shared};
 use crate::clone::{self, Wire};
 use crate::keep;
 use crate::loop_::{Idle, Signal, Source, Waker};
@@ -328,6 +328,11 @@ impl State {
     /// `process.env` of a worker.
     pub(super) fn env(&self) -> Option<&[Pair]> {
         self.me.as_ref().map(|m| m.env.as_slice())
+    }
+
+    /// `process.execArgv` of a worker (empty on the main thread).
+    pub(super) fn exec_argv(&self) -> &[String] {
+        self.me.as_ref().map_or(&[], |m| m.exec_argv.as_slice())
     }
 
     /// The loop handle `id` is a worker of this runtime.
@@ -920,32 +925,21 @@ pub(super) fn take_self<'s>(
 
 // ---- process in a worker ---------------------------------------------------------------------------------------
 
-/// Changes the new object `process` to the one of a worker (`lib/worker_process.js`); nothing in the main
-/// thread.
+/// Changes the new object `process` to the one of a worker (`process/worker.rs`); nothing in the
+/// main thread.
 pub(super) fn set_process<'s>(
     cx: &mut Cx<'s>,
-    k: Local<'s, JsObject>,
-    process: Local<'s>,
+    _k: Local<'s, JsObject>,
+    process: Local<'s, JsObject>,
 ) -> JsResult<()> {
-    let rt = shared(cx)?;
-    let Some(me) = &rt.workers.me else {
-        return Ok(());
+    let exec_argv: Vec<String> = {
+        let rt = shared(cx)?;
+        let Some(me) = &rt.workers.me else {
+            return Ok(());
+        };
+        me.exec_argv.clone()
     };
-    let table: [(&str, u32, HostFn); 1] = [("errors", 0, event_target::host_errors)];
-    let n = object_of(cx, &table, k.into())?;
-    let list = cx.new_array();
-    for (i, arg) in (0u64..).zip(&me.exec_argv) {
-        let arg = cx.new_string(arg)?;
-        cx.create_data_property_index_or_throw(list, i, arg)?;
-    }
-    cx.create_data_property_or_throw(n, "execArgv", list)?;
-    let f = run_lib(
-        cx,
-        "node:internal/process/worker_thread_only",
-        include_str!("lib/worker_process.js"),
-    )?;
-    cx.call(f, Local::undefined(), &[process, n.into()])?;
-    Ok(())
+    super::process::apply_worker(cx, process, &exec_argv)
 }
 
 #[cfg(test)]

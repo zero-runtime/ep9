@@ -11,23 +11,23 @@
 //!
 //! | Module | Form | Made |
 //! |---|---|---|
-//! | `node:process` (and the global `process`) | Rust host functions (`process.rs`) + `lib/process.js` on `node:events` | first use |
+//! | `node:process` (and the global `process`) | Rust (`process.rs`, `process/`, `signals.rs`, `sys.rs`: a port of parts of node's, MIT) on `node:events` | first use |
 //! | `node:buffer` (and the global `Buffer`) | Rust (`buffer/`, a port of node's, MIT) | first use |
 //! | `node:assert`, `node:assert/strict` | Rust (`assert/`, a port of node's, MIT) on `errors/`, `inspect.rs`, and `crate::flow` | first use |
-//! | `node:stream`, `node:stream/consumers`, `node:readline` | `lib/stream.js`, `lib/readline.js` (ports of parts of node's, MIT; `stream.rs`) | first use |
+//! | `node:stream`, `node:stream/consumers` | `lib/stream.js` (port of parts of node's, MIT; `stream.rs`) | first use |
+//! | `node:readline` | Rust (`readline.rs`: a port of node's cursor/screen helpers, MIT) | first use |
 //! | `node:crypto` and the global `crypto` | Rust (`crypto.rs`, `crypto/`: hash functions, random values; a port of parts of node's, MIT) | first use |
 //! | `node:child_process` | Rust (`child.rs`, `child/`: `ep9_platform::child`, threads that wait, a handle of the loop) + `lib/child_process.js` (a port of node's, MIT) | first use |
 //! | `node:string_decoder` | Rust (`string_decoder.rs`, a port of node's, MIT) | first use |
 //! | `node:perf_hooks`, `node:v8` | Rust (`perf_hooks.rs`): `performance`, `startupSnapshot.isBuildingSnapshot` | first use |
 //! | (the globals `AbortController`, `AbortSignal`) | Rust host classes (`abort.rs`: a port of node's, MIT), cached as `K.mods["ep9:abort_controller"]` | first use |
-//! | `node:worker_threads` (and the globals `MessageChannel`, `MessagePort`, `BroadcastChannel`) | Rust (`worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs`, `errors/serdes.rs`: ports of node's, MIT) on `crate::port`, cached as `K.mods["ep9:worker_io" \| "ep9:worker" \| "node:worker_threads"]`; `lib/worker_process.js` for `process` in a worker | first use |
+//! | `node:worker_threads` (and the globals `MessageChannel`, `MessagePort`, `BroadcastChannel`) | Rust (`worker_threads.rs`, `worker_threads/io.rs`, `worker.rs`, `worker/class.rs`, `errors/serdes.rs`, `process/worker.rs`: ports of node's, MIT) on `crate::port`, cached as `K.mods["ep9:worker_io" \| "ep9:worker" \| "node:worker_threads"]` | first use |
 //! | `node:events` | Rust (`events/`: a port of node's `lib/events.js`, MIT: `THIRD-PARTY-LICENSE`) | first use |
 //! | (the globals `EventTarget`, `Event`, `CustomEvent`, `MessageEvent`) | Rust host classes (`event_target.rs`, `event_target/`, a port of node's, MIT; `message_event.rs`, a port of undici's, MIT), cached as `K.mods["ep9:event_target" \| "ep9:message_event"]` | first use |
 //! | `node:path`, `node:path/posix`, `node:path/win32` | Rust (`path.rs`, `path_win32.rs`): `node:path` has the win32 rules on Windows, the posix rules elsewhere | first use |
-//! | `node:os` | `lib/os.js` (a port of node's, MIT) on the host functions of `sys.rs`, `os.rs` | first use |
+//! | `node:os` | Rust (`os.rs`, `sys.rs`: a port of node's `lib/os.js`, MIT) | first use |
 //! | `node:tty` (and `process.stdin`, `process.stdout`, `process.stderr`) | `lib/tty.js`, `lib/colors.js` (ports of parts of node's, MIT) on `stdio.rs`, cached as `K.mods["ep9:stdio" \| "ep9:colors"]` | first use |
 //! | (the errors of node with a code, its argument checks, `AbortError`, the errors of system calls) | Rust (`errors/`, `uv.rs`: ports of node's, MIT); for the JS files the records `K.mods["ep9:errors" \| "ep9:uv"]` | the first error of each code; the first use of a record |
-//! | (what few programs use of `process`) | `lib/process_more.js` (a port of parts of node's, MIT), cached as `K.mods["ep9:process_more"]` | first use |
 //! | `node:util`, `node:util/types`, `node:sys` | Rust (`util.rs`: `util.types`, `format`; `inspect.rs`: `util.inspect`; `assert/compare.rs`: `isDeepStrictEqual`, cached as `K.mods["ep9:comparisons"]`) + `lib/util.js`, `lib/inspect.js` (the options tables, cached as `K.mods["ep9:inspect"]`): ports of node's, MIT | first use |
 //! | `node:fs`, `node:fs/promises` | Rust (`fs.rs`, `fs/`: the file operations, and the usual calls of the sync functions) + `lib/fs*.js` (ports of parts of node's, MIT) | first use; each JS file at the first call that needs it |
 //! | `node:module` | embedded JS (`lib/module*.js`, ports of node's; MIT) on Rust (`module.rs`, `../module/`; `source_map.rs`: the class `SourceMap`, a port of V8's) | first use |
@@ -76,6 +76,7 @@ pub(crate) mod path;
 mod path_win32;
 mod perf_hooks;
 pub(crate) mod process;
+mod readline;
 pub(crate) mod signals;
 mod source_map;
 mod stack;
@@ -720,7 +721,7 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
         "node:buffer" => buffer::make(cx, k)?,
         "node:assert" | "node:assert/strict" => assert::make(cx, k, name)?,
         "node:stream" | "node:stream/consumers" => stream::make(cx, k, name)?,
-        "node:readline" => stream::make_readline(cx, k)?,
+        "node:readline" => readline::make(cx, k)?,
         "node:crypto" => crypto::make(cx, k)?,
         "node:child_process" => child::make(cx, k)?,
         "node:string_decoder" => string_decoder::make(cx, k)?,
@@ -747,12 +748,10 @@ pub(crate) fn get<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, name: &str) -> Js
             let streams = get(cx, k, stdio::RECORD)?;
             cx.get_v(streams, "tty")?
         }
-        // Not module ids: the standard streams, the colors, the errors of system calls, and what few
-        // programs use of `process`.
+        // Not module ids: the standard streams, the colors, and the errors of system calls.
         stdio::RECORD => stdio::make(cx, k)?,
         stdio::COLORS => stdio::make_colors(cx, k)?,
         uv::RECORD => errors::make_system(cx)?.into(),
-        process::MORE => process::make_more(cx, k)?,
         "node:fs" | "node:fs/promises" => fs::make(cx, k, name)?,
         "node:module" => module::make(cx, k)?,
         "node:util" => util::make_util(cx, k)?,

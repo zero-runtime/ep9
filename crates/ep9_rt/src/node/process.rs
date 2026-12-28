@@ -1,22 +1,41 @@
-//! `process` (lane L5 design section 8, stage 3: "Rust + events"): the host functions here,
-//! joined to an `EventEmitter` by `lib/process.js`.
+// Copyright Joyent, Inc. and other Node contributors.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a
+// copy of this software and associated documentation files (the
+// "Software"), to deal in the Software without restriction, including
+// without limitation the rights to use, copy, modify, merge, publish,
+// distribute, sublicense, and/or sell copies of the Software, and to permit
+// persons to whom the Software is furnished to do so, subject to the
+// following conditions:
+//
+// The above copyright notice and this permission notice shall be included
+// in all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+// OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+// MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
+// NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+// DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+// OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+// USE OR OTHER DEALINGS IN THE SOFTWARE.
+//
+// Ported for ep9 from Node.js (v24.22.1).
+
+//! `node:process` (and global `process`) in Rust (`HostTable` form) on `node:events`.
 //!
 //! ```text
-//!  make: events ─► lib/process.js (EventEmitter, n) ─► { process, hooks }
-//!          K.mods["node:process"] = process; K.hooks = hooks
-//!  n.reallyExit(code)   ExitState.stop = code (RT call C1), then terminate the isolate now
-//!  n.nextTick(f, ...a)  K.ticks.push([f, ...a])                       (the turn's drain runs it)
-//!  n.errors()           the record of errors/ (K.mods["ep9:errors"]): node's
-//!                       ERR_INVALID_ARG_TYPE for a bad argument of emitWarning
-//!  hooks (the runtime calls them: turn.rs, runtime.rs)
+//!  make: node:events ─► Process prototype + HostTable members + env Proxy ─► K.mods["node:process"]
+//!        K.hooks = hooks (HostTable); K.console = console::console_state
+//!  reallyExit(code)     ExitState.stop = code (RT call C1), then terminate the isolate now
+//!  nextTick(f, ...a)    K.ticks.push([f, ...a])                       (the turn's drain runs it)
+//!  hooks (the runtime calls them: turn.rs, runtime.rs, stdio.rs, signals.rs)
 //!    fatal(err, origin) ─► true if an 'uncaughtException' listener took the error
+//!    rejected(reason, promise) ─► undefined if handled, else { error }
 //!    beforeExit(code), exit(code)
-//!    signal(id)                    signals.rs: a signal came that the program listens to
-//!    stream(id, kind, value, data) stdio.rs: a read or a write of a standard stream ended
-//!    console(fd, text), clear()     stdio.rs: a text of the console for a stream
+//!    signal(id)                    signals.rs: a watched signal arrived
+//!    stream(id, kind, val, data)   stdio.rs: a read or write of a standard stream ended
+//!    console(fd, text), clear()    stdio.rs: console writes & console.clear()
 //!  consoleState(fd, known) ─► K.console  stdio.rs: how the console writes now
-//!  the calls of the system: sys.rs, signals.rs; the streams: stdio.rs, lib/tty.js; what few
-//!  programs use: lib/process_more.js, loaded at its first use
 //! ```
 #![deny(
     clippy::unwrap_used,
@@ -26,17 +45,36 @@
     clippy::unreachable
 )]
 
-use ep9_vm::{Args, Cx, ErrorKind, HostFn, JsObject, JsResult, Local, PropertyDescriptor};
+mod console;
+mod env;
+mod more;
+mod report;
+mod warning;
+mod worker;
 
-use super::{addon, fs, get, k_of, object_of, shared, signals, stdio, sys, uv};
-use crate::keep;
+use ep9_vm::{
+    Args, Cx, ErrorKind, HostForm, HostTable, IntrinsicId, JsArray, JsObject, JsResult, Local,
+    PropAttrs, PropertyDescriptor, WellKnownSymbol,
+};
+
+use super::buffer::check::old_kind;
+use super::errors::{self, validate};
+use super::{addon, dotenv, fs, get, shared, signals, stdio};
+use crate::{keep, state};
+
+pub(crate) use env::clone_form;
+pub(crate) use worker::apply as apply_worker;
+
+const FILE: &str = "node:internal/process/per_thread";
+const FILE_SIGNALS: &str = "node:internal/process/signal";
 
 /// The node version that `process.version` shows: the node that the e2e programs are checked
 /// against (the setup-node pin of ci.yml). M4 exit items 3 and 4 compare ep9 to this node.
 pub(crate) const NODE_VERSION: &str = "24.22.1";
+pub(super) const NODE_VERSION_V: &str = "v24.22.1";
 
-/// Not a module id: the record of `lib/process_more.js`.
-pub(crate) const MORE: &str = "ep9:process_more";
+/// The largest safe integer, 2^53 - 1 (`Number.MAX_SAFE_INTEGER`).
+pub(super) const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
 
 /// node's name of the platform (`process.platform`, `os.platform()`).
 pub(crate) fn platform() -> &'static str {
@@ -57,82 +95,6 @@ pub(crate) fn arch() -> &'static str {
     }
 }
 
-/// Makes `process`: `node:events`, then `lib/process.js` with the host functions; stores the
-/// hooks in `K.hooks`. Gives the process object.
-pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let events = get(cx, k, "node:events")?;
-    let rt = shared(cx)?;
-    let table: [(&str, u32, HostFn); 29] = [
-        ("load", 1, super::host_load),
-        ("loaded", 1, loaded),
-        ("keepEnv", 2, keep_env),
-        ("builtin", 1, builtin),
-        ("title", 0, title),
-        ("setTitle", 1, set_title),
-        ("ppid", 0, sys::ppid),
-        ("mainModule", 0, main_module),
-        ("exiting", 0, exiting),
-        ("setExiting", 1, set_exiting),
-        ("setTimeZone", 1, sys::set_time_zone),
-        ("signals", 0, signals::host_table),
-        ("watchSignal", 1, signals::watch),
-        ("unwatchSignal", 1, signals::unwatch),
-        ("kill", 0, signals::kill),
-        ("abort", 0, signals::abort),
-        ("dlopen", 0, addon::dlopen),
-        ("isTTY", 1, stdio::is_tty),
-        ("loadEnvFile", 0, super::dotenv::load_env_file),
-        ("env", 0, env),
-        ("getExitCode", 0, get_exit_code),
-        ("setExitCode", 1, set_exit_code),
-        ("startExit", 0, start_exit),
-        ("reallyExit", 1, really_exit),
-        ("cwd", 0, cwd),
-        ("nextTick", 1, next_tick),
-        ("hrtimeNs", 0, hrtime_ns),
-        ("hrtimeBigint", 0, hrtime_bigint),
-        ("errors", 0, super::event_target::host_errors),
-    ];
-    let n = object_of(cx, &table, k.into())?;
-    let v = cx.new_string(&format!("v{NODE_VERSION}"))?;
-    cx.create_data_property_or_throw(n, "version", v)?;
-    let versions = cx.new_object();
-    for (name, v) in VERSIONS {
-        let v = cx.new_string(v)?;
-        let fixed = PropertyDescriptor::data(v.into(), false, true, true);
-        cx.define_property_or_throw(versions, *name, fixed)?;
-    }
-    cx.create_data_property_or_throw(n, "versions", versions)?;
-    let v = cx.new_string(arch())?;
-    cx.create_data_property_or_throw(n, "arch", v)?;
-    let v = cx.new_string(platform())?;
-    cx.create_data_property_or_throw(n, "platform", v)?;
-    let argv = cx.new_array();
-    for (i, a) in (0u64..).zip(rt.proc.argv.iter()) {
-        let s = cx.new_string(a)?;
-        cx.create_data_property_index_or_throw(argv, i, s)?;
-    }
-    cx.create_data_property_or_throw(n, "argv", argv)?;
-    let v = cx.new_string(&rt.proc.exec_path)?;
-    cx.create_data_property_or_throw(n, "execPath", v)?;
-    cx.create_data_property_or_throw(n, "pid", Local::number(f64::from(std::process::id())))?;
-    let f = super::run_lib(cx, "node:process", include_str!("lib/process.js"))?;
-    let r = cx.call(f, Local::undefined(), &[events, n.into()])?;
-    let Some(r) = r.as_object() else {
-        return Err(cx.throw_type_error("ep9_rt: lib/process.js gives no object"));
-    };
-    let process = cx.get(r, "process")?;
-    let Some(hooks) = cx.get(r, "hooks")?.as_object() else {
-        return Err(cx.throw_type_error("ep9_rt: lib/process.js gives no hooks"));
-    };
-    keep::set_hooks(cx, k, hooks)?;
-    let console = cx.get(r, "consoleState")?;
-    keep::set_console_fn(cx, k, console)?;
-    rt.stdio.process_made();
-    super::worker::set_process(cx, k, process)?;
-    Ok(process)
-}
-
 /// `process.versions`: node and ep9, and the 3 parts of node that programs ask for and whose
 /// behaviour ep9 has (the module version, the system errors and signals of libuv, the errors of V8).
 const VERSIONS: &[(&str, &str)] = &[
@@ -145,131 +107,970 @@ const VERSIONS: &[(&str, &str)] = &[
     ("v8", "13.6.233.17-node.58"),
 ];
 
-/// Makes the record of `lib/process_more.js`.
-pub(super) fn make_more<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
-    let process = get(cx, k, "node:process")?;
-    let errors = get(cx, k, uv::RECORD)?;
-    let n = object_of(cx, &sys::PROCESS, k.into())?;
-    let table: [(&str, u32, HostFn); 12] = [
-        ("load", 1, super::host_load),
-        ("errors", 0, super::event_target::host_errors),
-        ("signals", 0, signals::host_table),
-        ("hasStreams", 0, stdio::has_streams),
-        ("alive", 0, alive),
-        ("nodeConfig", 0, node_config),
-        ("writeErr", 1, write_err),
-        ("chdir", 1, sys::chdir),
-        ("umask", 1, sys::umask),
-        ("ids", 0, sys::ids),
-        ("memory", 0, sys::memory),
-        ("rawDebug", 1, sys::raw_debug),
-    ];
-    for (name, length, f) in table {
-        let f = cx.new_builtin_closure(f, name, length, k);
-        cx.create_data_property_or_throw(n, name, f)?;
-    }
-    let f = super::run_lib(
-        cx,
-        "node:internal/process",
-        include_str!("lib/process_more.js"),
-    )?;
-    cx.call(f, Local::undefined(), &[process, n.into(), errors])
+// ---- shared record slots (`proc_data`) -----------------------------------------------------------
+
+pub(super) const KEEP: u64 = 0;
+pub(super) const PROCESS: u64 = 1;
+pub(super) const EE_EMIT: u64 = 2;
+pub(super) const ENV_PROXY: u64 = 3;
+pub(super) const ENV_TARGET: u64 = 4;
+pub(super) const FORCED: u64 = 5;
+pub(super) const MAIN_MODULE: u64 = 6;
+pub(super) const CAPTURE_FN: u64 = 7;
+pub(super) const STDIO_REC: u64 = 8;
+pub(super) const STREAM_0: u64 = 9;
+pub(super) const STREAM_1: u64 = 10;
+pub(super) const STREAM_2: u64 = 11;
+pub(super) const GET_STDOUT: u64 = 12;
+pub(super) const GET_STDERR: u64 = 13;
+pub(super) const FW_STATE: u64 = 14;
+pub(super) const FW_FILE: u64 = 15;
+pub(super) const FW_MASK: u64 = 16;
+pub(super) const FW_READY: u64 = 17;
+pub(super) const FW_WRITE: u64 = 18;
+pub(super) const OTHER_1: u64 = 19;
+pub(super) const OTHER_2: u64 = 20;
+pub(super) const BOUND_1: u64 = 21;
+pub(super) const BOUND_2: u64 = 22;
+pub(super) const QUIET_1: u64 = 23;
+pub(super) const QUIET_2: u64 = 24;
+pub(super) const WATCHES: u64 = 25;
+pub(super) const FINALIZATION: u64 = 26;
+pub(super) const FLAGS: u64 = 27;
+pub(super) const REPORT: u64 = 28;
+pub(super) const WARN_HELPER: u64 = 29;
+pub(super) const CWD_VER: u64 = 30;
+pub(super) const CWD_STR: u64 = 31;
+pub(super) const TPL_MEM: u64 = 32;
+pub(super) const TPL_CPU: u64 = 33;
+pub(super) const TPL_RUSAGE: u64 = 34;
+pub(super) const UNHANDLED_CTOR: u64 = 35;
+pub(super) const OBJ_TO_STR: u64 = 36;
+pub(super) const FN_TO_STR: u64 = 37;
+const SLOTS: usize = 38;
+
+pub(super) fn data_of<'s>(cx: &mut Cx<'s>, args: &Args<'s>) -> JsResult<Local<'s, JsArray>> {
+    cx.closure_data(args.callee())
+        .as_array()
+        .ok_or_else(|| cx.throw_type_error("ep9_rt: process closure has no record"))
 }
 
-/// The key of `[process.env, the object behind it]` in `K.mods`.
-const ENV: &str = "ep9:env";
+pub(super) fn keep_of<'s>(
+    cx: &mut Cx<'s>,
+    data: Local<'s, JsArray>,
+) -> JsResult<Local<'s, JsObject>> {
+    cx.dense_element(data, KEEP)
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| cx.throw_type_error("ep9_rt: process record has no keep"))
+}
 
-/// `n.keepEnv(proxy, env)`: for [`clone_form`].
-fn keep_env<'s>(
+pub(super) fn proc_of<'s>(
+    cx: &mut Cx<'s>,
+    data: Local<'s, JsArray>,
+) -> JsResult<Local<'s, JsObject>> {
+    cx.dense_element(data, PROCESS)
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| cx.throw_type_error("ep9_rt: process record has no process"))
+}
+
+pub(super) fn set_slot<'s>(
+    cx: &mut Cx<'s>,
+    arr: Local<'s, JsArray>,
+    slot: u64,
+    val: Local<'s>,
+) -> JsResult<()> {
+    let _ = cx.set_index(arr, slot, val, true)?;
+    Ok(())
+}
+
+// ---- shared non-generic property & template helpers (saves .text across process/* and os) --------
+
+#[inline(never)]
+pub(in crate::node) fn put_prop<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    key: &str,
+    val: Local<'s>,
+) -> JsResult<()> {
+    cx.create_data_property_or_throw(o, key, val)
+}
+
+#[inline(never)]
+pub(in crate::node) fn put_props<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    pairs: &[(&str, Local<'s>)],
+) -> JsResult<()> {
+    for &(k, v) in pairs {
+        cx.create_data_property_or_throw(o, k, v)?;
+    }
+    Ok(())
+}
+
+#[inline(never)]
+pub(in crate::node) fn put_nums<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    pairs: &[(&str, f64)],
+) -> JsResult<()> {
+    for &(k, n) in pairs {
+        cx.create_data_property_or_throw(o, k, Local::number(n))?;
+    }
+    Ok(())
+}
+
+#[inline(never)]
+pub(in crate::node) fn put_strs<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    pairs: &[(&str, &str)],
+) -> JsResult<()> {
+    for &(k, s) in pairs {
+        let v = cx.new_string(s)?;
+        cx.create_data_property_or_throw(o, k, v)?;
+    }
+    Ok(())
+}
+
+#[inline(never)]
+pub(in crate::node) fn def_ro<'s>(
+    cx: &mut Cx<'s>,
+    o: Local<'s, JsObject>,
+    key: &str,
+    val: Local<'s>,
+    configurable: bool,
+) -> JsResult<()> {
+    cx.define_property_or_throw(
+        o,
+        key,
+        PropertyDescriptor::data(val, false, true, configurable),
+    )
+}
+
+#[inline(never)]
+pub(in crate::node) fn push_idx<'s>(
+    cx: &mut Cx<'s>,
+    a: Local<'s, JsArray>,
+    i: u64,
+    val: Local<'s>,
+) -> JsResult<()> {
+    cx.create_data_property_index_or_throw(a, i, val)
+}
+
+/// Lazy object template cached in `data[slot]` (supports up to 16 fields with zero monomorphization).
+#[inline(never)]
+pub(in crate::node) fn template_of<'s>(
+    cx: &mut Cx<'s>,
+    data: Local<'s, JsArray>,
+    slot: u64,
+    names: &[&str],
+) -> JsResult<Local<'s, JsObject>> {
+    if let Some(t) = cx
+        .record_item(data, slot as usize)
+        .and_then(|v| v.as_object())
+    {
+        return Ok(t);
+    }
+    let proto = cx.intrinsic(IntrinsicId::ObjectPrototype);
+    let empty = cx.key("");
+    let mut buf = [(empty, Local::undefined()); 16];
+    let count = names.len().min(buf.len());
+    if let Some(dst) = buf.get_mut(..count) {
+        for (pair, &name) in dst.iter_mut().zip(names) {
+            pair.0 = cx.key(name);
+        }
+        let tpl = cx.new_template(proto, dst);
+        if !cx.set_dense_item(data, slot, tpl) {
+            cx.create_data_property_index_or_throw(data, slot, tpl)?;
+        }
+        return Ok(tpl);
+    }
+    Ok(cx.new_object())
+}
+
+#[cold]
+#[inline(never)]
+fn object_from_slow<'s>(
+    cx: &mut Cx<'s>,
+    proto: Option<Local<'s>>,
+    names: &[&str],
+    vals: &[Local<'s>],
+) -> JsResult<Local<'s, JsObject>> {
+    let o = match proto {
+        Some(p) => cx.new_object_with_proto(p),
+        None => cx.new_object(),
+    };
+    for (&name, &val) in names.iter().zip(vals) {
+        cx.create_data_property_or_throw(o, name, val)?;
+    }
+    Ok(o)
+}
+
+#[inline]
+pub(in crate::node) fn object_from_template<'s>(
+    cx: &mut Cx<'s>,
+    tpl: Local<'s, JsObject>,
+    names: &[&str],
+    vals: &[Local<'s>],
+) -> JsResult<Local<'s, JsObject>> {
+    if let Some(o) = cx.new_object_from(tpl, vals) {
+        return Ok(o);
+    }
+    object_from_slow(cx, None, names, vals)
+}
+
+#[inline]
+pub(in crate::node) fn object_from_template_below<'s>(
+    cx: &mut Cx<'s>,
+    proto: Local<'s>,
+    tpl: Local<'s, JsObject>,
+    names: &[&str],
+    vals: &[Local<'s>],
+) -> JsResult<Local<'s, JsObject>> {
+    if let Some(o) = cx.new_object_below(proto, tpl, vals) {
+        return Ok(o);
+    }
+    object_from_slow(cx, Some(proto), names, vals)
+}
+
+// ---- HostForm fast paths -------------------------------------------------------------------------
+
+/// Fast path for `process.cwd()` with no host frame when the directory version counter matches
+/// the cached JS string.
+struct ShortCwd;
+
+impl HostForm for ShortCwd {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        _this: Local<'s>,
+        data: Local<'s>,
+        _b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let data = data.as_array()?;
+        let ver = state::with_current(|rt| rt.proc.cwd.version())??;
+        let cached_ver = cx.record_item(data, CWD_VER as usize)?.as_number()?;
+        if cached_ver == ver as f64 {
+            let s = cx.record_item(data, CWD_STR as usize)?;
+            if s.is_string() {
+                return Some(s);
+            }
+        }
+        None
+    }
+}
+
+/// Fast path for `process.stdin`, `process.stdout`, `process.stderr` once created.
+struct ShortStream<const SLOT: u64>;
+
+impl<const SLOT: u64> HostForm for ShortStream<SLOT> {
+    #[inline(always)]
+    fn answer<'s>(
+        cx: &mut Cx<'s>,
+        _this: Local<'s>,
+        data: Local<'s>,
+        _b: Local<'s>,
+    ) -> Option<Local<'s>> {
+        let s = cx.record_item(data.as_array()?, SLOT as usize)?;
+        (!s.is_undefined()).then_some(s)
+    }
+}
+
+// ---- HostTables ----------------------------------------------------------------------------------
+
+old_kind! {
+    cwd_fn => cwd_steps;
+    next_tick_fn => next_tick_steps;
+    load_env_file_fn => load_env_file_steps;
+    hrtime_fn => hrtime_steps;
+    hrtime_bigint_fn => hrtime_bigint_steps;
+    get_builtin_module_fn => get_builtin_module_steps;
+    set_capture_fn => more::set_capture_callback_steps;
+    has_capture_fn => more::has_capture_callback_steps;
+    memory_usage_fn => more::memory_usage_steps;
+    resource_usage_fn => more::resource_usage_steps;
+    open_stdin_fn => more::open_stdin_steps;
+    execve_fn => more::execve_steps;
+    cpu_usage_fn => more::cpu_usage_steps;
+    thread_cpu_usage_fn => more::thread_cpu_usage_steps;
+    set_source_maps_fn => more::set_source_maps_enabled_steps;
+    ref_fn => more::ref_steps;
+    unref_fn => more::unref_steps;
+    binding_fn => more::binding_steps;
+    kill_fn => more::kill_steps;
+    chdir_fn => more::chdir_steps;
+    umask_fn => more::umask_steps;
+    raw_debug_fn => more::raw_debug_steps;
+    emit_warning_fn => warning::emit_warning_steps;
+    exit_fn => exit_steps;
+    stdin_get_fn => console::stream_get_steps::<0>;
+    stdout_get_fn => console::stream_get_steps::<1>;
+    stderr_get_fn => console::stream_get_steps::<2>;
+}
+
+#[cfg(not(windows))]
+old_kind! {
+    set_uid_fn => more::set_id_steps::<0>;
+    set_euid_fn => more::set_id_steps::<1>;
+    set_gid_fn => more::set_id_steps::<2>;
+    set_egid_fn => more::set_id_steps::<3>;
+    set_groups_fn => more::set_groups_steps;
+    init_groups_fn => more::init_groups_steps;
+}
+
+fn process_ctor<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
+    _args: Args<'s>,
+    nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    let pair = cx.new_array();
-    for i in 0..2 {
-        cx.create_data_property_index_or_throw(pair, i as u64, args.get(i))?;
+    if let Some(nt_obj) = nt.as_object() {
+        return cx
+            .ordinary_create_from_constructor(nt_obj, IntrinsicId::ObjectPrototype)
+            .map(Into::into);
     }
-    keep::mods_set(cx, k, ENV, pair.into())?;
     Ok(Local::undefined())
 }
 
-/// What a structured clone copies for `o`: for `process.env`, which is a Proxy here and none in node, the
-/// object behind it; else `o`.
-pub(crate) fn clone_form<'s>(
-    cx: &mut Cx<'s>,
-    o: Local<'s, JsObject>,
-) -> JsResult<Local<'s, JsObject>> {
-    if !cx.is_proxy(o) {
-        return Ok(o);
-    }
-    let k = keep::of_global(cx)?;
-    let Some(pair) = keep::mods_get(cx, k, ENV)?.and_then(|p| p.as_object()) else {
-        return Ok(o);
+fn process_class_table(t: &mut HostTable) {
+    t.file(FILE);
+    t.function_class("process", 0, process_ctor);
+}
+
+fn features_table(t: &mut HostTable) {
+    t.file(FILE);
+    let all = PropAttrs::ALL;
+    t.boolean("inspector", false).attrs(all);
+    t.boolean("debug", false).attrs(all);
+    t.boolean("uv", true).attrs(all);
+    t.boolean("ipv6", true).attrs(all);
+    t.boolean("tls_alpn", false).attrs(all);
+    t.boolean("tls_sni", false).attrs(all);
+    t.boolean("tls_ocsp", false).attrs(all);
+    t.boolean("tls", false).attrs(all);
+    t.boolean("openssl_is_boringssl", false).attrs(all);
+    t.getter("cached_builtins", feature_true).enumerable();
+    t.getter("require_module", feature_true).enumerable();
+    t.getter("quic", feature_false).enumerable();
+    t.getter("typescript", feature_typescript)
+        .named("get")
+        .enumerable();
+}
+
+fn hrtime_bigint_table(t: &mut HostTable) {
+    t.file(FILE);
+    t.method("bigint", 0, hrtime_bigint_fn)
+        .named("hrtimeBigInt")
+        .attrs(PropAttrs::ALL)
+        .constructs();
+}
+
+fn memory_usage_rss_table(t: &mut HostTable) {
+    t.file(FILE);
+    t.method("rss", 0, more::rss).attrs(PropAttrs::ALL);
+}
+
+fn process_members_table(t: &mut HostTable) {
+    t.file(FILE);
+    let all = PropAttrs::ALL;
+    let non_cfg_enum = PropAttrs {
+        writable: false,
+        enumerable: true,
+        configurable: false,
     };
-    let (proxy, env) = (cx.get_index(pair, 0)?, cx.get_index(pair, 1)?);
-    Ok(match env.as_object() {
-        Some(env) if proxy.is_same_bits(&o) => env,
-        _ => o,
-    })
+
+    t.accessor("title", get_title, set_title).enumerable();
+    t.accessor("ppid", get_ppid, set_ppid_noop).enumerable();
+    t.accessor("_exiting", get_exiting, set_exiting)
+        .enumerable();
+    t.accessor("mainModule", get_main_module, set_main_module)
+        .enumerable();
+    t.accessor("exitCode", get_exit_code, set_exit_code)
+        .attrs(non_cfg_enum);
+
+    t.method("cwd", 0, cwd_fn)
+        .named("wrappedCwd")
+        .attrs(all)
+        .constructs()
+        .short::<ShortCwd>(0);
+    t.method("nextTick", 1, next_tick_fn)
+        .attrs(all)
+        .constructs();
+    t.method("loadEnvFile", 0, load_env_file_fn)
+        .attrs(all)
+        .constructs();
+    t.method("hrtime", 1, hrtime_fn).attrs(all).constructs();
+    t.method("uptime", 0, uptime).attrs(all);
+
+    t.getter("stdout", stdout_get_fn)
+        .named("getStdout")
+        .enumerable()
+        .constructs()
+        .short_getter::<ShortStream<STREAM_1>>();
+    t.getter("stdin", stdin_get_fn)
+        .named("getStdin")
+        .enumerable()
+        .constructs()
+        .short_getter::<ShortStream<STREAM_0>>();
+    t.getter("stderr", stderr_get_fn)
+        .named("getStderr")
+        .enumerable()
+        .constructs()
+        .short_getter::<ShortStream<STREAM_2>>();
+
+    t.method("_kill", 0, signals::kill).attrs(all);
+    t.method("abort", 0, signals::abort).attrs(all);
+    t.method("dlopen", 0, addon::dlopen).attrs(all);
+    t.method("getBuiltinModule", 1, get_builtin_module_fn)
+        .attrs(all)
+        .constructs();
+    t.method("setUncaughtExceptionCaptureCallback", 1, set_capture_fn)
+        .attrs(all)
+        .constructs();
+    t.method("hasUncaughtExceptionCaptureCallback", 0, has_capture_fn)
+        .attrs(all)
+        .constructs();
+
+    t.method("memoryUsage", 0, memory_usage_fn)
+        .attrs(all)
+        .constructs();
+    t.method("resourceUsage", 0, resource_usage_fn)
+        .attrs(all)
+        .constructs();
+    t.method("constrainedMemory", 0, more::constrained_memory)
+        .attrs(all);
+    t.method("availableMemory", 0, more::available_memory)
+        .attrs(all);
+    t.method("getActiveResourcesInfo", 0, more::get_active_resources_info)
+        .attrs(all);
+    t.method("_getActiveHandles", 0, more::get_active_handles)
+        .attrs(all);
+    t.method("_getActiveRequests", 0, more::get_active_requests)
+        .attrs(all);
+    t.method("openStdin", 0, open_stdin_fn)
+        .named("")
+        .attrs(all)
+        .constructs();
+    t.method("execve", 1, execve_fn).attrs(all).constructs();
+    t.method("cpuUsage", 1, cpu_usage_fn)
+        .attrs(all)
+        .constructs();
+    t.method("threadCpuUsage", 1, thread_cpu_usage_fn)
+        .attrs(all)
+        .constructs();
+    t.method("setSourceMapsEnabled", 1, set_source_maps_fn)
+        .attrs(all)
+        .constructs();
+    t.method("ref", 1, ref_fn).attrs(all).constructs();
+    t.method("unref", 1, unref_fn).attrs(all).constructs();
+    t.method("binding", 1, binding_fn).attrs(all).constructs();
+    t.method("kill", 2, kill_fn).attrs(all).constructs();
+
+    #[cfg(not(windows))]
+    {
+        t.method("getuid", 0, more::get_uid).attrs(all);
+        t.method("geteuid", 0, more::get_euid).attrs(all);
+        t.method("getgid", 0, more::get_gid).attrs(all);
+        t.method("getegid", 0, more::get_egid).attrs(all);
+        t.method("getgroups", 0, more::get_groups).attrs(all);
+        t.method("setuid", 1, set_uid_fn)
+            .named("")
+            .attrs(all)
+            .constructs();
+        t.method("seteuid", 1, set_euid_fn)
+            .named("")
+            .attrs(all)
+            .constructs();
+        t.method("setgid", 1, set_gid_fn)
+            .named("")
+            .attrs(all)
+            .constructs();
+        t.method("setegid", 1, set_egid_fn)
+            .named("")
+            .attrs(all)
+            .constructs();
+        t.method("setgroups", 1, set_groups_fn)
+            .attrs(all)
+            .constructs();
+        t.method("initgroups", 2, init_groups_fn)
+            .attrs(all)
+            .constructs();
+    }
+
+    t.method("chdir", 1, chdir_fn)
+        .named("wrappedChdir")
+        .attrs(all)
+        .constructs();
+    t.method("umask", 1, umask_fn)
+        .named("wrappedUmask")
+        .attrs(all)
+        .constructs();
+    t.method("_rawDebug", 0, raw_debug_fn)
+        .attrs(all)
+        .constructs();
+
+    t.accessor("finalization", get_finalization, set_finalization)
+        .enumerable();
+    t.getter("report", get_report).enumerable();
+    t.getter("sourceMapsEnabled", get_source_maps_enabled)
+        .enumerable();
+    t.accessor(
+        "allowedNodeEnvironmentFlags",
+        get_allowed_flags,
+        set_allowed_flags,
+    )
+    .enumerable();
+    t.getter("config", lazy_config).enumerable();
+
+    t.method("emitWarning", 4, emit_warning_fn)
+        .attrs(all)
+        .constructs();
+    t.method("reallyExit", 0, really_exit).attrs(all);
+    t.method("exit", 1, exit_fn).attrs(all).constructs();
 }
 
-/// `n.loaded(id)`: what `n.load(id)` gives if it was made before, else undefined.
-fn loaded<'s>(
+fn hooks_table(t: &mut HostTable) {
+    t.file(FILE);
+    let all = PropAttrs::ALL;
+    t.method("rejected", 2, hook_rejected).attrs(all);
+    t.method("fatal", 2, hook_fatal).attrs(all);
+    t.method("beforeExit", 1, hook_before_exit).attrs(all);
+    t.method("exit", 1, hook_exit).attrs(all);
+    t.method("signal", 1, hook_signal).attrs(all);
+    t.method("stream", 4, console::hook_stream).attrs(all);
+    t.method("console", 2, console::hook_console).attrs(all);
+    t.method("handOver", 0, console::hook_hand_over).attrs(all);
+    t.method("clear", 0, console::hook_clear).attrs(all);
+}
+
+// ---- construction of `process` -------------------------------------------------------------------
+
+/// Makes `process` on `node:events`, stores the runtime hooks in `K.hooks` and `consoleState`
+/// in `K.console`, notifies `stdio`, and applies worker adjustments when running in a worker.
+pub(crate) fn make<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<Local<'s>> {
+    let ee_ctor = get(cx, k, "node:events")?;
+    let ee_proto = cx.get_v(ee_ctor, "prototype")?;
+    let ee_emit = cx.get_v(ee_proto, "emit")?;
+
+    let proc_cls = cx.new_host_class(process_class_table, Local::undefined(), None)?;
+    let raw_proto = cx.get(proc_cls, "prototype")?;
+    let proc_proto = cx.to_object(raw_proto)?;
+    cx.set_prototype_of(proc_proto, ee_proto)?;
+
+    let process = cx.new_object_with_proto(proc_proto);
+    let tag = cx.well_known_symbol(WellKnownSymbol::TO_STRING_TAG);
+    let tag_val = cx.new_string("process")?;
+    cx.define_property_or_throw(
+        process,
+        tag,
+        PropertyDescriptor::data(tag_val.into(), true, false, false),
+    )?;
+
+    let rt = shared(cx)?;
+    let ver = cx.new_string(NODE_VERSION_V)?;
+    let versions = cx.new_object();
+    for &(name, v) in VERSIONS {
+        let s = cx.new_string(v)?;
+        def_ro(cx, versions, name, s.into(), true)?;
+    }
+    let arch_s = cx.new_string(arch())?;
+    let plat_s = cx.new_string(platform())?;
+    let pid_v = Local::number(f64::from(std::process::id()));
+    let argv0_s = cx.new_string("node")?;
+    let preload = cx.new_array();
+
+    for (k, v, cfg) in [
+        ("version", ver.into(), true),
+        ("versions", versions.into(), true),
+        ("arch", arch_s.into(), true),
+        ("platform", plat_s.into(), true),
+        ("pid", pid_v, true),
+        ("argv0", argv0_s.into(), false),
+        ("_preload_modules", preload.into(), true),
+    ] {
+        def_ro(cx, process, k, v, cfg)?;
+    }
+
+    // EventEmitter.call(process)
+    cx.call(ee_ctor, process, &[])?;
+
+    let obj_to_str = cx
+        .get_own_property(cx.intrinsic(IntrinsicId::ObjectPrototype), "toString")?
+        .and_then(|d| d.value)
+        .unwrap_or(Local::undefined());
+    let fn_to_str = cx
+        .get_own_property(cx.intrinsic(IntrinsicId::FunctionPrototype), "toString")?
+        .and_then(|d| d.value)
+        .unwrap_or(Local::undefined());
+
+    // Shared record for all host methods, getters, hooks, and consoleState.
+    let items: [Local<'s>; SLOTS] = [
+        k.into(),              // 0: KEEP
+        process.into(),        // 1: PROCESS
+        ee_emit,               // 2: EE_EMIT
+        Local::undefined(),    // 3: ENV_PROXY
+        Local::undefined(),    // 4: ENV_TARGET
+        Local::boolean(false), // 5: FORCED
+        Local::undefined(),    // 6: MAIN_MODULE
+        Local::null(),         // 7: CAPTURE_FN
+        Local::undefined(),    // 8: STDIO_REC
+        Local::undefined(),    // 9: STREAM_0
+        Local::undefined(),    // 10: STREAM_1
+        Local::undefined(),    // 11: STREAM_2
+        Local::undefined(),    // 12: GET_STDOUT
+        Local::undefined(),    // 13: GET_STDERR
+        Local::undefined(),    // 14: FW_STATE
+        Local::undefined(),    // 15: FW_FILE
+        Local::undefined(),    // 16: FW_MASK
+        Local::undefined(),    // 17: FW_READY
+        Local::undefined(),    // 18: FW_WRITE
+        Local::undefined(),    // 19: OTHER_1
+        Local::undefined(),    // 20: OTHER_2
+        Local::boolean(false), // 21: BOUND_1
+        Local::boolean(false), // 22: BOUND_2
+        Local::undefined(),    // 23: QUIET_1
+        Local::undefined(),    // 24: QUIET_2
+        Local::undefined(),    // 25: WATCHES
+        Local::undefined(),    // 26: FINALIZATION
+        Local::undefined(),    // 27: FLAGS
+        Local::undefined(),    // 28: REPORT
+        Local::boolean(false), // 29: WARN_HELPER
+        Local::undefined(),    // 30: CWD_VER
+        Local::undefined(),    // 31: CWD_STR
+        Local::undefined(),    // 32: TPL_MEM
+        Local::undefined(),    // 33: TPL_CPU
+        Local::undefined(),    // 34: TPL_RUSAGE
+        Local::undefined(),    // 35: UNHANDLED_CTOR
+        obj_to_str,            // 36: OBJ_TO_STR
+        fn_to_str,             // 37: FN_TO_STR
+    ];
+    let data = cx.new_record(&items);
+
+    // Lazy `release` before `argv` (matches Node's key order).
+    let rel_getter = cx.new_builtin_closure(lazy_release, "get", 0, data);
+    cx.define_property_or_throw(
+        process,
+        "release",
+        PropertyDescriptor {
+            get: Some(rel_getter.into()),
+            enumerable: Some(true),
+            configurable: Some(true),
+            ..PropertyDescriptor::default()
+        },
+    )?;
+
+    let argv = cx.new_array();
+    for (i, a) in (0u64..).zip(rt.proc.argv.iter()) {
+        let s = cx.new_string(a)?;
+        push_idx(cx, argv, i, s.into())?;
+    }
+    let exec_argv = cx.new_array();
+    let exec_path = cx.new_string(&rt.proc.exec_path)?;
+    put_props(
+        cx,
+        process,
+        &[
+            ("argv", argv.into()),
+            ("execArgv", exec_argv.into()),
+            ("execPath", exec_path.into()),
+        ],
+    )?;
+
+    let features = cx.new_object();
+    cx.define_host_members(features, features_table, Local::undefined())?;
+    def_ro(cx, process, "features", features.into(), false)?;
+    let env_proxy = env::make(cx, k, data)?;
+    put_props(
+        cx,
+        process,
+        &[
+            ("debugPort", Local::int32(9229)),
+            ("domain", Local::null()),
+            ("env", env_proxy.into()),
+        ],
+    )?;
+
+    // All accessors & methods via HostTable (check right before installing, after all earlier JS
+    // including `EventEmitter.init` and `env::make`'s `FORCE_COLOR` read, so a re-entrant mutation
+    // or freeze can never hit the VM's duplicate-key assert).
+    if has_only_initial_keys(cx, process)? {
+        cx.define_host_members(process, process_members_table, data)?;
+    } else {
+        define_host_members_checked(cx, process, process_members_table, data)?;
+    }
+
+    // Sub-properties on `hrtime` and `memoryUsage`.
+    if let Some(hrtime_obj) = cx
+        .get_own_property(process, "hrtime")?
+        .and_then(|d| d.value)
+        .and_then(|v| v.as_object())
+        && cx.is_extensible(hrtime_obj)?
+        && !cx.has_own_property(hrtime_obj, "bigint")?
+    {
+        cx.define_host_members(hrtime_obj, hrtime_bigint_table, data)?;
+    }
+    if let Some(mem_obj) = cx
+        .get_own_property(process, "memoryUsage")?
+        .and_then(|d| d.value)
+        .and_then(|v| v.as_object())
+        && cx.is_extensible(mem_obj)?
+        && !cx.has_own_property(mem_obj, "rss")?
+    {
+        cx.define_host_members(mem_obj, memory_usage_rss_table, Local::undefined())?;
+    }
+
+    // Record the original stdout/stderr getters so console::bind detects user replacements.
+    if let Some(d) = cx.get_own_property(process, "stdout")?
+        && let Some(g) = d.get
+    {
+        set_slot(cx, data, GET_STDOUT, g)?;
+    }
+    if let Some(d) = cx.get_own_property(process, "stderr")?
+        && let Some(g) = d.get
+    {
+        set_slot(cx, data, GET_STDERR, g)?;
+    }
+
+    // Register signal & default warning listeners.
+    let on = cx.get(process, "on")?;
+    let start_sig =
+        cx.new_builtin_closure(start_listening_if_signal, "startListeningIfSignal", 1, data);
+    let stop_sig =
+        cx.new_builtin_closure(stop_listening_if_signal, "stopListeningIfSignal", 1, data);
+    let warn_fn = cx.new_builtin_closure(warning::on_warning, "", 1, data);
+    let ev_new = cx.new_string("newListener")?;
+    let ev_rem = cx.new_string("removeListener")?;
+    let ev_warn = cx.new_string("warning")?;
+    cx.call(on, process, &[ev_new.into(), start_sig.into()])?;
+    cx.call(on, process, &[ev_rem.into(), stop_sig.into()])?;
+    cx.call(on, process, &[ev_warn.into(), warn_fn.into()])?;
+
+    // Store K.hooks and K.console.
+    let hooks = cx.new_object();
+    cx.define_host_members(hooks, hooks_table, data)?;
+    keep::set_hooks(cx, k, hooks)?;
+    let console_fn = cx.new_builtin_closure(console::console_state, "consoleState", 2, data);
+    keep::set_console_fn(cx, k, console_fn.into())?;
+
+    rt.stdio.process_made();
+    drop(rt);
+    super::worker::set_process(cx, k, process)?;
+    Ok(process.into())
+}
+
+#[inline(never)]
+fn has_only_initial_keys<'s>(cx: &mut Cx<'s>, proc: Local<'s, JsObject>) -> JsResult<bool> {
+    if !cx.is_extensible(proc)? {
+        return Ok(false);
+    }
+    let keys = cx.own_property_keys(proc)?;
+    let len = cx.array_length(keys).unwrap_or(0);
+    if len > 24 {
+        return Ok(false);
+    }
+    for i in 0..len {
+        let k = cx.get_index(keys, i)?;
+        if let Some(s) = k.as_string() {
+            let name = cx.to_rust_string(s)?;
+            if !matches!(
+                name.as_str(),
+                "version"
+                    | "versions"
+                    | "arch"
+                    | "platform"
+                    | "pid"
+                    | "argv0"
+                    | "_preload_modules"
+                    | "_events"
+                    | "_eventsCount"
+                    | "_maxListeners"
+                    | "release"
+                    | "argv"
+                    | "execArgv"
+                    | "execPath"
+                    | "features"
+                    | "debugPort"
+                    | "domain"
+                    | "env"
+            ) {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+#[cold]
+#[inline(never)]
+fn define_host_members_checked<'s>(
     cx: &mut Cx<'s>,
+    target: Local<'s, JsObject>,
+    table: fn(&mut HostTable),
+    data: Local<'s, JsArray>,
+) -> JsResult<()> {
+    let tmp = cx.new_object();
+    cx.define_host_members(tmp, table, data)?;
+    let keys = cx.own_property_keys(tmp)?;
+    let len = cx.array_length(keys).unwrap_or(0);
+    for i in 0..len {
+        let k = cx.get_index(keys, i)?;
+        let pk = cx.to_property_key(k)?;
+        if let Some(desc) = cx.get_own_property(tmp, pk)? {
+            cx.define_property_or_throw(target, pk, desc)?;
+        }
+    }
+    Ok(())
+}
+
+// ---- feature getters & lazy properties -----------------------------------------------------------
+
+fn feature_true<'s>(
+    _cx: &mut Cx<'s>,
     _this: Local<'s>,
-    args: Args<'s>,
+    _args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    let id = super::string_arg(cx, args.get(0), "id")?;
-    Ok(keep::mods_get(cx, k, &id)?.unwrap_or(Local::undefined()))
+    Ok(Local::boolean(true))
 }
 
-/// `n.nodeConfig()`: the text of `lib/node_config.json`.
-fn node_config<'s>(
+fn feature_false<'s>(
+    _cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(Local::boolean(false))
+}
+
+fn feature_typescript<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     _args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    Ok(cx.new_string(include_str!("lib/node_config.json"))?.into())
+    Ok(cx.new_string("transform")?.into())
 }
 
-/// `n.alive()`: `[timers, immediates]` that keep the process alive.
-fn alive<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let (timers, immediates) = shared(cx)?.lp.refed();
-    let a = cx.new_array();
-    for (i, n) in [(0, timers), (1, immediates)] {
-        cx.create_data_property_index_or_throw(a, i, Local::number(n as f64))?;
-    }
-    Ok(a.into())
-}
-
-/// `n.builtin(id)`: the exports of a built-in module (rule R1), or undefined for another id.
-fn builtin<'s>(
+fn lazy_release<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    use crate::module::builtin::{Builtin, lookup};
-    let k = k_of(cx, &args)?;
-    let id = super::string_arg(cx, args.get(0), "id")?;
-    match lookup(&id) {
-        Builtin::Known(name) => get(cx, k, &name),
-        _ => Ok(Local::undefined()),
-    }
+    let data = data_of(cx, &args)?;
+    let proc = proc_of(cx, data)?;
+    let val = more::make_release(cx)?;
+    cx.define_property_or_throw(
+        proc,
+        "release",
+        PropertyDescriptor::data(val.into(), false, true, true),
+    )?;
+    Ok(val.into())
 }
 
-/// The getter of `process.title`: `node` until the program sets one.
-fn title<'s>(
+fn lazy_config<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    let k = keep_of(cx, data)?;
+    let proc = proc_of(cx, data)?;
+    let val = more::make_config(cx, k)?;
+    cx.define_property_or_throw(
+        proc,
+        "config",
+        PropertyDescriptor::data(val.into(), false, true, true),
+    )?;
+    Ok(val.into())
+}
+
+fn get_finalization<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    let cached = cx
+        .dense_element(data, FINALIZATION)
+        .unwrap_or(Local::undefined());
+    if !cached.is_undefined() {
+        return Ok(cached);
+    }
+    let proc = proc_of(cx, data)?;
+    let fin = more::make_finalization(cx, proc)?;
+    set_slot(cx, data, FINALIZATION, fin.into())?;
+    Ok(fin.into())
+}
+
+fn set_finalization<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    set_slot(cx, data, FINALIZATION, args.get(0))?;
+    Ok(Local::undefined())
+}
+
+fn get_report<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    let cached = cx.dense_element(data, REPORT).unwrap_or(Local::undefined());
+    if !cached.is_undefined() {
+        return Ok(cached);
+    }
+    let rep = report::make(cx, data)?;
+    set_slot(cx, data, REPORT, rep.into())?;
+    Ok(rep.into())
+}
+
+fn get_source_maps_enabled<'s>(
+    _cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(Local::boolean(false))
+}
+
+fn get_allowed_flags<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    let cached = cx.dense_element(data, FLAGS).unwrap_or(Local::undefined());
+    if !cached.is_undefined() {
+        return Ok(cached);
+    }
+    let flags = more::make_allowed_flags(cx)?;
+    set_slot(cx, data, FLAGS, flags.into())?;
+    Ok(flags.into())
+}
+
+fn set_allowed_flags<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    set_slot(cx, data, FLAGS, args.get(0))?;
+    Ok(Local::undefined())
+}
+
+// ---- core accessors ------------------------------------------------------------------------------
+
+fn get_title<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     _args: Args<'s>,
@@ -280,7 +1081,6 @@ fn title<'s>(
     Ok(cx.new_string(t.as_deref().unwrap_or("node"))?.into())
 }
 
-/// `n.setTitle(title)`: also the name that the system shows.
 fn set_title<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -297,19 +1097,25 @@ fn set_title<'s>(
     Ok(Local::undefined())
 }
 
-/// `n.mainModule()`: the module object of a CommonJS entry, or undefined.
-fn main_module<'s>(
-    cx: &mut Cx<'s>,
+fn get_ppid<'s>(
+    _cx: &mut Cx<'s>,
     _this: Local<'s>,
-    args: Args<'s>,
+    _args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    keep::main_module(cx, k)
+    Ok(Local::number(ep9_os::parent_pid() as f64))
 }
 
-/// The getter of `process._exiting`.
-fn exiting<'s>(
+fn set_ppid_noop<'s>(
+    _cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    Ok(Local::undefined())
+}
+
+fn get_exiting<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
     _args: Args<'s>,
@@ -318,7 +1124,6 @@ fn exiting<'s>(
     Ok(Local::boolean(shared(cx)?.exit.exit_emitted.get()))
 }
 
-/// The setter of `process._exiting`.
 fn set_exiting<'s>(
     cx: &mut Cx<'s>,
     _this: Local<'s>,
@@ -329,11 +1134,561 @@ fn set_exiting<'s>(
     shared(cx)?.exit.exit_emitted.set(on);
     if on {
         // (`process.exit`: the event `exit` comes next)
-        let k = k_of(cx, &args)?;
+        let data = data_of(cx, &args)?;
+        let k = keep_of(cx, data)?;
         fs::last_calls(cx, k)?;
     }
     Ok(Local::undefined())
 }
+
+fn get_main_module<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    let set_val = cx
+        .dense_element(data, MAIN_MODULE)
+        .unwrap_or(Local::undefined());
+    if !set_val.is_undefined_or_null() {
+        return Ok(set_val);
+    }
+    let k = keep_of(cx, data)?;
+    keep::main_module(cx, k)
+}
+
+fn set_main_module<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    set_slot(cx, data, MAIN_MODULE, args.get(0))?;
+    Ok(Local::undefined())
+}
+
+fn get_exit_code<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let rt = shared(cx)?;
+    Ok(match rt.exit.exit_code.get() {
+        Some(c) => Local::int32(c),
+        None => Local::undefined(),
+    })
+}
+
+fn set_exit_code<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let code = more::exit_code_of(cx, args.get(0))?;
+    shared(cx)?.exit.exit_code.set(code);
+    Ok(Local::undefined())
+}
+
+// ---- core methods --------------------------------------------------------------------------------
+
+fn cwd_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    // Check cache first (used by T1 and .call() where ShortCwd declines).
+    let (ver, s) = {
+        let rt = shared(cx)?;
+        let ver = rt.proc.cwd.version();
+        if let Some(v) = ver
+            && cx
+                .record_item(data, CWD_VER as usize)
+                .and_then(|x| x.as_number())
+                == Some(v as f64)
+            && let Some(cached) = cx.record_item(data, CWD_STR as usize)
+            && cached.is_string()
+        {
+            return Ok(cached);
+        }
+        (ver, rt.proc.cwd.display().to_string())
+    };
+    let js_str = cx.new_string(&s)?;
+    if let Some(v) = ver
+        && v <= (1u64 << 53)
+    {
+        set_slot(cx, data, CWD_VER, Local::number(v as f64))?;
+        set_slot(cx, data, CWD_STR, js_str.into())?;
+    }
+    Ok(js_str.into())
+}
+
+fn next_tick_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    let k = keep_of(cx, data)?;
+    let f = args.get(0);
+    if !f.is_callable() {
+        return Err(super::arg_type_error(cx, "callback", "function", f));
+    }
+    let e = cx.new_array();
+    cx.create_data_property_index_or_throw(e, 0, f)?;
+    for (at, i) in (1..).zip(1..args.len()) {
+        cx.create_data_property_index_or_throw(e, at, args.get(i))?;
+    }
+    let rt = shared(cx)?;
+    keep::push_tick(cx, k, e, &rt.ticks_maybe)?;
+    Ok(Local::undefined())
+}
+
+#[inline(never)]
+fn load_env_file_steps<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    let k = keep_of(cx, data)?;
+    dotenv::load_env_file_with(cx, k, args)
+}
+
+/// The ns since the runtime started.
+fn since_start(cx: &mut Cx<'_>) -> JsResult<u128> {
+    let rt = shared(cx)?;
+    Ok(rt.proc.start.elapsed().as_nanos())
+}
+
+fn hrtime_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
+    let t = since_start(cx)? as f64;
+    let mut sec = (t / 1e9).floor();
+    let mut ns = t - sec * 1e9;
+    let time = args.get(0);
+    if !time.is_undefined() {
+        if !cx.is_array_or_throw(time)? {
+            return Err(errors::invalid_arg_type(
+                cx,
+                &"time".into(),
+                &["Array".into()],
+                time,
+            ));
+        }
+        let arr = cx.to_object(time)?;
+        let len_val = cx.get(arr, "length")?;
+        if len_val.as_number() != Some(2.0) {
+            return Err(errors::out_of_range(cx, &"time".into(), "2", len_val));
+        }
+        let raw0 = cx.get_index(arr, 0)?;
+        let t0 = cx.to_number(raw0)?;
+        let raw1 = cx.get_index(arr, 1)?;
+        let t1 = cx.to_number(raw1)?;
+        sec -= t0;
+        ns -= t1;
+        if ns < 0.0 {
+            sec -= 1.0;
+            ns += 1e9;
+        }
+    }
+    let out = cx.new_array();
+    cx.create_data_property_index_or_throw(out, 0, Local::number(sec))?;
+    cx.create_data_property_index_or_throw(out, 1, Local::number(ns))?;
+    Ok(out.into())
+}
+
+fn hrtime_bigint_steps<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+) -> JsResult<Local<'s>> {
+    let ns = since_start(cx)?;
+    cx.bigint_from_i128(i128::try_from(ns).unwrap_or(i128::MAX))
+}
+
+fn uptime<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    _args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let ns = since_start(cx)? as f64;
+    Ok(Local::number(ns / 1e9))
+}
+
+#[inline(never)]
+fn get_builtin_module_steps<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+) -> JsResult<Local<'s>> {
+    use crate::module::builtin::{Builtin, lookup};
+    let data = data_of(cx, &args)?;
+    let k = keep_of(cx, data)?;
+    let id_val = args.get(0);
+    validate::string(cx, id_val, "id".into())?;
+    let id = cx.to_rust_string(id_val)?;
+    match lookup(&id) {
+        Builtin::Known(name) => get(cx, k, &name),
+        _ => Ok(Local::undefined()),
+    }
+}
+
+/// An exit code from JS (`reallyExit`). A value out of i32 range keeps its low 32 bits (ToInt32),
+/// as node's `int` exit code (`2 ** 53 - 1` -> `-1`). Any non-number gives `None`.
+fn code_of(v: Local<'_>) -> Option<i32> {
+    let n = v.as_number()?;
+    let t = n.trunc();
+    if t.is_nan() || t.abs() > MAX_SAFE {
+        return Some(0);
+    }
+    Some(t as i64 as i32)
+}
+
+/// The most interrupt polls that [`stop`] makes.
+const MAX_POLLS: u32 = 1 << 20;
+
+/// Terminates the isolate now: the throw that goes on to the end of the turn, past each `catch`.
+pub(super) fn stop(cx: &mut Cx<'_>, rt: &crate::state::Shared) -> ep9_vm::Throw {
+    rt.terminate.terminate();
+    for _ in 0..MAX_POLLS {
+        if let Err(t) = cx.poll_interrupt() {
+            return t;
+        }
+    }
+    cx.throw_error(
+        ErrorKind::Error,
+        "ep9_rt: process.exit did not stop the isolate (this is an ep9 bug)",
+    )
+}
+
+/// `process.reallyExit(code)`: stores `code` as the stop code (RT call C1), flushes fs & stdio,
+/// and terminates the isolate immediately so no JS or `finally` runs after it.
+fn really_exit<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let rt = shared(cx)?;
+    let data = data_of(cx, &args)?;
+    let k = keep_of(cx, data)?;
+    // (an error, a full stack, stops no exit: `run_main` does both again)
+    let _ = fs::last_calls(cx, k);
+    let _ = stdio::hand_over(cx, k);
+    rt.exit.stop.set(Some(code_of(args.get(0)).unwrap_or(0)));
+    Err(stop(cx, &rt))
+}
+
+/// `process.exit(code)`: respects replaced `process.exitCode`, `process._exiting`, `process.emit`,
+/// and `process.reallyExit`.
+#[inline(never)]
+fn exit_steps<'s>(cx: &mut Cx<'s>, _this: Local<'s>, args: Args<'s>) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    let proc = proc_of(cx, data)?;
+    if !args.is_empty() {
+        cx.put(proc, "exitCode", args.get(0))?;
+    }
+    let exiting = cx.get(proc, "_exiting")?;
+    if !cx.to_boolean(exiting) {
+        cx.put(proc, "_exiting", Local::boolean(true))?;
+        let emit = cx.get(proc, "emit")?;
+        let ec = cx.get(proc, "exitCode")?;
+        let code = if cx.to_boolean(ec) {
+            ec
+        } else {
+            Local::int32(0)
+        };
+        let ev = cx.new_string("exit")?;
+        cx.call(emit, proc, &[ev.into(), code])?;
+    }
+    let really = cx.get(proc, "reallyExit")?;
+    let ec = cx.get(proc, "exitCode")?;
+    let code = if cx.to_boolean(ec) {
+        ec
+    } else {
+        Local::int32(0)
+    };
+    cx.call(really, proc, &[code])?;
+    Ok(Local::undefined())
+}
+
+// ---- signal listeners ----------------------------------------------------------------------------
+
+fn watches_list<'s>(cx: &mut Cx<'s>, data: Local<'s, JsArray>) -> JsResult<Local<'s, JsArray>> {
+    if let Some(a) = cx.dense_element(data, WATCHES).and_then(|v| v.as_array()) {
+        return Ok(a);
+    }
+    let a = cx.new_array();
+    set_slot(cx, data, WATCHES, a.into())?;
+    Ok(a)
+}
+
+fn find_watch_by_name<'s>(
+    cx: &mut Cx<'s>,
+    watches: Local<'s, JsArray>,
+    type_val: Local<'s>,
+) -> JsResult<Option<(u64, Local<'s, JsArray>)>> {
+    let len = cx.array_length(watches).unwrap_or(0);
+    for i in 0..len {
+        let entry = cx.get_index(watches, i)?;
+        if let Some(rec) = entry.as_array()
+            && let Some(t) = cx.dense_element(rec, 0)
+            && cx.is_strictly_equal(t, type_val)
+        {
+            return Ok(Some((i, rec)));
+        }
+    }
+    Ok(None)
+}
+
+fn start_listening_if_signal<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let type_val = args.get(0);
+    let Some(s) = type_val.as_string() else {
+        return Ok(Local::undefined());
+    };
+    let name = cx.to_rust_string(s)?;
+    if !name.starts_with("SIG") {
+        return Ok(Local::undefined());
+    }
+    let Some(number) = signals::lookup(&name) else {
+        return Ok(Local::undefined());
+    };
+    let data = data_of(cx, &args)?;
+    let watches = watches_list(cx, data)?;
+    if find_watch_by_name(cx, watches, type_val)?.is_some() {
+        return Ok(Local::undefined());
+    }
+    // Resolve and validate `process.emit` before starting an OS watch so a throwing or
+    // non-callable getter never leaks an untracked native signal handle.
+    let proc = proc_of(cx, data)?;
+    let emit_fn = cx.get(proc, "emit")?;
+    if !emit_fn.is_callable() {
+        return Err(cx.throw_type_error("process.emit is not a function"));
+    }
+    // Re-check in case the `emit` getter re-entrantly registered a listener for the same signal.
+    if find_watch_by_name(cx, watches, type_val)?.is_some() {
+        return Ok(Local::undefined());
+    }
+    // (0: this is a worker, which gets no signal)
+    let id = signals::watch_signal(cx, number)?;
+    if id < 0 {
+        return Err(errors::throw_errno_exception(
+            cx,
+            id as i32,
+            "uv_signal_start",
+        ));
+    }
+    let rec = cx.new_record(&[
+        type_val,
+        Local::number(id as f64),
+        emit_fn,
+        Local::int32(number),
+    ]);
+    let idx = cx.array_length(watches).unwrap_or(0);
+    if let Err(t) = cx.create_data_property_index_or_throw(watches, idx, rec) {
+        if id > 0 {
+            let _ = signals::unwatch_signal(cx, id as u32);
+        }
+        return Err(t);
+    }
+    Ok(Local::undefined())
+}
+
+fn stop_listening_if_signal<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let type_val = args.get(0);
+    let data = data_of(cx, &args)?;
+    let Some(watches) = cx.dense_element(data, WATCHES).and_then(|v| v.as_array()) else {
+        return Ok(Local::undefined());
+    };
+    let Some((_, rec)) = find_watch_by_name(cx, watches, type_val)? else {
+        return Ok(Local::undefined());
+    };
+    let proc = proc_of(cx, data)?;
+    let lc = cx.get(proc, "listenerCount")?;
+    let count = cx.call(lc, proc, &[type_val])?;
+    if count.as_number() == Some(0.0) {
+        // Re-locate `rec` by identity after `listenerCount` in case a hook mutated `watches`.
+        let len = cx.array_length(watches).unwrap_or(0);
+        let mut found_idx = None;
+        for i in 0..len {
+            let entry = cx.get_index(watches, i)?;
+            if entry.is_same_bits(&rec) {
+                found_idx = Some(i);
+                break;
+            }
+        }
+        if let Some(idx) = found_idx {
+            let id = cx
+                .dense_element(rec, 1)
+                .and_then(|v| v.as_number())
+                .unwrap_or(0.0) as u32;
+            signals::unwatch_signal(cx, id)?;
+            let last = len - 1;
+            if idx != last {
+                let tail = cx.get_index(watches, last)?;
+                cx.set_index(watches, idx, tail, true)?;
+            }
+            cx.set(watches, "length", Local::number(last as f64), true)?;
+        }
+    }
+    let _ = FILE_SIGNALS;
+    Ok(Local::undefined())
+}
+
+// ---- runtime hooks (`K.hooks`) -------------------------------------------------------------------
+
+fn start_exit_inner<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<bool> {
+    let rt = shared(cx)?;
+    let first = !rt.exit.exit_emitted.replace(true);
+    if first {
+        fs::last_calls(cx, k)?;
+    }
+    Ok(first)
+}
+
+fn hook_rejected<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    let proc = proc_of(cx, data)?;
+    let reason = args.get(0);
+    let promise = args.get(1);
+    let emit = cx.get(proc, "emit")?;
+    let ev = cx.new_string("unhandledRejection")?;
+    let handled = cx.call(emit, proc, &[ev.into(), reason, promise])?;
+    if cx.to_boolean(handled) {
+        return Ok(Local::undefined());
+    }
+    let own = match reason.as_object().filter(|_| !reason.is_callable()) {
+        Some(o) => cx.has_own_property(o, "stack")?,
+        None => false,
+    };
+    let err = if own {
+        reason
+    } else {
+        more::new_unhandled_rejection(cx, data, reason)?
+    };
+    let out = cx.new_object();
+    cx.create_data_property_or_throw(out, "error", err)?;
+    Ok(out.into())
+}
+
+fn hook_fatal<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    let k = keep_of(cx, data)?;
+    let proc = proc_of(cx, data)?;
+    let err = args.get(0);
+    let origin = args.get(1);
+
+    let emit = cx.get(proc, "emit")?;
+    let mon = cx.new_string("uncaughtExceptionMonitor")?;
+    cx.call(emit, proc, &[mon.into(), err, origin])?;
+
+    let cap = cx.dense_element(data, CAPTURE_FN).unwrap_or(Local::null());
+    if !cap.is_null() {
+        cx.call(cap, Local::undefined(), &[err])?;
+        return Ok(Local::boolean(true));
+    }
+
+    let emit = cx.get(proc, "emit")?;
+    let uncaught = cx.new_string("uncaughtException")?;
+    let caught = cx.call(emit, proc, &[uncaught.into(), err, origin])?;
+    if cx.to_boolean(caught) {
+        return Ok(Local::boolean(true));
+    }
+
+    let exit_res: JsResult<()> = (|| {
+        if start_exit_inner(cx, k)? {
+            shared(cx)?.exit.exit_code.set(Some(1));
+            let emit = cx.get(proc, "emit")?;
+            let ev = cx.new_string("exit")?;
+            cx.call(emit, proc, &[ev.into(), Local::int32(1)])?;
+        }
+        Ok(())
+    })();
+    if let Err(t) = exit_res {
+        // node drops a JS error of an 'exit' listener here; catch_exception re-propagates termination.
+        cx.catch_exception(t)?;
+    }
+    Ok(Local::boolean(false))
+}
+
+fn hook_before_exit<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    let proc = proc_of(cx, data)?;
+    let emit = cx.get(proc, "emit")?;
+    let ev = cx.new_string("beforeExit")?;
+    cx.call(emit, proc, &[ev.into(), args.get(0)])?;
+    Ok(Local::undefined())
+}
+
+fn hook_exit<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    let k = keep_of(cx, data)?;
+    if start_exit_inner(cx, k)? {
+        let proc = proc_of(cx, data)?;
+        let emit = cx.get(proc, "emit")?;
+        let ev = cx.new_string("exit")?;
+        cx.call(emit, proc, &[ev.into(), args.get(0)])?;
+    }
+    Ok(Local::undefined())
+}
+
+fn hook_signal<'s>(
+    cx: &mut Cx<'s>,
+    _this: Local<'s>,
+    args: Args<'s>,
+    _nt: Local<'s>,
+) -> JsResult<Local<'s>> {
+    let data = data_of(cx, &args)?;
+    let Some(watches) = cx.dense_element(data, WATCHES).and_then(|v| v.as_array()) else {
+        return Ok(Local::undefined());
+    };
+    let Some(target_id) = args.get(0).as_number() else {
+        return Ok(Local::undefined());
+    };
+    let len = cx.array_length(watches).unwrap_or(0);
+    for i in 0..len {
+        let entry = cx.get_index(watches, i)?;
+        if let Some(rec) = entry.as_array()
+            && cx.dense_element(rec, 1).and_then(|v| v.as_number()) == Some(target_id)
+        {
+            let type_val = cx.dense_element(rec, 0).unwrap_or(Local::undefined());
+            let emit_fn = cx.dense_element(rec, 2).unwrap_or(Local::undefined());
+            let number = cx.dense_element(rec, 3).unwrap_or(Local::undefined());
+            let proc = proc_of(cx, data)?;
+            return cx.call(emit_fn, proc, &[type_val, type_val, number]);
+        }
+    }
+    Ok(Local::undefined())
+}
+
+// ---- crate-public helpers called by turn.rs, runtime.rs, addon.rs, fs, stdio ---------------------
 
 /// Calls `K.hooks.fatal(err, origin)` (`origin` is `uncaughtException` or `unhandledRejection`):
 /// true if an `uncaughtException` listener took the error. False with no process (then no
@@ -356,8 +1711,8 @@ pub(crate) fn fatal<'s>(
 }
 
 /// Before the report of the uncaught error `err`: its `stack` is read, as in node, so a
-/// `prepareStackTrace` of the program makes the text of the report. If that throws, the report has the
-/// engine's own text, and if it gives no string, the usual lines of the frames.
+/// `prepareStackTrace` of the program makes the text of the report. If that throws, the report
+/// has the engine's own text, and if it gives no string, the usual lines of the frames.
 pub(crate) fn read_for_report<'s>(cx: &mut Cx<'s>, err: Local<'s>) -> JsResult<()> {
     let Some(e) = err.as_object().filter(|_| cx.is_error(err)) else {
         return Ok(());
@@ -402,8 +1757,8 @@ pub(crate) fn before_exit<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, code: i32
     Ok(())
 }
 
-/// Emits `exit` with `code`, once per run (only if `process` is made), then makes the calls of `node:fs` that
-/// wait for their turn.
+/// Emits `exit` with `code`, once per run (only if `process` is made), then makes the calls of
+/// `node:fs` that wait for their turn.
 pub(crate) fn exit_event<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, code: i32) -> JsResult<()> {
     if let Some(f) = keep::hook(cx, k, "exit")? {
         cx.call(f, Local::undefined(), &[Local::int32(code)])?;
@@ -415,197 +1770,6 @@ pub(crate) fn exit_event<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>, code: i32)
 /// True if `process` is made (its hooks are in `K.hooks`).
 pub(crate) fn made<'s>(cx: &mut Cx<'s>, k: Local<'s, JsObject>) -> JsResult<bool> {
     Ok(keep::hook(cx, k, "exit")?.is_some())
-}
-
-/// `n.env()`: a new object with the environment of the process (a copy made at the first read
-/// of `process`; node's `process.env` is a live view).
-fn env<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let o = cx.new_object();
-    let rt = shared(cx)?;
-    if let Some(pairs) = rt.workers.env() {
-        // A worker: the pairs that its parent gave it.
-        for (key, value) in pairs {
-            let v = cx.new_string(value)?;
-            cx.create_data_property_or_throw(o, key.as_str(), v)?;
-        }
-        return Ok(o.into());
-    }
-    for (key, value) in std::env::vars_os() {
-        let (key, value) = (key.to_string_lossy(), value.to_string_lossy());
-        // (Windows keeps the current folder of each drive in names like `=C:`: node does not list them)
-        if !key.starts_with('=') {
-            let v = cx.new_string(&value)?;
-            cx.create_data_property_or_throw(o, &*key, v)?;
-        }
-    }
-    Ok(o.into())
-}
-
-/// `n.getExitCode()`: `process.exitCode` (undefined until set).
-fn get_exit_code<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    Ok(match rt.exit.exit_code.get() {
-        Some(c) => Local::int32(c),
-        None => Local::undefined(),
-    })
-}
-
-/// The largest safe integer, 2^53 - 1 (`Number.MAX_SAFE_INTEGER`).
-const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
-
-/// An exit code from JS (`lib/process.js` checked it: undefined or a safe integer, as node's
-/// check). A value out of the i32 range keeps its low 32 bits (ToInt32), as node's `int` exit
-/// code (M: node 24.22.1 reads `process.exitCode = 2 ** 53 - 1` back as -1). For a safe
-/// integer the i64 cast is exact and `as i32` keeps the low 32 bits (no fmod: H36). Any other
-/// number (`lib/process.js` lets none through) gives 0.
-fn code_of(v: Local<'_>) -> Option<i32> {
-    let n = v.as_number()?;
-    let t = n.trunc();
-    if t.is_nan() || t.abs() > MAX_SAFE {
-        return Some(0);
-    }
-    Some(t as i64 as i32)
-}
-
-/// `n.setExitCode(code)`: sets `process.exitCode` (undefined clears it).
-fn set_exit_code<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    rt.exit.exit_code.set(code_of(args.get(0)));
-    Ok(Local::undefined())
-}
-
-/// `n.startExit()`: true the first time (the `exit` event runs now), false after (node's
-/// `process._exiting`).
-fn start_exit<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let first = !rt.exit.exit_emitted.replace(true);
-    if first {
-        let k = k_of(cx, &args)?;
-        fs::last_calls(cx, k)?;
-    }
-    Ok(Local::boolean(first))
-}
-
-/// The most interrupt polls that [`really_exit`] makes. The VM polls once per budget of 10,000
-/// units (`ep9_vm` `interp::BUDGET`), so a few more than that reach a poll; the bound only stops
-/// a loop that never ends if the VM changes.
-const MAX_POLLS: u32 = 1 << 20;
-
-/// `n.reallyExit(code)`: stores `code` as the stop code (RT call C1: the end of the run reads
-/// it first, so it wins over the status 1 of a termination), terminates the isolate and polls
-/// at once, so no JS runs after the call: the termination cannot be caught, and `finally`
-/// blocks do not run (node: `process.reallyExit` ends the process).
-fn really_exit<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let k = k_of(cx, &args)?;
-    // (an error, a full stack, stops no exit: `run_main` does both again)
-    let _ = fs::last_calls(cx, k);
-    let _ = stdio::hand_over(cx, k);
-    rt.exit.stop.set(Some(code_of(args.get(0)).unwrap_or(0)));
-    Err(stop(cx, &rt))
-}
-
-/// Terminates the isolate now: the throw that goes on to the end of the turn, past each `catch`.
-pub(super) fn stop(cx: &mut Cx<'_>, rt: &crate::state::Shared) -> ep9_vm::Throw {
-    rt.terminate.terminate();
-    // `Cx::poll_interrupt` takes one budget unit and polls when the budget is out (no `Cx` call
-    // polls at once; an HH item could add one). The first poll sees the TERMINATE bit.
-    for _ in 0..MAX_POLLS {
-        if let Err(t) = cx.poll_interrupt() {
-            return t;
-        }
-    }
-    cx.throw_error(
-        ErrorKind::Error,
-        "ep9_rt: process.exit did not stop the isolate (this is an ep9 bug)",
-    )
-}
-
-/// `n.cwd()`.
-fn cwd<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let rt = shared(cx)?;
-    let s = rt.proc.cwd.display().to_string();
-    Ok(cx.new_string(&s)?.into())
-}
-
-/// `process.nextTick(callback, ...args)`: `[callback, ...args]` at the end of `K.ticks`.
-fn next_tick<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let k = k_of(cx, &args)?;
-    let f = args.get(0);
-    if !f.is_callable() {
-        return Err(super::arg_type_error(cx, "callback", "function", f));
-    }
-    let e = cx.new_array();
-    cx.create_data_property_index_or_throw(e, 0, f)?;
-    for (at, i) in (1..).zip(1..args.len()) {
-        cx.create_data_property_index_or_throw(e, at, args.get(i))?;
-    }
-    let rt = shared(cx)?;
-    keep::push_tick(cx, k, e, &rt.ticks_maybe)?;
-    Ok(Local::undefined())
-}
-
-/// The ns since the runtime started.
-fn since_start(cx: &mut Cx<'_>) -> JsResult<u128> {
-    let rt = shared(cx)?;
-    Ok(rt.proc.start.elapsed().as_nanos())
-}
-
-/// `n.hrtimeNs()`: the ns since the runtime started, as a number (exact for 104 days).
-fn hrtime_ns<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let ns = since_start(cx)?;
-    Ok(Local::number(ns as f64))
-}
-
-/// `process.hrtime.bigint()`.
-fn hrtime_bigint<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    _args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let ns = since_start(cx)?;
-    cx.bigint_from_i128(i128::try_from(ns).unwrap_or(i128::MAX))
 }
 
 /// True if `v` is a TypedArray or a DataView (the views that [`chunk_bytes`] takes).
@@ -636,15 +1800,330 @@ pub(crate) fn chunk_bytes<'s>(cx: &mut Cx<'s>, v: Local<'s>) -> JsResult<Vec<u8>
     Ok(out)
 }
 
-/// `n.writeErr(chunk)`: to stderr (sync).
-fn write_err<'s>(
-    cx: &mut Cx<'s>,
-    _this: Local<'s>,
-    args: Args<'s>,
-    _nt: Local<'s>,
-) -> JsResult<Local<'s>> {
-    let bytes = chunk_bytes(cx, args.get(0))?;
-    let rt = shared(cx)?;
-    stdio::print_behind(&rt, 2, &bytes);
-    Ok(Local::boolean(true))
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    use crate::options::{ClockKind, Entry, EntryKind, RuntimeOptions, Stdio};
+    use crate::runtime::Runtime;
+
+    /// FASTDIFF: `ShortCwd`, `ShortStream`, `ShortProcessProp`, `ShortItem`, and the template
+    /// constructors (`os.cpus`, `os.networkInterfaces`, `os.userInfo`, `process.memoryUsage`,
+    /// `process.cpuUsage`, `process.resourceUsage`) produce identical output with the engine's
+    /// fast paths (`Cx::set_human_fast_paths`) on or off.
+    #[test]
+    fn fast_paths_off_gives_the_same_results() {
+        let code = "globalThis.process; globalThis.Buffer;\n\
+            const s0 = process.stdout, s0e = process.stderr, s0i = process.stdin;\n\
+            __setFast();\n\
+            const os = require('node:os');\n\
+            const rl = require('node:readline');\n\
+            const out = [];\n\
+            const a = process.cwd(), b = process.cwd();\n\
+            out.push(a === b, a.length > 0);\n\
+            const s1 = process.stdout, s2 = process.stdout;\n\
+            out.push(s1 === s0, s1 === s2, process.stderr === s0e, process.stdin === s0i);\n\
+            out.push(os.platform() === process.platform, os.arch() === process.arch);\n\
+            out.push(os.platform(), os.arch(), os.type(), os.endianness(), os.machine());\n\
+            out.push(os.version().length > 0, os.release().length > 0);\n\
+            const cpus = os.cpus();\n\
+            out.push(cpus.length > 0, Object.keys(cpus[0]).join(), Object.keys(cpus[0].times).join());\n\
+            const user = os.userInfo();\n\
+            out.push(Object.keys(user).join(), Object.getPrototypeOf(user) === null);\n\
+            const mem = process.memoryUsage();\n\
+            out.push(Object.keys(mem).join(), mem.rss > 0);\n\
+            const cpu = process.cpuUsage();\n\
+            out.push(Object.keys(cpu).join(), Object.keys(process.cpuUsage(cpu)).join());\n\
+            const ru = process.resourceUsage();\n\
+            out.push(Object.keys(ru).join());\n\
+            const chunks = [];\n\
+            rl.cursorTo({ write(s) { chunks.push(s); return true; } }, 2, 3);\n\
+            rl.moveCursor({ write(s) { chunks.push(s); return true; } }, -1, 2);\n\
+            rl.clearLine({ write(s) { chunks.push(s); return true; } }, 0);\n\
+            rl.clearScreenDown({ write(s) { chunks.push(s); return true; } });\n\
+            out.push(JSON.stringify(chunks));\n\
+            print(out.join('|'));\n";
+        let run = |on: bool| -> (u8, String) {
+            let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+            let opts = RuntimeOptions {
+                entry: Entry::Eval {
+                    code: code.to_string(),
+                    kind: EntryKind::Auto,
+                },
+                stdio: Stdio::Capture(Arc::clone(&buf)),
+                clock: ClockKind::Test,
+                ..RuntimeOptions::default()
+            };
+            let status = std::thread::Builder::new()
+                .stack_size(64 << 20)
+                .spawn(move || {
+                    let mut rt = Runtime::new(opts).ok()?;
+                    let toggle: ep9_vm::HostFn = if on {
+                        |cx, _, _, _| {
+                            cx.set_human_fast_paths(true);
+                            Ok(ep9_vm::Local::undefined())
+                        }
+                    } else {
+                        |cx, _, _, _| {
+                            cx.set_human_fast_paths(false);
+                            Ok(ep9_vm::Local::undefined())
+                        }
+                    };
+                    rt.isolate().register_host_function("__setFast", 0, toggle);
+                    Some(rt.run_main())
+                })
+                .ok()
+                .and_then(|t| t.join().ok())
+                .flatten()
+                .unwrap_or(u8::MAX);
+            let out = String::from_utf8_lossy(&buf.lock().unwrap_or_else(PoisonError::into_inner))
+                .into_owned();
+            (status, out)
+        };
+        let (s_on, out_on) = run(true);
+        let (s_off, out_off) = run(false);
+        assert_eq!(s_on, 0, "fast=true failed: {out_on}");
+        assert_eq!(s_off, 0, "fast=false failed: {out_off}");
+        assert_eq!(out_on, out_off);
+        assert_eq!(super::NODE_VERSION_V, format!("v{}", super::NODE_VERSION));
+    }
+
+    #[test]
+    fn write_report_propagates_throwing_errno_getter() {
+        let code = "\
+            const fs = require('node:fs');\n\
+            const orig = fs.writeFileSync;\n\
+            fs.writeFileSync = () => {\n\
+                const e = {};\n\
+                Object.defineProperty(e, 'errno', { get() { throw new RangeError('boom-errno'); } });\n\
+                throw e;\n\
+            };\n\
+            let caught = '';\n\
+            try { process.report.writeReport('out.json'); }\n\
+            catch (e) { caught = e.name + ':' + e.message; }\n\
+            finally { fs.writeFileSync = orig; }\n\
+            print(caught);\n";
+        let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let opts = RuntimeOptions {
+            entry: Entry::Eval {
+                code: code.to_string(),
+                kind: EntryKind::Auto,
+            },
+            stdio: Stdio::Capture(Arc::clone(&buf)),
+            clock: ClockKind::Test,
+            ..RuntimeOptions::default()
+        };
+        let status = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || Some(Runtime::new(opts).ok()?.run_main()))
+            .ok()
+            .and_then(|t| t.join().ok())
+            .flatten()
+            .unwrap_or(u8::MAX);
+        let out = String::from_utf8_lossy(&buf.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_owned();
+        assert_eq!(status, 0, "failed: {out}");
+        assert!(
+            out.trim_end().ends_with("RangeError:boom-errno"),
+            "unexpected output: {out}"
+        );
+    }
+
+    fn run_eval(code: &str) -> (u8, String) {
+        let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let opts = RuntimeOptions {
+            entry: Entry::Eval {
+                code: code.to_string(),
+                kind: EntryKind::Auto,
+            },
+            stdio: Stdio::Capture(Arc::clone(&buf)),
+            clock: ClockKind::Test,
+            ..RuntimeOptions::default()
+        };
+        let status = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || Some(Runtime::new(opts).ok()?.run_main()))
+            .ok()
+            .and_then(|t| t.join().ok())
+            .flatten()
+            .unwrap_or(u8::MAX);
+        let out = String::from_utf8_lossy(&buf.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_owned();
+        (status, out)
+    }
+
+    #[test]
+    fn replaced_event_emitter_init_does_not_panic_process_creation() {
+        let (status, out) = run_eval(
+            "const { EventEmitter } = require('node:events');\n\
+             const orig = EventEmitter.init;\n\
+             EventEmitter.init = function() {\n\
+                 orig.call(this);\n\
+                 this.cwd = 123;\n\
+                 this.hrtime = { bigint: 99 };\n\
+                 this.memoryUsage = { rss: 99 };\n\
+             };\n\
+             print(typeof process.cwd, typeof process.hrtime.bigint, typeof process.memoryUsage.rss);\n",
+        );
+        assert_eq!(status, 0, "failed: {out}");
+        assert_eq!(out.trim(), "function function function");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn setgroups_fractional_proxy_length_rejects_second_entry() {
+        let (status, out) = run_eval(
+            "const p = new Proxy([0, null], {\n\
+                 get(t, k, r) { return k === 'length' ? 1.5 : Reflect.get(t, k, r); }\n\
+             });\n\
+             try { process.setgroups(p); print('ok'); }\n\
+             catch (e) { print(e.code, e.name, e.message); }\n",
+        );
+        assert_eq!(status, 0, "failed: {out}");
+        assert_eq!(
+            out.trim(),
+            "ERR_INVALID_ARG_TYPE TypeError The \"groups[1]\" argument must be one of type number or string. Received null"
+        );
+    }
+
+    #[test]
+    fn write_report_catches_throwing_write_file_sync_getter() {
+        let (status, out) = run_eval(
+            "const fs = require('node:fs');\n\
+             const orig = Object.getOwnPropertyDescriptor(fs, 'writeFileSync');\n\
+             Object.defineProperty(fs, 'writeFileSync', {\n\
+                 configurable: true,\n\
+                 get() { const e = new Error('no-write'); e.errno = -13; throw e; }\n\
+             });\n\
+             const res = process.report.writeReport('out.json');\n\
+             Object.defineProperty(fs, 'writeFileSync', orig);\n\
+             print('res=' + JSON.stringify(res));\n",
+        );
+        assert_eq!(status, 0, "failed: {out}");
+        assert!(
+            out.contains("(errno: 13)") && out.trim_end().ends_with("res=\"\""),
+            "unexpected output: {out}"
+        );
+    }
+
+    #[test]
+    fn reentrant_force_color_getter_does_not_panic_process_creation() {
+        let (status, out) = run_eval(
+            "const { EventEmitter } = require('node:events');\n\
+             let captured;\n\
+             const orig = EventEmitter.init;\n\
+             EventEmitter.init = function() { orig.call(this); captured = this; };\n\
+             Object.defineProperty(Object.prototype, 'FORCE_COLOR', {\n\
+                 configurable: true,\n\
+                 get() { if (captured) captured.cwd = 42; return undefined; }\n\
+             });\n\
+             const ok = typeof process.cwd === 'function';\n\
+             delete Object.prototype.FORCE_COLOR;\n\
+             print(ok);\n",
+        );
+        assert_eq!(status, 0, "failed: {out}");
+        assert_eq!(out.trim(), "true");
+    }
+
+    #[test]
+    fn throwing_emit_getter_leaves_no_signal_watch() {
+        let (status, out) = run_eval(
+            "const orig = Object.getOwnPropertyDescriptor(process, 'emit');\n\
+             Object.defineProperty(process, 'emit', {\n\
+                 configurable: true,\n\
+                 get() { throw new RangeError('no-emit'); }\n\
+             });\n\
+             let err = '';\n\
+             try { process.on('SIGWINCH', () => {}); }\n\
+             catch (e) { err = e.name + ':' + e.message; }\n\
+             if (orig) Object.defineProperty(process, 'emit', orig); else delete process.emit;\n\
+             print(err, process.listenerCount('SIGWINCH'));\n",
+        );
+        assert_eq!(status, 0, "failed: {out}");
+        assert_eq!(out.trim(), "RangeError:no-emit 0");
+    }
+
+    #[test]
+    fn move_cursor_uses_default_primitive_coercion_and_kill_matches_node_order() {
+        let (status, out) = run_eval(
+            "const rl = require('node:readline');\n\
+             let n = 0; const chunks = [];\n\
+             rl.moveCursor({ write(s) { chunks.push(s); return true; } }, { valueOf() { n++; return 2; } }, 0);\n\
+             const orig = Object.getOwnPropertyDescriptor(process, '_kill');\n\
+             const steps = [];\n\
+             Object.defineProperty(process, '_kill', {\n\
+                 configurable: true,\n\
+                 get() { steps.push('get-_kill'); return (p, s) => { steps.push('call:' + p + ':' + s); return 0; }; }\n\
+             });\n\
+             process.kill(123, { toString() { steps.push('toString'); return 'SIGTERM'; } });\n\
+             Object.defineProperty(process, '_kill', orig);\n\
+             print(n, JSON.stringify(chunks), steps.join(','));\n",
+        );
+        assert_eq!(status, 0, "failed: {out}");
+        assert_eq!(
+            out.trim(),
+            "3 [\"\\u001b[2C\"] toString,toString,get-_kill,toString,call:123:15"
+        );
+    }
+
+    #[test]
+    fn tmpdir_null_fn_rejection_and_move_cursor_surrogate() {
+        let (status, out) = run_eval(
+            "const os = require('node:os');\n\
+             const rl = require('node:readline');\n\
+             const origEnv = Object.getOwnPropertyDescriptor(process, 'env');\n\
+             if (process.platform !== 'win32') {\n\
+                 Object.defineProperty(process, 'env', { configurable: true, writable: true, value: { TMPDIR: null, TMP: '/tmp/ok/' } });\n\
+                 print('tmpdir=' + os.tmpdir());\n\
+                 Object.defineProperty(process, 'env', origEnv);\n\
+             } else {\n\
+                 print('tmpdir=/tmp/ok');\n\
+             }\n\
+             let n = 0, got = '';\n\
+             rl.moveCursor({ write(s) { got = s; return true; } }, { valueOf() { return ++n <= 2 ? 1 : '\\ud800'; } }, 0);\n\
+             print('surr=' + got.charCodeAt(2).toString(16));\n\
+             process.on('uncaughtException', (err, origin) => {\n\
+                 print('rej=' + typeof err + ':' + err.code + ':' + origin);\n\
+             });\n\
+             function f() {}\n\
+             f.stack = 'custom';\n\
+             Promise.reject(f);\n",
+        );
+        assert_eq!(status, 0, "failed: {out}");
+        assert_eq!(
+            out.trim(),
+            "tmpdir=/tmp/ok\nsurr=d800\nrej=object:ERR_UNHANDLED_REJECTION:unhandledRejection"
+        );
+    }
+
+    #[test]
+    fn tmpdir_preserves_lone_surrogate_and_rejection_ignores_to_string_getter() {
+        let (status, out) = run_eval(
+            "const os = require('node:os');\n\
+             const origEnv = Object.getOwnPropertyDescriptor(process, 'env');\n\
+             const sep = process.platform === 'win32' ? '\\\\' : '/';\n\
+             const envObj = process.platform === 'win32'\n\
+                 ? { TEMP: 'C:\\\\t\\\\\\ud800\\\\' }\n\
+                 : { TMPDIR: '/t/\\ud800/' };\n\
+             Object.defineProperty(process, 'env', { configurable: true, writable: true, value: envObj });\n\
+             const td = os.tmpdir();\n\
+             Object.defineProperty(process, 'env', origEnv);\n\
+             print('td=' + td.charCodeAt(td.length - 1).toString(16) + ':' + (td.endsWith(sep)));\n\
+             const origToStr = Object.getOwnPropertyDescriptor(Object.prototype, 'toString');\n\
+             process.on('uncaughtException', (err, origin) => {\n\
+                 Object.defineProperty(Object.prototype, 'toString', origToStr);\n\
+                 print('rej=' + err.code + ':' + origin);\n\
+             });\n\
+             Object.defineProperty(Object.prototype, 'toString', {\n\
+                 configurable: true,\n\
+                 get() { throw new RangeError('poison'); }\n\
+             });\n\
+             Promise.reject({ a: 1 });\n",
+        );
+        assert_eq!(status, 0, "failed: {out}");
+        assert_eq!(
+            out.trim(),
+            "td=d800:false\nrej=ERR_UNHANDLED_REJECTION:unhandledRejection"
+        );
+    }
 }

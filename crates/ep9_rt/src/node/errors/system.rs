@@ -12,7 +12,7 @@
 
 use ep9_vm::{
     Args, Cx, ErrorKind, HostFn, HostKey, HostTable, HostTableFn, IntrinsicId, JsObject, JsResult,
-    JsString, Local, PropertyDescriptor,
+    JsString, Local, PropertyDescriptor, Throw,
 };
 
 use super::super::{get, inspect, util, uv};
@@ -59,6 +59,59 @@ fn classes(t: &mut HostTable) {
     }
 }
 
+/// Throws `ERR_UNKNOWN_SIGNAL` for `sig` (formatted with `util.format`, as node does).
+pub(crate) fn throw_unknown_signal<'s>(cx: &mut Cx<'s>, sig: Local<'s>) -> Throw {
+    let e = make_with_value(cx, Code::UnknownSignal, sig);
+    super::thrown(cx, e)
+}
+
+/// Throws `new ErrnoException(errno, syscall)`.
+pub(crate) fn throw_errno_exception(cx: &mut Cx<'_>, errno: i32, syscall: &str) -> Throw {
+    let e = cx
+        .new_string(syscall)
+        .and_then(|s| make_errno_exception(cx, Local::int32(errno), s.into(), Local::undefined()));
+    super::thrown(cx, e)
+}
+
+/// Throws `new UVException({ errno, syscall, path, dest })`.
+pub(crate) fn throw_uv_exception(
+    cx: &mut Cx<'_>,
+    errno: i32,
+    syscall: &str,
+    path: Option<&str>,
+    dest: Option<&str>,
+) -> Throw {
+    let e = make_uv_exception_rust(cx, errno, syscall, path, dest);
+    super::thrown(cx, e)
+}
+
+/// Throws `uv.credentialError(errno, syscall)`.
+#[cfg(not(windows))]
+pub(crate) fn throw_credential_error(cx: &mut Cx<'_>, errno: i32, syscall: &str) -> Throw {
+    let e = cx
+        .new_string(syscall)
+        .and_then(|s| make_credential_error(cx, errno, s.into()));
+    super::thrown(cx, e)
+}
+
+/// Throws `uv.notBuilt(name)`.
+pub(crate) fn throw_not_built(cx: &mut Cx<'_>, name: &str) -> Throw {
+    let text = format!("ep9_rt does not have {name} yet");
+    super::throw_code(cx, ErrorKind::Error, &text, "ERR_METHOD_NOT_IMPLEMENTED")
+}
+
+/// Throws `new ERR_SYSTEM_ERROR(context(errno, syscall))`.
+pub(crate) fn throw_system_error(cx: &mut Cx<'_>, errno: i32, syscall: &str) -> Throw {
+    let e = cx
+        .new_string(syscall)
+        .and_then(|s| make_context(cx, Local::int32(errno), s.into()))
+        .and_then(|ctx| system_error_of(cx, Code::SystemError as u8, ctx.into()));
+    match e {
+        Ok(e) => cx.throw(e),
+        Err(t) => t,
+    }
+}
+
 /// The error of `code` whose text has one `%s`, as `util.format` shows the argument.
 fn new_with_value<'s, const CODE: u8>(
     cx: &mut Cx<'s>,
@@ -69,13 +122,21 @@ fn new_with_value<'s, const CODE: u8>(
     let Some(code) = Code::at(CODE.into()) else {
         return Ok(Local::undefined());
     };
+    Ok(make_with_value(cx, code, args.get(0))?.into())
+}
+
+fn make_with_value<'s>(
+    cx: &mut Cx<'s>,
+    code: Code,
+    arg: Local<'s>,
+) -> JsResult<Local<'s, JsObject>> {
     let text = cx.new_string(code.text())?;
     let format: Local<'s> = cx
         .new_builtin_closure(util::util_format, "format", 0, Local::undefined())
         .into();
-    let message = cx.call(format, Local::undefined(), &[text.into(), args.get(0)])?;
+    let message = cx.call(format, Local::undefined(), &[text.into(), arg])?;
     let message = cx.to_string(message)?;
-    Ok(super::classes::class_error(cx, code, message)?.into())
+    super::classes::class_error(cx, code, message)
 }
 
 // ---- errors with an errno ----------------------------------------------------------------------------------
@@ -93,7 +154,15 @@ fn errno_exception<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let (errno, syscall, original) = (args.get(0), args.get(1), args.get(2));
+    Ok(make_errno_exception(cx, args.get(0), args.get(1), args.get(2))?.into())
+}
+
+fn make_errno_exception<'s>(
+    cx: &mut Cx<'s>,
+    errno: Local<'s>,
+    syscall: Local<'s>,
+    original: Local<'s>,
+) -> JsResult<Local<'s, JsObject>> {
     let (code, _) = uv::code_and_text(uv::int(errno));
     let mut text = Text::new();
     text.push_value(cx, syscall)?;
@@ -112,7 +181,53 @@ fn errno_exception<'s>(
         Ok(proto)
     })?;
     let message = text.finish(cx)?;
-    Ok(errno_error(cx, proto, message, errno, &code, syscall)?.into())
+    errno_error(cx, proto, message, errno, &code, syscall)
+}
+
+fn make_uv_exception_rust<'s>(
+    cx: &mut Cx<'s>,
+    errno: i32,
+    syscall: &str,
+    path: Option<&str>,
+    dest: Option<&str>,
+) -> JsResult<Local<'s, JsObject>> {
+    let (code, own) = uv::code_and_text(errno);
+    let mut text = Text::new();
+    text.push(&code);
+    text.push(": ");
+    text.push(&own);
+    text.push(", ");
+    text.push(syscall);
+    if let Some(p) = path {
+        text.push(" '");
+        text.push(p);
+        text.push("'");
+    }
+    if let Some(d) = dest {
+        text.push(" -> '");
+        text.push(d);
+        text.push("'");
+    }
+    let message = text.finish(cx)?;
+    let proto = cx.intrinsic(IntrinsicId::ErrorPrototype);
+    let syscall_js = cx.new_string(syscall)?;
+    let e = errno_error(
+        cx,
+        proto,
+        message,
+        Local::int32(errno),
+        &code,
+        syscall_js.into(),
+    )?;
+    if let Some(p) = path {
+        let v = cx.new_string(p)?;
+        cx.put(e, "path", v)?;
+    }
+    if let Some(d) = dest {
+        let v = cx.new_string(d)?;
+        cx.put(e, "dest", v)?;
+    }
+    Ok(e)
 }
 
 /// ({ errno, message, syscall, path, dest })
@@ -180,12 +295,19 @@ fn credential_error<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let errno = uv::int(args.get(0));
+    Ok(make_credential_error(cx, uv::int(args.get(0)), args.get(1))?.into())
+}
+
+fn make_credential_error<'s>(
+    cx: &mut Cx<'s>,
+    errno: i32,
+    syscall: Local<'s>,
+) -> JsResult<Local<'s, JsObject>> {
     let (code, _) = uv::code_and_text(errno);
     let message = cx.new_string(&format!("{code}, {}", uv::text_of_system(errno)))?;
     let proto = cx.intrinsic(IntrinsicId::ErrorPrototype);
     let errno = Local::number(-f64::from(errno));
-    Ok(errno_error(cx, proto, message, errno, &code, args.get(1))?.into())
+    errno_error(cx, proto, message, errno, &code, syscall)
 }
 
 /// The error of a function of node that ep9 does not have: it names the function.
@@ -210,19 +332,27 @@ fn context<'s>(
     args: Args<'s>,
     _nt: Local<'s>,
 ) -> JsResult<Local<'s>> {
-    let (code, text) = uv::code_and_text(uv::int(args.get(0)));
+    Ok(make_context(cx, args.get(0), args.get(1))?.into())
+}
+
+fn make_context<'s>(
+    cx: &mut Cx<'s>,
+    errno: Local<'s>,
+    syscall: Local<'s>,
+) -> JsResult<Local<'s, JsObject>> {
+    let (code, text) = uv::code_and_text(uv::int(errno));
     let (code, text) = (cx.new_string(&code)?, cx.new_string(&text)?);
     let o = cx.new_object();
     let values = [
-        ("errno", args.get(0)),
+        ("errno", errno),
         ("code", code.into()),
         ("message", text.into()),
-        ("syscall", args.get(1)),
+        ("syscall", syscall),
     ];
     for (key, v) in values {
         define(cx, o, key, v)?;
     }
-    Ok(o.into())
+    Ok(o)
 }
 
 /// node's `class SystemError extends Error`.
